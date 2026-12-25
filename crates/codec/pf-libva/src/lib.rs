@@ -240,6 +240,14 @@ impl Libva {
                         .map_err(|e| anyhow!(concat!("dlsym ", $name, ": {}"), e))?
                 };
             }
+            // `None` on a libva older than the call.
+            macro_rules! get_newer {
+                ($lib:expr, $name:literal) => {
+                    $lib.get(concat!($name, "\0").as_bytes())
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
+            }
             let get_display_drm = get!(drm, "vaGetDisplayDRM");
             let initialize = get!(va, "vaInitialize");
             let terminate = get!(va, "vaTerminate");
@@ -259,11 +267,8 @@ impl Libva {
             let render_picture = get!(va, "vaRenderPicture");
             let end_picture = get!(va, "vaEndPicture");
             let sync_surface = get!(va, "vaSyncSurface");
-            let sync_surface2: Option<
-                unsafe extern "C" fn(VaDisplay, VaSurfaceId, u64) -> VaStatus,
-            > = va.get(b"vaSyncSurface2\0").ok().map(|symbol| *symbol);
-            let sync_buffer: Option<unsafe extern "C" fn(VaDisplay, VaBufferId, u64) -> VaStatus> =
-                va.get(b"vaSyncBuffer\0").ok().map(|symbol| *symbol);
+            let sync_surface2 = get_newer!(va, "vaSyncSurface2");
+            let sync_buffer = get_newer!(va, "vaSyncBuffer");
             let query_surface_status = get!(va, "vaQuerySurfaceStatus");
             let export_surface_handle = get!(va, "vaExportSurfaceHandle");
             let map_buffer = get!(va, "vaMapBuffer");
