@@ -489,11 +489,13 @@ struct EncodeDevice {
 }
 
 /// Create the device with the extensions and features this session's codec, RGB-direct source,
-/// intra refresh and foreign queue family call for.
+/// intra refresh and foreign queue family call for. The compute queue asks for the priorities of
+/// [`compute_priorities`] and steps down on each refusal: a host without `CAP_SYS_NICE` gets the
+/// default on AMD and Intel.
 ///
 /// # Safety
 /// `instance` and `pd` are live and paired; `encode_family` and `compute_family` are queue
-/// families of `pd`.
+/// families of `pd`, and `dev_ext_props` are its extensions.
 unsafe fn create_encode_device(
     instance: &ash::Instance,
     pd: vk::PhysicalDevice,
@@ -503,6 +505,7 @@ unsafe fn create_encode_device(
     rgb: bool,
     intra_refresh: bool,
     foreign_ok: bool,
+    dev_ext_props: &[vk::ExtensionProperties],
 ) -> Result<EncodeDevice> {
     use super::vk_av1_encode as av1b;
     use super::vk_intra_refresh as vir;
@@ -517,20 +520,12 @@ unsafe fn create_encode_device(
     if foreign_ok {
         dev_exts.push(ash::ext::queue_family_foreign::NAME.as_ptr());
     }
-    let prio = [1.0f32];
-    let mut qcis = vec![vk::DeviceQueueCreateInfo::default()
-        .queue_family_index(encode_family)
-        .queue_priorities(&prio)];
-    if compute_family != encode_family {
-        qcis.push(
-            vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(compute_family)
-                .queue_priorities(&prio),
-        );
-    }
+    let priority_ext = [vk::KHR_GLOBAL_PRIORITY_NAME, vk::EXT_GLOBAL_PRIORITY_NAME]
+        .into_iter()
+        .find(|name| crate::vk_util::ext_advertised(dev_ext_props, name));
+    dev_exts.extend(priority_ext.map(CStr::as_ptr));
     let mut sync2 = vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
     let mut device_ci = vk::DeviceCreateInfo::default()
-        .queue_create_infos(&qcis)
         .enabled_extension_names(&dev_exts)
         .push_next(&mut sync2);
     // Spec: `videoEncodeAV1` must be enabled for any ENCODE_AV1 use. Vendored struct
@@ -564,9 +559,42 @@ unsafe fn create_encode_device(
         ir_features.p_next = device_ci.p_next.cast_mut();
         device_ci.p_next = &ir_features as *const _ as *const c_void;
     }
-    let device = instance
-        .create_device(pd, &device_ci, None)
-        .context("create device")?;
+    let prio = [1.0f32];
+    let queue_ci = |family| {
+        vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(family)
+            .queue_priorities(&prio)
+    };
+    let ladder = match priority_ext {
+        Some(_) => compute_priorities(instance.get_physical_device_properties(pd).vendor_id),
+        None => &[],
+    };
+    let mut classes = ladder.iter().copied();
+    let device = loop {
+        let class = classes.next();
+        let mut global = vk::DeviceQueueGlobalPriorityCreateInfoKHR::default()
+            .global_priority(class.unwrap_or(vk::QueueGlobalPriorityKHR::MEDIUM));
+        let mut compute = queue_ci(compute_family);
+        if class.is_some() {
+            compute = compute.push_next(&mut global);
+        }
+        let mut qcis = vec![compute];
+        if compute_family != encode_family {
+            qcis.push(queue_ci(encode_family));
+        }
+        match instance.create_device(pd, &device_ci.queue_create_infos(&qcis), None) {
+            Ok(device) => {
+                tracing::info!(
+                    compute_family,
+                    priority = ?class,
+                    "vulkan-encode: compute queue (no priority = the driver's default)"
+                );
+                break device;
+            }
+            Err(e) if class.is_some() && pf_zerocopy::vkdev::priority_refused(e) => {}
+            Err(e) => return Err(e).context("create device"),
+        }
+    };
     let encode_queue = device.get_device_queue(encode_family, 0);
     let compute_queue = device.get_device_queue(compute_family, 0);
     let ext_fd = ash::khr::external_memory_fd::Device::new(instance, &device);
@@ -1802,13 +1830,11 @@ impl VulkanVideoEncoder {
         })?;
         let mem_props = instance.get_physical_device_memory_properties(pd);
 
-        // Compute family for CSC + timestamp support (`valid_bits==0` ⇒ no timestamps).
+        // The conversion's family and its timestamp support (`valid_bits==0` ⇒ no timestamps).
         let (compute_family, compute_ts_bits) = {
             let qf = instance.get_physical_device_queue_family_properties(pd);
-            let fam = qf
-                .iter()
-                .position(|q| q.queue_flags.contains(vk::QueueFlags::COMPUTE))
-                .context("no compute queue")?;
+            let flags: Vec<_> = qf.iter().map(|q| q.queue_flags).collect();
+            let fam = compute_family(&flags).context("no compute queue")?;
             (fam as u32, qf[fam].timestamp_valid_bits)
         };
         // `PUNKTFUNK_PERF`. `ts_period_ns==0.0` keeps timestamp sites off the hot path.
@@ -1939,6 +1965,7 @@ impl VulkanVideoEncoder {
             rgb_cfg.is_some(),
             intra_refresh.is_some(),
             foreign_ok,
+            &dev_ext_props,
         )?;
         guard.device = Some(device.clone());
         guard.vq_dev = Some(vq_dev.clone());
@@ -3426,9 +3453,10 @@ mod record;
 #[path = "vk_build.rs"]
 mod build;
 use self::build::{
-    align_up, av1_coded_frame, build_parameters_av1, build_parameters_h265, h265_block_log2,
-    h265_slice_cut, make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes,
-    rate_controlled, rc_plan, rgb_model_for, rgb_range_for,
+    align_up, av1_coded_frame, build_parameters_av1, build_parameters_h265, compute_family,
+    compute_priorities, h265_block_log2, h265_slice_cut, make_frame, make_video_image,
+    probe_rgb_direct, probe_yuv_storage_planes, rate_controlled, rc_plan, rgb_model_for,
+    rgb_range_for,
 };
 
 #[cfg(test)]

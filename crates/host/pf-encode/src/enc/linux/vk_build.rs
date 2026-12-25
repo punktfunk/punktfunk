@@ -35,6 +35,29 @@ pub(super) fn av1_coded_frame(w: u32, h: u32, align: vk::Extent2D) -> vk::Extent
     }
 }
 
+/// The queue family the colour conversion runs on: compute without graphics where the device has
+/// one. A game that keeps the graphics queue busy makes a batch on that queue wait for its draws.
+pub(super) fn compute_family(families: &[vk::QueueFlags]) -> Option<usize> {
+    use vk::QueueFlags as Q;
+    let compute = |f: &Q| f.contains(Q::COMPUTE);
+    families
+        .iter()
+        .position(|f| compute(f) && !f.contains(Q::GRAPHICS))
+        .or_else(|| families.iter().position(compute))
+}
+
+/// The global priorities the conversion's queue asks for, highest first. Each needs a grant the
+/// kernel may refuse. On NVIDIA a realtime queue makes every submit cost 0.4 to 1 ms, more than
+/// it saves.
+pub(super) fn compute_priorities(vendor_id: u32) -> &'static [vk::QueueGlobalPriorityKHR] {
+    use vk::QueueGlobalPriorityKHR as P;
+    const NVIDIA: u32 = 0x10de;
+    match vendor_id {
+        NVIDIA => &[P::HIGH],
+        _ => &[P::REALTIME, P::HIGH],
+    }
+}
+
 /// Whether the driver has a bitrate mode [`rc_plan`] installs. Mesa's Intel driver has neither
 /// before 26.3, nor without HuC firmware, and CBR forced on it does not encode the picture.
 pub(super) fn rate_controlled(modes: vk::VideoEncodeRateControlModeFlagsKHR) -> bool {
@@ -1427,6 +1450,24 @@ mod tests {
         assert_eq!(take(1), 0, "film_grain_params_present");
         assert_eq!(take(1), 1, "trailing_one_bit");
         (high_bitdepth, described, cp, tc, mc, range)
+    }
+
+    /// The conversion leaves the graphics queue to the game wherever the device has a queue with
+    /// compute alone, and runs on the graphics queue where it does not.
+    #[test]
+    fn the_conversion_runs_beside_the_graphics_queue() {
+        use vk::QueueFlags as Q;
+        let gfx = Q::GRAPHICS | Q::COMPUTE | Q::TRANSFER;
+        let compute = Q::COMPUTE | Q::TRANSFER;
+        let encode = Q::VIDEO_ENCODE_KHR | Q::TRANSFER;
+        // RADV, then NVIDIA, then one queue for both.
+        assert_eq!(compute_family(&[gfx, compute, encode]), Some(1));
+        assert_eq!(
+            compute_family(&[gfx, Q::TRANSFER, compute, encode]),
+            Some(2)
+        );
+        assert_eq!(compute_family(&[encode, gfx]), Some(1));
+        assert_eq!(compute_family(&[encode, Q::GRAPHICS]), None);
     }
 
     /// VCN4 pads AV1 to 64×16 and VCN5 to 8×2: 1080p codes as 1088 rows on the first only.
