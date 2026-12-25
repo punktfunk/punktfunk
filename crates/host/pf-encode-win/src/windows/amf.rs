@@ -882,6 +882,66 @@ impl OwnedData {
         }
         Ok(Buffer(buf.cast()))
     }
+
+    /// The luma of a P010 surface of at least `w`×`h`, moved to host memory: the top eight of
+    /// its ten bits, row by row without padding.
+    fn p010_luma(&self, w: usize, h: usize) -> Result<Vec<u8>> {
+        // SAFETY: live data object; Convert moves its memory and keeps the object.
+        let r = unsafe { ((*(*self.0).vtbl).convert)(self.0, sys::AMF_MEMORY_HOST) };
+        amf_ok(r, "AMF Convert(host)")?;
+        let mut surf: *mut c_void = ptr::null_mut();
+        // SAFETY: live data object; the IID is a static. On AMF_OK `surf` holds one AddRef'd
+        // reference to an `AMFSurface`.
+        let r = unsafe {
+            ((*(*self.0).vtbl).query_interface)(self.0, &sys::IID_AMF_SURFACE, &mut surf)
+        };
+        amf_ok(r, "AMF QueryInterface(AMFSurface)")?;
+        if surf.is_null() {
+            bail!("AMF output is not an AMFSurface");
+        }
+        // Releases that reference: a surface's table starts with the `AMFData` slots.
+        let _held = OwnedData(surf.cast());
+        let surf = surf.cast::<sys::AmfSurface>();
+        // SAFETY: `surf` is live through `_held`, and it owns the plane for as long.
+        let (format, plane) = unsafe {
+            let vtbl = &*(*surf).vtbl;
+            (
+                (vtbl.get_format)(surf),
+                (vtbl.get_plane)(surf, sys::AMF_PLANE_Y),
+            )
+        };
+        if format != sys::AMF_SURFACE_P010 || plane.is_null() {
+            bail!("AMF decoded surface format {format} has no 10-bit luma plane");
+        }
+        // SAFETY: the plane is live while its surface is; every call only reads it.
+        let (native, size, [x, y, plane_w, plane_h, pitch]) = unsafe {
+            let vtbl = &*(*plane).vtbl;
+            let read = [
+                vtbl.get_offset_x,
+                vtbl.get_offset_y,
+                vtbl.get_width,
+                vtbl.get_height,
+                vtbl.get_h_pitch,
+            ];
+            (
+                (vtbl.get_native)(plane).cast::<u8>(),
+                (vtbl.get_pixel_size_in_bytes)(plane),
+                read.map(|get| usize::try_from(get(plane)).unwrap_or(0)),
+            )
+        };
+        if native.is_null() || size != 2 || plane_w < w || plane_h < h || pitch < (x + w) * 2 {
+            bail!(
+                "AMF decoded plane is {plane_w}x{plane_h} at pitch {pitch}, {size} bytes a pixel"
+            );
+        }
+        // SAFETY: a host plane's `native` is the start of its rows of `pitch` bytes, of which it
+        // has `y + plane_h`; the last row read ends inside the checked pitch.
+        let rows = unsafe { std::slice::from_raw_parts(native, (y + h - 1) * pitch + (x + w) * 2) };
+        let row = |n: usize| &rows[(y + n) * pitch + x * 2..][..w * 2];
+        Ok((0..h)
+            .flat_map(|n| row(n).chunks_exact(2).map(|sample| sample[1]))
+            .collect())
+    }
 }
 
 impl Drop for OwnedData {
@@ -907,6 +967,13 @@ impl Buffer {
     fn size(&self) -> usize {
         // SAFETY: live buffer; GetSize only reads it.
         unsafe { ((*(*self.0).vtbl).get_size)(self.0) }
+    }
+
+    /// The same reference viewed through its `AMFData` prefix.
+    fn into_data(self) -> OwnedData {
+        let data = OwnedData(self.0.cast());
+        std::mem::forget(self);
+        data
     }
 }
 
@@ -1615,15 +1682,26 @@ impl AmfEncoder {
         })
     }
 
-    /// Build or rebuild the AMF context + component on the capturer's device.
     /// Open the session now instead of at the first submit, so `caps()` reports the LTR and
     /// intra-refresh the encoder actually negotiated. The host latches those once per session
     /// and gates reference-frame invalidation on them — read early, every lost frame costs a
     /// full IDR for the whole session.
+    ///
+    /// Refuses an FP16 input at studio range unless this GPU was measured to write it: the
+    /// caller then opens on the P010 its own converter writes, which holds the range asked.
     pub fn prepare(&mut self, device: &ID3D11Device) -> Result<()> {
+        if self.input == PixelFormat::RgbaF16
+            && !self.full_range
+            && !crate::amf_range::fp16_writes_studio(adapter_desc(device).map(|d| d.AdapterLuid))
+        {
+            bail!(
+                "take an FP16 desktop at studio range: not measured to come out right on this GPU"
+            );
+        }
         self.ensure_inner(device)
     }
 
+    /// Build or rebuild the AMF context and component on the capturer's device.
     fn ensure_inner(&mut self, device: &ID3D11Device) -> Result<()> {
         let dev_raw = device.as_raw() as isize;
         if self.inner.is_some() && self.bound_device == dev_raw {
@@ -1872,6 +1950,49 @@ fn probe_open_on(device: &ID3D11Device, codec: Codec, ten_bit: bool) -> bool {
         sys::AMF_SURFACE_NV12
     };
     comp.init(surface, 640, 480) == sys::AMF_OK
+}
+
+/// The luma of `au`, an HEVC Main10 keyframe of `w`×`h`, decoded on `device`'s own GPU: the top
+/// eight of its ten bits, row by row without padding.
+pub(crate) fn decode_main10_luma(
+    device: &ID3D11Device,
+    au: &[u8],
+    w: u32,
+    h: u32,
+) -> Result<Vec<u8>> {
+    let lib = try_factory().map_err(|e| anyhow!("native AMF unavailable: {e}"))?;
+    let ctx = lib.create_context()?;
+    // SAFETY: `device` is borrowed for this whole call, and `ctx` drops before it returns.
+    let r = unsafe { ctx.init_dx11(Some(device)) };
+    amf_ok(r, "AMF InitDX11 (decoder)")?;
+    let mut dec = lib.create_component(&ctx, h!("AMFVideoDecoderHW_H265_MAIN10"))?;
+    let r = dec.init(sys::AMF_SURFACE_P010, w as i32, h as i32);
+    amf_ok(r, "AMF decoder Init")?;
+    let input = ctx.alloc_host_buffer(au.len()).context("decoder input")?;
+    let native = input.native().cast::<u8>();
+    if native.is_null() {
+        bail!("AMF decoder input has no host pointer");
+    }
+    // SAFETY: `native` addresses the `au.len()` host bytes just allocated, live while `input` is.
+    unsafe { ptr::copy_nonoverlapping(au.as_ptr(), native, au.len()) };
+    let r = dec.submit_input(&input.into_data());
+    if !matches!(r, sys::AMF_OK | sys::AMF_NEED_MORE_INPUT) {
+        bail!("AMF decoder input: {} ({r})", result_name(r));
+    }
+    amf_ok(dec.drain(), "AMF decoder Drain")?;
+    // The caller bounds the whole measurement; this only ends a decoder that stays silent.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match dec.query_output() {
+            (_, Some(picture)) => return picture.p010_luma(w as usize, h as usize),
+            (sys::AMF_OK | sys::AMF_REPEAT | sys::AMF_NEED_MORE_INPUT, None)
+                if std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            (r, None) => bail!("AMF decoder returned no picture: {} ({r})", result_name(r)),
+        }
+    }
 }
 
 enum DrainOutcome {

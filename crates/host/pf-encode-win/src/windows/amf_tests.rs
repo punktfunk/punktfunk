@@ -1646,9 +1646,9 @@ fn amf_backpressure_burst_live() {
 /// What VCN's own colour conversion writes, opened as the driver opens it, per AMD adapter into
 /// `%TEMP%\pf_amf_range\a<N>` to decode off the box: black, white, red and grey bars per codec
 /// at full range (`bars.*`) and at studio range (`bars-studio.*`), FP16 bars through HEVC
-/// Main10 HDR (`hdr.h265`: black, 80, 1000 and 10000 nits), and the host's own range check.
-/// Full range reads Y′ 0 and 255; studio 16 and 235. Each stream must signal what it asked for,
-/// checked once every adapter has written its streams.
+/// Main10 HDR (`hdr*.h265`: black, 80, 1000 and 10000 nits), and the host's own range checks.
+/// Full range reads Y′ 0 and 255; studio 16 and 235. Each BGRA stream must signal what it asked
+/// for and each FP16 one must hold it, checked once every adapter has written its streams.
 #[test]
 #[ignore = "range probe: needs an AMD GPU with AMF, writes streams"]
 fn amf_bgra_output_range_probe_live() {
@@ -1691,16 +1691,21 @@ fn amf_bgra_output_range_probe_live() {
             }
         }
         let fp16 = fp16_bars(device, w, h);
-        let hdr = encode_bars(
-            device,
-            &[fp16],
-            Codec::H265,
-            PixelFormat::RgbaF16,
-            true,
-            true,
-            1,
-        );
-        write_stream(&dir, "hdr.h265", hdr);
+        for (name, full) in [("hdr.h265", true), ("hdr-studio.h265", false)] {
+            let texs = std::slice::from_ref(&fp16);
+            let format = PixelFormat::RgbaF16;
+            let hdr = encode_bars(device, texs, Codec::H265, format, true, full, 1);
+            write_stream(&dir, name, hdr);
+            let levels = crate::amf_range::measure_fp16(Some(*luid), full);
+            eprintln!("FP16 check a{n} {name}: {levels:?}");
+            let held = levels.as_ref().is_ok_and(|l| match full {
+                true => l.full_range(),
+                false => l.studio_range(),
+            });
+            if !held {
+                wrong.push(format!("a{n} {name}"));
+            }
+        }
         match crate::amf_range::measure(Some(*luid)) {
             Ok(l) => eprintln!(
                 "range check a{n}: black {} white {} -> full range {}",
@@ -1711,7 +1716,7 @@ fn amf_bgra_output_range_probe_live() {
             Err(e) => eprintln!("range check a{n}: {e:#}"),
         }
     }
-    assert!(wrong.is_empty(), "signals the other range: {wrong:?}");
+    assert!(wrong.is_empty(), "not the range asked for: {wrong:?}");
 }
 
 /// FP16 scRGB bars: black, 1.0 (80 nits), 12.5 (1000 nits) and 125.0 (10000 nits).

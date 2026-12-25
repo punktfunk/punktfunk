@@ -78,8 +78,12 @@ pub const AMF_SURFACE_RGBA_F16: i32 = 11;
 /// `InitDX11` version argument: header `AMF_DX11_1` is 111, not 11.
 pub const AMF_DX11_1: i32 = 111;
 
-/// `AllocBuffer` memory type for the CPU-filled HDR-metadata buffer.
+/// Host memory: what `AllocBuffer` gives a buffer the CPU fills, and what `Convert` moves a
+/// surface to before the CPU reads it.
 pub const AMF_MEMORY_HOST: i32 = 1;
+
+/// `AMF_PLANE_Y`: the luma plane of a planar surface.
+pub const AMF_PLANE_Y: i32 = 2;
 
 /// Payload of `*InHDRMetadata`. Units match HEVC ST.2086 /
 /// [`pf_frame::HdrMeta`]: chromaticities 1/50000, mastering luminance
@@ -111,6 +115,14 @@ pub const IID_AMF_BUFFER: AmfGuid = AmfGuid {
     data2: 0xb6f0,
     data3: 0x4321,
     data4: [0xb6, 0x91, 0xba, 0xa4, 0x74, 0x0f, 0x9f, 0xcb],
+};
+
+/// `IID_AMFSurface`: reaches a decoder output's planes.
+pub const IID_AMF_SURFACE: AmfGuid = AmfGuid {
+    data1: 0x3075_dbe3,
+    data2: 0x8718,
+    data3: 0x4cfa,
+    data4: [0x86, 0xfb, 0x21, 0x14, 0xc0, 0xa5, 0xa4, 0x51],
 };
 
 pub const AMF_VARIANT_BOOL: i32 = 1;
@@ -344,7 +356,7 @@ pub struct AmfDataVtbl {
     // AMFData
     pub get_memory_type: Slot,
     pub duplicate: Slot,
-    pub convert: Slot,
+    pub convert: unsafe extern "system" fn(*mut AmfData, i32) -> AmfResult,
     pub interop: Slot,
     pub get_data_type: Slot,
     pub is_reusable: Slot,
@@ -390,6 +402,40 @@ pub struct AmfBufferVtbl {
     pub get_native: unsafe extern "system" fn(*mut AmfBuffer) -> *mut c_void,
     pub add_observer_buffer: Slot,
     pub remove_observer_buffer: Slot,
+}
+
+/// Its table is the `AMFData` prefix first, so `convert` and `release` go through [`AmfData`].
+#[repr(C)]
+pub struct AmfSurface {
+    pub vtbl: *const AmfSurfaceVtbl,
+}
+/// The table up to `GetPlane`; the slots after it are never called.
+#[repr(C)]
+pub struct AmfSurfaceVtbl {
+    pub data: [Slot; 23],
+    pub get_format: unsafe extern "system" fn(*mut AmfSurface) -> i32,
+    pub get_planes_count: Slot,
+    pub get_plane_at: Slot,
+    /// The surface owns the plane: it is not AddRef'd and dies with the surface.
+    pub get_plane: unsafe extern "system" fn(*mut AmfSurface, i32) -> *mut AmfPlane,
+}
+
+#[repr(C)]
+pub struct AmfPlane {
+    pub vtbl: *const AmfPlaneVtbl,
+}
+/// The table up to `GetHPitch`; the slots after it are never called.
+#[repr(C)]
+pub struct AmfPlaneVtbl {
+    pub interface: [Slot; 3],
+    pub get_type: Slot,
+    pub get_native: unsafe extern "system" fn(*mut AmfPlane) -> *mut c_void,
+    pub get_pixel_size_in_bytes: unsafe extern "system" fn(*mut AmfPlane) -> i32,
+    pub get_offset_x: unsafe extern "system" fn(*mut AmfPlane) -> i32,
+    pub get_offset_y: unsafe extern "system" fn(*mut AmfPlane) -> i32,
+    pub get_width: unsafe extern "system" fn(*mut AmfPlane) -> i32,
+    pub get_height: unsafe extern "system" fn(*mut AmfPlane) -> i32,
+    pub get_h_pitch: unsafe extern "system" fn(*mut AmfPlane) -> i32,
 }
 
 // Hand-written C mirror: a POD size miss or a shifted vtable slot is silent UB
@@ -446,12 +492,23 @@ const _: () = assert!(core::mem::offset_of!(AmfDataVtbl, release) == slot(1));
 const _: () = assert!(core::mem::offset_of!(AmfDataVtbl, query_interface) == slot(2));
 const _: () = assert!(core::mem::offset_of!(AmfDataVtbl, set_property) == slot(3));
 const _: () = assert!(core::mem::offset_of!(AmfDataVtbl, get_property) == slot(4));
+const _: () = assert!(core::mem::offset_of!(AmfDataVtbl, convert) == slot(15));
 const _: () = assert!(core::mem::offset_of!(AmfDataVtbl, set_pts) == slot(19));
 
 const _: () = assert!(core::mem::size_of::<AmfBufferVtbl>() == slot(28));
 const _: () = assert!(core::mem::offset_of!(AmfBufferVtbl, release) == slot(1));
 const _: () = assert!(core::mem::offset_of!(AmfBufferVtbl, get_size) == slot(24));
 const _: () = assert!(core::mem::offset_of!(AmfBufferVtbl, get_native) == slot(25));
+
+const _: () = assert!(core::mem::offset_of!(AmfSurfaceVtbl, get_format) == slot(23));
+const _: () = assert!(core::mem::offset_of!(AmfSurfaceVtbl, get_plane) == slot(26));
+const _: () = assert!(core::mem::offset_of!(AmfPlaneVtbl, get_native) == slot(4));
+const _: () = assert!(core::mem::offset_of!(AmfPlaneVtbl, get_pixel_size_in_bytes) == slot(5));
+const _: () = assert!(core::mem::offset_of!(AmfPlaneVtbl, get_offset_x) == slot(6));
+const _: () = assert!(core::mem::offset_of!(AmfPlaneVtbl, get_offset_y) == slot(7));
+const _: () = assert!(core::mem::offset_of!(AmfPlaneVtbl, get_width) == slot(8));
+const _: () = assert!(core::mem::offset_of!(AmfPlaneVtbl, get_height) == slot(9));
+const _: () = assert!(core::mem::offset_of!(AmfPlaneVtbl, get_h_pitch) == slot(10));
 
 // `AMFBuffer`/`AMFSurface` are driven through `AmfData` via the shared prefix;
 // if the two mirrors disagree on a shared slot, that reinterpretation is wrong.
