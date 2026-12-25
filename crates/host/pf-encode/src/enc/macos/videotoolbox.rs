@@ -51,9 +51,11 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
     kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
     kVTCompressionPropertyKey_TransferFunction, kVTCompressionPropertyKey_YCbCrMatrix,
-    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
-    kVTProfileLevel_HEVC_Main10_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
-    kVTVideoEncoderList_CodecType, kVTVideoEncoderList_IsHardwareAccelerated,
+    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTInvalidSessionErr,
+    kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main10_AutoLevel,
+    kVTProfileLevel_HEVC_Main_AutoLevel, kVTSessionMalfunctionErr, kVTVideoEncoderList_CodecType,
+    kVTVideoEncoderList_IsHardwareAccelerated, kVTVideoEncoderMalfunctionErr,
+    kVTVideoEncoderNotAvailableNowErr,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, VTCompressionSession,
     VTCopyVideoEncoderList, VTEncodeInfoFlags, VTSessionSetProperty,
 };
@@ -227,6 +229,33 @@ struct Session {
     refcon: *const Shared,
 }
 
+/// The encoder service is busy or restarting, so a refused session says nothing about what the
+/// media engine can do. Rides on the error as its context.
+#[derive(Debug)]
+struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the encoder service is busy or restarting")
+    }
+}
+
+/// `what` ended with `status`, marked [`Unavailable`] when the status says so.
+fn os_error(what: impl std::fmt::Display, status: i32) -> anyhow::Error {
+    const BUSY: [i32; 4] = [
+        kVTVideoEncoderNotAvailableNowErr,
+        kVTVideoEncoderMalfunctionErr,
+        kVTSessionMalfunctionErr,
+        kVTInvalidSessionErr,
+    ];
+    let e = anyhow!("{what}: OSStatus {status}");
+    if BUSY.contains(&status) {
+        e.context(Unavailable)
+    } else {
+        e
+    }
+}
+
 impl Session {
     /// Create a hardware session for `cfg` whose outputs ring `wake`, and configure it; the
     /// profile, colour and rate must all take, or the open fails.
@@ -264,7 +293,7 @@ impl Session {
         let Some(vt) = NonNull::new(out).filter(|_| status == 0) else {
             // SAFETY: the create failed, so VideoToolbox holds no copy of the refcon.
             drop(unsafe { Arc::from_raw(refcon) });
-            bail!("VTCompressionSessionCreate: OSStatus {status}");
+            return Err(os_error("VTCompressionSessionCreate", status));
         };
         let session = Session {
             // SAFETY: a successful create hands over one retain.
@@ -335,15 +364,19 @@ impl Session {
         };
         for (key, value) in &props {
             let status = set(&self.vt, key, value);
-            ensure!(status == 0, "set {key}: OSStatus {status}");
+            if status != 0 {
+                return Err(os_error(format_args!("set {key}"), status));
+            }
         }
         ensure!(self.set_bitrate(cfg, cfg.bitrate_bps), "set the bitrate");
         // SAFETY: a configured live session.
         let status = unsafe { self.vt.prepare_to_encode_frames() };
-        ensure!(
-            status == 0,
-            "VTCompressionSessionPrepareToEncodeFrames: OSStatus {status}"
-        );
+        if status != 0 {
+            return Err(os_error(
+                "VTCompressionSessionPrepareToEncodeFrames",
+                status,
+            ));
+        }
         Ok(())
     }
 
@@ -991,8 +1024,8 @@ pub(crate) fn hardware_codecs() -> CodecSupport {
 }
 
 /// Whether VideoToolbox opens a hardware `codec` session at this depth and chroma, as an open
-/// would, at a small size.
-pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> bool {
+/// would, at a small size. `None` when the encoder service could not answer.
+pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> Option<bool> {
     let cfg = Config {
         codec,
         width: 1280,
@@ -1005,7 +1038,11 @@ pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> bool {
         full_range: false,
     };
     match Session::open(&cfg, &AuWake::default()) {
-        Ok(_) => true,
+        Ok(_) => Some(true),
+        Err(e) if e.is::<Unavailable>() => {
+            tracing::warn!(?codec, ten_bit, ?chroma, error = %format!("{e:#}"), "VideoToolbox profile not probed");
+            None
+        }
         Err(e) => {
             tracing::debug!(?codec, ten_bit, ?chroma, error = %format!("{e:#}"), "VideoToolbox refused a profile");
             false
