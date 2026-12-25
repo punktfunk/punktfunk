@@ -128,8 +128,9 @@ struct Process {
     shape: Shape,
     /// What `shape` was made for.
     made_for: Scene,
-    /// Each scene it drew in the last [`REMEMBERS`], and when it last did.
-    drawn: Vec<(Scene, Instant)>,
+    /// Each scene it drew in the last [`REMEMBERS`], with two instants: since when it draws the
+    /// scene, with no pause that long in between, and when it last did.
+    drawn: Vec<(Scene, Instant, Instant)>,
 }
 
 impl Shapes {
@@ -148,11 +149,14 @@ impl Shapes {
             drawn: Vec::new(),
         });
         let recent = |at: Instant| now.saturating_duration_since(at) < REMEMBERS;
-        process.drawn.retain(|&(s, at)| s != scene && recent(at));
-        process.drawn.push((scene, now));
+        process.drawn.retain(|&(_, _, last)| recent(last));
+        match process.drawn.iter_mut().find(|(s, ..)| *s == scene) {
+            Some((_, _, last)) => *last = now,
+            None => process.drawn.push((scene, now, now)),
+        }
         // The largest picture of each eye and axis, with the start of the widest.
         let mut largest = Scene::default();
-        for (s, _) in &process.drawn {
+        for (s, ..) in &process.drawn {
             for (e, [width, height]) in s.pixels.into_iter().enumerate() {
                 if width > largest.pixels[e][0] {
                     (largest.pixels[e][0], largest.starts[e]) = (width, s.starts[e]);
@@ -164,7 +168,8 @@ impl Shapes {
         let moved = |(new, old): (&f32, &f32)| (new - old).abs() > MOVES_BY * old;
         let made_for = process.made_for.pixels;
         let (new, old) = (largest.pixels.as_flattened(), made_for.as_flattened());
-        let settled = process.drawn.len() == 1 && scene != process.made_for;
+        let settled = matches!(process.drawn[..], [(_, since, _)] if !recent(since))
+            && scene != process.made_for;
         if settled || new.iter().zip(old).any(moved) {
             process.made_for = largest;
             let Scene { pixels, starts } = largest;
@@ -241,15 +246,37 @@ pub mod tests {
             shapes.of(v, 7, whole([width, 3390.0]), at)
         };
         assert_eq!(of(0.0, 3500.0), (first, true));
-        for s in 1..10 {
+        for s in 1..11 {
             assert_eq!(of(s as f32, 3561.0), (first, false), "after {s} s");
         }
-        assert_eq!(of(10.0, 3561.0), (own, true));
+        assert_eq!(of(11.0, 3561.0), (own, true));
         assert_eq!(of(40.0, 3561.0), (own, false));
         for s in 41..70 {
             let width = [3500.0, 3530.0, 3561.0][s % 3];
             assert_eq!(of(s as f32, width), (own, false), "{width} after {s} s");
         }
+    }
+
+    /// A size that a process comes back with after a pause waits its ten seconds like any other.
+    #[test]
+    fn a_size_after_a_pause_waits_ten_seconds() {
+        let start = Instant::now();
+        let v = view([1.0; 2]);
+        let [first, own] = [3500.0, 3499.0].map(|w| shape_of(v, whole([w, 3390.0])));
+        assert_ne!(first, own);
+        let mut shapes = Shapes::default();
+        let mut of = |s: f32, width: f32| {
+            let at = start + SECOND.mul_f32(s);
+            shapes.of(v, 7, whole([width, 3390.0]), at)
+        };
+        assert_eq!(of(0.0, 3500.0), (first, true));
+        for s in 1..6 {
+            assert_eq!(of(s as f32, 3500.0), (first, false), "after {s} s");
+        }
+        for s in 20..30 {
+            assert_eq!(of(s as f32, 3499.0), (first, false), "after {s} s");
+        }
+        assert_eq!(of(30.0, 3499.0), (own, true));
     }
 
     /// The dashboard's layer comes and goes in place of the game's, and neither process loses its
