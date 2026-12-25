@@ -804,7 +804,7 @@ pub struct MfEncoder {
     /// The NV12's range, as the capture video processor writes it ([`Self::set_full_range`]).
     full_range: bool,
     vbv_frames: f64,
-    /// Lazy from the first frame's device; rebuilt on a capturer-device change.
+    /// Built by [`Self::prepare`]; rebuilt on a capturer-device change.
     inner: Option<Inner>,
     bound_device: isize,
     force_kf: bool,
@@ -821,12 +821,12 @@ pub struct MfEncoder {
 // SAFETY: COM interfaces are not auto-`Send`. Every call on this encoder runs on the one thread
 // that owns it. `EventSink::Invoke` reaches the MFT from MF worker threads; the async MFT is
 // free-threaded for exactly that, and all state the two sides share sits behind `Shared::q`.
-// The immediate context the MFT also uses is multithread-protected in `ensure_inner`.
+// The immediate context the MFT also uses is multithread-protected in `MfEncoder::prepare`.
 unsafe impl Send for MfEncoder {}
 
 impl MfEncoder {
-    /// Open the MF backend. Fails when the adapter has no hardware MFT for `codec`, or
-    /// when capture is not 8-bit NV12.
+    /// Check the session against what the backend takes: 8-bit NV12, H.264 or HEVC. The MFT is
+    /// activated by [`Self::prepare`].
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         codec: Codec,
@@ -853,9 +853,6 @@ impl MfEncoder {
         }
         if chroma.is_444() {
             tracing::warn!("no Media Foundation MFT encodes 4:4:4 — encoding 4:2:0");
-        }
-        if enumerate(codec, adapter_luid)?.is_empty() {
-            bail!("no hardware Media Foundation encoder for {codec:?} on the selected adapter");
         }
         Ok(MfEncoder {
             codec,
@@ -894,8 +891,10 @@ impl MfEncoder {
     }
 
     /// Bring the MFT up on the capturer's device: unlock async, bind D3D, negotiate types,
-    /// apply the property block, start streaming.
-    fn ensure_inner(&mut self, device: &ID3D11Device) -> Result<()> {
+    /// apply the property block, start streaming. Called at the open, so that a refusal sends the
+    /// caller to its next backend, and by every submit, which rebuilds on another device or after
+    /// a reset that dropped the MFT.
+    pub fn prepare(&mut self, device: &ID3D11Device) -> Result<()> {
         let dev_raw = device.as_raw() as isize;
         if self.inner.is_some() && self.bound_device == dev_raw {
             return Ok(());
@@ -971,7 +970,7 @@ impl MfEncoder {
                     .context("IMFTransform::SetInputType")?;
                 // `process_output` always asks the MFT for its own sample. One that wants the
                 // caller to allocate would fail every ProcessOutput instead, so refuse here and
-                // let the driver's preference list move on to the next backend.
+                // let the caller's preference list move on to the next backend.
                 let out_info = mft
                     .GetOutputStreamInfo(0)
                     .context("IMFTransform::GetOutputStreamInfo")?;
@@ -1102,11 +1101,11 @@ impl MfEncoder {
              backend has no readback path)",
             captured.format
         );
-        self.ensure_inner(&frame.device)?;
+        self.prepare(&frame.device)?;
         let opening = self.inner.as_ref().is_none_or(|i| i.frames_submitted == 0);
         let forced = std::mem::take(&mut self.force_kf) || opening;
         let fps = self.fps.max(1);
-        let inner = self.inner.as_mut().expect("ensure_inner succeeded");
+        let inner = self.inner.as_mut().expect("prepare succeeded");
         // Back-pressure before input credit: the AU the callback takes here frees the ring slot.
         // Both share one budget, so neither can grow its own timeout.
         let q = &inner.shared.q;
