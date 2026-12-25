@@ -1096,8 +1096,84 @@ impl Default for BsPtr {
     }
 }
 
-/// Trusted-reference view of `slot_wire` for [`crate::rfi`]: resident slots only. `-1` is empty
-/// or distrusted (taint sweep); excluding it is exact because the loss start is non-negative.
+/// What the DPB slots hold and which of their pictures may answer a loss. A slot is untrusted
+/// while it is empty or holds a picture the client may lack: one from a lost frame on, one coded
+/// on a damaged chain, or part of an unfinished wave. A picture never regains trust; the next
+/// one coded into its slot may have it. Pure, so tests run the recovery rules without a device.
+struct RefSlots {
+    /// Wire index per slot, -1 while untrusted: the loss domain.
+    wire: Vec<i64>,
+    /// HEVC POC or AV1 order hint per slot, -1 while empty: the reference-delta domain.
+    poc: Vec<i32>,
+    /// The wire after the newest coded one.
+    next: i64,
+    /// Wire of the newest wave's first frame.
+    wave_start: i64,
+    /// The chain is damaged from this wire on, and so is each picture coded on it, until
+    /// [`Self::store`] or [`Self::confirm`] sees a whole one.
+    distrusted: Option<i64>,
+}
+
+impl RefSlots {
+    fn new() -> Self {
+        Self {
+            wire: vec![-1; DPB_SLOTS as usize],
+            poc: vec![-1; DPB_SLOTS as usize],
+            next: 0,
+            wave_start: 0,
+            distrusted: None,
+        }
+    }
+
+    /// File the picture submitted as frame `wire` in `slot`. A frame that leaves the chain (an
+    /// IDR, an anchor, a confirmed reference) is whole, and so is the close of a wave begun
+    /// since the distrust. Any other frame is worth what the chain before it is.
+    fn store(&mut self, plan: &FramePlan, slot: usize, wire: i64, poc: i32) {
+        if plan.refs == FrameRef::Idr {
+            self.wire.fill(-1);
+            self.poc.fill(-1);
+        }
+        if plan.wave.is_some_and(|w| w.index == 0) {
+            self.wave_start = wire;
+        }
+        let swept = plan.wave.is_some_and(Wave::closes)
+            && self.distrusted.is_some_and(|at| self.wave_start >= at);
+        if plan.refs != FrameRef::Chain || swept {
+            self.distrusted = None;
+        }
+        let whole = !plan.dirty && self.distrusted.is_none();
+        self.wire[slot] = if whole { wire } else { -1 };
+        self.poc[slot] = poc;
+        self.next = wire + 1;
+    }
+
+    /// Withdraw trust from the slots in `mask`.
+    fn taint(&mut self, mask: u32) {
+        for (s, w) in self.wire.iter_mut().enumerate() {
+            if mask & (1 << s) != 0 {
+                *w = -1;
+            }
+        }
+    }
+
+    /// The next frame predicts from damage that nothing in flight repairs.
+    fn distrust_chain(&mut self) {
+        self.distrusted = Some(self.next);
+    }
+
+    /// The client decoded a frame coded since the distrust clean, so the chain is whole again.
+    fn confirm(&mut self, acked: Option<crate::Acked>) {
+        if acked
+            .zip(self.distrusted)
+            .is_some_and(|(a, at)| a.last >= at)
+        {
+            self.distrusted = None;
+        }
+    }
+}
+
+/// The trusted `(slot, wire)` pairs of [`RefSlots::wire`], for [`crate::rfi`]. Leaving -1 out is
+/// exact because the loss start is non-negative.
 fn trusted_refs(slot_wire: &[i64]) -> Vec<(usize, i64)> {
     slot_wire
         .iter()
@@ -1280,8 +1356,7 @@ pub struct VulkanVideoEncoder {
     /// The DPB array image; its per-layer views are `dpb_views`, so `dpb.view` is null.
     dpb: VkImageAlloc,
     dpb_views: Vec<vk::ImageView>,
-    slot_wire: Vec<i64>, // wire index per slot (-1 = empty) — RFI/loss domain
-    slot_poc: Vec<i32>,  // HEVC POC per slot — reference-delta domain
+    slots: RefSlots,
     prev_slot: usize,
     /// The newest frame the client confirmed, while the host holds confirmed references.
     reference_floor: Option<crate::Acked>,
@@ -2124,12 +2199,11 @@ impl VulkanVideoEncoder {
             hdr_meta: None,
             dpb,
             dpb_views,
-            slot_wire: vec![-1; DPB_SLOTS as usize],
+            slots: RefSlots::new(),
             reference_floor: None,
             wave_heals: true,
             confirmed: None,
             kept: crate::rfi::Kept::default(),
-            slot_poc: vec![-1; DPB_SLOTS as usize],
             prev_slot: 0,
             csc_pipe,
             csc_layout,
@@ -2807,8 +2881,7 @@ impl VulkanVideoEncoder {
         self.pending_loss = None;
         self.wave = None;
         self.poc = 0;
-        self.slot_wire.iter_mut().for_each(|s| *s = -1);
-        self.slot_poc.iter_mut().for_each(|s| *s = -1);
+        self.slots = RefSlots::new();
         if let Some(unspent) = &mut self.rate_unspent {
             unspent.restart();
         }
@@ -2854,20 +2927,16 @@ impl Encoder for VulkanVideoEncoder {
         if first_frame < 0 || first_frame > last_frame {
             return false;
         }
-        // Distrust = blank `slot_wire` only. `slot_poc` must keep naming every physically
+        // Distrust = blank `slots.wire` only. `slots.poc` must keep naming every physically
         // resident DPB picture for `build_h265_rps_s0`, or a conforming decoder evicts them.
         // "Resident and older than this loss" is not "the client decoded it" — after an earlier
         // loss recovered at wire r, wires in [a, r-1] stay candidates until the ring rolls them.
         let plan = crate::rfi::plan_slot_recovery(
-            &trusted_refs(&self.slot_wire),
+            &trusted_refs(&self.slots.wire),
             first_frame,
             self.reference_floor.as_ref(),
         );
-        for (s, w) in self.slot_wire.iter_mut().enumerate() {
-            if plan.tainted & (1 << s) != 0 {
-                *w = -1;
-            }
-        }
+        self.slots.taint(plan.tainted);
         match plan.anchor {
             Some(_) => {
                 self.pending_loss = Some(first_frame);
@@ -2881,9 +2950,11 @@ impl Encoder for VulkanVideoEncoder {
                 true
             }
             None => {
-                // Decline without arming IDR: caller owns the coalesced keyframe fallback.
-                // Leave `pending_loss` armed — a stale arm re-resolves at frame-build; clearing
-                // it would ship an untagged plain P during the caller's RFI-echo window.
+                // Decline without arming IDR: the caller owns the coalesced keyframe fallback,
+                // and until it comes the chain predicts from the loss. Leave `pending_loss`
+                // armed: a stale arm re-resolves at frame-build, and clearing it would ship an
+                // untagged plain P during the caller's RFI-echo window.
+                self.slots.distrust_chain();
                 tracing::debug!(
                     first_frame,
                     last_frame,
@@ -2905,21 +2976,19 @@ impl Encoder for VulkanVideoEncoder {
 
     fn note_confirmed(&mut self, acked: Option<crate::Acked>) {
         self.confirmed = acked;
+        self.slots.confirm(acked);
     }
 
-    /// Withdraw anchor trust from every resident reference. Blank `slot_wire` only;
-    /// `slot_poc` must keep naming every physically-resident DPB picture ([`build_h265_rps_s0`]).
-    /// Leave `pending_loss` armed: a stale arm re-resolves at frame-build and forces IDR.
+    /// Withdraw anchor trust from every resident reference and from the chain that goes on
+    /// from them. Prediction and the RPS are unaffected. Leave `pending_loss` armed: a stale arm
+    /// re-resolves at frame-build, to a wave or the IDR.
     fn distrust_references(&mut self) {
-        let trusted = self.slot_wire.iter().filter(|&&w| w >= 0).count();
-        if trusted == 0 {
-            return;
-        }
-        self.slot_wire.iter_mut().for_each(|w| *w = -1);
+        self.slots.taint(u32::MAX);
+        self.slots.distrust_chain();
         tracing::debug!(
-            trusted,
+            from = self.slots.next,
             "vulkan-encode: client reported unrepaired damage — withdrawing RFI anchor trust from \
-             every resident reference (prediction and the RPS are unaffected)"
+             every resident reference and the chain after them"
         );
     }
 

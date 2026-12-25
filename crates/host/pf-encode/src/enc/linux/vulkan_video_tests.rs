@@ -1,8 +1,115 @@
 use super::{
-    build_h265_rps_s0, intra_refresh_caps, setup_slot, trusted_refs, PhaseStats,
+    build_h265_rps_s0, intra_refresh_caps, setup_slot, trusted_refs, PhaseStats, RefSlots,
     VulkanVideoEncoder, PHASE_IMPORT, PHASE_REPORT_EVERY, PHASE_SPIKE, PHASE_SPIKE_EVERY,
     PHASE_WAIT,
 };
+use crate::rfi::{plan_frame, Kept, MidWave, Pending, Recovery, RecoveryPolicy};
+
+const CHAIN: Pending = Pending {
+    idr: false,
+    anchor: false,
+    acked: false,
+    loss: false,
+};
+const IDR: Pending = Pending { idr: true, ..CHAIN };
+const LOSS: Pending = Pending {
+    loss: true,
+    ..CHAIN
+};
+
+/// The encoder's DPB bookkeeping without a device: [`Self::code`] plans and files one frame as
+/// `plan_coding` and `post_submit_bookkeeping` do, on a four-frame wave.
+struct Dpb {
+    slots: RefSlots,
+    kept: Kept,
+    recovery: Recovery,
+    prev: usize,
+}
+
+impl Dpb {
+    /// Frames `0..n`, the first an IDR.
+    fn coded(n: i64) -> Self {
+        let mut dpb = Dpb {
+            slots: RefSlots::new(),
+            kept: Kept::default(),
+            recovery: Recovery::default(),
+            prev: 0,
+        };
+        for wire in 0..n {
+            dpb.code(wire, if wire == 0 { IDR } else { CHAIN });
+        }
+        dpb
+    }
+
+    fn code(&mut self, wire: i64, pending: Pending) {
+        let policy = RecoveryPolicy {
+            cycle: Some(4),
+            mid_wave: MidWave::Restart,
+            abandons: true,
+        };
+        let plan = plan_frame(self.recovery, pending, &policy);
+        let slot = if pending.idr {
+            wire as usize % self.slots.wire.len()
+        } else {
+            setup_slot(wire as u64, self.prev, &self.slots.wire, &self.kept)
+        };
+        self.slots.store(&plan, slot, wire, wire as i32);
+        (self.recovery, self.prev) = (plan.next, slot);
+    }
+
+    /// The anchor a loss from `first` finds, by wire.
+    fn anchor(&self, first: i64) -> Option<i64> {
+        crate::rfi::pick_anchor(&trusted_refs(&self.slots.wire), first).map(|(_, w)| w)
+    }
+}
+
+/// A frame coded on a damaged chain is no anchor, however many came between. An IDR, a wave
+/// begun since the distrust or a later frame the client decoded clean ends the damage.
+#[test]
+fn distrust_holds_down_the_chain() {
+    let damaged = || {
+        let mut dpb = Dpb::coded(10);
+        dpb.slots.taint(u32::MAX);
+        dpb.slots.distrust_chain();
+        dpb.code(10, CHAIN);
+        dpb.code(11, CHAIN);
+        dpb
+    };
+    let confirmed = |last| Some(crate::Acked { last, mask: 0xffff });
+    assert_eq!(damaged().anchor(12), None, "both predict from the damage");
+
+    let mut dpb = damaged();
+    dpb.code(12, IDR);
+    assert_eq!(dpb.anchor(13), Some(12));
+
+    let mut dpb = damaged();
+    dpb.code(12, LOSS);
+    for wire in 13..15 {
+        dpb.code(wire, CHAIN);
+    }
+    assert_eq!(dpb.anchor(15), None, "the sweep is not done");
+    dpb.code(15, CHAIN);
+    assert_eq!(dpb.anchor(16), Some(15));
+
+    let mut dpb = damaged();
+    dpb.slots.confirm(confirmed(9));
+    dpb.code(12, CHAIN);
+    assert_eq!(dpb.anchor(13), None, "frame 9 predates the damage");
+    dpb.slots.confirm(confirmed(11));
+    dpb.code(13, CHAIN);
+    assert_eq!(dpb.anchor(14), Some(13));
+
+    // A wave that began before the distrust swept none of what came after.
+    let mut dpb = Dpb::coded(10);
+    dpb.code(10, LOSS);
+    dpb.code(11, CHAIN);
+    dpb.slots.taint(u32::MAX);
+    dpb.slots.distrust_chain();
+    for wire in 12..15 {
+        dpb.code(wire, CHAIN);
+    }
+    assert_eq!(dpb.anchor(15), None);
+}
 
 /// Frame 300 is lost at 120 fps; confirmations trail by 12 frames and the report lands 20
 /// frames later, when the 8-slot ring holds only frames after the loss. The kept pin is still

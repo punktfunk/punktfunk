@@ -6,7 +6,7 @@
 //! Policy only. Callers feed **currently-trusted** `(slot, wire)` pairs and apply
 //! the returned taints through their own persistent marker. How a force is applied
 //! and how distrust is stored (`LtrMirror` sets its `tainted` flag, Vulkan blanks
-//! `slot_wire` to `-1`, VAAPI calls the session's `distrust`) stays in the backend; the
+//! `RefSlots::wire` to `-1`, VAAPI calls the session's `distrust`) stays in the backend; the
 //! caller-side filter is what makes those schemes equivalent under one pure function.
 //!
 //! Decline is also the backend's: `LtrMirror` and VAAPI drop a queued force;

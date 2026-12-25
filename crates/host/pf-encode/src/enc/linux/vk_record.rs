@@ -98,7 +98,7 @@ impl VulkanVideoEncoder {
         let floor = self.reference_floor;
         let refs = match (armed, floor) {
             (None, None) => Vec::new(),
-            _ => trusted_refs(&self.slot_wire),
+            _ => trusted_refs(&self.slots.wire),
         };
         let anchor = armed.and_then(|lf| crate::rfi::pick_recovery(&refs, lf, floor.as_ref()));
         let confirmed = floor
@@ -136,7 +136,7 @@ impl VulkanVideoEncoder {
         let setup_idx = if is_idr {
             (self.enc_count % DPB_SLOTS as u64) as usize
         } else {
-            setup_slot(self.enc_count, ref_slot, &self.slot_wire, &self.kept)
+            setup_slot(self.enc_count, ref_slot, &self.slots.wire, &self.kept)
         };
         CodingPlan {
             frame: plan,
@@ -968,20 +968,14 @@ impl VulkanVideoEncoder {
         self.frames[slot].pts_ns = pts_ns;
         self.frames[slot].keyframe = is_idr;
         self.frames[slot].recovery_anchor = matches!(plan.refs, FrameRef::Anchor | FrameRef::Acked);
-        // The wave's start and close are the client's two marks. Every wave picture but the
-        // close is part dirty, so it never becomes an RFI anchor: `slot_wire` stays -1.
+        // The wave's start and close are the client's two marks.
         self.frames[slot].recovery_point = plan.mark.point();
         self.frames[slot].recovery_close = plan.mark.close();
-        if is_idr {
-            self.slot_wire.iter_mut().for_each(|s| *s = -1);
-            self.slot_poc.iter_mut().for_each(|s| *s = -1);
-        }
-        self.slot_wire[setup_idx] = if plan.dirty { -1 } else { wire };
-        self.slot_poc[setup_idx] = poc;
-        let slot_wire = &self.slot_wire;
+        self.slots.store(&plan, setup_idx, wire, poc);
+        let held = &self.slots.wire;
         self.kept
-            .step(wire, !plan.dirty, self.confirmed.as_ref(), |w| {
-                slot_wire.contains(&w)
+            .step(wire, held[setup_idx] >= 0, self.confirmed.as_ref(), |w| {
+                held.contains(&w)
             });
         if let Some(w) = plan.wave.filter(|w| w.closes()) {
             tracing::debug!(
@@ -1293,7 +1287,7 @@ impl VulkanVideoEncoder {
     ) -> Result<()> {
         use ash::vk::native as h;
         let (ext2d, src_extent) = self.coding_extents();
-        let ref_poc = if is_idr { 0 } else { self.slot_poc[ref_slot] };
+        let ref_poc = if is_idr { 0 } else { self.slots.poc[ref_slot] };
 
         let mut pic_flags: h::StdVideoEncodeH265PictureInfoFlags = std::mem::zeroed();
         pic_flags.set_is_reference(1);
@@ -1309,7 +1303,7 @@ impl VulkanVideoEncoder {
             h::StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_P
         };
         std_pic.PicOrderCntVal = poc;
-        let (num_neg, deltas, used) = build_h265_rps_s0(&self.slot_poc, setup_idx, ref_poc, poc);
+        let (num_neg, deltas, used) = build_h265_rps_s0(&self.slots.poc, setup_idx, ref_poc, poc);
         // `ref_slot` is always resident and never the setup slot; a miss means DPB desynced.
         debug_assert!(is_idr || used != 0, "reference POC missing from the RPS");
         let mut rps: h::StdVideoH265ShortTermRefPicSet = std::mem::zeroed();
@@ -1488,7 +1482,7 @@ impl VulkanVideoEncoder {
 
         // Order hints of the 8 physical DPB slots; 0 where empty.
         let mut ref_order_hint = [0u8; 8];
-        for (i, &poc) in self.slot_poc.iter().enumerate().take(8) {
+        for (i, &poc) in self.slots.poc.iter().enumerate().take(8) {
             ref_order_hint[i] = poc.max(0) as u8;
         }
 
@@ -1588,12 +1582,12 @@ impl VulkanVideoEncoder {
             .coded_extent(src_extent)
             .image_view_binding(self.dpb_views[ref_slot]);
         let mut ref_ref_std: av1::StdVideoEncodeAV1ReferenceInfo = std::mem::zeroed();
-        ref_ref_std.frame_type = if self.slot_poc[ref_slot] == 0 {
+        ref_ref_std.frame_type = if self.slots.poc[ref_slot] == 0 {
             h::StdVideoAV1FrameType_STD_VIDEO_AV1_FRAME_TYPE_KEY
         } else {
             h::StdVideoAV1FrameType_STD_VIDEO_AV1_FRAME_TYPE_INTER
         };
-        ref_ref_std.OrderHint = self.slot_poc[ref_slot].max(0) as u8;
+        ref_ref_std.OrderHint = self.slots.poc[ref_slot].max(0) as u8;
         let ref_dpb = av1::VideoEncodeAV1DpbSlotInfoKHR {
             s_type: av1::stype(av1::ST_DPB_SLOT_INFO),
             p_next: std::ptr::null(),
