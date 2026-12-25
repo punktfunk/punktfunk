@@ -18,7 +18,7 @@ use crate::env_knobs::Knobs;
 use anyhow::{bail, ensure, Context, Result};
 use openh264::encoder::{
     BitRate, Complexity, Encoder as Oh264, EncoderConfig, FrameRate, FrameType, IntraFramePeriod,
-    Profile, RateControlMode, SpsPpsStrategy, UsageType, VuiConfig,
+    Profile, QpRange, RateControlMode, SpsPpsStrategy, UsageType, VuiConfig,
 };
 use openh264::formats::YUVSlices;
 use openh264::OpenH264API;
@@ -88,6 +88,9 @@ impl OpenH264Encoder {
             .max_frame_rate(FrameRate::from_hz(fps.max(1) as f32))
             .rate_control_mode(RateControlMode::Bitrate)
             .bitrate(BitRate::from_bps(bps))
+            // The library's whole range. A minimum of 0 makes its screen mode use 26..=35
+            // instead: too coarse a floor for a high target, too fine a ceiling for a low one.
+            .qp(QpRange::new(12, 51))
             .skip_frames(false)
             .intra_frame_period(IntraFramePeriod::from_num_frames(intra_period_frames(
                 fps,
@@ -526,6 +529,56 @@ mod tests {
                 "AU {i}"
             );
         }
+    }
+
+    /// What the encoder spends per second at `fps` when aimed at `bps`: a still picture with a
+    /// grainy window over 60 % of it, new grain each frame. The window is too small for a scene
+    /// change, and the first half second settles the opening IDR.
+    fn measured_bps(fps: u32, bps: u64) -> u64 {
+        let (w, h) = (640u32, 360u32);
+        let mut enc =
+            OpenH264Encoder::open(PixelFormat::Bgrx, w, h, fps, bps, true, &Knobs::from_env())
+                .expect("open openh264");
+        let mut grain = 0x5bd1_e995u32;
+        let (settle, frames) = (30, 90);
+        let mut bytes = 0;
+        for i in 0..frames {
+            let mut px = vec![0x60u8; (w * h * 4) as usize];
+            let window = (w * h * 4 * 6 / 10) as usize;
+            for p in px[..window].chunks_exact_mut(4) {
+                grain ^= grain << 13;
+                grain ^= grain >> 17;
+                grain ^= grain << 5;
+                p.fill(0x60 + (grain & 63) as u8);
+            }
+            let frame = CapturedFrame {
+                provenance: Default::default(),
+                width: w,
+                height: h,
+                pts_ns: i * 1_000_000_000 / u64::from(fps),
+                format: PixelFormat::Bgrx,
+                payload: FramePayload::Cpu(px),
+                cursor: None,
+            };
+            enc.submit(&frame).expect("submit");
+            let au = enc.poll().expect("poll").expect("an AU");
+            if i >= settle {
+                assert!(!au.keyframe, "AU {i} is an IDR");
+                bytes += au.data.len() as u64;
+            }
+        }
+        bytes * 8 * u64::from(fps) / (frames - settle)
+    }
+
+    /// Grain costs far more than a low target at the quantizer screen mode stops at by itself.
+    #[test]
+    fn a_low_target_is_held_on_grain() {
+        let target = 500_000;
+        let spent = measured_bps(60, target);
+        assert!(
+            (target / 2..target * 3 / 2).contains(&spent),
+            "{spent} bit/s for a target of {target}"
+        );
     }
 
     /// Portrait 2160×3840 is legal; `w <= 3840 && h <= 2160` would reject it.
