@@ -91,14 +91,13 @@ struct StreamCommands: Commands {
             }
             .keyboardShortcut(chord("c"))
             .disabled(session?.isStreaming != true || session?.clipboardAvailable != true)
-            #if os(macOS)
-            // The quick-action ring (design/touch-client-overlay.md §2). A Mac has no two-finger
-            // twist, so this menu item and its ⌃⌥⇧O — the desktop clients' own chord for the ring
-            // — are how it opens; a pad opens it with Select+A. InputCapture's monitor catches the
-            // combo first and toggles the same ring.
+            // The quick-action ring (design/touch-client-overlay.md §2). With no touch screen this
+            // item and its ⌃⌥⇧O open it; InputCapture catches the chord first and toggles the
+            // same ring.
             Button(L10n.appleMenuQuickActions) { session?.toggleQuickActions() }
             .keyboardShortcut(chord("o"))
             .disabled(session?.isStreaming != true)
+            #if os(macOS)
             // Toggle the window's fullscreen. ⌃⌘F is the macOS-standard fullscreen combo; here it's
             // explicit so it's discoverable. A captured stream view swallows keys, so with Capture
             // system shortcuts off InputCapture's monitor posts the same notification; with it on,
