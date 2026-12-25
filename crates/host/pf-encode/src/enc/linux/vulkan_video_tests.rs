@@ -375,6 +375,47 @@ fn h265_rps_retains_all_residents() {
     assert_eq!(used, 1 << 1, "POC 6 is the 2nd-newest → S0 index 1");
 }
 
+/// The tile counts at the format's limits, and the counts AV1 5.9.15 derives as the least for
+/// every size a session may take: a header coded in fewer cannot be parsed.
+#[test]
+fn av1_tiles_stay_within_the_format() {
+    let layout = |width, height, sb128| {
+        super::record::av1_tile_layout(ash::vk::Extent2D { width, height }, sb128)
+    };
+    for (w, h, want) in [
+        (1920, 1080, (1, 1)),
+        (3840, 2160, (1, 1)),
+        (4096, 2304, (1, 1)),
+        (4096, 2320, (1, 2)),
+        (4160, 1440, (2, 1)),
+        (5120, 1440, (2, 1)),
+        (7680, 2160, (2, 1)),
+        (7680, 4320, (2, 2)),
+        (8192, 8192, (2, 4)),
+    ] {
+        for sb128 in [false, true] {
+            assert_eq!(layout(w, h, sb128), want, "{w}x{h} sb128={sb128}");
+        }
+    }
+    let log2 = |unit: u32, n: u32| (0..).find(|k| unit << k >= n).unwrap();
+    for sb128 in [false, true] {
+        let sb = if sb128 { 128 } else { 64 };
+        for w in (64u32..=8192).step_by(64) {
+            for h in (64u32..=8192).step_by(16) {
+                let (sb_cols, sb_rows) = (w.div_ceil(sb), h.div_ceil(sb));
+                let (cols, rows) = layout(w, h, sb128);
+                let (cols, rows) = (log2(1, cols.into()), log2(1, rows.into()));
+                let min_cols = log2(4096 / sb, sb_cols);
+                let min_tiles = min_cols.max(log2(4096 * 2304 / (sb * sb), sb_cols * sb_rows));
+                assert!(
+                    cols >= min_cols && cols + rows >= min_tiles,
+                    "{w}x{h} sb128={sb128}"
+                );
+            }
+        }
+    }
+}
+
 /// BGRX frame of the shared moving texture at `frame` frames of motion
 /// (`pf_encode_core::smoke_pattern`): the encoder must reach for rows above to predict it.
 fn cpu_frame_scroll(w: u32, h: u32, pts_ns: u64, frame: u32) -> CapturedFrame {

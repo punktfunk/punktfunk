@@ -58,6 +58,25 @@ struct EncodeSource {
     compute: bool,
 }
 
+/// The fewest uniform AV1 tile `(columns, rows)` that keep each tile of `frame` within the
+/// format's 4096 pixels of width and 4096×2304 pixels of area (AV1 5.9.15). A decoder works the
+/// least counts out from the frame size, so it misreads a picture coded in fewer tiles.
+pub(super) fn av1_tile_layout(frame: vk::Extent2D, sb128: bool) -> (u8, u8) {
+    let sb: u32 = if sb128 { 128 } else { 64 };
+    let (cols, rows) = (frame.width.div_ceil(sb), frame.height.div_ceil(sb));
+    // Uniform spacing cuts `n` superblocks into tiles of `n / 2^log2`, rounded up.
+    let tile = |n: u32, log2: u32| n.div_ceil(1 << log2);
+    let (mut c, mut r) = (0, 0);
+    while tile(cols, c) * sb > 4096 {
+        c += 1;
+    }
+    while tile(cols, c) * tile(rows, r) * sb * sb > 4096 * 2304 {
+        r += 1;
+    }
+    let count = |n: u32, log2: u32| n.div_ceil(tile(n, log2)) as u8;
+    (count(cols, c), count(rows, r))
+}
+
 impl VulkanVideoEncoder {
     /// Record `frame` into ring `slot` and submit it without waiting; `read_slot` reads the AU
     /// once the slot's fence signals. `slot` must be free (its last AU already read).
@@ -1462,8 +1481,9 @@ impl VulkanVideoEncoder {
         tile_flags.set_uniform_tile_spacing_flag(1);
         let mut tile_info: h::StdVideoAV1TileInfo = std::mem::zeroed();
         tile_info.flags = tile_flags;
-        tile_info.TileCols = 1;
-        tile_info.TileRows = 1;
+        (tile_info.TileCols, tile_info.TileRows) = self.av1_tiles;
+        // Four bytes hold any tile's size. Coded only with more than one tile.
+        tile_info.tile_size_bytes_minus_1 = 3;
 
         let mut quant: h::StdVideoAV1Quantization = std::mem::zeroed();
         quant.base_q_idx = AV1_BASE_Q_IDX;

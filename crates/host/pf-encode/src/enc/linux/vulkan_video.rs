@@ -1443,6 +1443,8 @@ pub struct VulkanVideoEncoder {
     h265_slices: Vec<u32>,
     /// The AV1 frame size the bitstream states ([`av1_coded_frame`]). Unused for HEVC.
     av1_frame: vk::Extent2D,
+    /// AV1 tile columns and rows ([`record::av1_tile_layout`]). Unused for HEVC.
+    av1_tiles: (u8, u8),
     poc: i32,          // HEVC POC; reused as AV1 order_hint
     enc_count: u64,    // DPB ring cursor
     auto_wire: i64,    // fallback when submit() (not submit_indexed) is used
@@ -2238,6 +2240,7 @@ impl VulkanVideoEncoder {
             height: h,
             h265_slices,
             av1_frame,
+            av1_tiles: record::av1_tile_layout(av1_frame, av1_superblock128),
             poc: 0,
             enc_count: 0,
             auto_wire: 0,
