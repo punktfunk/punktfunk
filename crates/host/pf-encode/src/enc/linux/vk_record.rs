@@ -1093,8 +1093,9 @@ impl VulkanVideoEncoder {
                 vk::AccessFlags2::VIDEO_ENCODE_READ_KHR,
                 vk::ImageLayout::VIDEO_ENCODE_SRC_KHR,
             ),
+            // `csc_sem` covers the copy; the stage puts this transition after its wait.
             SrcAcquire::CpuUpload => src_base
-                .src_stage_mask(vk::PipelineStageFlags2::NONE)
+                .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
                 .src_access_mask(vk::AccessFlags2::NONE)
                 .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL),
         };
