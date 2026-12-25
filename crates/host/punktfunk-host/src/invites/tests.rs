@@ -5,7 +5,7 @@ use super::server::{run, REGISTER_EVERY};
 use super::*;
 use pf_invite::relay::{Config, Relay};
 use pf_invite::Message;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 
 pub(super) const GRANT: Grant = Grant {
@@ -219,6 +219,10 @@ fn an_unanswered_packet_is_sent_again_after_a_growing_wait() {
     assert_eq!(backoff(u32::MAX, every), every);
 }
 
+/// The address of the router in front of a host ([`FakeServer::put_behind_a_router`]): one for
+/// documentation, which no device dials.
+const ROUTER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
 /// An invite server on a loopback socket, with a clock the test can move on.
 pub(crate) struct FakeServer {
     pub(crate) addr: SocketAddr,
@@ -227,6 +231,10 @@ pub(crate) struct FakeServer {
     skew: Mutex<Duration>,
     /// The kinds of packet that arrived, in order.
     pub(super) got: Mutex<Vec<&'static str>>,
+    /// Where each packet in `got` came from.
+    from: Mutex<Vec<SocketAddr>>,
+    /// The host the server sees at [`ROUTER`].
+    behind: Mutex<Option<SocketAddr>>,
     /// Every packet it sent, in order.
     sent: Mutex<Vec<Vec<u8>>>,
 }
@@ -244,6 +252,8 @@ impl FakeServer {
             start: std::time::Instant::now(),
             skew: Mutex::default(),
             got: Mutex::default(),
+            from: Mutex::default(),
+            behind: Mutex::default(),
             sent: Mutex::default(),
         });
         let this = server.clone();
@@ -251,6 +261,7 @@ impl FakeServer {
             let mut buf = [0; 2048];
             while let Ok((len, from)) = socket.recv_from(&mut buf) {
                 this.got.lock().unwrap().push(kind(&buf[..len]));
+                this.from.lock().unwrap().push(from);
                 if !answers {
                     continue;
                 }
@@ -265,10 +276,33 @@ impl FakeServer {
 
     fn handle(&self, from: SocketAddr, datagram: &[u8]) -> Vec<(SocketAddr, Vec<u8>)> {
         let now = self.start.elapsed() + *self.skew.lock().unwrap();
+        let behind = *self.behind.lock().unwrap();
+        let outside = |host: SocketAddr| SocketAddr::new(ROUTER, host.port());
+        let seen = behind.filter(|host| *host == from).map_or(from, outside);
         let mut out = Vec::new();
         let mut relay = self.relay.lock().unwrap();
-        relay.handle(now, from, datagram, &mut out);
+        relay.handle(now, seen, datagram, &mut out);
+        if let Some(host) = behind {
+            let to_host = out.iter_mut().filter(|(to, _)| *to == outside(host));
+            to_host.for_each(|(to, _)| *to = host);
+        }
         out
+    }
+
+    /// Shows the server `host` at the address of a router of its own. A device on this machine
+    /// then shares no router with it, so the two meet at the address the server saw the device
+    /// at, and not at an address of the machine's network.
+    pub(crate) fn put_behind_a_router(&self, host: SocketAddr) {
+        *self.behind.lock().unwrap() = Some(host);
+    }
+
+    /// The kinds of packet that came from this machine's socket on `port`, in order.
+    pub(crate) fn got_from(&self, port: u16) -> Vec<&'static str> {
+        let (got, from) = (self.got.lock().unwrap(), self.from.lock().unwrap());
+        let all = got.iter().zip(from.iter());
+        all.filter(|(_, from)| from.port() == port)
+            .map(|(kind, _)| *kind)
+            .collect()
     }
 
     /// What it passed on to the devices of the invite with `keys`, in order.

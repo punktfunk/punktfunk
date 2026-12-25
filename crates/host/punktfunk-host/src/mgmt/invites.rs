@@ -429,6 +429,19 @@ pub(crate) async fn open_invite_path(
     open_path(pf_paths::seat::role().is_seat_host(), invites, &req).await
 }
 
+#[cfg(test)]
+impl Invites {
+    /// What a seat's host with these invites answers to the posted `body`, for tests outside the
+    /// management API: the JSON of its `200`, `None` for any other answer.
+    pub(crate) async fn answer_path(&self, body: &[u8]) -> Option<serde_json::Value> {
+        let req: OpenInvitePath = serde_json::from_slice(body).expect("a body the route reads");
+        let answer = open_path(true, self, &req).await;
+        let ok = answer.status() == StatusCode::OK;
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+        ok.then(|| serde_json::from_slice(&body.unwrap()).unwrap())
+    }
+}
+
 /// [`open_invite_path`] on a host that is a seat's host or not.
 pub(crate) async fn open_path(
     seat_host: bool,

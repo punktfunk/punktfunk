@@ -2505,6 +2505,38 @@ fn spawn_logged_host(
     })
 }
 
+/// What the threads of a [`spawn_logged_host`] log, as text.
+#[derive(Clone, Default)]
+struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Lines {
+    /// The logger that writes here what is at `level` or above.
+    fn logger(&self, level: tracing::Level) -> tracing::Dispatch {
+        let writer = self.clone();
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_max_level(level)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
 /// Paired-store temp path; the shared-`np` hosts persist through it.
 fn access_store_path(tag: &str) -> std::path::PathBuf {
     crate::test_support::scratch().join(format!("pf-access-{tag}.json"))
@@ -4555,26 +4587,8 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
     use punktfunk_core::quic::v2::features::FeatureSet;
     use punktfunk_core::quic::v2::registry::{FEATURE_PROFILES, FEATURE_PROFILE_UNLOCK};
 
-    #[derive(Clone, Default)]
-    struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let lines = Lines::default();
-    let writer = lines.clone();
-    let logs = tracing::Dispatch::new(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
+    let logs = lines.logger(tracing::Level::TRACE);
     let secret = "Pf-n0t-H1s-pa55word";
     let store = access_store_path("person-logs");
     let _ = std::fs::remove_file(&store);
@@ -4603,7 +4617,7 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
     host.join().unwrap().unwrap();
     let _ = std::fs::remove_file(&store);
 
-    let said = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    let said = lines.text();
     assert!(
         said.contains("profile unlock answered"),
         "the log was captured: {said}"
