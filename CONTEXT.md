@@ -244,6 +244,11 @@ other stream carries one. It carries the
 frame's render pose and the time it was predicted for, whether gaze is wanted, and a check that
 tells it from other bytes. The client takes it off before decoding.
 
+**Shape**: two numbers of a VR frame, one for x and one for y, that say how strongly its picture is
+**squeezed**: drawn larger in the middle and smaller towards the rim, about as the headset's lens
+spreads it over the panel. 0 is the flat picture, 1 the lens's own law. The client undoes the shape
+for each panel pixel.
+
 **Gaze wanted**: one bit of the frame trailer, with which the host asks for the player's gaze. A
 client sends gaze only while the newest trailer has the bit set and came within the last second, and
 the player agrees to share it. A host that never sets the bit gets none.

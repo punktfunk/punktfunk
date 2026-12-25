@@ -22,14 +22,16 @@ struct VrView: Equatable {
 }
 
 /// A converted frame as one refresh draws it. `toFrame` turns the eye's axes now into the eye's
-/// axes the frame was drawn for; `weight` is how much of the frame covers the waiting room.
+/// axes the frame was drawn for; `weight` is how much of the frame covers the waiting room; `shape`
+/// is how the frame is squeezed (`VrShape`).
 struct VrFrameDraw {
     let texture: MTLTexture
     let toFrame: simd_float3x3
     let weight: Float
+    var shape = VrShape.flat
 }
 
-/// The lens shader's `Eye`, field for field: 224 bytes.
+/// The lens shader's `Eye`, field for field: 256 bytes.
 struct VrEyeUniform {
     var head: simd_float3x3
     var toFrame: simd_float3x3
@@ -39,6 +41,8 @@ struct VrEyeUniform {
     var frame: SIMD4<Float>
     var room: SIMD4<Float>
     var card: SIMD4<Float>
+    var shape: SIMD2<Float>
+    var window: SIMD4<Float>
 }
 
 final class VrRenderer {
@@ -225,7 +229,7 @@ final class VrRenderer {
         guard let encoder = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.setRenderPipelineState(screen?.picture.pipeline ?? pipeline)
         if let screen { encoder.setFragmentTexture(screen.picture.texture, index: 2) }
-        let texture = frame?.texture ?? noFrame
+        let texture = frame?.texture ?? noFrame, shape = frame?.shape ?? VrShape.flat
         encoder.setFragmentTexture(texture, index: 0)
         encoder.setFragmentTexture(card.map { self.texture(ofCard: $0.number) } ?? noFrame, index: 1)
         let head = simd_float3x3(view.orientation)
@@ -239,7 +243,8 @@ final class VrRenderer {
                 toCard: toCard ?? matrix_identity_float3x3, tangents: eye.tangents,
                 origin: SIMD4(origin, frame?.weight ?? 0),
                 frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, white),
-                card: SIMD4(over ? 0 : shown, over ? shown : 0, 0, 0))
+                card: SIMD4(over ? 0 : shown, over ? shown : 0, 0, 0),
+                shape: shape, window: VrShape.window(eye.tangents, shape))
             encoder.setVertexBuffer(eye.vertices, offset: 0, index: 0)
             encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 1)
             encoder.setFragmentBytes(&u, length: MemoryLayout<VrEyeUniform>.stride, index: 0)
@@ -372,6 +377,8 @@ final class VrRenderer {
         float4 frame;      // the eye's left edge and width in the frame texture, half a texel
         float4 room;       // the floor point the room is centred on; w: the code of SDR white
         float4 card;       // the card's weight; x: under the frame, y: over it
+        float2 shape;      // the frame's (`VrShape`)
+        float4 window;     // the eye's picture on the curve (`VrShape.window`)
     };
 
     // Whether this pass draws the room screen.
@@ -419,18 +426,23 @@ final class VrRenderer {
         return mix(floor, sky, 1.0 - exp(-t * 0.08));
     }
 
+    // `VrShape.squeeze`.
+    static float2 squeeze(float2 x, float2 k) { return x / sqrt(1.0 + k * k * x * x); }
+
     // The frame's edge fades into the room over this share of the eye's width, about 20 panel
-    // pixels: a hard edge flickers as the head turns.
+    // pixels: a hard edge flickers as the head turns. Taken in tangents, whatever the frame's shape.
     constant float EDGE = 0.01;
 
     // The frame along eye ray `d`, with its cover in alpha: 0 where the frame does not reach.
     static float4 framed(float3 d, texture2d<float> tex, constant Eye &e) {
         float3 f = e.toFrame * d;
         if (e.origin.w <= 0.0 || f.z > -1e-4) return 0.0;
-        float2 uv = (float2(f.x, -f.y) / -f.z - e.tangents.xz) / (e.tangents.yw - e.tangents.xz);
-        float2 inside = min(uv, 1.0 - uv);
+        float2 tangent = float2(f.x, -f.y) / -f.z;
+        float2 at = (tangent - e.tangents.xz) / (e.tangents.yw - e.tangents.xz);
+        float2 inside = min(at, 1.0 - at);
         float cover = smoothstep(0.0, EDGE, min(inside.x, inside.y));
         if (cover <= 0.0) return 0.0;
+        float2 uv = (squeeze(tangent, e.shape) - e.window.xy) / e.window.zw;
         // Clamped half a texel inside the eye, so the other eye never bleeds in at the seam.
         float x = clamp(e.frame.x + uv.x * e.frame.y, e.frame.x + e.frame.z, e.frame.x + e.frame.y - e.frame.z);
         constexpr sampler s(filter::linear, address::clamp_to_edge);
@@ -464,8 +476,9 @@ final class VrRenderer {
 
     // One colour channel at a point of the lens's picture; outside the picture the panel is
     // dark. `convert` has scaled the frame to SDR white's code; the room and the card are scaled
-    // to it here.
-    static float channel(float2 uv, int c, texture2d<float> tex, texture2d<float> card, constant Eye &e,
+    // to it here. Inlined by force: tests compare this shader's pixels with those of shaders built from
+    // edited source, and where Metal makes it a call, pixels round differently.
+    [[gnu::always_inline]] static float channel(float2 uv, int c, texture2d<float> tex, texture2d<float> card, constant Eye &e,
                          texture2d<float> screen, constant RoomScreen &r) {
         float4 s = 0.0;
         if (SCREEN) s = onScreen(uv, screen, e, r);
