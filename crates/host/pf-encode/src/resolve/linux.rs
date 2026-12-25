@@ -34,6 +34,12 @@ pub(crate) struct Probes {
     pub(crate) vulkan: [Probed<VulkanFacts>; 2],
     /// `PUNKTFUNK_VULKAN_RGB_DIRECT` leaves the EFC in use.
     pub(crate) rgb_direct: OnceLock<bool>,
+    /// Whether the node's Vulkan device has what PyroWave's open requires, kept once a device
+    /// answered.
+    pub(crate) pyrowave: Probed<bool>,
+    /// Set when no device answered the `pyrowave` probe, so the miss warns once.
+    #[cfg(feature = "pyrowave")]
+    pub(crate) pyrowave_missed: OnceLock<()>,
 }
 
 /// The direct SDK's answers. Codecs fail open (all-`false` is unanswered); 4:4:4 and 10-bit
@@ -58,10 +64,13 @@ pub(crate) struct VulkanFacts {
 }
 
 /// [`Resolved::wire_caps`] on Linux: the narrowed probe `/serverinfo` advertises too, so the
-/// two cannot drift. PyroWave ORs onto the H.26x set whenever a GPU backend could open its
-/// Vulkan device; `resolve_codec` ignores the bit unless the client prefers it.
+/// two cannot drift. PyroWave ORs onto the H.26x set where a GPU backend's Vulkan device has what
+/// its open requires; `resolve_codec` ignores the bit unless the client prefers it.
 pub(crate) fn wire_caps(r: &Resolved) -> u8 {
-    let pyro = if r.inputs.features.pyrowave && r.backend() != LinuxBackend::Software {
+    let pyro = if r.inputs.features.pyrowave
+        && r.backend() != LinuxBackend::Software
+        && r.opens_pyrowave()
+    {
         punktfunk_core::quic::CODEC_PYROWAVE
     } else {
         0
@@ -761,6 +770,49 @@ impl Resolved {
             && self.vaapi_codec_support().is_none()
     }
 
+    /// Whether the session GPU's Vulkan device has what PyroWave's open requires. `false` while
+    /// no device answers; it is asked again after [`RETRY_AFTER`]. A box with no GPU has no node
+    /// to ask, and keeps the superset as the H.26x probes do.
+    fn opens_pyrowave(&self) -> bool {
+        self.inputs.node.as_os_str().is_empty()
+            || self
+                .probes
+                .pyrowave
+                .ask(|| self.probe_pyrowave())
+                .unwrap_or(false)
+    }
+
+    /// [`pyrowave::probe`] on this GPU, with its verdict logged. `None` when no device answered.
+    #[cfg(feature = "pyrowave")]
+    fn probe_pyrowave(&self) -> Option<bool> {
+        match pyrowave::probe(&self.inputs.node) {
+            Ok(missing) => {
+                tracing::info!(
+                    offered = missing.is_empty(),
+                    ?missing,
+                    "PyroWave device probed"
+                );
+                Some(missing.is_empty())
+            }
+            Err(e) => {
+                self.probes.pyrowave_missed.get_or_init(|| {
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        retry_after_secs = RETRY_AFTER.as_secs(),
+                        "no Vulkan device answered for PyroWave: not offering it, asking again later"
+                    )
+                });
+                None
+            }
+        }
+    }
+
+    /// No PyroWave in this build, so no device to ask.
+    #[cfg(not(feature = "pyrowave"))]
+    fn probe_pyrowave(&self) -> Option<bool> {
+        None
+    }
+
     /// The codec set a Linux host may advertise: the resolved backend's probe,
     /// narrowed to what that backend can open.
     fn advertised_codecs(&self) -> CodecSupport {
@@ -1418,6 +1470,31 @@ mod tests {
         assert!(!r.can_encode_444(Codec::H265));
         assert!(!r.can_encode_10bit(Codec::H265) && !r.can_encode_10bit(Codec::Av1));
         assert!(r.zero_copy_is_vaapi() && !r.hdr_cuda_ok() && !r.nvenc_raw_dmabuf_ok());
+    }
+
+    /// PyroWave is offered where the GPU's Vulkan device has what the open requires. A device
+    /// that lacks some of it, or none that answers, leaves the H.26x set alone.
+    #[test]
+    fn pyrowave_is_offered_only_where_its_device_opens() {
+        let caps = |answer: Option<bool>| {
+            let r = Resolved::new(ResolveInputs {
+                node: "/dev/dri/renderD128".into(),
+                ..inputs("vaapi", FULL)
+            });
+            r.probes.vaapi.fill(ALL);
+            match answer {
+                Some(opens) => r.probes.pyrowave.fill(opens),
+                None => r.probes.pyrowave.miss(),
+            }
+            r.wire_caps()
+        };
+        let h26x = punktfunk_core::quic::CODEC_H264
+            | punktfunk_core::quic::CODEC_HEVC
+            | punktfunk_core::quic::CODEC_AV1;
+        let with_pyrowave = h26x | punktfunk_core::quic::CODEC_PYROWAVE;
+        assert_eq!(caps(Some(true)), with_pyrowave);
+        assert_eq!(caps(Some(false)), h26x);
+        assert_eq!(caps(None), h26x);
     }
 
     /// A `software` pin is H.264 on the CPU, and never offers PyroWave. No answer comes from the

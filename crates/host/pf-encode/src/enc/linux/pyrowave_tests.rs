@@ -809,6 +809,26 @@ fn pyrowave_dump_bench_capture() {
     std::fs::write(format!("{out}.idx"), idx).expect("write index");
 }
 
+/// The offer's probe finds nothing missing on a device an open runs on.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn the_probe_offers_a_device_that_opens() {
+    let node = crate::vk_util::box_node();
+    assert_eq!(probe(&node).expect("a device answers"), [""; 0]);
+    PyroWaveEncoder::open(
+        &node,
+        256,
+        256,
+        60,
+        40_000_000,
+        crate::ChromaFormat::Yuv420,
+        8,
+        false,
+        &Knobs::from_env(),
+    )
+    .expect("open");
+}
+
 /// The open plan spells its extension names itself; a typo enables an extension no driver has.
 #[test]
 fn the_open_plan_spells_extensions_as_ash_does() {
