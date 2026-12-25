@@ -754,6 +754,33 @@ mod tests {
         }
     }
 
+    /// The profile-tier-level's 44 zero bits and a metadata luminance of 1 or 0 are the long
+    /// runs of zeros these units hold. None may read as a start code to a demuxer.
+    #[test]
+    fn no_unit_holds_a_start_code() {
+        for ten_bit in [false, true] {
+            let p = params(ten_bit);
+            let mut units = vec![p.vps(), p.sps(), p.pps()];
+            for (min, max_nits) in [(1, 1600), (1, 4000), (0, 1000)] {
+                units.push(p.hdr_sei(&HdrStatic {
+                    display_primaries: [[8500, 39850], [6550, 2300], [35400, 14600]],
+                    white_point: [15635, 16450],
+                    max_display_mastering_luminance: max_nits * 10_000,
+                    min_display_mastering_luminance: min,
+                    max_cll: 0,
+                    max_fall: 0,
+                }));
+            }
+            for unit in units {
+                assert_eq!(unit[..4], [0, 0, 0, 1]);
+                assert!(
+                    !unit[4..].windows(3).any(|w| w[..2] == [0, 0] && w[2] <= 2),
+                    "{unit:02x?}"
+                );
+            }
+        }
+    }
+
     /// Two SEI messages in one NAL, 24 and 4 bytes of payload. The luminance
     /// fields hold zero bytes, so emulation prevention is exercised and undone.
     #[test]
