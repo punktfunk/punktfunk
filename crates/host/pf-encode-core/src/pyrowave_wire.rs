@@ -139,6 +139,8 @@ impl WireBudget {
 /// pyrowave's rate control.
 pub struct FrameBudget {
     pub fps: u32,
+    /// The rate asked for, before the floor.
+    bitrate_bps: u64,
     /// Bytes per frame the link allows.
     pub bytes: usize,
     /// Windowing inflation → rate-budget deflation, so the pin holds on the wire.
@@ -151,6 +153,7 @@ impl FrameBudget {
     pub fn new(bitrate_bps: u64, fps: u32) -> FrameBudget {
         FrameBudget {
             fps,
+            bitrate_bps,
             bytes: Self::bytes_for(bitrate_bps, fps),
             wire: WireBudget::new(),
         }
@@ -162,12 +165,20 @@ impl FrameBudget {
 
     /// Retarget in place: free, since every frame is intra and nothing waits on the old rate.
     pub fn retarget(&mut self, bitrate_bps: u64) {
+        self.bitrate_bps = bitrate_bps;
         self.bytes = Self::bytes_for(bitrate_bps, self.fps);
         tracing::debug!(
             mbps = bitrate_bps / 1_000_000,
             budget_kib = self.bytes / 1024,
             "pyrowave: per-frame rate budget retargeted in place"
         );
+    }
+
+    /// The rate the encoder runs at, for `Encoder::applied_bitrate_bps`: the rate asked for, or
+    /// what a 64 KiB frame costs at this frame rate when that is more.
+    pub fn applied_bitrate_bps(&self) -> u64 {
+        let floor = 8 * Self::FLOOR as u64 * u64::from(self.fps.max(1));
+        self.bitrate_bps.max(floor)
     }
 
     /// The target for pyrowave's rate control: [`Self::bytes`], deflated by the measured
@@ -1110,6 +1121,19 @@ mod tests {
         );
         b.retarget(0);
         assert_eq!(b.rate_control(true), 64 * 1024);
+    }
+
+    /// The rate reported is the rate asked for, and the floor's own where the floor is higher.
+    #[test]
+    fn frame_budget_reports_the_rate_the_floor_produces() {
+        // 720p60 at 0.5 bits a pixel asks 27.6 Mbit/s; 64 KiB a frame is 31.5.
+        let mut b = FrameBudget::new(27_648_000, 60);
+        assert_eq!(b.applied_bitrate_bps(), 31_457_280);
+        assert_eq!(b.applied_bitrate_bps(), b.bytes as u64 * 8 * 60);
+        b.retarget(400_000_001);
+        assert_eq!(b.applied_bitrate_bps(), 400_000_001);
+        b.retarget(0);
+        assert_eq!(b.applied_bitrate_bps(), 31_457_280);
     }
 
     /// A boundary below the 64 B floor is ignored, never a switch back to dense.
