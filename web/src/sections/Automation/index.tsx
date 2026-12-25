@@ -143,6 +143,14 @@ const Automation: FC = () => {
 	const commit = async (password?: string) => {
 		await save.mutateAsync({ hooks: list, password });
 		toast.success(m.automation_saved());
+		// The host writes out the defaults a new hook left off, so its list becomes the edited
+		// one: compared with the list as typed, it would read as unsaved.
+		const saved = (await query.refetch()).data?.hooks;
+		if (!saved) return;
+		saved.forEach((h, i) => {
+			if (list[i]) rowIds.set(h, rowKey(list[i]));
+		});
+		setHooks(saved);
 	};
 	// The person saves at once; a failure keeps the list as edited and says why.
 	const saveOwn = async () => {
