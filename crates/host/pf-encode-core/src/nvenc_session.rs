@@ -2030,9 +2030,9 @@ impl NvSession {
         }
     }
 
-    /// Retarget the live session in place: no reset, no IDR, same init params but the rate.
-    /// Clamps to the cached codec-level ceiling first, so an overshoot does not bounce into a
-    /// rebuild. `false` = the caller rebuilds, which owns the clamp search.
+    /// Retarget the live session in place, within the known codec-level ceiling. A raise the driver
+    /// refuses ends at the highest rate it takes ([`Self::settle_below`]); `bitrate_bps` is what
+    /// runs. `false` = any other failure: the rate is unchanged and the caller may rebuild.
     pub fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
         if !self.inited {
             // No live session yet: the lazy open runs at the new rate.
@@ -2043,15 +2043,30 @@ impl NvSession {
             Some(ceiling) => bps.min(ceiling),
             None => bps,
         };
-        // SAFETY: `inited` ⟹ the live session, on the encode thread between submit and poll.
-        let mut cfg = match unsafe { self.build_config(self.encoder, bps) } {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"),
-                    "NVENC reconfigure: config re-author failed — falling back to a rebuild");
-                return false;
+        let refusal = match self.try_rate(bps) {
+            Ok(()) => {
+                self.bitrate_bps = bps;
+                return true;
             }
+            Err(e) => e,
         };
+        let raise = bps > self.bitrate_bps && nvenc_status::is_param_rejection(&refusal);
+        if raise && self.settle_below(bps) {
+            return true;
+        }
+        tracing::warn!(
+            error = %format!("{refusal:#}"),
+            mbps = bps / 1_000_000,
+            "NVENC refused the in-place rate"
+        );
+        false
+    }
+
+    /// One in-place retarget to `bps`: no reset, no IDR, same init params but the rate.
+    fn try_rate(&self, bps: u64) -> Result<()> {
+        ensure_open(self.encoder)?;
+        // SAFETY: the live session (checked), on the encode thread between submit and poll.
+        let mut cfg = unsafe { self.build_config(self.encoder, bps) }?;
         let mut params = nv::NV_ENC_RECONFIGURE_PARAMS {
             version: nv::NV_ENC_RECONFIGURE_PARAMS_VER,
             // The session's recorded state, never a fresh env read: an env re-read could flip
@@ -2074,17 +2089,38 @@ impl NvSession {
         params.set_forceIDR(0);
         // SAFETY: the live session (above); `params` and the `cfg` it points at outlive this
         // sync call. A submit-side call: the retrieve thread only locks bitstreams.
-        match unsafe { (self.api.reconfigure_encoder)(self.encoder, &mut params) }.nv_ok() {
-            Ok(()) => {
-                self.bitrate_bps = bps;
-                true
-            }
-            Err(e) => {
-                tracing::warn!(status = ?e, mbps = bps / 1_000_000,
-                    "nvEncReconfigureEncoder rejected — falling back to a rebuild");
-                false
+        unsafe { (self.api.reconfigure_encoder)(self.encoder, &mut params) }
+            .nv_ok()
+            .map_err(|e| nvenc_status::call_err("reconfigure_encoder", e))
+    }
+
+    /// The driver refused `refused`, above the running rate: search between the two in place and
+    /// run at the highest rate it takes, to within 20 Mbps. That rate is the codec-level ceiling
+    /// later asks and opens clamp to. `false` = the search found nothing out: the running rate is
+    /// refused as well, or a failure that is not about the rate came first.
+    fn settle_below(&mut self, refused: u64) -> bool {
+        const TOL_BPS: u64 = 20_000_000;
+        let from = self.bitrate_bps;
+        let mut hi = refused;
+        while hi > self.bitrate_bps + TOL_BPS {
+            let mid = self.bitrate_bps + (hi - self.bitrate_bps) / 2;
+            match self.try_rate(mid) {
+                Ok(()) => self.bitrate_bps = mid,
+                Err(e) if nvenc_status::is_param_rejection(&e) => hi = mid,
+                // Unproven: keep what the search reached, and no ceiling.
+                Err(_) => return self.bitrate_bps > from,
             }
         }
+        if self.bitrate_bps == from && self.try_rate(from).is_err() {
+            return false;
+        }
+        store_ceiling(self.ceiling_key(self.split_mode), self.bitrate_bps);
+        tracing::warn!(
+            asked_mbps = refused / 1_000_000,
+            applied_mbps = self.bitrate_bps / 1_000_000,
+            "NVENC takes no higher rate for this codec and mode — running at the most it accepts"
+        );
+        true
     }
 
     /// Wait for every encode in flight, oldest first: NVENC reads an input until the lock on its
@@ -3079,6 +3115,51 @@ mod recovery_tests {
         }
         LACKS.set(None);
     }
+
+    /// An open session at 500 Mbps on a driver that takes at most `most`. `gpu` keys its ceiling.
+    fn session_at_500(gpu: u64, most: u64) -> NvSession {
+        let mut s = stub_session(Codec::H265, 128);
+        (s.gpu, s.inited, s.bitrate_bps) = (gpu, true, 500_000_000);
+        RATES.set((most, 0));
+        s
+    }
+
+    /// A raise past the codec's ceiling ends at the most the driver takes, in place, and the next
+    /// ask clamps there without a search.
+    #[test]
+    fn a_refused_raise_settles_at_the_ceiling() {
+        let mut s = session_at_500(0xCE_01, 789_000_000);
+        assert!(s.reconfigure_bitrate(1_500_000_000));
+        let settled = s.bitrate_bps;
+        assert!((769_000_000..=789_000_000).contains(&settled), "{settled}");
+        RATES.set((789_000_000, 0));
+        assert!(s.reconfigure_bitrate(1_500_000_000));
+        assert_eq!((s.bitrate_bps, RATES.get().1), (settled, 1), "no search");
+        assert!(s.reconfigure_bitrate(300_000_000));
+        assert_eq!(s.bitrate_bps, 300_000_000, "a ceiling, not a pin");
+
+        // Already at the most it takes: that is the ceiling too.
+        let mut s = session_at_500(0xCE_02, 500_000_000);
+        assert!(s.reconfigure_bitrate(510_000_000));
+        assert_eq!(s.bitrate_bps, 500_000_000);
+        assert_eq!(
+            cached_ceiling(&s.ceiling_key(s.split_mode)),
+            Some(500_000_000)
+        );
+    }
+
+    /// A driver that refuses the running rate as well refused something else: no ceiling, and the
+    /// caller hears the refusal. So does a refused cut.
+    #[test]
+    fn a_refusal_that_is_not_about_the_rate_caches_no_ceiling() {
+        for ask in [900_000_000, 400_000_000] {
+            let mut s = session_at_500(0xCE_03, 0);
+            assert!(!s.reconfigure_bitrate(ask));
+            assert_eq!(s.bitrate_bps, 500_000_000);
+            assert_eq!(cached_ceiling(&s.ceiling_key(s.split_mode)), None);
+        }
+    }
+
     /// Two encodes in flight, `status` in every doNotWait lock and `event` for each slot's
     /// completion event: what the drain says after 30 ms at most, and the slots it waited on.
     fn drain(status: u32, event: bool) -> (bool, Vec<usize>) {
