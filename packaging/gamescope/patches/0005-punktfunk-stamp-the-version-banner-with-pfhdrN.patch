@@ -22,14 +22,14 @@ The number is a monotonic patch-set revision, so one probe answers all of them:
 NOT for upstream: drop this once the functional patches land there and plain
 version floors answer the same questions.
 ---
- src/meson.build | 60 ++++++++++++++++++++++++++++++++++++++++++++++++-
- 1 file changed, 59 insertions(+), 1 deletion(-)
+ src/meson.build | 61 ++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 60 insertions(+), 1 deletion(-)
 
 diff --git a/src/meson.build b/src/meson.build
-index 00c74536..63b62af2 100644
+index 00c74536..fe445b4a 100644
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -196,7 +196,65 @@ compiler_version = cc.version()
+@@ -196,7 +196,66 @@ compiler_version = cc.version()
  
  vcs_tag_cmd = ['git', 'describe', '--always', '--tags', '--dirty=+']
  vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
@@ -92,7 +92,8 @@ index 00c74536..63b62af2 100644
 +#   +pfhdr52 — …and a no-op ConfigureRequest is answered with the window's size on the server
 +#   +pfhdr53 — …and on NVIDIA the GPU queues ask for high priority, not realtime
 +#   +pfhdr54 — …and mangoapp's redraws no longer add frames to the capture
-+version_tag = vcs_tag + '+pfhdr54' + ' (' + compiler_name + ' ' + compiler_version + ')'
++#   +pfhdr55 — …and a picture larger than the capture is filtered down, not sampled once per pixel
++version_tag = vcs_tag + '+pfhdr55' + ' (' + compiler_name + ' ' + compiler_version + ')'
  
  gamescope_version_conf = configuration_data()
  gamescope_version_conf.set('VCS_TAG', version_tag)
