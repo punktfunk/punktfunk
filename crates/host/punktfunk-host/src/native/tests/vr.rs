@@ -18,8 +18,8 @@ use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
 use punktfunk_core::quic::v2::registry::{FEATURE_VR, FEATURE_VR_OFFER, FEATURE_VR_RETIRED};
 use punktfunk_core::quic::v2::vr::{
-    BodyPose, Controller, DynamicRange, Hand, HandOutput, Head, Moment, State, Tracking, VrAnswer,
-    VrHeadset,
+    BodyPose, Controller, DynamicRange, Eye, Eyes, Hand, HandOutput, Head, Moment, State, Tracking,
+    VrAnswer, VrHeadset,
 };
 use std::time::{Duration, Instant};
 
@@ -337,13 +337,19 @@ fn leaves(client: NativeClient) {
 
 /// Send one state: `head`, and both controllers when `hands`.
 fn show(client: &NativeClient, head: BodyPose, hands: bool) {
+    let state = state(client, head, hands);
+    client.send_vr_state(&state).expect("a state leaves");
+}
+
+/// A state of now: `head`, and both controllers when `hands`.
+fn state(client: &NativeClient, head: BodyPose, hands: bool) -> State {
     let now = punktfunk_core::quic::wall_clock_ns() as i64;
     let now = (now + client.clock_offset_now_ns()) as u64;
     let controller = Controller {
         reported_ns: now,
         ..Default::default()
     };
-    let state = State {
+    State {
         moment: Some(Moment {
             pose_ns: now,
             photon_latency_us: 0,
@@ -354,8 +360,7 @@ fn show(client: &NativeClient, head: BodyPose, hands: bool) {
         }),
         controllers: [hands.then_some(controller); 2],
         ..Default::default()
-    };
-    client.send_vr_state(&state).expect("a state leaves");
+    }
 }
 
 /// What a controller plays once `done` holds for it, within [`HANG`], while the client shows both
@@ -1103,6 +1108,91 @@ fn a_pulse_needs_no_video_frame() {
     assert!(client.next_frame(HANG).is_err(), "a driver drew nothing");
     drop(client);
     host.join().unwrap().unwrap();
+}
+
+/// The player's gaze reaches the driver while a VR game draws, with a time on the host's clock.
+/// The game's frames ask the client for it. Once the game is gone the client keeps the gaze back,
+/// and the next state takes the last one out of the plane.
+#[test]
+fn gaze_crosses_from_client_to_driver_and_wanted_comes_back() {
+    let test = "gaze_crosses_from_client_to_driver_and_wanted_comes_back";
+    if child(test, true).is_some() {
+        return;
+    }
+    use pf_vr::proto::{monotonic_ns, pose::eye_valid, pose::present};
+    let served = host(20043, 1);
+    let (opts, _) = game(false);
+    let (vr_pid, stop) = (opts.vr_pid.clone(), opts.stop.clone());
+    let (plane, eyes) = (opts.present.clone(), opts.eyes.clone());
+    let driver = drive(opts);
+    let tracks_gaze = VrHeadset {
+        gaze: true,
+        ..headset()
+    };
+    let client = dial(20043, Some(tracks_gaze));
+    let asks = |want: bool| {
+        let deadline = Instant::now() + HANG;
+        while Instant::now() < deadline {
+            let frame = client.next_frame(Duration::from_millis(100));
+            let trailer = frame.ok().and_then(|f| client.render_pose(f.frame_index));
+            if trailer.is_some_and(|t| t.gaze_wanted == want) {
+                return;
+            }
+        }
+        panic!("no frame whose trailer says wanted: {want}");
+    };
+    let right = [0.6, 0.0, -0.8];
+    let look = || {
+        let state = state(&client, BodyPose::default(), false);
+        let eye = Eye {
+            gaze: Some(right),
+            openness: Some(0.5),
+        };
+        let gaze = Eyes {
+            eyes: [eye; 2],
+            measured_ns: state.moment.expect("its moment").pose_ns,
+        };
+        let gaze = Some(gaze);
+        client
+            .send_vr_state(&State { gaze, ..state })
+            .expect("a state leaves");
+        plane.load(Ordering::Relaxed)
+    };
+    let stays_out = || {
+        assert!(wait_for(|| look() == present::HEAD), "the head alone");
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(10));
+            assert_eq!(look(), present::HEAD, "a gaze nobody asked for");
+        }
+    };
+    asks(false);
+    stays_out();
+
+    vr_pid.store(883_031, Ordering::SeqCst);
+    asks(true);
+    let near = |ns: u64| ns.abs_diff(monotonic_ns()) < 500_000_000;
+    assert!(
+        wait_for(
+            || look() == present::HEAD | present::EYES && near(eyes.lock().unwrap().measured_ns)
+        ),
+        "no gaze of now in the plane"
+    );
+    let seen = *eyes.lock().unwrap();
+    assert!(seen
+        .eyes
+        .iter()
+        .all(|e| e.gaze == right && e.openness == 0.5));
+    let gazes = eye_valid::LEFT_GAZE | eye_valid::RIGHT_GAZE;
+    let openness = eye_valid::LEFT_OPENNESS | eye_valid::RIGHT_OPENNESS;
+    assert_eq!(seen.valid, gazes | openness);
+
+    vr_pid.store(0, Ordering::SeqCst);
+    asks(false);
+    stays_out();
+    leaves(client);
+    stop.store(true, Ordering::SeqCst);
+    driver.join().expect("the driver");
+    served.join().expect("the host").expect("it served");
 }
 
 /// Withdrawing the live gamepad grant silences the controllers, releases them in the plane and

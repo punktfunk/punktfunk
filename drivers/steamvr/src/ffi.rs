@@ -48,6 +48,8 @@ pub enum Component {
     Stick = 2,
     /// A vibration motor: SteamVR drives it.
     Haptic = 3,
+    /// Where the player looks: [`gaze_updated`].
+    Gaze = 4,
 }
 
 /// OpenVR's `SwapTextureSetDesc_t`. `format` is a `VkFormat` on Linux.
@@ -107,6 +109,14 @@ unsafe extern "C" {
     fn pf_shim_component(container: u64, path: *const c_char, kind: u32) -> u64;
     safe fn pf_shim_button(component: u64, on: bool, offset_s: f64);
     safe fn pf_shim_scalar(component: u64, value: f32, offset_s: f64);
+    safe fn pf_shim_gaze(
+        component: u64,
+        active: bool,
+        x: f32,
+        y: f32,
+        z: f32,
+        offset_s: f64,
+    ) -> i32;
     pub safe fn pf_shim_vsync();
     pub safe fn pf_shim_quit(id: u32);
     fn pf_shim_device(id: u32, serial: *mut c_char, len: u32) -> i32;
@@ -215,8 +225,16 @@ pub fn input_updated(component: u64, kind: Component, value: f32, offset_s: f64)
     match kind {
         Component::Button => pf_shim_button(component, value != 0.0, offset_s),
         Component::Scalar | Component::Stick => pf_shim_scalar(component, value, offset_s),
-        Component::Haptic => {}
+        Component::Haptic | Component::Gaze => {}
     }
+}
+
+/// Where the player looks, for eye tracking `component`: a point in head space, and its reading's
+/// time in seconds from now, 0 or negative. `None` says that it is not known. Returns vrserver's
+/// `EVRInputError`, 0 when it took the update.
+pub fn gaze_updated(component: u64, gaze: Option<([f32; 3], f64)>) -> i32 {
+    let ([x, y, z], offset_s) = gaze.unwrap_or_default();
+    pf_shim_gaze(component, gaze.is_some(), x, y, z, offset_s)
 }
 
 pub fn pose_updated(id: u32, pose: &PfPose) {
@@ -389,8 +407,10 @@ mod tests {
     use super::*;
     use crate::controller::tests::both;
     use crate::controller::Hands;
-    use crate::driver::prop;
+    use crate::driver::{prop, EyeTracking};
+    use crate::pose::tests::looking;
     use crate::present::Times;
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -407,7 +427,33 @@ mod tests {
         events: &'static [u32],
         /// The table's entries that `RunFrame` called for them.
         heard: Vec<&'static str>,
+        /// The container and the path of each eye tracking component, refused ones too.
+        eyes: Vec<(u64, String)>,
+        /// Each update of such a component: its handle, the data and the offset.
+        gazes: Vec<(u64, EyeData, f64)>,
     }
+
+    thread_local! {
+        /// The driver's lines in vrserver's log, from this thread's test alone.
+        static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// OpenVR's `VREyeTrackingData_t`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct EyeData {
+        /// Active, valid, tracked.
+        flags: [bool; 3],
+        origin: [f32; 3],
+        target: [f32; 3],
+    }
+
+    /// The container whose eye tracking component vrserver refuses, and the one whose component
+    /// it creates and takes no update of. A component's handle is its container's number plus
+    /// [`HANDLE`].
+    const REFUSED: u64 = 70;
+    const NO_UPDATES: u64 = 75;
+    const HANDLE: u64 = 500;
 
     static SEEN: Mutex<Seen> = Mutex::new(Seen {
         refuses: true,
@@ -416,6 +462,8 @@ mod tests {
         props: BTreeMap::new(),
         events: &[],
         heard: Vec::new(),
+        eyes: Vec::new(),
+        gazes: Vec::new(),
     });
 
     /// No panic, since vrserver's functions call it: one that unwinds out of them ends the process.
@@ -424,8 +472,9 @@ mod tests {
     }
 
     static HANDS: LazyLock<Hands> = LazyLock::new(|| Hands::new(None, false));
-    /// The interfaces the fake has: the host, the properties, and one that does nothing.
-    static FAKES: LazyLock<[usize; 3]> = LazyLock::new(|| {
+    /// The interfaces the fake has: the host, the properties, the inputs, the log, and one that
+    /// does nothing.
+    static FAKES: LazyLock<[usize; 5]> = LazyLock::new(|| {
         [
             object(&[
                 (0, device_added as *const c_void),
@@ -436,8 +485,35 @@ mod tests {
                 (1, write_props as *const c_void),
                 (3, container_of as *const c_void),
             ]),
+            object(&[
+                (9, create_eyes as *const c_void),
+                (10, update_eyes as *const c_void),
+            ]),
+            object(&[(0, logged as *const c_void)]),
             object(&[]),
         ]
+    });
+
+    /// The shim's provider after its `Init` with the fake. The shim has one driver context and one
+    /// table of calls, so every test shares this one.
+    static PROVIDER: LazyLock<usize> = LazyLock::new(|| {
+        let calls: &'static Calls = Box::leak(Box::new(Calls {
+            init,
+            activate_controller: activated,
+            wrong_adapter: heard_adapter,
+            haptic: heard_haptic,
+            dashboard: heard_dashboard,
+            ..CALLS
+        }));
+        let name = c"IServerTrackedDeviceProvider_004".as_ptr();
+        let context = object(&[(0, interface as *const c_void)]);
+        // SAFETY: the name is a string, a null code is allowed, and the table lives on.
+        let provider = unsafe { pf_shim_factory(name, std::ptr::null_mut(), calls) }
+            .cast::<*const extern "C" fn(*const c_void, usize) -> i32>();
+        assert!(!provider.is_null());
+        // SAFETY: the provider's first virtual function is `Init`, which takes the context.
+        assert_eq!(unsafe { (**provider)(provider.cast(), context) }, 0);
+        provider as usize
     });
 
     /// A C++ object whose virtual functions are `methods`, by their place in the class; any other
@@ -460,10 +536,12 @@ mod tests {
     unsafe extern "C" fn interface(_: usize, name: *const c_char, _: *mut c_int) -> usize {
         // SAFETY: the caller's contract.
         let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
-        let [host, props, other] = *FAKES;
+        let [host, props, input, log, other] = *FAKES;
         match &*name {
             "IVRServerDriverHost_006" => host,
             "IVRProperties_001" => props,
+            "IVRDriverInput_004" => input,
+            "IVRDriverLog_001" => log,
             _ => other,
         }
     }
@@ -544,6 +622,67 @@ mod tests {
         0
     }
 
+    /// `CreateEyeTrackingComponent`.
+    ///
+    /// # Safety
+    /// `path` is a NUL-terminated string and `handle` points to a writable handle.
+    unsafe extern "C" fn create_eyes(
+        _: usize,
+        container: u64,
+        path: *const c_char,
+        handle: *mut u64,
+    ) -> i32 {
+        // SAFETY: the caller's contract.
+        let path = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+        seen().eyes.push((container, path.into_owned()));
+        if container == REFUSED {
+            return 19;
+        }
+        // SAFETY: the caller's contract.
+        unsafe { handle.write(container + HANDLE) };
+        0
+    }
+
+    /// `UpdateEyeTrackingComponent`.
+    ///
+    /// # Safety
+    /// `data` points to a whole record.
+    unsafe extern "C" fn update_eyes(_: usize, handle: u64, data: *const EyeData, s: f64) -> i32 {
+        // SAFETY: the caller's contract.
+        let data = unsafe { *data };
+        seen().gazes.push((handle, data, s));
+        if handle == NO_UPDATES + HANDLE {
+            4
+        } else {
+            0
+        }
+    }
+
+    /// `IVRDriverLog::Log`.
+    ///
+    /// # Safety
+    /// `line` is a NUL-terminated string.
+    unsafe extern "C" fn logged(_: usize, line: *const c_char) {
+        // SAFETY: the caller's contract.
+        let line = unsafe { CStr::from_ptr(line) }.to_string_lossy();
+        LINES.with_borrow_mut(|lines| lines.push(line.into_owned()));
+    }
+
+    /// The updates vrserver got for the component with this handle.
+    fn told(handle: u64) -> Vec<(EyeData, f64)> {
+        let seen = seen();
+        let own = seen.gazes.iter().filter(|(h, ..)| *h == handle);
+        own.map(|(_, data, offset_s)| (*data, *offset_s)).collect()
+    }
+
+    /// The headset whose properties are `container`, activated in the fake.
+    fn eyes_of(container: u64) -> EyeTracking {
+        let _ = *PROVIDER;
+        let eyes = EyeTracking::default();
+        eyes.activate(container);
+        eyes
+    }
+
     extern "C" fn activated(n: u32, id: u32, container: u64) {
         HANDS.activate(n as usize, id, container);
     }
@@ -590,27 +729,10 @@ mod tests {
     /// and passes over the others.
     #[test]
     fn vrserver_gets_each_device_as_itself() {
-        let calls: &'static Calls = Box::leak(Box::new(Calls {
-            init,
-            activate_controller: activated,
-            wrong_adapter: heard_adapter,
-            haptic: heard_haptic,
-            dashboard: heard_dashboard,
-            ..CALLS
-        }));
-        let name = c"IServerTrackedDeviceProvider_004".as_ptr();
-        let context = object(&[(0, interface as *const c_void)]);
-        // SAFETY: the name is a string, a null code is allowed, and the table lives on.
-        let provider = unsafe { pf_shim_factory(name, std::ptr::null_mut(), calls) }
-            .cast::<*const extern "C" fn(*const c_void, usize) -> i32>();
-        assert!(!provider.is_null());
-        // SAFETY: the provider's first virtual function is `Init`, which takes the context.
-        assert_eq!(unsafe { (**provider)(provider.cast(), context) }, 0);
-
+        let provider = *PROVIDER as *const *const extern "C" fn(*const c_void);
         seen().events = &[502, 501, 408, 503, 1700];
         // SAFETY: `RunFrame` is the provider's fourth virtual function and takes nothing.
-        let run_frame =
-            unsafe { *(*provider.cast::<*const extern "C" fn(*const c_void)>()).add(3) };
+        let run_frame = unsafe { *(*provider).add(3) };
         run_frame(provider.cast());
         let heard = ["open", "wrong adapter", "closed", "haptic"];
         assert_eq!(seen().heard, heard);
@@ -692,6 +814,134 @@ mod tests {
                 f32::to_ne_bytes(level)
             );
             assert_eq!(value(prop::DEVICE_IS_CHARGING), [charging]);
+        }
+    }
+
+    /// To the right, up and ahead.
+    const POINT: [f32; 3] = [0.48, 0.6, -0.64];
+    const MS: u64 = 1_000_000;
+
+    /// SteamVR gets a ray from the middle of the head, once for each reading: a state that repeats
+    /// a reading moves its time by less than half a millisecond.
+    #[test]
+    fn the_headset_gets_an_eye_tracking_component() {
+        let eyes = eyes_of(71);
+        assert!(seen().eyes.contains(&(71, "/eyetracking".into())));
+        let supported = (71, prop::SUPPORTS_XR_EYE_GAZE_INTERACTION);
+        assert_eq!(seen().props[&supported], [1]);
+
+        let now = 1_000 * MS;
+        let follow = |measured_ns| {
+            eyes.follow(&Some(Some(looking(POINT, POINT, measured_ns))), now);
+            told(71 + HANDLE)
+        };
+        let updates = follow(now - 20 * MS);
+        let [(data, offset_s)] = updates[..] else {
+            panic!("one update: {updates:?}")
+        };
+        assert_eq!((data.flags, data.origin), ([true; 3], [0.0; 3]));
+        let off = [0, 1, 2].map(|n| (data.target[n] - POINT[n]).abs());
+        assert!(off.iter().all(|v| *v < 1e-6), "{data:?}");
+        assert!((offset_s + 0.020).abs() < 1e-9, "{offset_s}");
+        assert_eq!(follow(now - 20 * MS + 90_000).len(), 1, "the same reading");
+        assert_eq!(follow(now - 12 * MS).len(), 2, "the next one");
+        eyes.deactivate();
+        assert_eq!(follow(now).len(), 2, "no headset");
+    }
+
+    /// The log names vrserver's reason, OpenXR games hear of no gaze, and nothing is updated.
+    #[test]
+    fn a_refused_eye_component_is_left_out() {
+        LINES.take();
+        let eyes = eyes_of(REFUSED);
+        let supported = (REFUSED, prop::SUPPORTS_XR_EYE_GAZE_INTERACTION);
+        assert_eq!(seen().props[&supported], [0]);
+        let reading = Some(Some(looking(POINT, POINT, 1_000 * MS)));
+        eyes.follow(&reading, 1_000 * MS);
+        eyes.follow(&None, 1_000 * MS);
+        assert_eq!(told(0), []);
+        let refused = "eye tracking refused by vrserver: input error 19";
+        assert_eq!(LINES.take(), [refused]);
+    }
+
+    /// The log tells a client that sent no gaze from a SteamVR that takes none. Its line for the
+    /// first gaze comes once after each activation, its line for a refused update once.
+    #[test]
+    fn the_log_tells_whether_steamvr_takes_the_gaze() {
+        LINES.take();
+        let now = 1_000 * MS;
+        let reads = |eyes: &EyeTracking| {
+            for ago in [20 * MS, 10 * MS] {
+                eyes.follow(&Some(Some(looking(POINT, POINT, now - ago))), now);
+            }
+            eyes.follow(&None, now);
+            LINES.take()
+        };
+        let eyes = eyes_of(74);
+        eyes.follow(&None, now);
+        eyes.follow(&Some(Some(Default::default())), now);
+        assert_eq!(LINES.take(), [""; 0], "no gaze came");
+        let first = ["first gaze told to SteamVR"];
+        assert_eq!(reads(&eyes), first);
+        assert_eq!(reads(&eyes), [""; 0], "told before");
+        eyes.activate(74);
+        assert_eq!(reads(&eyes), first, "a new activation");
+
+        let eyes = eyes_of(NO_UPDATES);
+        let refused = "gaze update refused by vrserver: input error 4";
+        assert_eq!(reads(&eyes), [refused]);
+        eyes.activate(NO_UPDATES);
+        assert_eq!(reads(&eyes), [""; 0], "refused before");
+        assert_eq!(told(NO_UPDATES + HANDLE).len(), 6, "each one was tried");
+    }
+
+    /// A plane that no read settles on ends no gaze. An old one ends at the next good read.
+    #[test]
+    fn an_unsettled_read_ends_no_gaze() {
+        let eyes = eyes_of(76);
+        let now = 1_000 * MS;
+        let good = Some(Some(looking(POINT, POINT, now)));
+        for (read, at, updates) in [
+            (&good, now, 1),
+            (&Some(None), now + 11 * MS, 1),
+            (&Some(None), now + 200 * MS, 1),
+            (&good, now + 211 * MS, 2),
+        ] {
+            eyes.follow(read, at);
+            assert_eq!(told(76 + HANDLE).len(), updates, "{at}");
+        }
+        assert_eq!(told(76 + HANDLE)[1].0.flags, [false; 3]);
+    }
+
+    /// Without a session there is no sample. SteamVR hears once that there is no gaze any more, and
+    /// again after the next reading when the client falls silent.
+    #[test]
+    fn an_ended_session_ends_the_gaze_once() {
+        let eyes = eyes_of(73);
+        let now = 1_000 * MS;
+        let reading = Some(Some(looking(POINT, POINT, now)));
+        let none = EyeData {
+            flags: [false; 3],
+            origin: [0.0; 3],
+            target: [0.0; 3],
+        };
+        eyes.follow(&None, now);
+        assert_eq!(told(73 + HANDLE), [], "nothing to end");
+        for (sample, at, updates, active) in [
+            (&reading, now, 1, true),
+            (&None, now + 11 * MS, 2, false),
+            (&None, now + 22 * MS, 2, false),
+            (&reading, now + 33 * MS, 3, true),
+            (&reading, now + 100 * MS, 3, true),
+            (&reading, now + 101 * MS, 4, false),
+            (&reading, now + 112 * MS, 4, false),
+        ] {
+            eyes.follow(sample, at);
+            let told = told(73 + HANDLE);
+            assert_eq!(told.len(), updates, "{at}");
+            let (data, offset_s) = told[updates - 1];
+            assert_eq!(data.flags, [active; 3], "{at}");
+            assert!(active || (data, offset_s) == (none, 0.0), "{at}: {data:?}");
         }
     }
 }

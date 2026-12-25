@@ -6,6 +6,7 @@
 #include <openvr_driver.h>
 
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -372,6 +373,15 @@ uint64_t pf_shim_component(uint64_t c, const char *path, uint32_t kind) {
     case 1: e = input->CreateScalarComponent(c, path, &handle, VRScalarType_Absolute, VRScalarUnits_NormalizedOneSided); break;
     case 2: e = input->CreateScalarComponent(c, path, &handle, VRScalarType_Absolute, VRScalarUnits_NormalizedTwoSided); break;
     case 3: e = input->CreateHapticComponent(c, path, &handle); break;
+    case 4:
+        e = input->CreateEyeTrackingComponent(c, path, &handle);
+        // The number names the reason: 19 is VRInputError_PermissionDenied.
+        if (e != VRInputError_None) {
+            char line[64];
+            snprintf(line, sizeof line, "eye tracking refused by vrserver: input error %d", (int)e);
+            pf_shim_log(line);
+        }
+        break;
     }
     return e == VRInputError_None ? handle : 0;
 }
@@ -384,6 +394,21 @@ void pf_shim_button(uint64_t component, bool on, double offset_s) {
 void pf_shim_scalar(uint64_t component, float v, double offset_s) {
     if (!live()) return;
     if (IVRDriverInput *input = VRDriverInput()) input->UpdateScalarComponent(component, v, offset_s);
+}
+
+// Tells vrserver that the player looks from the middle of the head at the point x, y, z, and
+// returns its EVRInputError. Valve's header names no space for the two points: that they are in
+// head space is assumed. Not active, it is not known where the player looks.
+int32_t pf_shim_gaze(uint64_t component, bool active, float x, float y, float z, double offset_s) {
+    IVRDriverInput *input = live() ? VRDriverInput() : nullptr;
+    if (!input) return VRInputError_InvalidHandle;
+    VREyeTrackingData_t d;
+    memset(&d, 0, sizeof d);
+    d.bActive = d.bValid = d.bTracked = active;
+    d.vGazeTarget.v[0] = x;
+    d.vGazeTarget.v[1] = y;
+    d.vGazeTarget.v[2] = z;
+    return input->UpdateEyeTrackingComponent(component, &d, offset_s);
 }
 
 bool pf_shim_new_image(uint32_t format, uint32_t width, uint32_t height, uint32_t usage, SharedTextureHandle_t *out) {

@@ -3,7 +3,7 @@ use pf_vr_proto::msg::{
     decode, device, range, refuse, semaphore, FormatModifier, FrameReady, Haptic, Health, Hello,
     Msg, Sender, MAX_MSG,
 };
-use pf_vr_proto::pose::{BodyPose, Controller, Pose};
+use pf_vr_proto::pose::{BodyPose, Controller, Eyes, Pose};
 use pf_vr_proto::{monotonic_ns, seqpacket, MAGIC, VERSION, XB24, XB30};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::os::fd::AsFd;
@@ -34,6 +34,8 @@ pub struct Options {
     pub present: Arc<AtomicU32>,
     /// The left and the right controller in that sample.
     pub controllers: Arc<Mutex<[Controller; 2]>>,
+    /// The eyes in that sample.
+    pub eyes: Arc<Mutex<Eyes>>,
     /// A haptic pulse every this many frames; 0 sends none.
     pub haptic_every: u64,
     /// Frames are numbered from one past this, so the frames of two runs tell apart.
@@ -65,6 +67,7 @@ impl Options {
             stop: Arc::default(),
             present: Arc::default(),
             controllers: Arc::default(),
+            eyes: Arc::default(),
             haptic_every: 0,
             frame_base: 0,
             hdr_game: Arc::default(),
@@ -176,6 +179,7 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
         }
         if let Some(s) = poses.read() {
             report.head = Some(s.head);
+            *opts.eyes.lock().unwrap_or_else(PoisonError::into_inner) = s.eyes;
             opts.present.store(s.present, Ordering::Relaxed);
             let seen = opts.controllers.lock();
             *seen.unwrap_or_else(PoisonError::into_inner) = [s.left, s.right];
