@@ -122,6 +122,18 @@ pub struct VaProcColorProperties {
     pub reserved: [u8; 3],
 }
 
+/// `VABlendState`: how a layer goes over what the picture already holds. All zero blends by
+/// the layer's own straight alpha. `VA_BLEND_PREMULTIPLIED_ALPHA` is not for a YUV target:
+/// iHD blends such a layer as straight alpha, so its edges come out dark.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VaBlendState {
+    pub flags: u32,
+    pub global_alpha: f32,
+    pub min_luma: f32,
+    pub max_luma: f32,
+}
+
 /// `VAProcPipelineParameterBuffer`: one source surface into the picture
 /// `vaBeginPicture` named. Pointers are null here — no regions, no filters, no
 /// reference surfaces — which libva reads as "the whole picture, as is".
@@ -143,7 +155,7 @@ pub struct VaProcPipelineParameterBuffer {
     pub backward_references: *mut u32,
     pub num_backward_references: u32,
     pub rotation_state: u32,
-    pub blend_state: *const c_void,
+    pub blend_state: *const VaBlendState,
     pub mirror_state: u32,
     pub additional_outputs: *mut u32,
     pub num_additional_outputs: u32,
@@ -223,6 +235,8 @@ const _: () = {
     assert!(offset_of!(VaRectangle, width) == 4);
     assert!(size_of::<VaProcColorProperties>() == 8);
     assert!(offset_of!(VaProcColorProperties, matrix_coefficients) == 4);
+    assert!(size_of::<VaBlendState>() == 16);
+    assert!(offset_of!(VaBlendState, max_luma) == 12);
     assert!(size_of::<VaProcPipelineParameterBuffer>() == 224);
     assert!(offset_of!(VaProcPipelineParameterBuffer, surface_region) == 8);
     assert!(offset_of!(VaProcPipelineParameterBuffer, surface_color_standard) == 16);
