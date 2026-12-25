@@ -117,8 +117,24 @@ impl Drop for Link {
         // not block on a process that may never die.
         if let Some(child) = self.child.take() {
             ipc::park_child(child);
+            sweep_later();
         }
     }
+}
+
+/// Collect a parked worker without waiting for the next one to be spawned, which may never
+/// happen: once when it had time to exit, and once past the 20 s the reaper gives a hung one.
+fn sweep_later() {
+    let sweeps = || {
+        for wait in [Duration::from_secs(1), Duration::from_secs(20)] {
+            std::thread::sleep(wait);
+            ipc::sweep_reaper();
+        }
+    };
+    // Without the thread the next spawn still sweeps.
+    let _ = std::thread::Builder::new()
+        .name("pf-worker-reap".into())
+        .spawn(sweeps);
 }
 
 impl Link {
@@ -1259,6 +1275,27 @@ mod tests {
             text.contains("did not open its encoder") && text.contains("Vulkan features"),
             "the rung must carry the worker's own diagnosis: {text}"
         );
+    }
+
+    /// A session that ends leaves no zombie behind, with no later session to collect it.
+    #[test]
+    fn a_dropped_link_reaps_its_worker() {
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut link = mock_link(host, File::from(memfd()));
+        let child = std::process::Command::new(a_binary_that_exits_immediately())
+            .spawn()
+            .unwrap();
+        let proc = PathBuf::from(format!("/proc/{}", child.id()));
+        link.child = Some(child);
+        drop(link);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while proc.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker is a zombie"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Ladder rung: a dead worker gets one respawn from `reset`, then the session is in-process.
