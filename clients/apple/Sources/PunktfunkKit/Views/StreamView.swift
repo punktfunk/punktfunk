@@ -59,10 +59,22 @@ private final class CursorCapture {
             park(in: view)
             guard CGAssociateMouseAndMouseCursorPosition(0) == .success else { return false }
             NSCursor.hide()
+            hideAgain()
         }
         captured = true
         disassociated = disassociate
         return true
+    }
+
+    /// Hides the cursor once more after a warp. A warp off the Dock hands the cursor to this app
+    /// about 30 ms later, and macOS 27.3 can drop the hide on the way. A frozen cursor then stays
+    /// on screen until the release. The `unhide` keeps the count at one for `release()`.
+    private func hideAgain() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard self?.disassociated == true else { return }
+            NSCursor.unhide()
+            NSCursor.hide()
+        }
     }
 
     /// The view moved under a frozen cursor (a resize, leaving fullscreen): park it mid-view
@@ -72,6 +84,7 @@ private final class CursorCapture {
         guard disassociated, let window = view.window else { return }
         if window.convertToScreen(view.convert(view.bounds, to: nil)) != parkedRect {
             park(in: view)
+            hideAgain()
         }
     }
 
