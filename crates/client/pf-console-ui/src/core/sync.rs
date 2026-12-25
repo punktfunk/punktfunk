@@ -70,7 +70,8 @@ pub(crate) enum Event {
         url: String,
         bytes: Arc<[u8]>,
     },
-    /// The hosts, or how far the console stands from its roots, are not what they were.
+    /// The hosts, or how far the console stands from its roots, are not what they were; or what shows
+    /// is unsettled ([`Now::unsettled`]).
     Stage,
     /// The title a connect dials for, now that its shelf lists it.
     TitleListed(Box<LibraryGame>),
@@ -93,6 +94,10 @@ pub(crate) enum Event {
 pub(crate) struct Stage {
     /// Home shows, with no screen over it.
     pub home: bool,
+    /// The Games root does.
+    pub games: bool,
+    /// A connect or a stream is up.
+    pub dialing: bool,
 }
 
 /// The shell as it stands: the slots to read, and which of them a screen on top waits for.
@@ -105,6 +110,9 @@ pub(crate) struct Now<'a> {
     pub testing: Option<Option<&'a str>>,
     pub ordering: bool,
     pub stage: Stage,
+    /// Home rests on a host whose games are not there, or a root that can take focus has none, or
+    /// the other way round. The shell ends each as it hears of it.
+    pub unsettled: bool,
     /// A screen takes the test's readings.
     pub readings: bool,
     pub licenses: bool,
@@ -171,7 +179,7 @@ impl Events {
         let settings = fresh.as_ref().unwrap_or(now.settings);
         let look = self.look_moved(settings);
         let hosts = self.hosts_moved(now.console, settings);
-        let staged = hosts.is_some() || self.stage != Some(now.stage);
+        let staged = hosts.is_some() || now.unsettled || self.stage != Some(now.stage);
         self.stage = Some(now.stage);
         self.queue.extend(fresh.map(Box::new).map(Event::Settings));
         self.queue.extend(look.then_some(Event::Look));
@@ -247,6 +255,11 @@ impl Events {
     /// The console has other roots now, which may look the same from here.
     pub(crate) fn restage(&mut self) {
         self.stage = None;
+    }
+
+    /// The host whose titles the shared list holds, or is being sent.
+    pub(crate) fn fetched_host(library: &LibraryShared) -> String {
+        library.req().host
     }
 
     /// The title `id` as the shelf lists it.
@@ -413,6 +426,7 @@ mod tests {
                 hidden: self.waits.then_some(("aa11", "kid")),
                 ordering: self.waits,
                 stage: Stage::default(),
+                unsettled: false,
             };
             let scans = |adapter| self.waits && adapter == BtAdapter::On;
             self.events.sync(&now, scans, |fp| fp == "aa11");

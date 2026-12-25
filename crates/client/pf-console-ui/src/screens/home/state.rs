@@ -320,7 +320,7 @@ impl Home {
     /// The host whose games the row wants now: the one it rests on, when paired, saved and online,
     /// and when `library_host` (the host of the fetch the shared list answers) is not already
     /// its. A sleeping host is left alone: a fetch wakes it.
-    pub(super) fn wants_shelf<'h>(
+    pub(crate) fn wants_shelf<'h>(
         &self,
         hosts: &'h [HostRow],
         library_host: &str,

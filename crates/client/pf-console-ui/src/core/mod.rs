@@ -12,6 +12,7 @@
 //! `scripts/ci/check-console-layers.sh` fails on one that does.
 
 pub(crate) mod connect;
+pub(crate) mod games;
 pub(crate) mod hold;
 pub(crate) mod order;
 pub(crate) mod pair;
@@ -43,6 +44,8 @@ pub(crate) enum Effect {
     PairFailed(String),
     /// The Games tab comes to the front with this host's shelf.
     OpenShelf(Box<HostRow>),
+    /// A fresh shelf of this host takes the place of the Games root.
+    RenewShelf(Box<HostRow>),
     /// The shared slot holds this wake card now, or none.
     PutWake(Option<WakeStatus>),
     /// A connect begins.

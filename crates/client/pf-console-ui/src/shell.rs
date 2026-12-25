@@ -9,6 +9,7 @@
 
 use crate::anim::{springs, Spring};
 use crate::core::connect::Connect;
+use crate::core::games::{self, Games};
 use crate::core::hold::{self, Launching};
 use crate::core::order::{self, Order};
 use crate::core::pair::{self, Pair};
@@ -295,8 +296,7 @@ pub(crate) struct Shell {
     tab: Tab,
     /// The other tabs' roots, kept while another tab is up. Indexed by [`Tab::index`].
     parked: [Option<Screen>; TABS.len()],
-    /// The host key the Games root was built for.
-    games_key: Option<String>,
+    games: Games,
     /// Focus is on the tab strip, not the screen.
     strip_focus: bool,
     /// The shell moved focus to the strip because the root had nothing to focus. It goes
@@ -445,7 +445,7 @@ impl Shell {
             tab: Tab::of(&stack[0]),
             stack,
             parked: [None, None, None, None],
-            games_key: None,
+            games: Games::default(),
             strip_focus: false,
             strip_parked: false,
             root_targets: None,
@@ -752,9 +752,6 @@ impl Shell {
         while let Some(event) = self.events.next(self.t()) {
             self.on(event);
         }
-        self.home_shelf();
-        self.games_follow_pick();
-        self.settle_focus();
     }
 
     /// The shell as [`Events::sync`] reads the slots for it. The raw test follows the test
@@ -782,7 +779,10 @@ impl Shell {
             shelf: top.is_some_and(|s| s.shelf().is_some()) && !self.launch_asks(),
             stage: Stage {
                 home: matches!(self.stack.as_slice(), [Screen::Home(_)]),
+                games: matches!(self.stack.as_slice(), [Screen::Library(_)]),
+                dialing: self.dialing(),
             },
+            unsettled: self.wants_home_games() || self.focus_goes().is_some(),
             unlisted: match &self.connect {
                 Connect::Connecting(c) => c.unlisted.as_ref().map(|host| host.id.as_str()),
                 _ => None,
@@ -838,7 +838,12 @@ impl Shell {
                 self.seat_step(seat::Event::Woken { fp, id, answer });
             }
             Event::Profiles { fp, answer } => self.learn_profiles(&fp, answer),
-            Event::Stage => self.pair_moved(),
+            Event::Stage => {
+                self.pair_moved();
+                self.home_games();
+                self.games_moved();
+                self.settle_focus();
+            }
             Event::TitleListed(game) => self.hold_listed(&game),
             Event::LaunchRefused(why) => self.hold_step(hold::Event::Refused(why)),
             Event::LocalLaunch(answer) => self.hold_step(hold::Event::Local(answer)),
@@ -890,6 +895,7 @@ impl Shell {
                     let root = self.shelf_root(&host);
                     self.mount(Tab::Games, root);
                 }
+                Effect::RenewShelf(host) => self.stack[0] = self.shelf_root(&host),
                 Effect::PutWake(card) => self.console.put_wake(card),
                 Effect::Connect(intent) => self.start_connect(*intent),
                 Effect::Join(side) => self.join_side(side),
@@ -1085,23 +1091,32 @@ impl Shell {
         self.carry_out(effects);
     }
 
-    /// A root with nothing to focus parks focus on the tab strip; once it has something
-    /// again, a parked focus goes back.
-    fn settle_focus(&mut self) {
-        if self.stack.len() > 1 {
-            return;
-        }
-        match self.root_targets {
-            Some(0) if !self.strip_focus => (self.strip_focus, self.strip_parked) = (true, true),
-            Some(n) if n > 0 && self.strip_parked => {
-                (self.strip_focus, self.strip_parked) = (false, false);
-            }
-            _ => {}
+    /// Where focus goes on its own: to the tab strip (`true`) over a root with nothing to focus, and
+    /// back once that has something, unless the strip was used meanwhile.
+    fn focus_goes(&self) -> Option<bool> {
+        match self.root_targets.filter(|_| self.stack.len() == 1)? {
+            0 => (!self.strip_focus).then_some(true),
+            _ => self.strip_parked.then_some(false),
         }
     }
 
-    /// Fetch the games under the Hosts row once it rests on a host and no connect is up.
-    fn home_shelf(&mut self) {
+    fn settle_focus(&mut self) {
+        if let Some(strip) = self.focus_goes() {
+            (self.strip_focus, self.strip_parked) = (strip, strip);
+        }
+    }
+
+    /// Home rests on a host whose games are not under its row, and no connect is up.
+    fn wants_home_games(&self) -> bool {
+        let Some(Screen::Home(home)) = self.stack.last() else {
+            return false;
+        };
+        let fetched = Events::fetched_host(&self.library);
+        !self.dialing() && home.wants_shelf(&self.hosts, &fetched).is_some()
+    }
+
+    /// Fetches those games, and asks who plays there.
+    fn home_games(&mut self) {
         if self.dialing() {
             return;
         }
@@ -1118,22 +1133,21 @@ impl Shell {
         self.ask_profiles(&host);
     }
 
-    /// A Games root whose card now remembers another profile is that profile's shelf.
-    fn games_follow_pick(&mut self) {
-        if self.dialing() {
-            return;
-        }
-        let [Screen::Library(l)] = self.stack.as_slice() else {
-            return;
+    fn games_moved(&mut self) {
+        let other = match self.stack.as_slice() {
+            [Screen::Library(l)] => (self.hosts.iter())
+                .find(|h| h.key == l.host_key())
+                .filter(|h| !l.shelf_of(h)),
+            _ => None,
         };
-        let Some(host) = self.hosts.iter().find(|h| h.key == l.host_key()) else {
-            return;
-        };
-        if !l.shelf_of(host) {
-            let host = host.clone();
-            let root = self.shelf_root(&host);
-            self.stack[0] = root;
-        }
+        let other = other.cloned().map(Box::new);
+        let dialing = self.dialing();
+        self.games_step(games::Event::Moved { other, dialing });
+    }
+
+    fn games_step(&mut self, event: games::Event) {
+        let effects = games::step(&mut self.games, event);
+        self.carry_out(effects);
     }
 
     /// A connect or a stream is up: the shelf under it stays the one the hold flies from.
@@ -1248,14 +1262,10 @@ impl Shell {
                     self.parked[tab.index()] = parked;
                     return None;
                 };
-                // The shared list is one host's: a root whose host is not the last fetched,
-                // or whose card now remembers another profile, would show other games.
-                let mine = self.library.req().host == host.fp_hex
-                    && self.games_key.as_deref() == Some(host.key.as_str());
+                let fetched = Events::fetched_host(&self.library);
+                let shelf = |root: &Screen| root.shelf().is_none_or(|l| l.shelf_of(&host));
                 match parked {
-                    Some(root) if mine && root.shelf().is_none_or(|l| l.shelf_of(&host)) => {
-                        Some(root)
-                    }
+                    Some(root) if self.games.keeps(&host, shelf(&root), &fetched) => Some(root),
                     _ => Some(self.shelf_root(&host)),
                 }
             }
@@ -1281,7 +1291,7 @@ impl Shell {
         let motion = std::mem::replace(&mut self.motion, Motion::None);
         let picture = std::mem::take(&mut self.picture);
         let strip_focus = std::mem::replace(&mut self.strip_focus, false);
-        let games_key = self.games_key.take();
+        let games = std::mem::take(&mut self.games);
         let bus = std::mem::take(&mut self.bus);
         let library = std::mem::take(&mut self.library);
         let profiles = std::mem::take(&mut self.profiles);
@@ -1290,7 +1300,7 @@ impl Shell {
         let hosts = std::mem::replace(&mut self.hosts, vec![stand_in_host()]);
         let seen = self.events.skip_hosts(&self.console);
         self.library
-            .set_games(&self.library.req(), stand_in_games());
+            .set_games(&Default::default(), stand_in_games());
         let poster = stand_in_poster();
         let mut draw = |s: &mut Shell, frames: usize| {
             for _ in 0..frames {
@@ -1312,7 +1322,7 @@ impl Shell {
         self.picture = picture;
         (self.strip_focus, self.bus, self.library) = (strip_focus, bus, library);
         self.profiles = profiles;
-        self.games_key = games_key;
+        self.games = games;
         // A list published meanwhile is still taken on the next sync.
         self.hosts = hosts;
         self.events.resume_hosts(seen);
@@ -1353,7 +1363,7 @@ impl Shell {
     fn shelf_root(&mut self, host: &HostRow) -> Screen {
         self.send_cmd(ConsoleCmd::fetch_library(host));
         self.ask_profiles(host);
-        self.games_key = Some(host.key.clone());
+        self.games_step(games::Event::Built(host.key.clone()));
         Screen::Library(crate::screens::library::LibraryScreen::new(host))
     }
 
