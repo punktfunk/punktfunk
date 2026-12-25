@@ -1777,6 +1777,7 @@ fn stream_body(
         next_frame: now,
         cap_credit: crate::send_pacing::CaptureCredit::new(now),
         rebuilds: 0,
+        delivered: false,
         published_hdr: None,
         asks: SourceAsks::default(),
         health_published_at: now,
@@ -1848,8 +1849,11 @@ struct GsLoop<'a> {
     next_frame: Instant,
     /// Loop-local so a mid-stream rebuild cannot reopen the overshoot.
     cap_credit: crate::send_pacing::CaptureCredit,
-    /// A delivered frame clears this; a permanently dead source ends the stream after the cap.
+    /// Capture losses since a source frame was last delivered and encoded. A source that stays
+    /// dead, or whose encoder stays silent, ends the stream after the cap.
     rebuilds: u32,
+    /// The live source has delivered a frame past the one its pipeline was built on.
+    delivered: bool,
     published_hdr: Option<pf_frame::HdrMeta>,
     /// What the source raised: the parked rung after the grab, the torn reference at the
     /// keyframe fold.
@@ -2028,9 +2032,9 @@ impl GsLoop<'_> {
         );
         let fresh = match cap_result {
             Ok(Some(f)) => {
+                self.delivered |= f.provenance.origin == pf_frame::FrameOrigin::Source;
                 self.frame = f;
                 self.win.uniq += 1;
-                self.rebuilds = 0;
                 true
             }
             Ok(None) => false,
@@ -2088,6 +2092,7 @@ impl GsLoop<'_> {
         let (new_cap, blend, frame) = rebuild_after_capture_loss(&mut loss, keepalive, &budget)?;
         self.plan = gs_session_plan(&self.cfg, blend);
         *self.capturer = new_cap;
+        self.delivered = false;
         self.asks = SourceAsks::default();
         if let Some(feed) = self.capturer.feed() {
             feed.set_active(true);
@@ -2315,6 +2320,9 @@ impl GsLoop<'_> {
             aus.push((au.data, ft, idx, from));
             self.video.wire.inflight = self.video.wire.inflight.saturating_sub(1);
             self.video.watchdog.on_au();
+            if self.delivered {
+                self.rebuilds = 0;
+            }
         }
     }
 
@@ -3126,6 +3134,7 @@ mod tests {
                     next_frame: now,
                     cap_credit: crate::send_pacing::CaptureCredit::new(now),
                     rebuilds: 0,
+                    delivered: false,
                     published_hdr: None,
                     asks: SourceAsks::default(),
                     health_published_at: now,
@@ -3380,6 +3389,34 @@ mod tests {
                 .flat_map(|raw| raw.aus.into_iter().map(|(_, _, idx, _)| idx))
                 .collect();
             assert_eq!(queued, [3, 6]);
+        }
+
+        /// A delivered frame and an access unit together refill the rebuild budget; either one
+        /// alone does not.
+        #[test]
+        fn a_frame_that_was_encoded_refills_the_rebuild_budget() {
+            for (delivered, encoded, rebuilds) in
+                [(true, false, 3), (false, true, 3), (true, true, 0)]
+            {
+                let mut rig = Rig::new();
+                let mut lp = rig.gs_loop(true, 1);
+                if delivered {
+                    let frame = Rig::new().gs_loop(true, 0).frame;
+                    *lp.capturer = Box::new(pf_capture::FakeCapturer {
+                        frames: [Ok(Some(frame))].into(),
+                        ..Default::default()
+                    });
+                }
+                lp.rebuilds = 3;
+                assert!(lp.capture_tick().unwrap().is_some());
+                let units = if encoded { [1].into() } else { [].into() };
+                lp.video.enc = Box::new(Numbered(units, 0));
+                lp.poll_aus(Instant::now(), false);
+                assert_eq!(
+                    lp.rebuilds, rebuilds,
+                    "delivered: {delivered}, encoded: {encoded}"
+                );
+            }
         }
 
         /// An encoder that numbers its own units: the indexes to come, then the last one it
