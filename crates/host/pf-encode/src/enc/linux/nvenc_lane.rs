@@ -8,9 +8,9 @@
 //! model says where a pointer is drawn, the cache says whether its bitmap uploads.
 //!
 //! Invariants: a CUDA frame copies into a slot; a raw frame is read in place only while that
-//! lane is open and no pointer shows, and the lane closes on its first failure; the worker lane
-//! needs the Vulkan slots; every rebuild uploads both cursor bitmaps again; the retrieve
-//! switches only at a drained safe point. Each row of `lane_table` names the fix it pins.
+//! lane is open and no pointer can be drawn on it, and the lane closes on its first failure; the
+//! worker lane needs the Vulkan slots; every rebuild uploads both cursor bitmaps again; the
+//! retrieve switches only at a drained safe point. Each row of `lane_table` names the fix it pins.
 //! Design: `design/pf-encode-overhaul.md` §4.4.
 
 /// What the session was opened with. Never changes.
@@ -155,6 +155,8 @@ pub(crate) struct Frame {
     pub(crate) overlay: bool,
     /// The overlay is visible.
     pub(crate) pointer: bool,
+    /// The convert worker is up. Starting one takes a fifth of a second.
+    pub(crate) worker: bool,
 }
 
 /// What `PUNKTFUNK_NVENC_ASYNC` pins: `1` forces the retrieve thread, `0` vetoes it.
@@ -241,6 +243,8 @@ pub(crate) enum Action {
     },
     /// Hand the dmabuf back to capture's latch for this reason and fail the frame.
     Reject(&'static str),
+    /// Start the convert worker beside the encode thread, for the pointer of a later frame.
+    StartWorker,
     /// Unmap in-place imports idle past their bound.
     Sweep,
     /// Drop every in-place import: its buffer went with the old size or format.
@@ -356,12 +360,17 @@ fn frame_plan(state: &mut State, frame: Frame) -> Vec<Action> {
                     true
                 }
             };
-            // A visible pointer is drawn into a slot: the producer's buffer is not ours.
-            if open && fits && !frame.pointer {
+            // A visible pointer is drawn into a slot: the producer's buffer is not ours. Until
+            // the worker that fills the slot is up, the frame goes in place without its pointer.
+            let slots = state.blend.slots == Slots::Up;
+            if open && fits && !(frame.pointer && slots && frame.worker) {
+                if frame.pointer && slots {
+                    out.push(Action::StartWorker);
+                }
                 out.push(Action::Encode(Lane::InPlace));
                 return out;
             }
-            if state.blend.slots != Slots::Up {
+            if !slots {
                 out.push(Action::Reject("no Vulkan input slots"));
                 return out;
             }
@@ -519,6 +528,7 @@ mod tests {
             payload,
             overlay: pointer,
             pointer,
+            worker: false,
         })
     }
 
@@ -526,7 +536,7 @@ mod tests {
         device(Payload::Cuda, pointer)
     }
 
-    /// A raw frame and whether its pointer shows.
+    /// A raw frame and whether its pointer shows, with the convert worker up.
     fn raw(linear: bool, fits: bool, planar: bool, pointer: bool) -> super::Frame {
         let payload = Payload::Dmabuf {
             linear,
@@ -537,6 +547,7 @@ mod tests {
             payload,
             overlay: pointer,
             pointer,
+            worker: true,
         }
     }
 
@@ -566,6 +577,10 @@ mod tests {
     fn lane_table() {
         let linear = raw(true, true, false, false);
         let tiled = raw(false, false, false, false);
+        let starting = |fits| super::Frame {
+            worker: false,
+            ..raw(fits, fits, false, true)
+        };
         let ten_sdr = Facts {
             depth_asked: 10,
             ..CUDA
@@ -624,6 +639,26 @@ mod tests {
                     (Frame(raw(true, true, false, true)), vec![WORKER, AT_WORKER]),
                 ],
                 state(OPEN, Up, SYNC),
+            ),
+            (
+                "encode on in place while the worker for the first pointer starts",
+                RAW,
+                state(OPEN, Up, SYNC),
+                vec![
+                    (Frame(linear), vec![IN_PLACE]),
+                    (Frame(starting(true)), vec![StartWorker, IN_PLACE]),
+                    (Frame(raw(true, true, false, true)), vec![WORKER, AT_WORKER]),
+                    // A frame NVENC cannot read in place has no lane but the worker.
+                    (Frame(starting(false)), vec![WORKER, AT_WORKER]),
+                ],
+                state(OPEN, Up, SYNC),
+            ),
+            (
+                "a pointer nothing can draw does not cost the frame",
+                RAW,
+                state(OPEN, Down, SYNC),
+                vec![(Frame(raw(true, true, false, true)), vec![IN_PLACE])],
+                state(OPEN, Down, SYNC),
             ),
             (
                 "warn once for pointers no slot blend can draw",

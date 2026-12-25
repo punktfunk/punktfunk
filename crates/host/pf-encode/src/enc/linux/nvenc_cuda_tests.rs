@@ -3828,6 +3828,66 @@ fn assert_red_blue_columns(stream: &[u8], name: &str, w: u32, h: u32) {
     );
 }
 
+/// Hardware: the first visible pointer of an in-place session. The stream runs on in place while
+/// the convert worker starts beside it, and once it is up the pointer goes through it. Needs
+/// `punktfunk-encode-worker` beside the test binary or on `PATH`.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver and punktfunk-encode-worker"]
+fn nvenc_cuda_first_pointer_does_not_hold_the_stream() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    let buf = LinearDmabuf::new(&vec![128u8; (W * H * 4) as usize]);
+    let mut enc = NvencCudaEncoder::open(
+        Codec::H265,
+        PixelFormat::Bgrx,
+        W,
+        H,
+        60,
+        20_000_000,
+        false,
+        8,
+        false,
+        ChromaFormat::Yuv420,
+        true,
+        1,
+        true,
+        &Knobs::from_env(),
+    )
+    .expect("open NVENC CUDA session");
+    let encode = |enc: &mut NvencCudaEncoder, i: u32, pointer: bool| {
+        let mut frame = buf.frame(PixelFormat::Bgrx, b"XR24", W, H, W * 4, i);
+        frame.cursor = pointer.then(|| pf_frame::CursorOverlay {
+            x: 64,
+            y: 40,
+            w: 32,
+            h: 32,
+            rgba: std::sync::Arc::new(vec![0xFF; 32 * 32 * 4]),
+            serial: 1,
+            hot_x: 0,
+            hot_y: 0,
+            visible: true,
+        });
+        let t0 = std::time::Instant::now();
+        enc.submit_indexed(&frame, i).expect("submit");
+        enc.poll().expect("poll").expect("an access unit");
+        t0.elapsed()
+    };
+    for i in 0..5 {
+        encode(&mut enc, i, false);
+    }
+    assert!(enc.direct.is_some() && enc.worker.is_none(), "in place");
+    let (mut worst, mut i) = (std::time::Duration::ZERO, 5);
+    while enc.last_raw.is_none() {
+        assert!(i < 600, "no pointer frame reached the worker");
+        worst = worst.max(encode(&mut enc, i, true));
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        i += 1;
+    }
+    println!("first pointer: {} frames in place, worst {worst:?}", i - 5);
+    assert!(worst.as_millis() < 50, "a frame took {worst:?}");
+}
+
 /// Hardware: packed 8-bit RGB encodes in place as 4:4:4, in an 8-bit session and in a 10-bit
 /// SDR one, where NVENC widens it.
 #[test]

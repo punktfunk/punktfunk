@@ -493,8 +493,13 @@ fn pq_input(hdr_asked: bool, fmt: pf_frame::PixelFormat) -> bool {
 }
 
 /// What the lane model needs to know about a frame. `fits`: [`NvencCudaEncoder::direct_input`]
-/// would read it in place.
-fn frame_of(captured: &CapturedFrame, src: Source<'_>, fits: bool) -> nvenc_lane::Frame {
+/// would read it in place. `worker`: the convert worker is up.
+fn frame_of(
+    captured: &CapturedFrame,
+    src: Source<'_>,
+    fits: bool,
+    worker: bool,
+) -> nvenc_lane::Frame {
     let payload = match (src, &captured.payload) {
         (Source::Dmabuf(d), _) => Payload::Dmabuf {
             linear: d.modifier == 0,
@@ -508,6 +513,7 @@ fn frame_of(captured: &CapturedFrame, src: Source<'_>, fits: bool) -> nvenc_lane
         payload,
         overlay: captured.cursor.is_some(),
         pointer: captured.cursor.as_ref().is_some_and(|c| c.visible),
+        worker,
     }
 }
 
@@ -761,6 +767,8 @@ pub struct NvencCudaEncoder {
     /// The fused convert's worker: it writes held dmabufs straight into the ring.
     /// `worker_slots` are the ring ids it has imported.
     worker: Option<pf_zerocopy::Importer>,
+    /// A convert worker on its way up ([`Self::start_worker`]).
+    starting: Option<std::thread::JoinHandle<Result<pf_zerocopy::Importer>>>,
     worker_slots: HashSet<usize>,
     worker_cursor: CursorCache,
     /// The last raw frame the fused pass converted, and where it landed.
@@ -879,6 +887,7 @@ impl NvencCudaEncoder {
             reframe: None,
             cursor: CursorCache::default(),
             worker: None,
+            starting: None,
             worker_slots: HashSet::new(),
             worker_cursor: CursorCache::default(),
             last_raw: None,
@@ -1567,6 +1576,73 @@ impl NvencCudaEncoder {
         }
     }
 
+    /// Whether the convert worker is up. A dead one goes here with what belonged to its process,
+    /// and a start that finished is taken in. A death or a failed start counts against `d`'s
+    /// capture, once.
+    fn worker_up(&mut self, d: &DmabufFrame) -> bool {
+        if self.worker.as_ref().is_some_and(|w| !w.dead()) {
+            return true;
+        }
+        if self.worker.take().is_some() {
+            super::vk_util::reject_dmabuf(d, "convert worker died");
+        }
+        // The timeline, the slot registrations and the cursor bitmap.
+        self.worker_slots.clear();
+        self.worker_cursor.rebuild();
+        self.release_convert_sem();
+        if let Err(e) = self.adopt_worker(false) {
+            tracing::warn!(error = %format!("{e:#}"), "convert worker did not start");
+            super::vk_util::reject_dmabuf(d, "convert worker did not start");
+        }
+        self.worker.is_some()
+    }
+
+    /// Start a convert worker on a thread of its own, up to its built convert pipeline:
+    /// [`Self::adopt_worker`] takes it in. One at a time, and none within
+    /// [`WORKER_RESPAWN_BACKOFF`] of the last.
+    fn start_worker(&mut self) -> Result<()> {
+        if self.starting.is_some() {
+            return Ok(());
+        }
+        let now = std::time::Instant::now();
+        if self.worker_retry_at.is_some_and(|at| now < at) {
+            bail!("NVENC (Linux): the convert worker is restarting");
+        }
+        self.worker_retry_at = Some(now + WORKER_RESPAWN_BACKOFF);
+        let full_range = self.s.full_range;
+        // In-process, its GL context stays on the thread that made it.
+        if pf_zerocopy::imports_in_process() {
+            self.worker = Some(pf_zerocopy::Importer::new_for_capture(full_range)?);
+            return Ok(());
+        }
+        let start = move || {
+            let mut worker = pf_zerocopy::Importer::new_for_capture(full_range)?;
+            worker.convert_timeline()?;
+            Ok(worker)
+        };
+        self.starting = Some(
+            std::thread::Builder::new()
+                .name("pf-nvenc-worker".into())
+                .spawn(start)
+                .context("spawn the convert worker's start thread")?,
+        );
+        Ok(())
+    }
+
+    /// Take in the worker whose start has finished; `wait` waits for it. No start is no error.
+    fn adopt_worker(&mut self, wait: bool) -> Result<()> {
+        let Some(start) = self.starting.take_if(|t| wait || t.is_finished()) else {
+            return Ok(());
+        };
+        let started = start
+            .join()
+            .unwrap_or_else(|_| Err(anyhow!("its start thread panicked")));
+        self.worker = Some(started.context("start the convert worker")?);
+        Ok(())
+    }
+
+    /// Hand the worker the pass for this frame and return the timeline value it signals. With no
+    /// worker up yet this waits for one: the frame has no other lane.
     fn convert_raw_inner(
         &mut self,
         captured: &CapturedFrame,
@@ -1576,30 +1652,18 @@ impl NvencCudaEncoder {
         src_size: (u32, u32),
         worker_cursor: bool,
     ) -> Result<u64> {
-        if self.worker.as_ref().is_none_or(|w| w.dead()) {
-            // A corpse, not a first spawn: its death is the lane's to count.
-            if self.worker.take().is_some() {
-                super::vk_util::reject_dmabuf(d, "convert worker died");
-            }
-            // The timeline, the slot registrations and the cursor bitmap belonged to that process.
-            self.worker_slots.clear();
-            self.worker_cursor.rebuild();
-            self.release_convert_sem();
-            let now = std::time::Instant::now();
-            if self.worker_retry_at.is_some_and(|at| now < at) {
-                bail!("NVENC (Linux): the convert worker is restarting");
-            }
-            self.worker_retry_at = Some(now + WORKER_RESPAWN_BACKOFF);
-            self.worker = Some(
-                pf_zerocopy::Importer::new_for_capture(self.s.full_range)
-                    .context("spawn the convert worker")?,
-            );
+        if self.worker.is_none() {
+            self.start_worker()?;
+            self.adopt_worker(true)?;
         }
         let vk = self
             .vk_blend
             .as_mut()
             .ok_or_else(|| anyhow!("no Vulkan slot device"))?;
-        let worker = self.worker.as_mut().expect("ensured above");
+        let worker = self
+            .worker
+            .as_mut()
+            .ok_or_else(|| anyhow!("no convert worker"))?;
         if self.convert_sem.is_none() {
             let fd = worker
                 .convert_timeline()
@@ -1758,15 +1822,21 @@ impl NvencCudaEncoder {
         // Two-thread backpressure, for a caller that did not ask `can_submit`: block on the
         // oldest completion, so this slot is free before its reuse.
         self.s.wait_below(async_inflight_cap())?;
-        let input = match src {
-            Source::Dmabuf(d) => self.direct_input(captured, d),
-            Source::Cuda(_) => None,
+        let (input, worker) = match src {
+            Source::Dmabuf(d) => (self.direct_input(captured, d), self.worker_up(d)),
+            Source::Cuda(_) => (None, false),
         };
-        let frame = frame_of(captured, src, input.is_some());
+        let frame = frame_of(captured, src, input.is_some(), worker);
         let (mut lane, mut reject, mut blend) = (Lane::Copy, None, None);
         for action in self.step(Observation::Frame(frame)) {
             match (action, src) {
                 (Action::Sweep, _) => self.sweep_direct(),
+                (Action::StartWorker, _) => {
+                    // The next frame with a pointer asks again.
+                    if let Err(e) = self.start_worker() {
+                        tracing::debug!(error = %format!("{e:#}"), "convert worker not started");
+                    }
+                }
                 (Action::Log(Note::InPlaceRefused), Source::Dmabuf(d)) => log_refusal(captured, d),
                 (Action::Encode(l), _) => lane = l,
                 (Action::Reject(why), _) => reject = Some(why),
@@ -2430,6 +2500,7 @@ impl Encoder for NvencCudaEncoder {
             next.bring_up_slots();
         }
         next.worker = self.worker.take().filter(|w| !w.dead());
+        next.starting = self.starting.take();
         Some(Box::new(next))
     }
 
