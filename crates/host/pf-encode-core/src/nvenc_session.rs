@@ -18,7 +18,7 @@ use super::nvenc_core::{
     seed_preset_config, session_wave_cycle, slice_offsets_len, slice_ready, store_ceiling,
     store_split_verdict, subframe_env_forced, try_encode_cap, unsent_tail, ArbAction,
     BitstreamLock, CeilingKey, EncodeApi, LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter,
-    SplitKey,
+    SplitKey, HW_ENCODE_DONE,
 };
 use super::nvenc_status;
 use super::parameter_sets::slice_count;
@@ -192,27 +192,24 @@ struct AsyncRetrieve {
 }
 
 impl AsyncRetrieve {
-    /// Close the job channel so the thread finishes queued jobs against the live session, join
-    /// it, and drop completions nobody absorbed. With a `limit`, first wait that long for the
-    /// thread to leave its loop: it owns the done sender, so `Disconnected` is that moment.
-    /// `false` = still inside the driver; dropping the handle detaches the thread.
-    fn stop(mut self, limit: Option<Duration>) -> bool {
+    /// Close the job channel so the thread finishes queued jobs against the live session, drop
+    /// completions nobody absorbed, and join it once it left its loop: it owns the done sender,
+    /// so `Disconnected` is that moment. `false` = still inside the driver after `limit`;
+    /// dropping the handle detaches the thread.
+    fn stop(mut self, limit: Duration) -> bool {
         drop(self.work_tx.take());
-        if let Some(limit) = limit {
-            let deadline = Instant::now() + limit;
-            loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                match self.done_rx.recv_timeout(left) {
-                    Ok(_) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => return false,
-                }
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.done_rx.recv_timeout(left) {
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => return false,
             }
         }
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
-        while self.done_rx.try_recv().is_ok() {}
         true
     }
 }
@@ -2090,27 +2087,57 @@ impl NvSession {
         }
     }
 
-    /// First half of a teardown: join the retrieve thread (it finishes queued jobs against the
-    /// still-live session), then unmap every in-flight input. The session stays open for the
-    /// backend to unregister its inputs. Idempotent. The join is untimed: for a retrieve loop
-    /// that bounds its own waits (Windows completion events).
-    pub fn stop(&mut self) {
-        if let Some(rt) = self.async_rt.take() {
-            rt.stop(None);
-        }
-        self.unmap_pending();
+    /// Wait for every encode in flight, oldest first: NVENC reads an input until the lock on its
+    /// bitstream returned, so only then may it be unmapped. `signalled(slot, wait)` waits at most
+    /// `wait` for the slot's completion event. `false` = one still runs at `deadline`. The
+    /// two-thread retrieve drains itself in [`Self::stop_within`].
+    pub fn finish_pending(
+        &self,
+        deadline: Instant,
+        signalled: impl Fn(usize, Duration) -> bool,
+    ) -> bool {
+        // The caller may have consumed an auto-reset signal and stopped before its poll, so the
+        // driver is asked too, this often.
+        const STEP: Duration = Duration::from_millis(5);
+        let lock = |bs, do_not_wait| {
+            // SAFETY: a `pending` entry implies the live session and a submitted encode on `bs`.
+            unsafe { BitstreamLock::new(self.api, self.encoder, bs, do_not_wait, None) }
+        };
+        let finished = |bs| {
+            let slot = self.bitstreams.iter().position(|&b| b == bs);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if slot.is_some_and(|s| signalled(s, left.min(STEP))) {
+                    // Done, so this returns at once.
+                    drop(lock(bs, false));
+                    return true;
+                }
+                if lock(bs, true).is_ok_and(|l| l.info().hwEncodeStatus == HW_ENCODE_DONE) {
+                    return true;
+                }
+                if left.is_zero() {
+                    return false;
+                }
+            }
+        };
+        self.async_rt.is_some() || self.pending.iter().all(|p| finished(p.bs))
     }
 
-    /// [`Self::stop`] for a retrieve loop that blocks in the driver with no timeout of its own
-    /// (Linux: `nvEncLockBitstream` returns only when the driver completes or fails the
-    /// encode). `false` = the thread did not leave the lock within `limit`. It still holds the
-    /// session and a pool bitstream, so nothing is unmapped or destroyed: the session is
-    /// forgotten as it stands, and its handle, its pool and the thread leak. The backend
-    /// leaks the inputs it registered with them.
+    /// Drop the open session without closing it: its handle, its pool and what is in flight leak.
+    pub fn forget(&mut self) {
+        self.live = Live::default();
+    }
+
+    /// First half of a teardown: join the retrieve thread (it finishes queued jobs against the
+    /// still-live session), then unmap every in-flight input. The session stays open for the
+    /// backend to unregister its inputs. Idempotent. `false` = the thread did not leave the
+    /// driver within `limit`. It still holds the session and a pool bitstream, so nothing is
+    /// unmapped or destroyed: the session is forgotten ([`Self::forget`]) and the thread leaks.
+    /// The backend leaks the inputs it registered with them.
     pub fn stop_within(&mut self, limit: Duration) -> bool {
         if let Some(rt) = self.async_rt.take() {
-            if !rt.stop(Some(limit)) {
-                self.live = Live::default();
+            if !rt.stop(limit) {
+                self.forget();
                 return false;
             }
         }
@@ -2131,16 +2158,18 @@ impl NvSession {
         }
     }
 
-    /// Second half, after the backend's unregisters: [`Self::stop`] (a no-op if the backend
-    /// ran it), destroy the bitstream pool, hand the session to `destroy`, and drop everything
+    /// Second half, once [`Self::stop_within`] returned `true` and the backend unregistered its
+    /// inputs: destroy the bitstream pool, hand the session to `destroy`, and drop everything
     /// the session owned ([`Live`]). The next open starts with an IDR and an empty DPB, so
     /// RFI range, anchor, distrust and wave state go too.
     pub fn close(&mut self, destroy: impl FnOnce(*mut c_void)) {
         if self.encoder.is_null() {
             return;
         }
-        // The retrieve thread locks pool bitstreams: joined before any of them is destroyed.
-        self.stop();
+        debug_assert!(
+            self.async_rt.is_none(),
+            "a retrieve thread still locks the pool"
+        );
         for &bs in &self.bitstreams {
             // SAFETY: a pool bitstream of the live session, destroyed once: dropped below.
             let _ = unsafe { (self.api.destroy_bitstream_buffer)(self.encoder, bs) };
@@ -3050,6 +3079,38 @@ mod recovery_tests {
         }
         LACKS.set(None);
     }
+    /// Two encodes in flight, `status` in every doNotWait lock and `event` for each slot's
+    /// completion event: what the drain says after 30 ms at most, and the slots it waited on.
+    fn drain(status: u32, event: bool) -> (bool, Vec<usize>) {
+        let mut s = stub_session(Codec::H265, 128);
+        s.bitstreams = (1..=POOL).map(|i| i as nv::NV_ENC_OUTPUT_PTR).collect();
+        for _ in 0..2 {
+            encode(&mut s).expect("queued");
+        }
+        SAMPLES.set([(status, 0, &[][..])].into());
+        let waited = std::cell::RefCell::new(Vec::new());
+        let done = s.finish_pending(Instant::now() + Duration::from_millis(30), |slot, wait| {
+            waited.borrow_mut().push(slot);
+            if !event {
+                std::thread::sleep(wait);
+            }
+            event
+        });
+        let mut waited = waited.into_inner();
+        waited.dedup();
+        (done, waited)
+    }
+
+    /// A drain waits for the frames in flight in order. A signal the caller consumed is replaced
+    /// by the driver's own answer, and an encode that never ends ends the drain at its deadline.
+    #[test]
+    fn a_drain_waits_for_each_encode_in_flight() {
+        assert_eq!(drain(1, true), (true, vec![0, 1]));
+        assert_eq!(drain(HW_ENCODE_DONE, false), (true, vec![0, 1]));
+        let t0 = Instant::now();
+        assert_eq!(drain(1, false), (false, vec![0]));
+        assert!(t0.elapsed() < Duration::from_secs(5));
+    }
 
     /// Two HEVC slices, as an AU grows.
     const TWO: &[u8] = &[0, 0, 1, 2, 1, 9, 0, 0, 1, 2, 1, 9];
@@ -3164,23 +3225,29 @@ mod recovery_tests {
         assert!(!s.handle().is_null() && !s.retrieving());
     }
 
-    /// `close` drops what the session owned and keeps what the next open needs: the wire
-    /// index, an owed IDR, the confirmed floor and the sub-frame verdict.
+    /// [`NvSession::close`] and [`NvSession::forget`] drop what the session owned and keep what
+    /// the next open needs: the wire index, an owed IDR, the confirmed floor and the sub-frame
+    /// verdict.
     #[test]
-    fn close_drops_the_session_and_keeps_the_settings() {
-        let mut s = stub_session(Codec::H265, 128);
-        encode(&mut s).expect("the opening IDR");
-        assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
-        encode(&mut s).expect("the wave's start");
-        (s.pending_anchor, s.distrusted, s.session_async) = (true, Some(1), true);
-        (s.force_kf, s.subframe_broken) = (true, true);
-        s.close(|_| ());
-        assert!(s.handle().is_null() && !s.inited() && s.opening());
-        assert!(s.pending().is_empty() && s.bitstreams().is_empty());
-        assert!(s.wave.is_none() && s.wave_span.is_none() && s.ltr_slots.is_empty());
-        assert!(!s.pending_anchor && s.distrusted.is_none() && !s.session_async);
-        assert_eq!(s.frame_idx, 2, "the next open continues the wire index");
-        assert!(s.force_kf && s.subframe_broken);
+    fn both_ends_drop_the_session_and_keep_the_settings() {
+        let close: fn(&mut NvSession) = |s| s.close(|_| ());
+        for end in [close, NvSession::forget] {
+            let mut s = stub_session(Codec::H265, 128);
+            encode(&mut s).expect("the opening IDR");
+            assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
+            encode(&mut s).expect("the wave's start");
+            (s.pending_anchor, s.distrusted, s.session_async) = (true, Some(1), true);
+            (s.live.last_idr, s.live.anchor_floor) = (1, 1);
+            (s.force_kf, s.subframe_broken) = (true, true);
+            end(&mut s);
+            assert!(s.handle().is_null() && !s.inited() && s.opening());
+            assert!(s.pending().is_empty() && s.bitstreams().is_empty());
+            assert!(s.wave.is_none() && s.wave_span.is_none() && s.ltr_slots.is_empty());
+            assert!(!s.pending_anchor && s.distrusted.is_none() && !s.session_async);
+            assert_eq!((s.last_idr, s.anchor_floor), (0, 0));
+            assert_eq!(s.frame_idx, 2, "the next open continues the wire index");
+            assert!(s.force_kf && s.subframe_broken);
+        }
     }
 
     /// The client's slice count is the encoded count; AV1 has tiles, not slices. A

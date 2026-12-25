@@ -38,6 +38,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
@@ -168,29 +169,23 @@ unsafe fn reap_parked_sessions() {
 }
 
 /// Retrieve thread: wait on each job's completion event, lock/copy/unlock, send back.
-/// Exits when the job channel closes. Teardown drops the sender and joins before
-/// destroying the session, so `enc`/`bs`/`event` outlive every use. Touches only wait + lock/unlock.
+/// Exits when the job channel closes. Teardown drops the sender and joins before it destroys the
+/// session, or leaks the session with a thread that did not leave, so `enc`/`bs`/`event` outlive
+/// every use. Touches only wait + lock/unlock.
 fn retrieve_loop(enc: usize, work_rx: mpsc::Receiver<RetrieveJob>, done_tx: DoneTx) {
     pf_frame::thread_qos::boost_thread_priority(false);
-    // After one 5 s timeout, later jobs wait 250 ms. Teardown must drain every queued
-    // job (abandoning would destroy/unmap while encoding); the first timeout is already
-    // encoder-fatal, so this only shortens teardown. A successful wait resets the latch.
-    const WEDGED_DRAIN_WAIT_MS: u32 = 250;
-    let mut wedged = false;
+    // Past this the encoder counts as stuck. The error reaches the encode thread, which resets.
+    const WAIT_MS: u32 = 5000;
     while let Ok(job) = work_rx.recv() {
-        let wait_ms = if wedged { WEDGED_DRAIN_WAIT_MS } else { 5000 };
         // SAFETY: `job.event` is an auto-reset event `init_session` registered; `job.bs` is
-        // a pool bitstream. Both stay valid until `teardown` joins this thread first.
-        // On WAIT_OBJECT_0 the encode is done; `lock_copy` copies the bytes, then unlocks.
-        // Secondary-thread lock/unlock while the encode thread submits is the NVENC model.
+        // a pool bitstream. Both stay valid until `teardown` joined this thread, or for good
+        // when it could not. On WAIT_OBJECT_0 the encode is done; `lock_copy` copies the bytes,
+        // then unlocks. Secondary-thread lock/unlock while the encode thread submits is the
+        // NVENC model.
         let result = unsafe {
-            if WaitForSingleObject(HANDLE(job.event as *mut c_void), wait_ms) != WAIT_OBJECT_0 {
-                wedged = true;
-                Err(format!(
-                    "NVENC completion event timeout ({wait_ms} ms) — encoder wedged?"
-                ))
+            if WaitForSingleObject(HANDLE(job.event as *mut c_void), WAIT_MS) != WAIT_OBJECT_0 {
+                Err(format!("no NVENC completion event within {WAIT_MS} ms"))
             } else {
-                wedged = false;
                 lock_copy(api(), enc, job.bs)
             }
         };
@@ -199,6 +194,10 @@ fn retrieve_loop(enc: usize, work_rx: mpsc::Receiver<RetrieveJob>, done_tx: Done
         }
     }
 }
+
+/// How long a teardown waits for the encodes in flight. A stopping encode thread has 250 ms
+/// (`STOP_BOUND`) before the driver detaches it, and the driver calls after this wait need the rest.
+const TEARDOWN_WAIT: Duration = Duration::from_millis(150);
 
 pub struct NvencD3d11Encoder {
     /// The session state and per-frame logic shared with the Linux backend.
@@ -231,8 +230,8 @@ pub struct NvencD3d11Encoder {
 // SAFETY: the `!Send` fields are the session's NVENC handles and pointers, the device pointer,
 // and `ID3D11Texture2D` COM refs. One thread owns the encoder (every method runs there). In
 // async mode the retrieve thread only waits/lock/unlock — never registrations, mappings, or
-// D3D11 — and `teardown` joins it first. The ownership move is sound because no NVENC/D3D11
-// call is in flight during it.
+// D3D11 — and `teardown` joins it, or leaks what it reads. The ownership move is sound because no
+// NVENC/D3D11 call is in flight during it.
 unsafe impl Send for NvencD3d11Encoder {}
 
 /// The NVENC input format for a captured [`PixelFormat`]. Shared by `open` and the first
@@ -297,14 +296,36 @@ impl NvencD3d11Encoder {
         })
     }
 
-    /// Tear down the session and pooled resources. Reused on a capture-device change and at Drop.
-    unsafe fn teardown(&mut self) {
+    /// Close the session once its encodes in flight are done, within [`TEARDOWN_WAIT`]. `false` =
+    /// one is still running, so the session was given up instead ([`Self::abandon`]).
+    unsafe fn teardown(&mut self) -> bool {
         if self.s.handle().is_null() {
-            return;
+            return true;
         }
-        // Joins the retrieve thread (it finishes queued jobs against the still-live session)
-        // and unmaps in-flight inputs; only then is unregister/destroy sound.
-        self.s.stop();
+        let deadline = Instant::now() + TEARDOWN_WAIT;
+        // A removed device runs no encode and signals no event.
+        let removed =
+            (self.init_device_com.as_ref()).is_some_and(|d| d.GetDeviceRemovedReason().is_err());
+        let events = &self.events;
+        let signalled = |slot: usize, wait: Duration| match events.get(slot) {
+            Some(&e) => {
+                let ms = wait.as_millis() as u32;
+                WaitForSingleObject(HANDLE(e as *mut c_void), ms) == WAIT_OBJECT_0
+            }
+            // A sync session has no events: `finish_pending` asks the driver between the sleeps.
+            None => {
+                std::thread::sleep(wait);
+                false
+            }
+        };
+        // The second call joins the retrieve thread, if one runs, then unmaps the inputs. Only
+        // then is unregister and destroy sound.
+        let done = (removed || self.s.finish_pending(deadline, signalled))
+            && (self.s).stop_within(deadline.saturating_duration_since(Instant::now()));
+        if !done {
+            self.abandon();
+            return false;
+        }
         let enc = self.s.handle();
         for (reg, _tex) in self.regs.values() {
             let _ = (api().unregister_resource)(enc, *reg);
@@ -341,6 +362,24 @@ impl NvencD3d11Encoder {
                 }
             });
         self.regs.clear();
+        true
+    }
+
+    /// An encode in flight did not finish: the driver may still read its input and signal its
+    /// event. The session, its inputs, its events and the device leak, and the next frame opens
+    /// another session. Nothing ever destroys this handle, so no new session can get its address
+    /// and it need not be counted.
+    fn abandon(&mut self) {
+        tracing::error!(
+            waited_ms = TEARDOWN_WAIT.as_millis() as u64,
+            inputs = self.regs.len(),
+            "NVENC encode still running at teardown — the session and its inputs are leaked"
+        );
+        self.s.forget();
+        std::mem::forget(std::mem::take(&mut self.regs));
+        std::mem::forget(self.init_device_com.take());
+        self.events.clear();
+        LIVE_SESSIONS.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// Lazily create the session on the first frame's D3D11 device so capture and encode share it.
@@ -491,7 +530,7 @@ impl NvencD3d11Encoder {
             );
             // SAFETY: `teardown` needs the encode thread with no NVENC call in flight and a session
             // whose cached regs/bitstreams/pending belong to it. All hold: this is the encode
-            // thread, the session is open, and `teardown` joins the retrieve thread first.
+            // thread and the session is open.
             unsafe { self.teardown() };
         }
         if !self.s.inited() {
@@ -691,15 +730,16 @@ impl Encoder for NvencD3d11Encoder {
         self.s.poll_chunk()
     }
 
-    /// Encode-stall recovery: tear the session down; the next `submit` rebuilds (fresh
-    /// session, IDR). Sync retrieve blocks inside `lock_bitstream`, so a hung lock never
-    /// returns; this covers async retrieve (5 s event timeouts) and submit-side failures.
+    /// Repair in place: close the session, frames in flight included, within
+    /// [`TEARDOWN_WAIT`]. The next `submit` opens a new one with its own completion events, and
+    /// its first access unit is an IDR with parameter sets. `false` = an encode never finished, so
+    /// this GPU's encoder is stuck and the caller gives up.
     fn reset(&mut self) -> bool {
         // SAFETY: `teardown` needs the encode thread with no NVENC call in flight and a session
         // whose cached resources belong to it — all hold (called between submit/poll).
-        unsafe { self.teardown() };
+        let closed = unsafe { self.teardown() };
         self.s.force_kf = true;
-        true
+        closed
     }
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
