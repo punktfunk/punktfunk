@@ -1659,6 +1659,28 @@ fn vulkan_reset_replaces_a_wedged_device() {
     }
 }
 
+/// A cropping session keeps its crop across a replaced device.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]
+fn vulkan_reset_keeps_the_crop() {
+    let (w, h) = (256u32, 256u32);
+    let crop = [64, 64, 512, 512];
+    let mut enc =
+        VulkanVideoEncoder::open_opts(Codec::H265, w, h, 60, 10_000_000, false).expect("open");
+    enc.set_input_crop(crop).expect("reframe");
+    let encode = |enc: &mut VulkanVideoEncoder, i: u32| {
+        let frame = cpu_frame(768, 768, u64::from(i) * 16_666_667, [40, 40, 200, 255]);
+        enc.submit_indexed(&frame, i).expect("submit");
+        enc.poll().expect("poll").expect("one AU per frame")
+    };
+    encode(&mut enc, 0);
+    enc.wedged = true;
+    assert!(enc.reset(), "a fresh device opens beside the wedged one");
+    assert_eq!(enc.reframe.as_ref().map(|r| r.crop), Some(crop));
+    assert!(encode(&mut enc, 1).keyframe);
+    assert!(!encode(&mut enc, 2).keyframe);
+}
+
 /// A stall warns once a second; the window reports its maxima, then starts over.
 #[test]
 fn phase_stats_warn_once_a_second_then_report_the_window() {
