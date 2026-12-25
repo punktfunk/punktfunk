@@ -831,13 +831,18 @@ mod tests {
         tex
     }
 
+    /// A device of `kind`; a hardware one on [`live_adapter`](crate::smoke_d3d11::live_adapter).
     fn d3d11(kind: D3D_DRIVER_TYPE) -> (ID3D11Device, ID3D11DeviceContext) {
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
+        let (adapter, kind) = match kind {
+            D3D_DRIVER_TYPE_HARDWARE => crate::smoke_d3d11::live_adapter(),
+            software => (None, software),
+        };
         // SAFETY: plain device creation into live locals.
         unsafe {
             D3D11CreateDevice(
-                None,
+                adapter.as_ref(),
                 kind,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
