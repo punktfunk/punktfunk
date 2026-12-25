@@ -24,7 +24,8 @@ It needs no database, no disk space and no configuration file.
 
 ## Start the server
 
-1. Get the source of `punktfunk-invite-server` and open a terminal in its folder.
+1. Get the source from its repository, [invite-server](https://github.com/punktfunk/invite-server),
+   and open a terminal in its folder.
 2. Build it and start it, as a container or as a program:
 
    ```sh
