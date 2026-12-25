@@ -76,10 +76,12 @@ in_views = sum(rel.parts[0] in ("screens", "widgets") for rel in own)
 trait = body(files[Path("screens.rs")], r"\btrait ScreenView\b")
 methods = len(re.findall(r"^    fn \w+", trait, re.M))
 sync = body(files[Path("shell.rs")], r"\bfn sync\(&mut self\)")
-# A step reads one shared slot. An event is taken in the loop, whichever slot it is of.
-steps = len(re.findall(r"\b(?:console|library|store)\.\w+\(", sync))
+# A call or a branch of its own. Taking the queue out and putting it back is neither.
+steps = len(re.findall(r"^        (?:self\.[\w.]+\(|if |match )", sync, re.M))
 shell = body(files[Path("shell.rs")], r"\bstruct Shell\b")
-mirrors = re.findall(r"^    (?:pub(?:\(\w+\))? )?(\w*(?:_gen|_seen|seen_)\w*):", shell, re.M)
+FIELDS = re.compile(r"((?:^    ///.*\n)*)^    (?:pub(?:\(\w+\))? )?(\w+):", re.M)
+SAW = re.compile(r"\blast (?:saw|told|seen|said|asked)\b|\blast pad list said\b")
+mirrors = [f for doc, f in FIELDS.findall(shell) if re.search("_gen$|_seen$", f) or SAW.search(doc)]
 # Whoever draws the lines of statistics draws a HUD.
 huds = {rel.parts[0] for rel, t in files.items() if re.search(r"\bHudLine\b", t)}
 keys = [rel for rel, t in files.items() if re.search(r"\bstruct DrawnKey\b|\bfn damage\(", t)]
@@ -90,7 +92,7 @@ FIELD = re.compile(r"^    (?:pub(?:\(\w+\))? )?(\w+): (?:\w+<)*(?:Rect|Spring)\b
 kept = [
     f"{rel}: {name}"
     for rel, t in files.items()
-    if rel.parts[0] == "screens" and re.search(r"\bimpl ScreenState for\b", t)
+    if rel.parts[0] == "screens" and re.search(r"\bimpl Screen(?:State|View) for\b", t)
     for item in re.findall(r"^(?:pub(?:\(\w+\))? )?struct \w+ \{\n.*?^\}", t, re.M | re.S)
     for name in FIELD.findall(item)
 ]
