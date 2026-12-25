@@ -54,6 +54,8 @@ struct Options {
     head: Option<[f32; 3]>,
     /// The strongest shape the driver may squeeze a frame with; flat without it.
     shape: Shape,
+    /// The left eye's tangents: left, right, top, bottom. The right eye mirrors left and right.
+    window: [f32; 4],
     /// Seconds before the first session opens.
     wait: f64,
     /// Seconds after the start at which the probe asks SteamVR to quit; never without it.
@@ -74,6 +76,7 @@ fn options(args: Vec<String>) -> Result<Options> {
         poses: Poses::Fresh,
         head: None,
         shape: FLAT,
+        window: [-1.2, 1.0, -1.1, 1.1],
         wait: 0.0,
         quit: None,
     };
@@ -110,6 +113,10 @@ fn options(args: Vec<String>) -> Result<Options> {
             "--shape" => {
                 let shape = numbers(&value).filter(is_shape);
                 o.shape = shape.context("--shape X,Y, each from 0 to 1")?;
+            }
+            "--window" => {
+                let window = numbers(&value).filter(|w: &[f32; 4]| w.iter().all(|t| t.is_finite()));
+                o.window = window.context("--window L,R,T,B, four finite tangents")?;
             }
             "--eye" => {
                 let (w, h) = value.split_once('x').context("--eye WxH")?;
@@ -321,9 +328,20 @@ struct Count {
     /// numbers frames in `Present` order, so these are its own reordering.
     last_sent: Option<u64>,
     unordered: u64,
+    /// The last frame's shape, and each shape a frame had.
+    shape: Option<Shape>,
+    shapes: Vec<Shape>,
 }
 
 impl Count {
+    /// Whether a frame's shape is another than the frame's before, as the first one's is.
+    fn moved(&mut self, shape: Shape) -> bool {
+        if !self.shapes.contains(&shape) {
+            self.shapes.push(shape);
+        }
+        self.shape.replace(shape) != Some(shape)
+    }
+
     /// Counts one frame's marker; `None` for a frame that could not be read.
     fn add(&mut self, marker: Option<Marker>) {
         match marker {
@@ -400,6 +418,7 @@ fn session(
     seconds: f64,
     begin: Instant,
 ) -> Result<u64> {
+    let [left, right, top, bottom] = o.window;
     let mut cap = server.open(SessionSpec {
         headset: SessionStart {
             session: 0,
@@ -409,7 +428,7 @@ fn session(
             flags: 0,
             vsync_to_photons_ns: 11_000_000,
             ipd_m: 0.063,
-            projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
+            projection: [o.window, [-right, -left, top, bottom]],
             strongest_shape: o.shape,
         },
         fourcc: o.fourcc,
@@ -428,7 +447,7 @@ fn session(
         let frame = match cap.next_frame(FirstFrame::Within(Duration::from_secs(60))) {
             Ok(f) => f,
             Err(e) => {
-                print_count(&c, server, &cap);
+                print_count(&c, o, server, &cap);
                 bail!("session ended: {e:#}");
             }
         };
@@ -443,6 +462,10 @@ fn session(
         if let Some(m) = meta {
             c.unordered += u64::from(c.last_sent.is_some_and(|l| m.frame <= l));
             c.last_sent = Some(m.frame);
+            if c.moved(m.shape) {
+                let (t, [x, y]) = (start.elapsed().as_secs_f64(), m.shape);
+                println!("SHAPE t={t:.1} frame={} x={x} y={y}", m.frame);
+            }
             match m.range {
                 range::PQ => c.pq += 1,
                 _ => c.sdr += 1,
@@ -472,12 +495,12 @@ fn session(
         if Instant::now() >= report_at {
             report_at += Duration::from_secs_f64(o.report);
             print!("{:6.1}s ", start.elapsed().as_secs_f64());
-            print_count(&c, server, &cap);
+            print_count(&c, o, server, &cap);
         }
     }
     c.other += std::mem::take(&mut c.pending_other);
     print!("end    ");
-    print_count(&c, server, &cap);
+    print_count(&c, o, server, &cap);
     let failures = c.failures(o.poses);
     if !failures.is_empty() {
         bail!("session failed: {}", failures.join(", "));
@@ -485,31 +508,38 @@ fn session(
     Ok(c.frames)
 }
 
-fn print_count(c: &Count, server: &VrServer, cap: &pf_vr::VrCapturer) {
+fn print_count(c: &Count, o: &Options, server: &VrServer, cap: &pf_vr::VrCapturer) {
     let lead = if c.frames > 0 {
         c.lead_sum / c.frames as f64
     } else {
         0.0
     };
+    let markers = if o.shape == FLAT {
+        format!(
+            "mixed {} early {} repeated {} skipped {} out-of-order {} {:?} unread {} \
+             broken {} lost {} regained {} (last {} frames after the return) compositor {}",
+            c.mixed,
+            c.early,
+            c.repeated,
+            c.skipped,
+            c.out_of_order,
+            c.out_of_order_in,
+            c.unread,
+            c.broken,
+            c.lost,
+            c.regained,
+            c.regained_last,
+            c.other + c.pending_other,
+        )
+    } else {
+        "markers not read".to_owned()
+    };
     println!(
-        "frames {} unordered {} mixed {} early {} repeated {} skipped {} out-of-order {} {:?} unread {} \
-         broken {} lost {} regained {} (last {} frames after the return) \
-         compositor {} pq {} sdr {} phases {:?} lead avg {lead:.1} ms min {:.1} ms pool {:?} \
-         health {:?}",
+        "frames {} unordered {} {markers} shapes {:?} pq {} sdr {} phases {:?} \
+         lead avg {lead:.1} ms min {:.1} ms pool {:?} health {:?}",
         c.frames,
         c.unordered,
-        c.mixed,
-        c.early,
-        c.repeated,
-        c.skipped,
-        c.out_of_order,
-        c.out_of_order_in,
-        c.unread,
-        c.broken,
-        c.lost,
-        c.regained,
-        c.regained_last,
-        c.other + c.pending_other,
+        c.shapes,
         c.pq,
         c.sdr,
         c.phases,
@@ -647,6 +677,34 @@ mod tests {
         for bad in ["0.8", "0.8,1,0", "1.1,0", "-0.1,0", "nan,0", "x,0"] {
             assert!(of(bad).is_err(), "{bad}");
         }
+    }
+
+    /// Four finite numbers make a window, which is all the link asks of one.
+    #[test]
+    fn a_window_is_four_tangents() {
+        let of = |text: &str| options(vec!["--window".into(), text.into()]);
+        let window = of("-1.8418,0.9490,-1.3270,1.3270").expect("options").window;
+        assert_eq!(window, [-1.8418, 0.9490, -1.3270, 1.3270]);
+        for bad in [
+            "-1,1,-1",
+            "-1,1,-1,1,0",
+            "nan,1,-1,1",
+            "-1,inf,-1,1",
+            "x,1,-1,1",
+        ] {
+            assert!(of(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The first frame's shape is news and so is each change. The summary has each one once.
+    #[test]
+    fn a_change_of_shape_is_news() {
+        let (mut c, a, b) = (Count::default(), FLAT, [0.8, 0.7]);
+        assert_eq!(
+            [a, a, b, b, a].map(|s| c.moved(s)),
+            [true, false, true, false, true]
+        );
+        assert_eq!(c.shapes, [a, b]);
     }
 
     fn count(markers: &[Marker]) -> Count {

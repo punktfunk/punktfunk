@@ -16,11 +16,11 @@
 //! frame again: such a step back counts as regained, not out of order.
 //! `--head X,Y,Z` holds the head still there, in metres; `hdr-app` prints where a game finds it.
 //! Only `--quit S` asks SteamVR to quit; a SteamVR process still running 20 s later fails the run.
-//! `--shape X,Y` names the strongest shape. Shapes move the marker, so it is not read then.
+//! `--shape X,Y` names the strongest shape. No marker is read then; each new shape is printed.
 //!
 //! usage: vr-probe-host [--seconds N] [--cycles K --on S --off S] [--xb24] [--eye WxH] [--hz N]
 //!   [--node PATH] [--report S] [--poses fresh|mixed] [--head X,Y,Z] [--shape X,Y]
-//!   [--wait S] [--quit S]
+//!   [--window L,R,T,B in tangents, of the left eye; the right mirrors it] [--wait S] [--quit S]
 
 #[cfg(target_os = "linux")]
 mod probe;
