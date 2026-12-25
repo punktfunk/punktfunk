@@ -17,12 +17,14 @@
 //! cannot fit a frame). The AU memfd crosses once in [`FromWorker::Ready`]. Dmabuf
 //! fds cache by `key`; the steady state passes zero descriptors.
 
-use crate::cursor_cache::{CursorCache, Key, Verdict};
+use super::vk_csc::CURSOR_MAX;
+use crate::cursor_cache::{copy_rows, CursorCache, Key, Verdict};
 use anyhow::{Context, Result};
 use pf_frame::{CapturedFrame, CursorOverlay, DmabufFrame, FramePayload, PixelFormat};
 use pf_zerocopy::ipc;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CStr;
 use std::fs::File;
@@ -45,7 +47,7 @@ pub(crate) const WORKSPACE_VERSION: &str = env!("CARGO_PKG_VERSION");
 const FD_CACHE_CAP: usize = 64;
 
 /// The encoder's cursor texture: `CURSOR_MAX`² RGBA.
-const CURSOR_UPLOAD_MAX: usize = (super::vk_csc::CURSOR_MAX as usize).pow(2) * 4;
+const CURSOR_UPLOAD_MAX: usize = (CURSOR_MAX as usize).pow(2) * 4;
 
 /// What `VK_KHR_global_priority` produced. Logged on the host: the worker's
 /// `tracing` is inherited stderr, and the in-process INERT wording names the
@@ -127,9 +129,9 @@ impl From<WireFormat> for PixelFormat {
     }
 }
 
-/// [`pf_frame::CursorOverlay`] without pixels. `upload: Some(len)` is a fresh
-/// memfd of `len` bytes (bitmap `serial` changed); `None` reuses the cached
-/// bitmap for `serial`.
+/// [`pf_frame::CursorOverlay`] without pixels. `w` and `h` are the part that
+/// crosses ([`cursor_part`]). `upload: Some(len)` is a fresh memfd of `len` bytes
+/// (bitmap `serial` changed); `None` reuses the cached bitmap for `serial`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WireCursor {
     pub x: i32,
@@ -306,11 +308,25 @@ fn memfd(name: &CStr) -> io::Result<File> {
     Ok(rustix::fs::memfd_create(name, rustix::fs::MemfdFlags::CLOEXEC)?.into())
 }
 
-pub(crate) fn cursor_upload(rgba: &[u8]) -> io::Result<(File, usize)> {
-    let n = rgba.len().min(CURSOR_UPLOAD_MAX);
+/// The size of the part of a `w`x`h` bitmap the blend texture takes, its top-left corner.
+pub(crate) fn cursor_part(w: u32, h: u32) -> (u32, u32) {
+    (w.min(CURSOR_MAX), h.min(CURSOR_MAX))
+}
+
+/// The [`cursor_part`] of a `w`x`h` bitmap in a fresh memfd, rows packed, and its length.
+pub(crate) fn cursor_upload(rgba: &[u8], w: u32, h: u32) -> io::Result<(File, usize)> {
+    let (cw, ch) = cursor_part(w, h);
+    let n = cw as usize * ch as usize * 4;
+    let px: Cow<[u8]> = if cw == w {
+        rgba[..n.min(rgba.len())].into()
+    } else {
+        let mut part = vec![0u8; n];
+        copy_rows(&mut part, rgba, cw as usize * 4, w as usize * 4);
+        part.into()
+    };
     let f = memfd(c"pf-encode-cursor")?;
-    f.write_all_at(&rgba[..n], 0)?;
-    Ok((f, n))
+    f.write_all_at(&px, 0)?;
+    Ok((f, px.len()))
 }
 
 pub fn run_from_args(args: &[String]) -> Result<()> {
@@ -573,7 +589,7 @@ fn encode_one(
         Some(c) => {
             let fresh = match (c.upload, cursor_fd) {
                 (Some(len), Some(f)) => {
-                    // The host clamps its upload to the blend texture; a larger claim is a
+                    // The host sends no more than the blend texture takes; a larger claim is a
                     // corrupt peer, not a bigger cursor.
                     anyhow::ensure!(
                         len <= CURSOR_UPLOAD_MAX,
@@ -884,12 +900,25 @@ mod tests {
         assert!(f.metadata().unwrap().len() >= n2 as u64);
     }
 
+    /// A pointer larger than the blend texture crosses as its top-left corner, each row still a
+    /// row of the bitmap. One that fits crosses whole, and an empty one as nothing.
     #[test]
-    fn cursor_upload_clamps_to_the_blend_texture() {
-        let (_, n) = cursor_upload(&vec![0u8; CURSOR_UPLOAD_MAX * 4]).unwrap();
-        assert_eq!(n, CURSOR_UPLOAD_MAX);
-        let (_, n) = cursor_upload(&vec![0u8; 64 * 64 * 4]).unwrap();
-        assert_eq!(n, 64 * 64 * 4);
+    fn a_large_cursor_crosses_as_its_corner() {
+        for (w, h) in [(300, 300), (300, 20), (20, 300), (64, 64), (0, 0)] {
+            // Each pixel says where it is.
+            let at = |x: u32, y: u32| [x as u8, (x >> 8) as u8, y as u8, (y >> 8) as u8];
+            let bitmap = |w: u32, h: u32| -> Vec<u8> {
+                (0..h)
+                    .flat_map(|y| (0..w).flat_map(move |x| at(x, y)))
+                    .collect()
+            };
+            let (f, n) = cursor_upload(&bitmap(w, h), w, h).unwrap();
+            let (cw, ch) = cursor_part(w, h);
+            assert_eq!((cw, ch), (w.min(256), h.min(256)));
+            let mut got = vec![0u8; n];
+            f.read_exact_at(&mut got, 0).unwrap();
+            assert!(n <= CURSOR_UPLOAD_MAX && got == bitmap(cw, ch), "{w}x{h}");
+        }
     }
 
     /// EINTR must not read as a dead worker. `SIGURG` (default-ignored) on a

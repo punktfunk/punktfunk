@@ -148,21 +148,24 @@ impl Link {
         // and skipping empty would make "no upload" mean both new-and-empty and already-sent.
         let upload = match frame.cursor.as_ref() {
             Some(c) if send_bitmap => Some(
-                worker::cursor_upload(&c.rgba)
+                worker::cursor_upload(&c.rgba, c.w, c.h)
                     .map_err(|e| Fail::Dead(anyhow::Error::from(e).context("stage the cursor")))?,
             ),
             _ => None,
         };
-        let cursor = frame.cursor.as_ref().map(|c| WireCursor {
-            x: c.x,
-            y: c.y,
-            w: c.w,
-            h: c.h,
-            serial: c.serial,
-            hot_x: c.hot_x,
-            hot_y: c.hot_y,
-            visible: c.visible,
-            upload: upload.as_ref().map(|(_, n)| *n),
+        let cursor = frame.cursor.as_ref().map(|c| {
+            let (w, h) = worker::cursor_part(c.w, c.h);
+            WireCursor {
+                x: c.x,
+                y: c.y,
+                w,
+                h,
+                serial: c.serial,
+                hot_x: c.hot_x,
+                hot_y: c.hot_y,
+                visible: c.visible,
+                upload: upload.as_ref().map(|(_, n)| *n),
+            }
         });
 
         let mut attempts = 0;
@@ -1140,7 +1143,7 @@ mod tests {
     }
 
     fn memfd() -> OwnedFd {
-        let (f, _) = worker::cursor_upload(&[]).unwrap();
+        let (f, _) = worker::cursor_upload(&[], 0, 0).unwrap();
         OwnedFd::from(f)
     }
 
@@ -1424,6 +1427,37 @@ mod tests {
             ],
             "the dmabuf fd crosses once; the cursor crosses only on a serial change"
         );
+    }
+
+    /// A pointer larger than the blend texture has the size of the part that crossed, on the
+    /// frame that sends the bitmap and on the ones that reuse it: the worker reads rows by it.
+    #[test]
+    fn a_large_cursor_has_the_size_of_what_crossed() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let server = scripted(peer, vec![an_au(&proxy), an_au(&proxy)]);
+        let cursor = CursorOverlay {
+            x: 1,
+            y: 2,
+            w: 300,
+            h: 280,
+            rgba: Arc::new(vec![9u8; 300 * 280 * 4]),
+            serial: 1,
+            hot_x: 0,
+            hot_y: 0,
+            visible: true,
+        };
+        for _ in 0..2 {
+            proxy.submit(&frame(memfd(), Some(cursor.clone()))).unwrap();
+        }
+        let sizes = server.join().unwrap().into_iter().map(|m| match m {
+            ToWorker::Frame {
+                cursor: Some(c), ..
+            } => (c.w, c.h, c.upload),
+            other => panic!("expected a frame with a cursor: {other:?}"),
+        });
+        let want = [(256, 256, Some(256 * 256 * 4)), (256, 256, None)];
+        assert_eq!(sizes.collect::<Vec<_>>(), want);
     }
 
     /// A `NeedFd` (worker evicted the key) is answered by one retry carrying the fd again.
