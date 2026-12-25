@@ -19,7 +19,8 @@ use pf_encode_session::targets::source_format;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
-    AvSetMmThreadCharacteristicsW, CreateEventW, SetEvent, WaitForSingleObject,
+    AvSetMmThreadCharacteristicsW, CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority,
+    WaitForSingleObject, THREAD_PRIORITY_TIME_CRITICAL,
 };
 
 use crate::pool::Pool;
@@ -96,10 +97,16 @@ impl SessionThread for EncodeThread {
 /// [`EncodeThread`]'s stop that only the encoder's close is still to come.
 fn run(stop: RawHandle, ctx: ThreadCtx, left: Sender<()>) {
     // MMCSS, as the driver's encode thread: the session must keep its cadence under a game
-    // that takes every core. Best-effort, and the task ends with the thread.
+    // that takes every core. The fallback is the highest band without the realtime class; the
+    // thread spends its life blocked on events. Either ends with the thread.
     let mut task = 0u32;
     // SAFETY: a static task name and a live local out-param.
-    let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Distribution"), &mut task) };
+    if let Err(e) = unsafe { AvSetMmThreadCharacteristicsW(w!("Distribution"), &mut task) } {
+        // SAFETY: a pseudo-handle that cannot fail, and a call that affects only this thread.
+        let raised =
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+        tracing::warn!(error = %e, time_critical = raised.is_ok(), "MMCSS declined");
+    }
 
     let (session, source) = (&ctx.session, &ctx.source);
     let section = &session.section;
