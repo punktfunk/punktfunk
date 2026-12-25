@@ -962,12 +962,16 @@ impl Encoder for RemotePyroWave {
     }
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
-        // Kept regardless of which half is live: a later fallback opens at the rate ABR settled
-        // on, not the session start rate.
-        self.bitrate_bps = bps;
+        // Kept once an encoder has it: a respawn or a fallback opens at the rate ABR settled on.
+        // A refused rate is dropped: the host stays at the old one, or opens another proxy.
         if let Some(link) = self.link.as_mut() {
             match link.request(&ToWorker::Reconfigure { bitrate_bps: bps }, &[]) {
-                Ok(FromWorker::Ack { ok }) => return ok,
+                Ok(FromWorker::Ack { ok }) => {
+                    if ok {
+                        self.bitrate_bps = bps;
+                    }
+                    return ok;
+                }
                 Ok(other) => {
                     tracing::warn!(
                         ?other,
@@ -986,6 +990,7 @@ impl Encoder for RemotePyroWave {
             // Report failure and let ABR use its rebuild path, which lands on `reset`.
             return false;
         }
+        self.bitrate_bps = bps;
         match self.inline.as_mut() {
             Some(e) => e.reconfigure_bitrate(bps),
             // Nothing is open yet; the new rate is now the one the open will use.
@@ -1396,6 +1401,30 @@ mod tests {
             let err = proxy.submit(&frame(memfd(), None)).unwrap_err();
             assert!(format!("{err:#}").contains("went away"), "{err:#}");
             assert!(proxy.inline.is_none() && !proxy.respawn_used);
+        }
+    }
+
+    /// A worker that refuses a rate, answers out of step or is gone leaves the proxy at the old
+    /// one, where a respawn opens.
+    #[test]
+    fn a_refused_rate_leaves_the_old_one() {
+        let replies = [
+            Some(FromWorker::Ack { ok: false }),
+            Some(FromWorker::NeedFd),
+            None,
+        ];
+        for reply in replies {
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            // The peer stays open past the ask only where it answers.
+            let _peer = reply.as_ref().map(|reply| {
+                worker::send_eintr(peer.as_fd(), reply, &[]).unwrap();
+                peer
+            });
+            let mut proxy = proxy(host);
+            assert!(!proxy.reconfigure_bitrate(20_000_000), "{reply:?}");
+            let refused = matches!(reply, Some(FromWorker::Ack { .. }));
+            assert_eq!(proxy.link.is_some(), refused, "{reply:?}");
+            assert_eq!(proxy.bitrate_bps, 40_000_000, "{reply:?}");
         }
     }
 
