@@ -45,7 +45,7 @@ pub fn ten_bit_input(format: pf_frame::PixelFormat, negotiated_depth: u8) -> boo
 /// so each keyframe carries VPS/SPS/PPS.
 pub struct EncodedFrame {
     pub data: Vec<u8>,
-    /// Every Linux backend echoes the stamp of the frame it encodes, as submitted: a VR
+    /// Every Linux and macOS backend echoes the stamp of the frame it encodes, as submitted: a VR
     /// session finds the frame's render pose by it.
     pub pts_ns: u64,
     /// IDR; sets the SOF/keyframe wire flags.
@@ -597,7 +597,8 @@ pub fn clamp_to_engines(requested: u32, hw_max: u32, engines: u32) -> u32 {
 
 /// `PUNKTFUNK_VBV_FRAMES` — HRD/VBV size in frame intervals (default 1.0:
 /// each frame must fit its rate share, keeping sizes uniform for the pacer).
-/// Direct-NVENC, AMF, QSV and native VAAPI read it; Vulkan Video through `vbv_window_ms`.
+/// Direct-NVENC, AMF, QSV, native VAAPI and VideoToolbox read it; Vulkan Video through
+/// `vbv_window_ms`.
 /// Larger values let complex frames borrow bits at the cost of size variance.
 pub fn vbv_frames_env() -> f64 {
     crate::knobs::get().vbv_frames()
