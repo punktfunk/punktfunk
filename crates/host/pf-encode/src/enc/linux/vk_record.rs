@@ -1,7 +1,7 @@
 //! The per-frame record of the Vulkan Video encoder, in stages with one job each:
 //! `plan_coding` (the frame's references), `acquire_source` (the native import, an RGB-direct
-//! arm, or the CSC's input in an open compute batch), `record_csc`, `record_coding` (HEVC or
-//! AV1), `submit`, then the DPB bookkeeping. `enqueue` in the parent calls `record_submit` once
+//! arm, or the CSC's input in an open compute batch), `record_csc`, `record_coding` (H.264, HEVC
+//! or AV1), `submit`, then the DPB bookkeeping. `enqueue` in the parent calls `record_submit` once
 //! per frame with a free ring slot.
 //!
 //! A failed stage returns its error to `enqueue`, which hands the slot back with the frame's
@@ -15,6 +15,7 @@
 // `unsafe_op_in_unsafe_fn` is off here, as in the parent: every body is raw ash calls.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+use super::build::H264_MAX_FRAME_NUM;
 use super::*;
 use crate::cpu_ingest::Target;
 
@@ -28,6 +29,8 @@ struct CodingPlan {
     ref_slot: usize,
     setup_idx: usize,
     poc: i32,
+    /// The frame's wire index, which no other session of this stream has coded.
+    wire: i64,
 }
 
 /// What `acquire_source` leaves for the next stage.
@@ -58,6 +61,123 @@ struct EncodeSource {
     compute: bool,
 }
 
+/// One picture's codec structs, each chained by address into the Vulkan struct it belongs to.
+/// They outlive the [`VulkanVideoEncoder::record_coding_common`] call that takes them.
+struct CodecStructs {
+    /// The picture info, with its slices and reference lists.
+    picture: *const c_void,
+    /// The DPB slot info of the picture being coded, and of the one it predicts from.
+    setup: *const c_void,
+    reference: *const c_void,
+    rate_control: *const c_void,
+    rate_control_layer: *const c_void,
+}
+
+/// A struct's address as the untyped link a Vulkan chain takes.
+fn link<T>(codec_struct: &T) -> *const c_void {
+    std::ptr::from_ref(codec_struct).cast()
+}
+
+/// DPB slot `index` holding `picture`, the codec's own slot info chained at `codec_slot`.
+fn reference_slot<'a>(
+    index: i32,
+    picture: &'a vk::VideoPictureResourceInfoKHR<'a>,
+    codec_slot: *const c_void,
+) -> vk::VideoReferenceSlotInfoKHR<'a> {
+    let mut slot = vk::VideoReferenceSlotInfoKHR::default()
+        .slot_index(index)
+        .picture_resource(picture);
+    slot.p_next = codec_slot;
+    slot
+}
+
+/// H.264's `frame_num` and picture order count for the `poc`th picture since its IDR. Every
+/// picture is a reference, so `frame_num` counts each one, and order count type 2 is twice that.
+pub(super) fn h264_numbers(poc: i32) -> (u32, i32) {
+    (poc as u32 % H264_MAX_FRAME_NUM, 2 * poc)
+}
+
+/// What an H.264 P's slice header says of its references. Each picture is long-term, under the
+/// index of its DPB slot, so the picture in `ref_slot` is named without counting back over
+/// pictures the client may have lost. The new one takes the index `setup_idx`, which drops the
+/// picture there. `slots` is restated by every P: an IDR leaves one index, and the P that raised
+/// it may be the lost one.
+pub(super) fn h264_reference_ops(
+    ref_slot: usize,
+    setup_idx: usize,
+    slots: usize,
+) -> (
+    [vk::native::StdVideoEncodeH264RefListModEntry; 2],
+    [vk::native::StdVideoEncodeH264RefPicMarkingEntry; 3],
+) {
+    use ash::vk::native as h;
+    let order = |op, long_term_pic_num| h::StdVideoEncodeH264RefListModEntry {
+        modification_of_pic_nums_idc: op,
+        abs_diff_pic_num_minus1: 0,
+        long_term_pic_num,
+    };
+    let mark = |op, long_term_frame_idx, indices| h::StdVideoEncodeH264RefPicMarkingEntry {
+        memory_management_control_operation: op,
+        difference_of_pic_nums_minus1: 0,
+        long_term_pic_num: 0,
+        long_term_frame_idx,
+        max_long_term_frame_idx_plus1: indices,
+    };
+    (
+        [
+            order(
+                h::StdVideoH264ModificationOfPicNumsIdc_STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_LONG_TERM,
+                ref_slot as u16,
+            ),
+            order(
+                h::StdVideoH264ModificationOfPicNumsIdc_STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_END,
+                0,
+            ),
+        ],
+        [
+            mark(
+                h::StdVideoH264MemMgmtControlOp_STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_SET_MAX_LONG_TERM_INDEX,
+                0,
+                slots as u16,
+            ),
+            mark(
+                h::StdVideoH264MemMgmtControlOp_STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_MARK_CURRENT_AS_LONG_TERM,
+                setup_idx as u16,
+                0,
+            ),
+            mark(
+                h::StdVideoH264MemMgmtControlOp_STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_END,
+                0,
+                0,
+            ),
+        ],
+    )
+}
+
+/// The H.264 type of the `poc`th picture since its IDR.
+fn h264_picture_type(poc: i32) -> vk::native::StdVideoH264PictureType {
+    use ash::vk::native as h;
+    if poc == 0 {
+        h::StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
+    } else {
+        h::StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
+    }
+}
+
+/// What the driver needs to know of the `poc`th picture since its IDR, held in DPB slot `slot`.
+fn h264_reference(poc: i32, slot: usize) -> vk::native::StdVideoEncodeH264ReferenceInfo {
+    let (frame_num, order) = h264_numbers(poc);
+    // SAFETY: a plain C struct of integers and bitfields; all-zero is its empty value.
+    let mut info: vk::native::StdVideoEncodeH264ReferenceInfo = unsafe { std::mem::zeroed() };
+    info.flags.set_used_for_long_term_reference(1);
+    info.primary_pic_type = h264_picture_type(poc);
+    info.FrameNum = frame_num;
+    info.PicOrderCnt = order;
+    info.long_term_pic_num = slot as u16;
+    info.long_term_frame_idx = slot as u16;
+    info
+}
+
 /// The fewest uniform AV1 tile `(columns, rows)` that keep each tile of `frame` within the
 /// format's 4096 pixels of width and 4096×2304 pixels of area (AV1 5.9.15). A decoder works the
 /// least counts out from the frame size, so it misreads a picture coded in fewer tiles.
@@ -86,7 +206,7 @@ impl VulkanVideoEncoder {
         frame: &CapturedFrame,
         wire: i64,
     ) -> Result<()> {
-        let plan = self.plan_coding();
+        let plan = self.plan_coding(wire);
         let src = match self.acquire_source(slot, frame)? {
             SourceAcquire::Csc(csc) => self.record_csc(slot, &csc)?,
             SourceAcquire::Encode(src) => src,
@@ -104,9 +224,9 @@ impl VulkanVideoEncoder {
         Ok(())
     }
 
-    /// Plan the frame's references against the slot table as it stands. Takes the armed loss
+    /// Plan frame `wire`'s references against the slot table as it stands. Takes the armed loss
     /// and sets this frame's wave; bookkeeping advances the wave once the frame is queued.
-    fn plan_coding(&mut self) -> CodingPlan {
+    fn plan_coding(&mut self, wire: i64) -> CodingPlan {
         // A pending rate stays pending through recording: begin-coding declares the rate the
         // session has installed, and bookkeeping promotes the new one after (VUID-08254).
 
@@ -147,11 +267,12 @@ impl VulkanVideoEncoder {
         // The record paths read this frame's wave; bookkeeping advances it.
         self.wave = plan.wave;
         let poc: i32 = if is_idr { 0 } else { self.poc };
-        // An IDR empties the DPB, kept pictures included.
+        // An IDR empties the DPB, kept pictures included. H.264 gives it `LongTermFrameIdx` 0,
+        // which is its slot, so every codec puts it there.
         let setup_idx = if is_idr {
-            (self.enc_count % DPB_SLOTS as u64) as usize
+            0
         } else {
-            setup_slot(self.enc_count, ref_slot, &self.slots.wire, &self.kept)
+            setup_slot(poc, ref_slot, &self.slots.wire, &self.kept)
         };
         CodingPlan {
             frame: plan,
@@ -160,6 +281,7 @@ impl VulkanVideoEncoder {
             ref_slot,
             setup_idx,
             poc,
+            wire,
         }
     }
 
@@ -886,38 +1008,10 @@ impl VulkanVideoEncoder {
         src: &EncodeSource,
         plan: &CodingPlan,
     ) -> Result<()> {
-        let cmd = self.frames[slot].cmd;
-        let query_pool = self.frames[slot].query_pool;
-        let bs_buf = self.frames[slot].bs.buffer;
-        if self.spec.codec == Codec::Av1 {
-            self.record_coding_av1(
-                &self.device,
-                cmd,
-                query_pool,
-                bs_buf,
-                src.img,
-                src.view,
-                src.acquire,
-                plan.is_idr,
-                plan.recovery,
-                plan.ref_slot,
-                plan.setup_idx,
-                plan.poc,
-            )
-        } else {
-            self.record_coding_h265(
-                &self.device,
-                cmd,
-                query_pool,
-                bs_buf,
-                src.img,
-                src.view,
-                src.acquire,
-                plan.is_idr,
-                plan.ref_slot,
-                plan.setup_idx,
-                plan.poc,
-            )
+        match self.spec.codec {
+            Codec::H264 => self.record_coding_h264(slot, src, plan),
+            Codec::Av1 => self.record_coding_av1(slot, src, plan),
+            Codec::H265 | Codec::PyroWave => self.record_coding_h265(slot, src, plan),
         }
     }
 
@@ -1191,36 +1285,54 @@ impl VulkanVideoEncoder {
         rc
     }
 
-    /// Begin, the first-frame and retarget controls, encode, end: what both codecs record once
-    /// their Std structs exist. `codec_rc`, `codec_rc_layer` and `codec_pic` are the codec's
-    /// rate-control, rate-control layer and picture-info structs, chained by address and alive
-    /// for this call. `enc_refs` is empty on an IDR. A direct import returns to the producer
-    /// after coding ends.
-    #[allow(clippy::too_many_arguments)]
+    /// Begin, the first-frame and retarget controls, encode, end: what every codec records once
+    /// its `own` Std structs exist. An IDR names no reference. A wave frame predicts from the
+    /// picture before it, of which `cycle - index` regions are still dirty (VUID-10843). A direct
+    /// import returns to the producer after coding ends.
     unsafe fn record_coding_common(
         &self,
-        dev: &ash::Device,
-        cmd: vk::CommandBuffer,
-        query_pool: vk::QueryPool,
-        bs_buf: vk::Buffer,
-        src_img: vk::Image,
-        src_view: vk::ImageView,
-        acquire: SrcAcquire,
-        src_extent: vk::Extent2D,
-        begin_slots: &[vk::VideoReferenceSlotInfoKHR],
-        setup_slot: &vk::VideoReferenceSlotInfoKHR,
-        enc_refs: &[vk::VideoReferenceSlotInfoKHR],
-        codec_rc: *const c_void,
-        codec_rc_layer: *const c_void,
-        codec_pic: *const c_void,
-        mut ir_info: crate::vk_intra_refresh::VideoEncodeIntraRefreshInfoKHR,
+        slot: usize,
+        src: &EncodeSource,
+        plan: &CodingPlan,
+        own: &CodecStructs,
     ) -> Result<()> {
         use crate::vk_intra_refresh as vir;
-        // Declares CURRENT state (`self.bitrate`), never a pending retarget (VUID-...-08254).
-        let layer = self.rc_layer(self.bitrate, codec_rc_layer);
-        let rc = self.rc_info(&layer, codec_rc);
+        let dev = &self.device;
+        let f = &self.frames[slot];
+        let (cmd, query_pool, bs_buf) = (f.cmd, f.query_pool, f.bs.buffer);
+        let (coded_extent, src_extent) = self.coding_extents();
+        // Without MOTION_VECTOR_SCALING an AV1 slot's extent must equal the source's
+        // (VUID-...-flags-10325).
+        let dpb_extent = match self.spec.codec {
+            Codec::Av1 => src_extent,
+            Codec::H264 | Codec::H265 | Codec::PyroWave => coded_extent,
+        };
+        let [setup_pic, ref_pic] = [plan.setup_idx, plan.ref_slot].map(|s| {
+            vk::VideoPictureResourceInfoKHR::default()
+                .coded_extent(dpb_extent)
+                .image_view_binding(self.dpb_views[s])
+        });
+        let (setup_idx, ref_slot) = (plan.setup_idx as i32, plan.ref_slot as i32);
+        let setup = reference_slot(setup_idx, &setup_pic, own.setup);
+        // The setup slot is bound at begin without an index: it holds no picture yet.
+        let begin_slots = [
+            reference_slot(ref_slot, &ref_pic, own.reference),
+            reference_slot(-1, &setup_pic, own.setup),
+        ];
+        let begin_slots = &begin_slots[usize::from(plan.is_idr)..];
+        let (mut ir_info, mut ref_ir) = intra_refresh_chain(self.wave);
+        ref_ir.p_next = own.reference;
+        let ref_info = match self.wave {
+            Some(_) => link(&ref_ir),
+            None => own.reference,
+        };
+        let enc_refs = [reference_slot(ref_slot, &ref_pic, ref_info)];
 
-        self.begin_encode_cmd(dev, cmd, query_pool, src_img, acquire)?;
+        // Declares CURRENT state (`self.bitrate`), never a pending retarget (VUID-...-08254).
+        let layer = self.rc_layer(self.bitrate, own.rate_control_layer);
+        let rc = self.rc_info(&layer, own.rate_control);
+
+        self.begin_encode_cmd(dev, cmd, query_pool, src.img, src.acquire)?;
         let mut begin = vk::VideoBeginCodingInfoKHR::default()
             .video_session(self.session)
             .video_session_parameters(self.params)
@@ -1235,9 +1347,11 @@ impl VulkanVideoEncoder {
             // VCN preset op. Quality chains ahead of RC (spec: a quality-level change must
             // carry ENCODE_RATE_CONTROL). Pending retarget folds into the install, not
             // `self.bitrate` before recording — begin must declare the old rate after `reset()`.
-            let install_layer =
-                self.rc_layer(self.pending_bitrate.unwrap_or(self.bitrate), codec_rc_layer);
-            let install_rc = self.rc_info(&install_layer, codec_rc);
+            let install_layer = self.rc_layer(
+                self.pending_bitrate.unwrap_or(self.bitrate),
+                own.rate_control_layer,
+            );
+            let install_rc = self.rc_info(&install_layer, own.rate_control);
             let mut q =
                 vk::VideoEncodeQualityLevelInfoKHR::default().quality_level(self.quality_level);
             q.p_next = &install_rc as *const _ as *const c_void;
@@ -1250,8 +1364,8 @@ impl VulkanVideoEncoder {
             (self.vq_dev.fp().cmd_control_video_coding_khr)(cmd, &ctrl);
         } else if let Some(nb) = self.pending_bitrate {
             // Mid-stream retarget: begin declared CURRENT; this control installs NEW. No RESET.
-            let layer2 = self.rc_layer(nb, codec_rc_layer);
-            let rc2 = self.rc_info(&layer2, codec_rc);
+            let layer2 = self.rc_layer(nb, own.rate_control_layer);
+            let rc2 = self.rc_info(&layer2, own.rate_control);
             let mut ctrl = vk::VideoCodingControlInfoKHR::default()
                 .flags(vk::VideoCodingControlFlagsKHR::ENCODE_RATE_CONTROL);
             ctrl.p_next = &rc2 as *const _ as *const c_void;
@@ -1260,17 +1374,17 @@ impl VulkanVideoEncoder {
         dev.cmd_begin_query(cmd, query_pool, 0, vk::QueryControlFlags::empty());
         let src_res = vk::VideoPictureResourceInfoKHR::default()
             .coded_extent(src_extent)
-            .image_view_binding(src_view);
+            .image_view_binding(src.view);
         let mut enc = vk::VideoEncodeInfoKHR::default()
             .dst_buffer(bs_buf)
             .dst_buffer_offset(0)
             .dst_buffer_range(self.bs_size)
             .src_picture_resource(src_res)
-            .setup_reference_slot(setup_slot);
-        if !enc_refs.is_empty() {
-            enc = enc.reference_slots(enc_refs);
+            .setup_reference_slot(&setup);
+        if !plan.is_idr {
+            enc = enc.reference_slots(&enc_refs);
         }
-        enc.p_next = codec_pic;
+        enc.p_next = own.picture;
         if self.wave.is_some() {
             enc.flags |= vk::VideoEncodeFlagsKHR::from_raw(vir::ENCODE_INTRA_REFRESH_BIT);
             ir_info.p_next = enc.p_next;
@@ -1279,31 +1393,132 @@ impl VulkanVideoEncoder {
         (self.venc_dev.fp().cmd_encode_video_khr)(cmd, &enc);
         dev.cmd_end_query(cmd, query_pool, 0);
         (self.vq_dev.fp().cmd_end_video_coding_khr)(cmd, &vk::VideoEndCodingInfoKHR::default());
-        self.release_direct_source(dev, cmd, src_img, acquire);
+        self.release_direct_source(dev, cmd, src.img, src.acquire);
         dev.end_command_buffer(cmd)?;
         Ok(())
+    }
+
+    /// H.264 Std structs, then [`Self::record_coding_common`]. A recovery anchor is an ordinary
+    /// P whose list names the known-good slot ([`h264_reference_ops`]). An IDR's
+    /// `long_term_reference_flag` keeps it as index 0. Every P sets the flag too: the header has
+    /// no place for it there, and RADV on VCN 5 reads it as the kind of the picture being coded.
+    /// Consecutive IDRs must differ in `idr_pic_id`.
+    unsafe fn record_coding_h264(
+        &self,
+        slot: usize,
+        src: &EncodeSource,
+        plan: &CodingPlan,
+    ) -> Result<()> {
+        use ash::vk::native as h;
+        let &CodingPlan {
+            is_idr,
+            ref_slot,
+            setup_idx,
+            poc,
+            wire,
+            ..
+        } = plan;
+        let (order, marking) = h264_reference_ops(ref_slot, setup_idx, self.slots.wire.len());
+        let mut lists: h::StdVideoEncodeH264ReferenceListsInfo = std::mem::zeroed();
+        lists.flags.set_ref_pic_list_modification_flag_l0(1);
+        lists.RefPicList0 = [0xff; 32];
+        lists.RefPicList1 = [0xff; 32];
+        lists.RefPicList0[0] = ref_slot as u8;
+        lists.refList0ModOpCount = order.len() as u8;
+        lists.pRefList0ModOperations = order.as_ptr();
+        lists.refPicMarkingOpCount = marking.len() as u8;
+        lists.pRefPicMarkingOperations = marking.as_ptr();
+
+        let mut std_pic: h::StdVideoEncodeH264PictureInfo = std::mem::zeroed();
+        std_pic.flags.set_is_reference(1);
+        std_pic.flags.set_long_term_reference_flag(1);
+        (std_pic.frame_num, std_pic.PicOrderCnt) = h264_numbers(poc);
+        std_pic.primary_pic_type = h264_picture_type(poc);
+        if is_idr {
+            std_pic.flags.set_IdrPicFlag(1);
+            std_pic.idr_pic_id = wire as u16;
+        } else {
+            std_pic.flags.set_adaptive_ref_pic_marking_mode_flag(1);
+            std_pic.pRefLists = &lists;
+        }
+
+        let mut std_sh: h::StdVideoEncodeH264SliceHeader = std::mem::zeroed();
+        std_sh.slice_type = if is_idr {
+            h::StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_I
+        } else {
+            h::StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_P
+        };
+        // The Std names follow the syntax element: "disabled" is 0, which filters.
+        std_sh.disable_deblocking_filter_idc = if self.wave.is_some() && self.wave_unfiltered {
+            h::StdVideoH264DisableDeblockingFilterIdc_STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_ENABLED
+        } else {
+            h::StdVideoH264DisableDeblockingFilterIdc_STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED
+        };
+        let headers: Vec<_> = self
+            .slices
+            .iter()
+            .map(|&first_mb| {
+                let mut sh = std_sh;
+                sh.first_mb_in_slice = first_mb;
+                sh
+            })
+            .collect();
+        let slices: Vec<_> = headers
+            .iter()
+            .map(|sh| {
+                vk::VideoEncodeH264NaluSliceInfoKHR::default()
+                    .constant_qp(0)
+                    .std_slice_header(sh)
+            })
+            .collect();
+        let h264_pic = vk::VideoEncodeH264PictureInfoKHR::default()
+            .nalu_slice_entries(&slices)
+            .std_picture_info(&std_pic);
+
+        let setup_std = h264_reference(poc, setup_idx);
+        let setup = vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&setup_std);
+        let ref_std = h264_reference(self.slots.poc[ref_slot].max(0), ref_slot);
+        let reference = vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&ref_std);
+
+        let h264_rc = vk::VideoEncodeH264RateControlInfoKHR::default()
+            .flags(vk::VideoEncodeH264RateControlFlagsKHR::REGULAR_GOP)
+            .gop_frame_count(u32::MAX)
+            .idr_period(u32::MAX)
+            .consecutive_b_frame_count(0)
+            .temporal_layer_count(1);
+        // No QP bounds: the driver's rate control alone.
+        let h264_rc_layer = vk::VideoEncodeH264RateControlLayerInfoKHR::default();
+        self.record_coding_common(
+            slot,
+            src,
+            plan,
+            &CodecStructs {
+                picture: link(&h264_pic),
+                setup: link(&setup),
+                reference: link(&reference),
+                rate_control: link(&h264_rc),
+                rate_control_layer: link(&h264_rc_layer),
+            },
+        )
     }
 
     /// HEVC Std structs, then [`Self::record_coding_common`]. A recovery anchor is an ordinary
     /// P whose `RefPicList0` names the known-good slot; the short-term RPS
     /// ([`build_h265_rps_s0`]) keeps every trusted picture alive and drops a lost one.
-    #[allow(clippy::too_many_arguments)]
     unsafe fn record_coding_h265(
         &self,
-        dev: &ash::Device,
-        cmd: vk::CommandBuffer,
-        query_pool: vk::QueryPool,
-        bs_buf: vk::Buffer,
-        src_img: vk::Image,
-        src_view: vk::ImageView,
-        acquire: SrcAcquire,
-        is_idr: bool,
-        ref_slot: usize,
-        setup_idx: usize,
-        poc: i32,
+        slot: usize,
+        src: &EncodeSource,
+        plan: &CodingPlan,
     ) -> Result<()> {
         use ash::vk::native as h;
-        let (ext2d, src_extent) = self.coding_extents();
+        let &CodingPlan {
+            is_idr,
+            ref_slot,
+            setup_idx,
+            poc,
+            ..
+        } = plan;
         let ref_poc = if is_idr { 0 } else { self.slots.poc[ref_slot] };
 
         let mut pic_flags: h::StdVideoEncodeH265PictureInfoFlags = std::mem::zeroed();
@@ -1349,7 +1564,7 @@ impl VulkanVideoEncoder {
         // Independent segments that differ only in where they start: the RPS and the reference
         // list hang off the picture info, which every segment repeats.
         let headers: Vec<_> = self
-            .h265_slices
+            .slices
             .iter()
             .map(|&first_ctb| {
                 let mut sh = std_sh;
@@ -1371,28 +1586,10 @@ impl VulkanVideoEncoder {
             .nalu_slice_segment_entries(&slices)
             .std_picture_info(&std_pic);
 
-        let setup_res = vk::VideoPictureResourceInfoKHR::default()
-            .coded_extent(ext2d)
-            .image_view_binding(self.dpb_views[setup_idx]);
         let mut setup_std: h::StdVideoEncodeH265ReferenceInfo = std::mem::zeroed();
         setup_std.pic_type = std_pic.pic_type;
         setup_std.PicOrderCntVal = poc;
-        let mut setup_dpb_a =
-            vk::VideoEncodeH265DpbSlotInfoKHR::default().std_reference_info(&setup_std);
-        let mut setup_dpb_b =
-            vk::VideoEncodeH265DpbSlotInfoKHR::default().std_reference_info(&setup_std);
-        let setup_slot = vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(setup_idx as i32)
-            .picture_resource(&setup_res)
-            .push_next(&mut setup_dpb_a);
-        let begin_setup = vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(-1)
-            .picture_resource(&setup_res)
-            .push_next(&mut setup_dpb_b);
-
-        let ref_res = vk::VideoPictureResourceInfoKHR::default()
-            .coded_extent(ext2d)
-            .image_view_binding(self.dpb_views[ref_slot]);
+        let setup = vk::VideoEncodeH265DpbSlotInfoKHR::default().std_reference_info(&setup_std);
         let mut ref_std: h::StdVideoEncodeH265ReferenceInfo = std::mem::zeroed();
         ref_std.pic_type = if ref_poc == 0 {
             h::StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_IDR
@@ -1400,28 +1597,7 @@ impl VulkanVideoEncoder {
             h::StdVideoH265PictureType_STD_VIDEO_H265_PICTURE_TYPE_P
         };
         ref_std.PicOrderCntVal = ref_poc;
-        let mut ref_dpb_a =
-            vk::VideoEncodeH265DpbSlotInfoKHR::default().std_reference_info(&ref_std);
-        let mut ref_dpb_b =
-            vk::VideoEncodeH265DpbSlotInfoKHR::default().std_reference_info(&ref_std);
-        // Wave frame: the reference is the previous frame, `cycle - index` of its regions
-        // still dirty (VUID-10843). Absent = 0, which every non-wave frame requires.
-        // `&mut`: `push_next` below writes `ref_ir.p_next` through the chain.
-        let (ir_info, mut ref_ir) = intra_refresh_chain(self.wave);
-        if self.wave.is_some() {
-            ref_dpb_b.p_next = &mut ref_ir as *mut _ as *const c_void;
-        }
-        let ref_begin = vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(ref_slot as i32)
-            .picture_resource(&ref_res)
-            .push_next(&mut ref_dpb_a);
-        let ref_enc = vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(ref_slot as i32)
-            .picture_resource(&ref_res)
-            .push_next(&mut ref_dpb_b);
-        let begin_p = [ref_begin, begin_setup];
-        let begin_i = [begin_setup];
-        let enc_refs = [ref_enc];
+        let reference = vk::VideoEncodeH265DpbSlotInfoKHR::default().std_reference_info(&ref_std);
 
         let h265_rc = vk::VideoEncodeH265RateControlInfoKHR::default()
             .flags(vk::VideoEncodeH265RateControlFlagsKHR::REGULAR_GOP)
@@ -1431,50 +1607,39 @@ impl VulkanVideoEncoder {
             .sub_layer_count(1);
         // No QP bounds: the driver's rate control alone.
         let h265_rc_layer = vk::VideoEncodeH265RateControlLayerInfoKHR::default();
-        let begin_slots: &[vk::VideoReferenceSlotInfoKHR] =
-            if is_idr { &begin_i } else { &begin_p };
-        let enc_refs: &[vk::VideoReferenceSlotInfoKHR] = if is_idr { &[] } else { &enc_refs };
         self.record_coding_common(
-            dev,
-            cmd,
-            query_pool,
-            bs_buf,
-            src_img,
-            src_view,
-            acquire,
-            src_extent,
-            begin_slots,
-            &setup_slot,
-            enc_refs,
-            &h265_rc as *const _ as *const c_void,
-            &h265_rc_layer as *const _ as *const c_void,
-            &h265_pic as *const _ as *const c_void,
-            ir_info,
+            slot,
+            src,
+            plan,
+            &CodecStructs {
+                picture: link(&h265_pic),
+                setup: link(&setup),
+                reference: link(&reference),
+                rate_control: link(&h265_rc),
+                rate_control_layer: link(&h265_rc_layer),
+            },
         )
     }
 
     /// AV1 Std structs, then [`Self::record_coding_common`]. IDR, recovery and a wave start
     /// break the CDF chain; a normal P inherits context through `ref_slot`. Virtual slots
     /// persist until refreshed.
-    #[allow(clippy::too_many_arguments)]
     unsafe fn record_coding_av1(
         &self,
-        dev: &ash::Device,
-        cmd: vk::CommandBuffer,
-        query_pool: vk::QueryPool,
-        bs_buf: vk::Buffer,
-        src_img: vk::Image,
-        src_view: vk::ImageView,
-        acquire: SrcAcquire,
-        is_idr: bool,
-        recovery: bool,
-        ref_slot: usize,
-        setup_idx: usize,
-        order: i32,
+        slot: usize,
+        src: &EncodeSource,
+        plan: &CodingPlan,
     ) -> Result<()> {
         use crate::vk_av1_encode as av1;
         use ash::vk::native as h;
-        let (_, src_extent) = self.coding_extents();
+        let &CodingPlan {
+            is_idr,
+            recovery,
+            ref_slot,
+            setup_idx,
+            poc: order,
+            ..
+        } = plan;
 
         let mut tile_flags: h::StdVideoAV1TileInfoFlags = std::mem::zeroed();
         tile_flags.set_uniform_tile_spacing_flag(1);
@@ -1575,11 +1740,6 @@ impl VulkanVideoEncoder {
             generate_obu_extension_header: 0,
         };
 
-        // DPB slots carry the SOURCE extent. Without MOTION_VECTOR_SCALING every reference
-        // slot's `codedExtent` must equal the source's (VUID-...-flags-10325).
-        let setup_res = vk::VideoPictureResourceInfoKHR::default()
-            .coded_extent(src_extent)
-            .image_view_binding(self.dpb_views[setup_idx]);
         let mut setup_ref_std: av1::StdVideoEncodeAV1ReferenceInfo = std::mem::zeroed();
         setup_ref_std.frame_type = std_pic.frame_type;
         setup_ref_std.OrderHint = order as u8;
@@ -1588,18 +1748,6 @@ impl VulkanVideoEncoder {
             p_next: std::ptr::null(),
             p_std_reference_info: &setup_ref_std,
         };
-        let mut setup_slot = vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(setup_idx as i32)
-            .picture_resource(&setup_res);
-        setup_slot.p_next = &setup_dpb as *const _ as *const c_void;
-        let mut begin_setup = vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(-1)
-            .picture_resource(&setup_res);
-        begin_setup.p_next = &setup_dpb as *const _ as *const c_void;
-
-        let ref_res = vk::VideoPictureResourceInfoKHR::default()
-            .coded_extent(src_extent)
-            .image_view_binding(self.dpb_views[ref_slot]);
         let mut ref_ref_std: av1::StdVideoEncodeAV1ReferenceInfo = std::mem::zeroed();
         ref_ref_std.frame_type = if self.slots.poc[ref_slot] == 0 {
             h::StdVideoAV1FrameType_STD_VIDEO_AV1_FRAME_TYPE_KEY
@@ -1612,26 +1760,6 @@ impl VulkanVideoEncoder {
             p_next: std::ptr::null(),
             p_std_reference_info: &ref_ref_std,
         };
-        let mut ref_begin = vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(ref_slot as i32)
-            .picture_resource(&ref_res);
-        ref_begin.p_next = &ref_dpb as *const _ as *const c_void;
-        // Wave frame: the reference is the previous frame, `cycle - index` of its regions
-        // still dirty (VUID-10843). Absent = 0, which every non-wave frame requires.
-        let (ir_info, mut ref_ir) = intra_refresh_chain(self.wave);
-        ref_ir.p_next = &ref_dpb as *const _ as *const c_void;
-        let mut ref_enc = vk::VideoReferenceSlotInfoKHR::default()
-            .slot_index(ref_slot as i32)
-            .picture_resource(&ref_res);
-        ref_enc.p_next = if self.wave.is_some() {
-            &mut ref_ir as *mut _ as *const c_void
-        } else {
-            &ref_dpb as *const _ as *const c_void
-        };
-        let begin_p = [ref_begin, begin_setup];
-        let begin_i = [begin_setup];
-        let enc_refs = [ref_enc];
-
         let av1_rc = av1::VideoEncodeAV1RateControlInfoKHR {
             s_type: av1::stype(av1::ST_RATE_CONTROL_INFO),
             p_next: std::ptr::null(),
@@ -1644,25 +1772,17 @@ impl VulkanVideoEncoder {
         // No q-index or frame-size bounds: the driver's rate control alone.
         let mut av1_rc_layer: av1::VideoEncodeAV1RateControlLayerInfoKHR = std::mem::zeroed();
         av1_rc_layer.s_type = av1::stype(av1::ST_RATE_CONTROL_LAYER_INFO);
-        let begin_slots: &[vk::VideoReferenceSlotInfoKHR] =
-            if is_idr { &begin_i } else { &begin_p };
-        let enc_refs: &[vk::VideoReferenceSlotInfoKHR] = if is_idr { &[] } else { &enc_refs };
         self.record_coding_common(
-            dev,
-            cmd,
-            query_pool,
-            bs_buf,
-            src_img,
-            src_view,
-            acquire,
-            src_extent,
-            begin_slots,
-            &setup_slot,
-            enc_refs,
-            &av1_rc as *const _ as *const c_void,
-            &av1_rc_layer as *const _ as *const c_void,
-            &av1_pic as *const _ as *const c_void,
-            ir_info,
+            slot,
+            src,
+            plan,
+            &CodecStructs {
+                picture: link(&av1_pic),
+                setup: link(&setup_dpb),
+                reference: link(&ref_dpb),
+                rate_control: link(&av1_rc),
+                rate_control_layer: link(&av1_rc_layer),
+            },
         )
     }
 }

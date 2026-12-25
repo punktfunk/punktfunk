@@ -35,6 +35,38 @@ const MB: u32 = 16;
 /// in coding, and the gap placeholder.
 pub const H264_MIN_DPB_FRAMES: u64 = 5;
 
+/// The H.264 level (Table A-1) a stream states, and how many reference slots its pool holds beside
+/// the gap placeholder, 8 at most. It is the smallest from 4.1 to `highest`, a `level_idc`, that
+/// holds the coded size, the macroblock rate and [`H264_MIN_DPB_FRAMES`]: a decoder sizes its
+/// pool and its throughput from the level, or refuses one above its own.
+///
+/// The bitrate is no part of the choice, for [`hevc_level`]'s reason. A stream that no level up to
+/// `highest` holds states `highest`.
+pub fn h264_level(width: u32, height: u32, fps_num: u32, fps_den: u32, highest: u8) -> (Level, u8) {
+    // MaxFS, MaxMBPS, MaxDpbMbs.
+    const LEVELS: [(Level, u64, u64, u64); 8] = [
+        (Level::L4_1, 8_192, 245_760, 32_768),
+        (Level::L4_2, 8_704, 522_240, 34_816),
+        (Level::L5, 22_080, 589_824, 110_400),
+        (Level::L5_1, 36_864, 983_040, 184_320),
+        (Level::L5_2, 36_864, 2_073_600, 184_320),
+        (Level::L6, 139_264, 4_177_920, 696_320),
+        (Level::L6_1, 139_264, 8_355_840, 696_320),
+        (Level::L6_2, 139_264, 16_711_680, 696_320),
+    ];
+    let mbs = u64::from(width.div_ceil(MB)) * u64::from(height.div_ceil(MB));
+    let rate = mbs * u64::from(fps_num) / u64::from(fps_den.max(1));
+    let within = LEVELS.partition_point(|l| l.0 as u8 <= highest).max(1);
+    let holds =
+        |l: &&(Level, u64, u64, u64)| mbs <= l.1 && rate <= l.2 && l.3 / mbs >= H264_MIN_DPB_FRAMES;
+    let &(level, _, _, pool) = LEVELS[..within]
+        .iter()
+        .find(holds)
+        .unwrap_or(&LEVELS[within - 1]);
+    let frames = (pool / mbs).min(16) as u8;
+    (level, frames.saturating_sub(1).clamp(1, 8))
+}
+
 /// The pool an HEVC level is picked for, in pictures. The Vulkan encoder keeps the same number,
 /// so both encoders state one level for one session.
 pub const HEVC_DPB_PICTURES: u32 = 8;
@@ -166,46 +198,21 @@ impl SessionParams {
         sps
     }
 
-    /// The smallest level from 4.1 up whose frame size and macroblock rate hold
-    /// this stream and whose DPB holds [`H264_MIN_DPB_FRAMES`] (A.3.1): 5.0 for
-    /// 1080p60, 5.1 for 4K30, 5.2 for 4K60, 6.0 for 4K120. A decoder that trusts
-    /// the level sizes its DPB and its throughput from it.
+    /// The level [`h264_level`] picks: 5.0 for 1080p60, 5.1 for 4K30, 5.2 for 4K60, 6.0 for
+    /// 4K120.
     pub fn h264_level(&self) -> Level {
+        self.h264_row().0
+    }
+
+    /// The most slots this level's DPB holds beside the gap placeholder: 8 at 1080p and 1440p,
+    /// 4 at 4K60. The kept pair sits in this ring, so it is the anchor's reach.
+    pub fn h264_max_slots(&self) -> u8 {
         self.h264_row().1
     }
 
-    /// The most slots this level's DPB holds beside the gap placeholder (A.3.1
-    /// `MaxDpbMbs`): 8 at 1080p and 1440p, 4 at 4K60. The kept pair sits in this
-    /// ring, so it is the anchor's reach.
-    pub fn h264_max_slots(&self) -> u8 {
-        let frames = (self.h264_row().0 / u64::from(self.mbs_per_picture())).min(16) as u8;
-        frames.saturating_sub(1).clamp(1, 8)
-    }
-
-    /// `MaxDpbMbs` and the level [`Self::h264_level`] picks, from Table A-1. Levels
-    /// 5.1 and 5.2 share `MaxFS` and `MaxDpbMbs`, as do 6.0 to 6.2, so the frame rate
-    /// picks among them and the DPB is the same for each.
-    fn h264_row(&self) -> (u64, Level) {
-        let mbs = u64::from(self.mbs_per_picture());
-        let rate = mbs * u64::from(self.fps_num) / u64::from(self.fps_den.max(1));
-        // MaxFS, MaxMBPS, MaxDpbMbs.
-        let ladder = [
-            (8_192, 245_760, 32_768, Level::L4_1),
-            (8_704, 522_240, 34_816, Level::L4_2),
-            (22_080, 589_824, 110_400, Level::L5),
-            (36_864, 983_040, 184_320, Level::L5_1),
-            (36_864, 2_073_600, 184_320, Level::L5_2),
-            (139_264, 4_177_920, 696_320, Level::L6),
-            (139_264, 8_355_840, 696_320, Level::L6_1),
-        ];
-        ladder
-            .into_iter()
-            .find(|&(max_fs, max_mbps, max_dpb, _)| {
-                mbs <= max_fs && rate <= max_mbps && max_dpb / mbs >= H264_MIN_DPB_FRAMES
-            })
-            .map_or((696_320, Level::L6_2), |(_, _, max_dpb, level)| {
-                (max_dpb, level)
-            })
+    fn h264_row(&self) -> (Level, u8) {
+        let highest = Level::L6_2 as u8;
+        h264_level(self.width, self.height, self.fps_num, self.fps_den, highest)
     }
 
     /// The level [`hevc_level`] picks: 5.0 for 1080p60 and 1440p60, 5.1 for 1440p120, 6.0
@@ -582,6 +589,9 @@ mod tests {
         };
         assert_eq!(small.h264_level() as u8, Level::L4_1 as u8);
         assert_eq!(small.sps().level_idc as u8, Level::L4_1 as u8);
+        // A driver that stops at 5.2 gets its level, with the pool that level has.
+        let (level, slots) = h264_level(3840, 2160, 120, 1, 52);
+        assert_eq!((level as u8, slots), (52, 4));
     }
 
     /// Eight pictures set the level at 1080p and at 4K, the frame rate elsewhere, and
