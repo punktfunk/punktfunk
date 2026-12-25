@@ -29,5 +29,12 @@
 	<array>
 		<string>group.io.unom.punktfunk</string>
 	</array>
+	<!-- Universal links: https://punktfunk.unom.io/invite opens the app where the website's
+	     apple-app-site-association file names this app id. Associated Domains must be on for
+	     the App ID and in every provisioning profile. -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:punktfunk.unom.io</string>
+	</array>
 </dict>
 </plist>

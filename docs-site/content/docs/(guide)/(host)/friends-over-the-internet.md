@@ -82,7 +82,8 @@ one you chose: **Sees your screen** or **Gets a separate screen**.
 
 ## What your friend does
 
-1. They open the link. A web link shows a page: **Open in Punktfunk** starts the app, and
+1. They open the link. On an iPhone, iPad, Mac or Android device that has the app, a web link
+   opens it directly. Anywhere else it shows a page: **Open in Punktfunk** starts the app, and
    **Install Punktfunk** is for a friend without it. After installing, they open the link again.
 2. The app names your host, and the invite server that learns their device's internet address. They
    choose **Join**.

@@ -26,8 +26,9 @@ its own after that. There are no accounts, and pairing on your own network sends
 When a friend sends you an invite link, their host is on another network and you need no PIN. Use
 the Windows, Linux, Mac, iPhone, iPad or Android app, version 1.0.0 or newer.
 
-1. Open the link. If it shows a web page, choose **Open in Punktfunk**. Without the app, choose
-   **Install Punktfunk** there first, then open the link again.
+1. Open the link. On an iPhone, iPad, Mac or Android device it opens the app directly. If it
+   shows a web page, choose **Open in Punktfunk**. Without the app, choose **Install Punktfunk**
+   there first, then open the link again.
 2. Check the host's name on the join screen and choose **Join**. The person who invited you and the
    invite server on that screen then learn this device's internet address.
 3. The app shows a code of 16 digits and letters. Send it to the person who invited you, in the chat

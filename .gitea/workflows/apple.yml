@@ -53,12 +53,13 @@
 #
 # macOS Developer ID (DMG) prerequisite (one-time, Apple portal — the DMG step embeds it):
 #   * A "Punktfunk macOS Developer ID" provisioning profile (Distribution -> Developer ID,
-#     App ID io.unom.punktfunk, with the Keychain Sharing capability) installed on the runner
-#     under ~/Library/Developer/Xcode/UserData/Provisioning Profiles/. It authorizes the
-#     managed keychain-access-groups entitlement; without it the DMG is SIGKILLed at launch
-#     (errno 163). If it is missing the DMG step warns and strips that entitlement (the app
-#     then uses ClientIdentityStore's legacy file-keychain fallback) so the build still ships
-#     a launchable app.
+#     App ID io.unom.punktfunk, with Keychain Sharing and Associated Domains) installed on
+#     the runner under ~/Library/Developer/Xcode/UserData/Provisioning Profiles/. It authorizes
+#     the managed entitlements, keychain-access-groups and associated-domains; without it the
+#     DMG is SIGKILLed at launch (errno 163). If it is missing the DMG step warns and strips
+#     both (the app then uses ClientIdentityStore's file keychain, and an invite's web link
+#     opens the website) so the build still ships a launchable app. A new managed entitlement
+#     needs the profile regenerated and installed before its commit merges.
 #
 # Signing setup (no keychain secrets): the runner is a system-domain LaunchDaemon run as the CI
 # user (scripts/ci/setup-macos-runner.sh), and it signs from that user's **login keychain**
@@ -506,11 +507,12 @@ jobs:
             cp "$PROFILE_SRC" "$APP/Contents/embedded.provisionprofile"
             echo "embedded Developer ID profile: $PROFILE_SRC"
           else
-            # Fallback so a missing/expired profile NEVER reships the errno-163 brick: drop the
-            # managed entitlement and let ClientIdentityStore fall back to the legacy file keychain
-            # (its errSecMissingEntitlement path). Degraded (one Keychain prompt) but launchable.
-            echo "::warning::Developer ID profile '$DEVID_PROFILE_NAME' not installed on the runner — stripping keychain-access-groups so the DMG still launches (legacy file keychain). Create it in the Apple portal + install it on the runner to restore the no-prompt data-protection keychain."
+            # A managed entitlement with no profile to authorize it kills the app at launch
+            # (errno 163), so a missing profile drops both. ClientIdentityStore then uses the file
+            # keychain (one Keychain prompt), and an invite's web link opens the website.
+            echo "::warning::Developer ID profile '$DEVID_PROFILE_NAME' not installed on the runner — stripping keychain-access-groups and associated-domains so the DMG still launches (file keychain, no universal links). Create it in the Apple portal + install it on the runner to restore both."
             /usr/libexec/PlistBuddy -c "Delete :keychain-access-groups" "$RESOLVED" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.associated-domains" "$RESOLVED" 2>/dev/null || true
           fi
 
           codesign --force --options runtime --timestamp \
