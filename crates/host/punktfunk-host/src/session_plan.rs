@@ -329,6 +329,34 @@ impl SessionPlan {
         )
     }
 
+    /// The highest rate the session climbs to on a picture of `size` at `fps`, kbps. It sizes a
+    /// remote encoder's AU heap, which an Automatic session outgrows no matter how low it opens:
+    /// PyroWave's pin at the session's bits per pixel, else the most the stream's shape can use.
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only a Windows encoder has an AU heap")
+    )]
+    pub(crate) fn peak_kbps(&self, size: (u32, u32), fps: u32, bit_depth: u8) -> u32 {
+        let (width, height) = size;
+        if self.codec == crate::encode::Codec::PyroWave {
+            let mode = punktfunk_core::Mode {
+                width,
+                height,
+                refresh_hz: fps,
+                refresh_mhz: 0,
+            };
+            let chroma_444 = self.chroma.is_444();
+            return punktfunk_core::pyrowave::kbps_for(
+                &mode,
+                chroma_444,
+                bit_depth,
+                self.pyrowave_bpp,
+            );
+        }
+        let chroma = crate::encode::chroma_idc(self.chroma);
+        punktfunk_core::abr::stream_ceiling_kbps(width, height, fps, self.codec, bit_depth, chroma)
+    }
+
     /// `gpu` from the plan's backend (no second probe); `hdr` from the plan; the Linux NVENC and
     /// native-NV12 gates from `encoder`, the session's resolution.
     pub fn output_format(&self, encoder: &crate::encode::Resolved) -> crate::capture::OutputFormat {
@@ -1708,6 +1736,20 @@ pub(crate) mod tests {
             rgb_full_range: crate::encode::RgbFullRange::BOTH,
             studio_asked: crate::session_plan::StudioAsk::default(),
         }
+    }
+
+    /// The heap's rate is the session's highest: a PyroWave session's pin at its own bits per
+    /// pixel, whatever rate it opens at, and any other codec's stream ceiling.
+    #[test]
+    fn the_peak_is_the_sessions_highest_rate() {
+        use crate::encode::{ChromaFormat, Codec};
+        let mut plan = plan(ChromaFormat::Yuv420, false, 1);
+        let hevc = punktfunk_core::abr::stream_ceiling_kbps(3840, 2160, 120, Codec::H265, 8, 1);
+        assert_eq!(plan.peak_kbps((3840, 2160), 120, 8), hevc);
+        (plan.codec, plan.pyrowave_bpp) = (Codec::PyroWave, 1.6);
+        assert_eq!(plan.peak_kbps((3840, 2160), 120, 8), 1_592_524);
+        plan.pyrowave_bpp = 0.8;
+        assert_eq!(plan.peak_kbps((3840, 2160), 120, 8), 796_262);
     }
 
     /// Encodes nothing.

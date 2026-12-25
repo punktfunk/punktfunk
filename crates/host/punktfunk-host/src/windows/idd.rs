@@ -178,12 +178,15 @@ fn capture_external_output(
 
 /// Open a remote-encoder source's encoder (the driver's, or a capture worker's) at the depth the
 /// display composes now, and record it under the name of what opened. The heap is sized for the
-/// most the client's ABR climbs to on this stream, so a later IDR still fits. `client_hdr`
+/// most the client's ABR climbs to on this stream ([`SessionPlan::peak_kbps`]), so a later IDR
+/// still fits. `client_hdr`
 /// replaces the capturer's HDR baseline, as the stream loop does, so the first IDR carries the
 /// client's panel.
 /// `framing` is the picture asked of each surface, sent with the open: a far side that frames
 /// takes the crop and scales to `framing.out`, any other opens at `framing.source`, and the caps
 /// say which happened.
+///
+/// [`SessionPlan::peak_kbps`]: crate::session_plan::SessionPlan::peak_kbps
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_driver_encoder(
     plan: &crate::session_plan::SessionPlan,
@@ -206,19 +209,7 @@ pub(crate) fn open_driver_encoder(
         EncoderBackend::MediaFoundation => Some(be::MEDIA_FOUNDATION),
         EncoderBackend::Software | EncoderBackend::PlatformAuto => None,
     };
-    // The client's ABR climbs no higher than the stream's shape can use; PyroWave keeps its pin.
-    let peak_bitrate_bps = match plan.codec {
-        crate::encode::Codec::PyroWave => bitrate_bps,
-        codec @ (crate::encode::Codec::H264
-        | crate::encode::Codec::H265
-        | crate::encode::Codec::Av1) => {
-            let (w, h) = framing.out;
-            let chroma = crate::encode::chroma_idc(plan.chroma);
-            let kbps =
-                punktfunk_core::abr::stream_ceiling_kbps(w, h, fps, codec, bit_depth, chroma);
-            u64::from(kbps) * 1000
-        }
-    };
+    let peak_bitrate_bps = u64::from(plan.peak_kbps(framing.out, fps, bit_depth)) * 1000;
     // The capturer reports HDR metadata exactly while the display composes FP16.
     let colour = capturer.colour();
     let (hdr, bit_depth) =
