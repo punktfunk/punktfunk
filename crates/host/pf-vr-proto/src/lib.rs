@@ -6,6 +6,7 @@
 //!
 //! - [`msg`]: every message, its bytes, and the checks a receiver runs on them.
 //! - [`pose`]: the pose sample and the pose plane's seqlock.
+//! - [`shape`]: the curve that squeezes a picture towards its rim.
 //! - `seqpacket`: one message per `SOCK_SEQPACKET` datagram, descriptors as `SCM_RIGHTS`.
 //! - `shm`: the pose plane's memfd and its two mappings.
 //! - `driver`: the driver's end of the link. It never blocks once connected.
@@ -17,6 +18,7 @@
 
 pub mod msg;
 pub mod pose;
+pub mod shape;
 
 #[cfg(target_os = "linux")]
 pub mod driver;
