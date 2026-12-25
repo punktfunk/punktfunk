@@ -64,6 +64,7 @@ mod windows {
         }
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn open_driver_encoder(
+            _encoder: &crate::encode::Resolved,
             _plan: &crate::session_plan::SessionPlan,
             _capturer: &dyn crate::capture::Capturer,
             _framing: punktfunk_core::video_fit::Reframe,
@@ -87,6 +88,25 @@ use windows::planted;
 // Shim: encode backends live in `pf-encode`; keep `crate::encode::*` for this crate's callers.
 mod encode {
     pub(crate) use pf_encode::*;
+
+    // These three replace pf-encode's on Windows, where the host-wide screen names the GPU of a
+    // session that is not here yet. pf-encode knows the selected GPU, not the screen.
+    #[cfg(windows)]
+    fn offered() -> std::sync::Arc<Resolved> {
+        crate::windows::idd::encoder_on(&crate::vdisplay::screen_target(None, false).0)
+    }
+    #[cfg(windows)]
+    pub(crate) fn offer_caps() -> u8 {
+        offered().wire_caps()
+    }
+    #[cfg(windows)]
+    pub(crate) fn offer_10bit(codec: Codec) -> bool {
+        offered().can_encode_10bit(codec)
+    }
+    #[cfg(windows)]
+    pub(crate) fn offer_advertised() -> Option<CodecSupport> {
+        offered().advertised()
+    }
 
     /// Refresh rate a client may ask for, the companion to [`validate_dimensions`].
     ///
@@ -152,6 +172,8 @@ mod person_token;
 // Loopback client of the surfaces above; same `forbid` (holds the operator token and cert pin).
 #[forbid(unsafe_code)]
 mod ctl;
+#[forbid(unsafe_code)]
+mod invites;
 #[cfg_attr(not(test), forbid(unsafe_code))]
 mod native;
 #[forbid(unsafe_code)]

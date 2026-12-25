@@ -100,10 +100,12 @@ function samePin(a: string | undefined, b: string | undefined): boolean | null {
  * the fingerprints do, as `KnownHost::names` in pf-client-core: the fingerprint pair or the
  * ML-DSA-87 pair agreeing is a match, and a pair that disagrees with none agreeing is not. The
  * address decides only when neither pair has both sides: the other OS of a dual-boot box
- * answers at the same lease.
+ * answers at the same lease. A host only ever joined through an invite, whose `fp_hex` starts
+ * with `pq:`, is no advert's: anyone on the network may advertise its public pin.
  */
 export function advertMatchesSaved(a: DiscoveredHost, s: SavedHost): boolean {
   if (a.saved_id && s.id) return a.saved_id === s.id;
+  if (s.fp_hex.startsWith("pq:")) return false;
   const name = samePin(s.fp_hex, a.fp);
   const pin = samePin(s.pq_pin, a.pq);
   if (name || pin) return true;

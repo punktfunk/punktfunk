@@ -45,9 +45,12 @@ private const val CERT_END = "-----END CERTIFICATE-----"
 
 /**
  * The code this device shows while it waits for approval, and the host's web console shows beside
- * the request. `null` for a certificate that does not parse.
+ * the request. `null` for a certificate that does not parse. A join ([invited]) presents the
+ * ML-DSA-87 certificate alone, so its code is that one's: the other names a device the host's
+ * operator never sees.
  */
-fun ClientIdentity.deviceCode(): String? = runCatching {
+fun ClientIdentity.deviceCode(invited: Boolean = false): String? = runCatching {
+    val certPem = if (invited) pqCertPem else certPem
     require(CERT_BEGIN in certPem && CERT_END in certPem)
     val der = Base64.getMimeDecoder().decode(certPem.substringAfter(CERT_BEGIN).substringBefore(CERT_END))
     deviceCodeOf(MessageDigest.getInstance("SHA-256").digest(der))
@@ -284,12 +287,14 @@ private fun mintMldsa87(store: IdentityStore, id: ClientIdentity): ClientIdentit
  * keys don't survive backup/restore — so a restored device reads [IdentityLoad.Absent] (both files
  * are excluded from backup and device transfer; see `data_extraction_rules.xml`) and re-mints,
  * rather than carrying a dead identity. A blob a transfer did copy reads [IdentityLoad.Orphaned].
- * The ML-DSA-87 pair has a file of its own beside it, wrapped by the same key.
+ * The ML-DSA-87 pair has a file of its own beside it, wrapped by the same key, and so do the
+ * secrets of the invites this device joined through ([InviteSecrets]).
  */
 class IdentityStore(context: Context) {
     private val appCtx = context.applicationContext
     private val file = File(appCtx.filesDir, "pf_identity.bin")
     private val pqFile = File(appCtx.filesDir, "pf_identity_mldsa87.bin")
+    private val inviteFile = File(appCtx.filesDir, "pf_invites.bin")
     private val alias = "punktfunk_identity_v1"
 
     /**
@@ -306,35 +311,62 @@ class IdentityStore(context: Context) {
     /** The ML-DSA-87 pair has a file, readable or not. */
     fun hasMldsa87File(): Boolean = pqFile.exists()
 
-    private fun read(file: File): IdentityLoad {
-        if (!file.exists()) return IdentityLoad.Absent
+    /**
+     * The text of the invites' secrets ([InviteSecrets]), wrapped like the identity. Empty when
+     * there is none, or when no key can read it any more.
+     */
+    val invites: SecretText = object : SecretText {
+        override fun read(): String = when (val o = open(inviteFile)) {
+            is Opened.Text -> o.text
+            is Opened.Not -> (o.why as? IdentityLoad.Unrecoverable)
+                ?.let { throw IdentityUnrecoverableException(it.reason, it.cause) }
+                .orEmpty()
+        }
+
+        override fun write(text: String) = seal(inviteFile, text)
+    }
+
+    private fun read(file: File): IdentityLoad = when (val o = open(file)) {
+        is Opened.Text -> splitGenerated(o.text)?.let { IdentityLoad.Ok(it) }
+            ?: IdentityLoad.Unrecoverable("decrypted identity blob malformed", null)
+        is Opened.Not -> o.why
+    }
+
+    /** A file's text, or why there is none: any [IdentityLoad] but Ok. */
+    private sealed interface Opened {
+        class Text(val text: String) : Opened
+        class Not(val why: IdentityLoad) : Opened
+    }
+
+    private fun open(file: File): Opened {
+        if (!file.exists()) return Opened.Not(IdentityLoad.Absent)
         return try {
             val blob = file.readBytes()
             if (blob.size <= IV_LEN) {
-                return IdentityLoad.Unrecoverable("identity blob truncated (${blob.size} B)", null)
+                return Opened.Not(IdentityLoad.Unrecoverable("identity blob truncated (${blob.size} B)", null))
             }
             // `containsAlias` and `getEntry` read a Keystore error as a missing key. Only
             // Keystore 2's `getKey` returns null for KEY_NOT_FOUND alone.
             val key = when (val k = keyStore().getKey(alias, null)) {
-                null -> return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    IdentityLoad.Orphaned
-                } else {
-                    IdentityLoad.Unrecoverable("blob present but Keystore key missing", null)
-                }
+                null -> return Opened.Not(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        IdentityLoad.Orphaned
+                    } else {
+                        IdentityLoad.Unrecoverable("blob present but Keystore key missing", null)
+                    },
+                )
                 is SecretKey -> k
-                else -> return IdentityLoad.Unrecoverable("alias holds no AES key", null)
+                else -> return Opened.Not(IdentityLoad.Unrecoverable("alias holds no AES key", null))
             }
             val iv = blob.copyOfRange(0, IV_LEN)
             val ct = blob.copyOfRange(IV_LEN, blob.size)
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-            val plain = String(cipher.doFinal(ct), Charsets.UTF_8)
-            splitGenerated(plain)?.let { IdentityLoad.Ok(it) }
-                ?: IdentityLoad.Unrecoverable("decrypted identity blob malformed", null)
+            Opened.Text(String(cipher.doFinal(ct), Charsets.UTF_8))
         } catch (e: Exception) {
             // Decrypt/Keystore failure: the identity is unrecoverable. Do NOT mint a shadow identity.
-            Log.e(TAG, "identity load failed", e)
-            IdentityLoad.Unrecoverable("identity decrypt failed: ${e.javaClass.simpleName}", e)
+            Log.e(TAG, "${file.name} not loaded", e)
+            Opened.Not(IdentityLoad.Unrecoverable("identity decrypt failed: ${e.javaClass.simpleName}", e))
         }
     }
 
@@ -352,13 +384,15 @@ class IdentityStore(context: Context) {
     /** Keep [identity]'s certificate and key as the ML-DSA-87 pair, wrapped like the P-256 one. */
     fun persistMldsa87(identity: ClientIdentity) = write(pqFile, identity)
 
-    private fun write(file: File, identity: ClientIdentity) {
+    private fun write(file: File, identity: ClientIdentity) =
+        seal(file, identity.certPem + PEM_DELIM + identity.privateKeyPem)
+
+    private fun seal(file: File, text: String) {
         val key = getOrCreateKey()
         val cipher = Cipher.getInstance(TRANSFORM)
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv // GCM: a fresh random 12-byte IV per encryption
-        val plain = (identity.certPem + PEM_DELIM + identity.privateKeyPem).toByteArray(Charsets.UTF_8)
-        val ct = cipher.doFinal(plain)
+        val ct = cipher.doFinal(text.toByteArray(Charsets.UTF_8))
         // Write to a temp file then rename, so a crash mid-write can't leave a torn (unrecoverable) blob.
         val tmp = File(file.parentFile, "${file.name}.tmp")
         tmp.writeBytes(iv + ct)

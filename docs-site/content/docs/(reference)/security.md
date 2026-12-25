@@ -8,7 +8,8 @@ covers what protects it and how to harden it.
 
 > **The short version**
 > - **Keep the host on a network you trust** — your LAN, or a VPN that puts client and host on one
->   network. **Don't port-forward it to the internet.**
+>   network. **Don't port-forward it to the internet.** Let a friend in with
+>   [an invite](#what-an-invite-exposes).
 > - **Anyone who streams drives the machine.** They see the screen and type, click and play as if
 >   they sat at it.
 > - **Pairing is the boundary.** Keep it required (the default), use a strong console password, and
@@ -29,8 +30,8 @@ access to a host like handing someone your unlocked keyboard.
 Punktfunk isn't built to face the internet directly: it has no login gateway hardened for the
 public internet and no protection against floods of traffic (DDoS). To stream from outside, use a
 VPN (WireGuard, Tailscale, NetBird, your router's VPN) that puts the client on the host's network.
-The VPN then handles authentication against the internet. To let a friend in, see
-[Friends over the internet](/docs/friends-over-the-internet).
+The VPN then handles authentication against the internet. To let a friend in, send them
+[an invite](/docs/friends-over-the-internet); [what it exposes](#what-an-invite-exposes) is below.
 
 A host doesn't announce itself across a VPN, so add it on the device by its VPN address. A device
 pairs with the host, not with one of its addresses. The apps for Linux, Windows, Android and Apple
@@ -53,9 +54,63 @@ set to Public, it offers to make it Private or to open the firewall for Public n
 take the second only for a network you trust. On a laptop you take to other networks, stop the
 service when you don't need it.
 
+## What an invite exposes
+
+[An invite](/docs/friends-over-the-internet) lets a friend's device reach the host without a VPN or
+a forwarded port. While no invite is open and no invited friend is playing, the host contacts no
+invite server, and nothing here applies.
+
+- **Asking is all a link allows.** Whoever holds it can ask to join. Every device waits for you to
+  approve it, and until you do, it gets nothing from the host and doesn't learn its address.
+- **You approve one device.** The code in the console is made from the certificate that device says
+  it holds, and the friend's screen shows the code of the certificate it has. The approval admits
+  only a device that proves this very certificate when it connects. Another device can choose the
+  same name, but not the same code.
+- **The device reaches your host and no other.** The link carries the fingerprint of the
+  host's ML-DSA-87 certificate, and the host has to prove it holds that certificate. Neither the
+  invite server nor someone who holds the link can pose as your host.
+- **You set the access once.** Making an invite takes the console password, and approving a device
+  through it gives the access you chose there: **Controller only** until the invite ends, unless you
+  picked something else.
+- **Your router may let others knock.** While an invite is open, the host keeps its router open
+  toward the invite server. Many routers let only that server's packets back in. Others let any
+  internet address reach the host's streaming port for that time, as a forwarded port would. The
+  host treats those as it treats every device from the internet: an unpaired one gets nothing. For
+  that reason a host that runs with `--open` makes no invites.
+- **You and your friend learn each other's internet address.** The host learns the friend's when the
+  device asks to join; the friend's device learns yours when you approve it.
+
+### If a link leaks
+
+A stranger with the link can ask to join and shows up under **Open invites** as a device you don't
+expect. Its name is whatever the stranger typed, so go by the code: approve only the code your
+friend sent you. **Deny** turns that device away for as long as the invite lives. **Close** stops
+the link for everybody; then make a new invite. The link also tells its holder the host's name and
+that certificate's fingerprint. The chat you send it through can read it like any other message.
+
+A forged link can't reach into the hosts an app has saved. The app changes nothing it has saved until
+the host has proven the fingerprint in the link, and the join screen shows the name the link gives,
+not a saved host's.
+
+### What the invite server learns
+
+You pick the server: Punktfunk's, or [one you run](/docs/run-an-invite-server).
+
+| The server sees | The server never sees |
+|---|---|
+| The host's public address and port, while an invite is open or an invited friend is playing | The stream, or any key |
+| The friend's public address and port, each time they join | The invite's secret |
+| A random invite id | Device names and certificate fingerprints: they pass through encrypted with a key from the secret |
+| When an invite opened and when a device asked to join | Whether you let the device in |
+
+It keeps this in memory only, for 60 seconds after the last message, and writes no address to a
+log. An attacker who takes the server over can refuse service and learn which addresses met and
+when. They can't read or change a stream, and they can't let anyone into your host.
+
 ## What protects you
 
-There are no accounts and no cloud. Trust is set up device to device, then pinned.
+There are no accounts, and no server of ours decides who gets in. Trust is set up device to device,
+then pinned.
 
 | Layer | What it does |
 |---|---|
@@ -269,7 +324,9 @@ it:
 - **Keep pairing required** — don't run `serve --open` outside a network you control.
 - **Use a strong console password**, and keep it out of shared documents.
 - **Firewall the web console's [port](/docs/ports)** to trusted addresses if your LAN is shared.
-- **Stay on a trusted network** — LAN or VPN. Never port-forward the host.
+- **Stay on a trusted network** — LAN or VPN. Never port-forward the host; let friends in with an
+  [invite](#what-an-invite-exposes).
+- **Close an invite you no longer need**, and approve only a code your friend sent you.
 - **Leave GameStream off** unless a Moonlight client needs it ([above](#gamestream--moonlight-compatibility-is-the-weak-crypto-path)).
 - **Install plugins you trust**, Verified ones first.
 - **Give seats to people you'd trust with your games**, or turn **Seats update your games** off

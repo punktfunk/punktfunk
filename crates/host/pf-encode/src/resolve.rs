@@ -138,15 +138,27 @@ impl Features {
     };
 }
 
+/// A Windows graphics adapter, as a probe and the backend choice need it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) struct Adapter {
+    /// The LUID, packed as [`pf_frame::dxgi::pack_luid`] does.
+    pub(crate) luid: i64,
+    pub(crate) vendor_id: u32,
+}
+
 /// Everything a resolution depends on. The cache key is the whole value, so a change to any
 /// field resolves afresh and no answer outlives its inputs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ResolveInputs {
     /// The Encoder row (`PUNKTFUNK_ENCODER`, lower-cased) as the host config holds it.
     pub(crate) pref: String,
-    /// [`pf_gpu::selection_key`]: the selected GPU, a manual pick included. On Linux the
-    /// session GPU's id.
+    /// [`pf_gpu::GpuInfo::id`] of the GPU that encodes: the selected one, a manual pick included,
+    /// or the session's own ([`resolve_on`] on Linux, [`resolve_on_adapter`] on Windows).
     pub(crate) gpu: String,
+    /// The adapter `gpu` names in this boot, which every Windows probe opens. `None` on a box
+    /// with no GPU. Windows only.
+    pub(crate) adapter: Option<Adapter>,
     /// The session GPU's render node, which every Linux encoder and probe opens. Linux only.
     pub(crate) node: PathBuf,
     /// The Vulkan encoding row (`PUNKTFUNK_VULKAN_ENCODE`, default on). Linux only.
@@ -163,9 +175,23 @@ impl ResolveInputs {
     /// The inputs in force now, on the box GPU. Probes nothing.
     #[cfg(not(target_os = "linux"))]
     fn current() -> ResolveInputs {
+        ResolveInputs::on(pf_gpu::selected_gpu().map(|s| s.info).as_ref())
+    }
+
+    /// The inputs in force now, on `gpu`. `None` is a box with no GPU.
+    #[cfg(not(target_os = "linux"))]
+    fn on(gpu: Option<&pf_gpu::GpuInfo>) -> ResolveInputs {
+        #[cfg(target_os = "windows")]
+        let adapter = gpu.map(|g| Adapter {
+            luid: pf_frame::dxgi::pack_luid(g.luid()),
+            vendor_id: g.vendor_id,
+        });
+        #[cfg(not(target_os = "windows"))]
+        let adapter = None;
         ResolveInputs {
             pref: pf_host_config::config().encoder_pref.clone(),
-            gpu: pf_gpu::selection_key(),
+            gpu: gpu.map(|g| g.id.clone()).unwrap_or_default(),
+            adapter,
             node: PathBuf::new(),
             vulkan_row: false,
             nvidia: false,
@@ -187,6 +213,7 @@ impl ResolveInputs {
         ResolveInputs {
             pref: pin_on(&pf_host_config::config().encoder_pref, vendor).to_string(),
             gpu: gpu.map(|g| g.info.id.clone()).unwrap_or_default(),
+            adapter: None,
             node: gpu.map(|g| g.node().to_path_buf()).unwrap_or_default(),
             vulkan_row: pf_host_config::row_bool("PUNKTFUNK_VULKAN_ENCODE"),
             nvidia: vendor == pf_gpu::VENDOR_NVIDIA && pf_gpu::nvidia_present(),
@@ -197,14 +224,25 @@ impl ResolveInputs {
 }
 
 impl Resolved {
-    /// The GPU this resolution encodes on: on Linux the session GPU, elsewhere the selected one.
+    /// The GPU this resolution encodes on.
     pub(crate) fn gpu_info(&self) -> Option<pf_gpu::GpuInfo> {
-        #[cfg(target_os = "linux")]
-        return pf_gpu::enumerate()
+        pf_gpu::enumerate()
             .into_iter()
-            .find(|g| g.id == self.inputs.gpu);
-        #[cfg(not(target_os = "linux"))]
-        pf_gpu::selected_gpu().map(|s| s.info)
+            .find(|g| g.id == self.inputs.gpu)
+    }
+
+    /// [`crate::validate_dimensions`], and the largest `codec` picture the GPU itself names. A
+    /// GPU that names none, or could not be asked, leaves the codec's own limit.
+    pub fn validate_dimensions(&self, codec: Codec, width: u32, height: u32) -> Result<()> {
+        validate_dimensions(codec, width, height)?;
+        #[cfg(target_os = "windows")]
+        if let Some((w, h)) = windows::max_size(self, codec) {
+            anyhow::ensure!(
+                width <= w && height <= h,
+                "this GPU encodes {codec:?} up to {w}x{h}; requested {width}x{height}"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -220,9 +258,6 @@ pub struct Resolved {
     probes: imp::Probes,
     /// [`Resolved::can_encode_444`]'s verdict, so its line logs once per inputs.
     hevc_444: OnceLock<bool>,
-    /// [`Resolved::can_encode_444_at_depth`]'s 10-bit verdict.
-    #[cfg(target_os = "macos")]
-    hevc_444_10: OnceLock<bool>,
     /// [`Resolved::can_encode_10bit`]'s, HEVC then AV1.
     ten_bit: [OnceLock<bool>; 2],
 }
@@ -243,16 +278,15 @@ impl Resolved {
             inputs,
             probes: Default::default(),
             hevc_444: OnceLock::new(),
-            #[cfg(target_os = "macos")]
-            hevc_444_10: OnceLock::new(),
             ten_bit: Default::default(),
         }
     }
 
     /// `quic::CODEC_*` bits this host can emit on the native path, fed to
-    /// [`punktfunk_core::quic::resolve_codec`]. Software is H.264 only; probed backends
-    /// advertise what the GPU encodes. An empty probe means the GPU was unusable at probe time,
-    /// not that it encodes nothing, so it falls back to the superset.
+    /// [`punktfunk_core::quic::resolve_codec`]. Software is H.264 only, and no codec at all on
+    /// Windows, which has no software encoder; probed backends advertise what the GPU encodes.
+    /// An empty probe means the GPU was unusable at probe time, not that it encodes nothing, so
+    /// it falls back to the superset.
     pub fn wire_caps(&self) -> u8 {
         imp::wire_caps(self)
     }
@@ -303,16 +337,12 @@ impl Resolved {
     }
 
     /// Whether the backend can emit 4:4:4 for `codec` at `bit_depth`. VideoToolbox asks its
-    /// 10-bit profile on its own; elsewhere [`Self::can_encode_444`] answers for both depths.
+    /// 10-bit profile on its own; elsewhere [`Self::can_encode_444`] answers for both depths. A
+    /// probe that could not ask is `false` for this call.
     pub fn can_encode_444_at_depth(&self, codec: Codec, bit_depth: u8) -> bool {
         #[cfg(target_os = "macos")]
         if bit_depth == 10 {
-            return codec == Codec::H265
-                && *self.hevc_444_10.get_or_init(|| {
-                    let supported = macos::hevc_444_10();
-                    tracing::info!(supported, "HEVC 10-bit 4:4:4 encode capability probed");
-                    supported
-                });
+            return codec == Codec::H265 && imp::hevc_444_10(self).unwrap_or(false);
         }
         let _ = bit_depth;
         self.can_encode_444(codec)
@@ -406,7 +436,8 @@ fn pin_on(pref: &str, vendor: u32) -> &str {
 }
 
 /// Whether NVENC's CUDA context, which runs on CUDA device 0, runs on the GPU behind `node`.
-/// Asked only where two NVIDIA GPUs make it a question; device 0 is kept for the process.
+/// Asked only where two NVIDIA GPUs make it a question. Device 0 is kept for the process once
+/// CUDA names it.
 #[cfg(target_os = "linux")]
 pub(crate) fn cuda_runs_on(node: &std::path::Path) -> bool {
     let nvidia = pf_gpu::enumerate()
@@ -416,8 +447,8 @@ pub(crate) fn cuda_runs_on(node: &std::path::Path) -> bool {
     if nvidia < 2 {
         return true;
     }
-    static DEVICE0: OnceLock<Option<String>> = OnceLock::new();
-    let device0 = DEVICE0.get_or_init(|| pf_zerocopy::cuda::device_pci_bus_id().ok());
+    static DEVICE0: LazyLock<Probed<String>> = LazyLock::new(Default::default);
+    let device0 = DEVICE0.ask(|| pf_zerocopy::cuda::device_pci_bus_id().ok());
     let slot = pf_gpu::session::pci_slot(node);
     matches!((device0, slot), (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b))
 }
@@ -435,6 +466,21 @@ pub fn resolve() -> Arc<Resolved> {
 #[cfg(target_os = "linux")]
 pub fn resolve_on(gpu: &pf_gpu::session::SessionGpu) -> Arc<Resolved> {
     resolve_in(&CACHE, ResolveInputs::on(Some(gpu)))
+}
+
+/// [`resolve`] on the Windows GPU `luid` (packed, as the display inventory holds it), for a
+/// session whose screen runs on that GPU. An adapter that is not in the GPU inventory, such as a
+/// virtual display's own, resolves the selected GPU.
+#[cfg(target_os = "windows")]
+pub fn resolve_on_adapter(luid: i64) -> Arc<Resolved> {
+    let gpus = pf_gpu::enumerate();
+    match gpus
+        .iter()
+        .find(|g| pf_frame::dxgi::pack_luid(g.luid()) == luid)
+    {
+        Some(gpu) => resolve_in(&CACHE, ResolveInputs::on(Some(gpu))),
+        None => resolve(),
+    }
 }
 
 /// The codecs a session may be offered before its GPU is known: those every candidate GPU
@@ -530,10 +576,10 @@ impl<T> Default for Probed<T> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-impl<T: Copy> Probed<T> {
+impl<T: Clone> Probed<T> {
     /// The kept answer; `None` until a probe has answered.
     pub(crate) fn get(&self) -> Option<T> {
-        self.answer.get().copied()
+        self.answer.get().cloned()
     }
 
     /// The kept answer, else what `probe` finds, unless one missed inside [`RETRY_AFTER`]. A
@@ -556,7 +602,7 @@ impl<T: Copy> Probed<T> {
             return None;
         }
         match probe() {
-            Some(v) => Some(*self.answer.get_or_init(|| v)),
+            Some(v) => Some(self.answer.get_or_init(|| v).clone()),
             None => {
                 *missed_at = Some(now);
                 None
@@ -571,9 +617,15 @@ impl<T: Copy> Probed<T> {
     }
 
     /// Hand-miss the cell: asks inside [`RETRY_AFTER`] answer `None` and run no probe.
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
     pub(crate) fn miss(&self) {
         *self.missed_at.lock().unwrap() = Some(Instant::now());
+    }
+
+    /// End a miss's window: the next ask probes again.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn expire(&self) {
+        *self.missed_at.lock().unwrap() = None;
     }
 }
 
@@ -643,24 +695,30 @@ pub(crate) fn windows_backend_vendor_id(backend: WindowsBackend) -> Option<u32> 
     }
 }
 
-/// Pure half of the Windows backend resolution: reconcile an explicit `PUNKTFUNK_ENCODER` pin
-/// with the selected adapter. A hardware pin whose vendor contradicts the selected GPU is
-/// overridden (`derived` is lazy) — honoring it can only fail. Software has no vendor and is
-/// always honored; with no selected GPU a pin is trusted as-is. Compiled everywhere so its
-/// table runs on every CI leg.
+/// The Windows backend for an adapter of `vendor` under an explicit `PUNKTFUNK_ENCODER` pin. A
+/// pin whose vendor contradicts the adapter gives way to `auto`, since it can only fail. `auto`
+/// is the vendor's own encoder, and on any other vendor Media Foundation where the adapter has a
+/// hardware one (`has_mft`, asked only then). With no adapter nothing encodes, pinned or not.
+/// Compiled everywhere so its table runs on every CI leg.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn resolve_windows_backend(
     pinned: Option<WindowsBackend>,
-    selected_vendor_id: Option<u32>,
-    derived: impl FnOnce() -> WindowsBackend,
+    vendor: Option<u32>,
+    has_mft: impl FnOnce() -> bool,
 ) -> WindowsBackend {
-    match (pinned, selected_vendor_id) {
-        (None, _) => derived(),
-        (Some(pin), Some(vendor)) => match windows_backend_vendor_id(pin) {
-            Some(required) if required != vendor => derived(),
-            _ => pin,
-        },
-        (Some(pin), None) => pin,
+    let Some(vendor) = vendor else {
+        return WindowsBackend::Software;
+    };
+    let fits = |pin: &WindowsBackend| windows_backend_vendor_id(*pin).is_none_or(|v| v == vendor);
+    if let Some(pin) = pinned.filter(fits) {
+        return pin;
+    }
+    match vendor {
+        pf_gpu::VENDOR_NVIDIA => WindowsBackend::Nvenc,
+        pf_gpu::VENDOR_AMD => WindowsBackend::Amf,
+        pf_gpu::VENDOR_INTEL => WindowsBackend::Qsv,
+        _ if has_mft() => WindowsBackend::MediaFoundation,
+        _ => WindowsBackend::Software,
     }
 }
 
@@ -681,59 +739,33 @@ mod tests {
     }
     use super::*;
 
-    /// Pin whose vendor contradicts the selected GPU is overridden — never
-    /// "pin + proceed" (that feeds the reset ladder a deterministic failure).
+    /// A pin holds on an adapter it can open on, and gives way to the adapter's own encoder on
+    /// any other. A vendor with no encoder of ours takes its Media Foundation encoder or none,
+    /// never another card's, and no adapter is no encoder.
     #[test]
     fn encoder_pin_reconciles_against_the_selected_adapter() {
+        use pf_gpu::{VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA, VENDOR_QUALCOMM};
         use WindowsBackend::*;
-        let derived = |b: WindowsBackend| move || b;
-        let unreachable = || -> WindowsBackend { panic!("derived must not be consulted") };
-        assert_eq!(
-            resolve_windows_backend(Some(Qsv), Some(pf_gpu::VENDOR_NVIDIA), derived(Nvenc)),
-            Nvenc
-        );
-        assert_eq!(
-            resolve_windows_backend(Some(Qsv), Some(pf_gpu::VENDOR_INTEL), unreachable),
-            Qsv
-        );
-        assert_eq!(
-            resolve_windows_backend(Some(Nvenc), None, unreachable),
-            Nvenc
-        );
-        assert_eq!(
-            resolve_windows_backend(Some(Software), Some(pf_gpu::VENDOR_NVIDIA), unreachable),
-            Software
-        );
-        assert_eq!(
-            resolve_windows_backend(None, Some(pf_gpu::VENDOR_AMD), derived(Amf)),
-            Amf
-        );
-        assert_eq!(
-            resolve_windows_backend(None, None, derived(Software)),
-            Software
-        );
-        // MF has no vendor, so no adapter can contradict the pin — that is the whole
-        // point of the rung: it opens on NVIDIA, AMD, Intel, and Adreno alike.
-        for vendor in [
-            pf_gpu::VENDOR_NVIDIA,
-            pf_gpu::VENDOR_AMD,
-            pf_gpu::VENDOR_INTEL,
-            pf_gpu::VENDOR_QUALCOMM,
+        let not_asked = || -> bool { panic!("the MFT walk must not run") };
+        for (pin, vendor, want) in [
+            (Some(Qsv), VENDOR_NVIDIA, Nvenc),
+            (Some(Qsv), VENDOR_INTEL, Qsv),
+            (None, VENDOR_NVIDIA, Nvenc),
+            (None, VENDOR_AMD, Amf),
+            (None, VENDOR_INTEL, Qsv),
+            // Media Foundation opens on any vendor, so no adapter contradicts its pin.
+            (Some(MediaFoundation), VENDOR_NVIDIA, MediaFoundation),
+            (Some(MediaFoundation), VENDOR_QUALCOMM, MediaFoundation),
         ] {
-            assert_eq!(
-                resolve_windows_backend(Some(MediaFoundation), Some(vendor), unreachable),
-                MediaFoundation
-            );
+            let got = resolve_windows_backend(pin, Some(vendor), not_asked);
+            assert_eq!(got, want, "{pin:?} on {vendor:#x}");
         }
-        assert_eq!(
-            resolve_windows_backend(
-                None,
-                Some(pf_gpu::VENDOR_QUALCOMM),
-                derived(MediaFoundation)
-            ),
-            MediaFoundation
-        );
-        assert_eq!(windows_backend_vendor_id(MediaFoundation), None);
+        for pin in [None, Some(Nvenc)] {
+            let on = |mft| resolve_windows_backend(pin, Some(VENDOR_QUALCOMM), || mft);
+            assert_eq!(on(true), MediaFoundation);
+            assert_eq!(on(false), Software);
+            assert_eq!(resolve_windows_backend(pin, None, not_asked), Software);
+        }
     }
 
     /// The cache key is the whole input: the same inputs share one resolution, and a change to
@@ -744,6 +776,7 @@ mod tests {
         let inputs = |pref: &str| ResolveInputs {
             pref: pref.into(),
             gpu: "card0".into(),
+            adapter: None,
             node: PathBuf::new(),
             vulkan_row: true,
             nvidia: false,
@@ -758,6 +791,15 @@ mod tests {
             ..inputs("auto")
         };
         assert!(!Arc::ptr_eq(&auto, &resolve_in(&cache, other_gpu)));
+        // The same card under a new LUID, as a driver restart leaves it.
+        let restarted = ResolveInputs {
+            adapter: Some(Adapter {
+                luid: 1,
+                vendor_id: 0,
+            }),
+            ..inputs("auto")
+        };
+        assert!(!Arc::ptr_eq(&auto, &resolve_in(&cache, restarted)));
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]

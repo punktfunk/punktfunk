@@ -66,6 +66,9 @@ private const val SC2_MENU_PERMISSION = "io.unom.punktfunk.SC2_MENU_USB_PERMISSI
 /** Request code for the Bluetooth grant (see [MainActivity.maybeAskBtPermission]). */
 private const val REQ_BLUETOOTH = 0x5C2B
 
+/** The saved-state key of [MainActivity.onSaveInstanceState]. */
+private const val JOINING_LINK = "joining_link"
+
 /** Never ours, however modal the thing on screen is: the box's own volume and power. */
 private val SYSTEM_KEYS = intArrayOf(
     KeyEvent.KEYCODE_VOLUME_UP,
@@ -276,11 +279,9 @@ class MainActivity : FragmentActivity() {
 
 
     /**
-     * The `InputDevice.id` of the controller driving the console UI, or 0 for none. The console's
-     * menu haptics render on the DRIVING pad's own motors when it has any — a rumble that comes out
-     * of the device you are not holding is worse than none.
-     * Falls back to the phone body (see `rememberConsoleHaptics`), and to silence on a TV, where
-     * neither a remote nor the box has an actuator.
+     * The `InputDevice.id` of the controller driving the console UI, or 0 for none. A captured Steam
+     * Controller has no id and counts as [KeyCharacterMap.VIRTUAL_KEYBOARD]. Menu haptics play on
+     * this pad: a rumble out of the device you are not holding is worse than none.
      */
     var lastPadDeviceId by mutableIntStateOf(0)
         private set
@@ -313,6 +314,10 @@ class MainActivity : FragmentActivity() {
     private var sc2Menu: io.unom.punktfunk.kit.Sc2Capture? = null
     var sc2MenuActive by mutableStateOf(false)
         private set
+
+    /** The captured Steam Controller while it is the pad driving the menu, else null. */
+    internal val menuSteam: io.unom.punktfunk.kit.Sc2Capture?
+        get() = sc2Menu?.takeIf { it.isActive && lastPadDeviceId == KeyCharacterMap.VIRTUAL_KEYBOARD }
 
     /**
      * The touch Controllers screen's input test, while it is on: the menu SC2's whole reading
@@ -370,6 +375,11 @@ class MainActivity : FragmentActivity() {
         StreamKeepAliveService.renameChannel(this)
         readVendorKeysAtStart()
         pendingDeepLink = link
+        // The friend was sending the device's code when the system ended the app: wait again.
+        if (savedInstanceState?.getBoolean(JOINING_LINK) == true) {
+            deepLinkFrom(intent)?.let(DeepLinks::parse)?.let { it as? DeepLinkResult.Parsed }
+                ?.let { JoinFlow.shared(this).resume(it.link) }
+        }
         resolveHighRefreshMode()
         setConsoleHighRefreshRate(true) // the console UI wants max refresh; streaming manages its own
         // Dark, transparent system bars regardless of the system theme — our UI is always dark, so
@@ -435,6 +445,12 @@ class MainActivity : FragmentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) { App(forceGamepadUi = forceGamepadUi) }
             }
         }
+    }
+
+    /** Whether a link's join is under way. The link itself, a secret, stays in the intent alone. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(JOINING_LINK, JoinFlow.shared(this).dialingLink)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -522,18 +538,20 @@ class MainActivity : FragmentActivity() {
     }
 
     // Discovery and its Wi-Fi locks follow the app on screen, whichever shell subscribed, and so
-    // do the console's library watch and the controllers' number lights.
+    // do the console's library watch, the controllers' number lights and a join's wait.
     override fun onStart() {
         super.onStart()
         HostDiscovery.shared(this).onAppStart()
         io.unom.punktfunk.console.SkiaConsole.watchWhile(started = true)
         PlayerNumbers.foreground(true)
+        JoinFlow.shared(this).shown()
     }
 
     override fun onStop() {
         HostDiscovery.shared(this).onAppStop()
         io.unom.punktfunk.console.SkiaConsole.watchWhile(started = false)
         PlayerNumbers.foreground(false)
+        JoinFlow.shared(this).hidden()
         super.onStop()
     }
 
@@ -704,6 +722,7 @@ class MainActivity : FragmentActivity() {
         // An input test reads the pad whole (sc2TestState); its menu keys would fight that.
         if (sc2TestSink != null || io.unom.punktfunk.console.SkiaConsole.padTesting()) return
         val action = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+        if (down) lastPadDeviceId = KeyCharacterMap.VIRTUAL_KEYBOARD
         // The console UI navigates through padKeyProbe, not the focus system, so a synthesized
         // key has to reach it exactly like a real one. The Skia probe asks the event's source,
         // and a 2-arg KeyEvent is the virtual keyboard — a captured pad read as a TV remote.
@@ -1108,6 +1127,24 @@ class MainActivity : FragmentActivity() {
         return if (claimed) back else null
     }
 
+    /** The D-pad key a pad's HAT or left stick is pushed towards, 0 at rest or for no pad. */
+    private fun stickDir(event: MotionEvent): Int {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) &&
+            !event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+        ) return 0
+        val x = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_X) }
+        val y = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_Y) }
+        return when {
+            x <= -0.5f -> KeyEvent.KEYCODE_DPAD_LEFT
+            x >= 0.5f -> KeyEvent.KEYCODE_DPAD_RIGHT
+            y <= -0.5f -> KeyEvent.KEYCODE_DPAD_UP
+            y >= 0.5f -> KeyEvent.KEYCODE_DPAD_DOWN
+            else -> 0
+        }
+    }
+
     /** Last D-pad direction synthesised from a stick/HAT — edge detection (one focus move per push). */
     private var lastNavDir = 0
 
@@ -1122,6 +1159,9 @@ class MainActivity : FragmentActivity() {
             }
             return super.dispatchGenericMotionEvent(event)
         }
+        // The pad driving the console, as its keys note it. The probe below takes the event.
+        val dir = stickDir(event)
+        if (dir != 0) lastPadDeviceId = event.deviceId
         // The Controllers debug screen sees pad motion before the stick→D-pad synthesis below.
         padMotionProbe?.let { if (it(event)) return true }
         // Not streaming: turn the gamepad HAT / left stick into discrete D-pad focus moves, so a
@@ -1130,21 +1170,9 @@ class MainActivity : FragmentActivity() {
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
             event.isFromSource(InputDevice.SOURCE_GAMEPAD)
         ) {
-            val x = event.getAxisValue(MotionEvent.AXIS_HAT_X)
-                .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_X) }
-            val y = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
-                .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_Y) }
-            val dir = when {
-                x <= -0.5f -> KeyEvent.KEYCODE_DPAD_LEFT
-                x >= 0.5f -> KeyEvent.KEYCODE_DPAD_RIGHT
-                y <= -0.5f -> KeyEvent.KEYCODE_DPAD_UP
-                y >= 0.5f -> KeyEvent.KEYCODE_DPAD_DOWN
-                else -> 0
-            }
             if (dir != lastNavDir) {
                 lastNavDir = dir
                 if (dir != 0) {
-                    lastPadDeviceId = event.deviceId
                     super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, dir))
                     super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, dir))
                     return true

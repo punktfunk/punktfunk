@@ -40,9 +40,9 @@ object HostRecords {
     fun togglePin(store: KnownHostStore, kh: KnownHost, presetId: String) =
         setPin(store, kh, presetId, pin = presetId !in kh.pinnedPresetIds)
 
-    /** Keep the record, drop both pins, so the next connect pairs again. */
+    /** Keep the record, drop both pins and the invite, so the next connect pairs again. */
     fun unpair(store: KnownHostStore, kh: KnownHost) =
-        store.save(kh.copy(fpHex = "", paired = false, pqPin = "", pqConfirmed = false))
+        store.save(kh.copy(fpHex = "", paired = false, pqPin = "", pqConfirmed = false, invite = null))
 
     /**
      * Bind [presetId] as [kh]'s default ([KnownHost.presetId]), or with [game] one title's

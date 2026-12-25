@@ -2,7 +2,7 @@
 //! `DirectContext` and the [`Console`], paced by `eglSwapBuffers` while a surface is up
 //! and parked while there is none. Everything else — Kotlin's input, surface lifecycle,
 //! session edges — arrives through a command queue and is applied on that thread; what the
-//! console raises (actions, `ConsoleBus` commands, haptic pulses, editing state, settings to
+//! console raises (actions, `ConsoleBus` commands, haptic cues, editing state, settings to
 //! persist) leaves through an event queue a Kotlin thread blocks on.
 //!
 //! The model side needs none of this: `ConsoleShared`/`LibraryShared` are lock-guarded and
@@ -83,6 +83,7 @@ impl HostEvent {
     /// The JSON Kotlin parses.
     pub(super) fn to_json(&self) -> String {
         match self {
+            HostEvent::Console(e @ Event::Feel(f)) => crate::feel::event(f, &e.to_json()),
             HostEvent::Console(e) => e.to_json(),
             HostEvent::Cmds(cmds) => format!(
                 "{{\"cmds\":{}}}",
@@ -230,9 +231,13 @@ fn render_loop(
             ui.nav.poll(&ui.sample, Instant::now(), &mut menu_out);
             for ev in menu_out.drain(..) {
                 if let Some(p) = console.menu(ev, InputSource::Pad) {
-                    shared.emit(HostEvent::Console(Event::Pulse(p)));
+                    shared.emit(HostEvent::Console(Event::Feel(p)));
                 }
             }
+        }
+        // A finger's cue is queued, not returned. It leaves before the draw, which waits for vsync.
+        while let Some(f) = console.take_feel() {
+            shared.emit(HostEvent::Console(Event::Feel(f)));
         }
 
         // Half rate 10 s after the last input and the attach — one extra frame period
@@ -505,7 +510,7 @@ impl Ui {
             Cmd::Quit => return Ok(false),
             Cmd::Ok(down) => {
                 if let Some(p) = console.ok(down, InputSource::Keys) {
-                    shared.emit(HostEvent::Console(Event::Pulse(p)));
+                    shared.emit(HostEvent::Console(Event::Feel(p)));
                 }
             }
             Cmd::Menu(ev) => {
@@ -514,7 +519,7 @@ impl Ui {
                 // arrives here (SkiaConsoleShell's ▲-on-Home shortcut), briefly
                 // reading as keys. The next real pad press corrects the legend.
                 if let Some(p) = console.menu(ev, InputSource::Keys) {
-                    shared.emit(HostEvent::Console(Event::Pulse(p)));
+                    shared.emit(HostEvent::Console(Event::Feel(p)));
                 }
             }
             Cmd::PadSample(s) => {

@@ -44,6 +44,7 @@ mod events;
 mod gpu;
 mod hooks;
 mod host;
+mod invites;
 mod library;
 mod library_changes;
 mod locks;
@@ -522,6 +523,10 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(native::list_pending_devices))
         .routes(routes!(native::approve_pending_device))
         .routes(routes!(native::deny_pending_device))
+        .routes(routes!(invites::list_invites, invites::create_invite))
+        .routes(routes!(invites::close_invite))
+        .routes(routes!(invites::approve_knock))
+        .routes(routes!(invites::deny_knock))
         .routes(routes!(session::stop_session))
         .routes(routes!(session::request_idr))
         // Per-session forms of stop and IDR; the id-less ones above stay host-wide.
@@ -758,6 +763,7 @@ pub fn openapi_json() -> String {
         (name = "clients", description = "Paired Moonlight client management"),
         (name = "pairing", description = "Pairing PIN delivery (the out-of-band half of the GameStream pairing handshake)"),
         (name = "native", description = "Native pairing: arm a window, display the host PIN, manage paired devices"),
+        (name = "invites", description = "Friend invites: links that let a friend's device ask to be let in from anywhere, held at the invite server the operator chose"),
         (name = "session", description = "Active streaming session control"),
         (name = "library", description = "Game library: the titles each installed library plugin syncs, plus user-curated custom entries"),
         (name = "profiles", description = "The people on this box: the list a client's picker shows, their pictures, and the console's edits"),

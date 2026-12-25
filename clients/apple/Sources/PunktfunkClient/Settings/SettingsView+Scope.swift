@@ -627,7 +627,7 @@ struct HostScreenPicker: View {
             #endif
         }
         .onAppear {
-            hosts = PresetStore.savedHosts().filter { $0.pinnedSHA256 != nil }
+            hosts = PresetStore.savedHosts().filter(\.hasLibrary)
             hosts.forEach { screens.refresh($0) }
         }
     }

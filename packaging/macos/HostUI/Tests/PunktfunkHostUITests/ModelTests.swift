@@ -84,6 +84,27 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         #expect(Set(GlyphState.allCases).count == 5)
     }
 
+    @Test func aDeviceAsksOnceWhileItStaysListed() throws {
+        var edge = KnockEdge()
+        func fresh(_ invites: [String: String]...) throws -> [String] {
+            let rows = invites.map { $0.map { #"{"id":"01","name":"deck","code":"\#($0)","state":"\#($1)"}"# } }
+            let list = rows.map { #"{"id":"5f0c9a1e","knocks":[\#($0.joined(separator: ","))]}"# }.joined(separator: ",")
+            return edge.fresh(try decode(InviteList.self, #"{"server":null,"invites":[\#(list)]}"#)).map(\.code)
+        }
+        #expect(try fresh(["a": "waiting"], ["a": "waiting"]) == ["a"], "one device at two invites")
+        #expect(try fresh(["a": "waiting", "b": "waiting"]) == ["b"])
+        #expect(try fresh(["b": "waiting", "a": "waiting"]).isEmpty)
+        #expect(try fresh(["a": "approved", "c": "approved"]).isEmpty)
+        #expect(try fresh(["a": "waiting"]).isEmpty, "nobody used the approval")
+        #expect(try fresh(["b": "waiting"]) == ["b"], "it left and asks again")
+    }
+
+    @Test func aKnockNamesTheDeviceAndItsCode() {
+        let text = { (name: String) in InviteList.Knock(name: name, code: "4F2A 91C3", state: "waiting").text }
+        #expect(text("deck") == "deck asks to join. Device code: 4F2A 91C3")
+        #expect(text(String(repeating: "é", count: 33)).hasPrefix(String(repeating: "é", count: 32) + "… asks"))
+    }
+
     @Test func connectEdge() {
         var edge = ConnectEdge()
         let fired = [true, false, true, true].map { edge.fires(streaming: $0) }

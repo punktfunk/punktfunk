@@ -13,8 +13,19 @@ export const DocsLink: FC<{
 	className?: string;
 	children?: ReactNode;
 }> = ({ path, className, children }) => (
+	<ExternalLink href={`${DOCS_BASE}/${path}`} className={className}>
+		{children ?? m.docs_link()}
+	</ExternalLink>
+);
+
+/** A page outside the console, in a new tab. */
+export const ExternalLink: FC<{
+	href: string;
+	className?: string;
+	children: ReactNode;
+}> = ({ href, className, children }) => (
 	<a
-		href={`${DOCS_BASE}/${path}`}
+		href={href}
 		target="_blank"
 		rel="noreferrer"
 		className={cn(
@@ -22,7 +33,7 @@ export const DocsLink: FC<{
 			className,
 		)}
 	>
-		{children ?? m.docs_link()}
+		{children}
 		<ArrowUpRight className="size-3 shrink-0" aria-hidden />
 	</a>
 );

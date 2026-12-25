@@ -83,6 +83,7 @@ restart to hand the setting back to the console. **Restart Punktfunk** applies t
 | Local discovery | `PUNKTFUNK_MDNS` | `on` · `off` | `on` | after a restart |
 | IPv6 | `PUNKTFUNK_IPV6` | `on` · `off` | `off` | after a restart |
 | Disconnect timeout | `PUNKTFUNK_IDLE_TIMEOUT_MS` | 1000–120000 ms | `8000` | after a restart |
+| Invite server | `PUNKTFUNK_INVITE_SERVER` | text, up to 260 characters | — | at once |
 | Seat limit (Linux, Windows) | `PUNKTFUNK_SEAT_LIMIT` | 1–8 seats | `6` | after a restart |
 | Seats kept warm (Linux, Windows) | `PUNKTFUNK_STEAM_PREWARM` | 0–8 seats | `1` | after a restart |
 | Stop an idle seat after (Linux, Windows) | `PUNKTFUNK_SEAT_IDLE_STOP_MIN` | 0–1440 min | `240` | after a restart |
@@ -126,6 +127,7 @@ whatever **Encoder** says. On Windows, **Encoder** takes `auto` · `nvenc` · `a
 | **Lossless audio** | Sends uncompressed audio (1.4–8.5 Mbps in stereo) to a client that asks, when it fits in a quarter of the video bitrate. The desktop clients read the same variable to ask for it — see [Client-side](#client-side-native-clients). |
 | **Voice chat** | **On the host** keeps voice-chat apps on the host's output, so friends who stream in don't hear themselves. Recognised: Discord, Vesktop, WebCord, ArmCord, Legcord, TeamSpeak, Mumble; **Voice chat apps** adds name fragments such as `firefox`. See [Friends over the internet](/docs/friends-over-the-internet#voice-chat-while-they-play). |
 | **Audio redundancy** | `auto` sends audio twice only to clients that support it, and only while the link loses packets. |
+| **Invite server** | The [invite server](/docs/how-it-works#a-friend-outside-your-network) your [friend invites](/docs/friends-over-the-internet) use, as a name, with its port after a colon if that isn't 9770. Empty, the default, means none: the host contacts no invite server, and **Invite a friend** asks you to pick one. Punktfunk's is `invite.punktfunk.unom.io`; or [run your own](/docs/run-an-invite-server). A change closes the open invites. |
 | **Seats kept warm** | How many seats start with the host, so the people who play most recently skip the wait. Only profiles played in the last 14 days count. An idle seat stops after **Stop an idle seat after**, 240 minutes by default. |
 | **Disconnect timeout** | How long a client can go silent before the host counts it as gone. A [kept display](/docs/virtual-displays#keep-alive) starts its wait from then. A client that quits on purpose counts as gone at once. |
 
@@ -187,7 +189,6 @@ Env-only additions to the **Game Mode** rows above. See [gamescope](/docs/gamesc
 | Variable | Values | What it does |
 |---|---|---|
 | `PUNKTFUNK_FEC_PCT` | `0`–`90` (percent) | Pins error correction and turns adaptive FEC off (normally 5–50 %, starting at 10 %). `0` turns it off. On GameStream it sets the starting percent and the floor instead. Leave it unset. |
-| `PUNKTFUNK_OH264_THREADS` | number (default `2`) | Software encoder threads. |
 | `PUNKTFUNK_OH264_GOP` | frames (default fps × 600) | Software encoder keyframe interval; `0` lets the encoder decide. |
 | `PUNKTFUNK_NVENC_RAW` | `1` · `0` | NVIDIA on Linux: convert the captured buffer straight into NVENC's input, on by default. `0` uses the copy-and-blend path. |
 | `PUNKTFUNK_NVENC_DIRECT` | `1` · `0` | NVIDIA on Linux: NVENC encodes a LINEAR captured buffer where it lies, with no copy, on by default. `0` copies it into NVENC's input first. |
@@ -289,12 +290,12 @@ can't carry them stays at standard size. Native protocol only.
 | `PUNKTFUNK_ACKED_REFS` | `on` · `off` | While the link loses packets, each frame is encoded against one the client confirmed it received, so a lost frame is skipped rather than repaired. Unset, this turns on when the client reports loss and off ten seconds after the last; `on` keeps it on, `off` never uses it. NVENC (H.264 and HEVC), Vulkan Video, VA-API, AMF and QSV. |
 | `PUNKTFUNK_SPLIT_ENCODE` | `0` · `1` · `2` · `3` | NVENC split encode for very high pixel rates. Unset splits on its own from about 4K120; `1` forces a split, `2` and `3` force two or three ways, `0` never splits. |
 | `PUNKTFUNK_NVENC_CLOCK_BOOST` | `1` | Windows, NVIDIA: keeps the GPU at full clocks while a session is live. A stream alone leaves the card in its idle clocks, where each frame takes two to three times as long to encode. Off by default: it costs about 40 W on a high-end card for as long as someone is connected. |
-| `PUNKTFUNK_NVENC_SUBFRAME` | `0` · `1` | NVENC sub-frame readback for lower latency, on where the GPU supports it and the stream has more than one slice. `0` never, `1` on every multi-slice stream. |
+| `PUNKTFUNK_NVENC_SUBFRAME` | `0` · `1` | NVENC sub-frame readback for lower latency, on where the GPU supports it and the stream has more than one slice. `0` never, `1` on every multi-slice stream. No effect on a Windows host whose GPU signals each finished frame, which is the normal case. |
 | `PUNKTFUNK_NVENC_PRESET` | `1` … `7` or `p1` … `p7` (default `1`) | The NVENC preset. A higher one looks better at the same bitrate but takes longer to encode each frame, which adds latency and can drop frames at 4K or high refresh rates. Leave it at `1` unless the picture looks soft and the GPU has room to spare. |
 | `PUNKTFUNK_NVENC_SPLIT_ARBITRATE` | `1` | Lets NVENC change its split decision mid-session as the pixel rate moves. |
 | `PUNKTFUNK_GPU_PRIORITY_CLASS` | `realtime` (default) · `high` · `normal` · `off` | Windows: GPU priority of capture and encode under a heavy game; `realtime` preempts the game at some cost to its frame rate. Try `high` if NVENC freezes with HAGS on and VRAM nearly full. The display driver's own raise has its own switch, [`PFVD_NO_RT_GPU`](#virtual-display-driver-switches). |
 | `PUNKTFUNK_IDD_ADAPTIVE` | `1` · `0` | Watches whether encoding keeps up with the frame rate, on by default. While it falls behind, the bitrate stops climbing on every codec but PyroWave, Instant Replay pauses under **Pause Instant Replay** `auto`, and an NVENC, VA-API or Vulkan Video encoder on Linux hands back finished frames about a frame later, unless that only queues them. `0` turns all three off. Either way, Automatic bitrate stays within what the encoder finishes inside one frame. Moonlight sessions don't use it. |
-| `PYROWAVE_QUEUE_PRIORITY` | `realtime` (default) · `high` · `off` | [PyroWave](/docs/pyrowave): ask the GPU to run the encode ahead of the game. On Linux an NVIDIA GPU defaults to `high`, because its `realtime` queue slows every submit. On Linux only `punktfunk-encode-worker` may raise it, never the host — see [GPU scheduling priority](/docs/running-as-a-service#gpu-scheduling-priority). `off` if the desktop stutters while streaming. |
+| `PYROWAVE_QUEUE_PRIORITY` | `realtime` (default) · `high` · `off` | [PyroWave](/docs/pyrowave), Linux hosts only: ask the GPU to run the encode ahead of the game. An NVIDIA GPU defaults to `high`, because its `realtime` queue slows every submit. Only `punktfunk-encode-worker` may raise it, never the host — see [GPU scheduling priority](/docs/running-as-a-service#gpu-scheduling-priority). `off` if the desktop stutters while streaming. |
 | `PUNKTFUNK_ENCODE_WORKER` | path · `off` | Where the host finds `punktfunk-encode-worker` (default beside the host, then `PATH`; the NixOS module sets it). `off` runs PyroWave and the NVIDIA frame convert from the host binary at normal priority. |
 | `PUNKTFUNK_SCRIPTING` | path | Where the host finds the `punktfunk-scripting` plugin runner. Set it when `punktfunk-host plugins add` works but the console says the runner isn't installed — the service's `PATH` is shorter than your shell's. |
 

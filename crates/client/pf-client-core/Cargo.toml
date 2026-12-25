@@ -27,6 +27,8 @@ repository.workspace = true
 # refusals and power actions a host names by id, and the console's held line for the player
 # table. No dependencies of its own.
 pf-l10n = { path = "../../../l10n", features = ["client", "console", "host"] }
+# The code in an invite link. The bare crate has no dependencies.
+pf-invite = { path = "../../core/pf-invite" }
 # Every client words core's mute notices; the target tables below pick the other features.
 punktfunk-core = { path = "../../core/punktfunk-core", features = ["l10n"] }
 

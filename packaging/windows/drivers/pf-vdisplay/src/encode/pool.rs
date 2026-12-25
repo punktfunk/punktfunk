@@ -555,8 +555,9 @@ impl Attached {
 
     /// The hook, per acquired surface (see [`Pool::offer`]). With no pool, or one that cannot
     /// take the surface, it becomes the seed the next pool opens on. A seat placeholder keeps no
-    /// seed. A refusal also marks the session stale, logged once. `true` means the encoder reads
-    /// the surface itself, so the caller owes [`Self::wait_release`] before its next acquire.
+    /// seed. A refusal is logged once per session, and one over a replaced device also marks the
+    /// encoder wedged. `true` means the encoder reads the surface itself, so the caller owes
+    /// [`Self::wait_release`] before its next acquire.
     pub fn offer(&self, device: &Direct3DDevice, tex: &ID3D11Texture2D, display_qpc: u64) -> bool {
         let Some(pool) = &self.pool else {
             if let Some(seed) = &self.seed {
@@ -595,14 +596,18 @@ impl Attached {
                 if let Some(seed) = &self.seed {
                     seed.keep(device, tex);
                 }
-                if let Some(s) = &self.session
-                    && !s.stale.swap(true, Ordering::AcqRel)
-                {
-                    // Mark the header wedged; an ENCODE_CTL reset or the next SET_ENCODE clears
-                    // `stale`.
+                let Some(s) = &self.session else {
+                    return false;
+                };
+                let (epoch, pool_epoch) = (device.epoch(), pool.device_epoch);
+                // Only the host's reset builds a pool on the new device, and this word asks for
+                // it. Stored per surface: a last unit off the old device overwrites it. Another
+                // size or format is the host's own change, and its `SET_ENCODE` is on the way.
+                if epoch != pool_epoch {
                     s.section
                         .store_u32(offset_of!(AuHeader, encoder_state), ENCODER_WEDGED);
-                    let (epoch, pool_epoch) = (device.epoch(), pool.device_epoch);
+                }
+                if !s.stale.swap(true, Ordering::AcqRel) {
                     dbglog!(
                         "[pf-vd] encode: pool cannot take the surface - got {gw}x{gh} fmt {gf}, pool wants {ww}x{wh} fmt {wf} (epoch {epoch} vs {pool_epoch}) - session stale until the next SET_ENCODE"
                     );

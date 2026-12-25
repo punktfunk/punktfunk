@@ -80,8 +80,9 @@ internal fun LibraryTab(
     val context = LocalContext.current
     val store = remember { KnownHostStore(context) }
     val presetStore = remember { PresetStore(context) }
-    // The fetch authenticates with the pinned identity, so only a paired host has a shelf.
-    val hosts = remember { store.all().filter { it.paired && it.fpHex.isNotEmpty() } }
+    // The fetch authenticates with the pinned identity at the host's address, so only a paired
+    // host without an invite has a shelf.
+    val hosts = remember { store.all().filter { it.answers } }
     val shelves = remember(hosts) {
         hosts.flatMap { host -> listOf(Shelf(host)) + presetStore.pinsFor(host).map { Shelf(host, it) } }
     }

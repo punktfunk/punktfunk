@@ -411,9 +411,10 @@ pub(crate) struct ProfileAsk {
 }
 
 impl ProfileAsk {
-    /// A paired, pinned card's check; the rest have no profiles to ask about.
+    /// The check of a card whose host answers and has a pin; the rest have no profiles to ask
+    /// about.
     pub(crate) fn of(h: &HostRow) -> Option<ProfileAsk> {
-        (h.paired && !h.fp_hex.is_empty()).then(|| ProfileAsk {
+        (h.answers() && !h.fp_hex.is_empty()).then(|| ProfileAsk {
             key: h.host_key().to_string(),
             name: h.name.clone(),
             mgmt: h.mgmt_port,
@@ -463,6 +464,9 @@ pub(crate) enum Nav {
 /// Per-event asks of the shell, applied after dispatch — no re-entrant stack mutation.
 #[derive(Default)]
 pub(crate) struct Outbox {
+    /// What a press by pointer did, as the pad's press would play it. The shell plays it for a
+    /// finger; [`ScreenView::menu`] returns its cue instead.
+    pub cue: Option<MenuPulse>,
     pub nav: Option<Nav>,
     pub connect: Option<ConnectIntent>,
     /// The password prompt's unlock: `connect` dials with it, past the profile and seat checks.

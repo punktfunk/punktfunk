@@ -71,4 +71,8 @@ const named = { ...advert(rolled.advert), saved_id: "other" };
 assert.equal(advertMatchesSaved(named, { ...saved(rolled.saved), id: "mine" }), false);
 assert.equal(advertMatchesSaved({ ...named, saved_id: "mine" }, { ...saved(rolled.saved), id: "mine" }), true);
 
+// A host only ever joined through an invite is met by no advert, its own pin included.
+const joined = { ...saved({ fp: "pq:e1", pq: "e1", addr: "", port: 9777 }) };
+assert.equal(advertMatchesSaved(advert({ fp: "ab12", pq: "e1", addr: "10.0.0.2", port: 9777 }), joined), false);
+
 console.log(`test-rollover: ok (${vectors.match.length + vectors.rollover.length} vector cases)`);

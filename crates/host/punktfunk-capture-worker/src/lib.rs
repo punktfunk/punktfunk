@@ -33,6 +33,9 @@ use windows::Win32::UI::HiDpi::{
 /// Exit code of a worker that ended itself over an encode thread that would not stop.
 pub const EXIT_WEDGED: i32 = 3;
 
+/// Exit code of a worker whose capture device was removed: a GPU reset, or its adapter gone.
+pub const EXIT_DEVICE_LOST: i32 = 4;
+
 /// `--control <read>,<write>`: the two pipe ends the host made inheritable for this process,
 /// as handle values.
 fn pipes(args: &[String]) -> Result<(File, File)> {

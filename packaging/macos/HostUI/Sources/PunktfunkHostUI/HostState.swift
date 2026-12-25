@@ -96,6 +96,20 @@ struct ConnectEdge {
     }
 }
 
+/// The devices the last poll listed, by code: each asks once for as long as it stays listed.
+struct KnockEdge {
+    private var seen: Set<String> = []
+
+    /// The devices to notify of.
+    mutating func fresh(_ list: InviteList) -> [InviteList.Knock] {
+        let before = seen
+        seen = []
+        return list.invites.flatMap(\.knocks).filter {
+            seen.insert($0.code).inserted && !before.contains($0.code) && $0.state == "waiting"
+        }
+    }
+}
+
 enum Format {
     /// `m:ss` for a countdown.
     static func clock(_ seconds: Int) -> String {

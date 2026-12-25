@@ -988,8 +988,8 @@ impl Shell {
                     o.handle_menu(id, ev.event);
                 }
                 Some(MenuTaker::Console) => {
-                    if let Some(pulse) = o.handle_menu(id, ev.event) {
-                        self.gamepad.menu_rumble(id, pulse);
+                    if let Some(feel) = o.handle_menu(id, ev.event) {
+                        self.gamepad.feel(id, feel);
                     }
                 }
                 None => {}

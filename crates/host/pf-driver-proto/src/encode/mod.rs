@@ -245,9 +245,8 @@ pub struct EncodeKnobs {
     pub nvenc_slices: u8,
     /// `PUNKTFUNK_NVENC_SUBFRAME`: `0` = the GPU's cap decides, `1` = never, `2` = force.
     pub nvenc_subframe: u8,
-    /// `PUNKTFUNK_NVENC_MAX_SESSIONS`: concurrent-session budget; `0` = the default the
-    /// Windows NVENC backend's `session_cap` picks.
-    pub nvenc_max_sessions: u8,
+    /// Unused; send `0`. A host that still fills it changes nothing.
+    pub _unused: u8,
     /// `PUNKTFUNK_NVENC_SPLIT_ARBITRATE`: `1` = arm the live split experiment.
     pub nvenc_split_arbitrate: u8,
     /// `PUNKTFUNK_INTRA_REFRESH`: `0` = the on-demand wave only, `1` = the periodic wave on
@@ -285,13 +284,12 @@ pub fn truthy(v: &str) -> bool {
 
 impl EncodeKnobs {
     /// Every variable [`Self::apply_env`] knows, for a caller that walks the environment.
-    pub const ENV_NAMES: [&'static str; 18] = [
+    pub const ENV_NAMES: [&'static str; 17] = [
         "PUNKTFUNK_SPLIT_ENCODE",
         "PUNKTFUNK_NVENC_ASYNC",
         "PUNKTFUNK_NVENC_ASYNC_DEPTH",
         "PUNKTFUNK_NVENC_SLICES",
         "PUNKTFUNK_NVENC_SUBFRAME",
-        "PUNKTFUNK_NVENC_MAX_SESSIONS",
         "PUNKTFUNK_NVENC_SPLIT_ARBITRATE",
         "PUNKTFUNK_INTRA_REFRESH",
         "PUNKTFUNK_IR_PERIOD_FRAMES",
@@ -354,11 +352,6 @@ impl EncodeKnobs {
                 let n = v.strip_prefix(['p', 'P']).unwrap_or(v);
                 if let Some(n) = n.parse::<u8>().ok().filter(|n| (1..=7).contains(n)) {
                     self.nvenc_preset = n;
-                }
-            }
-            "PUNKTFUNK_NVENC_MAX_SESSIONS" => {
-                if let Some(n) = num(1, 255) {
-                    self.nvenc_max_sessions = n as u8;
                 }
             }
             "PUNKTFUNK_NVENC_SPLIT_ARBITRATE" => self.nvenc_split_arbitrate = (v == "1") as u8,

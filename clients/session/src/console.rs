@@ -23,6 +23,7 @@ use pf_client_core::connect::{CardKey, HostTarget};
 use pf_client_core::gamepad::{is_steam_deck, GamepadService, PadReading};
 use pf_client_core::library::ShelfStep;
 use pf_client_core::orchestrate::{self, emit, exit, SessionLine, WakeOutcome};
+use pf_client_core::session::Join;
 use pf_client_core::sides::SideId;
 use pf_client_core::{discovery, hide, host_list, library, presets, profiles, start, trust};
 use pf_console_ui::{
@@ -156,7 +157,11 @@ impl Launcher {
                     .expect("the first side's console");
                 // Taken first, so a refused launch drops and wipes it.
                 let unlock = console.take_unlock();
-                let Some(pin) = trust::parse_hex32(&fp_hex) else {
+                let known = trust::KnownHosts::load();
+                let saved = known.find_by_fp(&fp_hex).map(HostTarget::from);
+                let join = saved.and_then(Join::saved);
+                let pinned = join.as_ref().map(Join::pin);
+                let Some(pin) = pinned.or_else(|| trust::parse_hex32(&fp_hex)) else {
                     // A connect pins the host's advertised fingerprint; a pinless launch is a
                     // logic slip, never a silent TOFU.
                     tracing::warn!(%addr, "launch without a stored pin — refusing");
@@ -208,6 +213,9 @@ impl Launcher {
                 // host refuses it: the presenter reports that refusal to it.
                 params.prompts_unlock = true;
                 params.unlock = Arc::new(Mutex::new(unlock));
+                if let Some(join) = join {
+                    params.join_through(join);
+                }
                 ActionOutcome::Start(Box::new(params))
             }
             OverlayAction::CancelConnect => ActionOutcome::Handled, // run-loop-side
@@ -1403,12 +1411,11 @@ impl ServiceState {
             .name("punktfunk-hostaction".into())
             .spawn(move || {
                 let port = stream_port(&fp_hex);
-                console.set_notice(
-                    pf_client_core::host_actions::run(
-                        &host_name, &addr, mgmt, port, &identity, &fp_hex, &action_id, &label,
-                    )
-                    .unwrap_or_else(|e| e),
+                let said = pf_client_core::host_actions::run(
+                    &host_name, &addr, mgmt, port, &identity, &fp_hex, &action_id, &label,
                 );
+                let done = said.is_ok();
+                console.set_answer(said.unwrap_or_else(|e| e), done);
             })
             .ok();
     }
@@ -2069,7 +2076,8 @@ fn build_rows(
             };
             let row = HostRow {
                 paired: h.paired,
-                can_wake: !e.online && !h.mac.is_empty() && !e.local,
+                invite_ended: h.invite.as_ref().map(|i| i.ended),
+                can_wake: h.invite.is_none() && !e.online && !h.mac.is_empty() && !e.local,
                 auto_wake_off: !auto_wake,
                 clipboard_sync: h.clipboard_sync,
                 keep_addr: h.keep_addr,

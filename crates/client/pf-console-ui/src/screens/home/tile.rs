@@ -244,6 +244,9 @@ pub(super) fn playing_side(ctx: &Ctx, h: &HostRow) -> Option<&'static str> {
 /// Home never draws over a stream, so there is no session phase. The row's `paired` stands
 /// for the pin: the console has no first-use trust, so a card that is not paired pairs on OK.
 pub(super) fn host_status(h: &HostRow) -> Status {
+    if let Some(ended) = h.invite_ended {
+        return Status::of_invite(ended);
+    }
     Status::from_parts(h.online, h.paired, h.wakes_on_ok(), &h.running, h.local)
 }
 

@@ -673,6 +673,11 @@ impl SimpleComponent for AppModel {
                 let Some(flight) = self.flights.sessions.get(&key) else {
                     return;
                 };
+                // A join's connecting line gives way to the code its operator decides by.
+                let host = flight.connect.as_ref().map(|c| &c.request().host);
+                if host.is_some_and(|h| h.invite.is_some()) {
+                    flight.close_waiting();
+                }
                 // A request for access already shows it. A dial with an unlock waits for its
                 // desktop to start, which is a progress line, not an approval.
                 if flight.waiting.borrow().is_none() {
@@ -681,10 +686,10 @@ impl SimpleComponent for AppModel {
                     {
                         let child = child.clone();
                         let cancel = move || child.terminate(DISCONNECT_GRACE);
-                        let name = &c.request().host.name;
+                        let host = &c.request().host;
                         match c.on_pending() {
                             Pending::Starting => {
-                                let line = starting_line(name);
+                                let line = starting_line(&host.name);
                                 gate::present_wait(
                                     &self.window,
                                     &flight.waiting,
@@ -697,7 +702,7 @@ impl SimpleComponent for AppModel {
                                 gate::present_waiting(
                                     &self.window,
                                     &flight.waiting,
-                                    name,
+                                    host,
                                     &self.identity,
                                     cancel,
                                 );

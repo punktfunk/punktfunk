@@ -84,8 +84,16 @@ or GNOME 50 mirroring a real HDR monitor: [HDR](/docs/hdr).
 ## Network
 
 Put the host and client on the same network: your LAN, or a VPN that joins them. Wired or fast
-Wi-Fi works best. Don't port-forward the host; to let someone in from outside, see
-[Friends over the internet](/docs/friends-over-the-internet). Ports: [Ports & firewall](/docs/ports).
+Wi-Fi works best. Ports: [Ports & firewall](/docs/ports).
+
+Don't port-forward the host to let a friend in from outside; send them
+[an invite](/docs/friends-over-the-internet). An invite needs this from both networks, the host's
+and the friend's:
+
+- **IPv4 and an ordinary home router.** No port to open. Some mobile carriers, hotels and campuses
+  don't allow the direct path.
+- **Outgoing UDP.** A firewall that limits outgoing traffic must let it through, to port 9770 of the
+  invite server and to the other end.
 
 ## A client
 

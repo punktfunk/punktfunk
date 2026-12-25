@@ -43,8 +43,7 @@ public final class ControllerTester: ObservableObject {
     /// Drive both motors at 0...1 amplitudes — low = left/heavy, high = right/light — mapped to
     /// the 0...0xFFFF wire range the session carries, through the real `RumbleRenderer`.
     public func rumble(low: Float, high: Float) {
-        func u16(_ v: Float) -> UInt16 { UInt16((min(max(v, 0), 1) * 65535).rounded()) }
-        renderer.apply(low: u16(low), high: u16(high))
+        renderer.apply(low: RumbleTuning.wire(low), high: RumbleTuning.wire(high))
     }
 
     /// Replay an adaptive-trigger effect on a DualSense via the real `DualSenseTriggerEffect`

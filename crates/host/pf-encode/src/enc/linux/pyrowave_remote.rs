@@ -8,17 +8,18 @@
 //!
 //! A PyroWave open is only reached after the codec was negotiated, so a hard error here is a
 //! dead stream. Every rung therefore falls back to the in-process encoder at default GPU
-//! priority: env-off, missing binary, spawn, handshake, version skew, and encoder-init return
-//! the bare in-process encoder; a non-dmabuf frame, a worker encode error, or socket EOF
-//! mid-session pin a live proxy in-process (EOF gets one respawn first).
+//! priority: env-off, missing binary, spawn, handshake, version skew, and encoder-init open the
+//! proxy in-process; a non-dmabuf frame, a worker that refuses frame after frame, a lost device,
+//! or socket EOF mid-session pin a live proxy there (the last two get one respawn first).
 //!
 //! Fallback logs share the clause *"encoding in-process at default GPU priority"* so one
 //! `grep` finds every rung.
 
+use super::pyrowave::ENCODE_WAIT;
 use super::worker::{self, FromWorker, PriorityOutcome, ToWorker, WireCursor};
 use crate::cursor_cache::{CursorCache, Key, Verdict};
 use crate::env_knobs::Knobs;
-use crate::pyrowave_wire::AuStream;
+use crate::pyrowave_wire::{wire_sequence, AuStream, FrameBudget, WINDOW_PREFIX};
 use crate::{AuChunk, ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps, OpenParams};
 use anyhow::{bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload};
@@ -36,9 +37,37 @@ use std::time::Duration;
 /// means the driver is wedged, which would wedge the in-process encoder too.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Per-request budget. A PyroWave encode is 2–5 ms and the encoder's own fence wait is capped at
-/// 5 s, so a worker silent for twice that is wedged inside a driver call, not slow.
+/// Budget for what builds, rebuilds or idles inside the worker. Its reset waits 5 s for the frames
+/// in flight, so a worker silent for twice that is wedged inside a driver call, not slow.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Budget for a frame and the messages between frames, which wait on nothing longer than the
+/// worker's own [`ENCODE_WAIT`]. The stream's thread stands still for it, so the host's stall
+/// watch can't run and this must not outlast that watch's 2 s.
+const FRAME_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+
+// A frame that hangs on the GPU is the worker's answer to give: it keeps its device.
+const _: () = assert!(ENCODE_WAIT.as_millis() < FRAME_REPLY_TIMEOUT.as_millis());
+
+/// How long the worker may take over `msg`. Its first frame compiles the wavelet's pipelines,
+/// which takes a slow CPU with a cold shader cache seconds; `encoded` says that is behind it.
+fn reply_timeout(msg: &ToWorker, encoded: bool) -> Duration {
+    match msg {
+        ToWorker::Frame { .. } if !encoded => REPLY_TIMEOUT,
+        ToWorker::Frame { .. }
+        | ToWorker::SetWireChunking { .. }
+        | ToWorker::Reconfigure { .. } => FRAME_REPLY_TIMEOUT,
+        ToWorker::Hello { .. }
+        | ToWorker::SetInputCrop { .. }
+        | ToWorker::Recolour { .. }
+        | ToWorker::Reset => REPLY_TIMEOUT,
+    }
+}
+
+/// Refusals in a row that end the worker's session. The host resets the encoder after each one and
+/// waits 100 ms, then 200 ms, so the third outlasts a game that filled video memory for a moment.
+/// It leaves three of the host's five resets.
+const REFUSALS_TO_LEAVE: u32 = 3;
 
 /// Session parameters, so an in-process fallback can open mid-session with the same values.
 #[derive(Clone)]
@@ -57,14 +86,16 @@ struct Params {
     /// The host's crop ([`Encoder::set_input_crop`]) once taken; a respawn and the fallback
     /// replay it.
     crop: Option<[u32; 4]>,
+    /// The wire sequence after the last polled AU's, where a respawn and the fallback go on.
+    wire_seq: u8,
 }
 
 enum Fail {
     /// Transport broke. Surfaces as `submit` `Err` so the host rebuild path runs;
     /// [`RemotePyroWave::reset`] is the one respawn.
     Dead(anyhow::Error),
-    /// Worker alive, this frame refused: pin in-process. A refusal marked `capture_rebuild` has
-    /// already fed the capture's raw-dmabuf latch here in the host.
+    /// Worker alive, this frame refused ([`REFUSALS_TO_LEAVE`]). A refusal marked
+    /// `capture_rebuild` has already fed the capture's raw-dmabuf latch here in the host.
     Encode(String),
 }
 
@@ -82,6 +113,8 @@ struct Link {
     sent_keys: HashSet<u64>,
     /// The cursor bitmap the worker has pixels for. A moving pointer re-sends position only.
     cursor: CursorCache,
+    /// The worker has returned an AU ([`reply_timeout`]).
+    encoded: bool,
 }
 
 impl Drop for Link {
@@ -91,8 +124,24 @@ impl Drop for Link {
         // not block on a process that may never die.
         if let Some(child) = self.child.take() {
             ipc::park_child(child);
+            sweep_later();
         }
     }
+}
+
+/// Collect a parked worker without waiting for the next one to be spawned, which may never
+/// happen: once when it had time to exit, and once past the 20 s the reaper gives a hung one.
+fn sweep_later() {
+    let sweeps = || {
+        for wait in [Duration::from_secs(1), Duration::from_secs(20)] {
+            std::thread::sleep(wait);
+            ipc::sweep_reaper();
+        }
+    };
+    // Without the thread the next spawn still sweeps.
+    let _ = std::thread::Builder::new()
+        .name("pf-worker-reap".into())
+        .spawn(sweeps);
 }
 
 impl Link {
@@ -103,7 +152,7 @@ impl Link {
         let (reply, _) = worker::recv_eintr::<FromWorker>(
             self.sock.as_fd(),
             &mut self.rbuf,
-            Some(REPLY_TIMEOUT),
+            Some(reply_timeout(msg, self.encoded)),
         )
         .context("no reply from the encode worker")?;
         Ok(reply)
@@ -143,21 +192,24 @@ impl Link {
         // and skipping empty would make "no upload" mean both new-and-empty and already-sent.
         let upload = match frame.cursor.as_ref() {
             Some(c) if send_bitmap => Some(
-                worker::cursor_upload(&c.rgba)
+                worker::cursor_upload(&c.rgba, c.w, c.h)
                     .map_err(|e| Fail::Dead(anyhow::Error::from(e).context("stage the cursor")))?,
             ),
             _ => None,
         };
-        let cursor = frame.cursor.as_ref().map(|c| WireCursor {
-            x: c.x,
-            y: c.y,
-            w: c.w,
-            h: c.h,
-            serial: c.serial,
-            hot_x: c.hot_x,
-            hot_y: c.hot_y,
-            visible: c.visible,
-            upload: upload.as_ref().map(|(_, n)| *n),
+        let cursor = frame.cursor.as_ref().map(|c| {
+            let (w, h) = worker::cursor_part(c.w, c.h);
+            WireCursor {
+                x: c.x,
+                y: c.y,
+                w,
+                h,
+                serial: c.serial,
+                hot_x: c.hot_x,
+                hot_y: c.hot_y,
+                visible: c.visible,
+                upload: upload.as_ref().map(|(_, n)| *n),
+            }
         });
 
         let mut attempts = 0;
@@ -223,6 +275,7 @@ impl Link {
                 let data = read_au(au_buf, len).map_err(|e| {
                     Fail::Dead(anyhow::Error::from(e).context("read the AU return buffer"))
                 })?;
+                self.encoded = true;
                 tracing::trace!(len, encode_us, "pyrowave: AU from the encode worker");
                 Ok(EncodedFrame {
                     data,
@@ -296,7 +349,9 @@ fn spawn_link(exe: &Path, p: &Params, bitrate_bps: u64) -> Result<Handshake> {
     // between here and exec still runs the build we resolved.
     let pinned =
         ipc::PinnedExe::open(exe).with_context(|| format!("open {} for exec", exe.display()))?;
-    let (sock, child) = ipc::spawn_worker(&pinned.exec_path(), WORKER_BIN, &["--fd", "3"])
+    let host = std::process::id().to_string();
+    let args = ["--fd", "3", "--parent", &host];
+    let (sock, child) = ipc::spawn_worker(&pinned.exec_path(), WORKER_BIN, &args)
         .with_context(|| format!("spawn {}", exe.display()))?;
     // Built before the handshake so `Drop` reaps the child on every `?` in `handshake`.
     handshake(
@@ -307,6 +362,7 @@ fn spawn_link(exe: &Path, p: &Params, bitrate_bps: u64) -> Result<Handshake> {
             rbuf: Vec::new(),
             sent_keys: HashSet::new(),
             cursor: CursorCache::default(),
+            encoded: false,
         },
         p,
         bitrate_bps,
@@ -329,6 +385,7 @@ fn handshake(mut link: Link, p: &Params, bitrate_bps: u64) -> Result<Handshake> 
         // The host's intent, forwarded. The worker strips this variable from its own environment,
         // so the operator's knob cannot silently mean something different across the boundary.
         priority_intent: p.knobs.queue_priority.clone(),
+        wire_seq: p.wire_seq,
     };
     // Naming the handshake is load-bearing. A worker that dies during startup races this send:
     // win, and death is the EOF the recv reads; lose, and send takes EPIPE. One cause, one
@@ -404,37 +461,36 @@ pub(crate) fn open_preferring_worker(
     hdr: bool,
     knobs: &Knobs,
 ) -> Result<Box<dyn Encoder>> {
-    let params = Params {
-        node: node.to_path_buf(),
-        width,
-        height,
-        fps,
-        chroma,
-        bit_depth,
-        hdr,
-        knobs: knobs.clone(),
-        crop: None,
-    };
-    let inline = || -> Result<Box<dyn Encoder>> {
-        super::pyrowave::PyroWaveEncoder::open(
-            node,
+    // In-process until a worker is up; a worker that never came up has no respawn to spend.
+    let mut session = RemotePyroWave {
+        link: None,
+        inline: None,
+        params: Params {
+            node: node.to_path_buf(),
             width,
             height,
             fps,
-            bitrate_bps,
             chroma,
             bit_depth,
             hdr,
-            knobs,
-        )
-        .map(|e| Box::new(e) as Box<dyn Encoder>)
+            knobs: knobs.clone(),
+            crop: None,
+            wire_seq: 0,
+        },
+        bitrate_bps,
+        worker_path: PathBuf::new(),
+        caps: EncoderCaps::default(),
+        stream: AuStream::default(),
+        pending: VecDeque::new(),
+        respawn_used: true,
+        refused: 0,
     };
     let path = match resolve_worker_path() {
         WorkerPath::Off => {
             tracing::info!(
                 "pyrowave: PUNKTFUNK_ENCODE_WORKER=off — encoding in-process at default GPU priority"
             );
-            return inline();
+            return session.in_process();
         }
         WorkerPath::Missing => {
             tracing::warn!(
@@ -443,11 +499,11 @@ pub(crate) fn open_preferring_worker(
                  encoding in-process at default GPU priority (the GPU-preemption lever needs the \
                  capability-carrying worker; set PUNKTFUNK_ENCODE_WORKER to its path)"
             );
-            return inline();
+            return session.in_process();
         }
         WorkerPath::Found(p) => p,
     };
-    let hs = match spawn_link(&path, &params, bitrate_bps) {
+    let hs = match spawn_link(&path, &session.params, bitrate_bps) {
         Ok(hs) => hs,
         Err(e) => {
             // A group the account joined while logged in counts only from its next login.
@@ -462,7 +518,7 @@ pub(crate) fn open_preferring_worker(
                 "pyrowave: the encode worker did not come up — encoding in-process at default \
                  GPU priority"
             );
-            return inline();
+            return session.in_process();
         }
     };
     match hs.priority {
@@ -486,26 +542,28 @@ pub(crate) fn open_preferring_worker(
             "pyrowave: encoding in the capability-carrying worker, no queue priority requested"
         ),
     }
-    Ok(Box::new(RemotePyroWave {
-        link: Some(hs.link),
-        inline: None,
-        params,
-        bitrate_bps,
-        worker_path: path,
-        caps: hs.caps,
-        stream: AuStream::default(),
-        pending: VecDeque::new(),
-        respawn_used: false,
-    }))
+    session.link = Some(hs.link);
+    session.caps = hs.caps;
+    session.worker_path = path;
+    session.respawn_used = false;
+    Ok(Box::new(session))
+}
+
+/// Drop an encoder whose device did not come back. Its `Drop` waits for the device to go idle,
+/// which a hung GPU never does, so it waits on a thread of its own.
+fn retire(dead: super::pyrowave::PyroWaveEncoder) {
+    let _ = std::thread::Builder::new()
+        .name("pf-pyro-retire".into())
+        .spawn(move || drop(dead));
 }
 
 /// A PyroWave session encoded in `punktfunk-encode-worker`, with the in-process encoder as the
-/// floor. See the module docs for the ladder.
+/// floor, also where there is no worker. See the module docs for the ladder.
 pub(crate) struct RemotePyroWave {
     /// Live worker, or `None` once this session is pinned in-process.
     link: Option<Link>,
-    /// In-process encoder, opened lazily on any mid-session rung. Once open it serves the rest of
-    /// the session — the worker is not re-attempted per frame.
+    /// In-process encoder, opened lazily on any mid-session rung. Once open, this process encodes
+    /// the rest of the session — the worker is not re-attempted per frame.
     inline: Option<super::pyrowave::PyroWaveEncoder>,
     params: Params,
     /// Live rate, so a fallback opens at the bitrate ABR last set, not the session start rate.
@@ -522,6 +580,8 @@ pub(crate) struct RemotePyroWave {
     /// One respawn per session. After that, in-process: a worker that dies twice will keep dying,
     /// and burning the host's reset budget (`MAX_ENCODER_RESETS`) on it costs the session.
     respawn_used: bool,
+    /// Frames the worker has refused since its last AU.
+    refused: u32,
 }
 
 impl RemotePyroWave {
@@ -535,6 +595,12 @@ impl RemotePyroWave {
                  priority for the rest of this session"
             );
         }
+    }
+
+    /// This session with its in-process encoder open, for a host that has no worker.
+    fn in_process(mut self) -> Result<Box<dyn Encoder>> {
+        self.inline_mut()?;
+        Ok(Box::new(self))
     }
 
     /// In-process encoder, opened on demand at the session's current parameters with trait-set
@@ -552,7 +618,8 @@ impl RemotePyroWave {
                 self.params.hdr,
                 &self.params.knobs,
             )
-            .context("open the in-process PyroWave encoder after leaving the worker")?;
+            .context("open the in-process PyroWave encoder")?;
+            e.set_wire_seq(self.params.wire_seq);
             // Replay: the boundary changes the AU bytes, so a fallback that forgot it would ship
             // dense AUs flagged as datagram-aligned. (Bitrate needs no replay — it is an open
             // parameter above.)
@@ -568,19 +635,23 @@ impl RemotePyroWave {
         Ok(self.inline.as_mut().expect("just opened"))
     }
 
+    /// The next AU of either half. Its wire sequence is the last one the client got.
     fn poll_whole(&mut self) -> Result<Option<EncodedFrame>> {
-        if let Some(f) = self.pending.pop_front() {
-            return Ok(Some(f));
+        let au = match (self.pending.pop_front(), self.inline.as_mut()) {
+            (None, Some(e)) => e.poll()?,
+            (au, _) => au,
+        };
+        if let Some(f) = &au {
+            let head = if f.chunk_aligned { WINDOW_PREFIX } else { 0 };
+            if let Some(seq) = wire_sequence(&f.data, head) {
+                self.params.wire_seq = (seq + 1) & 7;
+            }
         }
-        match self.inline.as_mut() {
-            Some(e) => e.poll(),
-            None => Ok(None),
-        }
+        Ok(au)
     }
 
-    /// The worker goes to the next proxy and changes the colour of its open encoder: a new
-    /// worker opens a device and compiles the wavelet's shaders, which no depth changes. An
-    /// encode in this process has nothing to hand over.
+    /// The worker, or the encoder in this process, goes to the next proxy and changes its colour:
+    /// a new one opens a device and compiles the wavelet's shaders, which no depth changes.
     fn recoloured(&mut self, p: &OpenParams) -> Option<RemotePyroWave> {
         let open = &self.params;
         let same = (p.codec, p.width, p.height, p.fps, p.chroma)
@@ -591,29 +662,39 @@ impl RemotePyroWave {
                 open.fps,
                 open.chroma,
             );
-        let mut link = self.link.take_if(|_| same)?;
-        let ask = ToWorker::Recolour {
-            bit_depth: p.bit_depth,
-            hdr: p.hdr,
-            bitrate_bps: p.bitrate_bps,
-        };
-        match link.request(&ask, &[]) {
-            Ok(FromWorker::Ack { ok: true }) => {}
-            Ok(FromWorker::EncodeErr { message, .. }) => {
-                tracing::warn!(error = %message, "pyrowave: the encode worker kept its colour");
-                self.link = Some(link);
-                return None;
-            }
-            // One request, one reply: this worker is out of step, and another one opens.
-            other => {
-                tracing::warn!(?other, "pyrowave: no answer to another colour");
-                return None;
-            }
+        if !same {
+            return None;
         }
-        link.sent_keys.clear();
+        // At most one of the two is open.
+        let (mut link, mut inline) = (self.link.take(), self.inline.take());
+        if let Some(worker) = link.as_mut() {
+            let ask = ToWorker::Recolour {
+                bit_depth: p.bit_depth,
+                hdr: p.hdr,
+                bitrate_bps: p.bitrate_bps,
+            };
+            match worker.request(&ask, &[]) {
+                Ok(FromWorker::Ack { ok: true }) => {}
+                Ok(FromWorker::EncodeErr { message, .. }) => {
+                    tracing::warn!(error = %message, "pyrowave: the encode worker kept its colour");
+                    self.link = link;
+                    return None;
+                }
+                // One request, one reply: this worker is out of step, and another one opens.
+                other => {
+                    tracing::warn!(?other, "pyrowave: no answer to another colour");
+                    return None;
+                }
+            }
+            worker.sent_keys.clear();
+        } else if let Err(e) = inline.as_mut()?.recolour(p.bit_depth, p.hdr, p.bitrate_bps) {
+            tracing::warn!(error = %format!("{e:#}"), "pyrowave: in-process encoder kept its colour");
+            self.inline = inline;
+            return None;
+        }
         Some(RemotePyroWave {
-            link: Some(link),
-            inline: None,
+            link,
+            inline,
             params: Params {
                 bit_depth: p.bit_depth,
                 hdr: p.hdr,
@@ -626,6 +707,7 @@ impl RemotePyroWave {
             stream: AuStream::default(),
             pending: VecDeque::new(),
             respawn_used: self.respawn_used,
+            refused: 0,
         })
     }
 }
@@ -638,6 +720,11 @@ impl Encoder for RemotePyroWave {
         None
     }
 
+    /// The loop numbers what it submits. Written out for the same reason as `ready_aus`.
+    fn wire_index(&self) -> Option<u32> {
+        None
+    }
+
     /// Submit-driven, so the loop's own access-unit watch catches this backend's stalls; there is
     /// no driver-side clock to report. Written out for the same reason as `ready_aus`.
     fn telemetry(&self) -> Option<pf_frame::health::EncoderTelemetry> {
@@ -645,10 +732,16 @@ impl Encoder for RemotePyroWave {
     }
 
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()> {
+        let dmabuf = matches!(frame.payload, FramePayload::Dmabuf(_));
+        // A request between two frames found the worker gone. The host answers this with `reset`,
+        // which is the one respawn; encoding here would settle the session in-process.
+        if dmabuf && self.link.is_none() && self.inline.is_none() && !self.respawn_used {
+            bail!("pyrowave encode worker went away between two frames");
+        }
         // CPU-backed frames reach this encoder (4:4:4 with zero-copy off; the raw-dmabuf degrade
         // latch). 1080p BGRA is ~8 MB (~480 MB/s at 60 fps) and must not cross the socket; the
         // in-process encoder uploads into its own device.
-        if self.link.is_some() && !matches!(frame.payload, FramePayload::Dmabuf(_)) {
+        if self.link.is_some() && !dmabuf {
             self.pin_inline(
                 "capture delivered a non-dmabuf frame, which the worker path cannot take",
             );
@@ -661,6 +754,7 @@ impl Encoder for RemotePyroWave {
                 .encode(frame)
             {
                 Ok(au) => {
+                    self.refused = 0;
                     self.pending.push_back(au);
                     return Ok(());
                 }
@@ -671,8 +765,12 @@ impl Encoder for RemotePyroWave {
                     return Err(e.context("pyrowave encode worker"));
                 }
                 Err(Fail::Encode(message)) => {
-                    // Worker alive but refused this frame. Re-run it in-process; an import
-                    // refusal already fed the capture's latch through `capture_rebuild`.
+                    // Its `reset` goes to the same worker, whose elevated queue no encoder in
+                    // this process gets. An import refusal already fed the capture's latch.
+                    self.refused += 1;
+                    if self.refused < REFUSALS_TO_LEAVE {
+                        bail!("pyrowave encode worker refused a frame: {message}");
+                    }
                     self.pin_inline(&format!("the worker failed a frame: {message}"));
                 }
             }
@@ -741,6 +839,12 @@ impl Encoder for RemotePyroWave {
         true
     }
 
+    fn complete_at_submit(&self) -> bool {
+        // The worker answers a frame with its access unit. The in-process encoder only queues the
+        // GPU work, and `poll` waits for it.
+        self.link.is_some()
+    }
+
     fn set_au_wake(&mut self, _wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
         // Synchronous: no AU finishes off the loop.
     }
@@ -779,11 +883,14 @@ impl Encoder for RemotePyroWave {
             // A Reset message, not a respawn: the expensive thing is the priority-elevated
             // device. A respawn would re-run the global-priority ladder and could land on a
             // different class than this session was measured at. A wedged worker times this
-            // out and falls through to the one-respawn rung below.
+            // out, a lost device answers `false`: both fall through to the one-respawn rung.
             match link.request(&ToWorker::Reset, &[]) {
-                Ok(FromWorker::Ack { ok }) => return ok,
+                Ok(FromWorker::Ack { ok: true }) => {
+                    link.sent_keys.clear();
+                    return true;
+                }
                 Ok(other) => {
-                    tracing::warn!(?other, "pyrowave: unexpected encode worker reply to Reset");
+                    tracing::warn!(?other, "pyrowave: no rebuild in the encode worker");
                     self.link = None;
                 }
                 Err(e) => {
@@ -829,16 +936,17 @@ impl Encoder for RemotePyroWave {
                 ),
             }
         }
-        let already_open = self.inline.is_some();
+        if let Some(mut open) = self.inline.take() {
+            if open.reset() {
+                self.inline = Some(open);
+                return true;
+            }
+            // Its device is lost or hung, and an encoder on that device stays so.
+            retire(open);
+        }
         match self.inline_mut() {
             // A freshly opened in-process encoder is the rebuild the caller asked for.
-            Ok(e) => {
-                if already_open {
-                    e.reset()
-                } else {
-                    true
-                }
-            }
+            Ok(_) => true,
             Err(e) => {
                 tracing::error!(
                     error = %format!("{e:#}"),
@@ -855,12 +963,16 @@ impl Encoder for RemotePyroWave {
     }
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
-        // Kept regardless of which half is live: a later fallback opens at the rate ABR settled
-        // on, not the session start rate.
-        self.bitrate_bps = bps;
+        // Kept once an encoder has it: a respawn or a fallback opens at the rate ABR settled on.
+        // A refused rate is dropped: the host stays at the old one, or opens another proxy.
         if let Some(link) = self.link.as_mut() {
             match link.request(&ToWorker::Reconfigure { bitrate_bps: bps }, &[]) {
-                Ok(FromWorker::Ack { ok }) => return ok,
+                Ok(FromWorker::Ack { ok }) => {
+                    if ok {
+                        self.bitrate_bps = bps;
+                    }
+                    return ok;
+                }
                 Ok(other) => {
                     tracing::warn!(
                         ?other,
@@ -873,11 +985,13 @@ impl Encoder for RemotePyroWave {
                 ),
             }
             // One request, one reply: a link that missed or mismatched its reply is out of
-            // step, and the late Ack would answer the next frame. Drop it; `reset` respawns.
+            // step, and the late Ack would answer the next frame. Drop it; the next `submit`
+            // asks for the respawn if no rebuild comes first.
             self.link = None;
             // Report failure and let ABR use its rebuild path, which lands on `reset`.
             return false;
         }
+        self.bitrate_bps = bps;
         match self.inline.as_mut() {
             Some(e) => e.reconfigure_bitrate(bps),
             // Nothing is open yet; the new rate is now the one the open will use.
@@ -897,9 +1011,8 @@ impl Encoder for RemotePyroWave {
     }
 
     fn applied_bitrate_bps(&self) -> Option<u64> {
-        // PyroWave applies the requested rate as a per-frame byte budget with no internal clamp
-        // to report.
-        None
+        // Both halves size a frame from this rate and frame rate, so the worker need not be asked.
+        Some(FrameBudget::new(self.bitrate_bps, self.params.fps).applied_bitrate_bps())
     }
 
     fn set_wire_chunking(&mut self, shard_payload: usize) {
@@ -911,21 +1024,23 @@ impl Encoder for RemotePyroWave {
         if let Some(link) = self.link.as_mut() {
             // Must cross: it changes the packetize boundary and the rate budget (AU bytes).
             // Only the streamed-AU cut stays host-side.
-            if let Err(e) = link.request(&ToWorker::SetWireChunking { shard_payload }, &[]) {
-                tracing::warn!(
-                    error = %format!("{e:#}"),
-                    "pyrowave: the encode worker did not accept the datagram-aligned boundary"
-                );
-                // Out of step as above: its late reply would answer the next frame.
-                self.pin_inline("the encode worker did not answer the chunking request");
+            match link.request(&ToWorker::SetWireChunking { shard_payload }, &[]) {
+                // Not the in-process sentence: the worker emits that one itself, and two identical
+                // lines from two processes read as a bug. This is the host-ring copy.
+                Ok(_) => tracing::info!(
+                    shard_payload,
+                    "pyrowave: datagram-aligned packetization forwarded to the encode worker \
+                     (partial-frame loss mode)"
+                ),
+                Err(e) => {
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        "pyrowave: the encode worker did not accept the datagram-aligned boundary"
+                    );
+                    // Out of step as above: its late reply would answer the next frame.
+                    self.link = None;
+                }
             }
-            // Not the in-process sentence: the worker emits that one itself, and two identical
-            // lines from two processes read as a bug. This is the host-ring copy.
-            tracing::info!(
-                shard_payload,
-                "pyrowave: datagram-aligned packetization forwarded to the encode worker \
-                 (partial-frame loss mode)"
-            );
         }
         if let Some(e) = self.inline.as_mut() {
             e.set_wire_chunking(shard_payload);
@@ -1021,6 +1136,7 @@ mod tests {
             hdr: false,
             knobs: Knobs::from_env(),
             crop: None,
+            wire_seq: 0,
         }
     }
 
@@ -1034,6 +1150,7 @@ mod tests {
             rbuf: Vec::new(),
             sent_keys: HashSet::new(),
             cursor: CursorCache::default(),
+            encoded: true,
         }
     }
 
@@ -1049,6 +1166,44 @@ mod tests {
             stream: AuStream::default(),
             pending: VecDeque::new(),
             respawn_used: false,
+            refused: 0,
+        }
+    }
+
+    /// A worker that answers each request with the next of `replies` and returns what it was
+    /// asked.
+    fn scripted(peer: OwnedFd, replies: Vec<FromWorker>) -> std::thread::JoinHandle<Vec<ToWorker>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let answer = |reply: FromWorker| {
+                let (msg, _) =
+                    worker::recv_eintr::<ToWorker>(peer.as_fd(), &mut buf, None).unwrap();
+                worker::send_eintr(peer.as_fd(), &reply, &[]).unwrap();
+                msg
+            };
+            replies.into_iter().map(answer).collect()
+        })
+    }
+
+    /// What a worker says of a frame whose import finds no memory.
+    fn no_memory() -> FromWorker {
+        FromWorker::EncodeErr {
+            message: "import dmabuf: ERROR_OUT_OF_DEVICE_MEMORY".into(),
+            capture_rebuild: false,
+        }
+    }
+
+    /// An AU of one byte, already in the return buffer `proxy` reads.
+    fn an_au(proxy: &RemotePyroWave) -> FromWorker {
+        let au_buf = proxy.link.as_ref().unwrap().au_buf.as_ref().unwrap();
+        au_buf.write_all_at(&[1], 0).unwrap();
+        FromWorker::Au {
+            key: 0,
+            len: 1,
+            pts_ns: 42,
+            keyframe: true,
+            chunk_aligned: false,
+            encode_us: 1,
         }
     }
 
@@ -1082,7 +1237,7 @@ mod tests {
     }
 
     fn memfd() -> OwnedFd {
-        let (f, _) = worker::cursor_upload(&[]).unwrap();
+        let (f, _) = worker::cursor_upload(&[], 0, 0).unwrap();
         OwnedFd::from(f)
     }
 
@@ -1168,6 +1323,27 @@ mod tests {
         );
     }
 
+    /// A session that ends leaves no zombie behind, with no later session to collect it.
+    #[test]
+    fn a_dropped_link_reaps_its_worker() {
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut link = mock_link(host, File::from(memfd()));
+        let child = std::process::Command::new(a_binary_that_exits_immediately())
+            .spawn()
+            .unwrap();
+        let proc = PathBuf::from(format!("/proc/{}", child.id()));
+        link.child = Some(child);
+        drop(link);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while proc.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker is a zombie"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Ladder rung: a dead worker gets one respawn from `reset`, then the session is in-process.
     /// Driven with a dead socket and `/bin/false` so the respawn attempt is real and fails. A
     /// proxy that retried every `reset` would burn the host's reset budget (`MAX_ENCODER_RESETS`).
@@ -1176,17 +1352,10 @@ mod tests {
         let (host, peer) = ipc::socketpair_seqpacket().unwrap();
         drop(peer); // the worker is already gone
         let mut proxy = RemotePyroWave {
-            link: Some(mock_link(host, File::from(memfd()))),
-            inline: None,
-            params: params(),
-            bitrate_bps: 40_000_000,
             // Spawns, then exits without a handshake — the respawn attempt runs for real and
             // fails, which is the case this budget exists for.
             worker_path: PathBuf::from("/bin/false"),
-            caps: EncoderCaps::default(),
-            stream: AuStream::default(),
-            pending: VecDeque::new(),
-            respawn_used: false,
+            ..proxy(host)
         };
         // Reply never comes: the link dies, the one respawn is spent and fails, session in-process.
         let _ = proxy.reset();
@@ -1198,6 +1367,130 @@ mod tests {
         assert!(proxy.link.is_none());
     }
 
+    /// A worker whose device is lost stays alive and answers every reset with `false`. It is
+    /// replaced: another worker opens another device.
+    #[test]
+    fn a_worker_that_lost_its_device_is_replaced() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let server = scripted(peer, vec![FromWorker::Ack { ok: false }]);
+        let mut proxy = RemotePyroWave {
+            worker_path: PathBuf::from("/bin/false"),
+            ..proxy(host)
+        };
+        // Without a GPU the encoder that follows does not open: only the replacing is asserted.
+        let _ = proxy.reset();
+        assert!(proxy.link.is_none(), "the worker with the lost device");
+        assert!(proxy.respawn_used, "another worker was asked for");
+        assert_eq!(server.join().unwrap(), [ToWorker::Reset]);
+    }
+
+    /// A worker that dies between two frames is found gone by whatever the host asks next. The
+    /// frame after it asks for the respawn instead of settling the session in-process.
+    #[test]
+    fn a_worker_lost_between_frames_still_gets_its_respawn() {
+        let asks: [fn(&mut RemotePyroWave); 2] = [
+            |p| assert!(!p.reconfigure_bitrate(20_000_000)),
+            |p| p.set_wire_chunking(1408),
+        ];
+        for ask in asks {
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            drop(peer);
+            let mut proxy = proxy(host);
+            ask(&mut proxy);
+            assert!(proxy.link.is_none());
+            let err = proxy.submit(&frame(memfd(), None)).unwrap_err();
+            assert!(format!("{err:#}").contains("went away"), "{err:#}");
+            assert!(proxy.inline.is_none() && !proxy.respawn_used);
+        }
+    }
+
+    /// Only the worker has the access unit ready when `submit` returns.
+    #[test]
+    fn an_access_unit_is_complete_at_submit_only_from_the_worker() {
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        assert!(proxy.complete_at_submit());
+        proxy.pin_inline("test");
+        assert!(!proxy.complete_at_submit());
+    }
+
+    /// A worker that refuses a rate, answers out of step or is gone leaves the proxy at the old
+    /// one, where a respawn opens.
+    #[test]
+    fn a_refused_rate_leaves_the_old_one() {
+        let replies = [
+            Some(FromWorker::Ack { ok: false }),
+            Some(FromWorker::NeedFd),
+            None,
+        ];
+        for reply in replies {
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            // The peer stays open past the ask only where it answers.
+            let _peer = reply.as_ref().map(|reply| {
+                worker::send_eintr(peer.as_fd(), reply, &[]).unwrap();
+                peer
+            });
+            let mut proxy = proxy(host);
+            assert!(!proxy.reconfigure_bitrate(20_000_000), "{reply:?}");
+            let refused = matches!(reply, Some(FromWorker::Ack { .. }));
+            assert_eq!(proxy.link.is_some(), refused, "{reply:?}");
+            assert_eq!(proxy.bitrate_bps, 40_000_000, "{reply:?}");
+        }
+    }
+
+    /// A frame never gets less than 64 KiB, so the proxy reports what that costs at its frame
+    /// rate once the rate asked for is lower. Another frame rate opens another proxy.
+    #[test]
+    fn the_proxy_reports_the_rate_the_frame_floor_produces() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        assert_eq!(proxy.applied_bitrate_bps(), Some(40_000_000));
+        worker::send_eintr(peer.as_fd(), &FromWorker::Ack { ok: true }, &[]).unwrap();
+        assert!(proxy.reconfigure_bitrate(20_000_000));
+        assert_eq!(proxy.applied_bitrate_bps(), Some(31_457_280));
+        proxy.params.fps = 120;
+        assert_eq!(proxy.applied_bitrate_bps(), Some(62_914_560));
+    }
+
+    /// A new worker numbers its first frame after the last one the client got, dense or in
+    /// windows: the client's decoder takes a lower number for a late one and drops the frame.
+    #[test]
+    fn a_new_worker_goes_on_with_the_wire_sequence() {
+        for (last, chunk_aligned, next) in [(5u8, false, 6u8), (7, true, 0)] {
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            let mut proxy = proxy(host);
+            let mut au = vec![0u8; if chunk_aligned { WINDOW_PREFIX } else { 0 }];
+            au.extend([0, 0, 0, last << 4, 0, 0, 0, 0]);
+            let au_buf = proxy.link.as_ref().unwrap().au_buf.as_ref().unwrap();
+            au_buf.write_all_at(&au, 0).unwrap();
+            let reply = FromWorker::Au {
+                key: 0,
+                len: au.len(),
+                pts_ns: 42,
+                keyframe: true,
+                chunk_aligned,
+                encode_us: 1,
+            };
+            let server = scripted(peer, vec![reply]);
+            proxy.submit(&frame(memfd(), None)).unwrap();
+            assert_eq!(proxy.params.wire_seq, 0, "the client got nothing yet");
+            assert!(proxy.poll().unwrap().is_some());
+            server.join().unwrap();
+
+            let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+            let refusal = FromWorker::InitErr {
+                message: "enough seen".into(),
+            };
+            let server = scripted(peer, vec![refusal]);
+            let link = mock_link(host, File::from(memfd()));
+            assert!(handshake(link, &proxy.params, 40_000_000).is_err());
+            match &server.join().unwrap()[0] {
+                ToWorker::Hello { wire_seq, .. } => assert_eq!(*wire_seq, next),
+                other => panic!("expected Hello: {other:?}"),
+            }
+        }
+    }
+
     /// Ladder rung: a CPU-backed frame. It reaches this encoder (4:4:4 with zero-copy off, or
     /// after the raw-dmabuf degrade latch), and ~8 MB per frame must never cross the socket.
     /// Asserts the classification (link dropped), not the submit result, which needs a Vulkan
@@ -1205,27 +1498,7 @@ mod tests {
     #[test]
     fn a_cpu_frame_leaves_the_worker_for_the_rest_of_the_session() {
         let (host, peer) = ipc::socketpair_seqpacket().unwrap();
-        let mut proxy = RemotePyroWave {
-            link: Some(mock_link(host, File::from(memfd()))),
-            inline: None,
-            params: Params {
-                node: "/dev/dri/renderD128".into(),
-                width: 64,
-                height: 64,
-                fps: 60,
-                chroma: ChromaFormat::Yuv420,
-                bit_depth: 8,
-                hdr: false,
-                knobs: Knobs::from_env(),
-                crop: None,
-            },
-            bitrate_bps: 5_000_000,
-            worker_path: PathBuf::from("/usr/bin/punktfunk-encode-worker"),
-            caps: EncoderCaps::default(),
-            stream: AuStream::default(),
-            pending: VecDeque::new(),
-            respawn_used: false,
-        };
+        let mut proxy = proxy(host);
         let cpu = CapturedFrame {
             provenance: Default::default(),
             width: 64,
@@ -1378,6 +1651,37 @@ mod tests {
         );
     }
 
+    /// A pointer larger than the blend texture has the size of the part that crossed, on the
+    /// frame that sends the bitmap and on the ones that reuse it: the worker reads rows by it.
+    #[test]
+    fn a_large_cursor_has_the_size_of_what_crossed() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let server = scripted(peer, vec![an_au(&proxy), an_au(&proxy)]);
+        let cursor = CursorOverlay {
+            x: 1,
+            y: 2,
+            w: 300,
+            h: 280,
+            rgba: Arc::new(vec![9u8; 300 * 280 * 4]),
+            serial: 1,
+            hot_x: 0,
+            hot_y: 0,
+            visible: true,
+        };
+        for _ in 0..2 {
+            proxy.submit(&frame(memfd(), Some(cursor.clone()))).unwrap();
+        }
+        let sizes = server.join().unwrap().into_iter().map(|m| match m {
+            ToWorker::Frame {
+                cursor: Some(c), ..
+            } => (c.w, c.h, c.upload),
+            other => panic!("expected a frame with a cursor: {other:?}"),
+        });
+        let want = [(256, 256, Some(256 * 256 * 4)), (256, 256, None)];
+        assert_eq!(sizes.collect::<Vec<_>>(), want);
+    }
+
     /// A `NeedFd` (worker evicted the key) is answered by one retry carrying the fd again.
     #[test]
     fn need_fd_resends_the_descriptor_once() {
@@ -1440,6 +1744,35 @@ mod tests {
         }
     }
 
+    /// A worker that hangs inside a driver call is given up on about when the host's stall watch
+    /// would act, and the host's recovery takes over.
+    #[test]
+    fn a_silent_worker_is_given_up_on_within_the_stall_window() {
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let asked = std::time::Instant::now();
+        let err = proxy.submit(&frame(memfd(), None)).unwrap_err();
+        let waited = asked.elapsed();
+        assert!(waited < REPLY_TIMEOUT / 2, "{waited:?}");
+        assert!(format!("{err:#}").contains("no reply from the encode worker"));
+        assert!(proxy.link.is_none(), "`reset` opens another one");
+        assert!(err.downcast_ref::<crate::TerminalEncoderError>().is_none());
+    }
+
+    /// A worker's first frame compiles its pipelines and gets the time a build gets.
+    #[test]
+    fn a_workers_first_frame_has_the_longer_budget() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let server = scripted(peer, vec![an_au(&proxy)]);
+        proxy.link.as_mut().unwrap().encoded = false;
+        proxy.submit(&frame(memfd(), None)).unwrap();
+        assert!(proxy.link.as_ref().unwrap().encoded);
+        let asked = server.join().unwrap().remove(0);
+        assert_eq!(reply_timeout(&asked, false), REPLY_TIMEOUT);
+        assert_eq!(reply_timeout(&asked, true), FRAME_REPLY_TIMEOUT);
+    }
+
     /// A live worker refusal stays an encode error and forwards its capture-rebuild verdict.
     #[test]
     fn a_refused_frame_is_an_encode_error() {
@@ -1470,6 +1803,64 @@ mod tests {
             Ok(_) => panic!("a refusal must not produce an AU"),
         }
         assert!(rebuild.load(std::sync::atomic::Ordering::Relaxed));
+        server.join().unwrap();
+    }
+
+    /// A game that fills video memory for a moment costs its frame, not the worker: the host's
+    /// reset goes to the same worker, and the next frame encodes there.
+    #[test]
+    fn a_refused_frame_keeps_the_worker() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let replies = vec![no_memory(), FromWorker::Ack { ok: true }, an_au(&proxy)];
+        let server = scripted(peer, replies);
+        let f = frame(memfd(), None);
+        let err = proxy.submit(&f).unwrap_err();
+        assert!(format!("{err:#}").contains("OUT_OF_DEVICE_MEMORY"));
+        assert!(proxy.inline.is_none(), "no encoder opened in this process");
+        assert!(proxy.reset(), "the worker takes the reset");
+        proxy
+            .submit(&f)
+            .expect("the same worker encodes the next frame");
+        assert_eq!(proxy.refused, 0, "an AU ends the run of refusals");
+        assert_eq!(proxy.poll().unwrap().unwrap().data, [1]);
+        assert_eq!(server.join().unwrap()[1], ToWorker::Reset);
+    }
+
+    /// A reset worker holds no buffer, so the next frame brings its descriptor again.
+    #[test]
+    fn a_reset_worker_gets_the_descriptors_again() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut proxy = proxy(host);
+        let au = || an_au(&proxy);
+        let server = scripted(peer, vec![au(), au(), FromWorker::Ack { ok: true }, au()]);
+        let f = frame(memfd(), None);
+        proxy.submit(&f).unwrap();
+        proxy.submit(&f).unwrap();
+        assert!(proxy.reset());
+        proxy.submit(&f).unwrap();
+        let asked = server.join().unwrap().into_iter().map(|m| match m {
+            ToWorker::Frame { has_fd, .. } => Some(has_fd),
+            _ => None,
+        });
+        let want = [Some(true), Some(false), None, Some(true)];
+        assert_eq!(asked.collect::<Vec<_>>(), want);
+    }
+
+    /// A worker that refuses every frame is left, so the session goes on in this process.
+    #[test]
+    fn a_worker_that_refuses_every_frame_is_left() {
+        let (host, peer) = ipc::socketpair_seqpacket().unwrap();
+        let server = scripted(peer, (0..REFUSALS_TO_LEAVE).map(|_| no_memory()).collect());
+        let mut proxy = proxy(host);
+        let f = frame(memfd(), None);
+        for _ in 1..REFUSALS_TO_LEAVE {
+            assert!(proxy.submit(&f).is_err());
+            assert!(proxy.link.is_some());
+        }
+        // The in-process open needs a GPU: only the leaving is asserted.
+        let _ = proxy.submit(&f);
+        assert!(proxy.link.is_none());
         server.join().unwrap();
     }
 
@@ -1561,6 +1952,29 @@ mod tests {
         assert_eq!((p.bit_depth, p.hdr, p.crop), (10, true, None));
         assert!(next.link.expect("the worker").sent_keys.is_empty());
         assert_eq!(next.bitrate_bps, 50_000_000);
+    }
+
+    /// Without a worker the encoder in this process changes its colour, and its device stays.
+    #[test]
+    #[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+    fn another_colour_keeps_the_in_process_encoder() {
+        let (host, _peer) = ipc::socketpair_seqpacket().unwrap();
+        let mut old = proxy(host);
+        old.link = None;
+        old.params.node = crate::vk_util::box_node();
+        old.inline_mut().expect("open");
+        let mut next = old.recoloured(&hdr()).expect("the encoder took the colour");
+        assert!(old.inline.is_none() && next.inline.is_some());
+        assert_eq!((next.params.bit_depth, next.params.hdr), (10, true));
+        assert!(next.reconfigure_bitrate(20_000_000));
+        let inline = next.inline.as_ref().unwrap().applied_bitrate_bps();
+        assert_eq!(
+            (inline, next.applied_bitrate_bps()),
+            (Some(31_457_280), inline)
+        );
+        let f = crate::test_frames::cpu_frame(1920, 1080, 1, [90, 60, 30, 255]);
+        next.submit(&f).expect("submit");
+        assert!(next.poll().expect("poll").is_some());
     }
 
     /// A worker that keeps its colour says so and encodes on. One that answers out of step is

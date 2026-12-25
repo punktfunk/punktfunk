@@ -5,11 +5,12 @@ description: Choose what each paired device may do and for how long — presets,
 
 Give each paired device only what it needs: a friend's phone as a second controller for the
 evening, a TV that plays but never types, a spectator who only watches. The host enforces it, and
-nothing a client sends can widen its own access. A friend outside your LAN also needs a way in:
-see [Friends over the internet](/docs/friends-over-the-internet).
+nothing a client sends can widen its own access.
 
 Pick the access when you
-[approve a device or show a pairing PIN](/docs/pairing#choosing-access-when-you-admit-a-device).
+[approve a device or show a pairing PIN](/docs/pairing#choosing-access-when-you-admit-a-device). For
+a friend outside your home network, pick it when you
+[make the invite](/docs/friends-over-the-internet#invite-a-friend).
 Change it later in the console: **Devices** → the device's **Edit access**. Each row shows the
 device's level and the time it has left. Pairing a device again keeps its access.
 
@@ -52,6 +53,9 @@ disconnect**, or **Custom…** hours. **Approve as guest** is Controller only fo
   with "Your access to this host has expired." Other devices keep streaming.
 - **Until they disconnect** removes the pairing a minute after the device's last session ends. If
   the device reconnects within that minute, it stays paired.
+- **When the invite ends** is offered only while you make an [invite](/docs/friends-over-the-internet),
+  with every access level, and is the default there. A friend who is playing at that moment keeps
+  playing. Any other time you pick in an invite counts from when the device is let in.
 - An expired device stays listed as **Expired**. Its next connect waits under **Waiting for
   approval**; approve it again with one click.
 - A new expiry, **Expire now**, a changed level or **Unpair** reaches running sessions within

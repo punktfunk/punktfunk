@@ -56,10 +56,11 @@ public indirect enum DialRecovery: Equatable {
 public extension StoredHost {
     /// The record a redial of this dial dials: the store's `current` one, so an address or a port
     /// that moved since the first dial is followed, else this copy. `pin` replaces the record's
-    /// pin: a lost session's redial keeps the pin that session proved.
+    /// pin: a lost session's redial keeps the pin that session proved. A joined session proved the
+    /// ML-DSA-87 pin its record has, so `pin` is no P-256 one there.
     func redialed(current: StoredHost?, pin: Data? = nil) -> StoredHost {
         var host = current ?? self
-        if let pin { host.pinnedSHA256 = pin }
+        if let pin, invite == nil, host.invite == nil { host.pinnedSHA256 = pin }
         return host
     }
 }

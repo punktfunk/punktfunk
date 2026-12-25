@@ -94,13 +94,17 @@ public struct ConnectOffer: Equatable, Sendable {
 
     /// What the user reads when a dial to `hostName` fails; nil when the caller takes the failure
     /// over (`callerRecovers`, the wake wait). A host that answered states its own reason and is
-    /// never woken. A delegated-approval dial always explains the approval step.
+    /// never woken. A delegated-approval dial always explains the approval step. An invite's own
+    /// sentence stands alone; one that a lost network explains is the caller's too.
     public static func failureMessage(
         _ error: Error, hostName: String, pinned: Bool, requestAccess: Bool,
         callerRecovers: Bool
     ) -> String? {
         if case PunktfunkClientError.rejected(let rejection, let said) = error {
             return L10n.dialHostReason(host: hostName, reason: said ?? rejection.userMessage)
+        }
+        if case PunktfunkClientError.invite(let why) = error, !(callerRecovers && why.isPassing) {
+            return why.userMessage
         }
         if callerRecovers, !requestAccess { return nil }
         if requestAccess { return String(localized: L10n.errorRequestFailed) }

@@ -168,6 +168,28 @@ impl StudioAsk {
             hdr: features.has(FEATURE_STUDIO_RANGE_HDR),
         }
     }
+
+    /// The part of the ask a display of this host's own can stream. The answer goes into the
+    /// Welcome, so the first ask opens the driver to learn its protocol.
+    pub fn on_own_display(self) -> Self {
+        #[cfg(target_os = "windows")]
+        if self != Self::default() {
+            use crate::vdisplay::manager::{driver_protocol, hw_cursor_capable};
+            hw_cursor_capable();
+            return self.under_driver(driver_protocol());
+        }
+        self
+    }
+
+    /// Nothing under a driver that may ignore the flag and write full range beside a stream
+    /// announced as studio. `None` is no driver, which streams nothing either way.
+    #[cfg(target_os = "windows")]
+    fn under_driver(self, protocol: Option<u32>) -> Self {
+        match protocol {
+            Some(v) if v < pf_driver_proto::STUDIO_RANGE_SINCE => Self::default(),
+            _ => self,
+        }
+    }
 }
 
 /// The range a `codec` session at `hdr` and `bit_depth` encodes and advertises. Studio where the
@@ -188,7 +210,8 @@ pub(crate) fn full_range(
     } else {
         studio_asked.sdr
     };
-    // AMF converts the 8-bit desktop only; a 10-bit surface reaches it converted.
+    // AMF's answer is measured on the 8-bit desktop. At 10 bits its open keeps to the range asked:
+    // it takes P010, which our converter wrote, or FP16, at studio only where the GPU writes it.
     let chip_converts = encoder != EncoderBackend::Amf || bit_depth == 8;
     let chip_studio = chip_converts && !rgb_full_range.at(hdr);
     codec == crate::encode::Codec::PyroWave || !(asked || chip_studio)
@@ -306,12 +329,45 @@ impl SessionPlan {
         )
     }
 
+    /// The highest rate the session climbs to on a picture of `size` at `fps`, kbps. It sizes a
+    /// remote encoder's AU heap, which an Automatic session outgrows no matter how low it opens:
+    /// PyroWave's pin at the session's bits per pixel, else the most the stream's shape can use.
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only a Windows encoder has an AU heap")
+    )]
+    pub(crate) fn peak_kbps(&self, size: (u32, u32), fps: u32, bit_depth: u8) -> u32 {
+        let (width, height) = size;
+        if self.codec == crate::encode::Codec::PyroWave {
+            let mode = punktfunk_core::Mode {
+                width,
+                height,
+                refresh_hz: fps,
+                refresh_mhz: 0,
+            };
+            let chroma_444 = self.chroma.is_444();
+            return punktfunk_core::pyrowave::kbps_for(
+                &mode,
+                chroma_444,
+                bit_depth,
+                self.pyrowave_bpp,
+            );
+        }
+        let chroma = crate::encode::chroma_idc(self.chroma);
+        punktfunk_core::abr::stream_ceiling_kbps(width, height, fps, self.codec, bit_depth, chroma)
+    }
+
     /// `gpu` from the plan's backend (no second probe); `hdr` from the plan; the Linux NVENC and
-    /// native-NV12 gates from `encoder`, the session's resolution.
-    pub fn output_format(&self, encoder: &crate::encode::Resolved) -> crate::capture::OutputFormat {
+    /// native-NV12 gates from `encoder`, the session's resolution, and from whether it `reframes`
+    /// the picture ([`crate::capture::reframes`]).
+    pub fn output_format(
+        &self,
+        encoder: &crate::encode::Resolved,
+        reframes: bool,
+    ) -> crate::capture::OutputFormat {
         let gpu = self.encoder.is_gpu();
         #[cfg(not(target_os = "linux"))]
-        let _ = encoder;
+        let _ = (encoder, reframes);
         // Linux NVENC 4:4:4: zero-copy hands the encoder a GPU surface, planar YUV444 at
         // 8 bits and packed RGB at 10. Without zero-copy the encoder takes CPU RGB and CSCs
         // itself, so force GPU capture off here only. (VAAPI 4:4:4 keeps dmabuf;
@@ -369,6 +425,7 @@ impl SessionPlan {
                 self.hdr,
                 self.cursor_blend,
                 self.sdr10_native,
+                reframes,
             ),
             #[cfg(not(target_os = "linux"))]
             nv12_native: false,
@@ -529,21 +586,28 @@ pub(crate) struct Sdr10 {
 /// [`Sdr10`] for a `codec` session of `encoder` on `compositor` and `gamescope_route`. An 8-bit
 /// desktop's SDR-10 only widens: a colour pass per frame for no source detail, and the operator
 /// opts in (`widen`). Our gamescope composites 10-bit SDR, and Windows 11 24H2 composes the
-/// virtual display in SDR wide colour unless this host saw it refused, with no opt-in. A session
-/// that `joins` a Windows display captures through WGC, which reads an SDR display at 8 bits.
+/// virtual display in SDR wide colour unless this host saw it refused, with no opt-in. A capture
+/// that `reads_8_bits` of the display delivers none of that ([`captures_sdr_at_8_bits`]).
 pub(crate) fn sdr10_for(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_route: Option<&pf_vdisplay::GamescopeRoute>,
-    joins: bool,
+    reads_8_bits: bool,
     widen: bool,
     codec: crate::encode::Codec,
     encoder: &crate::encode::Resolved,
 ) -> Sdr10 {
-    let source = crate::capture::capturer_delivers_sdr10_for(compositor, gamescope_route)
-        && !(cfg!(windows) && joins);
+    let source =
+        crate::capture::capturer_delivers_sdr10_for(compositor, gamescope_route) && !reads_8_bits;
     let chain_ok =
         (widen || source) && codec_carries_sdr10(codec, source) && encoder.carries_sdr10(codec);
     Sdr10 { source, chain_ok }
+}
+
+/// Whether the session's capture reads an SDR display at 8 bits, however that display composes.
+/// Windows captures the session's own display through the driver, and a monitor the session
+/// mirrors or a display it `joins` through Windows Graphics Capture, which hands over BGRA.
+fn captures_sdr_at_8_bits(windows: bool, joins: bool, source: &ColourSource) -> bool {
+    windows && (joins || source.mirrored.is_some())
 }
 
 /// Codecs that carry 10-bit SDR. PyroWave on Linux widens 8-bit RGB to 10-bit codes in the
@@ -734,7 +798,8 @@ impl ColourProbes for Live<'_> {
         codec: crate::encode::Codec,
     ) -> Sdr10 {
         let route = source.gamescope_route.as_ref();
-        sdr10_for(source.compositor, route, joins, widen, codec, self.0)
+        let reads_8_bits = captures_sdr_at_8_bits(cfg!(windows), joins, source);
+        sdr10_for(source.compositor, route, reads_8_bits, widen, codec, self.0)
     }
 
     /// Windows adverts HDR for its display alone; the GPU then answers for the client's codec.
@@ -1173,6 +1238,7 @@ pub(crate) fn open_session_encoder_with(
             framing.filter(|_| driver && !plan.mirrored),
             |framing| {
                 crate::windows::idd::open_driver_encoder(
+                    encoder,
                     plan,
                     capturer,
                     framing,
@@ -1260,9 +1326,16 @@ pub(crate) fn encoder_bps_for_budget(
 /// Whether an encoder that takes a rate later than it is asked now runs at or under `want_bps`,
 /// the rate new parity leaves room for. `None` until it has settled the last ask: parity waits
 /// for that answer, and stays where it is on `false`, or the wire carries more than the budget.
-pub(crate) fn settled_within(enc: &dyn crate::encode::Encoder, want_bps: u64) -> Option<bool> {
-    enc.retarget_settled()
-        .then(|| enc.applied_bitrate_bps().unwrap_or(want_bps) <= want_bps)
+/// PyroWave takes every rate; one it reports above the ask is its smallest frame, at any parity.
+pub(crate) fn settled_within(
+    enc: &dyn crate::encode::Encoder,
+    codec: crate::encode::Codec,
+    want_bps: u64,
+) -> Option<bool> {
+    enc.retarget_settled().then(|| {
+        codec == crate::encode::Codec::PyroWave
+            || enc.applied_bitrate_bps().unwrap_or(want_bps) <= want_bps
+    })
 }
 
 #[cfg(test)]
@@ -1401,6 +1474,23 @@ pub(crate) mod tests {
             mirrored: None,
         };
         colour_with(facts, source, codec, host)
+    }
+
+    /// On Windows only the session's own display is a 10-bit SDR source. Elsewhere the capture
+    /// of a joined or mirrored display reads what the compositor hands over.
+    #[test]
+    fn windows_reads_a_mirrored_or_joined_sdr_display_at_8_bits() {
+        for (joins, mirrored) in [(false, false), (false, true), (true, false), (true, true)] {
+            let source = ColourSource {
+                kind: SourceKind::Display,
+                compositor: None,
+                gamescope_route: None,
+                mirrored: mirrored.then(|| "DP-1".to_owned()),
+            };
+            let at_8_bits = |windows| captures_sdr_at_8_bits(windows, joins, &source);
+            assert_eq!(at_8_bits(true), joins || mirrored, "{joins} {mirrored}");
+            assert!(!at_8_bits(false), "{joins} {mirrored}");
+        }
     }
 
     /// Every codec that asks 4:4:4 of a host that can do everything: the closed gate, and the
@@ -1581,7 +1671,8 @@ pub(crate) mod tests {
     }
 
     /// Parity waits for an unsettled encoder, follows one at or under the rate asked, and never
-    /// one that stayed above it. An encoder that reports no rate counts as running the asked one.
+    /// one that stayed above it. An encoder that reports no rate counts as running the asked one,
+    /// and PyroWave above the ask is at its smallest frame.
     #[test]
     fn parity_follows_an_encoder_settled_within_the_rate() {
         struct Settled(bool, Option<u64>);
@@ -1602,15 +1693,17 @@ pub(crate) mod tests {
                 self.1
             }
         }
-        for (settled, applied, want) in [
-            (false, Some(12_000_000), None),
-            (true, Some(12_000_000), Some(true)),
-            (true, Some(11_500_000), Some(true)),
-            (true, Some(13_000_000), Some(false)),
-            (true, None, Some(true)),
+        for (codec, settled, applied, want) in [
+            (Codec::H265, false, Some(12_000_000), None),
+            (Codec::H265, true, Some(12_000_000), Some(true)),
+            (Codec::H265, true, Some(11_500_000), Some(true)),
+            (Codec::H265, true, Some(13_000_000), Some(false)),
+            (Codec::H265, true, None, Some(true)),
+            (Codec::PyroWave, false, Some(31_457_000), None),
+            (Codec::PyroWave, true, Some(31_457_000), Some(true)),
         ] {
-            let got = settled_within(&Settled(settled, applied), 12_000_000);
-            assert_eq!(got, want, "{settled} {applied:?}");
+            let got = settled_within(&Settled(settled, applied), codec, 12_000_000);
+            assert_eq!(got, want, "{codec:?} {settled} {applied:?}");
         }
     }
 
@@ -1660,6 +1753,20 @@ pub(crate) mod tests {
             rgb_full_range: crate::encode::RgbFullRange::BOTH,
             studio_asked: crate::session_plan::StudioAsk::default(),
         }
+    }
+
+    /// The heap's rate is the session's highest: a PyroWave session's pin at its own bits per
+    /// pixel, whatever rate it opens at, and any other codec's stream ceiling.
+    #[test]
+    fn the_peak_is_the_sessions_highest_rate() {
+        use crate::encode::{ChromaFormat, Codec};
+        let mut plan = plan(ChromaFormat::Yuv420, false, 1);
+        let hevc = punktfunk_core::abr::stream_ceiling_kbps(3840, 2160, 120, Codec::H265, 8, 1);
+        assert_eq!(plan.peak_kbps((3840, 2160), 120, 8), hevc);
+        (plan.codec, plan.pyrowave_bpp) = (Codec::PyroWave, 1.6);
+        assert_eq!(plan.peak_kbps((3840, 2160), 120, 8), 1_592_524);
+        plan.pyrowave_bpp = 0.8;
+        assert_eq!(plan.peak_kbps((3840, 2160), 120, 8), 796_262);
     }
 
     /// Encodes nothing.
@@ -2055,6 +2162,19 @@ pub(crate) mod tests {
         for other in [Nvenc, Qsv, PlatformAuto] {
             assert!(full_range(other, full, none, H264, false, 8), "{other:?}");
         }
+    }
+
+    /// Studio range is announced only over a driver that is sure to encode it.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn an_older_driver_gets_no_studio_ask() {
+        let asked = StudioAsk {
+            sdr: true,
+            hdr: true,
+        };
+        assert_eq!(asked.under_driver(Some(10)), StudioAsk::default());
+        assert_eq!(asked.under_driver(Some(11)), asked);
+        assert_eq!(asked.under_driver(None), asked);
     }
 
     /// Each colour goes studio on every backend only where the client asked for that colour;

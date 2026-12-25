@@ -103,7 +103,7 @@ punktfunk-host ctl approve 3
 | `stats` | Mode, codec and bitrate of the live stream; frame timings and drops while a capture records. |
 | `stats record start\|stop` | Start or stop the performance capture; `stop` saves it to disk. The web console uses the same capture, so only one runs at a time. |
 | `watch` | Host events, one JSON object per line. `--kinds pairing.pending,stream.*` filters them; `--since <seq>` resumes after an event. |
-| `console-url` | Print a link that opens the console already signed in: a `file://` page on Linux and macOS. Inside a seat it opens that person's own console; on Windows it works only inside a seat. `--open` also opens it. When the console can't prove it belongs to this host, nothing opens, and Linux shows a notification. Linux does the same when no console is running. |
+| `console-url` | Print a link that opens the console already signed in: a `file://` page on Linux and macOS. Inside a seat it opens that person's own console; on Windows it works only inside a seat. `--open` also opens it, and `--devices` (Linux and macOS) lands on the Devices page. When the console can't prove it belongs to this host, nothing opens, and Linux shows a notification. Linux does the same when no console is running. |
 
 In `stats`, `target` is the bitrate the encoder aims for and `sent` is what actually left the box;
 `sent` shows only while a capture records. A still screen sends little, so read the `new` fps

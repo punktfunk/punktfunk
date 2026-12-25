@@ -13,9 +13,11 @@ use crate::audio;
 pub use crate::host_text::launch_refusal;
 use crate::host_text::{launch_notice, start_line};
 use crate::sides::stream::lean_stereo;
+use crate::trust::HostInvite;
 use crate::video::{DecodedFrame, DecodedImage, Decoder};
-use punktfunk_core::client::{ConnectParams, Decoded, NativeClient};
+use punktfunk_core::client::{ConnectParams, Decoded, Joined, NativeClient};
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
+use punktfunk_core::error::InviteError;
 pub use punktfunk_core::reject::WAKE_SETTLE;
 use punktfunk_core::session::Frame;
 use punktfunk_core::PunktfunkError;
@@ -190,11 +192,74 @@ pub struct SessionParams {
     /// The unlock the next dial sends, taken by it. Clones share the slot, so a re-dial sends
     /// none.
     pub unlock: Arc<std::sync::Mutex<Option<punktfunk_core::quic::v2::msg::ProfileUnlock>>>,
+    /// Set by [`SessionParams::join_through`]: every dial joins the host and names no address.
+    pub join: Option<Join>,
+}
+
+/// The invite a session's dials join their host through.
+#[derive(Clone)]
+pub struct Join {
+    /// Clones share it, so a re-dial knocks with the rejoin token of the dial before.
+    invite: Arc<std::sync::Mutex<HostInvite>>,
+    on_end: OnJoinEnd,
+}
+
+/// Told how each join of a [`Join`] ended. Its token replaces the stored one.
+pub type OnJoinEnd = Arc<dyn Fn(Result<&Joined, InviteError>) + Send + Sync>;
+
+impl Join {
+    pub fn new(invite: HostInvite, on_end: OnJoinEnd) -> Join {
+        Join {
+            invite: Arc::new(std::sync::Mutex::new(invite)),
+            on_end,
+        }
+    }
+
+    /// For a session no shell supervises: it keeps what each join leaves in the store itself.
+    /// `None` for a host without an invite.
+    pub fn saved(host: crate::connect::HostTarget) -> Option<Join> {
+        let invite = HostInvite::clone(host.invite.as_ref()?);
+        let on_end = move |end: Result<&Joined, InviteError>| crate::trust::end_join(&host, end);
+        Some(Join::new(invite, Arc::new(on_end)))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HostInvite> {
+        self.invite
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The host's ML-DSA-87 pin, the only one a join proves.
+    pub fn pin(&self) -> [u8; 32] {
+        self.lock().pq
+    }
+
+    /// `params` as a join to the host its invite pins, on this device's ML-DSA-87 identity. How
+    /// it ended has been told when this returns.
+    pub fn connect(&self, params: ConnectParams) -> Result<NativeClient, PunktfunkError> {
+        let identity = crate::trust::load_or_create_pq_identity().map_err(|e| {
+            tracing::error!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable");
+            PunktfunkError::InvalidArg("identity")
+        })?;
+        let params = self.lock().dial(identity, params);
+        let connected = NativeClient::connect(params);
+        match &connected {
+            Ok(c) => {
+                if let Some(joined) = &c.joined {
+                    self.lock().rejoin = Some(joined.rejoin);
+                    (self.on_end)(Ok(joined));
+                }
+            }
+            Err(PunktfunkError::Invite(e)) => (self.on_end)(Err(*e)),
+            Err(_) => {}
+        }
+        connected
+    }
 }
 
 /// Host, pin, launch, and budget for one dial.
 ///
-/// The pin is the parsed form of the plan's `host.pin()`. Device handles stay
+/// The pin is the parsed form of the plan's `host.pin()`, or [`Join::pin`] for a join. Device handles stay
 /// on [`Probes`]: a plan is serialised across the shell.
 pub struct Dial {
     pub host: String,
@@ -341,7 +406,15 @@ impl SessionParams {
             shows_screens: settings.all_screens(),
             prompts_unlock: false,
             unlock: Arc::default(),
+            join: None,
         }
+    }
+
+    /// Join the host through `join` on every dial. The address goes: it is the host's on a
+    /// network this device may not be on.
+    pub fn join_through(&mut self, join: Join) {
+        self.host.clear();
+        self.join = Some(join);
     }
 
     /// What the stats line names: the preset, then that the host set this game's stream.
@@ -399,6 +472,11 @@ pub enum SessionEvent {
         refused: Option<punktfunk_core::reject::RejectReason>,
     },
     Ended(Option<String>),
+    /// The invite led to no host. Terminal: no wake and no pairing gets past it.
+    JoinFailed {
+        msg: String,
+        why: InviteError,
+    },
     /// The link died mid-session (`PunktfunkEndClass::Lost`). Terminal like [`Self::Ended`],
     /// whose sentence it carries; the embedder redials on its `punktfunk_core::client::Redial`,
     /// and one that does not ends as for [`Self::Ended`].
@@ -781,7 +859,8 @@ fn client_caps(params: &SessionParams, pad_audio_on: bool) -> u8 {
 
 /// Dial the host. `Err` is the terminal event the pump sends instead of `Connected`; a host
 /// that parks the dial for its operator raises [`SessionEvent::AwaitingApproval`] on `ev_tx`.
-/// The params' unlock goes with this dial and no later one.
+/// The params' unlock goes with this dial and no later one. Params with a [`Join`] join the
+/// host, on this device's ML-DSA-87 identity alone.
 fn dial(
     params: &SessionParams,
     stop: &Arc<AtomicBool>,
@@ -801,9 +880,11 @@ fn dial(
     // `None` must reach the wire as unspecified, not as an explicit 48 000/16.
     let (audio_rate_hz, audio_bits) = hires.unwrap_or(AUDIO_FORMAT_UNSPECIFIED);
     let name = params.pin;
-    let pq = name.map(|name| crate::trust::pq_trust(&name)).transpose();
+    // A join brings the host's ML-DSA-87 pin itself.
+    let held = name.filter(|_| params.join.is_none());
+    let pq = held.map(|name| crate::trust::pq_trust(&name)).transpose();
     pq.and_then(|pq| {
-        NativeClient::connect(ConnectParams {
+        let p = ConnectParams {
             compositor: params.compositor,
             gamepad: params.gamepad,
             bitrate_kbps: plan.bitrate_kbps,
@@ -867,7 +948,11 @@ fn dial(
                 params.mode,
                 params.connect_timeout,
             )
-        })
+        };
+        match &params.join {
+            Some(join) => join.connect(p),
+            None => NativeClient::connect(p),
+        }
     })
     .inspect(|c| {
         if let (Some(name), Some(pin)) = (name, c.pq_pin) {
@@ -876,6 +961,11 @@ fn dial(
     })
     .map(Arc::new)
     .map_err(|e| {
+        if let PunktfunkError::Invite(why) = e {
+            tracing::warn!(error = %e, "join failed");
+            let msg = crate::trust::invite_error_message(why).to_string();
+            return SessionEvent::JoinFailed { msg, why };
+        }
         let trust_rejected = matches!(e, PunktfunkError::Crypto);
         let refused = match e {
             PunktfunkError::Rejected(reason, _) => Some(reason),
@@ -1631,8 +1721,9 @@ struct Pump {
 
 impl Pump {
     /// Pull, decode and hand on frames until the session ends. `Some` is the reason the
-    /// user reads. Each pass ends with the host-timing drain and the 1-second window,
-    /// unless its AU was dropped before decode. Loss recovery ticks in core's own pump.
+    /// user reads. Each pass tells the connector whether a wave heals the decoder, and ends
+    /// with the host-timing drain and the 1-second window, unless its AU was dropped before
+    /// decode. Loss recovery ticks in core's own pump.
     fn run(&mut self) -> Option<String> {
         let wake = self.connector.clone();
         self.decoder
@@ -1665,6 +1756,8 @@ impl Pump {
             if self.codec_ask_settled() || self.hdr_ask_settled() {
                 return None;
             }
+            // Each pass, for the decoder in use: a demotion or a new format can change it.
+            self.connector.set_wave_heals(self.decoder.wave_heals());
             // A decode still on the GPU is handed on the moment its pixels are done: its
             // waiter kicks `next_frame`, so no poll runs here. 50 ms bounds a wedged one.
             let decoder = &mut self.decoder;

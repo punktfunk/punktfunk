@@ -227,7 +227,8 @@ impl PortalCapturer {
     /// Capturer for an already-created virtual output's PipeWire node.
     /// `opts.producer` supplies the producer contracts a node id cannot reveal, and
     /// `opts.studio_range` the session's range. `keepalive` releases the output with the
-    /// capturer. One that gives way fails as [`crate::CaptureTaken`] on a node already captured.
+    /// capturer. One that gives way fails as [`crate::CaptureTaken`] on a node already captured,
+    /// and one that joins as [`crate::NotShared`] on a node whose stream takes nobody else.
     pub fn from_virtual_output(
         remote_fd: Option<OwnedFd>,
         node_id: u32,
@@ -238,6 +239,11 @@ impl PortalCapturer {
     ) -> Result<PortalCapturer> {
         if opts.gives_way && share::taken(node_id) {
             return Err(crate::CaptureTaken.into());
+        }
+        // A portal remote is one session's own; only the daemon's node can be shared.
+        let shareable = opts.share && remote_fd.is_none();
+        if opts.joins && shareable && share::unshared(node_id) {
+            return Err(crate::NotShared.into());
         }
         let kwin = opts.producer == crate::Producer::Kwin;
         let capture = CaptureOpts {
@@ -277,8 +283,6 @@ impl PortalCapturer {
         // Virtual outputs are SDR-only except a gamescope node from our
         // `pipewire-hdr` build — the host checks before Welcome
         // (`capture::capturer_supports_hdr_for`).
-        // A portal remote is one session's own; only the daemon's node can be shared.
-        let shareable = opts.share && remote_fd.is_none();
         let mut capturer = spawn_pipewire(
             remote_fd,
             node_id,
@@ -1495,6 +1499,36 @@ mod status_reader_tests {
 
         drop(other);
         assert!(!share::taken(NODE));
+    }
+
+    /// A session that joins opens no second link beside a stream that takes nobody else. A node
+    /// with no stream, a shared one, or one that is about to be rebuilt refuses nobody.
+    #[test]
+    fn a_joiner_is_refused_beside_a_stream_that_is_not_shared() {
+        // No PipeWire node of any test in this process has these numbers.
+        const NODE: u32 = 0xF1B7;
+        let owner = on_node(NODE, false, None);
+        assert!(!share::unshared(NODE), "nothing streams it");
+        assert!(enter(&owner).is_ok());
+        let opts = crate::VirtualOutputOpts {
+            share: true,
+            joins: true,
+            ..Default::default()
+        };
+        let knobs = crate::knobs::Knobs::default();
+        let joiner =
+            PortalCapturer::from_virtual_output(None, NODE, None, Box::new(()), opts, knobs);
+        assert!(joiner.is_err_and(|e| e.is::<crate::NotShared>()));
+
+        assert!(!share::unshared(NODE + 1));
+        settle(&owner.cap.shared, At::Broken, false);
+        assert!(!share::unshared(NODE), "its owner opens a new one");
+
+        let mut shared = on_node(NODE + 1, false, None);
+        let core = Arc::get_mut(shared.cap.core.as_mut().expect("the stream"));
+        core.expect("its one viewer").key = Some(Default::default());
+        assert!(enter(&shared).is_ok());
+        assert!(!share::unshared(NODE + 1));
     }
 
     /// An ordinary open waits a bounded time for a stream that gives way and does not end, then

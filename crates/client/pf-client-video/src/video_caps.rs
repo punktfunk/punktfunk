@@ -422,11 +422,16 @@ pub fn native_scanout_wanted() -> bool {
 }
 
 /// Can this machine's decoders take an access unit of several slices? Intel's Windows
-/// Vulkan Video driver (32.0.101.8993) over-writes a heap table while recording the
-/// decode of any multi-slice HEVC AU; FFmpeg faults at the same instruction. An Intel
-/// GPU on Windows asks the host for one slice per frame instead.
+/// Vulkan Video driver (checked on 32.0.101.8993) writes past a heap table while it
+/// records the decode of a multi-slice HEVC AU. An Intel GPU on Windows asks the host for
+/// one slice per frame instead.
 pub fn multi_slice_decodable(vendor_id: Option<u32>) -> bool {
-    !(cfg!(windows) && vendor_id == Some(VENDOR_INTEL))
+    multi_slice_decodable_on(Os::HOST, vendor_id)
+}
+
+/// [`multi_slice_decodable`] for a named OS, so a test states the Windows rule on any host.
+pub(crate) fn multi_slice_decodable_on(os: Os, vendor_id: Option<u32>) -> bool {
+    !(os == Os::Windows && vendor_id == Some(VENDOR_INTEL))
 }
 
 /// Can a 10-bit stream be decoded here? The CPU rung is 8-bit, so this needs a

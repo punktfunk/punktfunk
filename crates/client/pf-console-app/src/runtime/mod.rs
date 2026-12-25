@@ -7,6 +7,7 @@
 //! seams' capabilities.
 
 mod connect;
+mod cues;
 mod keys;
 mod menu;
 mod motion;

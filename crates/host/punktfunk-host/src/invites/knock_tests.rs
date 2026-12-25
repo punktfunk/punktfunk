@@ -1,0 +1,698 @@
+//! The devices that knock: what each one is told, who gets a pairing record, who comes back, and
+//! the punch against devices on loopback sockets.
+
+use super::knocks::{Standing, KEPT};
+use super::server::{MAX_PUNCHES, PUNCH_FOR, REGISTER_EVERY};
+use super::tests::{chosen, eventually, in_an_hour, open_with, FakeHost, FakeServer, GRANT};
+use super::*;
+use crate::native_pairing::RECONNECT_GRACE;
+use crate::vdisplay::policy::{fp_hex, ClientOverlay, DisplayTarget, ModeConflict, Topology};
+use pf_invite::seal::{Denial, Keys, Knock};
+use pf_invite::Message;
+use std::net::UdpSocket;
+
+const FRIEND: [u8; 32] = [0xab; 32];
+
+/// What a device with the certificate `fingerprint` seals when the server saw it at `seen_at`.
+fn knock(fingerprint: [u8; 32], seen_at: Addrs, rejoin_proof: Option<[u8; 16]>) -> Knock {
+    Knock {
+        fingerprint,
+        name: "Anna's\u{7} \u{202e}phone\n".into(),
+        platform: "ios\u{1b}".into(),
+        seen_at,
+        local: Vec::new(),
+        rejoin_proof,
+    }
+}
+
+fn at(addr: &str) -> Addrs {
+    let mut addrs = Addrs::default();
+    addrs.set(addr.parse().unwrap());
+    addrs
+}
+
+fn hand_in(invites: &Invites, invite: &Invite, id: u8, knock: &Knock, from: Addrs, now: Instant) {
+    let sealed = Keys::new(&invite.secret).seal_knock(&[id; 16], knock);
+    let ids = (invite.wire_id(), [id; 16]);
+    invites.knocked(&mut invites.state(), ids, from, &sealed, now);
+}
+
+/// The answer to a knock with the id `id`, handed in at `now`, that proves the token `rejoin`.
+fn ask_at(
+    invites: &Invites,
+    invite: &Invite,
+    (fingerprint, id): ([u8; 32], u8),
+    rejoin: Option<[u8; 16]>,
+    now: Instant,
+) -> Answer {
+    let from = at("9.9.9.9:4000");
+    let before = invites.state().replies.len();
+    let keys = Keys::new(&invite.secret);
+    let proof = rejoin.map(|token| keys.rejoin_proof(&token, &fingerprint, &from));
+    let knock = knock(fingerprint, from, proof);
+    hand_in(invites, invite, id, &knock, from, now);
+    let mut state = invites.state();
+    assert_eq!(state.replies.len(), before + 1, "every knock is answered");
+    state.replies.pop().unwrap().answer
+}
+
+/// [`ask_at`] for a device that never came through an invite, now.
+pub(crate) fn ask(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) -> Answer {
+    ask_at(invites, invite, (fingerprint, 1), None, Instant::now())
+}
+
+/// The ids of the devices that ask at `invite`.
+pub(crate) fn asking(invites: &Invites, invite: &Invite) -> Vec<String> {
+    let listed = invites.list().into_iter().find(|i| i.id == invite.id);
+    listed.unwrap().asking().map(|k| k.id()).collect()
+}
+
+fn go(answer: Answer) -> [u8; 16] {
+    match answer {
+        Answer::Go { rejoin, .. } => rejoin,
+        other => panic!("not let in: {other:?}"),
+    }
+}
+
+fn store() -> Arc<NativePairing> {
+    let path = crate::test_support::scratch().join("paired.json");
+    Arc::new(NativePairing::load_with(Some(path), None, false).unwrap())
+}
+
+/// A host with one invite open for an hour.
+fn host(grant: Grant) -> (Invites, Arc<NativePairing>, Invite) {
+    let np = store();
+    let path = crate::test_support::scratch().join("invites.json");
+    let invites = open_with(path, chosen, np.clone());
+    let invite = invites.create(in_an_hour(), grant).unwrap();
+    (invites, np, invite)
+}
+
+/// Lets the device `fingerprint` in through `invite`, and returns its rejoin token.
+fn let_in(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) -> [u8; 16] {
+    ask(invites, invite, fingerprint);
+    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    assert!(invites.admit(&fingerprint, &fingerprint, false));
+    go(ask(invites, invite, fingerprint))
+}
+
+/// Moves the end of `invite` into the past, and of the access that lasts as long.
+pub(crate) fn end(invites: &Invites, np: &NativePairing, invite: &Invite) {
+    let now = crate::clock::unix_secs();
+    invites.state().invites.iter_mut().for_each(|i| {
+        if i.id == invite.id {
+            i.expires_unix = now;
+        }
+    });
+    np.end_invite_access(&invite.id);
+}
+
+#[test]
+fn a_knock_is_listed_with_its_code_and_a_clean_name() {
+    let (invites, np, invite) = host(GRANT);
+    let mut events = crate::events::bus().subscribe_live();
+    assert_eq!(ask(&invites, &invite, FRIEND), Answer::Waiting);
+    assert_eq!(ask(&invites, &invite, FRIEND), Answer::Waiting);
+    let listed = invites.list().remove(0);
+    let [k] = &listed.asking().collect::<Vec<_>>()[..] else {
+        panic!("one device")
+    };
+    assert_eq!((&*k.name, &*k.platform), ("Anna's phone", "ios"));
+    assert_eq!(k.code(), punktfunk_core::fp::device_code(&FRIEND));
+    assert!(!k.approved());
+    let mut told = 0;
+    while let Ok(ev) = events.try_recv() {
+        if let crate::events::EventKind::InviteKnock {
+            invite: i, device, ..
+        } = ev.kind
+        {
+            if i == invite.id {
+                assert_eq!(device.name, "Anna's phone");
+                told += 1;
+            }
+        }
+    }
+    assert_eq!(told, 1, "one event for one device");
+    assert!(np.list().is_empty() && np.pending().is_empty());
+
+    // The same device knocks anew, as an app that was started again does.
+    ask_at(&invites, &invite, (FRIEND, 2), None, Instant::now());
+    assert_eq!(asking(&invites, &invite), [hex::encode([2; 16])]);
+}
+
+#[test]
+fn a_knock_with_another_key_or_from_elsewhere_is_dropped() {
+    let (invites, _, invite) = host(GRANT);
+    let (there, here) = (at("9.9.9.9:4000"), at("1.1.1.1:4000"));
+    let mut other = invite.clone();
+    other.secret = [9; 10];
+    let sealed = Keys::new(&other.secret).seal_knock(&[1; 16], &knock(FRIEND, there, None));
+    let ids = (invite.wire_id(), [1; 16]);
+    invites.knocked(&mut invites.state(), ids, there, &sealed, Instant::now());
+    hand_in(
+        &invites,
+        &invite,
+        1,
+        &knock(FRIEND, there, None),
+        here,
+        Instant::now(),
+    );
+    assert!(invites.state().replies.is_empty());
+    assert!(asking(&invites, &invite).is_empty());
+}
+
+#[test]
+fn a_ninth_device_waits_for_no_answer() {
+    let (invites, _, invite) = host(GRANT);
+    let start = Instant::now();
+    let ask = |n: u8, now| ask_at(&invites, &invite, ([n; 32], n), None, now);
+    for n in 1..=8 {
+        assert_eq!(ask(n, start), Answer::Waiting);
+    }
+    assert_eq!(ask(9, start), Answer::Denied(Denial::TooMany));
+    assert_eq!(asking(&invites, &invite).len(), 8);
+    // One that is approved waits for the operator no more.
+    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    assert_eq!(ask(9, start), Answer::Waiting);
+    assert_eq!(ask(10, start), Answer::Denied(Denial::TooMany));
+    // The others went quiet.
+    assert_eq!(ask(10, start + KEPT), Answer::Waiting);
+    assert_eq!(invites.state().invites[0].knocks.len(), 2);
+}
+
+#[test]
+fn an_approval_holds_ten_minutes_and_writes_no_record() {
+    let (invites, np, invite) = host(GRANT);
+    let id = hex::encode([1; 16]);
+    assert!(!invites.approve(&invite.id, &id));
+    ask(&invites, &invite, FRIEND);
+    assert!(invites.approve(&invite.id, &id));
+    // Sent at once and twice more, each letting the device in.
+    let sent = std::mem::take(&mut invites.state().replies);
+    let waits: Vec<_> = sent.iter().map(|r| (r.at - sent[0].at).as_secs()).collect();
+    assert_eq!(waits, [0, 1, 2]);
+    let token = go(sent[0].answer.clone());
+    assert!(np.list().is_empty());
+    let later = |secs| Instant::now() + Duration::from_secs(secs);
+    let again = |now| ask_at(&invites, &invite, (FRIEND, 2), None, now);
+    assert_eq!(go(again(later(590))), token);
+    assert_eq!(again(later(601)), Answer::Waiting);
+    assert!(!invites.admit(&FRIEND, &FRIEND, false));
+    assert!(np.list().is_empty());
+}
+
+#[test]
+fn a_denied_device_stays_out_for_the_life_of_the_invite() {
+    let (invites, np, invite) = host(GRANT);
+    ask(&invites, &invite, FRIEND);
+    let id = hex::encode([1; 16]);
+    assert!(invites.deny(&invite.id, &id).unwrap());
+    let sent = std::mem::take(&mut invites.state().replies);
+    assert_eq!(sent.len(), 1);
+    let declined = Answer::Denied(Denial::Declined);
+    assert_eq!(sent[0].answer, declined);
+    assert!(!invites.deny(&invite.id, &id).unwrap() && !invites.approve(&invite.id, &id));
+    let again = |i: &Invites| ask_at(i, &invite, (FRIEND, 2), None, Instant::now());
+    assert_eq!(again(&invites), declined);
+    assert!(asking(&invites, &invite).is_empty());
+    let restarted = open_with(invites.path.clone(), chosen, np);
+    assert_eq!(again(&restarted), declined);
+}
+
+#[test]
+fn only_an_approved_fingerprint_gets_a_record() {
+    let (invites, np, invite) = host(Grant::DEFAULT);
+    let record = [0x11; 32];
+    ask(&invites, &invite, FRIEND);
+    assert!(
+        !invites.admit(&FRIEND, &record, false),
+        "claimed, not approved"
+    );
+    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    assert!(
+        !invites.admit(&[0xee; 32], &record, false),
+        "another certificate"
+    );
+    assert!(np.list().is_empty());
+    assert!(invites.admit(&FRIEND, &record, false));
+    let [rec] = &np.list()[..] else {
+        panic!("one record")
+    };
+    assert_eq!(rec.fingerprint, hex::encode(record));
+    assert_eq!(rec.grants, Some(Grant::DEFAULT.grants));
+    assert_eq!(rec.expires_unix, Some(invite.expires_unix));
+    assert_eq!(rec.invite.as_deref(), Some(&*invite.id));
+    // The approval is used up.
+    assert!(!invites.admit(&FRIEND, &record, false));
+}
+
+#[test]
+fn a_picked_time_runs_from_the_admission() {
+    let (invites, np, invite) = host(GRANT);
+    let before = crate::clock::unix_secs();
+    let_in(&invites, &invite, FRIEND);
+    let [rec] = &np.list()[..] else {
+        panic!("one record")
+    };
+    assert!((before + 3600..=before + 3605).contains(&rec.expires_unix.unwrap()));
+    assert_eq!(rec.invite, None);
+}
+
+#[test]
+fn a_device_comes_back_on_its_token_while_its_record_holds() {
+    let (invites, np, invite) = host(GRANT);
+    let token = let_in(&invites, &invite, FRIEND);
+    let back = |invite: &Invite, id, token| {
+        ask_at(&invites, invite, (FRIEND, id), Some(token), Instant::now())
+    };
+    assert_eq!(go(back(&invite, 2, token)), token);
+    assert!(asking(&invites, &invite).is_empty());
+    // Another invite of this host takes it too, and the device counts to that one then.
+    let next = invites.create(in_an_hour(), GRANT).unwrap();
+    assert_eq!(go(back(&next, 3, token)), token);
+    assert_eq!(invites.devices(&next.id).len(), 1);
+    assert!(invites.devices(&invite.id).is_empty());
+    // Whoever holds the link can seal a copy of that knock, for an address of theirs too.
+    let (first, theirs) = (at("9.9.9.9:4000"), at("8.8.8.8:4000"));
+    let proof = Keys::new(&next.secret).rejoin_proof(&token, &FRIEND, &first);
+    for (id, seen_at) in [(3, first), (3, theirs), (9, theirs)] {
+        let before = invites.state().replies.len();
+        let copy = knock(FRIEND, seen_at, Some(proof));
+        hand_in(&invites, &next, id, &copy, theirs, Instant::now());
+        let answers = invites.state().replies.split_off(before);
+        let told_go = |r: &Reply| matches!(r.answer, Answer::Go { .. });
+        assert!(!answers.iter().any(told_go), "{id} {seen_at:?}");
+    }
+
+    assert_eq!(back(&next, 4, [0; 16]), Answer::Waiting);
+    // A proof made for another invite or for another device brings nobody back.
+    let from = at("9.9.9.9:4000");
+    let shows = |id, by: &Invite, device: [u8; 32]| {
+        let proof = Keys::new(&by.secret).rejoin_proof(&token, &device, &from);
+        let (now, knock) = (Instant::now(), knock(FRIEND, from, Some(proof)));
+        hand_in(&invites, &next, id, &knock, from, now);
+        invites.state().replies.pop().unwrap().answer
+    };
+    assert_eq!(shows(4, &invite, FRIEND), Answer::Waiting);
+    assert_eq!(shows(4, &next, [0xcd; 32]), Answer::Waiting);
+    // Turned away there, whatever it shows.
+    assert!(invites.deny(&next.id, &hex::encode([4; 16])).unwrap());
+    let declined = Answer::Denied(Denial::Declined);
+    assert_eq!(back(&next, 5, token), declined);
+
+    let fp = hex::encode(FRIEND);
+    let past = Access {
+        grants: GRANT.grants,
+        expires_unix: Some(crate::clock::unix_secs() - 1),
+        until_disconnect: false,
+    };
+    np.set_access(&fp, past).unwrap();
+    assert_eq!(back(&invite, 6, token), Answer::Waiting);
+}
+
+/// The host let the friend in and refused the session after, so the app never got its token.
+#[test]
+fn a_device_let_in_once_comes_back_from_its_network_without_a_token() {
+    let (invites, _, invite) = host(GRANT);
+    let start = Instant::now();
+    let knocks = |id, from: &str, now| {
+        let from = at(from);
+        hand_in(&invites, &invite, id, &knock(FRIEND, from, None), from, now);
+        invites.state().replies.pop().unwrap().answer
+    };
+    let token = let_in(&invites, &invite, FRIEND);
+    assert_eq!(go(knocks(2, "9.9.9.9:4001", start)), token);
+    assert!(asking(&invites, &invite).is_empty());
+
+    // From elsewhere the operator decides, and a no holds from everywhere.
+    assert_eq!(knocks(3, "8.8.8.8:4001", start), Answer::Waiting);
+    assert!(invites.deny(&invite.id, &hex::encode([3; 16])).unwrap());
+    let declined = Answer::Denied(Denial::Declined);
+    assert_eq!(knocks(4, "9.9.9.9:4001", start), declined);
+
+    // Once the row is gone, the operator decides again.
+    let_in(&invites, &invite, [0xcd; 32]);
+    let from = at("9.9.9.9:4002");
+    let late = knock([0xcd; 32], from, None);
+    let now = Instant::now() + KEPT;
+    hand_in(&invites, &invite, 5, &late, from, now);
+    let answer = invites.state().replies.pop().unwrap().answer;
+    assert_eq!(answer, Answer::Waiting);
+}
+
+/// What a connect of the friend reads: whether it joins a live stream, and what its own screen
+/// does to the monitors.
+fn shown(invites: &Invites) -> (ModeConflict, Topology) {
+    let friend = fp_hex(Some(FRIEND));
+    let policy = invites.displays.get().effective_for(friend.as_deref());
+    (policy.mode_conflict, policy.topology)
+}
+
+#[test]
+fn a_friend_joins_the_live_stream_unless_it_gets_a_screen_of_its_own() {
+    for (shares_screen, reads) in [
+        (true, (ModeConflict::Join, Topology::Extend)),
+        (false, (ModeConflict::Separate, Topology::Auto)),
+    ] {
+        let grant = Grant {
+            shares_screen,
+            ..GRANT
+        };
+        let (invites, _, invite) = host(grant);
+        ask(&invites, &invite, FRIEND);
+        assert!(invites.displays.configured().is_none(), "only knocked");
+        let_in(&invites, &invite, FRIEND);
+        assert_eq!(shown(&invites), reads);
+        let saved = invites.displays.configured().is_some();
+        assert_eq!(saved, shares_screen);
+    }
+}
+
+/// The operator set the host to stream a monitor. A friend who gets no part of it, because
+/// another device streams it, still leaves the monitors on.
+#[test]
+fn a_friend_streams_the_monitor_the_host_is_set_to() {
+    let (invites, _, invite) = host(Grant::DEFAULT);
+    let monitor = Some(DisplayTarget::Monitor("DP-1".into()));
+    let set = invites.displays.update(|p| {
+        p.screen = monitor.clone();
+        true
+    });
+    assert!(set.unwrap());
+    let_in(&invites, &invite, FRIEND);
+    let friend = fp_hex(Some(FRIEND));
+    let policy = invites.displays.get();
+    assert_eq!(policy.screen_for(friend.as_deref(), false), monitor);
+    assert_eq!(shown(&invites), (ModeConflict::Join, Topology::Extend));
+}
+
+#[test]
+fn a_friend_who_comes_back_keeps_the_display_settings_the_operator_changed() {
+    let (invites, np, invite) = host(Grant::DEFAULT);
+    let token = let_in(&invites, &invite, FRIEND);
+    let fp = hex::encode(FRIEND);
+    let mut row = ClientOverlay::default();
+    row.mode_conflict = Some(ModeConflict::Reject);
+    let changed = invites.displays.update(|p| {
+        p.clients.insert(fp.clone(), row);
+        true
+    });
+    assert!(changed.unwrap());
+    let kept = (ModeConflict::Reject, Topology::Auto);
+
+    let back = ask_at(&invites, &invite, (FRIEND, 2), Some(token), Instant::now());
+    assert_eq!(go(back), token);
+    assert!(invites.admit(&FRIEND, &FRIEND, true));
+    assert_eq!(shown(&invites), kept);
+    // Its access ended, and the operator approves it anew.
+    end(&invites, &np, &invite);
+    let next = invites.create(in_an_hour(), Grant::DEFAULT).unwrap();
+    let_in(&invites, &next, FRIEND);
+    assert_eq!(shown(&invites), kept);
+}
+
+/// The invite's end refuses new devices. The friend who plays stays, hears of no end, and comes
+/// back until the reconnect window is over.
+#[tokio::test]
+async fn an_ended_invite_serves_the_devices_that_still_play() {
+    let (invites, np, invite) = host(Grant::DEFAULT);
+    let token = let_in(&invites, &invite, FRIEND);
+    let fp = hex::encode(FRIEND);
+    let now = crate::clock::unix_secs();
+    let access = np.subscribe(&fp);
+    let session = np.session_started(&fp);
+    end(&invites, &np, &invite);
+    let back = |token| ask_at(&invites, &invite, (FRIEND, 2), Some(token), Instant::now());
+
+    assert!(np.effective(&fp, now + 60).is_some());
+    assert_eq!(access.borrow().deadline_unix, None);
+    invites.sweep(&mut invites.state());
+    assert_eq!(invites.list().len(), 1);
+    assert_eq!(go(back(token)), token);
+    let other = ask_at(&invites, &invite, ([7; 32], 7), None, Instant::now());
+    assert_eq!(other, Answer::Denied(Denial::Ended));
+
+    drop(session);
+    assert_eq!(go(back(token)), token, "inside the reconnect window");
+    tokio::time::sleep(RECONNECT_GRACE * 2).await;
+    assert!(np.effective(&fp, now + 60).is_none());
+    assert_eq!(back(token), Answer::Denied(Denial::Ended));
+    invites.sweep(&mut invites.state());
+    assert!(invites.list().is_empty());
+}
+
+#[tokio::test]
+async fn closing_an_invite_keeps_a_session_and_refuses_its_return() {
+    let (invites, np, invite) = host(Grant::DEFAULT);
+    let token = let_in(&invites, &invite, FRIEND);
+    let fp = hex::encode(FRIEND);
+    let next = invites.create(in_an_hour(), GRANT).unwrap();
+    let session = np.session_started(&fp);
+    assert!(invites.close(&invite.id).unwrap());
+    let now = crate::clock::unix_secs();
+    assert!(np.effective(&fp, now).is_some());
+    let back = ask_at(&invites, &next, (FRIEND, 2), Some(token), Instant::now());
+    assert_eq!(back, Answer::Waiting);
+    drop(session);
+    tokio::time::sleep(RECONNECT_GRACE * 2).await;
+    assert!(np.effective(&fp, now).is_none());
+}
+
+/// An edit of the grants keeps the access tied to the invite, an edit of its end cuts the tie.
+#[test]
+fn an_edited_end_outlives_the_invite() {
+    let (invites, np, invite) = host(Grant::DEFAULT);
+    let_in(&invites, &invite, FRIEND);
+    let fp = hex::encode(FRIEND);
+    let edit = |expires_unix| {
+        let access = Access {
+            grants: 0,
+            expires_unix,
+            until_disconnect: false,
+        };
+        np.set_access(&fp, access).unwrap();
+        np.list().remove(0).invite
+    };
+    assert_eq!(edit(Some(invite.expires_unix)), Some(invite.id.clone()));
+    assert_eq!(edit(None), None);
+    assert!(invites.close(&invite.id).unwrap());
+    assert_eq!(np.effective(&fp, crate::clock::unix_secs()), Some(0));
+}
+
+/// A friend's device on a loopback socket. Its fingerprint and its knock's id are `n`, repeated.
+pub(crate) struct Friend {
+    socket: UdpSocket,
+    keys: Keys,
+    n: u8,
+    server: std::net::SocketAddr,
+}
+
+impl Friend {
+    pub(crate) fn new(server: &FakeServer, invite: &Invite, n: u8) -> Self {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let wait = Duration::from_millis(200);
+        socket.set_read_timeout(Some(wait)).unwrap();
+        Friend {
+            socket,
+            keys: Keys::new(&invite.secret),
+            n,
+            server: server.addr,
+        }
+    }
+
+    /// What the next packet holds, and where it came from.
+    fn next<T>(&self, read: impl Fn(&Message) -> Option<T>) -> Option<(T, std::net::SocketAddr)> {
+        let mut buf = [0; 2048];
+        let (len, from) = self.socket.recv_from(&mut buf).ok()?;
+        let found = read(&Message::decode(&buf[..len]).ok()?)?;
+        Some((found, from))
+    }
+
+    pub(crate) fn knock(&self) {
+        let send = |m: &Message| self.socket.send_to(&m.encode(), self.server).unwrap();
+        send(&Message::Hello);
+        let ((cookie, addr), _) = (0..50)
+            .find_map(|_| {
+                self.next(|m| match m {
+                    Message::Cookie { cookie, addr } => Some((*cookie, *addr)),
+                    _ => None,
+                })
+            })
+            .expect("a cookie");
+        let mut seen_at = Addrs::default();
+        seen_at.set(addr);
+        let sealed = &self
+            .keys
+            .seal_knock(&[self.n; 16], &knock([self.n; 32], seen_at, None));
+        send(&Message::Knock {
+            cookie,
+            invite_id: self.keys.invite_id,
+            knock_id: [self.n; 16],
+            sealed,
+        });
+    }
+
+    pub(crate) fn answer(&self) -> Option<Answer> {
+        (0..20).find_map(|_| {
+            let read = |m: &Message| match m {
+                Message::AnswerFwd { sealed, .. } => self.keys.open_answer(&[self.n; 16], sealed),
+                _ => None,
+            };
+            self.next(read).map(|(answer, _)| answer)
+        })
+    }
+
+    /// The `answers` bits of the punch packets that arrive within `time`, and their source.
+    pub(crate) fn punches(&self, time: Duration) -> Vec<(bool, std::net::SocketAddr)> {
+        let until = std::time::Instant::now() + time;
+        let mut got = Vec::new();
+        while std::time::Instant::now() < until {
+            let tag = self.keys.punch_tag(&[self.n; 16]);
+            got.extend(self.next(|m| match m {
+                Message::Punch { tag: t, answers } if *t == tag => Some(*answers),
+                _ => None,
+            }));
+        }
+        got
+    }
+
+    fn punch(&self, to: std::net::SocketAddr, answers: bool) {
+        let tag = self.keys.punch_tag(&[self.n; 16]);
+        let packet = Message::Punch { tag, answers }.encode();
+        self.socket.send_to(&packet, to).unwrap();
+    }
+}
+
+/// A registered host and a friend it approved.
+async fn approved() -> (Arc<FakeServer>, FakeHost, Invite, Friend) {
+    let server = FakeServer::start(true);
+    let host = FakeHost::start(&server, REGISTER_EVERY);
+    let invite = host.invites.create(in_an_hour(), GRANT).unwrap();
+    let registered = || host.invites.list()[0].state() == InviteState::Registered;
+    eventually("registered", registered).await;
+    let friend = Friend::new(&server, &invite, 1);
+    friend.knock();
+    assert_eq!(friend.answer(), Some(Answer::Waiting));
+    assert!(host.invites.approve(&invite.id, &hex::encode([1; 16])));
+    (server, host, invite, friend)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approved_device_is_punched_to_for_five_seconds() {
+    let (_server, host, _invite, friend) = approved().await;
+    let got = friend.punches(PUNCH_FOR + Duration::from_secs(1));
+    // One each 40 ms, on a machine that may be busy.
+    assert!((60..=126).contains(&got.len()), "{}", got.len());
+    assert!(got.iter().all(|got| *got == (false, host.addr)));
+    assert!(friend.punches(Duration::from_millis(500)).is_empty());
+
+    // The device's own punch is answered where it came from, its answer is not.
+    friend.punch(host.addr, false);
+    assert_eq!(
+        friend.punches(Duration::from_millis(300)),
+        [(true, host.addr)]
+    );
+    friend.punch(host.addr, true);
+    assert!(friend.punches(Duration::from_millis(300)).is_empty());
+
+    // Another knock starts it again.
+    friend.knock();
+    assert!(friend.punches(Duration::from_secs(1)).len() > 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_punch_from_the_device_ends_the_repeated_answers() {
+    let (_server, host, _invite, friend) = approved().await;
+    assert!(matches!(friend.answer(), Some(Answer::Go { .. })));
+    friend.punch(host.addr, false);
+    eventually("no answer is owed", || {
+        host.invites.state().replies.is_empty()
+    })
+    .await;
+    // The two repeats would have come by now.
+    let end = std::time::Instant::now() + Duration::from_millis(2500);
+    while std::time::Instant::now() < end {
+        let answer = |m: &Message| matches!(m, Message::AnswerFwd { .. }).then_some(());
+        assert!(friend.next(answer).is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ninth_punch_waits_for_the_next_knock() {
+    let server = FakeServer::start(true);
+    let host = FakeHost::start(&server, REGISTER_EVERY);
+    // Two invites: one alone lets eight devices knock.
+    let invites = [(); 2].map(|_| host.invites.create(in_an_hour(), GRANT).unwrap());
+    eventually("registered", || {
+        let open = host.invites.list();
+        open.iter().all(|i| i.state() == InviteState::Registered)
+    })
+    .await;
+    let friends: Vec<Friend> = (0..=MAX_PUNCHES)
+        .map(|n| {
+            let friend = Friend::new(&server, &invites[n % 2], n as u8 + 1);
+            friend.knock();
+            friend
+        })
+        .collect();
+    eventually("all listed", || {
+        let open = host.invites.list();
+        open.iter().map(|i| i.asking().count()).sum::<usize>() == friends.len()
+    })
+    .await;
+    for i in host.invites.list() {
+        for k in i.asking() {
+            assert!(host.invites.approve(&i.id, &k.id()));
+        }
+    }
+    let punched = |f: &&Friend| !f.punches(Duration::from_millis(250)).is_empty();
+    let (done, left): (Vec<_>, Vec<_>) = friends.iter().partition(punched);
+    assert_eq!((done.len(), left.len()), (MAX_PUNCHES, 1));
+    tokio::time::sleep(PUNCH_FOR).await;
+    left[0].knock();
+    assert!(!left[0].punches(Duration::from_secs(1)).is_empty());
+}
+
+#[test]
+fn a_punch_goes_to_public_addresses_and_to_one_s_own_network() {
+    let (invites, _, invite) = host(GRANT);
+    let targets = |from: &str, local: &[&str], host: &str| {
+        let mut knock = knock(FRIEND, at(from), None);
+        knock.local = local.iter().map(|a| a.parse().unwrap()).collect();
+        hand_in(&invites, &invite, 1, &knock, at(from), Instant::now());
+        let state = invites.state();
+        let to = state.invites[0].knocks[0].targets(&at(host));
+        to.iter().map(|a| a.to_string()).collect::<Vec<_>>()
+    };
+    let home = [
+        "192.168.1.7:9",
+        "10.0.0.3:9",
+        "8.8.8.8:9",
+        "192.168.1.7:0",
+        "[fd00::1]:9",
+    ];
+    assert_eq!(
+        targets("9.9.9.9:4000", &home, "1.1.1.1:9"),
+        ["9.9.9.9:4000"]
+    );
+    assert_eq!(
+        targets("9.9.9.9:4000", &home, "9.9.9.9:9"),
+        ["9.9.9.9:4000", "192.168.1.7:9", "10.0.0.3:9"]
+    );
+    // A private address the server stamped is a server on this network, or a lie.
+    assert!(targets("192.168.1.9:4000", &[], "1.1.1.1:9").is_empty());
+    assert!(targets("9.9.9.9:0", &[], "1.1.1.1:9").is_empty());
+}
+
+#[test]
+fn an_approval_that_lapsed_admits_nobody() {
+    let (invites, np, invite) = host(GRANT);
+    ask(&invites, &invite, FRIEND);
+    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    invites.state().invites[0].knocks[0].standing = Standing::Approved {
+        until: Instant::now(),
+        rejoin: [3; 16],
+    };
+    assert!(!invites.admit(&FRIEND, &FRIEND, false));
+    assert!(np.list().is_empty());
+}

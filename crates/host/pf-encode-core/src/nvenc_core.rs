@@ -240,6 +240,20 @@ pub unsafe fn encode_cap(
     codec: nv::GUID,
     which: nv::NV_ENC_CAPS,
 ) -> i32 {
+    // SAFETY: per the contract.
+    unsafe { try_encode_cap(api, enc, codec, which) }.unwrap_or(0)
+}
+
+/// [`encode_cap`] for a caller that tells a refused query from an unsupported cap.
+///
+/// # Safety
+/// `enc` is a live session.
+pub unsafe fn try_encode_cap(
+    api: &EncodeApi,
+    enc: *mut c_void,
+    codec: nv::GUID,
+    which: nv::NV_ENC_CAPS,
+) -> Result<i32, nv::NVENCSTATUS> {
     let mut param = nv::NV_ENC_CAPS_PARAM {
         version: nv::NV_ENC_CAPS_PARAM_VER,
         capsToQuery: which,
@@ -247,10 +261,8 @@ pub unsafe fn encode_cap(
     };
     let mut val: i32 = 0;
     // SAFETY: per the contract; `param` (version set) and `val` are live locals.
-    match unsafe { (api.get_encode_caps)(enc, codec, &mut param, &mut val) }.nv_ok() {
-        Ok(()) => val,
-        Err(_) => 0,
-    }
+    unsafe { (api.get_encode_caps)(enc, codec, &mut param, &mut val) }.nv_ok()?;
+    Ok(val)
 }
 
 /// `sliceOffsets` entries for a `width`×`height` session: one per 16×16 macroblock
@@ -839,6 +851,8 @@ pub struct SplitKey {
     pub fps: u32,
     pub bit_depth: u8,
     pub chroma_444: bool,
+    /// [`crate::widest_split`]: a verdict serves only sessions measured under the same limit.
+    pub widest: u32,
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -920,6 +934,7 @@ mod tests {
             fps: 89,
             bit_depth: 8,
             chroma_444: false,
+            widest: M::NV_ENC_SPLIT_TWO_FORCED_MODE as u32,
         };
         let auto = M::NV_ENC_SPLIT_AUTO_MODE as u32;
         let two = M::NV_ENC_SPLIT_TWO_FORCED_MODE as u32;
@@ -1292,9 +1307,9 @@ pub const RFI_DPB: u32 = 5;
 /// stores stay in `NvSession::invalidate_ref_frames`. Slot-RFI (AMF/QSV/Vulkan) is
 /// `crate::rfi`.
 pub enum RangePlan {
-    /// Last successful invalidation already covers this range. Re-arm the recovery
-    /// anchor: the client re-asking means the previous anchor AU may itself have
-    /// been lost.
+    /// The last answer already covers this range. The frame after it may be tagged only when
+    /// it is forced onto a kept long-term picture: an ordinary one predicts from the last
+    /// anchor, which a client that asks again may not have.
     Covered,
     /// Invalidate `first..=last`, where `last` is the encode head. Record these
     /// values in `last_rfi_range` on success.
@@ -1318,7 +1333,8 @@ pub enum RangePlan {
 ///
 /// `next_ts` is `frame_idx`: the next timestamp to assign. `teardown()` clears
 /// `last_rfi_range` but not `frame_idx`, so a post-reset call can see a
-/// stale-high `next_ts` with `None` range.
+/// stale-high `next_ts` with `None` range. `dpb` counts the newest pictures the driver may
+/// anchor on; the caller leaves out those it must not use.
 pub fn plan_range_recovery(
     first: i64,
     last: i64,
@@ -1491,8 +1507,8 @@ mod range_policy_tests {
 }
 
 /// Per-session knobs both backends feed [`apply_low_latency_config`].
-/// `full_chroma_input` / `av1_input_depth_minus8` are the CUDA vs D3D11
-/// input-format divergence; everything else is identical across platforms.
+/// `full_chroma_input` is where CUDA and D3D11 input differ; everything else is identical across
+/// platforms.
 #[derive(Clone, Copy)]
 pub struct LowLatencyConfig {
     pub codec: Codec,
@@ -1505,8 +1521,8 @@ pub struct LowLatencyConfig {
     /// that NVENC CSCs). 4:4:4 engages only with [`Self::chroma_444`].
     pub full_chroma_input: bool,
     pub bit_depth: u8,
-    /// AV1 `inputPixelBitDepthMinus8`: Linux is 8-bit in (0); Windows derives
-    /// it from the surface format. `u32` matches the SDK setter.
+    /// AV1 `inputPixelBitDepthMinus8`: 2 for a 10-bit input buffer format, else 0, on both
+    /// platforms. `u32` matches the SDK setter.
     pub av1_input_depth_minus8: u32,
     pub hdr: bool,
     /// The session's range, which the VUI states. The host's CSC writes it, and NVENC's own RGB
@@ -1813,13 +1829,8 @@ pub fn apply_low_latency_config(cfg: &mut nv::NV_ENC_CONFIG, c: LowLatencyConfig
                 h.intraRefreshCnt = cnt;
                 h.set_outputRecoveryPointSEI(1);
             },
-            // SAFETY: AV1 session: `av1Config` is the active arm.
-            Codec::Av1 => unsafe {
-                let a = &mut cfg.encodeCodecConfig.av1Config;
-                a.set_enableIntraRefresh(1);
-                a.intraRefreshPeriod = INTRA_REFRESH_NEVER;
-                a.intraRefreshCnt = cnt;
-            },
+            // No AV1 session waves ([`session_wave_cycle`]).
+            Codec::Av1 => {}
             Codec::PyroWave => unreachable!("PyroWave never opens the direct-NVENC backend"),
         }
     }

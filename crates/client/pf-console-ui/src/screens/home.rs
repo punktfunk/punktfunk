@@ -123,6 +123,8 @@ enum OnOk<'h> {
     Pair(&'h HostRow),
     /// This device's own host has nothing to stream: OK opens its games.
     Games,
+    /// The host's invite ended, so nothing connects: its details remove it.
+    Details(&'h HostRow),
     /// Wake first; the overlay connects once the host answers.
     WakeConnect(&'h HostRow),
     /// Dial even when the pips say offline: a routed or VPN host can miss mDNS and still
@@ -137,6 +139,7 @@ fn on_ok<'h>(slot: &Slot<'h>) -> OnOk<'h> {
         Slot::Update => OnOk::Update,
         Slot::Host(h) if !h.paired => OnOk::Pair(h),
         Slot::Host(h) if h.local => OnOk::Games,
+        Slot::Host(h) if h.invite_ended == Some(true) => OnOk::Details(h),
         Slot::Host(h) if h.wakes_on_ok() => OnOk::WakeConnect(h),
         Slot::Host(h) => OnOk::Connect(h),
     }
@@ -266,6 +269,7 @@ fn is_default(h: &HostRow, default: Option<&str>) -> bool {
 /// What stands where the games would when the focused card has none to show.
 fn no_games(slot: &Slot<'_>) -> Option<String> {
     Some(match slot {
+        Slot::Host(h) if h.invite_ended.is_some() => return None,
         Slot::Host(h) if !h.paired => pf_l10n::console::console_home_pair_for_games_body(&h.name),
         Slot::Host(h) if !h.online && h.can_wake => {
             pf_l10n::console::console_home_asleep_body(&h.name)

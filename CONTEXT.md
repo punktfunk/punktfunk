@@ -122,6 +122,27 @@ fills it again.
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
 
+## Invites
+
+**Invite**: a time-limited permission, made by the operator, for devices to knock at this host
+over the internet. Its link carries its secret.
+
+**Invite server**: a UDP server that the host and an invited device can both reach. It tells each
+of them the other's public address. It never carries a stream.
+
+**Punch**: the host and the device sending to each other's public address at once, so each router
+lets the other's packets in.
+
+**Knock**: an unpaired device asking for access. A knock through an invite reaches the host by way
+of the invite server, not over QUIC.
+
+**Join**: what a device with an invite does before it dials. It knocks through the invite server,
+waits for the host's answer, then punches. The stream runs on the socket that joined.
+
+**Rejoin token**: 16 random bytes the host gives each device it lets in through an invite. A later
+knock that proves the device holds them needs no operator, for as long as the device's pairing
+record is in force.
+
 ## Video
 
 **Session GPU**: the graphics card one Linux stream captures and encodes on. It is the card whose
@@ -498,3 +519,11 @@ changes its state. Nothing else decides that state. A concern's step returns eff
 **Hosted screen**: a screen that is written as a state, its step and a component, and nothing else.
 One piece of code hosts them all: it hands the component what the shell hands a screen, and each
 message to the step.
+
+**Cue**: something that happened in a console menu that hands can feel: a step, a press, a
+refused move, a launch. The console raises it. It carries no motor numbers.
+
+**Beat**: one event of a cue's pattern: a click or a held buzz, with a strength and a sharpness.
+
+**Feel**: a cue on its way to an actuator: the cue, where it plays (the controller that acted, or
+the device under a finger), in which hand, and how strongly.

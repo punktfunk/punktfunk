@@ -54,6 +54,23 @@ final class HostOffersTests: XCTestCase {
         XCTAssertEqual(offers(host(), vrReady: true), offers(host()))
     }
 
+    /// A join opens no connection for the library, the speed test or the logs, and nothing wakes
+    /// a host behind an invite. An ended one can't be joined at all.
+    func testAHostBehindAnInviteOffersJoiningAndItsPage() {
+        XCTAssertTrue(host().canConnect)
+        for mark in [InviteMark.active, .ended] {
+            var invited = host(pick: true)
+            invited.offersVr = true
+            invited.invite = mark
+            XCTAssertEqual(
+                offers(invited, canWake: true, profiles: 3, vrReady: true), [.details])
+            XCTAssertEqual(offers(invited, online: false, canWake: true), [.details])
+            XCTAssertEqual(offers(invited, pinned: true, vrReady: true), [])
+            XCTAssertEqual(invited.canConnect, mark == .active)
+            XCTAssertFalse(invited.hasLibrary)
+        }
+    }
+
     func testAPairedHostOffersItsPageLibraryAndDiagnostics() {
         XCTAssertEqual(offers(host()), [.browse, .speedTest, .sendLogs, .details, .power])
     }

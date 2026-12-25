@@ -13,7 +13,8 @@ use crate::theme::Fonts;
 use anyhow::{anyhow, Context as _, Result};
 use ash::vk as avk;
 use ash::vk::Handle as _;
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use pf_client_core::haptics::Feel;
+use pf_client_core::menu_nav::MenuEvent;
 use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
 use pf_presenter::overlay::{
     FrameCtx, Overlay, OverlayAction, OverlayFrame, PointerInput, RingCommand, RingInput,
@@ -341,27 +342,25 @@ impl Side {
 
     /// An open map takes the event first, over the console or the stream; then the open ring
     /// over a stream, else the visible console.
-    fn handle_menu(&mut self, event: MenuEvent) -> Option<MenuPulse> {
+    fn handle_menu(&mut self, event: MenuEvent) -> Option<Feel> {
         // ☰ moves nothing, not even the glyph legend or the ring's idle clock.
         if event == MenuEvent::Menu {
             return None;
         }
+        // menu_rx is pad-only (keyboard goes through `key`): every event here is a pad's.
         if let Some(shell) = (self.shell.as_mut()).filter(|s| s.map_open().is_some()) {
-            return shell.handle_menu(event);
+            return shell.pad_menu(event);
         }
         if !self.console_visible() && self.stream.ring.open() {
             let pulse = self.stream.ring.menu(event);
-            return match &self.shell {
+            let pulse = match &self.shell {
                 Some(s) => s.felt(pulse),
                 None => pulse,
             };
+            return pulse.map(Feel::pad);
         }
         if self.console_visible() {
-            self.shell.as_mut().and_then(|s| {
-                // menu_rx is pad-only (keyboard goes through `key`); this is the pad source.
-                s.note_input_source(crate::console::InputSource::Pad);
-                s.handle_menu(event)
-            })
+            self.shell.as_mut().and_then(|s| s.pad_menu(event))
         } else {
             None
         }
@@ -614,8 +613,12 @@ impl Overlay for SkiaOverlay {
         self.side_mut(side).is_some_and(|s| s.handle_event(event))
     }
 
-    fn handle_menu(&mut self, side: SideId, event: MenuEvent) -> Option<MenuPulse> {
+    fn handle_menu(&mut self, side: SideId, event: MenuEvent) -> Option<Feel> {
         self.side_mut(side)?.handle_menu(event)
+    }
+
+    fn take_feel(&mut self, side: SideId) -> Option<Feel> {
+        self.side_mut(side)?.shell.as_mut()?.take_feel()
     }
 
     fn handle_pointer(&mut self, side: SideId, input: PointerInput) -> bool {

@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { InviteSheet } from "@/sections/Devices/InviteSheet";
 import { MoonlightPairing } from "@/sections/Devices/MoonlightPairingCard";
+import { InviteButton, InviteRow } from "@/sections/Devices/OpenInvites";
 import {
 	type PairedRow,
 	PairedRowView,
@@ -12,6 +14,7 @@ import { pairedRows } from "@/sections/Devices/pairedRows";
 import { DevicesView } from "@/sections/Devices/view";
 import {
 	accessNowUnix,
+	inviteList,
 	nativeClients,
 	nativePairArmed,
 	pairedClients,
@@ -103,6 +106,47 @@ export const Armed: Story = {};
 /** Nothing waiting, nothing paired: one line. */
 export const Empty: Story = {
 	args: { waiting: [], paired: [], pairedState: { ...listed, empty: true } },
+};
+
+/** Two invites: one with a friend in it and a device that asks to join, one whose server is silent. */
+export const Invites: Story = {
+	args: {
+		actions: (
+			<>
+				<Button>Pair a device</Button>
+				<InviteButton disabled={false} onClick={noop} />
+			</>
+		),
+		waiting: [],
+		invites: inviteList.invites.map((invite) => (
+			<InviteRow
+				key={invite.id}
+				invite={invite}
+				own={false}
+				nowUnix={accessNowUnix}
+				busy={false}
+				answering={null}
+				onAnswer={noop}
+				onClose={noop}
+			/>
+		)),
+	},
+};
+
+/** The first invite asks which server to use, with neither option picked. */
+export const InviteChoice: Story = {
+	render: () => (
+		<InviteSheet
+			open
+			onOpenChange={noop}
+			list={{ ...inviteList, server: null }}
+		/>
+	),
+};
+
+/** With a server chosen: access, how long the invite is open, and the console password. */
+export const InviteCreate: Story = {
+	render: () => <InviteSheet open onOpenChange={noop} list={inviteList} />,
 };
 
 const moonlight = (

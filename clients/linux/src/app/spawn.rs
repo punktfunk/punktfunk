@@ -12,7 +12,9 @@
 
 use crate::app::connect::SessionKey;
 use crate::app::AppMsg;
-use pf_client_core::orchestrate::{self, ConnectOutcome, ConnectPlan, DialSpec, SessionEvent};
+use pf_client_core::orchestrate::{
+    self, ConnectOutcome, ConnectPlan, DialSpec, Secrets, SessionEvent,
+};
 
 pub use orchestrate::{session_process, CancelHandle};
 
@@ -25,8 +27,9 @@ pub fn plays_as(dial: &DialSpec) -> Option<String> {
 /// [`AppMsg`]s for session `key`.
 ///
 /// The plan is [`ConnectPlan::for_dial`]'s and supplies all effective settings, including
-/// preset fullscreen policy. The dial's unlock goes to the child's stdin and is wiped before
-/// this returns. `name` is the profile's display name, which the session's window title shows.
+/// preset fullscreen policy. The dial's unlock and the host's invite go to the child's stdin;
+/// the unlock is wiped before this returns. `name` is the profile's display name, which the
+/// session's window title shows.
 ///
 /// The caller takes the slot; [`AppMsg::SessionExited`] frees it. `Ok` is the child's
 /// handle; `Err` reports a spawn failure before supervision starts, or this device's own host,
@@ -48,37 +51,37 @@ pub fn spawn_session(
     }
     let (mut error, mut ended) = (None::<orchestrate::SessionError>, None::<String>);
     let stderr = std::io::stderr();
-    let child =
-        orchestrate::spawn_child_with_unlock(
-            cmd,
-            spec,
-            None,
-            stderr,
-            unlock,
-            move |ev| match ev {
-                SessionEvent::AwaitingApproval => {
-                    let _ = sender.send(AppMsg::AwaitingApproval(key.clone()));
-                }
-                SessionEvent::Start(status) => {
-                    let _ = sender.send(AppMsg::SessionStarting(key.clone(), status));
-                }
-                SessionEvent::Ready => {
-                    let _ = sender.send(AppMsg::SessionReady(key.clone()));
-                }
-                SessionEvent::Error(e) => error = Some(e),
-                SessionEvent::Ended(msg) => ended = Some(msg),
-                // The brain persists the window size; this shell shows no live stats.
-                SessionEvent::Window { .. } | SessionEvent::Stats(_) => {}
-                SessionEvent::Exited(code) => {
-                    let _ = sender.send(AppMsg::SessionExited {
-                        key: key.clone(),
-                        code,
-                        error: error.take(),
-                        ended: ended.take(),
-                    });
-                }
-            },
-        )?;
+    let child = orchestrate::spawn_child_with(
+        cmd,
+        spec,
+        None,
+        stderr,
+        Secrets::of(&plan, unlock),
+        move |ev| match ev {
+            SessionEvent::AwaitingApproval => {
+                let _ = sender.send(AppMsg::AwaitingApproval(key.clone()));
+            }
+            SessionEvent::Start(status) => {
+                let _ = sender.send(AppMsg::SessionStarting(key.clone(), status));
+            }
+            SessionEvent::Ready => {
+                let _ = sender.send(AppMsg::SessionReady(key.clone()));
+            }
+            SessionEvent::Error(e) => error = Some(e),
+            SessionEvent::Ended(msg) => ended = Some(msg),
+            // The brain persists the window size and a joined host; this shell shows no
+            // live stats.
+            SessionEvent::Window { .. } | SessionEvent::Joined(_) | SessionEvent::Stats(_) => {}
+            SessionEvent::Exited(code) => {
+                let _ = sender.send(AppMsg::SessionExited {
+                    key: key.clone(),
+                    code,
+                    error: error.take(),
+                    ended: ended.take(),
+                });
+            }
+        },
+    )?;
     tracing::info!(host = %plan.host.addr, port = plan.host.port, "session binary spawned");
     Ok(child)
 }
@@ -106,6 +109,7 @@ pub fn spawn_console(
         | SessionEvent::AwaitingApproval
         | SessionEvent::Start(_)
         | SessionEvent::Window { .. }
+        | SessionEvent::Joined(_)
         | SessionEvent::Stats(_) => {}
     };
     orchestrate::spawn_child(cmd, None, None, std::io::stderr(), on_event)

@@ -75,6 +75,7 @@ on:
       - 'crates/codec/pf-bitstream/**'
       - 'crates/codec/pyrowave-sys/**'
       - 'crates/core/pf-installer-fetch/**'
+      - 'crates/core/pf-invite/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -126,6 +127,7 @@ on:
       - 'crates/codec/pf-bitstream/**'
       - 'crates/codec/pyrowave-sys/**'
       - 'crates/core/pf-installer-fetch/**'
+      - 'crates/core/pf-invite/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -253,12 +255,12 @@ jobs:
         # pf-encode-core, pf-encode-win, pf-inject, pf-audio, pf-win-display, pf-clipboard, pf-frame
         # and display-disturb are here because no other workflow's -p list type-checks their
         # Windows code or tests.
-        # The encode crates take nvenc,qsv and not pyrowave: this lane never builds the PyroWave
-        # C++ tree, and the drivers lane already compiles that backend. Two runs, not eight:
-        # every extra feature set re-checks the crates the runs share.
+        # The encode crates take pyrowave with nvenc,qsv, the set the host's default gives them, so
+        # the first run has built the PyroWave C++ tree. No other lane compiles the tests of that
+        # backend. Two runs, not eight: every extra feature set re-checks the crates the runs share.
         run: |
           cargo clippy --release --locked -p punktfunk-host -p punktfunk-tray --features nvenc,qsv --target x86_64-pc-windows-msvc -- -D warnings; if ($LASTEXITCODE) { throw "host clippy" }
-          cargo clippy --release --locked -p pf-encode -p pf-encode-core -p pf-encode-win -p pf-encode-session -p pf-capture -p pf-vdisplay -p pf-win-display -p pf-inject -p pf-audio -p pf-seats -p pf-seat-audio -p pf-clipboard -p pf-frame -p display-disturb --all-targets --features nvenc,qsv --target x86_64-pc-windows-msvc -- -D warnings; if ($LASTEXITCODE) { throw "subsystem clippy" }
+          cargo clippy --release --locked -p pf-encode -p pf-encode-core -p pf-encode-win -p pf-encode-session -p pf-capture -p pf-vdisplay -p pf-win-display -p pf-inject -p pf-audio -p pf-seats -p pf-seat-audio -p pf-clipboard -p pf-frame -p display-disturb --all-targets --features nvenc,qsv,pyrowave --target x86_64-pc-windows-msvc -- -D warnings; if ($LASTEXITCODE) { throw "subsystem clippy" }
           # The seat keeper is its own workspace (IronRDP's lockfile); see its Cargo.toml.
           cargo clippy --release --locked --manifest-path crates/host/pf-seat-keeper/Cargo.toml --all-targets --target x86_64-pc-windows-msvc -- -D warnings; if ($LASTEXITCODE) { throw "seat keeper clippy" }
 
@@ -270,8 +272,9 @@ jobs:
 
       - name: Test (subsystem crates, Windows)
         # The crates whose Windows test binaries link against nothing this runner lacks. The host
-        # and pf-encode stay clippy-only: nvidia-video-codec-sdk cannot link on MSVC. pf-encode-win
-        # runs featureless, so no encoder SDK is in its graph.
+        # stays clippy-only: nvidia-video-codec-sdk cannot link on MSVC, so nothing here takes
+        # `nvenc`. pf-encode and pf-encode-win run featureless, pf-encode-win then with `qsv`, whose
+        # VPL dispatcher builds from vendored source.
         #
         # pf-win-display joins them for the same reason as pf-capture: its manifest is
         # punktfunk-core (default-features off), pf-paths, anyhow, tracing, serde_json and
@@ -291,8 +294,11 @@ jobs:
           cargo test --release --locked -p pf-inject --target x86_64-pc-windows-msvc; if ($LASTEXITCODE) { throw "pf-inject tests" }
           cargo test --release --locked -p pf-audio --target x86_64-pc-windows-msvc; if ($LASTEXITCODE) { throw "pf-audio tests" }
           cargo test --release --locked -p pf-encode-session --target x86_64-pc-windows-msvc; if ($LASTEXITCODE) { throw "pf-encode-session tests" }
-          # The AMF and Media Foundation tests that need a GPU are `#[ignore]`d with their reason.
+          # The AMF, Media Foundation and QSV tests that need a GPU are `#[ignore]`d with their reason.
           cargo test --release --locked -p pf-encode-win --target x86_64-pc-windows-msvc; if ($LASTEXITCODE) { throw "pf-encode-win tests" }
+          cargo test --release --locked -p pf-encode-win --features qsv --lib --target x86_64-pc-windows-msvc; if ($LASTEXITCODE) { throw "pf-encode-win qsv tests" }
+          # The Windows half of the encoder resolution (resolve/windows.rs), which no Linux job compiles.
+          cargo test --release --locked -p pf-encode --lib --target x86_64-pc-windows-msvc; if ($LASTEXITCODE) { throw "pf-encode tests" }
           # The D3D11 map guard on a WARP device, and a clipboard block the clipboard refuses.
           cargo test --release --locked -p pf-frame --target x86_64-pc-windows-msvc; if ($LASTEXITCODE) { throw "pf-frame tests" }
           cargo test --release --locked -p pf-clipboard --target x86_64-pc-windows-msvc; if ($LASTEXITCODE) { throw "pf-clipboard tests" }
@@ -457,8 +463,8 @@ jobs:
         # --release reuses the tree the Build steps made. A debug clippy builds a second one, which
         # tips this runner into C1069 (disk/temp exhaustion).
         # The subsystem crates take --all-targets so their Windows `#[cfg(test)]` modules are
-        # type-checked; `-p punktfunk-host` builds them only as dependencies. The host and
-        # pf-encode stay lint-only: with `nvenc` a test binary cannot link on MSVC.
+        # type-checked; `-p punktfunk-host` builds them only as dependencies. With `nvenc` a test
+        # binary cannot link on MSVC, so the test steps below leave that feature off.
         # Three runs in the main workspace: every extra feature set re-checks the crates the
         # runs share.
         run: |
@@ -475,8 +481,7 @@ jobs:
         # compiles, let alone executes — among them the CCD key packing (idd/mod.rs), the cursor
         # section's publish and bounds (idd/cursor.rs, over a pagefile section) and the ETW flow
         # windows (idd/dxgkrnl_etw.rs). None of those needs a device or a desktop. The
-        # `f32_to_f16` tests and the `#[ignore]`d `hdr_p010_selftest_intel_1080_live` live in
-        # pf-encode-win/src/convert/selftest.rs and run in the pr-lint job's pf-encode-win step.
+        # `f32_to_f16` tests live in pf-encode-win/src/convert/selftest.rs.
         #
         # --release for the same reason as the clippy step: it reuses C:\t\release instead of
         # spawning a second debug dep tree (the C1069 disk-exhaustion trigger). If this step ever
@@ -486,11 +491,12 @@ jobs:
           # Same argument, same tree shape: pf-win-display has no encoder dependency either.
           cargo test --release --locked -p pf-win-display --target ${{ matrix.target }}; if ($LASTEXITCODE) { throw "pf-win-display tests" }
           cargo test --release --locked -p pf-seats --target ${{ matrix.target }}; if ($LASTEXITCODE) { throw "pf-seats tests" }
-          # Same tree shape: pf-encode-session takes pf-encode-win featureless, so no encoder
-          # SDK import library is asked for.
           cargo test --release --locked -p pf-inject --target ${{ matrix.target }}; if ($LASTEXITCODE) { throw "pf-inject tests" }
           cargo test --release --locked -p pf-audio --target ${{ matrix.target }}; if ($LASTEXITCODE) { throw "pf-audio tests" }
           cargo test --release --locked -p pf-encode-session --target ${{ matrix.target }}; if ($LASTEXITCODE) { throw "pf-encode-session tests" }
+          # The tests that need a GPU are `#[ignore]`d with their reason.
+          cargo test --release --locked -p pf-encode-win --features qsv --lib --target ${{ matrix.target }}; if ($LASTEXITCODE) { throw "pf-encode-win tests" }
+          cargo test --release --locked -p pf-encode --lib --target ${{ matrix.target }}; if ($LASTEXITCODE) { throw "pf-encode tests" }
 
       - name: Test (pf-vdisplay, Windows)
         if: matrix.arch == 'x64'

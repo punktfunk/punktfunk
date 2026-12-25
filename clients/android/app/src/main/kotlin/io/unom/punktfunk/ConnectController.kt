@@ -485,7 +485,7 @@ internal class ConnectController(
      *
      * A typed address with no pin saved there is first asked who answers
      * ([HostServices.joinTyped]): a saved host needs no pairing at another of its addresses.
-     * [typedAsked] marks the pass after that ask.
+     * [typedAsked] marks the pass after that ask. A host with an invite is joined ([JoinFlow]).
      */
     fun connect(
         targetHost: String,
@@ -497,6 +497,12 @@ internal class ConnectController(
         saved: KnownHost? = null,
         typedAsked: Boolean = false,
     ) {
+        // A join goes over the internet, needs no local network, and has a wait of its own.
+        if (saved?.invite != null) {
+            linkAs = null // it dials without a profile
+            JoinFlow.shared(context).join(saved, oneOffPreset, launch)
+            return
+        }
         // Every dial/pair path funnels through here — with local network access denied the connect
         // can only EPERM its way to a timeout, so ask instead of pretending to try.
         if (!lnpGranted) {

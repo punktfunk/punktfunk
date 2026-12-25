@@ -12,6 +12,7 @@ use punktfunk_core::PunktfunkError;
 fn connect_message(err: &PunktfunkError) -> Option<String> {
     let said = match err {
         PunktfunkError::Rejected(reason, said) => trust::reject_message(*reason, Some(said)),
+        PunktfunkError::Invite(why) => trust::invite_error_message(*why).into(),
         PunktfunkError::Timeout => client::error_host_timeout().into(),
         PunktfunkError::Io(e) => {
             tracing::warn!(error = %e, "host unreachable");
@@ -47,6 +48,7 @@ mod tests {
             PunktfunkError::Io(std::io::ErrorKind::NotFound.into()),
             PunktfunkError::Closed,
             PunktfunkError::Crypto,
+            PunktfunkError::Invite(punktfunk_core::error::InviteError::Ended),
         ];
         pf_l10n::with_language("en-XA", || {
             for e in &errors {

@@ -74,7 +74,7 @@ fn run(model: &mut dyn Model, events: &str) -> String {
     frames.join(" ")
 }
 
-/// `vulkan_video.rs` `invalidate_ref_frames`; `vk_record.rs` `record_submit`,
+/// `vulkan_video.rs` `answer_loss`; `vk_record.rs` `record_submit`,
 /// `post_submit_bookkeeping`.
 struct VulkanToday {
     intra_refresh: Option<u32>,
@@ -85,6 +85,7 @@ struct VulkanToday {
     empty: bool,
     floor: bool,
     wave: Option<Wave>,
+    next_wire: u64,
 }
 
 impl Model for VulkanToday {
@@ -94,9 +95,13 @@ impl Model for VulkanToday {
             b'+' | b'-' => self.floor = e == b'+',
             b'a' | b'l' => {
                 self.empty |= e == b'l';
-                // A decline leaves an earlier arm standing.
-                if !self.empty || self.intra_refresh.is_some() {
+                // A wave that sweeps the loss leaves an earlier arm standing; a decline drops
+                // it.
+                let swept = self.wave.is_some_and(|w| !spoils(w, self.next_wire, e));
+                if !self.empty || (self.intra_refresh.is_some() && !swept) {
                     self.pending_loss = true;
+                } else if self.intra_refresh.is_none() {
+                    self.pending_loss = false;
                 }
             }
             _ => return Some(self.frame()),
@@ -137,6 +142,7 @@ impl VulkanToday {
             self.wave = w.next();
         }
         (self.first_frame, self.force_kf, self.empty) = (false, false, false);
+        self.next_wire += 1;
         Au {
             refs: refs(is_idr, recovery, acked),
             wave,
@@ -146,8 +152,8 @@ impl VulkanToday {
     }
 }
 
-/// Whether loss event `e` spoils `w` with `next` pictures encoded: VAAPI's `spoiled_by`, its
-/// start `index` pictures back.
+/// Whether loss event `e` spoils `w` with `next` pictures encoded: Vulkan's and VAAPI's
+/// `spoiled_by`, the wave's start `index` pictures back.
 fn spoils(w: Wave, next: u64, e: u8) -> bool {
     let next = next as i64;
     let lost = if e == b'l' { 0 } else { next - 1 };
@@ -167,7 +173,8 @@ fn refs(idr: bool, anchor: bool, acked: bool) -> FrameRef {
 }
 
 /// Vulkan Video through the planner: the loss stays armed and resolves at frame-build, where
-/// a confirmed reference is looked up only when no loss is armed.
+/// a confirmed reference is looked up only when no loss is armed. A loss the wave in flight
+/// sweeps is not armed, and a declined one drops an earlier arm.
 struct VulkanPlanned {
     policy: RecoveryPolicy,
     state: Recovery,
@@ -176,6 +183,7 @@ struct VulkanPlanned {
     armed: bool,
     empty: bool,
     floor: bool,
+    next_wire: u64,
 }
 
 impl Model for VulkanPlanned {
@@ -185,7 +193,10 @@ impl Model for VulkanPlanned {
             b'+' | b'-' => self.floor = e == b'+',
             b'a' | b'l' => {
                 self.empty |= e == b'l';
-                self.armed |= !self.empty || self.policy.cycle.is_some();
+                let wave = self.state.wave;
+                let swept = wave.is_some_and(|w| !spoils(w, self.next_wire, e));
+                let waves = self.policy.cycle.is_some();
+                self.armed = !self.empty || (waves && (self.armed || !swept));
             }
             _ => {
                 let armed = std::mem::take(&mut self.armed);
@@ -198,6 +209,7 @@ impl Model for VulkanPlanned {
                 let plan = plan_frame(self.state, pending, &self.policy);
                 self.state = plan.next;
                 (self.first_frame, self.force_kf, self.empty) = (false, false, false);
+                self.next_wire += 1;
                 return Some(plan.into());
             }
         }
@@ -497,6 +509,7 @@ fn vulkan(cycle: Option<u32>) -> (VulkanToday, VulkanPlanned) {
         empty: true,
         floor: false,
         wave: None,
+        next_wire: 0,
     };
     let planned = VulkanPlanned {
         policy: RecoveryPolicy {
@@ -510,6 +523,7 @@ fn vulkan(cycle: Option<u32>) -> (VulkanToday, VulkanPlanned) {
         armed: false,
         empty: true,
         floor: false,
+        next_wire: 0,
     };
     (today, planned)
 }
@@ -568,9 +582,14 @@ const VULKAN: &[Row] = &[
     ("faff", "I A .", "a loss with an anchor"),
     ("flfffff", "I S w w C .", "a loss with none: a wave"),
     (
-        "flfflfffff",
+        "flfflfff",
+        "I S w w C .",
+        "a loss before the sweep leaves it running",
+    ),
+    (
+        "flfflafffff",
         "I S w S w w C .",
-        "a loss mid-wave restarts it",
+        "a loss inside the sweep restarts it",
     ),
     ("fllfffff", "I S w w C .", "two losses, one wave"),
     ("falfffff", "I S w w C .", "the re-pick finds no anchor"),
@@ -591,7 +610,7 @@ const VULKAN: &[Row] = &[
 /// A session with no intra refresh.
 const VULKAN_NO_WAVE: &[Row] = &[
     ("flff", "I . .", "a fresh loss is declined"),
-    ("falff", "I I .", "a stale arm takes the IDR"),
+    ("falff", "I . .", "a decline drops the earlier arm"),
 ];
 
 const VAAPI: &[Row] = &[

@@ -10,6 +10,7 @@ use crate::model::{ConsoleCmd, HostRow};
 use crate::screens::{ConnectIntent, Nav, ProfileAsk, Screen};
 use pf_client_core::connect::{ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget};
 use pf_client_core::console::OverlayAction;
+use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::profiles::{ListedProfile, UnlockNeed};
 use pf_client_core::unlock::{self, Gate, Pending};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
@@ -103,7 +104,11 @@ impl Shell {
         ) {
             return self.session_over(said.as_deref());
         }
-        let line = pf_l10n::client::dial_connect_failed(said.unwrap_or_default());
+        let line = match &outcome {
+            // It says what to do on its own.
+            ConnectOutcome::JoinFailed { msg, .. } => msg.clone(),
+            _ => pf_l10n::client::dial_connect_failed(said.unwrap_or_default()),
+        };
         match (route, intent) {
             (ExitRoute::RedialProfile { .. }, Some(intent)) if !streamed => {
                 // The profile the host refused as unknown is read against its list again.
@@ -155,6 +160,7 @@ impl Shell {
         let ask = crate::screens::prompt::Question::second_stream(&playing);
         let ask = Screen::Prompt(crate::view::Hosted::of(ask));
         self.apply_nav(Nav::Push(Box::new(ask)));
+        self.cue(MenuPulse::Fail);
         true
     }
 
@@ -393,7 +399,7 @@ impl Shell {
     /// offer who plays. One ask per host at a time; an ask already waited on covers it.
     pub(super) fn ask_profiles(&mut self, host: &HostRow) {
         let fp = &host.fp_hex;
-        if !self.profiles.asks() || !host.paired || fp.is_empty() || self.waits_on_profiles(fp) {
+        if !self.profiles.asks() || !host.answers() || fp.is_empty() || self.waits_on_profiles(fp) {
             return;
         }
         if self.profiles.ask(fp) {
@@ -410,7 +416,7 @@ impl Shell {
         if !self.profiles.asks() {
             return;
         }
-        for h in self.hosts.iter().filter(|h| h.paired) {
+        for h in self.hosts.iter().filter(|h| h.answers()) {
             for url in self.profiles.pictures_to_ask(h) {
                 self.bus.send(ConsoleCmd::FetchAvatar {
                     addr: h.addr.clone(),
@@ -444,6 +450,9 @@ impl Shell {
     /// The prompt for `intent`'s profile, `error` under its field: its PIN where its box lists
     /// it locked, else its password.
     pub(super) fn prompt_unlock(&mut self, intent: ConnectIntent, error: Option<String>) {
+        if error.is_some() {
+            self.cue(MenuPulse::Fail);
+        }
         let id = intent.profile.clone().unwrap_or_default();
         let row = self.listed_row(&intent);
         let pin = row.is_some_and(|p| p.unlock.pin());

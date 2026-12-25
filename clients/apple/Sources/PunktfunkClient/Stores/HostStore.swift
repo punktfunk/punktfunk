@@ -20,16 +20,6 @@ import WidgetKit
 // because they reference PunktfunkKit's `DiscoveredHost`/`HostDiscovery`.
 
 extension StoredHost {
-    /// True when a live mDNS advert (`DiscoveredHost`) describes THIS saved host — drives the
-    /// "online" indicator and de-dupes the discovered section. The rule is
-    /// `DiscoveredHost.matches(pin:pq:address:port:)`. Online detection is LAN-scoped: a host not
-    /// advertising on this network (off, or a remote/cross-subnet address) simply won't match —
-    /// "not seen", not proven off.
-    func matches(_ discovered: DiscoveredHost) -> Bool {
-        discovered.matches(
-            pin: pinnedSHA256?.hexLower, pq: pqPin?.sha256.hexLower, address: address, port: port)
-    }
-
     /// A record for a host seen only in its advert, with what the advert carries.
     init(advert d: DiscoveredHost) {
         self.init(
@@ -40,7 +30,7 @@ extension StoredHost {
 }
 
 /// The join of live mDNS discovery against the saved-host store. The touch grid (HomeView) and
-/// the console (`ConsoleJSON.hostRows`) both classify hosts by `DiscoveredHost.matches`.
+/// the console (`ConsoleJSON.hostRows`) both classify hosts by `StoredHost.matches`.
 /// Presence is NOT part of it: whether a host is up is `HostStore.isReachable`, because an
 /// advert outlives the machine it describes by up to 75 minutes.
 extension HostDiscovery {
@@ -143,6 +133,37 @@ final class HostStore: ObservableObject {
         return nil
     }
 
+    /// `host` let this device in (`[StoredHost].joined`): the record keeps `invite`, which carries
+    /// the token for the next join. The saved record; nil when nothing is kept, or when the
+    /// Keychain took no invite, since a card without one could not join.
+    func joined(
+        _ host: StoredHost, through invite: HostInvite, name: String, wanted: Bool
+    ) -> StoredHost? {
+        var all = hosts
+        guard let id = all.joined(host, name: name, wanted: wanted),
+              InviteStore.save(invite, for: id)
+        else { return nil }
+        hosts = all
+        return hosts.first { $0.id == id }
+    }
+
+    /// The host behind the invite `used` said that it is over (`[StoredHost].inviteEnded`). A
+    /// record that only says so keeps its item: opened again, that invite's own link still joins
+    /// with its token.
+    func inviteEnded(_ used: HostInvite) {
+        var all = hosts
+        let without = all.inviteEnded(used) { try? InviteStore.load($0) }
+        guard all != hosts else { return }
+        hosts = all
+        without.forEach(InviteStore.remove)
+    }
+
+    /// The Keychain holds no invite for this record (`InviteStore.forDial`).
+    func inviteLost(_ hostID: UUID) {
+        guard let i = hosts.firstIndex(where: { $0.id == hostID }) else { return }
+        hosts[i].endInvite()
+    }
+
     /// The record `gone` folded into `kept`: the start-screen pointer follows it, and what the
     /// device kept under the folded id goes.
     private func retire(_ gone: UUID, into kept: UUID) {
@@ -150,17 +171,19 @@ final class HostStore: ObservableObject {
         if stored.lowercased() == gone.uuidString.lowercased() {
             UserDefaults.standard.set(kept.uuidString, forKey: DefaultsKey.defaultHost)
         }
+        InviteStore.remove(gone)
         LibraryScrollMemory.forget(hostID: gone.uuidString)
         LibraryFavorites.shared.forget(hostID: gone.uuidString)
         Task { await LibraryCache.shared?.forget(hostID: gone.uuidString) }
     }
 
     /// Also drops what the device kept for it: the default-host pointer, the library position,
-    /// the favorites and the cached catalog. Removing the demo host stops it.
+    /// the favorites, the cached catalog and the invite. Removing the demo host stops it.
     func remove(_ host: StoredHost) {
         hosts.removeAll { $0.id == host.id }
         if DemoMode.isDemo(host) { DemoMode.stop() }
         clearDefaultHostIfItNames(host)
+        InviteStore.remove(host.id)
         LibraryScrollMemory.forget(hostID: host.id.uuidString)
         LibraryFavorites.shared.forget(hostID: host.id.uuidString)
         Task { await LibraryCache.shared?.forget(hostID: host.id.uuidString) }
@@ -216,9 +239,11 @@ final class HostStore: ObservableObject {
     /// The pin decides, not the answer alone: whoever inherits a sleeping host's lease completes
     /// a handshake at its address too. A host saved by address carries no pin to compare, so it
     /// is asked there only. When a saved host's certificate answers, the record is that host:
-    /// it folds into the host's card (`foldAnswered`) and reads as gone.
+    /// it folds into the host's card (`foldAnswered`) and reads as gone. A host joined through an
+    /// invite is asked nowhere: only a join finds it.
     func isReachable(_ host: StoredHost, discovery: HostDiscovery) async -> Bool {
         let target = hosts.first { $0.id == host.id } ?? host
+        guard target.invite == nil else { return false }
         guard let pin = target.pinnedSHA256 else {
             guard let who = await Self.identity(target.address, target.port) else { return false }
             guard let same = hosts.first(where: { $0.pinnedSHA256 == who }) else { return true }
@@ -454,11 +479,14 @@ final class HostStore: ObservableObject {
 
     /// Drop the pinned identity (e.g. after a legitimate host reinstall). This does NOT downgrade
     /// to TOFU: the next connect re-pairs via the PIN ceremony, unless the host advertises
-    /// `pair=optional` (the only case the connect path still offers the trust prompt).
+    /// `pair=optional` (the only case the connect path still offers the trust prompt). An invite
+    /// goes with it: it joins the host of that identity.
     func forgetIdentity(_ host: StoredHost) {
         guard let i = hosts.firstIndex(where: { $0.id == host.id }) else { return }
         hosts[i].pinnedSHA256 = nil
         hosts[i].pqPin = nil
+        hosts[i].invite = nil
+        InviteStore.remove(host.id)
         clearDefaultHostIfItNames(host)
     }
 

@@ -13,7 +13,7 @@
 
 #[cfg(target_os = "linux")]
 use super::pipeline::reattach_pipeline;
-use super::pipeline::{build_pipeline_with_retry, plan_for, BuildRequest, Pipeline};
+use super::pipeline::{build_pipeline_with_retry, open_video, plan_for, BuildRequest, Pipeline};
 use super::send::{AuMeta, FrameMsg, SendMsg};
 use super::*;
 use crate::encode_recovery::{
@@ -68,14 +68,15 @@ pub(super) type Desk =
 const ROOM_SCREEN: u8 = 1;
 
 /// The mode of the room screen that a VR session's client asks for in `asked`, at the rate of the
-/// session's own `mode` at most. `None` when it asks for none that `codec` can encode.
+/// session's own `mode` at most. `None` when it asks for none that `encoder` takes as `codec`.
 pub(super) fn room_mode(
     asked: &[Screen],
     mode: punktfunk_core::Mode,
+    encoder: &crate::encode::Resolved,
     codec: crate::encode::Codec,
 ) -> Option<punktfunk_core::Mode> {
     let room = asked.iter().find(|s| s.index == ROOM_SCREEN)?;
-    screen_fits(room, codec).then(|| rate_capped(room.mode, mode.refresh_hz))
+    screen_fits(room, encoder, codec).then(|| rate_capped(room.mode, mode.refresh_hz))
 }
 
 /// `mode` at `hz` at most.
@@ -274,19 +275,21 @@ impl ScreenSet {
         self.tell_layout(first_mode, asked);
     }
 
-    /// What `want` asks of the loops `running`: a further screen that fits `codec`, the first
-    /// of its index in the list, keeps the loop at its index, mode and view or starts one; every
-    /// other loop stops. A start waits while its index has a loop `retiring` or stopping.
-    /// Starts go outward from screen 0, so each screen's neighbour toward it stands first.
+    /// What `want` asks of the loops `running`: a further screen that `encoder` takes as `codec`,
+    /// the first of its index in the list, keeps the loop at its index, mode and view or starts
+    /// one; every other loop stops. A start waits while its index has a loop `retiring` or
+    /// stopping. Starts go outward from screen 0, so each screen's neighbour toward it stands
+    /// first.
     fn plan(
         want: &[Screen],
         running: &[Screen],
         retiring: &[u8],
+        encoder: &crate::encode::Resolved,
         codec: crate::encode::Codec,
     ) -> ScreenPlan {
         let mut fits: Vec<Screen> = Vec::new();
         for s in want {
-            if screen_fits(s, codec) && !fits.iter().any(|w| w.index == s.index) {
+            if screen_fits(s, encoder, codec) && !fits.iter().any(|w| w.index == s.index) {
                 fits.push(*s);
             }
         }
@@ -348,7 +351,7 @@ impl ScreenSet {
         let Some(base) = self.base.clone() else {
             return;
         };
-        let codec = base.plan.codec;
+        let (encoder, codec) = (&base.terms.encoder, base.plan.codec);
         let list: Vec<Screen> = list
             .into_iter()
             .filter(|s| base.desk.is_none() || s.index <= ROOM_SCREEN)
@@ -364,11 +367,11 @@ impl ScreenSet {
             .collect();
         let running: Vec<Screen> = self.loops.iter().map(|h| h.ask).collect();
         let retiring: Vec<u8> = self.retiring.iter().map(|h| h.ask.index).collect();
-        let mut plan = Self::plan(&list, &running, &retiring, codec);
+        let mut plan = Self::plan(&list, &running, &retiring, encoder, codec);
         if self.held(&base) {
             if base.desk.is_some() {
                 // The running room screen stops too, and waits with its ask.
-                plan = Self::plan(&list, &[], &retiring, codec);
+                plan = Self::plan(&list, &[], &retiring, encoder, codec);
                 plan.stop = running.iter().map(|r| r.index).collect();
             }
             plan.wait.append(&mut plan.start);
@@ -867,6 +870,40 @@ impl ScreenDisplay {
         let quit = base.life.quit_flag();
         build_pipeline_with_retry(&mut self.vd, &req, quit, &run.stop, None, attempts, None)
     }
+
+    /// The encoder alone, opened at `kbps` on the live capture, as the first screen opens one
+    /// that takes no new rate in place. Its first access unit is numbered `au_seq`. An error if it
+    /// would encode another size than `geometry`, which is the size the client was told.
+    fn encoder_at(
+        &self,
+        base: &ScreenBase,
+        capturer: &dyn crate::capture::Capturer,
+        frame: &crate::capture::CapturedFrame,
+        geometry: &crate::native::geometry::Geometry,
+        kbps: u32,
+        au_seq: u32,
+    ) -> Result<Box<dyn crate::encode::Encoder>> {
+        let (enc, framing) = crate::session_plan::open_session_encoder_with(
+            &base.terms.encoder,
+            &self.plan,
+            capturer,
+            frame,
+            geometry.intent().framing(),
+            geometry.hz(),
+            |_| u64::from(kbps) * 1000,
+            base.bit_depth,
+            base.terms.client_hdr(),
+            au_seq,
+            open_video,
+        )?;
+        anyhow::ensure!(
+            framing == geometry.reframe(),
+            "opened at {:?}, the client was told {:?}",
+            framing.out,
+            geometry.encoded()
+        );
+        Ok(enc)
+    }
 }
 
 /// A further screen's side of [`rebuild_after_capture_loss`]. The first screen follows the live
@@ -974,9 +1011,16 @@ fn run_pipelines(
             let _ = base.tell.send(ScreenTell::Config(cfg));
         }
         tracing::info!(screen = run.index, ?delivered, x, y, "screen built");
-        let vd = &mut *display.vd;
-        let lost = match stream_screen(base, run, vd, &mut pipe, epoch, &mut au_seq, &mut rebuilds)
-        {
+        let ended = stream_screen(
+            base,
+            run,
+            display,
+            &mut pipe,
+            epoch,
+            &mut au_seq,
+            &mut rebuilds,
+        );
+        let lost = match ended {
             Ended::Stop => break,
             Ended::Moved => None,
             Ended::Lost(e) if capture_taken(&e) => break,
@@ -1031,10 +1075,12 @@ fn run_pipelines(
 /// A further screen the client may ask for: a slot past the first, at a mode the handshake
 /// and a Reconfigure would accept for the first screen. The size reaches the compositor as a
 /// virtual output before any encoder can refuse it.
-fn screen_fits(s: &Screen, codec: crate::encode::Codec) -> bool {
+fn screen_fits(s: &Screen, encoder: &crate::encode::Resolved, codec: crate::encode::Codec) -> bool {
     s.index > 0
         && usize::from(s.index) < SCREENS_MAX
-        && crate::encode::validate_dimensions(codec, s.mode.width, s.mode.height).is_ok()
+        && encoder
+            .validate_dimensions(codec, s.mode.width, s.mode.height)
+            .is_ok()
         && crate::encode::validate_refresh(s.mode.refresh_hz).is_ok()
 }
 
@@ -1081,15 +1127,19 @@ fn enc_of(base: &ScreenBase, run: &ScreenRun) -> EncDerive {
 /// One pipeline's frames, each on arrival and a repeat when none comes
 /// ([`wait_next_tick`](crate::send_pacing::wait_next_tick)), until stopped or its capture is
 /// lost. An encoder that stops answering is reset in place ([`EncoderWatchdog::on_stall`]); one
-/// that cannot be takes a new pipeline. The keyframe asks of the client and of the source go
-/// through a [`KeyframeGate`], and the client's ends the wait. A frame delivered and encoded
-/// clears `rebuilds`. A screen the client moved is placed again on `vd`, with no rebuild; a `vd`
-/// whose own source moved ends the loop. The encoder draws the live pointer into a room screen
-/// whose gamescope paints none.
+/// that cannot be takes a new pipeline. A full encoder is polled first, and one still full gets
+/// no frame that tick; a new frame it did not get is still new at the next. The keyframe asks
+/// of the client and of the source go through a [`KeyframeGate`], and the client's ends the
+/// wait. A frame delivered and encoded clears `rebuilds`. An encoder that takes no new rate in
+/// place is opened anew at it under the same epoch, as often as the first screen's
+/// ([`rebuild_due`](crate::native::abr::rebuild_due)); one that does not open leaves the old one
+/// running at its rate. A screen the client moved is placed again on `display`, with no rebuild;
+/// a display whose own source moved ends the loop. The encoder draws the live pointer into a room
+/// screen whose gamescope paints none.
 fn stream_screen(
     base: &ScreenBase,
     run: &mut ScreenRun,
-    vd: &mut dyn crate::vdisplay::VirtualDisplay,
+    display: &mut ScreenDisplay,
     pipe: &mut Pipeline,
     epoch: u8,
     au_seq: &mut u32,
@@ -1104,13 +1154,17 @@ fn stream_screen(
         ..
     } = pipe;
     let interval = geometry.interval();
-    // Capture times of the frames handed to the encoder and not yet polled.
-    let mut inflight = std::collections::VecDeque::<u64>::new();
+    // The frames handed to the encoder and not yet polled: capture time, and whether it repeats.
+    let mut inflight = std::collections::VecDeque::<(u64, bool)>::new();
+    // A full encoder did not get the newest frame.
+    let mut unsent = false;
     let mut watchdog = EncoderWatchdog::new();
     let mut asks = SourceAsks::default();
     // The source delivered past the frame this pipeline was built on.
     let mut delivered = false;
     let mut rate = (base.live_bitrate.load(Ordering::Relaxed), enc_of(base, run));
+    // When the encoder was opened anew for `rate`, which it took no other way.
+    let mut reopened: Option<std::time::Instant> = None;
     // The pipeline opened on a keyframe.
     let mut keyframes = KeyframeGate::new(keyframe_coalesce_window(interval));
     keyframes.emitted(std::time::Instant::now());
@@ -1123,13 +1177,13 @@ fn stream_screen(
         if run.leaving(base) {
             return Ended::Stop;
         }
-        if vd.source_moved() {
+        if display.vd.source_moved() {
             return Ended::Moved;
         }
         let moved = run.moved.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(ask) = moved {
             run.ask = ask;
-            let (x, y) = place(vd, *display_gen, true);
+            let (x, y) = place(&mut *display.vd, *display_gen, true);
             if let Some(b) = run.built.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 (b.x, b.y) = (x, y);
             }
@@ -1137,9 +1191,35 @@ fn stream_screen(
         }
         let now_rate = (base.live_bitrate.load(Ordering::Relaxed), enc_of(base, run));
         let key = |r: &(u32, EncDerive)| (r.0, r.1.share_permille(), r.1.fec_target());
-        if key(&now_rate) != key(&rate) {
-            rate = now_rate;
-            enc.reconfigure_bitrate(u64::from(rate.1.enc_kbps(rate.0)) * 1000);
+        let kbps = |r: &(u32, EncDerive)| r.1.enc_kbps(r.0);
+        let (from_kbps, to_kbps) = (kbps(&rate), kbps(&now_rate));
+        let due = |at: std::time::Instant| {
+            crate::native::abr::rebuild_due(from_kbps, to_kbps, at.elapsed())
+        };
+        if key(&now_rate) != key(&rate) && reopened.is_none_or(due) {
+            (rate, reopened) = (now_rate, None);
+            let taken = enc.reconfigure_bitrate(u64::from(to_kbps) * 1000);
+            if !taken && to_kbps != from_kbps {
+                reopened = Some(std::time::Instant::now());
+                match display.encoder_at(base, &**capturer, frame, geometry, to_kbps, *au_seq) {
+                    Ok(anew) => {
+                        *enc = anew;
+                        inflight.clear();
+                        watchdog.on_au();
+                        keyframes.emitted(std::time::Instant::now());
+                        tracing::info!(
+                            screen = run.index,
+                            from_kbps,
+                            to_kbps,
+                            "screen encoder rebuilt at new bitrate"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(screen = run.index, error = %format!("{e:#}"), to_kbps,
+                            "screen encoder rebuild at new bitrate failed — keeping the current rate")
+                    }
+                }
+            }
         }
         let t_cap = std::time::Instant::now();
         let grabbed = grab_frame(&mut **capturer, &mut asks, enc.telemetry());
@@ -1177,74 +1257,95 @@ fn stream_screen(
             enc.request_keyframe();
         }
         let now = now_ns();
-        let capture_ns = if fresh && frame.pts_ns > 0 && frame.pts_ns <= now {
+        unsent |= fresh;
+        let capture_ns = if unsent && frame.pts_ns > 0 && frame.pts_ns <= now {
             frame.pts_ns
         } else {
             now
         };
         // The driver's access units are waited for after a new frame, never on a repeat.
         let au_wait = if fresh { t_cap + interval } else { t_cap };
-        let owed = crate::send_pacing::owed_aus(frame, &mut **enc, au_wait);
-        if owed.is_none() {
-            let wire_index = au_seq.wrapping_add(inflight.len() as u32);
-            if let Err(e) = enc.submit_indexed(frame, wire_index) {
-                tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen encode failed — rebuilding");
-                return Ended::Lost(e);
-            }
-        }
-        for _ in 0..owed.unwrap_or(1) {
-            inflight.push_back(capture_ns);
-        }
+        let mut owed = None;
+        let mut submitted = false;
         let mut poll_err = None;
-        while !inflight.is_empty() {
-            let au = match enc.poll() {
-                Ok(Some(au)) => au,
-                Ok(None) => break,
-                Err(e) => {
-                    poll_err = Some(e);
-                    break;
+        while !submitted && poll_err.is_none() {
+            submitted = enc.can_submit();
+            if submitted {
+                owed = crate::send_pacing::owed_aus(frame, &mut **enc, au_wait);
+                if owed.is_none() {
+                    let wire_index = au_seq.wrapping_add(inflight.len() as u32);
+                    if let Err(e) = enc.submit_indexed(frame, wire_index) {
+                        tracing::warn!(screen = run.index, error = %format!("{e:#}"), "screen encode failed — rebuilding");
+                        return Ended::Lost(e);
+                    }
                 }
-            };
-            watchdog.on_au();
-            if delivered {
-                *rebuilds = 0;
+                let repeat = !std::mem::take(&mut unsent);
+                for _ in 0..owed.unwrap_or(1) {
+                    inflight.push_back((capture_ns, repeat));
+                }
             }
-            let cap = inflight.pop_front().unwrap_or(now);
-            if au.keyframe {
-                keyframes.emitted(std::time::Instant::now());
-            }
-            let msg = FrameMsg {
-                meta: AuMeta {
-                    capture_ns: if owed.is_some() && au.pts_ns > 0 {
-                        au.pts_ns
-                    } else {
-                        cap
+            while !inflight.is_empty() {
+                let au = match enc.poll() {
+                    Ok(Some(au)) => au,
+                    Ok(None) => break,
+                    Err(e) if e.is::<crate::encode::FrameDropped>() => {
+                        inflight.pop_front();
+                        continue;
+                    }
+                    Err(e) => {
+                        poll_err = Some(e);
+                        break;
+                    }
+                };
+                watchdog.on_au();
+                // An encoder that numbers its own units leaves out a frame it dropped, and the
+                // client reads that gap as the loss it is.
+                *au_seq = enc.wire_index().unwrap_or(*au_seq);
+                if delivered {
+                    *rebuilds = 0;
+                }
+                let (cap, repeat) = inflight.pop_front().unwrap_or((now, false));
+                if au.keyframe {
+                    keyframes.emitted(std::time::Instant::now());
+                }
+                let msg = FrameMsg {
+                    meta: AuMeta {
+                        capture_ns: if owed.is_some() && au.pts_ns > 0 {
+                            au.pts_ns
+                        } else {
+                            cap
+                        },
+                        flags: super::encode::unit_flags(
+                            au.keyframe,
+                            au.recovery_point,
+                            au.recovery_close,
+                            au.recovery_anchor,
+                            au.chunk_aligned,
+                        ),
+                        epoch,
+                        stream: run.stream,
+                        frame_index: *au_seq,
+                        encode_us: 0,
+                        queue_us: 0,
+                        cap_us: 0,
+                        submit_us: 0,
+                        wait_us: 0,
+                        service_us: None,
+                        held: false,
+                        repeat,
+                        was_measured: false,
+                        driver: None,
                     },
-                    flags: if au.keyframe {
-                        (FLAG_PIC | FLAG_SOF) as u32
-                    } else {
-                        FLAG_PIC as u32
-                    },
-                    epoch,
-                    stream: run.stream,
-                    frame_index: *au_seq,
-                    encode_us: 0,
-                    queue_us: 0,
-                    cap_us: 0,
-                    submit_us: 0,
-                    wait_us: 0,
-                    service_us: None,
-                    held: false,
-                    repeat: !fresh,
-                    was_measured: false,
-                    driver: None,
-                },
-                data: au.data,
-            };
-            if !hand_to_send(base, run, msg) {
-                return Ended::Stop;
+                    data: au.data,
+                };
+                if !hand_to_send(base, run, msg) {
+                    return Ended::Stop;
+                }
+                *au_seq = au_seq.wrapping_add(1);
             }
-            *au_seq = au_seq.wrapping_add(1);
+            if !submitted && !enc.can_submit() {
+                break;
+            }
         }
         let stalled = watchdog.on_stall(inflight.len(), interval, poll_err, &mut **enc, || {
             inflight.clear();
@@ -1347,16 +1448,14 @@ mod tests {
             },
             ..Default::default()
         };
-        let hevc = crate::encode::Codec::H265;
-        assert!(screen_fits(&screen(1, 1920, 1080, 60), hevc));
-        assert!(
-            !screen_fits(&screen(0, 1920, 1080, 60), hevc),
-            "the first screen"
-        );
-        assert!(!screen_fits(&screen(1, 65_535, 65_535, 60), hevc));
-        assert!(!screen_fits(&screen(1, 1921, 1080, 60), hevc), "odd width");
-        assert!(!screen_fits(&screen(1, 1920, 0, 60), hevc));
-        assert!(!screen_fits(&screen(1, 1920, 1080, 0), hevc));
+        let encoder = crate::encode::resolve();
+        let fits = |s: &Screen| screen_fits(s, &encoder, crate::encode::Codec::H265);
+        assert!(fits(&screen(1, 1920, 1080, 60)));
+        assert!(!fits(&screen(0, 1920, 1080, 60)), "the first screen");
+        assert!(!fits(&screen(1, 65_535, 65_535, 60)));
+        assert!(!fits(&screen(1, 1921, 1080, 60)), "odd width");
+        assert!(!fits(&screen(1, 1920, 0, 60)));
+        assert!(!fits(&screen(1, 1920, 1080, 0)));
     }
 
     fn mode(width: u32, height: u32, refresh_hz: u32) -> punktfunk_core::Mode {
@@ -1636,7 +1735,8 @@ mod tests {
     fn the_room_screens_mode_is_the_ask_at_the_headsets_rate() {
         let hevc = crate::encode::Codec::H265;
         let eyes = mode(4000, 2040, 90);
-        let room = |asks: &[Screen]| room_mode(asks, eyes, hevc);
+        let encoder = crate::encode::resolve();
+        let room = |asks: &[Screen]| room_mode(asks, eyes, &encoder, hevc);
         let ask = |hz| [asked(0, eyes), asked(1, mode(2560, 1440, hz))];
         assert_eq!(room(&ask(120)), Some(mode(2560, 1440, 90)));
         assert_eq!(room(&ask(60)), Some(mode(2560, 1440, 60)));
@@ -1889,11 +1989,13 @@ mod tests {
     /// Every row, as the plan decides it for an HEVC session.
     #[test]
     fn each_list_plans_as_its_row_says() {
+        let encoder = crate::encode::resolve();
         for row in plan_rows() {
             let plan = ScreenSet::plan(
                 &row.want,
                 &row.running,
                 &row.retiring,
+                &encoder,
                 crate::encode::Codec::H265,
             );
             let expect = ScreenPlan {
@@ -1919,7 +2021,8 @@ mod tests {
             at(1, 5120, mode(3024, 1964, 60)),
             at(2, 2560, mode(3840, 2160, 60)),
         ];
-        let plan = ScreenSet::plan(&want, &[], &[], crate::encode::Codec::H265);
+        let encoder = crate::encode::resolve();
+        let plan = ScreenSet::plan(&want, &[], &[], &encoder, crate::encode::Codec::H265);
         let order: Vec<u8> = plan.start.iter().map(|s| s.index).collect();
         assert_eq!(order, [2, 1]);
     }
@@ -2282,6 +2385,9 @@ mod tests {
         asks: Arc<std::sync::Mutex<EncAsks>>,
         encodes: bool,
         owed: usize,
+        /// The index of its last unit, from an encoder that numbers its own and leaves out every
+        /// second one.
+        own: Option<u32>,
         until: F,
         wire: Arc<ScreenWire>,
         stop: Arc<AtomicBool>,
@@ -2309,6 +2415,7 @@ mod tests {
                 return Ok(None);
             }
             self.owed -= 1;
+            self.own = self.own.map(|i| i + 2);
             Ok(Some(crate::encode::EncodedFrame {
                 data: vec![0; 8],
                 pts_ns: 0,
@@ -2318,6 +2425,9 @@ mod tests {
                 recovery_close: false,
                 chunk_aligned: false,
             }))
+        }
+        fn wire_index(&self) -> Option<u32> {
+            self.own
         }
         fn flush(&mut self) -> Result<()> {
             Ok(())
@@ -2354,6 +2464,17 @@ mod tests {
                 self.stop.store(true, Ordering::SeqCst);
             }
             anyhow::bail!("the compositor is not up")
+        }
+    }
+
+    /// `run`'s display, on `vd`.
+    fn shown_on(vd: DownDisplay, base: &ScreenBase, run: &ScreenRun) -> ScreenDisplay {
+        ScreenDisplay {
+            vd: Box::new(vd),
+            plan: base.plan,
+            intent: screen_intent(&run.ask, base),
+            who: Some([4; 32]),
+            glass: Default::default(),
         }
     }
 
@@ -2406,11 +2527,14 @@ mod tests {
         encodes: bool,
         until: impl Fn(&EncAsks, &ScreenWire) -> bool + Send + 'static,
     ) -> EncAsks {
-        streamed_after(&mut 0, capturer, encodes, until)
+        streamed_after(&mut 0, None, &mut 0, capturer, encodes, until)
     }
 
-    /// [`streamed`] on the pipeline built after `rebuilds` losses.
+    /// [`streamed`] from unit `au_seq`, on the pipeline built after `rebuilds` losses. `own` is
+    /// [`LoggedEnc::own`].
     fn streamed_after(
+        au_seq: &mut u32,
+        own: Option<u32>,
         rebuilds: &mut u32,
         capturer: impl crate::capture::Capturer + 'static,
         encodes: bool,
@@ -2425,13 +2549,22 @@ mod tests {
             asks: asks.clone(),
             encodes,
             owed: 0,
+            own,
             until,
             wire,
             stop: run.stop.clone(),
         };
         let mut pipe = pipeline(capturer, enc);
-        let mut vd = DownDisplay::default();
-        stream_screen(&base, &mut run, &mut vd, &mut pipe, 0, &mut 0, rebuilds);
+        let mut display = shown_on(DownDisplay::default(), &base, &run);
+        stream_screen(
+            &base,
+            &mut run,
+            &mut display,
+            &mut pipe,
+            0,
+            au_seq,
+            rebuilds,
+        );
         std::mem::take(&mut *asks.lock().unwrap())
     }
 
@@ -2441,6 +2574,16 @@ mod tests {
             feed: Some(Default::default()),
             ..Default::default()
         }
+    }
+
+    /// A unit from an encoder that numbers its own goes out under that index, and the next
+    /// submit is numbered on from it.
+    #[test]
+    fn a_further_screen_follows_its_encoders_numbers() {
+        let mut au_seq = 0;
+        let until = |a: &EncAsks, _: &ScreenWire| a.submits.len() == 3;
+        let asks = streamed_after(&mut au_seq, Some(0), &mut 0, quick_source(), true, until);
+        assert_eq!((asks.submits, au_seq), (vec![0, 3, 5], 7));
     }
 
     /// A further screen's encoder that stops answering is rebuilt in place and asked for a
@@ -2471,6 +2614,222 @@ mod tests {
             "{most} frames owed at 250 fps, 2 s explain 500"
         );
         assert_eq!(asks.submits.last(), Some(&0), "a reset kept what it owed");
+    }
+
+    /// A full further-screen encoder is polled before it gets a frame and gets none while it
+    /// stays full. A frame it dropped is forgotten, with no reset and no keyframe. The new
+    /// frame of the full tick goes out as new, at its own capture time.
+    #[test]
+    fn a_full_further_screen_encoder_is_polled_before_it_gets_a_frame() {
+        use crate::encode_recovery::tests::{TwoSlots, FULL_THEN_DROPPED};
+        let (mut base, _frames, _told, _wire) = kwin_base();
+        let (send, sent) = std::sync::mpsc::sync_channel(64);
+        base.send = Arc::new(send);
+        let mut run = screen_run();
+        let new = crate::capture::CapturedFrame {
+            pts_ns: 7,
+            ..super::super::swap::tests::frame(super::super::swap::tests::SMALL)
+        };
+        let source = pf_capture::FakeCapturer {
+            frames: [Ok(None), Ok(None), Ok(Some(new))].into(),
+            ..quick_source()
+        };
+        let (enc, asks) = TwoSlots::new(&FULL_THEN_DROPPED, run.stop.clone());
+        let mut pipe = pipeline(source, enc);
+        let mut display = shown_on(DownDisplay::default(), &base, &run);
+        stream_screen(&base, &mut run, &mut display, &mut pipe, 0, &mut 0, &mut 0);
+        let asks = asks.lock().unwrap();
+        assert_eq!(asks.submits, [0, 1, 1, 2, 3]);
+        assert_eq!((asks.resets, asks.keyframes), (0, 0));
+        let sent: Vec<_> = (sent.try_iter())
+            .filter_map(|m| match m {
+                SendMsg::Frame(f) => {
+                    Some((f.meta.frame_index, f.meta.repeat, f.meta.capture_ns == 7))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [(0, true, false), (1, false, true)]);
+    }
+
+    /// An encoder that cuts its units to the wire's shards once it knows their size, as
+    /// PyroWave's does. Its second unit ends the loop.
+    struct Sharded {
+        shard: Option<usize>,
+        owed: usize,
+        sent: usize,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl crate::encode::Encoder for Sharded {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> Result<()> {
+            self.owed += 1;
+            Ok(())
+        }
+        fn poll(&mut self) -> Result<Option<crate::encode::EncodedFrame>> {
+            if self.owed == 0 {
+                return Ok(None);
+            }
+            self.owed -= 1;
+            self.sent += 1;
+            self.stop.store(self.sent == 2, Ordering::SeqCst);
+            Ok(Some(crate::encode::EncodedFrame {
+                data: vec![0; 8],
+                pts_ns: 0,
+                keyframe: true,
+                recovery_anchor: false,
+                recovery_point: false,
+                recovery_close: false,
+                chunk_aligned: self.shard.is_some(),
+            }))
+        }
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn set_wire_chunking(&mut self, shard_payload: usize) {
+            self.shard = Some(shard_payload);
+        }
+    }
+
+    /// A PyroWave session's further screen tells the client that its units are cut to the wire's
+    /// shards, as the first screen does. The client refuses a unit that does not say so.
+    #[test]
+    fn a_further_pyrowave_screen_marks_its_units_shard_aligned() {
+        use punktfunk_core::packet::USER_FLAG_CHUNK_ALIGNED;
+        let picture = u32::from(FLAG_PIC | FLAG_SOF);
+        for (shard, flags) in [
+            (None, picture),
+            (Some(1408), picture | USER_FLAG_CHUNK_ALIGNED),
+        ] {
+            let (mut base, _frames, _told, _wire) = kwin_base();
+            let (send, sent) = std::sync::mpsc::sync_channel(64);
+            base.send = Arc::new(send);
+            let mut run = screen_run();
+            let plan = crate::session_plan::SessionPlan {
+                codec: crate::encode::Codec::PyroWave,
+                wire_chunk: shard,
+                ..base.plan
+            };
+            let mut pipe = pipeline(quick_source(), super::super::swap::tests::NullEnc);
+            let stop = run.stop.clone();
+            let (enc, _) = crate::session_plan::open_session_encoder_with(
+                &base.terms.encoder,
+                &plan,
+                &*pipe.capturer,
+                &pipe.frame,
+                None,
+                60,
+                |_| 20_000_000,
+                8,
+                None,
+                0,
+                |_, _| {
+                    Ok(Box::new(Sharded {
+                        shard: None,
+                        owed: 0,
+                        sent: 0,
+                        stop: stop.clone(),
+                    }))
+                },
+            )
+            .expect("the encoder opens");
+            pipe.enc = enc;
+            let mut display = shown_on(DownDisplay::default(), &base, &run);
+            stream_screen(&base, &mut run, &mut display, &mut pipe, 0, &mut 0, &mut 0);
+            let sent: Vec<_> = (sent.try_iter())
+                .filter_map(|m| match m {
+                    SendMsg::Frame(f) => Some(f.meta.flags),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent, [flags; 2], "wire shards of {shard:?} bytes");
+        }
+    }
+
+    /// A further screen's encoder that takes no new rate in place is opened anew at its share of
+    /// it, under the same epoch and frame count. One that would encode another size than the
+    /// client was told is not taken: the old encoder runs on, and the next rate waits its turn.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_further_screen_reopens_an_encoder_that_refuses_a_rate() {
+        use super::super::{fake_desk, swap::tests::frame};
+        use crate::native::geometry::{Geometry, Intent};
+        use punktfunk_core::video_fit::Reframe;
+        const TICKS: usize = 12;
+        for (told, taken) in [(fake_desk::SIZE, true), ((320, 180), false)] {
+            let (mut base, _frames, _told, wire) = kwin_base();
+            let (send, sent) = std::sync::mpsc::sync_channel(64);
+            base.send = Arc::new(send);
+            let mut run = screen_run();
+            let live = base.live_bitrate.clone();
+            let enc = LoggedEnc {
+                asks: Arc::default(),
+                encodes: true,
+                owed: 0,
+                own: None,
+                // The rate moves before the second frame and the fourth.
+                until: move |a: &EncAsks, _: &ScreenWire| {
+                    match a.submits.len() {
+                        1 => live.store(30_000, Ordering::Relaxed),
+                        3 => live.store(29_000, Ordering::Relaxed),
+                        _ => {}
+                    }
+                    false
+                },
+                wire,
+                stop: run.stop.clone(),
+            };
+            // The loop ends with the last frame of its source.
+            let mut frames: std::collections::VecDeque<_> = (0..TICKS)
+                .map(|_| Ok(Some(frame(fake_desk::SIZE))))
+                .collect();
+            frames.push_back(Err(anyhow::anyhow!("the output went away")));
+            let source = pf_capture::FakeCapturer {
+                frames,
+                ..quick_source()
+            };
+            let mut pipe = pipeline(source, enc);
+            let (w, h) = fake_desk::SIZE;
+            pipe.frame = frame(fake_desk::SIZE);
+            pipe.geometry = Geometry::of(
+                Intent::of(mode(w, h, 60), None),
+                fake_desk::SIZE,
+                TICK,
+                Reframe::full(told),
+            );
+            fake_desk::captured();
+            let mut display = shown_on(DownDisplay::default(), &base, &run);
+            let log = crate::encode_recovery::tests::logged(|| {
+                stream_screen(&base, &mut run, &mut display, &mut pipe, 3, &mut 0, &mut 0);
+            });
+            let sent: Vec<_> = (sent.try_iter())
+                .filter_map(|m| match m {
+                    SendMsg::Frame(f) => Some(f),
+                    _ => None,
+                })
+                .collect();
+            let numbered: Vec<_> = (sent.iter())
+                .map(|f| (f.meta.epoch, f.meta.frame_index))
+                .collect();
+            let want: Vec<_> = (0..TICKS as u32).map(|i| (3, i)).collect();
+            assert_eq!(numbered, want, "told {told:?}: {log}");
+            // The desk's encoder writes its rate first; the refusing one writes eight zeros.
+            let rates: Vec<_> = (sent.iter())
+                .map(|f| u64::from_le_bytes(f.data[..8].try_into().unwrap()))
+                .collect();
+            let bps = u64::from(enc_of(&base, &run).enc_kbps(30_000)) * 1000;
+            let anew = rates.iter().skip(1).all(|&r| r != 0) && rates[1] == bps;
+            assert_eq!((rates[0], anew), (0, taken), "told {told:?}: {rates:?}");
+            assert_eq!(
+                log.matches("rebuilt at new bitrate").count(),
+                usize::from(taken)
+            );
+            assert_eq!(
+                log.matches("keeping the current rate").count(),
+                usize::from(!taken),
+                "{log}"
+            );
+        }
     }
 
     /// A still desktop: a source that delivers nothing, so each wait runs to its deadline.
@@ -2511,11 +2870,13 @@ mod tests {
     /// with no second ask.
     #[test]
     fn a_further_screens_keyframe_ask_is_kept_until_its_window_opens() {
-        let begun = std::time::Instant::now();
+        // The clock starts at the first submit: the setup before it can outlast the limit.
+        let begun = std::sync::OnceLock::new();
         let until = move |a: &EncAsks, wire: &ScreenWire| {
             if a.submits.len() == 1 {
                 wire.ask_keyframe(punktfunk_core::packet::screen_stream(1));
             }
+            let begun = begun.get_or_init(std::time::Instant::now);
             a.keyframes > 0 || begun.elapsed() > std::time::Duration::from_millis(500)
         };
         let asks = streamed(StillSource::default(), true, until);
@@ -2534,13 +2895,7 @@ mod tests {
             last: 5,
             stop: run.stop.clone(),
         };
-        let mut display = ScreenDisplay {
-            vd: Box::new(vd),
-            plan: base.plan,
-            intent: screen_intent(&run.ask, &base),
-            who: Some([4; 32]),
-            glass: Default::default(),
-        };
+        let mut display = shown_on(vd, &base, &run);
         let lost = pf_capture::FakeCapturer {
             frames: [Err(anyhow::anyhow!("the output went away"))].into(),
             ..Default::default()
@@ -2580,7 +2935,7 @@ mod tests {
                 frames: [Ok(first), Err(anyhow::anyhow!("the output went away"))].into(),
                 ..quick_source()
             };
-            streamed_after(&mut rebuilds, source, true, |_, _| false);
+            streamed_after(&mut 0, None, &mut rebuilds, source, true, |_, _| false);
             assert_eq!(rebuilds, left);
         }
     }

@@ -601,6 +601,8 @@ pub(crate) struct LocalSummary {
     pin_pending: bool,
     /// Native pairing knocks awaiting the operator's approval (count only).
     pending_approvals: u32,
+    /// Devices that ask to join through an invite and are not in yet (count only).
+    invite_knocks: u32,
     /// Lingering or pinned virtual displays with no live session. Active (in-use) displays are not counted.
     kept_displays: u32,
     /// The newer host version the last update check offers this install. Absent when current,
@@ -725,6 +727,16 @@ pub(crate) async fn get_host_info(
     })
     .await
     .unwrap_or_default();
+    // GameStream's mask: what every GPU a session may land on encodes, not the compile-time list.
+    // The first answer opens the driver: off the async workers. A door encodes nothing, so it
+    // names no codec and asks no GPU.
+    let caps = if pf_paths::seat::role().is_door() {
+        0
+    } else {
+        tokio::task::spawn_blocking(crate::encode::offer_caps)
+            .await
+            .unwrap_or_default()
+    };
     let gs = st.gamestream_enabled || owner_gamestream(&st, lane).await;
     Json(HostInfo {
         hostname: h.hostname.clone(),
@@ -736,14 +748,7 @@ pub(crate) async fn get_host_info(
         gfe_version: GFE_VERSION.into(),
         os: h.os_chain.clone(),
         os_name: h.os_name.clone(),
-        // GameStream's mask (`offer_caps`): what every GPU a session may land on encodes, not the
-        // compile-time list. A door encodes nothing, so it names none and never probes the GPU.
         codecs: {
-            let caps = if pf_paths::seat::role().is_door() {
-                0
-            } else {
-                crate::encode::offer_caps()
-            };
             use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
             [
                 (CODEC_H264, ApiCodec::H264),
@@ -1187,6 +1192,7 @@ pub(crate) async fn get_local_summary(State(st): State<Arc<MgmtState>>) -> Json<
         native_paired_clients,
         pin_pending: gs_pin_pending(&st),
         pending_approvals,
+        invite_knocks: st.app.invites.get().map_or(0, |i| i.asking_count()),
         kept_displays: crate::vdisplay::registry::snapshot()
             .displays
             .iter()

@@ -551,14 +551,13 @@ impl Service {
             match sent {
                 Ok(_) => {
                     tracing::info!("console: {host_name} accepted {action_id}");
-                    console.set_notice(pf_l10n::client::hostcard_action_sent_body(
-                        &host_name, &label,
-                    ));
+                    let said = pf_l10n::client::hostcard_action_sent_body(&host_name, &label);
+                    console.set_answer(said, true);
                 }
                 Err(e) => {
                     let why = phrase(&sentence(&e));
                     tracing::warn!("console: {host_name} refused {action_id}: {why}");
-                    console.set_notice(pf_l10n::client::hostcard_action_failed(&label, why));
+                    console.set_answer(pf_l10n::client::hostcard_action_failed(&label, why), false);
                 }
             }
         });

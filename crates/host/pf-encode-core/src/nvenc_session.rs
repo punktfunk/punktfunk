@@ -16,20 +16,21 @@ use super::nvenc_core::{
     force_frame_mode, open_split_mode, plan_range_recovery, preset_guid, resolve_slices,
     resolve_split_subframe, resolve_subframe, sample_complete, seed_config, seed_pic_params,
     seed_preset_config, session_wave_cycle, slice_offsets_len, slice_ready, store_ceiling,
-    store_split_verdict, subframe_env_forced, unsent_tail, ArbAction, BitstreamLock, CeilingKey,
-    EncodeApi, LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter, SplitKey,
+    store_split_verdict, subframe_env_forced, try_encode_cap, unsent_tail, ArbAction,
+    BitstreamLock, CeilingKey, EncodeApi, LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter,
+    SplitKey, HW_ENCODE_DONE,
 };
 use super::nvenc_status;
 use super::parameter_sets::slice_count;
-use super::{max_forced_split_mode, resolve_split_mode, AuChunk, Codec, EncodedFrame};
+use super::{resolve_split_mode, widest_split, AuChunk, Codec, EncodedFrame};
 use crate::rfi::{
     plan_frame, FramePlan, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, Wave, WaveMark,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use nvidia_video_codec_sdk::sys::nvEncodeAPI as nv;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Bitstream pool per session. Stays above [`async_inflight_cap`] so a bitstream is never
@@ -37,6 +38,11 @@ use std::time::{Duration, Instant};
 pub const POOL: usize = 8;
 
 const DISABLE: u32 = nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_DISABLE_MODE as u32;
+
+/// `NV_ENC_ERR_ENCODER_BUSY` asks for the same picture again after a few milliseconds. Three
+/// waits of 2 ms stay under half a frame at 60 fps.
+const BUSY_RETRIES: u32 = 3;
+const BUSY_WAIT: Duration = Duration::from_millis(2);
 
 /// `PUNKTFUNK_NVENC_ASYNC=1`: two-thread retrieve from session open.
 pub fn async_retrieve_requested() -> bool {
@@ -186,27 +192,24 @@ struct AsyncRetrieve {
 }
 
 impl AsyncRetrieve {
-    /// Close the job channel so the thread finishes queued jobs against the live session, join
-    /// it, and drop completions nobody absorbed. With a `limit`, first wait that long for the
-    /// thread to leave its loop: it owns the done sender, so `Disconnected` is that moment.
-    /// `false` = still inside the driver; dropping the handle detaches the thread.
-    fn stop(mut self, limit: Option<Duration>) -> bool {
+    /// Close the job channel so the thread finishes queued jobs against the live session, drop
+    /// completions nobody absorbed, and join it once it left its loop: it owns the done sender,
+    /// so `Disconnected` is that moment. `false` = still inside the driver after `limit`;
+    /// dropping the handle detaches the thread.
+    fn stop(mut self, limit: Duration) -> bool {
         drop(self.work_tx.take());
-        if let Some(limit) = limit {
-            let deadline = Instant::now() + limit;
-            loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                match self.done_rx.recv_timeout(left) {
-                    Ok(_) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => return false,
-                }
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.done_rx.recv_timeout(left) {
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => return false,
             }
         }
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
-        while self.done_rx.try_recv().is_ok() {}
         true
     }
 }
@@ -255,10 +258,30 @@ impl ChunkState {
     }
 }
 
-/// Caps the backends act on beyond what [`NvSession::query_caps`] stores.
+/// What the driver reports for one codec on one GPU.
+#[derive(Clone, Copy, Debug)]
 pub struct NvCaps {
+    pub max_width: i32,
+    pub max_height: i32,
     pub ten_bit: bool,
+    pub yuv444: bool,
+    pub rfi: bool,
+    pub custom_vbv: bool,
     pub async_encode: bool,
+    pub subframe: bool,
+    pub dynamic_slice: bool,
+    /// Probed, never inferred from a rejection: the driver accepts a split wider than the
+    /// hardware and silently encodes narrower (`max_forced_split_mode`).
+    pub engines: u32,
+    pub max_ltr: u32,
+    pub intra_refresh: bool,
+}
+
+/// Capabilities by GPU and codec, for the process. The driver is part of the GPU's identity: one
+/// installed later brings its adapter back under a new LUID.
+fn known_caps() -> &'static Mutex<HashMap<(u64, Codec), NvCaps>> {
+    static CAPS: OnceLock<Mutex<HashMap<(u64, Codec), NvCaps>>> = OnceLock::new();
+    CAPS.get_or_init(Default::default)
 }
 
 /// One filled input for [`NvSession::encode`].
@@ -291,13 +314,13 @@ pub struct Opened<H> {
 
 /// NVENC rejects `initialize_encoder` above the codec level's bitrate. Open at `requested` (or
 /// the `cached` ceiling below it), then isolate a split rejection by retrying split-disabled,
-/// then bisect `[FLOOR, target]` to within 20 Mbps, then try the floor without split.
+/// then bisect `[FLOOR, target]` to within 20 Mbps. A driver that refuses the split even at the
+/// floor refuses it at every rate, so the search runs again without it.
 ///
-/// Only a param/caps rejection means "above the ceiling"; any other error ends the search, so
-/// a transient failure never caches a bogus ceiling. The search holds the best session while it
-/// opens the next, so the session cap can end it: that returns the session in hand, with no
-/// ceiling, and the error only when nothing is held. A floor that opened only after dropping
-/// split proves nothing about the bitrate, so it caches none.
+/// Only a param/caps rejection means "no split" or "above the ceiling"; any other error ends the
+/// search, so a transient failure never drops the split or caches a bogus ceiling. The search
+/// holds the best session while it opens the next, so the session cap can end it: that returns
+/// the session in hand, with no ceiling, and the error only when nothing is held.
 pub fn open_at_ceiling<H>(
     requested: u64,
     split_mode: u32,
@@ -326,11 +349,11 @@ pub fn open_at_ceiling<H>(
     // AV1 can reject AUTO split as INVALID_PARAM, which reads like a bitrate cap and would
     // fail even at the floor.
     let mut used_split = split_mode;
-    if probe.is_err() && split_mode != DISABLE {
-        if let Ok(h) = open(target, DISABLE) {
+    if split_mode != DISABLE && matches!(&probe, Err(e) if nvenc_status::is_param_rejection(e)) {
+        probe = open(target, DISABLE);
+        if probe.is_ok() {
             tracing::warn!("NVENC: split-encode rejected by codec/config — disabled");
             used_split = DISABLE;
-            probe = Ok(h);
         }
     }
     match probe {
@@ -345,47 +368,48 @@ pub fn open_at_ceiling<H>(
         Err(e) if !nvenc_status::is_param_rejection(&e) => return Err(e),
         Err(_) => {}
     }
-    // `lo` is the highest known-good rate (the floor assumed), `hi` the lowest rejected.
-    let (mut lo, mut hi) = (FLOOR_BPS, target);
-    let mut best: Option<(H, u64)> = None;
-    let mut proven = true;
-    while hi > lo + CLAMP_TOL_BPS {
-        let mid = lo + (hi - lo) / 2;
-        match open(mid, used_split) {
-            Ok(h) => {
-                if let Some((old, _)) = best.replace((h, mid)) {
-                    destroy(old);
+    // The best session at `split`, its rate, and whether that rate is a proven ceiling.
+    let mut search = |split: u32| -> Result<(H, u64, bool)> {
+        // `lo` is the highest known-good rate (the floor assumed), `hi` the lowest rejected.
+        let (mut lo, mut hi) = (FLOOR_BPS, target);
+        let mut best: Option<(H, u64)> = None;
+        while hi > lo + CLAMP_TOL_BPS {
+            let mid = lo + (hi - lo) / 2;
+            match open(mid, split) {
+                Ok(h) => {
+                    if let Some((old, _)) = best.replace((h, mid)) {
+                        destroy(old);
+                    }
+                    lo = mid;
                 }
-                lo = mid;
-            }
-            Err(e) if nvenc_status::is_param_rejection(&e) => hi = mid,
-            Err(e) => {
-                let Some((_, kept_bps)) = &best else {
-                    return Err(e);
-                };
-                tracing::warn!(
-                    error = %format!("{e:#}"),
-                    kept_mbps = kept_bps / 1_000_000,
-                    "NVENC bitrate search ended early — keeping the open session"
-                );
-                proven = false;
-                break;
+                Err(e) if nvenc_status::is_param_rejection(&e) => hi = mid,
+                Err(e) => {
+                    let Some((h, kept_bps)) = best else {
+                        return Err(e);
+                    };
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        kept_mbps = kept_bps / 1_000_000,
+                        "NVENC bitrate search ended early — keeping the open session"
+                    );
+                    return Ok((h, kept_bps, false));
+                }
             }
         }
-    }
-    let (handle, bps) = match best {
-        Some(b) => b,
-        None => match open(FLOOR_BPS, used_split) {
-            Ok(h) => (h, FLOOR_BPS),
-            Err(_) => {
-                let h = open(FLOOR_BPS, DISABLE)
-                    .context("NVENC initialize_encoder rejected even at the floor bitrate")?;
-                used_split = DISABLE;
-                proven = false;
-                (h, FLOOR_BPS)
-            }
-        },
+        if let Some((h, bps)) = best {
+            return Ok((h, bps, true));
+        }
+        let h = open(FLOOR_BPS, split)
+            .context("NVENC initialize_encoder rejected even at the floor bitrate")?;
+        Ok((h, FLOOR_BPS, true))
     };
+    let mut found = search(used_split);
+    if used_split != DISABLE && matches!(&found, Err(e) if nvenc_status::is_param_rejection(e)) {
+        tracing::warn!("NVENC: split-encode rejected at every bitrate — disabled");
+        used_split = DISABLE;
+        found = search(DISABLE);
+    }
+    let (handle, bps, proven) = found?;
     tracing::warn!(
         requested_mbps = requested / 1_000_000,
         clamped_mbps = bps / 1_000_000,
@@ -431,8 +455,14 @@ pub struct Live {
     /// on the frame after it (`wave_queued`).
     pub wave_spoiled: bool,
     pub wave_queued: bool,
-    /// Last invalidated ref range. Dedupes the client's resends of one loss.
+    /// The range the last anchor answered. Dedupes the client's resends of one loss.
     pub last_rfi_range: Option<(i64, i64)>,
+    /// Nothing before this wire index is a short-term anchor. An IDR sets it, having flushed the
+    /// DPB, and so does an anchor on a kept long-term picture: the driver still counts the
+    /// damaged pictures before that one as valid.
+    anchor_floor: i64,
+    /// Wire index of the last IDR. It healed every loss before it.
+    last_idr: i64,
     /// `distrust_references` latched, at this wire index: a resident reference may predict
     /// from a hole the client decoded against. No picture anchors a loss until an IDR
     /// flushes the DPB or the client confirms a frame from that index on.
@@ -473,6 +503,8 @@ impl Default for Live {
             wave_spoiled: false,
             wave_queued: false,
             last_rfi_range: None,
+            anchor_floor: 0,
+            last_idr: 0,
             distrusted: None,
             ltr_slots: Vec::new(),
             ltr_next: 0,
@@ -499,6 +531,9 @@ pub struct NvSession {
     /// [`session_wave_cycle`] as the session opened. The recovery policy reads it every frame,
     /// and the open and every reconfigure present the same `intraRefreshCnt`.
     cycle: u32,
+    /// `NV_ENC_CAPS_SUPPORT_INTRA_REFRESH`; assumed until `query_caps`. Without it the open
+    /// refuses the intra refresh config as a bad parameter at every bitrate.
+    intra_refresh: bool,
     /// Post-clamp target: the open ladder and reconfigure both write what the session runs at.
     pub bitrate_bps: u64,
     pub buffer_fmt: nv::NV_ENC_BUFFER_FORMAT,
@@ -600,6 +635,7 @@ impl NvSession {
             height,
             fps,
             cycle: session_wave_cycle(codec, height, fps),
+            intra_refresh: true,
             bitrate_bps,
             buffer_fmt: nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12,
             bit_depth: 8,
@@ -670,9 +706,13 @@ impl NvSession {
     }
 
     /// Frames a forced intra refresh wave takes on this session ([`session_wave_cycle`]),
-    /// latched when it opens.
+    /// latched when it opens. 0 on a GPU without intra refresh.
     pub fn wave_cycle(&self) -> u32 {
-        self.cycle
+        if self.intra_refresh {
+            self.cycle
+        } else {
+            0
+        }
     }
 
     /// How this session recovers. The driver owns the sweep: it ignores a re-force mid-sweep,
@@ -737,37 +777,73 @@ impl NvSession {
         unsafe { encode_cap(self.api, enc, self.codec_guid, which) }
     }
 
-    /// Probe caps on a throwaway session before the open ladder: an over-range mode fails
-    /// here with a reason, not later as an opaque `InvalidParam` the ladder reads as "bitrate
-    /// too high". Stores the caps every backend uses; returns the rest.
+    /// Every cap in [`NvCaps`] from a throwaway session on `target`, and whether the driver
+    /// answered them all. A cap it did not answer reads as unsupported.
+    ///
+    /// # Safety
+    /// `target.device` is a live device of `target.device_type` for the call.
+    unsafe fn probe_caps(&self, target: OpenTarget) -> Result<(NvCaps, bool)> {
+        // SAFETY: per the contract.
+        let enc = unsafe { open_session(self.api, target) }
+            .map_err(|e| nvenc_status::call_err("open_encode_session_ex (caps probe)", e))?;
+        let mut complete = true;
+        let mut cap = |which| {
+            // SAFETY: `enc` is the live probe session opened above, destroyed right after.
+            match unsafe { try_encode_cap(self.api, enc, self.codec_guid, which) } {
+                Ok(v) => v,
+                Err(_) => {
+                    complete = false;
+                    0
+                }
+            }
+        };
+        use nv::NV_ENC_CAPS as C;
+        let caps = NvCaps {
+            max_width: cap(C::NV_ENC_CAPS_WIDTH_MAX),
+            max_height: cap(C::NV_ENC_CAPS_HEIGHT_MAX),
+            ten_bit: cap(C::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0,
+            yuv444: cap(C::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) != 0,
+            rfi: cap(C::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) != 0,
+            custom_vbv: cap(C::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE) != 0,
+            async_encode: cap(C::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT) != 0,
+            subframe: cap(C::NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK) != 0,
+            dynamic_slice: cap(C::NV_ENC_CAPS_SUPPORT_DYNAMIC_SLICE_MODE) != 0,
+            engines: cap(C::NV_ENC_CAPS_NUM_ENCODER_ENGINES).max(0) as u32,
+            max_ltr: cap(C::NV_ENC_CAPS_NUM_MAX_LTR_FRAMES).max(0) as u32,
+            intra_refresh: cap(C::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH) != 0,
+        };
+        // SAFETY: the probe session opened above; this is its only destroy.
+        let _ = unsafe { (self.api.destroy_encoder)(enc) };
+        Ok((caps, complete))
+    }
+
+    /// The caps for the open ladder: an over-range mode fails here with a reason, not later as an
+    /// opaque `InvalidParam` the ladder reads as "bitrate too high". Stores the caps every backend
+    /// uses; returns them all. A D3D11 session on a known GPU reuses the first complete answer,
+    /// so its open makes one driver session. The CUDA backend asks every time: a probe that
+    /// fails there is how it finds a broken context.
     ///
     /// # Safety
     /// `target.device` is a live device of `target.device_type` for the call.
     pub unsafe fn query_caps(&mut self, target: OpenTarget) -> Result<NvCaps> {
-        // SAFETY: per the contract.
-        let enc = unsafe { open_session(self.api, target) }
-            .map_err(|e| nvenc_status::call_err("open_encode_session_ex (caps probe)", e))?;
-        let cap = |which| {
-            // SAFETY: `enc` is the live probe session opened above, destroyed right after.
-            unsafe { self.get_cap(enc, which) }
+        let directx = nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_DIRECTX;
+        let key = (self.gpu, self.codec);
+        // `0` is an unresolved adapter, not an identity.
+        let keep = target.device_type == directx && self.gpu != 0;
+        let lock = || known_caps().lock().unwrap_or_else(|e| e.into_inner());
+        let known = lock().get(&key).copied().filter(|_| keep);
+        let caps = match known {
+            Some(caps) => caps,
+            None => {
+                // SAFETY: per the contract.
+                let (caps, complete) = unsafe { self.probe_caps(target) }?;
+                if keep && complete {
+                    lock().insert(key, caps);
+                }
+                caps
+            }
         };
-        use nv::NV_ENC_CAPS as C;
-        let wmax = cap(C::NV_ENC_CAPS_WIDTH_MAX);
-        let hmax = cap(C::NV_ENC_CAPS_HEIGHT_MAX);
-        let ten_bit = cap(C::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0;
-        let yuv444 = cap(C::NV_ENC_CAPS_SUPPORT_YUV444_ENCODE);
-        let rfi = cap(C::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION);
-        let custom_vbv = cap(C::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE);
-        let async_encode = cap(C::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT) != 0;
-        let subframe = cap(C::NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK);
-        let dyn_slice = cap(C::NV_ENC_CAPS_SUPPORT_DYNAMIC_SLICE_MODE);
-        // Probe the split ceiling, don't infer it from rejection: the driver accepts a split
-        // wider than the hardware and silently encodes narrower (`max_forced_split_mode`).
-        let engines = cap(C::NV_ENC_CAPS_NUM_ENCODER_ENGINES);
-        let max_ltr = cap(C::NV_ENC_CAPS_NUM_MAX_LTR_FRAMES);
-        // SAFETY: the probe session opened above; this is its only destroy.
-        let _ = unsafe { (self.api.destroy_encoder)(enc) };
-
+        let (wmax, hmax) = (caps.max_width, caps.max_height);
         if wmax > 0 && hmax > 0 && (self.width as i32 > wmax || self.height as i32 > hmax) {
             bail!(
                 "this GPU's NVENC max encode size for {:?} is {wmax}x{hmax}; client requested \
@@ -777,18 +853,19 @@ impl NvSession {
                 self.height
             );
         }
-        self.yuv444_supported = yuv444 != 0;
+        self.yuv444_supported = caps.yuv444;
         if self.chroma_444 && !self.yuv444_supported {
             tracing::warn!("NVENC: this GPU can't 4:4:4 encode — falling back to 4:2:0");
             self.chroma_444 = false;
         }
-        self.rfi_supported = rfi != 0;
-        self.custom_vbv = custom_vbv != 0;
-        self.subframe_cap = subframe != 0;
-        self.encoder_engines = engines.max(0) as u32;
+        self.rfi_supported = caps.rfi;
+        self.custom_vbv = caps.custom_vbv;
+        self.subframe_cap = caps.subframe;
+        self.encoder_engines = caps.engines;
+        self.intra_refresh = caps.intra_refresh;
         let ltr_codec = matches!(self.codec, Codec::H264 | Codec::H265);
         self.ltr_frames = if self.rfi_supported && ltr_codec {
-            (max_ltr.max(0) as u32).min(super::nvenc_core::LTR_FRAMES)
+            caps.max_ltr.min(super::nvenc_core::LTR_FRAMES)
         } else {
             0
         };
@@ -797,26 +874,34 @@ impl NvSession {
             ltr_frames = self.ltr_frames,
             custom_vbv = self.custom_vbv,
             yuv444 = self.yuv444_supported,
-            async_encode,
+            async_encode = caps.async_encode,
             subframe_readback = self.subframe_cap,
-            dynamic_slice = dyn_slice != 0,
+            dynamic_slice = caps.dynamic_slice,
             engines = self.encoder_engines,
             client_slices = self.client_slices,
             max = %format!("{wmax}x{hmax}"),
-            ten_bit,
-            "NVENC capabilities probed"
+            ten_bit = caps.ten_bit,
+            probed = known.is_none(),
+            "NVENC capabilities"
         );
-        Ok(NvCaps {
-            ten_bit,
-            async_encode,
-        })
+        Ok(caps)
+    }
+
+    /// Refuse a 10-bit stream this GPU can't encode. An 8-bit stream in its place would mislabel the
+    /// input's colours, and nothing would tell the host.
+    pub fn check_depth(&self, caps: &NvCaps) -> Result<()> {
+        if self.bit_depth >= 10 && !caps.ten_bit {
+            bail!("this GPU's NVENC has no 10-bit {:?} encode", self.codec);
+        }
+        Ok(())
     }
 
     /// Split mode, slice count and sub-frame for the next open, from the probed caps.
     /// The slice count is the client's, unless `PUNKTFUNK_NVENC_SLICES` overrides it.
     /// A measured split verdict beats the static rule ([`open_split_mode`]), except on a
     /// single-slice client: a verdict cached for a sliced session must not turn split on.
-    /// `subframe_broken` beats the operator's force.
+    /// A session with completion events (`session_async`, set before this) has no sub-frame
+    /// readback; that and `subframe_broken` beat the operator's force.
     pub fn resolve_shape(&mut self) -> u32 {
         let pixel_rate = self.width as u64 * self.height as u64 * self.fps.max(1) as u64;
         let static_mode = resolve_split_mode(
@@ -832,8 +917,19 @@ impl NvSession {
             open_split_mode(static_mode, &self.split_key())
         };
         self.slices = resolve_slices(self.codec, self.client_slices);
-        let subframe = resolve_subframe(self.slices, self.subframe_cap) && !self.subframe_broken;
+        let subframe = resolve_subframe(self.slices, self.subframe_cap)
+            && !self.subframe_broken
+            && !self.session_async;
         self.subframe_forced = subframe_env_forced();
+        if self.subframe_forced && !subframe {
+            tracing::warn!(
+                slices = self.slices,
+                completion_events = self.session_async,
+                broken_readback = self.subframe_broken,
+                "PUNKTFUNK_NVENC_SUBFRAME=1 has no effect: sub-frame readback needs two slices, no \
+                 completion events and a driver whose early slices are right"
+            );
+        }
         // Before the ladder, the ceiling key and the chunked-poll latch: a drop inside
         // `build_init_params` would leave `poll_chunk` busy-polling.
         let (split_mode, subframe) =
@@ -909,7 +1005,8 @@ impl NvSession {
         }
     }
 
-    /// Identity in the split-verdict cache: the ceiling key minus the split being decided.
+    /// Identity in the split-verdict cache: the ceiling key minus the split being decided, plus
+    /// the widest split this client takes.
     pub fn split_key(&self) -> SplitKey {
         SplitKey {
             gpu: self.gpu,
@@ -919,6 +1016,7 @@ impl NvSession {
             fps: self.fps,
             bit_depth: self.bit_depth,
             chroma_444: self.chroma_444,
+            widest: widest_split(self.codec, self.encoder_engines, self.client_slices),
         }
     }
 
@@ -945,7 +1043,6 @@ impl NvSession {
                 return Err(e);
             }
         };
-        // `build_init_params` refuses sub-frame on an async session.
         let mut init = build_init_params(
             self.codec_guid,
             preset_guid(self.preset),
@@ -959,7 +1056,17 @@ impl NvSession {
         );
         // SAFETY: `enc` is live; `init` and the `cfg` it points at outlive the sync call.
         match unsafe { (self.api.initialize_encoder)(enc, &mut init) }.nv_ok() {
-            Ok(()) => Ok(enc),
+            Ok(()) => {
+                // The preset picks both. A first pass costs encode time on every frame, and
+                // look-ahead holds frames back.
+                tracing::info!(
+                    two_pass = ?cfg.rcParams.multiPass,
+                    look_ahead = cfg.rcParams.enableLookahead() != 0,
+                    mbps = bitrate / 1_000_000,
+                    "NVENC rate control"
+                );
+                Ok(enc)
+            }
             Err(e) => {
                 // SAFETY: the session opened above; nothing else holds it.
                 let _ = unsafe { (self.api.destroy_encoder)(enc) };
@@ -1093,9 +1200,9 @@ impl NvSession {
         } else {
             0
         };
-        // Challenge with the widest forced split unless already there (then DISABLE). Do not
-        // challenge AUTO with DISABLE: that parks the session on the slow arm.
-        let widest = max_forced_split_mode(self.encoder_engines);
+        // Challenge with the widest split the client takes unless already there (then DISABLE).
+        // Do not challenge AUTO with DISABLE: that parks the session on the slow arm.
+        let widest = widest_split(self.codec, self.encoder_engines, self.client_slices);
         let challenger = if self.split_mode == widest {
             DISABLE
         } else {
@@ -1199,9 +1306,10 @@ impl NvSession {
     }
 
     /// Map `input.reg`, author this frame's pic params (forced IDR, recovery anchor, wave
-    /// start, HDR SEI on every IDR) and submit it into bitstream [`Self::slot`]. The frame's
-    /// plan is spent only once the picture is queued ([`Self::spend`]): a failed encode
-    /// leaves the session as it was, and the retry is the same frame.
+    /// start, HDR SEI on every IDR) and submit it into bitstream [`Self::slot`]. A busy engine
+    /// gets the picture again, [`BUSY_RETRIES`] times. The frame's plan is spent only once the
+    /// picture is queued ([`Self::spend`]): a failed encode leaves the session as it was, and
+    /// the retry is the same frame.
     ///
     /// # Safety
     /// The session is open, `input.reg` is registered on it, and its surface holds this frame
@@ -1295,8 +1403,8 @@ impl NvSession {
             }
         }
 
-        // The wave's start frame: the driver sweeps the picture over `cycle` frames from here,
-        // one union arm per codec. Zero on every other frame. Union-arm writes are safe.
+        // The wave's start frame: the driver sweeps the picture over `cycle` frames from here.
+        // Zero on every other frame. AV1 never waves. Union-arm writes are safe.
         let force_cnt = wave.filter(|w| w.index == 0).map_or(0, |w| w.cycle);
         match self.codec {
             Codec::H265 => {
@@ -1309,11 +1417,7 @@ impl NvSession {
                     .h264PicParams
                     .forceIntraRefreshWithFrameCnt = force_cnt;
             }
-            Codec::Av1 => {
-                pic.codecPicParams
-                    .av1PicParams
-                    .forceIntraRefreshWithFrameCnt = force_cnt;
-            }
+            Codec::Av1 => {}
             Codec::PyroWave => unreachable!("PyroWave never opens the direct-NVENC backend"),
         }
         if let Some((mark, force)) = ltr {
@@ -1354,9 +1458,21 @@ impl NvSession {
             }
         }
         let tp = Instant::now();
-        // SAFETY: the session is open; `pic` names the mapping above and a pool bitstream, and
-        // the SEI scratch it points at lives until this sync call returns.
-        if let Err(e) = unsafe { (self.api.encode_picture)(self.encoder, &mut pic) }.nv_ok() {
+        let mut busy = 0;
+        let status = loop {
+            // SAFETY: the session is open; `pic` names the mapping above and a pool bitstream,
+            // and the SEI scratch it points at lives until this sync call returns.
+            let status = unsafe { (self.api.encode_picture)(self.encoder, &mut pic) };
+            if status != nv::NVENCSTATUS::NV_ENC_ERR_ENCODER_BUSY || busy == BUSY_RETRIES {
+                break status;
+            }
+            busy += 1;
+            std::thread::sleep(BUSY_WAIT);
+        };
+        if busy > 0 {
+            tracing::debug!(busy, ?status, "NVENC engine busy at submit");
+        }
+        if let Err(e) = status.nv_ok() {
             // Nothing owns the mapping yet; left mapped, the slot's next map fails too.
             // SAFETY: the mapping made above on this session, unmapped once.
             let _ = unsafe { (self.api.unmap_input_resource)(self.encoder, mp.mappedResource) };
@@ -1394,11 +1510,15 @@ impl NvSession {
         })
     }
 
-    /// Frame `ts` is queued: spend what its plan took. A forced IDR flushes the DPB, so every
-    /// later reference is clean again and nothing before it stays in a wave's span.
+    /// Frame `ts` is queued: spend what its plan took. An IDR flushes the DPB, so no later
+    /// anchor lies before it. A forced one also ends the distrust, and nothing before it stays
+    /// in a wave's span.
     fn spend(&mut self, ts: i64, idr: bool, plan: FramePlan, ltr: Option<LtrStep>) {
         self.frame_idx = ts + 1;
         self.pending_anchor = false;
+        if idr {
+            (self.last_idr, self.anchor_floor) = (ts, ts);
+        }
         if std::mem::take(&mut self.force_kf) {
             self.distrusted = None;
             self.wave_span = self.wave_span.map(|(s, close)| (s, close.min(ts)));
@@ -1482,14 +1602,18 @@ impl NvSession {
         }
     }
 
-    /// Empty every long-term slot a loss from `first` reached. Outside confirmed references
-    /// each later picture chains from the lost one; under them the floor's own acks decide.
+    /// Empty every long-term slot a loss from `first` reached: each later picture chains from
+    /// the lost one.
     fn taint_ltr_from(&mut self, first: i64) {
+        self.keep_ltr(|w| w < first);
+    }
+
+    /// Empty every long-term slot whose picture fails `clean`. Under confirmed references the
+    /// slots stay: there the floor's own acks decide.
+    fn keep_ltr(&mut self, clean: impl Fn(i64) -> bool) {
         if self.reference_floor.is_none() {
             for w in &mut self.live.ltr_slots {
-                if w.is_some_and(|w| w >= first) {
-                    *w = None;
-                }
+                *w = w.filter(|&w| clean(w));
             }
         }
     }
@@ -1497,7 +1621,8 @@ impl NvSession {
     /// A loss the short-term window no longer reaches: the newest long-term picture before it
     /// becomes the next frame's only reference, which the client holds however late the report
     /// came. Under confirmed references only a confirmed one qualifies. `None` when none
-    /// predates the loss, or `first` is not yet coded.
+    /// predates the loss, or `first` is not yet coded. The driver is not told about the damaged
+    /// pictures, so the range and [`Live::anchor_floor`] keep the planner off them.
     fn force_kept(&mut self, first: i64) -> Option<bool> {
         if first < 0 || first >= self.frame_idx {
             return None;
@@ -1512,6 +1637,8 @@ impl NvSession {
             .max_by_key(|&(_, w)| w)?;
         self.live.ltr_force = Some(slot);
         self.pending_anchor = true;
+        self.last_rfi_range = Some((first, self.frame_idx - 1));
+        self.anchor_floor = self.frame_idx;
         tracing::debug!(
             first,
             slot,
@@ -1821,26 +1948,37 @@ impl NvSession {
     }
 
     /// The loop withdrew its trust in every resident reference
-    /// ([`crate::codec::Encoder::distrust_references`]).
+    /// ([`crate::codec::Encoder::distrust_references`]). An anchor not yet coded names one of
+    /// them, so it is dropped. A long-term picture the client did not confirm may hold the
+    /// damage, so its slot goes: the latch ends before the picture does.
     pub fn distrust(&mut self) {
         self.distrusted = Some(self.frame_idx);
+        self.pending_anchor = false;
+        self.live.ltr_force = None;
+        let confirmed = self.confirmed;
+        self.keep_ltr(|w| confirmed.is_some_and(|c| c.contains(w)));
     }
 
     /// Range RFI ([`plan_range_recovery`]) with the wave as the no-anchor answer: distrusted
-    /// references anchor nothing, and a wave needs no anchor. `false` = the caller forces an
-    /// IDR: no session, no GPU support, or no wave either.
+    /// references anchor nothing, and a wave needs no anchor. A range that ends before the last
+    /// IDR is healed, so it changes nothing. One that holds the IDR has no anchor: that IDR
+    /// flushed every older picture. `false` = the caller forces an IDR: a nonsense range, no
+    /// session, no GPU support, or no wave either.
     pub fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
-        if self.encoder.is_null() || !self.rfi_supported {
+        if self.encoder.is_null() || !self.rfi_supported || first < 0 || first > last {
             return false;
         }
+        if last < self.last_idr {
+            return true;
+        }
         self.taint_ltr_from(first);
-        // A frame coded since the distrust decoded clean at the client: its chain is whole.
-        if self
-            .distrusted
-            .zip(self.confirmed)
-            .is_some_and(|(at, c)| c.last >= at)
-        {
-            self.distrusted = None;
+        // A frame coded since the distrust decoded clean at the client: its chain is whole. A
+        // long-term picture marked between the two is not on that evidence.
+        if let Some((at, c)) = self.distrusted.zip(self.confirmed) {
+            if c.last >= at {
+                self.distrusted = None;
+                self.keep_ltr(|w| w < at || w > c.last || c.contains(w));
+            }
         }
         // A sweep in flight answers every ask until it closes. The driver neither honours an
         // invalidation mid-sweep nor keeps sweeping after one, and an anchor tagged there
@@ -1849,11 +1987,16 @@ impl NvSession {
             return self.start_wave(first, last);
         }
         let short_term = super::nvenc_core::RFI_DPB.saturating_sub(self.ltr_held.count_ones());
+        let since_floor = (self.frame_idx - self.anchor_floor).max(0);
+        let short_term = i64::from(short_term).min(since_floor) as u32;
         match plan_range_recovery(first, last, self.frame_idx, self.last_rfi_range, short_term) {
-            // Already invalidated. Re-arm the anchor: the previous recovery AU may itself have
-            // been lost, and the next frame is equally clean.
+            // Answered. An anchor still armed is that answer. Past it, the next frame is clean
+            // only on a kept picture; with none it goes untagged, and an anchor the client lost
+            // comes back as its own ask.
             RangePlan::Covered => {
-                self.pending_anchor = true;
+                if !self.pending_anchor {
+                    self.force_kept(first);
+                }
                 true
             }
             RangePlan::Decline => self
@@ -1889,9 +2032,9 @@ impl NvSession {
         }
     }
 
-    /// Retarget the live session in place: no reset, no IDR, same init params but the rate.
-    /// Clamps to the cached codec-level ceiling first, so an overshoot does not bounce into a
-    /// rebuild. `false` = the caller rebuilds, which owns the clamp search.
+    /// Retarget the live session in place, within the known codec-level ceiling. A raise the driver
+    /// refuses ends at the highest rate it takes ([`Self::settle_below`]); `bitrate_bps` is what
+    /// runs. `false` = any other failure: the rate is unchanged and the caller may rebuild.
     pub fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
         if !self.inited {
             // No live session yet: the lazy open runs at the new rate.
@@ -1902,15 +2045,30 @@ impl NvSession {
             Some(ceiling) => bps.min(ceiling),
             None => bps,
         };
-        // SAFETY: `inited` ⟹ the live session, on the encode thread between submit and poll.
-        let mut cfg = match unsafe { self.build_config(self.encoder, bps) } {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"),
-                    "NVENC reconfigure: config re-author failed — falling back to a rebuild");
-                return false;
+        let refusal = match self.try_rate(bps) {
+            Ok(()) => {
+                self.bitrate_bps = bps;
+                return true;
             }
+            Err(e) => e,
         };
+        let raise = bps > self.bitrate_bps && nvenc_status::is_param_rejection(&refusal);
+        if raise && self.settle_below(bps) {
+            return true;
+        }
+        tracing::warn!(
+            error = %format!("{refusal:#}"),
+            mbps = bps / 1_000_000,
+            "NVENC refused the in-place rate"
+        );
+        false
+    }
+
+    /// One in-place retarget to `bps`: no reset, no IDR, same init params but the rate.
+    fn try_rate(&self, bps: u64) -> Result<()> {
+        ensure_open(self.encoder)?;
+        // SAFETY: the live session (checked), on the encode thread between submit and poll.
+        let mut cfg = unsafe { self.build_config(self.encoder, bps) }?;
         let mut params = nv::NV_ENC_RECONFIGURE_PARAMS {
             version: nv::NV_ENC_RECONFIGURE_PARAMS_VER,
             // The session's recorded state, never a fresh env read: an env re-read could flip
@@ -1933,40 +2091,91 @@ impl NvSession {
         params.set_forceIDR(0);
         // SAFETY: the live session (above); `params` and the `cfg` it points at outlive this
         // sync call. A submit-side call: the retrieve thread only locks bitstreams.
-        match unsafe { (self.api.reconfigure_encoder)(self.encoder, &mut params) }.nv_ok() {
-            Ok(()) => {
-                self.bitrate_bps = bps;
-                true
-            }
-            Err(e) => {
-                tracing::warn!(status = ?e, mbps = bps / 1_000_000,
-                    "nvEncReconfigureEncoder rejected — falling back to a rebuild");
-                false
+        unsafe { (self.api.reconfigure_encoder)(self.encoder, &mut params) }
+            .nv_ok()
+            .map_err(|e| nvenc_status::call_err("reconfigure_encoder", e))
+    }
+
+    /// The driver refused `refused`, above the running rate: search between the two in place and
+    /// run at the highest rate it takes, to within 20 Mbps. That rate is the codec-level ceiling
+    /// later asks and opens clamp to. `false` = the search found nothing out: the running rate is
+    /// refused as well, or a failure that is not about the rate came first.
+    fn settle_below(&mut self, refused: u64) -> bool {
+        const TOL_BPS: u64 = 20_000_000;
+        let from = self.bitrate_bps;
+        let mut hi = refused;
+        while hi > self.bitrate_bps + TOL_BPS {
+            let mid = self.bitrate_bps + (hi - self.bitrate_bps) / 2;
+            match self.try_rate(mid) {
+                Ok(()) => self.bitrate_bps = mid,
+                Err(e) if nvenc_status::is_param_rejection(&e) => hi = mid,
+                // Unproven: keep what the search reached, and no ceiling.
+                Err(_) => return self.bitrate_bps > from,
             }
         }
+        if self.bitrate_bps == from && self.try_rate(from).is_err() {
+            return false;
+        }
+        store_ceiling(self.ceiling_key(self.split_mode), self.bitrate_bps);
+        tracing::warn!(
+            asked_mbps = refused / 1_000_000,
+            applied_mbps = self.bitrate_bps / 1_000_000,
+            "NVENC takes no higher rate for this codec and mode — running at the most it accepts"
+        );
+        true
+    }
+
+    /// Wait for every encode in flight, oldest first: NVENC reads an input until the lock on its
+    /// bitstream returned, so only then may it be unmapped. `signalled(slot, wait)` waits at most
+    /// `wait` for the slot's completion event. `false` = one still runs at `deadline`. The
+    /// two-thread retrieve drains itself in [`Self::stop_within`].
+    pub fn finish_pending(
+        &self,
+        deadline: Instant,
+        signalled: impl Fn(usize, Duration) -> bool,
+    ) -> bool {
+        // The caller may have consumed an auto-reset signal and stopped before its poll, so the
+        // driver is asked too, this often.
+        const STEP: Duration = Duration::from_millis(5);
+        let lock = |bs, do_not_wait| {
+            // SAFETY: a `pending` entry implies the live session and a submitted encode on `bs`.
+            unsafe { BitstreamLock::new(self.api, self.encoder, bs, do_not_wait, None) }
+        };
+        let finished = |bs| {
+            let slot = self.bitstreams.iter().position(|&b| b == bs);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if slot.is_some_and(|s| signalled(s, left.min(STEP))) {
+                    // Done, so this returns at once.
+                    drop(lock(bs, false));
+                    return true;
+                }
+                if lock(bs, true).is_ok_and(|l| l.info().hwEncodeStatus == HW_ENCODE_DONE) {
+                    return true;
+                }
+                if left.is_zero() {
+                    return false;
+                }
+            }
+        };
+        self.async_rt.is_some() || self.pending.iter().all(|p| finished(p.bs))
+    }
+
+    /// Drop the open session without closing it: its handle, its pool and what is in flight leak.
+    pub fn forget(&mut self) {
+        self.live = Live::default();
     }
 
     /// First half of a teardown: join the retrieve thread (it finishes queued jobs against the
     /// still-live session), then unmap every in-flight input. The session stays open for the
-    /// backend to unregister its inputs. Idempotent. The join is untimed: for a retrieve loop
-    /// that bounds its own waits (Windows completion events).
-    pub fn stop(&mut self) {
-        if let Some(rt) = self.async_rt.take() {
-            rt.stop(None);
-        }
-        self.unmap_pending();
-    }
-
-    /// [`Self::stop`] for a retrieve loop that blocks in the driver with no timeout of its own
-    /// (Linux: `nvEncLockBitstream` returns only when the driver completes or fails the
-    /// encode). `false` = the thread did not leave the lock within `limit`. It still holds the
-    /// session and a pool bitstream, so nothing is unmapped or destroyed: the session is
-    /// forgotten as it stands, and its handle, its pool and the thread leak. The backend
-    /// leaks the inputs it registered with them.
+    /// backend to unregister its inputs. Idempotent. `false` = the thread did not leave the
+    /// driver within `limit`. It still holds the session and a pool bitstream, so nothing is
+    /// unmapped or destroyed: the session is forgotten ([`Self::forget`]) and the thread leaks.
+    /// The backend leaks the inputs it registered with them.
     pub fn stop_within(&mut self, limit: Duration) -> bool {
         if let Some(rt) = self.async_rt.take() {
-            if !rt.stop(Some(limit)) {
-                self.live = Live::default();
+            if !rt.stop(limit) {
+                self.forget();
                 return false;
             }
         }
@@ -1987,16 +2196,18 @@ impl NvSession {
         }
     }
 
-    /// Second half, after the backend's unregisters: [`Self::stop`] (a no-op if the backend
-    /// ran it), destroy the bitstream pool, hand the session to `destroy`, and drop everything
+    /// Second half, once [`Self::stop_within`] returned `true` and the backend unregistered its
+    /// inputs: destroy the bitstream pool, hand the session to `destroy`, and drop everything
     /// the session owned ([`Live`]). The next open starts with an IDR and an empty DPB, so
     /// RFI range, anchor, distrust and wave state go too.
     pub fn close(&mut self, destroy: impl FnOnce(*mut c_void)) {
         if self.encoder.is_null() {
             return;
         }
-        // The retrieve thread locks pool bitstreams: joined before any of them is destroyed.
-        self.stop();
+        debug_assert!(
+            self.async_rt.is_none(),
+            "a retrieve thread still locks the pool"
+        );
         for &bs in &self.bitstreams {
             // SAFETY: a pool bitstream of the live session, destroyed once: dropped below.
             let _ = unsafe { (self.api.destroy_bitstream_buffer)(self.encoder, bs) };
@@ -2080,15 +2291,39 @@ mod ladder_tests {
         );
     }
 
-    /// Dropping split is what opened the floor, so the floor says nothing about the bitrate
-    /// this GPU accepts: caching it would pin every later open of the key at 10 Mbps.
+    /// A driver that refuses the split refuses it at every rate, the floor included. The rate is
+    /// then searched without split, so the ceiling is the GPU's and not the floor.
     #[test]
-    fn a_split_fallback_at_the_floor_caches_no_ceiling() {
-        let o = run(10_000_000, false, 800_000_000, None);
-        assert_eq!(
-            (o.bps, o.split_mode, o.ceiling),
-            (10_000_000, DISABLE, None)
+    fn a_refused_split_does_not_hide_the_ceiling() {
+        let o = run(800_000_000, false, 1_000_000_000, None);
+        assert_eq!(o.split_mode, DISABLE);
+        assert!((780_000_000..=800_000_000).contains(&o.bps), "{}", o.bps);
+        assert_eq!(o.ceiling, Some(o.bps));
+
+        let floor = run(10_000_000, false, 800_000_000, None);
+        assert_eq!((floor.bps, floor.split_mode), (10_000_000, DISABLE));
+    }
+
+    /// A failure that is not a rejection says nothing about the split: the open fails, and the
+    /// next one asks for the split again.
+    #[test]
+    fn a_transient_failure_does_not_cost_the_split() {
+        let asked = RefCell::new(Vec::new());
+        let res = open_at_ceiling(
+            300_000_000,
+            TWO,
+            None,
+            |bps, split| {
+                asked.borrow_mut().push((bps, split));
+                Err::<(), _>(call_err(
+                    "initialize_encoder",
+                    NVENCSTATUS::NV_ENC_ERR_OUT_OF_MEMORY,
+                ))
+            },
+            |()| {},
         );
+        assert!(res.is_err());
+        assert_eq!(*asked.borrow(), [(300_000_000, TWO)], "no open without it");
     }
 
     /// The cache is advisory: a stale ceiling that no longer opens retries the request.
@@ -2172,11 +2407,8 @@ mod recovery_tests {
         )*};
     }
     accept! {
-        open(*mut nv::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, *mut *mut c_void);
         init(*mut c_void, *mut nv::NV_ENC_INITIALIZE_PARAMS);
-        reconfigure(*mut c_void, *mut nv::NV_ENC_RECONFIGURE_PARAMS);
         destroy(*mut c_void);
-        caps(*mut c_void, nv::GUID, *mut nv::NV_ENC_CAPS_PARAM, *mut core::ffi::c_int);
         guid_count(*mut c_void, *mut u32);
         guids(*mut c_void, *mut nv::GUID, u32, *mut u32);
         preset(
@@ -2186,7 +2418,6 @@ mod recovery_tests {
         release(*mut c_void, *mut c_void);
         register(*mut c_void, *mut nv::NV_ENC_REGISTER_RESOURCE);
         map(*mut c_void, *mut nv::NV_ENC_MAP_INPUT_RESOURCE);
-        invalidate(*mut c_void, u64);
     }
     #[cfg(windows)]
     accept! { event(*mut c_void, *mut nv::NV_ENC_EVENT_PARAMS); }
@@ -2196,9 +2427,46 @@ mod recovery_tests {
     thread_local! {
         /// Pictures the stub driver refuses before it takes one, on this test's thread.
         static REFUSE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// Submits it answers busy before that.
+        static BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// Invalidations the stub driver took on this test's thread.
+        static INVALIDATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The one capability the stub GPU lacks; every other cap reads 8192.
+        static LACKS: std::cell::Cell<Option<nv::NV_ENC_CAPS>> = const { std::cell::Cell::new(None) };
+        /// The one capability query the stub driver fails.
+        static UNANSWERED: std::cell::Cell<Option<nv::NV_ENC_CAPS>> = const { std::cell::Cell::new(None) };
+        /// Driver sessions opened on this test's thread.
+        static OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The highest rate a reconfigure takes, and how many were asked.
+        static RATES: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((u64::MAX, 0)) };
+    }
+
+    unsafe extern "C" fn caps(
+        _: *mut c_void,
+        _: nv::GUID,
+        param: *mut nv::NV_ENC_CAPS_PARAM,
+        out: *mut core::ffi::c_int,
+    ) -> nv::NVENCSTATUS {
+        // SAFETY: the session passes a live, version-set param and a live value.
+        let which = Some(unsafe { (*param).capsToQuery });
+        if which == UNANSWERED.get() {
+            return nv::NVENCSTATUS::NV_ENC_ERR_GENERIC;
+        }
+        // SAFETY: as above.
+        unsafe { *out = i32::from(which != LACKS.get()) * 8192 };
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
+    }
+
+    unsafe extern "C" fn invalidate(_: *mut c_void, _: u64) -> nv::NVENCSTATUS {
+        INVALIDATED.set(INVALIDATED.get() + 1);
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
     unsafe extern "C" fn picture(_: *mut c_void, _: *mut nv::NV_ENC_PIC_PARAMS) -> nv::NVENCSTATUS {
+        if let Some(left) = BUSY.get().checked_sub(1) {
+            BUSY.set(left);
+            return nv::NVENCSTATUS::NV_ENC_ERR_ENCODER_BUSY;
+        }
         match REFUSE.get() {
             0 => nv::NVENCSTATUS::NV_ENC_SUCCESS,
             n => {
@@ -2206,6 +2474,32 @@ mod recovery_tests {
                 nv::NVENCSTATUS::NV_ENC_ERR_GENERIC
             }
         }
+    }
+
+    unsafe extern "C" fn open(
+        _: *mut nv::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS,
+        _: *mut *mut c_void,
+    ) -> nv::NVENCSTATUS {
+        OPENS.set(OPENS.get() + 1);
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
+    }
+
+    unsafe extern "C" fn reconfigure(
+        _: *mut c_void,
+        params: *mut nv::NV_ENC_RECONFIGURE_PARAMS,
+    ) -> nv::NVENCSTATUS {
+        // SAFETY: the session passes live params whose config outlives the call.
+        let bps = unsafe {
+            (*(*params).reInitEncodeParams.encodeConfig)
+                .rcParams
+                .averageBitRate
+        };
+        let (most, asked) = RATES.get();
+        RATES.set((most, asked + 1));
+        if u64::from(bps) > most {
+            return nv::NVENCSTATUS::NV_ENC_ERR_INVALID_PARAM;
+        }
+        nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
 
     /// What a sample answers: `(hwEncodeStatus, numSlices, bytes)`.
@@ -2280,6 +2574,15 @@ mod recovery_tests {
         s
     }
 
+    /// [`stub_session`] on HEVC with `n` frames coded, the opening IDR first.
+    fn coded(n: usize) -> NvSession {
+        let mut s = stub_session(Codec::H265, 128);
+        for _ in 0..n {
+            encode(&mut s).expect("the stub driver accepts every picture");
+        }
+        s
+    }
+
     /// Encode one frame and return what it was queued as.
     fn encode(s: &mut NvSession) -> Result<&PendingEncode> {
         let input = EncodeInput {
@@ -2310,8 +2613,9 @@ mod recovery_tests {
                 b'+' | b'-' => self.floor = e == b'+',
                 // No session before the first frame: the caller keyframes.
                 b'a' | b'l' if s.frame_idx == 0 => {}
+                // Nothing older than the last IDR anchors its loss.
                 b'l' => {
-                    s.invalidate_ref_frames(0, 0);
+                    s.invalidate_ref_frames(s.last_idr, s.last_idr);
                 }
                 b'a' if s.wave.is_some() => {
                     s.invalidate_ref_frames(s.frame_idx - 1, s.frame_idx - 1);
@@ -2432,6 +2736,37 @@ mod recovery_tests {
         assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
     }
 
+    /// A GPU without intra refresh opens without it, and a loss with no anchor is the caller's
+    /// keyframe.
+    #[test]
+    fn a_gpu_without_intra_refresh_never_waves() {
+        for (lacks, waves) in [
+            (None, true),
+            (
+                Some(nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH),
+                false,
+            ),
+        ] {
+            LACKS.set(lacks);
+            let mut s = coded(1);
+            let target = OpenTarget {
+                device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
+                device: std::ptr::null_mut(),
+            };
+            // SAFETY: the stub driver never looks at the device.
+            unsafe { s.query_caps(target) }.expect("probed");
+            assert!(s.rfi_supported);
+            // SAFETY: the stub driver never looks at the session.
+            let mut cfg = unsafe { s.build_config(s.encoder, 1_000_000) }.expect("a config");
+            // SAFETY: an HEVC session's union arm is `hevcConfig`.
+            let hevc = unsafe { &mut cfg.encodeCodecConfig.hevcConfig };
+            assert_eq!(hevc.enableIntraRefresh() != 0, waves);
+            assert_eq!(s.wave_cycle() != 0, waves);
+            assert_eq!(s.invalidate_ref_frames(0, 0), waves);
+        }
+        LACKS.set(None);
+    }
+
     /// Distrusted references anchor nothing, so a wave answers a loss, or the caller's
     /// keyframe where no wave heals. A frame the client confirms from the distrust on ends it.
     #[test]
@@ -2460,6 +2795,44 @@ mod recovery_tests {
         assert_eq!(s.distrusted, None);
     }
 
+    /// A later confirmation ends the distrust, not the damage in a long-term picture marked
+    /// before it. Only a slot the client confirmed still anchors a loss.
+    #[test]
+    fn distrust_empties_the_slots_the_client_never_confirmed() {
+        let ack = |last| Some(Acked { last, mask: 0 });
+        let mut s = coded(1);
+        s.confirmed = ack(0);
+        for _ in 1..4 {
+            encode(&mut s).expect("a frame");
+        }
+        assert_eq!(s.ltr_slots, [Some(0), Some(1)]);
+        s.distrust();
+        assert_eq!(s.ltr_slots, [Some(0), None], "1 may hold the damage");
+
+        for _ in 4..8 {
+            encode(&mut s).expect("a frame");
+        }
+        assert_eq!(s.ltr_slots, [Some(0), Some(4)], "marked on the damage");
+        s.confirmed = ack(6);
+        assert!(s.invalidate_ref_frames(7, 7));
+        assert_eq!(s.distrusted, None);
+        assert_eq!(s.ltr_slots, [Some(0), None], "6 decoded clean, not 4");
+        assert!(s.pending_anchor && s.wave.is_none(), "6 anchors");
+    }
+
+    /// An anchor armed on the short-term window or on a kept picture, then a distrust before the
+    /// next frame: that frame ships untagged.
+    #[test]
+    fn distrust_drops_an_anchor_not_yet_coded() {
+        for lost in [6, 1] {
+            let mut s = coded(7);
+            assert!(s.invalidate_ref_frames(lost, lost));
+            assert_eq!(s.live.ltr_force.is_some(), lost == 1);
+            s.distrust();
+            assert!(!encode(&mut s).expect("a frame").anchor, "loss {lost}");
+        }
+    }
+
     /// A wave's start frame the driver refuses: the wave must not move on without its sweep,
     /// and the forced IDR, the anchor and the long-term slots are not spent either.
     #[test]
@@ -2475,9 +2848,9 @@ mod recovery_tests {
         let retry = encode(&mut s).expect("the driver takes the retry");
         assert_eq!(retry.mark, WaveMark::Start, "the retry starts the wave");
 
+        s.distrust();
         s.force_kf = true;
         s.pending_anchor = true;
-        s.distrust();
         REFUSE.set(1);
         assert!(encode(&mut s).is_err());
         assert!(s.force_kf && s.pending_anchor && s.distrusted.is_some());
@@ -2497,6 +2870,23 @@ mod recovery_tests {
             s.ltr_slots, held,
             "no slot holds a picture that was never queued"
         );
+    }
+
+    /// A busy engine takes the same picture a moment later: one frame, spent once. One that
+    /// stays busy fails the encode after a bounded wait, with nothing spent.
+    #[test]
+    fn a_busy_engine_gets_the_picture_again() {
+        let mut s = coded(1);
+        BUSY.set(BUSY_RETRIES);
+        encode(&mut s).expect("taken on the last try");
+        assert_eq!((s.frame_idx, s.next, s.pending.len()), (2, 2, 2));
+
+        BUSY.set(u32::MAX);
+        let e = encode(&mut s).map(|_| ()).expect_err("still busy");
+        let tries = u32::MAX - BUSY.replace(0);
+        assert!(format!("{e:#}").contains("ENCODER_BUSY"), "{e:#}");
+        assert_eq!(tries, BUSY_RETRIES + 1);
+        assert_eq!((s.frame_idx, s.next, s.pending.len()), (2, 2, 2));
     }
 
     /// Right after an IDR no long-term slot is held, so the short-term window still reaches
@@ -2526,6 +2916,93 @@ mod recovery_tests {
         assert!(s.wave.is_none(), "the IDR answers, not a wave");
         assert_eq!(s.live.ltr_force, Some(0));
         assert!(encode(&mut s).expect("the anchor").anchor);
+    }
+
+    /// An ask repeated after its anchor shipped: the next frame predicts from that anchor, so
+    /// it is tagged only when it is forced onto a long-term picture older than the loss.
+    #[test]
+    fn a_covered_ask_tags_only_a_kept_anchor() {
+        for ltr_frames in [0, 2] {
+            let mut s = stub_session(Codec::H265, 128);
+            s.ltr_frames = ltr_frames;
+            for _ in 0..4 {
+                encode(&mut s).expect("the stub driver accepts every picture");
+            }
+            assert!(s.invalidate_ref_frames(2, 2));
+            assert!(s.invalidate_ref_frames(2, 2), "the same tick");
+            assert_eq!(s.live.ltr_force, None, "the armed anchor stands");
+            assert!(encode(&mut s).expect("the anchor").anchor);
+            assert!(s.invalidate_ref_frames(3, 3), "answered already");
+            let kept = s.live.ltr_force;
+            assert_eq!(kept, (ltr_frames > 0).then_some(0), "the IDR's slot");
+            assert_eq!(encode(&mut s).expect("a frame").anchor, kept.is_some());
+        }
+    }
+
+    /// The driver was never told about the pictures before a kept anchor. When that anchor is
+    /// lost, the picture before it is damaged and must not anchor the next frame: past the
+    /// short-term window, or right behind a wave whose close was lost.
+    #[test]
+    fn a_lost_kept_anchor_is_answered_from_a_kept_picture() {
+        for (lost, wave_span) in [(1, None), (6, Some((2, 6)))] {
+            let mut s = coded(7);
+            s.wave_span = wave_span;
+            assert!(s.invalidate_ref_frames(lost, lost));
+            assert!(encode(&mut s).expect("the anchor").anchor);
+            INVALIDATED.set(0);
+            assert!(s.invalidate_ref_frames(7, 7), "the anchor was lost");
+            assert_eq!((s.live.ltr_force, INVALIDATED.get()), (Some(0), 0));
+            encode(&mut s).expect("the second anchor");
+            encode(&mut s).expect("a frame on it");
+            assert!(s.invalidate_ref_frames(9, 9));
+            assert_eq!(
+                (s.live.ltr_force, INVALIDATED.get()),
+                (None, 1),
+                "the second anchor is a clean picture"
+            );
+        }
+    }
+
+    /// [`coded`] up to a forced IDR at 10 and one frame after it.
+    fn coded_past_an_idr() -> NvSession {
+        let mut s = coded(10);
+        s.force_kf = true;
+        assert!(encode(&mut s).expect("the forced IDR").idr_hint);
+        encode(&mut s).expect("a frame on the IDR");
+        INVALIDATED.set(0);
+        s
+    }
+
+    /// An ask that ends before the last IDR arrives late: the IDR healed that loss, and it stays
+    /// the reference it is.
+    #[test]
+    fn an_ask_older_than_the_idr_is_healed() {
+        for (first, last) in [(8, 9), (1, 2)] {
+            let mut s = coded_past_an_idr();
+            assert!(s.invalidate_ref_frames(first, last));
+            assert_eq!(INVALIDATED.get(), 0);
+            assert!(!s.pending_anchor && s.wave.is_none());
+            assert_eq!(s.ltr_slots[0], Some(10), "the IDR keeps its slot");
+        }
+    }
+
+    /// The IDR flushed every picture before it, so its own loss has no anchor: a wave answers,
+    /// or the caller's keyframe where no wave heals. A loss after it anchors on it.
+    #[test]
+    fn a_lost_idr_has_no_anchor() {
+        for (first, last) in [(10, 10), (9, 11)] {
+            let mut s = coded_past_an_idr();
+            s.wave_heals = false;
+            assert!(!s.invalidate_ref_frames(first, last), "the keyframe");
+            s.wave_heals = true;
+            assert!(s.invalidate_ref_frames(first, last));
+            assert_eq!(INVALIDATED.get(), 0);
+            assert!(!s.pending_anchor && s.wave.is_some(), "a wave");
+        }
+        let mut s = coded_past_an_idr();
+        assert!(s.invalidate_ref_frames(11, 11));
+        assert!(s.pending_anchor && s.wave.is_none(), "the IDR anchors");
+        assert_eq!(INVALIDATED.get(), 1);
     }
 
     /// Confirmations trail by six frames, and a loss is reported past the short-term window:
@@ -2578,6 +3055,144 @@ mod recovery_tests {
             }
             assert_eq!(longest, crate::rfi::KEEP_REACH - 1, "floor: {floor}");
         }
+    }
+
+    /// A D3D11 session on a known GPU asks the driver for its caps once. An answer with a failed
+    /// query in it, an unresolved adapter and a CUDA session are asked again.
+    #[test]
+    fn a_complete_caps_answer_is_kept() {
+        use nv::NV_ENC_DEVICE_TYPE as D;
+        const WAVES: Option<nv::NV_ENC_CAPS> =
+            Some(nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_INTRA_REFRESH);
+        // Driver sessions two opens take, and whether the second can wave.
+        let opens = |gpu, codec, device_type| {
+            let mut s = stub_session(codec, 128);
+            s.gpu = gpu;
+            let target = OpenTarget {
+                device_type,
+                device: std::ptr::null_mut(),
+            };
+            let before = OPENS.get();
+            for _ in 0..2 {
+                // SAFETY: the stub driver never looks at the device.
+                unsafe { s.query_caps(target) }.expect("probed");
+            }
+            (OPENS.get() - before, s.wave_cycle() != 0)
+        };
+        let (dx, cuda) = (D::NV_ENC_DEVICE_TYPE_DIRECTX, D::NV_ENC_DEVICE_TYPE_CUDA);
+        UNANSWERED.set(WAVES);
+        assert_eq!(opens(0xCA_01, Codec::H265, dx), (2, false));
+        UNANSWERED.set(None);
+        assert_eq!(opens(0xCA_01, Codec::H265, dx), (1, true), "not kept as no");
+        assert_eq!(opens(0xCA_01, Codec::H265, dx), (0, true));
+        assert_eq!(opens(0xCA_01, Codec::H264, dx), (1, true), "another codec");
+        assert_eq!(opens(0, Codec::H265, dx), (2, true));
+        assert_eq!(opens(0xCA_01, Codec::H265, cuda), (2, true));
+        LACKS.set(WAVES);
+        assert_eq!(opens(0xCA_02, Codec::H265, dx), (1, false), "another GPU");
+        LACKS.set(None);
+        assert_eq!(opens(0xCA_02, Codec::H265, dx), (0, false), "a no is kept");
+    }
+
+    /// A 10-bit stream on a GPU without 10-bit encode is refused, an 8-bit one is not.
+    #[test]
+    fn a_gpu_without_ten_bit_refuses_a_ten_bit_stream() {
+        let ten_bit = nv::NV_ENC_CAPS::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE;
+        for (lacks, depth, taken) in [
+            (None, 10, true),
+            (Some(ten_bit), 10, false),
+            (Some(ten_bit), 8, true),
+        ] {
+            LACKS.set(lacks);
+            let mut s = stub_session(Codec::H265, 128);
+            s.bit_depth = depth;
+            let target = OpenTarget {
+                device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
+                device: std::ptr::null_mut(),
+            };
+            // SAFETY: the stub driver never looks at the device.
+            let caps = unsafe { s.query_caps(target) }.expect("probed");
+            assert_eq!(s.check_depth(&caps).is_ok(), taken, "{lacks:?} at {depth}");
+            assert_eq!(s.bit_depth, depth, "never quietly 8-bit");
+        }
+        LACKS.set(None);
+    }
+
+    /// An open session at 500 Mbps on a driver that takes at most `most`. `gpu` keys its ceiling.
+    fn session_at_500(gpu: u64, most: u64) -> NvSession {
+        let mut s = stub_session(Codec::H265, 128);
+        (s.gpu, s.inited, s.bitrate_bps) = (gpu, true, 500_000_000);
+        RATES.set((most, 0));
+        s
+    }
+
+    /// A raise past the codec's ceiling ends at the most the driver takes, in place, and the next
+    /// ask clamps there without a search.
+    #[test]
+    fn a_refused_raise_settles_at_the_ceiling() {
+        let mut s = session_at_500(0xCE_01, 789_000_000);
+        assert!(s.reconfigure_bitrate(1_500_000_000));
+        let settled = s.bitrate_bps;
+        assert!((769_000_000..=789_000_000).contains(&settled), "{settled}");
+        RATES.set((789_000_000, 0));
+        assert!(s.reconfigure_bitrate(1_500_000_000));
+        assert_eq!((s.bitrate_bps, RATES.get().1), (settled, 1), "no search");
+        assert!(s.reconfigure_bitrate(300_000_000));
+        assert_eq!(s.bitrate_bps, 300_000_000, "a ceiling, not a pin");
+
+        // Already at the most it takes: that is the ceiling too.
+        let mut s = session_at_500(0xCE_02, 500_000_000);
+        assert!(s.reconfigure_bitrate(510_000_000));
+        assert_eq!(s.bitrate_bps, 500_000_000);
+        assert_eq!(
+            cached_ceiling(&s.ceiling_key(s.split_mode)),
+            Some(500_000_000)
+        );
+    }
+
+    /// A driver that refuses the running rate as well refused something else: no ceiling, and the
+    /// caller hears the refusal. So does a refused cut.
+    #[test]
+    fn a_refusal_that_is_not_about_the_rate_caches_no_ceiling() {
+        for ask in [900_000_000, 400_000_000] {
+            let mut s = session_at_500(0xCE_03, 0);
+            assert!(!s.reconfigure_bitrate(ask));
+            assert_eq!(s.bitrate_bps, 500_000_000);
+            assert_eq!(cached_ceiling(&s.ceiling_key(s.split_mode)), None);
+        }
+    }
+
+    /// Two encodes in flight, `status` in every doNotWait lock and `event` for each slot's
+    /// completion event: what the drain says after 30 ms at most, and the slots it waited on.
+    fn drain(status: u32, event: bool) -> (bool, Vec<usize>) {
+        let mut s = stub_session(Codec::H265, 128);
+        s.bitstreams = (1..=POOL).map(|i| i as nv::NV_ENC_OUTPUT_PTR).collect();
+        for _ in 0..2 {
+            encode(&mut s).expect("queued");
+        }
+        SAMPLES.set([(status, 0, &[][..])].into());
+        let waited = std::cell::RefCell::new(Vec::new());
+        let done = s.finish_pending(Instant::now() + Duration::from_millis(30), |slot, wait| {
+            waited.borrow_mut().push(slot);
+            if !event {
+                std::thread::sleep(wait);
+            }
+            event
+        });
+        let mut waited = waited.into_inner();
+        waited.dedup();
+        (done, waited)
+    }
+
+    /// A drain waits for the frames in flight in order. A signal the caller consumed is replaced
+    /// by the driver's own answer, and an encode that never ends ends the drain at its deadline.
+    #[test]
+    fn a_drain_waits_for_each_encode_in_flight() {
+        assert_eq!(drain(1, true), (true, vec![0, 1]));
+        assert_eq!(drain(HW_ENCODE_DONE, false), (true, vec![0, 1]));
+        let t0 = Instant::now();
+        assert_eq!(drain(1, false), (false, vec![0]));
+        assert!(t0.elapsed() < Duration::from_secs(5));
     }
 
     /// Two HEVC slices, as an AU grows.
@@ -2693,23 +3308,29 @@ mod recovery_tests {
         assert!(!s.handle().is_null() && !s.retrieving());
     }
 
-    /// `close` drops what the session owned and keeps what the next open needs: the wire
-    /// index, an owed IDR, the confirmed floor and the sub-frame verdict.
+    /// [`NvSession::close`] and [`NvSession::forget`] drop what the session owned and keep what
+    /// the next open needs: the wire index, an owed IDR, the confirmed floor and the sub-frame
+    /// verdict.
     #[test]
-    fn close_drops_the_session_and_keeps_the_settings() {
-        let mut s = stub_session(Codec::H265, 128);
-        encode(&mut s).expect("the opening IDR");
-        assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
-        encode(&mut s).expect("the wave's start");
-        (s.pending_anchor, s.distrusted, s.session_async) = (true, Some(1), true);
-        (s.force_kf, s.subframe_broken) = (true, true);
-        s.close(|_| ());
-        assert!(s.handle().is_null() && !s.inited() && s.opening());
-        assert!(s.pending().is_empty() && s.bitstreams().is_empty());
-        assert!(s.wave.is_none() && s.wave_span.is_none() && s.ltr_slots.is_empty());
-        assert!(!s.pending_anchor && s.distrusted.is_none() && !s.session_async);
-        assert_eq!(s.frame_idx, 2, "the next open continues the wire index");
-        assert!(s.force_kf && s.subframe_broken);
+    fn both_ends_drop_the_session_and_keep_the_settings() {
+        let close: fn(&mut NvSession) = |s| s.close(|_| ());
+        for end in [close, NvSession::forget] {
+            let mut s = stub_session(Codec::H265, 128);
+            encode(&mut s).expect("the opening IDR");
+            assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
+            encode(&mut s).expect("the wave's start");
+            (s.pending_anchor, s.distrusted, s.session_async) = (true, Some(1), true);
+            (s.live.last_idr, s.live.anchor_floor) = (1, 1);
+            (s.force_kf, s.subframe_broken) = (true, true);
+            end(&mut s);
+            assert!(s.handle().is_null() && !s.inited() && s.opening());
+            assert!(s.pending().is_empty() && s.bitstreams().is_empty());
+            assert!(s.wave.is_none() && s.wave_span.is_none() && s.ltr_slots.is_empty());
+            assert!(!s.pending_anchor && s.distrusted.is_none() && !s.session_async);
+            assert_eq!((s.last_idr, s.anchor_floor), (0, 0));
+            assert_eq!(s.frame_idx, 2, "the next open continues the wire index");
+            assert!(s.force_kf && s.subframe_broken);
+        }
     }
 
     /// The client's slice count is the encoded count; AV1 has tiles, not slices. A
@@ -2727,6 +3348,59 @@ mod recovery_tests {
         assert_eq!(shape(Codec::Av1, 8).0, 1);
         assert_eq!(shape(Codec::H265, 0), (1, DISABLE));
         assert_eq!(shape(Codec::H265, 64).0, 32);
+    }
+
+    /// The arbiter tries no HEVC split that cuts more slices than the client takes, and runs
+    /// no experiment for a single-slice client. AV1 cuts tiles.
+    #[test]
+    fn the_split_arbiter_stays_within_the_client_slices() {
+        // Only `arm_split_arbiter` reads this knob.
+        crate::knobs::set(crate::knobs::EncodeKnobs {
+            nvenc_split_arbitrate: 1,
+            ..Default::default()
+        });
+        let challenger = |codec, client| {
+            let mut s = NvSession::new(&API, codec, 1920, 1080, 60, 20_000_000, client);
+            s.encoder_engines = 3;
+            s.split_mode = s.resolve_shape();
+            s.arm_split_arbiter();
+            let mut arb = s.arbiter.take()?;
+            (0..64).find_map(|_| match arb.on_frame(1_000)? {
+                ArbAction::SwitchTo(mode) => Some(mode),
+                ArbAction::Settled(_) => None,
+            })
+        };
+        assert_eq!(challenger(Codec::H265, 1), None);
+        assert_eq!(challenger(Codec::H265, 2), Some(crate::SPLIT_TWO_FORCED));
+        assert_eq!(challenger(Codec::H265, 3), Some(crate::SPLIT_THREE_FORCED));
+        assert_eq!(challenger(Codec::Av1, 2), Some(crate::SPLIT_THREE_FORCED));
+    }
+
+    /// A three-way split measured for a four-slice client serves the next one, and not a client
+    /// that takes two slices.
+    #[test]
+    fn a_split_verdict_stays_within_its_slice_limit() {
+        let session = |client| {
+            let mut s = NvSession::new(&API, Codec::H265, 1920, 1080, 60, 20_000_000, client);
+            (s.gpu, s.encoder_engines) = (0x5B_01, 3);
+            s
+        };
+        let three = crate::SPLIT_THREE_FORCED;
+        store_split_verdict(session(4).split_key(), three);
+        assert_eq!(session(2).resolve_shape(), crate::SPLIT_AUTO);
+        assert_eq!(session(4).resolve_shape(), three);
+    }
+
+    /// A session with completion events never arms sub-frame, so its log and its split say what
+    /// the driver runs.
+    #[test]
+    fn completion_events_keep_subframe_off() {
+        for (events, subframe) in [(false, true), (true, false)] {
+            let mut s = NvSession::new(&API, Codec::H265, 1920, 1080, 60, 20_000_000, 4);
+            (s.subframe_cap, s.session_async) = (true, events);
+            s.resolve_shape();
+            assert_eq!((s.slices, s.subframe_on), (4, subframe));
+        }
     }
 
     #[test]

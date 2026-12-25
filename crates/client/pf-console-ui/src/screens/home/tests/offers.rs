@@ -21,6 +21,8 @@ enum Flag {
     Remembered,
     /// This device left a game running there.
     Running,
+    Invited,
+    InviteEnded,
 }
 
 /// What OK on a tile did.
@@ -30,6 +32,7 @@ enum Does {
     Rescan,
     Pair,
     Games,
+    Details,
     WakeConnect,
     Connect,
 }
@@ -53,6 +56,7 @@ fn card(flags: &[Flag]) -> HostRow {
         online: on(Online),
         can_wake: on(Wakes),
         local: on(Local),
+        invite_ended: (on(Invited) || on(InviteEnded)).then_some(on(InviteEnded)),
         auto_wake_off: on(AutoWakeOff),
         pin: on(Pinned).then(|| PresetChip {
             id: "p1".into(),
@@ -98,6 +102,8 @@ fn ok(hosts: &[HostRow], cursor: i32) -> (Does, String) {
         Does::Add
     } else if pushed(|sc| matches!(sc, Screen::Pair(_))) {
         Does::Pair
+    } else if pushed(|sc| matches!(sc, Screen::CardMenu(_))) {
+        Does::Details
     } else if fx.tab == Some(crate::shell::Tab::Games) {
         Does::Games
     } else if fx.cmds == [ConsoleCmd::Probe] {
@@ -128,6 +134,8 @@ fn each_card_offers_what_its_row_says() {
     let pair = pf_l10n::console::console_card_pair as fn() -> &'static str;
     let wake = pf_l10n::console::console_hint_wake_connect as fn() -> &'static str;
     let games = pf_l10n::console::console_verb_games as fn() -> &'static str;
+    let details = pf_l10n::console::console_verb_details as fn() -> &'static str;
+    let invited = "kept: a host joined through an invite is asked for nothing but the join.";
     let copy = "wanted: Copy link is the hold's alone; the hold's Browse games is Home's Games.";
     let asleep = "kept: a card whose host does not answer offers Wake and Details under it.";
     let pinned = "kept: a pinned card offers its host's buttons; its hold, the pin's three rows.";
@@ -255,6 +263,30 @@ fn each_card_offers_what_its_row_says() {
             ok: Does::Pair,
             word: pair,
             note: pinned,
+        },
+        Row {
+            card: &[Paired, Saved, Remembered, Running, Invited],
+            home: &[V::Details],
+            hold: &[A::ConnectWith, A::Details],
+            ok: Does::Connect,
+            word: connect,
+            note: invited,
+        },
+        Row {
+            card: &[Paired, Saved, InviteEnded],
+            home: &[V::Details],
+            hold: &[A::Details],
+            ok: Does::Details,
+            word: details,
+            note: "kept: an ended invite connects nothing.",
+        },
+        Row {
+            card: &[Paired, Saved, Pinned, Invited],
+            home: &[V::Details],
+            hold: &[A::Unpin],
+            ok: Does::Connect,
+            word: connect,
+            note: invited,
         },
     ];
     let mut settings = pf_client_core::trust::Settings::default();

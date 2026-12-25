@@ -50,6 +50,7 @@ CI if a crate breaks these rules.
 | `crates/core/pf-installer-fetch` | Installer download, hash and Authenticode check for the Windows update (Windows only) |
 | `crates/core/pf-fluent` | WinUI theme colors and motion for the Windows client and installer |
 | `crates/core/pf-video-codec` | The video codec type: each codec's wire bit, name, label and size limit |
+| `crates/core/pf-invite` | Friend invites: the packets, their sealing (`seal` feature) and the invite server's logic (`relay` feature) |
 | `crates/core/vendor`, `crates/host/vendor` | Patched copies of `mdns-sd` and `rusty_enet` |
 | `crates/codec/pf-bitstream` | Access-unit parsing and decode plans for H.264, HEVC and AV1 |
 | `crates/codec/pf-vkdecode`, `pf-vaapi`, `pf-dxvadec` | Native decoders: Vulkan Video, VAAPI, D3D11VA |

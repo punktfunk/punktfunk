@@ -45,7 +45,7 @@ pub fn ten_bit_input(format: pf_frame::PixelFormat, negotiated_depth: u8) -> boo
 /// so each keyframe carries VPS/SPS/PPS.
 pub struct EncodedFrame {
     pub data: Vec<u8>,
-    /// Every Linux backend echoes the stamp of the frame it encodes, as submitted: a VR
+    /// Every Linux and macOS backend echoes the stamp of the frame it encodes, as submitted: a VR
     /// session finds the frame's render pose by it.
     pub pts_ns: u64,
     /// IDR; sets the SOF/keyframe wire flags.
@@ -130,9 +130,9 @@ impl ChromaFormat {
 }
 
 /// Whether `codec` has a negotiable 10-bit encode: HEVC Main10, AV1 10-bit, and PyroWave's
-/// 16-bit UNORM planes with P010-style studio codes (`design/pyrowave-444-hdr.md`). H.264 is
-/// always 8-bit (High10 is not an NVENC or VCN encode mode). Codec-level gate only: the GPU and
-/// backend must still pass `pf_encode::can_encode_10bit`.
+/// 16-bit UNORM planes with full-range codes in the high bits (`design/pyrowave-444-hdr.md`).
+/// H.264 is always 8-bit (High10 is not an NVENC or VCN encode mode). Codec-level gate only: the
+/// GPU and backend must still pass `pf_encode::can_encode_10bit`.
 pub fn supports_10bit(codec: Codec) -> bool {
     matches!(codec, Codec::H265 | Codec::Av1 | Codec::PyroWave)
 }
@@ -231,9 +231,12 @@ pub struct OpenParams {
 
 /// Hardware encoder. One per session, on the encode thread.
 pub trait Encoder: Send {
-    /// Submit one captured frame. Keep `frame` and its GPU payload alive until
-    /// this frame's AU returns from [`poll`](Self::poll): a stream-ordered
-    /// backend may still read the payload after `submit` returns.
+    /// Submit one captured frame. The caller may drop or reuse `frame` once this
+    /// returns, although the GPU may still read its payload. The backend covers
+    /// that read: it keeps its own hold on the buffer (`pf_frame::FrameHold`)
+    /// until the read is done, stays within the depth of
+    /// [`set_input_ring_depth`](Self::set_input_ring_depth), or copies the
+    /// payload.
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()>;
     /// [`submit`](Self::submit) plus the wire frame index this AU will carry
     /// (packetizer stamp; client's loss reports / RFI name). Predicted as
@@ -317,6 +320,12 @@ pub trait Encoder: Send {
     fn can_submit(&self) -> bool {
         true
     }
+    /// Whether an access unit is complete once [`submit`](Self::submit) returns. The Windows
+    /// session loop then publishes it before the next submit, which blocks for a whole encode.
+    /// Default `false`: a submit only queues, and the loop keeps the encoder fed first.
+    fn complete_at_submit(&self) -> bool {
+        false
+    }
     /// The loop's wake for a pipelined access unit: the backend calls it, from any thread,
     /// once [`poll`](Self::poll) would return that AU, so the loop collects it between ticks.
     /// Kept across rebuilds; `None` clears it. Default: ignored, the AU waits for the next tick.
@@ -355,6 +364,12 @@ pub trait Encoder: Send {
     /// one wire index per AU counted and drains them at once. `None` (default):
     /// the backend encodes what `submit` hands it, so the loop submits the frame.
     fn ready_aus(&mut self, _deadline: std::time::Instant) -> Option<usize> {
+        None
+    }
+    /// The wire index of the access unit last handed out, from a backend that numbers its own
+    /// ([`ready_aus`](Self::ready_aus)). A frame it dropped keeps its index, so the loop stamps
+    /// this one on the wire and the client sees the gap. `None` (default): the loop counts.
+    fn wire_index(&self) -> Option<u32> {
         None
     }
     /// The encoder's own clocks, for a backend nobody submits to: the capture
@@ -492,6 +507,8 @@ pub const SPLIT_DISABLE: u32 = 15;
 /// 4. Else AUTO. AUTO splits only with sub-frame off; with sub-frame on
 ///    the driver resolves it to no-split (HEVC cannot do both).
 ///    `nvenc_core::resolve_split_subframe` logs that.
+/// 5. A forced split, the operator's included, never cuts more strips than
+///    the client takes ([`widest_split`]).
 ///
 /// Caller owns the rejection fallback (retry split-disabled). `engines` is
 /// `NV_ENC_CAPS_NUM_ENCODER_ENGINES`; `0` = unknown (assume a second engine).
@@ -518,6 +535,11 @@ pub fn resolve_split_mode(
         // there). Codec-scoped: this is HEVC Main10, not AV1 10-bit.
         _ if codec == Codec::H265 && bit_depth >= 10 => SPLIT_DISABLE,
         _ => SPLIT_AUTO,
+    };
+    let widest = widest_split(codec, engines, client_slices);
+    let mode = match mode {
+        SPLIT_AUTO_FORCED | SPLIT_THREE_FORCED if widest != hw_max => widest,
+        mode => mode,
     };
     tracing::debug!(
         split_mode = mode,
@@ -549,6 +571,19 @@ pub fn max_forced_split_mode(engines: u32) -> u32 {
         3 => SPLIT_THREE_FORCED,
         // More engines than the enum can name: let the driver use them all.
         _ => SPLIT_AUTO_FORCED,
+    }
+}
+
+/// [`max_forced_split_mode`] held to what the client takes: a forced HEVC split cuts one slice
+/// per engine, so it stops at `client_slices`. AV1 cuts tiles, which no slice count bounds.
+// Split-policy cfg — see the constants above.
+#[cfg(any(target_os = "linux", all(target_os = "windows", feature = "nvenc")))]
+pub fn widest_split(codec: Codec, engines: u32, client_slices: u32) -> u32 {
+    // An unprobed GPU (0 engines) counts as two.
+    if codec == Codec::H265 && client_slices < engines.max(2) {
+        max_forced_split_mode(client_slices.max(1))
+    } else {
+        max_forced_split_mode(engines)
     }
 }
 
@@ -586,7 +621,8 @@ pub fn clamp_to_engines(requested: u32, hw_max: u32, engines: u32) -> u32 {
 
 /// `PUNKTFUNK_VBV_FRAMES` — HRD/VBV size in frame intervals (default 1.0:
 /// each frame must fit its rate share, keeping sizes uniform for the pacer).
-/// Direct-NVENC, AMF, QSV and native VAAPI read it; Vulkan Video through `vbv_window_ms`.
+/// Direct-NVENC, AMF, QSV, native VAAPI and VideoToolbox read it; Vulkan Video through
+/// `vbv_window_ms`.
 /// Larger values let complex frames borrow bits at the cost of size variance.
 pub fn vbv_frames_env() -> f64 {
     crate::knobs::get().vbv_frames()
@@ -722,6 +758,24 @@ mod tests {
             clamp_to_engines(SPLIT_TWO_FORCED, max_forced_split_mode(8), 8),
             SPLIT_TWO_FORCED
         );
+    }
+
+    /// A forced HEVC split cuts a slice per engine, so it stops at the client's slice count.
+    /// AV1 cuts tiles, which no slice count bounds.
+    #[cfg(any(target_os = "linux", all(target_os = "windows", feature = "nvenc")))]
+    #[test]
+    fn a_forced_split_stops_at_the_client_slice_count() {
+        let four_k_120 = 3840u64 * 2160 * 120;
+        let split =
+            |codec, engines, slices| resolve_split_mode(codec, 8, four_k_120, engines, slices);
+        assert_eq!(split(Codec::H265, 3, 2), SPLIT_TWO_FORCED);
+        assert_eq!(split(Codec::H265, 3, 3), SPLIT_THREE_FORCED);
+        assert_eq!(split(Codec::H265, 4, 2), SPLIT_TWO_FORCED);
+        assert_eq!(split(Codec::H265, 4, 3), SPLIT_THREE_FORCED);
+        assert_eq!(split(Codec::H265, 4, 4), SPLIT_AUTO_FORCED);
+        assert_eq!(split(Codec::H265, 1, 2), SPLIT_DISABLE);
+        assert_eq!(split(Codec::H265, 0, 2), SPLIT_TWO_FORCED);
+        assert_eq!(split(Codec::Av1, 3, 2), SPLIT_THREE_FORCED);
     }
 
     /// Window VUIDs on `VkVideoEncodeRateControlInfoKHR`: window must be

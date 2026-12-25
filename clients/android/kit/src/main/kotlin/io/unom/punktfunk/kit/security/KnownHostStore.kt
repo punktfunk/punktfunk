@@ -1,6 +1,7 @@
 package io.unom.punktfunk.kit.security
 
 import android.content.Context
+import android.util.Log
 import io.unom.punktfunk.kit.ProfilePick
 import io.unom.punktfunk.kit.discovery.HostAddr
 import io.unom.punktfunk.kit.link.DeepLinks
@@ -10,8 +11,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A host the user has trusted (pinned). [fpHex] is the pinned host-cert SHA-256 (64-hex); [paired]
- * is true when trust was established via the SPAKE2 PIN ceremony (vs trust-on-first-use).
+ * A host the user has trusted (pinned). [fpHex] is the pinned host-cert SHA-256 (64-hex), or the
+ * key of a host only ever joined ([JOINED_KEY]); [paired] is true when trust was established via
+ * the SPAKE2 PIN ceremony or the host's operator (vs trust-on-first-use).
  *
  * [id] is the record's **stable identity** — minted once, never changed, and the key this record is
  * stored under. Everything that needs to point AT a host (a settings-preset binding, a pinned
@@ -118,7 +120,27 @@ data class KnownHost(
     val pqPin: String = "",
     /** A connect succeeded on [pqPin]: the host is dialed on nothing else. */
     val pqConfirmed: Boolean = false,
+    /**
+     * The invite this host is joined through. A host that has one is never dialed at [address],
+     * which stays for the day the invite has ended and is empty for a host only ever joined.
+     */
+    val invite: SavedInvite? = null,
 ) {
+    /** The host's P-256 pin. Empty for a record saved by address alone and for one a join made. */
+    val p256Pin: String get() = if (onlyJoined) "" else fpHex
+
+    /** Whether only a join ever proved this host, so its record holds no P-256 pin. */
+    private val onlyJoined: Boolean get() = fpHex.startsWith(JOINED_KEY)
+
+    /** The host's invite is over: its card says so, and nothing connects to it. */
+    val inviteEnded: Boolean get() = invite?.ended == true
+
+    /**
+     * Whether the host answers this device's requests: its games, profiles, screens and power.
+     * It answers a paired device alone, and a host with an invite has no address to ask at.
+     */
+    val answers: Boolean get() = paired && fpHex.isNotEmpty() && invite == null
+
     /** The saved pick a connect plays as without asking: the one the player asked this device to remember. */
     val remembered: ProfilePick? get() = asProfile?.takeIf { it.remember }
 
@@ -146,9 +168,12 @@ data class KnownHost(
     /**
      * Whether a host showing [fp], its name, and [pq], its ML-DSA-87 fingerprint, is this record:
      * the names agree or the ML-DSA-87 pins do. Null when neither pair has both sides, and then
-     * only the address may decide. Mirrors the Rust `KnownHost::names`.
+     * only the address may decide. A record a join made is none of them: it is met through its
+     * invite, and anyone on the network may advertise its public pin. Mirrors the Rust
+     * `KnownHost::names`.
      */
     fun names(fp: String?, pq: String?): Boolean? {
+        if (onlyJoined) return false
         val byName = samePin(fpHex, fp)
         val byPin = samePin(pqPin, pq)
         return if (byName == true || byPin == true) true else byName ?: byPin
@@ -290,14 +315,16 @@ data class AddressRow(val address: String, val port: Int, val inUse: Boolean, va
  * Persists trusted hosts — the pinned-fingerprint store *and* the saved-hosts list — keyed by
  * [KnownHost.id]. Plain `SharedPreferences` in app-private storage: pinned fingerprints are public
  * host identities, not secrets; the property we need is integrity, which app sandboxing provides.
+ * What an invite keeps secret is not in these records: it is in [InviteSecrets].
  *
  * Records are keyed by the minted stable id, not by `"address:port"`: editing a host's address
  * re-keys nothing, and a durable reference can point at a host. [migrate] moves a store keyed
  * the old way over in one pass — see its doc for what else rides along.
  */
-class KnownHostStore(context: Context) {
+class KnownHostStore(context: Context, secrets: SecretText = IdentityStore(context).invites) {
     private val prefs =
         context.applicationContext.getSharedPreferences(PREFS_HOSTS, Context.MODE_PRIVATE)
+    private val inviteSecrets = InviteSecrets(secrets)
 
     init {
         migrateIfNeeded(context)
@@ -307,11 +334,12 @@ class KnownHostStore(context: Context) {
      * The trusted record for [address]:[port], or `null` if this host has never been trusted.
      * A pinned record beats an unpinned placeholder saved at the same address. An address can
      * carry more than one identity — both OS installs of a dual-boot box answer at one lease —
-     * so a caller holding a fingerprint or a card asks [resolve] instead.
+     * so a caller holding a fingerprint or a card asks [resolve] instead. A record a join made
+     * is met only through its invite, never at an address.
      */
     fun get(address: String, port: Int): KnownHost? {
         val at = all().filter { it.address == address && it.port == port }
-        return at.firstOrNull { it.fpHex.isNotEmpty() } ?: at.firstOrNull()
+        return at.firstOrNull { it.p256Pin.isNotEmpty() } ?: at.firstOrNull { it.fpHex.isEmpty() }
     }
 
     /**
@@ -343,9 +371,11 @@ class KnownHostStore(context: Context) {
 
     /**
      * Pin (or update) a trusted host — upsert by [KnownHost.id]. An edit that moves the address or
-     * port is a plain save: the key is the identity, not the address.
+     * port is a plain save: the key is the identity, not the address. A record saved without the
+     * invite it had takes the invite's secrets with it.
      */
     fun save(host: KnownHost) {
+        if (host.invite == null && byId(host.id)?.invite != null) dropSecrets(host)
         prefs.edit().putString(host.id, encode(host)).apply()
     }
 
@@ -498,8 +528,87 @@ class KnownHostStore(context: Context) {
         return true
     }
 
+    // ---- invites -------------------------------------------------------------------------------
+
+    /**
+     * The saved host [invite] leads to: one that holds its ML-DSA-87 pin, pending or confirmed.
+     * Nothing else in a link picks a record. Of two such hosts, the one saved with this invite.
+     */
+    fun invited(invite: HostInvite): KnownHost? {
+        val holds = all().filter { samePin(it.pqPin, invite.pq) == true }
+        return holds.firstOrNull { holds.size > 1 && isSame(it, invite) } ?: holds.firstOrNull()
+    }
+
+    /** Whether [host] was saved with this very [invite]: one server and one code there. */
+    private fun isSame(host: KnownHost, invite: HostInvite): Boolean =
+        host.invite?.server == invite.server && secretOf(host)?.code == invite.code
+
+    /** [host]'s secrets; null also where they can't be read. */
+    private fun secretOf(host: KnownHost): InviteSecrets.Secret? =
+        runCatching { inviteSecrets.all()[host.id] }.getOrNull()
+
+    /**
+     * [host]'s invite with its secrets, for a join. Null for a host without one, and for one
+     * whose secrets stayed on another phone. Throws when they can't be read. Off the main thread.
+     */
+    fun inviteOf(host: KnownHost): HostInvite? {
+        val saved = host.invite ?: return null
+        return inviteSecrets.all()[host.id]?.let { HostInvite(saved.server, it.code, saved.pq, it.rejoin) }
+    }
+
+    /**
+     * [invite] with the rejoin token it came with, if a saved host holds this very invite. A link
+     * with another server or code gets none, though it names the same host's pin: a proof of the
+     * token shown to another server could be shown again to the host's own. Through such a link
+     * the device asks as if for the first time.
+     */
+    fun withRejoin(invite: HostInvite): HostInvite =
+        invite.copy(rejoin = invited(invite)?.takeIf { isSame(it, invite) }?.let(::secretOf)?.rejoin.orEmpty())
+
+    /**
+     * A join through [invite] got in, which proved its ML-DSA-87 pin: the saved host that holds
+     * the pin ([invited]), else a new record without an address or a P-256 pin, is paired and
+     * takes the pin, the invite, the new [rejoin] token and [hostName], the host's own name. A
+     * new record goes by [label] while the host gives no name. Returns the saved record.
+     */
+    fun joined(invite: HostInvite, label: String, rejoin: String, hostName: String): KnownHost {
+        val host = invited(invite)
+            // As if advertised, so the card follows the name the host gives.
+            ?: KnownHost("", DeepLinks.DEFAULT_PORT, label, invite.key, true, addedAt = nowSecs(), advertName = label)
+        // The session is open: a failed write costs the next join, never this one.
+        runCatching { inviteSecrets.put(host.id, InviteSecrets.Secret(invite.code, rejoin)) }
+            .onFailure { Log.w(TAG, "an invite's secrets not kept", it) }
+        val next = (if (hostName.isEmpty()) host else host.followingName(hostName)).copy(
+            paired = true,
+            lastUsed = nowSecs(),
+            pqPin = invite.pq,
+            pqConfirmed = true,
+            invite = SavedInvite(invite.server, invite.pq),
+        )
+        save(next)
+        return next
+    }
+
+    /** A join found [invite] ended. Only the records that hold that very invite change ([endInvite]). */
+    fun inviteEnded(invite: HostInvite) = all().filter { isSame(it, invite) }.forEach(::endInvite)
+
+    /**
+     * Nothing joins through [host]'s invite any more. A record with an address and a P-256 pin
+     * drops it, so its card dials the address again; any other is marked as ended.
+     */
+    fun endInvite(host: KnownHost) {
+        val dials = host.address.isNotEmpty() && host.p256Pin.isNotEmpty()
+        save(host.copy(invite = if (dials) null else host.invite?.copy(ended = true)))
+    }
+
+    private fun dropSecrets(host: KnownHost) {
+        runCatching { inviteSecrets.put(host.id, null) }
+            .onFailure { Log.w(TAG, "an invite's secrets not removed", it) }
+    }
+
     /** Forget [host] (the next connect re-pairs / re-TOFUs). */
     fun remove(host: KnownHost) {
+        if (host.invite != null) dropSecrets(host)
         prefs.edit().remove(host.id).apply()
     }
 
@@ -544,6 +653,8 @@ class KnownHostStore(context: Context) {
     private fun parse(s: String): KnownHost? = decode(s)
 
     companion object {
+        private const val TAG = "PunktfunkHosts"
+
         /** The prefs file holding the host records. */
         private const val PREFS_HOSTS = "punktfunk_hosts"
 
@@ -641,6 +752,11 @@ class KnownHostStore(context: Context) {
             .put("keep_addr", host.keepAddress)
             .put("pq_pin", host.pqPin.lowercase())
             .put("pq_confirmed", host.pqConfirmed)
+            .put(
+                "invite",
+                host.invite?.let { JSONObject().put("server", it.server).put("pq", it.pq).put("ended", it.ended) }
+                    ?: JSONObject.NULL,
+            )
             .toString()
 
         /** One stored record, or null when it does not parse. */
@@ -678,6 +794,8 @@ class KnownHostStore(context: Context) {
                 keepAddress = j.optBoolean("keep_addr", false),
                 pqPin = j.optString("pq_pin", ""),
                 pqConfirmed = j.optBoolean("pq_confirmed", false),
+                invite = j.optJSONObject("invite")
+                    ?.let { SavedInvite(it.getString("server"), it.getString("pq"), it.optBoolean("ended")) },
             )
         }.getOrNull()
 

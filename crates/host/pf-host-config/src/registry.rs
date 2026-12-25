@@ -569,6 +569,8 @@ pub static SETTINGS: &[Setting] = &[
     // Default OFF: without NAT a router decides who reaches an IPv6 listener.
     row("ipv6", "PUNKTFUNK_IPV6", Kind::Bool, D::Bool(false), Network, Restart, "IPv6", "ports").advanced(),
     row("idle_timeout_ms", "PUNKTFUNK_IDLE_TIMEOUT_MS", Kind::Int { min: 1_000, max: 120_000, unit: "ms" }, D::Int(8_000), Network, Restart, "Disconnect timeout", "configuration").advanced(),
+    // `host` or `host:port`. Empty is no server chosen: the host contacts none and makes no invite.
+    row("invite_server", "PUNKTFUNK_INVITE_SERVER", Kind::Text { max_len: 260 }, D::Str(""), Network, Now, "Invite server", "configuration"),
     // --- Seats: what every seat shares (design/web-console-structure-2026-10.md §2.1)
     // The most seats the box holds. On Windows each takes a display connector from the console
     // host (`pf_paths::seat::seat_slots`).

@@ -135,8 +135,8 @@ fn a_cancelled_prompt_dials_nothing() {
     assert!(s.take_action().is_none() && console.take_unlock().is_none());
 }
 
-/// A `ProfileLocked` close reopens the prompt with the host's sentence; one that said nothing
-/// opens it bare. Nothing dials until the player signs in again.
+/// A `ProfileLocked` close reopens the prompt with the host's sentence, and the pad plays a
+/// failure; one that said nothing opens it bare. Nothing dials until the player signs in again.
 #[test]
 fn a_refusal_reopens_the_prompt_with_the_hosts_sentence() {
     for (said, line) in [
@@ -148,7 +148,10 @@ fn a_refusal_reopens_the_prompt_with_the_hosts_sentence() {
         sign_in(&mut s, "wrong");
         assert!(launched(&mut s).is_some());
         finish_motion(&mut s);
+        s.hands = Some(Hands::Pad);
         s.session_phase(locked(said));
+        let played = s.take_feel().map(|f| f.cue);
+        assert_eq!(played, line.map(|_| MenuPulse::Fail));
         let p = prompt(&s).expect("the prompt is back");
         assert_eq!(p.error(), line);
         assert_eq!(p.title(), "Sign in as Kid");

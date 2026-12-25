@@ -18,8 +18,9 @@ watching something together. To give each device a screen of its own, keep **Def
    To give more or less, see [Access levels](/docs/access-levels).
 3. Connect your own device first, then your friends connect theirs.
 
-A friend outside your home network needs a way in first, and a PIN instead of **Approve**: see
-[Friends over the internet](/docs/friends-over-the-internet).
+For a friend outside your home network, send an invite with **My screen** instead of steps 1 and 2.
+They join your stream whatever the preset is
+([Friends over the internet](/docs/friends-over-the-internet#what-your-friend-sees)).
 
 ## What everyone gets
 

@@ -223,11 +223,16 @@ pub enum Importer {
     InProc(Box<EglImporter>),
 }
 
+/// Whether [`Importer::new_for_capture`] imports in the host process instead of a worker's.
+pub fn imports_in_process() -> bool {
+    flag("PUNKTFUNK_ZEROCOPY_INPROC")
+}
+
 impl Importer {
     /// An importer whose every YUV convert (NV12, YUV444, the fused pass) writes the session's
     /// `full_range`, or studio. `Err` means no GPU import — callers fall back to CPU.
     pub fn new_for_capture(full_range: bool) -> anyhow::Result<Importer> {
-        if flag("PUNKTFUNK_ZEROCOPY_INPROC") {
+        if imports_in_process() {
             tracing::warn!(
                 "PUNKTFUNK_ZEROCOPY_INPROC=1 — GPU import runs in the host process; a driver fault \
                  on a dying compositor's dmabuf can take the whole host down (debug/A-B use only)"

@@ -63,6 +63,22 @@ pub fn is_public_v6(ip: Ipv6Addr) -> bool {
     ip.segments()[0] & 0xe000 == 0x2000
 }
 
+/// IPv4 unicast the public internet routes: none of the ranges set aside for private networks,
+/// carriers, documentation, benchmarks, multicast or later use.
+pub fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    let set_aside = o[0] == 0
+        || o[0] >= 224
+        || o[..3] == [192, 0, 0]
+        || (o[0] == 198 && o[1] & 0xfe == 18)
+        || is_cgnat(ip);
+    !(set_aside
+        || ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_documentation())
+}
+
 /// Whether an IPv6 connection from `source` to our address `local` kept off the public
 /// internet: both ends are unicast outside 2000::/3. The internet delivers to a public address
 /// only, so `local` decides even when `source` lies. An address we could not read fails closed.
@@ -126,6 +142,36 @@ pub fn is_local_name(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_public_ipv4_is_in_no_range_set_aside() {
+        for ip in [
+            "1.1.1.1",
+            "9.9.9.9",
+            "100.128.0.1",
+            "172.32.0.1",
+            "223.255.255.1",
+        ] {
+            assert!(is_public_v4(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.1.1",
+            "172.16.0.1",
+            "192.0.0.8",
+            "192.168.1.1",
+            "198.19.0.1",
+            "203.0.113.7",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+        ] {
+            assert!(!is_public_v4(ip.parse().unwrap()), "{ip}");
+        }
+    }
 
     #[test]
     fn knock_sources_classify_by_address() {

@@ -22,6 +22,7 @@ event, see [Events & hooks](/docs/automation#hooks).
 | `pairing.completed` / `pairing.denied` | a pairing is approved / denied | name, fingerprint, plane |
 | `access.granted` / `access.changed` | you pick a device's access when pairing / edit it later | device, `grants` bits, `expires_unix` (absent: no expiry) |
 | `access.expired` | a streaming device's access runs out | device |
+| `invite.knock` | a device asks to be let in through a friend invite, once per device | device, `code` (what the device shows, to compare), `platform`, `invite` and `knock` ids. The name and the platform are what the device says |
 | `display.created` / `display.released` | a virtual display is created / kept displays are released | backend and mode / count |
 | `library.changed` | the game library changes | `source`: `manual`, the provider id, or `box` when the copy of the owner's library that Linux seats share changes |
 | `downloads.changed` | a title's download changes state, or its files are removed | `app`, `title`, `state`: `queued`, `downloading`, `paused`, `installing`, `done`, `failed`, `cancelled` or `removed` |

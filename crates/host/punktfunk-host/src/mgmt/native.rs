@@ -18,7 +18,7 @@ fn absolute_expiry(expires_in_secs: u64) -> i64 {
 /// device's access with full and permanent, then end it at disconnect" — an escalation nobody
 /// asked for — so say so instead of guessing. Editing one field of a stored record is what
 /// `PATCH /native/clients/{fingerprint}` is for.
-fn reject_lone_until_disconnect(
+pub(super) fn reject_lone_until_disconnect(
     grants: Option<u32>,
     expires_in_secs: Option<u64>,
     until_disconnect: Option<bool>,
@@ -579,6 +579,7 @@ pub(crate) async fn update_native_client_access(
                     expires_unix: access.expires_unix,
                     granted_unix: Some(crate::clock::unix_secs()),
                     until_disconnect: access.until_disconnect,
+                    invite: current.invite,
                     preferred_pad_slot: current.preferred_pad_slot,
                     origin: current.origin,
                     last_seen_unix: current.last_seen_unix,

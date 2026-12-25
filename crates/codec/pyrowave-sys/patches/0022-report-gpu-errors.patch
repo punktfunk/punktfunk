@@ -1,0 +1,349 @@
+Report a failed submit, bound the encode wait — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. FenceHolder::wait() returned nothing and waited for ever, and
+Device only logged a failed vkQueueSubmit2. pyrowave_encoder_encode_gpu() then
+returned SUCCESS and the packetize calls read the encode buffers of the frame
+before it, so the caller sent that frame a second time.
+
+WHAT IT DOES. wait() takes a bound and returns the driver's VkResult. Device
+keeps the first submit error until take_submit_error() reads it;
+encode_gpu returns PYROWAVE_ERROR_GENERIC for it and drops the buffers of the
+frame before. The packetize calls return PYROWAVE_TIMEOUT or
+PYROWAVE_ERROR_GENERIC when the encode did not complete. On Windows they wait
+1.5 s; elsewhere the wait has no bound, as before.
+
+pyrowave_encoder_encode_is_ready() tells the caller whether the encoder and its
+device can be destroyed. Granite's teardown waits for the GPU without a bound.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.cpp
+index 94e2e466d9..0416b65f49 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.cpp
+@@ -1413,6 +1413,14 @@ void Device::submit_external(CommandBuffer::Type type)
+ 	data.need_fence = true;
+ }
+ 
++VkResult Device::take_submit_error()
++{
++	LOCK();
++	VkResult result = submit_error;
++	submit_error = VK_SUCCESS;
++	return result;
++}
++
+ void Device::submit_empty(CommandBuffer::Type type, Fence *fence, SemaphoreHolder *semaphore)
+ {
+ 	VK_ASSERT(!semaphore || !semaphore->is_proxy_timeline());
+@@ -1478,7 +1486,12 @@ void Device::submit_empty_inner(QueueIndices physical_type, InternalFence *fence
+ 	emit_implicit_sync_to_queues(physical_type);
+ 
+ 	if (result != VK_SUCCESS)
++	{
+ 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
++		// PUNKTFUNK (patch 0022): kept for take_submit_error().
++		if (submit_error == VK_SUCCESS)
++			submit_error = result;
++	}
+ 
+ 	if (result == VK_ERROR_DEVICE_LOST)
+ 		managers.breadcrumbs.notify_device_hung();
+@@ -1976,7 +1989,12 @@ void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
+ 	register_time_interval_nolock("CPU", std::move(start_ts), std::move(end_ts), "submit");
+ 
+ 	if (result != VK_SUCCESS)
++	{
+ 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
++		// PUNKTFUNK (patch 0022): kept for take_submit_error().
++		if (submit_error == VK_SUCCESS)
++			submit_error = result;
++	}
+ 
+ 	if (result == VK_ERROR_DEVICE_LOST)
+ 		managers.breadcrumbs.notify_device_hung();
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.hpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.hpp
+index 3b856be647..3c75a3b8a8 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.hpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.hpp
+@@ -289,6 +289,10 @@ public:
+ 	void wait_idle();
+ 	void end_frame_context();
+ 
++	// PUNKTFUNK LOCAL PATCH (patches/0022-report-gpu-errors.patch), not upstream: the first
++	// vkQueueSubmit2 error since the last call, VK_SUCCESS when there was none.
++	VkResult take_submit_error();
++
+ 	// RenderDoc integration API for app-guided captures.
+ 	static bool init_renderdoc_capture();
+ 	// Calls next_frame_context() and begins a renderdoc capture.
+@@ -787,6 +791,7 @@ private:
+ 	}
+ 
+ 	unsigned frame_context_index = 0;
++	VkResult submit_error = VK_SUCCESS;
+ 
+ 	uint32_t find_memory_type(BufferDomain domain, uint32_t mask) const;
+ 	uint32_t find_memory_type(ImageDomain domain, uint32_t mask) const;
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/fence.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/fence.cpp
+index b6900cf420..04ea848b31 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/fence.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/fence.cpp
+@@ -41,7 +41,9 @@ const VkFence &FenceHolder::get_fence() const
+ 	return fence;
+ }
+ 
+-void FenceHolder::wait()
++// PUNKTFUNK LOCAL PATCH (patches/0022-report-gpu-errors.patch), not upstream: takes a bound and
++// returns the driver's answer.
++VkResult FenceHolder::wait(uint64_t timeout)
+ {
+ 	auto &table = device->get_device_table();
+ 
+@@ -50,7 +52,9 @@ void FenceHolder::wait()
+ 	std::lock_guard<std::mutex> holder{lock};
+ 
+ 	if (observed_wait)
+-		return;
++		return VK_SUCCESS;
++
++	bool post_mortem = device->get_device_features().supports_post_mortem && timeout == UINT64_MAX;
+ 
+ 	if (timeline_value != 0)
+ 	{
+@@ -60,7 +64,7 @@ void FenceHolder::wait()
+ 		info.pSemaphores = &timeline_semaphore;
+ 		info.pValues = &timeline_value;
+ 
+-		if (device->get_device_features().supports_post_mortem)
++		if (post_mortem)
+ 		{
+ 			VkResult vr = table.vkWaitSemaphores(device->get_device(), &info, PostMortemTimeout);
+ 			if (vr == VK_TIMEOUT)
+@@ -68,21 +72,22 @@ void FenceHolder::wait()
+ 			if (vr != VK_SUCCESS)
+ 			{
+ 				device->managers.breadcrumbs.notify_device_hung();
+-				return;
++				return vr;
+ 			}
+ 		}
+ 
+-		if (table.vkWaitSemaphores(device->get_device(), &info, UINT64_MAX) != VK_SUCCESS)
++		VkResult vr = table.vkWaitSemaphores(device->get_device(), &info, timeout);
++		if (vr != VK_SUCCESS)
+ 		{
+-			LOGE("Failed to wait for timeline semaphore!\n");
+-			device->managers.breadcrumbs.notify_device_hung();
++			LOGE("Failed to wait for timeline semaphore (code: %d).\n", int(vr));
++			if (vr != VK_TIMEOUT)
++				device->managers.breadcrumbs.notify_device_hung();
++			return vr;
+ 		}
+-		else
+-			observed_wait = true;
+ 	}
+ 	else
+ 	{
+-		if (device->get_device_features().supports_post_mortem)
++		if (post_mortem)
+ 		{
+ 			VkResult vr = table.vkWaitForFences(device->get_device(), 1, &fence, VK_TRUE, PostMortemTimeout);
+ 			if (vr == VK_TIMEOUT)
+@@ -90,18 +95,22 @@ void FenceHolder::wait()
+ 			if (vr != VK_SUCCESS)
+ 			{
+ 				device->managers.breadcrumbs.notify_device_hung();
+-				return;
++				return vr;
+ 			}
+ 		}
+ 
+-		if (table.vkWaitForFences(device->get_device(), 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
++		VkResult vr = table.vkWaitForFences(device->get_device(), 1, &fence, VK_TRUE, timeout);
++		if (vr != VK_SUCCESS)
+ 		{
+-			LOGE("Failed to wait for fence!\n");
+-			device->managers.breadcrumbs.notify_device_hung();
++			LOGE("Failed to wait for fence (code: %d).\n", int(vr));
++			if (vr != VK_TIMEOUT)
++				device->managers.breadcrumbs.notify_device_hung();
++			return vr;
+ 		}
+-		else
+-			observed_wait = true;
+ 	}
++
++	observed_wait = true;
++	return VK_SUCCESS;
+ }
+ 
+ bool FenceHolder::wait_timeout(uint64_t timeout)
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/fence.hpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/fence.hpp
+index 5e45e6ec94..17a6a6a93d 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/fence.hpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/fence.hpp
+@@ -45,7 +45,9 @@ public:
+ 	friend class WSI;
+ 
+ 	~FenceHolder();
+-	void wait();
++	// PUNKTFUNK LOCAL PATCH (patches/0022-report-gpu-errors.patch), not upstream: the driver's
++	// answer, VK_TIMEOUT included.
++	VkResult wait(uint64_t timeout = UINT64_MAX);
+ 	bool wait_timeout(uint64_t nsec);
+ 
+ private:
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def
+index 8b1fe6895b..ac4a495fd3 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def
+@@ -39,6 +39,7 @@ EXPORTS
+ 	pyrowave_encoder_get_mapped_raw_bitstream
+ 	pyrowave_encoder_get_num_active_blocks
+ 	pyrowave_encoder_compute_block_active_words
++	pyrowave_encoder_encode_is_ready
+ 	pyrowave_encoder_destroy
+ 	pyrowave_decoder_device_prefers_fragment_path
+ 	pyrowave_decoder_create
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h
+index 9e4ced6bfb..8a72eeeef0 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h
+@@ -636,6 +636,13 @@ pyrowave_encoder_compute_block_active_words(pyrowave_encoder encoder,
+ PYROWAVE_PUBLIC_API pyrowave_result
+ pyrowave_encoder_set_next_sequence(pyrowave_encoder encoder, uint32_t sequence);
+ 
++// PUNKTFUNK LOCAL EXTENSION (patches/0022-report-gpu-errors.patch), not upstream.
++// Does not wait. True when the last encode has left the GPU or the device is lost: destroying the
++// encoder and its device then returns. False while the encode runs, or when its submit failed and
++// the GPU will never finish it: destroying either may then never return.
++PYROWAVE_PUBLIC_API bool
++pyrowave_encoder_encode_is_ready(pyrowave_encoder encoder);
++
+ // Implementation ensures GPU is idle before destroying objects.
+ PYROWAVE_PUBLIC_API void
+ pyrowave_encoder_destroy(pyrowave_encoder encoder);
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+index b761b65147..8220e3c803 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+@@ -1140,6 +1140,25 @@ static void pyrowave_device_signal_semaphore(Device *device, CommandBuffer::Type
+ 	}
+ }
+ 
++// PUNKTFUNK LOCAL PATCH (patches/0022-report-gpu-errors.patch), not upstream. How long a
++// packetize call waits for the GPU. Windows encodes on a session's own thread, whose watchdog
++// calls a stall after 2 s.
++#ifdef _WIN32
++static constexpr uint64_t encode_wait_ns = 1500ull * 1000 * 1000;
++#else
++static constexpr uint64_t encode_wait_ns = UINT64_MAX;
++#endif
++
++// Waits for the last encode. On an error the bitstream is not that encode's.
++static pyrowave_result wait_for_encode(pyrowave_encoder encoder)
++{
++	auto &fence = encoder->contexts[encoder->context].queued_fence;
++	VkResult waited = fence ? fence->wait(encode_wait_ns) : VK_SUCCESS;
++	if (waited == VK_TIMEOUT)
++		return PYROWAVE_TIMEOUT;
++	return waited == VK_SUCCESS ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_GENERIC;
++}
++
+ static pyrowave_result
+ pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
+                                   const pyrowave_gpu_sync_operation *acquire,
+@@ -1275,6 +1294,15 @@ pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
+ 
+ 	pyrowave_device_signal_semaphore(device, encoder->pyro_device->queue_type, release);
+ 
++	// PUNKTFUNK (patch 0022): the buffers still hold the frame before. Without them the packetize
++	// calls fail; the fence stays, for pyrowave_encoder_encode_is_ready.
++	if (device->take_submit_error() != VK_SUCCESS)
++	{
++		context.queued_meta.reset();
++		context.queued_bitstream.reset();
++		return PYROWAVE_ERROR_GENERIC;
++	}
++
+ 	return PYROWAVE_SUCCESS;
+ }
+ 
+@@ -1679,8 +1707,8 @@ pyrowave_encoder_compute_num_packets_with_padding(
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+ 	auto &context = encoder->contexts[encoder->context];
+-	if (context.queued_fence)
+-		context.queued_fence->wait();
++	if (auto waited = wait_for_encode(encoder))
++		return waited;
+ 
+ 	if (!context.queued_meta)
+ 		return PYROWAVE_ERROR_GENERIC;
+@@ -1709,8 +1737,8 @@ pyrowave_encoder_compute_num_critical_packets(
+ 	if (bands < 0 || bands > 4)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+ 
+-	if (context.queued_fence)
+-		context.queued_fence->wait();
++	if (auto waited = wait_for_encode(encoder))
++		return waited;
+ 
+ 	if (!context.queued_meta)
+ 		return PYROWAVE_ERROR_GENERIC;
+@@ -1730,8 +1758,8 @@ pyrowave_encoder_packetize_with_padding(
+ 
+ 	auto &context = encoder->contexts[encoder->context];
+ 
+-	if (context.queued_fence)
+-		context.queued_fence->wait();
++	if (auto waited = wait_for_encode(encoder))
++		return waited;
+ 
+ 	if (!context.queued_meta || !context.queued_bitstream)
+ 		return PYROWAVE_ERROR_GENERIC;
+@@ -1755,8 +1783,8 @@ pyrowave_encoder_get_mapped_raw_bitstream(
+ 
+ 	auto &context = encoder->contexts[encoder->context];
+ 
+-	if (context.queued_fence)
+-		context.queued_fence->wait();
++	if (auto waited = wait_for_encode(encoder))
++		return waited;
+ 
+ 	if (!context.queued_meta || !context.queued_bitstream)
+ 		return PYROWAVE_ERROR_GENERIC;
+@@ -1790,8 +1818,8 @@ pyrowave_encoder_compute_block_active_words(pyrowave_encoder encoder,
+ 
+ 	auto &context = encoder->contexts[encoder->context];
+ 
+-	if (context.queued_fence)
+-		context.queued_fence->wait();
++	if (auto waited = wait_for_encode(encoder))
++		return waited;
+ 
+ 	if (!context.queued_meta)
+ 		return PYROWAVE_ERROR_GENERIC;
+@@ -1814,6 +1842,13 @@ void pyrowave_encoder_set_ycbcr_scaling_factor(pyrowave_encoder encoder, float f
+ 	encoder->ycbcr_scaling_factor = factor;
+ }
+ 
++// PUNKTFUNK LOCAL EXTENSION (patches/0022-report-gpu-errors.patch), not upstream.
++bool pyrowave_encoder_encode_is_ready(pyrowave_encoder encoder)
++{
++	auto &fence = encoder->contexts[encoder->context].queued_fence;
++	return !fence || fence->wait(0) != VK_TIMEOUT;
++}
++
+ // PUNKTFUNK LOCAL EXTENSION (patches/0007-encoder-sequence-override.patch), not upstream.
+ pyrowave_result
+ pyrowave_encoder_set_next_sequence(pyrowave_encoder encoder, uint32_t sequence)
+@@ -2320,7 +2355,8 @@ pyrowave_decoder_decode_cpu_buffer_complete(pyrowave_decoder decoder, const pyro
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+ 
+ 	auto *device = decoder->device;
+-	context.fence->wait();
++	if (context.fence->wait() != VK_SUCCESS)
++		return PYROWAVE_ERROR_GENERIC;
+ 
+ 	for (int plane = 0; plane < 3; plane++)
+ 	{

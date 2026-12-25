@@ -6,12 +6,11 @@
 //! driver fails session creation and open falls through — same degrade as NVENC/AMF.
 //! Feature `qsv` (cmake + libclang).
 //!
-//! Input is a same-adapter D3D11 texture: NV12/P010, or BGRA that the encoder converts to
-//! BT.709 limited 4:2:0 itself. Our frame allocator hands the runtime the caller's
-//! texture where it lies once the caller declares a ring depth, else a copy at the coded
-//! size; a runtime that refuses the allocator gets a copy into one of its own surfaces
-//! (`MFXMemory_GetSurfaceForEncode`). No readback: CPU frames fail submit. HRD off so
-//! `reconfigure_bitrate` is a no-IDR Reset. LTR-RFI is Query-gated per codec.
+//! Input is a same-adapter D3D11 texture, NV12 or P010. Our frame allocator hands the
+//! runtime the caller's texture where it lies once the caller declares a ring depth, else a
+//! copy at the coded size; a runtime that refuses the allocator gets a copy into one of its
+//! own surfaces (`MFXMemory_GetSurfaceForEncode`). No readback: CPU frames fail submit. HRD
+//! off so `reconfigure_bitrate` is a no-IDR Reset. LTR-RFI is Query-gated per codec.
 //! Evidence: `design/native-qsv-encoder.md`, `design/intel-windows-zero-copy-conversion.md`.
 
 use super::policy::{intra_refresh_requested, ltr_test_force_at};
@@ -105,6 +104,17 @@ fn split_rate(bps: u64) -> (u16, u16) {
     ((kbps / mult as u64) as u16, mult)
 }
 
+/// The rate a runtime that reads back `target_kbps` took of `asked`. The host learns a ceiling
+/// from any rate under its ask, so the few kbps [`split_rate`] rounds away are not reported.
+fn taken_bps(target_kbps: u32, asked: u64) -> u64 {
+    let (kbps, mult) = split_rate(asked);
+    if target_kbps == 0 || target_kbps == u32::from(kbps) * u32::from(mult) {
+        asked
+    } else {
+        u64::from(target_kbps) * 1000
+    }
+}
+
 /// Rate-control fields the runtime reports, in real units: `BRCParamMultiplier` is applied.
 struct RateReadback {
     buffer_kb: u32,
@@ -149,14 +159,13 @@ const fn align16(v: u32) -> u16 {
     (v.div_ceil(16) * 16) as u16
 }
 
-/// The runtime's FourCC for an input format; `None` for one QSV does not read. BGRA is
-/// converted to BT.709 limited 4:2:0 inside the encoder. A2RGB10 is left out: the UHD 750
-/// reads it with red and blue swapped and the BT.709 matrix. FP16 does not Init.
+/// The runtime's FourCC for an input format; `None` for one QSV does not read. RGB is left
+/// out: the runtime converts BGRA to studio range whatever is signalled, and the UHD 750
+/// reads A2RGB10 with red and blue swapped. FP16 does not Init.
 fn fourcc(format: PixelFormat) -> Option<u32> {
     Some(match format {
         PixelFormat::Nv12 => vpl::MFX_FOURCC_NV12,
         PixelFormat::P010 => vpl::MFX_FOURCC_P010,
-        PixelFormat::Bgra => vpl::MFX_FOURCC_RGB4,
         _ => return None,
     } as u32)
 }
@@ -327,10 +336,8 @@ struct ParamSet {
     par: vpl::mfxVideoParam,
     co: Box<vpl::mfxExtCodingOption>,
     co2: Option<Box<vpl::mfxExtCodingOption2>>,
-    co3: Option<Box<vpl::mfxExtCodingOption3>>,
     vsi: Option<Box<vpl::mfxExtVideoSignalInfo>>,
-    mastering: Option<Box<vpl::mfxExtMasteringDisplayColourVolume>>,
-    cll: Option<Box<vpl::mfxExtContentLightLevelInfo>>,
+    hdr: Option<HdrBufs>,
     ptrs: Vec<*mut vpl::mfxExtBuffer>,
 }
 
@@ -343,20 +350,69 @@ impl ParamSet {
         if let Some(b) = self.co2.as_mut() {
             self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
         }
-        if let Some(b) = self.co3.as_mut() {
-            self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
-        }
         if let Some(b) = self.vsi.as_mut() {
             self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
         }
-        if let Some(b) = self.mastering.as_mut() {
-            self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
-        }
-        if let Some(b) = self.cll.as_mut() {
-            self.ptrs.push(&mut b.Header as *mut vpl::mfxExtBuffer);
+        if let Some(b) = self.hdr.as_mut() {
+            b.push_to(&mut self.ptrs);
         }
         self.par.ExtParam = self.ptrs.as_mut_ptr();
         self.par.NumExtParam = self.ptrs.len() as u16;
+    }
+}
+
+/// The static HDR metadata as the runtime's ext buffers. At Init every IDR repeats them; on a
+/// frame's `mfxEncodeCtrl` that frame carries them instead.
+struct HdrBufs {
+    mastering: Box<vpl::mfxExtMasteringDisplayColourVolume>,
+    /// Absent when the source states no light level.
+    cll: Option<Box<vpl::mfxExtContentLightLevelInfo>>,
+}
+
+impl HdrBufs {
+    /// The runtime copies the fields into the bitstream in the codec's own units: HEVC Annex D
+    /// (G,B,R, 1/50000, both luminances 0.0001 cd/m², as [`pf_frame::HdrMeta`]) or AV1 6.7.4.
+    fn new(codec: Codec, m: &pf_frame::HdrMeta) -> Self {
+        let mut b = Box::new(vpl::mfxExtMasteringDisplayColourVolume::default());
+        b.Header.BufferId = vpl::MFX_EXTBUFF_MASTERING_DISPLAY_COLOUR_VOLUME as u32;
+        b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtMasteringDisplayColourVolume>() as u32;
+        b.InsertPayloadToggle = vpl::MFX_PAYLOAD_IDR as u16;
+        if codec == Codec::Av1 {
+            let a = pf_frame::hdr::av1_mdcv(m);
+            for (i, [x, y]) in a.primaries.into_iter().enumerate() {
+                b.DisplayPrimariesX[i] = x;
+                b.DisplayPrimariesY[i] = y;
+            }
+            [b.WhitePointX, b.WhitePointY] = a.white_point;
+            b.MaxDisplayMasteringLuminance = a.luminance_max;
+            b.MinDisplayMasteringLuminance = a.luminance_min;
+        } else {
+            for (i, p) in m.display_primaries.iter().enumerate() {
+                b.DisplayPrimariesX[i] = p[0];
+                b.DisplayPrimariesY[i] = p[1];
+            }
+            b.WhitePointX = m.white_point[0];
+            b.WhitePointY = m.white_point[1];
+            b.MaxDisplayMasteringLuminance = m.max_display_mastering_luminance;
+            b.MinDisplayMasteringLuminance = m.min_display_mastering_luminance;
+        }
+        let cll = (m.max_cll != 0 || m.max_fall != 0).then(|| {
+            let mut b = Box::new(vpl::mfxExtContentLightLevelInfo::default());
+            b.Header.BufferId = vpl::MFX_EXTBUFF_CONTENT_LIGHT_LEVEL_INFO as u32;
+            b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtContentLightLevelInfo>() as u32;
+            b.InsertPayloadToggle = vpl::MFX_PAYLOAD_IDR as u16;
+            b.MaxContentLightLevel = m.max_cll;
+            b.MaxPicAverageLightLevel = m.max_fall;
+            b
+        });
+        Self { mastering: b, cll }
+    }
+
+    fn push_to(&mut self, ptrs: &mut Vec<*mut vpl::mfxExtBuffer>) {
+        ptrs.push(&mut self.mastering.Header);
+        if let Some(b) = self.cll.as_mut() {
+            ptrs.push(&mut b.Header);
+        }
     }
 }
 
@@ -440,21 +496,12 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
     }
     let info = &mut mfx.FrameInfo;
     info.FourCC = fourcc(cfg.input).expect("open admits only inputs with a FourCC");
-    let rgb = cfg.input == PixelFormat::Bgra;
     if cfg.ten_bit {
         info.BitDepthLuma = 10;
         info.BitDepthChroma = 10;
         info.Shift = 1; // P010 is MSB-aligned
-    } else if rgb {
-        info.BitDepthLuma = 8;
-        info.BitDepthChroma = 8;
     }
-    // BGRA is 4:4:4 as described; `co3` below asks for a 4:2:0 stream.
-    info.ChromaFormat = if rgb {
-        vpl::MFX_CHROMAFORMAT_YUV444
-    } else {
-        vpl::MFX_CHROMAFORMAT_YUV420
-    } as u16;
+    info.ChromaFormat = vpl::MFX_CHROMAFORMAT_YUV420 as u16;
     info.PicStruct = vpl::MFX_PICSTRUCT_PROGRESSIVE as u16;
     info.FrameRateExtN = cfg.fps.max(1);
     info.FrameRateExtD = 1;
@@ -489,24 +536,8 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
         b
     });
 
-    // BGRA in, 8-bit 4:2:0 out. The runtime defaults RGB4 to 4:2:0 already; asking keeps a
-    // runtime that defaults otherwise from emitting a 4:4:4 stream.
-    let co3 = rgb.then(|| {
-        // SAFETY: all-zero is a valid `mfxExtCodingOption3`; header stamped below. Not
-        // `Default`, for the padding reason `co2` gives.
-        let mut b: Box<vpl::mfxExtCodingOption3> = Box::new(unsafe { std::mem::zeroed() });
-        b.Header.BufferId = vpl::MFX_EXTBUFF_CODING_OPTION3 as u32;
-        b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtCodingOption3>() as u32;
-        b.TargetChromaFormatPlus1 = vpl::MFX_CHROMAFORMAT_YUV420 as u16 + 1;
-        b.TargetBitDepthLuma = 8;
-        b.TargetBitDepthChroma = 8;
-        b
-    });
-
     // Colour signalling is unconditional: BT.709 or BT.2020 PQ, at the range the host's NV12
-    // and P010 carry. The runtime's own RGB4 conversion is studio range whatever this says
-    // (measured), so `EncodeInput::choose` never opens QSV on BGRA. "Unspecified" lets decoders
-    // pick 601 at sub-HD.
+    // and P010 carry. "Unspecified" lets decoders pick 601 at sub-HD.
     let hdr = cfg.hdr && cfg.codec != Codec::H264;
     let vsi = {
         let mut b = Box::new(vpl::mfxExtVideoSignalInfo::default());
@@ -526,56 +557,15 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
         }
         Some(b)
     };
-    let mastering = cfg.hdr_meta.filter(|_| hdr).map(|m| {
-        let mut b = Box::new(vpl::mfxExtMasteringDisplayColourVolume::default());
-        b.Header.BufferId = vpl::MFX_EXTBUFF_MASTERING_DISPLAY_COLOUR_VOLUME as u32;
-        b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtMasteringDisplayColourVolume>() as u32;
-        b.InsertPayloadToggle = vpl::MFX_PAYLOAD_IDR as u16;
-        // Encode copies the fields into the bitstream in that codec's semantics: HEVC Annex D
-        // (G,B,R, 1/50000, both luminances 0.0001 cd/m², as HdrMeta) or AV1 6.7.4.
-        if cfg.codec == Codec::Av1 {
-            let a = pf_frame::hdr::av1_mdcv(&m);
-            for (i, [x, y]) in a.primaries.into_iter().enumerate() {
-                b.DisplayPrimariesX[i] = x;
-                b.DisplayPrimariesY[i] = y;
-            }
-            [b.WhitePointX, b.WhitePointY] = a.white_point;
-            b.MaxDisplayMasteringLuminance = a.luminance_max;
-            b.MinDisplayMasteringLuminance = a.luminance_min;
-        } else {
-            for (i, p) in m.display_primaries.iter().enumerate() {
-                b.DisplayPrimariesX[i] = p[0];
-                b.DisplayPrimariesY[i] = p[1];
-            }
-            b.WhitePointX = m.white_point[0];
-            b.WhitePointY = m.white_point[1];
-            b.MaxDisplayMasteringLuminance = m.max_display_mastering_luminance;
-            b.MinDisplayMasteringLuminance = m.min_display_mastering_luminance;
-        }
-        b
-    });
-    let cll = cfg
-        .hdr_meta
-        .filter(|_| hdr)
-        .filter(|m| m.max_cll != 0 || m.max_fall != 0)
-        .map(|m| {
-            let mut b = Box::new(vpl::mfxExtContentLightLevelInfo::default());
-            b.Header.BufferId = vpl::MFX_EXTBUFF_CONTENT_LIGHT_LEVEL_INFO as u32;
-            b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtContentLightLevelInfo>() as u32;
-            b.InsertPayloadToggle = vpl::MFX_PAYLOAD_IDR as u16;
-            b.MaxContentLightLevel = m.max_cll;
-            b.MaxPicAverageLightLevel = m.max_fall;
-            b
-        });
+    let hdr = cfg.hdr_meta.filter(|_| hdr);
+    let hdr = hdr.map(|m| HdrBufs::new(cfg.codec, &m));
 
     let mut set = ParamSet {
         par,
         co,
         co2,
-        co3,
         vsi,
-        mastering,
-        cll,
+        hdr,
         ptrs: Vec::new(),
     };
     set.seal();
@@ -638,27 +628,46 @@ fn empty_reflist() -> vpl::mfxExtRefListCtrl {
 struct FrameCtrl {
     ctrl: vpl::mfxEncodeCtrl,
     reflist: vpl::mfxExtRefListCtrl,
-    ptrs: [*mut vpl::mfxExtBuffer; 1],
+    hdr: Option<HdrBufs>,
+    ptrs: Vec<*mut vpl::mfxExtBuffer>,
 }
 
 impl FrameCtrl {
-    fn new() -> Box<Self> {
-        // All-zero: no ext buffers attached, no forced type. The pointer array is wired only
-        // when the reflist is actually used.
-        let ctrl = vpl::mfxEncodeCtrl::default();
-        let mut b = Box::new(FrameCtrl {
-            ctrl,
+    /// All-zero ctrl: no forced type, and no ext buffers until [`Self::seal`].
+    fn new(hdr: Option<HdrBufs>) -> Box<Self> {
+        Box::new(FrameCtrl {
+            ctrl: vpl::mfxEncodeCtrl::default(),
             reflist: empty_reflist(),
-            ptrs: [ptr::null_mut()],
-        });
-        b.ptrs[0] = &mut b.reflist.Header as *mut vpl::mfxExtBuffer;
-        b
+            hdr,
+            ptrs: Vec::new(),
+        })
     }
 
-    fn attach_reflist(&mut self) {
-        self.ctrl.ExtParam = self.ptrs.as_mut_ptr();
-        self.ctrl.NumExtParam = 1;
+    /// Attach the metadata, and the reference lists when `reflist`. Call once, last.
+    fn seal(&mut self, reflist: bool) {
+        if reflist {
+            self.ptrs.push(&mut self.reflist.Header);
+        }
+        if let Some(b) = self.hdr.as_mut() {
+            b.push_to(&mut self.ptrs);
+        }
+        if !self.ptrs.is_empty() {
+            self.ctrl.ExtParam = self.ptrs.as_mut_ptr();
+            self.ctrl.NumExtParam = self.ptrs.len() as u16;
+        }
     }
+}
+
+/// The runtime's own frame numbers. On HEVC and AV1 it counts a session's frames from 0 and
+/// ignores the surface's `FrameOrder`; on H.264 it takes the surface's. So the surface and
+/// every reference list carry this count. The wire index names the same frames to the client
+/// and starts anywhere after a reopen: a list that held it would match no picture.
+#[derive(Debug, Default)]
+struct SessionFrames {
+    /// Frames this session's runtime took, which is the next frame's number.
+    taken: u32,
+    /// The number of the picture in each long-term slot the [`LtrMirror`] holds.
+    slots: [u32; NUM_LTR_SLOTS],
 }
 
 /// In-flight frame. `_ctrl` keeps per-frame ext buffers alive until the sync point completes,
@@ -791,15 +800,15 @@ impl BsBuf {
     }
 }
 
-/// Cap on in-flight frames. Steady state is 1 (`AsyncDepth=1`); this only bounds a stall.
+/// Cap on in-flight frames. The session loop keeps two; this only bounds a stall.
 const IN_FLIGHT_MAX: usize = 4;
 
 /// Drain budget for `DEVICE_BUSY` / a full in-flight window. One frame's encode time, far
 /// under the session watchdog's ~2 s floor.
 const BUSY_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// [`BUSY_BUDGET`] before the session's first AU, while the runtime warms up. H.265 from BGRA
-/// stays busy 240 ms on its first frame on a UHD 750; this is four times that, under the floor.
+/// [`BUSY_BUDGET`] before the session's first AU, while the runtime warms up. A UHD 750 stayed
+/// busy up to 240 ms on a first H.265 frame; this is four times that, under the floor.
 const WARMUP_BUDGET: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Recycled bitstream boxes, under the queue lock beside the in-flight FIFO.
@@ -943,7 +952,6 @@ struct Inner {
     device: ID3D11Device,
     dctx: ID3D11DeviceContext,
     bs_bytes: usize,
-    frames_submitted: u64,
     /// Warn once if the runtime hands out array textures (subresource-0 copy would be wrong).
     array_warned: bool,
 }
@@ -997,17 +1005,23 @@ pub struct QsvEncoder {
     /// Lazy from the first frame's device; rebuilt on capturer-device change.
     inner: Option<Inner>,
     bound_device: isize,
+    /// The next frame's wire index: the domain of the client's reports and of [`Self::ltr`].
     frame_idx: i64,
+    /// The same frame in the runtime's numbers.
+    frames: SessionFrames,
     force_kf: bool,
     hdr_meta: Option<pf_frame::HdrMeta>,
-    /// HDR metadata baked at Init. A post-Init change re-Inits so in-band SEI/OBU refreshes.
-    hdr_applied: Option<pf_frame::HdrMeta>,
+    /// What the live session took at Init and repeats on each IDR. Once [`Self::hdr_meta`]
+    /// differs, each IDR carries the new metadata itself.
+    hdr_at_init: Option<pf_frame::HdrMeta>,
+    /// The rate the runtime took of [`Self::bitrate_bps`] ([`taken_bps`]).
+    applied_bps: u64,
     /// Driver accepted intra-refresh — gates [`EncoderCaps::intra_refresh`].
     ir_active: bool,
     /// `mfxExtRefListCtrl` passed the per-codec Query gate — gates [`EncoderCaps::supports_rfi`].
     ltr_active: bool,
-    /// Mirrors the hardware DPB. Distrust is a taint, never a cleared slot: clearing issues no
-    /// VPL call, so the encoder keeps the frame long-term and RejectedRefList must name it.
+    /// The runtime's long-term slots by wire index. Distrust is a taint, never a cleared slot:
+    /// no VPL call goes with it, so the runtime still holds the picture.
     ltr: LtrMirror,
     ltr_mark_interval: i64,
     /// The newest frame the client confirmed, while the host holds confirmed references.
@@ -1018,6 +1032,9 @@ pub struct QsvEncoder {
     /// Refuse this frame after the LTR decision, as a failed surface fetch would.
     #[cfg(test)]
     fail_submit_at: Option<i64>,
+    /// `AsyncDepth` to Init with, for the gate that weighs 1 against 2.
+    #[cfg(test)]
+    async_depth: u16,
     /// Stall recovery since the last AU, cleared in `poll`.
     stall: Stall,
     /// Ask for VDEnc; cleared once Init refuses it and opens without.
@@ -1062,7 +1079,7 @@ impl QsvEncoder {
         }
         if fourcc(format).is_none() {
             bail!(
-                "native QSV reads NV12, P010 or BGRA frames; the capturer delivered {format:?} \
+                "native QSV reads NV12 or P010 frames; the capturer delivered {format:?} \
                  (no readback path by design — zero-copy invariant)"
             );
         }
@@ -1089,9 +1106,11 @@ impl QsvEncoder {
             inner: None,
             bound_device: 0,
             frame_idx: 0,
+            frames: SessionFrames::default(),
             force_kf: false,
             hdr_meta: None,
-            hdr_applied: None,
+            hdr_at_init: None,
+            applied_bps: bitrate_bps,
             ir_active: false,
             ltr_active: false,
             ltr: LtrMirror::default(),
@@ -1101,6 +1120,8 @@ impl QsvEncoder {
             ltr_test_force_at: ltr_test_force_at(),
             #[cfg(test)]
             fail_submit_at: None,
+            #[cfg(test)]
+            async_depth: 1,
             stall: Stall::Clear,
             low_power: true,
             slices: 1,
@@ -1152,19 +1173,38 @@ impl QsvEncoder {
         }
     }
 
+    /// The runtime holds a fresh encoder: no frame taken, no long-term picture, and the HDR
+    /// metadata of this moment. `ltr` and `ir` are what it negotiated.
+    fn begin_session(&mut self, ltr: bool, ir: bool) {
+        self.ltr_active = ltr;
+        self.ir_active = ir;
+        self.ltr = LtrMirror::default();
+        self.frames = SessionFrames::default();
+        self.hdr_at_init = self.hdr_meta;
+    }
+
+    /// Drop the session and what it negotiated. The next submit opens another.
+    fn close_session(&mut self) {
+        self.inner = None;
+        self.bound_device = 0;
+        self.ir_active = false;
+        self.ltr_active = false;
+    }
+
     /// Query-gate LTR/IR, Init, then size the bitstream pool from `BufferSizeInKB`, which it
-    /// logs with the rest of the rate control. Also returns the `FrameInfo` the encoder took,
-    /// which surfaces of ours must carry. A runtime that refuses VDEnc for this codec (HEVC on
-    /// Gen9) gets the whole sequence again without it.
-    fn init_encode(
-        &mut self,
-        session: vpl::mfxSession,
-    ) -> Result<(bool, bool, usize, vpl::mfxFrameInfo)> {
+    /// logs with the rest of the rate control. Returns that size and the `FrameInfo` the
+    /// encoder took, which surfaces of ours must carry. A runtime that refuses VDEnc for this
+    /// codec (HEVC on Gen9) gets the whole sequence again without it.
+    fn init_encode(&mut self, session: vpl::mfxSession) -> Result<(usize, vpl::mfxFrameInfo)> {
         let mut cfg = self.encode_config();
         // Settled before the LTR gate below, whose Query would refuse LTR over a bad count.
         cfg.slices = self.slices;
         cfg.slices = query_slices(session, &cfg);
         let mut set = build_params(&cfg);
+        #[cfg(test)]
+        {
+            set.par.AsyncDepth = self.async_depth;
+        }
         // Query-gate mfxExtRefListCtrl: AVC/HEVC are spec'd; AV1 is runtime-only and
         // spec-silent. Query mutates nothing on the live encoder.
         let ltr_active = self.ltr_wanted() && {
@@ -1237,6 +1277,7 @@ impl QsvEncoder {
             let m = &mut got.__bindgen_anon_1.mfx;
             (RateReadback::of(m), m.FrameInfo, enc_of(m).NumSlice)
         };
+        self.applied_bps = taken_bps(rate.target_kbps, self.bitrate_bps);
         let bs_bytes = rate.pool_bytes();
         // The runtime's own buffer bound next to one frame at the target rate.
         tracing::info!(
@@ -1292,7 +1333,8 @@ impl QsvEncoder {
         } else {
             false
         };
-        Ok((ltr_active, ir_active, bs_bytes, info))
+        self.begin_session(ltr_active, ir_active);
+        Ok((bs_bytes, info))
     }
 
     /// Open the session now instead of at the first submit, so `caps()` reports the LTR and
@@ -1345,7 +1387,7 @@ impl QsvEncoder {
         if !installed && alloc.take().is_some() {
             tracing::warn!("QSV refused our frame allocator — copying into the runtime's surfaces");
         }
-        let (ltr_active, ir_active, bs_bytes, info) = match self.init_encode(session.0) {
+        let (bs_bytes, info) = match self.init_encode(session.0) {
             // A runtime that cannot encode from our allocator gets a session without one.
             Err(e) if alloc.is_some() => {
                 tracing::warn!(
@@ -1359,10 +1401,6 @@ impl QsvEncoder {
             }
             r => r?,
         };
-        self.ltr_active = ltr_active;
-        self.ir_active = ir_active;
-        self.ltr = LtrMirror::default();
-        self.hdr_applied = self.hdr_meta;
         tracing::info!(
             codec = ?self.codec,
             input = ?self.input,
@@ -1371,15 +1409,15 @@ impl QsvEncoder {
             fps = self.fps,
             ten_bit = self.ten_bit,
             hdr = self.hdr,
-            ltr = ltr_active,
-            intra_refresh = ir_active,
+            ltr = self.ltr_active,
+            intra_refresh = self.ir_active,
             own_surfaces = alloc.is_some(),
             api = %format_args!("{}.{}", api.0, api.1),
             device = %format_args!("{:#x}", dev_raw as usize),
             "native QSV encode active (VPL, D3D11)"
         );
         // The sync thread starts against the initialized session and is joined before anything
-        // closes it (`Inner` drops it first; `reset` stops it by hand).
+        // closes it ([`Inner::drop`], or by hand in `reset`).
         let retrieve = Retrieve::start(session.0)?;
         self.inner = Some(Inner {
             retrieve,
@@ -1393,7 +1431,6 @@ impl QsvEncoder {
             device: device.clone(),
             dctx,
             bs_bytes,
-            frames_submitted: 0,
             array_warned: false,
         });
         Ok(())
@@ -1428,15 +1465,8 @@ impl QsvEncoder {
             self.input
         );
         self.ensure_inner(&frame.device)?;
-        // Mid-stream HDR regrade re-Inits so the new mastering SEI/OBU rides the fresh IDR.
-        if self.ten_bit && self.hdr_meta != self.hdr_applied && self.hdr_meta.is_some() {
-            tracing::info!("QSV HDR metadata changed — re-initialising the encoder");
-            self.inner = None;
-            self.bound_device = 0;
-            self.ensure_inner(&frame.device)?;
-        }
         let cur_idx = self.frame_idx;
-        let opening = self.inner.as_ref().is_none_or(|i| i.frames_submitted == 0);
+        let opening = self.frames.taken == 0;
         let forced = std::mem::take(&mut self.force_kf) || opening;
         self.frame_idx += 1;
         if self.ltr_active && !forced && self.ltr_test_force_at == Some(cur_idx) {
@@ -1452,6 +1482,10 @@ impl QsvEncoder {
         if self.fail_submit_at == Some(cur_idx) {
             bail!("test hook: frame {cur_idx} refused after the LTR decision");
         }
+        let order = self.frames.taken;
+        let hdr = self.regraded().filter(|_| forced);
+        let hdr = hdr.map(|m| HdrBufs::new(self.codec, &m));
+        let mut ctrl = frame_ctrl(forced, ltr, &self.frames, hdr);
         let in_place = self.in_place();
         let inner = self.inner.as_mut().expect("ensure_inner succeeded");
         // Wait for the sync thread to free a slot before submitting: the runtime keeps writing a
@@ -1463,28 +1497,19 @@ impl QsvEncoder {
             .q
             .wait_until(inner.busy_budget(), "QSV output", |o| o.pending.len() < cap)?;
         let mut input =
-            inner.frame_input(&frame.texture, in_place.is_some(), cur_idx, captured.pts_ns)?;
-        let mut ctrl = frame_ctrl(
-            forced,
-            ltr,
-            cur_idx,
-            &self.ltr.slots,
-            self.codec != Codec::Av1,
-        );
+            inner.frame_input(&frame.texture, in_place.is_some(), order, captured.pts_ns)?;
         let mut bs = inner.take_bs();
-        let first = inner.frames_submitted == 0;
         let syncp = match inner.encode_async(input.surface(), ctrl.as_deref_mut(), &mut bs) {
             Ok(s) => s,
             Err(e) => {
                 // A runtime that takes our allocator at Init and then refuses our surface.
-                if first && matches!(input, FrameInput::Own(_)) {
+                if opening && matches!(input, FrameInput::Own(_)) {
                     tracing::warn!(
                         error = %format!("{e:#}"),
                         "QSV refused a texture of ours — reopening on the runtime's surfaces"
                     );
                     self.runtime_surfaces = true;
-                    self.inner = None;
-                    self.bound_device = 0;
+                    self.close_session();
                 }
                 return Err(e);
             }
@@ -1503,92 +1528,84 @@ impl QsvEncoder {
             _ctrl: ctrl,
             _input: own,
         });
-        inner.frames_submitted += 1;
+        self.frames.taken += 1;
         Ok(())
     }
 
-    /// This frame's LTR mark and force ([`LtrMirror::step`]). Confirmed references are AVC and
-    /// HEVC only: AV1 rejects nothing, so a hint it ignored would tag a frame that still leans
-    /// on a loss. A force keeps the other marks, which RejectedRefList names for this frame.
+    /// This frame's LTR mark and force ([`LtrMirror::step`]), the mark also noted in the
+    /// runtime's numbers. The runtime keeps a long-term picture until its slot is marked again
+    /// or an IDR, so a force costs the other slot nothing.
     fn ltr_step(&mut self, forced: bool, cur_idx: i64) -> LtrStep {
         if !self.ltr_active {
             return LtrStep::default();
         }
-        let floor = self.reference_floor.filter(|_| self.codec != Codec::Av1);
-        let interval = self.ltr_mark_interval;
+        let (interval, floor) = (self.ltr_mark_interval, self.reference_floor);
         let confirmed = self.confirmed.as_ref();
-        self.ltr
-            .step(forced, cur_idx, interval, confirmed, floor, false, false)
+        let step = self
+            .ltr
+            .step(forced, cur_idx, interval, confirmed, floor, true, false);
+        if let Some(slot) = step.mark_slot {
+            self.frames.slots[slot] = self.frames.taken;
+        }
+        step
+    }
+
+    /// The metadata an IDR must carry itself, because Init did not take it.
+    fn regraded(&self) -> Option<pf_frame::HdrMeta> {
+        self.hdr_meta
+            .filter(|_| self.hdr && self.hdr_meta != self.hdr_at_init)
     }
 }
 
 /// The encode control for an IDR, an LTR mark or an LTR force; `None` for a plain P. A force
-/// rejects the other DPB candidates on AVC/HEVC (`reject_ok`), naming the marks in `ltr_slots`.
+/// names the slot's picture as the frame's one reference and rejects the two frames before.
+/// `ltr` holds slots, and `frames` this frame's number and each slot's; `hdr` rides an IDR.
 fn frame_ctrl(
     forced: bool,
     ltr: LtrStep,
-    cur_idx: i64,
-    ltr_slots: &[Option<i64>; NUM_LTR_SLOTS],
-    reject_ok: bool,
+    frames: &SessionFrames,
+    hdr: Option<HdrBufs>,
 ) -> Option<Box<FrameCtrl>> {
     if !forced && ltr.mark_slot.is_none() && ltr.force.is_none() {
         return None;
     }
-    let mut c = FrameCtrl::new();
+    let cur = frames.taken;
+    let mut c = FrameCtrl::new(hdr);
     if forced {
         c.ctrl.FrameType =
             (vpl::MFX_FRAMETYPE_IDR | vpl::MFX_FRAMETYPE_I | vpl::MFX_FRAMETYPE_REF) as u16;
     }
-    let mut use_reflist = false;
     if let Some(slot) = ltr.mark_slot {
-        c.reflist.LongTermRefList[0].FrameOrder = cur_idx as u32;
+        c.reflist.LongTermRefList[0].FrameOrder = cur;
         c.reflist.LongTermRefList[0].PicStruct = vpl::MFX_PICSTRUCT_PROGRESSIVE as u16;
         c.reflist.LongTermRefList[0].LongTermIdx = slot as u16;
         c.reflist.ApplyLongTermIdx = 1;
-        use_reflist = true;
     }
-    if let Some((slot, ltr_frame)) = ltr.force {
+    if let Some((slot, wire)) = ltr.force {
         // LongTermIdx stays 0 in PreferredRefList (AV1 rejects nonzero; AVC/HEVC key on
-        // FrameOrder).
-        c.reflist.PreferredRefList[0].FrameOrder = ltr_frame as u32;
+        // FrameOrder). The preferred picture leads L0, so an L0 of one holds it alone.
+        c.reflist.PreferredRefList[0].FrameOrder = frames.slots[slot];
         c.reflist.PreferredRefList[0].PicStruct = vpl::MFX_PICSTRUCT_PROGRESSIVE as u16;
-        // PreferredRefList is a reorder hint; the encoder may still predict from tainted
-        // short-term refs. Reject the other DPB candidates and cap L0 at 1. AVC/HEVC only — AV1
-        // rejection is unvalidated; an unhonored hint still IDR-escalates.
-        if reject_ok {
-            let mut rej = 0;
-            let mut reject = |idx: i64| {
-                if idx >= 0 && idx != ltr_frame && idx != cur_idx {
-                    c.reflist.RejectedRefList[rej].FrameOrder = idx as u32;
-                    c.reflist.RejectedRefList[rej].PicStruct =
-                        vpl::MFX_PICSTRUCT_PROGRESSIVE as u16;
-                    rej += 1;
-                }
-            };
-            reject(cur_idx - 1);
-            reject(cur_idx - 2);
-            for (s, marked) in ltr_slots.iter().enumerate() {
-                if s != slot {
-                    if let Some(idx) = *marked {
-                        reject(idx);
-                    }
-                }
-            }
-            c.reflist.NumRefIdxL0Active = 1;
+        c.reflist.NumRefIdxL0Active = 1;
+        // Rejecting a long-term picture frees it for good, so a held one is never named.
+        let short_term = (1..=2)
+            .filter_map(|back| cur.checked_sub(back))
+            .filter(|n| !frames.slots.contains(n));
+        for (e, n) in c.reflist.RejectedRefList.iter_mut().zip(short_term) {
+            e.FrameOrder = n;
+            e.PicStruct = vpl::MFX_PICSTRUCT_PROGRESSIVE as u16;
         }
-        use_reflist = true;
         if !ltr.acked {
             tracing::info!(
                 slot,
-                ltr_frame,
-                frame = cur_idx,
+                wire,
+                order = frames.slots[slot],
+                frame = cur,
                 "QSV LTR-RFI: re-referencing known-good LTR (clean recovery, no IDR)"
             );
         }
     }
-    if use_reflist {
-        c.attach_reflist();
-    }
+    c.seal(ltr.mark_slot.is_some() || ltr.force.is_some());
     Some(c)
 }
 
@@ -1617,12 +1634,12 @@ impl Inner {
         &mut self,
         texture: &ID3D11Texture2D,
         in_place: bool,
-        frame_order: i64,
+        order: u32,
         pts_ns: u64,
     ) -> Result<FrameInput> {
         if self.alloc.is_none() {
             return self
-                .load_surface(texture, frame_order, pts_ns)
+                .load_surface(texture, order, pts_ns)
                 .map(FrameInput::Runtime);
         }
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -1646,8 +1663,7 @@ impl Inner {
         surf.Data.MemType = (vpl::MFX_MEMTYPE_VIDEO_MEMORY_PROCESSOR_TARGET
             | vpl::MFX_MEMTYPE_EXTERNAL_FRAME
             | vpl::MFX_MEMTYPE_FROM_ENCODE) as u16;
-        // mfxExtRefListCtrl keys on FrameOrder; `submit_indexed` keeps that = wire index.
-        surf.Data.FrameOrder = frame_order as u32;
+        surf.Data.FrameOrder = order;
         surf.Data.TimeStamp = ts_90k(pts_ns);
         Ok(FrameInput::Own(Box::new(OwnSurface { surf, _tex: tex })))
     }
@@ -1715,7 +1731,7 @@ impl Inner {
     fn load_surface(
         &mut self,
         texture: &ID3D11Texture2D,
-        frame_order: i64,
+        order: u32,
         pts_ns: u64,
     ) -> Result<EncodeSurface> {
         // SAFETY: encode thread, live session. The surface `MFXMemory_GetSurfaceForEncode`
@@ -1768,8 +1784,7 @@ impl Inner {
             let dst_res: ID3D11Resource = dst.cast().context("qsv texture -> resource")?;
             self.dctx
                 .CopySubresourceRegion(&dst_res, 0, 0, 0, 0, &src, 0, None);
-            // mfxExtRefListCtrl keys on FrameOrder; `submit_indexed` keeps that = wire index.
-            (*surf.surf).Data.FrameOrder = frame_order as u32;
+            (*surf.surf).Data.FrameOrder = order;
             (*surf.surf).Data.TimeStamp = ts_90k(pts_ns);
             Ok(surf)
         }
@@ -1850,7 +1865,8 @@ impl Encoder for QsvEncoder {
         submitted
     }
 
-    /// Pin `frame_idx` to the wire index so LTR slots and FrameOrder stay in the wire domain.
+    /// Pin `frame_idx` to the wire index: the [`LtrMirror`] compares it with the client's
+    /// reports. The runtime gets its own count instead ([`SessionFrames`]).
     fn submit_indexed(&mut self, frame: &CapturedFrame, wire_index: u32) -> Result<()> {
         self.frame_idx = wire_index as i64;
         self.submit(frame)
@@ -1860,8 +1876,12 @@ impl Encoder for QsvEncoder {
         self.force_kf = true;
     }
 
+    /// Before the session opens, Init takes the metadata. A change on a live session asks for
+    /// an IDR, which carries it ([`Self::regraded`]); the frames in flight are kept.
     fn set_hdr_meta(&mut self, meta: Option<pf_frame::HdrMeta>) {
+        let changed = self.hdr && meta.is_some() && meta != self.hdr_meta;
         self.hdr_meta = meta;
+        self.force_kf |= changed && self.inner.is_some();
     }
 
     /// Force-reference the newest LTR marked before `[first, last]` ([`LtrMirror::invalidate`]).
@@ -1921,7 +1941,8 @@ impl Encoder for QsvEncoder {
             supports_rfi: self.ltr_active,
             chroma_444: false,
             intra_refresh: self.ir_active,
-            // Unvalidated — host keeps the IDR recovery path until then.
+            // VPL names no unit's place in the refresh cycle, so none can be marked as its
+            // start or close. A loss is then answered with an IDR.
             intra_refresh_recovery: false,
             intra_refresh_period: 0,
             downscales_input: false,
@@ -1966,126 +1987,90 @@ impl Encoder for QsvEncoder {
         );
     }
 
-    /// Stall recovery: Close+Init in place, or the whole session dropped when [`Stall::reset`]
-    /// says reopen.
+    /// Stall recovery: Close + Init on the same session, or the session dropped when
+    /// [`Stall::reset`] says reopen. Frames may be in flight, and the sync thread may have left
+    /// on its first error. Every owed frame is forfeited. The next submit opens the stream with
+    /// an IDR, before which the runtime writes its parameter sets.
     fn reset(&mut self) -> bool {
         self.force_kf = true;
         let (stall, rebuild) = self.stall.reset();
         self.stall = stall;
-        if self.inner.is_none() {
+        let Some(inner) = self.inner.as_mut() else {
             return true;
-        }
+        };
         if rebuild == Rebuild::Reopen {
             tracing::warn!(
                 "QSV stall persisted across in-place re-Init — full session teardown, reopening \
                  lazily (next submit)"
             );
-            self.inner = None;
-            self.bound_device = 0;
-            self.ir_active = false;
-            self.ltr_active = false;
+            self.close_session();
             return true;
         }
-        let rebuilt = {
-            let inner = self.inner.as_mut().expect("checked above");
-            // Stop and join first: the sync thread is inside `SyncOperation` on this very
-            // session, and Close under it would abort the operation it is waiting on.
-            inner.retrieve.thread.stop_and_join();
-            // Close before dropping `pending`: each entry owns the BsBuf/FrameCtrl the runtime
-            // still writes, and Close is what aborts those writes.
-
-            // SAFETY: the session is live on this thread with its sync thread joined; Close on a
-            // wedged encoder is legal (result deliberately ignored) and re-Init happens through
-            // `init_encode`.
-            unsafe {
-                let _ = vpl::MFXVideoENCODE_Close(inner.session.0);
-            }
-            inner.retrieve.q.reset();
-            inner.frames_submitted = 0;
-            inner.session.0
-        };
-        match self.init_encode(rebuilt) {
-            Ok((ltr, ir, bs_bytes, info)) => {
-                self.ltr_active = ltr;
-                self.ir_active = ir;
-                self.ltr = LtrMirror::default();
-                let restarted = match self.inner.as_mut() {
-                    Some(inner) => {
-                        inner.bs_bytes = bs_bytes;
-                        inner.info = info;
-                        // BufferSizeInKB may have changed; a pooled buffer sized for the old rate
-                        // would be short.
-                        inner.retrieve.q.lock().extra.boxes.clear();
-                        // The session encodes again, so it needs its sync thread back — without
-                        // one nothing would ever take an AU off it.
-                        match Retrieve::start(inner.session.0) {
-                            Ok(r) => {
-                                inner.retrieve = r;
-                                true
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = %format!("{e:#}"),
-                                    "QSV rebuilt but its sync thread would not start — reopening \
-                                     lazily"
-                                );
-                                false
-                            }
-                        }
-                    }
-                    None => false,
-                };
-                if restarted {
-                    tracing::info!("QSV encoder rebuilt in place (Close + re-Init on the session)");
-                } else {
-                    self.inner = None;
-                    self.bound_device = 0;
+        // Stop and join first, within one `SYNC_WAIT_MS`: Close under a `SyncOperation` would
+        // abort the operation that thread waits on.
+        inner.retrieve.thread.stop_and_join();
+        let session = inner.session.0;
+        // The old queue still owns every bitstream and control the runtime may write or read;
+        // it is dropped below, after this Close has ended those frames.
+        // SAFETY: the session is live on this thread with its sync thread joined. Close on a
+        // wedged encoder is legal, and a Close that fails makes the Init below fail.
+        unsafe {
+            let _ = vpl::MFXVideoENCODE_Close(session);
+        }
+        let restarted = self
+            .init_encode(session)
+            .and_then(|(bs_bytes, info)| Ok((bs_bytes, info, Retrieve::start(session)?)));
+        match restarted {
+            Ok((bs_bytes, info, retrieve)) => {
+                if let Some(inner) = self.inner.as_mut() {
+                    inner.bs_bytes = bs_bytes;
+                    inner.info = info;
+                    // A fresh queue: no owed frame, no error, its own completion event.
+                    inner.retrieve = retrieve;
                 }
+                tracing::info!("QSV encoder rebuilt in place (Close + re-Init on the session)");
             }
             Err(e) => {
                 tracing::warn!(
                     error = %format!("{e:#}"),
                     "QSV in-place re-Init failed — full session teardown, reopening lazily"
                 );
-                self.inner = None;
-                self.bound_device = 0;
-                self.ir_active = false;
-                self.ltr_active = false;
+                self.close_session();
             }
         }
         true
     }
 
     /// No-IDR ABR: `MFXVideoENCODE_Reset` + `StartNewSequence=OFF` (legal because HRD is off).
-    /// Drain in-flight first — Reset requires completed syncs; a stuck drain falls back.
+    /// Drain in-flight first — Reset requires completed syncs. `false` keeps the old rate.
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
         // Drain in its own scope so the `inner` borrow ends before the param rebuild.
         let session = {
             let Some(inner) = self.inner.as_mut() else {
                 self.bitrate_bps = bps;
+                self.applied_bps = bps;
                 return true;
             };
             // Reset needs every sync completed; the sync thread is what completes them, so this
-            // waits for the queue to empty rather than draining it here.
-            let settled =
-                inner
-                    .retrieve
-                    .q
-                    .wait_until(inner.busy_budget(), "QSV retarget drain", |o| {
-                        o.pending.is_empty()
-                    });
-            if let Err(e) = settled {
-                tracing::warn!(
-                    error = %format!("{e:#}"),
-                    "QSV bitrate retarget didn't settle — falling back to a rebuild"
-                );
+            // waits for the queue to empty rather than draining it here. A failure of that
+            // thread stays in the queue for `poll`, whose caller resets.
+            let q = &inner.retrieve.q;
+            let settled = q.wait_until(inner.busy_budget(), "QSV retarget drain", |o| {
+                o.pending.is_empty() || o.err.is_some()
+            });
+            if settled.is_err() || !q.lock().pending.is_empty() {
+                tracing::warn!("QSV bitrate retarget did not settle — keeping the old rate");
                 return false;
             }
             inner.session.0
         };
         let old = self.bitrate_bps;
         self.bitrate_bps = bps;
-        let cfg = self.encode_config();
+        // The metadata Init took: a change of it goes on the IDRs, not through Reset.
+        let cfg = EncodeConfig {
+            hdr_meta: self.hdr_at_init,
+            ..self.encode_config()
+        };
         let mut set = build_params(&cfg);
         // Header stamped below; outlives the synchronous Reset call.
         let mut reset_opt = Box::new(vpl::mfxExtEncoderResetOption::default());
@@ -2103,7 +2088,7 @@ impl Encoder for QsvEncoder {
             tracing::warn!(
                 mbps = bps / 1_000_000,
                 status = sts_name(sts),
-                "QSV declined the no-IDR bitrate retarget — falling back to a rebuild"
+                "QSV declined the no-IDR bitrate retarget — keeping the old rate"
             );
             self.bitrate_bps = old;
             return false;
@@ -2118,6 +2103,9 @@ impl Encoder for QsvEncoder {
             let sts = vpl::MFXVideoENCODE_GetVideoParam(session, &mut got);
             (sts >= vpl::MFX_ERR_NONE).then(|| RateReadback::of(&mut got.__bindgen_anon_1.mfx))
         };
+        self.applied_bps = refreshed
+            .as_ref()
+            .map_or(bps, |r| taken_bps(r.target_kbps, bps));
         if let Some(rate) = &refreshed {
             tracing::debug!(
                 buffer_kb = rate.buffer_kb,
@@ -2144,6 +2132,10 @@ impl Encoder for QsvEncoder {
             _ => {}
         }
         true
+    }
+
+    fn applied_bitrate_bps(&self) -> Option<u64> {
+        Some(self.applied_bps)
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -2184,20 +2176,22 @@ impl Encoder for QsvEncoder {
 
 /// Can the selected Intel GPU encode `codec`? Query on a tiny block; no device handle.
 pub fn probe_can_encode(codec: Codec, adapter_luid: Option<LUID>) -> bool {
-    probe_query(codec, false, adapter_luid)
+    probe_query(codec, false, adapter_luid) == Some(true)
 }
 
 /// 10-bit encode (HEVC Main10 / AV1, P010). H.264 is always false — High10 is never negotiated.
-pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> bool {
+/// `None` when no VPL session could be created to ask.
+pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> Option<bool> {
     if !super::supports_10bit(codec) {
-        return false;
+        return Some(false);
     }
     probe_query(codec, true, adapter_luid)
 }
 
-fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> bool {
+/// VPL's `Query` for `codec` on a tiny picture. `None` when no session could be created.
+fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> Option<bool> {
     if codec == Codec::PyroWave {
-        return false;
+        return Some(false);
     }
     let selected = adapter_luid.map(|l| {
         let mut b = [0u8; 8];
@@ -2211,11 +2205,9 @@ fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> bool 
         Some(want) => create_session(Some(want)).or_else(|_| create_session(None)),
         None => create_session(None),
     };
-    let Ok((_loader, session, _api)) = opened else {
-        return false;
-    };
+    let (_loader, session, _api) = opened.ok()?;
     // With VDEnc or without, as `init_encode` opens it.
-    [true, false].into_iter().any(|low_power| {
+    let taken = [true, false].into_iter().any(|low_power| {
         let cfg = EncodeConfig {
             codec,
             input: if ten_bit {
@@ -2240,7 +2232,8 @@ fn probe_query(codec: Codec, ten_bit: bool, adapter_luid: Option<LUID>) -> bool 
         // SAFETY: session is live; both param blocks + ext chains outlive the synchronous call.
         let sts = unsafe { vpl::MFXVideoENCODE_Query(session.0, &mut q_in.par, &mut q_out.par) };
         sts >= vpl::MFX_ERR_NONE
-    })
+    });
+    Some(taken)
 }
 
 #[cfg(test)]
@@ -2266,8 +2259,8 @@ mod tests {
         for codec in [Codec::H264, Codec::H265, Codec::Av1] {
             let can = probe_can_encode(codec, None);
             let can10 = probe_can_encode_10bit(codec, None);
-            tracing::debug!(?codec, can, can10, "QSV probe");
-            if can10 {
+            tracing::debug!(?codec, can, ?can10, "QSV probe");
+            if can10 == Some(true) {
                 assert!(can, "10-bit implies base codec support");
             }
         }
@@ -2369,6 +2362,17 @@ mod tests {
         assert_eq!(taken_slices(vpl::MFX_ERR_UNSUPPORTED, 8), 0);
     }
 
+    /// A rate the runtime clamped is reported. What [`split_rate`] rounds off is not: the host
+    /// would learn it as a ceiling.
+    #[test]
+    fn the_applied_rate_is_the_clamp_and_not_the_rounding() {
+        assert_eq!(split_rate(100_001_000), (50_000, 2));
+        assert_eq!(taken_bps(100_000, 100_001_000), 100_001_000);
+        assert_eq!(taken_bps(20_000, 20_000_000), 20_000_000);
+        assert_eq!(taken_bps(60_000, 100_001_000), 60_000_000);
+        assert_eq!(taken_bps(0, 20_000_000), 20_000_000, "no readback");
+    }
+
     /// LTR on, no session: the LTR decision is pure over the mirror.
     fn ltr_encoder() -> QsvEncoder {
         let mut enc = QsvEncoder::open(
@@ -2384,66 +2388,131 @@ mod tests {
             None,
         )
         .expect("open");
-        enc.ltr_active = true;
+        enc.begin_session(true, false);
         enc.ltr_mark_interval = 8;
         enc.ltr_test_force_at = None;
         enc
     }
 
-    /// Under confirmed references every frame forces the newest confirmed slot and marks the
-    /// other; the frame's own mark is never rejected. AV1 keeps the interval.
-    #[test]
-    fn confirmed_references_force_the_newest_confirmed_slot() {
-        let mut enc = ltr_encoder();
-        enc.ltr.slots = [Some(9), Some(10)];
-        enc.reference_floor = Some(crate::Acked {
-            last: 10,
-            mask: 0xffff,
-        });
-        let step = enc.ltr_step(false, 11);
-        assert_eq!(
-            step,
-            LtrStep {
-                mark_slot: Some(0),
-                force: Some((1, 10)),
-                acked: true
-            }
-        );
-        assert_eq!(enc.ltr.slots, [Some(11), Some(10)]);
-        let c = frame_ctrl(false, step, 11, &enc.ltr.slots, true).expect("ctrl");
-        let rejected: Vec<u32> = c.reflist.RejectedRefList[..2]
-            .iter()
-            .map(|e| e.FrameOrder)
-            .collect();
-        assert_eq!(rejected, [9, vpl::MFX_FRAMEORDER_UNKNOWN as u32]);
-        enc.codec = Codec::Av1;
-        assert_eq!(enc.ltr_step(false, 12), LtrStep::default());
+    /// The control of one frame as `try_submit` decides it, taken by the runtime.
+    fn decide(enc: &mut QsvEncoder, wire: i64) -> Option<Box<FrameCtrl>> {
+        let forced = enc.frames.taken == 0;
+        let step = enc.ltr_step(forced, wire);
+        let ctrl = frame_ctrl(forced, step, &enc.frames, None);
+        enc.frames.taken += 1;
+        ctrl
     }
 
-    /// A force rejects the two previous frames and every other mark and caps L0 at one; AV1
-    /// rejects nothing. A plain P carries no control.
+    fn rejected(c: &FrameCtrl) -> Vec<u32> {
+        let unknown = vpl::MFX_FRAMEORDER_UNKNOWN as u32;
+        let orders = c.reflist.RejectedRefList.iter().map(|e| e.FrameOrder);
+        orders.take_while(|&o| o != unknown).collect()
+    }
+
+    /// A session opened at wire 1000 names its own frames, from 0, in every list, while the
+    /// client's reports stay in wire indexes. A re-Init starts the count again.
     #[test]
-    fn a_forced_ltr_rejects_every_other_reference() {
+    fn the_lists_name_session_frames_at_any_wire_base() {
+        let mut enc = ltr_encoder();
+        for base in [1000, 1020] {
+            enc.begin_session(true, false);
+            let idr = decide(&mut enc, base).expect("the opening IDR");
+            assert_eq!(idr.reflist.LongTermRefList[0].FrameOrder, 0, "base {base}");
+            for wire in base + 1..=base + 3 {
+                assert!(decide(&mut enc, wire).is_none(), "wire {wire}: a plain P");
+            }
+            assert!(enc.invalidate_ref_frames(base + 2, base + 2));
+            let c = decide(&mut enc, base + 4).expect("the recovery frame");
+            assert_eq!(c.reflist.PreferredRefList[0].FrameOrder, 0, "base {base}");
+            assert_eq!(rejected(&c), [3, 2], "base {base}");
+        }
+    }
+
+    /// Confirmations three frames late, on every codec: each frame leans on a picture at most
+    /// two round trips old, because the slot awaiting its confirmation is neither marked over
+    /// nor rejected.
+    #[test]
+    fn confirmed_references_advance_at_a_three_frame_lag() {
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+            let mut enc = ltr_encoder();
+            enc.codec = codec;
+            for i in 0..60u32 {
+                enc.reference_floor = i.checked_sub(3).map(|last| crate::Acked {
+                    last: 1000 + i64::from(last),
+                    mask: 0xffff,
+                });
+                let ctrl = decide(&mut enc, 1000 + i64::from(i));
+                if i < 3 {
+                    continue;
+                }
+                let c = ctrl.expect("a confirmed slot to lean on");
+                let anchor = c.reflist.PreferredRefList[0].FrameOrder;
+                assert!(anchor <= i - 3, "{codec:?} frame {i}: {anchor} unconfirmed");
+                assert!(i - anchor <= 6, "{codec:?} frame {i}: {anchor} is stale");
+                assert_eq!(c.reflist.NumRefIdxL0Active, 1);
+                let held = enc.frames.slots;
+                assert!(
+                    rejected(&c).iter().all(|n| !held.contains(n)),
+                    "{codec:?} frame {i} rejects one of {held:?}"
+                );
+            }
+        }
+    }
+
+    /// A force caps L0 at its picture and rejects the two frames before, but never a picture a
+    /// long-term slot holds. A plain P carries no control.
+    #[test]
+    fn a_forced_ltr_never_rejects_a_held_picture() {
         let ltr = LtrStep {
-            force: Some((0, 4)),
+            force: Some((0, 1004)),
             ..LtrStep::default()
         };
-        let slots = [Some(4), Some(8)];
-        let c = frame_ctrl(false, ltr, 20, &slots, true).expect("ctrl");
-        let rejected: Vec<u32> = c.reflist.RejectedRefList[..3]
-            .iter()
-            .map(|e| e.FrameOrder)
-            .collect();
-        assert_eq!(rejected, [19, 18, 8]);
-        assert_eq!(c.reflist.PreferredRefList[0].FrameOrder, 4);
-        assert_eq!(c.reflist.NumRefIdxL0Active, 1);
-        assert_eq!(c.ctrl.NumExtParam, 1);
-        let av1 = frame_ctrl(false, ltr, 20, &slots, false).expect("ctrl");
+        for (slots, rejects) in [([4, 8], vec![19, 18]), ([4, 19], vec![18])] {
+            let frames = SessionFrames { taken: 20, slots };
+            let c = frame_ctrl(false, ltr, &frames, None).expect("ctrl");
+            assert_eq!(rejected(&c), rejects);
+            assert_eq!(c.reflist.PreferredRefList[0].FrameOrder, 4);
+            assert_eq!(c.reflist.NumRefIdxL0Active, 1);
+            assert_eq!(c.ctrl.NumExtParam, 1);
+            assert!(frame_ctrl(false, LtrStep::default(), &frames, None).is_none());
+        }
+    }
+
+    /// Init takes the metadata it opens with. Metadata that changed since rides the IDRs.
+    #[test]
+    fn changed_hdr_metadata_rides_the_idr() {
+        let mut enc = ltr_encoder();
+        enc.hdr = true;
+        enc.set_hdr_meta(Some(test_hdr_meta()));
+        enc.begin_session(true, false);
+        assert_eq!(enc.regraded(), None, "Init took it");
+        let changed = pf_frame::HdrMeta {
+            max_cll: 0,
+            max_fall: 0,
+            ..test_hdr_meta()
+        };
+        enc.set_hdr_meta(Some(changed));
+        assert_eq!(enc.regraded(), Some(changed));
+        let hdr = |m| Some(HdrBufs::new(Codec::H265, &m));
+        let idr = |h| frame_ctrl(true, LtrStep::default(), &enc.frames, h).expect("an IDR");
+        assert_eq!(idr(None).ctrl.NumExtParam, 0);
+        assert_eq!(idr(hdr(changed)).ctrl.NumExtParam, 1, "no light level");
+        let c = idr(hdr(test_hdr_meta()));
+        assert_eq!(c.ctrl.NumExtParam, 2);
+        // SAFETY: `c` owns the pointer array and the boxes it names.
+        let ids = unsafe {
+            [
+                (**c.ctrl.ExtParam).BufferId,
+                (**c.ctrl.ExtParam.add(1)).BufferId,
+            ]
+        };
         assert_eq!(
-            av1.reflist.RejectedRefList[0].FrameOrder,
-            vpl::MFX_FRAMEORDER_UNKNOWN as u32
+            ids,
+            [
+                vpl::MFX_EXTBUFF_MASTERING_DISPLAY_COLOUR_VOLUME as u32,
+                vpl::MFX_EXTBUFF_CONTENT_LIGHT_LEVEL_INFO as u32
+            ]
         );
-        assert!(frame_ctrl(false, LtrStep::default(), 20, &slots, true).is_none());
     }
 
     fn init_tracing() {
@@ -2458,7 +2527,7 @@ mod tests {
         keyframe: bool,
         recovery_anchor: bool,
         annexb_start: bool,
-        len: usize,
+        data: Vec<u8>,
     }
 
     fn test_hdr_meta() -> pf_frame::HdrMeta {
@@ -2502,7 +2571,7 @@ mod tests {
             eprintln!("skipping: this GPU declines {codec:?} encode");
             return None;
         }
-        if ten_bit && !probe_can_encode_10bit(codec, None) {
+        if ten_bit && probe_can_encode_10bit(codec, None) != Some(true) {
             eprintln!("skipping: this GPU declines 10-bit {codec:?}");
             return None;
         }
@@ -2575,10 +2644,10 @@ mod tests {
         .expect("open");
         // What the driver's encode thread does, so the harness reads the caps the host would:
         // the session is opened here rather than at the first submit.
-        enc.prepare(&device).expect("prepare");
         if ten_bit {
             enc.set_hdr_meta(Some(test_hdr_meta()));
         }
+        enc.prepare(&device).expect("prepare");
         let mut aus = Vec::new();
         let mut push = |au: EncodedFrame| {
             aus.push(AuMeta {
@@ -2586,7 +2655,7 @@ mod tests {
                 keyframe: au.keyframe,
                 recovery_anchor: au.recovery_anchor,
                 annexb_start: au.data.starts_with(&[0, 0, 0, 1]) || au.data.starts_with(&[0, 0, 1]),
-                len: au.data.len(),
+                data: au.data,
             });
         };
         for i in 0..frames {
@@ -2626,14 +2695,62 @@ mod tests {
             aus.len()
         );
         assert!(aus[0].keyframe, "first AU must be a keyframe");
-        assert!(aus[0].len > 0);
+        assert!(!aus[0].data.is_empty());
         if annexb {
             assert!(aus[0].annexb_start, "first AU is not Annex-B");
         }
     }
 
+    /// The soak's encoder with every wire index moved up by `base`, as a session opened
+    /// mid-stream sees them.
+    struct WireBase {
+        enc: QsvEncoder,
+        base: u32,
+    }
+
+    impl WireBase {
+        fn acked(&self, acked: Option<crate::Acked>) -> Option<crate::Acked> {
+            acked.map(|a| crate::Acked {
+                last: a.last + i64::from(self.base),
+                ..a
+            })
+        }
+    }
+
+    impl Encoder for WireBase {
+        fn submit(&mut self, frame: &CapturedFrame) -> Result<()> {
+            self.enc.submit(frame)
+        }
+        fn submit_indexed(&mut self, frame: &CapturedFrame, wire_index: u32) -> Result<()> {
+            self.enc.submit_indexed(frame, wire_index + self.base)
+        }
+        fn request_keyframe(&mut self) {
+            self.enc.request_keyframe();
+        }
+        fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
+            let base = i64::from(self.base);
+            self.enc.invalidate_ref_frames(first + base, last + base)
+        }
+        fn set_reference_floor(&mut self, acked: Option<crate::Acked>) {
+            let acked = self.acked(acked);
+            self.enc.set_reference_floor(acked);
+        }
+        fn note_confirmed(&mut self, acked: Option<crate::Acked>) {
+            let acked = self.acked(acked);
+            self.enc.note_confirmed(acked);
+        }
+        fn poll(&mut self) -> Result<Option<EncodedFrame>> {
+            self.enc.poll()
+        }
+        fn flush(&mut self) -> Result<()> {
+            self.enc.flush()
+        }
+    }
+
     /// LTR anchors on hardware: the wave smokes' moving pattern with losses answered through
-    /// `invalidate_ref_frames`, shaped and dumped by [`crate::smoke_pattern::Soak`].
+    /// `invalidate_ref_frames`, shaped and dumped by [`crate::smoke_pattern::Soak`]. Once from
+    /// wire 0 and once from wire 1000, as `qsv-…` and `qsv-base1000-…`: a runtime that counts
+    /// its own frames decodes damaged in the second dump if a list holds a wire index.
     #[test]
     #[ignore = "requires an Intel GPU with QSV — run manually on the Intel VM (9200)"]
     fn qsv_ltr_anchor_soak() {
@@ -2675,29 +2792,31 @@ mod tests {
             .expect("d3d11 device on intel adapter");
             device.expect("device")
         };
-        let mut enc = QsvEncoder::open(
-            soak.codec,
-            PixelFormat::Nv12,
-            soak.w,
-            soak.h,
-            soak.fps,
-            soak.mbps * 1_000_000,
-            8,
-            ChromaFormat::Yuv420,
-            false,
-            None,
-        )
-        .expect("QSV open");
-        enc.prepare(&device).expect("prepare");
-        assert!(
-            enc.caps().supports_rfi,
-            "the driver declined LTR: nothing to soak"
-        );
         let bind = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
         let (w, h) = (soak.w, soak.h);
-        soak.run("qsv", &mut enc, |i| {
-            nv12_scroll_frame(&device, w, h, i, bind)
-        });
+        for (name, base) in [("qsv", 0), ("qsv-base1000", 1000)] {
+            let mut enc = QsvEncoder::open(
+                soak.codec,
+                PixelFormat::Nv12,
+                w,
+                h,
+                soak.fps,
+                soak.mbps * 1_000_000,
+                8,
+                ChromaFormat::Yuv420,
+                false,
+                None,
+            )
+            .expect("QSV open");
+            enc.prepare(&device).expect("prepare");
+            assert!(
+                enc.caps().supports_rfi,
+                "the driver declined LTR: nothing to soak"
+            );
+            soak.run(name, &mut WireBase { enc, base }, |i| {
+                nv12_scroll_frame(&device, w, h, i, bind)
+            });
+        }
     }
 
     #[test]
@@ -2718,13 +2837,30 @@ mod tests {
         assert_stream_shape(&aus, 30, true);
     }
 
+    /// One session carries the whole HDR stream: the first IDR states the metadata Init took,
+    /// and a change at frame 15 costs an IDR that states the new one, never a frame.
     #[test]
     #[ignore = "needs an Intel GPU with QSV"]
     fn qsv_live_hevc10_hdr() {
-        let Some(aus) = drive_live(Codec::H265, true, 30, |_, _| {}) else {
+        let mut changed = test_hdr_meta();
+        changed.display_primaries[0] = [13000, 34000];
+        let Some(aus) = drive_live(Codec::H265, true, 30, |enc, i| {
+            assert_eq!(enc.frames.taken, i, "a second session restarts the count");
+            if i == 15 {
+                enc.set_hdr_meta(Some(changed));
+            }
+        }) else {
             return;
         };
         assert_stream_shape(&aus, 30, true);
+        assert_eq!(aus.len(), 30, "one AU per frame");
+        for (i, meta) in [(0, test_hdr_meta()), (15, changed)] {
+            // SEI payload 137, 24 bytes, the green primary first.
+            let [x, y] = meta.display_primaries[0].map(u16::to_be_bytes);
+            let sei = [137, 24, x[0], x[1], y[0], y[1]];
+            assert!(aus[i].keyframe, "AU {i}");
+            assert!(aus[i].data.windows(6).any(|w| w == sei), "AU {i}: no SEI");
+        }
     }
 
     /// AV1 output is an OBU stream, not Annex-B.
@@ -2890,6 +3026,48 @@ mod tests {
         eprintln!("live QSV refused-submit: {} AUs, ltr={ltr}", aus.len());
     }
 
+    /// `reset` with a frame in flight and the sync thread gone, as its first error leaves it:
+    /// what is owed is forfeited, and the next AU is an IDR with its parameter sets, announced
+    /// by a completion event. The count and the long-term pictures start over.
+    #[test]
+    #[ignore = "needs an Intel GPU with QSV"]
+    fn qsv_live_reset_after_the_sync_thread_left() {
+        let (mut took, mut lost) = (std::time::Duration::ZERO, 0);
+        let Some(aus) = drive_live(Codec::H265, false, 40, |enc, i| {
+            if i == 20 {
+                let inner = enc.inner.as_mut().expect("a session");
+                inner.retrieve.thread.stop_and_join();
+            }
+            if i == 21 {
+                let owed = |e: &QsvEncoder| {
+                    let q = e.inner.as_ref().expect("a session").retrieve.q.lock();
+                    (q.pending.len(), q.ready.len())
+                };
+                let (pending, ready) = owed(enc);
+                assert!(pending > 0, "frame 20 is in flight");
+                lost = pending + ready;
+                let t = std::time::Instant::now();
+                assert!(enc.reset());
+                took = t.elapsed();
+                assert_eq!(owed(enc), (0, 0));
+                assert_eq!(enc.frames.taken, 0);
+                assert_eq!(enc.ltr.slots, [None; NUM_LTR_SLOTS]);
+                assert!(enc.ready_event().is_some());
+            }
+        }) else {
+            return;
+        };
+        eprintln!("live QSV reset took {took:?}, {lost} frame(s) forfeited");
+        assert_eq!(aus.len(), 40 - lost, "only what was owed is lost");
+        let first = aus.iter().find(|a| a.pts_ns >= 21 * 33_333_333);
+        let first = first.expect("an AU after the reset");
+        assert_eq!(first.pts_ns, 21 * 33_333_333);
+        assert!(first.keyframe && first.annexb_start);
+        let vps = [0, 0, 1, 0x40, 0x01];
+        assert!(first.data.windows(5).any(|w| w == vps), "no VPS");
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
+
     /// Mid-stream `reconfigure_bitrate` must accept and must not emit a keyframe.
     #[test]
     #[ignore = "needs an Intel GPU with QSV"]
@@ -2947,7 +3125,7 @@ mod tests {
             eprintln!("skipping: no Intel VPL implementation on this box");
             return;
         };
-        if !probe_can_encode_10bit(Codec::H265, None) {
+        if probe_can_encode_10bit(Codec::H265, None) != Some(true) {
             eprintln!("skipping: this GPU declines 10-bit HEVC");
             return;
         }

@@ -152,10 +152,12 @@ fn preload_without_steam_overlay(preload: &std::ffi::OsStr) -> Option<std::ffi::
 mod session_main {
     use pf_client_core::gamepad::GamepadService;
     use pf_client_core::orchestrate::{self, emit, exit, ResolvedSpec, SessionLine};
-    use pf_client_core::session::{Dial, Probes, SessionParams};
+    use pf_client_core::session::{Dial, Join, Probes, SessionParams};
     use pf_client_core::sides::SideId;
     use pf_client_core::trust;
+    use punktfunk_core::client::Joined;
     use punktfunk_core::config::{GamepadPref, Mode};
+    use punktfunk_core::error::InviteError;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use std::time::Duration;
@@ -303,7 +305,8 @@ mod session_main {
     }
 
     /// `--as` takes a profile id or name; the wire takes the id, so a name is looked up in the
-    /// host's list. A minted id (12 hex) is sent as is, and so is anything the host can't list.
+    /// host's list. A minted id (12 hex) is sent as is, and so is anything the host can't list
+    /// or, joined through an invite, has no address to be asked at.
     fn as_profile(
         addr: &str,
         host: Option<&trust::KnownHost>,
@@ -311,7 +314,8 @@ mod session_main {
         pin: [u8; 32],
         wanted: String,
     ) -> String {
-        if wanted.len() == 12 && wanted.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let minted = wanted.len() == 12 && wanted.bytes().all(|b| b.is_ascii_hexdigit());
+        if minted || addr.is_empty() {
             return wanted;
         }
         let mgmt = host.map_or(pf_client_core::library::DEFAULT_MGMT_PORT, |h| {
@@ -988,7 +992,14 @@ mod session_main {
                 return exit::RENDERER_FAILED;
             }
         }
-        let Some(target) = arg_value("--connect") else {
+        // `--fp` names its own record; only a bare address falls back to what it answers with.
+        let fp_arg = arg_value("--fp").map(|f| f.to_ascii_lowercase());
+        let (addr, port) = if let Some(target) = arg_value("--connect") {
+            parse_host_port(&target)
+        } else if fp_arg.is_some() {
+            // A host with an invite has no address to dial: the key of its record names it.
+            (String::new(), pf_client_core::deeplink::DEFAULT_PORT)
+        } else {
             eprintln!(
                 "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--fullscreen] [--all-screens]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--all-screens] [--json-status] [--until-no-controller]\n\
@@ -1007,7 +1018,6 @@ mod session_main {
             );
             return exit::CONNECT_FAILED;
         };
-        let (addr, port) = parse_host_port(&target);
 
         let identity = match trust::load_or_create_identity() {
             Ok(i) => i,
@@ -1026,8 +1036,6 @@ mod session_main {
         // store below, for the pin and the window's name. Without a spec (a hand-run
         // `--connect`, an old Decky script) it resolves through the same helper.
         let spec = arg_value("--resolved-spec").map(std::path::PathBuf::from);
-        // `--fp` names its own record; only a bare address falls back to what it answers with.
-        let fp_arg = arg_value("--fp").map(|f| f.to_ascii_lowercase());
         let resolved = match &spec {
             Some(path) => match ResolvedSpec::read(path) {
                 Ok(s) => {
@@ -1069,9 +1077,49 @@ mod session_main {
         // silent TOFU would defeat the pinning model. Pair via the desktop client.
         let known = trust::KnownHosts::load();
         let known_host = known.resolve(fp_arg.as_deref(), &addr, port);
-        let pin = fp_arg
-            .as_deref()
-            .and_then(trust::parse_hex32)
+
+        // What the shell passed on stdin only; a torn or missing part dials nothing.
+        let (from_shell, unlock) = match orchestrate::read_secrets_from_stdin(
+            arg_flag(orchestrate::INVITE_STDIN_ARG),
+            arg_flag(orchestrate::UNLOCK_STDIN_ARG),
+        ) {
+            Ok(secrets) => secrets,
+            Err(e) => {
+                tracing::error!(error = %e, "reading the dial's secrets");
+                emit(SessionLine::Error {
+                    msg: match arg_flag(orchestrate::UNLOCK_STDIN_ARG) {
+                        true => pf_l10n::desktop::desktop_session_unlock_failed(),
+                        false => pf_l10n::client::dial_stream_start_failed(),
+                    },
+                    trust_rejected: None,
+                    refused: None,
+                });
+                return exit::CONNECT_FAILED;
+            }
+        };
+        // A shell that sent the invite saves what a join leaves. Without one the saved host's
+        // invite is used, and this process saves it.
+        let join = match from_shell {
+            Some(invite) => {
+                let told = |end: Result<&Joined, InviteError>| {
+                    if let Ok(joined) = end {
+                        emit(SessionLine::Joined(joined));
+                    }
+                };
+                Some(Join::new(invite, Arc::new(told)))
+            }
+            None => known_host.and_then(|h| Join::saved(h.into())),
+        };
+        if addr.is_empty() && join.is_none() {
+            emit(SessionLine::Error {
+                msg: pf_l10n::client::link_host_not_saved(),
+                trust_rejected: None,
+                refused: None,
+            });
+            return exit::CONNECT_FAILED;
+        }
+        let pin = (join.as_ref().map(Join::pin))
+            .or_else(|| fp_arg.as_deref().and_then(trust::parse_hex32))
             .or_else(|| known_host.and_then(|h| trust::parse_hex32(&h.fp_hex)));
         let Some(pin) = pin else {
             emit(SessionLine::Error {
@@ -1088,7 +1136,8 @@ mod session_main {
             trust::local::look_once(port, fp);
             trust::local::is_this_device(fp)
         };
-        if !self_stream && here(&trust::hex(&pin)) {
+        let named = known_host.and_then(|h| h.p256_pin());
+        if !self_stream && here(named.unwrap_or(&trust::hex(&pin))) {
             emit(SessionLine::Error {
                 msg: pf_l10n::client::error_local_nothing_to_stream(),
                 trust_rejected: None,
@@ -1097,7 +1146,9 @@ mod session_main {
             return exit::CONNECT_FAILED;
         }
 
-        let host_label = known_host.map_or_else(|| addr.clone(), |h| h.name.clone());
+        let host_label = arg_value("--host-label")
+            .or_else(|| known_host.map(|h| h.name.clone()))
+            .unwrap_or_else(|| addr.clone());
         let launch = arg_value("--launch");
         let as_name = arg_value(orchestrate::PROFILE_NAME_ARG);
 
@@ -1146,23 +1197,7 @@ mod session_main {
         let all_screens = arg_flag("--all-screens");
         let profile =
             arg_value("--as").map(|wanted| as_profile(&addr, known_host, &identity, pin, wanted));
-        // The shell's one profile unlock, from stdin only; a torn or missing one dials nothing.
         let prompts_unlock = arg_flag(orchestrate::PROMPTS_UNLOCK_ARG);
-        let unlock = match arg_flag(orchestrate::UNLOCK_STDIN_ARG) {
-            false => None,
-            true => match orchestrate::read_unlock_from_stdin() {
-                Ok(u) => Some(u),
-                Err(e) => {
-                    tracing::error!(error = %e, "reading the profile unlock");
-                    emit(SessionLine::Error {
-                        msg: pf_l10n::desktop::desktop_session_unlock_failed(),
-                        trust_rejected: None,
-                        refused: None,
-                    });
-                    return exit::CONNECT_FAILED;
-                }
-            },
-        };
         // Straight into a stream: one controller plays at once, several each wait for a press.
         let pads = pf_client_core::gamepad::GamepadService::pumped(false);
         let outcome = pf_presenter::run_session(
@@ -1204,6 +1239,9 @@ mod session_main {
                 params.shows_screens |= all_screens;
                 params.prompts_unlock = prompts_unlock;
                 params.unlock = Arc::new(std::sync::Mutex::new(unlock));
+                if let Some(join) = join {
+                    params.join_through(join);
+                }
                 params
             },
         );
@@ -1231,6 +1269,10 @@ mod session_main {
                 } else {
                     exit::CONNECT_FAILED
                 }
+            }
+            Ok(pf_presenter::Outcome::JoinFailed { msg, why }) => {
+                emit(SessionLine::JoinFailed { msg: &msg, why });
+                exit::CONNECT_FAILED
             }
             Err(e) => {
                 tracing::error!(error = %format!("{e:#}"), "running the presenter");

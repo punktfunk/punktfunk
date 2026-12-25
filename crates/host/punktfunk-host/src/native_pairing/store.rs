@@ -44,6 +44,10 @@ pub struct PairedClient {
     /// exactly as they always do. Older stores read as `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub until_disconnect: bool,
+    /// The friend invite this access lasts as long as. `expires_unix`, the invite's end, then
+    /// refuses a new session and spares a live one ([`super::NativePairing::effective`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
     /// Player slot this device's pads take, 0-based, or `None` for the lazy claim.
     /// Not an authorization input: it places controllers, it never widens access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,7 +111,7 @@ pub fn stored_grants(c: &PairedClient) -> u32 {
 
 /// Operator access choice. `Option<Access>::None` means no choice: new records get
 /// full/permanent, existing records keep their grants and expiry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Access {
     /// `GRANT_*` bits. The store masks reserved bits on read; the management API
     /// must 400 them — never silently clear.
@@ -259,25 +263,10 @@ impl TrustStore {
         p
     }
 
-    /// Present in the store, including expired records. Use [`Self::effective`] for authorization.
+    /// Present in the store, including expired records.
     #[cfg(test)]
     pub(super) fn is_paired(&self, fp_hex: &str) -> bool {
         self.lock().clients.contains(fp_hex)
-    }
-
-    /// Authorized mask right now ([`stored_grants`]): `None` if unpaired or expired.
-    /// `now_unix` is the caller's clock so expiry and the decision it feeds share one instant.
-    pub(super) fn effective(&self, fp_hex: &str, now_unix: i64) -> Option<u32> {
-        let p = self.lock();
-        let c = p
-            .clients
-            .clients
-            .iter()
-            .find(|c| c.fingerprint.eq_ignore_ascii_case(fp_hex))?;
-        if c.expires_unix.is_some_and(|t| now_unix >= t) {
-            return None;
-        }
-        Some(stored_grants(c))
     }
 
     /// What `presented_hex`, the credential a device proved, is to the store. A next pin that
@@ -386,7 +375,7 @@ impl TrustStore {
         fp_hex: &str,
         access: Option<Access>,
     ) -> Result<String> {
-        self.write_record(name, fp_hex, access, true)
+        self.write_record(name, fp_hex, access, None, true)
     }
 
     /// The name of the record a pairing with the credential `hex` pairs again, if any.
@@ -399,9 +388,17 @@ impl TrustStore {
     /// An operator's approval of the knock the record `fp_hex` names:
     /// [`Self::add_with_access`], with the record's pin kept. A knock is filed under the
     /// record's name whichever credential the device proved, so an approval proves no
-    /// credential again: a device that moved to its pin still shows only that.
-    pub(super) fn approve(&self, name: &str, fp_hex: &str, access: Option<Access>) -> Result<()> {
-        self.write_record(name, fp_hex, access, false).map(drop)
+    /// credential again: a device that moved to its pin still shows only that. `invite` is the
+    /// friend invite `access` lasts as long as.
+    pub(super) fn approve(
+        &self,
+        name: &str,
+        fp_hex: &str,
+        access: Option<Access>,
+        invite: Option<&str>,
+    ) -> Result<()> {
+        self.write_record(name, fp_hex, access, invite, false)
+            .map(drop)
     }
 
     /// [`Self::add_with_access`] or [`Self::approve`], and the record's name. `paired` is a
@@ -411,6 +408,7 @@ impl TrustStore {
         name: &str,
         fp_hex: &str,
         access: Option<Access>,
+        invite: Option<&str>,
         paired: bool,
     ) -> Result<String> {
         let name = super::sanitize_device_name(name, fp_hex);
@@ -436,6 +434,7 @@ impl TrustStore {
                     existing.grants_rev = Some(GRANTS_REV);
                     existing.expires_unix = a.expires_unix;
                     existing.until_disconnect = a.until_disconnect;
+                    existing.invite = invite.map(str::to_string);
                     existing.granted_unix = Some(crate::clock::unix_secs());
                 }
                 existing.fingerprint.clone()
@@ -449,6 +448,7 @@ impl TrustStore {
                     expires_unix: access.and_then(|a| a.expires_unix),
                     granted_unix: access.map(|_| crate::clock::unix_secs()),
                     until_disconnect: access.is_some_and(|a| a.until_disconnect),
+                    invite: invite.map(str::to_string),
                     preferred_pad_slot: None,
                     origin: None,
                     last_seen_unix: None,
@@ -468,9 +468,34 @@ impl TrustStore {
         Ok(record)
     }
 
+    /// The access that lasts as long as the friend invite `id` ends now. Returns the names of
+    /// its records. Persist failure rolls back RAM.
+    pub(super) fn end_invite(&self, id: &str, now_unix: i64) -> Result<Vec<String>> {
+        let mut p = self.lock();
+        let snapshot = p.clients.clients.clone();
+        let mut ended = Vec::new();
+        let mut changed = false;
+        for c in &mut p.clients.clients {
+            if c.invite.as_deref() == Some(id) {
+                ended.push(c.fingerprint.clone());
+                if c.expires_unix.is_none_or(|t| now_unix < t) {
+                    c.expires_unix = Some(now_unix);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            if let Err(e) = save(&p) {
+                p.clients.clients = snapshot;
+                return Err(e);
+            }
+        }
+        Ok(ended)
+    }
+
     /// Overwrite access on an existing record and mark it [`GRANTS_REV`]. Unknown fingerprint
-    /// returns `false` and writes nothing — this is not a pairing path. Persist failure rolls
-    /// back RAM.
+    /// returns `false` and writes nothing — this is not a pairing path. An edit of the end sets
+    /// the record free of its friend invite. Persist failure rolls back RAM.
     pub(super) fn set_access(&self, fp_hex: &str, access: Access) -> Result<bool> {
         let mut p = self.lock();
         let snapshot = p.clients.clients.clone();
@@ -482,6 +507,11 @@ impl TrustStore {
         else {
             return Ok(false);
         };
+        if (existing.expires_unix, existing.until_disconnect)
+            != (access.expires_unix, access.until_disconnect)
+        {
+            existing.invite = None;
+        }
         existing.grants = Some(access.grants);
         existing.grants_rev = Some(GRANTS_REV);
         existing.expires_unix = access.expires_unix;
@@ -690,7 +720,7 @@ mod tests {
         assert_eq!(store.device("aa", None), Device::Retired);
 
         // An approval answers a knock filed under the name, whichever credential knocked.
-        store.approve("Television", "aa", None).unwrap();
+        store.approve("Television", "aa", None, None).unwrap();
         let record = store.get("aa").unwrap();
         assert_eq!(record.name, "Television");
         assert_eq!((record.pin.as_deref(), record.next_pin), (Some("rr"), None));
@@ -742,6 +772,7 @@ mod tests {
             expires_unix: None,
             granted_unix: None,
             until_disconnect: false,
+            invite: None,
             preferred_pad_slot: None,
             origin: None,
             last_seen_unix: None,

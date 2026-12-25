@@ -187,6 +187,7 @@ impl ScreenState for Home {
             OnOk::Update => pf_l10n::client::appupdate_show(),
             OnOk::Pair(_) => pf_l10n::console::console_card_pair(),
             OnOk::Games => pf_l10n::console::console_verb_games(),
+            OnOk::Details(_) => pf_l10n::console::console_verb_details(),
             OnOk::WakeConnect(_) => pf_l10n::console::console_hint_wake_connect(),
             OnOk::Connect(_) => pf_l10n::common::common_connect(),
         };
@@ -354,6 +355,9 @@ impl Home {
                 fx.push(Screen::Pair(Hosted::of(pair)));
             }
             OnOk::Games => fx.tab = Some(Tab::Games),
+            OnOk::Details(h) => {
+                fx.push(Screen::CardMenu(Hosted::of(CardMenu::host_details(h))));
+            }
             OnOk::WakeConnect(h) => fx.cmds.push(ConsoleCmd::wake(&h.key, true)),
             OnOk::Connect(h) => fx.connect = Some(ConnectIntent::to_host(h, None)),
         }

@@ -30,7 +30,12 @@ pub(crate) enum Event {
     Look,
     /// The host list, or the order the settings put it in, is another one.
     Hosts(Vec<HostRow>),
-    Notice(String),
+    /// A line for the person. `done` says whether the host took or refused what the line answers,
+    /// where it answers something.
+    Notice {
+        text: String,
+        done: Option<bool>,
+    },
     DeviceCode(String),
     Update(Box<AppUpdate>),
     /// A screen on top reads controllers raw, or none does any more. `pad` is the one it tests.
@@ -194,7 +199,8 @@ impl Events {
         self.queue.extend(fresh.map(Box::new).map(Event::Settings));
         self.queue.extend(look.then_some(Event::Look));
         self.queue.extend(hosts.map(Event::Hosts));
-        let said = now.console.take_notice().map(Event::Notice);
+        let done = now.console.take_answered();
+        let said = (now.console.take_notice()).map(|text| Event::Notice { text, done });
         self.queue.extend(said);
         let code = now.console.take_device_code().map(Event::DeviceCode);
         self.queue.extend(code);
@@ -458,7 +464,7 @@ mod tests {
             Event::Settings(_) => "Settings",
             Event::Look => "Look",
             Event::Hosts(_) => "Hosts",
-            Event::Notice(_) => "Notice",
+            Event::Notice { .. } => "Notice",
             Event::DeviceCode(_) => "DeviceCode",
             Event::Update(_) => "Update",
             Event::Testing { .. } => "Testing",

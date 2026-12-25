@@ -89,7 +89,8 @@ internal class HostPageActs(
 /**
  * The host page: everything about one saved host that is not a plain connect, including the
  * setup, diagnostics, power and removal the card's menu leaves out (see [ConnectGrid]). Opened by
- * the card's info button. It draws the live record, so an edit shows at once.
+ * the card's info button. It draws the live record, so an edit shows at once. A host with an
+ * invite offers its join, its presets, the clipboard and its removal.
  */
 @Composable
 internal fun HostDetailScreen(
@@ -111,6 +112,9 @@ internal fun HostDetailScreen(
 ) {
     BackHandler(onBack = acts.back)
     val res = LocalContext.current.resources
+    // A host with an invite takes no connection but the join: what asks the host or belongs to
+    // its address is left out.
+    val dials = host.invite == null
     var confirmRemove by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
     var addingAddress by remember { mutableStateOf(false) }
@@ -142,21 +146,23 @@ internal fun HostDetailScreen(
                             HostStatusLine(status)
                         }
                     }
-                    Button(onClick = acts.connect, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            stringResource(R.string.common_connect),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    if (!host.inviteEnded) {
+                        Button(onClick = acts.connect, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                stringResource(if (dials) R.string.common_connect else R.string.join_action),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     acts.browse?.let {
                         OutlinedButton(onClick = it, modifier = Modifier.fillMaxWidth()) {
                             Text(stringResource(R.string.hostcard_browse_library))
                         }
                     }
-                    host.remembered?.let { pick ->
+                    host.remembered?.takeIf { dials }?.let { pick ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             ProfileFace(
                                 pick.displayName, 28, picture = pick.avatar,
@@ -191,7 +197,7 @@ internal fun HostDetailScreen(
 
                 // Which host screen a connect streams. The host's bound preset decides when it pins one.
                 val under = host.presetId?.let { id -> presets.firstOrNull { it.id == id } }
-                val offered = screens?.takeIf { host.paired }
+                val offered = screens?.takeIf { host.answers }
                 val rows = offered?.rowsUnder(under, res).orEmpty()
                 val note = offered?.noteUnder(under, res)
                 if (rows.isNotEmpty() || note != null) {
@@ -209,7 +215,7 @@ internal fun HostDetailScreen(
                     }
                 }
 
-                SettingsGroup(header = stringResource(R.string.hosts_addresses_title)) {
+                if (dials) SettingsGroup(header = stringResource(R.string.hosts_addresses_title)) {
                     host.addressRows().forEach { row ->
                         AddressListRow(
                             row,
@@ -227,8 +233,10 @@ internal fun HostDetailScreen(
                 }
 
                 SettingsGroup(header = stringResource(R.string.hostcard_section_connection)) {
-                    ValueRow(stringResource(R.string.hostcard_management_port), host.effectiveMgmtPort.toString())
-                    if (host.mac.isNotEmpty()) {
+                    if (dials) {
+                        ValueRow(stringResource(R.string.hostcard_management_port), host.effectiveMgmtPort.toString())
+                    }
+                    if (dials && host.mac.isNotEmpty()) {
                         ValueRow(stringResource(R.string.hosts_field_mac), host.mac.joinToString("\n"))
                     }
                     ToggleRow(
@@ -237,12 +245,14 @@ internal fun HostDetailScreen(
                         checked = host.clipboardSync,
                         onCheckedChange = acts.setClipboard,
                     )
-                    ActRow(stringResource(R.string.hostcard_edit), onClick = acts.edit)
-                    ActRow(stringResource(R.string.hostcard_speed_test), onClick = acts.speedTest)
-                    ActRow(stringResource(R.string.hostcard_copy_link), onClick = acts.copyLink)
+                    if (dials) {
+                        ActRow(stringResource(R.string.hostcard_edit), onClick = acts.edit)
+                        ActRow(stringResource(R.string.hostcard_speed_test), onClick = acts.speedTest)
+                        ActRow(stringResource(R.string.hostcard_copy_link), onClick = acts.copyLink)
+                    }
                 }
 
-                SettingsGroup(header = stringResource(R.string.hostcard_section_pairing)) {
+                if (dials) SettingsGroup(header = stringResource(R.string.hostcard_section_pairing)) {
                     ValueRow(
                         stringResource(
                             when {
@@ -268,7 +278,7 @@ internal fun HostDetailScreen(
                     }
                 }
 
-                if (acts.wake != null || power.isNotEmpty()) {
+                if (dials && (acts.wake != null || power.isNotEmpty())) {
                     SettingsGroup(header = stringResource(R.string.hostcard_section_power)) {
                         acts.wake?.let { ActRow(stringResource(R.string.hostcard_wake), onClick = it) }
                         power.forEach { a ->
@@ -282,7 +292,7 @@ internal fun HostDetailScreen(
                     }
                 }
 
-                acts.sendLogs?.let {
+                acts.sendLogs?.takeIf { dials }?.let {
                     SettingsGroup(
                         header = stringResource(R.string.hostcard_section_logs),
                         footer = stringResource(R.string.hostcard_send_logs_hint),
@@ -322,7 +332,7 @@ internal fun HostDetailScreen(
                 },
                 DialogAction(stringResource(R.string.common_cancel)) { confirmRemove = false },
             ),
-        ) { PromptText(stringResource(R.string.hostcard_remove_body)) }
+        ) { PromptText(stringResource(if (dials) R.string.hostcard_remove_body else R.string.join_remove_body)) }
     }
     if (addingAddress) {
         AddAddressDialog(

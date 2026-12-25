@@ -270,6 +270,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
             let app = super::apps::by_id(ls.appid);
             match stream_config(&map, app.as_ref(), ls.owner_fp) {
                 Some(mut cfg) => {
+                    cfg.studio_asked = cfg.studio_asked.on_own_display();
                     if let Err(e) = crate::encode::validate_refresh(cfg.fps) {
                         tracing::warn!(error = %format!("{e:#}"), "RTSP ANNOUNCE — refused maxFPS");
                         return response_status("400 Bad Request", &req.cseq, &[], None);
@@ -754,7 +755,7 @@ fn stream_config(
         };
     // Moonlight sets `dynamicRangeMode != 0` when it saw Main10 and the user enabled HDR.
     let hdr_requested = parse_u("x-nv-video[0].dynamicRangeMode").unwrap_or(0) != 0;
-    let encoder = crate::encode::resolve();
+    let encoder = super::encoder_for(fp.as_deref());
     let overrides = crate::library::Overrides::load(&crate::library::View::here());
     let game_hdr_off = app.is_some_and(|a| a.hdr_off(&overrides));
     // The game's lines and rate under the device's cap, as `/launch` applied them.
@@ -1477,7 +1478,7 @@ mod tests {
                     && crate::session_plan::sdr10_for(
                         on,
                         route.as_ref(),
-                        false,
+                        cfg!(windows) && mirrored.is_some(),
                         widen,
                         codec,
                         &encoder,

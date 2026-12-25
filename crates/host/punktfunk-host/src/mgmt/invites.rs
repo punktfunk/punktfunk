@@ -1,0 +1,368 @@
+//! `/invites` — the friend invites this host made: list them with their links and the devices
+//! that ask to join, make one, close one, let a device in or turn it away. An invite opens this host's own desktop, so a box with seats makes none.
+
+use super::native::{access_level, reject_lone_until_disconnect, reject_reserved};
+use super::shared::*;
+use crate::invites::knocks::Knocker;
+use crate::invites::{
+    Grant, Invite, InviteState, Invites, DEFAULT_LIFETIME, MAX_LIFETIME, PUNKTFUNK_SERVER,
+};
+use crate::native_pairing::PairedClient;
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct InviteList {
+    /// The invite server the operator chose, as `host` or `host:port`. `null`: none, and the
+    /// host contacts no server.
+    server: Option<String>,
+    /// Punktfunk's own invite server, to offer while none is chosen.
+    #[schema(example = "invite.punktfunk.unom.io")]
+    punktfunk_server: String,
+    /// Why this host makes no invite now. `null`: it does.
+    unavailable: Option<ApiError>,
+    /// Every open invite, oldest first.
+    invites: Vec<InviteInfo>,
+}
+
+/// One open invite. Its links are as good as a key: whoever has one can ask to be let in.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct InviteInfo {
+    #[schema(example = "5f0c9a1e")]
+    id: String,
+    /// Opens the Punktfunk app.
+    link: String,
+    /// The same invite as a web page, for a friend without the app.
+    web_link: String,
+    created_unix: i64,
+    /// The end, in host wall-clock unix seconds.
+    expires_unix: i64,
+    /// How the invite stands with the invite server.
+    state: InviteState,
+    /// The `GRANT_*` mask a device let in through it gets.
+    grants: u32,
+    /// The mask's name: `full`, `controller`, `view` or `custom`.
+    access_level: String,
+    /// How long that device keeps its access, in seconds from when it is let in. `null`: no
+    /// such limit.
+    access_secs: Option<u64>,
+    /// The device's access also ends once it disconnects.
+    until_disconnect: bool,
+    /// The device's access lasts as long as the invite.
+    until_invite_ends: bool,
+    /// The device joins the stream that is live. While none is, it gets a screen of its own, and
+    /// the host's monitors stay on.
+    shares_screen: bool,
+    /// The devices that ask to be let in, oldest first.
+    knocks: Vec<InviteKnock>,
+    /// The devices that came through this invite and still have access.
+    devices: Vec<InviteDevice>,
+}
+
+/// A device that asks to be let in through an invite. Its name and platform are its own claims.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct InviteKnock {
+    #[schema(example = "9b2c4d5e6f708192a3b4c5d6e7f80910")]
+    id: String,
+    name: String,
+    #[schema(example = "ios")]
+    platform: String,
+    /// The code the device shows its user. Approve only after your friend reads out the same.
+    #[schema(example = "4F2A 91C3 07BE D512")]
+    code: String,
+    state: KnockState,
+    /// When it first knocked, in host unix seconds.
+    first_unix: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum KnockState {
+    /// The device waits for your answer.
+    Waiting,
+    /// You let the device in, and it is connecting.
+    Approved,
+}
+
+/// A device an invite let in.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct InviteDevice {
+    name: String,
+    /// The device's name in the native clients list.
+    fingerprint: String,
+    /// The code of the certificate the device proved.
+    code: String,
+    /// When it was let in, in host unix seconds.
+    admitted_unix: i64,
+}
+
+/// How long the invite is open and what it gives. An empty body gives a controller only, for as
+/// long as the invite, and shares the operator's stream.
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct CreateInvite {
+    /// Seconds until the invite ends. Default 86400, a day; 604800, seven days, at most.
+    #[schema(example = 86400, minimum = 1, maximum = 604800)]
+    lifetime_secs: Option<i64>,
+    /// Grant mask for each device let in. Default: a controller only. Reserved bits are refused
+    /// (400).
+    grants: Option<u32>,
+    /// Seconds a device keeps its access, counted from when it is let in.
+    expires_in_secs: Option<u64>,
+    /// End a device's access once it disconnects. Needs `grants` or `expires_in_secs`.
+    until_disconnect: Option<bool>,
+    /// End a device's access with the invite. Default: true, unless `expires_in_secs` or
+    /// `until_disconnect` ends it, and refused (400) beside those. `false` with neither is access
+    /// without an end.
+    until_invite_ends: Option<bool>,
+    /// A device let in joins the stream that is live. While none is, it gets a screen of its own,
+    /// and the host's monitors stay on. Default: true. Saved as the device's display settings when
+    /// it is let in, unless it has some. `false` saves none: the host's own settings apply.
+    shares_screen: Option<bool>,
+}
+
+fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
+    let (link, web_link) = invites.links(invite);
+    let devices = invites.devices(&invite.id).into_iter();
+    let knock = |k: &Knocker| InviteKnock {
+        id: k.id(),
+        name: k.name.clone(),
+        platform: k.platform.clone(),
+        code: k.code(),
+        state: match k.approved() {
+            true => KnockState::Approved,
+            false => KnockState::Waiting,
+        },
+        first_unix: k.first_unix,
+    };
+    let device = |(record, code, admitted_unix): (PairedClient, String, i64)| InviteDevice {
+        name: record.name,
+        fingerprint: record.fingerprint,
+        code,
+        admitted_unix,
+    };
+    InviteInfo {
+        id: invite.id.clone(),
+        link,
+        web_link,
+        created_unix: invite.created_unix,
+        expires_unix: invite.expires_unix,
+        state: invite.state(),
+        grants: invite.grant.grants,
+        access_level: access_level(Some(invite.grant.grants)).into(),
+        access_secs: invite.grant.secs,
+        until_disconnect: invite.grant.until_disconnect,
+        until_invite_ends: invite.grant.with_invite,
+        shares_screen: invite.grant.shares_screen,
+        knocks: invite.asking().map(knock).collect(),
+        devices: devices.map(device).collect(),
+    }
+}
+
+/// The answer of a host whose `serve` opened no invite store.
+fn no_store() -> Response {
+    api_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "this host keeps no invites",
+    )
+}
+
+/// List the friend invites
+///
+/// The chosen invite server, whether this host makes invites, and every open one with its links.
+#[utoipa::path(
+    get,
+    path = "/invites",
+    tag = "invites",
+    operation_id = "listInvites",
+    responses(
+        (status = OK, description = "The open invites", body = InviteList),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = SERVICE_UNAVAILABLE, description = "This host keeps no invites", body = ApiError),
+    )
+)]
+pub(crate) async fn list_invites(State(st): State<Arc<MgmtState>>) -> Response {
+    let Some(invites) = st.app.invites.get() else {
+        return no_store();
+    };
+    Json(InviteList {
+        server: invites.server(),
+        punktfunk_server: PUNKTFUNK_SERVER.into(),
+        unavailable: invites.unavailable().map(|code| ApiError::coded(code.0)),
+        invites: invites.list().iter().map(|i| info(invites, i)).collect(),
+    })
+    .into_response()
+}
+
+/// Make a friend invite
+///
+/// The host registers it at the invite server at once. Refused while no server is chosen, while
+/// the host lets devices in without pairing, and on a box with seats.
+#[utoipa::path(
+    post,
+    path = "/invites",
+    tag = "invites",
+    operation_id = "createInvite",
+    request_body = CreateInvite,
+    responses(
+        (status = CREATED, description = "The invite, with its links", body = InviteInfo),
+        (status = BAD_REQUEST, description = "A lifetime or an access the host does not take", body = ApiError),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = CONFLICT, description = "This host makes no invite now; `code` says why", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "The invites file could not be written", body = ApiError),
+        (status = SERVICE_UNAVAILABLE, description = "This host keeps no invites", body = ApiError),
+    )
+)]
+pub(crate) async fn create_invite(
+    State(st): State<Arc<MgmtState>>,
+    ApiJson(req): ApiJson<CreateInvite>,
+) -> Response {
+    let Some(invites) = st.app.invites.get() else {
+        return no_store();
+    };
+    let lifetime = req.lifetime_secs.unwrap_or(DEFAULT_LIFETIME);
+    if !(1..=MAX_LIFETIME).contains(&lifetime) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            &format!("lifetime_secs must be between 1 and {MAX_LIFETIME}"),
+        );
+    }
+    if let Some(r) = req.grants.and_then(reject_reserved).or_else(|| {
+        reject_lone_until_disconnect(req.grants, req.expires_in_secs, req.until_disconnect)
+    }) {
+        return r;
+    }
+    let until_disconnect = req.until_disconnect.unwrap_or(false);
+    let ends_itself = req.expires_in_secs.is_some() || until_disconnect;
+    if ends_itself && req.until_invite_ends == Some(true) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "until_invite_ends does not go with expires_in_secs or until_disconnect",
+        );
+    }
+    if let Some(code) = invites.unavailable() {
+        return api_error_coded(StatusCode::CONFLICT, code.0);
+    }
+    let expires_unix = crate::clock::unix_secs() + lifetime;
+    let grant = Grant {
+        grants: req.grants.unwrap_or(Grant::DEFAULT.grants),
+        secs: req.expires_in_secs,
+        until_disconnect,
+        with_invite: req.until_invite_ends.unwrap_or(!ends_itself),
+        shares_screen: req.shares_screen.unwrap_or(true),
+    };
+    match invites.create(expires_unix, grant) {
+        Ok(invite) => {
+            tracing::info!(id = %invite.id, lifetime, "management API: friend invite made");
+            (StatusCode::CREATED, Json(info(invites, &invite))).into_response()
+        }
+        Err(e) => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, "invites_not_saved", &e),
+    }
+}
+
+/// Close a friend invite
+///
+/// Its link stops working at once, the invite server forgets it, and no device comes back through
+/// it. A session goes on. Access that lasts as long as the invite ends with that session.
+#[utoipa::path(
+    delete,
+    path = "/invites/{id}",
+    tag = "invites",
+    operation_id = "closeInvite",
+    params(("id" = String, Path, description = "The invite's `id`")),
+    responses(
+        (status = NO_CONTENT, description = "Closed"),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "No open invite has this id", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "The invites file could not be written", body = ApiError),
+        (status = SERVICE_UNAVAILABLE, description = "This host keeps no invites", body = ApiError),
+    )
+)]
+pub(crate) async fn close_invite(
+    State(st): State<Arc<MgmtState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(invites) = st.app.invites.get() else {
+        return no_store();
+    };
+    match invites.close(&id) {
+        Ok(true) => {
+            tracing::info!(id = %id, "management API: friend invite closed");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => api_error(StatusCode::NOT_FOUND, "no open invite has this id"),
+        Err(e) => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, "invites_not_saved", &e),
+    }
+}
+
+/// Let a device in through its invite
+///
+/// The device gets the access the invite gives, once it proves the certificate its code names.
+/// It has ten minutes to connect.
+#[utoipa::path(
+    post,
+    path = "/invites/{id}/knocks/{knock}/approve",
+    tag = "invites",
+    operation_id = "approveInviteKnock",
+    params(
+        ("id" = String, Path, description = "The invite's `id`"),
+        ("knock" = String, Path, description = "The knock's `id`"),
+    ),
+    responses(
+        (status = NO_CONTENT, description = "Approved"),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "No such device asks any more", body = ApiError),
+        (status = CONFLICT, description = "This host takes no part in invites now; `code` says why", body = ApiError),
+        (status = SERVICE_UNAVAILABLE, description = "This host keeps no invites", body = ApiError),
+    )
+)]
+pub(crate) async fn approve_knock(
+    State(st): State<Arc<MgmtState>>,
+    Path((id, knock)): Path<(String, String)>,
+) -> Response {
+    let Some(invites) = st.app.invites.get() else {
+        return no_store();
+    };
+    if let Some(code) = invites.unavailable() {
+        return api_error_coded(StatusCode::CONFLICT, code.0);
+    }
+    if !invites.approve(&id, &knock) {
+        return api_error_coded(StatusCode::NOT_FOUND, "invite_knock_gone");
+    }
+    tracing::info!(id = %id, knock = %knock, "management API: invited device approved");
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Turn a device away from its invite
+///
+/// It can't ask again through this invite.
+#[utoipa::path(
+    post,
+    path = "/invites/{id}/knocks/{knock}/deny",
+    tag = "invites",
+    operation_id = "denyInviteKnock",
+    params(
+        ("id" = String, Path, description = "The invite's `id`"),
+        ("knock" = String, Path, description = "The knock's `id`"),
+    ),
+    responses(
+        (status = NO_CONTENT, description = "Turned away"),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "No such device asks any more", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "The invites file could not be written", body = ApiError),
+        (status = SERVICE_UNAVAILABLE, description = "This host keeps no invites", body = ApiError),
+    )
+)]
+pub(crate) async fn deny_knock(
+    State(st): State<Arc<MgmtState>>,
+    Path((id, knock)): Path<(String, String)>,
+) -> Response {
+    let Some(invites) = st.app.invites.get() else {
+        return no_store();
+    };
+    match invites.deny(&id, &knock) {
+        Ok(true) => {
+            tracing::info!(id = %id, knock = %knock, "management API: invited device denied");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => api_error_coded(StatusCode::NOT_FOUND, "invite_knock_gone"),
+        Err(e) => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, "invites_not_saved", &e),
+    }
+}

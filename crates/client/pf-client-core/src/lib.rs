@@ -42,10 +42,11 @@ pub mod gamepad;
 // The advert fold and the saved-host match, without mDNS, so every target folds the same way.
 #[cfg(portable)]
 pub mod host_list;
-// The pad decisions without SDL (routing, feedback), so their tests run on the Mac too.
+// The pad decisions without SDL (routing, feedback, menu cues), so their tests run on the Mac too.
 #[cfg(all(test, target_vendor = "apple"))]
 #[path = "gamepad"]
 mod gamepad {
+    mod cue;
     mod feedback;
     mod numbers;
     mod route;
@@ -144,6 +145,9 @@ pub mod shortcuts;
 // A Switch Pro's rumble reports from the host, paced for SDL's effect call.
 #[cfg(portable)]
 pub mod switch_rumble;
+// The console's haptic cues: how each one feels, and a renderer per kind of actuator.
+#[cfg(portable)]
+pub mod haptics;
 // DualSense voice-coil + speaker on the pad's 4-ch device (0xD1 plane): correlation, per-session renderer, tier-A registry the gamepad worker feeds.
 #[cfg(desktop)]
 pub mod pad_audio;

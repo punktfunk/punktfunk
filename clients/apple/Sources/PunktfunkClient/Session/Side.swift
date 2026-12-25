@@ -35,6 +35,8 @@ final class Side: ObservableObject, Identifiable {
     /// A delegated-approval connect is in flight (host parks it until the operator approves):
     /// drives the cancelable "Waiting for approval" prompt and the pin-as-paired on success.
     @Published var awaitingApproval: ApprovalRequest?
+    /// The join through an invite this side asks about, dials or waits on.
+    @Published var join: InviteJoin?
     /// The profile picker a connect waits on.
     @Published var profileAsk: ProfileAsk?
     /// The wait for a profile's seat to come up, before the dial.

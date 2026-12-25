@@ -1,12 +1,14 @@
-//! The trust dialogs in front of a connect: TOFU, the SPAKE2 PIN ceremony, and
-//! delegated (request-access) approval. The trust gate itself is `Connect::gate`;
-//! `AppModel::gate` opens these surfaces for it, each resolving into typed [`AppMsg`]s.
+//! The trust dialogs in front of a connect: TOFU, the SPAKE2 PIN ceremony, delegated
+//! (request-access) approval, and joining through an invite. The trust gate itself is
+//! `Connect::gate`; `AppModel::gate` opens these surfaces for it, each resolving into typed
+//! [`AppMsg`]s.
 
 use crate::app::{AppModel, AppMsg};
 use crate::hosts::ConnectRequest;
 use crate::trust;
 use adw::prelude::*;
 use gtk::glib;
+use pf_client_core::connect::HostTarget;
 use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, WhoPlays, Woken};
 use pf_l10n::{client, common, desktop};
 use relm4::prelude::*;
@@ -282,17 +284,82 @@ pub fn approval_dialog(
     dialog.present(Some(&parent));
 }
 
+/// The screen an invite link opens, before anything is sent: what joining does, who learns
+/// this device's address, and Join, which connects. The host's name is the link's text, which
+/// the dialog shows as written: it reads no markup unless told to.
+pub fn join_dialog(
+    window: &adw::ApplicationWindow,
+    sender: &ComponentSender<AppModel>,
+    req: ConnectRequest,
+) {
+    let Some(invite) = &req.host.invite else {
+        return;
+    };
+    let words = invite.join_words(&req.host.name);
+    let body = format!("{}\n\n{}", words.approval, words.address);
+    let dialog = adw::AlertDialog::new(Some(&words.title), Some(&body));
+    if let Some(label) = words.privacy_policy {
+        let link = gtk::LinkButton::with_label(trust::PRIVACY_POLICY_URL, label);
+        dialog.set_extra_child(Some(&link));
+    }
+    dialog.add_responses(&[("cancel", common::common_cancel()), ("join", words.join)]);
+    let sender = sender.clone();
+    dialog.connect_response(Some("join"), move |_, _| {
+        sender.input(AppMsg::Connect(req.clone()));
+    });
+    present_leading(window, &dialog, "join");
+}
+
+/// A join that did not get in: `msg` says why. `again` offers the same join once more.
+pub fn not_joined_dialog(
+    window: &adw::ApplicationWindow,
+    sender: &ComponentSender<AppModel>,
+    req: ConnectRequest,
+    msg: &str,
+    again: bool,
+) {
+    let title = client::join_failed_title(&req.host.name);
+    let dialog = adw::AlertDialog::new(Some(&title), Some(msg));
+    dialog.add_responses(&[("cancel", common::common_close())]);
+    if !again {
+        return present_leading(window, &dialog, "cancel");
+    }
+    dialog.add_responses(&[("retry", common::common_retry())]);
+    let sender = sender.clone();
+    dialog.connect_response(Some("retry"), move |_, _| {
+        sender.input(AppMsg::Connect(req.clone()));
+    });
+    present_leading(window, &dialog, "retry");
+}
+
+/// Presents `dialog` with `lead` as its default and focused button and Escape as "cancel".
+/// Without the focus set here, a link among the dialog's content takes it, and Enter opens the
+/// link.
+fn present_leading(window: &adw::ApplicationWindow, dialog: &adw::AlertDialog, lead: &str) {
+    if lead != "cancel" {
+        dialog.set_response_appearance(lead, adw::ResponseAppearance::Suggested);
+    }
+    dialog.set_default_response(Some(lead));
+    dialog.set_close_response("cancel");
+    dialog.set_focus(dialog.default_widget().as_ref());
+    dialog.present(Some(window));
+}
+
 /// The "Waiting for approval" dialog over `window`, filed in `waiting_slot`; its Cancel runs
 /// `on_cancel`. `close()` emits the close response, so whoever closes it disconnects the
-/// handler first ([`super::connect::Flight::close_waiting`]).
+/// handler first ([`super::connect::Flight::close_waiting`]). It shows the code the host's
+/// operator sees beside this device: a small check for one who is at hand, and large for one
+/// who sent an invite, who has to be sent it.
 pub(super) fn present_waiting(
     window: &adw::ApplicationWindow,
     waiting_slot: &WaitingSlot,
-    host_name: &str,
+    host: &HostTarget,
     identity: &(String, String),
     on_cancel: impl Fn() + 'static,
 ) -> adw::AlertDialog {
-    let body = client::dial_approve_no_pin(host_name);
+    let send = (host.invite.as_ref()).map(|i| i.join_words(&host.name).send_code.to_string());
+    let invited = send.is_some();
+    let body = send.unwrap_or_else(|| client::dial_approve_no_pin(&host.name));
     let waiting = present_wait(
         window,
         waiting_slot,
@@ -300,11 +367,16 @@ pub(super) fn present_waiting(
         Some(&body),
         on_cancel,
     );
-    // The host's console shows the same code beside this request.
-    if let Some(code) = trust::device_code(identity) {
-        let label = gtk::Label::new(Some(&client::pair_device_code(&code)));
+    if let Some(code) = trust::approval_code(host, identity) {
+        let said = client::pair_device_code(&code);
+        let label = gtk::Label::new(Some(if invited { &code } else { &said }));
         label.add_css_class("monospace");
         label.set_halign(gtk::Align::Center);
+        if invited {
+            label.add_css_class("title-1");
+            label.set_selectable(true);
+            label.update_property(&[gtk::accessible::Property::Label(&said)]);
+        }
         waiting.set_extra_child(Some(&label));
     }
     waiting
@@ -351,15 +423,9 @@ fn request_access(
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let waiting = {
         let cancel = cancel.clone();
-        present_waiting(
-            window,
-            &waiting_slot,
-            &req.host.name,
-            &identity,
-            move || {
-                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-            },
-        )
+        present_waiting(window, &waiting_slot, &req.host, &identity, move || {
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
     };
 
     let (tx, rx) = async_channel::bounded(1);

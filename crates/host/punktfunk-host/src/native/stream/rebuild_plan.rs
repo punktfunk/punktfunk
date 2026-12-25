@@ -36,6 +36,9 @@ pub(super) enum RebuildAsk {
     /// Whether the source shows HDR content now, where it says: gamescope and a VR game do.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Content(bool),
+    /// The display sends the pointer beside the picture, and the encoder draws none.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Pointer,
 }
 
 /// What the loop runs when it plans.
@@ -107,6 +110,8 @@ pub(super) enum DisplayChange {
     /// The plan re-resolved for content that turned HDR or SDR. The display stays lit as it
     /// is: only the capture reopens in the other range.
     Content(bool),
+    /// The live display's request with the pointer painted into the picture.
+    Pointer,
 }
 
 /// Who hears what became of the ask.
@@ -381,6 +386,14 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
                 ..rebuilt
             },
             rollback: ENDS,
+            ..at_live
+        },
+        // Asked once a session, so it gets bring-up's attempts.
+        RebuildAsk::Pointer => RebuildPlan {
+            reason: SwapReason::Pointer,
+            build: Build::Retry(1..=8),
+            display: Some(DisplayChange::Pointer),
+            stops_joining,
             ..at_live
         },
         RebuildAsk::TopologyReassert(generation)
@@ -955,6 +968,30 @@ mod tests {
                         ..SURVIVES
                     },
                     ..at_live(SwapReason::Bitrate, Build::Encoder)?
+                })
+            },
+        },
+        Row {
+            name: "a pointer the encoder draws none of: the display again at the live mode, with \
+                   the pointer painted in; a failed one leaves the stream as it runs",
+            ask: || RebuildAsk::Pointer,
+            facts: |_| {},
+            want: || {
+                Some(RebuildPlan {
+                    display: Some(DisplayChange::Pointer),
+                    ..at_live(SwapReason::Pointer, Build::Retry(1..=8))?
+                })
+            },
+        },
+        Row {
+            name: "a pointer the encoder draws none of, for a joiner alone: a display of its own",
+            ask: || RebuildAsk::Pointer,
+            facts: joined,
+            want: || {
+                Some(RebuildPlan {
+                    display: Some(DisplayChange::Pointer),
+                    stops_joining: true,
+                    ..at_live(SwapReason::Pointer, Build::Retry(1..=8))?
                 })
             },
         },

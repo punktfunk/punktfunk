@@ -72,6 +72,10 @@ pub struct HostRow {
     pub saved: bool,
     /// mDNS advert or last probe succeeded.
     pub online: bool,
+    /// Joined through an invite, and whether that invite ended. Such a host has no online state
+    /// and answers no request. `None`, which a producer may leave out: no invite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_ended: Option<bool>,
     /// Management API port (mDNS TXT or store).
     pub mgmt_port: u16,
     /// Offline with a stored MAC: the menu's Wake is offered.
@@ -161,6 +165,12 @@ impl HostRow {
 }
 
 impl HostRow {
+    /// The host answers this device's requests: its games, profiles and screens
+    /// ([`pf_client_core::trust::KnownHost::answers`]).
+    pub fn answers(&self) -> bool {
+        self.paired && self.invite_ended.is_none()
+    }
+
     /// OK on this card wakes its host before it connects: the host sleeps, has a MAC, and
     /// Auto-wake is on.
     pub fn wakes_on_ok(&self) -> bool {
@@ -355,6 +365,8 @@ struct ConsoleState {
     /// One-shot toast. The shell `take`s it on the next sync — unlike [`PairPhase`]
     /// there is no modal state, so a take-once string is the whole protocol.
     notice: Option<String>,
+    /// Whether the host took or refused what the waiting notice answers, where it answers one.
+    answered: Option<bool>,
     /// The host's sentence for the held launch it did not start, taken on the next sync.
     launch_refused: Option<String>,
     /// The answer to the last [`ConsoleCmd::LaunchLocal`], taken on the next sync.
@@ -882,7 +894,18 @@ impl ConsoleShared {
 
     /// One-shot toast. A newer notice replaces an unshown older one.
     pub fn set_notice(&self, text: String) {
-        self.own.lock().unwrap().notice = Some(text);
+        let mut s = self.own.lock().unwrap();
+        (s.notice, s.answered) = (Some(text), None);
+    }
+
+    /// [`Self::set_notice`] for a host's answer: `done` when it took the ask, else it refused.
+    pub fn set_answer(&self, text: String, done: bool) {
+        let mut s = self.own.lock().unwrap();
+        (s.notice, s.answered) = (Some(text), Some(done));
+    }
+
+    pub(crate) fn take_answered(&self) -> Option<bool> {
+        self.own.lock().unwrap().answered.take()
     }
 
     pub(crate) fn take_notice(&self) -> Option<String> {

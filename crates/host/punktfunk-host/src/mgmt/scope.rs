@@ -139,6 +139,19 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
     ("GET", "/api/v1/host/settings", Scope::Host),
     ("PATCH", "/api/v1/host/settings", Scope::Host),
     ("GET", "/api/v1/host/theme", Scope::Host),
+    ("GET", "/api/v1/invites", Scope::Box),
+    ("POST", "/api/v1/invites", Scope::Box),
+    ("DELETE", "/api/v1/invites/{id}", Scope::Box),
+    (
+        "POST",
+        "/api/v1/invites/{id}/knocks/{knock}/approve",
+        Scope::Box,
+    ),
+    (
+        "POST",
+        "/api/v1/invites/{id}/knocks/{knock}/deny",
+        Scope::Box,
+    ),
     ("GET", "/api/v1/library", Scope::ProfileData),
     ("GET", "/api/v1/library/art/{id}/{kind}", Scope::ProfileData),
     // On a seat these write its account's own titles, which may carry a command: they keep a

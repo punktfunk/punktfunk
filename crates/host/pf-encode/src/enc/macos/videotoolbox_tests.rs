@@ -4,10 +4,17 @@
 
 use super::*;
 use crate::parameter_sets::parameter_set_prefix;
-use objc2_core_video::kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+use objc2_core_video::{
+    kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunction_sRGB,
+    kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+};
+use objc2_video_toolbox::{
+    VTDecodeFrameFlags, VTDecodeInfoFlags, VTDecompressionOutputCallbackRecord,
+    VTDecompressionSession,
+};
 use pf_bitstream::{h264::H264Planner, h265::H265Planner};
 use pf_frame::PixelBufferFrame;
-use std::time::Instant;
 
 /// What the parsers read off one AU.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,6 +26,9 @@ struct Read {
     transfer: u8,
     depth: u8,
     chroma_idc: u8,
+    slices: usize,
+    /// Pictures the SPS lets a decoder hold back for reordering.
+    reorder: u32,
 }
 
 /// Plans every AU of a stream in order.
@@ -39,8 +49,11 @@ impl Planner {
         let params = parameter_set_prefix(codec, au).is_some();
         match self {
             Planner::H264(p) => {
-                let pic = p.plan_au(au).expect("H.264 AU plans").picture;
+                let plan = p.plan_au(au).expect("H.264 AU plans");
+                let pic = plan.picture;
                 Read {
+                    slices: plan.slices.len(),
+                    reorder: plan.sps.vui_parameters.max_num_reorder_frames,
                     idr: pic.is_idr,
                     params,
                     full_range: pic.colour.video_full_range,
@@ -51,8 +64,11 @@ impl Planner {
                 }
             }
             Planner::H265(p) => {
-                let pic = p.plan_au(au).expect("HEVC AU plans").picture;
+                let plan = p.plan_au(au).expect("HEVC AU plans");
+                let pic = plan.picture;
                 Read {
+                    slices: plan.slices.len(),
+                    reorder: plan.sps.max_num_reorder_pics[0] as u32,
                     idr: pic.is_idr,
                     params,
                     full_range: pic.colour.video_full_range,
@@ -229,6 +245,57 @@ fn uhd_hdr() -> OpenParams {
     }
 }
 
+/// A repeat, and a stamp behind the last one, get the time that has passed; a later stamp is
+/// taken as it is.
+#[test]
+fn a_repeat_is_encoded_at_the_time_that_has_passed() {
+    let ms = Duration::from_millis;
+    assert_eq!(encode_time(5_000_000, None), 5_000_000);
+    let last = Some((5_000_000, ms(16)));
+    assert_eq!(encode_time(20_000_000, last), 20_000_000);
+    assert_eq!(encode_time(5_000_000, last), 21_000_000);
+    assert_eq!(encode_time(1_000_000, last), 21_000_000);
+    assert_eq!(encode_time(5_000_000, Some((5_000_000, ms(0)))), 5_000_001);
+}
+
+/// Closing a session waits for what it owes, and only so long.
+#[test]
+fn a_session_that_owes_a_frame_is_not_waited_for_without_end() {
+    let shared = Shared::default();
+    let t0 = Instant::now();
+    assert!(shared.settled(0, SETTLE), "nothing owed");
+    assert!(t0.elapsed() < SETTLE);
+    assert!(!shared.settled(1, Duration::from_millis(20)), "hung");
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            shared.push(Output {
+                seq: 0,
+                status: 0,
+                dropped: true,
+                sample: None,
+            })
+        });
+        assert!(shared.settled(1, Duration::from_secs(5)), "it came back");
+    });
+    // A polled output still counts as returned.
+    assert!(shared.take(Duration::ZERO).is_some());
+    assert!(shared.settled(1, Duration::ZERO));
+}
+
+/// A busy encoder service is told from a refused profile through the context `open` adds.
+#[test]
+fn a_busy_service_is_not_a_refusal() {
+    let e = |status| Err::<(), _>(os_error("create", status)).context("open");
+    for status in [
+        kVTVideoEncoderNotAvailableNowErr,
+        kVTVideoEncoderMalfunctionErr,
+    ] {
+        assert!(e(status).unwrap_err().is::<Unavailable>(), "{status}");
+    }
+    let refused = e(objc2_video_toolbox::kVTPropertyNotSupportedErr).unwrap_err();
+    assert!(!refused.is::<Unavailable>());
+}
+
 /// Queueing, two frames fit and a lone one is not waited for. Held to one frame, or sync,
 /// one fits and each is waited for.
 #[test]
@@ -344,6 +411,12 @@ fn the_first_unit_is_a_keyframe_with_parameter_sets_from_cpu_and_pixel_buffers()
                 "{codec:?}: {:?}",
                 r[0]
             );
+            // The HEVC reference repair reads single-slice pictures only, and a decoder told to
+            // reorder holds each picture back.
+            assert!(
+                r.iter().all(|r| r.slices == 1 && r.reorder == 0),
+                "{codec:?}: {r:?}"
+            );
             for (i, (au, r)) in aus.iter().zip(&r).enumerate().skip(1) {
                 assert!(
                     !au.keyframe && !r.idr && !r.params,
@@ -406,7 +479,10 @@ fn a_bitrate_change_takes_effect_without_a_keyframe() {
         // A slow scroll, which both codecs predict, so the rate decides the size.
         let aus = run(
             &mut enc,
-            (0..240).map(|n| hard_frame(1280, 720, n % 20, 2)),
+            (0..240).map(|n| CapturedFrame {
+                pts_ns: u64::from(n) * 16_666_667,
+                ..hard_frame(1280, 720, n % 20, 2)
+            }),
             |i, e| {
                 if i == 120 {
                     accepted = e.reconfigure_bitrate(2_000_000);
@@ -537,13 +613,41 @@ fn the_stream_signals_the_buffer_range_and_session_colour() {
     }
 }
 
+/// One dropped frame costs that frame alone, and a dropped keyframe is made again. A second
+/// drop in a row is a failure.
+#[test]
+#[ignore = "needs the media engine"]
+fn one_dropped_frame_is_forgiven() {
+    let mut enc = VtEncoder::open(&params(Codec::H265, 640, 360, 4_000_000)).unwrap();
+    // The frame is encoded; its output is replaced by a drop.
+    let drop_one = |enc: &mut VtEncoder, n: u32| {
+        enc.submit(&cpu_frame(640, 360, n)).expect("submit");
+        let mut out = (enc.session.shared.take(Duration::from_secs(3))).expect("an output");
+        (out.dropped, out.sample) = (true, None);
+        enc.session.shared.push(out);
+        enc.poll().err().expect("dropped")
+    };
+    assert!(drop_one(&mut enc, 0).is::<FrameDropped>());
+    assert!(enc.force_kf, "the keyframe is owed again");
+    let aus = run(&mut enc, (1..3).map(|n| cpu_frame(640, 360, n)), |_, _| {});
+    assert_eq!(
+        aus.iter().map(|a| a.keyframe).collect::<Vec<_>>(),
+        [true, false]
+    );
+    assert!(drop_one(&mut enc, 3).is::<FrameDropped>());
+    assert!(!enc.force_kf, "nothing refers to a dropped frame");
+    assert!(!drop_one(&mut enc, 4).is::<FrameDropped>());
+    assert!(enc.force_kf);
+}
+
 /// A 10-bit HDR session over P010 buffers: Main 10, BT.2020 PQ, and the mastering volume on
 /// each keyframe once the capturer hands one over.
 #[test]
 #[ignore = "needs the media engine"]
 fn a_ten_bit_hdr_session_signals_pq_and_carries_the_mastering_volume() {
-    assert!(
+    assert_eq!(
         opens(Codec::H265, true, ChromaFormat::Yuv420),
+        Some(true),
         "Main 10 opens"
     );
     let p = OpenParams {
@@ -583,6 +687,174 @@ fn a_ten_bit_hdr_session_signals_pq_and_carries_the_mastering_volume() {
     );
 }
 
+/// VideoToolbox's decoder hands its picture to the `*mut` behind `slot`, retained.
+unsafe extern "C-unwind" fn on_decoded(
+    slot: *mut c_void,
+    _: *mut c_void,
+    status: i32,
+    _: VTDecodeInfoFlags,
+    image: *mut CVPixelBuffer,
+    _: CMTime,
+    _: CMTime,
+) {
+    assert_eq!(status, 0, "decode");
+    let image = NonNull::new(image).expect("a decoded picture");
+    // SAFETY: `image` is live for the callback; `slot` is the caller's `Option`, borrowed until
+    // the synchronous decode returns.
+    unsafe { *slot.cast() = Some(CFRetained::retain(image)) };
+}
+
+/// The `[Y, Cb, Cr]` codes at pixel `(x, y)` of the first unit `enc` makes of `f`, decoded into
+/// studio-range 4:2:0 at the session's depth.
+fn decoded(enc: &mut VtEncoder, f: &CapturedFrame, (x, y): (usize, usize)) -> [u16; 3] {
+    enc.submit(f).expect("submit");
+    let out = enc.session.shared.take(Duration::from_secs(3));
+    enc.pending.clear();
+    let sample = out.and_then(|o| o.sample).expect("a sample").0;
+    let mut image: Option<CFRetained<CVPixelBuffer>> = None;
+    let mut vt: *mut VTDecompressionSession = ptr::null_mut();
+    let ten = enc.cfg.ten_bit;
+    let layout = if ten {
+        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+    } else {
+        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    };
+    // SAFETY: a synchronous decode of a complete sample: the callback writes `image` before
+    // `decode_frame` returns. The buffer stays locked across the reads, each inside its plane.
+    unsafe {
+        let format = sample.format_description().expect("a format");
+        let callback = VTDecompressionOutputCallbackRecord {
+            decompressionOutputCallback: Some(on_decoded),
+            decompressionOutputRefCon: (&raw mut image).cast(),
+        };
+        let attrs = CFDictionary::<CFString, CFNumber>::from_slices(
+            &[kCVPixelBufferPixelFormatTypeKey],
+            &[&number(i64::from(layout))],
+        );
+        let made = VTDecompressionSession::create(
+            None,
+            &format,
+            None,
+            Some(attrs.as_opaque()),
+            &callback,
+            NonNull::from(&mut vt),
+        );
+        assert_eq!(made, 0, "open a decoder");
+        let vt = CFRetained::from_raw(NonNull::new(vt).unwrap());
+        let status = vt.decode_frame(
+            &sample,
+            VTDecodeFrameFlags(0),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        assert_eq!(status, 0, "decode");
+        vt.invalidate();
+        let image = image.expect("the decode was synchronous");
+        CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly);
+        // Little-endian: an 8-bit code is the low byte of the two read.
+        let code = |plane: usize, column: usize, row: usize| {
+            let base = CVPixelBufferGetBaseAddressOfPlane(&image, plane).cast::<u8>();
+            let row = base.add(row * CVPixelBufferGetBytesPerRowOfPlane(&image, plane));
+            let at = row.add(if ten { column * 2 } else { column });
+            let raw = at.cast::<u16>().read_unaligned();
+            if ten {
+                raw >> 6
+            } else {
+                raw & 0xFF
+            }
+        };
+        let at = x / 2 * 2;
+        let codes = [code(0, x, y), code(1, at, y / 2), code(1, at + 1, y / 2)];
+        CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly);
+        codes
+    }
+}
+
+fn assert_codes(got: [u16; 3], want: [u16; 3], what: &str) {
+    let close = got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2);
+    assert!(close, "{what}: {got:?}, want {want:?}");
+}
+
+/// A mid grey keeps its code through a BGRA buffer, whatever curve capture tagged it with.
+#[test]
+#[ignore = "needs the media engine"]
+fn an_srgb_tag_leaves_the_desktop_codes_alone() {
+    let (w, h) = (640usize, 360usize);
+    let want = [16 + (219 * 119 + 127) / 255, 128, 128];
+    for srgb in [false, true] {
+        let buffer = new_pixel_buffer(w, h, kCVPixelFormatType_32BGRA).unwrap();
+        let px = [119, 119, 119, 255].repeat(w * h);
+        copy_into(&buffer, &[(&px, w * 4, h)]).unwrap();
+        if srgb {
+            // SAFETY: a live buffer; static keys and values.
+            unsafe {
+                for (key, value) in [
+                    (
+                        kCVImageBufferColorPrimariesKey,
+                        kCVImageBufferColorPrimaries_ITU_R_709_2,
+                    ),
+                    (
+                        kCVImageBufferTransferFunctionKey,
+                        kCVImageBufferTransferFunction_sRGB,
+                    ),
+                ] {
+                    buffer.set_attachment(key, value, CVAttachmentMode::ShouldPropagate);
+                }
+            }
+        }
+        let payload = FramePayload::PixelBuffer(PixelBufferFrame(buffer));
+        let f = frame(w as u32, h as u32, 0, PixelFormat::Bgra, payload);
+        let mut enc = VtEncoder::open(&params(Codec::H265, 640, 360, 20_000_000)).unwrap();
+        let got = decoded(&mut enc, &f, (320, 180));
+        assert_codes(got, want, &format!("tagged sRGB: {srgb}"));
+    }
+}
+
+/// ScreenCaptureKit writes 10-bit SDR in BT.601 and the session signals BT.709: a red capture
+/// tagged as `tag_bt601` tags it decodes to BT.709's red.
+#[test]
+#[ignore = "needs the media engine"]
+fn a_ten_bit_sdr_capture_is_converted_to_bt709() {
+    let (w, h) = (640usize, 360usize);
+    let format = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    let buffer = new_pixel_buffer(w, h, format).unwrap();
+    let codes = |codes: &[u16], n: usize| {
+        let bytes: Vec<u8> = codes.iter().flat_map(|c| (c << 6).to_le_bytes()).collect();
+        bytes.repeat(n)
+    };
+    let (y, cbcr) = (codes(&[326], w * h), codes(&[361, 960], w * h / 4));
+    copy_into(&buffer, &[(&y, w * 2, h), (&cbcr, w * 2, h / 2)]).unwrap();
+    // SAFETY: a live buffer; static keys and values.
+    unsafe {
+        for (key, value) in [
+            (
+                kCVImageBufferYCbCrMatrixKey,
+                kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+            ),
+            (
+                kCVImageBufferColorPrimariesKey,
+                kCVImageBufferColorPrimaries_ITU_R_709_2,
+            ),
+            (
+                kCVImageBufferTransferFunctionKey,
+                kCVImageBufferTransferFunction_ITU_R_709_2,
+            ),
+        ] {
+            buffer.set_attachment(key, value, CVAttachmentMode::ShouldPropagate);
+        }
+    }
+    let payload = FramePayload::PixelBuffer(PixelBufferFrame(buffer));
+    let f = frame(w as u32, h as u32, 0, PixelFormat::P010, payload);
+    let p = OpenParams {
+        bit_depth: 10,
+        format: PixelFormat::P010,
+        ..params(Codec::H265, 640, 360, 20_000_000)
+    };
+    let mut enc = VtEncoder::open(&p).unwrap();
+    let got = decoded(&mut enc, &f, (320, 180));
+    assert_codes(got, [250, 409, 960], "red");
+}
+
 /// A 10-bit SDR session over P010 buffers is Main 10 under BT.709, as the handshake labels it.
 #[test]
 #[ignore = "needs the media engine"]
@@ -616,9 +888,9 @@ fn four_four_four_follows_what_videotoolbox_opens() {
         chroma: ChromaFormat::Yuv444,
         ..params(Codec::H265, 1280, 720, 8_000_000)
     };
-    let offered = opens(Codec::H265, false, ChromaFormat::Yuv444);
+    let offered = opens(Codec::H265, false, ChromaFormat::Yuv444).expect("the service answers");
     println!(
-        "HEVC 4:4:4 opens: {offered}, 10-bit 4:4:4: {}",
+        "HEVC 4:4:4 opens: {offered}, 10-bit 4:4:4: {:?}",
         opens(Codec::H265, true, ChromaFormat::Yuv444)
     );
     let Ok(mut enc) = VtEncoder::open(&p) else {
@@ -678,8 +950,6 @@ fn hdr_444_encodes_10bit_pq() {
     }
 }
 
-/// Encode time per frame, submit to AU, one frame in flight at 60 Hz, pixel buffers prepared
-/// ahead.
 #[test]
 #[ignore = "needs the media engine"]
 fn a_larger_picture_is_scaled_to_the_session_size() {
@@ -818,6 +1088,8 @@ fn each_output_rings_the_wake_across_a_reset() {
     assert!(!enc.held_to_one);
 }
 
+/// Encode time per frame, submit to AU, one frame in flight at 60 Hz, pixel buffers prepared
+/// ahead.
 #[test]
 #[ignore = "needs the media engine; prints timings"]
 fn encode_time_per_frame() {

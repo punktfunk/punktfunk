@@ -27,6 +27,10 @@ const routes: { schema: string; file: string }[] = [
 		file: "web/server/routes/api/v1/native/pending/[id]/approve.post.ts",
 	},
 	{
+		schema: "CreateInvite",
+		file: "web/server/routes/api/v1/invites.post.ts",
+	},
+	{
 		schema: "UpdateNativeAccess",
 		file: "web/server/routes/api/v1/native/clients/[fingerprint].patch.ts",
 	},

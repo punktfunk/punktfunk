@@ -13,7 +13,8 @@ use crate::theme::Fonts;
 use crate::view::Hosted;
 use anyhow::Result;
 use pf_client_core::console::{OverlayAction, PointerInput, SessionPhase};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
+use pf_client_core::haptics::Feel;
+use pf_client_core::menu_nav::{MenuEvent, PadInfo};
 use pf_client_core::sides::{SideId, Sides, Who};
 use punktfunk_core::config::GamepadPref;
 use skia_safe::Canvas;
@@ -242,22 +243,32 @@ impl Console {
             .warm_up(canvas, viewport, &self.fonts, &mut frame_done);
     }
 
-    /// One menu event from `source`. ☰ moves nothing, not even the glyph legend; on a device
-    /// that plays one stream it opens the map that says so, with no call from the host.
-    pub fn menu(&mut self, event: MenuEvent, source: InputSource) -> Option<MenuPulse> {
+    /// One menu event from `source`, and the cue it raised for the pad that sent it. ☰ moves
+    /// nothing, not even the glyph legend; on a device that plays one stream it opens the map
+    /// that says so, with no call from the host.
+    pub fn menu(&mut self, event: MenuEvent, source: InputSource) -> Option<Feel> {
         if event == MenuEvent::Menu {
             self.shell.one_stream_map(source == InputSource::Pad);
             return None;
         }
         self.shell.note_input_source(source);
-        self.shell.handle_menu(event)
+        let pulse = self.shell.handle_menu(event)?;
+        self.shell.feel(pulse, Some(event))
     }
 
     /// A remote's OK, down and up. A press acts on release; held half a second it opens the
     /// focused card's menu. A source that only knows presses sends [`MenuEvent::Confirm`].
-    pub fn ok(&mut self, down: bool, source: InputSource) -> Option<MenuPulse> {
+    pub fn ok(&mut self, down: bool, source: InputSource) -> Option<Feel> {
         self.shell.note_input_source(source);
-        self.shell.ok(down)
+        let pulse = self.shell.ok(down)?;
+        self.shell.feel(pulse, None)
+    }
+
+    /// A cue no input call returned: a finger's press on this device, a result that arrived
+    /// later. Drain after every input and every frame, and play each where
+    /// [`Feel::hands`] says.
+    pub fn take_feel(&mut self) -> Option<Feel> {
+        self.shell.take_feel()
     }
 
     /// Pointer in surface pixels; the shell subtracts insets.

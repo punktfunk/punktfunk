@@ -1,8 +1,8 @@
 # The macOS host on the self-hosted `macos-arm64` runner (home-mac-mini-1;
 # scripts/ci/setup-macos-runner.sh), in dependency order:
 #
-#   check    — `punktfunk-host` compiles for Apple silicon, and the installer engine's and the menu
-#              bar UI's tests pass. Pushes and pull requests.
+#   check    — `punktfunk-host` compiles for Apple silicon, and the installer engine's, the
+#              encoder's, the capture's and the menu bar UI's tests pass. Pushes and pull requests.
 #   package  — needs: check. The release build, the web console and runner payloads, the menu bar
 #              UI, "Punktfunk Host.app" and its disk image (packaging/macos/README.md). Never on a
 #              pull request. A stable tag, or a dispatch with `dmg`, signs with Developer ID,
@@ -30,6 +30,7 @@ on:
       - 'crates/client/pf-psvr2/**'
       - 'crates/client/punktfunk-ffi/**'
       - 'crates/codec/pf-bitstream/**'
+      - 'crates/core/pf-invite/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -82,6 +83,7 @@ on:
       - 'crates/client/pf-psvr2/**'
       - 'crates/client/punktfunk-ffi/**'
       - 'crates/codec/pf-bitstream/**'
+      - 'crates/core/pf-invite/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -203,6 +205,11 @@ jobs:
       # type. This runner is what enforces it — the suite is pure and needs no Linux.
       - name: Test (punktfunk-setup, the installer engine)
         run: cargo test -p punktfunk-setup --locked
+
+      # The Mac-only code no other lane builds: the encoder's session rules, the white lift on the
+      # GPU. The tests that open a VideoToolbox session are `#[ignore]`d and stay by hand.
+      - name: Test (pf-encode, pf-capture)
+        run: cargo test -p pf-encode -p pf-capture --lib --locked
 
       # The menu bar UI's strings, library and tests. xcstringstool ships with Xcode only.
       - name: Select release Xcode

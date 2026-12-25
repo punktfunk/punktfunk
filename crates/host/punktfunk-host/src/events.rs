@@ -450,6 +450,19 @@ pub enum EventKind {
     /// Deadline fire on a live session. A device with no session expires silently.
     #[serde(rename = "access.expired")]
     AccessExpired { device: DeviceRef },
+    /// A device asks to be let in through a friend invite, once per device and invite. Its name,
+    /// its platform and its fingerprint are its own claims until a handshake proves them.
+    #[serde(rename = "invite.knock")]
+    InviteKnock {
+        device: DeviceRef,
+        /// The code the device shows its user, to compare before approving.
+        code: String,
+        platform: String,
+        /// The invite's id.
+        invite: String,
+        /// The knock's id, which the approve and deny routes take.
+        knock: String,
+    },
     #[serde(rename = "display.created")]
     DisplayCreated {
         /// `VirtualDisplay::name` of the backend that minted it.
@@ -546,6 +559,7 @@ impl EventKind {
             EventKind::AccessGranted { .. } => "access.granted",
             EventKind::AccessChanged { .. } => "access.changed",
             EventKind::AccessExpired { .. } => "access.expired",
+            EventKind::InviteKnock { .. } => "invite.knock",
             EventKind::DisplayCreated { .. } => "display.created",
             EventKind::DisplayReleased { .. } => "display.released",
             EventKind::LibraryChanged { .. } => "library.changed",
@@ -594,7 +608,8 @@ impl EventKind {
             | EventKind::PairingDenied { device }
             | EventKind::AccessGranted { device, .. }
             | EventKind::AccessChanged { device, .. }
-            | EventKind::AccessExpired { device } => Some(Subject::Device(device)),
+            | EventKind::AccessExpired { device }
+            | EventKind::InviteKnock { device, .. } => Some(Subject::Device(device)),
             EventKind::ActionInvoked { device, .. } => device.as_ref().map(Subject::Device),
             EventKind::DisplayCreated { .. }
             | EventKind::DisplayReleased { .. }
@@ -1288,6 +1303,24 @@ mod tests {
             r#"{"seq":9,"ts_ms":1700000000000,"schema":1,"kind":"access.changed","device":{"name":"Guest Deck","fingerprint":"ab12","plane":"native"},"grants":63}"#
         );
 
+        let ev = HostEvent {
+            seq: 10,
+            ts_ms: 1_700_000_000_000,
+            schema: 1,
+            seat: None,
+            kind: EventKind::InviteKnock {
+                device: device.clone(),
+                code: "4F2A 91C3 07BE D512".into(),
+                platform: "ios".into(),
+                invite: "5f0c9a1e".into(),
+                knock: "0101".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&ev).unwrap(),
+            r#"{"seq":10,"ts_ms":1700000000000,"schema":1,"kind":"invite.knock","device":{"name":"Guest Deck","fingerprint":"ab12","plane":"native"},"code":"4F2A 91C3 07BE D512","platform":"ios","invite":"5f0c9a1e","knock":"0101"}"#
+        );
+
         let expired = EventKind::AccessExpired { device };
         assert_eq!(expired.name(), "access.expired");
         assert!(kind_matches("access.*", expired.name()));
@@ -1600,6 +1633,16 @@ mod tests {
             (
                 EventKind::AccessExpired {
                     device: device.clone(),
+                },
+                dev,
+            ),
+            (
+                EventKind::InviteKnock {
+                    device: device.clone(),
+                    code: String::new(),
+                    platform: String::new(),
+                    invite: String::new(),
+                    knock: String::new(),
                 },
                 dev,
             ),

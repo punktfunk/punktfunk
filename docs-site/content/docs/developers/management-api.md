@@ -72,7 +72,7 @@ call:
 **The plugin allowlist** covers host and status reads, events, the profile and device lists
 (read-only), the library and its providers and metadata sources, displays, sessions, stats
 recordings, emulators, folder and network access requests, and plugin registration. It never
-includes hooks, pairing admin, host logs, the plugin store or updates.
+includes hooks, pairing admin, friend invites, host logs, the plugin store or updates.
 
 **A paired device** reads host, status, compositors, actions, display targets, the library, and
 the profile list and pictures. It may also:

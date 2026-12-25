@@ -489,6 +489,25 @@ fn a_found_host_has_no_details() {
     assert_eq!(rows(&details(&found)), Vec::new());
 }
 
+/// The details of a host joined through an invite, before and after the invite ended, hold
+/// what this device keeps for it and its removal.
+#[test]
+fn an_invited_hosts_details_ask_it_nothing() {
+    for ended in [false, true] {
+        let h = HostRow {
+            invite_ended: Some(ended),
+            online: false,
+            ..host()
+        };
+        let mut rows = all_rows(&h);
+        rows.retain(|a| !matches!(a, Action::Pin(_)));
+        assert_eq!(
+            rows,
+            [Action::BindPreset, Action::Clipboard, Action::Forget]
+        );
+    }
+}
+
 /// Details holds the rest, one section per tab: the speed test, logs and wake need what
 /// they always needed, and removal is the last tab.
 #[test]
