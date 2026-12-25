@@ -36,6 +36,8 @@ cros-codecs = { workspace = true }
 # The encode-worker protocol tests measure what an AU costs as a serde_json body — the reason the
 # access units ride a memfd instead (enc/linux/worker.rs).
 serde_json = "1"
+# The clients' H.264 planner reads back the headers the Vulkan encoder describes.
+pf-bitstream = { path = "../../codec/pf-bitstream" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The native VAAPI encoder (enc/linux/vaapi_native.rs): the libva session and its pure half.

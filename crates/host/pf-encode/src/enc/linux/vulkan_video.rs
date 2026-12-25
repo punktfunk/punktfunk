@@ -1,14 +1,15 @@
-//! Vulkan Video HEVC + AV1 encoder (`VK_KHR_video_encode_h265` / `_av1`) with app-owned DPB
-//! reference-frame invalidation. Loss recovery is a P-frame that re-references a known-good older
-//! slot (no IDR): HEVC via an explicit short-term RPS, AV1 via `ref_frame_idx` plus
-//! `primary_ref_frame = NONE` (breaks the CDF chain).
+//! Vulkan Video H.264, HEVC and AV1 encoder (`VK_KHR_video_encode_h264` / `_h265` / `_av1`) with
+//! app-owned DPB reference-frame invalidation. Loss recovery is a P-frame that re-references a
+//! known-good older slot (no IDR): H.264 names it as a long-term picture, HEVC keeps it in an
+//! explicit short-term RPS, AV1 has `ref_frame_idx` plus `primary_ref_frame = NONE` (breaks the
+//! CDF chain).
 //!
 //! Capture is packed RGB (dmabuf/CPU) or a producer's NV12/P010. RGB is imported and converted by
 //! the on-GPU compute CSC, or by the VCN's EFC (`RgbDirect`); planar is imported as the encode
 //! source. The CSC writes 8-bit BT.709 (`rgb2yuv.comp`) or 10-bit, BT.2020 PQ (`rgb2yuv10.comp`)
-//! or BT.709 (`rgb2yuv10_709.comp`). `PUNKTFUNK_VULKAN_ENCODE` switches it; it needs HEVC/AV1 and
-//! a device that advertises the encode op. AV1 encode structs that pinned `ash 0.38` predates
-//! live in `vk_av1_encode.rs`.
+//! or BT.709 (`rgb2yuv10_709.comp`). H.264 is 8-bit. `PUNKTFUNK_VULKAN_ENCODE` switches it; it
+//! needs a device that advertises the encode op. AV1 encode structs that pinned `ash 0.38`
+//! predates live in `vk_av1_encode.rs`.
 //! Evidence: `design/vkenc-probe-harness`.
 // UNSAFE-LINT EXEMPTION: raw ash/Vulkan Video against an app-owned DPB. Wrapping each call would
 // add one `unsafe {}` plus a SAFETY comment that only restates the signature. Clearing this file
@@ -91,9 +92,12 @@ const CSC10_SPV: &[u8] = include_bytes!("rgb2yuv10.spv");
 const CSC10_709_SPV: &[u8] = include_bytes!("rgb2yuv10_709.spv");
 /// The CSC shaders' `FULL_RANGE` specialization constant: studio range when clear.
 const CSC_FULL_RANGE_SPEC_ID: u32 = 0;
-/// DPB ring depth; the session's `DPB_SLOTS + 1` fits RADV's `maxDpbSlots` (Mesa 26.3: HEVC 17,
-/// AV1 9). Also the RFI recovery window.
+/// DPB ring depth; the session's `DPB_SLOTS + 1` fits RADV's `maxDpbSlots` (Mesa 26.3: H.264 and
+/// HEVC 17, AV1 9). Also the RFI recovery window. An H.264 stream uses the first
+/// [`level::h264`] of them.
 const DPB_SLOTS: u32 = 8;
+/// The side of H.264's macroblock: the unit of its coded size, its slices and its wave's stripes.
+const MB: u32 = 16;
 /// In-flight captures with GPU work outstanding. 2 overlaps CSC+encode with the next capture;
 /// backpressure at the 2nd unread frame. Distinct from `DPB_SLOTS` (reference pool).
 const RING_DEFAULT: usize = 2;
@@ -253,6 +257,19 @@ struct RgbDirect {
     true_extent: bool,
 }
 
+/// The size `codec` codes a `w`×`h` picture at, which a decoder crops back. H.264 codes whole
+/// macroblocks; HEVC and AV1 take 64×16, RADV's encode granularity for them.
+fn coded_size(codec: Codec, w: u32, h: u32) -> (u32, u32) {
+    let across = if codec == Codec::H264 { MB } else { 64 };
+    (w.next_multiple_of(across), h.next_multiple_of(16))
+}
+
+/// The rows an intra refresh wave cuts a `height` picture into. RADV's stripe unit is the
+/// macroblock row for H.264 and the 64-px row for HEVC and AV1.
+fn wave_rows(codec: Codec, height: u32) -> u32 {
+    height.div_ceil(if codec == Codec::H264 { MB } else { 64 })
+}
+
 /// Stack storage for a complete video profile: profile → codec profile → usage, then the VALVE
 /// rgb-conversion struct when `rgb`. Profile identity is by value, so the session and every
 /// post-open image (dmabuf imports, CPU staging) build theirs here. `wire()` links `p_next` into
@@ -262,6 +279,7 @@ struct ProfileStack {
     codec: Codec,
     rgb: Option<super::vk_valve_rgb::VideoEncodeProfileRgbConversionInfoVALVE>,
     usage: vk::VideoEncodeUsageInfoKHR<'static>,
+    h264: vk::VideoEncodeH264ProfileInfoKHR<'static>,
     h265: vk::VideoEncodeH265ProfileInfoKHR<'static>,
     av1: super::vk_av1_encode::VideoEncodeAV1ProfileInfoKHR,
     profile: vk::VideoProfileInfoKHR<'static>,
@@ -282,6 +300,9 @@ impl ProfileStack {
                 .video_usage_hints(vk::VideoEncodeUsageFlagsKHR::STREAMING)
                 .video_content_hints(vk::VideoEncodeContentFlagsKHR::RENDERED)
                 .tuning_mode(vk::VideoEncodeTuningModeKHR::ULTRA_LOW_LATENCY),
+            h264: vk::VideoEncodeH264ProfileInfoKHR::default().std_profile_idc(
+                vk::native::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH,
+            ),
             h265: vk::VideoEncodeH265ProfileInfoKHR::default()
                 .std_profile_idc(h265_profile_idc(ten_bit)),
             av1: av1b::VideoEncodeAV1ProfileInfoKHR {
@@ -306,11 +327,15 @@ impl ProfileStack {
             .map_or(std::ptr::null(), |r| r as *const _ as *const c_void);
         let usage = &self.usage as *const _ as *const c_void;
         self.profile.p_next = match self.codec {
+            Codec::H264 => {
+                self.h264.p_next = usage;
+                &self.h264 as *const _ as *const c_void
+            }
             Codec::Av1 => {
                 self.av1.p_next = usage;
                 &self.av1 as *const _ as *const c_void
             }
-            Codec::H264 | Codec::H265 | Codec::PyroWave => {
+            Codec::H265 | Codec::PyroWave => {
                 self.h265.p_next = usage;
                 &self.h265 as *const _ as *const c_void
             }
@@ -376,6 +401,7 @@ fn log_rgb_direct_source(
 struct DriverCaps {
     video: vk::VideoCapabilitiesKHR<'static>,
     encode: vk::VideoEncodeCapabilitiesKHR<'static>,
+    h264: vk::VideoEncodeH264CapabilitiesKHR<'static>,
     h265: vk::VideoEncodeH265CapabilitiesKHR<'static>,
     av1: super::vk_av1_encode::VideoEncodeAV1CapabilitiesKHR,
 }
@@ -396,16 +422,21 @@ unsafe fn driver_caps(
     let mut c = DriverCaps {
         video: Default::default(),
         encode: Default::default(),
+        h264: Default::default(),
         h265: Default::default(),
         av1: std::mem::zeroed(),
     };
     c.av1.s_type = super::vk_av1_encode::stype(super::vk_av1_encode::ST_CAPABILITIES);
     c.encode.p_next = match codec {
+        Codec::H264 => {
+            c.h264.p_next = extension;
+            &mut c.h264 as *mut _ as *mut c_void
+        }
         Codec::Av1 => {
             c.av1.p_next = extension;
             &mut c.av1 as *mut _ as *mut c_void
         }
-        Codec::H264 | Codec::H265 | Codec::PyroWave => {
+        Codec::H265 | Codec::PyroWave => {
             c.h265.p_next = extension;
             &mut c.h265 as *mut _ as *mut c_void
         }
@@ -431,6 +462,8 @@ struct EncodeCaps {
     /// ([`slice_cut`]). Not for AV1.
     max_slices: u32,
     slices_unaligned: bool,
+    /// The driver codes H.264's 8×8 transform.
+    h264_transform_8x8: bool,
     /// HEVC CTB and largest transform, log2 ([`h265_block_log2`]).
     h265_blocks: (u8, u8),
     av1_superblock128: bool,
@@ -456,6 +489,7 @@ unsafe fn query_encode_caps(
 ) -> Result<EncodeCaps> {
     use super::vk_av1_encode as av1b;
     use super::vk_intra_refresh as vir;
+    use vk::VideoEncodeH264CapabilityFlagsKHR as H264Cap;
     let ir_advertised = crate::vk_util::ext_advertised(dev_ext_props, vir::EXTENSION_NAME);
 
     let mut ir_caps: vir::VideoEncodeIntraRefreshCapabilitiesKHR = std::mem::zeroed();
@@ -496,8 +530,15 @@ unsafe fn query_encode_caps(
         "encode without a bitrate mode: the driver has neither CBR nor VBR"
     );
     let (max_level, (max_slices, slices_unaligned)) = match codec {
+        Codec::H264 => (
+            caps.h264.max_level_idc,
+            (
+                caps.h264.max_slice_count,
+                (caps.h264.flags).contains(H264Cap::ROW_UNALIGNED_SLICE),
+            ),
+        ),
         Codec::Av1 => (caps.av1.max_level, (0, false)),
-        Codec::H264 | Codec::H265 | Codec::PyroWave => (
+        Codec::H265 | Codec::PyroWave => (
             caps.h265.max_level_idc,
             h265_slice_limits(caps.h265.max_slice_segment_count, caps.h265.flags),
         ),
@@ -515,6 +556,8 @@ unsafe fn query_encode_caps(
         max_level,
         max_slices,
         slices_unaligned,
+        h264_transform_8x8: (caps.h264.std_syntax_flags)
+            .contains(vk::VideoEncodeH264StdFlagsKHR::TRANSFORM_8X8_MODE_FLAG_SET),
         h265_blocks: h265_block_log2(caps.h265.ctb_sizes, caps.h265.transform_block_sizes),
         av1_superblock128: caps.av1.superblock_sizes & av1b::SUPERBLOCK_SIZE_128 != 0,
         av1_coded_align: caps.av1.coded_picture_alignment,
@@ -768,9 +811,10 @@ fn required_device_exts(codec: Codec) -> [&'static CStr; 6] {
         ash::khr::video_queue::NAME,
         ash::khr::video_encode_queue::NAME,
         match codec {
+            Codec::H264 => ash::khr::video_encode_h264::NAME,
             // ash 0.38 lacks the AV1 name.
             Codec::Av1 => super::vk_av1_encode::EXTENSION_NAME,
-            Codec::H264 | Codec::H265 | Codec::PyroWave => ash::khr::video_encode_h265::NAME,
+            Codec::H265 | Codec::PyroWave => ash::khr::video_encode_h265::NAME,
         },
         ash::khr::external_memory_fd::NAME,
         ash::ext::external_memory_dma_buf::NAME,
@@ -856,7 +900,7 @@ pub(crate) struct VulkanEncodeCaps {
 /// instance, or no listed device owns `node`, which is how a GPU looks while its driver starts.
 /// A device with no encode queue is an answer.
 pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<VulkanEncodeCaps> {
-    if !matches!(codec, Codec::H265 | Codec::Av1) {
+    if codec == Codec::PyroWave {
         return Some(VulkanEncodeCaps::default());
     }
     // SAFETY: creates one Vulkan instance, issues only physical-device queries, and destroys it
@@ -920,7 +964,7 @@ pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<
 
 /// Whether `pd` accepts an encode profile for `codec` at this bit depth and drives it to a
 /// bitrate. Profile chain is [`VulkanVideoEncoder::open_inner`]'s, minus the RGB-conversion
-/// struct.
+/// struct. H.264 is High profile, which ends at 8 bits.
 ///
 /// # Safety
 /// `vq_inst` must wrap the live instance `pd` was enumerated from.
@@ -930,17 +974,23 @@ unsafe fn depth_supported(
     codec: Codec,
     ten_bit: bool,
 ) -> bool {
+    if ten_bit && codec == Codec::H264 {
+        return false;
+    }
     let mut ps = ProfileStack::new(codec, ten_bit, false);
     driver_caps(vq_inst, pd, ps.wire(), codec, std::ptr::null_mut())
         .is_ok_and(|c| rate_controlled(c.encode.rate_control_modes))
 }
 
+/// The encode operation of `codec`. PyroWave is no Vulkan Video codec: the open and the probes turn
+/// it away before they ask, and it shares HEVC's arm wherever this file matches on the codec.
 fn codec_op_for(codec: Codec) -> vk::VideoCodecOperationFlagsKHR {
     match codec {
+        Codec::H264 => vk::VideoCodecOperationFlagsKHR::ENCODE_H264,
         Codec::Av1 => vk::VideoCodecOperationFlagsKHR::from_raw(
             super::vk_av1_encode::VIDEO_CODEC_OPERATION_ENCODE_AV1,
         ),
-        Codec::H264 | Codec::H265 | Codec::PyroWave => vk::VideoCodecOperationFlagsKHR::ENCODE_H265,
+        Codec::H265 | Codec::PyroWave => vk::VideoCodecOperationFlagsKHR::ENCODE_H265,
     }
 }
 
@@ -996,7 +1046,7 @@ pub(crate) fn vulkan_capture_modifiers(
     full_range: bool,
     rgb_direct: bool,
 ) -> Vec<u64> {
-    if !matches!(codec, Codec::H265 | Codec::Av1) {
+    if codec == Codec::PyroWave {
         return Vec::new();
     }
     let Some(fmt) = pf_zerocopy::drm::vk_format(fourcc) else {
@@ -1168,7 +1218,8 @@ impl Default for BsPtr {
 struct RefSlots {
     /// Wire index per slot, -1 while untrusted: the loss domain.
     wire: Vec<i64>,
-    /// HEVC POC or AV1 order hint per slot, -1 while empty: the reference-delta domain.
+    /// The picture's number since its IDR per slot, -1 while empty: HEVC's POC, AV1's order hint
+    /// and what H.264's `frame_num` counts.
     poc: Vec<i32>,
     /// The wire after the newest coded one.
     next: i64,
@@ -1180,10 +1231,10 @@ struct RefSlots {
 }
 
 impl RefSlots {
-    fn new() -> Self {
+    fn new(slots: usize) -> Self {
         Self {
-            wire: vec![-1; DPB_SLOTS as usize],
-            poc: vec![-1; DPB_SLOTS as usize],
+            wire: vec![-1; slots],
+            poc: vec![-1; slots],
             next: 0,
             wave_start: 0,
             distrusted: None,
@@ -1429,7 +1480,7 @@ struct OpenSpec {
     /// The session GPU's render node; the session opens on the device that owns it.
     node: std::path::PathBuf,
     codec: Codec,
-    /// Source size before alignment: AV1 render_size, the HEVC conformance window.
+    /// Source size before alignment: AV1 render_size, HEVC's and H.264's cropping window.
     width: u32,
     height: u32,
     fps: u32,
@@ -1438,7 +1489,7 @@ struct OpenSpec {
     want_rgb: bool,
     /// Producer supplied native NV12/P010. Encodes the imported visible-size buffer directly:
     /// native sessions use TRUE-SIZE headers so RADV programs firmware padding and the source
-    /// is never read past its extent. CSC/RGB paths keep app-aligned SPS (coded extent 64×16);
+    /// is never read past its extent. CSC/RGB paths keep app-aligned SPS ([`coded_size`]);
     /// an undersized direct source on those paths is an OOB-read class.
     native_nv12: bool,
     /// The negotiated producer-planar format — `Nv12`, or `P010` at ten bits. Meaningful only
@@ -1454,7 +1505,7 @@ struct OpenSpec {
     full_range: bool,
     /// The captured format as the RGB-direct picture format.
     src_rgb_fmt: vk::Format,
-    /// Slices per picture the client asked for. HEVC only.
+    /// Slices per picture the client asked for. AV1 has none.
     slices: u32,
     /// The env knobs the session opened with.
     knobs: Knobs,
@@ -1485,9 +1536,9 @@ pub struct VulkanVideoEncoder {
     session: vk::VideoSessionKHR,
     session_mem: Vec<vk::DeviceMemory>,
     params: vk::VideoSessionParametersKHR,
-    // HEVC = VPS/SPS/PPS; AV1 = temporal-delimiter OBU + sequence-header OBU.
+    // H.264 and HEVC = the parameter sets; AV1 = temporal-delimiter OBU + sequence-header OBU.
     header: Vec<u8>,
-    // Empty for HEVC; AV1 = a temporal-delimiter OBU (Vulkan emits only the frame OBU).
+    // Empty for H.264 and HEVC; AV1 = a temporal-delimiter OBU (Vulkan emits only the frame OBU).
     frame_prefix: Vec<u8>,
     // HDR10 static metadata keyframes carry in-band (HEVC SEI, AV1 metadata OBUs).
     hdr_meta: Option<pf_frame::HdrMeta>,
@@ -1577,16 +1628,19 @@ pub struct VulkanVideoEncoder {
     /// naming the session's current state (every begin-coding declares it).
     pending_bitrate: Option<u64>,
 
-    // Coded extent: `spec`'s size aligned to 64×16.
+    // Coded extent: `spec`'s size aligned ([`coded_size`]).
     width: u32,
     height: u32,
-    /// The first block of each slice ([`slice_cut`]): a CTB. Empty for AV1.
+    /// The first block of each slice ([`slice_cut`]): a macroblock or a CTB. Empty for AV1.
     slices: Vec<u32>,
-    /// The AV1 frame size the bitstream states ([`av1_coded_frame`]). Unused for HEVC.
+    /// H.264 wave pictures are coded without the deblocking filter. RADV repaints no overlap rows
+    /// for it, so the filter would smear the dirty rows over the edge of the clean ones.
+    wave_unfiltered: bool,
+    /// The AV1 frame size the bitstream states ([`av1_coded_frame`]). Unused for the others.
     av1_frame: vk::Extent2D,
-    /// AV1 tile columns and rows ([`record::av1_tile_layout`]). Unused for HEVC.
+    /// AV1 tile columns and rows ([`record::av1_tile_layout`]). Unused for the others.
     av1_tiles: (u8, u8),
-    poc: i32,          // HEVC POC; reused as AV1 order_hint
+    poc: i32,          // the next picture's number since its IDR ([`RefSlots::poc`])
     enc_count: u64,    // frames coded; names an import whose fd has no identity
     auto_wire: i64,    // fallback when submit() (not submit_indexed) is used
     first_frame: bool, // RESET + DPB layout + RC install + IDR
@@ -1760,11 +1814,9 @@ impl VulkanVideoEncoder {
 
     /// Open `spec` on the device that owns its node.
     fn open_opts_inner(spec: OpenSpec) -> Result<Self> {
-        if !matches!(spec.codec, Codec::H265 | Codec::Av1) {
-            bail!(
-                "vulkan-encode backend supports HEVC + AV1 only (got {:?})",
-                spec.codec
-            );
+        let (codec, ten_bit) = (spec.codec, spec.ten_bit);
+        if codec == Codec::PyroWave || (codec == Codec::H264 && ten_bit) {
+            bail!("no Vulkan Video profile for {codec:?} (ten_bit={ten_bit})");
         }
         // SAFETY: `open_inner` only issues Vulkan calls whose preconditions it establishes itself
         // (valid instance/device, correctly-chained create-infos); all handles are freshly created
@@ -1788,10 +1840,8 @@ impl VulkanVideoEncoder {
             src_rgb_fmt,
             ..
         } = spec;
-        // Align coded extent to encode granularity (64×16 on RADV). HEVC crops via a
-        // conformance window; AV1 signals it via render_size.
-        let w = (rw + 63) & !63;
-        let h = (rh + 15) & !15;
+        // H.264 and HEVC crop the coded size in the SPS; AV1 signals the crop via render_size.
+        let (w, h) = coded_size(codec, rw, rh);
         let fps = spec.fps.max(1);
         let bitrate = spec.bitrate.max(1_000_000);
         use super::vk_av1_encode as av1b;
@@ -1901,6 +1951,7 @@ impl VulkanVideoEncoder {
             max_level,
             max_slices,
             slices_unaligned,
+            h264_transform_8x8,
             h265_blocks,
             av1_superblock128,
             av1_coded_align,
@@ -2050,9 +2101,13 @@ impl VulkanVideoEncoder {
         // Native NV12 (and AV1+RGB true-extent) author TRUE-SIZE headers: RADV programs firmware
         // padding from matching `codedExtent`. AV1 forbids sequence header (`flags-10324`) or
         // reference slots (`flags-10325`) disagreeing with source unless FRAME_SIZE_OVERRIDE /
-        // MOTION_VECTOR_SCALING (RADV has neither). HEVC RGB stays aligned (conformance window).
-        let (hdr_w, hdr_h) = if native_nv12 && !av1 {
-            h265_source_size(rw, rh, build::is_radv(&instance, pd))
+        // MOTION_VECTOR_SCALING (RADV has neither). HEVC RGB stays aligned (conformance window),
+        // and H.264 states whole macroblocks for every source.
+        let radv = build::is_radv(&instance, pd);
+        let (hdr_w, hdr_h) = if codec == Codec::H264 {
+            (w, h)
+        } else if native_nv12 && !av1 {
+            h265_source_size(rw, rh, radv)
         } else if native_nv12 || (av1 && rgb_cfg.as_ref().is_some_and(|c| c.true_extent)) {
             (rw, rh)
         } else {
@@ -2061,7 +2116,10 @@ impl VulkanVideoEncoder {
         let slices = if av1 {
             Vec::new()
         } else {
-            let block = 1u32 << h265_blocks.0;
+            let block = match codec {
+                Codec::H264 => MB,
+                Codec::H265 | Codec::Av1 | Codec::PyroWave => 1 << h265_blocks.0,
+            };
             let cut = slice_cut(
                 spec.slices,
                 max_slices,
@@ -2087,7 +2145,25 @@ impl VulkanVideoEncoder {
             height: h,
             fps,
         };
-        let (params, header, frame_prefix) = if av1 {
+        let mut ref_slots = DPB_SLOTS;
+        let (params, header, frame_prefix) = if codec == Codec::H264 {
+            let (level_idc, slots) = level::h264(stream, max_level);
+            ref_slots = slots;
+            let (p, hdr) = build_parameters_h264(
+                &device,
+                &vq_dev,
+                &venc_dev,
+                session,
+                (w, h),
+                (rw, rh),
+                level_idc,
+                slots,
+                h264_transform_8x8,
+                quality_level,
+                full_range,
+            )?;
+            (p, hdr, Vec::new())
+        } else if av1 {
             build_parameters_av1(
                 &device,
                 &vq_dev,
@@ -2284,7 +2360,7 @@ impl VulkanVideoEncoder {
             hdr_meta: None,
             dpb,
             dpb_views,
-            slots: RefSlots::new(),
+            slots: RefSlots::new(ref_slots as usize),
             reference_floor: None,
             wave_heals: true,
             confirmed: None,
@@ -2322,6 +2398,7 @@ impl VulkanVideoEncoder {
             width: w,
             height: h,
             slices,
+            wave_unfiltered: radv && codec == Codec::H264,
             av1_frame,
             av1_tiles: record::av1_tile_layout(av1_frame, av1_superblock128),
             poc: 0,
@@ -2631,19 +2708,19 @@ impl VulkanVideoEncoder {
     /// only what the open latched, so it runs every frame without touching the environment.
     fn recovery_policy(&self) -> RecoveryPolicy {
         RecoveryPolicy {
-            // RADV's stripe unit is the 64-px CTB row for HEVC and AV1.
             cycle: self.intra_refresh.filter(|_| self.wave_heals).map(|ir| {
-                crate::rfi::wave_cycle(self.height.div_ceil(64), self.fps, ir.max_cycle, ir.pinned)
+                let rows = wave_rows(self.spec.codec, self.height);
+                crate::rfi::wave_cycle(rows, self.fps, ir.max_cycle, ir.pinned)
             }),
             mid_wave: MidWave::Restart,
             abandons: true,
         }
     }
 
-    /// Read a completed slot's bitstream into a buffer from [`crate::au_pool`]. HEVC keyframes
-    /// carry VPS/SPS/PPS; AV1 opens every temporal unit with a TD OBU and prepends the
-    /// sequence-header OBU on keyframes. Caller must have confirmed the slot's fence is
-    /// signaled.
+    /// Read a completed slot's bitstream into a buffer from [`crate::au_pool`]. H.264 and HEVC
+    /// keyframes carry the parameter sets; AV1 opens every temporal unit with a TD OBU and
+    /// prepends the sequence-header OBU on keyframes. Caller must have confirmed the slot's
+    /// fence is signaled.
     unsafe fn read_slot(&mut self, slot: usize) -> Result<EncodedFrame> {
         let dev = self.device.clone();
         let f = &self.frames[slot];
@@ -2965,7 +3042,7 @@ impl VulkanVideoEncoder {
         self.pending_loss = None;
         self.wave = None;
         self.poc = 0;
-        self.slots = RefSlots::new();
+        self.slots = RefSlots::new(self.slots.wire.len());
         if let Some(unspent) = &mut self.rate_unspent {
             unspent.restart();
         }
@@ -3456,10 +3533,10 @@ mod level;
 #[path = "vk_switch.rs"]
 mod switch;
 use self::build::{
-    align_up, av1_chroma_position, av1_coded_frame, build_parameters_av1, build_parameters_h265,
-    compute_family, compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_limits,
-    h265_source_size, make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes,
-    rate_controlled, rc_plan, rgb_model_for, rgb_range_for, slice_cut,
+    align_up, av1_chroma_position, av1_coded_frame, build_parameters_av1, build_parameters_h264,
+    build_parameters_h265, compute_family, compute_priorities, ensure_within_caps, h265_block_log2,
+    h265_slice_limits, h265_source_size, make_frame, make_video_image, probe_rgb_direct,
+    probe_yuv_storage_planes, rate_controlled, rc_plan, rgb_model_for, rgb_range_for, slice_cut,
 };
 use self::switch::OtherSession;
 

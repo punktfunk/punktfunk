@@ -1,7 +1,8 @@
 //! The level a Vulkan Video stream states, at Main tier: the smallest whose limits hold its size
-//! and frame rate and, for HEVC, its reference pictures. A decoder may size its pool from the
-//! level or refuse a level above its own.
+//! and frame rate and, for H.264 and HEVC, its reference pictures. A decoder may size its pool
+//! from the level or refuse a level above its own.
 
+use super::DPB_SLOTS;
 use ash::vk::native as hh;
 
 /// What a stream asks of its level.
@@ -19,6 +20,30 @@ impl Stream {
         let luma = u64::from(self.width) * u64::from(self.height);
         luma <= picture && luma * u64::from(self.fps) <= rate
     }
+}
+
+/// The `level_idc` each [`hh::StdVideoH264LevelIdc`] names.
+pub(super) const H264_LEVEL_IDC: [u8; 19] = [
+    10, 11, 12, 13, 20, 21, 22, 30, 31, 32, 40, 41, 42, 50, 51, 52, 60, 61, 62,
+];
+
+/// The H.264 level [`pf_vaapi::enc_params::h264_level`] picks, as the VAAPI encoder states it for
+/// the same session, and how many reference slots its pool holds. Recovery needs four: the
+/// reference, the picture being coded and the two a late loss anchors on.
+///
+/// `driver_max` bounds the level, and the slots follow. A driver that leaves it 0, or gives a
+/// value that names no level, bounds nothing.
+pub(super) fn h264(s: Stream, driver_max: u32) -> (hh::StdVideoH264LevelIdc, u32) {
+    let highest = H264_LEVEL_IDC
+        .get(driver_max as usize)
+        .filter(|_| driver_max > 0)
+        .unwrap_or(&62);
+    let (level, slots) = pf_vaapi::enc_params::h264_level(s.width, s.height, s.fps, 1, *highest);
+    let level = H264_LEVEL_IDC.iter().position(|&idc| idc == level as u8);
+    (
+        level.expect("the table names every level") as u32,
+        u32::from(slots).clamp(4, DPB_SLOTS),
+    )
 }
 
 /// The HEVC level [`pf_vaapi::enc_params::hevc_level`] picks for a pool of `pictures`, as the
@@ -92,6 +117,57 @@ mod tests {
         Stream { width, height, fps }
     }
 
+    /// The same stream as the VAAPI encoder describes it.
+    fn vaapi(s: Stream) -> SessionParams {
+        SessionParams {
+            width: s.width,
+            height: s.height,
+            fps_num: s.fps,
+            fps_den: 1,
+            bitrate_bps: 20_000_000,
+            slots: 8,
+            max_num_reorder_frames: 0,
+            initial_qp: 26,
+            vbv_frames: 1.0,
+            full_range: false,
+            slices: 1,
+        }
+    }
+
+    /// The H.264 level as the specification writes it, and the slots.
+    fn h264_at(s: Stream, driver_max: u32) -> (u8, u32) {
+        let (level, slots) = h264(s, driver_max);
+        (H264_LEVEL_IDC[level as usize], slots)
+    }
+
+    /// The picture size and the frame rate set the level, and the level the slots. The VAAPI
+    /// encoder states the same level and keeps as many for the same stream.
+    #[test]
+    fn an_h264_stream_states_the_level_it_needs() {
+        let rows = [
+            ((1280, 720, 60), (41, 8)),
+            ((1280, 800, 60), (41, 7)),
+            ((1920, 1088, 60), (50, 8)),
+            ((1920, 1088, 120), (51, 8)),
+            ((1920, 1088, 240), (52, 8)),
+            ((2560, 1440, 60), (51, 8)),
+            ((2560, 1440, 120), (52, 8)),
+            ((3440, 1440, 100), (52, 8)),
+            ((3840, 2160, 30), (51, 4)),
+            ((3840, 2160, 60), (52, 4)),
+            ((3840, 2160, 120), (60, 8)),
+            // Past the frame rate of 6.2.
+            ((4096, 4096, 480), (62, 8)),
+        ];
+        for ((w, h, fps), want) in rows {
+            let s = stream(w, h, fps);
+            assert_eq!(h264_at(s, 0), want, "{w}x{h}@{fps}");
+            let vaapi = vaapi(s);
+            let same = (vaapi.h264_level() as u8, vaapi.h264_max_slots().into());
+            assert_eq!(same, want, "VAAPI at {w}x{h}@{fps}");
+        }
+    }
+
     fn av1_at(s: Stream, mbps: u64, driver_max: u32) -> u32 {
         av1(s, mbps * 1_000_000, driver_max)
     }
@@ -99,7 +175,7 @@ mod tests {
     /// Level numbers as `general_level_idc / 3`, the way the specification writes them.
     fn h265_at(s: Stream, driver_max: u32) -> u32 {
         const NAMES: [u32; 13] = [10, 20, 21, 30, 31, 40, 41, 50, 51, 52, 60, 61, 62];
-        NAMES[h265(s, super::super::DPB_SLOTS, driver_max) as usize]
+        NAMES[h265(s, DPB_SLOTS, driver_max) as usize]
     }
 
     /// Eight reference pictures set the level at 1080p and at 4K, the frame rate above. The
@@ -124,20 +200,8 @@ mod tests {
         for ((w, h, fps), want) in rows {
             let got = h265_at(stream(w, h, fps), 0);
             assert_eq!(got, want, "{w}x{h}@{fps}");
-            let vaapi = SessionParams {
-                width: w,
-                height: h,
-                fps_num: fps,
-                fps_den: 1,
-                bitrate_bps: 20_000_000,
-                slots: 8,
-                max_num_reorder_frames: 0,
-                initial_qp: 26,
-                vbv_frames: 1.0,
-                full_range: false,
-                slices: 1,
-            };
-            assert_eq!(u32::from(vaapi.hevc_level_idc()) / 3, want, "VAAPI");
+            let vaapi = vaapi(stream(w, h, fps)).hevc_level_idc();
+            assert_eq!(u32::from(vaapi) / 3, want, "VAAPI");
         }
     }
 
@@ -145,6 +209,10 @@ mod tests {
     #[test]
     fn the_driver_bounds_the_stated_level() {
         let four_k = stream(3840, 2160, 60);
+        let fast = stream(3840, 2160, 120);
+        assert_eq!(h264_at(fast, 15), (52, 4), "5.2, with its pool");
+        assert_eq!(h264_at(fast, 0), (60, 8), "unstated");
+        assert_eq!(h264_at(fast, 186), (60, 8), "no level's number");
         assert_eq!(h265_at(four_k, 8), 51, "5.1");
         assert_eq!(h265_at(four_k, 0), 60, "unstated");
         assert_eq!(h265_at(four_k, 186), 60, "amdgpu's number");

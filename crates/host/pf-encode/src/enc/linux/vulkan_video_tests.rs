@@ -27,21 +27,28 @@ struct Dpb {
     kept: Kept,
     recovery: Recovery,
     prev: usize,
+    /// The slot the newest frame predicts from.
+    reference: usize,
     cycle: Option<u32>,
     armed: Option<i64>,
 }
 
 impl Dpb {
-    /// Frames `0..n`, the first an IDR.
-    fn coded(n: i64) -> Self {
-        let mut dpb = Dpb {
-            slots: RefSlots::new(),
+    fn empty(slots: usize) -> Self {
+        Dpb {
+            slots: RefSlots::new(slots),
             kept: Kept::default(),
             recovery: Recovery::default(),
             prev: 0,
+            reference: 0,
             cycle: Some(4),
             armed: None,
-        };
+        }
+    }
+
+    /// Frames `0..n`, the first an IDR.
+    fn coded(n: i64) -> Self {
+        let mut dpb = Dpb::empty(8);
         for wire in 0..n {
             dpb.code(wire, if wire == 0 { IDR } else { CHAIN });
         }
@@ -59,18 +66,21 @@ impl Dpb {
     /// The next frame from what is armed, with no keyframe asked for.
     fn unasked(&mut self) -> FramePlan {
         let armed = self.armed.take();
-        let anchor = armed.is_some_and(|first| self.anchor(first).is_some());
-        self.code(
-            self.slots.next,
-            Pending {
-                anchor,
-                loss: armed.is_some(),
-                ..CHAIN
-            },
-        )
+        let anchor = armed.and_then(|first| self.slots.anchor(first, None, &self.kept));
+        let pending = Pending {
+            anchor: anchor.is_some(),
+            loss: armed.is_some(),
+            ..CHAIN
+        };
+        let from = anchor.map_or(self.prev, |(slot, _)| slot);
+        self.code_from(from, self.slots.next, pending)
     }
 
     fn code(&mut self, wire: i64, pending: Pending) -> FramePlan {
+        self.code_from(self.prev, wire, pending)
+    }
+
+    fn code_from(&mut self, from: usize, wire: i64, pending: Pending) -> FramePlan {
         let policy = RecoveryPolicy {
             cycle: self.cycle,
             mid_wave: MidWave::Restart,
@@ -81,13 +91,10 @@ impl Dpb {
             (0, 0)
         } else {
             let poc = self.slots.poc[self.prev] + 1;
-            (
-                poc,
-                setup_slot(poc, self.prev, &self.slots.wire, &self.kept),
-            )
+            (poc, setup_slot(poc, from, &self.slots.wire, &self.kept))
         };
         self.slots.store(&plan, slot, wire, poc);
-        (self.recovery, self.prev) = (plan.next, slot);
+        (self.recovery, self.prev, self.reference) = (plan.next, slot, from);
         plan
     }
 
@@ -311,7 +318,7 @@ fn chain_types(p: &ash::vk::VideoProfileInfoKHR) -> Vec<ash::vk::StructureType> 
 fn profile_chain_adds_rgb_conversion_only_when_asked() {
     use super::ProfileStack;
     use crate::vk_valve_rgb as vrgb;
-    for codec in [Codec::H265, Codec::Av1] {
+    for codec in [Codec::H264, Codec::H265, Codec::Av1] {
         let mut plain = ProfileStack::new(codec, false, false);
         let mut rgb = ProfileStack::new(codec, false, true);
         let (plain, rgb) = (chain_types(plain.wire()), chain_types(rgb.wire()));
@@ -1899,3 +1906,6 @@ fn vulkan_pipelined_fence_rings_the_au_wake() {
     }
     drop(enc);
 }
+
+#[path = "vk_h264_tests.rs"]
+mod h264;

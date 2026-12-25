@@ -1,7 +1,7 @@
 //! The per-frame record of the Vulkan Video encoder, in stages with one job each:
 //! `plan_coding` (the frame's references), `acquire_source` (the native import, an RGB-direct
-//! arm, or the CSC's input in an open compute batch), `record_csc`, `record_coding` (HEVC or
-//! AV1), `submit`, then the DPB bookkeeping. `enqueue` in the parent calls `record_submit` once
+//! arm, or the CSC's input in an open compute batch), `record_csc`, `record_coding` (H.264, HEVC
+//! or AV1), `submit`, then the DPB bookkeeping. `enqueue` in the parent calls `record_submit` once
 //! per frame with a free ring slot.
 //!
 //! A failed stage returns its error to `enqueue`, which hands the slot back with the frame's
@@ -15,6 +15,7 @@
 // `unsafe_op_in_unsafe_fn` is off here, as in the parent: every body is raw ash calls.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+use super::build::H264_MAX_FRAME_NUM;
 use super::*;
 use crate::cpu_ingest::Target;
 
@@ -28,6 +29,8 @@ struct CodingPlan {
     ref_slot: usize,
     setup_idx: usize,
     poc: i32,
+    /// The frame's wire index, which no other session of this stream has coded.
+    wire: i64,
 }
 
 /// What `acquire_source` leaves for the next stage.
@@ -88,6 +91,93 @@ fn reference_slot<'a>(
     slot
 }
 
+/// H.264's `frame_num` and picture order count for the `poc`th picture since its IDR. Every
+/// picture is a reference, so `frame_num` counts each one, and order count type 2 is twice that.
+pub(super) fn h264_numbers(poc: i32) -> (u32, i32) {
+    (poc as u32 % H264_MAX_FRAME_NUM, 2 * poc)
+}
+
+/// What an H.264 P's slice header says of its references. Each picture is long-term, under the
+/// index of its DPB slot, so the picture in `ref_slot` is named without counting back over
+/// pictures the client may have lost. The new one takes the index `setup_idx`, which drops the
+/// picture there. `slots` is restated by every P: an IDR leaves one index, and the P that raised
+/// it may be the lost one.
+pub(super) fn h264_reference_ops(
+    ref_slot: usize,
+    setup_idx: usize,
+    slots: usize,
+) -> (
+    [vk::native::StdVideoEncodeH264RefListModEntry; 2],
+    [vk::native::StdVideoEncodeH264RefPicMarkingEntry; 3],
+) {
+    use ash::vk::native as h;
+    let order = |op, long_term_pic_num| h::StdVideoEncodeH264RefListModEntry {
+        modification_of_pic_nums_idc: op,
+        abs_diff_pic_num_minus1: 0,
+        long_term_pic_num,
+    };
+    let mark = |op, long_term_frame_idx, indices| h::StdVideoEncodeH264RefPicMarkingEntry {
+        memory_management_control_operation: op,
+        difference_of_pic_nums_minus1: 0,
+        long_term_pic_num: 0,
+        long_term_frame_idx,
+        max_long_term_frame_idx_plus1: indices,
+    };
+    (
+        [
+            order(
+                h::StdVideoH264ModificationOfPicNumsIdc_STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_LONG_TERM,
+                ref_slot as u16,
+            ),
+            order(
+                h::StdVideoH264ModificationOfPicNumsIdc_STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_END,
+                0,
+            ),
+        ],
+        [
+            mark(
+                h::StdVideoH264MemMgmtControlOp_STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_SET_MAX_LONG_TERM_INDEX,
+                0,
+                slots as u16,
+            ),
+            mark(
+                h::StdVideoH264MemMgmtControlOp_STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_MARK_CURRENT_AS_LONG_TERM,
+                setup_idx as u16,
+                0,
+            ),
+            mark(
+                h::StdVideoH264MemMgmtControlOp_STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_END,
+                0,
+                0,
+            ),
+        ],
+    )
+}
+
+/// The H.264 type of the `poc`th picture since its IDR.
+fn h264_picture_type(poc: i32) -> vk::native::StdVideoH264PictureType {
+    use ash::vk::native as h;
+    if poc == 0 {
+        h::StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_IDR
+    } else {
+        h::StdVideoH264PictureType_STD_VIDEO_H264_PICTURE_TYPE_P
+    }
+}
+
+/// What the driver needs to know of the `poc`th picture since its IDR, held in DPB slot `slot`.
+fn h264_reference(poc: i32, slot: usize) -> vk::native::StdVideoEncodeH264ReferenceInfo {
+    let (frame_num, order) = h264_numbers(poc);
+    // SAFETY: a plain C struct of integers and bitfields; all-zero is its empty value.
+    let mut info: vk::native::StdVideoEncodeH264ReferenceInfo = unsafe { std::mem::zeroed() };
+    info.flags.set_used_for_long_term_reference(1);
+    info.primary_pic_type = h264_picture_type(poc);
+    info.FrameNum = frame_num;
+    info.PicOrderCnt = order;
+    info.long_term_pic_num = slot as u16;
+    info.long_term_frame_idx = slot as u16;
+    info
+}
+
 /// The fewest uniform AV1 tile `(columns, rows)` that keep each tile of `frame` within the
 /// format's 4096 pixels of width and 4096×2304 pixels of area (AV1 5.9.15). A decoder works the
 /// least counts out from the frame size, so it misreads a picture coded in fewer tiles.
@@ -116,7 +206,7 @@ impl VulkanVideoEncoder {
         frame: &CapturedFrame,
         wire: i64,
     ) -> Result<()> {
-        let plan = self.plan_coding();
+        let plan = self.plan_coding(wire);
         let src = match self.acquire_source(slot, frame)? {
             SourceAcquire::Csc(csc) => self.record_csc(slot, &csc)?,
             SourceAcquire::Encode(src) => src,
@@ -134,9 +224,9 @@ impl VulkanVideoEncoder {
         Ok(())
     }
 
-    /// Plan the frame's references against the slot table as it stands. Takes the armed loss
+    /// Plan frame `wire`'s references against the slot table as it stands. Takes the armed loss
     /// and sets this frame's wave; bookkeeping advances the wave once the frame is queued.
-    fn plan_coding(&mut self) -> CodingPlan {
+    fn plan_coding(&mut self, wire: i64) -> CodingPlan {
         // A pending rate stays pending through recording: begin-coding declares the rate the
         // session has installed, and bookkeeping promotes the new one after (VUID-08254).
 
@@ -191,6 +281,7 @@ impl VulkanVideoEncoder {
             ref_slot,
             setup_idx,
             poc,
+            wire,
         }
     }
 
@@ -918,8 +1009,9 @@ impl VulkanVideoEncoder {
         plan: &CodingPlan,
     ) -> Result<()> {
         match self.spec.codec {
+            Codec::H264 => self.record_coding_h264(slot, src, plan),
             Codec::Av1 => self.record_coding_av1(slot, src, plan),
-            Codec::H264 | Codec::H265 | Codec::PyroWave => self.record_coding_h265(slot, src, plan),
+            Codec::H265 | Codec::PyroWave => self.record_coding_h265(slot, src, plan),
         }
     }
 
@@ -1304,6 +1396,110 @@ impl VulkanVideoEncoder {
         self.release_direct_source(dev, cmd, src.img, src.acquire);
         dev.end_command_buffer(cmd)?;
         Ok(())
+    }
+
+    /// H.264 Std structs, then [`Self::record_coding_common`]. A recovery anchor is an ordinary
+    /// P whose list names the known-good slot ([`h264_reference_ops`]). An IDR's
+    /// `long_term_reference_flag` keeps it as index 0. Every P sets the flag too: the header has
+    /// no place for it there, and RADV on VCN 5 reads it as the kind of the picture being coded.
+    /// Consecutive IDRs must differ in `idr_pic_id`.
+    unsafe fn record_coding_h264(
+        &self,
+        slot: usize,
+        src: &EncodeSource,
+        plan: &CodingPlan,
+    ) -> Result<()> {
+        use ash::vk::native as h;
+        let &CodingPlan {
+            is_idr,
+            ref_slot,
+            setup_idx,
+            poc,
+            wire,
+            ..
+        } = plan;
+        let (order, marking) = h264_reference_ops(ref_slot, setup_idx, self.slots.wire.len());
+        let mut lists: h::StdVideoEncodeH264ReferenceListsInfo = std::mem::zeroed();
+        lists.flags.set_ref_pic_list_modification_flag_l0(1);
+        lists.RefPicList0 = [0xff; 32];
+        lists.RefPicList1 = [0xff; 32];
+        lists.RefPicList0[0] = ref_slot as u8;
+        lists.refList0ModOpCount = order.len() as u8;
+        lists.pRefList0ModOperations = order.as_ptr();
+        lists.refPicMarkingOpCount = marking.len() as u8;
+        lists.pRefPicMarkingOperations = marking.as_ptr();
+
+        let mut std_pic: h::StdVideoEncodeH264PictureInfo = std::mem::zeroed();
+        std_pic.flags.set_is_reference(1);
+        std_pic.flags.set_long_term_reference_flag(1);
+        (std_pic.frame_num, std_pic.PicOrderCnt) = h264_numbers(poc);
+        std_pic.primary_pic_type = h264_picture_type(poc);
+        if is_idr {
+            std_pic.flags.set_IdrPicFlag(1);
+            std_pic.idr_pic_id = wire as u16;
+        } else {
+            std_pic.flags.set_adaptive_ref_pic_marking_mode_flag(1);
+            std_pic.pRefLists = &lists;
+        }
+
+        let mut std_sh: h::StdVideoEncodeH264SliceHeader = std::mem::zeroed();
+        std_sh.slice_type = if is_idr {
+            h::StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_I
+        } else {
+            h::StdVideoH264SliceType_STD_VIDEO_H264_SLICE_TYPE_P
+        };
+        // The Std names follow the syntax element: "disabled" is 0, which filters.
+        std_sh.disable_deblocking_filter_idc = if self.wave.is_some() && self.wave_unfiltered {
+            h::StdVideoH264DisableDeblockingFilterIdc_STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_ENABLED
+        } else {
+            h::StdVideoH264DisableDeblockingFilterIdc_STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED
+        };
+        let headers: Vec<_> = self
+            .slices
+            .iter()
+            .map(|&first_mb| {
+                let mut sh = std_sh;
+                sh.first_mb_in_slice = first_mb;
+                sh
+            })
+            .collect();
+        let slices: Vec<_> = headers
+            .iter()
+            .map(|sh| {
+                vk::VideoEncodeH264NaluSliceInfoKHR::default()
+                    .constant_qp(0)
+                    .std_slice_header(sh)
+            })
+            .collect();
+        let h264_pic = vk::VideoEncodeH264PictureInfoKHR::default()
+            .nalu_slice_entries(&slices)
+            .std_picture_info(&std_pic);
+
+        let setup_std = h264_reference(poc, setup_idx);
+        let setup = vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&setup_std);
+        let ref_std = h264_reference(self.slots.poc[ref_slot].max(0), ref_slot);
+        let reference = vk::VideoEncodeH264DpbSlotInfoKHR::default().std_reference_info(&ref_std);
+
+        let h264_rc = vk::VideoEncodeH264RateControlInfoKHR::default()
+            .flags(vk::VideoEncodeH264RateControlFlagsKHR::REGULAR_GOP)
+            .gop_frame_count(u32::MAX)
+            .idr_period(u32::MAX)
+            .consecutive_b_frame_count(0)
+            .temporal_layer_count(1);
+        // No QP bounds: the driver's rate control alone.
+        let h264_rc_layer = vk::VideoEncodeH264RateControlLayerInfoKHR::default();
+        self.record_coding_common(
+            slot,
+            src,
+            plan,
+            &CodecStructs {
+                picture: link(&h264_pic),
+                setup: link(&setup),
+                reference: link(&reference),
+                rate_control: link(&h264_rc),
+                rate_control_layer: link(&h264_rc_layer),
+            },
+        )
     }
 
     /// HEVC Std structs, then [`Self::record_coding_common`]. A recovery anchor is an ordinary
