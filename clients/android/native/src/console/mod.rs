@@ -19,6 +19,7 @@ use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::EnvUnowned;
 
 use crate::session::{jni_guard, HandleTable};
+use pf_client_core::haptics::Feel;
 use pf_client_core::menu_nav::MenuSample;
 use pf_console_ui::bridge::{self, CreateOptions, MenuCode, Push, Routed};
 use pf_console_ui::{Insets, Platform};
@@ -415,8 +416,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePush
 }
 
 /// `NativeBridge.nativeConsoleNextEvent(handle): String` — block until the next event:
-/// `{"action": <OverlayAction>}`, `{"feel": …}` (`bridge::feel_json`'s cue and its
-/// [`crate::feel`] key), `{"editing": bool}`, `{"edit_text": <EditField>}`, `{"announce": "…"}`,
+/// `{"action": <OverlayAction>}`, `{"feel": …}` (a cue, as `bridge::feel_json` writes it),
+/// `{"editing": bool}`, `{"edit_text": <EditField>}`, `{"announce": "…"}`,
 /// `{"settings": <Settings>}` (persist it), `{"cmds": [<ConsoleCmd>]}` (run them),
 /// `{"gles": 2|3}`, `{"dead": "<why>"}`. Empty string for an unknown handle. Run from a
 /// Kotlin thread of its own.
@@ -446,7 +447,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeFeelCoils<'
     rate: jint,
 ) -> JShortArray<'local> {
     env.with_env(|env| -> jni::errors::Result<JShortArray<'local>> {
-        let feel = crate::feel::parse(&key.try_to_string(env)?);
+        let feel = Feel::from_key(&key.try_to_string(env)?);
         let pcm = match (feel, u32::try_from(rate)) {
             (Some(feel), Ok(rate)) => crate::feel::coils(&feel, rate),
             _ => Vec::new(),
@@ -467,7 +468,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeFeelPulses<
     key: JString<'local>,
 ) -> JIntArray<'local> {
     env.with_env(|env| -> jni::errors::Result<JIntArray<'local>> {
-        let feel = crate::feel::parse(&key.try_to_string(env)?);
+        let feel = Feel::from_key(&key.try_to_string(env)?);
         let pulses = feel.map(|f| crate::feel::pulses(&f)).unwrap_or_default();
         let out = env.new_int_array(pulses.len())?;
         out.set_region(env, 0, &pulses)?;

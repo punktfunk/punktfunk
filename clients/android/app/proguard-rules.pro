@@ -6,8 +6,8 @@
     native <methods>;
 }
 
-# The native pad-audio renderer calls this by name
--keepclassmembers class io.unom.punktfunk.kit.DsBluetooth$Link {
+# The native pad-audio renderers call this by name
+-keepclassmembers class io.unom.punktfunk.kit.DsBtPad {
     public boolean write(byte[]);
 }
 

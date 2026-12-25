@@ -1,7 +1,7 @@
-// The console's haptic cues, played with Core Haptics, or as motor reports on a controller whose
-// motors Core Haptics does not reach. The console decides what a cue feels like and who acted;
-// this file only plays it. No cue plays on a controller a stream holds: `GamepadFeedback` drives
-// that one.
+// The console's haptic cues, played with Core Haptics. A controller Core Haptics does not reach
+// takes motor reports, and a DualSense on a Mac's USB also PCM for its voice coils (`MenuCoils`).
+// The console decides what a cue feels like and who acted; this file only plays it. No cue plays
+// on a controller a stream holds: `GamepadFeedback` drives that one.
 
 import Combine
 import CoreHaptics
@@ -18,6 +18,8 @@ public struct MenuFeel {
     let events: [CHHapticEvent]
     /// The same cue for two motors.
     let steps: [MotorStep]
+    /// Names the cue to `punktfunk_feel_coils`, which renders it for two voice coils.
+    let key: String?
 
     /// Nil for a cue with no known place or no beat to play.
     public init?(_ feel: [String: Any]) {
@@ -29,6 +31,7 @@ public struct MenuFeel {
         pan = feel["pan"] as? Double ?? 0
         events = (feel["beats"] as? [[String: Any]] ?? []).compactMap(Self.event)
         steps = (feel["motors"] as? [[String: Any]] ?? []).compactMap(Self.step)
+        key = feel["key"] as? String
         if events.isEmpty { return nil }
     }
 
@@ -74,7 +77,7 @@ public final class MenuHaptics {
         .dualSense, .dualSenseEdge, .switchPro, .joyConPair,
     ]
 
-    /// Seconds after the last cue until the motors' controller is let go.
+    /// Seconds after the last cue until `motorsOn` is let go.
     private static let motorsIdle = 5.0
 
     private let manager: GamepadManager
@@ -86,6 +89,10 @@ public final class MenuHaptics {
     /// Plays the motor steps, as a session's renderer plays rumble. Made for the first controller
     /// that needs it.
     private var motors: RumbleRenderer?
+    #if os(macOS)
+    /// The voice coils of `motorsOn`, which play its cues while their device is open.
+    private var coils: MenuCoils?
+    #endif
     /// The controller `motors` holds open.
     private weak var motorsOn: GCController?
     /// Lets go of `motorsOn` once `motorsIdle` has passed.
@@ -109,6 +116,9 @@ public final class MenuHaptics {
         try? playing?.stop(atTime: CHHapticTimeImmediate)
         playing = nil
         motors?.play([])
+        #if os(macOS)
+        coils?.hush()
+        #endif
         if feel.onBody {
             bodyEngine().map { play(feel, on: $0) }
         } else if let pad, manager.sides.stream(holding: pad) == nil,
@@ -134,23 +144,40 @@ public final class MenuHaptics {
         }
     }
 
-    /// Plays the motor steps on `controller`, whose reports stay open until `motorsIdle` passes
-    /// with no cue.
+    /// Plays the cue on the coils or the motors of `controller`, which stays open until
+    /// `motorsIdle` passes with no cue.
     private func drive(_ feel: MenuFeel, on controller: GCController) {
         let motors = self.motors ?? RumbleRenderer()
         self.motors = motors
-        if motorsOn !== controller {
-            motorsOn = controller
-            motors.retarget(controller)
-        }
-        motors.play(feel.steps)
+        if motorsOn !== controller { hold(controller) }
+        if !playOnCoils(feel, beside: motors) { motors.play(feel.steps) }
         motorsRest?.cancel()
         motorsRest = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.motorsIdle))
             guard !Task.isCancelled else { return }
-            self?.motorsOn = nil
-            motors.retarget(nil)
+            self?.hold(nil)
         }
+    }
+
+    /// Points the motors at `controller`, or at none, and closes the coils of the one before.
+    private func hold(_ controller: GCController?) {
+        motorsOn = controller
+        #if os(macOS)
+        coils?.rest()
+        #endif
+        motors?.retarget(controller)
+    }
+
+    /// False leaves the cue to `motors`.
+    private func playOnCoils(_ feel: MenuFeel, beside motors: RumbleRenderer) -> Bool {
+        #if os(macOS)
+        guard let key = feel.key else { return false }
+        let coils = self.coils ?? MenuCoils(motors: motors)
+        self.coils = coils
+        return coils.play(MenuCoils.samples(key))
+        #else
+        return false
+        #endif
     }
 
     /// A stream took the last cue's controller: let go of it.
@@ -159,7 +186,8 @@ public final class MenuHaptics {
     }
 
     /// Silences the last cue and lets go of every engine and controller; the next cue starts its
-    /// own. Blocks for the last motor report, so that a stream's renderer writes after it.
+    /// own. Blocks until the coils' device is closed and the last motor report is out, so that a
+    /// stream opens and writes after it.
     public func stop() {
         for engine in engines.values { engine.stop(completionHandler: nil) }
         engines = [:]
@@ -167,6 +195,9 @@ public final class MenuHaptics {
         playing = nil
         motorsRest?.cancel()
         motorsOn = nil
+        #if os(macOS)
+        coils?.close()
+        #endif
         motors?.stop()
         lastPad = nil
     }

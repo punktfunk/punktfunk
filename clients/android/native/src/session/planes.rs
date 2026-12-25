@@ -793,9 +793,9 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartPadAud
 }
 
 /// `NativeBridge.nativeStartPadAudioBt(handle, pad, link, haptics, speaker): Boolean` — start pad
-/// audio for a Bluetooth DualSense, writing each output report through `link`, a
-/// `DsBluetooth.Link`. `false` when there is nothing to render or another pad's renderer runs:
-/// the 0xD1 plane has one consumer.
+/// audio for a Bluetooth DualSense, writing each output report through `link`, a `DsBtPad`.
+/// `false` when there is nothing to render or another pad's renderer runs: the 0xD1 plane has one
+/// consumer.
 #[unsafe(no_mangle)]
 #[cfg(target_os = "android")]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartPadAudioBt<'local>(
@@ -921,8 +921,27 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCuesOpen
     })
 }
 
-/// `NativeBridge.nativePadCue(key, coils, speakerPercent): Boolean` — play a cue on the pad
-/// `nativePadCuesOpen` opened, in place of the one still playing. `false` when nothing plays it.
+/// `NativeBridge.nativePadCuesOpenBt(pad): Boolean` — open a Bluetooth DualSense for the console's
+/// cues, each report going out through `pad`, a `DsBtPad`. `false` when the thread does not start.
+#[unsafe(no_mangle)]
+#[cfg(target_os = "android")]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCuesOpenBt<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    pad: JObject<'local>,
+) -> jboolean {
+    env.with_env(|env| -> jni::errors::Result<jboolean> {
+        if pad.is_null() {
+            return Ok(false);
+        }
+        let pad = env.new_global_ref(&pad)?;
+        Ok(crate::pad_audio::open_cues_bluetooth(pad))
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativePadCue(key, coils, speakerPercent): Boolean` — play a cue on the pad that is
+/// open for cues, in place of the one still playing. `false` when nothing plays it.
 #[unsafe(no_mangle)]
 #[cfg(target_os = "android")]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCue<'local>(
@@ -935,7 +954,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCue<'loc
     env.with_env(|env| -> jni::errors::Result<jboolean> {
         let speaker = speaker_percent.clamp(0, 100) as f32 / 100.0;
         Ok(
-            crate::feel::parse(&key.try_to_string(env)?).is_some_and(|feel| {
+            pf_client_core::haptics::Feel::from_key(&key.try_to_string(env)?).is_some_and(|feel| {
                 crate::pad_audio::play_cue(crate::feel::pad_pcm(&feel, coils, speaker))
             }),
         )
@@ -943,8 +962,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCue<'loc
     .resolve::<LogErrorAndDefault>()
 }
 
-/// `NativeBridge.nativePadCuesClose()` — close the pad `nativePadCuesOpen` opened and join its
-/// thread. Kotlin may close the connection once this returns.
+/// `NativeBridge.nativePadCuesClose()` — close the pad that is open for cues and join its thread.
+/// Kotlin may close a wired pad's connection once this returns.
 #[unsafe(no_mangle)]
 #[cfg(target_os = "android")]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCuesClose(

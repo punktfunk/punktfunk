@@ -19,12 +19,13 @@ final class MenuFeelTests: XCTestCase {
     /// The text is the one `pf-console-ui`'s bridge test pins.
     func testAStepIsOneClickInTheLeftHand() throws {
         let step = try XCTUnwrap(feel("""
-            {"feel":{"cue":"move","hands":"pad","pan":-1.0,\
+            {"feel":{"cue":"move","hands":"pad","pan":-1.0,"key":"move 0 -1 1",\
             "beats":[{"at":0,"len":0,"i":0.450,"s":0.750}],\
             "motors":[{"at":0,"ms":30,"low":0.000,"high":0.202}]}}
             """))
         XCTAssertFalse(step.onBody)
         XCTAssertEqual(step.pan, -1)
+        XCTAssertEqual(step.key, "move 0 -1 1")
         XCTAssertEqual(step.events.count, 1)
         XCTAssertEqual(step.events[0].type, .hapticTransient)
         XCTAssertEqual(step.events[0].relativeTime, 0)

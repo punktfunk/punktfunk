@@ -15,6 +15,49 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
+ * One Bluetooth pad's output channel, which the platform's HID host writes to. The host comes from
+ * [DsBluetooth.askHidHost], the one place that checks whether this Android passes a report on.
+ */
+@SuppressLint("MissingPermission") // [DsBluetooth.askHidHost] gates the host, and every call is guarded.
+class DsBtPad private constructor(private val host: BluetoothProfile, private val device: BluetoothDevice) {
+    /**
+     * Write one finished Bluetooth report. False when the platform refused it. The native
+     * renderers call this by name.
+     */
+    fun write(report: ByteArray): Boolean = runCatching {
+        wake()
+        lastUse[device.address] = SystemClock.elapsedRealtime()
+        NativeBridge.nativeHidHostSend(host, device, DsBluetooth.hex(report))
+    }.getOrDefault(false)
+
+    /**
+     * Android parks an idle link in sniff mode after 30 s, where most of an audio stream is
+     * dropped and no write wakes it. A service lookup does, and every write restarts the 30 s.
+     */
+    fun wake() {
+        val now = SystemClock.elapsedRealtime()
+        val last = lastUse[device.address]
+        if (last != null && now - last <= WAKE_AFTER_MS) return
+        runCatching { device.fetchUuidsWithSdp() }
+        lastUse[device.address] = now
+    }
+
+    companion object {
+        /** Short of the 30 s after which an idle link goes to sniff mode. */
+        private const val WAKE_AFTER_MS = 25_000L
+
+        /** When a pad's link was last written to or woken (`elapsedRealtime`), by its address. */
+        private val lastUse = ConcurrentHashMap<String, Long>()
+
+        /** The pad [dev] is, or null when [host] does not list it. */
+        internal fun find(host: BluetoothProfile, dev: InputDevice): DsBtPad? =
+            runCatching { host.connectedDevices }.getOrNull()
+                ?.firstOrNull { DsBluetooth.isSamePad(dev.descriptor, dev.vendorId, dev.productId, it.address) }
+                ?.let { DsBtPad(host, it) }
+    }
+}
+
+/**
  * A Bluetooth DualSense's output side: adaptive triggers, lightbar, LEDs, rumble, voice-coil
  * haptics and the speaker. Its input stays with Android, which owns the link: buttons and sticks
  * arrive on the pad's [InputDevice], motion through [PadSensors].
@@ -63,30 +106,14 @@ class DsBluetooth(
         /** The console's key for this pad (`vendor:product:name`). */
         val key: String,
         private val model: DsDevice.Model,
-        private val device: BluetoothDevice,
+        val out: DsBtPad,
     ) {
         internal val stopRumble = Runnable { rumble(0, 0) }
 
         @Volatile internal var audio = false
-        @Volatile private var lastWrite = 0L
-
-        /**
-         * Write one finished Bluetooth report. False when the platform refused it. The native
-         * renderer calls this by name.
-         *
-         * Android parks an idle link in sniff mode after 30 s, where most of an audio stream is
-         * dropped and no write wakes it. A service lookup does, and every write restarts the 30 s.
-         */
-        fun write(report: ByteArray): Boolean = runCatching {
-            val proxy = host ?: return false
-            val now = SystemClock.elapsedRealtime()
-            if (lastWrite == 0L || now - lastWrite > WAKE_AFTER_MS) device.fetchUuidsWithSdp()
-            lastWrite = now
-            NativeBridge.nativeHidHostSend(proxy, device, hex(report))
-        }.getOrDefault(false)
 
         private fun send(usb: ByteArray) {
-            write(DsDevice.ds5BluetoothReport(usb))
+            out.write(DsDevice.ds5BluetoothReport(usb))
         }
 
         internal fun rumble(low: Int, high: Int) = send(DsDevice.ds5RumbleReport(model, low, high))
@@ -123,7 +150,7 @@ class DsBluetooth(
     private val listener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
             if (!started) {
-                closeProxy(proxy)
+                closeHidHost(context, proxy)
                 return
             }
             host = proxy
@@ -139,12 +166,7 @@ class DsBluetooth(
 
     /** Reach for the HID host, then link every pad that already has a slot. */
     fun start() {
-        if (!usable(context) || !NativeBridge.nativeHidHostReady()) return
-        started = true
-        val asked = runCatching {
-            adapter()?.getProfileProxy(context, listener, PROFILE_HID_HOST)
-        }.getOrNull()
-        if (asked != true) Log.w(TAG, "no HID host proxy: Bluetooth pads stay on the platform path")
+        started = askHidHost(context, listener)
     }
 
     fun onSlotOpened(deviceId: Int) {
@@ -153,13 +175,12 @@ class DsBluetooth(
         val dev = InputDevice.getDevice(deviceId) ?: return
         val model = modelOf(dev) ?: return
         val pad = router.padOf(deviceId) ?: return
-        val device = runCatching { proxy.connectedDevices }.getOrNull()
-            ?.firstOrNull { isSamePad(dev.descriptor, dev.vendorId, dev.productId, it.address) }
-        if (device == null) {
+        val out = DsBtPad.find(proxy, dev)
+        if (out == null) {
             Log.i(TAG, "pad $pad: $model is not a Bluetooth HID device this host lists")
             return
         }
-        val link = Link(pad, "${dev.vendorId}:${dev.productId}:${dev.name}", model, device)
+        val link = Link(pad, "${dev.vendorId}:${dev.productId}:${dev.name}", model, out)
         links[deviceId] = link
         onLinked?.invoke(deviceId)
         link.open(platformLights = hasLights(dev))
@@ -174,15 +195,9 @@ class DsBluetooth(
     fun stop() {
         started = false
         links.keys.toList().forEach(::onSlotClosed)
-        host?.let(::closeProxy)
+        host?.let { closeHidHost(context, it) }
         host = null
     }
-
-    private fun closeProxy(proxy: BluetoothProfile) {
-        runCatching { adapter()?.closeProfileProxy(PROFILE_HID_HOST, proxy) }
-    }
-
-    private fun adapter() = context.getSystemService(BluetoothManager::class.java)?.adapter
 
     // ---- PadFeedbackSink (feedback poll threads) ----
 
@@ -224,9 +239,6 @@ class DsBluetooth(
         /** `BluetoothProfile.HID_HOST`, which the SDK leaves out. */
         private const val PROFILE_HID_HOST = 4
 
-        /** Short of the 30 s after which an idle link goes to sniff mode. */
-        private const val WAKE_AFTER_MS = 25_000L
-
         /**
          * Whether this Android's Bluetooth service passes an app's report on. Android 15 and the
          * first Android 16 queue the report as a `BluetoothDevice` and read it back as a byte
@@ -245,6 +257,27 @@ class DsBluetooth(
         /** Whether a Bluetooth DualSense can be driven here, with the permission it takes. */
         fun usable(context: Context): Boolean = supportedHere && Sc2BleLink.permissionGranted(context)
 
+        /**
+         * Ask for the platform's HID host, which [listener] gets on the main thread. False where it
+         * can't write to a pad: the release, the permission or the method is missing. No other code
+         * asks for it, so every [DsBtPad] is behind these checks.
+         */
+        internal fun askHidHost(context: Context, listener: BluetoothProfile.ServiceListener): Boolean {
+            if (!usable(context) || !NativeBridge.nativeHidHostReady()) return false
+            val asked = runCatching {
+                adapter(context)?.getProfileProxy(context, listener, PROFILE_HID_HOST)
+            }.getOrNull() == true
+            if (!asked) Log.w(TAG, "no HID host proxy: Bluetooth pads stay on the platform path")
+            return asked
+        }
+
+        /** Give back what [askHidHost] brought. */
+        internal fun closeHidHost(context: Context, host: BluetoothProfile) {
+            runCatching { adapter(context)?.closeProfileProxy(PROFILE_HID_HOST, host) }
+        }
+
+        private fun adapter(context: Context) = context.getSystemService(BluetoothManager::class.java)?.adapter
+
         /** Whether the Bluetooth permission is all that a connected DualSense still needs. A wired
          *  one reads the same, so the caller rules that out first. */
         fun wantsPermission(context: Context): Boolean = supportedHere &&
@@ -252,12 +285,7 @@ class DsBluetooth(
             InputDevice.getDeviceIds().any { id -> InputDevice.getDevice(id)?.let(::modelOf) != null }
 
         /** The DualSense or Edge [dev] is. A DualShock 4 gains nothing over the platform path. */
-        private fun modelOf(dev: InputDevice): DsDevice.Model? =
-            if (dev.vendorId != DsDevice.VID_SONY) {
-                null
-            } else {
-                DsDevice.modelFor(dev.productId)?.takeIf { it != DsDevice.Model.DUALSHOCK4 }
-            }
+        internal fun modelOf(dev: InputDevice): DsDevice.Model? = DsDevice.dualSense(dev.vendorId, dev.productId)
 
         private fun hasLights(dev: InputDevice): Boolean =
             Build.VERSION.SDK_INT >= 31 && runCatching { dev.lightsManager.lights.isNotEmpty() }.getOrDefault(false)

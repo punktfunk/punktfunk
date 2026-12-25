@@ -785,14 +785,14 @@ object NativeBridge {
 
     /**
      * Start pad audio for a Bluetooth DualSense on wire pad [pad]: its native renderer hands every
-     * output report to [link]. Declares the pad's render capability as [nativeStartPadAudio] does,
+     * output report to [link]'s `write`. Declares the pad's render capability as [nativeStartPadAudio] does,
      * and [nativeStopPadAudio] ends it. False when there is nothing to render or another pad's
      * renderer runs.
      */
     external fun nativeStartPadAudioBt(
         handle: Long,
         pad: Int,
-        link: DsBluetooth.Link,
+        link: DsBtPad,
         haptics: Boolean,
         speaker: Boolean,
     ): Boolean
@@ -838,9 +838,15 @@ object NativeBridge {
     /**
      * Open a wired DualSense for the console's cues. False when its audio stream does not open. The
      * connection behind [fd] is this call's alone and stays open until [nativePadCuesClose]
-     * returns. [FeelPlayer] is the one caller of all three.
+     * returns. [FeelPlayer]'s thread is the one caller of this and the next three.
      */
     external fun nativePadCuesOpen(fd: Int): Boolean
+
+    /**
+     * Open a Bluetooth DualSense for the console's cues, whose reports go out through [pad]. It
+     * writes nothing until a cue plays.
+     */
+    external fun nativePadCuesOpenBt(pad: DsBtPad): Boolean
 
     /**
      * Play the cue named [key] ([Feel.key]) on that pad in place of the one still playing: on its

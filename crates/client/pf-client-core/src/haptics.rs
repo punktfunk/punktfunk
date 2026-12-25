@@ -56,6 +56,35 @@ impl Feel {
             gain: 1.0,
         }
     }
+
+    /// The feel in one word per field: the cue, an adjusted value's percent, the pan, the gain.
+    /// A shell in another language gets it with each cue and hands it back for the PCM or the
+    /// pulses only this module renders.
+    pub fn key(&self) -> String {
+        let percent = match self.cue {
+            MenuPulse::Adjust(percent) => percent,
+            _ => 0,
+        };
+        format!("{} {percent} {} {}", self.cue.name(), self.pan, self.gain)
+    }
+
+    /// The feel a [`Feel::key`] names. The shell picked an actuator of the controller, so
+    /// `hands` is always the pad.
+    pub fn from_key(key: &str) -> Option<Feel> {
+        let mut words = key.split(' ');
+        let name = words.next()?;
+        let percent = words.next()?.parse().ok()?;
+        let cue = match MenuPulse::ALL.into_iter().find(|c| c.name() == name)? {
+            MenuPulse::Adjust(_) => MenuPulse::Adjust(percent),
+            cue => cue,
+        };
+        Some(Feel {
+            cue,
+            hands: Hands::Pad,
+            pan: words.next()?.parse().ok()?,
+            gain: words.next()?.parse().ok()?,
+        })
+    }
 }
 
 const fn click(at_ms: u16, intensity: f32, sharpness: f32) -> Beat {
@@ -305,6 +334,23 @@ impl SteamStep {
         r[8..10].copy_from_slice(&self.count.to_le_bytes());
         r
     }
+
+    /// The output report that plays it on a Steam Controller 2, SDL's `MsgHapticPulse`: the id,
+    /// a bit per trackpad with the left one lowest, then the fields as in [`Self::report`]
+    /// without a gain.
+    pub fn output_report(&self) -> [u8; 8] {
+        let mut r = [0u8; 8];
+        r[0] = 0x81;
+        r[1] = match self.side {
+            0 => 0b01,
+            1 => 0b10,
+            _ => 0b11,
+        };
+        r[2..4].copy_from_slice(&self.on_us.to_le_bytes());
+        r[4..6].copy_from_slice(&self.off_us.to_le_bytes());
+        r[6..8].copy_from_slice(&self.count.to_le_bytes());
+        r
+    }
 }
 
 /// `feel` for a Steam Deck's trackpads or a Steam Controller. One pulse is a tick; a duller
@@ -461,6 +507,21 @@ mod tests {
         side.fold(0.0, |top, s| top.max(s.abs()))
     }
 
+    /// Every cue comes back from its key as it went, whatever its pan and gain.
+    #[test]
+    fn a_key_names_its_cue() {
+        for cue in MenuPulse::ALL {
+            let feel = Feel {
+                gain: 0.6,
+                ..left(cue)
+            };
+            assert_eq!(Feel::from_key(&feel.key()), Some(feel));
+        }
+        assert_eq!(Feel::pad(MenuPulse::Move).key(), "move 0 0 1");
+        assert_eq!(Feel::from_key(""), None);
+        assert_eq!(Feel::from_key("wobble 0 0 1"), None);
+    }
+
     /// Every cue has beats in time order, inside the scales, done within 400 ms.
     #[test]
     fn every_cue_has_a_pattern_inside_the_scales() {
@@ -546,6 +607,9 @@ mod tests {
             [0, 0x8F, 8, 1, 0x90, 1, 0, 0, 1, 0, 0]
         );
         assert!(click.report()[11..].iter().all(|&b| b == 0));
+        let sides = [0, 1, 2].map(|side| SteamStep { side, ..click }.output_report());
+        assert_eq!(sides[0], [0x81, 1, 0x90, 1, 0, 0, 1, 0]);
+        assert_eq!([sides[1][1], sides[2][1]], [2, 3], "right, then both");
         assert_eq!(steam(&left(MenuPulse::Move))[0].side, 0);
         let both = steam(&Feel::pad(MenuPulse::Move))[0];
         assert_eq!((both.side, both.count, both.off_us), (2, 1, 0));

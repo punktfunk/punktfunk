@@ -288,7 +288,7 @@ internal class StreamPeripherals(
                             return NativeBridge.nativeStartPadAudioBt(
                                 handle,
                                 link.pad,
-                                link,
+                                link.out,
                                 settings.padHaptics,
                                 settings.padSpeaker,
                             )

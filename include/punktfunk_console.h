@@ -346,6 +346,16 @@ char *punktfunk_console_drain_cmds(const PunktfunkConsole *c);
 // picker offers for `ui_palette`. Free with `punktfunk_console_string_free`.
 char *punktfunk_console_palettes(void);
 
+// A cue as PCM for a pad's two voice coils (`pf_client_core::haptics::coils`), interleaved left
+// and right at `rate` Hz. `key` is the `key` of the cue's `feel` event. The answer is the cue's
+// length in samples, 0 for an unknown key. A cue longer than `cap` samples leaves `out` as it
+// was. No cue lasts a second. Needs no console; safe from any thread.
+//
+// # Safety
+// `key` is NULL or a NUL-terminated string; `out` is room for `cap` samples, or NULL with a
+// `cap` of 0.
+uintptr_t punktfunk_feel_coils(const char *key, uint32_t rate, float *out, uintptr_t cap);
+
 // One event into the process's player-number table, as a JSON object; the board back, as
 // JSON (`pf_client_core::players::table` names both). Needs no console. NULL or text that is
 // not UTF-8 is the time passing. Free with `punktfunk_console_string_free`.

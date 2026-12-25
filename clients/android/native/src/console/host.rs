@@ -83,7 +83,6 @@ impl HostEvent {
     /// The JSON Kotlin parses.
     pub(super) fn to_json(&self) -> String {
         match self {
-            HostEvent::Console(e @ Event::Feel(f)) => crate::feel::event(f, &e.to_json()),
             HostEvent::Console(e) => e.to_json(),
             HostEvent::Cmds(cmds) => format!(
                 "{{\"cmds\":{}}}",

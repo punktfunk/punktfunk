@@ -1007,12 +1007,14 @@ impl Worker {
         self.open_menu_pads(menu, shut, menu_side);
     }
 
-    /// Closes each menu pad `keep` refuses. Answers the sides that lost one.
+    /// Closes each menu pad `keep` refuses, after what the cues opened on it: a stream can take
+    /// the pad next. Answers the sides that lost one.
     fn close_menu_pads(&mut self, keep: impl Fn(u32) -> bool) -> Vec<SideId> {
         let shut: Vec<u32> = (self.menu_open.iter())
             .map(|(id, _)| *id)
             .filter(|&id| !keep(id))
             .collect();
+        self.cues.close(&shut);
         self.menu_open.retain(|(id, _)| !shut.contains(id));
         shut.into_iter().filter_map(|id| self.side_of(id)).collect()
     }
@@ -2216,8 +2218,9 @@ impl Worker {
             ),
             deck: info.steam_virtual && self.deck == Some(self.known_as(id)),
             steam_virtual: info.steam_virtual,
-            // The player's settings and the link decide this in `CuePlayer::start`.
+            // `CuePlayer::start` decides these from the player's settings and the pad's nodes.
             coils: false,
+            halves: false,
         };
         if let Some((_, pad)) = self.menu_open.iter_mut().find(|(open, _)| *open == id) {
             (self.cues).start(id, pad, what, &info.key, feel, Instant::now());

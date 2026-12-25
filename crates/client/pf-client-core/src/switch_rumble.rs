@@ -121,6 +121,23 @@ pub fn encode(sides: &[Bands; 2]) -> [u8; REPORT_LEN] {
     report
 }
 
+/// What SDL fills a Bluetooth rumble report up to.
+const HALF_LEN: usize = 49;
+
+/// `report` as one frame for each half of a Joy-Con pair, `[left, right]`, with packet number
+/// `count`. A half gets its own side in both places, as SDL writes one, so it plays the same
+/// whichever place it reads.
+pub fn halves(report: &[u8; REPORT_LEN], count: u8) -> [[u8; HALF_LEN]; 2] {
+    [2, 6].map(|side| {
+        let mut frame = [0; HALF_LEN];
+        frame[0] = report[0];
+        frame[1] = count & 0x0F;
+        frame[2..6].copy_from_slice(&report[side..side + 4]);
+        frame[6..10].copy_from_slice(&report[side..side + 4]);
+        frame
+    })
+}
+
 /// The host's Switch rumble reports for one pad, paced for the pad: writes at least [`GAP`]
 /// apart, the newest report wins, a playing report is written again every [`REFRESH`], and
 /// [`HOLD`] after the host's last report the pad goes silent.
@@ -226,6 +243,16 @@ mod tests {
         let [left, _] = bands(&encode(&[tick; 2]));
         assert!((left.freq_high - 320.0).abs() < 1.0 && left.amp_low == 0.0);
         assert!((left.amp_high - 0.5).abs() < 0.02, "{left:?}");
+    }
+
+    /// Each half of a pair gets its own side twice and a packet number of four bits.
+    #[test]
+    fn a_pair_splits_into_its_halves() {
+        let report = [0x10, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        let [left, right] = halves(&report, 0x1F);
+        assert_eq!(left[..10], [0x10, 0x0F, 1, 2, 3, 4, 1, 2, 3, 4]);
+        assert_eq!(right[..10], [0x10, 0x0F, 5, 6, 7, 8, 5, 6, 7, 8]);
+        assert!(left[10..].iter().chain(&right[10..]).all(|&b| b == 0));
     }
 
     /// Gap, newest-wins, refresh while playing, and silence once the host goes quiet.

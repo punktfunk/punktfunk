@@ -10,6 +10,7 @@
 use crate::sides::{side_id, PunktfunkSides};
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, SessionPhase};
+use pf_client_core::haptics::{self, Feel};
 use pf_client_core::sides::board::Board;
 use pf_client_core::sides::{MapAction, Who};
 use pf_console_ui::bridge::{self, CreateOptions, Event, MenuCode, Pads, Published, Push, Routed};
@@ -1088,6 +1089,36 @@ pub extern "C" fn punktfunk_console_palettes() -> *mut c_char {
     })
 }
 
+/// A cue as PCM for a pad's two voice coils (`pf_client_core::haptics::coils`), interleaved left
+/// and right at `rate` Hz. `key` is the `key` of the cue's `feel` event. The answer is the cue's
+/// length in samples, 0 for an unknown key. A cue longer than `cap` samples leaves `out` as it
+/// was. No cue lasts a second. Needs no console; safe from any thread.
+///
+/// # Safety
+/// `key` is NULL or a NUL-terminated string; `out` is room for `cap` samples, or NULL with a
+/// `cap` of 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_feel_coils(
+    key: *const c_char,
+    rate: u32,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: NULL or NUL-terminated per this function's contract.
+        let Some(feel) = (unsafe { str_arg(key) }).and_then(Feel::from_key) else {
+            return 0;
+        };
+        let pcm = haptics::coils(&feel, rate);
+        if pcm.len() <= cap && !out.is_null() {
+            // SAFETY: `out` has room for `cap` samples per this function's contract, `pcm` is no
+            // longer, and a buffer of the caller's never overlaps one allocated here.
+            unsafe { std::ptr::copy_nonoverlapping(pcm.as_ptr(), out, pcm.len()) };
+        }
+        pcm.len()
+    })
+}
+
 /// One event into the process's player-number table, as a JSON object; the board back, as
 /// JSON (`pf_client_core::players::table` names both). Needs no console. NULL or text that is
 /// not UTF-8 is the time passing. Free with `punktfunk_console_string_free`.
@@ -1209,6 +1240,34 @@ mod tests {
         let tick = board(c"{\"event\": \"tick\"}".as_ptr());
         assert!(tick["controllers"].is_array());
         assert!(board(std::ptr::null())["controllers"].is_array());
+    }
+
+    /// The caller gets the shared renderer's samples whole, or their count alone.
+    #[test]
+    fn a_cues_coils_fill_the_callers_buffer() {
+        let feel = Feel {
+            pan: -1.0,
+            gain: 0.6,
+            ..Feel::pad(pf_client_core::menu_nav::MenuPulse::Launch)
+        };
+        let want = haptics::coils(&feel, 48_000);
+        let key = CString::new(feel.key()).unwrap();
+        let mut out = vec![9.0f32; 96_000];
+        // SAFETY: a NUL-terminated string and a buffer of the length given, or NULL and 0.
+        unsafe {
+            let short = punktfunk_feel_coils(key.as_ptr(), 48_000, out.as_mut_ptr(), 10);
+            assert_eq!((short, out[0]), (want.len(), 9.0));
+            let len = punktfunk_feel_coils(key.as_ptr(), 48_000, out.as_mut_ptr(), out.len());
+            assert_eq!(out[..len], want);
+            assert_eq!(out[len], 9.0);
+            let none = std::ptr::null_mut();
+            assert_eq!(punktfunk_feel_coils(key.as_ptr(), 48_000, none, 0), len);
+            assert_eq!(punktfunk_feel_coils(std::ptr::null(), 48_000, none, 0), 0);
+            assert_eq!(
+                punktfunk_feel_coils(c"wobble 0 0 1".as_ptr(), 48_000, none, 0),
+                0
+            );
+        }
     }
 
     /// Bad input leaves the language alone; a list it ships is taken.

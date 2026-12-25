@@ -196,6 +196,10 @@ object DsDevice {
         else -> null
     }
 
+    /** The DualSense or Edge these ids name: the pads with voice coils. A DualShock 4 has none. */
+    fun dualSense(vid: Int, pid: Int): Model? =
+        if (vid == VID_SONY) modelFor(pid)?.takeIf { it != Model.DUALSHOCK4 } else null
+
     /**
      * The client-consumed fields of one input report. `buttons` is already the WIRE bitmask
      * (`Gamepad.BTN_*`) — the parse maps device bits straight to the wire, the exact inverse of

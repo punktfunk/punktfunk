@@ -161,6 +161,46 @@ impl MediaReport {
     }
 }
 
+/// Blocks of sound in, one report each out, under one report count.
+pub struct BtEncoder {
+    coils: HapticsDecimator,
+    packer: MediaReport,
+    enc: opus::Encoder,
+}
+
+impl BtEncoder {
+    pub fn new() -> opus::Result<BtEncoder> {
+        let mut enc = opus::Encoder::new(
+            SAMPLE_RATE_HZ,
+            opus::Channels::Stereo,
+            opus::Application::Audio,
+        )?;
+        enc.set_bitrate(opus::Bitrate::Bits(BT_OPUS_BITRATE))?;
+        enc.set_vbr(false)?;
+        enc.set_complexity(0)?;
+        Ok(BtEncoder {
+            coils: HapticsDecimator::default(),
+            packer: MediaReport::default(),
+            enc,
+        })
+    }
+
+    /// The report that plays `quad`, `BT_BLOCK_FRAMES` four-channel frames, and carries `rumble`
+    /// as [`media_state`] does.
+    pub fn report(
+        &mut self,
+        quad: &[f32],
+        rumble: Option<(u8, u8)>,
+    ) -> opus::Result<[u8; MEDIA_REPORT_LEN]> {
+        let mut speaker = [0f32; BT_SPEAKER_FRAMES * 2];
+        speaker_block(quad, &mut speaker);
+        let mut opus = [0u8; BT_OPUS_BYTES];
+        self.enc.encode_float(&speaker, &mut opus)?;
+        let coils = self.coils.block(quad);
+        Ok(self.packer.pack(&media_state(rumble), &coils, &opus))
+    }
+}
+
 /// The pad's packets in, one report per [`BT_REPORT_PERIOD`] out, through the same
 /// [`JitterPolicy`] and concealment the main audio plays through. The host stops sending once a
 /// sound has ended, so a ring that runs dry on silence rests; one that runs dry on sound is the
@@ -177,23 +217,13 @@ pub struct BtFramer {
     /// void once the sound turns out to be over.
     at_packet: JitterPolicy,
     due: Option<Instant>,
-    coils: HapticsDecimator,
-    packer: MediaReport,
-    enc: opus::Encoder,
+    out: BtEncoder,
     block: Vec<f32>,
 }
 
 impl BtFramer {
     /// `haptics` and `speaker` are the player's settings, as [`PadDecode::new`] takes them.
     pub fn new(haptics: bool, speaker: bool) -> opus::Result<BtFramer> {
-        let mut enc = opus::Encoder::new(
-            SAMPLE_RATE_HZ,
-            opus::Channels::Stereo,
-            opus::Application::Audio,
-        )?;
-        enc.set_bitrate(opus::Bitrate::Bits(BT_OPUS_BITRATE))?;
-        enc.set_vbr(false)?;
-        enc.set_complexity(0)?;
         let policy = JitterPolicy::new_at_rate(TUNING, PAD_CHANNELS as u8, SAMPLE_RATE_HZ);
         Ok(BtFramer {
             stage: PadDecode::new(haptics, speaker),
@@ -206,9 +236,7 @@ impl BtFramer {
             at_packet: policy.clone(),
             policy,
             due: None,
-            coils: HapticsDecimator::default(),
-            packer: MediaReport::default(),
-            enc,
+            out: BtEncoder::new()?,
             block: vec![0.0; BT_BLOCK_FRAMES * PAD_CHANNELS],
         })
     }
@@ -277,12 +305,7 @@ impl BtFramer {
             self.due = None;
         }
 
-        let mut speaker = [0f32; BT_SPEAKER_FRAMES * 2];
-        speaker_block(&self.block, &mut speaker);
-        let mut opus = [0u8; BT_OPUS_BYTES];
-        self.enc.encode_float(&speaker, &mut opus)?;
-        let coils = self.coils.block(&self.block);
-        Ok(Some(self.packer.pack(&media_state(rumble), &coils, &opus)))
+        self.out.report(&self.block, rumble).map(Some)
     }
 }
 

@@ -270,8 +270,8 @@ impl SelfTest {
 #[cfg(target_os = "android")]
 const CUE_FRAMES: usize = SAMPLE_RATE as usize / 1000;
 
-/// The console's cues on a wired pad's four channels, outside a stream. The thread sleeps between
-/// cues with the endpoint idle; dropping the lane joins it and gives the interface back.
+/// The console's cues on a DualSense's four channels, outside a stream. The thread sleeps between
+/// cues with the pad idle; dropping the lane joins it and gives the pad back.
 #[cfg(target_os = "android")]
 struct CueLane {
     cues: Option<mpsc::Sender<Vec<i16>>>,
@@ -300,6 +300,34 @@ static CUE_LANE: Mutex<Option<CueLane>> = Mutex::new(None);
 /// `UsbDeviceConnection` stays open until [`close_cues`] returns.
 #[cfg(target_os = "android")]
 pub(crate) unsafe fn open_cues(fd: i32) -> bool {
+    open_lane(move |opened, queued| {
+        // SAFETY: forwarded from this function's contract; closing the lane joins the thread.
+        let dev = unsafe { sink::device(fd) };
+        let stream = sink::open(&dev);
+        let _ = opened.send(stream.is_ok());
+        match stream {
+            Ok(mut playback) => play_cues(&mut playback, queued),
+            Err(e) => log::warn!("pad cues: the audio stream did not open: {e}"),
+        }
+    })
+}
+
+/// Open the cue lane on a Bluetooth DualSense, closing one that is open. `pad` is a Kotlin
+/// `DsBtPad`, which writes the reports.
+#[cfg(target_os = "android")]
+pub(crate) fn open_cues_bluetooth(pad: jni::refs::Global<jni::objects::JObject<'static>>) -> bool {
+    open_lane(move |opened, queued| {
+        let _ = opened.send(true);
+        bluetooth::play_cues(&pad, queued);
+    })
+}
+
+/// Run `play` on the lane's thread. It answers once whether its pad opened, then plays what is
+/// queued until the queue closes.
+#[cfg(target_os = "android")]
+fn open_lane(
+    play: impl FnOnce(&mpsc::Sender<bool>, &mpsc::Receiver<Vec<i16>>) + Send + 'static,
+) -> bool {
     close_cues();
     let (cues, queued) = mpsc::channel();
     let (opened, ready) = mpsc::channel();
@@ -307,14 +335,7 @@ pub(crate) unsafe fn open_cues(fd: i32) -> bool {
         .name("pf-pad-cues".into())
         .spawn(move || {
             let _ = crate::sys::set_thread_nice(None, -16);
-            // SAFETY: forwarded from this function's contract; closing the lane joins the thread.
-            let dev = unsafe { sink::device(fd) };
-            let stream = sink::open(&dev);
-            let _ = opened.send(stream.is_ok());
-            match stream {
-                Ok(mut playback) => play_cues(&mut playback, &queued),
-                Err(e) => log::warn!("pad cues: the audio stream did not open: {e}"),
-            }
+            play(&opened, &queued);
         });
     let Ok(join) = spawned else {
         return false;

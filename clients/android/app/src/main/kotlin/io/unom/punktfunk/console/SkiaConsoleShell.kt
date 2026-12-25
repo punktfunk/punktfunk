@@ -622,14 +622,13 @@ private fun padAction(activity: MainActivity?, cmd: JSONObject) {
     }
 }
 
-/** What plays a cue for the pad that drives the console. Only a wired DualSense has the lanes. */
+/** What plays a cue for the pad that drives the console. Only a DualSense has the lanes. */
 private fun heldPad(activity: MainActivity, settings: Settings) = FeelPlayer.Held(
     padId = activity.lastPadDeviceId,
     steam = activity.menuSteam,
-    coils = settings.dsCapture && settings.padHaptics,
-    speaker = { key ->
-        if (settings.dsCapture && settings.padSpeaker) SkiaConsole.padSpeakerVolume(activity, key) else 0
-    },
+    usb = settings.dsCapture,
+    coils = settings.padHaptics,
+    speaker = { key -> if (settings.padSpeaker) SkiaConsole.padSpeakerVolume(activity, key) else 0 },
 )
 
 /** Prefix of an [sc2Extras] row's key — what tells a pad action it is aimed at the capture. */
