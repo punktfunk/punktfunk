@@ -222,12 +222,21 @@ struct EncodeConfig {
     bitrate_bps: u64,
     /// The range the capture video processor writes, and the stream signals.
     full_range: bool,
+    /// The rate-control buffer in frame intervals ([`crate::vbv_frames_env`]).
+    vbv_frames: f64,
 }
 
 impl EncodeConfig {
     /// `MF_MT_AVG_BITRATE` and the codec-API rate properties are `u32` bits/s.
     fn bitrate_u32(&self) -> u32 {
         self.bitrate_bps.min(u64::from(u32::MAX)) as u32
+    }
+
+    /// `AVEncCommonBufferSize`, in bits as FFmpeg passes it. Microsoft's encoder pages say
+    /// bytes; `mf_live_buffer_size_unit` shows which one an MFT reads.
+    fn vbv_bits(&self) -> u32 {
+        (self.bitrate_bps as f64 / f64::from(self.fps.max(1)) * self.vbv_frames)
+            .clamp(1.0, f64::from(u32::MAX)) as u32
     }
 }
 
@@ -266,9 +275,12 @@ fn apply_bitrate(api: &ICodecAPI, cfg: &EncodeConfig) -> bool {
     let bps = cfg.bitrate_u32();
     let mean = set_advisory(api, &CODECAPI_AVEncCommonMeanBitRate, "MeanBitRate", bps);
     set_advisory(api, &CODECAPI_AVEncCommonMaxBitRate, "MaxBitRate", bps);
-    // One frame of VBV: the tree's low-latency contract, same as the native backends.
-    let vbv = (cfg.bitrate_bps / u64::from(cfg.fps.max(1))).min(u64::from(u32::MAX)) as u32;
-    set_advisory(api, &CODECAPI_AVEncCommonBufferSize, "BufferSize", vbv);
+    set_advisory(
+        api,
+        &CODECAPI_AVEncCommonBufferSize,
+        "BufferSize",
+        cfg.vbv_bits(),
+    );
     mean
 }
 
@@ -787,6 +799,7 @@ pub struct MfEncoder {
     adapter_luid: Option<LUID>,
     /// The NV12's range, as the capture video processor writes it ([`Self::set_full_range`]).
     full_range: bool,
+    vbv_frames: f64,
     /// Lazy from the first frame's device; rebuilt on a capturer-device change.
     inner: Option<Inner>,
     bound_device: isize,
@@ -851,6 +864,7 @@ impl MfEncoder {
             bitrate_bps,
             adapter_luid,
             full_range: true,
+            vbv_frames: crate::vbv_frames_env(),
             inner: None,
             bound_device: 0,
             force_kf: false,
@@ -874,6 +888,7 @@ impl MfEncoder {
             fps: self.fps,
             bitrate_bps: self.bitrate_bps,
             full_range: self.full_range,
+            vbv_frames: self.vbv_frames,
         }
     }
 
@@ -1405,21 +1420,51 @@ mod tests {
         data: Vec<u8>,
     }
 
+    /// What a live run encodes.
+    #[derive(Clone, Copy)]
+    struct Live {
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_bps: u64,
+        /// A new noise picture per frame, not one still.
+        noise: bool,
+    }
+
+    const STILL: Live = Live {
+        width: 640,
+        height: 480,
+        fps: 30,
+        bitrate_bps: 2_000_000,
+        noise: false,
+    };
+
+    /// White noise as NV12, another picture for every `frame`.
+    fn noise_nv12(live: Live, frame: u32) -> Vec<u8> {
+        let mut x = u64::from(frame + 1) * 0x9E37_79B9_7F4A_7C15;
+        let next = |_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        };
+        (0..live.width * live.height * 3 / 2).map(next).collect()
+    }
+
     const INPUT_BIND: u32 = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
 
     /// Live encode on whatever MFT this box has. `None` = skip. `on_frame` runs before
     /// each submit, so a test can retarget or force mid-stream.
     fn drive_live(
         codec: Codec,
+        live: Live,
         frames: u32,
         mut on_frame: impl FnMut(&mut MfEncoder, u32),
     ) -> Option<Vec<AuMeta>> {
         init_tracing();
-        // SAFETY: self-contained harness owning every COM handle it creates;
-        // `D3D11CreateDevice` fills `device` only on success, and the NV12 texture is
-        // created on and used from that one device and thread.
-        let (device, tex) = unsafe {
-            let mut device = None;
+        let mut device = None;
+        // SAFETY: `D3D11CreateDevice` fills `device` only on success.
+        unsafe {
             D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
@@ -1435,28 +1480,19 @@ mod tests {
                 None,
             )
             .expect("d3d11 device");
-            let device: ID3D11Device = device.expect("device");
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: 640,
-                Height: 480,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_NV12,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-                CPUAccessFlags: 0,
-                MiscFlags: 0,
-            };
-            let mut t: Option<ID3D11Texture2D> = None;
-            device
-                .CreateTexture2D(&desc, None, Some(&mut t))
-                .expect("input texture");
-            (device.clone(), t.expect("texture"))
+        }
+        let device: ID3D11Device = device.expect("device");
+        let picture = |i: u32| {
+            let nv12 = live.noise.then(|| noise_nv12(live, i));
+            nv12_texture(
+                &device,
+                live.width,
+                live.height,
+                nv12.as_deref(),
+                INPUT_BIND,
+            )
         };
+        let still = picture(0);
         // Bind the MFT to the device's OWN adapter, as a session does. A box with two vendors'
         // encoders hands `None` whichever the sort ranks first, and an MFT from one adapter
         // refuses a device from another with a bare E_FAIL at SET_D3D_MANAGER.
@@ -1468,10 +1504,10 @@ mod tests {
         let mut enc = MfEncoder::open(
             codec,
             PixelFormat::Nv12,
-            640,
-            480,
-            30,
-            2_000_000,
+            live.width,
+            live.height,
+            live.fps,
+            live.bitrate_bps,
             8,
             ChromaFormat::Yuv420,
             Some(luid),
@@ -1489,12 +1525,16 @@ mod tests {
             on_frame(&mut enc, i);
             let frame = CapturedFrame {
                 provenance: Default::default(),
-                width: 640,
-                height: 480,
-                pts_ns: u64::from(i) * 33_333_333,
+                width: live.width,
+                height: live.height,
+                pts_ns: u64::from(i) * 1_000_000_000 / u64::from(live.fps),
                 format: PixelFormat::Nv12,
                 payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
-                    texture: tex.clone(),
+                    texture: if live.noise {
+                        picture(i)
+                    } else {
+                        still.clone()
+                    },
                     device: device.clone(),
                     pyro: None,
                 }),
@@ -1526,7 +1566,7 @@ mod tests {
     #[test]
     #[ignore = "needs a hardware Media Foundation encoder"]
     fn mf_encode_live_smoke() {
-        let Some(aus) = drive_live(Codec::H264, 30, |_, _| {}) else {
+        let Some(aus) = drive_live(Codec::H264, STILL, 30, |_, _| {}) else {
             return;
         };
         assert_stream_shape(&aus, 30);
@@ -1539,7 +1579,7 @@ mod tests {
     fn mf_live_colour_description() {
         for codec in [Codec::H264, Codec::H265] {
             for full_range in [false, true] {
-                let Some(aus) = drive_live(codec, 5, |enc, i| {
+                let Some(aus) = drive_live(codec, STILL, 5, |enc, i| {
                     if i == 0 {
                         enc.set_full_range(full_range);
                     }
@@ -1574,7 +1614,7 @@ mod tests {
     #[test]
     #[ignore = "needs a hardware Media Foundation encoder"]
     fn mf_live_hevc() {
-        let Some(aus) = drive_live(Codec::H265, 30, |_, _| {}) else {
+        let Some(aus) = drive_live(Codec::H265, STILL, 30, |_, _| {}) else {
             return;
         };
         assert_stream_shape(&aus, 30);
@@ -1585,7 +1625,7 @@ mod tests {
     #[ignore = "needs a hardware Media Foundation encoder"]
     fn mf_live_bitrate_retarget() {
         let mut accepted = false;
-        let Some(aus) = drive_live(Codec::H264, 60, |enc, i| {
+        let Some(aus) = drive_live(Codec::H264, STILL, 60, |enc, i| {
             if i == 30 {
                 accepted = enc.reconfigure_bitrate(6_000_000);
             }
@@ -1605,7 +1645,7 @@ mod tests {
     #[test]
     #[ignore = "needs a hardware Media Foundation encoder"]
     fn mf_live_force_idr() {
-        let Some(aus) = drive_live(Codec::H264, 60, |enc, i| {
+        let Some(aus) = drive_live(Codec::H264, STILL, 60, |enc, i| {
             if i == 30 {
                 enc.request_keyframe();
             }
@@ -1625,6 +1665,62 @@ mod tests {
             "no IDR near the forced frame (keyframes at {forced:?}) — this MFT ignores \
              AVEncVideoForceKeyFrame; loss recovery must fall back to a periodic GOP"
         );
+    }
+
+    /// The unit an MFT reads `AVEncCommonBufferSize` in. One frame's share of 20 Mbit/s at 60 Hz
+    /// is 41,666 bytes. Noise fills whatever the buffer allows, so the line whose largest unit
+    /// after the key frame comes near that names the unit: `bits`, or `bits / 8` for bytes.
+    #[test]
+    #[ignore = "needs a hardware Media Foundation encoder"]
+    fn mf_live_buffer_size_unit() {
+        let live = Live {
+            width: 1280,
+            height: 720,
+            fps: 60,
+            bitrate_bps: 20_000_000,
+            noise: true,
+        };
+        for codec in [Codec::H264, Codec::H265] {
+            for (size, frames) in [("bits / 8", 0.125), ("bits", 1.0), ("bits * 8", 8.0)] {
+                let Some(aus) = drive_live(codec, live, 180, |enc, i| {
+                    if i == 0 {
+                        enc.vbv_frames = frames;
+                    }
+                }) else {
+                    return;
+                };
+                let largest = |aus: &[AuMeta]| aus.iter().map(|a| a.data.len()).max();
+                println!(
+                    "{codec:?} {size}: key frame {} bytes, largest unit after it {:?} bytes",
+                    aus[0].data.len(),
+                    largest(&aus[1..])
+                );
+            }
+        }
+    }
+
+    fn config() -> EncodeConfig {
+        EncodeConfig {
+            codec: Codec::H264,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_bps: 60_000_000,
+            full_range: true,
+            vbv_frames: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_buffer_follows_the_shared_window() {
+        assert_eq!(config().vbv_bits(), 1_000_000);
+        let cfg = |vbv_frames| EncodeConfig {
+            vbv_frames,
+            ..config()
+        };
+        assert_eq!(cfg(2.5).vbv_bits(), 2_500_000);
+        assert_eq!(cfg(0.0).vbv_bits(), 1);
+        assert_eq!(cfg(1e9).vbv_bits(), u32::MAX);
     }
 
     #[test]
