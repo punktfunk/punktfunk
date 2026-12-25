@@ -106,16 +106,19 @@ public final class VrPresenter: @unchecked Sendable {
     private var onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?
     /// The number of the frame drawn last.
     private var lastDrawn: UInt64 = 0
-    /// `submit`'s own.
+    /// Counted under `newest`'s lock.
     private var submits: UInt64 = 0
+    /// Draws the still wall in place of the host's frames; nil unless the diagnostic switch asks for it.
+    private let still: VrStill?
 
     /// Nil without a Metal device.
     public convenience init?(tracker: Psvr2Tracker, optics: Psvr2Optics) {
         guard let renderer = VrRenderer(optics: optics) else { return nil }
-        self.init(tracker: tracker, renderer: renderer, hdr: .psvr2)
+        self.init(tracker: tracker, renderer: renderer, hdr: .psvr2,
+                  still: VrStill.wanted(device: renderer.device, optics: optics))
     }
 
-    init(tracker: Psvr2Tracker, renderer: VrRenderer, hdr: VrHdr) {
+    init(tracker: Psvr2Tracker, renderer: VrRenderer, hdr: VrHdr, still: VrStill? = nil) {
         let tally = VrTally()
         let lights = OSAllocatedUnfairLock(initialState: VrLightSwitch(settleS: hdr.settleS, taken: nil))
         self.hdr = hdr
@@ -123,6 +126,8 @@ public final class VrPresenter: @unchecked Sendable {
         self.tracker = tracker
         self.renderer = renderer
         self.tally = tally
+        self.still = still
+        still?.missed = { tally.snapshot().missedRefreshes }
         presented = { [watch] in
             if tally.presented($0.drawableID, at: $0.presentedTime) { watch.shown() }
         }
@@ -286,14 +291,30 @@ public final class VrPresenter: @unchecked Sendable {
     /// Hands the presenter a decoded frame, both eyes side by side, with the head pose it was drawn
     /// for and that pose's tracking generation. Without both, the frame is shown fixed to the
     /// head, and only briefly. Call from one thread at a time; returns once the frame is queued on the GPU.
+    ///
+    /// With the still wall, the wall for the frame's render pose takes the frame's place once the GPU has
+    /// drawn it, and a frame without one is left out.
     public func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
+        if let still {
+            guard let renderPose else { return }
+            return still.draw(for: renderPose.orientation) { [weak self] in
+                self?.submit($0, light: .sdr, shape: $1, renderPose: renderPose, trackingGeneration: trackingGeneration)
+            }
+        }
         let light = lights.withLock { $0.light(pq: image.isHDR) }
         guard let texture = renderer.convert(image, white: hdr.white(light)) else { return }
-        submits += 1
-        let frame = Frame(
-            texture: texture, light: light, renderPose: renderPose,
-            generation: trackingGeneration, arrival: CACurrentMediaTime(), number: submits)
-        newest.withLockUnchecked { $0.frame = frame }
+        submit(texture, light: light, shape: VrShape.flat, renderPose: renderPose, trackingGeneration: trackingGeneration)
+    }
+
+    /// `submit` for a frame that is a texture already, in the codes of `light` and squeezed by `shape`.
+    private func submit(_ texture: MTLTexture, light: VrLight, shape: SIMD2<Float>, renderPose: VrRenderPose?,
+                        trackingGeneration: UInt64?) {
+        newest.withLockUnchecked {
+            submits += 1
+            $0.frame = Frame(
+                texture: texture, light: light, renderPose: renderPose,
+                generation: trackingGeneration, arrival: CACurrentMediaTime(), number: submits, shape: shape)
+        }
         tally.submitted()
     }
 
@@ -316,8 +337,9 @@ public final class VrPresenter: @unchecked Sendable {
 
     /// Fades the room screen in or out from the next refresh on. Any thread. Stop its pictures before
     /// it is `hidden`: one that comes later is taken for the next game's. What a wearer has to read
-    /// while it shows must be `overGame`: the screen hides other words.
+    /// while it shows must be `overGame`: the screen hides other words. It never covers the still wall.
     public func setRoomScreen(_ state: VrRoomScreenState) {
+        guard still == nil else { return }
         change {
             if state == .hidden {
                 ($0.isNew, $0.places) = (false, $0.places + 1)
