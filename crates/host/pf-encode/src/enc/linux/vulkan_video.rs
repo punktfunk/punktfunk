@@ -2064,12 +2064,13 @@ impl VulkanVideoEncoder {
         // padding from matching `codedExtent`. AV1 forbids sequence header (`flags-10324`) or
         // reference slots (`flags-10325`) disagreeing with source unless FRAME_SIZE_OVERRIDE /
         // MOTION_VECTOR_SCALING (RADV has neither). HEVC RGB stays aligned (conformance window).
-        let (hdr_w, hdr_h) =
-            if native_nv12 || (av1 && rgb_cfg.as_ref().is_some_and(|c| c.true_extent)) {
-                (rw, rh)
-            } else {
-                (w, h)
-            };
+        let (hdr_w, hdr_h) = if native_nv12 && !av1 {
+            h265_source_size(rw, rh, build::is_radv(&instance, pd))
+        } else if native_nv12 || (av1 && rgb_cfg.as_ref().is_some_and(|c| c.true_extent)) {
+            (rw, rh)
+        } else {
+            (w, h)
+        };
         let h265_slices = if av1 {
             Vec::new()
         } else {
@@ -3481,9 +3482,9 @@ mod build;
 mod level;
 use self::build::{
     align_up, av1_coded_frame, build_parameters_av1, build_parameters_h265, compute_family,
-    compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_cut, make_frame,
-    make_video_image, probe_rgb_direct, probe_yuv_storage_planes, rate_controlled, rc_plan,
-    rgb_model_for, rgb_range_for,
+    compute_priorities, ensure_within_caps, h265_block_log2, h265_slice_cut, h265_source_size,
+    make_frame, make_video_image, probe_rgb_direct, probe_yuv_storage_planes, rate_controlled,
+    rc_plan, rgb_model_for, rgb_range_for,
 };
 
 #[cfg(test)]

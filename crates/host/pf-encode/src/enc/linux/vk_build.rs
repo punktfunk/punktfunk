@@ -83,6 +83,16 @@ pub(super) fn compute_priorities(vendor_id: u32) -> &'static [vk::QueueGlobalPri
     }
 }
 
+/// The size an HEVC session states for a producer's own `w`×`h` picture. H.265 codes whole 8×8
+/// blocks, so another size is rounded up and [`build_parameters_h265`] crops it back. RADV pads
+/// the size it is given to VCN's grid and adds that crop itself, so it takes the true size.
+pub(super) fn h265_source_size(w: u32, h: u32, driver_pads: bool) -> (u32, u32) {
+    if driver_pads {
+        return (w, h);
+    }
+    (w.next_multiple_of(8), h.next_multiple_of(8))
+}
+
 /// Whether the driver has a bitrate mode [`rc_plan`] installs. Mesa's Intel driver has neither
 /// before 26.3, nor without HuC firmware, and CBR forced on it does not encode the picture.
 pub(super) fn rate_controlled(modes: vk::VideoEncodeRateControlModeFlagsKHR) -> bool {
@@ -460,7 +470,10 @@ pub(super) unsafe fn probe_efc_pairs(
 }
 
 /// Whether Mesa RADV drives `pd`.
-unsafe fn is_radv(instance: &ash::Instance, pd: vk::PhysicalDevice) -> bool {
+///
+/// # Safety
+/// `instance` is live and `pd` one of its devices.
+pub(super) unsafe fn is_radv(instance: &ash::Instance, pd: vk::PhysicalDevice) -> bool {
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
     instance.get_physical_device_properties2(pd, &mut props);
@@ -1477,6 +1490,14 @@ mod tests {
         assert_eq!(take(1), 0, "film_grain_params_present");
         assert_eq!(take(1), 1, "trailing_one_bit");
         (high_bitdepth, described, cp, tc, mc, range)
+    }
+
+    /// An SPS whose size is not a multiple of 8 is not H.265: 1366 columns state 1368.
+    #[test]
+    fn a_native_hevc_source_states_whole_coding_blocks() {
+        assert_eq!(h265_source_size(1366, 768, false), (1368, 768));
+        assert_eq!(h265_source_size(1920, 1080, false), (1920, 1080));
+        assert_eq!(h265_source_size(1366, 768, true), (1366, 768));
     }
 
     /// A mode the driver cannot code is refused at open, and the refusal names the limit.
