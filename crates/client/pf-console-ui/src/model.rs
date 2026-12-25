@@ -702,6 +702,10 @@ impl ConsoleShared {
         self.common.lock().unwrap().bluetooth.clone()
     }
 
+    pub(crate) fn bluetooth_adapter(&self) -> BtAdapter {
+        self.common.lock().unwrap().bluetooth.adapter
+    }
+
     pub fn set_bluetooth_off(&self, off: bool) {
         self.common.lock().unwrap().bluetooth_off = off;
     }

@@ -8,11 +8,12 @@
 //! the layers disagree (aurora ↔ form). Paint recipes live in `render.rs`.
 
 use crate::anim::{springs, Spring};
-use crate::core::{Event, Events, Now};
+use crate::core::order::{self, Order};
+use crate::core::{Effect, Event, Events, Now, Timer};
 use crate::glyphs::GlyphStyle;
 use crate::library::LibraryShared;
 use crate::model::{
-    ConsoleBus, ConsoleCmd, ConsoleShared, HideAnswer, HostRow, PadTestState, PairPhase,
+    BtAdapter, ConsoleBus, ConsoleCmd, ConsoleShared, HideAnswer, HostRow, PadTestState, PairPhase,
     PairStatus, SpeedPhase, SpeedStatus, WakeStatus,
 };
 use crate::platform::Platform;
@@ -207,10 +208,6 @@ struct Toast {
 /// percentage moves, rare enough that a long download is not a stream of requests.
 const STATUS_POLL: f64 = 2.0;
 
-/// Seconds after a console starts Change order in which the ask the pad list reports is its
-/// own. The pad worker answers a start within a frame or two.
-const OWN_ORDER: f64 = 1.0;
-
 /// Seconds between the renewals of the controller search. The adapter ends a search 5 s after
 /// its last renewal, so a console that stops renewing stops the search.
 const SCAN_BEAT: f64 = 2.0;
@@ -335,8 +332,8 @@ pub(crate) struct Shell {
     strip_parked: bool,
     /// Focus targets the root placed when last painted; `None` until it paints.
     root_targets: Option<usize>,
-    /// OK down on a remote: when, and whether the hold already fired.
-    ok_down: Option<(f64, bool)>,
+    /// OK is down on a remote: whether the hold already fired.
+    ok_down: Option<bool>,
     motion: Motion,
     console: ConsoleShared,
     library: LibraryShared,
@@ -353,15 +350,7 @@ pub(crate) struct Shell {
     /// This device. The overlay corrects `av1_ok` and `native_mode` in place.
     pub(crate) device: crate::screens::Device,
     hosts: Vec<HostRow>,
-    /// Change order's screen was last seen on top: its leaving tells the pad worker.
-    ordering: bool,
-    /// The last pad list said Change order runs.
-    order_asks: bool,
-    /// When this console last started Change order itself, on the shell's clock.
-    order_own: Option<f64>,
-    /// When the host was last told to keep searching for controllers, while the Add card
-    /// wants it.
-    scan_beat: Option<f64>,
+    order: Order,
     pub(crate) in_stream: bool,
     /// A Wi-Fi scan stalled the stream that runs or just ended; `session_over` asks on it.
     pub(crate) scan_stalled: bool,
@@ -510,10 +499,7 @@ impl Shell {
             store,
             device: opts.device,
             hosts: Vec::new(),
-            ordering: false,
-            order_asks: false,
-            order_own: None,
-            scan_beat: None,
+            order: Order::default(),
             in_stream: false,
             scan_stalled: false,
             pictures: false,
@@ -799,9 +785,9 @@ impl Shell {
     /// draws no frame (a title playing here) calls it on its own.
     pub(crate) fn sync(&mut self) {
         let mut events = std::mem::take(&mut self.events);
-        events.sync(&self.now());
+        events.sync(&self.now(), |adapter| self.scans(adapter));
         self.events = events;
-        while let Some(event) = self.events.next() {
+        while let Some(event) = self.events.next(self.t()) {
             self.on(event);
         }
         self.feed_top();
@@ -838,6 +824,7 @@ impl Shell {
             store: &*self.store,
             settings: &self.settings,
             testing: testing.filter(|_| !self.in_stream),
+            ordering: matches!(top, Some(Screen::ChangeOrder(_))) && !self.in_stream,
             readings: testing.is_some(),
             licenses: matches!(top, Some(Screen::Licenses(l)) if l.waiting()),
             hidden,
@@ -856,7 +843,16 @@ impl Shell {
             Event::Notice(text) => self.show_toast(text),
             Event::DeviceCode(code) => self.device.code = Some(code),
             Event::Update(update) => self.device.update = Some(*update),
-            Event::Testing { on, pad } => self.bus.send(ConsoleCmd::PadTest { on, pad }),
+            Event::Testing { on, pad } => {
+                self.events.clear(Timer::TestLeave);
+                self.bus.send(ConsoleCmd::PadTest { on, pad });
+            }
+            Event::Ordering(on) => self.order_step(order::Event::Shown(on)),
+            Event::Scan(true) => self.beat_scan(),
+            Event::Scan(false) => {
+                self.events.clear(Timer::ScanBeat);
+                self.bus.send(PadAction::ScanStop.command(""));
+            }
             Event::PadTest(read) => self.feed_pad(read),
             Event::Licenses(notices) => {
                 let mut fx = Outbox::default();
@@ -872,7 +868,50 @@ impl Shell {
             }
             Event::Hide(answer) => self.apply_hide(answer),
             Event::Avatar { url, bytes } => crate::widgets::avatar::offer_picture(url, bytes),
+            Event::Due(timer) => self.due(timer),
         }
+    }
+
+    fn due(&mut self, timer: Timer) {
+        match timer {
+            Timer::ScanBeat => self.beat_scan(),
+            Timer::OkHold => {
+                self.ok_down = Some(true);
+                self.handle_menu(MenuEvent::Secondary);
+            }
+            Timer::TestLeave => self.tell_test(None),
+            Timer::OwnOrder => self.order_step(order::Event::OwnOver),
+        }
+    }
+
+    /// Does what a step decided, in the order it said it.
+    fn carry_out(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            let order = matches!(self.stack.last(), Some(Screen::ChangeOrder(_)));
+            match effect {
+                Effect::Send(cmd) => self.send_cmd(cmd),
+                Effect::After(timer, secs) => self.events.arm(timer, self.t() + secs),
+                Effect::ShowOrder if !order => {
+                    let order = crate::screens::change_order::ChangeOrderScreen;
+                    self.push_screen(Screen::ChangeOrder(crate::view::Hosted::of(order)));
+                }
+                Effect::CloseOrder if order => self.apply_nav(Nav::Pop),
+                // An input of this frame has done it already.
+                Effect::ShowOrder | Effect::CloseOrder => {}
+            }
+        }
+    }
+
+    fn order_step(&mut self, event: order::Event) {
+        let effects = order::step(&mut self.order, event);
+        self.carry_out(effects);
+    }
+
+    /// The board's Add card is on screen and its search is worth renewing, with the adapter in
+    /// this state.
+    fn scans(&self, adapter: BtAdapter) -> bool {
+        let board = self.stack.last().filter(|_| !self.in_stream);
+        matches!(board, Some(Screen::Players(p)) if p.scan_wanted(adapter, self.t()))
     }
 
     /// While the shelf on top shows a live download, or for [`AFTER_STREAM`] once a stream
@@ -908,93 +947,51 @@ impl Shell {
         self.apply(fx);
     }
 
-    /// The host searches for controllers while `scanning`: told every [`SCAN_BEAT`] seconds, and
-    /// once when it stops.
-    fn beat_scan(&mut self, scanning: bool) {
-        let t = self.t();
-        if !scanning {
-            if self.scan_beat.take().is_some() {
-                self.bus.send(PadAction::ScanStop.command(""));
-            }
-        } else if self.scan_beat.is_none_or(|last| t - last >= SCAN_BEAT) {
-            self.scan_beat = Some(t);
-            self.bus.send(PadAction::Scan.command(""));
-        }
+    /// Has the host go on searching for controllers, and again every [`SCAN_BEAT`] seconds.
+    fn beat_scan(&mut self) {
+        self.bus.send(PadAction::Scan.command(""));
+        self.events.arm(Timer::ScanBeat, self.t() + SCAN_BEAT);
     }
 
-    /// Change order acts on everyone, so a console that did not start it opens its screen when
-    /// the pad list says an ask began. That console sends no start of its own; its leaving
-    /// sends the Back, as the starter's does. A console over a stream shows nothing, and the
-    /// ask a console started itself is not another's: its screen stays shut once left. The
-    /// worker's end of the ask closes the screen on every console.
+    /// What the pad list of this frame says of Change order.
     fn follow_change_order(&mut self) {
-        let asks = self.pads.iter().any(|p| p.waits_on.is_some());
-        let began = asks && !self.order_asks;
-        let ended = !asks && self.order_asks;
-        self.order_asks = asks;
-        let own = began && (self.order_own.take()).is_some_and(|at| self.t() - at < OWN_ORDER);
-        let shown = matches!(self.stack.last(), Some(Screen::ChangeOrder(_)));
-        if began && !own && !shown && !self.in_stream {
-            self.ordering = true;
-            let order = crate::view::Hosted::of(crate::screens::change_order::ChangeOrderScreen);
-            self.push_screen(Screen::ChangeOrder(order));
-        }
-        if ended && shown {
-            self.apply_nav(Nav::Pop);
-        }
+        let on = self.pads.iter().any(|p| p.waits_on.is_some());
+        let streams = self.in_stream;
+        self.order_step(order::Event::Runs { on, streams });
     }
 
-    /// A reading for the screen on top: the input test's, or a shortcut's that is recorded.
+    /// A reading for the screen on top: the input test's, or a shortcut's that is recorded. The
+    /// test leaves on a B held long enough, and a pad held still sends no other reading, so the
+    /// end of that hold is a deadline of its own.
     fn feed_pad(&mut self, read: PadTestState) {
+        if let (mut ctx, Screen::ShortcutRow(row)) = self.ctx_and_top() {
+            let mut fx = Outbox::default();
+            row.pad_test(&read, &mut ctx, &mut fx);
+            return self.apply(fx);
+        }
+        let b = read.leave || read.held.iter().any(|b| b == "B");
+        if !b {
+            self.events.clear(Timer::TestLeave);
+        } else if !self.events.armed(Timer::TestLeave) {
+            // A millisecond over: the test compares the times itself, and has to find it past.
+            let at = self.t() + crate::screens::input_test::HOLD_TO_LEAVE + 0.001;
+            self.events.arm(Timer::TestLeave, at);
+        }
+        self.tell_test(Some(read));
+    }
+
+    /// Tells the input test on top the time, with the reading that came, if one did.
+    fn tell_test(&mut self, read: Option<PadTestState>) {
         let mut fx = Outbox::default();
-        match self.ctx_and_top() {
-            (mut ctx, Screen::InputTest(test)) => {
-                let read = crate::screens::input_test::Frame(Some(read));
-                test.tell(read, &mut ctx, &mut fx);
-            }
-            (mut ctx, Screen::ShortcutRow(row)) => row.pad_test(&read, &mut ctx, &mut fx),
-            _ => {}
+        if let (mut ctx, Screen::InputTest(test)) = self.ctx_and_top() {
+            let frame = crate::screens::input_test::Frame(read);
+            test.tell(frame, &mut ctx, &mut fx);
         }
         self.apply(fx);
     }
 
-    /// Gives the top screen the profiles it waits for, and an input test its frame. Change
-    /// order runs while its screen is on top: a screen that leaves without OK keeps the old
-    /// order.
+    /// Gives the top screen the profiles it waits for.
     fn feed_top(&mut self) {
-        let ordering = matches!(self.stack.last(), Some(Screen::ChangeOrder(_))) && !self.in_stream;
-        if ordering != self.ordering {
-            use crate::screens::players::PadAction;
-            self.ordering = ordering;
-            if ordering {
-                self.order_own = Some(self.t());
-            }
-            let action = if ordering {
-                PadAction::OrderStart
-            } else {
-                PadAction::OrderBack
-            };
-            self.bus.send(ConsoleCmd::PadAction {
-                action: action.id().into(),
-                pad_key: String::new(),
-                pad: String::new(),
-                to: None,
-            });
-        }
-        if matches!(self.stack.last(), Some(Screen::InputTest(_))) {
-            let mut fx = crate::screens::Outbox::default();
-            if let (mut ctx, Screen::InputTest(test)) = self.ctx_and_top() {
-                test.tell(crate::screens::input_test::Frame(None), &mut ctx, &mut fx);
-            }
-            self.apply(fx);
-        }
-        let scanning = match self.stack.last() {
-            Some(Screen::Players(p)) => {
-                p.scan_wanted(self.console.bluetooth().adapter, self.t()) && !self.in_stream
-            }
-            _ => false,
-        };
-        self.beat_scan(scanning);
         let answer = match self.stack.last() {
             Some(Screen::Profiles(p)) if p.waiting() => self.console.take_profiles(p.fp_hex()),
             _ => None,
@@ -1414,18 +1411,18 @@ impl Shell {
     pub(crate) fn ok(&mut self, down: bool) -> Option<MenuPulse> {
         self.last_input = Instant::now();
         if self.editing() {
-            self.ok_down = None;
+            self.let_ok_go();
             return down.then(|| self.handle_menu(MenuEvent::Confirm)).flatten();
         }
-        let t = self.t();
         if down {
             // A fresh press restarts the hold, so a lost release cannot strand it.
-            self.ok_down = Some((t, false));
+            self.ok_down = Some(false);
+            self.events.arm(Timer::OkHold, self.t() + HOLD_S);
             self.dip();
             return None;
         }
-        match self.ok_down.take() {
-            Some((_, false)) => {
+        match self.let_ok_go() {
+            Some(false) => {
                 let pulse = self.menu_event(MenuEvent::Confirm);
                 self.felt(pulse)
             }
@@ -1451,14 +1448,10 @@ impl Shell {
         }
     }
 
-    /// Once a frame: an OK held long enough becomes the hold.
-    fn tick_ok(&mut self) {
-        if let Some((t0, false)) = self.ok_down {
-            if self.t() - t0 >= HOLD_S {
-                self.ok_down = Some((t0, true));
-                self.handle_menu(MenuEvent::Secondary);
-            }
-        }
+    /// OK is up again, and no hold can come of it: whether one already had.
+    fn let_ok_go(&mut self) -> Option<bool> {
+        self.events.clear(Timer::OkHold);
+        self.ok_down.take()
     }
 
     /// A menu event from a pad, the keys, or a clicked hint.

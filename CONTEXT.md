@@ -353,7 +353,16 @@ what a slot holds: lifts it with a controller, or carries it with a pointer.
 **Shared slot**: a value that a client's service or the host leaves for a console to read. Some hold it
 until the next one, as the host list; others are emptied by the reader, as a notice.
 
-**Event**: what is new for the shell to act on, once per change: a shared slot has other content.
+**Event**: what is new for the shell to act on, once per change: a shared slot has other content, or a
+deadline has come.
+
+**Deadline**: a time the shell waits for, armed when the wait begins. Whatever ends the wait early
+clears it, or finds it changes nothing.
+
+**Step**: the function that takes a concern of the shell, such as the reads of a host's status, from
+one state to the next on an event. It returns effects.
+
+**Effect**: something a step has the shell do: send a command, arm a deadline, open a screen.
 
 **Tree**: what the renderer keeps of a console between frames: its nodes and where they stand, the
 focus, how far each list is scrolled, and what is moving.

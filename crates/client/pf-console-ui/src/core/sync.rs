@@ -8,8 +8,10 @@
 //! What a slot last held is kept here and nowhere in the shell. Some slots are read only while a
 //! screen waits for them ([`Now`]), so an answer stays in its slot until somebody takes it.
 
+use super::timers::{Timer, Timers};
 use crate::model::{
-    AppUpdate, ConsoleShared, HiddenAnswer, HideAnswer, HostRow, LicenseSection, PadTestState,
+    AppUpdate, BtAdapter, ConsoleShared, HiddenAnswer, HideAnswer, HostRow, LicenseSection,
+    PadTestState,
 };
 use crate::screens::home::{HOST_GROUPING_KEY, HOST_SORT_KEY};
 use crate::store::{Seen, SettingsStore};
@@ -33,6 +35,10 @@ pub(crate) enum Event {
         on: bool,
         pad: Option<String>,
     },
+    /// Change order's screen came to the top, or left it.
+    Ordering(bool),
+    /// The board's Add card is to search for controllers from now on, or no longer.
+    Scan(bool),
     /// A reading for the screen that tests a controller or records a shortcut.
     PadTest(PadTestState),
     Licenses(Arc<Vec<LicenseSection>>),
@@ -44,6 +50,8 @@ pub(crate) enum Event {
         url: String,
         bytes: Arc<[u8]>,
     },
+    /// A deadline has come.
+    Due(Timer),
 }
 
 /// The shell as it stands: the slots to read, and which of them a screen on top waits for.
@@ -53,6 +61,7 @@ pub(crate) struct Now<'a> {
     pub settings: &'a Settings,
     /// The raw test runs: for the controller named, else for whichever is pressed.
     pub testing: Option<Option<&'a str>>,
+    pub ordering: bool,
     /// A screen takes the test's readings.
     pub readings: bool,
     pub licenses: bool,
@@ -64,11 +73,14 @@ pub(crate) struct Now<'a> {
 #[derive(Default)]
 pub(crate) struct Events {
     queue: VecDeque<Event>,
+    timers: Timers,
     settings: Seen,
     /// The palette, whether the system's colours win over it, and which of those they were.
     look: Option<(String, bool, u64)>,
     hosts: HostsSeen,
     testing: bool,
+    ordering: bool,
+    scans: bool,
 }
 
 /// The host list as last read: its count of changes, and the two settings that order it.
@@ -87,9 +99,10 @@ impl Events {
         }
     }
 
-    /// Reads every slot once. The order is the one the shell acts in: the settings before the hosts
+    /// Reads every slot once. `scans` says whether the board's search is worth renewing with the
+    /// adapter in that state. The order is the one the shell acts in: the settings before the hosts
     /// they arrange, the hosts before whatever is about one of them.
-    pub(crate) fn sync(&mut self, now: &Now) {
+    pub(crate) fn sync(&mut self, now: &Now, scans: impl FnOnce(BtAdapter) -> bool) {
         let fresh = now.store.load_if_changed(&mut self.settings);
         let settings = fresh.as_ref().unwrap_or(now.settings);
         let look = self.look_moved(settings);
@@ -104,6 +117,10 @@ impl Events {
         let update = now.console.take_update().map(Box::new);
         self.queue.extend(update.map(Event::Update));
         self.read_for_top(now);
+        let scans = scans(now.console.bluetooth_adapter());
+        if std::mem::replace(&mut self.scans, scans) != scans {
+            self.queue.push_back(Event::Scan(scans));
+        }
         let hides = now.console.take_hide_answers();
         self.queue.extend(hides.into_iter().map(Event::Hide));
         let pictures = now.console.take_avatars().into_iter();
@@ -111,9 +128,24 @@ impl Events {
             .extend(pictures.map(|(url, bytes)| Event::Avatar { url, bytes }));
     }
 
-    /// The next event, or `None` once the shell has acted on all of them.
-    pub(crate) fn next(&mut self) -> Option<Event> {
-        self.queue.pop_front()
+    /// The next event at the time `t`, or `None` once the shell has acted on all of them. What a
+    /// slot held comes before a deadline: an answer that is there beats the wait for it.
+    pub(crate) fn next(&mut self, t: f64) -> Option<Event> {
+        let held = self.queue.pop_front();
+        held.or_else(|| self.timers.tick(t).map(Event::Due))
+    }
+
+    /// `timer` ends at the time `at`, whenever it was to end before.
+    pub(crate) fn arm(&mut self, timer: Timer, at: f64) {
+        self.timers.arm(timer, at);
+    }
+
+    pub(crate) fn clear(&mut self, timer: Timer) {
+        self.timers.clear(timer);
+    }
+
+    pub(crate) fn armed(&self, timer: Timer) -> bool {
+        self.timers.armed(timer)
     }
 
     /// Has the next [`Self::sync`] take the host list for read as it stands, and says what was read
@@ -166,6 +198,9 @@ impl Events {
             let pad = now.testing.flatten().map(str::to_string);
             self.queue.push_back(Event::Testing { on, pad });
         }
+        if std::mem::replace(&mut self.ordering, now.ordering) != now.ordering {
+            self.queue.push_back(Event::Ordering(now.ordering));
+        }
         let read = now.readings.then(|| now.console.take_pad_test()).flatten();
         self.queue.extend(read.map(Event::PadTest));
         let notices = now.licenses.then(|| now.console.licenses()).flatten();
@@ -207,7 +242,7 @@ mod tests {
     impl Bed {
         /// The events of one call, by name.
         fn sync(&mut self) -> Vec<&'static str> {
-            self.events.sync(&Now {
+            let now = Now {
                 console: &self.console,
                 store: &self.store,
                 settings: &self.settings,
@@ -215,8 +250,11 @@ mod tests {
                 readings: self.testing.is_some(),
                 licenses: self.waits,
                 hidden: self.waits.then_some(("aa11", "kid")),
-            });
-            std::iter::from_fn(|| self.events.next())
+                ordering: self.waits,
+            };
+            let scans = |adapter| self.waits && adapter == BtAdapter::On;
+            self.events.sync(&now, scans);
+            std::iter::from_fn(|| self.events.next(0.0))
                 .map(name)
                 .collect()
         }
@@ -231,11 +269,14 @@ mod tests {
             Event::DeviceCode(_) => "DeviceCode",
             Event::Update(_) => "Update",
             Event::Testing { .. } => "Testing",
+            Event::Ordering(_) => "Ordering",
+            Event::Scan(_) => "Scan",
             Event::PadTest(_) => "PadTest",
             Event::Licenses(_) => "Licenses",
             Event::HiddenList(_) => "HiddenList",
             Event::Hide(_) => "Hide",
             Event::Avatar { .. } => "Avatar",
+            Event::Due(_) => "Due",
         }
     }
 
@@ -333,10 +374,12 @@ mod tests {
         b.console.set_hidden_list("aa11", "own", hidden());
         assert!(b.sync().is_empty());
         (b.testing, b.waits) = (Some(Some("7")), true);
-        let all = ["Testing", "PadTest", "Licenses", "HiddenList"];
-        assert_eq!(b.sync(), all);
+        let slots = ["PadTest", "Licenses", "HiddenList"];
+        let all = ["Testing", "Ordering"].into_iter().chain(slots);
+        assert_eq!(b.sync(), all.chain(["Scan"]).collect::<Vec<_>>());
         (b.testing, b.waits) = (None, false);
-        assert_eq!(b.sync(), ["Testing"], "the test ends with its screen");
+        let ends = ["Testing", "Ordering", "Scan"];
+        assert_eq!(b.sync(), ends, "each ends with its screen");
         assert!(b.sync().is_empty());
     }
 
@@ -349,5 +392,15 @@ mod tests {
         assert_eq!(b.sync(), ["Look"]);
         b.events.resume_hosts(seen);
         assert_eq!(b.sync(), ["Hosts"]);
+    }
+
+    /// A deadline waits for what the slots held to be acted on.
+    #[test]
+    fn a_deadline_comes_after_what_the_slots_held() {
+        let mut b = bed();
+        b.sync();
+        b.events.arm(Timer::OkHold, 0.0);
+        b.console.set_notice("Saved".into());
+        assert_eq!(b.sync(), ["Notice", "Due"]);
     }
 }

@@ -218,7 +218,6 @@ impl Shell {
         let dt = self.tick();
         self.sync();
         self.tick_touch();
-        self.tick_ok();
         // Everything this frame draws reads the frame built here.
         let reduce = self.reduce_motion();
         let reduced_ui = crate::screens::settings::rows::reduce_ui_res(

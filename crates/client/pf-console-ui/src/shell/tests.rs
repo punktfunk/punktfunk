@@ -431,7 +431,7 @@ fn a_held_ok_opens_the_card_menu() {
     s.set_connecting(None);
     s.ok(true);
     s.fake_clock = Some((10.8, 0.0));
-    s.tick_ok();
+    s.sync();
     assert!(matches!(s.stack.last(), Some(Screen::CardMenu(_))));
     s.ok(false);
     assert!(
