@@ -69,6 +69,8 @@ pyrowave-sys = { path = "../../codec/pyrowave-sys", optional = true }
 # The native NVENC/AMF/QSV/Media Foundation/PyroWave backends and their SDK bindings; re-exported
 # wholesale from `lib.rs`.
 pf-encode-win = { path = "../pf-encode-win" }
+# The PyroWave probe's worker and its Vulkan environment.
+pf-driver-proto = { path = "../pf-driver-proto" }
 # The live tests' adapter walk.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
