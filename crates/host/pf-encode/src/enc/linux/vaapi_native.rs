@@ -989,12 +989,19 @@ pub(crate) fn probe_entrypoint(
 
 /// How a session recovers, on the knobs read at open. iHD tracks each reference's refreshed
 /// rows itself and a stripe that jumps back to the top never heals there, so a loss mid-wave
-/// queues a fresh wave behind the one in flight. There is no wave before the first picture.
-fn recovery_policy(session: &Session, params: &SessionParams, waves: WaveKnobs) -> RecoveryPolicy {
+/// queues a fresh wave behind the one in flight. There is no wave before the first picture, and
+/// none without the driver's row unit (`rows`, [`Session::wave_rows`]): the caller keyframes.
+fn recovery_policy(
+    rows: Option<u32>,
+    next_wire: i64,
+    params: &SessionParams,
+    waves: WaveKnobs,
+) -> RecoveryPolicy {
     let fps = (params.fps_num / params.fps_den.max(1)).max(1);
     RecoveryPolicy {
-        cycle: (waves.enabled && session.next_wire() > 0)
-            .then(|| rfi::wave_cycle(session.wave_rows(), fps, u32::MAX, waves.pinned)),
+        cycle: rows
+            .filter(|_| waves.enabled && next_wire > 0)
+            .map(|rows| rfi::wave_cycle(rows, fps, u32::MAX, waves.pinned)),
         mid_wave: MidWave::Queue,
         abandons: true,
     }
@@ -1151,14 +1158,16 @@ impl Encoder for NativeVaapiEncoder {
             acked: confirmed.is_some(),
             loss: false,
         };
-        let policy = recovery_policy(session, &self.params, self.waves);
+        let rows = session.wave_rows();
+        let policy = recovery_policy(rows, session.next_wire(), &self.params, self.waves);
         let plan = rfi::plan_frame(self.recovery, pending, &policy);
         let slot = self.anchor.or(confirmed);
         // An owed IDR outranks a recovery anchor, as on NVENC and Vulkan.
         match (slot.filter(|_| plan.refs != FrameRef::Idr), plan.wave) {
             (Some(slot), _) => session.encode_anchored(slot)?,
             (None, Some(w)) => {
-                let (first_row, rows) = w.stripe(session.wave_rows());
+                let rows = rows.context("a wave on a driver that refreshes no rows")?;
+                let (first_row, rows) = w.stripe(rows);
                 let stripe = Stripe {
                     first_row: first_row as u16,
                     rows: rows as u16,
@@ -1282,7 +1291,12 @@ impl Encoder for NativeVaapiEncoder {
             .recovery
             .wave
             .is_some_and(|w| w.spoiled_by(Some(next_ts - i64::from(w.index)), next_ts, last));
-        let policy = recovery_policy(session, &self.params, self.waves);
+        let policy = recovery_policy(
+            session.wave_rows(),
+            session.next_wire(),
+            &self.params,
+            self.waves,
+        );
         if let Some(next) = self.recovery.lose(&policy, spoils) {
             tracing::debug!(
                 first,
@@ -1457,6 +1471,40 @@ mod tests {
             Some(0)
         );
         post.join().unwrap();
+    }
+
+    /// A loss with no reference starts a wave only on a driver that refreshes rows. Elsewhere
+    /// the encoder declines it, which is the caller's cue for an IDR.
+    #[test]
+    fn a_driver_that_refreshes_no_rows_runs_no_wave() {
+        let params = SessionParams {
+            width: 1920,
+            height: 1080,
+            fps_num: 60,
+            fps_den: 1,
+            bitrate_bps: 20_000_000,
+            slots: SLOTS,
+            max_num_reorder_frames: 0,
+            initial_qp: 26,
+            vbv_frames: 1.0,
+            full_range: true,
+            slices: 1,
+        };
+        let waves = WaveKnobs {
+            enabled: true,
+            pinned: None,
+        };
+        let lose = |rows, next_wire, waves| {
+            Recovery::default().lose(&recovery_policy(rows, next_wire, &params, waves), false)
+        };
+        assert!(lose(Some(34), 9, waves).is_some_and(|r| r.wave.is_some()));
+        assert_eq!(lose(None, 9, waves), None);
+        assert_eq!(lose(Some(34), 0, waves), None, "before the first picture");
+        let off = WaveKnobs {
+            enabled: false,
+            ..waves
+        };
+        assert_eq!(lose(Some(34), 9, off), None);
     }
 
     /// A probe read back as painted passes; one cell off its level by more than the slack
@@ -1849,7 +1897,7 @@ mod tests {
     /// later loss of the plain P after the wave re-anchors on the close (a fully swept
     /// picture is trusted). `PF_WAVE_DUMP=<dir>` writes the full stream and the client's
     /// view with the pre-wave P frames lost: decoded side by side, the close must match
-    /// the full decode.
+    /// the full decode. A driver that refreshes no rows declines the wave.
     ///
     /// `cargo test -p pf-encode native_vaapi_wave -- --ignored --nocapture`
     fn run_wave_smoke(codec: Codec, ext: &str) {
@@ -1879,21 +1927,24 @@ mod tests {
         let mut i = 0usize;
         loop {
             if i == WAVE_START {
-                assert!(
-                    enc.invalidate_ref_frames(0, WAVE_START as i64 - 1),
-                    "a wave-capable encoder answers an RFI with no anchor"
+                let session = enc.session.as_ref().expect("a session");
+                let (rows, low_power) = (session.wave_rows(), session.low_power());
+                eprintln!("run_wave_smoke: rows {rows:?}, low_power={low_power}");
+                let waves = enc.invalidate_ref_frames(0, WAVE_START as i64 - 1);
+                assert_eq!(
+                    waves,
+                    rows.is_some(),
+                    "a wave where the driver refreshes rows"
                 );
+                if !waves {
+                    return;
+                }
                 let w = enc.recovery.wave.expect("the wave is armed");
                 assert_eq!(w.index, 0);
                 cycle = w.cycle as usize;
                 if restart {
                     start2 = WAVE_START + cycle;
                 }
-                eprintln!(
-                    "run_wave_smoke: {} rows, cycle {cycle}, low_power={}",
-                    enc.session.as_ref().unwrap().wave_rows(),
-                    enc.session.as_ref().unwrap().low_power()
-                );
             }
             if restart && i == WAVE_START + 2 {
                 let lost = (i - 1) as i64;
@@ -2004,41 +2055,65 @@ mod tests {
         soak.run("vaapi", &mut enc, |i| scroll_frame(w, h, i as u32));
     }
 
-    /// Mean luma error in dB between what ffmpeg decodes and the BT.709 studio luma of each
-    /// [`scroll_frame`] that went in, one entry per picture. Any decode error fails.
-    fn decoded_luma_db(stream: &[u8], name: &str, demuxer: &str, w: u32, h: u32) -> Vec<f64> {
+    /// The pictures ffmpeg decodes from `stream`, as 4:2:0 planes back to back, and what it
+    /// logged on the way.
+    fn decode_all(stream: &[u8], name: &str, demuxer: &str) -> (Vec<u8>, String) {
         let path = std::env::temp_dir().join(format!("{name}-{}.{demuxer}", std::process::id()));
         std::fs::write(&path, stream).expect("write the stream");
         let out = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-xerror", "-err_detect", "explode"])
-            .args(["-f", demuxer, "-i"])
+            .args(["-v", "error", "-f", demuxer, "-i"])
             .arg(&path)
             .args(["-fps_mode", "passthrough", "-f", "rawvideo"])
             .args(["-pix_fmt", "yuv420p", "-"])
             .output()
             .expect("run ffmpeg");
         let _ = std::fs::remove_file(&path);
-        let log = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success() && log.is_empty(), "{name}: {log}");
-        let (luma, picture) = ((w * h) as usize, (w * h * 3 / 2) as usize);
-        out.stdout
-            .chunks_exact(picture)
-            .enumerate()
-            .map(|(i, got)| {
-                let bgrx = crate::smoke_pattern::scroll_pattern(w as usize, h as usize, i);
-                let err: f64 = got[..luma]
+        assert!(out.status.success(), "{name}");
+        (out.stdout, String::from_utf8_lossy(&out.stderr).into())
+    }
+
+    /// The PSNR of the worst band of 16 rows in a decoded picture's `luma`, against the BT.709
+    /// studio luma of [`scroll_frame`] `i`.
+    fn worst_band_db(luma: &[u8], w: u32, h: u32, i: u32) -> f64 {
+        let bgrx = crate::smoke_pattern::scroll_pattern(w as usize, h as usize, i as usize);
+        let band = w as usize * 16;
+        luma.chunks(band)
+            .zip(bgrx.chunks(band * 4))
+            .map(|(got, sent)| {
+                let err: f64 = got
                     .iter()
-                    .zip(bgrx.chunks_exact(4))
+                    .zip(sent.chunks_exact(4))
                     .map(|(&y, px)| {
                         let [b, g, r] = [px[0], px[1], px[2]].map(f64::from);
                         let want = 16.0 + (0.0722 * b + 0.7152 * g + 0.2126 * r) * 219.0 / 255.0;
                         (f64::from(y) - want).powi(2)
                     })
                     .sum();
-                10.0 * (255.0 * 255.0 / (err / luma as f64).max(1e-6)).log10()
+                10.0 * (255.0 * 255.0 / (err / got.len() as f64).max(1e-6)).log10()
             })
-            .collect()
+            .fold(f64::INFINITY, f64::min)
     }
+
+    /// A 640x352 session for the tests that decode [`scroll_frame`]s back, at studio range.
+    fn scroll_session(codec: Codec) -> NativeVaapiEncoder {
+        NativeVaapiEncoder::open(
+            &box_node(),
+            codec,
+            640,
+            352,
+            60,
+            30_000_000,
+            8,
+            ChromaFormat::Yuv420,
+            false,
+            false,
+            test_slices(),
+            &Knobs::from_env(),
+        )
+        .expect("open")
+    }
+
+    const SCROLL_DEMUXERS: [(Codec, &str); 2] = [(Codec::H264, "h264"), (Codec::H265, "hevc")];
 
     /// On a lossy link the reference is the newest picture the client confirmed, with newer
     /// unconfirmed ones still held. Each such picture must be coded, without an IDR, and
@@ -2048,22 +2123,8 @@ mod tests {
     fn a_reference_behind_the_newest_picture_decodes() {
         const PLAIN: u32 = 6;
         let (w, h) = (640u32, 352u32);
-        for (codec, demuxer) in [(Codec::H264, "h264"), (Codec::H265, "hevc")] {
-            let mut enc = NativeVaapiEncoder::open(
-                &box_node(),
-                codec,
-                w,
-                h,
-                60,
-                30_000_000,
-                8,
-                ChromaFormat::Yuv420,
-                false,
-                false,
-                test_slices(),
-                &Knobs::from_env(),
-            )
-            .expect("open");
+        for (codec, demuxer) in SCROLL_DEMUXERS {
+            let mut enc = scroll_session(codec);
             let mut stream = Vec::new();
             for i in 0..PLAIN + 6 {
                 // The newest held picture is `i - 1`; the client confirmed `i - 3` and before.
@@ -2078,11 +2139,62 @@ mod tests {
                 assert_eq!(au.recovery_anchor, i >= PLAIN, "{codec:?} picture {i}");
                 stream.extend_from_slice(&au.data);
             }
-            let name = format!("pf-floor-{codec:?}");
-            let db = decoded_luma_db(&stream, &name, demuxer, w, h);
-            println!("{codec:?}: {db:.1?} dB");
+            let (yuv, log) = decode_all(&stream, &format!("pf-floor-{codec:?}"), demuxer);
+            assert!(log.is_empty(), "{codec:?}: {log}");
+            let db: Vec<f64> = yuv
+                .chunks_exact((w * h * 3 / 2) as usize)
+                .zip(0..)
+                .map(|(yuv, i)| worst_band_db(&yuv[..(w * h) as usize], w, h, i))
+                .collect();
+            println!("{codec:?}: worst band per picture {db:.1?} dB");
             assert_eq!(db.len() as u32, PLAIN + 6, "{codec:?}: every picture");
             assert!(db.iter().all(|&d| d > 30.0), "{codec:?}: {db:.1?}");
+        }
+    }
+
+    /// A client whose every reference is wrong sees the whole picture again once the host says
+    /// it healed: at a wave's close, or at an IDR where the driver refreshes no rows. The wrong
+    /// references are a second session's black pictures: the same headers, so any decoder takes
+    /// them. `PUNKTFUNK_VAAPI_LOW_POWER=0` runs Intel's full HEVC entrypoint, which refreshes
+    /// none.
+    #[test]
+    #[ignore = "needs a real VAAPI device and ffmpeg"]
+    fn a_loss_with_no_reference_heals() {
+        const LOST: u32 = 12;
+        let (w, h) = (640u32, 352u32);
+        let code = |enc: &mut NativeVaapiEncoder, frame: &CapturedFrame, i: u32| {
+            enc.submit_indexed(frame, i).expect("submit");
+            enc.poll().expect("poll").expect("an AU per submit")
+        };
+        for (codec, demuxer) in SCROLL_DEMUXERS {
+            let (mut enc, mut wrong) = (scroll_session(codec), scroll_session(codec));
+            let mut black = scroll_frame(w, h, 0);
+            black.payload = FramePayload::Cpu(vec![0; (w * h * 4) as usize]);
+            let mut client = Vec::new();
+            for i in 0..LOST {
+                code(&mut enc, &scroll_frame(w, h, i), i);
+                client.extend(code(&mut wrong, &black, i).data);
+            }
+            let waves = enc.invalidate_ref_frames(0, i64::from(LOST) - 1);
+            if !waves {
+                enc.request_keyframe();
+            }
+            let healed = (LOST..LOST + 60)
+                .find(|&i| {
+                    let au = code(&mut enc, &scroll_frame(w, h, i), i);
+                    client.extend_from_slice(&au.data);
+                    au.recovery_close || au.keyframe
+                })
+                .expect("the loss heals within a second");
+            let (yuv, log) = decode_all(&client, &format!("pf-heal-{codec:?}"), demuxer);
+            assert!(log.is_empty(), "{codec:?}: {log}");
+            let last = yuv.len() - (w * h * 3 / 2) as usize;
+            let db = worst_band_db(&yuv[last..last + (w * h) as usize], w, h, healed);
+            println!(
+                "{codec:?}: {} at picture {healed}, worst band {db:.1} dB",
+                if waves { "wave closed" } else { "IDR" }
+            );
+            assert!(db > 30.0, "{codec:?}: worst band {db:.1} dB");
         }
     }
 

@@ -193,6 +193,8 @@ pub struct Encoder {
     entrypoint: c_int,
     /// The preset every picture asks for; `None` keeps the driver's default.
     quality_level: Option<u32>,
+    /// The driver codes an intra stripe of rows ([`refreshes_rows`]).
+    row_refresh: bool,
     /// HDR10 static metadata, written as an SEI with every HEVC IDR.
     hdr: Option<HdrStatic>,
     /// HEVC picture order count of the next picture; an IDR's is 0.
@@ -407,6 +409,7 @@ impl Encoder {
             codec,
             entrypoint,
             quality_level,
+            row_refresh: refreshes_rows(probe[9].value),
             hdr: None,
             poc: 0,
             config,
@@ -465,14 +468,15 @@ impl Encoder {
 
     /// Picture height in the driver's intra refresh row unit: macroblock rows for H.264;
     /// for HEVC 32-px rows on Intel's VDEnc (`ceil(height / 32)` in the driver) and CTB rows
-    /// on AMD, whose firmware takes the stripe in CTBs.
-    pub fn wave_rows(&self) -> u32 {
+    /// on AMD, whose firmware takes the stripe in CTBs. `None` where the driver refreshes no
+    /// rows: it ignores the stripe or places it elsewhere, so a wave there heals nothing.
+    pub fn wave_rows(&self) -> Option<u32> {
         let h = self.params.height;
-        match self.codec {
+        self.row_refresh.then(|| match self.codec {
             Codec::H264 => h.div_ceil(16),
             Codec::Hevc(_) if self.low_power() => h.div_ceil(32),
             Codec::Hevc(hevc) => h.div_ceil(8u32 << hevc.features.log2_ctb_minus3),
-        }
+        })
     }
 
     /// The anchor candidates, as `(slot, wire)` — what `rfi::plan_slot_recovery`
@@ -1483,7 +1487,7 @@ struct Offer {
     rate_control: u32,
     packed: u32,
     /// The driver's answers, in the order [`offer`] asks.
-    probe: [VaConfigAttrib; 9],
+    probe: [VaConfigAttrib; 10],
 }
 
 /// Whether a session for `codec` opens on `display`, or why the driver can't serve one. It asks
@@ -1530,6 +1534,7 @@ fn offer(display: &Display, codec: CodecParams) -> Result<Offer> {
         VA_CONFIG_ATTRIB_ENC_QUALITY_RANGE,
         VA_CONFIG_ATTRIB_ENC_MAX_SLICES,
         VA_CONFIG_ATTRIB_ENC_SLICE_STRUCTURE,
+        vah::VA_CONFIG_ATTRIB_ENC_INTRA_REFRESH,
     ]
     .map(attribute);
     display.config_attributes(profile, entrypoint, &mut probe)?;
@@ -1579,6 +1584,14 @@ fn pick_entrypoint(offered: &[c_int], lp_rate_controls: impl FnOnce() -> bool) -
     } else {
         offered.contains(&full).then_some(full)
     }
+}
+
+/// Whether a driver that answers `attribute` for `VAConfigAttribEncIntraRefresh` codes an intra
+/// stripe of rows where it is told to. Intel's shader HEVC encoder answers columns or nothing;
+/// Mesa answers "not supported" in every version that drops the stripe.
+fn refreshes_rows(attribute: u32) -> bool {
+    attribute != vahevc::VA_ATTRIB_NOT_SUPPORTED
+        && attribute & vah::VA_ENC_INTRA_REFRESH_ROLLING_ROW != 0
 }
 
 /// The preset a session asks for, given the driver's `range`: the fastest, on Intel's full HEVC
@@ -1714,6 +1727,17 @@ mod direct_ingest_tests {
         assert_eq!(pick_entrypoint(&[decode, full, lp], || true), Some(lp));
         assert_eq!(pick_entrypoint(&[decode, full], || true), Some(full));
         assert_eq!(pick_entrypoint(&[decode], || true), None);
+    }
+
+    /// Columns alone, no rolling refresh and an unknown attribute are each no row refresh.
+    #[test]
+    fn only_a_reported_row_refresh_is_one() {
+        let (column, row, p_frame) = (0x1, 0x2, 0x10000);
+        assert!(refreshes_rows(column | row));
+        assert!(refreshes_rows(column | row | p_frame));
+        assert!(!refreshes_rows(column));
+        assert!(!refreshes_rows(0));
+        assert!(!refreshes_rows(vahevc::VA_ATTRIB_NOT_SUPPORTED));
     }
 
     #[test]
