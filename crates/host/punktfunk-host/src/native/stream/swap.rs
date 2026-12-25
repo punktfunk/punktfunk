@@ -33,6 +33,8 @@ pub(super) enum SwapReason {
     /// Another codec the client asked for, or content that turned HDR or SDR: with either,
     /// often another depth or colour.
     Format,
+    /// The same picture, with the pointer painted in by the compositor.
+    Pointer,
 }
 
 impl SwapReason {
@@ -75,7 +77,8 @@ impl SwapReason {
             SwapReason::ModeSwitch
             | SwapReason::TopologyReassert
             | SwapReason::SourceMode
-            | SwapReason::Format => true,
+            | SwapReason::Format
+            | SwapReason::Pointer => true,
             SwapReason::SessionSwitch | SwapReason::CaptureLost | SwapReason::Bitrate => false,
         }
     }
@@ -539,6 +542,7 @@ pub(super) mod tests {
                 cursor_client_drew: true,
                 gamescope_composite: false,
                 metadata_composite: false,
+                pointer_painted: false,
                 #[cfg(target_os = "linux")]
                 no_overlay_means_off_output: false,
                 vd_params: crate::vdisplay::SessionParams {

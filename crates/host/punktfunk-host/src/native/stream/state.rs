@@ -304,6 +304,9 @@ pub(super) struct DisplayRequest {
     pub(super) cursor_client_drew: bool,
     pub(super) gamescope_composite: bool,
     pub(super) metadata_composite: bool,
+    /// An encoder of this session drew no pointer: every display after it paints the pointer
+    /// into the picture, on a compositor that would else send it beside the picture.
+    pub(super) pointer_painted: bool,
     #[cfg(target_os = "linux")]
     pub(super) no_overlay_means_off_output: bool,
     /// What every display of this session opens with. Bring-up's launch rides it; a rebuild
@@ -963,7 +966,7 @@ impl StreamState {
         result
     }
 
-    fn tick_loop(&mut self) -> Result<()> {
+    pub(super) fn tick_loop(&mut self) -> Result<()> {
         while !self.facts.life.stopping() && std::time::Instant::now() < self.facts.deadline {
             self.on_session_switch();
             self.on_mode_switch();
@@ -974,6 +977,8 @@ impl StreamState {
             self.on_fec_moved();
             self.on_bitrate_request();
             self.on_recovery_requests();
+            #[cfg(target_os = "linux")]
+            self.on_undrawn_pointer();
             let Some(tick) = self.capture_tick()? else {
                 break;
             };
@@ -1323,6 +1328,7 @@ fn display(
         cursor_client_drew: true,
         gamescope_composite,
         metadata_composite,
+        pointer_painted: false,
         // Settled against the portal once the first pipeline is up.
         #[cfg(target_os = "linux")]
         no_overlay_means_off_output: false,
@@ -1687,6 +1693,7 @@ mod tests {
             SwapReason::SourceMode,
             SwapReason::Bitrate,
             SwapReason::Format,
+            SwapReason::Pointer,
         ] {
             let mut f = super::super::swap::tests::fake();
             let wire = &f.st.shared.screen_wire;
