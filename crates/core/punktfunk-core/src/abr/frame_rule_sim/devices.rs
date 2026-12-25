@@ -16,12 +16,12 @@ fn model(stage: &Times, steep_kb: f64) -> Model {
     });
     let sizes: Vec<_> = sizes.collect();
     assert!(!sizes.is_empty(), "too few frames in the profile");
-    let gap_us = stage.close_us.quantile(0.5);
-    let gap_us = gap_us.filter(|_| stage.close_us.count() >= CLOSE_ENOUGH);
+    let close = (stage.sizes.values()).filter(|of| of.close_us.count() >= CLOSE_ENOUGH);
+    let gap_us = close.filter_map(|of| Some((of.kb(), of.close_us.quantile(0.5)?)));
     let at_once = sizes.iter().map(|of| of.1).max();
     Model {
         takes: stage.holds().max(at_once.unwrap_or(1)),
-        gap_us: gap_us.unwrap_or(0.0),
+        gap_us: gap_us.collect(),
         sizes,
         drift_us: stage.drift_us,
         hitches: stage.hitches_us.count() as f64 / stage.frames as f64,
@@ -276,6 +276,47 @@ fn mac_240_large() {
     let p = profile!("macos-5120x1440-240-hevc-large");
     let sc = on_devices("D-mac-240-large", &p, f64::INFINITY);
     rests_where_it_keeps_up(sc, [340.0, 700.0], 14.0, 30.0);
+}
+
+/// The same encoder applies 874 Mbit/s of any rate. A burst of motion on the desktop lifts the
+/// limit to the most of the mode, and the game's frames fill the encoder under half of that.
+#[test]
+fn mac_240_large_at_the_rate_it_applies() {
+    let p = profile!("macos-5120x1440-240-hevc-large");
+    let mut sc = on_devices("D-mac-240-large-applied", &p, f64::INFINITY);
+    (sc.applied_mbps, sc.sigma) = (874.0, 0.03);
+    sc.content = vec![(9.0, sc.secs, 800.0)];
+    sc.calm = vec![(0.0, 9.0, 0.0), (9.6, 12.0, 0.0), (40.0, 43.0, 0.0)];
+    rests_where_it_keeps_up(sc, [340.0, 700.0], 14.0, 30.0);
+}
+
+/// The encoder takes longer under a game than under a desktop. Few of its frames between 100 and
+/// 400 KB went in close together, so the model is slower there than the encoder was.
+#[test]
+fn mac_240_game() {
+    let p = profile!("macos-5120x1440-240-hevc-game");
+    let sc = on_devices("D-mac-240-game", &p, f64::INFINITY);
+    rests_where_it_keeps_up(sc, [150.0, 700.0], 17.0, 24.0);
+}
+
+/// The link sets the rate. The encoder's hitches cost the frames that are skipped.
+#[test]
+fn mac_240_pyrowave() {
+    let p = profile!("macos-5120x1440-240-pyrowave");
+    let mut sc = on_its_link(on_devices("D-mac-240-pyrowave", &p, f64::INFINITY), &p);
+    for seed in 6..=9 {
+        sc.seed = seed;
+        let seen = seen(&sc);
+        assert!(near(seen.rate, 2015.0, 0.03), "{seed}: {seen:?}");
+        assert!(
+            seen.usual_ms < 9.0 && seen.late_ms < 16.0,
+            "{seed}: {seen:?}"
+        );
+        assert!(
+            seen.flushes == 0.0 && seen.binds == 0.0 && seen.named == 0.0,
+            "{seed}: {seen:?}"
+        );
+    }
 }
 
 /// The session behind this profile sent frames of 413 KB, and 205 to 220 of them a second.

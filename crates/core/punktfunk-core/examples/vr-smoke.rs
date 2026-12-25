@@ -25,8 +25,8 @@
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::registry::VR_MODEL_PSVR2_SENSE;
 use punktfunk_core::quic::v2::vr::{
-    button, plays, BodyPose, Controller, DynamicRange, Eye, Eyes, Head, Moment, Power, State,
-    Tracking, Vec3, VrHeadset, FLAT,
+    button, is_shape, plays, BodyPose, Controller, DynamicRange, Eye, Eyes, Head, Moment, Power,
+    Shape, State, Tracking, Vec3, VrHeadset, FLAT,
 };
 use punktfunk_core::quic::{
     wall_clock_ns, Codec, CodecPreference, CODEC_HEVC, CODEC_PYROWAVE, VIDEO_CAP_10BIT,
@@ -43,7 +43,8 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage: vr-smoke <host> <port> <CERT> <KEY> [seconds] [--drop] [--no-head] \
      [--controllers[=rest|inputs|poses|all]] [--wait-file PATH] [--wait-s N] \
      [--gaze[=walk|fixed|left|none]] \
-     [--hdr] [--codec=hevc|pyrowave] [--dump DIR] [--dump-n N] [--lead-ms N]";
+     [--hdr] [--codec=hevc|pyrowave] [--dump DIR] [--dump-n N] [--lead-ms N] \
+     [--strongest-shape X,Y]";
 
 /// What `--hdr` says the panel reaches over SDR white while it shows HDR.
 const HDR_PEAK: f32 = 2.4;
@@ -152,6 +153,14 @@ fn direction(right: f64, up: f64) -> Vec3 {
     [sr * cu, su, -cr * cu].map(|x| x as f32)
 }
 
+/// `--strongest-shape X,Y` as a shape: the strongest one this client says it reads. Without the
+/// option it reads none.
+fn shape_of(arg: &str) -> Option<Shape> {
+    let (x, y) = arg.split_once(',')?;
+    let shape = [x.parse().ok()?, y.parse().ok()?];
+    is_shape(&shape).then_some(shape)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let kind = args.iter().find_map(|a| match a.as_str() {
@@ -204,6 +213,16 @@ fn main() {
                 std::process::exit(2);
             }),
     };
+    let strongest_shape = match args.iter().position(|a| a == "--strongest-shape") {
+        None => FLAT,
+        Some(at) => args
+            .get(at + 1)
+            .and_then(|s| shape_of(s))
+            .unwrap_or_else(|| {
+                eprintln!("vr-smoke: --strongest-shape wants two numbers from 0 to 1, as 1,0.8");
+                std::process::exit(2);
+            }),
+    };
     let lead_ns = (lead_ms * 1e6).round() as u64;
     let default_s = if kind.is_some() { 300 } else { 20 };
     let secs: u64 = args
@@ -238,7 +257,7 @@ fn main() {
         refresh_mhz: vec![90_000, 120_000],
         peak_over_sdr_white: if hdr { HDR_PEAK } else { 1.0 },
         gaze: look.is_some(),
-        strongest_shape: FLAT,
+        strongest_shape,
     };
     let started = Instant::now();
     let client = match NativeClient::connect(ConnectParams {
@@ -275,6 +294,7 @@ fn main() {
     // What the newest trailer says.
     let gaze_wanted = AtomicBool::new(false);
     let (mut frames, mut posed) = (0u64, 0u64);
+    let mut shape = None;
     std::thread::scope(|s| {
         let states = head.then(|| {
             let look = look.map(|look| (look, &gaze_wanted));
@@ -294,6 +314,11 @@ fn main() {
                         let before = gaze_wanted.swap(t.gaze_wanted, Ordering::Relaxed);
                         if before != t.gaze_wanted {
                             println!("WANTED t={:.6} gaze={}", unix_s(), t.gaze_wanted);
+                        }
+                        // The first frame's shape, and each change with the frame's index.
+                        if shape.replace(t.shape) != Some(t.shape) {
+                            let ([x, y], i) = (t.shape, f.frame_index);
+                            println!("SHAPE t={:.6} i={i} x={x} y={y}", unix_s());
                         }
                     }
                     if first.set(started.elapsed()).is_ok() {
@@ -970,6 +995,15 @@ mod tests {
         };
         assert_eq!(wrapped.until(1_011_000_000, 0), (11_000_000, 0));
         assert_eq!(wrapped.until(1_011_000_000, 2), (11_000_000, 2));
+    }
+
+    /// Two numbers from 0 to 1 are a shape, and nothing else is one.
+    #[test]
+    fn a_strongest_shape_is_two_numbers_from_0_to_1() {
+        assert_eq!(shape_of("1,0.8"), Some([1.0, 0.8]));
+        for bad in ["", "1", "1,", "1,0.8,0", "1.01,0", "0,-0.1", "NaN,0", "x,y"] {
+            assert_eq!(shape_of(bad), None, "{bad}");
+        }
     }
 
     /// Without controllers a tracked head goes out alone; with them both hands and both

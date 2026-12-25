@@ -76,8 +76,8 @@ type Curve = Vec<(f64, f64)>;
 struct Model {
     /// Frames it lets in before the next one waits outside.
     takes: usize,
-    /// Least time from one way out to the next.
-    gap_us: f64,
+    /// Least time from one way out to the next, by KB of the frame.
+    gap_us: Curve,
     /// KB of a frame, how many of that size it works on at once, and their times.
     sizes: Vec<(f64, usize, Curve)>,
     drift_us: (f64, f64),
@@ -118,7 +118,10 @@ impl Model {
         let at_once = self.sizes[at.min(self.sizes.len() - 1)].1;
         let starts = before.len().checked_sub(at_once).map(|i| before[i]);
         let last = before.back().copied().unwrap_or(0.0);
-        let gap_us = if at_once > 1 { self.gap_us } else { 0.0 };
+        let gap_us = match at_once {
+            1 => 0.0,
+            _ => between_points(&self.gap_us, bytes / 1e3),
+        };
         (last + gap_us).max(starts.unwrap_or(0.0).max(into_us) + time_us)
     }
 }
@@ -202,6 +205,8 @@ pub(super) struct Scenario {
     fps_part: Spans,
     /// Mbit/s a picture needs, where that is less than the encoder may make.
     content: Spans,
+    /// The most the encoder applies of any rate it is asked for, Mbit/s.
+    applied_mbps: f64,
     keyframe_every: u64,
     double_every: u64,
     stalls: Spans,
@@ -271,6 +276,7 @@ pub(super) fn scenario(id: &'static str, fps: f64, upper_mbps: f64, mbps: f64) -
         calm_every: 1,
         fps_part: vec![],
         content: vec![],
+        applied_mbps: f64::INFINITY,
         keyframe_every: 0,
         double_every: 0,
         stalls: vec![],
@@ -798,6 +804,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
         if key {
             v.asked_us = None;
         }
+        let applied = decision.target.min(sc.applied_mbps * MBIT * t);
         let packets = if train {
             TRAIN_PACKETS
         } else {
@@ -811,7 +818,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
                 (sc.sigma * world.rng.normal()).exp().clamp(0.5, 2.0)
             };
             let content = span(&sc.content, now).map_or(f64::INFINITY, |s| s.1 * MBIT * t);
-            (decision.target.min(content) * m * v.seat.fill / PACKET)
+            (applied.min(content) * m * v.seat.fill / PACKET)
                 .round()
                 .max(1.0) as u32
         };
@@ -906,6 +913,7 @@ pub(super) fn run_with(sc: &Scenario, host: &mut impl Steps) -> Vec<Vec<Row>> {
             encode_wait_us: Some(encode_wait_us).filter(|_| !repeat),
             encode_us: Some(encode_us).filter(|_| !repeat),
             encode_stay_us: Some(encode_stay_us).filter(|stay| !repeat && *stay > encode_us),
+            encoder_rate: Some(applied / t),
         };
         host.step(v.id, now, Fact::Sent(&sent));
         if train {
@@ -1975,12 +1983,13 @@ fn h6_an_encoder_that_only_tells_a_long_time_keeps_the_rate() {
     }
 }
 
+/// The game's frames stay under half the limit, so no smaller size is tried and nothing is named.
 #[test]
-fn h6_an_encoder_that_falls_behind_at_any_size_says_so() {
+fn h6_an_encoder_that_falls_behind_on_small_frames_keeps_the_rate() {
     for (id, slow_s) in [("H6-works-later", 12.0), ("H6-works-at-once", 10.0)] {
         let (low, named) = h6(id, slow_s, true);
         assert!(low >= 100.0, "{id}: {low}");
-        assert!(named > 0.95, "{id}: {named}");
+        assert_eq!(named, 0.0, "{id}");
     }
 }
 
