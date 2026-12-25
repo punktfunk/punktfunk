@@ -177,6 +177,13 @@ pub fn screen_target(fp: Option<&str>, may_choose: bool) -> (policy::DisplayTarg
     (target.unwrap_or(policy::DisplayTarget::Own), false)
 }
 
+/// Whether nothing names a screen for the device `fp` (hex), so [`screen_target`] is its own
+/// screen for want of another: no env pin, no pick of its row that counts, no host-wide screen.
+pub fn names_no_screen(fp: Option<&str>, may_choose: bool) -> bool {
+    pf_host_config::config().capture_monitor.is_none()
+        && policy::prefs().get().screen_for(fp, may_choose).is_none()
+}
+
 /// Heads a live mirror streams now, each with the device (fingerprint hex) it streams to.
 /// `None` is a session that named no device.
 pub fn streamed_monitors() -> Vec<(String, Option<String>)> {
@@ -186,6 +193,20 @@ pub fn streamed_monitors() -> Vec<(String, Option<String>)> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     Vec::new()
+}
+
+/// The description of the monitor a live mirror streams to the device `fp` (hex); `None` names a
+/// session without a device.
+pub fn streamed_to(fp: Option<&str>) -> Option<String> {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        mirror::streamed_to(fp)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = fp;
+        None
+    }
 }
 
 /// Whether a session opened now on `target` streams that monitor instead of a virtual display:

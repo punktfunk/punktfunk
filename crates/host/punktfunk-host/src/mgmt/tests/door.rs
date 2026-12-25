@@ -22,7 +22,7 @@ fn seat(id: &str, owner: bool, mgmt_port: u16) -> pf_seats::Seat {
 }
 
 /// Seats that answer what they were told to and remember what was asked.
-struct FakeSeats {
+pub(super) struct FakeSeats {
     snapshot: Arc<Snapshot>,
     /// Target path → status and JSON body.
     answers: BTreeMap<String, (u16, String)>,
@@ -40,7 +40,7 @@ struct FakeSeats {
 }
 
 impl FakeSeats {
-    fn new(snapshot: Snapshot) -> Arc<Self> {
+    pub(super) fn new(snapshot: Snapshot) -> Arc<Self> {
         Arc::new(FakeSeats {
             snapshot: Arc::new(snapshot),
             answers: BTreeMap::new(),
@@ -197,7 +197,7 @@ fn relay(host: &Router, call: Forwarded) -> Answer {
 }
 
 /// A box with the owner's row running and one seat of its own, `device` playing on the kid's.
-fn box_snapshot(device: Option<&str>) -> Snapshot {
+pub(super) fn box_snapshot(device: Option<&str>) -> Snapshot {
     let mut occupants = BTreeMap::new();
     let mut statuses = BTreeMap::new();
     if let Some(fp) = device {

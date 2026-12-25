@@ -96,7 +96,7 @@ fn admit(invites: &Invites, proven: &[u8; 32], record: &[u8; 32], authorized: bo
 }
 
 /// Lets the device `fingerprint` in through `invite`, and returns its rejoin token.
-fn let_in(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) -> [u8; 16] {
+pub(crate) fn let_in(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) -> [u8; 16] {
     ask(invites, invite, fingerprint);
     assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
     assert!(admit(invites, &fingerprint, &fingerprint, false));

@@ -70,27 +70,39 @@ impl MirrorDisplay {
     }
 }
 
-/// Heads live mirrors stream: `(claim, connector, device)`.
-static STREAMED: std::sync::Mutex<Vec<(u64, String, Option<String>)>> =
-    std::sync::Mutex::new(Vec::new());
+/// A head a live mirror streams, and the device it streams to.
+struct Streamed {
+    claim: u64,
+    connector: String,
+    description: String,
+    device: Option<String>,
+}
+
+/// Heads live mirrors stream, oldest first.
+static STREAMED: std::sync::Mutex<Vec<Streamed>> = std::sync::Mutex::new(Vec::new());
 
 /// A head in [`STREAMED`] for as long as the output's keepalive holds this.
 struct Streaming(u64);
 
 impl Streaming {
-    fn claim(connector: &str, device: Option<String>) -> Streaming {
+    fn claim(head: &monitors::PhysicalMonitor, device: Option<String>) -> Streaming {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let claim = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut live = STREAMED.lock().unwrap_or_else(|e| e.into_inner());
-        live.push((id, connector.to_string(), device));
-        Streaming(id)
+        live.push(Streamed {
+            claim,
+            connector: head.connector.clone(),
+            description: head.description.clone(),
+            device,
+        });
+        Streaming(claim)
     }
 }
 
 impl Drop for Streaming {
     fn drop(&mut self) {
         let mut live = STREAMED.lock().unwrap_or_else(|e| e.into_inner());
-        live.retain(|(id, ..)| *id != self.0);
+        live.retain(|s| s.claim != self.0);
     }
 }
 
@@ -98,8 +110,16 @@ impl Drop for Streaming {
 pub(crate) fn streamed() -> Vec<(String, Option<String>)> {
     let live = STREAMED.lock().unwrap_or_else(|e| e.into_inner());
     live.iter()
-        .map(|(_, c, d)| (c.clone(), d.clone()))
+        .map(|s| (s.connector.clone(), s.device.clone()))
         .collect()
+}
+
+/// The description of the head `device` streams. The newest mirror answers while the device's
+/// earlier one still ends.
+pub(crate) fn streamed_to(device: Option<&str>) -> Option<String> {
+    let live = STREAMED.lock().unwrap_or_else(|e| e.into_inner());
+    let own = live.iter().rev().find(|s| s.device.as_deref() == device);
+    own.map(|s| s.description.clone())
 }
 
 /// The kind of a display that shows one of `compositor`'s own outputs.
@@ -170,7 +190,7 @@ impl MirrorDisplay {
             "mirroring an existing monitor (no virtual display created)"
         );
         let dims = (target.width, target.height, refresh_hz(target.refresh_mhz));
-        let claim = Streaming::claim(&target.connector, self.device.clone());
+        let claim = Streaming::claim(target, self.device.clone());
         let mut out = VirtualOutput::owned(0, Some(dims), Box::new(claim));
         out.refresh_mhz = Some(target.refresh_mhz);
         out.win_capture = Some(pf_frame::dxgi::WinCaptureTarget {
@@ -204,7 +224,7 @@ impl MirrorDisplay {
             "mirroring an existing display (no virtual display created)"
         );
         let dims = (target.width, target.height, refresh_hz(target.refresh_mhz));
-        let claim = Streaming::claim(&target.connector, self.device.clone());
+        let claim = Streaming::claim(target, self.device.clone());
         let mut out = VirtualOutput::owned(0, Some(dims), Box::new(claim));
         out.refresh_mhz = Some(target.refresh_mhz).filter(|&mhz| mhz > 0);
         out.cg_display = Some(display_id);
@@ -242,7 +262,7 @@ impl MirrorDisplay {
         );
 
         // Dropping the keepalive stops the cast and frees the head; we created nothing to restore.
-        let claim = Streaming::claim(&target.connector, self.device.clone());
+        let claim = Streaming::claim(target, self.device.clone());
         let cast = std::mem::replace(&mut out.keepalive, Box::new(()));
         out.keepalive = Box::new((cast, claim));
         Ok(out)
@@ -493,6 +513,29 @@ mod tests {
     fn a_mirrored_head_is_never_registry_poolable() {
         let vd = MirrorDisplay::new(Compositor::Kwin, "DP-2".into()).unwrap();
         assert_eq!(vd.ownership(), DisplayOwnership::External);
+    }
+
+    /// Two devices on one head are both listed, and each reads its own head's description.
+    #[test]
+    fn two_devices_stream_one_head() {
+        let (a, b) = (
+            Some("a-one-head".to_string()),
+            Some("b-one-head".to_string()),
+        );
+        let first = Streaming::claim(&head("DP-77"), a.clone());
+        let second = Streaming::claim(&head("DP-77"), b.clone());
+        let on = || {
+            let mut on = streamed();
+            on.retain(|(connector, _)| connector == "DP-77");
+            on
+        };
+        let row = |device: &Option<String>| ("DP-77".to_string(), device.clone());
+        assert_eq!(on(), [row(&a), row(&b)]);
+        assert_eq!(streamed_to(b.as_deref()).as_deref(), Some("ACME 27"));
+        drop(first);
+        assert_eq!((on(), streamed_to(a.as_deref())), (vec![row(&b)], None));
+        drop(second);
+        assert!(on().is_empty());
     }
 
     /// Enabled but modeless would negotiate a 0x0 stream.

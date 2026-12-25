@@ -577,6 +577,15 @@ pub fn join_target(own: &Arc<AtomicBool>) -> Option<((u32, u32, u32), LiveDispla
         .find_map(|s| Some((s.mode, s.display.clone()?)))
 }
 
+/// The identity of the session a new device joins under `join`, as [`decide`] picks it: the oldest
+/// that streams. `Some(None)` is a session without a certificate.
+pub fn streaming() -> Option<Option<[u8; 32]>> {
+    let live = table().lock().unwrap();
+    live.iter()
+        .find(|s| s.display.is_some())
+        .map(|s| s.identity)
+}
+
 /// The mode the display of the session holding `stop` now runs, for the next joiner: it is
 /// admitted at this mode, and the Linux pool joins only a display at it.
 pub fn publish_mode(stop: &Arc<AtomicBool>, mode: (u32, u32, u32)) {

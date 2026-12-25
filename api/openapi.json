@@ -1632,7 +1632,7 @@
           "display"
         ],
         "summary": "Live virtual displays",
-        "description": "Active (streaming), lingering (countdown to teardown), or pinned.\nSee `design/display-management.md`.",
+        "description": "Active (streaming), lingering (countdown to teardown), or pinned. `shared_screen` is what a\ndevice invited to share the screen gets if it connects now.\nSee `design/display-management.md`.",
         "operationId": "getDisplayState",
         "responses": {
           "200": {
@@ -14943,7 +14943,8 @@
       "DisplayStateResponse": {
         "type": "object",
         "required": [
-          "displays"
+          "displays",
+          "shared_screen"
         ],
         "properties": {
           "displays": {
@@ -14951,6 +14952,9 @@
             "items": {
               "$ref": "#/components/schemas/ApiDisplayInfo"
             }
+          },
+          "shared_screen": {
+            "$ref": "#/components/schemas/SharedScreen"
           }
         }
       },
@@ -17698,7 +17702,8 @@
           "name",
           "fingerprint",
           "code",
-          "admitted_unix"
+          "admitted_unix",
+          "connected"
         ],
         "properties": {
           "admitted_unix": {
@@ -17709,6 +17714,10 @@
           "code": {
             "type": "string",
             "description": "The code of the certificate the device proved."
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "It is in a session now, on this host or on a seat of its box."
           },
           "fingerprint": {
             "type": "string",
@@ -21976,6 +21985,13 @@
             "description": "`WxH@Hz`.",
             "example": "3840x2160@120"
           },
+          "monitor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The monitor it streams, by its description: its own pick or one it joined. `null` for a\nvirtual display."
+          },
           "muted": {
             "type": "boolean",
             "description": "Audio is held back for this session alone (`PUT /session/{id}/audio`)."
@@ -22437,6 +22453,34 @@
           "info",
           "warning",
           "critical"
+        ]
+      },
+      "SharedScreen": {
+        "type": "object",
+        "description": "What a device invited to share the host's screen gets if it connects now.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SharedScreenKind"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`stream`: the name of the device whose stream it joins, `null` if nameless. `monitor`:\nthe monitor's description. `new`: `null`.",
+            "example": "Dell U2723QE"
+          }
+        }
+      },
+      "SharedScreenKind": {
+        "type": "string",
+        "enum": [
+          "stream",
+          "monitor",
+          "new"
         ]
       },
       "SignedInDevice": {

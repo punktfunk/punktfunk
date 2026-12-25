@@ -515,6 +515,9 @@ pub(crate) struct SessionRow {
     /// Sharing another session's display rather than owning one. Which session it joined
     /// is not reported yet — the two registries do not share ids (issue #1095).
     join: bool,
+    /// The monitor it streams, by its description: its own pick or one it joined. `null` for a
+    /// virtual display.
+    monitor: Option<String>,
     /// Audio is held back for this session alone (`PUT /session/{id}/audio`).
     muted: bool,
     /// `full` | `controller` | `view` | `custom`, live — not the pairing's stored level.
@@ -1002,6 +1005,7 @@ pub(crate) async fn get_status(
                 mode: crate::events::mode_str(s.width, s.height, s.fps),
                 hdr: s.hdr,
                 join: s.join,
+                monitor: s.monitor.clone(),
                 muted: s.muted,
                 // Per-session access is a native lane: the compat plane checks its grants per
                 // nvhttp request and has no channel to tell a client they changed.

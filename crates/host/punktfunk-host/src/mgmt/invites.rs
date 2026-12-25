@@ -94,6 +94,8 @@ pub(crate) struct InviteDevice {
     code: String,
     /// When it was let in, in host unix seconds.
     admitted_unix: i64,
+    /// It is in a session now, on this host or on a seat of its box.
+    connected: bool,
 }
 
 /// How long the invite is open and what it gives. An empty body gives a controller only, for as
@@ -151,7 +153,19 @@ pub(crate) struct InvitePath {
     addr: String,
 }
 
-fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
+/// The client label of every live session: this host's, and on a door the seats'.
+async fn live_clients(st: &MgmtState) -> Vec<String> {
+    let own = crate::session_status::snapshot().into_iter();
+    let seats = st.seats_snapshot().await;
+    let rows = (seats.statuses.values()).filter_map(|status| status["sessions"].as_array());
+    let theirs = rows
+        .flatten()
+        .filter_map(|row| row["client"].as_str().map(str::to_string));
+    own.map(|s| s.client).chain(theirs).collect()
+}
+
+/// `invite` as the routes list it, with the `live` sessions' clients ([`live_clients`]).
+fn info(invites: &Invites, invite: &Invite, live: &[String]) -> InviteInfo {
     let (link, web_link) = invites.links(invite);
     let devices = invites.devices(&invite.id).into_iter();
     let knock = |k: &Knocker| InviteKnock {
@@ -166,6 +180,8 @@ fn info(invites: &Invites, invite: &Invite) -> InviteInfo {
         first_unix: k.first_unix,
     };
     let device = |(record, code, admitted_unix): (PairedClient, String, i64)| InviteDevice {
+        connected: (live.iter())
+            .any(|client| crate::session_status::is_client(client, &record.fingerprint)),
         name: record.name,
         fingerprint: record.fingerprint,
         code,
@@ -215,11 +231,16 @@ pub(crate) async fn list_invites(State(st): State<Arc<MgmtState>>) -> Response {
     let Some(invites) = st.app.invites.get() else {
         return no_store();
     };
+    let live = live_clients(&st).await;
     Json(InviteList {
         server: invites.server(),
         punktfunk_server: PUNKTFUNK_SERVER.into(),
         unavailable: invites.unavailable().map(|code| ApiError::coded(code.0)),
-        invites: invites.list().iter().map(|i| info(invites, i)).collect(),
+        invites: invites
+            .list()
+            .iter()
+            .map(|i| info(invites, i, &live))
+            .collect(),
     })
     .into_response()
 }
@@ -284,7 +305,7 @@ pub(crate) async fn create_invite(
     match invites.create(expires_unix, grant) {
         Ok(invite) => {
             tracing::info!(id = %invite.id, lifetime, "management API: friend invite made");
-            (StatusCode::CREATED, Json(info(invites, &invite))).into_response()
+            (StatusCode::CREATED, Json(info(invites, &invite, &[]))).into_response()
         }
         Err(e) => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, "invites_not_saved", &e),
     }

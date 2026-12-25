@@ -453,6 +453,8 @@ pub struct SessionSnapshot {
     pub hdr: bool,
     /// Sharing another session's display rather than owning one.
     pub join: bool,
+    /// The description of the host monitor it streams. `None` = a virtual display.
+    pub monitor: Option<String>,
     pub muted: bool,
     /// Live `GRANT_*` mask, after any per-session re-point.
     pub grants: u32,
@@ -833,6 +835,7 @@ pub fn snapshot() -> Vec<SessionSnapshot> {
                 client: s.client.clone(),
                 hdr: s.hdr,
                 join: s.join,
+                monitor: crate::vdisplay::streamed_to(s.controls.fingerprint.as_deref()),
                 muted: s.controls.muted.load(Ordering::SeqCst),
                 grants: s.controls.grants.load(Ordering::Relaxed),
                 uptime_s: s.started.elapsed().as_secs(),
