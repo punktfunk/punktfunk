@@ -16,6 +16,7 @@ use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::Arc;
 
+use pf_driver_proto::cursor::{CURSOR_SHAPE_MAX, clip_rect};
 use pf_driver_proto::encode::{EncodeInput, Framing};
 use pf_encode_win::convert::{
     BgraToYuvPlanes, CursorBlendPass, HdrP010Converter, HdrRgb10Converter, ReframePass,
@@ -279,13 +280,13 @@ pub struct Targets {
     /// convert in [`Self::frame`], because the scratch keeps the pixels — which is what lets a
     /// cursor-only re-encode restore and re-blend without a compose.
     scratch_holds_frame: Vec<bool>,
-    /// The cursor quad, built on first use; `None` after a build failure, logged once.
-    blend: Option<CursorBlendPass>,
+    /// The cursor quad and the patch: what the last blend covered, before it drew,
+    /// `CURSOR_SHAPE_MAX` square, source format, copies only. One option, so no pointer is drawn
+    /// that could not be lifted off again. `None` when either did not build: no pointer at all.
+    pointer: Option<(CursorBlendPass, Tex)>,
+    /// A cursor draw did not work, and the log has said so.
     blend_failed: bool,
-    /// What the last cursor blend covered, before it drew: `CURSOR_SHAPE_MAX` square, source
-    /// format, copies only. Made on first blend.
-    patch: Option<Tex>,
-    /// Which slot [`Self::patch`] belongs to and the clipped rectangle it holds. One patch, one
+    /// Which slot the patch belongs to and the clipped rectangle it holds. One patch, one
     /// owner: a blend on another slot replaces it, and only the newest blended slot is ever
     /// restored — it is the pool's stash.
     under: Option<(usize, (u32, u32, u32, u32))>,
@@ -296,7 +297,8 @@ pub struct Targets {
 impl Targets {
     /// `full_range` is the range the session advertised, which the YUV converters write, HDR
     /// included. The PyroWave converters write full range, the only range the host advertises
-    /// for them.
+    /// for them. Everything a frame needs is built here, the pointer included; only a deferred
+    /// pass's scratch waits for its first use.
     pub fn new(
         kind: InputKind,
         dev: &d3d::ID3D11Device,
@@ -408,6 +410,19 @@ impl Targets {
                 }
             }
         };
+        let pointer = CursorBlendPass::new(dev)
+            .map_err(|e| tracing::warn!("encode: cursor blend pass did not build: {e:#}"))
+            .ok()
+            .zip(
+                make_tex(
+                    dev,
+                    (CURSOR_SHAPE_MAX, CURSOR_SHAPE_MAX),
+                    source_format(kind),
+                    0,
+                    0,
+                )
+                .ok(),
+            );
         Ok(Self {
             kind,
             dev: dev.clone(),
@@ -419,9 +434,8 @@ impl Targets {
             rgb: (0..slots).map(|_| None).collect(),
             deferred: vec![false; slots],
             scratch_holds_frame: vec![false; slots],
-            blend: None,
+            pointer,
             blend_failed: false,
-            patch: None,
             under: None,
             scale: None,
         })
@@ -505,7 +519,7 @@ impl Targets {
             && owner == i
         {
             let dst = self.blend_target(i).ok_or((-2, "scratch"))?;
-            let patch = self.patch.as_ref().ok_or((-2, "patch"))?;
+            let (_, patch) = self.pointer.as_ref().ok_or((-2, "patch"))?;
             let region = d3d::D3D11_BOX {
                 left: 0,
                 top: 0,
@@ -576,10 +590,9 @@ impl Targets {
 
     /// Keep what the cursor quad is about to cover, so a later pointer move can put the picture
     /// back without a full-frame copy. At most `CURSOR_SHAPE_MAX` square, clipped to the target
-    /// ([`pf_driver_proto::cursor::clip_rect`]) — a pointer half off an edge saves only the half
-    /// the blend will actually write. Failure leaves nothing recorded, so no wrong restore.
+    /// ([`clip_rect`]) — a pointer half off an edge saves only the half the blend will actually
+    /// write, and one wholly outside writes nothing and saves nothing.
     fn save_under(&mut self, i: usize, dst: &Tex, cursor: &CursorImage) {
-        use pf_driver_proto::cursor::{CURSOR_SHAPE_MAX, clip_rect};
         self.under = None;
         // The shape came through `shape_rgba`, which clamps to the declared max; the patch is
         // built for exactly that, so this is what keeps the copy inside it.
@@ -588,20 +601,10 @@ impl Targets {
             cursor.h.min(CURSOR_SHAPE_MAX),
         );
         let (sw, sh) = self.source_size();
-        let Some(rect) = clip_rect(cursor.x, cursor.y, w, h, sw, sh) else {
+        let Some((_, patch)) = &self.pointer else {
             return;
         };
-        if self.patch.is_none() {
-            self.patch = make_tex(
-                &self.dev,
-                (CURSOR_SHAPE_MAX, CURSOR_SHAPE_MAX),
-                source_format(self.kind),
-                0,
-                0,
-            )
-            .ok();
-        }
-        let Some(patch) = self.patch.as_ref() else {
+        let Some(rect) = clip_rect(cursor.x, cursor.y, w, h, sw, sh) else {
             return;
         };
         let (x, y, w, h) = rect;
@@ -695,21 +698,11 @@ impl Targets {
         let Some(dst) = self.blend_target(i) else {
             return;
         };
-        if self.blend.is_none() && !self.blend_failed {
-            match CursorBlendPass::new(&self.dev) {
-                Ok(p) => self.blend = Some(p),
-                Err(e) => {
-                    self.blend_failed = true;
-                    tracing::warn!("encode: cursor blend pass did not build: {e:#}");
-                }
-            }
-        }
-        if self.blend.is_none() {
-            return;
-        }
         // Before the draw: what the quad covers is only recoverable now.
         self.save_under(i, &dst, cursor);
-        let pass = self.blend.as_mut().expect("checked just above");
+        let Some((pass, _)) = &mut self.pointer else {
+            return;
+        };
         let overlay = CursorOverlay {
             x: cursor.x,
             y: cursor.y,
@@ -820,8 +813,7 @@ impl Drop for Targets {
     fn drop(&mut self) {
         self.planes = Planes::Composed(Vec::new());
         self.rgb.clear();
-        self.patch = None;
-        self.blend = None;
+        self.pointer = None;
         self.scale = None;
         // SAFETY: a single call on the device's multithread-protected context.
         unsafe { self.ctx.Flush() };
@@ -1042,6 +1034,29 @@ mod tests {
         t.blend(0, &pointer(200, 200), 0.0);
         t.restore_under(0).expect("restore");
         assert_eq!(read_back(&t, &ctx, w, h), clean);
+    }
+
+    /// The quad and the patch are built with the slots. A device that made neither sends the
+    /// frame without a pointer, and the slot stays clean for the next pointer move.
+    #[test]
+    fn a_pointer_that_cannot_be_lifted_off_is_not_drawn() {
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let (w, h) = (64u32, 64u32);
+        let mut t = Targets::new(InputKind::Bgra, &dev, &ctx, (w, h), 1, true).expect("targets");
+        assert!(
+            t.pointer.is_some(),
+            "the first pointer would build its pass"
+        );
+        t.pass(&source(&dev, w, h), 0, true).expect("pass");
+        let clean = read_back(&t, &ctx, w, h);
+
+        t.pointer = None;
+        t.frame(0, 0, Some((pointer(8, 8), 0.0))).expect("frame");
+        assert_eq!(read_back(&t, &ctx, w, h), clean);
+        t.restore_under(0).expect("nothing to lift off");
     }
 
     /// Another thread's call on the context waits for the whole pass, not for one draw.
