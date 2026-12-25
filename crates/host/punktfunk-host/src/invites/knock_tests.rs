@@ -421,6 +421,79 @@ fn a_friend_who_comes_back_keeps_the_display_settings_the_operator_changed() {
     assert_eq!(shown(&invites), kept);
 }
 
+/// Takes `joins_desk` out of the friend's row, and gives the row `max_mode`.
+fn without_joins_desk(invites: &Invites, max_mode: Option<&str>) -> ClientOverlay {
+    let mut row = ClientOverlay::default();
+    let taken = invites.displays.update(|p| {
+        let stored = p.clients.get_mut(&hex::encode(FRIEND)).unwrap();
+        stored.joins_desk = None;
+        stored.max_mode = max_mode.map(String::from);
+        row = stored.clone();
+        true
+    });
+    assert!(taken.unwrap());
+    row
+}
+
+fn friends_row(invites: &Invites) -> ClientOverlay {
+    invites.displays.get().clients[&hex::encode(FRIEND)].clone()
+}
+
+#[test]
+fn an_approval_completes_an_invites_row_alone() {
+    for (max_mode, completed) in [(None, true), (Some("1920x1080@60"), false)] {
+        let (invites, np, invite) = host(Grant::DEFAULT);
+        let_in(&invites, &invite, FRIEND);
+        let whole = friends_row(&invites);
+        let row = without_joins_desk(&invites, max_mode);
+        end(&invites, &np, &invite);
+        let next = invites.create(in_an_hour(), Grant::DEFAULT).unwrap();
+        let_in(&invites, &next, FRIEND);
+        let expected = if completed { whole } else { row };
+        assert_eq!(friends_row(&invites), expected);
+    }
+}
+
+/// The access of a friend outlives the invite where the operator set a time of its own.
+#[test]
+fn a_start_completes_the_rows_of_the_devices_that_share_the_screen() {
+    let a_week = Grant {
+        secs: Some(7 * 86_400),
+        with_invite: false,
+        ..Grant::DEFAULT
+    };
+    let own_screen = Grant {
+        shares_screen: false,
+        ..Grant::DEFAULT
+    };
+    for (grant, invite_ends, max_mode, completed) in [
+        (Grant::DEFAULT, false, None, true),
+        (a_week, true, None, true),
+        (Grant::DEFAULT, false, Some("1920x1080@60"), false),
+        (own_screen, false, None, false),
+    ] {
+        let (invites, np, invite) = host(Grant::DEFAULT);
+        let_in(&invites, &invite, FRIEND);
+        let whole = friends_row(&invites);
+        end(&invites, &np, &invite);
+        let next = invites.create(in_an_hour(), grant).unwrap();
+        let_in(&invites, &next, FRIEND);
+        let row = without_joins_desk(&invites, max_mode);
+        if invite_ends {
+            end(&invites, &np, &next);
+            invites.keep(&invites.state());
+        }
+        for _ in 0..2 {
+            let host = LinkHost { pq: "", name: "PC" };
+            let path = invites.path.clone();
+            let started = Invites::open(path, chosen, || None, host, np.clone(), invites.displays);
+            assert_eq!(started.list().is_empty(), invite_ends);
+            let expected = if completed { &whole } else { &row };
+            assert_eq!(&friends_row(&started), expected);
+        }
+    }
+}
+
 /// The invite's end refuses new devices. The friend who plays stays, hears of no end, and comes
 /// back until the reconnect window is over.
 #[tokio::test]
