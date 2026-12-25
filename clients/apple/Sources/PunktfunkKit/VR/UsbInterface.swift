@@ -13,8 +13,8 @@ import IOKit.usb.IOUSBLib
 /// Each call into the library is made on `queue`, and each completion arrives there, straight from
 /// the library's Mach port. `send` alone is called from other threads, and waits there.
 ///
-/// `close` gives the interface back and ends the reads under way, which complete as aborted. The
-/// library's object is let go after the last of them.
+/// `close` gives the interface back and ends the reads under way, which complete as aborted, and
+/// each `send` that waits. The library's object is let go after the last completion.
 final class UsbInterface {
     typealias Library = UnsafeMutablePointer<UnsafeMutablePointer<IOUSBInterfaceInterface942>?>
 
@@ -24,6 +24,9 @@ final class UsbInterface {
     /// The library's index for the endpoint; 0 is the device's control pipe.
     private var pipe: UInt8 = 0
     private var claimed = false
+    /// How to answer each `send` that waits. Whoever takes an entry out answers it, so there is one
+    /// answer: the library's or that of `close`. A completion that comes later finds no entry.
+    private var waiting: [DispatchSemaphore: (IOReturn, Int) -> Void] = [:]
 
     /// The library's object for an interface's service. Nil when the system refuses the kernel client,
     /// as the sandbox does without `device.usb`.
@@ -100,8 +103,10 @@ final class UsbInterface {
     }
 
     /// On `queue`: sends one control request on the device's control pipe. `data` is its data stage.
+    /// Throws after `close`, so that nothing goes out through an interface that was given back.
     func control(_ setup: IOUSBDeviceRequest, _ data: NSMutableData,
                  _ done: @escaping (IOReturn, Int) -> Void) throws {
+        guard claimed else { throw Self.error(kIOReturnNotOpen) }
         let request = Request(self, data, done), limitMs = UInt32(Psvr2Device.sendS * 1000)
         request.setup.initialize(to: IOUSBDevRequestTO(
             bmRequestType: setup.bmRequestType, bRequest: setup.bRequest, wValue: setup.wValue,
@@ -113,12 +118,14 @@ final class UsbInterface {
     }
 
     /// Off `queue`: the same, and waits up to `Psvr2Device.sendS` for the bytes moved. The queue goes
-    /// on reading, and may close the interface meanwhile.
+    /// on reading, and a `close` there ends the wait as aborted.
     func send(_ setup: IOUSBDeviceRequest, _ data: NSMutableData) throws -> Int {
         let answered = DispatchSemaphore(value: 0)
+        // Written once, on `queue`, before the signal. Read here only after it.
         var answer = (status: kIOReturnTimeout, count: 0)
         try queue.sync {
-            try control(setup, data) {
+            try control(setup, data) { [self] in waiting.removeValue(forKey: answered)?($0, $1) }
+            waiting[answered] = {
                 answer = ($0, $1)
                 answered.signal()
             }
@@ -131,12 +138,16 @@ final class UsbInterface {
     }
 
     /// On `queue`: gives the interface back, the first time only. The abort comes first: the library's
-    /// header promises the reads' completions for it, and says nothing of them for a close.
+    /// header promises the reads' completions for it, and says nothing of them for a close. It
+    /// promises none for the control pipe, so each `send` that waits gets its answer here.
     func close() {
         guard claimed else { return }
         claimed = false
         if pipe != 0 { _ = calls.pointee.AbortPipe(library, pipe) }
         _ = calls.pointee.USBInterfaceClose(library)
+        let cut = waiting.values
+        waiting = [:]
+        cut.forEach { $0(kIOReturnAborted, 0) }
     }
 
     private func submit(_ request: Request, _ call: (UnsafeMutableRawPointer) -> IOReturn) throws {

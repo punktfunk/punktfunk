@@ -6,7 +6,6 @@
 import Foundation
 import IOKit
 import IOKit.hid
-import IOUSBHost
 import os
 
 typealias Sink = @convention(c) (UInt8, UnsafePointer<UInt8>?, Int, UInt64) -> Void

@@ -274,7 +274,8 @@ jobs:
         working-directory: clients/apple
         run: swift build
 
-      # The PS VR2 recorder compiles `Psvr2Device`, `SenseDevice` and `SenseHid` outside the package.
+      # The PS VR2 recorder compiles `Psvr2Device`, `UsbInterface`, `SenseDevice`, `SenseHands` and
+      # `SenseHid` outside the package.
       - name: Build the PS VR2 recorder (the app's VR Swift through its bridge)
         run: cargo build --locked -p psvr2-recorder
 

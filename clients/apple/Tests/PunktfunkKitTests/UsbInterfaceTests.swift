@@ -57,6 +57,14 @@ final class UsbInterfaceTests: XCTestCase {
         }
     }
 
+    func testAnInterfaceWithoutAPortIsGivenBack() {
+        let library = FakeUsbLibrary(endpoints: [0x88])
+        library.answers["port"] = kIOReturnNoResources
+        XCTAssertThrowsError(try claim(library)) { XCTAssertEqual(Psvr2Error.status($0), kIOReturnNoResources) }
+        queue.sync {}
+        XCTAssertEqual(library.calls, ["open", "alternate 1", "port", "abort 1", "close", "release"])
+    }
+
     /// The bytes land in the caller's buffer. Each report ends in a short packet, which is no error.
     func testAReadGivesItsStatusAndBytes() throws {
         let library = FakeUsbLibrary(endpoints: [0x88])
@@ -94,16 +102,12 @@ final class UsbInterfaceTests: XCTestCase {
         }
     }
 
-    /// The queue reads on, and may close the interface, while a request waits. Its late answer finds
-    /// the buffer alive.
-    func testARequestWithoutAnAnswerEndsAfterASecondAndHoldsUpNothing() throws {
+    /// The headset may never answer. A late answer finds the buffer alive, also after the close.
+    func testARequestNobodyAnswersEndsAfterASecond() throws {
         let library = FakeUsbLibrary(endpoints: [0x88])
         var interface: UsbInterface? = try claim(library)
         let (setup, _) = try Psvr2Request.gazeOff.transfer()
-        let began = Date()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { [queue, weak interface] in
-            queue.sync { interface?.close() }
-        }
+        let began = Psvr2Device.now()
         weak var data: NSMutableData?
         try autoreleasepool {
             let sent = NSMutableData(length: 8)!
@@ -112,14 +116,50 @@ final class UsbInterfaceTests: XCTestCase {
                 XCTAssertEqual(Psvr2Error.status($0), kIOReturnTimeout)
             }
         }
-        XCTAssertEqual(Date().timeIntervalSince(began), Psvr2Device.sendS, accuracy: 0.5)
-        XCTAssertEqual(library.calls.suffix(2), ["abort 1", "close"])
+        XCTAssertGreaterThan(Double(Psvr2Device.now() - began) / 1e9, Psvr2Device.sendS - 0.05)
+        queue.sync { interface!.close() }
         interface = nil
+        queue.sync {}
+        XCTAssertEqual(library.calls.last, "close")
         XCTAssertNotNil(data, "the library may still write to it")
         library.finish(queue)
         queue.sync {}
         XCTAssertNil(data)
         XCTAssertEqual(library.calls.last, "release")
+    }
+
+    /// The cameras' "off" has one second for two tries (`SenseCameras`), so a session that ends must
+    /// not hold the first one. The library's own answer comes after that of the close and counts for
+    /// nothing.
+    func testACloseEndsTheRequestThatWaits() throws {
+        let library = FakeUsbLibrary(endpoints: [0x88])
+        let interface = try claim(library), data = NSMutableData(length: 8)!
+        let (setup, _) = try Psvr2Request.gazeOff.transfer()
+        library.onControl = { [queue] in
+            queue.async {
+                interface.close()
+                library.complete(kIOReturnSuccess, 8)
+            }
+        }
+        XCTAssertThrowsError(try interface.send(setup, data)) {
+            XCTAssertEqual(Psvr2Error.status($0), kIOReturnAborted)
+        }
+        queue.sync {}
+        library.onControl = nil
+        XCTAssertEqual(library.calls.suffix(3), ["control 0", "abort 1", "close"])
+    }
+
+    /// A close can come between the check of the session and the request. The headset must not get a
+    /// request of a session that ended, nor one from a process that gave the interface back.
+    func testARequestAfterTheCloseDoesNotGoOut() throws {
+        let library = FakeUsbLibrary(endpoints: [0x88])
+        let interface = try claim(library)
+        queue.sync { interface.close() }
+        let (setup, _) = try Psvr2Request.gazeOn.transfer()
+        XCTAssertThrowsError(try interface.send(setup, NSMutableData(length: 8)!)) {
+            XCTAssertEqual(Psvr2Error.status($0), kIOReturnNotOpen)
+        }
+        XCTAssertEqual(library.calls.last, "close")
     }
 
     /// The abort makes the reads complete, so it comes before the close. The library's object goes after
@@ -231,6 +271,8 @@ private final class FakeUsbLibrary {
     var answers: [String: IOReturn] = [:]
     /// Completes each control request at once, on the queue given. Without this one stays under way.
     var answersControl: (IOReturn, Int, DispatchQueue)?
+    /// Runs inside each control request's call.
+    var onControl: (() -> Void)?
     private(set) var controls: [IOUSBDevRequestTO] = []
     private(set) var underWay: [(done: IOAsyncCallback1, held: UnsafeMutableRawPointer?, buffer: UnsafeMutableRawPointer?, size: Int)] = []
     private(set) var releasedInACompletion = false
@@ -276,6 +318,7 @@ private final class FakeUsbLibrary {
             me.controls.append(request!.pointee)
             me.underWay.append((done!, held, request!.pointee.pData, Int(request!.pointee.wLength)))
             if let (status, count, queue) = me.answersControl { queue.async { me.complete(status, count) } }
+            me.onControl?()
             return status
         }
         table.pointee.Release = {
@@ -308,7 +351,8 @@ private final class FakeUsbLibrary {
         queue.sync { complete(status, count) }
     }
 
-    private func complete(_ status: IOReturn, _ count: Int) {
+    /// The same, on the queue.
+    func complete(_ status: IOReturn, _ count: Int) {
         let request = underWay.removeFirst()
         inACompletion = true
         request.done(request.held, status, UnsafeMutableRawPointer(bitPattern: count))

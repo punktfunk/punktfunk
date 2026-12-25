@@ -157,7 +157,7 @@ final class Psvr2Device {
     }
 
     /// Sends one control request and returns the reply's payload (empty for a SET). Blocks up to
-    /// a second. After `.gazeOn` the session sends it again whenever the gaze stream has been
+    /// a second; the end of the session cuts it off. After `.gazeOn` the session sends it again whenever the gaze stream has been
     /// silent for 500 ms, since a display change stops the stream. The gaze reads start before
     /// `.gazeOn` goes out; before `.gazeOff` they end, and so does its repeat.
     @discardableResult
@@ -299,7 +299,7 @@ final class Psvr2Device {
 
     /// One open of the headset. Everything here runs on the device's queue, but for `control`.
     final class Session {
-        /// Sends one control request and gives the bytes moved. Blocks up to `sendS`.
+        /// Sends one control request and gives the bytes moved. Blocks up to `sendS`, or to the end.
         typealias Control = (IOUSBDeviceRequest, NSMutableData) throws -> Int
         let queue: DispatchQueue
         /// `interfaces`, `reads` and `buffers` are in this order.
