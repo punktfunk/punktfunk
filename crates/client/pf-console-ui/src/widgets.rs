@@ -25,4 +25,4 @@ pub use pill::*;
 pub use switch::*;
 pub use tabs::*;
 
-pub use crate::view::kit::KeyMsg;
+pub use crate::view::kit::{KeyMsg, Keyed as Keyboard};

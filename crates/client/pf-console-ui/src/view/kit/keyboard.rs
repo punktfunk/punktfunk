@@ -13,7 +13,7 @@ use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{corner, Fonts, Frame};
 use crate::view::prelude::*;
-use crate::widgets::{across, dot_gutter, draw_key, key_rows, plate, strike};
+use crate::widgets::{across, dot_gutter, draw_key, key_rows, plate};
 use crate::widgets::{Key, Layer, RowSpec};
 use crate::widgets::{FIT_FLOOR, KEY_GAP, KEY_H, PAD_W, ROW_MAX_W, TRAY_PAD, TRAY_SIDE, TRAY_W};
 use pf_client_core::menu_nav::MenuDir;
@@ -32,6 +32,37 @@ pub enum KeyMsg {
     Done,
 }
 
+/// Whether Shift is armed, and which keys show.
+#[derive(Clone, Copy, Default)]
+pub struct Keyed {
+    shift: bool,
+    layer: Layer,
+}
+
+impl Keyed {
+    /// What pressing `key` asks for. Shift arms one capital, and any typed key spends it. The layer key
+    /// swaps the rows.
+    fn strike(&mut self, key: Key) -> KeyMsg {
+        let armed = std::mem::take(&mut self.shift);
+        match key {
+            Key::Char(c) if armed => return KeyMsg::Type(c.to_ascii_uppercase()),
+            Key::Char(c) => return KeyMsg::Type(c),
+            Key::Space => return KeyMsg::Type(' '),
+            Key::Backspace => return KeyMsg::Backspace,
+            Key::Done => return KeyMsg::Done,
+            Key::Shift => self.shift = !armed,
+            Key::Layer => {
+                self.layer = match self.layer {
+                    Layer::Letters => Layer::Symbols,
+                    Layer::Symbols => Layer::Letters,
+                    Layer::Pad => Layer::Pad,
+                }
+            }
+        }
+        KeyMsg::None
+    }
+}
+
 /// The keyboard and the field's row over it, last in the screen's column and under its list. It
 /// draws nothing while no field is open or the device's own keyboard types. Where no row has the
 /// caret, as over a stream, it is the keys alone.
@@ -44,8 +75,7 @@ pub(crate) fn Keyboard(
     ontyped: EventHandler<Typed>,
 ) -> Element {
     let mut last = use_signal(|| None);
-    // Whether Shift is armed, and the layer.
-    let mut keyed = use_signal(|| (false, Layer::Letters));
+    let mut keyed = use_signal(Keyed::default);
     let dots = dot_gutter(&rows, 1.0);
     let row = rows.into_iter().find(|r| r.caret);
     let row = row.map(|row| RowSpec {
@@ -55,10 +85,14 @@ pub(crate) fn Keyboard(
     let Some(typing) = typing.filter(|t| !t.system) else {
         return rsx! {};
     };
-    let (shift, layer) = match typing.pad {
-        true => (false, Layer::Pad),
+    let now = match typing.pad {
+        true => Keyed {
+            shift: false,
+            layer: Layer::Pad,
+        },
         false => keyed(),
     };
+    let Keyed { shift, layer } = now;
     let keys = key_rows(layer);
     let (width, first) = match layer {
         Layer::Pad => (PAD_W, (0, 0)),
@@ -110,10 +144,10 @@ pub(crate) fn Keyboard(
                             painter: Painted::new(Face { key, shift, layer }),
                             onfocus: move |_| last.set(Some((r, c))),
                             onactivate: move |_| {
-                                let (mut shift, mut layer) = (shift, layer);
-                                let (asks, _) = strike(key, &mut shift, &mut layer);
+                                let mut next = now;
+                                let asks = next.strike(key);
                                 if !typing.pad {
-                                    keyed.set((shift, layer));
+                                    keyed.set(next);
                                 }
                                 ontyped.call(match asks {
                                     KeyMsg::Type(c) => Typed::Key(c),
