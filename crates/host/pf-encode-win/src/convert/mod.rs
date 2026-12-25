@@ -2,8 +2,8 @@
 //! ([`HdrP010Converter`]) and → packed 10-bit ([`HdrRgb10Converter`]), BGRA →
 //! PyroWave planes ([`BgraToYuvPlanes`]), the video-engine CSC
 //! ([`VideoConverter`]), the cursor blend ([`CursorBlendPass`]), and the scale pass a
-//! framed session runs before them ([`ReframePass`]). HLSL is compiled at first use
-//! through [`compile_shader`]. [`hdr_p010_selftest_at`] and [`reframe_selftest_at`]
+//! framed session runs before them ([`ReframePass`]). HLSL is compiled at first use, once
+//! per process, through [`compile_shader`]. [`hdr_p010_selftest_at`] and [`reframe_selftest_at`]
 //! check the P010 converter and the scale pass on a real GPU.
 
 mod cursor_blend;
@@ -13,8 +13,10 @@ pub use reframe::ReframePass;
 mod selftest;
 pub use selftest::{hdr_p010_convert_bars_on_luid, hdr_p010_selftest_at, reframe_selftest_at};
 
-use anyhow::{bail, Context, Result};
-use std::ffi::c_void;
+use anyhow::{bail, ensure, Context, Result};
+use std::collections::BTreeMap;
+use std::ffi::{c_void, CStr};
+use std::sync::{Arc, Mutex, PoisonError};
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
@@ -28,19 +30,26 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM};
 
-/// Compile one HLSL entry point to bytecode.
-///
-/// # Safety
-/// `entry` and `target` must be valid NUL-terminated ASCII (`s!()` at every
-/// call site); `src` is a live `&str` for the duration of the call.
-pub unsafe fn compile_shader(src: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
+/// A shader's source and profile.
+type ShaderKey = (String, &'static CStr);
+
+/// Compiled bytecode. Every source is a constant of this module, so the map stays small, and an
+/// encoder that opens again compiles nothing while its stream waits.
+static SHADERS: Mutex<BTreeMap<ShaderKey, Arc<[u8]>>> = Mutex::new(BTreeMap::new());
+
+/// The bytecode of `src`'s `main` for `profile` (`vs_5_0`, `ps_5_0`), compiled once per process.
+fn compile_shader(src: &str, profile: &'static CStr) -> Result<Arc<[u8]>> {
+    let mut shaders = SHADERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let key = (src.to_owned(), profile);
+    if let Some(code) = shaders.get(&key) {
+        return Ok(code.clone());
+    }
     // SAFETY: `D3DCompile` reads `src.as_ptr()` for exactly `src.len()` bytes (a live `&str` that
-    // outlives the synchronous call) plus the two caller-supplied NUL-terminated `PCSTR`s (per the
-    // contract above); `&mut blob` / `Some(&mut errs)` are live out-params. Both
-    // `slice::from_raw_parts` calls pair a blob's OWN `GetBufferPointer` with its OWN
-    // `GetBufferSize` while that blob is still alive, and the slice is copied
-    // (`to_string` / `to_vec`) before it goes out of scope.
-    unsafe {
+    // outlives the synchronous call) plus two NUL-terminated strings, a literal and a `CStr`;
+    // `&mut blob` / `Some(&mut errs)` are live out-params. Both `slice::from_raw_parts` calls pair
+    // a blob's OWN `GetBufferPointer` with its OWN `GetBufferSize` while that blob is still alive,
+    // and the slice is copied (`to_string` / `into`) before it goes out of scope.
+    let code: Arc<[u8]> = unsafe {
         let mut blob: Option<ID3DBlob> = None;
         let mut errs: Option<ID3DBlob> = None;
         let r = D3DCompile(
@@ -49,8 +58,8 @@ pub unsafe fn compile_shader(src: &str, entry: PCSTR, target: PCSTR) -> Result<V
             PCSTR::null(),
             None,
             None,
-            entry,
-            target,
+            s!("main"),
+            PCSTR(profile.as_ptr().cast()),
             0,
             0,
             &mut blob,
@@ -65,17 +74,19 @@ pub unsafe fn compile_shader(src: &str, entry: PCSTR, target: PCSTR) -> Result<V
                         .to_string()
                 })
                 .unwrap_or_default();
-            bail!("D3DCompile failed: {msg}");
+            bail!("D3DCompile: {msg}");
         }
         let blob = blob.context("no shader blob")?;
         let p = blob.GetBufferPointer() as *const u8;
-        Ok(std::slice::from_raw_parts(p, blob.GetBufferSize()).to_vec())
-    }
+        std::slice::from_raw_parts(p, blob.GetBufferSize()).into()
+    };
+    shaders.insert(key, code.clone());
+    Ok(code)
 }
 
 /// Fullscreen-triangle vertex shader every pass in `convert` draws with (3 verts, no input
 /// layout).
-pub const HDR_VS: &str = r"
+const HDR_VS: &str = r"
 struct VOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 VOut main(uint vid : SV_VertexID) {
     float2 uv = float2((vid << 1) & 2, vid & 2);
@@ -236,17 +247,6 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
 }
 ";
 
-/// 10-bit SDR pass: BGRA → packed 10-bit, same sRGB values. The UNORM roundtrip
-/// is the 8→10 expand (255/255 → 1023/1023). Transfer stays sRGB/BT.709; extra
-/// bits are encoder precision, not source depth.
-const SDR_RGB10_PS: &str = r"
-Texture2D<float4> tx : register(t0);
-SamplerState sm : register(s0);
-float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
-    return float4(tx.Sample(sm, uv).rgb, 1.0);
-}
-";
-
 impl HdrRgb10Converter {
     /// FP16 scRGB in, PQ-encoded BT.2020 RGB out.
     pub fn new(device: &ID3D11Device) -> Result<Self> {
@@ -258,20 +258,13 @@ impl HdrRgb10Converter {
         Self::from_ps(device, with_curve(HDR_RGB10_PS, CURVE_SRGB709, P010_COMMON))
     }
 
-    /// 10-bit SDR pass: BGRA in, same sRGB out at 10-bit UNORM (see
-    /// [`SDR_RGB10_PS`]). Same VS/sampler/draw as the HDR pass so they cannot drift.
-    pub fn new_sdr_expand(device: &ID3D11Device) -> Result<Self> {
-        Self::from_ps(device, SDR_RGB10_PS.to_string())
-    }
-
     fn from_ps(device: &ID3D11Device, src: String) -> Result<Self> {
         // SAFETY: every call is a `?`-checked D3D11 method on the live `device` borrow, over
-        // fully-initialized stack descriptors and live `Option` out-params; `compile_shader`
-        // receives `s!()` literals (its contract). Each created COM interface owns its own
-        // reference, and no raw pointer outlives the call that produced it.
+        // fully-initialized stack descriptors and live `Option` out-params. Each created COM
+        // interface owns its own reference, and no raw pointer outlives the call that produced it.
         unsafe {
-            let vsb = compile_shader(HDR_VS, s!("main"), s!("vs_5_0"))?;
-            let psb = compile_shader(&src, s!("main"), s!("ps_5_0"))?;
+            let vsb = compile_shader(HDR_VS, c"vs_5_0")?;
+            let psb = compile_shader(&src, c"ps_5_0")?;
             let mut vs = None;
             device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
             let mut ps = None;
@@ -394,16 +387,15 @@ impl HdrP010Converter {
 
     fn with(device: &ID3D11Device, w: u32, h: u32, curve: &str, csc: &str) -> Result<Self> {
         // SAFETY: every call is a `?`-checked D3D11 method on the live `device` borrow, over
-        // fully-initialized stack descriptors and live `Option` out-params; `compile_shader` receives
-        // `s!()` literals (its contract). Each created COM interface owns its own reference, and no
-        // raw pointer outlives the call that produced it.
+        // fully-initialized stack descriptors and live `Option` out-params. Each created COM
+        // interface owns its own reference, and no raw pointer outlives the call that produced it.
         unsafe {
             let common = [P010_COMMON, csc].concat();
             let y_src = with_curve(HDR_P010_Y_PS, curve, &common);
             let uv_src = with_curve(HDR_P010_UV_PS, curve, &common);
-            let vsb = compile_shader(HDR_VS, s!("main"), s!("vs_5_0"))?;
-            let yb = compile_shader(&y_src, s!("main"), s!("ps_5_0"))?;
-            let uvb = compile_shader(&uv_src, s!("main"), s!("ps_5_0"))?;
+            let vsb = compile_shader(HDR_VS, c"vs_5_0")?;
+            let yb = compile_shader(&y_src, c"ps_5_0")?;
+            let uvb = compile_shader(&uv_src, c"ps_5_0")?;
             let mut vs = None;
             device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
             let mut ps_y = None;
@@ -658,7 +650,7 @@ impl BgraToYuvPlanes {
     /// neither reads 8-bit BGRA. `hdr` wins if both are set.
     pub fn new(device: &ID3D11Device, hdr: bool, wcg: bool, chroma444: bool) -> Result<Self> {
         // SAFETY: as `HdrP010Converter::with` — `?`-checked D3D11 shader creation on the live
-        // `device` borrow, with `s!()` literals into `compile_shader` and live out-params.
+        // `device` borrow, with live out-params.
         unsafe {
             let curve = if hdr { CURVE_PQ2020 } else { CURVE_SRGB709 };
             let fp16 = |pass| with_curve(pass, curve, PYRO_FP16_COMMON);
@@ -668,9 +660,9 @@ impl BgraToYuvPlanes {
                 (true, false) => (fp16(PYRO_HDR_Y_PS), fp16(PYRO_HDR_UV_PS)),
                 (true, true) => (fp16(PYRO_HDR_Y_PS), fp16(PYRO_HDR_UV444_PS)),
             };
-            let vsb = compile_shader(HDR_VS, s!("main"), s!("vs_5_0"))?;
-            let yb = compile_shader(&y_src, s!("main"), s!("ps_5_0"))?;
-            let uvb = compile_shader(&uv_src, s!("main"), s!("ps_5_0"))?;
+            let vsb = compile_shader(HDR_VS, c"vs_5_0")?;
+            let yb = compile_shader(&y_src, c"ps_5_0")?;
+            let uvb = compile_shader(&uv_src, c"ps_5_0")?;
             let mut vs = None;
             device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
             let mut ps_y = None;
@@ -747,24 +739,24 @@ impl BgraToYuvPlanes {
 
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView, D3D11_TEX2D_VPIV,
-    D3D11_TEX2D_VPOV, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
+    ID3D11VideoProcessorEnumerator1, ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+    D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
+    D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VPOV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
-    DXGI_COLOR_SPACE_TYPE, DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
-    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_RATIONAL,
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_TYPE,
+    DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL,
 };
 
 /// D3D11 Video Processor CSC on the dedicated video engine, not the 3D
 /// engine, so RGB→YUV does not contend with a GPU-bound game.
 ///
-/// [`Self::new`] writes BT.709 into NV12 or P010 at the range it is built for
-/// (`scrgb_input` tone-maps FP16 down to SDR; every caller passes `false`). NVIDIA's
+/// [`Self::new`] writes BT.709 into NV12 or P010 at the range it is built for. NVIDIA's
 /// processor cannot RGB→P010 (renders green).
 pub struct VideoConverter {
     vdev: ID3D11VideoDevice,
@@ -774,35 +766,34 @@ pub struct VideoConverter {
 }
 
 impl VideoConverter {
-    /// BGRA/FP16-RGB → BT.709 YUV (NV12, or P010 for 10-bit SDR) on the video engine, full
-    /// range or studio. `scrgb_input`: `false` = 8-bit sRGB BGRA, `true` = FP16 scRGB linear.
+    /// 8-bit sRGB BGRA → BT.709 YUV on the video engine, full range or studio. `output` is NV12,
+    /// or P010 for 10-bit SDR. A driver that does not report the conversion costs a warning, not
+    /// the session: the backends that read these two formats have no other SDR input to try.
     pub fn new(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         width: u32,
         height: u32,
-        scrgb_input: bool,
+        output: DXGI_FORMAT,
         full_range: bool,
     ) -> Result<Self> {
-        // Full-range RGB in: G10 = FP16 scRGB, G22 = 8-bit BGRA.
-        let in_cs = if scrgb_input {
-            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
-        } else {
-            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
-        };
-        let out_cs = if full_range {
+        let from = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        let to = if full_range {
             DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
         } else {
             DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
         };
         let conv = Self::build(device, context, width, height)?;
-        conv.set_colour(in_cs, out_cs);
+        if let Err(e) = conv.supports((DXGI_FORMAT_B8G8R8A8_UNORM, from), (output, to)) {
+            tracing::warn!("encode: SDR colours can be wrong: {e:#}");
+        }
+        conv.set_colour(from, to);
         Ok(conv)
     }
 
     /// FP16 scRGB (1.0 = 80 nits, BT.709 primaries) → P010 BT.2020 PQ studio range. `Err`
-    /// when the driver does not report that conversion (`CheckVideoProcessorFormatConversion`).
-    /// Only the QSV gate probe uses it: the UHD 750 reports no, the probe asks other hardware.
+    /// when the driver does not report that conversion. Only the QSV gate probe uses it: the
+    /// UHD 750 reports no, the probe asks other hardware.
     #[cfg(all(test, feature = "qsv"))]
     pub(crate) fn new_hdr10(
         device: &ID3D11Device,
@@ -810,34 +801,42 @@ impl VideoConverter {
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        use windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorEnumerator1;
         use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
             DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020, DXGI_FORMAT_P010,
             DXGI_FORMAT_R16G16B16A16_FLOAT,
         };
+        let from = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+        let to = DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
         let conv = Self::build(device, context, width, height)?;
+        conv.supports(
+            (DXGI_FORMAT_R16G16B16A16_FLOAT, from),
+            (DXGI_FORMAT_P010, to),
+        )?;
+        conv.set_colour(from, to);
+        Ok(conv)
+    }
+
+    /// `Err` unless the driver reports that it converts the first format and colour space to
+    /// the second.
+    fn supports(
+        &self,
+        (from, from_cs): (DXGI_FORMAT, DXGI_COLOR_SPACE_TYPE),
+        (to, to_cs): (DXGI_FORMAT, DXGI_COLOR_SPACE_TYPE),
+    ) -> Result<()> {
         // SAFETY: a QueryInterface and one query on the live enumerator; plain enum values in.
         let ok = unsafe {
-            conv.enumr
+            self.enumr
                 .cast::<ID3D11VideoProcessorEnumerator1>()
                 .context("ID3D11VideoProcessorEnumerator1")?
-                .CheckVideoProcessorFormatConversion(
-                    DXGI_FORMAT_R16G16B16A16_FLOAT,
-                    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
-                    DXGI_FORMAT_P010,
-                    DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
-                )
+                .CheckVideoProcessorFormatConversion(from, from_cs, to, to_cs)
                 .context("CheckVideoProcessorFormatConversion")?
         };
-        anyhow::ensure!(
+        ensure!(
             ok.as_bool(),
-            "the video processor does not convert FP16 scRGB to P010 BT.2020 PQ"
+            "the video processor does not report {from:?} {from_cs:?} to {to:?} {to_cs:?}"
         );
-        conv.set_colour(
-            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
-        );
-        Ok(conv)
+        Ok(())
     }
 
     fn set_colour(&self, input: DXGI_COLOR_SPACE_TYPE, output: DXGI_COLOR_SPACE_TYPE) {
@@ -899,54 +898,85 @@ impl VideoConverter {
         }
     }
 
-    /// `input` (BGRA, or FP16 scRGB) → `output` (NV12 or P010) in the colour spaces the
-    /// constructor set. Views are per call so the input texture can vary frame to frame.
-    pub fn convert(&self, input: &ID3D11Texture2D, output: &ID3D11Texture2D) -> Result<()> {
-        // SAFETY: both view creations are `?`-checked calls on `self.vdev` with fully-initialized
-        // stack descriptors and live out-params. `stream.pInputSurface` is a `ManuallyDrop` of the
-        // input view just created: `VideoProcessorBlt` only BORROWS it (a COM in-param never transfers
-        // ownership), and the explicit `into_inner` drop below releases that reference exactly once on
-        // both the success and the failure path. `slice::from_ref(&stream)` borrows the live local.
+    /// The view [`Self::blt`] reads `input` through. It keeps `input` alive, so a view of a
+    /// surface the caller does not own must go with the pass.
+    pub fn input_view(&self, input: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorInputView> {
+        let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPIV {
+                    MipSlice: 0,
+                    ArraySlice: 0,
+                },
+            },
+        };
+        let mut view = None;
+        // SAFETY: `desc` is a fully-initialized local and `view` a live out-param, both only for
+        // the duration of the call on the live video device.
         unsafe {
-            let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                FourCC: 0,
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPIV {
-                        MipSlice: 0,
-                        ArraySlice: 0,
-                    },
-                },
-            };
-            let mut in_view: Option<ID3D11VideoProcessorInputView> = None;
             self.vdev
-                .CreateVideoProcessorInputView(input, &self.enumr, &in_desc, Some(&mut in_view))
+                .CreateVideoProcessorInputView(input, &self.enumr, &desc, Some(&mut view))
                 .context("CreateVideoProcessorInputView")?;
-
-            let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                },
-            };
-            let mut out_view: Option<ID3D11VideoProcessorOutputView> = None;
-            self.vdev
-                .CreateVideoProcessorOutputView(output, &self.enumr, &out_desc, Some(&mut out_view))
-                .context("CreateVideoProcessorOutputView")?;
-            let out_view = out_view.context("null output view")?;
-
-            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: true.into(),
-                pInputSurface: std::mem::ManuallyDrop::new(in_view),
-                ..Default::default()
-            };
-            let blt =
-                self.vctx
-                    .VideoProcessorBlt(&self.vp, &out_view, 0, std::slice::from_ref(&stream));
-            // Blt only borrows the input view; `ManuallyDrop` suppressed Drop.
-            // Release once on both paths — skipping it leaks one view per frame.
-            drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
-            blt.context("VideoProcessorBlt")
         }
+        view.context("null input view")
+    }
+
+    /// The view [`Self::blt`] writes `output` through. Once per pool slot, never per frame.
+    pub fn output_view(&self, output: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorOutputView> {
+        let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
+        };
+        let mut view = None;
+        // SAFETY: as `input_view`.
+        unsafe {
+            self.vdev
+                .CreateVideoProcessorOutputView(output, &self.enumr, &desc, Some(&mut view))
+                .context("CreateVideoProcessorOutputView")?;
+        }
+        view.context("null output view")
+    }
+
+    /// `input` → `output` in the colour spaces the constructor set.
+    pub fn blt(
+        &self,
+        input: &ID3D11VideoProcessorInputView,
+        output: &ID3D11VideoProcessorOutputView,
+    ) -> Result<()> {
+        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: std::mem::ManuallyDrop::new(Some(input.clone())),
+            ..Default::default()
+        };
+        // SAFETY: `slice::from_ref(&stream)` borrows a live local whose view the call only borrows
+        // (a COM in-param never transfers ownership).
+        let blt = unsafe {
+            self.vctx
+                .VideoProcessorBlt(&self.vp, output, 0, std::slice::from_ref(&stream))
+        };
+        // `ManuallyDrop` suppressed the clone's release: once here, on both paths.
+        drop(std::mem::ManuallyDrop::into_inner(stream.pInputSurface));
+        blt.context("VideoProcessorBlt")
+    }
+
+    /// [`Self::blt`] over views made for this one call, for the backends' own tests.
+    #[cfg(test)]
+    pub(crate) fn convert(&self, input: &ID3D11Texture2D, output: &ID3D11Texture2D) -> Result<()> {
+        self.blt(&self.input_view(input)?, &self.output_view(output)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shader_compiles_once_per_process() {
+        let first = compile_shader(HDR_VS, c"vs_5_0").expect("compile");
+        let second = compile_shader(HDR_VS, c"vs_5_0").expect("compile");
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

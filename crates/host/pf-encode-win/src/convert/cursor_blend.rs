@@ -12,7 +12,6 @@
 use super::{compile_shader, HDR_VS};
 use anyhow::{bail, Context, Result};
 use pf_frame::d3d11_map::MappedSubresource;
-use windows::core::s;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11BlendState, ID3D11Buffer, ID3D11PixelShader, ID3D11SamplerState, ID3D11VertexShader,
@@ -63,11 +62,10 @@ pub struct CursorBlendPass {
 impl CursorBlendPass {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         // SAFETY: `?`-checked D3D11 creation on the live `device` borrow, over
-        // fully-initialized stack descriptors. `compile_shader` receives `s!()` literals
-        // (its contract).
+        // fully-initialized stack descriptors.
         unsafe {
-            let vsb = compile_shader(HDR_VS, s!("main"), s!("vs_5_0"))?;
-            let psb = compile_shader(CURSOR_PS, s!("main"), s!("ps_5_0"))?;
+            let vsb = compile_shader(HDR_VS, c"vs_5_0")?;
+            let psb = compile_shader(CURSOR_PS, c"ps_5_0")?;
             let mut vs = None;
             device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
             let mut ps = None;
@@ -165,7 +163,7 @@ impl CursorBlendPass {
         }
     }
 
-    /// Alpha-blend `ov` onto `dst` (frame-sized, `RENDER_TARGET`). `linear_scale` 0 = SDR
+    /// Alpha-blend `ov` onto `dst`, a frame-sized target. `linear_scale` 0 = SDR
     /// passthrough; non-zero = FP16 scRGB — linearize and scale to the target's SDR white.
     /// The quad is placed via the viewport (the fullscreen-triangle VS fills it); the OS
     /// clips to the target.
@@ -173,7 +171,7 @@ impl CursorBlendPass {
         &mut self,
         device: &ID3D11Device,
         ctx: &ID3D11DeviceContext,
-        dst: &ID3D11Texture2D,
+        dst: &ID3D11RenderTargetView,
         ov: &pf_frame::CursorOverlay,
         linear_scale: f32,
     ) -> Result<()> {
@@ -196,13 +194,7 @@ impl CursorBlendPass {
                     self.cbuf_scale = Some(linear_scale);
                 }
             }
-            let mut rtv: Option<ID3D11RenderTargetView> = None;
-            device
-                .CreateRenderTargetView(dst, None, Some(&mut rtv))
-                .context("CreateRenderTargetView(cursor blend scratch)")?;
-            let rtv = rtv.context("null cursor blend rtv")?;
-
-            ctx.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+            ctx.OMSetRenderTargets(Some(&[Some(dst.clone())]), None);
             ctx.OMSetBlendState(&self.blend, None, 0xffff_ffff);
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(&self.ps, None);
