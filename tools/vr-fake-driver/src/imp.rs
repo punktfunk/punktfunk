@@ -4,6 +4,7 @@ use pf_vr_proto::msg::{
     Msg, Sender, MAX_MSG,
 };
 use pf_vr_proto::pose::{BodyPose, Controller, Eyes, Pose};
+use pf_vr_proto::shape::{Shape, FLAT};
 use pf_vr_proto::{monotonic_ns, seqpacket, MAGIC, VERSION, XB24, XB30};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::os::fd::AsFd;
@@ -87,6 +88,8 @@ pub struct Report {
     /// Frames dropped: no free buffer, or a full socket.
     pub dropped: u64,
     pub sessions: u32,
+    /// The strongest shape each session named, in order.
+    pub strongest: Vec<Shape>,
     /// Sessions the host ended.
     pub ends: u32,
     /// The generation of every pool lent, in order.
@@ -104,6 +107,13 @@ pub fn fake_pose(frame: u64) -> Pose {
         position: [frame as f32 * 0.0001, 1.5, 0.0],
         orientation: [half.cos(), 0.0, half.sin(), 0.0],
     }
+}
+
+/// The shape frame `frame` has in a session whose strongest is `strongest`: another one for each of
+/// 256 frames in a row, none over the strongest, and flat only when that is.
+pub fn fake_shape(frame: u64, strongest: Shape) -> Shape {
+    let part = (frame % 256 + 1) as f32 / 256.0;
+    strongest.map(|most| most * part)
 }
 
 /// How long a driver the host refused waits before it connects again: the real driver's first
@@ -166,7 +176,10 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
     {
         for event in link.poll()? {
             match event {
-                Event::SessionStart(_) => report.sessions += 1,
+                Event::SessionStart(s) => {
+                    report.sessions += 1;
+                    report.strongest.push(s.strongest_shape);
+                }
                 Event::Pool(pool) => report.generations.push(pool.generation),
                 Event::SessionEnd => report.ends += 1,
                 Event::Quit => {
@@ -243,7 +256,7 @@ fn hand_over(
         dashboard: opts.dashboard.load(Ordering::Relaxed),
         vr_pid: opts.vr_pid.load(Ordering::Relaxed),
         pose: fake_pose(frame),
-        shape: pf_vr_proto::shape::FLAT,
+        shape: fake_shape(frame, report.strongest.last().copied().unwrap_or(FLAT)),
     };
     if link.ready(ready)? {
         report.ready.push((frame, generation, index));
