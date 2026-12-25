@@ -700,6 +700,8 @@ public final class StreamLayerView: NSView {
             }
             return // consume even unmapped keys while captured (no beep)
         }
+        // AppKit leaves fullscreen on Esc, so a key stays here while the return poll runs.
+        if returnCaptureWork != nil { return }
         super.keyDown(with: event)
     }
     public override func keyUp(with event: NSEvent) {
@@ -822,10 +824,17 @@ public final class StreamLayerView: NSView {
     /// when the cursor grab is refused, and while the switch's own ⌘ or ⌃ is still down.
     /// 150 ms first, so a click that brought the window back reaches `mouseDown` before this.
     private func resumeCaptureOnReturn() {
-        guard captureOwedOnReturn, !captured else { return }
+        guard captureOwedOnReturn, !captured, canTakeCapture else { return }
         returnCaptureDeadline = ProcessInfo.processInfo.systemUptime + 5
         guard returnCaptureWork == nil else { return }
         scheduleReturnCapture(after: 0.15)
+    }
+
+    /// Whether `engageCapture` could take capture at all. A poll that never can would only hold
+    /// back the keys, Esc included.
+    private var canTakeCapture: Bool {
+        guard captureEnabled else { return false }
+        return connection.map { $0.canSendPointer || $0.canSendKeyboard } ?? true
     }
 
     private func scheduleReturnCapture(after delay: TimeInterval) {
