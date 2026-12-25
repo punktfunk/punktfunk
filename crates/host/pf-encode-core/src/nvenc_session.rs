@@ -38,6 +38,11 @@ pub const POOL: usize = 8;
 
 const DISABLE: u32 = nv::NV_ENC_SPLIT_ENCODE_MODE::NV_ENC_SPLIT_DISABLE_MODE as u32;
 
+/// `NV_ENC_ERR_ENCODER_BUSY` asks for the same picture again after a few milliseconds. Three
+/// waits of 2 ms stay under half a frame at 60 fps.
+const BUSY_RETRIES: u32 = 3;
+const BUSY_WAIT: Duration = Duration::from_millis(2);
+
 /// `PUNKTFUNK_NVENC_ASYNC=1`: two-thread retrieve from session open.
 pub fn async_retrieve_requested() -> bool {
     crate::knobs::get().nvenc_async == 1
@@ -1207,9 +1212,10 @@ impl NvSession {
     }
 
     /// Map `input.reg`, author this frame's pic params (forced IDR, recovery anchor, wave
-    /// start, HDR SEI on every IDR) and submit it into bitstream [`Self::slot`]. The frame's
-    /// plan is spent only once the picture is queued ([`Self::spend`]): a failed encode
-    /// leaves the session as it was, and the retry is the same frame.
+    /// start, HDR SEI on every IDR) and submit it into bitstream [`Self::slot`]. A busy engine
+    /// gets the picture again, [`BUSY_RETRIES`] times. The frame's plan is spent only once the
+    /// picture is queued ([`Self::spend`]): a failed encode leaves the session as it was, and
+    /// the retry is the same frame.
     ///
     /// # Safety
     /// The session is open, `input.reg` is registered on it, and its surface holds this frame
@@ -1362,9 +1368,21 @@ impl NvSession {
             }
         }
         let tp = Instant::now();
-        // SAFETY: the session is open; `pic` names the mapping above and a pool bitstream, and
-        // the SEI scratch it points at lives until this sync call returns.
-        if let Err(e) = unsafe { (self.api.encode_picture)(self.encoder, &mut pic) }.nv_ok() {
+        let mut busy = 0;
+        let status = loop {
+            // SAFETY: the session is open; `pic` names the mapping above and a pool bitstream,
+            // and the SEI scratch it points at lives until this sync call returns.
+            let status = unsafe { (self.api.encode_picture)(self.encoder, &mut pic) };
+            if status != nv::NVENCSTATUS::NV_ENC_ERR_ENCODER_BUSY || busy == BUSY_RETRIES {
+                break status;
+            }
+            busy += 1;
+            std::thread::sleep(BUSY_WAIT);
+        };
+        if busy > 0 {
+            tracing::debug!(busy, ?status, "NVENC engine busy at submit");
+        }
+        if let Err(e) = status.nv_ok() {
             // Nothing owns the mapping yet; left mapped, the slot's next map fails too.
             // SAFETY: the mapping made above on this session, unmapped once.
             let _ = unsafe { (self.api.unmap_input_resource)(self.encoder, mp.mappedResource) };
@@ -2230,6 +2248,8 @@ mod recovery_tests {
     thread_local! {
         /// Pictures the stub driver refuses before it takes one, on this test's thread.
         static REFUSE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// Submits it answers busy before that.
+        static BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// Invalidations the stub driver took on this test's thread.
         static INVALIDATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
@@ -2240,6 +2260,10 @@ mod recovery_tests {
     }
 
     unsafe extern "C" fn picture(_: *mut c_void, _: *mut nv::NV_ENC_PIC_PARAMS) -> nv::NVENCSTATUS {
+        if let Some(left) = BUSY.get().checked_sub(1) {
+            BUSY.set(left);
+            return nv::NVENCSTATUS::NV_ENC_ERR_ENCODER_BUSY;
+        }
         match REFUSE.get() {
             0 => nv::NVENCSTATUS::NV_ENC_SUCCESS,
             n => {
@@ -2586,6 +2610,23 @@ mod recovery_tests {
             s.ltr_slots, held,
             "no slot holds a picture that was never queued"
         );
+    }
+
+    /// A busy engine takes the same picture a moment later: one frame, spent once. One that
+    /// stays busy fails the encode after a bounded wait, with nothing spent.
+    #[test]
+    fn a_busy_engine_gets_the_picture_again() {
+        let mut s = coded(1);
+        BUSY.set(BUSY_RETRIES);
+        encode(&mut s).expect("taken on the last try");
+        assert_eq!((s.frame_idx, s.next, s.pending.len()), (2, 2, 2));
+
+        BUSY.set(u32::MAX);
+        let e = encode(&mut s).map(|_| ()).expect_err("still busy");
+        let tries = u32::MAX - BUSY.replace(0);
+        assert!(format!("{e:#}").contains("ENCODER_BUSY"), "{e:#}");
+        assert_eq!(tries, BUSY_RETRIES + 1);
+        assert_eq!((s.frame_idx, s.next, s.pending.len()), (2, 2, 2));
     }
 
     /// Right after an IDR no long-term slot is held, so the short-term window still reaches
