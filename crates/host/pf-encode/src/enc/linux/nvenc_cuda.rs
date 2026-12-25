@@ -493,6 +493,19 @@ fn input_of(fmt: nv::NV_ENC_BUFFER_FORMAT) -> Input {
     }
 }
 
+/// A 10-bit input on a card or codec without 10-bit encode: no retry changes that, and the
+/// driver's own refusal of the open reads like a bitrate it can't take.
+fn check_depth(bits: u8, ten_bit: bool, codec: Codec) -> Result<()> {
+    if bits <= 8 || ten_bit {
+        return Ok(());
+    }
+    Err(
+        anyhow::Error::new(super::TerminalEncoderError).context(format!(
+            "this GPU's NVENC has no {bits}-bit {codec:?} encode"
+        )),
+    )
+}
+
 /// A PQ input: 10-bit in an HDR session. The cursor blends re-encoded as PQ there; sRGB bytes
 /// would be read as PQ.
 fn pq_input(hdr_asked: bool, fmt: pf_frame::PixelFormat) -> bool {
@@ -1161,11 +1174,15 @@ impl NvencCudaEncoder {
                 device_type: nv::NV_ENC_DEVICE_TYPE::NV_ENC_DEVICE_TYPE_CUDA,
                 device: self.cu_ctx,
             };
-            if let Err(e) = self.s.query_caps(target) {
-                // First open of any session — one-shot diagnosis before propagating.
-                self.diagnose_failed_open();
-                return Err(e);
-            }
+            let caps = match self.s.query_caps(target) {
+                Ok(caps) => caps,
+                Err(e) => {
+                    // First open of any session — one-shot diagnosis before propagating.
+                    self.diagnose_failed_open();
+                    return Err(e);
+                }
+            };
+            check_depth(self.s.bit_depth, caps.ten_bit, self.s.codec)?;
             self.chroma_444_asked &= self.s.yuv444_supported;
             let split_mode = self.s.resolve_shape();
             self.s.open(target, split_mode)?;

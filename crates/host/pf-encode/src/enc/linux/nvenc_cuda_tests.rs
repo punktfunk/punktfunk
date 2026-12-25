@@ -203,6 +203,17 @@ fn a_subsampled_input_does_not_end_the_444_ask() {
     }
 }
 
+/// A 10-bit input ends the session on a card that has no 10-bit encode for its codec.
+#[test]
+fn a_ten_bit_input_needs_a_ten_bit_encoder() {
+    let refused = check_depth(10, false, Codec::H264).expect_err("no 10-bit H.264");
+    assert!(refused
+        .downcast_ref::<crate::TerminalEncoderError>()
+        .is_some());
+    assert!(check_depth(10, true, Codec::H265).is_ok());
+    assert!(check_depth(8, false, Codec::H264).is_ok());
+}
+
 /// The encodes in flight at a rebuild inside a submit still reach the host, in order, once the
 /// session they ran on is gone. A reset drops them, as the host does with the frames it is owed.
 #[test]
