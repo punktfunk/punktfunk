@@ -46,7 +46,7 @@ You get `punktfunk-diagnostics-YYYYMMDD-HHMMSS.zip`, under 10 MB, with:
 - the logs the device sent since the stream began
 - on Linux, the gamescope log and the system's log for the time of the stream
 - on Windows, the system's errors and warnings for that time
-- the [performance recording](/docs/stats#recording-a-capture-for-a-bug-report), if you made one
+- the [performance recording](/docs/stats-capture), if you made one
 
 **It names your devices, IP addresses and games**, and holds what your own hooks and plugins print.
 Punktfunk's passwords, keys and pairing PINs stay out of it.
@@ -70,7 +70,7 @@ Include:
 - what you did, what you expected, what happened, and when
 - the file from step 3
 
-For stutter or lag, add a [performance recording](/docs/stats#recording-a-capture-for-a-bug-report).
+For stutter or lag, add a [performance recording](/docs/stats-capture).
 
 ## Logs without the console
 
