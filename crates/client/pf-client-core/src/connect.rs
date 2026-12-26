@@ -231,12 +231,11 @@ impl HostTarget {
         )
     }
 
-    /// Whether the saved record this names keeps its address ([`KnownHost::keep_addr`]): a
-    /// woken host is then dialed there, not where it advertised from. Reads the store.
-    pub fn keeps_addr(&self) -> bool {
+    /// The saved record this names. Reads the store.
+    pub fn record(&self) -> Option<KnownHost> {
         KnownHosts::read()
             .resolve(self.asked(), &self.addr, self.port)
-            .is_some_and(|h| h.keep_addr)
+            .cloned()
     }
 }
 
@@ -695,8 +694,8 @@ pub const WAKE_TIMEOUT_SECS: u64 = 90;
 /// Magic-packet re-send while waiting. A single packet is missed, and some NICs
 /// only wake on a fresh packet after dropping into a deeper sleep.
 pub const WAKE_RESEND_SECS: u64 = 6;
-/// How long a desktop client's wait probes, inside each second.
-pub const WAKE_PROBE: Duration = Duration::from_millis(900);
+/// How long one tick of a wait stands still for its probe.
+const WAKE_TICK_ASK: Duration = Duration::from_millis(900);
 
 /// The cadence of [`wake_and_wait_with`], a tick per probe: at most one a second, and fewer when
 /// a probe takes longer. It holds no clock, so it is testable without waiting out
@@ -808,15 +807,24 @@ impl WakeWait {
 }
 
 /// Where a waking host is asked this second: its saved address, then the address its own
-/// advert names, unless that is the saved one or the card keeps its address.
+/// advert names, then the others its `record` knows ([`KnownHost::elsewhere`]), each once. A
+/// card that keeps its address is asked there alone.
 pub fn wake_asks(
     host: &HostTarget,
-    keeps_addr: bool,
+    record: Option<&KnownHost>,
     advert: Option<(String, u16)>,
 ) -> Vec<(String, u16)> {
-    let saved = (host.addr.clone(), host.port);
-    let elsewhere = advert.filter(|a| *a != saved && !keeps_addr);
-    std::iter::once(saved).chain(elsewhere).collect()
+    let mut asks = vec![(host.addr.clone(), host.port)];
+    if record.is_some_and(|r| r.keep_addr) {
+        return asks;
+    }
+    let known = record.map(KnownHost::elsewhere).unwrap_or_default();
+    for at in advert.into_iter().chain(known) {
+        if !asks.contains(&at) {
+            asks.push(at);
+        }
+    }
+    asks
 }
 
 /// Where a woken host is dialed: the first address in `asked` where it answered as itself.
@@ -840,28 +848,54 @@ pub enum Woken {
 }
 
 /// Wake `host` and wait for it on this thread: packets on [`WakeWait`]'s cadence, and each tick
-/// every address [`wake_asks`] names asked at once, for up to `probe`. The wait ends where the
-/// host answered as itself ([`woken_at`]). `advert` says where the host advertised from since the
-/// last tick, which only names another address to ask. `keeps_addr` is the card's Keep this
-/// address. `each` sees every tick before its packet goes out and returns `false` to stop.
+/// every address [`wake_asks`] names asked at once, for up to `probe`. A probe slower than
+/// [`WAKE_TICK_ASK`] goes on into the next ticks, so the seconds count on beside it. The wait ends
+/// at the first answer of the host as itself ([`woken_at`]). `advert` says where the host advertised from
+/// since the last tick, which only names another address to ask. `record` is the saved host.
+/// `each` sees every tick before its packet goes out and returns `false` to stop.
 #[cfg(not(target_family = "wasm"))]
 pub fn wake_and_wait_with(
     host: &HostTarget,
-    keeps_addr: bool,
+    record: Option<&KnownHost>,
     probe: Duration,
     mut advert: impl FnMut() -> Option<(String, u16)>,
     mut each: impl FnMut(&WakeTick) -> bool,
 ) -> Woken {
     let last_ip = host.addr.parse().ok();
     let started = std::time::Instant::now();
+    let (tx, answers) = std::sync::mpsc::channel();
+    let mut asking: Vec<(String, u16, String)> = Vec::new();
     let io = WakeIo {
         advert: &mut advert,
-        probe: &mut |at| crate::trust::probe_reachable_many(at, probe),
+        probe: &mut |at| {
+            let until = std::time::Instant::now() + WAKE_TICK_ASK;
+            for ask in &at {
+                if !asking.contains(ask) {
+                    asking.push(ask.clone());
+                    let (tx, ask) = (tx.clone(), ask.clone());
+                    std::thread::spawn(move || {
+                        let up = crate::trust::probe_one(&ask.0, ask.1, &ask.2, probe);
+                        let _ = tx.send((ask, up));
+                    });
+                }
+            }
+            while !asking.is_empty() {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                let Ok((asked, up)) = answers.recv_timeout(left) else {
+                    break;
+                };
+                asking.retain(|a| *a != asked);
+                if up {
+                    return at.iter().map(|a| *a == asked).collect();
+                }
+            }
+            vec![false; at.len()]
+        },
         packet: &mut || crate::wol::wake(&host.mac, last_ip),
         elapsed: &|| started.elapsed(),
         sleep: &mut std::thread::sleep,
     };
-    wake_on(host, keeps_addr, io, &mut each)
+    wake_on(host, record, io, &mut each)
 }
 
 /// What a wake wait reaches outside itself: the host, the magic packet and the clock.
@@ -881,7 +915,7 @@ struct WakeIo<'o> {
 #[cfg(not(target_family = "wasm"))]
 fn wake_on(
     host: &HostTarget,
-    keeps_addr: bool,
+    record: Option<&KnownHost>,
     io: WakeIo<'_>,
     each: &mut dyn FnMut(&WakeTick) -> bool,
 ) -> Woken {
@@ -890,7 +924,7 @@ fn wake_on(
     let mut wait = WakeWait::new();
     loop {
         advert = (io.advert)().or(advert);
-        let asks = wake_asks(host, keeps_addr, advert.clone());
+        let asks = wake_asks(host, record, advert.clone());
         let probes = asks
             .iter()
             .map(|(a, p)| (a.clone(), *p, fp.to_string()))
@@ -1763,7 +1797,7 @@ pub(crate) mod tests {
             sleep: &mut |d| pass(d),
         };
         let host = HostTarget::typed("".into(), "10.0.0.2".into(), 9777);
-        let ended = wake_on(&host, false, io, &mut |tick| {
+        let ended = wake_on(&host, None, io, &mut |tick| {
             ticks.push(tick.seconds);
             true
         });
@@ -1771,14 +1805,14 @@ pub(crate) mod tests {
         (ticks, packets, clock.get())
     }
 
-    /// A desktop client probes for 900 ms of every second, 91 times, with a packet after every
-    /// sixth. A console's 3 s probe keeps the same budget and the same packets, in 31 ticks.
+    /// A tick stands still for its probe for 900 ms of every second, 91 times, with a packet after
+    /// every sixth. Ticks that take 3 s keep the same budget and the same packets, in 31.
     #[test]
     fn a_wake_wait_keeps_its_budget_however_long_a_probe_is() {
         let ms = Duration::from_millis;
         let every_6_s = |from: u64| (0..=15).map(|n| ms(6_000 * n + from)).collect::<Vec<_>>();
-        assert_eq!(WAKE_PROBE, ms(900));
-        let (ticks, packets, end) = wait_out(WAKE_PROBE);
+        assert_eq!(WAKE_TICK_ASK, ms(900));
+        let (ticks, packets, end) = wait_out(WAKE_TICK_ASK);
         assert_eq!(ticks, (0..=90).collect::<Vec<u64>>());
         assert_eq!((packets, end), (every_6_s(900), ms(90_900)));
 
@@ -1811,8 +1845,15 @@ pub(crate) mod tests {
             let name = case["name"].as_str().unwrap();
             let (addr, port) = at(case["saved"].as_str().unwrap());
             let host = HostTarget::typed("".into(), addr, port).dialing(&"a".repeat(64));
-            let keeps = case["keeps_addr"].as_bool().unwrap();
-            let asks = wake_asks(&host, keeps, case["advert"].as_str().map(at));
+            let known = case.get("known").map(list).unwrap_or_default();
+            let given = |(addr, port)| crate::trust::AddedAddr { addr, port };
+            let record = KnownHost {
+                fp_hex: "a".repeat(64),
+                keep_addr: case["keeps_addr"].as_bool().unwrap(),
+                added_addrs: known.into_iter().map(given).collect(),
+                ..Default::default()
+            };
+            let asks = wake_asks(&host, Some(&record), case["advert"].as_str().map(at));
             assert_eq!(asks, list(&case["expect"]["asks"]), "{name} asks");
             let answered = list(&case["answered"]);
             let hits: Vec<bool> = asks.iter().map(|a| answered.contains(a)).collect();
