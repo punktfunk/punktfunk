@@ -14212,6 +14212,93 @@
           }
         }
       },
+      "ControllerRow": {
+        "type": "object",
+        "description": "One pad session: a device whose controllers reach this host's games, with no picture, no\nencoder and no streaming slot. `DELETE /session/{id}`, `PUT /session/{id}/access`,\n`PUT /session/{id}/player` and `GET /session/{id}/pads` take its id as a session's.",
+        "required": [
+          "id",
+          "plane",
+          "phase",
+          "client",
+          "access_level",
+          "pads",
+          "uptime_s"
+        ],
+        "properties": {
+          "access_level": {
+            "type": "string",
+            "description": "`full` | `controller` | `view` | `custom`, live. A pad session starts as `controller`."
+          },
+          "client": {
+            "type": "string",
+            "description": "Fingerprint prefix, or peer IP for an anonymous client."
+          },
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Display name (trust store, else the name the client sent). `null` if nameless."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pads": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "OS pad slots it holds, lowest first. Slot `n` is player `n + 1` to a local co-op game."
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase",
+            "description": "`streaming` while its controllers are live; `ending` once it is about to go."
+          },
+          "plane": {
+            "$ref": "#/components/schemas/Plane"
+          },
+          "preferred_pad_slot": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Player slot the operator picked, 0-based. `null` = whichever comes free.",
+            "minimum": 0
+          },
+          "profile": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProfileRef",
+                "description": "The profile whose desktop gets the controllers. Blank, like `client_name`, for another\ndevice's row on the cert lane."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+          },
+          "shared_pad_slot": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Player slot its pads share with whoever holds it, 0-based.",
+            "minimum": 0
+          },
+          "uptime_s": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since it started.",
+            "minimum": 0
+          }
+        }
+      },
       "CreateInvite": {
         "type": "object",
         "description": "How long the invite is open and what it gives. An empty body gives a controller only, for as\nlong as the invite, and shares the operator's stream.",
@@ -21216,6 +21303,13 @@
           },
           "audio_streaming": {
             "type": "boolean"
+          },
+          "controllers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ControllerRow"
+            },
+            "description": "Every device that is a controller for this host and gets no picture, one row each. Not\ncounted in `active_sessions`. Absent when there is none."
           },
           "display": {
             "oneOf": [

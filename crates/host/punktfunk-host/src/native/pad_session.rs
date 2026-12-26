@@ -234,6 +234,9 @@ async fn serve(
         life: scope.life().clone(),
         controls: controls.clone(),
         client: session_client_label(who.fp_hex.as_deref(), Some(conn.remote_address().ip())),
+        client_name: name,
+        plane: conn.plane(),
+        started: std::time::Instant::now(),
     }));
     scope.life().enter(Phase::Streaming);
     tracing::info!(

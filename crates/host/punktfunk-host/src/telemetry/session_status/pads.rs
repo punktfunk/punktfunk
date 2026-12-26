@@ -6,8 +6,8 @@
 //! reaches both lists. One counter numbers both, so an id names one session.
 
 use super::SessionControls;
-use crate::events::SessionEndReason;
-use crate::lifecycle::Lifecycle;
+use crate::events::{Plane, ProfileRef, SessionEndReason};
+use crate::lifecycle::{Lifecycle, Phase};
 use std::sync::{Mutex, MutexGuard};
 
 pub(crate) struct PadSession {
@@ -16,6 +16,43 @@ pub(crate) struct PadSession {
     pub controls: SessionControls,
     /// The device, as [`super::session_client_label`] names it.
     pub client: String,
+    pub client_name: Option<String>,
+    pub plane: Plane,
+    pub started: std::time::Instant,
+}
+
+/// One pad session as `GET /status` lists it. The fields read as a live session's do.
+pub(crate) struct PadSnapshot {
+    pub id: u64,
+    pub phase: Phase,
+    pub plane: Plane,
+    pub client: String,
+    pub client_name: Option<String>,
+    pub profile: Option<ProfileRef>,
+    pub grants: u32,
+    pub pads: Vec<u8>,
+    pub preferred_pad_slot: Option<u8>,
+    pub shared_pad_slot: Option<u8>,
+    pub uptime_s: u64,
+}
+
+/// Every live pad session, newest last.
+pub(crate) fn snapshot() -> Vec<PadSnapshot> {
+    let live = live();
+    let rows = live.iter().map(|s| PadSnapshot {
+        id: s.id,
+        phase: s.life.phase(),
+        plane: s.plane,
+        client: s.client.clone(),
+        client_name: s.client_name.clone(),
+        profile: s.controls.profile.clone(),
+        grants: s.controls.grants.load(std::sync::atomic::Ordering::Relaxed),
+        pads: s.controls.pads(),
+        preferred_pad_slot: s.controls.player(),
+        shared_pad_slot: s.controls.shared(),
+        uptime_s: s.started.elapsed().as_secs(),
+    });
+    rows.collect()
 }
 
 static LIVE: Mutex<Vec<PadSession>> = Mutex::new(Vec::new());

@@ -376,14 +376,15 @@ pub(crate) fn other_client_on_a_seat(fp_hex: &str) -> bool {
     any_on_a_seat(|o| !crate::session_status::is_client(&o.client, fp_hex)).unwrap_or(true)
 }
 
-/// Whether `fp_hex` streams on the seat `seat_id`, the one the door sent it to; `None` when that
-/// seat's host or the ledger can't say. No other seat is asked: the player on a seat controls
-/// that seat's host, and so what it lists. Blocking, as [`snapshot`].
+/// Whether `fp_hex` streams on the seat `seat_id`, the one the door sent it to, or is a
+/// controller there; `None` when that seat's host or the ledger can't say. No other seat is
+/// asked: the player on a seat controls that seat's host, and so what it lists. Blocking, as
+/// [`snapshot`].
 pub(crate) fn plays_on(seat_id: &str, fp_hex: &str) -> Option<bool> {
     if !in_play() {
         return Some(false);
     }
-    on_seat(&list().ok()?, seat_id, fp_hex, occupants)
+    on_seat(&list().ok()?, seat_id, fp_hex, devices_on)
 }
 
 /// Whether `ask` lists `fp_hex` on the seat `seat_id` of `seats`. A seat that is gone or not
@@ -517,8 +518,14 @@ fn status_of(seat: &pf_seats::Seat) -> Option<serde_json::Value> {
 
 /// Who streams on a seat, as its `/status` lists them.
 pub(crate) fn occupants_in(status: &serde_json::Value) -> Vec<Occupant> {
+    devices_in(status, "sessions")
+}
+
+/// The devices of one list of a seat's `/status`: `sessions`, or `controllers` for its pad
+/// sessions.
+fn devices_in(status: &serde_json::Value, list: &str) -> Vec<Occupant> {
     status
-        .get("sessions")
+        .get(list)
         .and_then(|rows| rows.as_array())
         .into_iter()
         .flatten()
@@ -537,6 +544,20 @@ pub(crate) fn occupants_in(status: &serde_json::Value) -> Vec<Occupant> {
 /// Who streams on `seat` right now. `None` when the seat host does not answer.
 pub(crate) fn occupants(seat: &pf_seats::Seat) -> Option<Vec<Occupant>> {
     status_of(seat).as_ref().map(occupants_in)
+}
+
+/// Who streams on `seat` or is a controller there. `None` when the seat host does not answer.
+fn devices_on(seat: &pf_seats::Seat) -> Option<Vec<Occupant>> {
+    status_of(seat).as_ref().map(devices_of)
+}
+
+/// The devices a seat's `/status` lists, pad sessions among them. A device that is only a
+/// controller holds its session count and its redirect record as one that streams does, and
+/// is no occupant.
+fn devices_of(status: &serde_json::Value) -> Vec<Occupant> {
+    let mut who = occupants_in(status);
+    who.extend(devices_in(status, "controllers"));
+    who
 }
 
 /// Ends every session on `seat` through its host's loopback API. `false` when it didn't answer.
@@ -855,6 +876,21 @@ mod tests {
         assert_eq!(seen_on(&seats, mine), None, "seat-2 may have it");
         seats.insert("seat-1".to_string(), on);
         assert_eq!(seen_on(&seats, mine), Some(true), "seen on seat-1");
+    }
+
+    /// A device that is a controller on a seat is one of the seat's devices, and no occupant.
+    #[test]
+    fn a_controller_on_a_seat_is_a_device_and_no_occupant() {
+        let status = serde_json::json!({
+            "sessions": [{"client": "112233445566"}],
+            "controllers": [{"client": "aabbccddeeff", "client_name": "Phone"}],
+        });
+        let occupants = super::occupants_in(&status);
+        assert_eq!(occupants.len(), 1);
+        assert_eq!(occupants[0].client, "112233445566");
+        let devices = super::devices_of(&status);
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[1].name.as_deref(), Some("Phone"));
     }
 
     /// Only the seat the door sent a device to holds it. Another seat that lists the device is
