@@ -564,6 +564,32 @@ final class ConsoleJSONTests: XCTestCase {
         }
     }
 
+    /// A pad session is answered under its command's `req`: live as the shared sample, `null` once
+    /// it is over. A leave under another `req` is not its own.
+    func testAPadSessionAnswersUnderItsOwnRequest() throws {
+        let doc = try sharedVectors("console-bridge-vectors.json")
+        let commands = try XCTUnwrap(doc["commands"] as? [Any])
+        func req(_ command: String) throws -> Any {
+            let body = commands.lazy.compactMap { ($0 as? [String: Any])?[command] }.first
+            return try XCTUnwrap((body as? [String: Any])?["req"], "\(command) carries a req")
+        }
+        func phase(_ written: String) throws -> AnyObject? {
+            let got = try JSONSerialization.jsonObject(with: Data(written.utf8)) as? [String: Any]
+            return got?["phase"] as AnyObject?
+        }
+        let pad = ConsolePadSession(req: try req("PadSession"))
+        let live = pad.push(.controlling, leave: "Hold Start and Select to leave.")
+        let sample = try XCTUnwrap((doc["pushes"] as? [String: Any])?["pad_session"])
+        let got = try JSONSerialization.jsonObject(with: Data(live.utf8))
+        XCTAssertTrue((got as AnyObject).isEqual(sample), "pad_session wrote \(live)")
+        XCTAssertEqual(try phase(pad.push(.connecting)) as? String, "Connecting")
+        XCTAssertEqual(try phase(pad.push(.connecting, approval: true)) as? String, "AwaitingApproval")
+        XCTAssertTrue(try phase(pad.push(.idle)) is NSNull)
+
+        XCTAssertTrue(pad.owns(try req("LeavePadSession")))
+        XCTAssertFalse(pad.owns(["host": "ab12", "epoch": 7] as [String: Any]))
+    }
+
     /// The answers to `FetchHidden` and `SetHidden` match the bridge's `HiddenAnswer` and
     /// `HideAnswer` samples, each answer under the command sample's host and profile.
     func testHideAnswersMatchTheSharedVectors() throws {

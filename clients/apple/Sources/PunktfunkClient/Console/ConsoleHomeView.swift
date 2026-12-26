@@ -38,6 +38,8 @@ struct ConsoleHomeView: View {
     let wakeOnly: (StoredHost) -> Void
     /// Cancel on the console's connect card.
     var cancelConnect: () -> Void = {}
+    /// "Use as controller" in a host's details: this device becomes a controller for the host.
+    var useAsController: (StoredHost, ConnectFlow.ProfileChoice) -> Void = { _, _ in }
     /// The console asked to quit: a Mac's exit question answered yes, or a Back the console
     /// did not take. Only a Mac acts on it (`SideView.quitApp`).
     var onQuit: () -> Void = {}
@@ -75,14 +77,13 @@ struct ConsoleHomeView: View {
             }
             .onChange(of: model.phase) { was, now in report(from: was, to: now) }
             .onChange(of: awaitingApproval) { _, now in
-                if now, model.phase == .connecting { console?.session(.awaitingApproval) }
+                if now, model.phase == .connecting { console?.awaitingApproval() }
             }
             .onChange(of: model.errorMessage) { _, message in
                 // The app's "Connection failed" alert stays down while the console is up, so the
-                // console says it — on the card that asked for the connect. A console about to
-                // close leaves it to the alert.
+                // console says it. A console about to close leaves it to the alert.
                 guard let message, !message.isEmpty, !leavesWithHold else { return }
-                console?.session(.failed, message: message)
+                console?.failed(message)
                 model.errorMessage = nil
             }
             .onChange(of: notice) { _, text in
@@ -128,7 +129,8 @@ struct ConsoleHomeView: View {
                 waker: waker, side: model.side,
                 actions: ConsoleModel.Actions(
                     connect: connect, connectDiscovered: connectDiscovered,
-                    launchTitle: launchTitle, connectShelf: connectShelf, wakeOnly: wakeOnly,
+                    launchTitle: launchTitle, connectShelf: connectShelf,
+                    useAsController: useAsController, wakeOnly: wakeOnly,
                     cancelConnect: cancelConnect,
                     showStream: { self.model.revealStream() },
                     holding: { held in
@@ -143,6 +145,7 @@ struct ConsoleHomeView: View {
             return
         }
         built.attach()
+        built.follow(model)
         if let sides { built.join(sides) }
         console = built
         // `onChange` never sees a session that ended while the console was off screen. Told here,
@@ -186,16 +189,16 @@ struct ConsoleHomeView: View {
         shelf.pinnedPresetID.flatMap { id in presets.presets.first { $0.id == id } }
     }
 
-    /// Where the session the console asked for stands, in the shell's own vocabulary. Idle
-    /// is only news after a session: at launch it is where the app already is. A pad session is
-    /// the app's own screen, so for the console the dial is over.
+    /// Where the stream the console asked for stands, in the shell's own vocabulary. Idle is
+    /// only news after a session: at launch it is where the app already is. The console hears of
+    /// its own pad session through `ConsoleModel.follow`, and of no other.
     private func report(from was: SessionModel.Phase, to now: SessionModel.Phase) {
+        guard console?.pad == nil else { return }
         switch now {
         case .connecting, .awaitingTrust: console?.session(.connecting)
         case .streaming: console?.session(.streaming)
-        case .controlling: console?.session(.ended)
         case .idle where was != .idle: console?.session(.ended)
-        case .idle: break
+        case .idle, .controlling: break
         }
     }
 }

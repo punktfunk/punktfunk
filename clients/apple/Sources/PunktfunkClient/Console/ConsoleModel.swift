@@ -22,6 +22,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         var connectDiscovered: (DiscoveredHost) -> Void
         var launchTitle: (LibraryTarget, String, ConnectFlow.ProfileChoice) -> Void
         var connectShelf: (LibraryTarget) -> Void
+        /// Makes this device a controller for the host: a pad session, as this profile.
+        var useAsController: (StoredHost, ConnectFlow.ProfileChoice) -> Void
         var wakeOnly: (StoredHost) -> Void
         var cancelConnect: () -> Void
         var showStream: () -> Void
@@ -89,6 +91,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     var fetchReq: (fp: String, req: Any) = ("", ConsoleJSON.unasked)
     /// The console's `Wake` in flight: the row it woke and its `req`.
     var wakeReq: (key: String, req: Any)?
+    /// The pad session the console asked for. It outlives a failed dial until `failed` said why.
+    var pad: ConsolePadSession?
     /// The posters of the last list fetch; a new fetch cancels it.
     var artTask: Task<Void, Never>?
     /// Titles the current list fetch already has a poster for.
@@ -218,6 +222,31 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     /// Where the session the console asked for stands, so the takeover can narrate it.
     func session(_ phase: ConsoleBridge.Phase, message: String = "") {
         bridge.phase(phase, message: message)
+    }
+
+    /// The host holds the dial for its operator.
+    func awaitingApproval() {
+        guard let pad else { return session(.awaitingApproval) }
+        bridge.push(.padSession, pad.push(.connecting, approval: true))
+    }
+
+    /// Why the dial failed. A launch says it on its card. A pad session's card goes, and the
+    /// console says it as a notice.
+    func failed(_ message: String) {
+        guard let pad else { return session(.failed, message: message) }
+        bridge.push(.padSession, pad.push(.idle))
+        self.pad = nil
+        notice(message)
+    }
+
+    /// Tells the console how its pad session goes. `app`'s phase is heard here and not by a view:
+    /// the update that puts the live session on screen takes the console off it.
+    func follow(_ app: SessionModel) {
+        watching.append(
+            app.phases.sink { [weak self, weak app] phase in
+                guard let self, let pad else { return }
+                bridge.push(.padSession, pad.push(phase, leave: app?.padLeaveHint))
+            })
     }
 
     // MARK: - ConsoleViewDelegate
@@ -611,6 +640,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     /// carries it, and a launch that dials without it drops it, wiped. A `ProfileLocked` close
     /// and the unlock's wait go back to the console.
     private func launch(_ a: [String: Any]) {
+        pad = nil
         let unlock = bridge.takeUnlock()
         let fp = a["fp_hex"] as? String ?? ""
         let addr = a["addr"] as? String ?? ""

@@ -361,6 +361,7 @@ struct SideView<Shell: View>: View {
             connectDiscovered: flow.connectDiscovered,
             launchTitle: launchTitle, connectShelf: connectShelf,
             wakeOnly: { flow.wakeOnly($0) }, cancelConnect: { flow.cancelConnect() },
+            useAsController: { flow.connect($0, profile: $1, controller: true) },
             onQuit: Self.quitApp,
             awaitingApproval: side.awaitingApproval != nil, sides: sides)
     }

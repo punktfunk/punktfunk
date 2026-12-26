@@ -3,6 +3,7 @@
 
 // AVFoundation: AVCaptureDevice.authorizationStatus (the mic TCC grant behind `micAvailable`).
 import AVFoundation
+import Combine
 import Foundation
 import GameController
 import os
@@ -113,6 +114,8 @@ final class SessionModel: ObservableObject {
     /// resets it whole.
     @Published private var ui = SessionUI()
     private(set) var phase: Phase { get { ui.phase } set { ui.phase = newValue } }
+    /// `phase` now and at each change, just before the views hear of it.
+    var phases: some Publisher<Phase, Never> { $ui.map(\.phase).removeDuplicates() }
     @Published private(set) var connection: PunktfunkConnection? {
         didSet {
             #if os(macOS)

@@ -54,9 +54,15 @@ extension ConsoleModel {
         case .cancelPair:
             // The native request takes no cancel flag: it runs on, and its answer still pins.
             break
-        case .padSession, .leavePadSession:
-            // The console offers no pad session on Apple devices, so neither arrives.
-            break
+        case .padSession:
+            padSession(
+                addr: a["addr"] as? String ?? "", port: port(a["port"]),
+                fp: a["fp_hex"] as? String ?? "", name: a["host_name"] as? String ?? "",
+                req: a["req"] ?? ConsoleJSON.unasked)
+        case .leavePadSession:
+            guard pad?.owns(a["req"] ?? ConsoleJSON.unasked) == true else { break }
+            actions.cancelConnect()
+            pad = nil
         case .sendLogs:
             sendLogs(fp: a["fp_hex"] as? String ?? "", addr: a["addr"] as? String ?? "")
         case .saveHost:
@@ -250,6 +256,21 @@ extension ConsoleModel {
             }
             await self?.pushSpeed(key, ["Done": done])
         }
+    }
+
+    /// Makes this device a controller for the host: the native entry's pad session, as the
+    /// profile this device remembers for the host. One that still dials ends first. The console
+    /// raised its card itself: `follow` moves it, and `failed` takes it down when the dial is
+    /// refused, even one that never starts.
+    private func padSession(addr: String, port: UInt16, fp: String, name: String, req: Any) {
+        if pad != nil { actions.cancelConnect() }
+        pad = ConsolePadSession(req: req)
+        // A host joined through an invite has no pin to dial with.
+        guard let host = host(fp: fp, addr: addr, port: port), host.invite == nil,
+              host.pinnedSHA256 != nil
+        else { return failed(L10n.appleTrustNotPairedWith(host: name)) }
+        let remembered = host.pickedProfile.flatMap { $0.remember ? $0.id : nil }
+        actions.useAsController(host, .send(remembered))
     }
 
     private func pushSpeed(_ key: String, _ phase: Any) {
