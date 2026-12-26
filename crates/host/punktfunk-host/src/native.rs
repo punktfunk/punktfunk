@@ -94,6 +94,8 @@ pub use stream::{Content, KeyframeAnswer, SynthAbrShape, DEFAULT_IDR_PCT};
 use wiring::SessionWiring;
 /// Every `PUNKTFUNK_*` read of the plane.
 mod knobs;
+/// Where a file a device sends lands.
+mod sent_files;
 pub(crate) use knobs::HostKnobs;
 pub use knobs::Ipv6;
 use knobs::SessionKnobs;
@@ -704,6 +706,7 @@ async fn serve_connection(
             "closed before the control handshake (reachability probe)"
         ),
         Ok(Served::Management) => tracing::debug!(%peer, "management connection closed"),
+        Ok(Served::Files) => tracing::debug!(%peer, "file connection closed"),
         Ok(Served::Access) => tracing::info!(%peer, "access request answered"),
         Err(e) => {
             // Typed setup-failed close so the client does not see a bare mid-frame drop.
@@ -1087,6 +1090,8 @@ pub(crate) enum Served {
     Session,
     ProbeClose,
     Management,
+    /// A connection that carried a device's sent files.
+    Files,
     /// An access-only hello, answered without a session.
     Access,
 }
@@ -1288,6 +1293,11 @@ async fn serve_session(
             let quic = conn.quic().clone();
             crate::webtransport::mgmt::serve_quic(quic, (send, recv), local, device).await?;
             return Ok(Served::Management);
+        }
+        // Before the session slot: the files belong to a session that holds one.
+        link::Accepted::Files(send, recv) => {
+            pf_clipboard::receive::serve(conn.quic().clone(), (send, recv)).await;
+            return Ok(Served::Files);
         }
         link::Accepted::Stream(send, recv) => (send, link::CtlReader::new(recv)),
     };
@@ -3281,8 +3291,10 @@ fn spawn_end_watch(scope: &SessionScope) {
 /// The clipboard coordinator. Without CLIPBOARD at the start it never starts (a watcher that
 /// doesn't exist can't leak): an inert handle keeps the control task's arms uniform, and the
 /// decline loop answers stray fetches instead of leaving them open. A running coordinator reads
-/// the live `grants` at each use and owns every fetch. Fetch transfers are quinn streams, so a
-/// browser takes the inert arm until the control plane is carrier-agnostic.
+/// the live `grants` at each use and owns every fetch. The files the device sends arrive on
+/// connections of their own, on the live grant, for as long as this session's connection
+/// lives. Transfers are quinn streams, so a browser takes the inert arm until the control
+/// plane is carrier-agnostic.
 async fn start_clipboard(
     conn: &link::SessionLink,
     grants: Arc<AtomicU32>,
@@ -3294,6 +3306,9 @@ async fn start_clipboard(
         return clip;
     }
     if let Some(quic) = conn.as_quic() {
+        let takes_files = pf_clipboard::takes_files();
+        pf_clipboard::receive::Receiver::new(sent_files::desk(), grants.clone(), takes_files)
+            .attend(quic);
         if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
             if let Some(clip) = pf_clipboard::start(quic.clone(), enabled, grants, target).await {
                 return clip;

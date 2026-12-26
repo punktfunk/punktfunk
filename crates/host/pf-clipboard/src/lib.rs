@@ -1,9 +1,10 @@
-//! Host-side shared clipboard.
+//! Host-side shared clipboard and file receive.
 //!
 //! Wire protocol and the client half live in `punktfunk-core`
 //! (`punktfunk_core::quic` + `punktfunk_core::clipboard`). This crate opens the
 //! per-OS backends in [`host`] and bridges them to the QUIC clipboard plane
-//! through [`host::session`].
+//! through [`host::session`]. A file a device sends goes to [`receive`], on a
+//! connection of its own, with or without a clipboard.
 //!
 //! The orchestrator uses only this portable facade so its control loop compiles
 //! on every host platform; the OS split is behind [`start`]. Evidence:
@@ -22,6 +23,7 @@ pub fn sync_permitted(grants: &AtomicU32, enabled: &AtomicBool) -> bool {
 }
 
 pub mod landing;
+pub mod receive;
 
 /// Per-OS backends and the backend-agnostic [`host::session`] coordinator.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -41,6 +43,11 @@ pub fn policy() -> Option<u8> {
 
 pub fn enabled() -> bool {
     policy().is_some()
+}
+
+/// Whether the host's setting takes files a device sends.
+pub fn takes_files() -> bool {
+    policy().is_some_and(|p| p & punktfunk_core::quic::CLIP_POLICY_FILES != 0)
 }
 
 /// Linux still advertises when the compositor has no data-control; enable then

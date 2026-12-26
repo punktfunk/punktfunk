@@ -123,6 +123,21 @@ fills it again.
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
 
+## Files
+
+**Send**: the files and folders a device gives the host in one go, such as one drop. Each file
+travels on a transfer stream of its own, and all of them carry the send's number.
+
+**File connection**: the connection a device opens for one send, beside its session and to the
+same host. A send never travels on the session's connection, where input would wait behind it.
+
+**The desktop's user**: the person whose desktop a session streams. Files a device sends are
+written as that person, into that person's download folder: the owner on a plain host, the seat's
+account on a seat host.
+
+**Land**: a sent file lands when it appears in the download folder under its final name. Until
+then it is a **partial**: a file in a hidden folder beside it, deleted if the send stops.
+
 ## Invites
 
 **Invite**: a time-limited permission, made by the operator, for devices to knock at this host

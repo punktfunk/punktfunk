@@ -589,10 +589,6 @@ pub(crate) fn as_seat_account<R>(f: impl FnOnce() -> R) -> std::io::Result<R> {
 /// `f` as the desk user, the person signed in on this host's own session. A SYSTEM host
 /// impersonates them on this thread for `f` alone; any other host already is that person.
 /// Nothing in `f` may await: the impersonation belongs to the thread.
-#[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "only Windows has network paths")
-)]
 pub(crate) fn as_desk_user<R>(f: impl FnOnce() -> R) -> std::io::Result<R> {
     #[cfg(windows)]
     if crate::hooks::running_as_system() {

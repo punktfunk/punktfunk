@@ -16,6 +16,7 @@
 use crate::clipboard::{ClipCommand, ClipEventCore};
 use crate::config::{CompositorPref, GamepadPref, Mode};
 use crate::error::{PunktfunkError, Result};
+use crate::files::{FileCommand, FileEvent};
 use crate::input::{InputEvent, InputKind, PadMouseMode};
 use crate::quic::v2::report::{Entry, FrameTime};
 use crate::quic::{
@@ -245,6 +246,9 @@ pub struct NativeClient {
     /// Outbound fetch ids. Stay below [`crate::clipboard::INBOUND_REQ_FLAG`] or they collide
     /// with inbound serve `req_id`.
     next_xfer_id: AtomicU32,
+    file_cmd_tx: tokio::sync::mpsc::UnboundedSender<FileCommand>,
+    /// The next send's id, from 1.
+    next_send: AtomicU32,
     /// Wrapping [`crate::quic::PenBatch::seq`]; the host's reorder gate compares it.
     pen_seq: AtomicU16,
     /// The host's offer. The pub fields below are copies of it, read by embedders.
@@ -808,6 +812,7 @@ impl NativeClient {
             tokio::sync::mpsc::unbounded_channel::<pad_touch::Contact>();
         let (ctrl_tx, ctrl_rx) = tokio::sync::mpsc::channel::<CtrlRequest>(CTRL_QUEUE);
         let (clip_cmd_tx, clip_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<ClipCommand>();
+        let (file_cmd_tx, file_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<FileCommand>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Negotiated>>();
         let shared = Arc::new(ClientShared::new(params.mode));
         shared
@@ -858,6 +863,7 @@ impl NativeClient {
                     ctrl_rx,
                     ctrl_tx: ctrl_tx_pump,
                     clip_cmd_rx,
+                    file_cmd_rx,
                     ready_tx,
                 }));
             })
@@ -924,6 +930,8 @@ impl NativeClient {
             ctrl_tx,
             clip_cmd_tx,
             next_xfer_id: AtomicU32::new(1),
+            file_cmd_tx,
+            next_send: AtomicU32::new(1),
             pen_seq: AtomicU16::new(0),
             welcome,
             mgmt_port: welcome.mgmt_port,
@@ -2419,6 +2427,45 @@ impl NativeClient {
         pull(&self.planes.clip, timeout)
     }
 
+    /// Whether this session can send files now: [`crate::quic::FILE_OK`], or the reason as a
+    /// status. [`crate::quic::FILE_HOST_OLD`] for a host older than file sends,
+    /// [`crate::quic::FILE_OFF`] for one whose setting takes none,
+    /// [`crate::quic::FILE_NOT_PERMITTED`] without the Clipboard right. Read live.
+    pub fn file_gate(&self) -> u8 {
+        use crate::quic::v2::registry::{FEATURE_FILES, FEATURE_FILES_OPEN};
+        file_gate(
+            self.features().has(FEATURE_FILES),
+            self.features().has(FEATURE_FILES_OPEN),
+            self.access_grants(),
+        )
+    }
+
+    /// Send `paths` to the host: files, and folders with what is in them. Core reads them.
+    /// Returns the send's id, which every [`FileEvent`] of it carries. `Unsupported` unless
+    /// [`Self::file_gate`] is open: nothing is opened toward a host that would not answer.
+    pub fn send_files(&self, paths: Vec<std::path::PathBuf>) -> Result<u32> {
+        if self.file_gate() != crate::quic::FILE_OK {
+            return Err(PunktfunkError::Unsupported("the host takes no files now"));
+        }
+        let send = self.next_send.fetch_add(1, Ordering::Relaxed);
+        self.file_cmd_tx
+            .send(FileCommand::Send { send, paths })
+            .map_err(|_| PunktfunkError::Closed)?;
+        Ok(send)
+    }
+
+    /// Stop a send. Its `Ended` event follows; files that landed stay.
+    pub fn cancel_send(&self, send: u32) -> Result<()> {
+        self.file_cmd_tx
+            .send(FileCommand::Cancel { send })
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// The next event of this session's sends: progress, then how each ended.
+    pub fn next_file_event(&self, timeout: Duration) -> Result<FileEvent> {
+        pull(&self.planes.file, timeout)
+    }
+
     /// Opus mic uplink (0xCB). `seq`/`pts_ns` are caller diagnostics. Best-effort; no retransmit.
     pub fn send_mic(&self, seq: u32, pts_ns: u64, opus: Vec<u8>) -> Result<()> {
         use tokio::sync::mpsc::error::TrySendError;
@@ -2928,6 +2975,19 @@ mod touchpad_use_tests {
 }
 
 /// A plane's timeout is [`PunktfunkError::NoFrame`]; a dropped worker is `Closed`.
+/// [`NativeClient::file_gate`] from the two feature bits and the live grants.
+fn file_gate(speaks: bool, open: bool, grants: u32) -> u8 {
+    if !speaks {
+        crate::quic::FILE_HOST_OLD
+    } else if !open {
+        crate::quic::FILE_OFF
+    } else if grants & crate::quic::GRANT_CLIPBOARD == 0 {
+        crate::quic::FILE_NOT_PERMITTED
+    } else {
+        crate::quic::FILE_OK
+    }
+}
+
 fn plane_err(e: RecvTimeoutError) -> PunktfunkError {
     match e {
         RecvTimeoutError::Timeout => PunktfunkError::NoFrame,

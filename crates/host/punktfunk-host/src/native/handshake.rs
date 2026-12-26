@@ -1408,6 +1408,14 @@ fn server_hello(
     if !n.conn.is_web() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS);
     }
+    // A sent file rides a quinn stream, which a browser has none of. The second bit is the
+    // setting: without it the device says why and opens no stream.
+    if n.conn.as_quic().is_some() {
+        offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILES);
+        if pf_clipboard::takes_files() {
+            offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILES_OPEN);
+        }
+    }
     // A client remembers it per host and offers its headset only where it was set. It waits for
     // the disk, for a bounded time: off the runtime's workers.
     if n.vr

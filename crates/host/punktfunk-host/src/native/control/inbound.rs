@@ -814,6 +814,7 @@ pub(crate) mod tests {
             include_str!("../pairing.rs"),
             include_str!("../../webtransport/session.rs"),
             include_str!("../../../../pf-clipboard/src/host/session.rs"),
+            include_str!("../../../../pf-clipboard/src/receive.rs"),
             include_str!("../../../../../core/punktfunk-core/src/quic/v2/io.rs"),
             include_str!("../../../../../core/punktfunk-core/src/quic/clipstream.rs"),
         ];

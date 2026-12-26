@@ -681,6 +681,11 @@ v2_message!(ClipState = reg::MSG_CLIP_STATE, { 1 => enabled, 2 => policy, 3 => r
 v2_message!(ClipFetch = reg::MSG_CLIP_FETCH, { 1 => seq, 2 => file_index, 3 => mime },
     check |m| m.mime.len() <= CLIP_MAX_MIME);
 v2_message!(ClipFetchHdr = reg::MSG_CLIP_FETCH_HDR, { 1 => status, 2 => total_size });
+v2_message!(FilePut = reg::MSG_FILE_PUT,
+    { 1 => send, 2 => count, 3 => size, 4 => rest, 5 => name },
+    check |m| m.name.len() <= FILE_NAME_MAX);
+v2_message!(FileAnswer = reg::MSG_FILE_ANSWER, { 1 => status, 2 => name, 3 => folder },
+    check |m| m.name.len() <= 2 * FILE_NAME_MAX && m.folder.len() <= FILE_NAME_MAX);
 
 /// The rate in force (1) and, when short of the ask, why (2). A reason this build does not
 /// know reads as none: the ack still stands.
@@ -1153,6 +1158,8 @@ macro_rules! typed_v2_messages {
             $crate::quic::ClipOffer,
             $crate::quic::ClipFetch,
             $crate::quic::ClipFetchHdr,
+            $crate::quic::FilePut,
+            $crate::quic::FileAnswer,
             $crate::quic::PadIdentity,
             $crate::quic::PadFeature,
         );
@@ -1506,6 +1513,23 @@ mod tests {
             status: CLIP_FETCH_OK,
             total_size: 1 << 40,
         });
+        round_trip(FilePut {
+            send: 3,
+            count: 2,
+            size: 5 << 30,
+            rest: 6 << 30,
+            name: "Photos/2026/ü.jpg".into(),
+        });
+        round_trip(FileAnswer {
+            status: FILE_OK,
+            name: "Photos (1)/2026/ü.jpg".into(),
+            folder: "Downloads".into(),
+        });
+        let long = FilePut {
+            name: "x".repeat(FILE_NAME_MAX + 1),
+            ..FilePut::default()
+        };
+        assert!(FilePut::from_body(&long.fields().into_body()).is_err());
         round_trip(StreamConfig {
             stream: 0,
             epoch: 4,

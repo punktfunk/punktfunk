@@ -28,6 +28,10 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "m
 # Unconditional (not windows-gated) so winfmt's pure-conversion unit tests also run on Linux.
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif"] }
 
+[target.'cfg(unix)'.dependencies]
+# `statvfs`: the room on the disk a sent file lands on.
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Mutter's direct RemoteDesktop clipboard is raw D-Bus via `ashpd::zbus` — NOT the xdg
 # `org.freedesktop.portal.Clipboard`, which needs an interactive grant a headless host can't
@@ -53,6 +57,8 @@ windows = { version = "0.62", features = [
     # `WNDCLASSW` / `RegisterClassW` exist only with the Gdi feature (`hbrBackground` is an
     # `HBRUSH`). Declared here so a standalone `cargo check -p pf-clipboard` builds.
     "Win32_Graphics_Gdi",
+    # The room on the disk a sent file lands on, and the hidden mark on the partial folder.
+    "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

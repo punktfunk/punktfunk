@@ -518,6 +518,61 @@ pub struct ClipFetchHdr {
     pub total_size: u64,
 }
 
+/// Bytes [`FilePut::name`] may have: a file's name, or its path inside a dropped folder.
+pub const FILE_NAME_MAX: usize = 1024;
+/// Components that path may have.
+pub const FILE_PATH_PARTS_MAX: usize = 32;
+/// Files one send may hold.
+pub const FILE_SEND_MAX: u32 = 10_000;
+
+/// The file may come, or it landed.
+pub const FILE_OK: u8 = 0;
+/// The device does not hold the Clipboard right.
+pub const FILE_NOT_PERMITTED: u8 = 1;
+/// The host's setting does not take files.
+pub const FILE_OFF: u8 = 2;
+/// Nobody is signed in on the streamed desktop, so no folder is theirs.
+pub const FILE_NOBODY: u8 = 3;
+/// The disk has no room for the rest of the send.
+pub const FILE_NO_ROOM: u8 = 4;
+/// The name names nothing the host can create.
+pub const FILE_BAD_NAME: u8 = 5;
+/// The send holds more than [`FILE_SEND_MAX`] files.
+pub const FILE_TOO_MANY: u8 = 6;
+/// The host couldn't write the file.
+pub const FILE_FAILED: u8 = 7;
+/// The host is older than file sends. The client says it of a host; no host sends it.
+pub const FILE_HOST_OLD: u8 = 0xFF;
+
+/// `client → host` ([`MSG_FILE_PUT`], transfer stream only): the first frame of a stream that
+/// carries one file of a send. The bytes follow the host's first [`FileAnswer`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilePut {
+    /// The send the file belongs to. The client counts sends from 1 in a session.
+    pub send: u32,
+    /// Files in the send, at most [`FILE_SEND_MAX`].
+    pub count: u32,
+    /// Bytes of this file. The stream carries exactly as many, then FIN.
+    pub size: u64,
+    /// Bytes of this file and every later one of the send, for the host's check of the disk.
+    pub rest: u64,
+    /// The file's name, or its path inside a dropped folder, `/` between components. At most
+    /// [`FILE_NAME_MAX`] bytes; the host makes it safe and may change it.
+    pub name: String,
+}
+
+/// `host → client` ([`MSG_FILE_ANSWER`], transfer stream only). The first says whether the
+/// bytes may come; a status other than [`FILE_OK`] ends the stream. The second follows the
+/// last byte and says where the file is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileAnswer {
+    pub status: u8,
+    /// Second answer: the name the file landed under, a path for one from a dropped folder.
+    pub name: String,
+    /// Second answer: the name of the folder it landed in, for a person to read.
+    pub folder: String,
+}
+
 // Cursor channel (`design/remote-desktop-sweep.md`). Shape rides the control
 // stream; per-frame position rides lossy `0xD0` ([`super::datagram::CursorState`]).
 // Active only when [`CLIENT_CAP_CURSOR`](super::caps::CLIENT_CAP_CURSOR) met

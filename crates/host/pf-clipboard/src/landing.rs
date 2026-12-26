@@ -1,18 +1,23 @@
 //! Landing a file a device sent, in a folder of the person whose desktop is streamed.
 //!
-//! The device's name is a suggestion: [`safe_name`] turns it into one component that means the
+//! The device's name is a suggestion: [`safe_path`] turns it into components that mean the
 //! same on every host, or refuses it. The bytes go to a file in a folder of ours inside the
 //! target ([`PARTIAL_DIR`]) and get their final name only once complete, by a call that fails
 //! if that name exists. So a full disk, a reset or a crash leaves the target as it was, and
 //! nothing there is ever replaced.
 //!
-//! Std only and blocking. The caller runs one file on one thread, as that person where the
-//! host process runs as someone else.
+//! A dropped folder lands as one new folder ([`Folder::new_folder`]), so no file of it joins
+//! a folder that was there before.
+//!
+//! Blocking. The caller runs one file on one thread, as that person where the host process
+//! runs as someone else.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use punktfunk_core::quic::FILE_PATH_PARTS_MAX;
 
 /// Bytes a landed name may have. A file name holds 255 on every host; the rest is room for the
 /// ` (9999)` a taken name gets.
@@ -24,6 +29,14 @@ const PARTIAL_DIR: &str = ".punktfunk-partial";
 
 /// Names tried for one file before the landing gives up: `name`, then `name (1)` and on.
 const NAME_TRIES: u32 = 10_000;
+
+/// The path a file from a device gets inside the target, its name last: `sent` split on `/`,
+/// each component through [`safe_name`]. `None` if a component names nothing or there are
+/// more than [`FILE_PATH_PARTS_MAX`], so an absolute path and one with `..` are refused.
+pub fn safe_path(sent: &str) -> Option<Vec<String>> {
+    let parts: Vec<String> = sent.split('/').map(safe_name).collect::<Option<_>>()?;
+    (parts.len() <= FILE_PATH_PARTS_MAX).then_some(parts)
+}
 
 /// The name a file from a device gets on this host, or `None` for one that names nothing.
 /// Only the last component counts, so no name reaches outside the target folder.
@@ -97,18 +110,26 @@ pub struct Folder {
 }
 
 impl Folder {
-    /// Creates `dir` and the partial folder inside it if they are missing. A link or a file
-    /// where the partial folder belongs is refused: bytes would follow it out of the target.
+    /// Creates `dir` and the partial folder inside it if they are missing, and removes what
+    /// an earlier run left arriving. A link or a file where the partial folder belongs is
+    /// refused: bytes would follow it out of the target.
     pub fn open(dir: &Path) -> io::Result<Folder> {
         fs::create_dir_all(dir)?;
         let partial = dir.join(PARTIAL_DIR);
         match private_dir().create(&partial) {
-            Ok(()) => {}
+            Ok(()) => hide(&partial),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
         if !fs::symlink_metadata(&partial)?.file_type().is_dir() {
             return Err(io::Error::other("the partial folder is not a folder"));
+        }
+        // A partial file carries its writer's process id. This process's are arriving now.
+        let ours = format!("{}-", std::process::id());
+        for entry in fs::read_dir(&partial)?.flatten() {
+            if !entry.file_name().to_string_lossy().starts_with(&ours) {
+                let _ = fs::remove_file(entry.path());
+            }
         }
         Ok(Folder {
             dir: dir.to_path_buf(),
@@ -116,17 +137,32 @@ impl Folder {
         })
     }
 
-    /// The folder files land in.
-    pub fn dir(&self) -> &Path {
-        &self.dir
+    /// The folder's own name, for a person to read: `Downloads`.
+    pub fn name(&self) -> String {
+        let name = self.dir.file_name().unwrap_or(self.dir.as_os_str());
+        name.to_string_lossy().into_owned()
     }
 
-    /// Removes what an earlier run left arriving. Call before the first file of a process:
-    /// later, another session's file may be arriving there.
-    pub fn sweep(&self) {
-        for entry in fs::read_dir(&self.partial).into_iter().flatten().flatten() {
-            let _ = fs::remove_file(entry.path());
+    /// Bytes the disk under the folder has free for this user.
+    pub fn free_bytes(&self) -> io::Result<u64> {
+        free_bytes(&self.dir)
+    }
+
+    /// Makes a new folder in the target for a dropped folder `name`, and returns the name it
+    /// got: `name`, or `name (1)` and on while one is taken. `name` comes from [`safe_path`].
+    pub fn new_folder(&self, name: &str) -> io::Result<String> {
+        for n in 0..NAME_TRIES {
+            let candidate = match n {
+                0 => name.to_string(),
+                n => format!("{name} ({n})"),
+            };
+            match fs::create_dir(self.dir.join(&candidate)) {
+                Ok(()) => return Ok(candidate),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
         }
+        Err(io::Error::other("every name for the folder is taken"))
     }
 
     /// Starts a file of `size` bytes. Dropping the [`Partial`] before [`Partial::land`]
@@ -165,6 +201,35 @@ fn private_dir() -> fs::DirBuilder {
     builder
 }
 
+/// Keeps the partial folder out of Explorer's view. A leading dot hides it everywhere else.
+fn hide(_dir: &Path) {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+        // SAFETY: the `HSTRING` is a valid path that outlives the call, which keeps nothing.
+        let _ =
+            unsafe { SetFileAttributesW(&HSTRING::from(_dir.as_os_str()), FILE_ATTRIBUTE_HIDDEN) };
+    }
+}
+
+#[cfg(unix)]
+fn free_bytes(dir: &Path) -> io::Result<u64> {
+    let fs = rustix::fs::statvfs(dir)?;
+    Ok(fs.f_bavail.saturating_mul(fs.f_frsize))
+}
+
+#[cfg(windows)]
+fn free_bytes(dir: &Path) -> io::Result<u64> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0u64;
+    // SAFETY: the `HSTRING` is a valid path and `free` a live local, both for the call only.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir.as_os_str()), Some(&mut free), None, None) }
+        .map_err(io::Error::other)?;
+    Ok(free)
+}
+
 /// A file still arriving. It has no name in the target folder yet.
 pub struct Partial {
     /// `None` once landed.
@@ -188,16 +253,20 @@ impl Partial {
         }
     }
 
-    /// Gives the complete file the first free name from `name` on, and returns that name.
-    /// `name` comes from [`safe_name`]. A short file fails and is removed.
-    pub fn land(mut self, name: &str) -> io::Result<String> {
+    /// Gives the complete file the first free name from `name` on, in the folder `under`
+    /// inside the target, and returns that name. `under` is empty for the target itself;
+    /// folders of it that are missing are made. Both come from [`safe_path`], `under` below a
+    /// [`Folder::new_folder`]. A short file fails and is removed.
+    pub fn land(mut self, under: &Path, name: &str) -> io::Result<String> {
         if self.written != self.size {
             return Err(io::Error::other("fewer bytes than the file announced"));
         }
         let file = self.file.take().expect("a partial lands once");
+        let dir = self.dir.join(under);
         let landed = file.sync_all().and_then(|()| {
             drop(file);
-            first_free_name(&self.path, &self.dir, name)
+            fs::create_dir_all(&dir)?;
+            first_free_name(&self.path, &dir, name)
         });
         if landed.is_err() {
             let _ = fs::remove_file(&self.path);
@@ -248,14 +317,14 @@ fn place(partial: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A new empty folder under the temp folder, removed when dropped.
-    struct Scratch(PathBuf);
+    pub(crate) struct Scratch(pub(crate) PathBuf);
 
     impl Scratch {
-        fn new(tag: &str) -> Scratch {
+        pub(crate) fn new(tag: &str) -> Scratch {
             static N: AtomicU64 = AtomicU64::new(0);
             let n = N.fetch_add(1, Ordering::Relaxed);
             let dir =
@@ -265,7 +334,7 @@ mod tests {
         }
 
         /// The names in the folder, sorted, without the partial folder.
-        fn names(&self) -> Vec<String> {
+        pub(crate) fn names(&self) -> Vec<String> {
             let mut names: Vec<String> = fs::read_dir(&self.0)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -275,8 +344,9 @@ mod tests {
             names
         }
 
-        fn arriving(&self) -> usize {
-            fs::read_dir(self.0.join(PARTIAL_DIR)).unwrap().count()
+        /// Files still arriving. None before the first file opened the folder.
+        pub(crate) fn arriving(&self) -> usize {
+            fs::read_dir(self.0.join(PARTIAL_DIR)).map_or(0, Iterator::count)
         }
     }
 
@@ -289,7 +359,7 @@ mod tests {
     fn send(folder: &Folder, name: &str, bytes: &[u8]) -> io::Result<String> {
         let mut partial = folder.begin(bytes.len() as u64)?;
         partial.write(bytes)?;
-        partial.land(name)
+        partial.land(Path::new(""), name)
     }
 
     #[test]
@@ -367,18 +437,69 @@ mod tests {
         // It ended short.
         let mut short = folder.begin(10).unwrap();
         short.write(b"half").unwrap();
-        assert!(short.land("short.bin").is_err());
+        assert!(short.land(Path::new(""), "short.bin").is_err());
         assert_eq!(scratch.names(), [""; 0]);
         assert_eq!(scratch.arriving(), 0);
     }
 
     #[test]
-    fn a_sweep_removes_what_an_earlier_run_left() {
+    fn opening_removes_what_an_earlier_run_left_and_keeps_what_arrives_now() {
         let scratch = Scratch::new("sweep");
         let folder = Folder::open(&scratch.0).unwrap();
-        fs::write(scratch.0.join(PARTIAL_DIR).join("old.part"), b"half").unwrap();
+        fs::write(scratch.0.join(PARTIAL_DIR).join("1-0.part"), b"half").unwrap();
+        let mut arriving = folder.begin(4).unwrap();
+        assert_eq!(scratch.arriving(), 2);
+        let again = Folder::open(&scratch.0).unwrap();
         assert_eq!(scratch.arriving(), 1);
-        folder.sweep();
+        arriving.write(b"full").unwrap();
+        assert_eq!(arriving.land(Path::new(""), "a").unwrap(), "a");
+        assert!(again.free_bytes().unwrap() > 0);
+        assert_eq!(
+            again.name(),
+            scratch.0.file_name().unwrap().to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_path_from_a_device_stays_inside_the_folder() {
+        let path = |sent: &str| safe_path(sent).map(|p| p.join("/"));
+        assert_eq!(path("a.txt").as_deref(), Some("a.txt"));
+        assert_eq!(
+            path("Photos/2026/a.jpg").as_deref(),
+            Some("Photos/2026/a.jpg")
+        );
+        assert_eq!(path("Photos/.git/CON").as_deref(), Some("Photos/_git/_CON"));
+        assert_eq!(path("a/b\\c.txt").as_deref(), Some("a/c.txt"));
+        for refused in ["/etc/passwd", "a/../b", "a//b", "a/./b", "a/", "", "a/b\0"] {
+            assert_eq!(path(refused), None, "{refused:?}");
+        }
+        let deep = vec!["d"; FILE_PATH_PARTS_MAX].join("/");
+        assert!(safe_path(&deep).is_some());
+        assert!(safe_path(&format!("{deep}/d")).is_none());
+    }
+
+    #[test]
+    fn a_dropped_folder_lands_as_a_new_folder_beside_one_of_its_name() {
+        let scratch = Scratch::new("folder");
+        fs::create_dir(scratch.0.join("Photos")).unwrap();
+        fs::write(scratch.0.join("Photos/a.jpg"), b"theirs").unwrap();
+        let folder = Folder::open(&scratch.0).unwrap();
+        let top = folder.new_folder("Photos").unwrap();
+        assert_eq!(top, "Photos (1)");
+        assert_eq!(folder.new_folder("v1.2").unwrap(), "v1.2");
+        assert_eq!(folder.new_folder("v1.2").unwrap(), "v1.2 (1)");
+        let under = Path::new(&top).join("2026");
+        for _ in 0..2 {
+            let mut partial = folder.begin(3).unwrap();
+            partial.write(b"new").unwrap();
+            partial.land(&under, "a.jpg").unwrap();
+        }
+        assert_eq!(fs::read(scratch.0.join("Photos/a.jpg")).unwrap(), b"theirs");
+        assert_eq!(
+            fs::read(scratch.0.join("Photos (1)/2026/a.jpg")).unwrap(),
+            b"new"
+        );
+        assert!(scratch.0.join("Photos (1)/2026/a (1).jpg").exists());
         assert_eq!(scratch.arriving(), 0);
     }
 
