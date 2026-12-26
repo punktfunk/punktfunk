@@ -247,7 +247,8 @@ enum FirstPass {
     Refuse,
     /// Its parent let others write in it: lock it, then set aside every entry they own.
     SetAside,
-    /// It was admin-only: lock it and re-own what lies below to Administrators.
+    /// It was admin-only: lock it and re-own what lies below to Administrators, unless it
+    /// already carries the exact lock.
     Reown,
 }
 
@@ -304,8 +305,9 @@ fn relock(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// Read `dir` before changing it, then lock it and deal with what it holds ([`FirstPass`]).
-/// `true` when its tree is still to be re-owned. A folder that was open and does not end
-/// admin-only, or keeps an entry another account owns, is an error: its contents are unproven.
+/// `true` when its tree is still to be re-owned. An admin-only folder that already carries the
+/// exact lock is left as it stands: its tree is not walked. A folder that was open and does not
+/// end admin-only, or keeps an entry another account owns, is an error: its contents are unproven.
 /// It holds a new marker ([`pf_paths_win::mark_unproven`]) from its lock until then, so the
 /// next pass sets aside again instead of re-owning what the failed one left.
 #[cfg(windows)]
@@ -345,6 +347,11 @@ fn first_hardening(dir: &std::path::Path) -> std::io::Result<bool> {
             Ok(false)
         }
         FirstPass::Reown => {
+            // Under the exact lock only SYSTEM, an administrator or the account of a grant
+            // wrote below. The lock write and the re-own each visit every entry of the tree.
+            if pf_paths_win::is_locked_admin_only(dir) {
+                return Ok(false);
+            }
             if let Err(e) = pf_paths_win::lock_admin_only(dir) {
                 tracing::warn!(dir = %dir.display(), error = %e, "config directory lock not applied");
             }
@@ -1221,6 +1228,35 @@ mod tests {
         assert!(!plant.exists(), "the plant stayed");
         assert!(open.join("hooks.json.untrusted").exists());
         assert!(!marker.exists(), "a proven folder keeps its marker");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Elevated: a folder that carries the exact lock owes no walk, and an admin-only folder
+    /// with one more ACE is locked and owes it. Not elevated, the folder can't be made.
+    #[cfg(windows)]
+    #[test]
+    fn a_standing_lock_owes_no_walk() {
+        let base = std::env::temp_dir().join(format!("pf-paths-standing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let locked = base.join("locked");
+        if pf_paths_win::create_dir_with(&locked, pf_paths_win::ADMIN_ONLY).is_err() {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        assert!(
+            !first_hardening(&locked).unwrap(),
+            "a standing lock was walked"
+        );
+        // The lock, plus read access for Users.
+        let loose = base.join("loose");
+        let sddl = format!("{}(A;OICI;FR;;;BU)", pf_paths_win::ADMIN_ONLY);
+        pf_paths_win::create_dir_with(&loose, &sddl).unwrap();
+        assert!(
+            first_hardening(&loose).unwrap(),
+            "a looser folder owed no walk"
+        );
+        assert!(pf_paths_win::is_locked_admin_only(&loose));
         let _ = std::fs::remove_dir_all(&base);
     }
 
