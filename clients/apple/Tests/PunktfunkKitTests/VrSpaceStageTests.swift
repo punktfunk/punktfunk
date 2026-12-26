@@ -1,0 +1,80 @@
+// What each refresh on a Vision Pro shows, from what the session hands over and the head's poses.
+
+#if os(macOS)
+import QuartzCore
+import simd
+import XCTest
+@testable import PunktfunkKit
+
+final class VrSpaceStageTests: XCTestCase {
+    private static func pose(_ stage: VrSpaceStage, _ head: VrView, at time: Double) throws -> VrHeadPose {
+        var m = simd_float4x4(head.orientation)
+        m[3] = SIMD4(head.position, 1)
+        return try XCTUnwrap(stage.pose(m, tracking: .tracked, uptimeNs: Int64(time * 1e9)))
+    }
+
+    /// A frame is turned to the head within the generation it was drawn in, and held once the wearer
+    /// recentred. Its render pose is handed out once.
+    func testAFrameIsTurnedUntilTheWearerRecentres() throws {
+        let stage = VrSpaceStage(renderer: try VrSpaceRendererTests.renderer()), now = CACurrentMediaTime()
+        let image = ReadyImage.planar(try VrPresenterTests.frame(stage.renderer.device, eye: 16) { _, _, _ in .one })
+        let render = VrRenderPose.predicted(forUptimeNs: 7)
+        XCTAssertEqual(stage.scene(at: now).use, .room, "nothing came yet")
+        let head = VrView(position: SIMD3(1, 1.6, 2), orientation: VrEyeView.turn(5, SIMD3(0, 1, 0)))
+        let pose = try Self.pose(stage, head, at: now)
+        XCTAssertEqual(pose.trackingGeneration, 1)
+        stage.submit(image, renderPose: render, trackingGeneration: 1, shape: VrFrameShapes.preferred)
+        let first = stage.scene(at: now)
+        XCTAssertEqual(first.use, .turned(1))
+        XCTAssertEqual(first.first, render)
+        XCTAssertEqual(first.scene.head, pose.view)
+        XCTAssertEqual(first.scene.room, SIMD3(1, 0, 2))
+        XCTAssertEqual(first.scene.frame?.shape, VrFrameShapes.preferred)
+        XCTAssertEqual(first.scene.frame?.toFrame, VrReprojection.toFrame(render: render.orientation, now: pose.body.orientation))
+        XCTAssertNil(stage.scene(at: now + 0.01).first, "its second drawing")
+        XCTAssertNil(stage.pose(nil, tracking: .lost, uptimeNs: 0))
+        XCTAssertEqual(stage.scene(at: now + 0.02).scene.head, pose.view, "no pose: the last one")
+
+        stage.recentred()
+        let moved = try Self.pose(stage, .standing, at: now + 0.03)
+        XCTAssertEqual(moved.trackingGeneration, 2)
+        XCTAssertEqual(moved.body.linearVelocity, .zero, "the origin moved, not the head")
+        let held = stage.scene(at: now + 0.03)
+        XCTAssertEqual(held.use, .held(1))
+        XCTAssertEqual(held.scene.frame?.toFrame, matrix_identity_float3x3)
+        XCTAssertEqual(held.scene.room, .zero, "the room is centred again")
+        XCTAssertEqual(stage.scene(at: now + 1).use, .room, "an old frame is gone")
+        XCTAssertEqual(stage.stats().frames, 1)
+    }
+
+    func testTheStageShowsWordsAndTheRoomScreen() async throws {
+        try await MainActor.run {
+            let stage = VrSpaceStage(renderer: try VrSpaceRendererTests.renderer()), now = CACurrentMediaTime()
+            func shown(_ from: Double, _ to: Double) throws -> VrSpaceRenderer.Scene {
+                var last = stage.scene(at: now + from).scene
+                for t in stride(from: from, through: to, by: 0.02) {
+                    _ = try Self.pose(stage, .standing, at: now + t)
+                    last = stage.scene(at: now + t).scene
+                }
+                return last
+            }
+            XCTAssertNil(try shown(0, 0.1).card)
+            stage.say(VrWords(headline: "HHHH", overGame: true))
+            XCTAssertEqual(try shown(0.1, 0.5).card, VrCardDraw(number: 1, place: VrCardPlace(for: .standing, last: nil), weight: 1, overGame: true))
+            stage.say(nil)
+            XCTAssertNil(try shown(0.5, 0.9).card)
+
+            XCTAssertNil(stage.stats().roomScreenWaitS)
+            stage.setRoomScreen(.shown)
+            XCTAssertNil(try shown(0.9, 1.3).screen, "no picture yet")
+            XCTAssertNotNil(stage.stats().roomScreenWaitS)
+            stage.submitRoomScreen(.planar(try VrPresenterTests.frame(stage.renderer.device, eye: 16) { _, _, _ in .one }))
+            let screen = try XCTUnwrap(try shown(1.3, 1.9).screen)
+            XCTAssertEqual(screen.weight, 1)
+            XCTAssertEqual(screen.place, VrRoomScreenPlace(for: .standing, last: nil))
+            stage.setRoomScreen(.hidden)
+            XCTAssertNil(try shown(1.9, 2.5).screen)
+        }
+    }
+}
+#endif
