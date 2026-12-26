@@ -1025,7 +1025,7 @@ fn confirm_dialog(
         ),
         Some(Confirm::Power(a)) => (
             host::host_power_confirm_title(a.label()),
-            client::hostcard_action_confirm_body(&k.name),
+            pf_client_core::host_actions::confirm_body(&a.id, &k.name),
             a.label().to_string(),
         ),
         None => Default::default(),

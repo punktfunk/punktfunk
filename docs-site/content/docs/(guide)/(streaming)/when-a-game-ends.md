@@ -26,6 +26,17 @@ yourself: see [Ending a game](/docs/game-library#ending-a-game).
 [Keep-alive](/docs/virtual-displays#keep-alive) is how long the *screen* outlives a disconnect;
 the reconnect window is how long the *game* does.
 
+### Switch apps on a phone or tablet [#switch-apps-on-a-phone-or-tablet]
+
+Leaving the app on an iPhone, iPad, Apple Vision Pro, Android phone or tablet ends the stream,
+unless **Stream in background** is on. The host treats it as a dropped connection. When you come
+back, the app connects again by itself:
+
+- A game you launched goes on where it was. If it quit in the meantime, the app doesn't start it
+  again; it goes back to the library you launched it from.
+- **Cancel** stops the app from connecting.
+- A stream you ended yourself stays ended.
+
 ### On gamescope, a game left running keeps its screen
 
 A game in its own gamescope (a [dedicated session](/docs/virtual-displays#dedicated-game-sessions))

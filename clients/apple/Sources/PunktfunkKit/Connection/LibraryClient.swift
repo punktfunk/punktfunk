@@ -547,8 +547,8 @@ public enum GameEndOutcome: Equatable, Sendable {
 }
 
 /// One action a host offers THIS device, from `/api/v1/actions` (`design/host-actions.md` §3.2).
-/// The host's built-ins are `power.sleep`, `power.reboot`, `power.shutdown`, `host.restart` and
-/// `display.next`.
+/// The host's built-ins are `power.sleep`, `power.reboot`, `power.shutdown`, `host.restart`,
+/// `host.update`, `display.next` and `display.release`.
 ///
 /// Unknown ids are expected and fine: the client renders ``title`` verbatim for anything it has
 /// no local wording for, which is what lets a later host add actions with no client release.
@@ -920,7 +920,7 @@ public enum LibraryClient {
     ///
     /// Returning normally means the host ACCEPTED it: 202 for a power action, which then ends
     /// every session and acts about a second later, so that is the last word the client gets;
-    /// 200 for `display.next`, which ends nothing. A refusal throws with the host's own sentence
+    /// 200 for `display.next` and `display.release`, which end no stream. A refusal throws with the host's own sentence
     /// ("Another device is streaming from this host, …"). The body stays empty: the id is the
     /// whole request.
     public static func invokeAction(id: String, on target: MgmtTarget) async throws {

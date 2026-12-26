@@ -33,8 +33,9 @@ export const HostStrip: FC<{
 	const actions = useListActions();
 	const [confirming, setConfirming] = useState<ActionInfo | null>(null);
 	// The Updates card below is this page's way to update, with its progress and outcome.
+	// Displays releases kept screens, one by one or all.
 	const list = (actions.data?.actions ?? []).filter(
-		(a) => a.id !== "host.update",
+		(a) => a.id !== "host.update" && a.id !== "display.release",
 	);
 	const compositor = compositors.find((c) => c.default && c.available);
 	const deepLink = connectLink(h);

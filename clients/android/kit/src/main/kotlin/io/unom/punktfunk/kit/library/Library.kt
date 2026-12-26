@@ -707,17 +707,26 @@ object LibraryClient {
         id: ClientIdentity,
         pins: HostPins,
         streamPort: Int = 0,
-    ): HostStatus {
-        if (pins.name.isBlank()) return HostStatus()
+    ): HostStatus = fetchStatusIfAnswered(address, mgmtPort, id, pins, streamPort) ?: HostStatus()
+
+    /** [fetchStatus], or null when the host didn't answer it. BLOCKING; call from IO. */
+    fun fetchStatusIfAnswered(
+        address: String,
+        mgmtPort: Int = DEFAULT_MGMT_PORT,
+        id: ClientIdentity,
+        pins: HostPins,
+        streamPort: Int = 0,
+    ): HostStatus? {
+        if (pins.name.isBlank()) return null
         return try {
             val client = mtlsHttpClient(id, address, pins, streamPort)
             val req = Request.Builder().url("${mgmtBase(address, mgmtPort)}/api/v1/status").build()
             client.newCall(req).execute().use { resp ->
-                if (resp.code != 200) return HostStatus()
+                if (resp.code != 200) return null
                 parseStatus(resp.body.string())
             }
         } catch (_: Exception) {
-            HostStatus()
+            null
         }
     }
 

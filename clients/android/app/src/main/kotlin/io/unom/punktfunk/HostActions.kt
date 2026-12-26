@@ -56,7 +56,14 @@ object HostActions {
             "host.restart" -> res.getString(R.string.host_power_restart_service)
             "host.update" -> res.getString(R.string.hostaction_update)
             "display.next" -> res.getString(R.string.hostaction_display_next)
+            "display.release" -> res.getString(R.string.hostaction_display_release)
             else -> label
+        }
+
+        /** What running this [danger] action on [hostName] loses, for the dialog that asks first. */
+        fun confirmBody(res: Resources, hostName: String): String = when (id) {
+            "display.release" -> res.getString(R.string.hostaction_display_release_confirm_body)
+            else -> res.getString(R.string.hostcard_action_confirm_body, hostName)
         }
 
         /** [unavailableReason] in the app's language when the host names its message. */

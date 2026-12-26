@@ -5,9 +5,9 @@
 //
 // The HOST is the only enforcer: `HostAction.permitted` is what it says about THIS device's
 // access, so a device without the Host-power grant is offered nothing rather than shown a row
-// that will be refused. Discovery is kept on a slow TTL so a menu's rows are settled before it
-// draws — rows that appear under a finger already on its way down would be a hazard when two of
-// them end whatever is running on that machine.
+// that will be refused. Discovery is cached so a menu's rows are settled before it draws — rows
+// that appear under a finger already on its way down would be a hazard when two of them end
+// whatever is running on that machine.
 
 import Foundation
 import PunktfunkKit
@@ -30,10 +30,9 @@ struct PendingHostAction: Identifiable {
 final class HostPowerStore: ObservableObject {
     static let shared = HostPowerStore()
 
-    /// Each host's answer. 300 s on purpose: what it governs (whether this device holds the
-    /// grant, whether the box can suspend) changes when an operator edits access, not minute to
-    /// minute, and every refresh is a TLS handshake against an otherwise idle host.
-    private var cache = TTLCache<[HostAction]>(ttl: 300)
+    /// Each host's answer. 20 s, as `NowPlayingStore`: "Release kept screens" comes and goes with
+    /// the screens a stream leaves behind.
+    private var cache = TTLCache<[HostAction]>(ttl: 20)
 
     /// What `host` last said this device may do to it. Empty until a refresh answers, and empty
     /// for an older host or a device without the grant. A refresh the host missed keeps it.

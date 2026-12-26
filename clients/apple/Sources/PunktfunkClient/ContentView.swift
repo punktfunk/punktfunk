@@ -387,6 +387,10 @@ struct ContentView: View {
                 // A join the background ended dials again; one that streams is done.
                 side.join?.returned()
                 if model.phase == .streaming { side.join = nil }
+                #if !os(tvOS)
+                // Not on a TV: Home is how a player leaves a stream there. A join dials by itself.
+                if side.join == nil { model.resumeLeft() } else { model.dropLeft() }
+                #endif
             default:
                 break
             }
@@ -664,7 +668,7 @@ struct ContentView: View {
         case .hold(let minutes): model.enterBackground(timeoutMinutes: minutes)
         case .end:
             side.join?.streamEndedAway()
-            model.disconnect(deliberate: false)
+            model.endAway()
         case .none: break
         }
     }
@@ -712,6 +716,7 @@ struct ContentView: View {
         // slot here is symmetric with `applyStartScreen`, so either order is benign — if the
         // start already opened a shelf, the link's own rules take over from there.
         Self.startApplied = true
+        model.dropLeft()
         let link: DeepLink
         do {
             link = try DeepLink(url: url)

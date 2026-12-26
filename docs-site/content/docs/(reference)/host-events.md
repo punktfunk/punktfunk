@@ -29,7 +29,7 @@ event, see [Events & hooks](/docs/automation#hooks).
 | `emulators.changed` | a managed emulator is installed or removed | emulator `id` |
 | `update.available` | a newer release is found, once per version | version, channel, install kind (`apt`, `windows-installer`, …) |
 | `update.applied` | the updated host first starts | `from`, `to` |
-| `action.invoked` | a [host power](/docs/host-power) action or **Next monitor** is accepted, or fails | `id` (`power.sleep`, `power.reboot`, `power.shutdown`, `host.restart`, `display.next`), device (absent for the console), `outcome` |
+| `action.invoked` | a [host power](/docs/host-power) action, **Next monitor** or **Release kept screens** is accepted, or fails | `id` (`power.sleep`, `power.reboot`, `power.shutdown`, `host.restart`, `display.next`, `display.release`), device (absent for the console), `outcome` |
 | `plugins.changed` | a plugin registers, restarts or goes away | plugin id |
 | `store.changed` | a plugin install or uninstall finished, or a catalog refreshed | nothing: re-read the store |
 | `settings.changed` | host settings changed in the console | `ids`: the setting ids |

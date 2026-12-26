@@ -1,23 +1,27 @@
 //! `/api/v1/actions` — discovery of what this host can run, filtered per caller, and the
-//! id-only invoke. See `design/host-actions.md`. Built-ins: four power actions, `host.update`
-//! and `display.next`; later host- or plugin-provided actions reuse these two routes.
+//! id-only invoke. See `design/host-actions.md`. Built-ins: four power actions, `host.update`,
+//! `display.next` and `display.release`; later host- or plugin-provided actions reuse these two
+//! routes.
 //!
 //! Admin bearer: both routes, everything permitted. Paired streaming cert: both routes; a
-//! power invoke re-reads `effective(fp, now)` and demands `GRANT_POWER`, `host.update` the
-//! manage grant (`GRANT_MANAGE_GAMES`), `display.next` the caller's own live session and
-//! `GRANT_DISPLAY`. Plugin token: neither.
+//! power invoke re-reads `effective(fp, now)` and demands `GRANT_POWER`, `host.update` and
+//! `display.release` the manage grant (`GRANT_MANAGE_GAMES`), `display.next` the caller's own
+//! live session and `GRANT_DISPLAY`. Plugin token: neither.
 //!
 //! Invoke is a trigger: the id selects a fixed host-side behavior, the body is empty, and no
 //! request field reaches the privileged path. Power on accept: `202` → typed `HostPower`
 //! close of every session → ~1 s so the reply flushes → act. `host.update` installs the
-//! signed release the host's own check offers. `display.next` ends nothing.
+//! signed release the host's own check offers. `display.next` ends nothing. `display.release`
+//! ends no stream: it takes down the screens kept after theirs, which lights the monitors again.
 //!
 //! The manage grant covers upkeep by action id. It never covers pairing, access, plugins,
 //! hooks or host settings: those widen access or run new code, and stay the operator's.
 
 use super::auth::{AuthLane, PairedDevice};
+use super::display::Kept;
 use super::shared::*;
 use crate::power::{Availability, PowerVerb};
+use crate::session_status::GameSnapshot;
 use crate::vdisplay::monitors::PhysicalMonitor;
 use axum::Extension;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +34,8 @@ enum Verb {
     Update,
     /// Move the streamed-monitor pin to the next head ([`next_monitor`]).
     DisplayNext,
+    /// Release every kept display ([`invoke_display_release`]).
+    DisplayRelease,
 }
 
 /// Built-in: a stable id (`<group>.<verb>`; `plugin:<id>:<verb>` is reserved) bound to a
@@ -44,7 +50,7 @@ struct Builtin {
     verb: Verb,
 }
 
-const BUILTINS: [Builtin; 6] = [
+const BUILTINS: [Builtin; 7] = [
     Builtin {
         id: "power.sleep",
         title: "Sleep host",
@@ -87,6 +93,14 @@ const BUILTINS: [Builtin; 6] = [
         group: "display",
         verb: Verb::DisplayNext,
     },
+    Builtin {
+        id: "display.release",
+        title: "Release kept screens",
+        // Raised while a program would close with its screen ([`list_actions`]).
+        danger: false,
+        group: "display",
+        verb: Verb::DisplayRelease,
+    },
 ];
 
 /// One action as the caller sees it (`GET /actions`).
@@ -98,7 +112,8 @@ pub(crate) struct ActionInfo {
     /// Clients localize known ids and fall back to this for unknown ones.
     pub title: String,
     pub group: String,
-    /// Double-confirm hint: reboot/shutdown lose state.
+    /// Double-confirm hint: reboot/shutdown lose state, and so does `display.release` while a
+    /// kept screen is a gamescope, whose programs close with it.
     pub danger: bool,
     /// Platform probe. A VM that cannot S3 lists sleep as unavailable rather than a dead switch.
     pub available: bool,
@@ -109,7 +124,8 @@ pub(crate) struct ActionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_code: Option<String>,
     /// Whether THIS caller may invoke it. Admin: always. Cert: the live `GRANT_POWER` bit for
-    /// power, the manage grant for `host.update`, its own live session for `display.next`.
+    /// power, the manage grant for `host.update` and `display.release`, its own live session for
+    /// `display.next`.
     pub permitted: bool,
 }
 
@@ -118,12 +134,13 @@ pub(crate) struct ActionList {
     pub actions: Vec<ActionInfo>,
 }
 
-/// What `display.next` did (`200`). Power actions answer `202` with no body.
+/// What `display.next` or `display.release` did (`200`). Power actions answer `202` with no body.
 #[derive(Serialize, Deserialize, ToSchema)]
 pub(crate) struct ActionOutcome {
-    /// Connector streamed from now on.
+    /// `display.next`: the connector streamed from now on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "HDMI-A-1")]
-    pub monitor: String,
+    pub monitor: Option<String>,
 }
 
 /// Admin always; a paired cert iff its live mask (re-read now — expiry- and edit-aware)
@@ -172,8 +189,25 @@ fn manage_permitted(st: &MgmtState, lane: AuthLane, fp: Option<&str>) -> bool {
     }
 }
 
+/// Why `caller` may not release what is kept, if so. `None` is the console, which always may.
+/// A gamescope closes its programs, and a game another device left there isn't `caller`'s to end.
+fn release_refused(kept: Kept, games: &[GameSnapshot], caller: Option<&str>) -> Option<Code> {
+    caller?;
+    let anothers = |g: &GameSnapshot| {
+        matches!(g.state, "grace" | "detached")
+            && !crate::gamelease::launched_by(g.launched_by.as_deref(), caller)
+    };
+    (kept == Kept::Programs && games.iter().any(anothers))
+        .then_some(Code("display_release_other_game"))
+}
+
+/// The device [`release_refused`] judges: a paired cert's, never the console.
+fn releasing_device(lane: AuthLane, fp: Option<&str>) -> Option<String> {
+    (lane != AuthLane::Admin).then(|| fp.unwrap_or_default().to_string())
+}
+
 /// Platform probe per verb. Blocking (logind D-Bus, compositor IPC): call it off the worker.
-fn probe(verb: Verb) -> Availability {
+fn probe(verb: Verb, kept: Kept, caller: Option<&str>) -> Availability {
     match verb {
         Verb::Power(v) if crate::power::supported() => crate::power::probe(v),
         Verb::Power(_) => Availability::refused(POWER_UNSUPPORTED.0),
@@ -183,6 +217,22 @@ fn probe(verb: Verb) -> Availability {
             Ok(_) => Availability::yes(),
             Err(said) => Availability::refused(said.0),
         },
+        Verb::DisplayRelease => {
+            match release_refused(kept, &crate::session_status::games(), caller) {
+                None => Availability::yes(),
+                Some(said) => Availability::refused(said.0),
+            }
+        }
+    }
+}
+
+/// Whether `verb` has a row now: none for an update this host can't start (none is out, or it
+/// updates by a command), and none for a release with no screen kept.
+fn listed(verb: Verb, update_offered: bool, kept: Kept) -> bool {
+    match verb {
+        Verb::Update => update_offered,
+        Verb::DisplayRelease => kept != Kept::Nothing,
+        Verb::Power(_) | Verb::DisplayNext => true,
     }
 }
 
@@ -262,9 +312,10 @@ fn host_monitors() -> anyhow::Result<Vec<crate::vdisplay::monitors::PhysicalMoni
 /// Per-caller view: platform availability plus whether this caller may invoke each one.
 /// Admin: everything permitted. Paired cert: power per the device's live Host-power grant,
 /// `host.update` per its Manage-host grant, `display.next` while the device streams a session
-/// of its own and may choose its screen. `host.update` is listed only while a newer release is
-/// out and this install updates in one click. Unknown ids still render with the
-/// server-supplied title.
+/// of its own and may choose its screen, `display.release` per its Manage-host grant.
+/// `host.update` is listed only while a newer release is out and this install updates in one
+/// click, `display.release` only while a screen is kept after its stream. Unknown ids still
+/// render with the server-supplied title.
 #[utoipa::path(
     get,
     path = "/actions",
@@ -286,17 +337,22 @@ pub(crate) async fn list_actions(
     let display = display_permitted(&st, lane, fp);
     let update_offered = super::update::one_click_offer(&st).await.is_some();
     // D-Bus and compositor round trips — off the async worker, all of them in one hop.
-    let probed = blocking("action_check", || BUILTINS.map(|b| probe(b.verb))).await?;
+    let caller = releasing_device(lane, fp);
+    let (kept, probed) = blocking("action_check", move || {
+        let kept = super::display::kept();
+        let probed = BUILTINS.map(|b| probe(b.verb, kept, caller.as_deref()));
+        (kept, probed)
+    })
+    .await?;
     let actions = BUILTINS
         .iter()
         .zip(probed)
-        // No row for an update this host can't start: none is out, or it updates by a command.
-        .filter(|(b, _)| update_offered || !matches!(b.verb, Verb::Update))
+        .filter(|(b, _)| listed(b.verb, update_offered, kept))
         .map(|(b, avail)| ActionInfo {
             id: b.id.into(),
             title: b.title.into(),
             group: b.group.into(),
-            danger: b.danger,
+            danger: b.danger || (matches!(b.verb, Verb::DisplayRelease) && kept == Kept::Programs),
             available: avail.available,
             unavailable_reason: avail
                 .reason
@@ -304,7 +360,7 @@ pub(crate) async fn list_actions(
             unavailable_code: avail.code.map(str::to_string),
             permitted: match b.verb {
                 Verb::Power(_) => power,
-                Verb::Update => manage,
+                Verb::Update | Verb::DisplayRelease => manage,
                 Verb::DisplayNext => display,
             },
         })
@@ -350,18 +406,21 @@ fn log_denial_once(fp: &str, action: &str, device: &str, grant: &str) {
 /// another device's session is live. Progress and outcome are on `GET /update/status`.
 /// `display.next` answers `200` with the monitor now streamed and ends nothing; a paired
 /// cert needs a live session of its own and the Choose-its-screen grant.
+/// `display.release` answers `200` once every screen kept after its stream is gone and the
+/// monitors it turned off are back; no stream ends. A paired cert needs Manage host and is
+/// `409` while that would close a game another device left running.
 #[utoipa::path(
     post,
     path = "/actions/{id}",
     tag = "actions",
     operation_id = "invokeAction",
-    params(("id" = String, Path, description = "Action id (`power.sleep`, `power.reboot`, `power.shutdown`, `host.restart`, `host.update`, `display.next`)")),
+    params(("id" = String, Path, description = "Action id (`power.sleep`, `power.reboot`, `power.shutdown`, `host.restart`, `host.update`, `display.next`, `display.release`)")),
     responses(
-        (status = OK, description = "Done (`display.next`): the monitor streamed from now on", body = ActionOutcome),
+        (status = OK, description = "Done: the monitor streamed from now on (`display.next`), or the kept screens are released (`display.release`)", body = ActionOutcome),
         (status = ACCEPTED, description = "Accepted — sessions are being ended and the action follows in about a second; for `host.update`, the update has started"),
-        (status = FORBIDDEN, description = "This caller's access does not include this action (no Host power grant; for `host.update`, no Manage host grant; for `display.next`, no live session of its own or no Choose-its-screen grant)", body = ApiError),
+        (status = FORBIDDEN, description = "This caller's access does not include this action (no Host power grant; for `host.update` and `display.release`, no Manage host grant; for `display.next`, no live session of its own or no Choose-its-screen grant)", body = ApiError),
         (status = NOT_FOUND, description = "Unknown action id", body = ApiError),
-        (status = CONFLICT, description = "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, a Mac host asked to restart or shut down, …), or `host.update` has nothing to install or no one-click update on this install", body = ApiError),
+        (status = CONFLICT, description = "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, a Mac host asked to restart or shut down, …), `host.update` has nothing to install or no one-click update on this install, or `display.release` would close another device's game (cert lane)", body = ApiError),
         (status = NOT_IMPLEMENTED, description = "This host platform has no power executor: neither Linux, Windows nor macOS", body = ApiError),
         (status = INTERNAL_SERVER_ERROR, description = "`display.next` could not store the new monitor", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid credentials", body = ApiError),
@@ -393,6 +452,9 @@ pub(crate) async fn invoke_action(
         Verb::Power(verb) => verb,
         Verb::Update => return invoke_update(&st, builtin.id, lane, fp, device).await,
         Verb::DisplayNext => return invoke_display_next(&st, builtin.id, lane, fp, device).await,
+        Verb::DisplayRelease => {
+            return invoke_display_release(&st, builtin.id, lane, fp, device).await
+        }
     };
     if !power_permitted(&st, lane, fp) {
         let device_name = device.as_ref().map(|d| d.name.as_str()).unwrap_or("");
@@ -592,7 +654,49 @@ async fn invoke_display_next(
         device,
         outcome: "accepted".into(),
     });
-    Json(ActionOutcome { monitor: to }).into_response()
+    Json(ActionOutcome { monitor: Some(to) }).into_response()
+}
+
+/// `display.release`: release every kept display, as **Release all kept screens** does in the
+/// console. A streamed display stays, so another device's stream is no reason to refuse.
+async fn invoke_display_release(
+    st: &MgmtState,
+    id: &'static str,
+    lane: AuthLane,
+    fp: Option<&str>,
+    device: Option<crate::events::DeviceRef>,
+) -> Response {
+    if !manage_permitted(st, lane, fp) {
+        let device_name = device.as_ref().map(|d| d.name.as_str()).unwrap_or("");
+        log_denial_once(fp.unwrap_or(""), id, device_name, "Manage host");
+        return api_error_coded(StatusCode::FORBIDDEN, "device_not_allowed_to_manage_host");
+    }
+    let caller = releasing_device(lane, fp);
+    let done = blocking("display_release", move || {
+        let games = crate::session_status::games();
+        match release_refused(super::display::kept(), &games, caller.as_deref()) {
+            Some(said) => Err(said),
+            None => Ok(super::display::release_kept(None)),
+        }
+    })
+    .await;
+    let released = match done {
+        Ok(Ok(released)) => released,
+        Ok(Err(said)) => return api_error_coded(StatusCode::CONFLICT, said.0),
+        Err(resp) => return resp,
+    };
+    let invoker = device
+        .as_ref()
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| "the host console".into());
+    tracing::info!(action = id, released, invoked_by = %invoker, "kept displays released");
+    crate::events::emit(crate::events::EventKind::ActionInvoked {
+        id: id.into(),
+        device,
+        outcome: "accepted".into(),
+    });
+    // 200 with a body, not 204: the Apple client takes only 200 and 202 for a success.
+    Json(ActionOutcome { monitor: None }).into_response()
 }
 
 /// How long a power action waits for the seats' sessions to end.
@@ -683,7 +787,8 @@ async fn drain_displays() {
 #[cfg(test)]
 mod tests {
     use super::{
-        drain_displays, drain_plan, next_monitor, plan_display_next, DISPLAY_DRAIN_BUDGET,
+        drain_displays, drain_plan, listed, next_monitor, plan_display_next, release_refused, Kept,
+        Verb, DISPLAY_DRAIN_BUDGET,
     };
     use crate::vdisplay::monitors::PhysicalMonitor;
 
@@ -772,6 +877,45 @@ mod tests {
             )))
             .is_err()
         );
+    }
+
+    /// A release that would close a game is refused only when another device left that game.
+    #[test]
+    fn a_release_never_closes_another_devices_game() {
+        let game = |state, by: Option<&str>| crate::session_status::GameSnapshot {
+            session_id: None,
+            client: "guest".into(),
+            app_id: Some("steam:570".into()),
+            title: "Dota 2".into(),
+            store: None,
+            plane: crate::events::Plane::Native,
+            state,
+            awaiting_window: false,
+            grace_remaining_s: None,
+            launched_by: by.map(str::to_string),
+            outcome: None,
+        };
+        let refused = |kept, g, caller| release_refused(kept, &[g], caller).is_some();
+        let (me, them) = (Some("aaaa01"), Some("bbbb02"));
+        for state in ["detached", "grace"] {
+            assert!(refused(Kept::Programs, game(state, them), me), "{state}");
+            assert!(refused(Kept::Programs, game(state, None), me), "{state}");
+            assert!(!refused(Kept::Programs, game(state, me), me), "my own");
+            assert!(!refused(Kept::Programs, game(state, them), None), "console");
+            assert!(!refused(Kept::Screens, game(state, them), me), "plays on");
+        }
+        assert!(
+            !refused(Kept::Programs, game("running", them), me),
+            "a streamed screen is not released"
+        );
+    }
+
+    #[test]
+    fn a_release_is_listed_only_while_a_screen_is_kept() {
+        assert!(!listed(Verb::DisplayRelease, true, Kept::Nothing));
+        assert!(listed(Verb::DisplayRelease, false, Kept::Screens));
+        assert!(listed(Verb::DisplayRelease, false, Kept::Programs));
+        assert!(!listed(Verb::Update, false, Kept::Screens));
     }
 
     /// No display registered: drain must cost nothing. An inverted emptiness check would

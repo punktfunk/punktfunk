@@ -70,8 +70,17 @@ pub fn known_label(id: &str) -> Option<&'static str> {
         "host.restart" => pf_l10n::host::host_power_restart_service(),
         "host.update" => pf_l10n::host::hostaction_update(),
         "display.next" => pf_l10n::host::hostaction_display_next(),
+        "display.release" => pf_l10n::host::hostaction_display_release(),
         _ => return None,
     })
+}
+
+/// What running the [`ActionInfo::danger`] action `id` on `host` loses, for a dialog that asks first.
+pub fn confirm_body(id: &str, host: &str) -> String {
+    match id {
+        "display.release" => pf_l10n::host::hostaction_display_release_confirm_body().to_string(),
+        _ => pf_l10n::client::hostcard_action_confirm_body(host),
+    }
 }
 
 /// `GET /api/v1/actions` on the caller's agent, each row as the host sent it. An answer without
@@ -192,10 +201,10 @@ pub fn run(
     }
 }
 
-/// 300 s. Grant and suspend-capability change when an operator edits access, not
-/// minute-to-minute; each refresh is a TLS handshake against an idle host.
+/// As long as [`crate::library::RUNNING_TTL`]: `display.release` comes and goes with the screens
+/// a stream leaves behind.
 #[cfg(fetch)]
-pub const TTL: std::time::Duration = std::time::Duration::from_secs(300);
+pub const TTL: std::time::Duration = crate::library::RUNNING_TTL;
 
 /// Settled before a menu draws: a row that appears under a cursor already moving toward
 /// it can shut the machine down. One cache so the console, GTK, and Windows tiles agree.
@@ -249,6 +258,7 @@ mod tests {
         assert_eq!(mk("host.restart", "x").label(), "Restart Punktfunk");
         assert_eq!(mk("host.update", "x").label(), "Update host");
         assert_eq!(mk("display.next", "x").label(), "Next monitor");
+        assert_eq!(mk("display.release", "x").label(), "Release kept screens");
         assert_eq!(
             mk("plugin:vpn:toggle", "Toggle the VPN").label(),
             "Toggle the VPN"

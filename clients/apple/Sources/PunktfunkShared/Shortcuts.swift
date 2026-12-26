@@ -593,7 +593,16 @@ extension SlotId {
         case "host.restart": L10n.hostPowerRestartService
         case "host.update": L10n.hostactionUpdate
         case "display.next": L10n.hostactionDisplayNext
+        case "display.release": L10n.hostactionDisplayRelease
         default: nil
+        }
+    }
+
+    /// What running the destructive host action `id` on `host` loses, for the alert that asks first.
+    public static func hostConfirmBody(_ id: String, host: String) -> String {
+        switch id {
+        case "display.release": String(localized: L10n.hostactionDisplayReleaseConfirmBody)
+        default: L10n.hostcardActionConfirmBody(host: host)
         }
     }
 }

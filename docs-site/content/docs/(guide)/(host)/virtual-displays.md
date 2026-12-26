@@ -70,6 +70,16 @@ ask this question.
 > runs out or you release the screen. A game you [leave running](/docs/when-a-game-ends) on
 > gamescope keeps them dark no longer than that. On a PC you also use in person, pick **Desk PC**.
 
+#### Release from a paired client [#release-from-a-paired-client]
+
+**Release kept screens** stands beside the [host power](/docs/host-power) actions while the host
+keeps a screen. It removes every kept screen, and your monitors come back on. It ends no stream, and
+a game on your desktop plays on.
+
+A gamescope screen takes its programs with it, so the client asks first. The host refuses while
+another device left a game running there. The device needs the **Manage host** grant
+([access levels](/docs/access-levels)).
+
 ### Your monitors while streaming [#topology]
 
 - **Stay on**: the stream is an extra screen beside your monitors.
@@ -286,7 +296,8 @@ screen, so Steam draws its interface larger on a phone or handheld than on a mon
 ### My monitors stayed off after I disconnected
 
 The screen is being kept, and your monitors are set to **Turn off**. Click **Release** on the
-screen's row in **Displays** → **Screens**, or pick **Desk PC**.
+screen's row in **Displays** → **Screens**, pick **Release kept screens** in
+[a paired client](#release-from-a-paired-client), or pick **Desk PC**.
 
 ### The streamed screen shows only my wallpaper
 

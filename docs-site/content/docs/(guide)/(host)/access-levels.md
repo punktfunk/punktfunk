@@ -37,7 +37,7 @@ Under **Advanced** in the access dialog:
 | **Microphone** | Sending the client's microphone to the host. |
 | **Launch games** | Starting a title from the [library](/docs/game-library) when connecting. Without it, such a connect is refused with a message; the library stays visible. |
 | **Host power** | Sleep, restart and shut down the host from the client ([Host power](/docs/host-power)). |
-| **Manage host** | [Updating the host](/docs/updating#from-a-paired-client) from the client, pausing a title's download and removing a downloaded title from the client's library. **Launch games** already starts a download. Pairing, access, plugins and host settings stay in the console. |
+| **Manage host** | [Updating the host](/docs/updating#from-a-paired-client) from the client, [releasing kept screens](/docs/virtual-displays#release-from-a-paired-client), pausing a title's download and removing a downloaded title from the client's library. **Launch games** already starts a download. Pairing, access, plugins and host settings stay in the console. |
 | **Choose its screen** | Picking the screen the device streams, in its own app ([Screen](/docs/client-settings#screen)). Without it the device gets what **Displays** or its **Display settings…** say. |
 
 **Controller only** leaves out **Launch games**, so you choose what runs. Tick it to let a guest

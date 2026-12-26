@@ -73,6 +73,8 @@
 	"android_companion_keyboard": "Companion panel page.",
 	"android_companion_trackpad": "Companion panel page.",
 	"android_companion_controller": "Companion panel page: the virtual controller.",
+	"android_companion_dark": "Companion panel: button in the page list that turns that screen black until it is touched. Narrow, so 12 characters at most.",
+	"android_companion_wake_a11y": "Companion panel while black: what a screen reader says a touch does.",
 	"android_companion_layout_panel": "Two-screen layout option: the picture above, the panel below.",
 	"android_companion_layout_swapped": "Two-screen layout option: the panel above, the picture below.",
 	"android_companion_layout_spanned": "Two-screen layout option: one picture across both screens.",

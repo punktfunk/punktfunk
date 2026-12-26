@@ -2,8 +2,7 @@
 // before anybody connects — the Apple port of the console's `HostRow::running`
 // (crates/client/pf-console-ui/src/model.rs), fed by the same route on the same mTLS lane.
 //
-// A sibling of `HostPowerStore` with a far shorter fuse: what a host may be asked to do changes
-// when an operator edits access, but what it is PLAYING changes while somebody is looking at the
+// A sibling of `HostPowerStore`: what a host is PLAYING changes while somebody is looking at the
 // card. Nothing here is ever persisted — a remembered title would have the home screen claiming a
 // game is up because it was up last night.
 

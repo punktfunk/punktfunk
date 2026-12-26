@@ -41,11 +41,10 @@ import kotlinx.coroutines.withContext
 
 /**
  * How long a host's advertised actions stay fresh before this screen asks again — the desktop's
- * `pf_client_core::host_actions::TTL`. Long on purpose: what it governs (whether this device
- * holds the Host-power grant, whether the box can suspend) changes when an operator edits
- * access, not minute to minute, and every refresh is a TLS handshake against an idle host.
+ * `pf_client_core::host_actions::TTL`. "Release kept screens" comes and goes with the screens a
+ * stream leaves behind.
  */
-private const val HOST_ACTIONS_TTL_MS = 300_000L
+private const val HOST_ACTIONS_TTL_MS = 20_000L
 
 /**
  * The Hosts tab: discovery, trust and the dial itself.
