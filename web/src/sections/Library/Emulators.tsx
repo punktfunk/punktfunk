@@ -23,8 +23,13 @@ import { usePerson } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
 import { SourceGroup, SourceItem } from "./AddSource";
-import { firmwarePlatforms, type Registry } from "./EmulatorFacts";
+import {
+	firmwarePlatforms,
+	type Registry,
+	savePlatforms,
+} from "./EmulatorFacts";
 import { EmulatorFirmware } from "./EmulatorFirmware";
+import { EmulatorSaves } from "./EmulatorSaves";
 
 /** On this host: managed, or a copy the host found. */
 const here = (e: EmulatorStatus) => !!e.managed || e.detected.length > 0;
@@ -139,6 +144,10 @@ export const EmulatorsCard: FC = () => {
 	});
 	const busy = install.isPending || remove.isPending;
 	const [adopting, setAdopting] = useState<string>();
+	const [saves, setSaves] = useState<{
+		of: EmulatorStatus;
+		restore: boolean;
+	}>();
 	const [showAbsent, setShowAbsent] = useState(false);
 	const list = rows.data ?? [];
 	// What each one needs and keeps, fixed per host version. A person's console may not read it,
@@ -201,6 +210,20 @@ export const EmulatorsCard: FC = () => {
 									>
 										{m.emulators_adopt()}
 									</MenuItem>
+									{here(e) && savePlatforms(factsOf(e)).length > 0 && (
+										<>
+											<MenuItem
+												onSelect={() => setSaves({ of: e, restore: false })}
+											>
+												{m.emulators_saves_backup()}
+											</MenuItem>
+											<MenuItem
+												onSelect={() => setSaves({ of: e, restore: true })}
+											>
+												{m.emulators_saves_restore()}
+											</MenuItem>
+										</>
+									)}
 									{installs && e.managed && (
 										<>
 											<MenuSeparator />
@@ -256,6 +279,18 @@ export const EmulatorsCard: FC = () => {
 						? m.emulators_hide_absent()
 						: m.emulators_show_absent({ count: absent.length })}
 				</Button>
+			)}
+			{saves && (
+				<EmulatorSaves
+					id={saves.of.id}
+					name={saves.of.name}
+					platforms={savePlatforms(factsOf(saves.of)).map((id) => ({
+						id,
+						name: registry?.platforms?.find((p) => p.id === id)?.name ?? id,
+					}))}
+					restore={saves.restore}
+					onClose={() => setSaves(undefined)}
+				/>
 			)}
 		</SourceGroup>
 	);

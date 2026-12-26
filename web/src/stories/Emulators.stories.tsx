@@ -1,10 +1,18 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
+import { userEvent, within } from "storybook/test";
 import {
 	getGetEmulatorRegistryQueryKey,
+	getGetEmulatorSavesQueryKey,
 	getGetEmulatorsQueryKey,
 } from "@/api/gen/emulators/emulators";
-import type { EmulatorStatus, FirmwareStatusView } from "@/api/gen/model";
+import type {
+	EmulatorStatus,
+	EmulatorStep,
+	FirmwareStatusView,
+	SaveUnitView,
+} from "@/api/gen/model";
+import { m } from "@/paraglide/messages";
 import { EmulatorsCard } from "@/sections/Library/Emulators";
 import { Seeded } from "./lib/seeded";
 
@@ -47,10 +55,14 @@ const EMULATORS: EmulatorStatus[] = [
 }));
 
 const REGISTRY = {
+	platforms: [
+		{ id: "ngc", name: "Nintendo GameCube" },
+		{ id: "wii", name: "Nintendo Wii" },
+	],
 	emulators: [
-		{ id: "pcsx2", firmware: { ps2: {} } },
-		{ id: "rpcs3", firmware: { ps3: {} } },
-		{ id: "dolphin" },
+		{ id: "pcsx2", firmware: { ps2: {} }, saves: ["ps2"] },
+		{ id: "rpcs3", firmware: { ps3: {} }, saves: ["ps3"] },
+		{ id: "dolphin", saves: ["ngc", "wii"] },
 		{ id: "flycast", firmware: { dc: {} } },
 		{
 			id: "retroarch",
@@ -73,6 +85,51 @@ const firmware = (
 	[...getGetEmulatorsQueryKey(), id, "firmware", view.platform],
 	{ ok: false, optional: false, found: [], ...view },
 ];
+
+const unit = (
+	kind: string,
+	name: string,
+	size: number,
+	shared = false,
+): SaveUnitView => ({
+	kind,
+	name,
+	shared,
+	written_at_start: false,
+	size,
+	files: 1,
+	modified: Date.UTC(2026, 11, 21, 19, 42),
+});
+
+/** What the host says it did with two of PCSX2's saves. */
+const RESTORED: EmulatorStep[] = [
+	{
+		name: "Mcd001.ps2",
+		target: "/home/enrico/.config/PCSX2/memcards/Mcd001.ps2",
+		outcome: "applied",
+	},
+	{
+		name: "Mcd002.ps2",
+		target: "Mcd002.ps2",
+		outcome: "skipped",
+		note: "this copy has no place for it yet: start the game once, and it is restored the next time",
+	},
+];
+
+/** Answers a restore while the story shows: no host behind it. */
+const Restores = ({ children }: { children: ReactNode }) => {
+	useEffect(() => {
+		const real = window.fetch;
+		window.fetch = (input, init) =>
+			String(input).includes("/saves/import")
+				? Promise.resolve(Response.json(RESTORED))
+				: real(input, init);
+		return () => {
+			window.fetch = real;
+		};
+	}, []);
+	return <>{children}</>;
+};
 
 const Host = ({ children }: { children: ReactNode }) => (
 	<Seeded
@@ -111,6 +168,19 @@ const Host = ({ children }: { children: ReactNode }) => (
 				any_of: ["syscard3.pce"],
 				note: "for CD games",
 			}),
+			[
+				getGetEmulatorSavesQueryKey("pcsx2", { platform: "ps2" }),
+				[
+					unit("memcard", "Mcd001.ps2", 8_650_752, true),
+					unit("memcard", "Mcd002.ps2", 8_650_752, true),
+					unit("state", "SLUS-20312 (0B9C6AD4).01.p2s", 21_400_000),
+				],
+			],
+			[getGetEmulatorSavesQueryKey("rpcs3", { platform: "ps3" }), []],
+			[
+				getGetEmulatorSavesQueryKey("dolphin", { platform: "ngc" }),
+				[unit("memcard", "MemoryCardA.USA.raw", 16_777_216, true)],
+			],
 		]}
 	>
 		{children}
@@ -124,4 +194,73 @@ export const Card: Story = {
 			<EmulatorsCard />
 		</Host>
 	),
+};
+
+/** Opens `name`'s ⋯ menu and picks `item`. */
+async function pick(canvas: HTMLElement, name: string, item: string) {
+	const page = within(canvas);
+	const menus = await page.findAllByRole("button", {
+		name: m.common_more_actions(),
+	});
+	const names = EMULATORS.map((e) => e.name);
+	const more = menus[names.indexOf(name)];
+	if (more) await userEvent.click(more);
+	await userEvent.click(
+		await within(document.body).findByRole("menuitem", { name: item }),
+	);
+}
+
+/** Every save ticked, and the folder they go to. */
+export const BackUpSaves: Story = {
+	...Card,
+	play: async ({ canvasElement }) => {
+		await pick(canvasElement, "PCSX2", m.emulators_saves_backup());
+		await userEvent.type(
+			await within(document.body).findByLabelText(m.emulators_saves_folder()),
+			"/home/enrico/Backups/ps2",
+		);
+	},
+};
+
+/** Dolphin plays two platforms, so the dialog asks which one's saves. */
+export const BackUpByPlatform: Story = {
+	...Card,
+	play: ({ canvasElement }) =>
+		pick(canvasElement, "Dolphin", m.emulators_saves_backup()),
+};
+
+/** Nothing to replace: one line, and no folder to ask for. */
+export const RestoreNothing: Story = {
+	...Card,
+	play: ({ canvasElement }) =>
+		pick(canvasElement, "RPCS3", m.emulators_saves_restore()),
+};
+
+/** The picked saves put back, each with what the host did. */
+export const RestoreSaves: Story = {
+	render: () => (
+		<Restores>
+			<Host>
+				<EmulatorsCard />
+			</Host>
+		</Restores>
+	),
+	play: async ({ canvasElement }) => {
+		await pick(canvasElement, "PCSX2", m.emulators_saves_restore());
+		const body = within(document.body);
+		await userEvent.click(await body.findByLabelText(/Mcd001/));
+		await userEvent.click(await body.findByLabelText(/Mcd002/));
+		await userEvent.type(
+			await body.findByLabelText(m.emulators_saves_folder()),
+			"/home/enrico/Backups/ps2",
+		);
+		await userEvent.click(
+			await body.findByRole("button", { name: m.emulators_saves_restore() }),
+		);
+		await userEvent.type(
+			await body.findByLabelText(m.store_spec_password()),
+			"password{enter}",
+		);
+		await body.findByText(m.emulators_saves_restored());
+	},
 };

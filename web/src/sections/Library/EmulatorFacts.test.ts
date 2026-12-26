@@ -4,6 +4,8 @@ import {
 	firmwarePlatforms,
 	firmwareState,
 	neededFirmware,
+	savePlatforms,
+	unitsFrom,
 } from "./EmulatorFacts";
 
 const check = (v: Partial<FirmwareStatusView>): FirmwareStatusView => ({
@@ -88,5 +90,29 @@ describe("firmwarePlatforms", () => {
 		};
 		expect(firmwarePlatforms(at(["swanstation"]), row)).toEqual(["psx"]);
 		expect(firmwarePlatforms(at(), row)).toEqual([]);
+	});
+});
+
+describe("saves", () => {
+	it("lists RetroArch's saves once, and others by platform", () => {
+		const saves = ["ngc", "wii"];
+		expect(savePlatforms({ id: "x", saves })).toEqual(saves);
+		expect(savePlatforms({ id: "x", saves, cores: { ngc: "c" } })).toEqual([
+			"ngc",
+		]);
+		expect(savePlatforms({ id: "x" })).toEqual([]);
+	});
+
+	it("reads each save from the folder under its own name", () => {
+		const unit = { kind: "memcard", name: "Mcd001.ps2" };
+		const files = ["/backup", "/backup/", "/", "C:\\Saves\\"].map(
+			(dir) => unitsFrom(dir, [unit])[0]?.file,
+		);
+		expect(files).toEqual([
+			"/backup/Mcd001.ps2",
+			"/backup/Mcd001.ps2",
+			"/Mcd001.ps2",
+			"C:\\Saves/Mcd001.ps2",
+		]);
 	});
 });

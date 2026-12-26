@@ -1,4 +1,9 @@
-import type { EmulatorStatus, FirmwareStatusView } from "@/api/gen/model";
+import type {
+	EmulatorStatus,
+	FirmwareStatusView,
+	ImportUnit,
+	SaveUnitView,
+} from "@/api/gen/model";
 
 /** What this page reads of a row of `GET emulators/catalog`, which the spec leaves untyped. */
 export interface RegistryRow {
@@ -7,9 +12,12 @@ export interface RegistryRow {
 	firmware?: Record<string, unknown>;
 	/** RetroArch alone: platform id to the core that plays it. */
 	cores?: Record<string, string>;
+	/** The platforms whose saves the host can list, copy out and put back. */
+	saves?: string[];
 }
 
 export interface Registry {
+	platforms?: { id: string; name: string }[];
 	emulators?: RegistryRow[];
 }
 
@@ -53,4 +61,25 @@ export function neededFirmware(
 ): string {
 	const names = c.any_of.filter((n) => !/[*?]/.test(n));
 	return either(names.length > 0 ? names : c.any_of);
+}
+
+/**
+ * The platforms to list saves by. RetroArch keeps every platform's saves in one folder and answers
+ * each platform with all of them, so its first one stands for the rest.
+ */
+export const savePlatforms = (row: RegistryRow | undefined): string[] =>
+	(row?.saves ?? []).slice(0, row?.cores ? 1 : undefined);
+
+/** `units` as a backup in `dir` holds them: one file each, under the unit's own name. */
+export function unitsFrom(
+	dir: string,
+	units: Pick<SaveUnitView, "kind" | "name">[],
+): ImportUnit[] {
+	// Windows takes `/` as well.
+	const folder = dir.replace(/[\\/]+$/, "");
+	return units.map(({ kind, name }) => ({
+		kind,
+		name,
+		file: `${folder}/${name}`,
+	}));
 }
