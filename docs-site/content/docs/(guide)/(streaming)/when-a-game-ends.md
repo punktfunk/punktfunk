@@ -30,7 +30,7 @@ the reconnect window is how long the *game* does.
 
 Leaving the app on an iPhone, iPad, Apple Vision Pro, Android phone or tablet ends the stream,
 unless **Stream in background** is on. The host treats it as a dropped connection. When you come
-back, the app connects again by itself:
+back within 30 minutes, the app connects again by itself:
 
 - A game you launched goes on where it was. If it quit in the meantime, the app doesn't start it
   again; it goes back to the library you launched it from.

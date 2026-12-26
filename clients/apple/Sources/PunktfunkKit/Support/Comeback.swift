@@ -11,6 +11,11 @@ public enum Comeback: Equatable {
     /// The host never said.
     case noAnswer
 
+    /// How long after its stream ended coming back to the app resumes it: 30 minutes, a short
+    /// break. After a longer one the player may be here for something else, and a stream can turn
+    /// the host's monitors off.
+    public static let limit: Duration = .seconds(30 * 60)
+
     /// For a stream that launched `launchID`; nil is the desktop. A `launcher` tile's program is
     /// never tracked, and opening it again is harmless. For a game the host is asked through
     /// `games`, nil for no answer, after each wait of `nextWait` until that runs out.

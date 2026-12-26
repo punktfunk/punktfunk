@@ -40,6 +40,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import android.Manifest
 import android.os.Build
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -306,8 +307,12 @@ fun App(forceGamepadUi: Boolean = false) {
         val row = spec.profile?.let { savedRow(it, record?.asProfile) }
         return dialUnlocked(hooks, spec.pinHex, row) { unlock -> redialServices.dial(spec, record, name, unlock = unlock) }
     }
-    // The stream that leaving the app ended, until the player comes back to it ([resume]).
-    var leftStream by remember { mutableStateOf<ActiveSession?>(null) }
+    // The stream that leaving the app ended and when, until the player comes back ([resume]).
+    // Not on a TV: Home is how a player leaves a stream there.
+    var leftStream by remember { mutableStateOf<Pair<ActiveSession, Long>?>(null) }
+    fun leave(ended: ActiveSession) {
+        if (!tv) leftStream = ended to SystemClock.elapsedRealtime()
+    }
     fun redial(spec: DialSpec, name: String, budget: RedialBudget, lost: ActiveSession) {
         val job = redialScope.launch {
             while (true) {
@@ -333,7 +338,7 @@ fun App(forceGamepadUi: Boolean = false) {
                         // The player left again during the dial: nobody watches this one.
                         if (activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == false) {
                             owner.end(next.handle)
-                            if (!tv) leftStream = lost
+                            leave(lost)
                         }
                         break
                     }
@@ -407,8 +412,10 @@ fun App(forceGamepadUi: Boolean = false) {
     DisposableEffect(Unit) {
         val lifecycle = activity?.lifecycle ?: return@DisposableEffect onDispose {}
         val obs = LifecycleEventObserver { _, event ->
-            val left = leftStream.takeIf { event == Lifecycle.Event.ON_RESUME } ?: return@LifecycleEventObserver
+            val (left, at) = leftStream.takeIf { event == Lifecycle.Event.ON_RESUME }
+                ?: return@LifecycleEventObserver
             leftStream = null
+            if (SystemClock.elapsedRealtime() - at > COMEBACK_LIMIT_MS) return@LifecycleEventObserver
             // A link that brought the app forward says where to go.
             if (owner.session == null && redialing == null && activity.pendingDeepLink == null) resume(left)
         }
@@ -442,8 +449,7 @@ fun App(forceGamepadUi: Boolean = false) {
                     }
                     waking != null
                 },
-                // Not on a TV: Home is how a player leaves a stream there.
-                onLeft = { if (!tv) leftStream = active },
+                onLeft = { leave(active) },
             ) { end ->
                 // A game launched from a library exiting is a normal finish, and the player is
                 // almost certainly after the next title — so send them back to that library rather

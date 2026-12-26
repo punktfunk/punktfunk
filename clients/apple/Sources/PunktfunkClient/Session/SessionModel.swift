@@ -218,8 +218,9 @@ final class SessionModel: ObservableObject {
     /// A lost session waiting to dial again, or dialing: the connect overlay stays up for it.
     /// Cleared once a redial streams, fails for good, or the user cancels.
     @Published private(set) var redial: Redial?
-    /// The dial of the stream that leaving the app ended, until the player is back (`resumeLeft`).
-    private var leftDial: Redial?
+    /// The dial of the stream that leaving the app ended and when, until the player is back
+    /// (`resumeLeft`).
+    private var leftDial: (plan: Redial, at: ContinuousClock.Instant)?
     /// The library entry this session was launched with (`connect(launchID:)`), or nil if the user
     /// just connected to the host's desktop. Kept because where the client should go when the
     /// session ends depends on where it came FROM: a title launched out of the library belongs back
@@ -846,17 +847,20 @@ final class SessionModel: ObservableObject {
         if var plan = lastDial, let conn = connection,
            let pin = phase.lossRedialPin(dialed: plan.host.pinnedSHA256, live: conn.hostFingerprint) {
             plan.host = plan.host.redialed(current: nil, pin: pin)
-            leftDial = plan
+            leftDial = (plan, .now)
         }
         disconnect(deliberate: false)
     }
 
-    /// Back in the app: dial the stream that leaving ended again, once. A launch whose game quit
-    /// meanwhile opens its shelf instead, since dialing would start that game anew.
+    /// Back in the app within `Comeback.limit`: dial the stream that leaving ended again, once. A
+    /// launch whose game quit meanwhile opens its shelf instead, since dialing would start that
+    /// game anew.
     func resumeLeft() {
-        guard var plan = leftDial else { return }
+        guard let left = leftDial else { return }
         leftDial = nil
-        guard phase == .idle, redial == nil else { return }
+        guard left.at.duration(to: .now) <= Comeback.limit, phase == .idle, redial == nil
+        else { return }
+        var plan = left.plan
         // Only a paired host can be asked what still runs.
         let target = try? MgmtTarget.make(host: plan.host).get()
         guard plan.launchID == nil || (target != nil && plan.host.invite == nil) else { return }

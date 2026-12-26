@@ -44,7 +44,7 @@ A `PUNKTFUNK_CLIPBOARD` line in `host.env` overrides step 1 and locks it in the 
 - **On Linux, a copy from another app crosses when you switch back to the stream window.** A
   host copy stays on your clipboard while the stream runs; after it ends, only a clipboard
   manager keeps it.
-- **Leaving the app on iPhone or iPad** ends the stream until you come back. A host copy you haven't pasted, up to
+- **Leaving the app on iPhone or iPad** ends the stream. A host copy you haven't pasted, up to
   8 MiB, is brought over first so you can paste it in another app.
 - **One transfer is at most 64 MiB.**
 - **Passwords stay put.** Neither your client nor the host sends a copy that a password manager
