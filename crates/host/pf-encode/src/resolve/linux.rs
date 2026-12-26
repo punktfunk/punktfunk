@@ -313,6 +313,13 @@ pub(crate) fn open(
         Some(LinuxBackend::Vulkan) => {
             #[cfg(feature = "vulkan-encode")]
             {
+                // NVIDIA has no VAAPI encoder for the arm to fall back to.
+                if codec == Codec::H264 && resolved.vulkan_depth(codec, false).is_none() {
+                    anyhow::bail!(
+                        "the vulkan encoder emits no H.264 on NVIDIA; the session negotiated \
+                         H.264 (set the encoder to auto or nvenc)"
+                    );
+                }
                 open_amd_intel(true)
             }
             #[cfg(not(feature = "vulkan-encode"))]
@@ -670,8 +677,10 @@ impl Resolved {
     fn vulkan_depth(&self, codec: Codec, ten_bit: bool) -> Option<bool> {
         match codec {
             Codec::H265 | Codec::Av1 => Some(ten_bit),
-            // H.264 stays on VAAPI unless the operator picked Vulkan.
-            Codec::H264 if self.backend() != LinuxBackend::Vulkan => None,
+            // H.264 stays on VAAPI unless the operator picked Vulkan, and never opens on NVIDIA:
+            // that driver writes the IDR without the long-term mark the P frames after it name,
+            // so a reader that follows the standard has no reference for them.
+            Codec::H264 if self.backend() != LinuxBackend::Vulkan || self.inputs.nvidia => None,
             Codec::H264 => (!ten_bit).then_some(false),
             Codec::PyroWave => None,
         }
@@ -889,7 +898,12 @@ impl Resolved {
             LinuxBackend::Nvenc if self.inputs.features.nvenc => self.nvenc().map(|f| f.codecs),
             _ => None,
         };
-        narrow_to_openable(backend, probed, self.inputs.features)
+        let mut caps = narrow_to_openable(backend, probed, self.inputs.features);
+        // A pin's superset, offered while no probe has answered, holds H.264 too.
+        if backend == LinuxBackend::Vulkan && self.vulkan_depth(Codec::H264, false).is_none() {
+            caps.h264 = false;
+        }
+        caps
     }
 }
 
@@ -1194,7 +1208,8 @@ mod tests {
         assert!(!cursor_blend_capable_for(None, true, true));
     }
 
-    /// HEVC and AV1 take Vulkan at either depth. H.264 takes it under a pin, and never at 10 bits.
+    /// HEVC and AV1 take Vulkan at either depth. H.264 takes it under a pin, never at 10 bits
+    /// and never on NVIDIA.
     #[test]
     fn the_vulkan_arm_takes_each_codec_at_its_depth() {
         for (pref, h264) in [("vaapi", None), ("vulkan", Some(false))] {
@@ -1207,6 +1222,13 @@ mod tests {
             assert_eq!(r.vulkan_depth(Codec::H264, false), h264, "{pref}");
             assert_eq!(r.vulkan_depth(Codec::H264, true), None, "{pref}");
         }
+        let nvidia = Resolved::new(ResolveInputs {
+            nvidia: true,
+            ..inputs("vulkan", FULL)
+        });
+        assert_eq!(nvidia.vulkan_depth(Codec::H264, false), None);
+        assert_eq!(nvidia.vulkan_depth(Codec::H265, false), Some(false));
+        assert_eq!(nvidia.vulkan_depth(Codec::Av1, true), Some(true));
     }
 
     /// H.264 on a GPU whose Vulkan Video encodes it: the operator's `vulkan` row opens it there,
@@ -1550,7 +1572,8 @@ mod tests {
     }
 
     /// A `vulkan` pin on NVIDIA answers from Vulkan Video, which opens there, not from NVENC:
-    /// no 4:4:4, the codecs and the depth its own probe found, dmabufs instead of CUDA.
+    /// no 4:4:4, the codecs and the depth its own probe found, dmabufs instead of CUDA. H.264
+    /// is left out, whether its probe says yes or no probe has answered.
     #[test]
     fn a_vulkan_pin_on_nvidia_answers_from_vulkan() {
         use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
@@ -1564,10 +1587,16 @@ mod tests {
         r.probes.vulkan[2].fill(vulkan(true, false));
         r.probes.vaapi_ten_bit[0].fill(false);
         let codecs = CODEC_H264 | CODEC_HEVC | CODEC_AV1;
-        assert_eq!(r.wire_caps() & codecs, CODEC_H264 | CODEC_HEVC);
+        assert_eq!(r.wire_caps() & codecs, CODEC_HEVC);
         assert!(!r.can_encode_444(Codec::H265));
         assert!(!r.can_encode_10bit(Codec::H265) && !r.can_encode_10bit(Codec::Av1));
         assert!(r.zero_copy_is_vaapi() && !r.hdr_cuda_ok() && !r.nvenc_raw_dmabuf_ok());
+        let unanswered = Resolved::new(ResolveInputs {
+            nvidia: true,
+            ..inputs("vulkan", FULL)
+        });
+        unanswered.probes.vaapi.miss();
+        assert_eq!(unanswered.wire_caps() & codecs, CODEC_HEVC | CODEC_AV1);
     }
 
     /// PyroWave is offered where the GPU's Vulkan device has what the open requires. A device
