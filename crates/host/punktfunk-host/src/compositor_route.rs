@@ -395,7 +395,7 @@ pub(crate) fn resolve_compositor(
             }
         }
         let available = crate::vdisplay::available();
-        let gamescope = available.contains(&Compositor::Gamescope);
+        let gamescope = available.iter().any(|c| !c.needs_live_session());
         let chosen = match pick_compositor(pref, &available, detected) {
             Some(c) => c,
             // No live session, but managed gamescope infra exists: its path
