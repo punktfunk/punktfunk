@@ -792,32 +792,39 @@ pub const UNLOCK_STDIN_MAX: usize = 4096;
 /// Longest invite on the session's stdin. Its server name is the one part without a fixed size.
 const INVITE_STDIN_MAX: usize = 2048;
 
-/// What a session reads from its stdin before it dials. Neither part ever goes on its command
+/// What a session reads from its stdin before it dials. Neither secret ever goes on its command
 /// line or in its environment, which other processes can read.
 #[derive(Default)]
 pub struct Secrets {
     unlock: Option<ProfileUnlock>,
     /// The host the session joins, with its invite.
     join: Option<HostTarget>,
+    /// The pipe stays open behind the secrets for the lines of [`crate::session_control`].
+    control: bool,
 }
 
 impl Secrets {
-    /// `plan`'s invite, if its host has one, and the dial's unlock.
+    /// `plan`'s invite, if its host has one, and the dial's unlock. A pad session has no window
+    /// to close, so its pipe stays open for control lines, and closing the pipe ends it.
     pub fn of(plan: &ConnectPlan, unlock: Option<ProfileUnlock>) -> Secrets {
         let join = plan.host.invite.is_some().then(|| plan.host.clone());
-        Secrets { unlock, join }
+        Secrets {
+            unlock,
+            join,
+            control: plan.controller,
+        }
     }
 
-    /// The flags that tell the session which parts to read.
+    /// The flags that tell the session what to read, empty when its stdin holds nothing.
     fn args(&self) -> impl Iterator<Item = &'static str> {
         let invite = self.join.as_ref().map(|_| INVITE_STDIN_ARG);
-        invite
-            .into_iter()
-            .chain(self.unlock.as_ref().map(|_| UNLOCK_STDIN_ARG))
+        let unlock = self.unlock.as_ref().map(|_| UNLOCK_STDIN_ARG);
+        let control = self.control.then_some(crate::session_control::STDIN_ARG);
+        [invite, unlock, control].into_iter().flatten()
     }
 
-    /// Write the parts in the order [`read_secrets`] takes them, then close `to`.
-    fn write(self, mut to: impl std::io::Write) -> std::io::Result<()> {
+    /// Write the secrets in the order [`read_secrets`] takes them.
+    fn write(self, to: &mut impl std::io::Write) -> std::io::Result<()> {
         if let Some(invite) = self.join.and_then(|h| h.invite) {
             let json = serde_json::to_vec(&invite)?;
             to.write_all(&(json.len() as u32).to_le_bytes())?;
@@ -830,12 +837,14 @@ impl Secrets {
     }
 }
 
-/// The parts [`Secrets`] sent, as the flags name them, then EOF. Anything else is an error,
-/// which carries no byte of either.
+/// The secrets [`Secrets`] sent, as the flags name them, then EOF. With `control` the pipe goes
+/// on behind them, and what follows stays unread: each secret is read by its length. Anything
+/// else is an error, which carries no byte of either.
 pub fn read_secrets(
     mut from: impl std::io::Read,
     invite: bool,
     unlock: bool,
+    control: bool,
 ) -> std::io::Result<(Option<HostInvite>, Option<ProfileUnlock>)> {
     let bad = |what| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     let invite = match invite {
@@ -853,18 +862,22 @@ pub fn read_secrets(
         }
     };
     let unlock = match unlock {
-        true => Some(read_unlock(from)?),
-        false if from.read(&mut [0u8; 1])? != 0 => return Err(bad("more than one invite")),
+        true => Some(read_unlock(&mut from)?),
         false => None,
     };
+    if !control && from.read(&mut [0u8; 1])? != 0 {
+        return Err(bad("more on stdin than the flags name"));
+    }
     Ok((invite, unlock))
 }
 
 /// [`read_secrets`] on this process's stdin, past std's buffer, which is never wiped. Reads
-/// nothing when neither flag is set.
+/// nothing when it has no secret to read. Call it before anything reads `std::io::stdin()`,
+/// whose buffer would take the secrets.
 pub fn read_secrets_from_stdin(
     invite: bool,
     unlock: bool,
+    control: bool,
 ) -> std::io::Result<(Option<HostInvite>, Option<ProfileUnlock>)> {
     if !invite && !unlock {
         return Ok((None, None));
@@ -873,12 +886,12 @@ pub fn read_secrets_from_stdin(
     let raw = std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned()?;
     #[cfg(windows)]
     let raw = std::os::windows::io::AsHandle::as_handle(&std::io::stdin()).try_clone_to_owned()?;
-    read_secrets(std::fs::File::from(raw), invite, unlock)
+    read_secrets(std::fs::File::from(raw), invite, unlock, control)
 }
 
-/// Write `unlock` to a session's stdin as `len u32 LE ‖ ProfileUnlock frame`, then close it by
-/// dropping `to`. Every copy made here wipes.
-fn write_unlock(mut to: impl std::io::Write, unlock: ProfileUnlock) -> std::io::Result<()> {
+/// Write `unlock` to a session's stdin as `len u32 LE ‖ ProfileUnlock frame`. Every copy made
+/// here wipes.
+fn write_unlock(to: &mut impl std::io::Write, unlock: ProfileUnlock) -> std::io::Result<()> {
     let frame = unlock.encode();
     drop(unlock);
     to.write_all(&(frame.len() as u32).to_le_bytes())?;
@@ -886,10 +899,10 @@ fn write_unlock(mut to: impl std::io::Write, unlock: ProfileUnlock) -> std::io::
     to.flush()
 }
 
-/// The one unlock [`write_unlock`] sent: a length of at most [`UNLOCK_STDIN_MAX`], one whole
-/// `ProfileUnlock` frame inside the wire's bounds, then EOF. Anything else is `InvalidData`,
-/// and no error carries a byte of the frame.
-fn read_unlock(mut from: impl std::io::Read) -> std::io::Result<ProfileUnlock> {
+/// The one unlock [`write_unlock`] sent: a length of at most [`UNLOCK_STDIN_MAX`], then one
+/// whole `ProfileUnlock` frame inside the wire's bounds. Anything else is `InvalidData`, and no
+/// error carries a byte of the frame.
+fn read_unlock(from: &mut impl std::io::Read) -> std::io::Result<ProfileUnlock> {
     use punktfunk_core::quic::v2::{field, msg, registry};
     let bad = |what| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     let mut len = [0u8; 4];
@@ -900,9 +913,6 @@ fn read_unlock(mut from: impl std::io::Read) -> std::io::Result<ProfileUnlock> {
     }
     let mut frame = msg::Zeroizing::new(vec![0u8; len]);
     from.read_exact(&mut frame)?;
-    if from.read(&mut [0u8; 1])? != 0 {
-        return Err(bad("more than one unlock frame"));
-    }
     match field::split_frame(&frame, registry::max_body) {
         Ok(Some((ty, body, n))) if n == frame.len() => {
             msg::decode::<msg::ProfileUnlock>(ty, body).map_err(|_| bad("bad unlock frame"))
@@ -1102,8 +1112,9 @@ const SESSION_BIN: &str = "punktfunk-session.exe";
 #[cfg(not(windows))]
 const SESSION_BIN: &str = "punktfunk-session";
 
-/// Records cancellation and kills the spawned session child. Cancellation remains
-/// visible when it arrives before the child is armed or after an event is queued.
+/// Records cancellation, and ends or steers the spawned session child. Cancellation remains
+/// visible when it arrives before the child is armed or after an event is queued. A pad
+/// session's control pipe is the child's `stdin`, so it closes with this process too.
 #[derive(Clone, Debug, Default)]
 pub struct CancelHandle {
     child: Arc<Mutex<Option<Child>>>,
@@ -1118,32 +1129,47 @@ impl CancelHandle {
         }
     }
 
-    /// End the session the way its own window does: SIGTERM, which the session's SDL turns
-    /// into a quit event and so a quit-close of the host. A child still up after `grace` is
-    /// killed. Windows has no SIGTERM, so it kills at once.
+    /// End the session the way its own window does, with a quit-close of the host: SIGTERM, or
+    /// on Windows, which has none, the end of the control pipe. A child still up after `grace`
+    /// is killed. Windows kills a child without a control pipe at once.
     pub fn terminate(&self, grace: std::time::Duration) {
-        self.cancelled.store(true, Ordering::SeqCst);
+        let again = self.cancelled.swap(true, Ordering::SeqCst);
+        let mut slot = self.child.lock().unwrap();
+        let Some(child) = slot.as_mut() else { return };
         #[cfg(unix)]
-        {
-            let slot = self.child.lock().unwrap();
-            let Some(child) = slot.as_ref() else { return };
+        let asked = {
             // SAFETY: the lock is held, and the reaper takes the child out under it before
             // `wait`, so this pid is still our unreaped child and names no other process.
             unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-            drop(slot);
-            let me = self.clone();
-            let _ = std::thread::Builder::new()
-                .name("pf-session-term".into())
-                .spawn(move || {
-                    std::thread::sleep(grace);
-                    me.kill();
-                });
-        }
+            true
+        };
         #[cfg(not(unix))]
-        {
-            let _ = grace;
-            self.kill();
+        let asked = child.stdin.take().is_some();
+        drop(slot);
+        match (asked, again) {
+            (true, _) => {
+                let me = self.clone();
+                let _ = std::thread::Builder::new()
+                    .name("pf-session-term".into())
+                    .spawn(move || {
+                        std::thread::sleep(grace);
+                        me.kill();
+                    });
+            }
+            // The pipe went with an earlier call, whose grace still runs.
+            (false, true) => {}
+            (false, false) => self.kill(),
         }
+    }
+
+    /// Write one line of [`crate::session_control`] to the session, as `{"mute":false}`. An
+    /// error when no child runs, or it was started without a control pipe.
+    pub fn control(&self, line: &str) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut slot = self.child.lock().unwrap();
+        let pipe = slot.as_mut().and_then(|child| child.stdin.as_mut());
+        let pipe = pipe.ok_or(std::io::ErrorKind::NotConnected)?;
+        pipe.write_all(format!("{line}\n").as_bytes())
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -1232,8 +1258,9 @@ pub fn spawn_child(
 }
 
 /// [`spawn_child`] for a dial that carries `secrets`: the child gets the flags that name them
-/// and reads them from its stdin. They are written, stdin closed and the unlock wiped before
-/// this returns. What the session's joins leave of its host is saved here, before `on_event`.
+/// and reads them from its stdin. They are written and the unlock wiped before this returns, and
+/// stdin is closed unless the session takes control lines on it. What the session's joins leave
+/// of its host is saved here, before `on_event`.
 pub fn spawn_child_with(
     mut cmd: Command,
     spec_path: Option<std::path::PathBuf>,
@@ -1261,10 +1288,15 @@ pub fn spawn_child_with(
             return Err(format!("couldn't start {}: {e}", SESSION_BIN));
         }
     };
-    if let Some(stdin) = child.stdin.take() {
-        // A child that gets a torn frame refuses to dial, so a failed write fails closed.
-        if let Err(e) = secrets.write(stdin) {
-            tracing::warn!(error = %e, "the dial's secrets did not reach the session");
+    if let Some(mut stdin) = child.stdin.take() {
+        let control = secrets.control;
+        match secrets.write(&mut stdin) {
+            Ok(()) if control => child.stdin = Some(stdin),
+            Ok(()) => {}
+            // The pipe closes here, and a child that gets a torn frame refuses to dial.
+            Err(e) => {
+                tracing::warn!(error = %e, "the dial's secrets did not reach the session");
+            }
         }
     }
     if let Some(stderr) = child.stderr.take() {
@@ -1377,6 +1409,7 @@ mod tests {
             let secrets = Secrets {
                 unlock: with_unlock.then(|| unlock.unwrap()),
                 join: Some(join),
+                control: false,
             };
             let flags: Vec<_> = secrets.args().collect();
             let mut wire = Vec::new();
@@ -1385,18 +1418,27 @@ mod tests {
         };
         let (alone, flags) = sent(false);
         assert_eq!(flags, [INVITE_STDIN_ARG]);
-        let (got, unlock) = read_secrets(&alone[..], true, false).unwrap();
+        let (got, unlock) = read_secrets(&alone[..], true, false, false).unwrap();
         assert!(got.as_ref() == Some(&invite) && unlock.is_none());
         let (both, flags) = sent(true);
         assert_eq!(flags, [INVITE_STDIN_ARG, UNLOCK_STDIN_ARG]);
-        let (got, unlock) = read_secrets(&both[..], true, true).unwrap();
+        let (got, unlock) = read_secrets(&both[..], true, true, false).unwrap();
         assert!(got == Some(invite));
         assert_eq!(unlock.unwrap().secret.as_slice(), b"pw");
 
         let mut long = alone.clone();
         long[..4].copy_from_slice(&(INVITE_STDIN_MAX as u32 + 1).to_le_bytes());
         for bad in [&alone[..alone.len() - 1], &both[..], &long[..], &[][..]] {
-            assert!(read_secrets(bad, true, false).is_err());
+            assert!(read_secrets(bad, true, false, false).is_err());
+        }
+
+        // With control lines behind them, the secrets are read to their last byte and no further.
+        let line = &b"{\"mute\":true}\n"[..];
+        for (mut wire, unlock) in [(alone, false), (both, true)] {
+            wire.extend_from_slice(line);
+            let mut pipe = &wire[..];
+            read_secrets(&mut pipe, true, unlock, true).unwrap();
+            assert_eq!(pipe, line);
         }
     }
 
@@ -1435,7 +1477,8 @@ mod tests {
         let unlock = ProfileUnlock::new(UNLOCK_PASSWORD, secret, true, ENROLL_NONE, vec![]);
         let mut wire = Vec::new();
         write_unlock(&mut wire, unlock.unwrap()).unwrap();
-        let back = read_unlock(&wire[..]).unwrap();
+        let read = |from: &[u8]| read_secrets(from, false, true, false);
+        let back = read(&wire).unwrap().1.unwrap();
         assert_eq!(back.secret.as_slice(), b" tr0ub4dor &3 ");
         assert!(back.stay_signed_in);
 
@@ -1457,8 +1500,75 @@ mod tests {
             &wrong[..],
             &[][..],
         ] {
-            assert!(read_unlock(bad).is_err());
+            assert!(read(bad).is_err());
         }
+    }
+
+    /// Control lines follow the secrets on one stdin, and each reader gets its own bytes: the
+    /// child, which is this test again, reads the secrets past std's buffer and then listens on
+    /// `std::io::stdin()`. The end of the pipe is its quit, well inside the grace.
+    #[test]
+    fn control_lines_follow_the_secrets_on_the_session_stdin() {
+        use punktfunk_core::quic::v2::msg::{ENROLL_NONE, UNLOCK_PASSWORD};
+        const TEST: &str = "control_lines_follow_the_secrets_on_the_session_stdin";
+        const CHILD: &str = "PF_CONTROL_PIPE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // The harness left its own words on this line.
+            println!();
+            let (invite, unlock) = read_secrets_from_stdin(true, true, true).unwrap();
+            let secret = unlock.unwrap().secret.to_vec();
+            let secret = String::from_utf8(secret).unwrap();
+            emit(SessionLine::Ended(&format!(
+                "{} {secret}",
+                invite.unwrap().server
+            )));
+            let lines = crate::session_control::listen(std::io::stdin(), |r| {
+                emit(SessionLine::Rejected(&r));
+            });
+            for r in lines.unwrap() {
+                emit(SessionLine::Ended(&format!("{:?}", r.command)));
+            }
+            return;
+        }
+        let secret = Zeroizing::new(b"pw".to_vec());
+        let unlock = ProfileUnlock::new(UNLOCK_PASSWORD, secret, true, ENROLL_NONE, vec![]);
+        let mut join = HostTarget::default();
+        join.invite = Some(Box::new(HostInvite {
+            server: "a.example".into(),
+            secret: [7; 10],
+            pq: [8; 32],
+            rejoin: None,
+            ended: false,
+        }));
+        let secrets = Secrets {
+            unlock: Some(unlock.unwrap()),
+            join: Some(join),
+            control: true,
+        };
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        // The session flags `spawn_child_with` appends are more test names behind `--`.
+        let path = format!("orchestrate::tests::{TEST}");
+        cmd.env(CHILD, "1")
+            .args(["--exact", "--nocapture", "--", &path]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let heard = move |ev| drop(tx.send(ev));
+        let child = spawn_child_with(cmd, None, None, std::io::sink(), secrets, heard).unwrap();
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        // The line waits in the pipe before the child reads a byte.
+        child.control(r#"{"mute":false}"#).unwrap();
+        assert_eq!(next(), SessionEvent::Ended("a.example pw".into()));
+        assert_eq!(next(), SessionEvent::Ended("Mute(false)".into()));
+        if cfg!(windows) {
+            child.terminate(std::time::Duration::from_secs(60));
+            // A second Disconnect leaves the first one its grace.
+            child.terminate(std::time::Duration::ZERO);
+        } else {
+            // SIGTERM ends this child without a word, so the pipe closes by hand.
+            drop(child.child.lock().unwrap().as_mut().unwrap().stdin.take());
+        }
+        assert!(child.control(r#"{"mute":true}"#).is_err());
+        assert_eq!(next(), SessionEvent::Ended("Quit".into()));
+        assert_eq!(next(), SessionEvent::Exited(0));
     }
 
     /// This device's own host never builds a plan, whatever the request carried: it is played
@@ -1534,8 +1644,11 @@ mod tests {
         assert!(args.contains(&"--fullscreen".to_string()));
         assert!(args.contains(&PROMPTS_UNLOCK_ARG.to_string()));
         assert!(!args.contains(&CONTROLLER_ARG.to_string()));
+        assert_eq!(Secrets::of(&plan, None).args().count(), 0);
         plan.controller = true;
         assert!(plan.session_args().contains(&CONTROLLER_ARG.to_string()));
+        let flags: Vec<_> = Secrets::of(&plan, None).args().collect();
+        assert_eq!(flags, [crate::session_control::STDIN_ARG]);
         // Fullscreen Always outranks a preset that turned streams fullscreen off.
         plan.settings.fullscreen_on_stream = false;
         plan.settings.set_fullscreen_always(true);

@@ -14,7 +14,8 @@
 //! the host took the controllers), `stats` once a second, one `error` or `ended` on the way
 //! out. Logs go to stderr. Exit codes:
 //! 0 clean end, 2 connect failed, 3 trust rejected / pairing required, 4 presenter init failed.
-//! `--unlock-stdin` reads one profile unlock frame from stdin before the dial, then EOF.
+//! `--unlock-stdin` reads one profile unlock frame from stdin before the dial, then EOF, or
+//! with `--ctl-stdin` its commands.
 //! `--ctl-stdin` reads commands from stdin for the session's whole life
 //! (`pf_client_core::session_control`), and stdin closing ends the session.
 // `deny`, not `forbid`: edition 2024 makes this bin's startup env writes unsafe, and they
@@ -1190,19 +1191,29 @@ mod session_main {
                 (false, _) => &[],
             },
         });
-        // A secret on stdin ends with the end of stdin, which the control channel reads as quit.
-        let secrets = [orchestrate::INVITE_STDIN_ARG, orchestrate::UNLOCK_STDIN_ARG];
-        let control = match controlled {
-            false => None,
-            true if secrets.into_iter().any(arg_flag) => {
-                tracing::error!("--ctl-stdin given with another flag that reads stdin");
+        // What the shell passed on stdin only, ahead of any control line: a torn part ends here,
+        // so the listener never reads one as a line. A torn or missing part dials nothing.
+        let (from_shell, unlock) = match orchestrate::read_secrets_from_stdin(
+            arg_flag(orchestrate::INVITE_STDIN_ARG),
+            arg_flag(orchestrate::UNLOCK_STDIN_ARG),
+            controlled,
+        ) {
+            Ok(secrets) => secrets,
+            Err(e) => {
+                tracing::error!(error = %e, "reading the dial's secrets");
                 emit(SessionLine::Error {
-                    msg: pf_l10n::client::dial_stream_start_failed(),
+                    msg: match arg_flag(orchestrate::UNLOCK_STDIN_ARG) {
+                        true => pf_l10n::desktop::desktop_session_unlock_failed(),
+                        false => pf_l10n::client::dial_stream_start_failed(),
+                    },
                     trust_rejected: None,
                     refused: None,
                 });
                 return exit::CONNECT_FAILED;
             }
+        };
+        let control = match controlled {
+            false => None,
             true => {
                 let reject =
                     |rejected: session_control::Rejected| emit(SessionLine::Rejected(&rejected));
@@ -1280,25 +1291,6 @@ mod session_main {
         let known = trust::KnownHosts::load();
         let known_host = known.resolve(fp_arg.as_deref(), &addr, port);
 
-        // What the shell passed on stdin only; a torn or missing part dials nothing.
-        let (from_shell, unlock) = match orchestrate::read_secrets_from_stdin(
-            arg_flag(orchestrate::INVITE_STDIN_ARG),
-            arg_flag(orchestrate::UNLOCK_STDIN_ARG),
-        ) {
-            Ok(secrets) => secrets,
-            Err(e) => {
-                tracing::error!(error = %e, "reading the dial's secrets");
-                emit(SessionLine::Error {
-                    msg: match arg_flag(orchestrate::UNLOCK_STDIN_ARG) {
-                        true => pf_l10n::desktop::desktop_session_unlock_failed(),
-                        false => pf_l10n::client::dial_stream_start_failed(),
-                    },
-                    trust_rejected: None,
-                    refused: None,
-                });
-                return exit::CONNECT_FAILED;
-            }
-        };
         // A shell that sent the invite saves what a join leaves. Without one the saved host's
         // invite is used, and this process saves it.
         let join = match from_shell {
