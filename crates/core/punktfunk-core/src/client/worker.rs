@@ -136,6 +136,8 @@ pub(crate) struct ClientShared {
     pub(crate) live_bitrate_kbps: AtomicU32,
     /// The newest [`RateLine`](crate::quic::RateLine) of a host that decides the rate.
     pub(crate) rate_line: Mutex<Option<crate::quic::RateLine>>,
+    /// The host's newest report of its load. A host that sends none leaves both figures unset.
+    pub(crate) host_load: Mutex<crate::quic::HostLoad>,
     /// [`crate::hud::RateCut`] code the pump publishes each window; `0` = no standing cut.
     pub(crate) rate_cut: AtomicU8,
     /// Automatic PyroWave's floor (kbps) while the session is held there; `0` = not held.
@@ -236,6 +238,7 @@ impl ClientShared {
             audio_out: Mutex::default(),
             live_bitrate_kbps: AtomicU32::new(0),
             rate_line: Mutex::default(),
+            host_load: Mutex::default(),
             rate_cut: AtomicU8::new(0),
             quality_floor_kbps: AtomicU32::new(0),
             recent_rfis: Mutex::default(),

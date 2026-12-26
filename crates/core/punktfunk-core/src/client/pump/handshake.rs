@@ -301,7 +301,8 @@ async fn dial_through(
 /// need no promise: the datagram task joins them before any embedder sees a packet. The VR
 /// offer needs none either: the client only reads it back. Nor does the frame report: what no
 /// embedder tells core goes out as not measured, or not at all. Nor does leaving the rate to the
-/// host: core's own controller is what stands down.
+/// host: core's own controller is what stands down. Nor does the host's load: core's overlay
+/// shows it.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     use crate::quic::v2::registry;
     let mut set = crate::quic::v2::features::FeatureSet::default()
@@ -313,7 +314,8 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
         .with(registry::FEATURE_PCM_PARTS)
         .with(registry::FEATURE_VR_OFFER)
         .with(registry::FEATURE_FRAME_REPORT)
-        .with(registry::FEATURE_HOST_DECIDES);
+        .with(registry::FEATURE_HOST_DECIDES)
+        .with(registry::FEATURE_HOST_LOAD);
     // Triage switch: `PUNKTFUNK_TOUCHPAD=0` keeps the whole touchpad plane off.
     if crate::env_on("PUNKTFUNK_TOUCHPAD") != Some(false) {
         set = set
@@ -1559,15 +1561,15 @@ mod tests {
 
     /// Answers one dial at `door` with `hello_out` and echoes its clock probes.
     async fn answer(door: &quinn::Endpoint, hello_out: &ServerHello) -> quinn::Connection {
-        let (_, no_caps) = tokio::sync::mpsc::unbounded_channel();
-        answer_then(door, hello_out, no_caps).await
+        let (_, nothing) = tokio::sync::mpsc::unbounded_channel::<crate::quic::SessionCaps>();
+        answer_then(door, hello_out, nothing).await
     }
 
-    /// [`answer`], then sends each of `caps` on the control stream as it comes.
-    async fn answer_then(
+    /// [`answer`], then sends each of `told` on the control stream as it comes.
+    async fn answer_then<M: crate::quic::v2::msg::V2Message + Send + Sync + 'static>(
         door: &quinn::Endpoint,
         hello_out: &ServerHello,
-        mut caps: tokio::sync::mpsc::UnboundedReceiver<crate::quic::SessionCaps>,
+        mut told: tokio::sync::mpsc::UnboundedReceiver<M>,
     ) -> quinn::Connection {
         use crate::quic::v2::{io, msg::decode};
         use crate::quic::{ClockEcho, ClockProbe};
@@ -1576,8 +1578,8 @@ mod tests {
         tokio::spawn(async move {
             loop {
                 let (ty, body) = tokio::select! {
-                    Some(c) = caps.recv() => {
-                        let _ = io::send(&mut tx, &c).await;
+                    Some(m) = told.recv() => {
+                        let _ = io::send(&mut tx, &m).await;
                         continue;
                     }
                     frame = r.read_frame() => match frame {
@@ -2412,6 +2414,40 @@ mod tests {
                 assert_ne!(shown, 94_000);
                 assert_eq!(trains.count(), 0);
                 assert!(matches!(chosen, Err(PunktfunkError::Unsupported(_))));
+            }
+        }
+    }
+
+    /// The overlay shows the host's newest report and nothing of the one before it. Until a report
+    /// comes it has no figure, and every client offers to take one.
+    #[test]
+    fn the_overlay_shows_the_hosts_newest_load() {
+        use crate::quic::{v2::registry::FEATURE_HOST_LOAD, HostLoad};
+        let plain = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        assert!(client_features(&plain).has(FEATURE_HOST_LOAD));
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, _media, pin) = media_box();
+        let port = door.local_addr().unwrap().port();
+        let (host, told) = tokio::sync::mpsc::unbounded_channel();
+        rt.spawn(async move {
+            let conn = answer_then(&door, &vr_hello(None), told).await;
+            conn.closed().await;
+        });
+        let client = crate::client::NativeClient::connect(ConnectParams {
+            pin: Some(pin),
+            ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+        })
+        .unwrap();
+        assert_eq!(client.hud_snapshot().host_load, HostLoad::default());
+        for (cpu_pct, gpu_pct) in [(Some(43), Some(97)), (Some(44), None), (None, None)] {
+            let load = HostLoad { cpu_pct, gpu_pct };
+            host.send(load).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while client.hud_snapshot().host_load != load {
+                assert!(Instant::now() < until, "{load:?} never showed");
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }

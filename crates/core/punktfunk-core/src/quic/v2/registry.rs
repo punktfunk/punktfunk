@@ -145,7 +145,7 @@ pub enum Reader {
     Host,
     Client,
     Both,
-    /// A retired type, or one no client takes up yet: a peer that gets one skips it.
+    /// A retired type: a peer that gets one skips it.
     Nobody,
 }
 
@@ -177,7 +177,7 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_PIPELINE_GAP", MSG_PIPELINE_GAP, 256, Client),
         ("MSG_SCREEN_LAYOUT", MSG_SCREEN_LAYOUT, 1024, Client),
         ("MSG_SCREENS", MSG_SCREENS, 1024, Host),
-        ("MSG_HOST_LOAD", MSG_HOST_LOAD, 256, Nobody),
+        ("MSG_HOST_LOAD", MSG_HOST_LOAD, 256, Client),
         ("MSG_PROBE_REQUEST", MSG_PROBE_REQUEST, 256, Host),
         ("MSG_PROBE_RESULT", MSG_PROBE_RESULT, 256, Client),
         ("MSG_PHASE_REPORT", MSG_PHASE_REPORT, 256, Nobody),
@@ -484,7 +484,8 @@ pub const FEATURE_FRAME_REPORT: u32 = 53;
 /// asks for no rate and measures no link. The user's own choice still goes out as `SetBitrate`.
 pub const FEATURE_HOST_DECIDES: u32 = 54;
 /// Both ends: the host sends how busy its CPU and GPU are (`HostLoad`), at most once a second. A
-/// client sets it only when it shows the figures: the host measures nothing until one does.
+/// client whose overlay has the figures sets it, open or not: the host measures nothing until
+/// one does.
 pub const FEATURE_HOST_LOAD: u32 = 55;
 
 #[cfg(test)]
