@@ -156,6 +156,9 @@ pub struct WinFacts {
     /// Something already answers on [`MGMT_PORT`] — a competitor with no service entry.
     pub mgmt_port_in_use: bool,
     pub networks: Vec<NetProfile>,
+    /// The firewall rules cover Public networks too: the host's `fw-allow-public` marker, which
+    /// an upgrade that passes no answer keeps.
+    pub public_fw_open: bool,
     pub steam_audio_drivers: bool,
     pub tray_autostart: bool,
     pub vulkan_layer_registered: bool,
@@ -197,6 +200,7 @@ impl WinFacts {
             competing_hosts: competing_hosts(run),
             mgmt_port_in_use: net.port_in_use(MGMT_PORT),
             networks: net.networks(),
+            public_fw_open: paths.config.join("punktfunk/fw-allow-public").is_file(),
             steam_audio_drivers: steam_audio_drivers(env),
             tray_autostart: reg_value(
                 run,

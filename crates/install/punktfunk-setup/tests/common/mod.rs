@@ -44,6 +44,7 @@ pub fn fresh() -> WinFacts {
             name: "Home".into(),
             category: NetCategory::Private,
         }],
+        public_fw_open: false,
         steam_audio_drivers: true,
         tray_autostart: false,
         vulkan_layer_registered: false,

@@ -560,7 +560,7 @@ fn network_steps(facts: &WinFacts, choices: &WinChoices) -> Vec<WinAction> {
                 .iter()
                 .map(|n| n.name.clone())
                 .collect();
-            if public.is_empty() || choices.allow_public_fw == Some(true) {
+            if public.is_empty() || choices.opens_public(facts) {
                 return vec![];
             }
             vec![note(

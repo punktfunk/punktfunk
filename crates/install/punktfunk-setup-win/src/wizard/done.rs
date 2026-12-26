@@ -128,8 +128,10 @@ fn done_uninstalled(w: &Wizard) -> View {
 fn done_installed(w: &Wizard, cx: &ViewContext<Wizard>) -> Vec<View> {
     use punktfunk_setup::facts::DOCS;
     let fresh = w.screen.fresh();
+    // An older version put over a newer one is installed, not up to date.
+    let installed = fresh || w.offer == Offer::Older;
     let mut children: Vec<View> = vec![TextBlock::new()
-        .text(match (w.preset.artifact, fresh) {
+        .text(match (w.preset.artifact, installed) {
             (Artifact::Host, true) => tools::wizard_done_host_installed(),
             (Artifact::Host, false) => tools::wizard_done_host_updated(),
             (Artifact::Client, true) => tools::wizard_done_client_installed(),
