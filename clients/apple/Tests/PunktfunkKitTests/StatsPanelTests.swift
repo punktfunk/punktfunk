@@ -125,26 +125,46 @@ final class StatsPanelTests: XCTestCase {
         XCTAssertEqual(low.height, 200, accuracy: 1)
     }
 
+    /// What `panel` draws in `room`: each pixel's alpha, row by row from the top.
+    @MainActor private func alpha(
+        _ panel: StatsPanel, in room: ProposedViewSize
+    ) throws -> (width: Int, height: Int, pixels: [UInt8]) {
+        let renderer = ImageRenderer(
+            content: StatsPanelView(panel, trailing: false, bottom: false))
+        renderer.proposedSize = room
+        let image = try XCTUnwrap(renderer.cgImage)
+        let (w, h) = (image.width, image.height)
+        var pixels = [UInt8](repeating: 0, count: w * h)
+        let context = try XCTUnwrap(CGContext(
+            data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return (w, h, pixels)
+    }
+
     /// The drawing shrinks with the size: all four round corners are inside a narrow room, and the
     /// plate reaches each edge between them.
     @MainActor func testAShrunkPanelIsDrawnInsideItsRoom() throws {
-        let detailed = try panel("detailed-advanced")
-        let view = StatsPanelView(detailed, trailing: false, bottom: false)
-        let renderer = ImageRenderer(content: view)
-        renderer.proposedSize = .init(width: 365, height: 778)
-        let image = try XCTUnwrap(renderer.cgImage)
-        let (w, h) = (image.width, image.height)
+        let (w, h, alpha) = try alpha(
+            panel("detailed-advanced"), in: .init(width: 365, height: 778))
         XCTAssertEqual(Double(w), 365, accuracy: 1)
-        var alpha = [UInt8](repeating: 0, count: w * h)
-        let context = try XCTUnwrap(CGContext(
-            data: &alpha, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
             XCTAssertLessThan(alpha[y * w + x], 60, "corner \(x),\(y)")
         }
         for (x, y) in [(w / 2, 2), (w / 2, h - 3), (2, h / 2), (w - 3, h / 2)] {
             XCTAssertGreaterThan(alpha[y * w + x], 120, "edge \(x),\(y)")
+        }
+    }
+
+    /// No row or chart reaches into the gaps between the columns, which are 150, 190 and 170 wide.
+    @MainActor func testEveryColumnKeepsToItsWidth() throws {
+        for name in ["detailed-standard", "detailed-advanced"] {
+            let (w, _, alpha) = try alpha(panel(name), in: .unspecified)
+            let plate = alpha[45 * w + 176]
+            for x in Array(165...187) + Array(383...405) {
+                let inked = (45..<270).filter { alpha[$0 * w + x] != plate }
+                XCTAssertEqual(inked, [], "\(name) at \(x)")
+            }
         }
     }
 
@@ -176,4 +196,37 @@ final class StatsPanelTests: XCTestCase {
         XCTAssertEqual(after.width, before.width, accuracy: 0.5)
         XCTAssertGreaterThan(after.height, before.height + 15)
     }
+
+    #if os(macOS)
+    // MARK: - Pictures to look at
+
+    /// Draws each panel of the vectors as a PNG into the folder `PF_STATS_DUMP` names.
+    @MainActor func testRenderThePanelsOnRequest() throws {
+        guard let folder = ProcessInfo.processInfo.environment["PF_STATS_DUMP"] else {
+            throw XCTSkip("PF_STATS_DUMP names no folder")
+        }
+        BrandFont.registerIfNeeded()
+        let face = CTFontCreateWithName("Geist-Medium" as CFString, 13, nil)
+        let file = CTFontCopyAttribute(face, kCTFontURLAttribute) as? URL
+        print("stats dump: \(CTFontCopyPostScriptName(face)) from \(file?.path ?? "nowhere")")
+        for name in try Self.vectors().keys {
+            try write(panel(name), to: "\(folder)/apple-\(name).png")
+        }
+        try write(
+            panel("compact"), to: "\(folder)/apple-compact-bottom-trailing.png",
+            trailing: true, bottom: true)
+    }
+
+    @MainActor private func write(
+        _ panel: StatsPanel, to path: String, trailing: Bool = false, bottom: Bool = false
+    ) throws {
+        let renderer = ImageRenderer(
+            content: StatsPanelView(panel, trailing: trailing, bottom: bottom)
+                .padding(24).background(Color(white: 0.45)))
+        renderer.scale = 2
+        let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        XCTAssertFalse(try Data(contentsOf: URL(fileURLWithPath: path)).isEmpty, path)
+    }
+    #endif
 }

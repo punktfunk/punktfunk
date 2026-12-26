@@ -136,8 +136,7 @@ public struct StatsPanelView: View {
     /// A caption, the chart in Detailed, and the rows. In Detailed a row spans the column and the
     /// rows are the chart's legend. In Normal the numbers stand beside their labels.
     private func section(_ section: StatsPanel.Section, detailed: Bool) -> some View {
-        let units = section.rows.contains { !$0.unit.isEmpty }
-        return Grid(alignment: .leading, horizontalSpacing: 6 * unit, verticalSpacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 line(section.title, Ink.third).font(font(12, .semibold))
                 if !section.note.isEmpty { line(" · \(section.note)", Ink.third) }
@@ -146,29 +145,52 @@ public struct StatsPanelView: View {
             if let chart = section.chart {
                 Canvas { ctx, size in StatsChart(chart: chart, unit: unit, size: size).draw(&ctx) }
                     .frame(height: 34 * unit)
+                    .clipped()
                     .padding(.top, 3 * unit)
                     .padding(.bottom, 5 * unit)
                     .accessibilityHidden(true)
             }
             ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
-                GridRow {
-                    if detailed { keyMark(row.key, in: section.chart) }
-                    line(row.label, Ink.second)
-                        .padding(.trailing, detailed ? 6 * unit : 0)
-                        .frame(maxWidth: detailed ? .infinity : nil, alignment: .leading)
-                    ZStack(alignment: .trailing) {
-                        line(Self.roomy(row.value), .clear).hidden()
-                        line(row.value, row.role == .warn ? Ink.fault : Ink.text)
-                    }
-                    .font(font(13, .medium))
-                    .frame(height: 18 * unit)
-                    .gridColumnAlignment(.trailing)
-                    if units { line(row.unit, Ink.third) }
-                }
+                self.row(row, in: section, detailed: detailed)
                 if !row.pairs.isEmpty { pairs(row.pairs) }
             }
         }
         .font(font(12))
+    }
+
+    private func row(
+        _ row: StatsPanel.Row, in section: StatsPanel.Section, detailed: Bool
+    ) -> some View {
+        HStack(spacing: 6 * unit) {
+            if detailed {
+                keyMark(row.key, in: section.chart)
+                line(row.label, Ink.second)
+                Spacer(minLength: 12 * unit)
+            } else {
+                cell(row.label, Ink.second, among: section.rows.map(\.label), .leading)
+            }
+            cell(
+                row.value, row.role == .warn ? Ink.fault : Ink.text,
+                among: section.rows.map { Self.roomy($0.value) }, .trailing
+            )
+            .font(font(13, .medium))
+            if section.rows.contains(where: { !$0.unit.isEmpty }) {
+                cell(row.unit, Ink.third, among: section.rows.map(\.unit), .leading)
+            }
+        }
+        .frame(height: 18 * unit)
+    }
+
+    /// A text as wide as the widest of `column`, so the cells of every row line up.
+    private func cell(
+        _ text: String, _ ink: Color, among column: [String], _ alignment: Alignment
+    ) -> some View {
+        ZStack(alignment: alignment) {
+            ForEach(Array(column.enumerated()), id: \.offset) { _, other in
+                line(other, .clear).hidden()
+            }
+            line(text, ink)
+        }
     }
 
     /// `value` with three figures before the point: the room its column keeps for a larger one, so
