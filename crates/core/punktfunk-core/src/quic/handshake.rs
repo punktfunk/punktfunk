@@ -343,7 +343,7 @@ impl Welcome {
             },
             shard_payload: 0,
             frames: 0,
-            compositor: CompositorPref::Auto,
+            compositor: CompositorPref::default(),
             gamepad: GamepadPref::Auto,
             bitrate_kbps: 0,
             bit_depth: 8,
