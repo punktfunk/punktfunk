@@ -2,10 +2,10 @@
 //! clock. [`pad_bt`](punktfunk_core::audio::pad_bt) decodes the packets, and shapes and times the
 //! reports.
 
-use super::haptics_live;
+use super::held_rumble;
 use crate::sc2_capture::Dev;
 use anyhow::{anyhow, bail, Context};
-use punktfunk_core::audio::pad_bt::{rumble_now, BtFramer, BT_REPORT_PERIOD};
+use punktfunk_core::audio::pad_bt::{BtFramer, BT_REPORT_PERIOD};
 use punktfunk_core::quic::{PadAudioFrame, HID_RAW_OUTPUT};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -94,12 +94,7 @@ fn write_loop(
         while let Ok(frame) = rx.try_recv() {
             framer.push(&frame, Instant::now());
         }
-        let rumble = if haptics_live(pad) {
-            None
-        } else {
-            rumble_now(pad)
-        };
-        let due = framer.poll(Instant::now(), rumble);
+        let due = framer.poll(Instant::now(), held_rumble(pad));
         let Some(report) = due.context("encode pad speaker")? else {
             continue;
         };
