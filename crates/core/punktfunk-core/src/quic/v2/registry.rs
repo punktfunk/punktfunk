@@ -133,6 +133,13 @@ pub const MSG_FILE_PUT: u64 = 0x45;
 /// (`FileAnswer`).
 pub const MSG_FILE_ANSWER: u64 = 0x46;
 
+/// Transfer stream, first frame: a question about copied files (`FileAsk`).
+pub const MSG_FILE_ASK: u64 = 0x47;
+/// Transfer stream: the answer to it (`FileTell`), then the list or the bytes until FIN.
+pub const MSG_FILE_TELL: u64 = 0x48;
+/// Transfer stream, after a `FileTell`: one entry of a list (`FileEntry`).
+pub const MSG_FILE_ENTRY: u64 = 0x49;
+
 /// Control stream: one input edge ([`crate::quic::InputEdge`]) — a key or mouse-button press or
 /// release, or a character of text — that must not be lost, in order with the others. The body
 /// is the event's own encoding.
@@ -212,6 +219,9 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_CLIP_FETCH_HDR", MSG_CLIP_FETCH_HDR, 256, Both),
         ("MSG_FILE_PUT", MSG_FILE_PUT, 2048, Host),
         ("MSG_FILE_ANSWER", MSG_FILE_ANSWER, 4096, Client),
+        ("MSG_FILE_ASK", MSG_FILE_ASK, 2048, Both),
+        ("MSG_FILE_TELL", MSG_FILE_TELL, 256, Both),
+        ("MSG_FILE_ENTRY", MSG_FILE_ENTRY, 2048, Both),
         ("MSG_INPUT_EVENT", MSG_INPUT_EVENT, 256, Host),
         ("MSG_PAD_IDENTITY", MSG_PAD_IDENTITY, 8 * 1024, Host),
         ("MSG_PAD_FEATURE", MSG_PAD_FEATURE, 256, Client),

@@ -834,6 +834,7 @@ impl NativeClient {
             advertised_client_caps(params.client_caps, params.audio_rate_hz, params.audio_bits);
         let shared_w = shared.clone();
         let ctrl_tx_pump = ctrl_tx.clone(); // pump sends its bitrate, probe and re-sync asks
+        let file_cmd_tx_pump = file_cmd_tx.clone();
         let worker = std::thread::Builder::new()
             .name("punktfunk-client".into())
             .spawn(move || {
@@ -864,6 +865,7 @@ impl NativeClient {
                     ctrl_tx: ctrl_tx_pump,
                     clip_cmd_rx,
                     file_cmd_rx,
+                    file_cmd_tx: file_cmd_tx_pump,
                     ready_tx,
                 }));
             })
@@ -2372,7 +2374,11 @@ impl NativeClient {
 
     /// Opt-in clipboard. Nothing is announced until `enabled = true`. `flags` carries
     /// [`crate::quic::CLIP_FLAG_FILES`]. Host replies with a `State` ([`NativeClient::next_clip`]).
+    /// Turning it off also ends what [`Self::clip_files`] let the host read.
     pub fn clip_control(&self, enabled: bool, flags: u8) -> Result<()> {
+        if !enabled {
+            let _ = self.file_cmd_tx.send(FileCommand::Forget);
+        }
         self.ctrl_tx
             .try_send(CtrlRequest::ClipControl(ClipControl { enabled, flags }))
             .map_err(|_| PunktfunkError::Closed)
@@ -2383,6 +2389,16 @@ impl NativeClient {
     pub fn clip_offer(&self, seq: u32, kinds: Vec<ClipKind>) -> Result<()> {
         self.ctrl_tx
             .try_send(CtrlRequest::ClipOffer(ClipOffer { seq, kinds }))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// The files of the copy that offer `seq` announces as
+    /// [`crate::quic::CLIP_MIME_FILES`]: files, and folders with what is in them. Call it
+    /// before [`Self::clip_offer`]. Core answers what the host asks about them and reads
+    /// them itself, for as long as the copy is one of the newest few.
+    pub fn clip_files(&self, seq: u32, paths: Vec<std::path::PathBuf>) -> Result<()> {
+        self.file_cmd_tx
+            .send(FileCommand::Copied { seq, paths })
             .map_err(|_| PunktfunkError::Closed)
     }
 
@@ -2464,14 +2480,65 @@ impl NativeClient {
         Ok(send)
     }
 
-    /// Stop a send. Its `Ended` event follows; files that landed stay.
+    /// Stop a send or a pull. Its `Ended` or `Pulled` event follows. Files of a send that
+    /// landed stay, and a pull leaves nothing.
     pub fn cancel_send(&self, send: u32) -> Result<()> {
         self.file_cmd_tx
             .send(FileCommand::Cancel { send })
             .map_err(|_| PunktfunkError::Closed)
     }
 
-    /// The next event of this session's sends: progress, then how each ended.
+    /// What the host's copy of offer `seq` holds at `path`: the copied items for an empty
+    /// path, else a folder's entries. The host's offer names the copy with the kind
+    /// [`crate::quic::CLIP_MIME_FILES`]. Await the answer, or block on it off a runtime.
+    pub fn clip_files_list(
+        &self,
+        seq: u32,
+        path: String,
+    ) -> crate::files::Told<Vec<crate::quic::FileEntry>> {
+        let (told, answer) = tokio::sync::oneshot::channel();
+        let _ = self.file_cmd_tx.send(FileCommand::List { seq, path, told });
+        answer
+    }
+
+    /// The bytes of the host's file at `path` from `offset` to its end, and how many they
+    /// are. For a paste target that reads on demand.
+    pub fn clip_files_read(
+        &self,
+        seq: u32,
+        path: String,
+        offset: u64,
+    ) -> crate::files::Told<(u64, crate::files::HostBytes)> {
+        let (told, answer) = tokio::sync::oneshot::channel();
+        let read = FileCommand::Read {
+            seq,
+            path,
+            offset,
+            told,
+        };
+        let _ = self.file_cmd_tx.send(read);
+        answer
+    }
+
+    /// Copy the host's item at `path` to `dest` on this device: a file, or a folder with
+    /// what is in it. For a paste into a place the desktop names. Returns the pull's id:
+    /// [`FileEvent::Pulling`] says how far it is, [`FileEvent::Pulled`] how it ended, and
+    /// [`Self::cancel_send`] stops it. Nothing is at `dest` unless it ended well.
+    pub fn clip_files_pull(&self, seq: u32, path: String, dest: std::path::PathBuf) -> Result<u32> {
+        let pull = self.next_send.fetch_add(1, Ordering::Relaxed);
+        let command = FileCommand::Pull {
+            pull,
+            seq,
+            path,
+            dest,
+        };
+        self.file_cmd_tx
+            .send(command)
+            .map_err(|_| PunktfunkError::Closed)?;
+        Ok(pull)
+    }
+
+    /// The next event of this session's sends and pulls: progress, then how each ended.
     pub fn next_file_event(&self, timeout: Duration) -> Result<FileEvent> {
         pull(&self.planes.file, timeout)
     }

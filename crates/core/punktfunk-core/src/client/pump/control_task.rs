@@ -498,6 +498,7 @@ mod tests {
             include_str!("../pairing.rs"),
             include_str!("../worker.rs"),
             include_str!("../../clipboard.rs"),
+            include_str!("../../copied.rs"),
             include_str!("../../files.rs"),
             include_str!("../../quic/clock.rs"),
             include_str!("../../quic/clipstream.rs"),

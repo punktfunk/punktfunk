@@ -22,6 +22,7 @@ pub fn sync_permitted(grants: &AtomicU32, enabled: &AtomicBool) -> bool {
     grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 && enabled.load(Ordering::SeqCst)
 }
 
+pub mod copies;
 pub mod landing;
 pub mod receive;
 
@@ -67,6 +68,8 @@ pub enum ClipCoordCmd {
     /// Sync toggle. On: (re)announce the current host clipboard. Off: drop any
     /// selection this session owns and stop forwarding host copies.
     SetEnabled(bool),
+    /// Whether the device asked for files with its clipboard. It goes before the toggle.
+    WantsFiles(bool),
     /// Client copy: install the offered wire MIMEs as a lazy host selection
     /// (empty = clear). Ignored while sync is off.
     RemoteOffer { seq: u32, mimes: Vec<String> },
@@ -131,21 +134,23 @@ impl GamescopeXwayland {
 /// Open the backend `target` names and spawn [`host::session`], which runs on without one when it
 /// does not open. `None` for [`ClipTarget::None`] and while the operator has the clipboard off:
 /// nothing runs, so the caller declines fetches ([`spawn_decline_loop`]). `grants` is the
-/// session's live grant mask, read by [`sync_permitted`].
+/// session's live grant mask, read by [`sync_permitted`]. `files` is the session's copied
+/// files, which its device's file connection shares ([`receive::Receiver::plane`]).
 pub async fn start(
     conn: quinn::Connection,
     clip_enabled: Arc<AtomicBool>,
     grants: Arc<AtomicU32>,
     target: ClipTarget,
+    files: Arc<copies::Plane>,
 ) -> Option<ClipCoord> {
     if matches!(target, ClipTarget::None) || !enabled() {
         return None;
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    return Some(host::session::start(conn, clip_enabled, grants, target).await);
+    return Some(host::session::start(conn, clip_enabled, grants, target, files).await);
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        let _ = (conn, clip_enabled, grants);
+        let _ = (conn, clip_enabled, grants, files);
         None
     }
 }

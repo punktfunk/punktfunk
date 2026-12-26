@@ -88,9 +88,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeCancelFiles
     })
 }
 
-/// One event as its protocol line (module docs).
-fn file_line(event: FileEvent) -> String {
-    match event {
+/// One event of a send as its protocol line (module docs). `None` for a pull, which this
+/// app never starts.
+fn file_line(event: FileEvent) -> Option<String> {
+    Some(match event {
+        FileEvent::Pulling { .. } | FileEvent::Pulled { .. } => return None,
         FileEvent::Progress { send, sent, total } => format!("progress:{send}:{sent}:{total}"),
         FileEvent::Ended { send, report } => {
             let end = match report.end {
@@ -107,7 +109,7 @@ fn file_line(event: FileEvent) -> String {
                 report.folder
             )
         }
-    }
+    })
 }
 
 /// `NativeBridge.nativeNextFile(handle)`: the next event of this session's sends as a
@@ -122,8 +124,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeNextFile<'l
         let event = SESSIONS
             .get(handle)
             .and_then(|h| h.client.next_file_event(Duration::ZERO).ok());
-        match event {
-            Some(event) => env.new_string(file_line(event)),
+        match event.and_then(file_line) {
+            Some(line) => env.new_string(line),
             None => Ok(JString::default()),
         }
     })
@@ -143,7 +145,7 @@ mod tests {
             sent: 150,
             total: 300,
         };
-        assert_eq!(file_line(progress), "progress:7:150:300");
+        assert_eq!(file_line(progress).unwrap(), "progress:7:150:300");
         let ended = |end, items, first: &str| {
             let report = SendReport {
                 end,
@@ -152,7 +154,7 @@ mod tests {
                 folder: "Downloads".into(),
                 ..SendReport::default()
             };
-            file_line(FileEvent::Ended { send: 7, report })
+            file_line(FileEvent::Ended { send: 7, report }).unwrap()
         };
         // The count is in UTF-16 units, the unit a Kotlin string is cut in.
         assert_eq!(

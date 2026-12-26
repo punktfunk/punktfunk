@@ -40,6 +40,11 @@ pub mod client;
 #[cfg(feature = "quic")]
 pub mod clipboard;
 pub mod config;
+/// Files one side copied, read by the other: what a path from the other side may reach, and
+/// the streams that ask and answer.
+/// cbindgen:ignore
+#[cfg(feature = "quic")]
+pub mod copied;
 /// The unhandled-SEH filter the Windows host, session binary and client install after logging
 /// init.
 #[cfg(windows)]
@@ -134,11 +139,11 @@ fn env_value_on(value: &str) -> bool {
 ///
 /// The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 /// (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-pub const ABI_VERSION: u32 = 110;
+pub const ABI_VERSION: u32 = 111;
 /// FNV-1a of the generated `include/punktfunk_core.h` without comments or the version define.
 /// `gen-headers`'s `abi_header_hash` test fails on a change; update this beside `ABI_VERSION`.
 /// cbindgen:ignore
-pub const ABI_HEADER_HASH: u64 = 0x3619_01e3_f755_1e80;
+pub const ABI_HEADER_HASH: u64 = 0xbe43_03b7_babf_1939;
 
 #[cfg(test)]
 mod env_tests {

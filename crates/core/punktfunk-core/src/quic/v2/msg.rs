@@ -686,6 +686,12 @@ v2_message!(FilePut = reg::MSG_FILE_PUT,
     check |m| m.name.len() <= FILE_NAME_MAX);
 v2_message!(FileAnswer = reg::MSG_FILE_ANSWER, { 1 => status, 2 => name, 3 => folder },
     check |m| m.name.len() <= 2 * FILE_NAME_MAX && m.folder.len() <= FILE_NAME_MAX);
+v2_message!(FileAsk = reg::MSG_FILE_ASK,
+    { 1 => ask, 2 => seq, 3 => what, 4 => path, 5 => offset },
+    check |m| m.path.len() <= FILE_NAME_MAX);
+v2_message!(FileTell = reg::MSG_FILE_TELL, { 1 => ask, 2 => status, 3 => size });
+v2_message!(FileEntry = reg::MSG_FILE_ENTRY, { 1 => name, 2 => kind, 3 => size, 4 => modified },
+    check |m| m.name.len() <= FILE_NAME_MAX);
 
 /// The rate in force (1) and, when short of the ask, why (2). A reason this build does not
 /// know reads as none: the ack still stands.
@@ -1160,6 +1166,9 @@ macro_rules! typed_v2_messages {
             $crate::quic::ClipFetchHdr,
             $crate::quic::FilePut,
             $crate::quic::FileAnswer,
+            $crate::quic::FileAsk,
+            $crate::quic::FileTell,
+            $crate::quic::FileEntry,
             $crate::quic::PadIdentity,
             $crate::quic::PadFeature,
         );
@@ -1524,6 +1533,24 @@ mod tests {
             status: FILE_OK,
             name: "Photos (1)/2026/ü.jpg".into(),
             folder: "Downloads".into(),
+        });
+        round_trip(FileAsk {
+            ask: 9,
+            seq: 4,
+            what: FILE_ASK_READ,
+            path: "Photos/2026/ü.jpg".into(),
+            offset: 5 << 30,
+        });
+        round_trip(FileTell {
+            ask: 9,
+            status: CLIP_FETCH_OK,
+            size: 6 << 30,
+        });
+        round_trip(FileEntry {
+            name: "ü.jpg".into(),
+            kind: FILE_KIND_FILE,
+            size: 5 << 30,
+            modified: 1_798_000_000,
         });
         let long = FilePut {
             name: "x".repeat(FILE_NAME_MAX + 1),

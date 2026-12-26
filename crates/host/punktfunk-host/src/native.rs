@@ -3307,10 +3307,17 @@ async fn start_clipboard(
     }
     if let Some(quic) = conn.as_quic() {
         let takes_files = pf_clipboard::takes_files();
-        pf_clipboard::receive::Receiver::new(sent_files::desk(), grants.clone(), takes_files)
-            .attend(quic);
+        let files = pf_clipboard::receive::Receiver::new(
+            sent_files::desk(),
+            grants.clone(),
+            enabled.clone(),
+            takes_files,
+        );
+        let copied = files.plane();
+        files.attend(quic);
         if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
-            if let Some(clip) = pf_clipboard::start(quic.clone(), enabled, grants, target).await {
+            let clip = pf_clipboard::start(quic.clone(), enabled, grants, target, copied);
+            if let Some(clip) = clip.await {
                 return clip;
             }
         }

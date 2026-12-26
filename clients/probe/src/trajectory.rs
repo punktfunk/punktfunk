@@ -326,6 +326,7 @@ impl SendTest {
                 punktfunk_core::files::FileEvent::Ended { report, .. } => {
                     self.ended = Some((report, now));
                 }
+                _ => {}
             }
         }
         let rtt = u64::from(client.rtt_us());

@@ -72,6 +72,9 @@ pub struct PunktfunkConnection {
     /// The words of the last `Ended` file event. Pointers valid until the next
     /// `next_file_event`.
     last_file: std::sync::Mutex<files::FileWords>,
+    /// The records of the last list of the host's copied files. Valid until the next
+    /// `clipboard_files_list`.
+    last_list: std::sync::Mutex<Option<Vec<u8>>>,
     /// Last cursor RGBA. Pointer valid until the next cursor-shape call.
     last_cursor_shape: std::sync::Mutex<Option<punktfunk_core::quic::CursorShape>>,
     /// Stats overlay window as last drained; `hud_text` formats it at any tier.

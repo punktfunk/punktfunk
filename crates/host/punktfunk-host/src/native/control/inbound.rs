@@ -389,11 +389,10 @@ impl ControlTask {
         // nothing to drop, and the next one still gets that copy. Inert handle: a dropped send
         // is fine.
         if reason != punktfunk_core::quic::CLIP_REASON_BACKEND_UNAVAILABLE {
-            let _ = self
-                .task
-                .clip
-                .cmd_tx
-                .send(ClipCoordCmd::SetEnabled(enabled));
+            let files = ctl.flags & punktfunk_core::quic::CLIP_FLAG_FILES != 0;
+            let clip = &self.task.clip.cmd_tx;
+            let _ = clip.send(ClipCoordCmd::WantsFiles(files));
+            let _ = clip.send(ClipCoordCmd::SetEnabled(enabled));
         }
         tracing::info!(
             enabled,
@@ -817,6 +816,7 @@ pub(crate) mod tests {
             include_str!("../../../../pf-clipboard/src/receive.rs"),
             include_str!("../../../../../core/punktfunk-core/src/quic/v2/io.rs"),
             include_str!("../../../../../core/punktfunk-core/src/quic/clipstream.rs"),
+            include_str!("../../../../../core/punktfunk-core/src/copied.rs"),
         ];
         let read: Vec<u64> = sources.iter().flat_map(|s| frames_read_in(s)).collect();
         for &(name, ty, _, reader) in FRAMES {

@@ -12,9 +12,12 @@
 //! The stream the session shows still shares the path with a send, so [`Pace`] holds a
 //! send to what the path has spare. No file byte crosses the embedder's bridge: it passes
 //! paths and reads [`FileEvent`]s.
+//!
+//! The task also answers what the host asks about files copied here ([`crate::copied`]),
+//! on one connection it keeps for that ([`Link`]).
 
 use std::collections::HashMap;
-use std::io::Read as _;
+use std::io::{self, Read as _};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -23,11 +26,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::copied::{self, Copied, Copies, SharedPace};
 use crate::quic::v2::msg::V2Message as _;
 use crate::quic::v2::{io as v2io, msg, registry};
 use crate::quic::{
-    clipstream, FileAnswer, FilePut, FILE_BAD_NAME, FILE_NAME_MAX, FILE_OK, FILE_PATH_PARTS_MAX,
-    FILE_SEND_MAX, FILE_TOO_MANY,
+    clipstream, FileAnswer, FileAsk, FileEntry, FilePut, FILE_ASK_LIST, FILE_ASK_READ,
+    FILE_BAD_NAME, FILE_NAME_MAX, FILE_OK, FILE_PATH_PARTS_MAX, FILE_SEND_MAX, FILE_TOO_MANY,
 };
 
 /// Bytes read from a file and written to the stream at a time. Small, so [`Pace`] can hold a
@@ -44,13 +48,22 @@ const LANDING_WAIT: Duration = Duration::from_secs(600);
 /// At most this often the embedder hears how far a send is.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
-/// What the embedder reads of its sends (`NativeClient::next_file_event`).
+/// How often the task looks whether its [`Link`] is still in use. A link nothing used
+/// between two looks is closed.
+const LINK_LOOK: Duration = Duration::from_secs(30);
+
+/// What the embedder reads of its sends and pulls (`NativeClient::next_file_event`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileEvent {
     /// Bytes of the send handed to the connection so far, of `total`.
     Progress { send: u32, sent: u64, total: u64 },
     /// The send is over. No further event names it.
     Ended { send: u32, report: SendReport },
+    /// Bytes of the pull written to this device so far, of `total`.
+    Pulling { pull: u32, got: u64, total: u64 },
+    /// The pull is over. What it copied is at its destination only for [`SendEnd::Done`].
+    /// Any other end is [`SendEnd::Cancelled`] or [`SendEnd::Lost`].
+    Pulled { pull: u32, end: SendEnd },
 }
 
 /// How a send went.
@@ -100,6 +113,57 @@ pub enum FileCommand {
     Cancel {
         send: u32,
     },
+    /// The files of the copy that offer `seq` announces. The host may ask about them.
+    Copied {
+        seq: u32,
+        paths: Vec<PathBuf>,
+    },
+    /// Clipboard sharing is off: no copy is answered for.
+    Forget,
+    /// The host asks about a copy.
+    Ask(FileAsk),
+    /// What the host's copy of offer `seq` holds at `path`: the copied items for no path.
+    List {
+        seq: u32,
+        path: String,
+        told: oneshot::Sender<io::Result<Vec<FileEntry>>>,
+    },
+    /// The bytes of the host's file at `path` from `offset`, and how many they are.
+    Read {
+        seq: u32,
+        path: String,
+        offset: u64,
+        told: oneshot::Sender<io::Result<(u64, HostBytes)>>,
+    },
+    /// Copy the host's item at `path` to `dest` on this device. `pull` names it in every
+    /// event, and [`FileCommand::Cancel`] with it stops the pull.
+    Pull {
+        pull: u32,
+        seq: u32,
+        path: String,
+        dest: PathBuf,
+    },
+}
+
+/// An answer about the host's copy, for the embedder to await or to block on. It fails
+/// when the session ends first.
+pub type Told<T> = oneshot::Receiver<io::Result<T>>;
+
+/// A file's bytes from the host. Its connection stays open while this lives, and dropping
+/// it ends the host's read of the file.
+pub struct HostBytes {
+    recv: quinn::RecvStream,
+    _in_use: Arc<()>,
+}
+
+impl tokio::io::AsyncRead for HostBytes {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.recv).poll_read(cx, buf)
+    }
 }
 
 /// What a send carries: paths to read, and open files with their names.
@@ -118,7 +182,18 @@ pub async fn run(
     video_loss: VideoLoss,
 ) {
     let mut cancels: HashMap<u32, oneshot::Sender<()>> = HashMap::new();
-    while let Some(cmd) = cmd_rx.recv().await {
+    let mut copies = Copies::default();
+    let link = Link::default();
+    let mut look = tokio::time::interval(LINK_LOOK);
+    loop {
+        let cmd = tokio::select! {
+            cmd = cmd_rx.recv() => cmd,
+            _ = look.tick() => {
+                link.close_unused();
+                continue;
+            }
+        };
+        let Some(cmd) = cmd else { break };
         let (send, picked) = match cmd {
             FileCommand::Send { send, paths } => (send, (paths, Vec::new())),
             FileCommand::SendOpen { send, files } => (send, (Vec::new(), files)),
@@ -126,6 +201,53 @@ pub async fn run(
                 if let Some(tx) = cancels.remove(&send) {
                     let _ = tx.send(());
                 }
+                continue;
+            }
+            FileCommand::Copied { seq, paths } => {
+                copies.keep(seq, Copied::new(paths));
+                continue;
+            }
+            FileCommand::Forget => {
+                copies.clear();
+                continue;
+            }
+            FileCommand::Ask(ask) => {
+                let dialing = (conn.clone(), ep.clone(), video_loss.clone());
+                let copied = copies.of(ask.seq);
+                tokio::spawn(answer(link.clone(), dialing, ask, copied));
+                continue;
+            }
+            FileCommand::List { seq, path, told } => {
+                let asking = (link.clone(), (conn.clone(), ep.clone(), video_loss.clone()));
+                tokio::spawn(async move {
+                    let _ = told.send(list_host(&asking, seq, path).await);
+                });
+                continue;
+            }
+            FileCommand::Read {
+                seq,
+                path,
+                offset,
+                told,
+            } => {
+                let asking = (link.clone(), (conn.clone(), ep.clone(), video_loss.clone()));
+                tokio::spawn(async move {
+                    let _ = told.send(read_host(&asking, seq, path, offset).await);
+                });
+                continue;
+            }
+            FileCommand::Pull {
+                pull,
+                seq,
+                path,
+                dest,
+            } => {
+                cancels.retain(|_, tx| !tx.is_closed());
+                let (cancel_tx, cancel_rx) = oneshot::channel();
+                cancels.insert(pull, cancel_tx);
+                let asking = (link.clone(), (conn.clone(), ep.clone(), video_loss.clone()));
+                let what = (pull, seq, path, dest);
+                tokio::spawn(run_pull(asking, what, events.clone(), cancel_rx));
                 continue;
             }
         };
@@ -166,6 +288,152 @@ async fn dial(session: &quinn::Connection, ep: &quinn::Endpoint) -> Option<quinn
     let files = tokio::time::timeout(STALL, dialing).await.ok()?.ok()?;
     let host = crate::quic::endpoint::peer_fingerprint;
     (host(&files).is_some() && host(&files) == host(session)).then_some(files)
+}
+
+/// The connection the host's asks are answered on, with its pace: dialed for the first
+/// answer and kept while answers use it. The session's connection carries input.
+#[derive(Clone, Default)]
+struct Link(Arc<tokio::sync::Mutex<LinkState>>);
+
+#[derive(Default)]
+struct LinkState {
+    open: Option<(quinn::Connection, SharedPace)>,
+    /// An answer holds one for as long as it runs.
+    in_use: Arc<()>,
+    /// No answer ran at the last look.
+    unused: bool,
+}
+
+impl Link {
+    /// The connection, dialed if none is open, and the mark of an answer in flight.
+    async fn hold(
+        &self,
+        (session, ep, video_loss): &(quinn::Connection, quinn::Endpoint, VideoLoss),
+    ) -> Option<(quinn::Connection, SharedPace, Arc<()>)> {
+        let mut state = self.0.lock().await;
+        state.unused = false;
+        let live = state
+            .open
+            .take()
+            .filter(|(conn, _)| conn.close_reason().is_none());
+        let (conn, pace) = match live {
+            Some(open) => open,
+            None => {
+                let conn = dial(session, ep).await?;
+                let pace = Pace::new(conn.clone(), video_loss.clone());
+                (conn, Arc::new(tokio::sync::Mutex::new(pace)))
+            }
+        };
+        state.open = Some((conn.clone(), pace.clone()));
+        Some((conn, pace, state.in_use.clone()))
+    }
+
+    /// Closes a connection no answer used since the last call. One that is being dialed
+    /// is in use.
+    fn close_unused(&self) {
+        let Ok(mut state) = self.0.try_lock() else {
+            return;
+        };
+        let idle = Arc::strong_count(&state.in_use) == 1;
+        if idle && std::mem::replace(&mut state.unused, idle) {
+            if let Some((conn, _)) = state.open.take() {
+                conn.close(0u32.into(), b"unused");
+            }
+        }
+    }
+}
+
+/// Answers one ask of the host on a stream of the link. `copied` is the copy it names.
+async fn answer(
+    link: Link,
+    dialing: (quinn::Connection, quinn::Endpoint, VideoLoss),
+    ask: FileAsk,
+    copied: Option<Arc<Copied>>,
+) {
+    let Some((conn, pace, _in_use)) = link.hold(&dialing).await else {
+        return;
+    };
+    let Ok((mut send, _recv)) = conn.open_bi().await else {
+        return;
+    };
+    let typed = v2io::write_stream_type(&mut send, registry::STREAM_TRANSFER).await;
+    if typed.is_ok() {
+        let _ = copied::tell(&mut send, &ask, copied, &pace, || true).await;
+    }
+}
+
+/// The link to the host and what dials it.
+type Asking = (Link, (quinn::Connection, quinn::Endpoint, VideoLoss));
+
+fn asking(seq: u32, what: u8, path: String, offset: u64) -> FileAsk {
+    FileAsk {
+        ask: 0,
+        seq,
+        what,
+        path,
+        offset,
+    }
+}
+
+/// What the host's copy of offer `seq` holds at `path`.
+async fn list_host((link, dialing): &Asking, seq: u32, path: String) -> io::Result<Vec<FileEntry>> {
+    let held = link.hold(dialing).await;
+    let (conn, _pace, _in_use) = held.ok_or(io::ErrorKind::NotConnected)?;
+    let (tell, mut recv) = copied::ask(&conn, asking(seq, FILE_ASK_LIST, path, 0)).await?;
+    let listed = tokio::time::timeout(STALL, copied::entries(&mut recv, &tell)).await;
+    listed.map_err(|_| io::ErrorKind::TimedOut)?
+}
+
+/// The bytes of the host's file at `path` from `offset`, and how many they are.
+async fn read_host(
+    (link, dialing): &Asking,
+    seq: u32,
+    path: String,
+    offset: u64,
+) -> io::Result<(u64, HostBytes)> {
+    let held = link.hold(dialing).await;
+    let (conn, _pace, _in_use) = held.ok_or(io::ErrorKind::NotConnected)?;
+    let (tell, recv) = copied::ask(&conn, asking(seq, FILE_ASK_READ, path, offset)).await?;
+    Ok((tell.size, HostBytes { recv, _in_use }))
+}
+
+/// One pull to its `Pulled` event. A cancel drops it where it stands, which takes what it
+/// wrote off the disk. A pull ends with its session.
+async fn run_pull(
+    (link, dialing): Asking,
+    (pull, seq, path, dest): (u32, u32, String, PathBuf),
+    events: Sender<FileEvent>,
+    cancel: oneshot::Receiver<()>,
+) {
+    let session = dialing.0.clone();
+    let pulling = async {
+        let held = link.hold(&dialing).await;
+        let (conn, _pace, _in_use) = held.ok_or(io::ErrorKind::NotConnected)?;
+        let ask = |what, path, offset| {
+            let conn = conn.clone();
+            async move { copied::ask(&conn, asking(seq, what, path, offset)).await }
+        };
+        let mut told = Instant::now();
+        let on_got = |got, total| {
+            if told.elapsed() >= PROGRESS_EVERY {
+                told = Instant::now();
+                let _ = events.send(FileEvent::Pulling { pull, got, total });
+            }
+        };
+        copied::pull(ask, &path, &dest, on_got).await
+    };
+    let end = tokio::select! {
+        pulled = pulling => match pulled {
+            Ok(()) => SendEnd::Done,
+            Err(e) => {
+                tracing::debug!(pull, error = %e, "pull of the host's copied files stopped");
+                SendEnd::Lost
+            }
+        },
+        _ = cancel => SendEnd::Cancelled,
+        _ = session.closed() => SendEnd::Lost,
+    };
+    let _ = events.send(FileEvent::Pulled { pull, end });
 }
 
 /// Sends every file of `picked` in turn, filling `report` as they land.
@@ -236,7 +504,7 @@ struct Entry {
 
 /// Where a file's bytes are: at a path, opened when the file's turn comes, or in a file
 /// that is open already.
-enum Source {
+pub(crate) enum Source {
     Path(PathBuf),
     Open(std::fs::File),
 }
@@ -370,7 +638,11 @@ async fn read_answer(recv: &mut quinn::RecvStream, wait: Duration) -> Result<Fil
 
 /// Reads the next `size` bytes of the file at `source` into `chunks`, on a blocking thread. A
 /// file that got shorter since it was listed is an error.
-fn read_file(source: Source, size: u64, chunks: &mpsc::Sender<std::io::Result<Vec<u8>>>) {
+pub(crate) fn read_file(
+    source: Source,
+    size: u64,
+    chunks: &mpsc::Sender<std::io::Result<Vec<u8>>>,
+) {
     let mut left = size;
     let opened = match source {
         Source::Path(path) => std::fs::File::open(path),
@@ -620,8 +892,9 @@ impl Rate {
     }
 }
 
-/// Paces one send's writes at its [`Rate`], and feeds the rate what the session counts.
-struct Pace {
+/// Paces one connection's file bytes at its [`Rate`], and feeds the rate what the session
+/// counts.
+pub struct Pace {
     conn: quinn::Connection,
     video_loss: VideoLoss,
     rate: Rate,
@@ -639,7 +912,7 @@ struct Pace {
 }
 
 impl Pace {
-    fn new(conn: quinn::Connection, video_loss: VideoLoss) -> Pace {
+    pub fn new(conn: quinn::Connection, video_loss: VideoLoss) -> Pace {
         let mut pace = Pace {
             conn,
             video_loss,
@@ -663,12 +936,12 @@ impl Pace {
     }
 
     /// How many bytes to write at once at the rate.
-    fn piece(&self) -> usize {
+    pub fn piece(&self) -> usize {
         ((self.rate.now() * PIECE.as_secs_f64()) as usize).clamp(PIECE_MIN, SEND_CHUNK)
     }
 
     /// Accounts for `bytes` just written, and waits until the next write is due.
-    async fn wrote(&mut self, bytes: usize) {
+    pub async fn wrote(&mut self, bytes: usize) {
         self.written += bytes as f64;
         let now = Instant::now();
         self.due = due_after(self.due, now, bytes, self.rate.now());

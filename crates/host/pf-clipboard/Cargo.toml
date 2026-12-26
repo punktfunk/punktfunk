@@ -19,6 +19,8 @@ publish = false
 
 [dependencies]
 pf-host-config = { path = "../pf-host-config" }
+# Copied files: the list a desktop names them by, and on Linux the folder a device's show in.
+pf-filemount = { path = "../../core/pf-filemount" }
 punktfunk-core = { path = "../../core/punktfunk-core", features = ["quic"] }
 anyhow = "1"
 tracing = "0.1"

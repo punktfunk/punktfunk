@@ -141,6 +141,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         ctrl_tx,
         clip_cmd_rx,
         file_cmd_rx,
+        file_cmd_tx,
         ready_tx,
     } = args;
     let negotiated_codec = welcome.codec;
@@ -389,6 +390,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         (*conn).clone(),
         planes.clip_event,
         clip_cmd_rx,
+        file_cmd_tx,
     ));
     // What the video lost, for a send to slow down by. A dropped frame weighs as 16
     // recovered shards, so one shows over a link's usual loss.

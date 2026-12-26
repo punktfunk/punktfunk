@@ -573,6 +573,73 @@ pub struct FileAnswer {
     pub folder: String,
 }
 
+/// The kind a copy of files announces in a [`ClipOffer`]. Nothing fetches it: the other side
+/// asks for the list and for each file with [`FileAsk`].
+pub const CLIP_MIME_FILES: &str = "application/x-punktfunk-files";
+
+/// [`FileAsk::what`]: the entries of the folder at `path`, or with no path the copied items.
+/// cbindgen:ignore
+pub const FILE_ASK_LIST: u8 = 0;
+/// [`FileAsk::what`]: the bytes of the file at `path`, from `offset` to its end.
+/// cbindgen:ignore
+pub const FILE_ASK_READ: u8 = 1;
+
+/// [`FileEntry::kind`].
+/// cbindgen:ignore
+pub const FILE_KIND_FILE: u8 = 0;
+/// cbindgen:ignore
+pub const FILE_KIND_FOLDER: u8 = 1;
+
+/// Entries one folder's list may hold. A folder with more is not listed.
+/// cbindgen:ignore
+pub const FILE_LIST_MAX: usize = 100_000;
+
+/// Transfer stream, first frame ([`MSG_FILE_ASK`]): one question about the files of the
+/// copy `seq` announced. A device asks on its file connection and reads the answer on the
+/// same stream. A host asks on the session's connection, and the device answers on a stream
+/// it opens on its file connection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileAsk {
+    /// A host's ask: the number its answer carries. A device's ask leaves it 0.
+    pub ask: u32,
+    /// The offer the files belong to.
+    pub seq: u32,
+    /// [`FILE_ASK_LIST`] or [`FILE_ASK_READ`].
+    pub what: u8,
+    /// A copied item's name, then the names below it, `/` between them. At most
+    /// [`FILE_NAME_MAX`] bytes.
+    pub path: String,
+    /// [`FILE_ASK_READ`]: the first byte wanted.
+    pub offset: u64,
+}
+
+/// Transfer stream ([`MSG_FILE_TELL`]): the answer to a [`FileAsk`]. After
+/// [`CLIP_FETCH_OK`] a list follows as [`FileEntry`] frames and a file as its bytes, each
+/// until FIN. Any other status ends the stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileTell {
+    /// The asking host's number. 0 in a host's answer.
+    pub ask: u32,
+    /// A `CLIP_FETCH_*` status.
+    pub status: u8,
+    /// [`FILE_ASK_READ`]: the bytes that follow.
+    pub size: u64,
+}
+
+/// Transfer stream ([`MSG_FILE_ENTRY`]): one entry of a list. Links are not listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileEntry {
+    /// One name, as the holder's disk has it. The asker makes it safe before it creates
+    /// anything under it.
+    pub name: String,
+    /// [`FILE_KIND_FILE`] or [`FILE_KIND_FOLDER`].
+    pub kind: u8,
+    /// A file's bytes.
+    pub size: u64,
+    /// When it was last changed, in seconds since 1970. 0 when the holder can't say.
+    pub modified: u64,
+}
+
 // Cursor channel (`design/remote-desktop-sweep.md`). Shape rides the control
 // stream; per-frame position rides lossy `0xD0` ([`super::datagram::CursorState`]).
 // Active only when [`CLIENT_CAP_CURSOR`](super::caps::CLIENT_CAP_CURSOR) met

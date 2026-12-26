@@ -1,8 +1,10 @@
 //! The host's end of a send: a device pushes files, one transfer stream each.
 //!
-//! The streams arrive on a connection the device opens for the send, beside its session
+//! The streams arrive on a connection the device opens for its files, beside its session
 //! ([`serve`]). The certificate the device shows on both ties that connection to the
-//! session's [`Receiver`]. Each stream's [`FilePut`] goes to [`Receiver::receive`],
+//! session's [`Receiver`]. A stream about copied files goes to the session's
+//! [`Plane`](crate::copies::Plane). Each other stream's [`FilePut`] goes to
+//! [`Receiver::receive`],
 //! which checks the right, the setting, the name and the count, then hands the stream's bytes
 //! to a blocking thread. That thread runs as the person whose desktop is streamed ([`Desk`]),
 //! checks the room on their disk and lands the file ([`crate::landing`]). The host answers
@@ -17,15 +19,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use punktfunk_core::copied::{self, SharedPace};
+use punktfunk_core::files::Pace;
 use punktfunk_core::quic::v2::io as v2io;
-use punktfunk_core::quic::v2::msg::V2Message;
+use punktfunk_core::quic::v2::msg::{self, V2Message};
 use punktfunk_core::quic::{
-    clipstream, endpoint, FileAnswer, FilePut, FILE_BAD_NAME, FILE_FAILED, FILE_NOBODY,
+    clipstream, endpoint, FileAnswer, FilePut, FileTell, FILE_BAD_NAME, FILE_FAILED, FILE_NOBODY,
     FILE_NOT_PERMITTED, FILE_NO_ROOM, FILE_OFF, FILE_OK, FILE_SEND_MAX, FILE_TOO_MANY,
     GRANT_CLIPBOARD,
 };
 use tokio::sync::{mpsc, oneshot};
 
+use crate::copies::Plane;
 use crate::landing::{self, Folder};
 
 /// Bytes the disk keeps free after a send.
@@ -65,12 +70,18 @@ pub async fn serve(conn: quinn::Connection, first: (quinn::SendStream, quinn::Re
         conn.close(0u32.into(), b"no session");
         return;
     };
-    tokio::spawn(take_stream(first, files.clone(), true));
+    // What the host answers about its own copied files goes out at this connection's pace.
+    // The host counts no loss of the video: the round trip alone shows a queue.
+    let pace = Pace::new(conn.clone(), Arc::new(|| 0));
+    let pace: SharedPace = Arc::new(tokio::sync::Mutex::new(pace));
+    tokio::spawn(take_stream(first, files.clone(), pace.clone(), true));
     loop {
         tokio::select! {
             _ = session.closed() => break,
             next = conn.accept_bi() => match next {
-                Ok(stream) => drop(tokio::spawn(take_stream(stream, files.clone(), false))),
+                Ok(stream) => {
+                    tokio::spawn(take_stream(stream, files.clone(), pace.clone(), false));
+                }
                 Err(_) => return,
             },
         }
@@ -78,28 +89,33 @@ pub async fn serve(conn: quinn::Connection, first: (quinn::SendStream, quinn::Re
     conn.close(0u32.into(), b"session ended");
 }
 
-/// One stream of a device's file connection: the file the stream announces. `typed` says the
-/// stream's type is read already.
+/// One stream of a device's file connection, by its first frame: a file the device sends,
+/// the device's ask about a copy of the host, or its answer to an ask of the host. `typed`
+/// says the stream's type is read already.
 async fn take_stream(
     (mut send, mut recv): (quinn::SendStream, quinn::RecvStream),
     files: Receiver,
+    pace: SharedPace,
     typed: bool,
 ) {
-    let announced = async {
+    let first = async {
         if !typed {
             clipstream::read_stream_header(&mut recv).await?;
         }
-        let (ty, body) = v2io::read_one_frame(&mut recv).await?;
-        let put = FilePut::from_body(&body)
-            .ok()
-            .filter(|_| ty == FilePut::TYPE);
-        put.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a file"))
+        v2io::read_one_frame(&mut recv).await
     };
-    match announced.await {
-        Ok(put) => files.receive(send, recv, put).await,
-        Err(_) => {
-            let _ = send.reset(clipstream::cancelled_code());
-        }
+    let Ok((ty, body)) = first.await else {
+        let _ = send.reset(clipstream::cancelled_code());
+        return;
+    };
+    if let Some(ask) = copied::asked(ty, &body) {
+        files.plane.tell(&mut send, &ask, &pace).await;
+    } else if let Ok(tell) = msg::decode::<FileTell>(ty, &body) {
+        files.plane.answered(tell, recv);
+    } else if let Ok(put) = msg::decode::<FilePut>(ty, &body) {
+        files.receive(send, recv, put).await;
+    } else {
+        let _ = send.reset(clipstream::cancelled_code());
     }
 }
 
@@ -126,16 +142,30 @@ pub struct Receiver {
     /// Whether the host's setting takes files, as the session began.
     takes_files: bool,
     sends: Arc<Mutex<Sends>>,
+    /// The session's copied files.
+    plane: Arc<Plane>,
 }
 
 impl Receiver {
-    pub fn new(desk: Desk, grants: Arc<AtomicU32>, takes_files: bool) -> Receiver {
+    /// `enabled` is the device's clipboard switch, as the session's control task keeps it.
+    pub fn new(
+        desk: Desk,
+        grants: Arc<AtomicU32>,
+        enabled: Arc<std::sync::atomic::AtomicBool>,
+        takes_files: bool,
+    ) -> Receiver {
         Receiver {
             desk,
+            plane: Plane::new(grants.clone(), enabled, takes_files),
             grants,
             takes_files,
             sends: Arc::default(),
         }
+    }
+
+    /// The session's copied files, for its clipboard coordinator.
+    pub fn plane(&self) -> Arc<Plane> {
+        self.plane.clone()
     }
 
     /// Takes the files that the device of `session` sends, until `session` closes.
@@ -398,10 +428,13 @@ impl Sends {
 mod tests {
     use super::*;
     use crate::landing::tests::Scratch;
+    use punktfunk_core::copied::Copied;
     use punktfunk_core::files::{self, FileCommand, FileEvent, SendEnd, SendReport};
-    use punktfunk_core::quic::v2::msg;
     use punktfunk_core::quic::v2::registry::STREAM_TRANSFER;
-    use punktfunk_core::quic::{endpoint, GRANT_ALL};
+    use punktfunk_core::quic::{
+        endpoint, FileAsk, CLIP_FETCH_OK, CLIP_FETCH_STALE, CLIP_FETCH_UNAVAILABLE, FILE_ASK_LIST,
+        FILE_ASK_READ, GRANT_ALL,
+    };
 
     const HANG: Duration = Duration::from_secs(20);
 
@@ -420,7 +453,24 @@ mod tests {
         /// The address the host listens on.
         addr: std::net::SocketAddr,
         session: quinn::Connection,
+        /// The host's end of the session, and the session's copied files.
+        host_conn: quinn::Connection,
+        plane: Arc<Plane>,
+        /// The device's clipboard switch.
+        enabled: Arc<std::sync::atomic::AtomicBool>,
         _endpoints: (quinn::Endpoint, quinn::Endpoint),
+    }
+
+    /// The device's clipboard task as far as files go: an ask of the host goes to the
+    /// device's file task.
+    async fn forward_asks(session: quinn::Connection, cmd: mpsc::UnboundedSender<FileCommand>) {
+        while let Ok((_send, mut recv)) = session.accept_bi().await {
+            let _ = clipstream::read_stream_header(&mut recv).await;
+            let asked = v2io::read_one_frame(&mut recv).await.ok();
+            if let Some(ask) = asked.and_then(|(ty, body)| copied::asked(ty, &body)) {
+                let _ = cmd.send(FileCommand::Ask(ask));
+            }
+        }
     }
 
     /// A device's endpoint. The device shows a certificate of its own.
@@ -464,10 +514,15 @@ mod tests {
             signed_in
         });
         let grants = Arc::new(AtomicU32::new(GRANT_ALL));
-        Receiver::new(desk, grants.clone(), takes_files).attend(&host_conn);
+        let enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let files = Receiver::new(desk, grants.clone(), enabled.clone(), takes_files);
+        let plane = files.plane();
+        plane.set_wanted(true);
+        files.attend(&host_conn);
         tokio::spawn(accept_files(server.clone()));
         let (ev_tx, ev_rx) = std::sync::mpsc::channel();
         let (cmd, cmd_rx) = mpsc::unbounded_channel();
+        tokio::spawn(forward_asks(session.clone(), cmd.clone()));
         let task = files::run(
             session.clone(),
             dialer.clone(),
@@ -487,6 +542,9 @@ mod tests {
             next_send: 1,
             addr,
             session,
+            host_conn,
+            plane,
+            enabled,
             _endpoints: (server, dialer),
         }
     }
@@ -519,6 +577,22 @@ mod tests {
             wait.await.unwrap()
         }
 
+        /// How pull `pull` ended, and whether it said how far it was before that.
+        async fn pulled(&self, pull: u32) -> (SendEnd, bool) {
+            let events = self.events.clone();
+            let wait = tokio::task::spawn_blocking(move || {
+                let mut progress = false;
+                loop {
+                    match events.lock().unwrap().recv_timeout(HANG).expect("an event") {
+                        FileEvent::Pulling { pull: p, .. } if p == pull => progress = true,
+                        FileEvent::Pulled { pull: p, end } if p == pull => return (end, progress),
+                        _ => {}
+                    }
+                }
+            });
+            wait.await.unwrap()
+        }
+
         async fn send(&mut self, paths: &[PathBuf]) -> SendReport {
             let send = self.start(paths);
             self.ended(send).await
@@ -535,6 +609,20 @@ mod tests {
                 .unwrap();
             let status = answer(&mut recv).await.status;
             (send, recv, status)
+        }
+
+        /// What the host says when the device asks about the host's copy, on a stream of
+        /// the device's file connection.
+        async fn ask(&self, ask: &FileAsk) -> (FileTell, quinn::RecvStream) {
+            let (mut send, mut recv) = self.conn.open_bi().await.unwrap();
+            v2io::write_stream_type(&mut send, STREAM_TRANSFER)
+                .await
+                .unwrap();
+            v2io::write_frame(&mut send, &ask.encode_v2())
+                .await
+                .unwrap();
+            let tell = tokio::time::timeout(HANG, copied::told(&mut recv)).await;
+            (tell.expect("an answer").unwrap(), recv)
         }
 
         /// Waits until nothing is arriving any more, then gives what the folder holds.
@@ -756,5 +844,287 @@ mod tests {
         let _ = send.write_all(&[1; 1000]).await;
         assert_eq!(answer(&mut recv).await.status, FILE_NOT_PERMITTED);
         assert_eq!(r.settled().await, [""; 0]);
+    }
+
+    fn asking(seq: u32, what: u8, path: &str, offset: u64) -> FileAsk {
+        FileAsk {
+            ask: 0,
+            seq,
+            what,
+            path: path.into(),
+            offset,
+        }
+    }
+
+    async fn rest(mut recv: quinn::RecvStream) -> Vec<u8> {
+        let read = tokio::time::timeout(HANG, recv.read_to_end(1 << 24)).await;
+        read.expect("the bytes").unwrap()
+    }
+
+    /// The device pastes what the host copied: it lists the copy, walks into a folder and
+    /// reads a file from an offset, and reaches nothing outside the copied items.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_reads_the_hosts_copied_files() {
+        let r = rig("host-copy", true, true).await;
+        let on_host = |name: &str, bytes: &[u8]| {
+            let path = r.host.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let note = on_host("note.txt", b"hello");
+        on_host("Trip/day 1/a.bin", &[7; 100_000]);
+        on_host("secret.txt", b"not copied");
+        r.plane
+            .keep(5, Copied::new(vec![note, r.host.0.join("Trip")]));
+
+        let (tell, mut recv) = r.ask(&asking(5, FILE_ASK_LIST, "", 0)).await;
+        assert_eq!(tell.status, CLIP_FETCH_OK);
+        let items = copied::entries(&mut recv, &tell).await.unwrap();
+        let names: Vec<&str> = items.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["note.txt", "Trip"]);
+        let (tell, mut recv) = r.ask(&asking(5, FILE_ASK_LIST, "Trip/day 1", 0)).await;
+        let below = copied::entries(&mut recv, &tell).await.unwrap();
+        assert_eq!((below[0].name.as_str(), below[0].size), ("a.bin", 100_000));
+
+        let (tell, recv) = r
+            .ask(&asking(5, FILE_ASK_READ, "Trip/day 1/a.bin", 99_990))
+            .await;
+        assert_eq!((tell.status, tell.size), (CLIP_FETCH_OK, 10));
+        assert_eq!(rest(recv).await, [7; 10]);
+        let (tell, recv) = r.ask(&asking(5, FILE_ASK_READ, "note.txt", 0)).await;
+        assert_eq!(tell.size, 5);
+        assert_eq!(rest(recv).await, b"hello");
+
+        for outside in [
+            "secret.txt",
+            "Trip/../secret.txt",
+            "note.txt/..",
+            "/etc/hosts",
+        ] {
+            let (tell, _) = r.ask(&asking(5, FILE_ASK_READ, outside, 0)).await;
+            assert_ne!(tell.status, CLIP_FETCH_OK, "{outside}");
+        }
+        // Another copy than the one the host announced, a device that stopped sharing its
+        // clipboard, and one without the right.
+        let (tell, _) = r.ask(&asking(4, FILE_ASK_LIST, "", 0)).await;
+        assert_eq!(tell.status, CLIP_FETCH_STALE);
+        r.enabled.store(false, Ordering::Relaxed);
+        let (tell, _) = r.ask(&asking(5, FILE_ASK_LIST, "", 0)).await;
+        assert_eq!(tell.status, CLIP_FETCH_STALE);
+        r.enabled.store(true, Ordering::Relaxed);
+        r.grants
+            .store(GRANT_ALL & !GRANT_CLIPBOARD, Ordering::Relaxed);
+        let (tell, _) = r.ask(&asking(5, FILE_ASK_LIST, "", 0)).await;
+        assert_eq!(tell.status, CLIP_FETCH_STALE);
+    }
+
+    /// The host pastes what the device copied: its ask leaves on the session's connection
+    /// and the answer arrives on the device's file connection.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_host_reads_a_devices_copied_files() {
+        let r = rig("device-copy", true, true).await;
+        let big: Vec<u8> = (0..2_000_000u32).map(|i| (i % 253) as u8).collect();
+        r.on_device("Trip/a.txt", b"a");
+        let paths = vec![r.on_device("big.bin", &big), r.device.0.join("Trip")];
+        let copied = FileCommand::Copied { seq: 9, paths };
+        r.cmd.send(copied).unwrap();
+
+        let ask =
+            |what, path: &str, offset| r.plane.ask(&r.host_conn, asking(9, what, path, offset));
+        let (tell, mut recv) = ask(FILE_ASK_LIST, "", 0).await.unwrap();
+        let items = copied::entries(&mut recv, &tell).await.unwrap();
+        let names: Vec<&str> = items.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["big.bin", "Trip"]);
+        let (tell, recv) = ask(FILE_ASK_READ, "big.bin", 0).await.unwrap();
+        assert_eq!(tell.size, 2_000_000);
+        assert!(rest(recv).await == big, "the file's bytes");
+        let (_, recv) = ask(FILE_ASK_READ, "Trip/a.txt", 0).await.unwrap();
+        assert_eq!(rest(recv).await, b"a");
+        assert!(ask(FILE_ASK_READ, "Trip/../big.bin", 0).await.is_err());
+
+        // The device stops sharing its clipboard: it answers for no copy.
+        r.cmd.send(FileCommand::Forget).unwrap();
+        assert!(ask(FILE_ASK_LIST, "", 0).await.is_err());
+        // A host whose device has not asked for files asks nothing.
+        r.plane.set_wanted(false);
+        let refused = ask(FILE_ASK_LIST, "", 0).await.unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        let _ = CLIP_FETCH_UNAVAILABLE;
+    }
+
+    /// A device whose desktop names the place of a paste pulls the host's copy there: a
+    /// folder arrives whole or not at all, and nothing that is there is replaced.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_pulls_the_hosts_copied_folder_to_its_disk() {
+        let r = rig("pull", true, true).await;
+        let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 249) as u8).collect();
+        for (name, bytes) in [("Trip/day 1/a.bin", &big[..]), ("Trip/b.txt", b"b")] {
+            let path = r.host.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        std::fs::create_dir_all(r.host.0.join("Trip/empty")).unwrap();
+        r.plane.keep(5, Copied::new(vec![r.host.0.join("Trip")]));
+        let pull = |pull, path: &str, dest: &str| {
+            let (path, dest) = (path.to_owned(), r.device.0.join(dest));
+            let seq = 5;
+            let command = FileCommand::Pull {
+                pull,
+                seq,
+                path,
+                dest,
+            };
+            r.cmd.send(command).unwrap();
+        };
+
+        let (told, listed) = oneshot::channel();
+        let list = FileCommand::List {
+            seq: 5,
+            path: "Trip".into(),
+            told,
+        };
+        r.cmd.send(list).unwrap();
+        let listed = listed.await.unwrap().unwrap();
+        let names: Vec<&str> = listed.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["b.txt", "day 1", "empty"]);
+        // The end of a file, as a paste target reads that seeks.
+        let (told, read) = oneshot::channel();
+        let command = FileCommand::Read {
+            seq: 5,
+            path: "Trip/day 1/a.bin".into(),
+            offset: 2_999_990,
+            told,
+        };
+        r.cmd.send(command).unwrap();
+        let (size, mut bytes) = read.await.unwrap().unwrap();
+        let mut tail = Vec::new();
+        let read = tokio::io::AsyncReadExt::read_to_end(&mut bytes, &mut tail);
+        read.await.unwrap();
+        assert_eq!((size, &tail[..]), (10, &big[2_999_990..]));
+
+        pull(1, "Trip", "Trip");
+        assert_eq!(r.pulled(1).await.0, SendEnd::Done);
+        let at = r.device.0.join("Trip");
+        assert!(std::fs::read(at.join("day 1/a.bin")).unwrap() == big);
+        assert_eq!(std::fs::read(at.join("b.txt")).unwrap(), b"b");
+        assert!(at.join("empty").is_dir());
+        assert_eq!(r.device.names(), ["Trip"], "nothing else is left");
+
+        // One file of the folder, to a name of its own. A place that is taken stays.
+        pull(2, "Trip/b.txt", "pasted.txt");
+        assert_eq!(r.pulled(2).await.0, SendEnd::Done);
+        assert_eq!(std::fs::read(r.device.0.join("pasted.txt")).unwrap(), b"b");
+        pull(3, "Trip/day 1/a.bin", "pasted.txt");
+        assert_eq!(r.pulled(3).await.0, SendEnd::Lost);
+        assert_eq!(std::fs::read(r.device.0.join("pasted.txt")).unwrap(), b"b");
+        pull(4, "Trip/../Trip", "escaped");
+        assert_eq!(r.pulled(4).await.0, SendEnd::Lost);
+
+        // A pull stopped on its way leaves nothing.
+        pull(6, "Trip", "stopped");
+        r.cmd.send(FileCommand::Cancel { send: 6 }).unwrap();
+        assert_eq!(r.pulled(6).await.0, SendEnd::Cancelled);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(r.device.names(), ["Trip", "pasted.txt"]);
+    }
+
+    /// The whole way a paste on a Linux host goes: the device's copy shows in the folder,
+    /// and reading a path there brings the bytes from the device.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs FUSE and XDG_RUNTIME_DIR"]
+    async fn a_devices_copied_files_read_through_the_folder() {
+        use crate::copies::{mount, DeviceCopy};
+        let r = rig("folder", true, true).await;
+        let big: Vec<u8> = (0..5_000_000u32).map(|i| (i % 253) as u8).collect();
+        let file = r.on_device("big.bin", &big);
+        r.on_device("Trip/day 1/a.txt", b"a");
+        let paths = vec![file, r.device.0.join("Trip")];
+        r.cmd.send(FileCommand::Copied { seq: 2, paths }).unwrap();
+
+        let copy = DeviceCopy {
+            plane: r.plane.clone(),
+            session: r.host_conn.clone(),
+            seq: 2,
+        };
+        let items = copy.items().await.unwrap();
+        let shown = mount()
+            .await
+            .expect("the folder")
+            .show(items, Arc::new(copy));
+        let paths = shown.paths();
+        let list = pf_filemount::uri_list(&paths);
+        assert!(list.ends_with("/Trip\r\n"), "{list}");
+        let read = tokio::task::spawn_blocking(move || {
+            let below = std::fs::read(paths[1].join("day 1/a.txt")).unwrap();
+            (std::fs::read(&paths[0]).unwrap(), below)
+        });
+        let (whole, below) = read.await.unwrap();
+        assert!(whole == big, "the file's bytes");
+        assert_eq!(below, b"a");
+    }
+
+    /// Both ways on a real desktop: `wl-paste` gets the paths of a device's copy and a read
+    /// there brings the bytes, and a `wl-copy` of a host file reaches the device.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs a data-control compositor, wl-clipboard, FUSE and XDG_RUNTIME_DIR"]
+    async fn live_copied_files_paste_both_ways() {
+        use crate::host::WIRE_FILES;
+        use crate::{ClipCoordCmd, ClipTarget};
+        use std::process::{Command, Stdio};
+
+        let r = rig("live", true, true).await;
+        let (conn, enabled, grants) = (r.host_conn.clone(), r.enabled.clone(), r.grants.clone());
+        let target = ClipTarget::Session;
+        let clip = crate::host::session::start(conn, enabled, grants, target, r.plane.clone());
+        let mut clip = clip.await;
+        assert!(*clip.available.borrow(), "no data-control compositor");
+
+        let big: Vec<u8> = (0..5_000_000u32).map(|i| (i % 253) as u8).collect();
+        let paths = vec![r.on_device("from device.bin", &big)];
+        r.cmd.send(FileCommand::Copied { seq: 2, paths }).unwrap();
+        let mimes = vec![WIRE_FILES.to_string()];
+        let offer = ClipCoordCmd::RemoteOffer { seq: 2, mimes };
+        clip.cmd_tx.send(offer).unwrap();
+        let pasted = tokio::task::spawn_blocking(|| {
+            for _ in 0..100 {
+                let mut paste = Command::new("wl-paste");
+                paste
+                    .args(["-n", "-t", "text/uri-list"])
+                    .stderr(Stdio::null());
+                let paste = paste.output().expect("wl-paste");
+                let paths = pf_filemount::paths_of(&String::from_utf8_lossy(&paste.stdout));
+                if let [path] = &paths[..] {
+                    return std::fs::read(path).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("the paths never came");
+        });
+        assert!(pasted.await.unwrap() == big, "the file's bytes");
+
+        let on_host = r.host.0.join("from host.bin");
+        std::fs::write(&on_host, b"host bytes").unwrap();
+        let list = pf_filemount::uri_list(&[on_host]);
+        let copy = Command::new("wl-copy")
+            .args(["-t", "text/uri-list", &list])
+            .status();
+        assert!(copy.expect("wl-copy").success());
+        let offer = loop {
+            let offer = tokio::time::timeout(HANG, clip.offer_rx.recv()).await;
+            let offer = offer.expect("an offer").unwrap();
+            if offer.kinds.iter().any(|kind| kind.mime == WIRE_FILES) {
+                break offer;
+            }
+        };
+        let (tell, mut recv) = r.ask(&asking(offer.seq, FILE_ASK_LIST, "", 0)).await;
+        let items = copied::entries(&mut recv, &tell).await.unwrap();
+        assert_eq!(items[0].name, "from host.bin");
+        let (_, recv) = r
+            .ask(&asking(offer.seq, FILE_ASK_READ, "from host.bin", 0))
+            .await;
+        assert_eq!(rest(recv).await, b"host bytes");
     }
 }

@@ -1284,6 +1284,8 @@ fn files_tick(st: &mut StreamState, host: &str) {
                 st.sends.retain(|running| *running != send);
                 pf_client_core::file_send::ended(&report, host)
             }
+            // This client starts no pull.
+            FileEvent::Pulling { .. } | FileEvent::Pulled { .. } => continue,
         };
         st.session_notice = Some((said, Instant::now()));
     }
