@@ -25,7 +25,7 @@ import simd
 
 private let presenterLog = ClientLog(category: "vr")
 
-public final class VrPresenter: @unchecked Sendable {
+public final class VrPresenter: VrFrameShowing, @unchecked Sendable {
     /// The middle panel row lights this many refreshes after the link's target time: the panel
     /// lights 2040 of its 2200 line times a refresh, top to bottom (Monado's timing, which GAV
     /// PSVR2 Player and Halliday predict to). Tune it here if photons arrive later.
@@ -56,7 +56,7 @@ public final class VrPresenter: @unchecked Sendable {
     private let blackPresented: MTLDrawablePresentedHandler
     /// The newest converted frame, swapped in by `submit`, and the room screen, nil before its first
     /// call. One lock, so that a stream with no room screen takes no other.
-    private let newest = OSAllocatedUnfairLock<(frame: Frame?, screen: RoomScreen?)>(uncheckedState: (nil, nil))
+    private let newest = OSAllocatedUnfairLock<(frame: VrFrame?, screen: VrRoomScreenAsked?)>(uncheckedState: (nil, nil))
     /// The card to show, number 0 for none, swapped in by `say`.
     private let newestCard = OSAllocatedUnfairLock<(number: UInt64, overGame: Bool)>(initialState: (0, false))
     /// The newest scene that showed in the headset, for the mirror; nil before the first. It stays while
@@ -70,32 +70,6 @@ public final class VrPresenter: @unchecked Sendable {
     private var setLight: SetLight?
     /// The frames hold the display's own codes: its profile fits (`useColours`).
     private(set) var drawsPanelCodes = false
-
-    struct Frame {
-        let texture: MTLTexture
-        /// The light its codes are made for.
-        let light: VrLight
-        let renderPose: VrRenderPose?
-        let generation: UInt64?
-        let arrival: CFTimeInterval
-        /// Counts the submits, from 1: a refresh tells a frame's first drawing by it.
-        let number: UInt64
-        /// How its picture is squeezed.
-        var shape = VrShape.flat
-    }
-
-    private struct RoomScreen {
-        var state = VrRoomScreenState.hidden
-        /// The newest picture and the light its codes are made for. It stays until the next one: one
-        /// that was hidden still has to fade out.
-        var picture: (drawn: VrRoomScreenPicture, light: VrLight)?
-        /// The picture came since the screen was hidden last.
-        var isNew = false
-        /// When the picture came, or when the screen stopped being hidden, if that is later.
-        var since: CFTimeInterval = 0
-        /// Counts the wishes for a new place: each `placeRoomScreen` and each `hidden`.
-        var places = 0
-    }
 
     // The link thread's own state.
     var period: CFTimeInterval = 1.0 / 90
@@ -292,7 +266,7 @@ public final class VrPresenter: @unchecked Sendable {
         let light = lights.withLock { $0.light(pq: image.isHDR) }
         guard let texture = renderer.convert(image, white: hdr.white(light)) else { return }
         submits += 1
-        let frame = Frame(
+        let frame = VrFrame(
             texture: texture, light: light, renderPose: renderPose,
             generation: trackingGeneration, arrival: CACurrentMediaTime(), number: submits, shape: shape)
         newest.withLockUnchecked { $0.frame = frame }
@@ -313,21 +287,14 @@ public final class VrPresenter: @unchecked Sendable {
     public func submitRoomScreen(_ image: ReadyImage) {
         let light = lights.withLock { $0.light(pq: image.isHDR) }
         guard let drawn = renderer.convertRoomScreen(image, white: hdr.white(light)) else { return }
-        change { ($0.picture, $0.isNew, $0.since) = ((drawn, light), true, CACurrentMediaTime()) }
+        change { $0.take(drawn, light, at: CACurrentMediaTime()) }
     }
 
     /// Fades the room screen in or out from the next refresh on. Any thread. Stop its pictures before
     /// it is `hidden`: one that comes later is taken for the next game's. What a wearer has to read
     /// while it shows must be `overGame`: the screen hides other words.
     public func setRoomScreen(_ state: VrRoomScreenState) {
-        change {
-            if state == .hidden {
-                ($0.isNew, $0.places) = (false, $0.places + 1)
-            } else if $0.state == .hidden {
-                $0.since = CACurrentMediaTime()
-            }
-            $0.state = state
-        }
+        change { $0.set(state, at: CACurrentMediaTime()) }
     }
 
     /// Fades the room screen out where it is and in again where the head looks then; a faded one stands
@@ -337,11 +304,11 @@ public final class VrPresenter: @unchecked Sendable {
     /// axes are new, or tracking was lost for over 100 ms. Any thread.
     public func placeRoomScreen() { change { $0.places += 1 } }
 
-    private func change(_ body: (inout RoomScreen) -> Void) {
+    private func change(_ body: (inout VrRoomScreenAsked) -> Void) {
         // Freeing a texture takes long, and the link thread waits for this lock.
         let old = newest.withLockUnchecked { newest in
             let old = newest.screen
-            var screen = old ?? RoomScreen()
+            var screen = old ?? VrRoomScreenAsked()
             body(&screen)
             newest.screen = screen
             return old
@@ -352,9 +319,7 @@ public final class VrPresenter: @unchecked Sendable {
     /// What the presenter has counted since `start`.
     public func stats() -> VrPresentStats {
         var stats = tally.snapshot()
-        if let screen = newest.withLockUnchecked({ $0.screen }), screen.state != .hidden {
-            stats.roomScreenWaitS = CACurrentMediaTime() - screen.since
-        }
+        stats.roomScreenWaitS = newest.withLockUnchecked { $0.screen }?.waitS(at: CACurrentMediaTime())
         return stats
     }
 
@@ -378,21 +343,6 @@ public final class VrPresenter: @unchecked Sendable {
         onRefresh?(pose, poseNs, Self.firstDrawing(drawn.frame, use: drawn.use, last: &lastDrawn))
     }
 
-    /// The floor point the waiting room is centred on for a head at `head`: height 0, the floor
-    /// that the poses sent to the host stand on.
-    static func roomCentre(under head: SIMD3<Float>) -> SIMD3<Float> { SIMD3(head.x, 0, head.z) }
-
-    /// The render pose of frame `f` if this refresh, drawing as `use` says, shows it turned for
-    /// the first time. Nil for a repeated drawing, and for a frame held or not shown: a held
-    /// frame's render pose may be of another tracking generation than the head's. `last` is the
-    /// number of the frame drawn last.
-    static func firstDrawing(_ f: Frame?, use: VrFrameRule.Use, last: inout UInt64) -> VrRenderPose? {
-        guard let f, use != .room, f.number != last else { return nil }
-        last = f.number
-        guard case .turned = use else { return nil }
-        return f.renderPose
-    }
-
     /// The tracker's head at the moment a refresh shown at `target` is seen, and that moment in ns. The
     /// refresh is drawn for it; without a pose, for the last one there was.
     private func head(at target: CFTimeInterval) -> (pose: Psvr2Pose?, ns: Int64) {
@@ -411,7 +361,7 @@ public final class VrPresenter: @unchecked Sendable {
     /// the room screen, all in the codes of the light the panel is in, or black while the light changes.
     /// `shown` hears of its present; `frame` is the newest frame, drawn unless `use` is the room alone.
     func draw(_ cb: MTLCommandBuffer, into texture: MTLTexture, now: CFTimeInterval, target: CFTimeInterval)
-        -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: Frame?, head: (pose: Psvr2Pose?, ns: Int64)) {
+        -> (use: VrFrameRule.Use, shown: MTLDrawablePresentedHandler, frame: VrFrame?, head: (pose: Psvr2Pose?, ns: Int64)) {
         let head = head(at: target)
         let (newest, asked) = newest.withLockUnchecked { $0 }
         let draw = Self.frameDraw(newest, seenAt: target, head: view.orientation, generation: room?.generation)
@@ -482,25 +432,6 @@ public final class VrPresenter: @unchecked Sendable {
         screen.frameScale = 1 / hdr.white(frame?.light ?? .sdr)
         renderer.encode(cb, into: target, view: view, room: scene.room?.centre ?? .zero, frame: draw.frame,
                         card: scene.card, screen: screen, mirror: mirror)
-    }
-
-    /// Frame `f` as a refresh seen at `time` draws it, turned to `head`, the head's orientation,
-    /// whose tracking generation is `generation`.
-    static func frameDraw(_ f: Frame?, seenAt time: CFTimeInterval, head: simd_quatf,
-                          generation: UInt64?) -> (frame: VrFrameDraw?, use: VrFrameRule.Use) {
-        guard let f else { return (nil, .room) }
-        let use = VrFrameRule.use(
-            ageS: time - f.arrival, hasRenderPose: f.renderPose != nil,
-            frameGeneration: f.generation, poseGeneration: generation)
-        switch use {
-        case .turned(let w):
-            let m = VrReprojection.toFrame(render: f.renderPose!.orientation, now: head)
-            return (VrFrameDraw(texture: f.texture, toFrame: m, weight: w, shape: f.shape), use)
-        case .held(let w):
-            return (VrFrameDraw(texture: f.texture, toFrame: matrix_identity_float3x3, weight: w, shape: f.shape), use)
-        case .room:
-            return (nil, use)
-        }
     }
 
     /// Asks for a time-constraint policy for the calling thread: a refresh every `period`.

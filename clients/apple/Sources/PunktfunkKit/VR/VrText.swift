@@ -3,13 +3,17 @@
 // the host stands at the same place over the game's picture.
 //
 // The main thread draws the words with Core Text into a bitmap (`VrCardLayout`), which
-// `VrRenderer` puts into a texture. The presenter's link thread places the card for each refresh
-// (`VrCardRule`), and the lens shader draws it for each eye.
+// `VrCards` puts into a texture. The presenter's render thread places the card for each refresh
+// (`VrCardRule`), and the shader draws it for each eye.
 //
 // Axes are the tracking axes: metres, +x right, +y up, -z forward.
 
+#if os(macOS) || os(visionOS)
 #if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import CoreText
 import simd
 
@@ -197,7 +201,7 @@ struct VrCardPlace: Equatable {
     }
 }
 
-/// The card as one refresh draws it: the number `VrRenderer.write` gave it.
+/// The card as one refresh draws it: the number `VrCards.write` gave it.
 struct VrCardDraw: Equatable {
     let number: UInt64
     let place: VrCardPlace

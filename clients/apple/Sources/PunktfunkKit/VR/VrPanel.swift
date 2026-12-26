@@ -1,8 +1,8 @@
-// The colours of the headset's panel. `VrRenderer.convert` writes each frame as panel codes, and the
-// layer carries the colour space those codes are in: the display's own, so that macOS changes
+// The colours of the headset's panel. `VrFrameConverter` writes each frame as panel codes. On the Mac
+// the layer carries the colour space those codes are in: the display's own, so that macOS changes
 // nothing on their way to the panel.
 
-#if os(macOS)
+#if os(macOS) || os(visionOS)
 import CoreGraphics
 import simd
 

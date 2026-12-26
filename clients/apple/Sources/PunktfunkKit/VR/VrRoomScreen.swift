@@ -53,7 +53,6 @@ struct VrRoomScreenPicture {
     let pipeline: MTLRenderPipelineState
 }
 
-#if os(macOS)
 /// The room screen as one refresh draws it.
 struct VrRoomScreenDraw {
     let picture: VrRoomScreenPicture
@@ -70,7 +69,6 @@ struct VrRoomScreenDraw {
             toScreen: to ?? simd_float3x3(), look: SIMD4(weight, 1 - weight * (1 - VrRoomScreen.behind), scale, frameScale))
     }
 }
-#endif
 
 /// The lens shader's `RoomScreen`, field for field: 64 bytes.
 struct VrRoomScreenUniform {
@@ -78,7 +76,6 @@ struct VrRoomScreenUniform {
     var look: SIMD4<Float>
 }
 
-#if os(macOS)
 /// Where the room screen stands: straight ahead of the head it was placed for, upright, its middle
 /// at that head's eye height.
 struct VrRoomScreenPlace: Equatable {
@@ -147,5 +144,4 @@ struct VrRoomScreenRule {
         abs(simd_dot(a.orientation.vector, b.orientation.vector)) < cos(VrRoomScreen.jumpDeg / 2 * .pi / 180)
     }
 }
-#endif
 #endif
