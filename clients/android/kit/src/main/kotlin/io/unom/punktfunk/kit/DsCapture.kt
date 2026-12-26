@@ -505,14 +505,10 @@ class DsCapture(
         mirror = TypedMirror()
     }
 
-    /** Leave the slot plugged in with nothing held. The link is stopped, so [state] is ours. */
+    /** Leave the slot plugged in with nothing held: no button, stick, contact or rotation. */
     private fun restSlot() {
         val p = pad ?: return
         liftTouches()
-        // The host repeats the last motion in every report: a turn left behind would spin on.
-        // No gravity at all means the pad never reported.
-        state.gyro.fill(0)
-        if (state.accel.any { it != 0 }) p.motion(state.gyro, state.accel)
         p.rest()
         mirror = TypedMirror()
     }

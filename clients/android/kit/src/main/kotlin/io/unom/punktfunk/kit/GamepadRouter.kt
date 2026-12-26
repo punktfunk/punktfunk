@@ -169,6 +169,8 @@ class GamepadRouter(
         val typed: TypedLink? = null,
         /** This pad's shortcuts: every transition goes through it before the wire. */
         val engine: Shortcuts.Engine,
+        /** This pad's touch contacts and motion, with the ring's mask over them. */
+        val touchMotion: PadTouchMotion,
     ) {
         /** Button bits down on the host (Gamepad.BTN_*): what [releaseHeld] lifts. */
         var held = 0
@@ -272,15 +274,20 @@ class GamepadRouter(
      */
     var onShortcut: ((Shortcuts.Action, Shortcuts.Phase) -> Unit)? = null
 
-    @Volatile private var ringOpen = false
+    /** The ring owns every pad ([setRingOpen]). Read from the capture and sensor threads. */
+    @Volatile
+    var ringOpen = false
+        private set
+
     /** The ring sector the left stick last resolved to — see [ringSector]. */
     private var stickSector: Int? = null
 
     /**
      * The ring is up: everything held is released on the host NOW (a held sprint must not
-     * survive a menu), and until it closes every forwarded press becomes [onRingNav] instead of a
-     * wire send; shortcuts still fire. On close nothing is replayed — the next physical press
-     * re-establishes itself.
+     * survive a menu), touch contacts and rotation included. Until the ring closes every forwarded
+     * press becomes [onRingNav] instead of a wire send, and touch and motion samples are dropped;
+     * shortcuts still fire. On close nothing is replayed: the next physical press, touch or motion
+     * sample goes out as a new one.
      */
     fun setRingOpen(open: Boolean) {
         if (ringOpen == open) return
@@ -616,22 +623,13 @@ class GamepadRouter(
      * One motion sample from real controller [deviceId]'s own sensors, on whatever wire index its
      * slot currently holds — [ExternalPad.motion] for pads the input stack still owns. Silently
      * drops when the slot is gone (unplugged, or claimed by a capture link between the sensor
-     * callback and here) rather than writing to an index that may already belong to someone else.
-     * Called from [PadSensors]' sensor thread.
+     * callback and here) rather than writing to an index that may already belong to someone else,
+     * when the pad's host backend has no motion plane ([Slot.motionReaches]), and while the ring
+     * is open. Called from [PadSensors]' sensor thread.
      */
     fun deviceMotion(deviceId: Int, gyro: IntArray, accel: IntArray) {
         val slot = slots[deviceId] ?: return
-        if (!forwarding) return
-        // The same gate the USB capture path takes: a backend with no motion plane decodes every
-        // sample and discards it, so sending is pure cost. Notified once per pad by
-        // [setDeviceHasSensorMotion], which is where we first know the controller HAS a gyro to
-        // lose — a pad without one must not produce a warning about motion.
-        if (!slot.motionReaches) return
-        NativeBridge.nativeSendPadMotion(
-            handle, slot.index,
-            gyro[0], gyro[1], gyro[2],
-            accel[0], accel[1], accel[2],
-        )
+        if (slot.motionReaches) slot.touchMotion.motion(gyro, accel)
     }
 
     /** The wire pad [deviceId] holds, or null without a slot. */
@@ -647,14 +645,10 @@ class GamepadRouter(
 
     /**
      * One touchpad contact from real controller [deviceId] — [ExternalPad.touch] for a pad the
-     * input stack still owns. A lift always goes out; a press waits for the ring to close, like a
-     * button.
+     * input stack still owns.
      */
     fun deviceTouch(deviceId: Int, finger: Int, active: Boolean, x: Int, y: Int) {
-        val slot = slots[deviceId] ?: return
-        if (forwarding && !(active && ringOpen)) {
-            NativeBridge.nativeSendPadTouch(handle, slot.index, finger, active, x, y)
-        }
+        slots[deviceId]?.touchMotion?.touch(finger, active, x, y)
     }
 
     /** The click of [deviceId]'s touchpad, which Android reports as a mouse button. It is a button
@@ -727,23 +721,17 @@ class GamepadRouter(
         }
 
         /** One touchpad contact on the rich plane: [finger] 0/1, x/y normalized 0..65535 in
-         *  SCREEN convention (+y down); `active = false` lifts the finger. On-change only. */
+         *  SCREEN convention (+y down); `active = false` lifts the finger. On-change only.
+         *  Dropped while the ring owns the pad: [setRingOpen] lifted what was down. */
         fun touch(finger: Int, active: Boolean, x: Int, y: Int) {
-            if (slot != null && forwarding) {
-                NativeBridge.nativeSendPadTouch(handle, index, finger, active, x, y)
-            }
+            slot?.touchMotion?.touch(finger, active, x, y)
         }
 
         /** One motion sample on the rich plane (gyro pitch/yaw/roll + accel, raw device i16
-         *  units — the host passes them straight into the virtual pad's report). Per report. */
+         *  units — the host passes them straight into the virtual pad's report). Per report.
+         *  Dropped while the ring owns the pad: [setRingOpen] stopped the rotation. */
         fun motion(gyro: IntArray, accel: IntArray) {
-            if (slot != null && forwarding && motionReaches) {
-                NativeBridge.nativeSendPadMotion(
-                    handle, index,
-                    gyro[0], gyro[1], gyro[2],
-                    accel[0], accel[1], accel[2],
-                )
-            }
+            if (motionReaches) slot?.touchMotion?.motion(gyro, accel)
         }
 
         /**
@@ -803,6 +791,7 @@ class GamepadRouter(
             declared = pref,
             typed = typed,
             engine = newEngine(),
+            touchMotion = newTouchMotion(index),
         )
         pushSc2Gate()
     }
@@ -923,6 +912,7 @@ class GamepadRouter(
             hasMuteButton = map.buttons == Gamepad.PadButtons.GENERIC_SONY,
             declared = pref,
             engine = newEngine(),
+            touchMotion = newTouchMotion(index),
         )
         slots[dev.id] = slot
         // After the table holds the slot, so a listener that sends on this device the moment it is
@@ -957,7 +947,25 @@ class GamepadRouter(
         Shortcuts.Device.PAD,
     )
 
-    /** Lift every held button + zero the axes/HAT dpad for [slot] (wire events only, all on its index). */
+    /** The touch contacts and motion of a new slot on wire pad [index]. */
+    private fun newTouchMotion(index: Int) = PadTouchMotion(
+        masked = { ringOpen },
+        sendTouch = { finger, active, x, y ->
+            if (forwarding) NativeBridge.nativeSendPadTouch(handle, index, finger, active, x, y)
+        },
+        sendMotion = { gyro, accel ->
+            if (forwarding) {
+                NativeBridge.nativeSendPadMotion(
+                    handle, index,
+                    gyro[0], gyro[1], gyro[2],
+                    accel[0], accel[1], accel[2],
+                )
+            }
+        },
+    )
+
+    /** Lift every held button and touch contact, zero the axes/HAT dpad and stop the rotation for
+     *  [slot] (wire events only, all on its index). */
     private fun releaseHeld(slot: Slot) {
         var bits = slot.held
         while (bits != 0) {
@@ -969,6 +977,7 @@ class GamepadRouter(
         }
         slot.held = 0
         if (forwarding) slot.mapper.reset() // zero sticks/triggers + release the HAT dpad
+        slot.touchMotion.release()
     }
 
     /** A stick or trigger past half its travel: a press, as the rules count one. */
