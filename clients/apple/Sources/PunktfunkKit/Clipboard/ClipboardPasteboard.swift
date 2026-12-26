@@ -32,6 +32,13 @@ protocol ClipboardPasteboard: AnyObject {
     /// reading contents, for the same reason.
     var typeIdentifiers: [String] { get }
 
+    /// Whether files copied on this device can be offered to the host.
+    var offersFiles: Bool { get }
+
+    /// The copied files and folders, which the app may read once this returns. This one DOES
+    /// read contents, so it can wait on a user decision (macOS asks when no paste caused it).
+    var fileURLs: [URL] { get }
+
     /// Bytes for one wire format, read from the live pasteboard and transcoded where the system
     /// stores a different native type (`image/png` from a TIFF screenshot). Nil when the format
     /// is not really there. This one DOES read contents.
@@ -100,6 +107,9 @@ final class ClipboardResultBox: @unchecked Sendable {
 }
 
 extension ClipboardPasteboard {
+    var offersFiles: Bool { false }
+    var fileURLs: [URL] { [] }
+
     /// The wire formats this pasteboard is currently carrying, honouring the concealed/transient
     /// markers. Nil when the pasteboard holds a secret — distinct from "holds nothing we sync",
     /// which is an empty list and legitimately clears the peer.

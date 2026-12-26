@@ -3096,11 +3096,33 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Enable/disable the shared clipboard for this session. Opt-in: nothing is announced or
     /// served until enabled. The host answers with a `.state` event carrying the resolved
     /// outcome (its operator policy is authoritative). Best-effort — a dropped call on a
-    /// closing session is fine.
-    public func clipControl(enabled: Bool, flags: UInt8 = 0) {
+    /// closing session is fine. Copied files cross only with `files`.
+    public func clipControl(enabled: Bool, files: Bool = false) {
         withLiveHandle(or: ()) { h in
-            _ = punktfunk_connection_clipboard_control(h, enabled, flags)
+            _ = punktfunk_connection_clipboard_control(
+                h, enabled, files ? UInt8(PUNKTFUNK_CLIP_FLAG_FILES) : 0)
         }
+    }
+
+    /// Name the files and folders behind the offer `seq`, before `clipOffer` announces it with
+    /// the kind `ClipboardFormats.files`. The core reads them when the host pastes, so each must
+    /// stay readable while the copy is on the clipboard. False when the core takes none, as for
+    /// more than 10 000 of them.
+    public func clipFiles(seq: UInt32, paths: [String]) -> Bool {
+        withLiveHandle(or: false) { h in
+            Self.withCPaths(paths) {
+                punktfunk_connection_clipboard_files(h, seq, $0, UInt(paths.count)) == statusOK
+            }
+        }
+    }
+
+    /// `paths` as the C array of NUL-terminated strings a call borrows while `body` runs.
+    private static func withCPaths<T>(
+        _ paths: [String], _ body: (UnsafePointer<UnsafePointer<CChar>?>?) -> T
+    ) -> T {
+        let cStrings = paths.map { strdup($0) }
+        defer { cStrings.forEach { free($0) } }
+        return cStrings.map { UnsafePointer<CChar>($0) }.withUnsafeBufferPointer { body($0.baseAddress) }
     }
 
     /// Announce that the local pasteboard changed — the lazy format-list offer (`seq` monotonic,
@@ -3259,13 +3281,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
     public func sendFiles(_ paths: [String]) -> UInt32? {
         guard !paths.isEmpty else { return nil }
         return withLiveHandle(or: nil) { h in
-            // The C array borrows NUL-terminated strings for the duration of the call only.
-            let cStrings = paths.map { strdup($0) }
-            defer { cStrings.forEach { free($0) } }
-            let arr = cStrings.map { UnsafePointer<CChar>($0) }
             var send: UInt32 = 0
-            let rc = arr.withUnsafeBufferPointer {
-                punktfunk_connection_send_files(h, $0.baseAddress, UInt(arr.count), &send)
+            let rc = Self.withCPaths(paths) {
+                punktfunk_connection_send_files(h, $0, UInt(paths.count), &send)
             }
             return rc == statusOK ? send : nil
         }
@@ -3290,8 +3308,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
     }
 
     /// Copy a raw C file event, whose strings borrow a per-connection slot, into an owned Swift
-    /// value. A kind this build does not know decodes to nil and the drain skips it.
-    private static func decodeFileEvent(_ ev: PunktfunkFileEvent) -> FileEvent? {
+    /// value. The drain skips nil: a pull of the host's files, which no code here starts, and a
+    /// kind this build does not know.
+    static func decodeFileEvent(_ ev: PunktfunkFileEvent) -> FileEvent? {
         switch Int32(ev.kind) {
         case PUNKTFUNK_FILE_PROGRESS:
             return .progress(send: ev.send, sent: ev.sent, total: ev.total)
