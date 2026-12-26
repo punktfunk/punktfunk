@@ -4256,6 +4256,33 @@ fn the_openxr_links_stand_only_while_the_driver_serves() {
     assert!(wait_for(|| active.symlink_metadata().is_err()), "a link");
 }
 
+/// The host's exit takes the OpenXR links back while its session still streams.
+#[test]
+fn the_hosts_exit_takes_the_openxr_links_back() {
+    if child("the_hosts_exit_takes_the_openxr_links_back", true).is_some() {
+        return;
+    }
+    let (home, _steamvr) = home_with_steamvr();
+    let _fake = fake_steamvr(SteamvrSetup {
+        owners: true,
+        home: Some(home.path().to_owned()),
+        ..Default::default()
+    });
+    let host = host(20051, 1);
+    let (stop, driver) = driver(0, 0);
+    let active = in_config("openxr/1/active_runtime.json");
+    let client = dial(20051, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    assert!(active.symlink_metadata().is_ok(), "no link");
+    crate::native::stream::vr::stop_launching();
+    crate::native::stream::vr::stop_on_exit();
+    assert!(active.symlink_metadata().is_err(), "a link stayed");
+    leaves(client);
+    host.join().unwrap().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    driver.join().expect("the driver");
+}
+
 /// With no OpenXR runtime set, the host sets SteamVR's for the session and tells nothing. A
 /// session that finds another one, or can't set SteamVR's, is told once, streams on, and leaves
 /// the files alone.

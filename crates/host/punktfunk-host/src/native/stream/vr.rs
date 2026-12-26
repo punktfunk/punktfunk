@@ -477,9 +477,11 @@ mod imp {
     /// through creating SteamVR's display, which nothing here bounds. Then it takes at most
     /// [`QUIT_WITHIN`] and [`END_WITHIN`]: behind a cleanup, 17 s and the scans. The host's exit
     /// stops waiting for it at [`SHUTDOWN_RESTORE_GRACE`](crate::native::SHUTDOWN_RESTORE_GRACE).
+    /// The OpenXR links go after the run, also those of a session the exit cuts short.
     pub(crate) fn stop_on_exit() {
         if let Some(host) = running() {
             host.stop_owned(None);
+            host.follow_openxr();
         }
     }
 
@@ -737,12 +739,14 @@ mod imp {
             }
         }
 
-        /// Keep SteamVR the account's OpenXR runtime while the driver serves a session, and take
-        /// the links back once it serves none. A link that failed counts as made: it is not tried,
-        /// and logged, each second. Never called with `run` held.
+        /// Keep SteamVR the account's OpenXR runtime while the driver serves a session and the host
+        /// is not exiting, and take the links back else: a host that is down takes none back. A
+        /// link that failed counts as made: it is not tried, and logged, each second. Never called
+        /// with `run` held.
         fn follow_openxr(&self) {
             let mut linked = self.linked.lock().unwrap_or_else(|e| e.into_inner());
-            let wanted = self.server.driver_connected()
+            let wanted = !self.exiting.load(Ordering::SeqCst)
+                && self.server.driver_connected()
                 && self.run.lock().unwrap_or_else(|e| e.into_inner()).claims > 0;
             if wanted == *linked {
                 return;
@@ -3740,6 +3744,10 @@ mod imp {
                 assert_eq!(calls(), (1, 0), "a claim is open");
                 host.release(false);
                 assert_eq!(calls(), (1, 1), "the last claim");
+                host.run.lock().unwrap().claims = 1;
+                host.exiting.store(true, Ordering::SeqCst);
+                host.follow_openxr();
+                assert_eq!(calls(), (1, 1), "the host is exiting");
             }
         }
 
