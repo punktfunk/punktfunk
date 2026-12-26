@@ -10,6 +10,8 @@ import io.unom.punktfunk.kit.Shortcuts
 import io.unom.punktfunk.kit.SlotId
 import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.KnownHost
+import io.unom.punktfunk.kit.security.SavedInvite
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -53,6 +55,18 @@ class PadSessionTest {
     fun a_controllers_own_sound_and_haptics_follow_the_settings() {
         assertTrue(request(spec(Settings(padHaptics = true, padSpeaker = false)).asPadSession()).padAudioOk)
         assertFalse(request(spec(Settings(padHaptics = false, padSpeaker = false)).asPadSession()).padAudioOk)
+    }
+
+    @Test
+    fun only_a_paired_host_that_answers_offers_it() {
+        val desk = KnownHost("10.0.0.2", 9777, "Desk", "ab".repeat(32), paired = true)
+        fun offers(kh: KnownHost, pinned: Boolean = false, online: Boolean = true) =
+            CardAct.CONTROLLER in cardActs(kh, pinned, online, resumes = false, switches = false)
+        assertTrue(offers(desk))
+        assertFalse(offers(desk, online = false))
+        assertFalse(offers(desk, pinned = true))
+        assertFalse(offers(desk.copy(paired = false)))
+        assertFalse(offers(desk.copy(invite = SavedInvite("https://example.invalid", "0b".repeat(32)))))
     }
 
     private fun shortcuts(vararg bindings: Shortcuts.Binding) =

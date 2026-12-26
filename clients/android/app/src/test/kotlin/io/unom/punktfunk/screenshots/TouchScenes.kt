@@ -69,6 +69,7 @@ internal fun HostsScene() {
             onConnect = { _, _ -> },
             onConnectDiscovered = {},
             onDetails = {},
+            onUseAsController = {},
             onWake = {},
             onSwitchProfile = {},
             screens = emptyMap(),

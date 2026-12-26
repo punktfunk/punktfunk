@@ -197,7 +197,8 @@ internal class ConnectController(
     // The dial itself, identity ready, through the profile's unlock. A TOFU dial saves what the
     // host presented, unpaired. The [launch]ed title's overrides come from the catalog cached for
     // the profile the dial plays as. [onFailure] takes an unreachable dial (the wake wait),
-    // [onMismatch] a refused pin; [redial] marks the one dial a [ProfileRetry] grants.
+    // [onMismatch] a refused pin; [redial] marks the one dial a [ProfileRetry] grants; [padOnly]
+    // dials a pad session ([asPadSession]).
     private fun doConnectDirect(
         targetHost: String,
         targetPort: Int,
@@ -208,6 +209,7 @@ internal class ConnectController(
         onFailure: (() -> Unit)? = null,
         onMismatch: (() -> Unit)? = null,
         redial: Boolean = false,
+        padOnly: Boolean = false,
     ) {
         val id = requireIdentity() ?: return
         val thisAttempt = ConnectAttempt(name)
@@ -256,7 +258,7 @@ internal class ConnectController(
                 settings.effectiveFor(preset), id, targetHost, targetPort, pinHex ?: "", launch,
                 dialer = "touch/host-grid", preset = preset, profile = choice.id,
                 promptsUnlock = promptsUnlock(context), overrides = overrides,
-            )
+            ).let { if (padOnly) it.asPadSession() else it }
             // While the password prompt or the biometric sheet is up, it takes the overlay's place.
             val hooks = record?.let { r ->
                 touchUnlockHooks(context, id, r, ask = { askUnlock(thisAttempt, it) }) { up ->
@@ -300,7 +302,7 @@ internal class ConnectController(
                     linkAs = choice.id
                     doConnectDirect(
                         targetHost, targetPort, name, pinHex, preset, launch, onFailure, onMismatch,
-                        redial = true,
+                        redial = true, padOnly = padOnly,
                     )
                 } else {
                     // A typed host rejection (busy / versions differ / pairing required) means the
@@ -355,7 +357,8 @@ internal class ConnectController(
      * reach, it sends a wake packet and dials at once: a routed host (Tailscale, VPN, another
      * subnet) answers a dial it never advertised for, so presence never gates the dial. Only a
      * failed dial falls into the wake-and-wait flow, which redials once the host answers.
-     * Otherwise it dials straight through.
+     * Otherwise it dials straight through. With [padOnly] every one of these dials is a pad
+     * session's.
      */
     private fun doConnect(
         targetHost: String,
@@ -365,6 +368,7 @@ internal class ConnectController(
         oneOffPreset: String?,
         launch: String? = null,
         onMismatch: (() -> Unit)? = null,
+        padOnly: Boolean = false,
     ) {
         if (requireIdentity() == null) return
         // The record this dial's pin names. A TOFU dial is to a host not saved yet, so only a
@@ -385,7 +389,7 @@ internal class ConnectController(
         if (settings.autoWakeEnabled && macs.isNotEmpty() && down) {
             // Fire-and-forget first packet (harmless if it's awake), then dial-first.
             scope.launch(Dispatchers.IO) { services.sendWake(macs, targetHost) }
-            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch, onFailure = {
+            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch, padOnly = padOnly, onFailure = {
                 waker.start(
                     hostName = name,
                     connectsAfter = true,
@@ -404,14 +408,27 @@ internal class ConnectController(
                         }
                         doConnectDirect(
                             live?.host ?: targetHost, live?.port ?: targetPort, name, pinHex,
-                            preset, launch, onMismatch = onMismatch,
+                            preset, launch, onMismatch = onMismatch, padOnly = padOnly,
                         )
                     },
                 )
             })
         } else {
-            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch)
+            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch, padOnly = padOnly)
         }
+    }
+
+    /**
+     * This device becomes a controller for [kh]: a paired host's dial with its wake, profile and
+     * unlock, as a pad session. A refusal shows where a stream's does. It asks for no pairing,
+     * whose answer would go on to a stream.
+     */
+    fun useAsController(kh: KnownHost) {
+        if (!lnpGranted) {
+            lnpPrompt = true
+            return
+        }
+        doConnect(kh.address, kh.port, kh.name, kh.fpHex, oneOffPreset = null, padOnly = true)
     }
 
     /**
