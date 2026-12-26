@@ -839,6 +839,17 @@ pub fn start_restore_worker() -> std::sync::Arc<()> {
     std::sync::Arc::new(())
 }
 
+/// Take the box's Game Mode ahead of a connect, on a box no display is connected to, so that
+/// connect finds the host's session running. Call once from `serve()`, after
+/// [`restore_takeover_on_startup`].
+#[cfg(target_os = "linux")]
+pub fn take_game_mode_ahead() {
+    gamescope::take_game_mode_ahead();
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn take_game_mode_ahead() {}
+
 /// Recover a stranded TV takeover from a crashed previous host. Call once at
 /// `serve` startup, after [`reclaim_topology_journal`] adopts its steps and beside
 /// [`start_restore_worker`]. No-op when nothing was journaled. Also lets go of a VR game's

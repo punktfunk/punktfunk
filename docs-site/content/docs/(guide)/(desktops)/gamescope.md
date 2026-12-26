@@ -63,6 +63,11 @@ Managed and bare-spawn sessions already run gamescope with no screen. For a box 
 Game Mode with nobody at it, see
 [A headless, always-on host](/docs/running-as-a-service#a-headless-always-on-host).
 
+With no display connected, the host takes Game Mode over a minute or two after it starts, before
+any device connects. The first connect then finds Steam running and doesn't wait for it to
+restart. A box that had a display connected in the last 30 days keeps its own Game Mode until a
+device connects.
+
 ## How the host gets a gamescope
 
 The host picks one of three modes per session and logs it:

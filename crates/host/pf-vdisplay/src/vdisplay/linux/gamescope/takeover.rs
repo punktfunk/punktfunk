@@ -1575,6 +1575,27 @@ pub fn schedule_restore_tv_session(quit: bool, slept: Duration) {
     }
 }
 
+impl Takeover {
+    /// Plan the hand-back of a launch with no stream ([`ahead`]). Its session is held until a
+    /// display is connected, whatever the keep-alive: the hand-back looks every
+    /// [`NO_PANEL_RECHECK`]. A box taken with no session goes back after the debounce.
+    fn settle_streamless_launch(&mut self, now: Instant) {
+        if self.managed.is_some() {
+            self.launch_failed = false;
+            self.hand_back.schedule(Some(now + NO_PANEL_RECHECK));
+        } else if self.live() && self.hand_back == HandBack::Idle {
+            self.launch_failed = true;
+            self.hand_back.schedule(Some(now + RESTORE_DEBOUNCE));
+        }
+    }
+}
+
+/// Record what a launch with no stream ([`ahead`]) left. Call it under that launch's
+/// [`Launching`]: a connect that waited on the launch then cancels the hand-back it finds.
+pub(super) fn settle_streamless_launch() {
+    takeover().settle_streamless_launch(Instant::now());
+}
+
 /// A launch that took the box failed: hand it back after the debounce at most.
 pub(super) fn hand_back_after_failed_launch() {
     takeover().launch_failed = true;
@@ -1809,9 +1830,14 @@ pub(super) fn issue_verb_within(args: &[&str], budget: Duration) -> RestoreVerb 
     }
 }
 
-/// Errors read as headless: keep the working session rather than restore to a panel that isn't there.
+/// Errors read as headless: keep the working session rather than restore to a panel that isn't
+/// there. A display seen is noted ([`ahead::note_display`]): a box played at keeps its Game Mode.
 pub(super) fn physical_display_connected() -> bool {
-    connected_connector_under(std::path::Path::new("/sys/class/drm"))
+    let connected = connected_connector_under(std::path::Path::new("/sys/class/drm"));
+    if connected {
+        ahead::note_display();
+    }
+    connected
 }
 
 fn connected_connector_under(base: &std::path::Path) -> bool {
@@ -2217,6 +2243,41 @@ mod tests {
         TakeoverStep::RestartAutologin {
             units: names.iter().map(|n| n.to_string()).collect(),
         }
+    }
+
+    /// A launch with no stream plans its own hand-back: a look at the displays for its session,
+    /// the debounce for a box it took and started nothing in.
+    #[test]
+    fn a_launch_with_no_stream_plans_its_own_hand_back() {
+        let now = Instant::now();
+        let taken = || owed(&[units(&["u"]), TakeoverStep::StopSession]);
+        let mut t = taken();
+        t.launch_failed = true;
+        t.managed = Some(SessionState {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            hdr: false,
+            gpu: None,
+            steam: None,
+        });
+        t.settle_streamless_launch(now);
+        assert_eq!(t.hand_back, HandBack::Due(now + NO_PANEL_RECHECK));
+        assert!(!t.launch_failed);
+        let mut t = taken();
+        t.settle_streamless_launch(now);
+        assert_eq!(t.hand_back, HandBack::Due(now + RESTORE_DEBOUNCE));
+        assert!(t.launch_failed);
+        // The failed launch planned one itself.
+        let mut t = taken();
+        t.hand_back = HandBack::Due(now);
+        t.settle_streamless_launch(now + RESTORE_DEBOUNCE);
+        assert_eq!(t.hand_back, HandBack::Due(now));
+        // Nothing was taken.
+        let mut t = owed(&[]);
+        t.settle_streamless_launch(now);
+        assert_eq!(t.hand_back, HandBack::Idle);
+        assert!(!t.launch_failed);
     }
 
     /// Each field of an older host's record alone is a takeover to hand back; a record without

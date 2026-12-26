@@ -160,7 +160,7 @@ pub(super) fn shut_steam_down(pid: u32, wait: Duration) -> bool {
 
 /// Is `pid` the window Steam shows while it updates? It has `steam.pipe` open too, and can outlive
 /// its Steam when the update fails. Launches and `-shutdown` then go into a pipe nobody reads.
-fn is_update_window(pid: u32) -> bool {
+pub(super) fn is_update_window(pid: u32) -> bool {
     std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|args| {
         args.split(|b| *b == 0)
             .any(|arg| arg == b"-child-update-ui")

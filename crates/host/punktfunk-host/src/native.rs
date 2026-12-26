@@ -451,6 +451,8 @@ pub(crate) async fn serve(
         // takeover is adopted, then swept and handed back by the startup restore.
         crate::vdisplay::reclaim_topology_journal();
         crate::vdisplay::restore_takeover_on_startup();
+        // A box no display is connected to: its Game Mode is taken before a device connects.
+        crate::vdisplay::take_game_mode_ahead();
         // Takeover needs the host user in `punktfunk`. Missing membership degrades to mirroring.
         // No-op off Linux.
         crate::vdisplay::preflight_takeover_privilege();

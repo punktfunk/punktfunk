@@ -18,6 +18,8 @@ use punktfunk_core::quic::StartStage;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[path = "gamescope/ahead.rs"]
+mod ahead;
 #[path = "gamescope/argv.rs"]
 mod argv;
 #[path = "gamescope/bind.rs"]
@@ -43,6 +45,7 @@ mod takeover;
 #[path = "gamescope/wsi.rs"]
 mod wsi;
 // One namespace across the split: the submodules `use super::*` and see each other through here.
+pub(crate) use ahead::take_game_mode_ahead;
 pub(crate) use argv::captured_pointer;
 pub use argv::CapturedPointer;
 pub(crate) use discovery::{
@@ -406,11 +409,12 @@ impl VirtualDisplay for GamescopeDisplay {
                     );
                 }
                 let report = self.start_report.as_ref();
-                let out = create_managed_session(&client, mode, self.hdr, mm, report)?;
+                let out = create_managed_session(&client, mode, self.hdr, mm, report, false)?;
                 // A joiner looks at a session sized for its owner's screen.
                 if !self.join_live {
                     takeover().owner = self.client_fp;
                     tell_box_session_size(mm);
+                    ahead::remember_session();
                 }
                 // Idling autologin leaves the CRTC configured. The hold cannot ride
                 // `pending_restore`: this route is `SessionManaged`, so the registry never picks
@@ -668,19 +672,21 @@ fn say(report: Option<&crate::StartReport>, stage: StartStage) {
 /// Host-managed session at the client's mode, state in [`Takeover::managed`]. A live session on
 /// this GPU that serves the HDR ask is reused, moved to the mode first when it runs at another
 /// ([`session_node_at`]); anything else relaunches. A launch is told `mm`, the client's screen
-/// size; another size alone never relaunches.
+/// size; another size alone never relaunches. `untaken_only` is the host's own start ahead of a
+/// connect ([`ahead`]): it stands down once anything holds the box.
 fn create_managed_session(
     client: &str,
     mode: Mode,
     hdr: bool,
     mm: Option<(u16, u16)>,
     report: Option<&crate::StartReport>,
+    untaken_only: bool,
 ) -> Result<VirtualOutput> {
     // Not a bare clear: cancel also waits out a restore that already popped (`keep_alive=off` is
     // 0 s debounce).
     cancel_pending_restore();
     if steamos_session_present() {
-        return create_managed_session_steamos(mode, hdr, mm, report);
+        return create_managed_session_steamos(mode, hdr, mm, report, untaken_only);
     }
     // Gated on the idled takeover, not an adopted DM stop: live takeovers leave the DM up, and the
     // idle drop-in is what armed this. Skip and capture loss relaunches game mode over the booting
@@ -726,9 +732,20 @@ fn create_managed_session(
              to stop/relaunch box sessions (re-detection follows the live session)"
         ));
     }
+    // One takeover at a time, from the step that asks the box's Steam to quit: a second connect
+    // re-tests after the first records. Not the takeover lock, which a launch held for ~90 s
+    // would keep from the shutdown restore past `native.rs`'s `SHUTDOWN_RESTORE_GRACE`.
+    let launching = Launching::begin();
+    let _ahead = ahead::Start::begin(untaken_only)?;
     // Autologin holds Steam and renders the TV's native mode. No privilege to stop the DM →
     // degrade to attach rather than destabilize the seat.
     if let Err(e) = stop_autologin_sessions(report) {
+        // The host's own start has no stream to mirror the box's session for.
+        if untaken_only {
+            return Err(e);
+        }
+        // The attach route starts no session of ours.
+        drop(launching);
         tracing::warn!(
             error = %format!("{e:#}"),
             "gamescope: managed takeover unavailable — degrading to ATTACH (mirroring the box's \
@@ -744,11 +761,7 @@ fn create_managed_session(
     // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
     let gpu = pf_gpu::session::session_gpu(true);
     let pin = gpu.as_ref().map(|g| g.node());
-    // Decide under the lock, act outside it. Holding the takeover lock across `launch_session`
-    // (~90 s) pins shutdown restore behind `native.rs`'s `SHUTDOWN_RESTORE_GRACE`. [`Launching`]
-    // is the exclusion: taken before the decision so a second connect re-tests after the first
-    // records.
-    let _launching = Launching::begin();
+    // Decide under the lock, act outside it.
     let kept = {
         let mut t = takeover();
         let kept = (t.managed.as_ref()).and_then(|s| s.keeps(mode, hdr, pin));
@@ -949,11 +962,13 @@ fn create_managed_session_steamos(
     hdr: bool,
     mm: Option<(u16, u16)>,
     report: Option<&crate::StartReport>,
+    untaken_only: bool,
 ) -> Result<VirtualOutput> {
     // One launch at a time, through the restart and the node wait: a second connect that
     // restarted the target meanwhile would kill this session and hand its own node to this wait.
     // The session-plus path takes the same guard.
     let _launching = Launching::begin();
+    let _ahead = ahead::Start::begin(untaken_only)?;
     // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
     let gpu = pf_gpu::session::session_gpu(true);
     let pin = gpu.as_ref().map(|g| g.node());
@@ -2253,7 +2268,7 @@ mod tests {
                 None,
             );
             let start = || {
-                let made = create_managed_session("steam", mode, false, None, None);
+                let made = create_managed_session("steam", mode, false, None, None, false);
                 format!("{:#}", made.err().expect("Steam is still there"))
             };
             // This Steam outlives its pool entry, so the second start is refused as well.
