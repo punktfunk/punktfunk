@@ -143,7 +143,7 @@ pub(super) async fn run(
                         || pad_audio_seq[usize::from(f.pad & 0x0f)][usize::from(f.kind)]
                             .fresh(f.seq)
                 }) {
-                    let _ = planes.pad_audio.try_send(f);
+                    planes.pad_audio.send(f);
                 }
             }
             // Same queue as `0xC9` so seq/pts mean the same; `Welcome::audio_codec` is the

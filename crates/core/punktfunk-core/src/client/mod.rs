@@ -2047,12 +2047,21 @@ impl NativeClient {
         pull(&self.planes.hidout, timeout)
     }
 
-    /// Pad-audio Opus (haptics 5 ms / speaker 10 ms). Shared queue; fan out by `pad`/`kind`.
+    /// Pad-audio Opus (haptics 5 ms / speaker 10 ms) of every pad without a queue of its own
+    /// ([`open_pad_audio`](Self::open_pad_audio)); fan out by `pad`/`kind`.
     /// `None` on timeout and on end ([`is_session_ended`](Self::is_session_ended) distinguishes).
     /// Empty unless [`quic::CLIENT_CAP_PAD_AUDIO`] met [`quic::HOST_CAP_PAD_AUDIO`] and
     /// [`set_pad_audio_caps`](Self::set_pad_audio_caps) declared the pad.
     pub fn next_pad_audio(&self, timeout: Duration) -> Option<PadAudioFrame> {
-        pull(&self.planes.pad_audio, timeout).ok()
+        pull(&self.planes.pad_audio.shared, timeout).ok()
+    }
+
+    /// Wire pad `pad`'s pad-audio frames on a queue of their own, from this call until the
+    /// receiver is dropped, for an embedder that renders several pads at once: no renderer takes
+    /// or waits behind another pad's frames. Opening a pad again disconnects the receiver before
+    /// it. On a timeout [`is_session_ended`](Self::is_session_ended) tells whether more can come.
+    pub fn open_pad_audio(&self, pad: u8) -> Receiver<PadAudioFrame> {
+        self.planes.pad_audio.open(pad)
     }
 
     /// Pad-audio render caps: bit0 haptics, bit1 speaker. Call at attach, before arrival —

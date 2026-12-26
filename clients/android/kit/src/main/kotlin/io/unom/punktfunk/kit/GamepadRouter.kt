@@ -110,7 +110,7 @@ class GamepadRouter(
     /** The ctor's forwarding preference, fixed for the session — one term of [forwarding]. */
     private val forwardingSetting = forwarding
 
-    /** The controller type every controller declares (`Gamepad.PREF_*`, Auto = each as itself):
+    /** The Controller type (`Gamepad.PREF_*`, Auto = each as itself), which [declaredKind] reads:
      *  the ctor's setting until [setPadType] changes it for this stream. */
     @Volatile
     var padType: Int = setting
@@ -142,7 +142,7 @@ class GamepadRouter(
          * kind it declared ([NativeBridge.nativePadMotionReaches]). False means the host built it a
          * backend with no motion plane, so [deviceMotion] drops the sample here rather than paying
          * to send one the host will decode and discard — at a controller's full sensor rate, for
-         * the whole session. The capture-link pads carry the same flag on [ExternalPad].
+         * the whole session. [ExternalPad.motion] reads the same flag.
          */
         val motionReaches: Boolean = true,
         /**
@@ -153,8 +153,8 @@ class GamepadRouter(
          * A DualSense has one; a Steam Controller 2 puts its QAM button on the same wire bit
          * (`Sc2Device`), and QAM must not mute anyone's microphone. Asked once at open, off the
          * fact each path actually knows: the report order for an [InputDevice] (only
-         * [Gamepad.PadButtons.GENERIC_SONY] mints this bit there), the declared pad kind for a
-         * capture link.
+         * [Gamepad.PadButtons.GENERIC_SONY] mints this bit there), the pad itself for a
+         * [TypedLink], the declared kind for any other external pad.
          */
         val hasMuteButton: Boolean = false,
         /**
@@ -164,13 +164,32 @@ class GamepadRouter(
          */
         val ownMotion: Boolean = false,
         /** The kind this slot's Arrival declared; [setPadType] re-plugs the slots it moves. */
-        val declared: Int = Gamepad.PREF_AUTO,
+        val declared: Int,
+        /** Set for a capture link's pad that plays as the kind the Controller type names. */
+        val typed: TypedLink? = null,
         /** This pad's shortcuts: every transition goes through it before the wire. */
         val engine: Shortcuts.Engine,
+        /** This pad's touch contacts and motion, with the ring's mask over them. */
+        val touchMotion: PadTouchMotion,
     ) {
         /** Button bits down on the host (Gamepad.BTN_*): what [releaseHeld] lifts. */
         var held = 0
     }
+
+    /**
+     * A capture link that parses its pad ([DsCapture]): its buttons, axes, touches and motion all
+     * go out typed, so the host may build the pad as any kind and the Controller type applies to
+     * it as to a framework controller. The Steam Controller links forward raw reports that only
+     * their own kind can read, and never are one.
+     */
+    class TypedLink(
+        /** The physical pad's own kind, declared on Automatic. */
+        val own: Int,
+        /** The physical pad raises [Gamepad.BTN_MISC1] from a mute button. */
+        val hasMute: Boolean,
+        /** [setPadType] plugged the pad in again as another kind, on the same index. Main thread. */
+        val onRetyped: () -> Unit,
+    )
 
     /** deviceId → slot. Concurrent: the feedback poll threads read it via [deviceForPad]. */
     private val slots = ConcurrentHashMap<Int, Slot>()
@@ -255,15 +274,20 @@ class GamepadRouter(
      */
     var onShortcut: ((Shortcuts.Action, Shortcuts.Phase) -> Unit)? = null
 
-    @Volatile private var ringOpen = false
+    /** The ring owns every pad ([setRingOpen]). Read from the capture and sensor threads. */
+    @Volatile
+    var ringOpen = false
+        private set
+
     /** The ring sector the left stick last resolved to — see [ringSector]. */
     private var stickSector: Int? = null
 
     /**
      * The ring is up: everything held is released on the host NOW (a held sprint must not
-     * survive a menu), and until it closes every forwarded press becomes [onRingNav] instead of a
-     * wire send; shortcuts still fire. On close nothing is replayed — the next physical press
-     * re-establishes itself.
+     * survive a menu), touch contacts and rotation included. Until the ring closes every forwarded
+     * press becomes [onRingNav] instead of a wire send, and touch and motion samples are dropped;
+     * shortcuts still fire. On close nothing is replayed: the next physical press, touch or motion
+     * sample goes out as a new one.
      */
     fun setRingOpen(open: Boolean) {
         if (ringOpen == open) return
@@ -599,22 +623,13 @@ class GamepadRouter(
      * One motion sample from real controller [deviceId]'s own sensors, on whatever wire index its
      * slot currently holds — [ExternalPad.motion] for pads the input stack still owns. Silently
      * drops when the slot is gone (unplugged, or claimed by a capture link between the sensor
-     * callback and here) rather than writing to an index that may already belong to someone else.
-     * Called from [PadSensors]' sensor thread.
+     * callback and here) rather than writing to an index that may already belong to someone else,
+     * when the pad's host backend has no motion plane ([Slot.motionReaches]), and while the ring
+     * is open. Called from [PadSensors]' sensor thread.
      */
     fun deviceMotion(deviceId: Int, gyro: IntArray, accel: IntArray) {
         val slot = slots[deviceId] ?: return
-        if (!forwarding) return
-        // The same gate the USB capture path takes: a backend with no motion plane decodes every
-        // sample and discards it, so sending is pure cost. Notified once per pad by
-        // [setDeviceHasSensorMotion], which is where we first know the controller HAS a gyro to
-        // lose — a pad without one must not produce a warning about motion.
-        if (!slot.motionReaches) return
-        NativeBridge.nativeSendPadMotion(
-            handle, slot.index,
-            gyro[0], gyro[1], gyro[2],
-            accel[0], accel[1], accel[2],
-        )
+        if (slot.motionReaches) slot.touchMotion.motion(gyro, accel)
     }
 
     /** The wire pad [deviceId] holds, or null without a slot. */
@@ -630,14 +645,10 @@ class GamepadRouter(
 
     /**
      * One touchpad contact from real controller [deviceId] — [ExternalPad.touch] for a pad the
-     * input stack still owns. A lift always goes out; a press waits for the ring to close, like a
-     * button.
+     * input stack still owns.
      */
     fun deviceTouch(deviceId: Int, finger: Int, active: Boolean, x: Int, y: Int) {
-        val slot = slots[deviceId] ?: return
-        if (forwarding && !(active && ringOpen)) {
-            NativeBridge.nativeSendPadTouch(handle, slot.index, finger, active, x, y)
-        }
+        slots[deviceId]?.touchMotion?.touch(finger, active, x, y)
     }
 
     /** The click of [deviceId]'s touchpad, which Android reports as a mouse button. It is a button
@@ -673,18 +684,15 @@ class GamepadRouter(
     inner class ExternalPad internal constructor(
         private val syntheticId: Int,
         val index: Int,
-        /**
-         * Whether this pad's motion can reach the game at all, asked once at open (see
-         * [NativeBridge.nativePadMotionReaches]). False means the host built this pad a backend
-         * without a motion plane, so [motion] drops the sample here instead of paying to send one
-         * the host will decode and discard — at a controller's full report rate, for the whole
-         * session.
-         */
-        private val motionReaches: Boolean,
     ) {
         // Live lookup instead of a captured reference: after [close] (or a router release) the
         // slot is gone from the table and every entry point below degrades to a safe no-op.
         private val slot get() = slots[syntheticId]
+
+        private val motionReaches get() = slot?.motionReaches == true
+
+        /** The kind the host was told to build, which [setPadType] moves for a [TypedLink]. */
+        val declared: Int get() = slot?.declared ?: Gamepad.PREF_AUTO
 
         /** One button transition (a wire [Gamepad].BTN_* bit). On-change only — the caller diffs. */
         fun button(bit: Int, down: Boolean) {
@@ -697,7 +705,7 @@ class GamepadRouter(
          * the wire, and a stick still held under the ring must not write over that.
          */
         fun axis(id: Int, value: Int) {
-            if (slot != null && forwarding && !ringOpen) NativeBridge.nativeSendGamepadAxis(handle, id, value, index)
+            if (forwarding && !ringOpen) slot?.mapper?.sendAxis(id, value)
         }
 
         /** The pad's identity, for the host's virtual pad ([NativeBridge.nativeSendPadIdentity]). */
@@ -713,23 +721,28 @@ class GamepadRouter(
         }
 
         /** One touchpad contact on the rich plane: [finger] 0/1, x/y normalized 0..65535 in
-         *  SCREEN convention (+y down); `active = false` lifts the finger. On-change only. */
+         *  SCREEN convention (+y down); `active = false` lifts the finger. On-change only.
+         *  Dropped while the ring owns the pad: [setRingOpen] lifted what was down. */
         fun touch(finger: Int, active: Boolean, x: Int, y: Int) {
-            if (slot != null && forwarding) {
-                NativeBridge.nativeSendPadTouch(handle, index, finger, active, x, y)
-            }
+            slot?.touchMotion?.touch(finger, active, x, y)
         }
 
         /** One motion sample on the rich plane (gyro pitch/yaw/roll + accel, raw device i16
-         *  units — the host passes them straight into the virtual pad's report). Per report. */
+         *  units — the host passes them straight into the virtual pad's report). Per report.
+         *  Dropped while the ring owns the pad: [setRingOpen] stopped the rotation. */
         fun motion(gyro: IntArray, accel: IntArray) {
-            if (slot != null && forwarding && motionReaches) {
-                NativeBridge.nativeSendPadMotion(
-                    handle, index,
-                    gyro[0], gyro[1], gyro[2],
-                    accel[0], accel[1], accel[2],
-                )
-            }
+            if (motionReaches) slot?.touchMotion?.motion(gyro, accel)
+        }
+
+        /**
+         * Lift everything the pad holds and keep it plugged in on the host, on its index and its
+         * player number. For a link that gives the physical pad away for a while. Main thread.
+         */
+        fun rest() {
+            val s = slot ?: return
+            apply(s, s.engine.flush())
+            releaseHeld(s)
+            settle()
         }
 
         /** Flush held state, signal the removal, and free the wire index. Idempotent. */
@@ -737,47 +750,50 @@ class GamepadRouter(
     }
 
     /**
-     * Open a slot for a synthetic pad on its player number's index, declaring [pref] as its kind;
-     * null when every number is taken. Called from the main thread and from the capture links'
-     * own threads ([Sc2Capture], [DsCapture]).
+     * Open a slot for a synthetic pad of kind [pref] on its player number's index; null when every
+     * number is taken. Called from the main thread and from the capture links' own threads
+     * ([Sc2Capture], [DsCapture]).
      *
-     * [hasGyro] says whether this link forwards motion on the RICH plane ([ExternalPad.motion]) —
-     * true for the Sony pads, whose IMU is a headline feature, and false for the Steam Controller 2,
-     * whose motion rides inside the opaque passthrough report that [ExternalPad.hidReport] carries
-     * and which nothing here may second-guess. It gates only the notice: a pad that never sends
-     * motion must not produce a warning about motion.
+     * With [typed] it declares what a framework controller would: the kind an index a held number
+     * kept was built as, else the one the Controller type names. Without, it declares [pref].
      *
      * [ownMotion] says whether the pad has an IMU at all ([padHasOwnMotion]): true for every
      * capture link (the Steam Controller 2's rides in its passthrough report), false only for
      * the on-screen pad, which the phone's own gyro may then drive.
      */
-    fun openExternal(pref: Int, hasGyro: Boolean = false, ownMotion: Boolean = true): ExternalPad? {
+    fun openExternal(pref: Int, typed: TypedLink? = null, ownMotion: Boolean = true): ExternalPad? {
         // Synthetic ids live below any real InputDevice id (those are positive), so they can't
         // collide and InputDevice.getDevice(id) resolves them to null for the feedback path.
         val syntheticId = EXTERNAL_ID_BASE - externals.getAndIncrement()
         val card = PlayerNumbers.connectedExternal(syntheticId, pref).card(syntheticId) ?: return null
         val index = (card.number ?: return null) - 1
-        // The link declares its own kind, a held index included: its reports are that pad's.
-        held.remove(index)
-        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, card.placed))
-        // Asked once, here, off the kind this pad just DECLARED — not off the session's resolved
-        // backend, which under Automatic answers for whichever pad happened to be active at dial
-        // time. Cheap enough to ask unconditionally; the answer holds for the pad's lifetime.
+        val kept = held.remove(index)
+        val declared = if (typed == null) pref else kept ?: declaredKind(padType, typed.own)
+        plugExternal(syntheticId, index, declared, typed, ownMotion)
+        return ExternalPad(syntheticId, index)
+    }
+
+    /** Declare a synthetic pad to the host as kind [pref] and put its slot in the table. */
+    private fun plugExternal(id: Int, index: Int, pref: Int, typed: TypedLink?, ownMotion: Boolean) {
+        val placed = PlayerNumbers.board.card(id)?.placed == true
+        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, placed))
+        // Asked off the kind this pad just DECLARED — not off the session's resolved backend,
+        // which under Automatic answers for whichever pad happened to be active at dial time. A
+        // Steam Controller's motion rides in its raw report, so only a typed link gets the notice.
         val motionReaches = NativeBridge.nativePadMotionReaches(handle, pref)
-        if (forwarding && hasGyro && !motionReaches) onMotionUnreachable?.invoke()
-        // `DsDevice` raises BTN_MISC1 from the DualSense report's mute bit; `Sc2Device` raises the
-        // same bit from the Steam Controller 2's QAM button, which must not touch the microphone.
-        // The declared kind separates them (a DualShock 4 has no mute button either).
-        val hasMute = pref == Gamepad.PREF_DUALSENSE || pref == Gamepad.PREF_DUALSENSEEDGE
-        slots[syntheticId] = Slot(
+        if (forwarding && typed != null && !motionReaches) onMotionUnreachable?.invoke()
+        slots[id] = Slot(
             index,
             Gamepad.AxisMapper(handle, index),
-            hasMuteButton = hasMute,
+            motionReaches,
+            hasMuteButton = typed?.hasMute ?: (pref == Gamepad.PREF_DUALSENSE || pref == Gamepad.PREF_DUALSENSEEDGE),
             ownMotion = ownMotion,
+            declared = pref,
+            typed = typed,
             engine = newEngine(),
+            touchMotion = newTouchMotion(index),
         )
         pushSc2Gate()
-        return ExternalPad(syntheticId, index, motionReaches)
     }
 
     /**
@@ -793,8 +809,8 @@ class GamepadRouter(
 
     /**
      * Emulate [pref] for the rest of this stream. The host builds a pad from its Arrival and never
-     * swaps a built one, so each controller whose declared kind moves is closed and reopened. The
-     * capture links declare their own kind and are left alone. Main thread.
+     * swaps a built one, so each controller whose declared kind moves is closed and reopened: the
+     * framework's and a [TypedLink]'s. Main thread.
      */
     fun setPadType(pref: Int) {
         padType = pref
@@ -804,11 +820,21 @@ class GamepadRouter(
             closeSlot(id, leaves = false)
             openSlot(dev)
         }
+        for ((id, slot) in slots.toMap()) {
+            val typed = slot.typed ?: continue
+            val kind = declaredKind(padType, typed.own)
+            if (slot.declared == kind) continue
+            closeSlot(id, leaves = false)
+            plugExternal(id, slot.index, kind, typed, slot.ownMotion)
+            typed.onRetyped()
+        }
     }
 
-    /** Automatic declares the pad's own type from its VID/PID; an explicit type covers every pad. */
-    private fun declaredFor(dev: InputDevice): Int =
-        if (padType == Gamepad.PREF_AUTO) Gamepad.prefFor(dev) else padType
+    /** Whether [setPadType] has a controller to change: a framework one or a [TypedLink]'s. */
+    fun takesPadType(): Boolean = slots.any { (id, slot) -> id >= 0 || slot.typed != null }
+
+    /** The kind [dev] declares; its own comes from its VID/PID. */
+    private fun declaredFor(dev: InputDevice): Int = declaredKind(padType, Gamepad.prefFor(dev))
 
     /**
      * Flush + drop every slot, end every hold, and unregister the hot-plug listener. Call on session
@@ -886,6 +912,7 @@ class GamepadRouter(
             hasMuteButton = map.buttons == Gamepad.PadButtons.GENERIC_SONY,
             declared = pref,
             engine = newEngine(),
+            touchMotion = newTouchMotion(index),
         )
         slots[dev.id] = slot
         // After the table holds the slot, so a listener that sends on this device the moment it is
@@ -920,7 +947,25 @@ class GamepadRouter(
         Shortcuts.Device.PAD,
     )
 
-    /** Lift every held button + zero the axes/HAT dpad for [slot] (wire events only, all on its index). */
+    /** The touch contacts and motion of a new slot on wire pad [index]. */
+    private fun newTouchMotion(index: Int) = PadTouchMotion(
+        masked = { ringOpen },
+        sendTouch = { finger, active, x, y ->
+            if (forwarding) NativeBridge.nativeSendPadTouch(handle, index, finger, active, x, y)
+        },
+        sendMotion = { gyro, accel ->
+            if (forwarding) {
+                NativeBridge.nativeSendPadMotion(
+                    handle, index,
+                    gyro[0], gyro[1], gyro[2],
+                    accel[0], accel[1], accel[2],
+                )
+            }
+        },
+    )
+
+    /** Lift every held button and touch contact, zero the axes/HAT dpad and stop the rotation for
+     *  [slot] (wire events only, all on its index). */
     private fun releaseHeld(slot: Slot) {
         var bits = slot.held
         while (bits != 0) {
@@ -932,6 +977,7 @@ class GamepadRouter(
         }
         slot.held = 0
         if (forwarding) slot.mapper.reset() // zero sticks/triggers + release the HAT dpad
+        slot.touchMotion.release()
     }
 
     /** A stick or trigger past half its travel: a press, as the rules count one. */
@@ -943,6 +989,11 @@ class GamepadRouter(
     internal companion object {
         /** Mirror of `punktfunk-core::input::ARRIVAL_FLAG_PLACED`: the person placed this pad. */
         const val ARRIVAL_FLAG_PLACED = 1 shl 10
+
+        /** The kind a controller of kind [own] declares: its own on Automatic, else the kind the
+         *  Controller type [setting] names. */
+        internal fun declaredKind(setting: Int, own: Int): Int =
+            if (setting == Gamepad.PREF_AUTO) own else setting
 
         /** The kinds whose virtual pad has a touchpad that takes contacts. */
         private val TOUCHPAD_PREFS =

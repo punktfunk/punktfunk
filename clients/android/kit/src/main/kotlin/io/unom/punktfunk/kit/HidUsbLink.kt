@@ -62,8 +62,8 @@ class HidUsbLink(
 
     private val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
 
-    /** One claimed interface: its endpoints, the IN state the reader thread owns, and the OUT
-     *  state under the claim's lock. */
+    /** One claimed interface: its endpoints, the IN state the reader thread owns, and the lane its
+     *  output reports leave by. */
     private class Claim(
         val iface: UsbInterface,
         val epIn: UsbEndpoint,
@@ -73,33 +73,22 @@ class HidUsbLink(
         // and dequeue copies it back (API 37).
         val inBuf: ByteBuffer = ByteBuffer.allocateDirect(64)
         var inReq: UsbRequest? = null
-        /** Set by the reader, closed and cleared under the claim's lock ([submitOut]). */
+        /** The request behind [out]. Set by the reader, closed by [closeOut]. */
         @Volatile var outReq: UsbRequest? = null
-        /** An OUT transfer is in flight. Under the claim's lock. */
-        var outBusy = false
         /** Read by the keep-alive thread to find the interfaces that carry a pad. */
         @Volatile var reports = 0L
 
-        /** Pending OUT reports. Any thread submits them ([submitOut]); only the reader waits for
-         *  completions ([UsbDeviceConnection.requestWait] returns ANY completed request; a second
-         *  waiter would steal the reader's). See [OutReportQueue] for what gets discarded when it
-         *  fills, and why that is not simply "the oldest". */
-        val outQueue = OutReportQueue<ByteArray>()
+        /** Pending OUT reports. Any thread submits them; only the reader waits for completions
+         *  ([UsbDeviceConnection.requestWait] returns ANY completed request; a second waiter would
+         *  steal the reader's). */
+        val out = OutLane()
 
-        /**
-         * Submit pending OUT reports until one is in flight or none is left. Called by [writeRaw]
-         * and by the reader on each OUT completion, so a report never waits for the reader's next
-         * wake. The claim's lock orders it with that completion and with the close in
-         * [finishReader]: a request is never queued twice, nor after it closed.
-         */
-        fun submitOut() {
-            synchronized(this) {
-                val req = outReq ?: return
-                while (!outBusy) {
-                    val data = outQueue.poll() ?: return
-                    outBusy = runCatching { req.queue(ByteBuffer.wrap(data)) }.getOrDefault(false)
-                }
-            }
+        /** From the reader on its way out and from [stop]: whichever comes first closes it. */
+        @Synchronized
+        fun closeOut() {
+            out.close()
+            runCatching { outReq?.cancel(); outReq?.close() }
+            outReq = null
         }
     }
 
@@ -132,7 +121,7 @@ class HidUsbLink(
      * returns *any* completed request on that connection, and the same is true of the usbfs reap
      * ioctl underneath it: two independent transfer engines sharing one descriptor steal each
      * other's completions. Only this link's reader reaps completions on its connection (see the
-     * note on [Claim.outQueue]), so anything else driving transfers on this device — the
+     * note on [Claim.out]), so anything else driving transfers on this device — the
      * isochronous audio renderer — must open its own.
      *
      * usbfs allows the same device to be opened many times, and claims are per (descriptor,
@@ -306,6 +295,7 @@ class HidUsbLink(
                 if (o.initialize(conn, ep)) {
                     o.clientData = c
                     c.outReq = o
+                    c.out.open { data -> runCatching { o.queue(ByteBuffer.wrap(data)) }.getOrDefault(false) }
                 } else {
                     Log.w(config.tag, "UsbRequest.initialize(OUT, iface ${c.iface.id}) failed — output reports block their caller")
                 }
@@ -368,8 +358,7 @@ class HidUsbLink(
                         break
                     }
                 } else if (done === claim.outReq) {
-                    synchronized(claim) { claim.outBusy = false }
-                    claim.submitOut()
+                    claim.out.completed()
                 }
             }
         } finally {
@@ -397,10 +386,7 @@ class HidUsbLink(
         for (c in claims) {
             runCatching { c.inReq?.cancel(); c.inReq?.close() }
             c.inReq = null
-            synchronized(c) {
-                runCatching { c.outReq?.cancel(); c.outReq?.close() }
-                c.outReq = null
-            }
+            c.closeOut()
         }
     }
 
@@ -409,13 +395,13 @@ class HidUsbLink(
      * interrupt-OUT, else a `SET_REPORT(Output)` control transfer), kind 1 = feature report
      * (`SET_REPORT(Feature)`). [data] is the full report, id byte first, hidapi framing.
      *
-     * [coalesce] tells the pending-OUT queue whether a newer report of the same kind may replace
-     * this one — [OutReportQueue.KEY_RUMBLE] for motor levels, the default [OutReportQueue.NO_COALESCE]
-     * for one-shots (lightbar, player LEDs, trigger effects) the sender will not repeat.
+     * [coalesce] names the report's kind: a newer report of that kind replaces this one while it
+     * still waits in the pending-OUT queue ([OutReportQueue.KEY_RUMBLE] and its neighbours). The
+     * default [OutReportQueue.NO_COALESCE] is for a one-shot, which nothing replaces.
      *
      * Returns whether the report reached the device or is queued for it. A caller that is writing
      * a **stop** needs this: a discarded stop has nothing behind it, so it must not be mistaken
-     * for one that landed.
+     * for one that landed. After [sealOutput] every output report is refused.
      */
     fun writeRaw(
         kind: Int,
@@ -426,18 +412,19 @@ class HidUsbLink(
         if (data.isEmpty()) return false
         val target = claimFor(iface) ?: return false
         return when (kind) {
-            0 -> {
-                if (target.outReq != null) {
-                    // Interrupt-OUT: queued, and sent at once unless a transfer is in flight.
-                    target.outQueue.offer(data, coalesce).also { target.submitOut() }
-                } else {
-                    // The reader has not set the request up yet, or could not.
-                    writeBlocking(target, data)
-                }
-            }
+            // Direct while the reader has not set the request up yet, or could not.
+            0 -> target.out.write(data, coalesce) { writeBlocking(target, data) }
             1 -> setReport(REPORT_TYPE_FEATURE, data, iface)
             else -> false
         }
+    }
+
+    /**
+     * Refuse every later output report of [writeRaw] and drop the pending ones, until the next
+     * [start]: the [writeBlocking] reports that follow are then the last the device gets.
+     */
+    fun sealOutput() {
+        for (c in claims) c.out.seal()
     }
 
     /** The claim for [iface]; [ANY_IFACE] is the one that last reported, else the first. */
@@ -573,8 +560,8 @@ class HidUsbLink(
      * Safe to call from the `onClosed` handler itself — that is how an unplug gets cleaned up,
      * and it arrives on the reader thread, which must not try to join itself. Both threads are
      * joined before the connection closes: a transfer in flight must not lose its descriptor.
-     * Each OUT request closes under its claim's lock before that, so a writer never queues on a
-     * closed connection, even when the reader's join timed out.
+     * Each [OutLane] closes before that, so a writer never queues on a closed connection, even
+     * when the reader's join timed out.
      */
     fun stop() {
         running = false
@@ -595,15 +582,9 @@ class HidUsbLink(
         // which is exactly as much as this needs to do about it.
         for (c in streaming(claims)) {
             for (f in config.releaseFeatures) setReport(REPORT_TYPE_FEATURE, f, c.iface.id)
-            c.outQueue.clear()
         }
         activeClaim = null
-        for (c in claims) {
-            synchronized(c) {
-                runCatching { c.outReq?.cancel(); c.outReq?.close() }
-                c.outReq = null
-            }
-        }
+        for (c in claims) c.closeOut()
         for (c in claims) runCatching { connection?.releaseInterface(c.iface) }
         claims = emptyList()
         runCatching { connection?.close() }

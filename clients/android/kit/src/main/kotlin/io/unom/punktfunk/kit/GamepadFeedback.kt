@@ -45,6 +45,7 @@ import java.nio.ByteBuffer
 class GamepadFeedback(
     private val handle: Long,
     private val router: GamepadRouter?,
+    private val mic: PadMic,
     private val bodyVibrator: Vibrator? = null,
     private val mirrorPad0: Boolean = false,
     private val rumble: Boolean = true,
@@ -96,6 +97,11 @@ class GamepadFeedback(
 
     private fun sinkFor(pad: Int): PadFeedbackSink? = sinks.firstOrNull { it.ownsPad(pad) }
 
+    /** [PadMic.light] changed: show it on every pad, or clear it for the host to drive again. */
+    fun showMicLight() {
+        for (pad in 0 until MAX_PADS) sinkFor(pad)?.micLed(pad, mic.light ?: 0)
+    }
+
     /** The link to a Razer Kishi's coils, or null. It plays the rumble of the Kishi it holds. */
     @Volatile
     var coils: KishiCoils? = null
@@ -108,6 +114,9 @@ class GamepadFeedback(
         const val TAG_HID_RAW: Byte = 0x05
         const val TAG_AUDIO_CTL: Byte = 0x06
         const val TAG_MIC_LED: Byte = 0x07
+
+        /** `punktfunk_core::input::MAX_PADS`. */
+        const val MAX_PADS = 16
 
         /** Sparse-log cadence for swallowed render failures — see [noteRenderFailure]. */
         const val LOG_EVERY = 128L
@@ -415,7 +424,8 @@ class GamepadFeedback(
             TAG_MIC_LED -> {
                 // No InputDevice route is wired for it: only a captured DualSense lights it.
                 val mode = buf.get().toInt() and 0xFF
-                sinkFor(pad)?.micLed(pad, mode)
+                // While the light answers for this device's microphone, the game's has no say.
+                if (mic.light == null) sinkFor(pad)?.micLed(pad, mode)
             }
             TAG_AUDIO_CTL -> {
                 val flags = buf.get().toInt() and 0xFF
