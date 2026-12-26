@@ -157,7 +157,7 @@ pub enum Key {
 
 /// A latency chart's lowest top, ms, so that a fast link does not draw noise at full height.
 const LATENCY_TOP_MS: f32 = 12.0;
-/// Air above the target, or above the highest bitrate where there is no target.
+/// Air above the kept minute's highest target or bitrate.
 const LINK_HEADROOM: f32 = 1.2;
 
 /// The overlay for `s` at `tier` as a structure, in the Advanced vocabulary when `advanced`.
@@ -488,12 +488,10 @@ impl View<'_> {
             ChartKind::Stack => (0..self.history.samples().len())
                 .map(|i| series.iter().filter_map(|l| l.points[i]).sum())
                 .fold(LATENCY_TOP_MS, f32::max),
-            ChartKind::Link if self.s.target_kbps > 0 => {
-                self.s.target_kbps as f32 / 1000.0 * LINK_HEADROOM
-            }
             ChartKind::Link => {
-                let rates = self.history.samples().map(|x| x.mbps);
-                rates.fold(0.0, f32::max) * LINK_HEADROOM
+                let samples = self.history.samples();
+                let highest = samples.map(|x| x.mbps.max(x.target_mbps.unwrap_or(0.0)));
+                highest.fold(0.0, f32::max) * LINK_HEADROOM
             }
             ChartKind::Load => 100.0,
         };
@@ -1051,7 +1049,6 @@ mod tests {
             (chart(&g, 1, 0).top - 34.2).abs() < 0.01,
             "the minute's highest sum"
         );
-        assert!((chart(&g, 2, 0).top - 60.0).abs() < 0.01);
         let lost = &chart(&g, 2, 0).series[2];
         assert_eq!(
             (lost.key, &lost.points[..]),
@@ -1060,11 +1057,32 @@ mod tests {
         // Standard's stages sum to 7.3 ms, under the lowest top.
         assert_eq!(chart(&grid_of(&calm, &h, Detailed, false), 1, 0).top, 12.0);
 
-        let mut open = calm.clone();
-        (open.target_kbps, open.refresh_hz) = (0, 0);
-        let g = grid_of(&open, &h, Detailed, false);
-        assert!((chart(&g, 2, 0).top - 96.4 * 1.2).abs() < 0.01);
+        let mut unknown = calm.clone();
+        unknown.refresh_hz = 0;
+        let g = grid(&unknown, Detailed, false);
         assert_eq!(chart(&g, 0, 0).top, 1.0, "a painter divides by it");
+    }
+
+    #[test]
+    fn the_link_chart_holds_the_minutes_highest_rate() {
+        let at = |target_kbps, bytes| StatsSnapshot {
+            target_kbps,
+            bytes,
+            ..snapshot()
+        };
+        let (low, high) = (at(20_000, 2_000_000), at(80_000, 2_000_000));
+        let (burst, open) = (at(20_000, 12_500_000), at(0, 2_000_000));
+        for (windows, highest) in [
+            (vec![&low], 20.0),
+            // The target dropped: its older points stay under the top.
+            (vec![&high, &low], 80.0),
+            (vec![&high, &burst, &low], 100.0),
+            (vec![&open], 16.0),
+        ] {
+            let g = grid_of(windows.last().unwrap(), &history(&windows), Detailed, true);
+            let top = chart(&g, 2, 0).top;
+            assert!((top - highest * 1.2).abs() < 0.01, "{highest}: {top}");
+        }
     }
 
     /// The drain cannot know that a platform shaves the OS floor, so the chart takes it off.
