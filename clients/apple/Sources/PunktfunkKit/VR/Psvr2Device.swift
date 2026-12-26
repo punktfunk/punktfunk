@@ -11,6 +11,8 @@ import Foundation
 import IOKit
 import IOKit.usb
 
+private let deviceLog = ClientLog(category: "vr")
+
 /// The PS VR2 headset on USB: notices it come and go, opens the report streams it is asked for
 /// (`UsbInterface`) and hands each report to one callback, unparsed. `pf-psvr2` parses the reports.
 ///
@@ -106,6 +108,8 @@ final class Psvr2Device {
     static let queuedReads = 4
     /// How long a control request may take, seconds.
     static let sendS: TimeInterval = 1
+    /// How long the headset may take to be listed again after a port reset, seconds. It takes about 0.1.
+    static let resetS: TimeInterval = 2
 
     private let queue = DispatchQueue(label: "io.unom.punktfunk.psvr2", qos: .userInteractive)
     private let queueKey = DispatchSpecificKey<Void>()
@@ -130,22 +134,59 @@ final class Psvr2Device {
     /// Claims the interfaces of `streams` and starts the motion stream. `streams` starts with
     /// `.motion` and names each stream once, else `open` throws before it claims anything. Throws
     /// `busy` while another process holds an interface: try again later. With `onLost`, a failure
-    /// of another stream than motion ends that stream alone, and `onLost` hears of it.
+    /// of another stream than motion ends that stream alone, and `onLost` hears of it. A headset
+    /// that does not answer gets its port reset once (`claimed`), which can take `resetS`.
     func open(_ streams: [Stream] = Stream.session, onReport: @escaping ReportHandler,
               onLost: ((Stream, Psvr2Error) -> Void)? = nil, onEnd: @escaping (Psvr2Error) -> Void) throws {
         try Stream.check(streams)
         try onQueue {
             if let session, !session.gate.ended { throw Psvr2Error.alreadyOpen }
-            let s = Session(queue: queue, streams: streams, onReport: onReport, onLost: onLost, onEnd: onEnd)
             do {
-                for stream in streams { try s.claim(stream, Self.library(for: stream)) }
-                try s.start(.motion)
+                session = try Self.claimed(reset: Self.resetPort) {
+                    let s = Session(queue: queue, streams: streams, onReport: onReport, onLost: onLost, onEnd: onEnd)
+                    do {
+                        for stream in streams { try s.claim(stream, Self.library(for: stream)) }
+                        try s.start(.motion)
+                    } catch {
+                        s.end(nil)
+                        throw error
+                    }
+                    return s
+                }
             } catch {
-                s.end(nil)
                 throw error as? Psvr2Error ?? .io("open psvr2 streams: \(Psvr2Error.cause(error))")
             }
-            session = s
         }
+    }
+
+    /// Runs `claim`. One that ends as not responding found a device that macOS still lists while
+    /// the headset no longer answers on that port: the port told macOS of no unplug. `reset` has
+    /// macOS find the headset again, and `claim` is tried until it works or `resetS` passed. Nobody
+    /// reads a headset that does not answer, so the reset takes it from no one.
+    static func claimed<T>(reset: () -> Bool, now: () -> UInt64 = Psvr2Device.now,
+                           pause: () -> Void = { usleep(50_000) }, _ claim: () throws -> T) throws -> T {
+        do { return try claim() } catch {
+            guard !(error is Psvr2Error), Psvr2Error.status(error) == kIOReturnNotResponding, reset() else {
+                throw error
+            }
+        }
+        let end = now() + UInt64(resetS * 1e9)
+        while true {
+            do { return try claim() } catch {
+                guard now() < end else { throw error }
+                pause()
+            }
+        }
+    }
+
+    /// Has macOS find the headset again. False without a listed headset, and when macOS refuses.
+    private static func resetPort() -> Bool {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching(interface: Stream.motion.interface))
+        guard service != 0 else { return false }
+        defer { IOObjectRelease(service) }
+        let asked = UsbInterface.resetPort(of: service)
+        deviceLog.warning("vr headset silent on usb: port reset \(asked ? "asked" : "refused")")
+        return asked
     }
 
     /// Ends the session. Safe from any thread and when nothing is open.
