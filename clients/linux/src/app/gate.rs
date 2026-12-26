@@ -5,6 +5,7 @@
 
 use crate::app::{AppModel, AppMsg};
 use crate::hosts::ConnectRequest;
+use crate::store::Store;
 use crate::trust;
 use adw::prelude::*;
 use gtk::glib;
@@ -12,14 +13,34 @@ use pf_client_core::connect::HostTarget;
 use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, WhoPlays, Woken};
 use pf_l10n::{client, common, desktop};
 use relm4::prelude::*;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+/// Offers to keep this device's Wi-Fi on one access point during a stream. Any answer is kept,
+/// Escape as a no, so neither this app nor the console asks again.
+pub fn wifi_lock_dialog(window: &adw::ApplicationWindow, store: Rc<Store>) {
+    let dialog = adw::AlertDialog::new(
+        Some(client::player_wifi_lock_offer_title()),
+        Some(client::player_wifi_lock_offer_body()),
+    );
+    dialog.add_responses(&[
+        ("decline", client::player_wifi_lock_offer_decline()),
+        ("lock", client::player_wifi_lock_offer_confirm()),
+    ]);
+    dialog.set_response_appearance("lock", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("lock"));
+    dialog.set_close_response("decline");
+    dialog.connect_response(None, move |_, response| {
+        store.update_settings(|s| s.answer_wifi_lock(response == "lock"));
+    });
+    dialog.present(Some(window));
+}
 
 /// The waiting dialog plus its Cancel handler. Both halves are needed to dismiss it: a bare
 /// `close()` emits the close response, so the dialog must be disconnected first or the code
 /// path that closes it fires the user's own Cancel.
-pub type WaitingSlot =
-    std::rc::Rc<std::cell::RefCell<Option<(adw::AlertDialog, glib::SignalHandlerId)>>>;
+pub type WaitingSlot = Rc<std::cell::RefCell<Option<(adw::AlertDialog, glib::SignalHandlerId)>>>;
 
 /// Wake-and-wait: the FALLBACK after a failed dial to a non-advertising saved host with a
 /// known MAC (`AppMsg::WakeConnect` dials first — mDNS absence ≠ unreachable). The wait is
@@ -500,6 +521,38 @@ fn request_access(
 mod tests {
     use super::*;
     use crate::app::connect::Flight;
+
+    /// Closing the Wi-Fi offer is a no, and the no is kept. `PUNKTFUNK_CONFIG_DIR` must name a
+    /// scratch folder.
+    #[test]
+    #[ignore = "needs a Wayland/X display"]
+    fn a_closed_wifi_offer_is_a_no() {
+        assert!(gtk::init().is_ok() && adw::init().is_ok(), "no display");
+        assert!(std::env::var_os("PUNKTFUNK_CONFIG_DIR").is_some());
+        let settle = || {
+            for _ in 0..25 {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let store = Store::open();
+        store.update_settings(|s| {
+            s.reset_to_defaults();
+            s.note_wifi_scan_stall()
+        });
+        assert!(store.settings().wifi_lock_asks());
+        let window = adw::ApplicationWindow::builder()
+            .content(&gtk::Button::with_label("a host"))
+            .build();
+        window.present();
+        settle();
+        wifi_lock_dialog(&window, store.clone());
+        settle();
+        window.visible_dialog().expect("the offer is up").close();
+        settle();
+        let kept = pf_client_core::trust::Settings::load();
+        assert!(!kept.wifi_lock && !kept.wifi_lock_asks());
+    }
 
     /// The wait on an invite follows the "Connecting…" one. It puts the focus on its Copy button,
     /// so Enter copies the code exactly as it is displayed and the button says so.

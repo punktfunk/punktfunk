@@ -564,6 +564,9 @@ impl AppModel {
         let Some((route, req, restored)) = exit else {
             return;
         };
+        if matches!(route, ExitRoute::Silent | ExitRoute::Banner(_)) {
+            self.offer_wifi_lock();
+        }
         match route {
             ExitRoute::Silent => {}
             ExitRoute::Banner(msg) => {
@@ -628,6 +631,19 @@ impl AppModel {
                     &req.host.name,
                     client::dial_no_answer(),
                 ))),
+        }
+    }
+
+    /// Offers to keep the Wi-Fi on one access point after a stream that a scan stalled, once
+    /// nothing streams. The session noted the stall in the settings file.
+    fn offer_wifi_lock(&self) {
+        if self.flights.any() {
+            return;
+        }
+        self.store.reload(Changed::Settings);
+        let asks = self.store.settings().wifi_lock_asks();
+        if asks && pf_client_core::wifi_lock::offered() {
+            gate::wifi_lock_dialog(&self.window, self.store.clone());
         }
     }
 
