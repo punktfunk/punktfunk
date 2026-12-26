@@ -5186,13 +5186,14 @@ fn a_client_that_stops_reading_its_control_stream_is_closed() {
     host.join().unwrap().unwrap();
 }
 
-/// The host's load reaches a client that announced the feature. Any other session holds no
-/// receiver, so it is sent no figure and starts no sampler.
+/// The host's load reaches a client that announced the feature, and core's client shows it. Any
+/// other session holds no receiver, so it is sent no figure and starts no sampler.
 #[test]
 fn host_load_goes_only_to_a_client_that_announced_it() {
     let _registry = crate::session_status::tests::registry_lock();
     let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     use crate::telemetry::host_load::receivers;
+    use punktfunk_core::client::{ConnectParams, NativeClient};
     use punktfunk_core::quic::v2::msg::{decode, StreamConfig, V2Message};
     use punktfunk_core::quic::{endpoint, v2::registry::FEATURE_HOST_LOAD, HostLoad};
 
@@ -5202,7 +5203,7 @@ fn host_load_goes_only_to_a_client_that_announced_it() {
     let (cert, key) = endpoint::generate_identity().unwrap();
     let fp_hex = hex::encode(endpoint::fingerprint_of_pem(&cert).unwrap());
     np.add_with_access("Couch", &fp_hex, None).unwrap();
-    let host = up(19823, spawn_access_host(19823, 2, np));
+    let host = up(19823, spawn_access_host(19823, 3, np));
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -5240,6 +5241,22 @@ fn host_load_goes_only_to_a_client_that_announced_it() {
             conn.close(0u32.into(), b"done");
         });
     }
+    let mode = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+    let client = NativeClient::connect(ConnectParams {
+        identity: Some((cert, key)),
+        ..ConnectParams::new("127.0.0.1", 19823, mode, HANG)
+    })
+    .expect("core's client connects");
+    assert!(
+        wait_for(|| client.hud_snapshot().host_load.cpu_pct.is_some()),
+        "core's client never showed the box's CPU"
+    );
+    drop(client);
     let _ = std::fs::remove_file(&store);
     host.join().unwrap().unwrap();
 }

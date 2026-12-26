@@ -1528,6 +1528,8 @@ impl NativeClient {
             self.hud
                 .note_skipped(0, behind.min(u64::from(u32::MAX)) as u32);
         }
+        self.hud
+            .set_host_load(*self.shared.host_load.lock().unwrap());
         let mut s = self.hud.drain(&self.hud_counters());
         let m = self.mode();
         (s.width, s.height, s.refresh_hz) = (m.width, m.height, m.refresh_hz);

@@ -84,26 +84,41 @@ impl EngineCounters {
         pdh("PdhCollectQueryData", unsafe {
             PdhCollectQueryData(*self.query)
         })?;
-        let (mut bytes, mut count) = (0, 0);
-        // SAFETY: the counter is the open query's; no buffer asks for the size it takes.
-        let size = unsafe {
-            PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, None)
-        };
-        if size != PDH_MORE_DATA {
-            pdh("PdhGetFormattedCounterArrayW", size)?;
+        let (mut rows, mut count, mut filled) = (Vec::new(), 0, PDH_MORE_DATA);
+        // A process that starts after the size was read makes the buffer too small. The size a
+        // too small buffer gets back is not reliable, so each try asks for it without one.
+        for _ in 0..3 {
+            let mut bytes = 0;
+            // SAFETY: the counter is the open query's; no buffer asks for the size it takes.
+            let size = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    self.counter,
+                    PDH_FMT_DOUBLE,
+                    &mut bytes,
+                    &mut count,
+                    None,
+                )
+            };
+            if size != PDH_MORE_DATA {
+                pdh("PdhGetFormattedCounterArrayW", size)?;
+            }
+            // The names follow the rows in the same buffer.
+            rows = vec![Row::default(); (bytes as usize).div_ceil(size_of::<Row>())];
+            // SAFETY: `rows` is aligned for a row and at least `bytes` long.
+            filled = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    self.counter,
+                    PDH_FMT_DOUBLE,
+                    &mut bytes,
+                    &mut count,
+                    Some(rows.as_mut_ptr()),
+                )
+            };
+            if filled != PDH_MORE_DATA {
+                break;
+            }
         }
-        // The names follow the rows in the same buffer.
-        let mut rows = vec![Row::default(); (bytes as usize).div_ceil(size_of::<Row>())];
-        // SAFETY: `rows` is aligned for a row and at least `bytes` long.
-        pdh("PdhGetFormattedCounterArrayW", unsafe {
-            PdhGetFormattedCounterArrayW(
-                self.counter,
-                PDH_FMT_DOUBLE,
-                &mut bytes,
-                &mut count,
-                Some(rows.as_mut_ptr()),
-            )
-        })?;
+        pdh("PdhGetFormattedCounterArrayW", filled)?;
         Ok(rows
             .iter()
             .take(count as usize)
