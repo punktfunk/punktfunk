@@ -31,6 +31,7 @@ const custom: OperatorGameEntry = {
 	platform: "Switch",
 	developer: "Eden team",
 	genres: ["Emulator"],
+	age_ratings: ["PEGI 7", "ESRB E"],
 };
 
 const steamGame: OperatorGameEntry =

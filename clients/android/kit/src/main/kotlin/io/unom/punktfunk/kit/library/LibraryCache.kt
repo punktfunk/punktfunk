@@ -133,6 +133,7 @@ class LibraryCache(private val directory: File) {
             g.developer?.let { put("developer", it) }
             g.releaseYear?.let { put("release_year", it) }
             if (g.genres.isNotEmpty()) put("genres", JSONArray(g.genres))
+            if (g.ageRatings.isNotEmpty()) put("age_ratings", AgeRating.toJson(g.ageRatings))
             g.stats?.let { put("stats", it.toJson()) }
             g.install?.let { put("install", it.toJson()) }
             g.overrides?.let { put("overrides", it.toJson()) }
@@ -157,6 +158,7 @@ class LibraryCache(private val directory: File) {
             genres = o.optJSONArray("genres")
                 ?.let { a -> List(a.length()) { a.optString(it) }.filter { it.isNotBlank() } }
                 ?: emptyList(),
+            ageRatings = AgeRating.from(o.optJSONArray("age_ratings")),
             stats = GameStats.from(o.optJSONObject("stats")),
             install = TitleInstall.from(o.optJSONObject("install")),
             overrides = GameOverrides.from(o.optJSONObject("overrides")),

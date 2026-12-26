@@ -156,6 +156,10 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
         Scope::Box,
     ),
     ("GET", "/api/v1/library", Scope::ProfileData),
+    // A profile's age limit and what passes it: set for the person, never by them.
+    ("GET", "/api/v1/library/age-limit", Scope::Box),
+    ("PUT", "/api/v1/library/age-limit", Scope::Box),
+    ("PUT", "/api/v1/library/allowed/{id}", Scope::Box),
     ("GET", "/api/v1/library/art/{id}/{kind}", Scope::ProfileData),
     // On a seat these write its account's own titles, which may carry a command: they keep a
     // refusal of their own on a person's own account (`library_own_account`), on every system.

@@ -154,7 +154,9 @@ owner's desktop.
 Each profile except the owner may keep a layer of its own over the box's library, in the library
 directory at `library-profiles/<profile id>/`. The layer holds `library-hidden.json`,
 `library-scanners.json`, `library-overrides.json`, `library-picks.json` and
-`session-settings.json`, each in the shape of the box's file.
+`session-settings.json`, each in the shape of the box's file, and `library-age-limit.json`, which
+the box has no copy of: the strictest age rating the profile sees, and the titles allowed past it.
+A file that doesn't read limits to the mildest rating.
 
 - Only the host-minted id (12 lowercase hex characters) names a folder.
 - Nothing in a layer runs: no custom entry, command, `prep` or hook.

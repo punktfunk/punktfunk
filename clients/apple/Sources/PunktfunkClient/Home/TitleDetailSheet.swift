@@ -223,6 +223,7 @@ struct TitleDetailSheet: View {
             ("publisher", L10n.libFactPublisher, game.publisher == game.developer ? nil : game.publisher),
             ("released", L10n.libFactReleased, game.releaseYear.map { String($0) }),
             ("genres", L10n.libFactGenres, game.genres?.joined(separator: ", ")),
+            ("ageRating", L10n.libAgeRating, game.ageRatings?.text),
             ("lastPlayed", L10n.libFactLastPlayed, PlayStatsText.lastPlayed(game.stats)),
             ("lastSession", L10n.libFactLastSession, PlayStatsText.lastSession(game.stats)),
             ("playTime", L10n.libFactPlayTime, PlayStatsText.playTime(game.stats)),
@@ -274,7 +275,7 @@ struct TitleDetailSheet: View {
     }
 
     /// Store · platform, the credits, the genres (tags when there are none), the player count,
-    /// then what the host sets for it: a line only when it has something.
+    /// the age ratings, then what the host sets for it: a line only when it has something.
     private var facts: [String] {
         let credits = [
             game.developer, game.publisher == game.developer ? nil : game.publisher,
@@ -287,6 +288,7 @@ struct TitleDetailSheet: View {
             credits.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " \u{b7} "),
             kinds.joined(separator: ", "),
             players ?? "",
+            game.ageRatings?.text ?? "",
             game.overrides?.hostLine ?? "",
         ].filter { !$0.isEmpty }
     }

@@ -44,7 +44,8 @@ const LIBRARY_METADATA: &str = "library-metadata";
 const LIBRARY_PROFILES: &str = "library-profiles";
 /// What a profile's folder holds. Nothing in them runs: `own-titles.json` names the titles its
 /// seat keeps, and how each starts stays on the seat.
-const PROFILE_FILES: [&str; 6] = [
+const PROFILE_FILES: [&str; 7] = [
+    "library-age-limit.json",
     "library-hidden.json",
     "library-overrides.json",
     "library-picks.json",

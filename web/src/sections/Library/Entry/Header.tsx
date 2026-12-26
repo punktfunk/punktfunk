@@ -16,7 +16,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { fmtAgo, fmtSpan } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
-import { hideLabel, OwnBadge } from "../GameCard";
+import { AgeBadge, AllowButton, hideLabel, OwnBadge } from "../GameCard";
 
 export interface EntryHeaderProps {
 	/** The catalog entry; null while creating. */
@@ -41,6 +41,9 @@ export interface EntryHeaderProps {
 	deleting: boolean;
 	onToggleHidden?: () => void;
 	hiding: boolean;
+	/** Allow the title past the profile's age limit, or stop. */
+	onToggleAllowed?: () => void;
+	allowing?: boolean;
 	error?: string | null;
 	/** The profile whose view this is, by name: the hide is its own, and the way back is to its
 	 * library. */
@@ -152,6 +155,8 @@ export const EntryHeader: FC<EntryHeaderProps> = ({
 	deleting,
 	onToggleHidden,
 	hiding,
+	onToggleAllowed,
+	allowing,
 	error,
 	who,
 	own,
@@ -172,6 +177,7 @@ export const EntryHeader: FC<EntryHeaderProps> = ({
 			: null,
 		entry?.release_year,
 		entry?.developer,
+		entry?.age_ratings?.join(", "),
 	]
 		.filter(Boolean)
 		.join(" · ");
@@ -221,8 +227,19 @@ export const EntryHeader: FC<EntryHeaderProps> = ({
 							) : (
 								<Badge variant="secondary">{m.library_hidden_badge()}</Badge>
 							))}
+						{entry && <AgeBadge game={entry} />}
 					</div>
 					<div className="flex w-full flex-wrap items-center gap-2 @lg:w-auto @lg:pb-1">
+						{entry && (
+							<AllowButton
+								game={entry}
+								who={who}
+								onToggle={onToggleAllowed}
+								busy={allowing}
+								labelled
+								variant="outline"
+							/>
+						)}
 						{onToggleHidden && (
 							<Button
 								variant="outline"

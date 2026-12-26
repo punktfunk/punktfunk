@@ -112,6 +112,8 @@ data class GameEntry(
     val developer: String? = null,
     val releaseYear: Int? = null,
     val genres: List<String> = emptyList(),
+    /** What age boards gave the title, for the shelf's age filter. */
+    val ageRatings: List<AgeRating> = emptyList(),
     /** Null until the host has launched the title once. */
     val stats: GameStats? = null,
     /** A title a plugin installs. Null is installed, as every other title is. */
@@ -934,6 +936,7 @@ object LibraryClient {
                     genres = o.optJSONArray("genres")?.let { g ->
                         (0 until g.length()).mapNotNull { g.optString(it).ifBlank { null } }
                     } ?: emptyList(),
+                    ageRatings = AgeRating.from(o.optJSONArray("age_ratings")),
                     stats = GameStats.from(o.optJSONObject("stats")),
                     install = TitleInstall.from(o.optJSONObject("install")),
                     overrides = GameOverrides.from(o.optJSONObject("overrides")),

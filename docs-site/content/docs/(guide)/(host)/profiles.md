@@ -271,6 +271,29 @@ cover picked from a file on that desktop shows only while it runs. A profile on
 [someone's own account](/docs/own-account) can't have these, because a game added from the console
 would run as that person.
 
+### Limit a profile by age rating
+
+In the profile's menu, open **Edit** and pick an **Age limit**, for example `PEGI 12`. The
+profile's library then holds only games rated up to it, on every device, and nothing else can be
+started as that profile.
+
+- A game rated by another board counts by its age: under `PEGI 12`, a game with only `ESRB E10+`
+  shows and one with only `ESRB T` doesn't.
+- A game with no rating is held back until you allow it. So is every game that exists only on the
+  profile's own desktop.
+- In that profile's library in the console, held-back games are dimmed and marked **Held back**.
+  **Allow for Kid** on one lets it through, and **No longer allow for Kid** takes that back. The
+  age filter's **Held back** lists them all.
+- An older app that names no profile plays as the host's default profile. With a limit on that
+  profile, it sees the limited library too.
+
+Only you can change the limit, in your console. The person playing can't change it from an app or
+from [their own console](/docs/own-account).
+
+The limit covers the library. It doesn't lock the profile's desktop: a game opened there, or from
+Steam's own window, starts as usual. And a device can still pick another profile, so
+[lock](#lock-a-profile) those you don't want opened. Moonlight always shows the owner's library.
+
 The Apple, Android, Linux and Windows apps show players the library of the profile they play as.
 Hiding a game keeps a shelf tidy; it isn't a lock. A player who picks another profile sees that
 profile's games, and a person on [their own account](/docs/own-account) can change their own copy.
@@ -365,9 +388,10 @@ file or remove it. Removing it unlocks every profile.
 
 ## Change or remove a profile
 
-In the profile's menu: **Rename**, **Choose picture** or **Remove picture** (PNG or JPEG under
-1 MB), and **Remove**. For a profile with a desktop of its own, **Rename** opens **Edit profile**,
-which also has **When the game exits**. **As the host does** follows **End a seat's stream when
+In the profile's menu: **Edit**, **Choose picture** or **Remove picture** (PNG or JPEG under
+1 MB), and **Remove**. **Edit** changes the name and the
+[age limit](#limit-a-profile-by-age-rating). For a profile with a desktop of its own, it also has
+**When the game exits**. **As the host does** follows **End a seat's stream when
 its game exits**; **End the stream** and **Keep streaming** set it for this profile alone. On
 [someone's own account](/docs/own-account), a game's exit always goes back to their desktop.
 

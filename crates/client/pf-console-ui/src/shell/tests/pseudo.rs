@@ -856,6 +856,13 @@ fn pushed(g: &mut Gate) {
             )),
         ),
         (
+            "age filter",
+            Screen::AgeFilter(Hosted::of(crate::screens::library::AgeFilter::new(
+                &[pf_client_core::library::AgeRating::MILDEST],
+                Default::default(),
+            ))),
+        ),
+        (
             "card menu: connect with",
             Screen::CardMenu(Hosted::of(CardMenu::connect_with(&host))),
         ),

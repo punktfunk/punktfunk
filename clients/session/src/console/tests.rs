@@ -530,6 +530,7 @@ fn open_shelf(library: &LibraryShared, req: &RequestKey) {
         developer: None,
         year: None,
         genres: Vec::new(),
+        age_ratings: Vec::new(),
         stats: None,
         running: false,
         endable: false,

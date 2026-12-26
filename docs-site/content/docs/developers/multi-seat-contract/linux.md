@@ -121,7 +121,7 @@ change, the daemon copies these from the owner's `~/.config/punktfunk` to `libra
 |---|---|
 | `library.json`, `library-hidden.json`, `library-metadata.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json` | The library files. |
 | `library-metadata/` | At most 4096 entries, folders included, and 8 GiB. |
-| `library-profiles/<profile id>/` | Each profile's layer: `library-hidden.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json`, `own-titles.json` and `session-settings.json`. `library/` holds every profile's folder. A seat's trust copy holds only the folder of the profile whose `os_account` names that seat in the box's `profiles.json`, and loses a folder that stops being its own. |
+| `library-profiles/<profile id>/` | Each profile's layer: `library-age-limit.json`, `library-hidden.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json`, `own-titles.json` and `session-settings.json`. `library/` holds every profile's folder. A seat's trust copy holds only the folder of the profile whose `os_account` names that seat in the box's `profiles.json`, and loses a folder that stops being its own. |
 | `plugin-run/plugin-grants.json` | Nothing else of `plugin-run` is read: the plugins' tokens live there. |
 | `plugin-state/<provider>/firmware/<platform>/<file>` | The firmware that plugins staged, at exactly that depth, up to 1 GiB a file. One provider's firmware copies at most 4096 entries and 8 GiB. Nothing else of `plugin-state` is read: the plugins' sign-ins live there. |
 

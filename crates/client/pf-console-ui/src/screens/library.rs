@@ -27,18 +27,21 @@ use crate::library::{
 use crate::model::{ConsoleCmd, HiddenAnswer, HostRow};
 use crate::screens::{ConnectIntent, Ctx, Focus, Outbox, ScreenState};
 use crate::view::Hosted;
+use pf_client_core::library::AgeRating;
 use pf_client_core::library_rows;
 use pf_client_core::menu_nav::{MenuDir, MenuPulse};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod age_filter;
 pub(crate) mod bar;
 pub(crate) mod card;
 mod customize;
 mod games;
 mod shelf;
 mod view;
+pub(crate) use age_filter::{AgeFilter, AgeLimit};
 pub(crate) use customize::Customize;
 use games::{line_of, Line, Stack, Zone};
 pub(crate) use view::{Under, ViewProps, PAGE, REVEAL_AIR};
@@ -96,6 +99,8 @@ pub(crate) struct Library {
     filter_label: Option<String>,
     /// A title search as typed ([`library_rows::finder`]).
     query: Option<String>,
+    /// The age filter, which a collection's or a search's shelf shares with the one it opened from.
+    pub(crate) age: AgeLimit,
     /// A collection's or a search's shelf: the pills and the field, no rows.
     drilled: bool,
     /// What a profile hides, in place of the host's list ([`LibraryScreen::hidden`]).
@@ -146,6 +151,8 @@ enum Arrival {
 struct Cut {
     generation: u64,
     sort: SortKey,
+    /// The limit that was picked, offered by these titles or not.
+    age: Option<AgeRating>,
     sections: Vec<(Section, bool)>,
     favorites: Vec<String>,
 }
@@ -163,6 +170,12 @@ pub(crate) struct Titles {
     host: String,
     edits: u64,
     order: u64,
+    /// The limits the age filter offers: none where no title has a rating.
+    limits: Vec<AgeRating>,
+    /// The limit that applies. `None` is any rating.
+    age: Option<AgeRating>,
+    /// The search and the age filter leave no title, in any section.
+    nothing: bool,
     /// The field, in display order.
     view: Vec<usize>,
     /// How many of the field's titles lead it ([`LibraryGame::leads`]).
@@ -231,6 +244,7 @@ impl Library {
             filter: None,
             filter_label: None,
             query: None,
+            age: AgeLimit::default(),
             drilled: false,
             hidden: None,
             embedded: false,
@@ -251,6 +265,7 @@ impl Library {
         let cut = Cut {
             generation: own.unwrap_or_else(|| ctx.library.generation()),
             sort: SortKey::parse(&ctx.settings.library_sort),
+            age: self.age.get(),
             sections: crate::library::sections(&ctx.settings.library_sections),
             favorites: crate::library::favorites(ctx.settings, &self.host.fp_hex),
         };
@@ -285,8 +300,15 @@ impl Library {
             Arc::make_mut(&mut snap.games).retain(|g| g.id != DESKTOP_ID);
         }
         let games = snap.games;
-        let sorted = crate::collate::filtered(&games[..], cut.sort, self.filter.as_ref());
+        // A picked limit that these titles don't offer counts as any rating: its pill can be gone.
+        let limits = AgeRating::limits(games.iter().flat_map(|g| g.age_ratings.iter().copied()));
+        let age = cut.age.filter(|a| limits.contains(a));
         let finds = self.query.as_deref().map(library_rows::finder);
+        let of_age = |g: &LibraryGame| age.is_none_or(|a| a.admits(&g.age_ratings) == Some(true));
+        let found = |g: &LibraryGame| finds.as_ref().is_none_or(|f| f(&g.title));
+        let kept: Vec<bool> = games.iter().map(|g| of_age(g) && found(g)).collect();
+        let mut sorted = crate::collate::filtered(&games[..], cut.sort, self.filter.as_ref());
+        sorted.retain(|&i| kept[i]);
         let shows = |s: Section| cut.sections.iter().any(|&(x, on)| x == s && on);
         // The desktop and the launchers stand only in their own rows: a row switched off hides them
         // and does not drop them into the grid. The grid under the hosts follows the Games tab.
@@ -296,25 +318,28 @@ impl Library {
         };
         let view: Vec<usize> = (sorted.iter().copied())
             .filter(|&i| !banded(&games[i]))
-            .filter(|&i| finds.as_ref().is_none_or(|f| f(&games[i].title)))
             .collect();
-        // Only an unfiltered shelf has the row, so `sorted` holds every title.
+        // No collection's shelf has the row, so `sorted` holds every title the age filter keeps.
         let tiles = self.sectioned() && shows(Section::Collections);
         let collections = match tiles {
             true => crate::collections::collections(&games, &sorted),
             false => Vec::new(),
         };
         let that = |has: fn(&LibraryGame) -> bool| -> Vec<usize> {
-            (0..games.len()).filter(|&i| has(&games[i])).collect()
+            (0..games.len())
+                .filter(|&i| kept[i] && has(&games[i]))
+                .collect()
         };
-        let all = |_| true;
         let rows = match self.sectioned() {
             true => vec![
                 (Section::Running, that(|g| g.resumable)),
-                (Section::Recent, library_rows::recent(&games[..], all)),
+                (
+                    Section::Recent,
+                    library_rows::recent(&games[..], |i| kept[i]),
+                ),
                 (
                     Section::Favorites,
-                    library_rows::favorites(&games[..], cut.sort, &cut.favorites, all),
+                    library_rows::favorites(&games[..], cut.sort, &cut.favorites, |i| kept[i]),
                 ),
                 (Section::Launchers, that(|g| g.launcher)),
             ],
@@ -331,6 +356,9 @@ impl Library {
             host: snap.host,
             edits: snap.edits,
             order: snap.order,
+            limits,
+            age,
+            nothing: sorted.is_empty(),
             view,
             collections,
             rows,
@@ -611,10 +639,11 @@ impl Library {
         }
     }
 
-    /// Whether a search found nothing in `titles`: the shelf says so instead of standing empty.
+    /// Whether a search or the age filter leaves nothing of `titles`: the shelf says so instead of
+    /// standing empty.
     fn finds_nothing(&self, titles: &Titles) -> bool {
         let ready = *self.phase(titles) == LibraryPhase::Ready;
-        self.query.is_some() && ready && titles.view.is_empty()
+        (self.query.is_some() || titles.age.is_some()) && ready && titles.nothing
     }
 
     /// What the title band says for the focus: the title and where it comes from, `Store ·

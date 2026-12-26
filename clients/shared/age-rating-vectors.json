@@ -1,0 +1,42 @@
+{
+  "$comment": "Age ratings and the one rule for \"rated up to\" (punktfunk-core age_rating.rs). A profile's age limit on the host and every client's library filter decide by it. `ratings` is every rating in order, each board's mildest first, with the age it stands for. `admits`: whether a game with `ratings` is within `limit`; null is a game with no rating, which a limit and a filter both leave out. `limits`: what a filter offers for a library whose games carry `present`. A name no client knows is dropped as the list is read. Read by: punktfunk-core age_rating.rs, Swift AgeRatingTests, Kotlin AgeRatingTest.",
+  "ratings": [
+    {"name": "PEGI 3", "age": 3},
+    {"name": "PEGI 7", "age": 7},
+    {"name": "PEGI 12", "age": 12},
+    {"name": "PEGI 16", "age": 16},
+    {"name": "PEGI 18", "age": 18},
+    {"name": "ESRB E", "age": 3},
+    {"name": "ESRB E10+", "age": 10},
+    {"name": "ESRB T", "age": 13},
+    {"name": "ESRB M", "age": 17},
+    {"name": "ESRB AO", "age": 18},
+    {"name": "USK 0", "age": 3},
+    {"name": "USK 6", "age": 6},
+    {"name": "USK 12", "age": 12},
+    {"name": "USK 16", "age": 16},
+    {"name": "USK 18", "age": 18}
+  ],
+  "admits": [
+    {"limit": "PEGI 12", "ratings": ["PEGI 12"], "admits": true},
+    {"limit": "PEGI 12", "ratings": ["PEGI 16"], "admits": false},
+    {"limit": "PEGI 12", "ratings": [], "admits": null},
+    {"limit": "PEGI 12", "ratings": ["CERO B"], "admits": null},
+    {"limit": "PEGI 12", "ratings": ["PEGI 12", "ESRB M"], "admits": true},
+    {"limit": "ESRB T", "ratings": ["PEGI 16", "ESRB T"], "admits": true},
+    {"limit": "ESRB T", "ratings": ["PEGI 12"], "admits": true},
+    {"limit": "ESRB T", "ratings": ["PEGI 16"], "admits": false},
+    {"limit": "PEGI 12", "ratings": ["ESRB T"], "admits": false},
+    {"limit": "PEGI 7", "ratings": ["ESRB E", "USK 6"], "admits": true},
+    {"limit": "PEGI 7", "ratings": ["ESRB E", "USK 12"], "admits": false},
+    {"limit": "USK 0", "ratings": ["PEGI 3"], "admits": true},
+    {"limit": "PEGI 3", "ratings": ["USK 0"], "admits": true},
+    {"limit": "ESRB E10+", "ratings": ["PEGI 7"], "admits": true},
+    {"limit": "PEGI 18", "ratings": ["ESRB AO"], "admits": true}
+  ],
+  "limits": [
+    {"present": [], "limits": []},
+    {"present": ["PEGI 18"], "limits": ["PEGI 3", "PEGI 7", "PEGI 12", "PEGI 16"]},
+    {"present": ["USK 6", "ESRB T"], "limits": ["ESRB E", "ESRB E10+", "ESRB T", "ESRB M", "USK 0", "USK 6", "USK 12", "USK 16"]}
+  ]
+}

@@ -87,6 +87,8 @@ public struct GameEntry: Codable, Hashable, Identifiable, Sendable {
     public var tags: [String]?
     /// Maximum simultaneous local players.
     public var players: Int?
+    /// What the rating boards gave it; `nil` when the host has no rating.
+    public var ageRatings: AgeRatings?
     /// Host play stats; `nil` until the host has launched the title once.
     public var stats: GameStats?
     /// A title a plugin installs; `nil` is installed, as every other title is.
@@ -98,6 +100,7 @@ public struct GameEntry: Codable, Hashable, Identifiable, Sendable {
         case id, store, title, art, role, icon, platform
         case developer, publisher, genres, description, tags, players, stats, install, overrides
         case releaseYear = "release_year"
+        case ageRatings = "age_ratings"
     }
 
     /// Whether this entry opens a launcher rather than a game.

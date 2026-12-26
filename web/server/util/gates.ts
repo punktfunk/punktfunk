@@ -165,6 +165,8 @@ export const GATES: readonly Route[] = [
 	open("POST", "invites/path", BOX_ASKS),
 	open("POST", "invites/{id}/knocks/{knock}/approve", INVITED),
 	open("POST", "invites/{id}/knocks/{knock}/deny", NARROWS),
+	open("PUT", "library/age-limit", SETTING),
+	open("PUT", "library/allowed/{id}", SETTING),
 	ownLane(gated("POST", "library/custom", customPost)),
 	ownLane(gated("PUT", "library/custom/{id}", customPut)),
 	open("DELETE", "library/custom/{id}", NARROWS),

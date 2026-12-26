@@ -602,6 +602,8 @@ screens! {
     CardMenu(Hosted<card_menu::CardMenu>),
     /// The Games tab's sections: order and switches.
     Customize(Hosted<library::Customize>),
+    /// The age filter's choices. Raised by the shelf's age filter pill.
+    AgeFilter(Hosted<library::AgeFilter>),
     /// The Background row's cards. Raised by the Interface section.
     Palette(Hosted<palette::PaletteScreen>),
     /// Every cue by its name, for a developer. Raised by Secondary on About's version row.

@@ -2441,6 +2441,7 @@ fn stand_in_games() -> Vec<crate::library::LibraryGame> {
         developer: None,
         year: None,
         genres: Vec::new(),
+        age_ratings: Vec::new(),
         stats: None,
         running: i == 1,
         endable: false,
