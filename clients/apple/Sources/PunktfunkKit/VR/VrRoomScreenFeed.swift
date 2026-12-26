@@ -11,8 +11,6 @@ private let feedLog = ClientLog(category: "vr")
 /// The room screen's decoder and state over all links of one VR stream. Until a layout names screen 1 it
 /// makes nothing. Its calls come on the session's control queue, pictures on a decoder's callback thread.
 final class VrRoomScreenFeed: @unchecked Sendable {
-    /// The session's screen that carries the desk's picture.
-    static let screen: UInt8 = 1
     /// Between two looks at the host's layout: for so long a VR game's first pictures may stay behind the
     /// screen.
     static let lookS = 0.1

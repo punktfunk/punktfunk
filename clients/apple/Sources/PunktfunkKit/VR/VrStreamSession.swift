@@ -846,19 +846,4 @@ final class VrLeadLog: @unchecked Sendable {
         return (back * render.orientation, render.position - v * t)
     }
 }
-
-/// This Mac's `CLOCK_UPTIME_RAW`, which the tracker and the presenter count in, against the host's
-/// session clock, which pose sample times and render poses count in: this Mac's `CLOCK_REALTIME`
-/// plus the connection's clock offset. Wrapping: a host's value never traps.
-enum VrClock {
-    static func hostNs(uptimeNs: Int64, offsetNs: Int64, realNow: Int64 = realtimeNowNs(),
-                       upNow: Int64 = Int64(Psvr2Device.now())) -> Int64 {
-        uptimeNs &- upNow &+ realNow &+ offsetNs
-    }
-
-    static func uptimeNs(hostNs: UInt64, offsetNs: Int64, realNow: Int64 = realtimeNowNs(),
-                         upNow: Int64 = Int64(Psvr2Device.now())) -> Int64 {
-        Int64(bitPattern: hostNs) &- offsetNs &- realNow &+ upNow
-    }
-}
 #endif

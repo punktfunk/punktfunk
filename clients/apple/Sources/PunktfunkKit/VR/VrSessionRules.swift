@@ -1,5 +1,5 @@
 // The rules of a VR stream that need no headset: the tracking generations, the shape each frame is
-// drawn with and the pose lead.
+// drawn with, the pose lead and the clock conversions.
 
 #if os(macOS) || os(visionOS)
 import Foundation
@@ -109,6 +109,24 @@ struct VrLead {
         let aim = min(Int64(Double(delayNs) * Self.share), Self.maxNs)
         ns += min(max(aim - ns, -Self.stepNs), Self.stepNs)
         return true
+    }
+}
+
+/// This device's `CLOCK_UPTIME_RAW`, which the tracker and the presenter count in, against the host's
+/// session clock, which pose sample times and render poses count in: this device's `CLOCK_REALTIME`
+/// plus the connection's clock offset. Wrapping: a host's value never traps.
+enum VrClock {
+    /// `CLOCK_UPTIME_RAW`, ns: the clock ARKit and the display link stamp on.
+    static func uptimeNowNs() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) }
+
+    static func hostNs(uptimeNs: Int64, offsetNs: Int64, realNow: Int64 = realtimeNowNs(),
+                       upNow: Int64 = uptimeNowNs()) -> Int64 {
+        uptimeNs &- upNow &+ realNow &+ offsetNs
+    }
+
+    static func uptimeNs(hostNs: UInt64, offsetNs: Int64, realNow: Int64 = realtimeNowNs(),
+                         upNow: Int64 = uptimeNowNs()) -> Int64 {
+        Int64(bitPattern: hostNs) &- offsetNs &- realNow &+ upNow
     }
 }
 #endif

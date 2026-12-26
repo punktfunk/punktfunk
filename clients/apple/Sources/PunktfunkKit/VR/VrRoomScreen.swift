@@ -13,6 +13,8 @@ import simd
 
 /// The room screen's numbers. Each is a choice, to be judged with the headset on.
 enum VrRoomScreen {
+    /// The session's screen that carries the desk's picture.
+    static let screen: UInt8 = 1
     /// About 1,460 panel pixels: 2,560 columns give each 1.75 texels, enough for text.
     static let widthDeg: Float = 60
     /// Beyond the card of text, 2 m away, so that the card over it also stands in front of it.
