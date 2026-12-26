@@ -1327,7 +1327,10 @@ fn parse_listed_units(stdout: &str) -> Vec<(String, String)> {
 /// its units is `Err`, and so is an idle drop-in that cannot be installed (caller degrades to
 /// attach) — never mask-only; a mask while the DM is up is the relogin storm. `report` hears
 /// "closing Steam" only when a live unit is about to go.
-pub(super) fn stop_autologin_sessions(report: Option<&crate::StartReport>) -> Result<()> {
+pub(super) fn stop_autologin_sessions(
+    report: Option<&crate::StartReport>,
+    steam_wait: Duration,
+) -> Result<()> {
     // Asked twice: the user manager is busiest right after a relogin.
     let listed = listed_autologin_units()
         .or_else(listed_autologin_units)
@@ -1362,9 +1365,9 @@ pub(super) fn stop_autologin_sessions(report: Option<&crate::StartReport>) -> Re
     let logins_before = max_logind_session_id();
     for unit in live {
         if plan.dm_relogins {
-            idle_unit(&unit);
+            idle_unit(&unit, steam_wait);
         } else {
-            kill_unit(&unit, STEAM_SHUTDOWN_WAIT);
+            kill_unit(&unit, steam_wait);
         }
         tracing::info!(
             %unit,
@@ -3310,7 +3313,9 @@ mod tests {
                 ("kill_unit", || {
                     crate::gamescope::kill_unit(UNIT, STEAM_STOP_WAIT)
                 }),
-                ("idle_unit", || crate::gamescope::idle_unit(UNIT)),
+                ("idle_unit", || {
+                    crate::gamescope::idle_unit(UNIT, STEAM_SHUTDOWN_WAIT)
+                }),
                 ("host_session_verb", || {
                     crate::gamescope::host_session_verb("restart", UNIT)
                 }),

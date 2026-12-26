@@ -477,7 +477,7 @@ impl GamescopeDisplay {
         let mut desktop_steam = None;
         if steam {
             // No attach degrade here: a box without takeover privilege fails with the actionable error.
-            stop_autologin_sessions(None)
+            stop_autologin_sessions(None, STEAM_SHUTDOWN_WAIT)
                 .context("dedicated Steam launch needs the box's gaming session freed")?;
             idle_steamos_steam(None)
                 .context("dedicated Steam launch needs SteamOS's Game Mode Steam freed")?;
@@ -493,7 +493,7 @@ impl GamescopeDisplay {
         } else if free_box_session_for_exclusive(steam, exclusive) {
             // Best-effort: on Game Mode the autologin session is DRM master, so Exclusive needs it
             // gone. A refusal costs the dark screen, not the game.
-            if let Err(why) = stop_autologin_sessions(None) {
+            if let Err(why) = stop_autologin_sessions(None, STEAM_SHUTDOWN_WAIT) {
                 tracing::warn!(
                     %why,
                     "exclusive topology: could not free the box's gaming session, so its own \
@@ -739,7 +739,12 @@ fn create_managed_session(
     let _ahead = ahead::Start::begin(untaken_only)?;
     // Autologin holds Steam and renders the TV's native mode. No privilege to stop the DM →
     // degrade to attach rather than destabilize the seat.
-    if let Err(e) = stop_autologin_sessions(report) {
+    let steam_wait = if untaken_only {
+        ahead::STEAM_WAIT
+    } else {
+        STEAM_SHUTDOWN_WAIT
+    };
+    if let Err(e) = stop_autologin_sessions(report, steam_wait) {
         // The host's own start has no stream to mirror the box's session for.
         if untaken_only {
             return Err(e);
@@ -1379,7 +1384,7 @@ fn kill_unit(unit: &str, steam_wait: Duration) {
 /// `try-restart`, so a unit the box stopped meanwhile stays stopped. A host that dies in
 /// between leaves the script paused: the units are owed before this runs, and the hand-back
 /// restarts a paused one ([`takeover::runs_idle_placeholder`]).
-fn idle_unit(unit: &str) {
+fn idle_unit(unit: &str, steam_wait: Duration) {
     if !pause_session_script(unit) {
         tracing::warn!(
             unit,
@@ -1387,7 +1392,7 @@ fn idle_unit(unit: &str) {
              before the restart"
         );
     }
-    quit_steam_in(unit, STEAM_SHUTDOWN_WAIT);
+    quit_steam_in(unit, steam_wait);
     host_session_verb("try-restart", unit);
 }
 
@@ -2318,7 +2323,7 @@ mod tests {
         let (fake, path) = fake_systemctl(name);
         crate::fake::in_child(module_path!(), name, &[("PATH", &path)], || {
             const UNIT: &str = "gamescope-session-plus@ogui-steam.service";
-            idle_unit(UNIT);
+            idle_unit(UNIT, STEAM_SHUTDOWN_WAIT);
             assert_eq!(
                 crate::fake::home_lines("systemctl-calls"),
                 [

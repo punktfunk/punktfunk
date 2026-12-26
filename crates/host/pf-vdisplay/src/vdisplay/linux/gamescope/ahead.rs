@@ -2,8 +2,8 @@
 //!
 //! A connect that finds the box in its own Game Mode asks that Steam to quit and starts another
 //! in the host's session: about ten seconds. A box with no display shows its Game Mode to nobody,
-//! so the host takes it once, soon after its own start, and a connect finds the host's session
-//! running.
+//! so the host takes it once, when that Steam has run for ten minutes, and a connect finds the
+//! host's session running.
 //!
 //! The session starts as the last stream left it ([`LastSession`]): an HDR device would launch
 //! an SDR one again. It is then held until a display is connected, when the restore worker
@@ -17,15 +17,19 @@ use super::*;
 /// Between two looks at the box.
 const LOOK: Duration = Duration::from_secs(5);
 
-/// How long the same Steam must run in the box's Game Mode under this host's eyes. The box
-/// counts a Steam that exits under 60 s as a failed start. Steam checks for an update 120 s
-/// after its start, and a quit asked during that check takes about 10 s longer. A device that
-/// reconnects right after a host restart takes the box first.
-const SETTLED: Duration = Duration::from_secs(90);
+/// How long the same Steam must run in the box's Game Mode under this host's eyes. A Steam
+/// that started minutes ago still checks for updates and builds shader caches, and a quit
+/// asked then takes 12 s or more, against 3 s from an idle Steam. Ten minutes is past both.
+const SETTLED: Duration = Duration::from_secs(600);
 
-/// The watch ends here. A box that is not in Game Mode ten minutes after host start is on its
-/// desktop, and a connect takes its Game Mode as before.
-const GIVE_UP: Duration = Duration::from_secs(600);
+/// How long the box's Steam gets to quit for the host's own start, three times a stream's
+/// wait. Nobody waits on that start, and a Steam killed while it quits verifies every file at
+/// its next start, which takes minutes.
+pub(super) const STEAM_WAIT: Duration = Duration::from_secs(60);
+
+/// The watch ends here. A box with no Steam in Game Mode twenty minutes after host start is on
+/// its desktop, and a connect takes its Game Mode as before.
+const GIVE_UP: Duration = Duration::from_secs(1800);
 
 /// How long a display seen once keeps the box's Game Mode its own: a TV that stays off for a
 /// month is not what the box is played at.
@@ -292,20 +296,20 @@ mod tests {
         let at = |secs: u64| t0 + Duration::from_secs(secs);
         let (steam, other) = (Some((100, 7)), Some((200, 9)));
         let mut w = Watch::default();
-        let settled = SETTLED.as_secs();
+        let s = SETTLED.as_secs();
         assert_eq!(w.look(false, None, at(0)), Look::Wait);
         assert_eq!(w.look(false, steam, at(5)), Look::Wait);
-        assert_eq!(w.look(false, steam, at(4 + settled)), Look::Wait);
-        assert_eq!(w.look(false, steam, at(5 + settled)), Look::Take);
+        assert_eq!(w.look(false, steam, at(4 + s)), Look::Wait);
+        assert_eq!(w.look(false, steam, at(5 + s)), Look::Take);
         // A game started, or the host took the box: the look sees no idle Steam.
-        assert_eq!(w.look(false, None, at(200)), Look::Wait);
-        assert_eq!(w.look(false, steam, at(205)), Look::Wait);
-        assert_eq!(w.look(false, steam, at(204 + settled)), Look::Wait);
+        assert_eq!(w.look(false, None, at(10 + s)), Look::Wait);
+        assert_eq!(w.look(false, steam, at(15 + s)), Look::Wait);
+        assert_eq!(w.look(false, steam, at(14 + 2 * s)), Look::Wait);
         // Steam started again: same pid or not, its start time differs.
-        assert_eq!(w.look(false, other, at(400)), Look::Wait);
-        assert_eq!(w.look(false, other, at(399 + settled)), Look::Wait);
-        assert_eq!(w.look(false, other, at(400 + settled)), Look::Take);
-        assert_eq!(w.look(true, other, at(600)), Look::Never);
+        assert_eq!(w.look(false, other, at(20 + 2 * s)), Look::Wait);
+        assert_eq!(w.look(false, other, at(19 + 3 * s)), Look::Wait);
+        assert_eq!(w.look(false, other, at(20 + 3 * s)), Look::Take);
+        assert_eq!(w.look(true, other, at(25 + 3 * s)), Look::Never);
     }
 
     /// A kept session that does not parse, or names no mode, reads as a box no stream has used.
