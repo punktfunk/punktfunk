@@ -126,6 +126,13 @@ int main(void) {
         fprintf(stderr, "FAIL: punktfunk_connection_request_mode_on_monitor on a null connection\n");
         return 1;
     }
+    /* And for the statistics panel and the battery it shows. */
+    if (punktfunk_connection_hud_battery(NULL, -1, false) != PUNKTFUNK_STATUS_NULL_POINTER
+        || punktfunk_connection_hud_panel(NULL, 2, false, NULL, NULL, 0, NULL)
+            != PUNKTFUNK_STATUS_NULL_POINTER) {
+        fprintf(stderr, "FAIL: a statistics panel call on a null connection\n");
+        return 1;
+    }
     if (punktfunk_connection_request_screens_view(NULL, NULL, NULL, 0)
         != PUNKTFUNK_STATUS_NULL_POINTER) {
         fprintf(stderr, "FAIL: punktfunk_connection_request_screens_view on a null connection\n");
