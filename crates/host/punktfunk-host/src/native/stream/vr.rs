@@ -1005,12 +1005,13 @@ mod imp {
         /// of the host's has time for its first frame, this call's or an earlier one's, the end of
         /// that time ([`Owned::by`]), with whether this call launched; `None` when the run is past
         /// it, or SteamVR is the owner's. A launch after a stalled setup ([`Run::stalled`]) is that
-        /// start's second. Safe mode's block on the driver is lifted just before a launch.
-        /// `stopping`, and whether the host is exiting, are read each second of the wait for a
-        /// stop, before the display, and last after the scan that follows it, just before the
-        /// launch. A run the host started whose SteamVR has ended while its reaper lingers is
-        /// cleared first ([`Self::clear_left`]), which reads neither, then started again. A start
-        /// that fails to reach Steam is [`VrRefusal::SteamNotRunning`].
+        /// start's second. Safe mode's block on the driver is lifted once nothing of SteamVR is
+        /// seen to run, before the display. `stopping`, and whether the host is exiting, are read
+        /// each second of the wait for a stop, before the lift, and last after the scan that
+        /// follows the display, just before the launch. A run the host started whose SteamVR has
+        /// ended while its reaper lingers is cleared first ([`Self::clear_left`]), which reads
+        /// neither, then started again. A start that fails to reach Steam is
+        /// [`VrRefusal::SteamNotRunning`].
         fn ensure_running(
             &self,
             size: punktfunk_core::Mode,
@@ -1062,6 +1063,15 @@ mod imp {
             }
             // Nothing runs: a run the host started has ended. Its display stays for the next.
             let kept = ended.and_then(|o| o.kept);
+            // Nothing of SteamVR runs, so nobody else writes its settings.
+            match self.steamvr.unblock_driver() {
+                Ok(true) => tracing::info!("steamvr's safe-mode block on the driver lifted"),
+                Ok(false) => {}
+                Err(e) => tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "steamvr's safe-mode block on the driver not lifted"
+                ),
+            }
             let compositor = desktop_compositor();
             let kept = kept.or_else(|| compositor.and_then(|c| keep_display(c, size)));
             // Read again after the display, which takes seconds: a SteamVR the owner started
@@ -1088,15 +1098,6 @@ mod imp {
                 compositor = compositor.map(Compositor::label),
                 "starting steamvr through steam"
             );
-            // Nothing of SteamVR runs, so nobody else writes its settings.
-            match self.steamvr.unblock_driver() {
-                Ok(true) => tracing::info!("steamvr's safe-mode block on the driver lifted"),
-                Ok(false) => {}
-                Err(e) => tracing::warn!(
-                    error = %format!("{e:#}"),
-                    "steamvr's safe-mode block on the driver not lifted"
-                ),
-            }
             let at = Instant::now();
             if let Err(e) = self.steamvr.launch(compositor) {
                 tracing::warn!(error = %format!("{e:#}"), "steamvr did not start");
