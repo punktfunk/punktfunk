@@ -1,165 +1,166 @@
 ---
 title: Omarchy
-description: Install the Punktfunk host on Omarchy 4.x — the Arch repo, then one setup command for the firewall, autostart, the app menu and the bar widget.
+description: Install the Punktfunk host on Omarchy 4, and add it to the app menu, the bar and your theme with one command.
 ---
 
-Install the host on **Omarchy 4.x** and wire it into the desktop with one command. Omarchy is Arch
-underneath, so the repo and packages are the [Arch](/docs/arch) ones; only the install line and
-the desktop wiring differ.
+Install the host on **Omarchy 4**. One command also adds it to the app menu and the bar, opens the
+firewall, and starts it when you log in.
 
-**One command instead?** The [guided installer](/docs/install#guided-install)
-runs every step below, `punktfunk-omarchy setup` included:
+**One command instead?** The [guided installer](/docs/install#guided-install) does the steps below for
+you:
 
 <Installer />
 
 ## 1. GPU driver
 
-Same as [Arch](/docs/arch): `sudo pacman -S --needed nvidia-utils` on NVIDIA. On AMD and Intel,
-the Mesa drivers you already have are enough.
+- **NVIDIA:** `sudo pacman -S --needed nvidia-utils`
+- **AMD, Intel:** nothing to do. Omarchy installs the drivers itself.
 
-## 2. Install and wire it in
+## 2. Install the host
 
 <Install platform="omarchy" />
 
 <Callout type="warn">
-Run `pacman -Sy`, then `pacman -S`, as shown. Omarchy aborts any `pacman -Syu <package>`
-(*"Woah partner…"*) and installs nothing, because system upgrades go through `omarchy update`.
+Run these lines as they are. Omarchy stops a `pacman -Syu` that names a package (*"Woah partner…"*) and
+installs nothing, because the system updates only through `omarchy update`.
 </Callout>
 
-The last line, `punktfunk-omarchy setup`, does the rest. You can safely run it again:
+**Restart the computer** afterward. Controllers work only after a restart.
 
-| Step | What it does |
+The last line, `punktfunk-omarchy setup`, sets everything up. You can run it again at any time:
+
+| What it sets up | Leave it out with |
 | --- | --- |
-| **Groups** | Adds you to `input` (virtual gamepads) and `punktfunk` (the virtual Steam Deck pad). Restart the computer before streaming. |
-| **Autostart** | Enables `punktfunk-host` and `punktfunk-web` as user services that start at login. |
-| **Firewall** | Opens the host's ufw profiles to your local networks (`192.168.0.0/16`, `10.0.0.0/8`, `172.16.0.0/12`), Tailscale's `tailscale0` and NetBird's `wt0`. If you moved the management port off 47990, it opens that port too. |
-| **Browser trust** | Trusts the console's certificate in Chromium, so it opens without a warning. |
-| **App menu** | Adds **Punktfunk Web Console** to Apps (`Super`+`Space`), which opens the console already signed in, and a **Punktfunk Host** submenu. |
-| **Bar widget** | Adds a Punktfunk widget to the bar, in place of the status icon. |
-| **Toasts** | Pairing requests (with **Approve** / **Deny**) and stream start/stop as Omarchy notifications. |
-| **Idle** | Keeps the screen awake while a stream runs, then restores your setting. |
-| **Theme** | The web console and the Linux client follow `omarchy-theme-set`. |
-| **Client menu** | With `punktfunk-client` installed: your saved hosts in the Omarchy menu. |
+| **Controllers:** adds you to the `input` and `punktfunk` groups, which virtual controllers need. | `--groups=0` |
+| **Start:** the host and the web console start when you log in. | |
+| **Firewall:** devices in your home network, on Tailscale and on NetBird can reach the host. | |
+| **Web console:** Chromium opens it without a certificate warning. | `--cert=0` |
+| **App menu:** **Punktfunk Web Console** opens the console, already signed in. **Punktfunk Host** has the common actions. | |
+| **Bar:** a Punktfunk widget, instead of the status icon. | |
+| **Notifications:** when a stream starts or stops, and when a device asks to pair, with **Approve** and **Deny**. | `--toasts=0` |
+| **Screen:** it stays awake while a device streams. | `--idle-guard=0` |
+| **Theme:** the web console and the Punktfunk app use your Omarchy theme. | `--theme=0` |
+| **Hosts menu:** the hosts you play on appear in the Omarchy menu, if the app is installed. | `--menu=0` |
 
-To skip a part, pass `--groups=0`, `--cert=0`, `--toasts=0`, `--idle-guard=0`, `--theme=0` or
-`--menu=0`. The guided installer asks about toasts, idle and theme on its own settings screen.
-`punktfunk-omarchy status` shows what is on.
+`punktfunk-omarchy status` shows what is set up and what is missing.
 
 ## 3. Pair
 
-Open **Punktfunk Web Console** from Apps and [pair your first device](/docs/web-console#arm-pairing).
-From a terminal instead:
+Press `Super`+`Space`, open **Punktfunk Web Console** and [pair your first device](/docs/pairing).
 
-```sh
-punktfunk-host ctl pair arm       # opens a pairing window and prints the PIN
-punktfunk-host ctl pending        # lists waiting devices: ID, name and the end of the fingerprint
-punktfunk-host ctl approve <ID>   # the ID from that list
-```
+In the same menu, **Punktfunk Host** has **Pair a device**, which shows a PIN, and **Devices waiting**. To
+do it in a terminal, use [`punktfunk-host ctl`](/docs/host-cli#ctl).
 
-The **Punktfunk Host** submenu has **Pair a device** and **Devices waiting**, which run the first
-two. Every command: [`ctl`](/docs/host-cli#ctl).
+## Choose what streams
 
-## Dedicated display or This screen
+- **Dedicated display** (the default): each device gets a virtual display of its own, at that device's
+  resolution and refresh rate.
+- **This screen**: devices see your main monitor as it is.
 
-| Mode | What streams |
-| --- | --- |
-| **Dedicated display** *(default)* | A virtual display at the client's size and refresh. |
-| **This screen** | This box's primary monitor, untouched. |
+Choose one under **Punktfunk Host** in the app menu, or on the **Display** tab of the bar widget. The host
+restarts when you switch, which ends a running stream. **This screen** is the same as
+[**Stream this monitor**](/docs/stream-a-monitor) in the web console.
 
-Pick one from **Punktfunk Host** in Apps, from the bar widget's **Display** tab, or with
-`punktfunk-omarchy mode dedicated` or `mode mirror` (`mode --status` shows the current one).
-Switching restarts a running host, which ends its stream. **This screen** does the same as
-**Stream this monitor** on the console's **Displays** page ([Stream a real monitor](/docs/stream-a-monitor)).
+In a terminal, the commands are `punktfunk-omarchy mode dedicated` and `punktfunk-omarchy mode mirror`.
 
 ## The bar widget
 
-Click the Punktfunk mark for a panel with five tabs: **Overview**, **Pair**, **Devices**,
-**Display** and **Stats**. When a device is waiting to pair, the panel opens on **Pair**.
-Right-click the mark to stop a running stream, or to open the web console when nothing is
-streaming.
+Click the Punktfunk logo in the bar. A panel opens with the tabs **Overview**, **Pair**, **Devices**,
+**Display** and **Stats**. When a device waits for your approval, it opens on **Pair**.
 
-Keys: `1`–`5` or `h` / `l` switch tabs, `j` / `k` move, Enter activates, Esc closes.
+Right-click the logo to stop the stream. When nobody streams, a right-click opens the web console.
 
-## Updating
+With the keyboard, `1` to `5` or `h` and `l` change the tab, `j` and `k` move, Enter chooses and Esc closes.
 
-`omarchy update` updates Punktfunk with the rest of the system, after its snapper snapshot. A
-rollback reverts the binaries only; your pairings and `~/.config/punktfunk` stay.
+## HDR
+
+Streams are SDR until you install Punktfunk's plugin for Hyprland:
+[HDR on Hyprland](/docs/hyprland#hdr-on-hyprland). To load it at every start, add
+`o.launch_on_start("hyprpm reload")` to `~/.config/hypr/autostart.lua`.
+
+## Moonlight
+
+Punktfunk's own apps don't need this. To use [Moonlight](/docs/moonlight), choose **Punktfunk Host** →
+**GameStream** in the app menu. The host then restarts, and the firewall lets Moonlight in. Use it only on
+a network you trust.
+
+To enter the PIN that Moonlight shows, choose **Punktfunk Host** → **Moonlight PIN**.
 
 ## Next to Sunshine
 
-Omarchy can install Sunshine as a service. Both hosts want TCP 47990, and Punktfunk's GameStream
-uses the same ports as Sunshine.
+Omarchy can also install Sunshine, another streaming host. Both can run on one computer, with two
+changes:
 
-- The guided installer moves Punktfunk's management API to 47991 when Sunshine, Apollo or
-  Vibeshine is running or enabled, and `setup` opens that port. By hand: add
-  `PUNKTFUNK_MGMT_BIND=0.0.0.0:47991` to `~/.config/punktfunk/host.env`, then re-run
-  `punktfunk-omarchy setup`.
-- Leave GameStream off while Sunshine runs; only one host can bind those ports.
+- **Another port for Punktfunk.** Both want TCP port 47990. The guided installer notices this and moves
+  Punktfunk to 47991. If you didn't use it, add `PUNKTFUNK_MGMT_BIND=0.0.0.0:47991` to
+  `~/.config/punktfunk/host.env` and run `punktfunk-omarchy setup` again.
+- **No GameStream.** Leave **GameStream** off in Punktfunk while Sunshine runs. Only one of them can use
+  those ports.
 
-To switch for good, run `omarchy remove service sunshine`. See
+To replace Sunshine for good, run `omarchy remove service sunshine`. See
 [Switching from Sunshine](/docs/switching-from-sunshine).
 
-## Moonlight (GameStream)
+## Play on this computer [#this-box-as-a-client]
 
-Punktfunk's own clients don't need it. For stock [Moonlight](/docs/moonlight) on a trusted LAN,
-choose **Punktfunk Host** → **GameStream** in Apps. It turns on the console's **GameStream**
-setting, restarts the host and opens the ufw profile. To enter the PIN a Moonlight client shows,
-choose **Punktfunk Host** → **Moonlight PIN**.
+The commands above also install the Punktfunk app. It follows your Omarchy theme. To give it its own
+colors, turn off **Follow system theme** in its preferences.
 
-## This box as a client
+Your saved hosts are in the Omarchy menu under **Punktfunk**. From there you can connect to a host, wake
+it, or open the controller interface. To remove that menu, turn off **Hosts in the Omarchy menu** in the
+app's preferences.
 
-The install line includes `punktfunk-client`. It follows the Omarchy theme as you change it; turn
-that off with **Follow system theme** in its preferences or in the game console's settings. **Hosts in the
-Omarchy menu** in preferences (or `punktfunk-client --omarchy-menu on`) adds a **Punktfunk**
-submenu with a connect row per saved host, a wake row where the MAC is known, and the game
-console. `setup` turns it on for you.
+## Updating
 
-## Good to know
+`omarchy update` updates Punktfunk together with the system. If you go back to an earlier snapshot, the
+programs change back too, but your paired devices and settings stay.
 
-- **Your own hooks.** If `~/.config/punktfunk/hooks.json` already exists, `setup` prints the toast
-  and idle entries for you to add instead of editing it.
-- **Snapshot mirror.** Omarchy pins its Arch packages to a snapshot. If pacman says a dependency
-  can't be satisfied, wait for the next `omarchy update`.
-- **HDR.** A stream is HDR once Punktfunk's capture plugin for Hyprland is installed:
-  [HDR on Hyprland](/docs/hyprland#hdr-on-hyprland). To load it at every start, add
-  `o.launch_on_start("hyprpm reload")` to `~/.config/hypr/autostart.lua`.
-- **Disk encryption.** Omarchy encrypts the disk by default, so a
-  [Wake-on-LAN](/docs/wake-on-lan) cold boot stops at the passphrase. Suspend the box instead.
+If pacman says that a package needs a version it can't find, wait for the next `omarchy update`.
 
 ## Troubleshooting
 
-Run `punktfunk-omarchy status` first. It checks the units, ufw rules, groups, the portal and
-Hyprland's permission mode in one pass.
+Run `punktfunk-omarchy status` first. It checks the host, the firewall, your groups and Hyprland's
+permissions.
 
 ### Black frames
 
-Hyprland's permission enforcement is on and denies the host's screen capture. Add these lines to
-your Hyprland config, then restart Hyprland:
+Hyprland blocks the screen capture. Add these lines to your Hyprland config, then restart Hyprland:
 
 ```lua
 hl.permission("/usr/bin/punktfunk-host", "screencopy", "allow")
 hl.permission("/usr/(lib|libexec|lib64)/xdg-desktop-portal-hyprland", "screencopy", "allow")
 ```
 
-More on the [Hyprland page](/docs/hyprland#permission-system).
+More is on [Hyprland](/docs/hyprland#permission-system).
 
 ### No picture at all
 
-When the host can't capture from Hyprland directly, it falls back to
-`xdg-desktop-portal-hyprland`. Check that the portal runs with
-`systemctl --user status xdg-desktop-portal-hyprland`.
+When the host can't capture Hyprland directly, it uses `xdg-desktop-portal-hyprland`. Check that it runs:
+
+```sh
+systemctl --user status xdg-desktop-portal-hyprland
+```
 
 ### The host isn't running after a reboot
 
-Autostart is off. Re-run `punktfunk-omarchy setup`.
+It isn't set to start by itself. Run `punktfunk-omarchy setup` again.
 
 ### Physical monitors stay dark after a disconnect
 
-The virtual display is still in its [keep-alive](/docs/virtual-displays#keep-alive) window. When
-that ends, its workspace moves to a physical monitor. Release it early in the console (**Displays** →
-**Release**) or with `punktfunk-host ctl display release`.
+The host [keeps the virtual display](/docs/virtual-displays#keep-alive) for a while, in case the device
+comes back. Your monitors turn on when that time is over. To end it now, open **Displays** in the web
+console and click **Release**, or run `punktfunk-host ctl display release`.
 
-More in [Troubleshooting](/docs/troubleshooting) and on the [Hyprland page](/docs/hyprland).
+### No notifications after the setup
+
+You already had a `~/.config/punktfunk/hooks.json`, and `setup` doesn't change that file. It prints the
+lines to add instead. Run it again and copy them into the file.
+
+### Wake-on-LAN stops at the disk password
+
+Omarchy encrypts the disk, so a computer that was shut down asks for the password first. Put it to sleep
+instead: [Wake a sleeping host](/docs/wake-on-lan).
+
+More causes are in [Troubleshooting](/docs/troubleshooting) and on [Hyprland](/docs/hyprland).
 
 ## Uninstall
 
@@ -168,5 +169,5 @@ punktfunk-omarchy remove
 sudo pacman -R punktfunk-host punktfunk-web punktfunk-scripting punktfunk-client   # the ones you have
 ```
 
-`remove` undoes every `setup` step and brings back the status icon and the screen-share picker. Your
-groups, pairings and `~/.config/punktfunk` stay; [Uninstall](/docs/uninstall) clears them.
+`remove` undoes what `setup` did and brings back the status icon. Your groups, paired devices and settings
+stay. [Uninstall](/docs/uninstall) shows how to remove them.

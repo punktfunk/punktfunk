@@ -1,146 +1,210 @@
 ---
-title: Input & controllers
-description: Fixes for stuck input, wrong characters, controllers games can't see, the virtual Steam Deck pad and the shared clipboard.
+title: Controllers, keyboard and mouse
+description: Fixes for a controller that does nothing, a mouse stuck in the stream, wrong characters, pointer speed and copy and paste.
 ---
 
-Fixes for keyboard, mouse, controller and clipboard problems.
-
-## Keyboard and mouse
-
-### My mouse and keyboard are stuck in the stream
-
-The stream captures them on purpose. **Ctrl+Alt+Shift+Q** (**⌃⌥⇧Q** on a Mac) hands them back;
-every client's shortcut is in [Getting your input back](/docs/shortcuts#getting-your-input-back).
-
-### My keyboard types the wrong characters (`#` comes out as `\`)
-
-The host session's keyboard layout doesn't match your keyboard. Punktfunk sends which key you
-pressed, and the host's layout decides the character.
-
-- KDE, GNOME: set the layout in the desktop's keyboard settings.
-- Every other desktop (sway, Hyprland, niri, …) and Game Mode: set it for the whole system, then
-  reconnect.
-
-  ```sh
-  sudo localectl set-x11-keymap de pc105 nodeadkeys   # your layout, model, variant
-  ```
-
-  Game Mode with an older `punktfunk-gamescope` still types US, and the host log warns
-  `this build ignores XKB_DEFAULT_*`. [Update](/docs/updating) it.
-
-### The pointer is too fast or too slow
-
-In **Capture (games)** the host treats your mouse as one plugged into it, so the host's mouse
-setting decides the speed. [Pointer speed](/docs/input#pointer-speed) lists where each host keeps
-that setting. In a game, change the game's sensitivity or your mouse's DPI instead: games read the
-mouse's raw movement and ignore the pointer setting, on the host too.
-
-On a Linux host, the log line `asked the compositor whether it reads uinput devices` says whether
-the stream's virtual mouse is in use. Two switches in [`host.env`](/docs/configuration) change
-that; the host reads them when it starts:
-
-- `PUNKTFUNK_MOUSE=0` turns the virtual mouse off. The pointer then moves one pixel per count,
-  with no acceleration.
-- `PUNKTFUNK_MOUSE=1` uses the virtual mouse even though the desktop answered
-  `reads_uinput=false`, for a desktop that does read input devices. On a headless session it
-  leaves the pointer dead.
+Fixes for controllers, keyboard, mouse and the shared clipboard.
 
 ## Controllers
 
-### A controller is detected but games don't see it (Linux)
+### My controller does nothing
 
-The host can't open `/dev/uinput`, where it creates virtual pads. The console's
-**Troubleshooting** page flags it under **Virtual controller support**. Join the `input` group, then
-restart the computer:
+Find out first which side has the problem. Start a stream, open the host's
+[web console](/docs/web-console) and go to **Diagnostics** → **Controllers**. Press buttons on the
+controller. The page lights up everything that reaches the host.
+
+**Nothing lights up, or the controller isn't there.** The problem is on the device you play on:
+
+1. Check that the app sees the controller. Test it outside a stream:
+
+   | App | Where |
+   |---|---|
+   | Controller interface | **Controllers** → the controller's card → **Test controller** |
+   | Mac, iPhone, iPad, Apple TV | **Settings** → **Controllers** → **Test controller…** |
+   | Android | **Settings** → **Connected controllers** → **Test inputs** |
+
+   If the test shows nothing either, connect the controller to the device again. On Android, the
+   controller interface also has a **Not showing?** card. It lists the access that some controllers
+   need.
+2. On Linux and Windows, click the picture. The app sends a controller only while its window is in
+   front and has [captured your input](/docs/shortcuts#getting-your-input-back).
+3. Check that **Forward controllers** is on in the app's settings under **Controllers**. The row
+   shows when **Show advanced** is on, under **General**.
+4. Check the device's access. In the web console, open **Devices** → the device's **Edit access**.
+   With **View only**, a device sends nothing.
+
+**The buttons light up, but the game ignores them.** The problem is on the host:
+
+1. In the web console, open **Diagnostics** → **Troubleshooting** and fix what the health checks name.
+   - On Linux it is usually **Virtual controller support**: see
+     [Games see no controller](#a-controller-is-detected-but-games-dont-see-it-linux).
+   - On Windows it is **Virtual controller driver**: run the Punktfunk installer again with
+     **Controller drivers** on.
+2. Try another **Controller type** in the app's settings under **Controllers**, then reconnect.
+   [Controller types](/docs/controller-types) says what each type can do.
+3. Restart the game. Some games look for controllers only when they start.
+
+### Motion controls don't work
+
+The stream says **Motion controls won't work in this stream. Set Controller type to DualSense.** An
+Xbox controller has no motion sensor, so a game can't get motion from one. In the app's settings under
+**Controllers**, set **Controller type** to **DualSense** and reconnect.
+
+### Games see no controller on a Linux host [#a-controller-is-detected-but-games-dont-see-it-linux]
+
+The host isn't allowed to create virtual controllers. The web console says so under **Diagnostics** →
+**Troubleshooting**, in the health check **Virtual controller support**. Add your user to the `input`
+group:
 
 ```sh
-sudo usermod -aG input "$USER"    # Bazzite: ujust add-user-to-input-group add
+sudo usermod -aG input "$USER"        # most systems
+ujust add-user-to-input-group add     # Bazzite, Bluefin, Aurora
 ```
 
-### The pad works, but arrives as an Xbox 360 controller instead of a Steam Deck
+Then restart the computer. Signing out isn't enough.
 
-The virtual Steam Deck pad attaches through `vhci_hcd`, and only members of the `punktfunk` group
-may attach it. The console's **Troubleshooting** page names what's missing under **Virtual USB
-controllers**. Usually it's the group:
+### My Steam Deck arrives as an Xbox 360 controller [#the-pad-works-but-arrives-as-an-xbox-360-controller-instead-of-a-steam-deck]
+
+The host needs a kernel module and membership in the `punktfunk` group to create a virtual Steam Deck
+controller. The health check **Virtual USB controllers** names what is missing. Usually it's the group:
 
 ```sh
 sudo usermod -aG punktfunk "$USER"    # then restart the computer
 sudo modprobe vhci-hcd                # only if the check says the module isn't loaded
 ```
 
-Join it only on a machine you trust, because the group can attach any emulated USB device. The
-same group lets the host take over [Game Mode](/docs/troubleshooting-stream#game-mode-black-screen-on-connect-or-the-stream-is-stuck-at-the-boxs-resolution).
-
-### Stream lags, then freezes, with a DualSense pad (Bazzite, SELinux)
-
-On a host with SELinux, `steamos-manager` sets off a flood of SELinux denials each time the virtual
-DualSense opens, and `setroubleshootd` keeps the CPU busy with that flood for minutes after the pad
-is gone.
-
-```sh
-sudo punktfunk-sysext reapply                 # Bazzite: installs the drop-in that silences it
-sudo systemctl mask --now setroubleshootd     # any host; nothing depends on it
-```
-
-On a layered or bootc host, install the drop-in yourself:
-`sudo semodule -i /usr/share/punktfunk/selinux/punktfunk-ds-inhibit.cil`. Setting the client's
-**Controller type** to **Xbox 360** avoids it too, but you lose the adaptive triggers, the lightbar
-and the touchpad.
-
-### A Steam Controller 2 is captured, but Steam's controller list stays empty
-
-Only Steam reads this pad, through its `hidraw` node, so the pad does nothing until Steam can open
-it.
-
-- Windows host: run the Punktfunk installer again with **Controller drivers** on; it reinstalls
-  the gamepad driver.
-- Linux host: no `attached via usbip` in the host log means the pad never attached; fix
-  [the Steam Deck pad](#the-pad-works-but-arrives-as-an-xbox-360-controller-instead-of-a-steam-deck)
-  first. `attached via usbip` without a later `answering feature GET` means Steam can't open the
-  node: install the packaged udev rules (`60-punktfunk.rules`), run
-  `sudo udevadm control --reload && sudo udevadm trigger`, and reconnect.
-
-While the pad is captured, its trackpads don't move the pointer as long as Steam is closed. That's
-normal.
-
-The original Steam Controller (2015) takes the same steps on either host. On a Windows host whose
-gamepad driver is older than the host, it arrives as an Xbox 360 pad until you reinstall the
-driver. To use it over Bluetooth, it needs Valve's Bluetooth firmware, which Steam installs over
-the cable. Then pair it in your device's Bluetooth settings: hold Y while you press the Steam
-button.
+Join the group only on a computer you trust, because its members can create any virtual USB device. The
+same group lets the host take over
+[Game Mode](/docs/troubleshooting-stream#game-mode-black-screen-on-connect-or-the-stream-is-stuck-at-the-boxs-resolution).
 
 ### My controller stopped working at the PC
 
-It's given to a profile, and the PC's own desktop doesn't see a controller that belongs to a
-profile. On **Profiles**, set **Used by** on its row under **Controllers on this host** to **This
-host**; it reconnects once. To play it on that profile's seat instead, start the seat.
-[Give a controller plugged into the PC to a profile](/docs/profiles#give-a-controller-plugged-into-the-pc-to-a-profile)
-has the rest.
+The controller is given to a profile, so the PC's own desktop doesn't see it. In the web console, open
+**Profiles**, find it under **Controllers on this host** and set **Used by** to **This host**. The
+controller reconnects once.
+
+To play with it on that profile's seat instead, start the seat.
+[Give a controller to a profile](/docs/linux-seats#give-a-controller-to-a-profile) has the rest.
 
 ### A controller I gave to a profile doesn't work in its games
 
 Check these in order:
 
-- The profile's seat must be running. While it's stopped, nobody can use the controller. Start
-  the seat from the profile's card on **Profiles**.
-- A controller without a serial number is recognized by its USB port. Plug it back into the port
-  it was in when you gave it.
-- Only USB controllers can be given. Bluetooth controllers paired to the PC aren't covered.
-- On a Linux host from an older install, reinstall the `punktfunk-seats` package so its udev rule
-  is current. `sudo punktfunk-seats doctor` tells you when it isn't.
+1. The profile's seat runs. While it is stopped, nobody can use the controller. Start the seat from
+   the profile's card on **Profiles**.
+2. The controller is in the USB port it was in when you gave it. A controller without a serial number
+   is recognized by its port.
+3. The controller is connected by cable or by its own USB receiver. Controllers paired to the PC over
+   Bluetooth can't be given to a profile.
+4. On a Linux host, run `sudo punktfunk-seats doctor`. If it says that the installed seat rule can't
+   give controllers to profiles, reinstall the `punktfunk-seats` package.
 
 ### A controller plugged into the PC shows up on a seat (Windows)
 
-The Punktfunk service reserves every controller plugged into the PC for the PC's own desktop, so
-seats don't list it. If a seat still lists one, the service isn't running: run
-`punktfunk-host service restart` from an elevated PowerShell. What Windows still shows despite this
-is under [Seats](/docs/windows-seats#a-controller-plugged-into-the-pc-appears-on-a-seat).
+The Punktfunk service keeps every controller that is plugged into the PC for the PC's own desktop. If
+a seat lists one, the service isn't running. Run `punktfunk-host service restart` in PowerShell, opened
+with **Run as administrator**.
+
+A few games still list such a controller:
+[Seats on Windows](/docs/windows-seats#a-controller-plugged-into-the-pc-appears-on-a-seat).
+
+### Steam doesn't list my Steam Controller 2
+
+Only Steam can read this controller, so it does nothing in a game until Steam on the host lists it.
+
+- **Windows host:** run the Punktfunk installer again with **Controller drivers** on. It reinstalls the
+  driver.
+- **Linux host:** search the host's log for `attached via usbip`.
+  - The line is missing: the host couldn't create the controller. Fix
+    [the `punktfunk` group and the module](#the-pad-works-but-arrives-as-an-xbox-360-controller-instead-of-a-steam-deck)
+    first.
+  - The line is there, but no `answering feature GET` follows: Steam isn't allowed to read the
+    controller. Reinstall the Punktfunk package, which brings the rule for this. Then run
+    `sudo udevadm control --reload && sudo udevadm trigger` and reconnect.
+
+While Steam is closed, the controller's trackpads don't move the pointer. That is normal.
+
+**The original Steam Controller (2015)** takes the same steps. If it arrives as an Xbox 360 controller
+on a Windows host, the driver is older than the host, so reinstall it as above. To use the controller
+over Bluetooth, let Steam install the Bluetooth firmware on it over a cable first. Then hold Y, press
+the Steam button, and pair it in your device's Bluetooth settings.
+
+### Stream lags, then freezes, with a DualSense (Bazzite, SELinux) [#stream-lags-then-freezes-with-a-dualsense-pad-bazzite-selinux]
+
+SELinux, the security system of Bazzite and Fedora, blocks a part of SteamOS that looks at every
+PlayStation controller. Each block is logged, and `setroubleshootd` keeps the processor busy with
+these logs for minutes.
+
+On Bazzite, install Punktfunk's rule that stops the logging:
+
+```sh
+sudo punktfunk-sysext reapply
+```
+
+If you layered the Punktfunk package or built your own image, install the rule yourself:
+
+```sh
+sudo semodule -i /usr/share/punktfunk/selinux/punktfunk-ds-inhibit.cil
+```
+
+If the freezes stay, turn the log helper off. Nothing depends on it:
+
+```sh
+sudo systemctl mask --now setroubleshootd
+```
+
+Setting **Controller type** to **Xbox 360** in the app avoids the problem too, but you lose the
+adaptive triggers, the light bar and the touchpad.
+
+## Keyboard and mouse
+
+### My mouse and keyboard are stuck in the stream
+
+The stream takes them on purpose, so that every key reaches the host. Press **Ctrl+Alt+Shift+Q**, or
+**⌃⌥⇧Q** on a Mac, to get them back. To give them to the stream again, click the picture.
+[Getting your input back](/docs/shortcuts#getting-your-input-back) lists the way for every app.
+
+### My keyboard types the wrong characters
+
+If `#` comes out as `\`, or Y and Z are swapped, the host uses another keyboard layout than your
+keyboard. Punktfunk sends which key you pressed, and the host's layout decides the character.
+
+- **Windows, Mac, KDE, GNOME:** set the layout in the host's keyboard settings.
+- **Other Linux desktops (Sway, Hyprland, niri, …) and Game Mode:** set the layout for the whole
+  system, then reconnect:
+
+  ```sh
+  sudo localectl set-x11-keymap de pc105 nodeadkeys   # your layout, model, variant
+  ```
+
+If Game Mode still types US characters, the host's log says `this build ignores XKB_DEFAULT_*`.
+[Update](/docs/updating) `punktfunk-gamescope`.
+
+### The pointer is too fast or too slow
+
+With **Mouse input** set to **Capture (games)**, the host treats your mouse like one that is plugged
+into it. The host's own mouse setting decides the speed. [Pointer speed](/docs/input#pointer-speed)
+says where each host keeps that setting. Games ignore it and read the mouse directly, so change the
+sensitivity in the game, or the DPI of your mouse.
+
+On a Linux host, the stream uses a virtual mouse where the desktop accepts one. Two lines in
+[`host.env`](/docs/configuration) change that after a restart of the host:
+
+- `PUNKTFUNK_MOUSE=0` turns the virtual mouse off. The pointer then moves without acceleration.
+- `PUNKTFUNK_MOUSE=1` always uses it. Set this only if the host's log says `reads_uinput=false` and
+  your desktop does accept mice that you plug in. On a desktop that accepts none, such as one without
+  a monitor, the pointer then doesn't move at all.
 
 ## Clipboard
 
-### Copy and paste between host and client does nothing
+### Copy and paste does nothing [#copy-and-paste-between-host-and-client-does-nothing]
 
-Sharing needs two switches: **Host** → **Shared clipboard** in the web console, and the toggle for
-that host in your client.
-[Why the toggle does nothing](/docs/clipboard#why-the-toggle-does-nothing-or-is-greyed-out) covers
-both, and the setups where nothing crosses.
+Three switches must be on:
+
+1. **On the host:** **Host** → **Streaming** → **Shared clipboard** in the web console.
+2. **For your device:** **Devices** → the device's **Edit access** includes **Clipboard**. **Full
+   control** does. **Controller only** and **View only** don't.
+3. **In the app:** **Share clipboard** on the host's page, under **Connection**.
+
+Then connect again. If it still does nothing, see
+[Why the toggle does nothing](/docs/clipboard#why-the-toggle-does-nothing-or-is-greyed-out).

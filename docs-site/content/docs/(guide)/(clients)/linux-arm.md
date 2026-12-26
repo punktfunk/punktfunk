@@ -1,57 +1,61 @@
 ---
 title: Linux on ARM
-description: What the Punktfunk app decodes in hardware on ARM Linux devices — Steam Frame, Raspberry Pi 5, Rockchip boards, Snapdragon laptops, Apple silicon — and what it decodes on the processor instead.
+description: How well the Punktfunk app plays on a Steam Frame, Raspberry Pi 5, Rockchip board, Snapdragon laptop or Apple silicon Mac with Linux.
 ---
 
-Find what your ARM Linux device decodes in hardware, and what to expect where it can't.
+See what your ARM device can play, before you set it up or when the picture stutters.
 
-[Install the app](/docs/install-client) as on any Linux system. It needs no ARM-specific setup: the
-host picks a codec the device decodes in hardware.
+[Install the app](/docs/install-client#linux-desktop-flatpak) as on any other Linux computer. You
+don't need to set anything up for ARM.
 
-## What decodes where
+## What each device can play
 
-| Device | Decodes in hardware |
+A stream is compressed video, and the device has to decode it. A video chip does that quickly and
+with little power. Without one, the processor does the work, which is slower. H.264 and HEVC are the
+two most common video formats, and Punktfunk picks one your device's chip can decode.
+
+| Device | Formats its chip decodes |
 |---|---|
-| Steam Frame | H.264 and HEVC; AV1 and 10-bit where the headset's system offers them |
-| Snapdragon X laptops | H.264 and HEVC |
+| Steam Frame | H.264 and HEVC. AV1 and 10-bit too, where the headset's system offers them. |
+| Snapdragon X laptop | H.264 and HEVC |
 | Raspberry Pi 5 | HEVC, 8-bit |
-| Rockchip RK3588 boards | HEVC, 8-bit |
-| Apple silicon (Asahi Linux) | Nothing: H.264 on the processor |
+| Rockchip RK3588 board | HEVC, 8-bit |
+| Apple silicon Mac with Asahi Linux | None. The processor decodes H.264. |
 
-Three limits come from the device's Linux drivers, not from Punktfunk:
+NVIDIA Jetson boards aren't supported.
 
-- **Raspberry Pi 5** decodes HEVC on Raspberry Pi OS's kernel only, and every frame is copied once
-  on its way to the screen.
-- **Rockchip RK3588** needs kernel 7.0 or newer. Vendor kernels have no decoder the app can use.
-- **Snapdragon X** laptops lose their decoder on installs that boot Linux as a hypervisor.
+HDR needs 10-bit video. On a device that decodes only 8-bit, the stream has no HDR, whatever the HDR
+setting says.
 
-NVIDIA Jetson boards are not supported.
+### What the system needs
 
-HDR and 10-bit need a decoder with a 10-bit output. Where the device has none, the app leaves them
-out of what it asks the host for, whatever the HDR setting says. Processor decoding is 8-bit
-only; see the [Support matrix](/docs/support-matrix#client-decode).
+- **Raspberry Pi 5:** use Raspberry Pi OS. The video chip needs the Linux kernel that comes with it.
+- **Rockchip RK3588:** use a system with Linux 7.0 or newer. The older Linux versions that board makers
+  ship have no decoder the app can use. `uname -r` shows your version.
+- **Snapdragon X laptop:** run `ls /dev/video*`. If it lists nothing, the app can't reach the video
+  chip. This happens on a laptop set up to run virtual machines with KVM, because Linux then starts in
+  a mode that turns the chip off.
 
 ## Check which decoder runs
 
-The [stats overlay](/docs/stats) names the decoder at its **Detailed** level. `native-v4l2` is the
-device's hardware decoder; `software` is the processor.
+Set the [stats overlay](/docs/stats) to **Detailed** and start a stream. It names the decoder:
+`native-v4l2` is the video chip, and `software` is the processor.
 
-To pin the hardware decoder or name its device node, set
+The app chooses the decoder itself. To choose one yourself, set
 [`PUNKTFUNK_DECODER` or `PUNKTFUNK_V4L2_DEVICE`](/docs/configuration#client-side-native-clients).
 
 ## Steam Frame wireless adapter
 
-Once Steam has set up the Steam Frame's wireless adapter on your PC, the Frame streams over it by
-itself. The app finds your PC on the adapter's network and uses it ahead of your home Wi-Fi. When
-the PC is not connected to the adapter, the app uses Wi-Fi.
+The Steam Frame's wireless adapter connects the headset straight to your PC. Set it up in Steam once.
+After that, the app on the Frame streams over the adapter by itself. When the adapter isn't connected,
+it uses your Wi-Fi.
 
-On a Linux PC, the adapter needs Linux 7.2 or SteamOS 3.9 or newer. While the adapter is
-connected, the Punktfunk host packages switch it to the low-latency mode that Steam sets on
-SteamOS. Without that mode, the headset drops the adapter after a few quiet seconds, and the
-adapter's network scans interrupt the stream.
+On a Linux PC, the adapter needs Linux 7.2 or newer, or SteamOS 3.9 or newer.
 
-If you built the host yourself, install the hook that does this by hand, then reconnect the
-adapter:
+The adapter also has to stay out of its power-saving mode. Otherwise the headset loses it after a few
+quiet seconds, and the stream stutters. SteamOS and the Punktfunk host packages take care of that. If
+you built the host yourself, run this in the source folder, then unplug the adapter and plug it in
+again:
 
 ```sh
 sudo install -m 755 packaging/linux/90-punktfunk-frame-adapter /etc/NetworkManager/dispatcher.d/
@@ -59,18 +63,27 @@ sudo install -m 755 packaging/linux/90-punktfunk-frame-adapter /etc/NetworkManag
 
 ## Troubleshooting
 
-### The overlay says `software` on a device with a hardware decoder
+### The overlay says `software` on a device with a video chip
 
-The app found no decoder node it can open. Check that `ls /dev/video* /dev/media*` lists devices
-and that your user may open them; on most systems that means being in the `video` group.
+The app can't open the video chip. Run `ls -l /dev/video* /dev/media*`.
+
+- If it lists nothing, check [what the system needs](#what-the-system-needs).
+- If it lists devices, your user may not be allowed to open them. On most systems you have to be in the
+  `video` group:
+
+  ```sh
+  sudo usermod -aG video $USER
+  ```
+
+  Then sign out and back in.
 
 ### The Steam Frame stays on Wi-Fi with the wireless adapter connected
 
-The PC's adapter is in power saving. The host log says `Steam Frame wireless adapter left in power
-save` when a stream starts over it. Install the host from a package, or install the hook as shown
-in [Steam Frame wireless adapter](#steam-frame-wireless-adapter).
+The PC's adapter is in its power-saving mode. The host's log then says `Steam Frame wireless adapter
+left in power save`. Install the host from a [package](/docs/install), or run the command under
+[Steam Frame wireless adapter](#steam-frame-wireless-adapter).
 
 ### The Steam Frame's controllers do nothing
 
-Outside Steam, the headset's controllers don't act as a gamepad. Add Punktfunk to Steam as a
-non-Steam game and start it from your library; Steam then passes them on as a gamepad.
+The headset passes its controllers only to apps started from Steam. Add Punktfunk to Steam as a
+non-Steam game and start it from your library.
