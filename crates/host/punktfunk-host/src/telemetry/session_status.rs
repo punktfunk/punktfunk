@@ -917,6 +917,14 @@ pub fn other_client_live(fp_hex: &str) -> bool {
     registry().iter().any(|s| !is_client(&s.client, fp_hex))
 }
 
+/// Whether a device other than `fp_hex` streams as `profile` now.
+pub fn other_device_plays_as(profile: &str, fp_hex: Option<&str>) -> bool {
+    registry().iter().any(|s| {
+        (s.controls.profile.as_ref()).is_some_and(|p| p.id == profile)
+            && s.controls.fingerprint.as_deref() != fp_hex
+    })
+}
+
 /// Whether `fp_hex` owns a live session: its own display, not a join onto another's.
 ///
 /// Who may switch the streamed monitor (`display.next`). Label match as in
