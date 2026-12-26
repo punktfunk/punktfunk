@@ -1,6 +1,6 @@
 ---
 title: Use a device as a controller
-description: Make a handheld or a small box a controller for a host — its buttons, sticks, gyro and rumble reach the game, and no picture is streamed back.
+description: Make a handheld, a phone or a small box a controller for a host — its buttons, sticks, gyro and rumble reach the game, and no picture is streamed back.
 ---
 
 A device can be a controller for a host and nothing more. Its controllers play on the host, and
@@ -22,12 +22,17 @@ picture while another is the controller.
 
 The device must be [paired](/docs/pairing) with the host, and the host must be on.
 
-- **In the controller interface** on Linux, Windows and the Steam Deck: the host's options →
-  **Host details…** → **Connection** → **Use as controller**. The screen then says that this
-  device is a controller for the host, and how to leave.
+- **In the controller interface** on Linux, Windows, the Steam Deck, Android, iPhone, iPad and
+  Mac: the host's options → **Host details…** → **Connection** → **Use as controller**. The
+  screen then says that this device is a controller for the host, and how to leave.
 - **In the Linux app**: open the menu of the host's card and pick **Use as controller**. The
   card then reads **Connected as controller**, and the bar above the hosts has **Disconnect**.
   The desktop stays awake while it runs.
+- **In the Android app**: open the menu of the host's card and pick **Use as controller**. The
+  screen then names the host and has **Disconnect**.
+- **On iPhone, iPad and Mac**: open the menu of the host's card, or the host's page, and pick
+  **Use as controller**. The screen then names the host and has **Disconnect**. On iPhone and
+  iPad, **Virtual controller** puts a controller on the screen.
 - **From a command line**, with no window:
 
   ```sh
@@ -43,9 +48,19 @@ host, then connect again.** It never starts a stream instead.
 ## Leave
 
 Hold **L1 + R1 + Start + Select** on a controller for a second: the
-[shortcut that leaves a stream](/docs/shortcuts#leaving-with-a-controller). In the controller
-interface a keyboard's **Esc** leaves too, in the Linux app **Disconnect**, and on a command
-line **Ctrl+C**. A controller's other buttons go to the game, **B** included.
+[shortcut that leaves a stream](/docs/shortcuts#leaving-with-a-controller). A controller's other
+buttons go to the game, **B** included. Each device has a second way out:
+
+| | |
+|---|---|
+| Controller interface on Linux, Windows and the Steam Deck | A keyboard's **Esc** |
+| Linux app, Android, iPhone, iPad, Mac | **Disconnect** on the screen |
+| Android | Going back twice |
+| Mac | **⌃⌥⇧D** |
+| Command line | **Ctrl+C** |
+
+A phone or tablet is a controller only while the app is open. Switching to another app or
+locking the device ends the session.
 
 If your own shortcuts leave no way out on a controller, this mode uses the default one.
 
@@ -60,6 +75,8 @@ If your own shortcuts leave no way out on a controller, this mode uses the defau
 
 The device's controllers join the ones already playing on the host. They stay when another
 device's stream ends.
+
+On a Mac, keep Punktfunk in front: controllers are sent only while it is the active app.
 
 ## A box with no screen
 
