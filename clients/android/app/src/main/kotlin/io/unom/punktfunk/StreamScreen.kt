@@ -344,7 +344,8 @@ fun StreamScreen(
     val statsOn = hudTier != StatsVerbosity.OFF
     // The panel's graphs read the same windows as the lines; the view is remembered.
     val statsHistory = remember(handle) { StatsHistory() }
-    val statsLines by rememberStatsLines(session, statsOn, hudTier, statsHistory)
+    BatteryEffect(handle, statsOn)
+    val stats by rememberStats(session, statsOn, hudTier, statsHistory)
     var statsView by remember { mutableStateOf(CompanionMemory.statsView(context)) }
 
     // Host-gone watchdog and the live access level.
@@ -661,7 +662,7 @@ fun StreamScreen(
                     }.orEmpty(),
             ),
             history = statsHistory,
-            stats = statsLines,
+            stats = stats.lines,
             statsView = statsView,
             onStatsView = { statsView = it; CompanionMemory.keepStatsView(context, it) },
             tier = hudTier,
@@ -794,11 +795,11 @@ fun StreamScreen(
                     // Live stats HUD (FPS / throughput / capture→client latency), drawn over the video
                     // but BEFORE the transparent gesture layer below, so it shows through and never
                     // eats touches. A companion panel carries it instead.
-                    val statsShown = !companionUp && statsOn && statsLines.isNotEmpty()
+                    val statsPanel = stats.panel.takeIf { !companionUp && statsOn }
                     val statsCorner = hudAlignment(initialSettings.hudPlacement)
-                    if (statsShown) {
+                    if (statsPanel != null) {
                         val placement = Modifier.align(statsCorner).padding(12.dp)
-                        OsdScaled { StatsOverlay(statsLines, placement, initialSettings.statsScalePct / 100f) }
+                        OsdScaled { StatsOverlay(statsPanel, statsCorner, placement, initialSettings.statsScalePct / 100f) }
                     }
                     // The Access chip — what this session is allowed to do, said in the preset
                     // vocabulary ("Controller only · 1 h 58 m left"), shown while the stats HUD is on.
@@ -826,7 +827,7 @@ fun StreamScreen(
                     // stats tier, because a player who cannot hear, or whose controller dropped, is
                     // owed the reason. Top left while the stats panel holds the top right.
                     if (accessChip != null || ui.audioMuteLabel != null || heldCards.isNotEmpty()) {
-                        val left = statsShown && statsCorner == Alignment.TopEnd
+                        val left = statsPanel != null && statsCorner == Alignment.TopEnd
                         OsdScaled {
                             Column(
                                 Modifier.align(if (left) Alignment.TopStart else Alignment.TopEnd).padding(12.dp),

@@ -417,8 +417,9 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoDrain(
 /// String?` — close the overlay window and return it formatted by `punktfunk_core::hud`, one
 /// `<role>\t<text>` per line, or `null` when no decode thread runs. `panelHz` is the rate this app
 /// may render at and `panelModeHz` the panel's mode (0 = unknown). A picture smaller than the
-/// host's mode leads the mode line ([`punktfunk_core::hud::StatsSnapshot::picture`]). Poll ~1 Hz; each call closes
-/// the window. Not android-gated — pure `jni` + connector reads, so it links on the host build too.
+/// host's mode leads the mode line ([`punktfunk_core::hud::StatsSnapshot::picture`]). Poll ~1 Hz:
+/// each call closes the window and keeps it for `nativeVideoStatsPanel` and
+/// `nativeVideoStatsSample`. Not android-gated: it links on the host build too.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoStatsLines<'local>(
@@ -469,43 +470,91 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoStatsL
                 role: Role::Warn,
             });
         }
-        h.stats.keep_sample(sample_of(&s, judder));
+        h.stats
+            .keep_sample(sample_of(&s, &h.stats.newest(), judder));
         let decoded = h.decoded_size.load(std::sync::atomic::Ordering::Relaxed);
         s.picture = super::unpack_surface_size(decoded).map(|(pw, ph)| (pw as u32, ph as u32));
         let lines = hud::format(&s, StatsVerbosity::from_index(tier.max(0) as u32), advanced);
+        h.stats.keep_window(s);
         env.new_string(hud::encode_lines(&lines))
     })
     .resolve::<LogErrorAndDefault>()
 }
 
+/// `NativeBridge.nativeVideoStatsPanel(handle, tier, advanced): String?` — the window that
+/// [`Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoStatsLines`] closed last, as
+/// [`punktfunk_core::hud::encode_panel`] writes it, or `null` before the first and at Off. Reads a
+/// copy; never closes a window.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoStatsPanel<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+    tier: jint,
+    advanced: jboolean,
+) -> JString<'local> {
+    env.with_env(|env| -> jni::errors::Result<JString<'local>> {
+        let tier = punktfunk_core::hud::StatsVerbosity::from_index(tier.max(0) as u32);
+        match SESSIONS
+            .get(handle)
+            .and_then(|h| h.stats.panel(tier, advanced))
+        {
+            Some(panel) => env.new_string(panel),
+            None => Ok(JString::default()),
+        }
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeSetDeviceBattery(handle, percent, onPower)` — the charge of the device this
+/// app runs on, which every window closed from now on reports. A negative `percent` says it has no
+/// battery. No-op on `0`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSetDeviceBattery(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+    percent: jint,
+    on_power: jboolean,
+) {
+    jni_guard((), || {
+        if let Some(h) = SESSIONS.get(handle) {
+            h.stats
+                .set_battery((percent >= 0).then_some(punktfunk_core::hud::Battery {
+                    percent: percent.min(100) as u8,
+                    charging: on_power,
+                }));
+        }
+    })
+}
+
 /// The window as the companion panel's graphs read it, by the index `NativeBridge.STAT_*` names.
-/// Rates are per second of the window; a `-1` is a figure this platform does not have.
-fn sample_of(s: &punktfunk_core::hud::StatsSnapshot, judder: u32) -> Vec<f32> {
-    let secs = s.window_ms.max(1) as f32 / 1000.0;
-    let per_sec = |n: u32| n as f32 / secs;
+/// `x` is the core's sample of the window `s`. A `-1` is a figure this platform does not have.
+fn sample_of(
+    s: &punktfunk_core::hud::StatsSnapshot,
+    x: &punktfunk_core::hud::Sample,
+    judder: u32,
+) -> Vec<f32> {
     let ms = |us: u32| us as f32 / 1000.0;
-    let opt = |v: Option<u32>| v.map_or(-1.0, per_sec);
-    // The headline is capture → displayed; capture → decoded stands in until something reaches glass.
+    let stage = |us: Option<u32>| us.map_or(0.0, ms);
+    // Capture → displayed, or capture → decoded until something reaches glass. The core's headline
+    // also falls back to capture → received, which these graphs do not draw.
     let e2e = if s.e2e.n > 0 { &s.e2e } else { &s.e2e_decoded };
     vec![
         s.window_ms as f32,
-        per_sec(s.received),
-        opt(s.decoded),
-        opt(s.presented),
-        s.bytes as f32 * 8.0 / secs / 1e6,
-        s.target_kbps as f32 / 1000.0,
+        x.received_fps,
+        x.decoded_fps.unwrap_or(-1.0),
+        x.presented_fps.unwrap_or(-1.0),
+        x.mbps,
+        x.target_mbps.unwrap_or(0.0),
         ms(e2e.p50_us),
         ms(e2e.p95_us),
-        if s.shave_os_floor {
-            ms(s.os_floor.p50_us)
-        } else {
-            0.0
-        },
-        ms(s.host.p50_us),
-        ms(s.net.p50_us),
-        ms(s.decode.p50_us),
-        ms(s.display.p50_us),
-        s.lost as f32,
+        stage(x.os_floor_us),
+        stage(x.advanced.host_us),
+        stage(x.advanced.network_us),
+        stage(x.advanced.decode_us),
+        stage(x.advanced.display_us),
+        x.lost as f32,
         s.skipped.map_or(-1.0, |n| n as f32),
         s.fec as f32,
         s.rtt_us.map_or(-1.0, ms),
