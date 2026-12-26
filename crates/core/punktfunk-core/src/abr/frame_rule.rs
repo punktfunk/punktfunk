@@ -1224,17 +1224,24 @@ impl Session {
         };
         let c = self.clock(now_us);
         let complete_us = h.complete_us.unwrap_or(h.hand_in_us).min(h.hand_in_us);
+        let wait_us = h.hand_in_us - complete_us;
+        let skips = at > 0 && self.flight[at - 1].handed.is_none();
+        if skips && wait_us < c.interval_us {
+            // The client dropped what waited. Its queue is empty, but not from a smaller size.
+            self.decoder.end_trial();
+        }
         self.flight[at]
             .handed
             .get_or_insert((complete_us, h.hand_in_us));
         let bytes = self.flight[at].sent.bytes();
         self.handed += usize::from(!self.pictures);
         if !self.pictures && self.handed > 2 * c.half {
-            let wait_us = h.hand_in_us - complete_us;
+            // A frame that waited goes in when the decoder has taken the one before it.
+            let free_us = std::mem::replace(&mut self.last_out_us, h.hand_in_us);
             let done = Done {
                 at_us: now_us,
                 bytes,
-                time_us: 0.0,
+                time_us: (h.hand_in_us - complete_us.max(free_us)).max(0.0),
             };
             self.decoder.finished(&c, done, complete_us, wait_us);
         }
@@ -1979,8 +1986,8 @@ mod tests {
         assert_eq!(after.stage, before.stage);
     }
 
-    /// Without picture times each hand-in finishes a frame and says no time. The first picture turns
-    /// the times on.
+    /// Without picture times each hand-in finishes a frame, and one that did not wait says no time.
+    /// The first picture turns the decoder's own times on.
     #[test]
     fn picture_times_begin_with_the_first_picture() {
         let host = Host::new(None).join(ID, config(), 0.0);
