@@ -11,9 +11,11 @@ use crate::view::prelude::*;
 use crate::view::Host;
 use crate::widgets::notice::{self, Notice};
 use crate::widgets::{Lead, Look, Mark, Pill, Size, Tag, Trail};
+
+use super::stats::StatsPanel;
 use punktfunk_core::config::GamepadPref;
-use punktfunk_core::hud::{HudCorner, HudLine, Role};
-use skia_safe::{Canvas, Color4f, IRect, RRect, Rect};
+use punktfunk_core::hud::{self, HudCorner};
+use skia_safe::{Canvas, Color4f, IRect, Rect};
 use std::cell::Ref;
 use std::rc::Rc;
 
@@ -23,9 +25,6 @@ pub(crate) mod base {
     /// OSD/hint size; scale is a multiplier on this.
     pub const FONT_PX: f32 = 14.0;
     pub const OSD_MARGIN: f32 = 12.0;
-    pub const OSD_PAD_X: f32 = 10.0;
-    pub const OSD_PAD_Y: f32 = 8.0;
-    pub const OSD_RADIUS: f32 = 8.0;
     /// Between two corner pills.
     pub const PILL_GAP: f32 = 8.0;
     /// Under the pill at the foot, where the host names no other air ([`Hud::pill_air`]).
@@ -35,7 +34,7 @@ pub(crate) mod base {
 /// What the chrome shows.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Hud<'a> {
-    pub stats: Option<&'a [HudLine]>,
+    pub stats: Option<&'a hud::Panel>,
     pub stats_corner: HudCorner,
     /// The stats panel's size on top of the display scale.
     pub stats_scale: f32,
@@ -134,7 +133,7 @@ impl HudView {
     /// Brings the view to `hud` over a part of `width`×`height` px at display `scale`, and
     /// answers whether it draws something else there than it last did. While nothing changed
     /// this copies no text and runs no component. A stats panel that `hud` has no more is kept until
-    /// it has faded out, with its last lines.
+    /// it has faded out, with its last figures.
     pub(crate) fn show(
         &mut self,
         ui: &Frame,
@@ -145,6 +144,7 @@ impl HudView {
     ) -> bool {
         let room = Room {
             width,
+            height,
             scale,
             faces: fonts.faces(),
             language: pf_l10n::language(),
@@ -214,14 +214,15 @@ impl HudView {
     }
 }
 
-/// What a size is measured for: the part's width in px, the display scale, how many faces the
+/// What a size is measured for: the part's size in px, the display scale, how many faces the
 /// fonts hold and the language, which picks the shapes of Han characters.
 #[derive(Clone, Copy, PartialEq)]
-struct Room {
-    width: u32,
-    scale: f32,
-    faces: usize,
-    language: &'static str,
+pub(super) struct Room {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) scale: f32,
+    pub(super) faces: usize,
+    pub(super) language: &'static str,
 }
 
 /// The stats panel's name in the tree.
@@ -234,7 +235,7 @@ const PILL: &str = "pill";
 #[derive(PartialEq)]
 struct Shown {
     /// Also one that fades out: then `stats` is not set.
-    panel: Option<Panel>,
+    panel: Option<StatsPanel>,
     stats: bool,
     corner: HudCorner,
     stats_scale: f32,
@@ -279,7 +280,8 @@ impl Row {
 }
 
 impl Shown {
-    /// `hud` after `was`. The panel of `was` stays on its way out, but for one that has `left`.
+    /// `hud` after `was`. The panel of `was` stays on its way out, but for one that has `left`. A new
+    /// one keeps the room of the one before it, while its texts and its size are measured alike.
     fn of(hud: &Hud, fonts: &Fonts, room: Room, was: Option<&Shown>, left: bool) -> Shown {
         let (width, scale) = (room.width as f32, room.scale);
         // The capture hint already fills most of a 1280 px window at 100 %; fit to the window
@@ -289,7 +291,14 @@ impl Shown {
             fit_scale(scale, w as f32, width * 0.96) / scale
         });
         let panel = match hud.stats {
-            Some(lines) => Some(Panel::fit(fonts, lines, hud, width, scale)),
+            Some(stats) => {
+                let was = was.filter(|s| {
+                    let same = s.room.faces == room.faces && s.room.language == room.language;
+                    same && s.stats_scale == hud.stats_scale
+                });
+                let was = was.and_then(|s| s.panel.as_ref());
+                Some(StatsPanel::fit(fonts, stats, hud, &room, was))
+            }
             None => was.filter(|_| !left).and_then(|s| s.panel.clone()),
         };
         let said = was.and_then(|s| s.last_pill.as_deref());
@@ -320,7 +329,7 @@ impl Shown {
     /// What it was told to show, without what is on its way out.
     fn hud(&self) -> Hud<'_> {
         Hud {
-            stats: (self.panel.as_ref().filter(|_| self.stats)).map(|p| &*p.lines),
+            stats: (self.panel.as_ref().filter(|_| self.stats)).map(|p| &*p.shows),
             stats_corner: self.corner,
             stats_scale: self.stats_scale,
             mic_notice: self.mic_notice,
@@ -516,76 +525,6 @@ fn View(hud: Rc<Shown>) -> Element {
     }
 }
 
-/// The stats: a translucent rounded panel, one line each, inked by role.
-#[derive(Clone, PartialEq)]
-struct Panel {
-    lines: Rc<[HudLine]>,
-    corner: HudCorner,
-    /// Its size over the display scale.
-    size: f32,
-    /// Design units.
-    w: f32,
-    h: f32,
-}
-
-impl Panel {
-    /// The panel of `lines` in the corner and at the size that `hud` names, over display `scale`. It is
-    /// smaller where its widest line and the margins don't fit `width` px.
-    fn fit(fonts: &Fonts, lines: &[HudLine], hud: &Hud, width: f32, scale: f32) -> Panel {
-        let widest = |s: f32| {
-            let widths = lines.iter().map(|l| chrome_w(fonts, &l.text, s));
-            widths.fold(0.0f32, f32::max)
-        };
-        let size = hud.stats_scale.clamp(0.5, 4.0);
-        // Width is linear in scale, so one measure finds the fit.
-        let s = scale * size;
-        let whole = widest(s) + 2.0 * (base::OSD_PAD_X + base::OSD_MARGIN) * s;
-        let s = fit_scale(s, whole, width);
-        let (_, line) = Panel::line(fonts, s);
-        Panel {
-            lines: lines.into(),
-            corner: hud.stats_corner,
-            size: s / scale,
-            w: (widest(s) + 2.0 * base::OSD_PAD_X * s) / scale,
-            h: (line * lines.len() as f32 + 2.0 * base::OSD_PAD_Y * s) / scale,
-        }
-    }
-
-    /// How far a line's baseline is under its top, and how high a line is, px.
-    fn line(fonts: &Fonts, scale: f32) -> (f32, f32) {
-        let (_, m) = fonts.font(W::Medium, chrome_px(scale)).metrics();
-        (-m.ascent, m.descent - m.ascent + m.leading)
-    }
-}
-
-impl Painter for Panel {
-    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
-        (self.w, self.h)
-    }
-
-    fn paint(
-        &self,
-        canvas: &Canvas,
-        _: &Frame,
-        fonts: &Fonts,
-        rect: Rect,
-        k: f64,
-        _: &render::Look,
-    ) {
-        let scale = k as f32 * self.size;
-        let radius = base::OSD_RADIUS * scale;
-        let ground = fill(Color4f::new(0.0, 0.0, 0.0, 0.62));
-        canvas.draw_rrect(RRect::new_rect_xy(rect, radius, radius), &ground);
-        let (rise, line) = Panel::line(fonts, scale);
-        let x = f64::from(rect.left + base::OSD_PAD_X * scale);
-        for (i, l) in self.lines.iter().enumerate() {
-            let y = f64::from(rect.top + base::OSD_PAD_Y * scale + rise + line * i as f32);
-            let (px, ink) = (chrome_px(scale), role_color(l.role));
-            fonts.draw(canvas, &l.text, x, y, W::Medium, px, ink);
-        }
-    }
-}
-
 /// A pill over the stream: what a [`Pill`] borrows, owned.
 #[derive(PartialEq)]
 struct Chip {
@@ -733,50 +672,29 @@ fn chrome_w(fonts: &Fonts, text: &str, scale: f32) -> f32 {
     fonts.measure(text, W::Medium, chrome_px(scale))
 }
 
-/// Shrink `scale` until `width_at_scale` (linear in scale) fits `budget`. DPI-up
+/// Shrink `scale` until `length_at_scale` (linear in scale) fits `budget`. DPI-up
 /// is only an improvement while the result still fits: the capture hint is ~150
 /// chars and already fills a 1280 px window at 100 %.
-fn fit_scale(scale: f32, width_at_scale: f32, budget: f32) -> f32 {
-    if width_at_scale > budget && width_at_scale > 0.0 {
-        (scale * budget / width_at_scale).max(0.1)
+pub(super) fn fit_scale(scale: f32, length_at_scale: f32, budget: f32) -> f32 {
+    if length_at_scale > budget && length_at_scale > 0.0 {
+        (scale * budget / length_at_scale).max(0.1)
     } else {
         scale
-    }
-}
-
-/// Headline bright, breakdowns softer, asides dimmer, warnings in status red.
-fn role_color(role: Role) -> Color4f {
-    match role {
-        Role::Primary => Color4f::new(1.0, 1.0, 1.0, 0.92),
-        Role::Detail => Color4f::new(1.0, 1.0, 1.0, 0.78),
-        Role::Muted => Color4f::new(1.0, 1.0, 1.0, 0.6),
-        Role::Warn => crate::theme::ERROR,
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::stream::stats::tests::{minute, sum, words};
     use crate::theme::{test_fonts, TEST_FALLBACK};
-    use punktfunk_core::hud::{format, Extra, Hdr, StatsSnapshot, StatsVerbosity, Summary};
+    use punktfunk_core::hud::{Extra, Hdr, StatsSnapshot, StatsVerbosity};
     use skia_safe::{AlphaType, ColorType, ImageInfo};
 
     /// A wide window, and a narrow one where the panel and the hint fit by shrinking.
     const SIZES: [(u32, u32); 2] = [(1280, 720), (480, 270)];
     /// Display scale and stats size: the smallest offered, plain, and a 200 % panel.
     const SCALES: [(f32, f32); 3] = [(0.5, 0.75), (1.0, 1.0), (2.0, 1.5)];
-
-    fn sum(p50_us: u32, p95_us: u32) -> Summary {
-        Summary {
-            n: 120,
-            mean_us: p50_us,
-            min_us: p50_us,
-            max_us: p95_us,
-            p50_us,
-            p95_us,
-            p99_us: p95_us,
-        }
-    }
 
     /// A desktop window with loss, every stage measured, and an extra line of accents,
     /// descenders and a fallback face's glyph.
@@ -821,6 +739,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// What the overlay shows of [`snapshot`] and a minute before it.
+    fn stats(tier: StatsVerbosity, advanced: bool) -> hud::Panel {
+        hud::panel(&snapshot(), &minute(), tier, advanced).expect("the overlay is on")
+    }
+
     /// Draws `hud` on an F16 canvas, as over a 10-bit swapchain. Fails on a pixel with any
     /// alpha outside every returned rect, and on a rect whose on-canvas part is more than
     /// 3 px wider than the ink in it.
@@ -862,8 +785,12 @@ pub(crate) mod tests {
         }
         for (r, ink) in rects.iter().zip(ink) {
             // A pill wider than a narrow window runs off it; the presenter clamps the same. A
-            // pill cut by the window's foot shows only its rounded top, so only the top counts.
+            // pill cut by the window's foot shows only its rounded top, so only the top counts, and
+            // one under the foot shows nothing.
             let cut = r.bottom > hi;
+            if r.top >= hi {
+                continue;
+            }
             let r = IRect::intersect(r, &IRect::from_wh(wi, hi)).expect("on the canvas");
             let ink = ink.unwrap_or_else(|| panic!("{what}: {r:?} holds no ink"));
             let slack = ink.with_outset((3, 3));
@@ -881,19 +808,18 @@ pub(crate) mod tests {
     fn the_stats_panel_reports_every_pixel_it_draws() {
         let fonts = test_fonts(&[TEST_FALLBACK]);
         pf_l10n::with_language("en-XA", || {
-            let snap = snapshot();
             let tiers = [
                 (StatsVerbosity::Compact, false),
                 (StatsVerbosity::Normal, false),
                 (StatsVerbosity::Detailed, true),
             ];
             for (tier, advanced) in tiers {
-                let lines = format(&snap, tier, advanced);
+                let panel = stats(tier, advanced);
                 for corner in HudCorner::ALL {
                     for size in SIZES {
                         for (scale, stats_scale) in SCALES {
                             let hud = Hud {
-                                stats: Some(&lines),
+                                stats: Some(&panel),
                                 stats_corner: corner,
                                 stats_scale,
                                 mic_notice: None,
@@ -920,20 +846,20 @@ pub(crate) mod tests {
         let fonts = test_fonts(&[TEST_FALLBACK]);
         pf_l10n::with_language("en-XA", || {
             use pf_l10n::client as c;
-            let lines = format(&snapshot(), StatsVerbosity::Normal, false);
+            let panel = stats(StatsVerbosity::Normal, false);
             let leave = c::notice_exit_keys("Ctrl+Alt+Shift+Q");
             let hint = format!("{} · {leave}", c::notice_capture_click());
-            let panels = [
+            let corners = [
                 None,
                 Some(HudCorner::TopRight),
                 Some(HudCorner::BottomRight),
             ];
-            for (muted, panel) in [(true, panels[0]), (false, panels[1]), (true, panels[2])] {
+            for (muted, corner) in [(true, corners[0]), (false, corners[1]), (true, corners[2])] {
                 for size in SIZES {
                     for (scale, _) in SCALES {
                         let hud = Hud {
-                            stats: panel.map(|_| lines.as_slice()),
-                            stats_corner: panel.unwrap_or(HudCorner::TopLeft),
+                            stats: corner.map(|_| &panel),
+                            stats_corner: corner.unwrap_or(HudCorner::TopLeft),
                             stats_scale: 1.0,
                             mic_notice: Some(muted),
                             audio_mute: c::notice_audio_muted_host_and_device(),
@@ -948,7 +874,7 @@ pub(crate) mod tests {
                             tags: if size == SIZES[0] { &[1, 3] } else { &[] },
                             ..Hud::EMPTY
                         };
-                        let what = format!("pills {muted} {panel:?} {size:?} ×{scale}");
+                        let what = format!("pills {muted} {corner:?} {size:?} ×{scale}");
                         assert_covered(&fonts, &hud, size, scale, &what);
                     }
                 }
@@ -958,18 +884,23 @@ pub(crate) mod tests {
 
     /// A HUD that shows what it last drew asks for no frame, so nothing is laid out or painted,
     /// and what it drew on stands. A change asks for one, and only one that can move or resize a
-    /// node lays out: other words in the panel don't, as long as its widest line stays.
+    /// node lays out: other figures in the panel don't.
     #[test]
     fn an_unchanged_hud_asks_for_nothing() {
         let (ui, fonts) = (Frame::default(), test_fonts(&[]));
-        let stats = |last: &str| {
-            let mut lines = format(&snapshot(), StatsVerbosity::Normal, false);
-            lines.last_mut().expect("a line").text = last.to_owned();
-            lines
+        let normal = |lost: u32, says: &str| {
+            let snap = StatsSnapshot {
+                lost,
+                extras: vec![words(says)],
+                ..snapshot()
+            };
+            hud::panel(&snap, &minute(), StatsVerbosity::Normal, false).expect("a panel")
         };
-        let (a, b) = (stats("lost 2.4%"), stats("lost 0.1%"));
-        let c =
-            stats("a line that is far wider than every other one of the panel, by its many words");
+        let (a, b) = (normal(3, "one line"), normal(0, "a line"));
+        let c = normal(
+            3,
+            &"a sentence that needs another line of the foot ".repeat(3),
+        );
         let first = Hud {
             stats: Some(&a),
             stats_corner: HudCorner::TopRight,
@@ -999,8 +930,8 @@ pub(crate) mod tests {
         // A change, and the layouts of its frame.
         type Step<'a> = (&'a str, &'a dyn Fn(&mut Hud<'a>), usize);
         let steps: [Step; 5] = [
-            ("another line", &|h| h.stats = Some(&b), 0),
-            ("the widest line", &|h| h.stats = Some(&c), 1),
+            ("other figures", &|h| h.stats = Some(&b), 0),
+            ("a taller foot", &|h| h.stats = Some(&c), 1),
             ("a pill comes", &|h| h.mic_notice = Some(true), 1),
             ("a corner", &|h| h.stats_corner = HudCorner::BottomLeft, 1),
             ("a held second", &|h| h.held = &[(2, 271)], 1),
@@ -1037,12 +968,12 @@ pub(crate) mod tests {
             ];
             let sizes = [SIZES[0], SIZES[1], (534, 450), (640, 400)];
             for (tier, advanced) in tiers {
-                let lines = format(&snapshot(), tier, advanced);
+                let panel = stats(tier, advanced);
                 for corner in [HudCorner::TopLeft, HudCorner::TopRight] {
                     for size in sizes {
                         for (scale, stats_scale) in SCALES {
                             let hud = Hud {
-                                stats: Some(&lines),
+                                stats: Some(&panel),
                                 stats_corner: corner,
                                 stats_scale,
                                 mic_notice: Some(true),
@@ -1098,11 +1029,11 @@ pub(crate) mod tests {
     }
 
     /// The pills keep their corner and stay clear of a stats panel that fades out, and go to their own
-    /// corners in the frame after it is gone. Nothing holds the panel or its lines from there on.
+    /// corners in the frame after it is gone. Nothing holds the panel from there on.
     #[test]
     fn the_pills_wait_for_the_panel_to_be_gone() {
         let (ui, fonts) = (Frame::default(), test_fonts(&[]));
-        let lines = format(&snapshot(), StatsVerbosity::Normal, false);
+        let panel = stats(StatsVerbosity::Normal, false);
         for corner in [HudCorner::TopLeft, HudCorner::TopRight] {
             let quiet = Hud {
                 access: Some("Guest"),
@@ -1110,7 +1041,7 @@ pub(crate) mod tests {
                 ..Hud::EMPTY
             };
             let on = Hud {
-                stats: Some(&lines),
+                stats: Some(&panel),
                 stats_corner: corner,
                 ..quiet
             };
@@ -1144,8 +1075,8 @@ pub(crate) mod tests {
     #[test]
     fn a_held_place_stacks_under_the_chip() {
         let fonts = test_fonts(&[TEST_FALLBACK]);
-        let lines = format(&snapshot(), StatsVerbosity::Compact, false);
-        let draw = |held: &[(u8, u32)], stats: Option<&[HudLine]>| {
+        let panel = stats(StatsVerbosity::Compact, false);
+        let draw = |held: &[(u8, u32)], stats: Option<&hud::Panel>| {
             let hud = Hud {
                 stats,
                 stats_corner: HudCorner::TopRight,
@@ -1184,7 +1115,7 @@ pub(crate) mod tests {
             "the mute keeps its corner: {rects:?}"
         );
         // The panel holds the top right: the mute comes after the held places, top left.
-        let rects = draw(&[(2, 272)], Some(&lines));
+        let rects = draw(&[(2, 272)], Some(&panel));
         let (chip, held, mute) = (rects[1], rects[2], rects[3]);
         assert!(
             chip.left == held.left && held.left == mute.left,
@@ -1208,7 +1139,7 @@ pub(crate) mod tests {
         let fonts = test_fonts(&[TEST_FALLBACK]);
         pf_l10n::with_language("en-XA", || {
             use pf_l10n::client as c;
-            let lines = format(&snapshot(), StatsVerbosity::Normal, false);
+            let panel = stats(StatsVerbosity::Normal, false);
             let hint = format!(
                 "{} · {}",
                 c::notice_capture_click(),
@@ -1240,7 +1171,7 @@ pub(crate) mod tests {
                 canvas.clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
                 canvas.translate((m as f32, m as f32));
                 let hud = Hud {
-                    stats: Some(&lines),
+                    stats: Some(&panel),
                     stats_corner: HudCorner::TopRight,
                     stats_scale: 1.0,
                     mic_notice: Some(true),
@@ -1343,11 +1274,11 @@ pub(crate) mod tests {
         let scale = d.k() as f32;
         let mut surface = d.surface();
 
-        let lines = format(&snapshot(), StatsVerbosity::Normal, false);
+        let panel = stats(StatsVerbosity::Normal, false);
         let leave = c::notice_exit_keys("Ctrl+Alt+Shift+Q");
         let hint = format!("{} · {leave}", c::notice_capture_click());
         let hud = Hud {
-            stats: Some(&lines),
+            stats: Some(&panel),
             stats_corner: HudCorner::TopRight,
             stats_scale: 1.0,
             mic_notice: Some(true),

@@ -1579,12 +1579,13 @@ pub(super) fn close_window(
     split
 }
 
-/// Re-render the OSD from the last closed window at `tier`.
+/// Lay the OSD out at `tier` from the last closed window and the minute up to it.
 pub(super) fn render_osd(st: &mut StreamState, tier: StatsVerbosity) {
-    st.osd = match &st.last_snap {
-        Some(s) => hud::format(s, tier, st.params.advanced_stats),
-        None => Vec::new(),
-    };
+    let window = st.last_snap.as_ref().zip(st.connector.as_ref());
+    st.osd = window.and_then(|(snap, c)| {
+        let advanced = st.params.advanced_stats;
+        hud::panel(snap, &c.hud().history(), tier, advanced)
+    });
 }
 
 /// How the stream reaches the screen. No present arm sets `untonemapped`; the tag stays

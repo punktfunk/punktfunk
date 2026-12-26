@@ -10,6 +10,7 @@
 
 pub(crate) mod chrome;
 mod keys;
+mod stats;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -25,7 +26,7 @@ use pf_client_core::console::PointerInput;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::ring::{RingFacts, RingInput};
 use punktfunk_core::config::GamepadPref;
-use punktfunk_core::hud::{HudCorner, HudLine};
+use punktfunk_core::hud::{self, HudCorner};
 use skia_safe::{Canvas, IRect, Rect};
 use std::time::{Duration, Instant};
 
@@ -43,9 +44,9 @@ pub struct StreamFacts<'a> {
     pub size: (u32, u32),
     pub scale: f32,
     pub now: Instant,
-    /// The stats panel's lines, its corner, and its size on top of `scale`. `None`: it is off, and
-    /// fades out with the last lines it had.
-    pub stats: Option<&'a [HudLine]>,
+    /// What the statistics show ([`hud::panel`]), their corner, and their size on top of `scale`.
+    /// `None`: they are off, and the panel fades out with the last figures it had.
+    pub stats: Option<&'a hud::Panel>,
     pub stats_corner: HudCorner,
     pub stats_scale: f32,
     /// How to leave the stream. It shows for six seconds after [`StreamUi::begin`], where no `hint`

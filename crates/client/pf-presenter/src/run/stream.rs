@@ -81,7 +81,7 @@ impl StreamState {
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             pyro_latency_forced: false,
             health: PresentHealth::default(),
-            osd: Vec::new(),
+            osd: None,
             resize_pending: None,
             resize_sent_at: None,
             resize_requested: None,

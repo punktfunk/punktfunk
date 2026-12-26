@@ -21,7 +21,7 @@ punktfunk-core = { path = "../../core/punktfunk-core", default-features = false 
 # Otherwise a consumer that deliberately builds us without `pyrowave` still drags the vendored
 # C++ in — fatal on Windows ARM64 under MSVC, where Granite has no SIMD path.
 pf-client-core = { path = "../pf-client-core", default-features = false, features = ["desktop"] }
-punktfunk-core = { path = "../../core/punktfunk-core", features = ["quic", "serde"] }
+punktfunk-core = { path = "../../core/punktfunk-core", features = ["quic", "serde", "l10n"] }
 # The in-stream notices and hints.
 pf-l10n = { path = "../../../l10n", features = ["client", "desktop"] }
 # `--probe-decode` reports the driver's own video-format answers through pf-vkdecode's

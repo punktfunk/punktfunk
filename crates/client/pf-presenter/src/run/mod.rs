@@ -40,7 +40,7 @@ use pf_client_core::video::VulkanDecodeDevice;
 use pf_client_core::video::{DecodeHealth, DecodedFrame, DecodedImage};
 use punktfunk_core::client::{NativeClient, Redial};
 use punktfunk_core::config::Mode;
-use punktfunk_core::hud::{self, HudLine, StatsSnapshot};
+use punktfunk_core::hud::{self, StatsSnapshot};
 use punktfunk_core::quic::HdrMeta;
 use punktfunk_core::video_fit::{self, VideoFit};
 use sdl3::event::{DisplayEvent, Event, WindowEvent};
@@ -546,7 +546,8 @@ struct StreamState {
     pyro_latency_forced: bool,
     /// Present-failure streaks and the once-per-session demote to software.
     health: PresentHealth,
-    osd: Vec<HudLine>,
+    /// What the stats overlay shows of `last_snap`. `None` while it is off.
+    osd: Option<hud::Panel>,
     /// Last resize event's stamp. `Some` = pending; the tick fires once `resize_decision`'s
     /// debounce passes with no further size events (never per drag-frame — each switch
     /// rebuilds the host).
