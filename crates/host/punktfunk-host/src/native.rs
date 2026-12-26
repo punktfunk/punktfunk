@@ -3349,6 +3349,10 @@ async fn start_clipboard(
     pf_clipboard::ClipCoord::inert()
 }
 
+/// `--desk-clipboard`: a session with no compositor shares the clipboard of the desktop the
+/// process env names. The network rig sets it, to measure a paste beside a synthetic stream.
+pub static DESK_CLIPBOARD: AtomicBool = AtomicBool::new(false);
+
 /// The clipboard a session on `compositor` shares. One that keeps its own (gamescope, on its
 /// Xwayland) gets that; the desktop the process env names is somebody else's.
 fn clip_target(
@@ -3356,6 +3360,7 @@ fn clip_target(
     gamescope_xwayland: &pf_clipboard::GamescopeXwayland,
 ) -> pf_clipboard::ClipTarget {
     match compositor {
+        None if DESK_CLIPBOARD.load(Ordering::Relaxed) => pf_clipboard::ClipTarget::Session,
         None => pf_clipboard::ClipTarget::None,
         Some(c) if c.has_own_clipboard() => {
             pf_clipboard::ClipTarget::Gamescope(gamescope_xwayland.clone())

@@ -27,6 +27,27 @@ if [ "${PF_RIG_SEND_MB:-0}" != 0 ]; then
   truncate -s "${PF_RIG_SEND_MB}M" /tmp/pf-rig-send.bin
   SEND_ARG="--send-file /tmp/pf-rig-send.bin"
 fi
+# PF_RIG_COPY_MB: the first probe copies a file of that many MiB twenty seconds in and reads
+# it where the host shows it, as the host's file manager does on a paste. PF_RIG_PULL_MB:
+# the host's desktop holds a copied file of that size and the probe pulls it. The host's
+# clipboard needs a desktop, so either one starts a headless sway.
+DESK_ARG=""
+PASTE_MB=${PF_RIG_COPY_MB:-0}
+if [ "$PASTE_MB" = 0 ]; then PASTE_MB=${PF_RIG_PULL_MB:-0}; fi
+if [ "$PASTE_MB" != 0 ]; then
+  export PUNKTFUNK_CLIPBOARD=files
+  export XDG_RUNTIME_DIR=/tmp/pf-rig-run WAYLAND_DISPLAY=wayland-1
+  DESK_ARG="--desk-clipboard"
+  truncate -s "${PASTE_MB}M" /tmp/pf-rig-paste.bin
+  if [ "${PF_RIG_COPY_MB:-0}" != 0 ]; then
+    SEND_ARG="--copy-file /tmp/pf-rig-paste.bin"
+  else
+    SEND_ARG="--pull-copied /tmp/pf-rig-pulled.bin"
+  fi
+fi
+# PF_RIG_CONTROL=1: the first probe moves nothing and prints the same two stretches of the
+# stream. A row on a link the video fills is read against it.
+if [ "${PF_RIG_CONTROL:-0}" != 0 ]; then SEND_ARG="--move-nothing"; fi
 export CARGO_TARGET_DIR=/target
 export CARGO_HOME=${CARGO_HOME:-/cargohome}
 BIN=$CARGO_TARGET_DIR/release
@@ -45,6 +66,8 @@ say() { echo "[rig] $*"; }
 cleanup() {
   set +e
   [ -n "${HOST_PID:-}" ] && kill "$HOST_PID" 2>/dev/null
+  [ -n "${DESK_PID:-}" ] && kill "$DESK_PID" 2>/dev/null
+  [ -n "${WITNESS_PID:-}" ] && kill "$WITNESS_PID" 2>/dev/null
   [ -n "${WANDER_PID:-}" ] && kill "$WANDER_PID" 2>/dev/null
   [ -n "${REBIND_PID:-}" ] && kill "$REBIND_PID" 2>/dev/null
   [ -n "${SPIN_PIDS:-}" ] && kill $SPIN_PIDS 2>/dev/null
@@ -143,12 +166,36 @@ if [ "$NO_RAMP" = 1 ]; then NO_RAMP_ARG="--no-ramp"; fi
 # (see the pairing block).
 TOFU_ARG=""
 if [ "$PROBES" != 1 ]; then TOFU_ARG="--allow-tofu"; fi
+# The desktop a paste run's host shares its clipboard with. sway refuses root.
+if [ -n "$DESK_ARG" ]; then
+  install -d -m 700 -o rig "$XDG_RUNTIME_DIR"
+  runuser -u rig -- env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+    sway -c /dev/null > "$OUT/$PROFILE-sway.log" 2>&1 &
+  DESK_PID=$!
+  disown
+  for _ in $(seq 40); do
+    [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break
+    sleep 0.25
+  done
+  if [ "${PF_RIG_PULL_MB:-0}" != 0 ]; then
+    echo "file:///tmp/pf-rig-paste.bin" | wl-copy -t text/uri-list
+  fi
+fi
+# A witness beside the run: it sleeps 2 ms at a time and writes down every sleep that took
+# over 10 ms. A gap in the stream at such a moment is the machine's, not the stream's.
+perl -MTime::HiRes=usleep,time -MPOSIX=strftime -e '$| = 1; my $was = time;
+  while (1) { usleep(2000); my $now = time;
+    printf("%s.%03d stood still %d ms\n", strftime("%H:%M:%S", gmtime($now)),
+      ($now - int($now)) * 1000, ($now - $was) * 1000) if $now - $was > 0.01;
+    $was = $now }' > "$OUT/$PROFILE-witness.log" &
+WITNESS_PID=$!
+disown
 say "host: --content $CONTENT --fill $FILL --recovery-ms $RECOVERY_MS --keyframe-answer $KEYFRAME_ANSWER --idr-pct $IDR_PCT --bringup-ms $BRINGUP_MS $NO_RAMP_ARG"
 ip netns exec h "$BIN/punktfunk-host" punktfunk1-host \
   --port $PORT --source synthetic-abr --content "$CONTENT" --fill "$FILL" \
   --recovery-ms "$RECOVERY_MS" --keyframe-answer "$KEYFRAME_ANSWER" \
   --idr-pct "$IDR_PCT" \
-  --bringup-ms "$BRINGUP_MS" $NO_RAMP_ARG \
+  --bringup-ms "$BRINGUP_MS" $NO_RAMP_ARG $DESK_ARG \
   --seconds $(( SECONDS_RUN + 30 )) --pairing-pin "$PIN" --no-mdns $TOFU_ARG \
   > "$OUT/$PROFILE-host.log" 2>&1 &
 HOST_PID=$!
@@ -234,9 +281,16 @@ run_probe() {
   if [ "$rate" != 0 ]; then rate_arg="--bitrate $rate"; fi
   local send_arg=""
   if [ "$n" = 1 ]; then send_arg=$SEND_ARG; fi
+  # `ip netns exec` gave the host mounts of its own, so its folder is read from in there.
+  local read_with=()
+  if [ "$n" = 1 ] && [ "${PF_RIG_COPY_MB:-0}" != 0 ]; then
+    local shown="$XDG_RUNTIME_DIR/punktfunk/files/*/pf-rig-paste.bin"
+    read_with=(--read-with
+      "nsenter -t $HOST_PID -m sh -c 'until [ -e $shown ]; do sleep 0.05; done; cat $shown'")
+  fi
   HOME="$PROBE_HOME/$n" ip netns exec c "$BIN/punktfunk-probe" \
     --connect $HOST_IP:$PORT --pin "$FP" --name "abr-rig-$n" \
-    --mode "$MODE" --seconds "$secs" $HOLD_ARG $rate_arg $send_arg \
+    --mode "$MODE" --seconds "$secs" $HOLD_ARG $rate_arg $send_arg "${read_with[@]}" \
     --trajectory "$OUT/$PROFILE-$n.jsonl" \
     --link "$ACHIEVABLE_KBPS:$RATE_KBIT" --profile "$PROFILE" \
     > "$OUT/$PROFILE-$n.log" 2>&1
@@ -296,11 +350,22 @@ for n in $(seq "$PROBES"); do
           d[1] * f, d[2] * f, d[3] * f, d[4] * f }'
 done
 echo "trajectories: $OUT/$PROFILE-*.jsonl   host log: $OUT/$PROFILE-host.log"
+awk '{ n++; if ($4 > 30) long++; if ($4 > most) most = $4 }
+  END { printf "the machine stood still %d times over 10 ms, %d of them over 30 ms, at most %d ms\n",
+        n, long, most }' "$OUT/$PROFILE-witness.log"
 
 # ---- the send ---------------------------------------------------------------
 # The stream's numbers come from the session above. A key press is timed in a second
 # session, where the probe owns the control stream a key edge rides.
-if [ -n "$SEND_ARG" ]; then
+if [ "${PF_RIG_CONTROL:-0}" != 0 ]; then
+  echo
+  echo "== a 0 MiB control: nothing moves =="
+  grep -A14 '^send:' "$OUT/$PROFILE-1.log" || echo "the probe printed no control"
+elif [ "$PASTE_MB" != 0 ]; then
+  echo
+  echo "== a ${PASTE_MB} MiB paste, 20 s in: ${SEND_ARG%% *} =="
+  grep -A14 '^send:' "$OUT/$PROFILE-1.log" || echo "the probe printed no paste"
+elif [ -n "$SEND_ARG" ]; then
   echo
   echo "== a ${PF_RIG_SEND_MB} MiB send, 20 s in =="
   grep -A14 '^send:' "$OUT/$PROFILE-1.log" || echo "the probe printed no send"

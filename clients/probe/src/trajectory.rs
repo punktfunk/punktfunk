@@ -15,6 +15,8 @@ use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::{Codec, CodecPreference};
 use punktfunk_core::Mode;
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// What the shaped link is, for the metrics the client cannot measure from
 /// inside the session.
@@ -268,13 +270,65 @@ struct Stretch {
     rtt_us: Vec<u64>,
 }
 
-/// `--send-file`: a send beside the stream, and the stream before and during it.
+/// What moves beside the stream, twenty seconds in.
+#[derive(Clone)]
+pub enum Move {
+    /// `--send-file`: send this file or folder to the host.
+    Send(std::path::PathBuf),
+    /// `--copy-file`: copy this file here, then run `read_with`, a shell command that
+    /// prints the file from where the host shows it, as a file manager reads it on a paste.
+    Copy {
+        path: std::path::PathBuf,
+        read_with: String,
+    },
+    /// `--pull-copied`: pull the first of the host's copied files to this place.
+    Pull(std::path::PathBuf),
+    /// `--move-nothing`: the same two stretches of the stream with nothing beside it. On a
+    /// link the video fills, a row is read against this.
+    Nothing,
+}
+
+/// The offer a `--copy-file` run makes.
+const COPY_SEQ: u32 = 1;
+
+/// Runs `command` in a shell and counts what it prints into `got`. The command prints the
+/// copied file as it reads where the host shows it, once the host shows it.
+fn read_shown(command: &str, got: &AtomicU64) -> std::io::Result<()> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut reader = Command::new("sh");
+    let mut reader = reader
+        .args(["-c", command])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut out = reader.stdout.take().expect("piped");
+    let mut piece = vec![0u8; 256 * 1024];
+    loop {
+        let n = out.read(&mut piece)?;
+        if n == 0 {
+            break;
+        }
+        got.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    match reader.wait()? {
+        status if status.success() => Ok(()),
+        status => Err(std::io::Error::other(format!(
+            "the reader ended with {status}"
+        ))),
+    }
+}
+
+/// A move beside the stream, and the stream before and during it.
 struct SendTest {
-    path: std::path::PathBuf,
-    /// The send's id and when it started.
+    how: Move,
+    /// The move's id and when it started.
     send: Option<(u32, std::time::Instant)>,
-    /// How it ended, and when.
-    ended: Option<(punktfunk_core::files::SendReport, std::time::Instant)>,
+    /// How it ended, in words, and when.
+    ended: Option<(String, std::time::Instant)>,
+    /// The host's newest offer of copied files.
+    host_copy: Option<u32>,
+    /// A `--copy-file` run's reader: bytes read so far, and how the read ended.
+    reader: Option<(Arc<AtomicU64>, std::thread::JoinHandle<String>)>,
     before: Stretch,
     during: Stretch,
     /// Bytes the host has taken so far.
@@ -286,11 +340,16 @@ struct SendTest {
 }
 
 impl SendTest {
-    fn new(path: std::path::PathBuf, client: &NativeClient) -> SendTest {
+    fn new(how: Move, client: &NativeClient) -> SendTest {
+        if matches!(how, Move::Copy { .. } | Move::Pull(_)) {
+            let _ = client.clip_control(true, punktfunk_core::quic::CLIP_FLAG_FILES);
+        }
         SendTest {
-            path,
+            how,
             send: None,
             ended: None,
+            host_copy: None,
+            reader: None,
             before: Stretch::default(),
             during: Stretch::default(),
             sent: 0,
@@ -312,28 +371,86 @@ impl SendTest {
     fn tick(&mut self, client: &NativeClient, started: std::time::Instant) -> Result<()> {
         let now = std::time::Instant::now();
         self.settled = started.elapsed() >= SETTLED_AFTER;
+        while let Ok(event) = client.next_clip(std::time::Duration::ZERO) {
+            use punktfunk_core::clipboard::ClipEventCore::RemoteOffer;
+            if let RemoteOffer { seq, kinds } = event {
+                let files = |k: &punktfunk_core::quic::ClipKind| {
+                    k.mime == punktfunk_core::quic::CLIP_MIME_FILES
+                };
+                self.host_copy = kinds.iter().any(files).then_some(seq);
+            }
+        }
         if self.send.is_none() && started.elapsed() >= SEND_AFTER {
-            let send = client.send_files(vec![self.path.clone()]).map_err(|e| {
-                let gate = client.file_gate();
-                anyhow::anyhow!("the host takes no files (status {gate}): {e:?}")
-            })?;
+            let send = self.start(client)?;
             self.before.secs = (SEND_AFTER - SETTLED_AFTER).as_secs_f64();
             self.send = Some((send, now));
         }
         while let Ok(event) = client.next_file_event(std::time::Duration::ZERO) {
+            use punktfunk_core::files::FileEvent;
             match event {
-                punktfunk_core::files::FileEvent::Progress { sent, .. } => self.sent = sent,
-                punktfunk_core::files::FileEvent::Ended { report, .. } => {
-                    self.ended = Some((report, now));
+                FileEvent::Progress { sent, .. } => self.sent = sent,
+                FileEvent::Ended { report, .. } => {
+                    let said = format!(
+                        "{:?}, {} of {} files",
+                        report.end, report.landed, report.files
+                    );
+                    self.ended = Some((said, now));
                 }
-                _ => {}
+                FileEvent::Pulling { got, .. } => self.sent = got,
+                FileEvent::Pulled { end, .. } => self.ended = Some((format!("{end:?}"), now)),
             }
+        }
+        if let Some((got, reader)) = self.reader.take_if(|(_, reader)| reader.is_finished()) {
+            self.sent = got.load(Ordering::Relaxed);
+            self.ended = Some((reader.join().unwrap_or_else(|_| "panicked".into()), now));
+        } else if let Some((got, _)) = &self.reader {
+            self.sent = got.load(Ordering::Relaxed);
         }
         let rtt = u64::from(client.rtt_us());
         if let Some(stretch) = self.stretch() {
             stretch.rtt_us.push(rtt);
         }
         Ok(())
+    }
+
+    /// Starts the move, and returns its id.
+    fn start(&mut self, client: &NativeClient) -> Result<u32> {
+        let closed = |e| anyhow::anyhow!("the session closed: {e:?}");
+        match self.how.clone() {
+            Move::Send(path) => client.send_files(vec![path]).map_err(|e| {
+                let gate = client.file_gate();
+                anyhow::anyhow!("the host takes no files (status {gate}): {e:?}")
+            }),
+            Move::Copy { path, read_with } => {
+                client.clip_files(COPY_SEQ, vec![path]).map_err(closed)?;
+                let kind = punktfunk_core::quic::ClipKind {
+                    mime: punktfunk_core::quic::CLIP_MIME_FILES.to_string(),
+                    size_hint: 0,
+                };
+                client.clip_offer(COPY_SEQ, vec![kind]).map_err(closed)?;
+                let got = Arc::new(AtomicU64::new(0));
+                let count = got.clone();
+                let read = move || match read_shown(&read_with, &count) {
+                    Ok(()) => "read to its end".to_string(),
+                    Err(e) => format!("read stopped: {e}"),
+                };
+                self.reader = Some((got, std::thread::spawn(read)));
+                Ok(0)
+            }
+            Move::Pull(dest) => {
+                let seq = self.host_copy.context("the host offered no copied files")?;
+                let listed = client.clip_files_list(seq, String::new());
+                let listed = listed.blocking_recv().context("the list was dropped")??;
+                let first = listed
+                    .into_iter()
+                    .next()
+                    .context("the host's copy is empty")?;
+                client
+                    .clip_files_pull(seq, first.name, dest)
+                    .map_err(closed)
+            }
+            Move::Nothing => Ok(0),
+        }
     }
 
     /// One frame arrived, captured at `pts_ns` on the host's clock.
@@ -356,11 +473,8 @@ impl SendTest {
     fn report(mut self, fps: u32, windows: &[WindowRecord], started: std::time::Instant) {
         let end = self.ended.as_ref().map(|(_, at)| *at);
         let secs = match (&self.send, &self.ended) {
-            (Some((_, from)), Some((report, to))) => {
-                println!(
-                    "send: {:?}, {} of {} files",
-                    report.end, report.landed, report.files
-                );
+            (Some((_, from)), Some((said, to))) => {
+                println!("send: {said}");
                 to.duration_since(*from).as_secs_f64()
             }
             (Some((_, from)), None) => {
@@ -436,8 +550,8 @@ impl SendTest {
 /// `preferred_codec` is `--codec`: PyroWave joins the advertised set only when asked for,
 /// as in the hand-built Hello. `tap_test` also types `--tap-test`'s shortcuts ([`send_tap`]).
 /// `launch` is `--launch`, and `video_caps` the colour formats the environment claims.
-/// `send_file` is `--send-file`: a send that starts [`SEND_AFTER`] in, with the stream's
-/// numbers before and during it printed at the end.
+/// `moved` is `--send-file`, `--copy-file` or `--pull-copied`: a [`Move`] that starts
+/// [`SEND_AFTER`] in, with the stream's numbers before and during it printed at the end.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     connect: &str,
@@ -455,7 +569,7 @@ pub fn run(
     preferred_codec: CodecPreference,
     launch: Option<String>,
     video_caps: u8,
-    send_file: Option<std::path::PathBuf>,
+    moved: Option<Move>,
 ) -> Result<()> {
     let (host, port) = connect
         .rsplit_once(':')
@@ -497,7 +611,7 @@ pub fn run(
     let mut hold = Hold::default();
     let mut held_since_window = std::time::Duration::ZERO;
     let mut taps_sent = if tap_test { 0 } else { TAP_STEPS };
-    let mut send_test = send_file.map(|path| SendTest::new(path, &client));
+    let mut send_test = moved.map(|how| SendTest::new(how, &client));
     while std::time::Instant::now() < deadline && !client.is_session_ended() {
         if let Some(test) = &mut send_test {
             test.tick(&client, started)?;

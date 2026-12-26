@@ -161,6 +161,10 @@ struct Args {
     /// `--trajectory` it prints the stream's frames, latency and round trip before and during
     /// the send. Without, it prints how long a key press takes to reach the host.
     send_file: Option<std::path::PathBuf>,
+    /// `--copy-file PATH --read-with COMMAND` or `--pull-copied DEST`, with `--trajectory`: a
+    /// paste of copied files beside the stream, in either direction ([`trajectory::Move`]).
+    /// `--move-nothing` prints the same table with nothing beside the stream.
+    pasted: Option<trajectory::Move>,
     /// `--profile NAME` — the row name the trajectory summary prints under.
     profile: String,
     /// `--as ID` — play as this profile. A host that places it elsewhere answers with a
@@ -474,6 +478,15 @@ fn parse_argv(argv: Vec<String>) -> Args {
             },
         },
         send_file: get("--send-file").map(std::path::PathBuf::from),
+        pasted: match (get("--copy-file"), get("--read-with"), get("--pull-copied")) {
+            (Some(path), Some(read_with), _) => Some(trajectory::Move::Copy {
+                path: path.into(),
+                read_with: read_with.to_string(),
+            }),
+            (_, _, Some(dest)) => Some(trajectory::Move::Pull(dest.into())),
+            _ if argv.iter().any(|a| a == "--move-nothing") => Some(trajectory::Move::Nothing),
+            _ => None,
+        },
         profile: get("--profile").unwrap_or("rig").to_string(),
         as_profile: get("--as").map(str::to_string),
         redirected: false,
@@ -593,7 +606,9 @@ fn run(args: Args) -> Result<()> {
             args.preferred_codec,
             args.launch.clone(),
             colour_caps(),
-            args.send_file.clone(),
+            args.pasted
+                .clone()
+                .or_else(|| args.send_file.clone().map(trajectory::Move::Send)),
         );
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
