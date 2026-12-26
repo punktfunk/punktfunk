@@ -1165,6 +1165,17 @@ pub fn hw_cursor_capable() -> bool {
     m.driver_proto.load(Ordering::Relaxed) != 0
 }
 
+/// Open the control device ahead of the first session, whose Welcome otherwise opens it. The
+/// open hand-shakes the driver, clears this process's orphaned monitors and removes ghost
+/// monitor nodes. A driver that is missing or still starting stays for that session to open.
+/// Blocks for as long as the driver's brief retry.
+pub fn open_ahead() {
+    let m = init(Box::new(crate::driver::PfVdisplayDriver));
+    if let Err(e) = m.ensure_device() {
+        tracing::debug!(error = %format!("{e:#}"), "control device not opened at host start");
+    }
+}
+
 /// Live control device for IDD-push sealed-channel delivery. `None` before
 /// the first backend open. A caller that outlives one IOCTL keeps a `Weak`:
 /// a held `Arc` keeps a retired handle open (see [`DeviceSlot`]).

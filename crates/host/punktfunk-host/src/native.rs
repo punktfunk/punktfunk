@@ -390,12 +390,15 @@ pub(crate) async fn serve(
     if !door {
         std::thread::spawn(crate::audio::heal_audio_defaults);
     }
-    // The first session reads kept encoder answers. Off-thread: the first question opens the
-    // driver. Linux asks the compositor for its GPU first, as a handshake does.
+    // The first session reads kept encoder answers and, on Windows, finds the display driver's
+    // control device open. Off-thread: each opens a driver. Linux asks the compositor for its
+    // GPU first, as a handshake does.
     if !door && matches!(opts.source, Punktfunk1Source::Virtual) {
         std::thread::spawn(|| {
             #[cfg(target_os = "linux")]
             crate::session_gpu::observe_live();
+            #[cfg(target_os = "windows")]
+            crate::vdisplay::manager::open_ahead();
             crate::encode::warm();
         });
     }
