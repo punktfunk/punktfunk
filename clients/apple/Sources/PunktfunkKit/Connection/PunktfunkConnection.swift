@@ -1449,7 +1449,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         profileID: String? = nil, // the host profile to play as; nil lets the host choose
         deviceName: String? = nil, // nil = this device's OS name (`DeviceName.current`)
         timeoutMs: UInt32 = 10_000,
-        // `deliveryProbeOnly` dials a network check's probes-only session; 0 streams.
+        // `deliveryProbeOnly` dials a network check's probes-only session, `deliveryPadOnly` a
+        // pad session; 0 streams.
         deliveryFlags: UInt8 = 0,
         settings: EffectiveSettings = EffectiveSettings(defaults: .standard),
         // Every display the stream shows, screen 0 first at this mode; none for one. With
@@ -1773,6 +1774,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
 
     /// `EXT_DELIVERY_PROBE_ONLY`: a diagnostic session that builds no pipeline.
     public static let deliveryProbeOnly: UInt8 = 2
+
+    /// A pad session: this device's controllers and their feedback, with no picture and no sound.
+    public static let deliveryPadOnly = UInt8(PUNKTFUNK_EXT_DELIVERY_PAD_ONLY)
 
     /// One round at a rate the link holds: the loss figure a speed test shows.
     public struct CleanRound: Sendable, Equatable {

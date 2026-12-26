@@ -27,8 +27,11 @@ public enum SessionEndRoute: Equatable {
         /// No verdict: an older core, or the close raced the read.
         case unknown
 
-        public func text(host: String) -> String {
+        /// `pads`: a pad session ended, which had no stream to name.
+        public func text(host: String, pads: Bool = false) -> String {
             switch self {
+            case .endedByHost where pads, .hostError where pads, .unknown where pads:
+                return L10n.dialHostReason(host: host, reason: String(localized: L10n.endedClosed))
             case .rejected(let rejection, let said):
                 return L10n.dialHostReason(host: host, reason: said ?? rejection.userMessage)
             case .endedByHost: return L10n.appleEndedByHost(host: host)
