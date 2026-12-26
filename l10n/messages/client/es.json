@@ -1408,5 +1408,30 @@
 	"appupdate_updated": "Actualizado a Punktfunk {version}",
 	"appupdate_unfinished": "La actualización a {version} no terminó.",
 	"appupdate_waits_for_stream": "La actualización se instala cuando termine la transmisión.",
-	"appupdate_check_now": "Buscar ahora"
+	"appupdate_check_now": "Buscar ahora",
+	"files_sending": "Enviando a {host}… {percent} %",
+	"files_landed_one": "{name} está en {folder} en {host}",
+	"files_landed_many": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} elemento está en {folder} en {host}",
+			"n=many": "{count} elementos están en {folder} en {host}",
+			"n=other": "{count} elementos están en {folder} en {host}"
+		}
+	}],
+	"files_send": "Enviar archivos",
+	"files_stop": "Detener el envío de archivos",
+	"files_stopped": "Envío de archivos detenido",
+	"files_none": "No hay archivos que enviar",
+	"files_not_permitted": "Este dispositivo no tiene permiso para enviar archivos a {host}",
+	"files_host_off": "{host} no acepta archivos",
+	"files_host_old": "{host} necesita un Punktfunk más reciente para recibir archivos",
+	"files_nobody_signed_in": "Nadie ha iniciado sesión en {host}, así que no tiene dónde guardar archivos",
+	"files_no_room": "{host} no tiene espacio libre suficiente para estos archivos",
+	"files_bad_name": "{host} no puede guardar un archivo con ese nombre",
+	"files_too_many": "Demasiados archivos para un solo envío. Envíalos en grupos más pequeños.",
+	"files_host_failed": "{host} no pudo guardar los archivos",
+	"files_unreadable": "Este dispositivo no pudo leer uno de los archivos",
+	"files_lost": "La conexión se cortó antes de que todos los archivos llegaran a {host}"
 }

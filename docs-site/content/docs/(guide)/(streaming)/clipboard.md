@@ -1,6 +1,6 @@
 ---
 title: Shared clipboard
-description: Copy on your device and paste on the host, and back. The three switches that must be on, what each app can copy, and what to check when nothing arrives.
+description: Copy on your device and paste on the host, and back, and send files to the host. The three switches that must be on, what each app can copy, and what to check when nothing arrives.
 ---
 
 Copy on your device and paste on the host, or the other way round, once three switches are on.
@@ -35,9 +35,11 @@ have **Clipboard sharing** in the [quick actions](/docs/shortcuts#the-quick-acti
 | Linux, Steam Deck | Text, PNG; to the host also HTML, RTF, JPEG, GIF |
 | Apple TV | No clipboard |
 
-- **Files:** no app sends files yet, so **Text** and **Text and files** do the same.
-- **Size:** one copy is at most 64 MiB. The Windows and Linux apps leave out anything over 4 MiB
-  that you copy on the host.
+- **Files:** copied files paste between some devices and hosts: see
+  [Copy and paste files](#copy-and-paste-files). From any other device,
+  [send them to the host](#send-files-to-the-host).
+- **Size:** one copy of text or a picture is at most 64 MiB. The Windows and Linux apps leave out
+  anything over 4 MiB that you copy on the host. Files have no limit.
 - **Passwords:** a copy that a password manager marks as secret is never sent, in either
   direction. On Linux, the password manager must mark it the KDE way, as KeePassXC does.
 - **Moonlight** has no clipboard. Only the Punktfunk apps do.
@@ -55,6 +57,61 @@ platforms there is more to know:
 On the host, Windows and macOS always have a clipboard to share. A Linux host shares the one of KDE
 Plasma, GNOME, Sway, Hyprland, niri, Umbriel and other wlroots desktops. A
 [gamescope](/docs/gamescope) screen, the kind Steam's Game Mode runs in, holds plain text only.
+
+## Send files to the host
+
+On Windows, Linux, a Mac and an iPad, drop files or folders onto the stream. They land in the
+Downloads folder of the person whose desktop you are streaming, and a line over the stream says
+where. On an iPad, a picture or video that you drag out of another app is sent too.
+
+On an iPhone, an iPad, an Apple Vision Pro and an Android phone or tablet, you pick them: open
+[quick actions](/docs/shortcuts#the-quick-action-dial), choose the button in the middle, then
+**Send files**.
+
+Two things must be on:
+
+1. **On the host:** **Shared clipboard** is set to **Text and files**.
+2. **For your device:** its [access level](/docs/access-levels) includes **Clipboard**.
+
+The app's own clipboard switch plays no part, because you choose each file yourself.
+
+- **Nothing is replaced.** If a name is taken, the file gets a number: a second `report.pdf`
+  lands as `report (1).pdf`. A folder lands as one new folder.
+- **Size:** there is no limit. The host refuses files that would leave it less than 1 GiB free.
+- **Speed:** the files use the part of your connection that the stream leaves free, and on a slow
+  upload only some of that, so your input stays quick. A large file over a slow upload takes a
+  while.
+- **To stop:** open [quick actions](/docs/shortcuts#the-quick-action-dial), choose the button in
+  the middle, then **Stop sending files**. On a Mac, **Stream → Stop Sending Files** does the
+  same. Files that have arrived stay.
+- **When the stream ends,** the sending stops. Files that have arrived stay, and a file that was
+  cut off leaves nothing behind.
+
+If a drop sends nothing, the line over the stream says why.
+
+## Copy and paste files
+
+Copy files or folders in a file manager on one side and paste them in a file manager on the
+other.
+
+| Copy on | Paste on |
+|---|---|
+| Mac | Linux host |
+| Linux, Steam Deck | Linux host |
+| Linux host | Linux, Steam Deck |
+
+All three switches of [Turn it on](#turn-it-on) must be on, with the host's **Shared
+clipboard** set to **Text and files**.
+
+- **A file is sent when you paste it.** Copying sends only the names. The file manager you paste
+  in shows its own progress, and its cancel button stops the transfer.
+- **Paste while you stream.** The files are read from where you copied them, so they must still
+  be there, and the stream must still be running.
+- **Folders** arrive whole, except for links inside them.
+- **Speed:** a paste gives way to the stream, as [sending files](#send-files-to-the-host) does.
+- **FUSE:** the side you paste on needs the `fuse3` package, which most Linux desktops install.
+  Without it, the files' paths arrive as text.
+- **A [gamescope](/docs/gamescope) screen** takes no files. Its clipboard holds plain text only.
 
 ## The switch does nothing, or is grayed out [#why-the-toggle-does-nothing-or-is-greyed-out]
 

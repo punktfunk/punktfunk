@@ -22,6 +22,8 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import io.unom.punktfunk.R as AppR
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.GamepadRouter
 import io.unom.punktfunk.kit.NativeBridge
@@ -441,9 +444,43 @@ fun StreamScreen(
     }
 
     KeepAliveEffects(
-        session, hostRecord, keepAliveSpan, rememberModeLine(handle, decodedSize), { endAway(it) },
-        peripherals::setAway, onLeft,
+        session, hostRecord, keepAliveSpan, rememberModeLine(handle, decodedSize), { ui.picking },
+        { endAway(it) }, peripherals::setAway, onLeft,
     )
+
+    // File sends, from the dial's Send files. Android's picker hands out content addresses, so
+    // the app opens each file and the core reads the open descriptor.
+    val sendHost = hostRecord?.name?.takeIf { it.isNotEmpty() } ?: stringResource(AppR.string.app_name)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
+        ui.picking = false
+        if (picked.isNotEmpty()) {
+            scope.launch {
+                val opened = withContext(Dispatchers.IO) { FileSends.open(context.contentResolver, picked) }
+                val send = opened?.let { NativeBridge.nativeSendFiles(handle, it) } ?: -1
+                if (send >= 0) ui.sends += send
+                // A session that ended under the picker says so itself.
+                val said = if (opened == null) say(R.string.files_unreadable) else FileSends.progress(0, 1, sendHost)
+                if (opened == null || send >= 0) ui.fileLine = said.words(context.resources)
+            }
+        }
+    }
+    LaunchedEffect(handle) {
+        while (true) {
+            delay(200)
+            while (true) {
+                val line = NativeBridge.nativeNextFile(handle) ?: break
+                val event = FileSends.event(line, sendHost) ?: continue
+                if (event.over) ui.sends -= event.send
+                ui.fileLine = event.say.words(context.resources)
+            }
+        }
+    }
+    LaunchedEffect(ui.fileLine, ui.sends.isEmpty()) {
+        if (ui.fileLine != null && ui.sends.isEmpty()) {
+            delay(5000)
+            ui.fileLine = null
+        }
+    }
 
     // "Keep screen awake": asked every few seconds, since with the setting off the answer
     // follows the player's input. With it on the answer never changes.
@@ -586,6 +623,18 @@ fun StreamScreen(
         audioMute = { ui.audioMute },
         audioMuteLabel = { ui.audioMuteLabel },
         toggleStreamMute = { ui.muteStream(!ui.streamMuted) },
+        // A TV has no file picker to open.
+        pickFiles = if (isTv) null else ({
+            val gate = NativeBridge.nativeFileGate(handle)
+            if (gate != FileSends.OK) {
+                ui.fileLine = FileSends.refused(gate, sendHost).words(context.resources)
+            } else {
+                ui.picking = true
+                runCatching { filePicker.launch(arrayOf("*/*")) }.onFailure { ui.picking = false }
+            }
+        }),
+        sending = { ui.sends.isNotEmpty() },
+        stopSending = { ui.sends.toList().forEach { NativeBridge.nativeCancelFiles(handle, it) } },
         scrollInverted = { ui.invertScroll },
         toggleScrollInversion = { ui.setScrollInverted(!ui.invertScroll) },
         streamedGame = { streamedGame },
@@ -948,6 +997,10 @@ fun StreamScreen(
                     // A shortcut's dimmed action says why; a danger one asks for its second press.
                     ui.shortcutHint?.let {
                         OsdScaled { MicChordHint(it, Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) }
+                    }
+                    // Under the mic and shortcut lines, which come and go above it.
+                    ui.fileLine?.let {
+                        OsdScaled { MicChordHint(it, Modifier.align(Alignment.TopCenter).padding(top = 60.dp)) }
                     }
                     // Bottom, not top: this can coincide with a mic-chord confirmation or the exit cue,
                     // and a notice landing on top of one of those would cost the user both.

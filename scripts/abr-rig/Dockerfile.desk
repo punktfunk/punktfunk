@@ -1,0 +1,17 @@
+# The rig's image for a paste run (PF_RIG_COPY_MB, PF_RIG_PULL_MB). The host's clipboard needs
+# a desktop with ext-data-control-v1. That is sway 1.11, which bookworm does not have.
+FROM ubuntu:26.04
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates curl build-essential clang libclang-dev pkg-config cmake \
+      libpipewire-0.3-dev libopus-dev libwayland-dev libxkbcommon-dev \
+      libgl-dev libegl-dev libgbm-dev \
+      iproute2 iperf3 iputils-ping jq procps \
+      sway wl-clipboard fuse3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -m rig
+
+# The version rust-toolchain.toml pins. A newer pin downloads at the first build of a run.
+ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs \
+  | CARGO_HOME=/usr/local/cargo sh -s -- -y --profile minimal --default-toolchain 1.96.0

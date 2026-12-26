@@ -116,7 +116,7 @@
 	"setup_row_channel_hint": "The stable channel gets releases. The canary channel gets the newest development build.",
 	"setup_row_group_hint": "For paddles, trackpads and gyro. The punktfunk group can attach USB devices: use it only on a host you trust.",
 	"setup_gamestream_hint": "Lets Moonlight, Artemis and other third-party clients connect. Punktfunk's own apps don't need this.",
-	"setup_row_clipboard_hint": "Shares the clipboard with your devices. Each device must also turn it on for this host.",
+	"setup_row_clipboard_hint": "Shares the clipboard and takes files from your devices. Each device turns clipboard sharing on itself.",
 	"setup_row_linger_hint": "Starts the host at boot, before anyone signs in. It streams once a session is running.",
 	"setup_row_start_hint": "Turns on the host and web console after the install. When off, only the files are installed.",
 	"setup_row_omarchy_toasts_hint": "Shows a notification when a device asks to pair and when a stream starts or stops.",

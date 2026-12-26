@@ -116,7 +116,7 @@
 	"setup_row_channel_hint": "Le canal stable reçoit les versions publiées. Le canal canary reçoit la dernière version de développement.",
 	"setup_row_group_hint": "Palettes, pavés tactiles et gyroscope. Le groupe punktfunk peut connecter des périphériques USB : à réserver à un hôte de confiance.",
 	"setup_gamestream_hint": "Permet à Moonlight, Artemis et à d’autres clients tiers de se connecter. Les apps Punktfunk n’en ont pas besoin.",
-	"setup_row_clipboard_hint": "Partage le presse-papiers avec vos appareils. Chaque appareil doit aussi l’activer pour cet hôte.",
+	"setup_row_clipboard_hint": "Partage le presse-papiers avec vos appareils et reçoit leurs fichiers. Chaque appareil active lui-même le partage.",
 	"setup_row_linger_hint": "Démarre l’hôte avec le système, avant toute ouverture de session. Il diffuse dès qu’une session est ouverte.",
 	"setup_row_start_hint": "Active l’hôte et la console web après l’installation. Désactivé, seuls les fichiers sont installés.",
 	"setup_row_omarchy_toasts_hint": "Affiche une notification quand un appareil demande à être associé et quand le streaming démarre ou s’arrête.",

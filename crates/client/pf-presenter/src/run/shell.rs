@@ -174,6 +174,7 @@ impl Shell {
         let mouse = sdl.mouse();
         Ok(Shell {
             overlay_damage: OverlayDamage::default(),
+            dropped: Vec::new(),
             ring_keyboard: None,
             typed_key: None,
             text_input_on: None,
@@ -373,10 +374,12 @@ impl Shell {
             let Some(st) = side.stream.as_mut() else {
                 continue;
             };
-            if st
-                .session_notice
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(ACCESS_NOTICE_S))
+            // A running send keeps its progress line up, also while no byte moves.
+            if st.sends.is_empty()
+                && st
+                    .session_notice
+                    .as_ref()
+                    .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(ACCESS_NOTICE_S))
             {
                 st.session_notice = None;
             }

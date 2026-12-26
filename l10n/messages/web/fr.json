@@ -1484,7 +1484,7 @@
 	"setting_webtransport_hint": "Permet aux appareils de jouer en streaming depuis cet hôte dans un navigateur web.",
 	"setting_host_abr": "Nouveau débit automatique",
 	"setting_host_abr_hint": "Dès le prochain flux, l’hôte règle le débit selon les mesures de l’application. Désactivé, l’ancien débit automatique s’applique.",
-	"setting_clipboard_hint": "Chaque appareil doit aussi activer le partage du presse-papiers pour cet hôte.",
+	"setting_clipboard_hint": "Chaque appareil active lui-même le partage du presse-papiers pour cet hôte ; envoyer un fichier ne demande aucun réglage.",
 	"setting_clipboard_text": "Texte",
 	"setting_clipboard_files": "Texte et fichiers",
 	"setting_host_name": "Nom de l’hôte",

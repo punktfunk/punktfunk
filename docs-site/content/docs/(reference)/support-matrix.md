@@ -415,8 +415,9 @@ Keyboard chords are in [Shortcuts and quick actions](/docs/shortcuts).
 15. If the browser and the device can do it. What each one needs is on
     [Browser client](/docs/browser-client#4-stream).
 
-Copying files through the clipboard doesn't work in any app. See
-[Shared clipboard](/docs/clipboard).
+Windows, Linux, Mac and iPad send files to the host when you drop them on the stream, and phones
+when you pick them. Copied files paste between a Mac or a Linux device and a Linux host. See
+[Shared clipboard](/docs/clipboard#send-files-to-the-host).
 
 ### Things both ends have to agree on
 

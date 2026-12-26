@@ -7,6 +7,7 @@ import GameController
 #endif
 import PunktfunkKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private let foldLog = ClientLog(category: "display")
 
@@ -66,6 +67,14 @@ struct StreamScene: View {
             }
         }
     }
+
+    #if os(macOS)
+    /// What the picture takes as a drop: files and folders, by their URLs.
+    private static let droppedTypes: [UTType] = [.fileURL]
+    #elseif !os(tvOS)
+    /// What the picture takes as a drop: anything that can arrive as a file.
+    private static let droppedTypes: [UTType] = [.item]
+    #endif
 
     /// The live stream and everything drawn over it. `padOverPicture` is false while the virtual
     /// controller has the flat half of a fold to itself. On visionOS a pad press goes to the game,
@@ -163,6 +172,27 @@ struct StreamScene: View {
         // Above the window, where the curve's volume hangs its controls too.
         .ornament(attachmentAnchor: .scene(.top), contentAlignment: .bottom) {
             StreamOrnament(quickActions: { ring.toggleCentred() })
+        }
+        #endif
+        #if !os(tvOS)
+        // Files and folders dropped on the picture go to this side's host.
+        .onDrop(of: Self.droppedTypes, isTargeted: nil) { [weak model] providers in
+            Task { @MainActor in
+                let files = await DroppedFile.load(providers)
+                model?.sendFiles(files)
+            }
+            return true
+        }
+        #endif
+        #if os(iOS) || os(visionOS)
+        // A phone has no drag to drop: the dial's Send files opens the picker over the stream.
+        .fileImporter(
+            isPresented: Binding(
+                get: { [weak model] in model?.pickingFiles == true },
+                set: { [weak model] in model?.pickingFiles = $0 }),
+            allowedContentTypes: [.item, .folder], allowsMultipleSelection: true
+        ) { [weak model] result in
+            if case .success(let urls) = result { model?.sendFiles(DroppedFile.picked(urls)) }
         }
         #endif
         .overlay(alignment: placement.alignment) {
@@ -454,6 +484,9 @@ extension SessionModel {
             minimize: { streamSlot(.minimize, conn) },
             clipboardAvailable: { conn.hostSupportsClipboard && conn.canUseClipboard },
             toggleClipboard: { [weak self] in self?.toggleClipboardSync() },
+            sending: { [weak self] in self?.sending == true },
+            stopSending: { [weak self] in self?.stopSending() },
+            pickFiles: { [weak self] in self?.pickFiles() },
             holdKeys: { keys, down in
                 let vks = keys.compactMap(keyVk)
                 guard vks.count == keys.count else { return }

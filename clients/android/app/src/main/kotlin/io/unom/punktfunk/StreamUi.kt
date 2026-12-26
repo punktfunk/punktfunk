@@ -3,6 +3,7 @@ package io.unom.punktfunk
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.unom.punktfunk.kit.NativeBridge
@@ -125,6 +126,15 @@ internal class StreamUi(
 
     /** A fired shortcut's line: why its action is dimmed, or "press again". Shown briefly. */
     var shortcutHint by mutableStateOf<String?>(null)
+
+    /** What a file send says: how far it is, then how it ended. The end is shown briefly. */
+    var fileLine by mutableStateOf<String?>(null)
+
+    /** The ids of the file sends that run. */
+    val sends = mutableStateListOf<Int>()
+
+    /** The system's file picker is up, over the stream. Read as the activity stops. */
+    @Volatile var picking = false
 
     /** A captured pad has a gyro this session's virtual controller cannot carry. Shown briefly. */
     var motionHint by mutableStateOf(false)

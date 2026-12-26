@@ -525,6 +525,8 @@ struct ContentView: View {
             } == true,
             clipboardOn: model.clipboardEnabled,
             toggleClipboard: { model.toggleClipboardSync() },
+            sending: model.sending,
+            stopSending: { model.stopSending() },
             micAvailable: model.micAvailable,
             micMuted: model.micMuted,
             toggleMicMute: { model.toggleMicMute() },

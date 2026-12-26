@@ -128,6 +128,35 @@ level "Controller only", which limits what a device may send in any session.
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
 
+## Files
+
+**Send**: the files and folders a device gives the host in one go, such as one drop. Each file
+travels on a transfer stream of its own, and all of them carry the send's number.
+
+**File connection**: a connection a device opens for files, beside its session and to the
+same host: one for each send, and one it keeps for copied files. File bytes never travel on
+the session's connection, where input would wait behind them.
+
+**The desktop's user**: the person whose desktop a session streams. Files a device sends are
+written as that person, into that person's download folder: the owner on a plain host, the seat's
+account on a seat host.
+
+**Land**: a sent file lands when it appears in the download folder under its final name. Until
+then it is a **partial**: a file in a hidden folder beside it, deleted if the send stops.
+
+**Copied files**: the files and folders one side copied to its clipboard. The offer says only
+that the copy is files. They stay where they are until the other side pastes.
+
+**Ask**: one question the pasting side puts to the side that holds copied files: the list of
+the copied items, the list of a folder among them, or a file's bytes from an offset. The
+answer is called what the holder **tells**.
+
+**Show**: a Linux desktop shows the other side's copied files in a read-only folder, so a paste
+gets paths at once. A file there is read from the other side when something opens it.
+
+**Pull**: one copied item written to a place the pasting desktop names, for a desktop that
+pastes files it is promised. Nothing is at that place unless the pull ends well.
+
 ## Invites
 
 **Invite**: a time-limited permission, made by the operator, for devices to knock at this host

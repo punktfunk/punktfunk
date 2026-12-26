@@ -116,7 +116,7 @@
 	"setup_row_channel_hint": "El canal stable recibe las versiones publicadas. El canal canary recibe la compilación de desarrollo más reciente.",
 	"setup_row_group_hint": "Para paletas, trackpads y giroscopio. El grupo punktfunk puede conectar dispositivos USB: actívalo solo en un host de confianza.",
 	"setup_gamestream_hint": "Permite que Moonlight, Artemis y otros clientes de terceros se conecten. Las apps propias de Punktfunk no lo necesitan.",
-	"setup_row_clipboard_hint": "Comparte el portapapeles con tus dispositivos. Cada dispositivo también tiene que activarlo para este host.",
+	"setup_row_clipboard_hint": "Comparte el portapapeles con tus dispositivos y recibe sus archivos. Cada dispositivo activa el portapapeles por sí mismo.",
 	"setup_row_linger_hint": "Inicia el host al arrancar, antes de que nadie inicie sesión. El host transmite en cuanto hay una sesión abierta.",
 	"setup_row_start_hint": "Inicia el host y la consola web tras la instalación. Si está desactivado, solo se instalan los archivos.",
 	"setup_row_omarchy_toasts_hint": "Muestra una notificación cuando un dispositivo pide emparejarse y cuando una transmisión empieza o termina.",

@@ -460,12 +460,17 @@ internal fun rememberModeLine(handle: Long, decoded: IntArray?): String = rememb
     ).joinToString(" · ")
 }
 
+/** A picker nobody comes back from holds the host for nobody. Five minutes finds a file. */
+private const val PICK_HOLD_MS = 5 * 60_000L
+
 /**
  * The background keep-alive (Settings › General): its ongoing notification, the leave-the-app
  * watch, and the away countdown. A null [keepAliveSpan] means leaving the app ends the session.
  * [modeLine] is [rememberModeLine]'s. [endAway] ends the session at once, without the
  * composition's disposal. [onLeft] runs before either end that leaving the app causes. [onAway]
- * hears at once that the stream left the screen, ending or not, and that it is back.
+ * hears at once that the stream left the screen, ending or not, and that it is back. While
+ * [picking], the system's file picker covers the stream: that is not leaving, so the session
+ * holds for [PICK_HOLD_MS] where the setting would end it.
  */
 @Composable
 internal fun KeepAliveEffects(
@@ -473,6 +478,7 @@ internal fun KeepAliveEffects(
     host: KnownHost?,
     keepAliveSpan: Long?,
     modeLine: String,
+    picking: () -> Boolean,
     endAway: (deliberate: Boolean) -> Unit,
     onAway: (away: Boolean) -> Unit,
     onLeft: () -> Unit,
@@ -526,13 +532,16 @@ internal fun KeepAliveEffects(
             when (event) {
                 Lifecycle.Event.ON_STOP -> if ((context as? Activity)?.isChangingConfigurations != true) {
                     onAway(true)
-                    if (keepAliveSpan == null) {
+                    val span = keepAliveSpan ?: PICK_HOLD_MS.takeIf { picking() }
+                    if (span == null) {
                         onLeft()
                         endAway(false)
                     } else {
-                        StreamKeepAliveService.update(context, note(System.currentTimeMillis() + keepAliveSpan))
+                        if (keepAliveSpan != null) {
+                            StreamKeepAliveService.update(context, note(System.currentTimeMillis() + span))
+                        }
                         // `delay` stands still while the device sleeps; the deadline does not.
-                        val until = SystemClock.elapsedRealtime() + keepAliveSpan
+                        val until = SystemClock.elapsedRealtime() + span
                         countdown = scope.launch {
                             while (true) {
                                 val left = until - SystemClock.elapsedRealtime()

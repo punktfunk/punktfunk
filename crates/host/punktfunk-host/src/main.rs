@@ -790,6 +790,9 @@ fn parse_punktfunk1(args: &[String]) -> Result<native::Punktfunk1Options> {
             "--bringup-ms" => bringup_ms = value(arg, next()?)?,
             "--idr-pct" => idr_pct = value(arg, next()?)?,
             "--no-ramp" => serve_ramp = false,
+            "--desk-clipboard" => {
+                native::DESK_CLIPBOARD.store(true, std::sync::atomic::Ordering::Relaxed)
+            }
             "-h" | "--help" => {
                 print_usage();
                 std::process::exit(0);
@@ -903,6 +906,8 @@ PUNKTFUNK1-HOST OPTIONS:
                                  with one, as a host that prefers an intra-refresh wave does.
                                  Either way the answer waits out the same IDR cooldown a real
                                  host applies, so a burst of asks costs one keyframe
+    --desk-clipboard             share the clipboard of the desktop this process runs in
+                                 with a session that has no compositor, as synthetic's
     --idr-pct <PCT>              a keyframe's size as a percent of an ordinary frame
                                  (default: 1000). A hardware encoder runs VBV at one frame,
                                  so a measured host is far nearer 100 than 1000

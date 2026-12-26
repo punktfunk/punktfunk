@@ -89,6 +89,9 @@ pub mod library_cache;
 pub mod art_cache;
 /// A network check's findings in words, for every shell.
 pub mod findings;
+// A file send in words: why one can't start, how far it is, how it ended.
+#[cfg(all(portable, not(target_family = "wasm")))]
+pub mod file_send;
 // Host power actions (`design/host-actions.md`). Android gets the row type and labels; ureq needs `fetch` (Android uses OkHttp).
 #[cfg(portable)]
 pub mod host_actions;

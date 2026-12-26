@@ -1456,6 +1456,8 @@ unsafe fn connect_ex_impl(
                     audio_pcm: std::sync::Mutex::new(AudioPcmState::default()),
                     pad_pcm: std::sync::Mutex::new(PadPcmState::default()),
                     last_clip: std::sync::Mutex::new(None),
+                    last_file: std::sync::Mutex::new(None),
+                    last_list: std::sync::Mutex::new(None),
                     last_cursor_shape: std::sync::Mutex::new(None),
                     hud_snap: std::sync::Mutex::new(punktfunk_core::hud::StatsSnapshot::default()),
                 }))

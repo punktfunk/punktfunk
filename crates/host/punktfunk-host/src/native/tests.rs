@@ -1310,6 +1310,11 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
     assert_eq!(answer(HANG), none);
     available.send_replace(true);
     assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
+    // What the device said of files goes first: the toggle shares the newest copy.
+    assert!(matches!(
+        cmds.try_recv(),
+        Ok(ClipCoordCmd::WantsFiles(false))
+    ));
     assert!(matches!(
         cmds.try_recv(),
         Ok(ClipCoordCmd::SetEnabled(true))
@@ -1323,7 +1328,8 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
     available.send_replace(true);
     assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
     let moved = |c: &ClipCoordCmd| matches!(c, ClipCoordCmd::Retarget(ClipTarget::Gamescope(_)));
-    assert!(wait_for(|| cmds.len() == 2));
+    // The move, what the device said of files, and the toggle.
+    assert!(wait_for(|| cmds.len() == 3));
     let cmds_now: Vec<_> = std::iter::from_fn(|| cmds.try_recv().ok()).collect();
     assert!(
         cmds_now.iter().any(moved),

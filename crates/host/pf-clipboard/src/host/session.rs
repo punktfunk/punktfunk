@@ -7,6 +7,11 @@
 //! [`ClipCoordCmd::RemoteOffer`] installs a lazy host source; [`ClipEvent::Paste`]
 //! opens an outbound fetch and fills the [`PasteResponder`].
 //!
+//! Copied files are a kind of their own ([`WIRE_FILES`]) and no fetch carries them. The
+//! host's copy is announced once its paths are read, and the device asks the session's
+//! [`Plane`] about them. A device's copy shows in a folder on a Linux host, and a paste
+//! gets the paths there at once: a file's bytes cross when something opens it.
+//!
 //! The session outlives its backend: one closes with its compositor, and
 //! [`ClipCoordCmd::Retarget`] opens the next. Without one, fetches are declined.
 //!
@@ -25,11 +30,33 @@ use punktfunk_core::quic::{
     CLIP_FETCH_UNAVAILABLE, CLIP_FILE_INDEX_NONE,
 };
 
-use super::{ClipEvent, HostClipboard, PasteResponder};
+use punktfunk_core::copied::Copied;
+
+use super::{ClipEvent, HostClipboard, PasteResponder, WIRE_FILES};
+use crate::copies::{self, Plane};
 use crate::{ClipCoord, ClipCoordCmd};
 
 /// 60 s: a silent client must not hang the host app's paste pipe; the paste then goes empty.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// An app that copied files names them within this, or the copy is announced without them.
+const PATHS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Work the session started that comes back to it.
+enum Late {
+    /// The files of the host's copy that was the newest at `stamp`, for its offer `mimes`.
+    Paths {
+        stamp: u32,
+        mimes: Vec<String>,
+        copied: Copied,
+    },
+    /// The files of the device's offer `seq` show in the folder.
+    #[cfg(target_os = "linux")]
+    Shown {
+        seq: u32,
+        shown: pf_filemount::Shown,
+    },
+}
 
 /// Open `target` and spawn the session's coordinator, with or without a backend.
 pub async fn start(
@@ -37,9 +64,11 @@ pub async fn start(
     clip_enabled: Arc<AtomicBool>,
     grants: Arc<AtomicU32>,
     target: crate::ClipTarget,
+    files: Arc<Plane>,
 ) -> ClipCoord {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (offer_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (late_tx, late_rx) = tokio::sync::mpsc::unbounded_channel();
     let bound = Bound::open(target).await;
     let (available_tx, available) = tokio::sync::watch::channel(bound.is_some());
     let session = Session {
@@ -53,8 +82,13 @@ pub async fn start(
         next_seq: 1,
         client_seq: 0,
         client_offer: None,
+        files,
+        late_tx,
+        stamp: 0,
+        #[cfg(target_os = "linux")]
+        shown: None,
     };
-    tokio::spawn(session.run(cmd_rx));
+    tokio::spawn(session.run(cmd_rx, late_rx));
     ClipCoord {
         available,
         cmd_tx,
@@ -124,10 +158,22 @@ struct Session {
     client_seq: u32,
     /// The client's offer while it is the newest copy on either side, for the next backend.
     client_offer: Option<Vec<String>>,
+    /// The session's copied files, which the device's file connection shares.
+    files: Arc<Plane>,
+    late_tx: UnboundedSender<Late>,
+    /// Counts the host's copies. Paths that come back for an older copy are dropped.
+    stamp: u32,
+    /// The files of the client's offer, in the folder. They leave it when this drops.
+    #[cfg(target_os = "linux")]
+    shown: Option<pf_filemount::Shown>,
 }
 
 impl Session {
-    async fn run(mut self, mut cmd_rx: UnboundedReceiver<ClipCoordCmd>) {
+    async fn run(
+        mut self,
+        mut cmd_rx: UnboundedReceiver<ClipCoordCmd>,
+        mut late_rx: UnboundedReceiver<Late>,
+    ) {
         loop {
             tokio::select! {
                 cmd = cmd_rx.recv() => {
@@ -135,6 +181,8 @@ impl Session {
                     self.on_cmd(cmd).await;
                 }
                 ev = next_event(&mut self.bound) => self.on_event(ev),
+                // The session holds a sender, so this never ends.
+                Some(late) = late_rx.recv() => self.on_late(late),
                 accepted = self.conn.accept_bi() => {
                     let Ok((send, recv)) = accepted else { break };
                     // Handshake already took the control stream; every accept here is a fetch.
@@ -161,25 +209,103 @@ impl Session {
         if let Some(b) = &self.bound {
             let _ = b.backend.clear_offer();
         }
+        self.files.forget();
     }
 
     async fn on_cmd(&mut self, cmd: ClipCoordCmd) {
         match cmd {
+            ClipCoordCmd::WantsFiles(wanted) => self.files.set_wanted(wanted),
             ClipCoordCmd::SetEnabled(true) => self.share_newest(),
             ClipCoordCmd::SetEnabled(false) => {
                 self.client_offer = None;
-                self.install(&[]);
+                self.files.forget();
+                self.unshow();
+                self.install_client();
             }
             ClipCoordCmd::RemoteOffer { seq, mimes } => {
                 // Re-check here: a revoke can land after this offer was queued.
                 if self.permitted() {
                     self.client_seq = seq;
-                    self.install(&mimes);
                     self.client_offer = (!mimes.is_empty()).then_some(mimes);
+                    self.unshow();
+                    self.install_client();
                 }
             }
             ClipCoordCmd::Retarget(target) => self.retarget(target).await,
         }
+    }
+
+    fn on_late(&mut self, late: Late) {
+        match late {
+            Late::Paths {
+                stamp,
+                mut mimes,
+                copied,
+            } => {
+                if stamp != self.stamp || !self.permitted() {
+                    return;
+                }
+                let copied = (self.files.open() && !copied.is_empty()).then_some(copied);
+                if copied.is_none() {
+                    mimes.retain(|m| m != WIRE_FILES);
+                }
+                self.offer(mimes, copied);
+            }
+            #[cfg(target_os = "linux")]
+            Late::Shown { seq, shown } => {
+                if seq == self.client_seq && self.client_offer.is_some() {
+                    self.shown = Some(shown);
+                    self.install_client();
+                }
+            }
+        }
+    }
+
+    /// Takes the files of the client's last offer out of the folder.
+    fn unshow(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.shown = None;
+        }
+    }
+
+    /// The client's files as a host app pastes them: the paths in the folder. Empty while
+    /// none show.
+    fn shown_list(&self) -> Vec<u8> {
+        #[cfg(target_os = "linux")]
+        if let Some(shown) = &self.shown {
+            return pf_filemount::uri_list(&shown.paths()).into_bytes();
+        }
+        Vec::new()
+    }
+
+    /// Shows the files of the client's offer in the folder, which then comes back as
+    /// [`Late::Shown`]. Only where a host app can paste them, and while files may cross.
+    #[cfg(target_os = "linux")]
+    fn show(&self) {
+        let pastes = |b: &Bound| b.backend.pastes_files();
+        if !self.bound.as_ref().is_some_and(pastes) || !self.files.open() {
+            return;
+        }
+        let copy = copies::DeviceCopy {
+            plane: self.files.clone(),
+            session: self.conn.clone(),
+            seq: self.client_seq,
+        };
+        let late = self.late_tx.clone();
+        tokio::spawn(async move {
+            let Some(mount) = copies::mount().await else {
+                return;
+            };
+            match copy.items().await {
+                Ok(items) => {
+                    let seq = copy.seq;
+                    let shown = mount.show(items, Arc::new(copy));
+                    let _ = late.send(Late::Shown { seq, shown });
+                }
+                Err(e) => tracing::debug!(error = %e, "device did not list its copied files"),
+            }
+        });
     }
 
     fn on_event(&mut self, ev: ClipEvent) {
@@ -189,6 +315,10 @@ impl Session {
                     self.client_offer = None;
                 }
                 self.announce(mimes);
+            }
+            ClipEvent::Paste { mime, responder } if mime == WIRE_FILES => {
+                // No fetch: a Qt app waits one second for these paths.
+                tokio::spawn(responder.respond(self.shown_list()));
             }
             ClipEvent::Paste { mime, responder } => {
                 // Off-task: the loop must keep serving. A paste fetches from the client
@@ -224,7 +354,7 @@ impl Session {
         self.bound = Bound::open(target).await;
         if self.permitted() {
             match &self.client_offer {
-                Some(mimes) => self.install(mimes),
+                Some(_) => self.install_client(),
                 None => self.announce(self.selection()),
             }
         }
@@ -235,7 +365,7 @@ impl Session {
     /// to the client, so an enable is not a silent empty clipboard.
     fn share_newest(&mut self) {
         match &self.client_offer {
-            Some(mimes) => self.install(mimes),
+            Some(_) => self.install_client(),
             None => {
                 let mimes = self.selection();
                 if !mimes.is_empty() {
@@ -255,26 +385,56 @@ impl Session {
         crate::sync_permitted(&self.grants, &self.clip_enabled)
     }
 
-    /// Offer `mimes` to the host's apps; none clears what the client offered.
-    fn install(&self, mimes: &[String]) {
+    /// Offer the client's copy to the host's apps; none clears what the client offered.
+    /// Its files are offered once they show in the folder, which this starts.
+    fn install_client(&self) {
         let Some(b) = &self.bound else { return };
+        let mut mimes = self.client_offer.clone().unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        let shown = self.shown.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let shown = false;
+        if !shown && mimes.iter().any(|m| m == WIRE_FILES) {
+            mimes.retain(|m| m != WIRE_FILES);
+            #[cfg(target_os = "linux")]
+            self.show();
+        }
         let res = if mimes.is_empty() {
             b.backend.clear_offer()
         } else {
-            b.backend.set_offer(mimes)
+            b.backend.set_offer(&mimes)
         };
         if let Err(e) = res {
             tracing::debug!(error = %e, "clipboard apply remote offer failed");
         }
     }
 
-    /// Offer the host's `mimes` to the client, while sync is permitted.
-    fn announce(&mut self, mimes: Vec<String>) {
+    /// Offer the host's `mimes` to the client, while sync is permitted. A copy of files is
+    /// offered once its paths are read ([`Late::Paths`]).
+    fn announce(&mut self, mut mimes: Vec<String>) {
         if !self.permitted() {
             return;
         }
+        self.stamp = self.stamp.wrapping_add(1);
+        if mimes.iter().any(|m| m == WIRE_FILES) {
+            if let (true, Some(b)) = (self.files.open(), &self.bound) {
+                let (backend, late) = (Arc::clone(&b.backend), self.late_tx.clone());
+                tokio::spawn(copied_paths(backend, self.stamp, mimes, late));
+                return;
+            }
+            mimes.retain(|m| m != WIRE_FILES);
+        }
+        self.offer(mimes, None);
+    }
+
+    /// Offers `mimes` to the client now, and keeps `copied` for what the client asks about
+    /// that offer's files.
+    fn offer(&mut self, mimes: Vec<String>, copied: Option<Copied>) {
         let seq = self.take_seq();
         self.host_seq.store(seq, Ordering::SeqCst);
+        if let Some(copied) = copied {
+            self.files.keep(seq, copied);
+        }
         let kinds = mimes
             .into_iter()
             .map(|mime| ClipKind { mime, size_hint: 0 })
@@ -294,6 +454,26 @@ impl Session {
         self.available
             .send_if_modified(|was| std::mem::replace(was, bound) != bound);
     }
+}
+
+/// Reads which files the host's copy names, for [`Late::Paths`]. A source app that does
+/// not say names none. A device's own files, as the folder shows them, are left out.
+async fn copied_paths(
+    backend: Arc<HostClipboard>,
+    stamp: u32,
+    mimes: Vec<String>,
+    late: UnboundedSender<Late>,
+) {
+    let read = tokio::time::timeout(PATHS_TIMEOUT, backend.read_current(WIRE_FILES)).await;
+    let list = read.ok().and_then(Result::ok).unwrap_or_default();
+    let mut paths = pf_filemount::paths_of(&String::from_utf8_lossy(&list));
+    paths.retain(|path| !copies::is_shown(path));
+    let copied = Copied::new(paths);
+    let _ = late.send(Late::Paths {
+        stamp,
+        mimes,
+        copied,
+    });
 }
 
 /// One device fetch of the host selection. Sync is read at use: a stream opened before a revoke
@@ -390,16 +570,19 @@ mod tests {
     use super::super::{fake::Board, WIRE_HTML, WIRE_TEXT};
     use super::*;
     use crate::ClipTarget;
-    use punktfunk_core::quic::{endpoint, GRANT_ALL};
+    use punktfunk_core::copied;
+    use punktfunk_core::files::Pace;
+    use punktfunk_core::quic::{endpoint, FileAsk, FileTell, FILE_ASK_LIST, GRANT_ALL};
 
     const HANG: Duration = Duration::from_secs(5);
 
     /// A coordinator over a loopback connection, and the client's end of it.
     struct Rig {
         clip: ClipCoord,
+        files: Arc<Plane>,
         enabled: Arc<AtomicBool>,
         client: quinn::Connection,
-        _endpoints: (quinn::Endpoint, quinn::Endpoint),
+        endpoints: (quinn::Endpoint, quinn::Endpoint),
     }
 
     async fn rig(target: ClipTarget) -> Rig {
@@ -412,12 +595,14 @@ mod tests {
         );
         let enabled = Arc::new(AtomicBool::new(false));
         let grants = Arc::new(AtomicU32::new(GRANT_ALL));
-        let clip = start(host, enabled.clone(), grants, target).await;
+        let files = Plane::new(grants.clone(), enabled.clone(), true);
+        let clip = start(host, enabled.clone(), grants, target, files.clone()).await;
         Rig {
             clip,
+            files,
             enabled,
             client,
-            _endpoints: (server, dialer),
+            endpoints: (server, dialer),
         }
     }
 
@@ -447,6 +632,30 @@ mod tests {
             let moved = self.clip.available.wait_for(|now| *now == want);
             let moved = tokio::time::timeout(HANG, moved).await;
             moved.expect("availability moves").expect("it runs");
+        }
+
+        /// What the device hears when it asks for the files of the host's offer `seq`, on a
+        /// connection of its own as its file connection is.
+        async fn ask_files(&self, seq: u32) -> (FileTell, quinn::RecvStream) {
+            let (server, dialer) = &self.endpoints;
+            let addr = server.local_addr().unwrap();
+            let (host, device) = tokio::join!(
+                async { server.accept().await.unwrap().await.unwrap() },
+                async { dialer.connect(addr, "punktfunk").unwrap().await.unwrap() },
+            );
+            let ask = FileAsk {
+                seq,
+                what: FILE_ASK_LIST,
+                ..FileAsk::default()
+            };
+            let (mut send, mut recv) = device.open_bi().await.unwrap();
+            send.write_all(b"ask").await.unwrap();
+            let (mut told, _asked) = host.accept_bi().await.unwrap();
+            let pace = Pace::beside_video(host.clone(), Arc::new(|| None));
+            let pace = Arc::new(tokio::sync::Mutex::new(pace));
+            self.files.tell(&mut told, &ask, &pace).await;
+            let tell = tokio::time::timeout(HANG, copied::told(&mut recv)).await;
+            (tell.expect("an answer").unwrap(), recv)
         }
 
         /// The status and bytes a client's fetch of offer `seq` gets.
@@ -568,6 +777,57 @@ mod tests {
         r.copy_on_client(8, WIRE_TEXT);
         next.wait_offer(Some(WIRE_TEXT)).await;
         assert_eq!(next.offers(), [WIRE_TEXT], "the dropped copy stayed away");
+    }
+
+    /// A file manager on the host copied a file. A device that asked for files hears of
+    /// them and may list them, and one that did not hears of an empty clipboard.
+    #[tokio::test]
+    async fn the_hosts_copied_files_reach_only_a_device_that_asked_for_files() {
+        let dir = std::env::temp_dir().join(format!("pf-clip-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("report.pdf");
+        std::fs::write(&file, b"pdf").unwrap();
+        for wants in [true, false] {
+            let desk = Board::holding_files(std::slice::from_ref(&file));
+            let mut r = rig(ClipTarget::Fake(Some(desk))).await;
+            r.cmd(ClipCoordCmd::WantsFiles(wants));
+            r.enable(true);
+            let offer = r.offered().await;
+            let kinds: Vec<&str> = offer.kinds.iter().map(|k| k.mime.as_str()).collect();
+            assert_eq!(kinds, if wants { vec![WIRE_FILES] } else { vec![] });
+            let (tell, mut recv) = r.ask_files(offer.seq).await;
+            if !wants {
+                assert_eq!(tell.status, CLIP_FETCH_STALE);
+                continue;
+            }
+            let listed = copied::entries(&mut recv, &tell).await.unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!((listed[0].name.as_str(), listed[0].size), ("report.pdf", 3));
+            // The device stops sharing its clipboard: the host answers for no copy.
+            r.enable(false);
+            assert_eq!(r.ask_files(offer.seq).await.0.status, CLIP_FETCH_STALE);
+        }
+    }
+
+    /// A device's copy of files is never offered as a kind the host's apps can't read: with
+    /// no folder to show them in, the rest of the copy is offered alone.
+    #[tokio::test]
+    async fn a_devices_files_are_not_offered_where_nothing_shows_them() {
+        let desk = Board::holding(b"");
+        let r = rig(ClipTarget::Fake(Some(desk.clone()))).await;
+        r.cmd(ClipCoordCmd::WantsFiles(true));
+        r.enable(true);
+        r.cmd(ClipCoordCmd::RemoteOffer {
+            seq: 3,
+            mimes: vec![WIRE_FILES.into(), WIRE_TEXT.into()],
+        });
+        desk.wait_offer(Some(WIRE_TEXT)).await;
+        r.cmd(ClipCoordCmd::RemoteOffer {
+            seq: 4,
+            mimes: vec![WIRE_FILES.into()],
+        });
+        desk.wait_offer(None).await;
+        assert_eq!(desk.offers(), [WIRE_TEXT]);
     }
 
     /// Sync is off while the old backend is gone, as the control task sets it: the client's copy

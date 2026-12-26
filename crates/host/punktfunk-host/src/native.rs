@@ -94,6 +94,8 @@ pub use stream::{Content, KeyframeAnswer, SynthAbrShape, DEFAULT_IDR_PCT};
 use wiring::SessionWiring;
 /// Every `PUNKTFUNK_*` read of the plane.
 mod knobs;
+/// Where a file a device sends lands.
+mod sent_files;
 pub(crate) use knobs::HostKnobs;
 pub use knobs::Ipv6;
 use knobs::SessionKnobs;
@@ -737,6 +739,7 @@ async fn serve_connection(
             "closed before the control handshake (reachability probe)"
         ),
         Ok(Served::Management) => tracing::debug!(%peer, "management connection closed"),
+        Ok(Served::Files) => tracing::debug!(%peer, "file connection closed"),
         Ok(Served::Access) => tracing::info!(%peer, "access request answered"),
         Err(e) => {
             // Typed setup-failed close so the client does not see a bare mid-frame drop.
@@ -1120,6 +1123,8 @@ pub(crate) enum Served {
     Session,
     ProbeClose,
     Management,
+    /// A connection that carried a device's sent files.
+    Files,
     /// An access-only hello, answered without a session.
     Access,
 }
@@ -1325,6 +1330,11 @@ async fn serve_session(
             let quic = conn.quic().clone();
             crate::webtransport::mgmt::serve_quic(quic, (send, recv), local, device).await?;
             return Ok(Served::Management);
+        }
+        // Before the session slot: the files belong to a session that holds one.
+        link::Accepted::Files(send, recv) => {
+            pf_clipboard::receive::serve(conn.quic().clone(), (send, recv)).await;
+            return Ok(Served::Files);
         }
         link::Accepted::Stream(send, recv) => (send, link::CtlReader::new(recv)),
     };
@@ -2117,6 +2127,7 @@ async fn wire_session(
         controls.grants.clone(),
         clip_enabled.clone(),
         clip_target(n.terms.compositor, &gamescope_xwayland),
+        video_room(&shared),
     )
     .await;
     let to_control = ToControl {
@@ -3359,24 +3370,56 @@ fn spawn_end_watch(scope: &SessionScope) {
     });
 }
 
+/// What the session's video leaves spare on the device's link, in bytes a second: the link
+/// rate the device measured, less the encoder's rate with its FEC. `None` until the device
+/// has measured one.
+fn video_room(shared: &wiring::SessionShared) -> punktfunk_core::files::Room {
+    let (link, video, fec) = (
+        shared.link_kbps.clone(),
+        shared.live_bitrate.clone(),
+        shared.fec_target.clone(),
+    );
+    Arc::new(move || {
+        let link = u64::from(link.load(Ordering::Relaxed));
+        let fec = u64::from(fec.load(Ordering::Relaxed));
+        let video = u64::from(video.load(Ordering::Relaxed)) * (100 + fec) / 100;
+        (link != 0).then(|| link.saturating_sub(video) as f64 * 125.0)
+    })
+}
+
 /// The clipboard coordinator. Without CLIPBOARD at the start it never starts (a watcher that
 /// doesn't exist can't leak): an inert handle keeps the control task's arms uniform, and the
 /// decline loop answers stray fetches instead of leaving them open. A running coordinator reads
-/// the live `grants` at each use and owns every fetch. Fetch transfers are quinn streams, so a
-/// browser takes the inert arm until the control plane is carrier-agnostic.
+/// the live `grants` at each use and owns every fetch. The files the device sends arrive on
+/// connections of their own, on the live grant, for as long as this session's connection
+/// lives. Transfers are quinn streams, so a browser takes the inert arm until the control
+/// plane is carrier-agnostic. `room` holds what the host sends of its own files under what
+/// the video leaves spare.
 async fn start_clipboard(
     conn: &link::SessionLink,
     grants: Arc<AtomicU32>,
     enabled: Arc<AtomicBool>,
     target: pf_clipboard::ClipTarget,
+    room: punktfunk_core::files::Room,
 ) -> pf_clipboard::ClipCoord {
     #[cfg(test)]
     if let Some(clip) = tests::scripted_clipboard() {
         return clip;
     }
     if let Some(quic) = conn.as_quic() {
+        let takes_files = pf_clipboard::takes_files();
+        let files = pf_clipboard::receive::Receiver::new(
+            sent_files::desk(),
+            grants.clone(),
+            enabled.clone(),
+            takes_files,
+            room,
+        );
+        let copied = files.plane();
+        files.attend(quic);
         if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
-            if let Some(clip) = pf_clipboard::start(quic.clone(), enabled, grants, target).await {
+            let clip = pf_clipboard::start(quic.clone(), enabled, grants, target, copied);
+            if let Some(clip) = clip.await {
                 return clip;
             }
         }
@@ -3387,6 +3430,10 @@ async fn start_clipboard(
     pf_clipboard::ClipCoord::inert()
 }
 
+/// `--desk-clipboard`: a session with no compositor shares the clipboard of the desktop the
+/// process env names. The network rig sets it, to measure a paste beside a synthetic stream.
+pub static DESK_CLIPBOARD: AtomicBool = AtomicBool::new(false);
+
 /// The clipboard a session on `compositor` shares. One that keeps its own (gamescope, on its
 /// Xwayland) gets that; the desktop the process env names is somebody else's.
 fn clip_target(
@@ -3394,6 +3441,7 @@ fn clip_target(
     gamescope_xwayland: &pf_clipboard::GamescopeXwayland,
 ) -> pf_clipboard::ClipTarget {
     match compositor {
+        None if DESK_CLIPBOARD.load(Ordering::Relaxed) => pf_clipboard::ClipTarget::Session,
         None => pf_clipboard::ClipTarget::None,
         Some(c) if c.has_own_clipboard() => {
             pf_clipboard::ClipTarget::Gamescope(gamescope_xwayland.clone())

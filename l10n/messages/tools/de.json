@@ -116,7 +116,7 @@
 	"setup_row_channel_hint": "Der Kanal stable erhält die Releases. Der Kanal canary erhält den neuesten Entwicklungs-Build.",
 	"setup_row_group_hint": "Für Paddles, Trackpads und Gyro. Die Gruppe punktfunk darf USB-Geräte anschließen. Nutz das nur auf einem Host, dem du vertraust.",
 	"setup_gamestream_hint": "Damit können sich Moonlight, Artemis und andere Clients von Drittanbietern verbinden. Die Punktfunk-Apps brauchen das nicht.",
-	"setup_row_clipboard_hint": "Teilt die Zwischenablage mit deinen Geräten. Jedes Gerät muss das für diesen Host auch selbst einschalten.",
+	"setup_row_clipboard_hint": "Teilt die Zwischenablage mit deinen Geräten und nimmt Dateien von ihnen an. Das Teilen schaltet jedes Gerät selbst ein.",
 	"setup_row_linger_hint": "Startet den Host beim Hochfahren, bevor sich jemand anmeldet. Streamen kann er, sobald eine Sitzung läuft.",
 	"setup_row_start_hint": "Startet Host und Web-Konsole nach der Installation. Ist es aus, werden nur die Dateien installiert.",
 	"setup_row_omarchy_toasts_hint": "Zeigt eine Benachrichtigung, wenn ein Gerät koppeln will und wenn ein Stream startet oder endet.",

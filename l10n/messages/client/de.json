@@ -1496,5 +1496,29 @@
 	"appupdate_updated": "Auf Punktfunk {version} aktualisiert",
 	"appupdate_unfinished": "Das Update auf {version} wurde nicht abgeschlossen.",
 	"appupdate_waits_for_stream": "Das Update wird installiert, sobald der Stream endet.",
-	"appupdate_check_now": "Jetzt suchen"
+	"appupdate_check_now": "Jetzt suchen",
+	"files_sending": "Wird an {host} gesendet… {percent} %",
+	"files_landed_one": "{name} liegt in {folder} auf {host}",
+	"files_landed_many": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} Element liegt in {folder} auf {host}",
+			"n=other": "{count} Elemente liegen in {folder} auf {host}"
+		}
+	}],
+	"files_send": "Dateien senden",
+	"files_stop": "Senden abbrechen",
+	"files_stopped": "Senden abgebrochen",
+	"files_none": "Keine Dateien zum Senden",
+	"files_not_permitted": "Dieses Gerät darf keine Dateien an {host} senden",
+	"files_host_off": "{host} nimmt keine Dateien an",
+	"files_host_old": "{host} braucht ein neueres Punktfunk, um Dateien zu empfangen",
+	"files_nobody_signed_in": "Auf {host} ist niemand angemeldet, deshalb gibt es dort keinen Platz für Dateien",
+	"files_no_room": "Auf {host} ist nicht genug Speicher für diese Dateien frei",
+	"files_bad_name": "{host} kann eine Datei mit diesem Namen nicht speichern",
+	"files_too_many": "Zu viele Dateien auf einmal. Sende sie in kleineren Gruppen.",
+	"files_host_failed": "{host} konnte die Dateien nicht speichern",
+	"files_unreadable": "Dieses Gerät konnte eine der Dateien nicht lesen",
+	"files_lost": "Die Verbindung ist abgebrochen, bevor alle Dateien bei {host} waren"
 }

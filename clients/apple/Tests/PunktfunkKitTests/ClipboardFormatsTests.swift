@@ -92,8 +92,8 @@ final class ClipboardFormatsTests: XCTestCase {
     // MARK: - Placing what the host offered
 
     func testHostOfferMapsToUniformTypesAndSkipsWhatWeCannotPlace() {
-        // Files ride Phase 2 — an offer carrying them places the rest and ignores that kind rather
-        // than failing the whole paste.
+        // No fetch carries files, so an offer with them places the rest rather than failing the
+        // whole paste.
         let kinds = [
             PunktfunkConnection.ClipKind(mime: "text/plain;charset=utf-8"),
             PunktfunkConnection.ClipKind(mime: "application/x-punktfunk-files"),

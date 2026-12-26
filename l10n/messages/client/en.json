@@ -1503,5 +1503,36 @@
 	"appupdate_updated": "Updated to Punktfunk {version}",
 	"appupdate_unfinished": "The update to {version} didn't finish.",
 	"appupdate_waits_for_stream": "The update installs when the stream ends.",
-	"appupdate_check_now": "Check now"
+	"appupdate_check_now": "Check now",
+	"files_sending": "Sending to {host}… {percent}%",
+	"files_landed_one": "{name} is in {folder} on {host}",
+	"files_landed_many": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} item is in {folder} on {host}",
+				"n=other": "{count} items are in {folder} on {host}"
+			}
+		}
+	],
+	"files_send": "Send files",
+	"files_stop": "Stop sending files",
+	"files_stopped": "Stopped sending files",
+	"files_none": "No files to send",
+	"files_not_permitted": "This device isn't allowed to send files to {host}",
+	"files_host_off": "{host} doesn't accept files",
+	"files_host_old": "{host} needs a newer Punktfunk to receive files",
+	"files_nobody_signed_in": "Nobody is signed in on {host}, so it has nowhere to put files",
+	"files_no_room": "{host} doesn't have enough free space for these files",
+	"files_bad_name": "{host} can't save a file with that name",
+	"files_too_many": "Too many files to send at once. Send them in smaller groups.",
+	"files_host_failed": "{host} couldn't save the files",
+	"files_unreadable": "This device couldn't read one of the files",
+	"files_lost": "The connection dropped before every file reached {host}"
 }

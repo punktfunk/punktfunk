@@ -1,0 +1,25 @@
+# A folder whose files are on the other side of a session: the paste target for copied files on
+# Linux, for a host and for a client. A file crosses only when something reads it. The session's
+# side of it is the `Remote` trait, so the crate knows no wire.
+[package]
+name = "pf-filemount"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "punktfunk copied files: a FUSE folder that reads each file from the other side of a session on demand."
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "sync", "time", "io-util"] }
+tracing = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Pure Rust: it mounts through `fusermount3`, which every desktop with portals has.
+fuser = "0.23"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

@@ -397,6 +397,37 @@
 // `PunktfunkStatus` code).
 #define PUNKTFUNK_CLIP_ERROR 6
 
+// [`PunktfunkFileEvent::kind`]: how far a send is (`send`, `sent`, `total` valid).
+#define PUNKTFUNK_FILE_PROGRESS 1
+
+// [`PunktfunkFileEvent::kind`]: a send is over (`send`, `end`, `status`, `items`, `name`,
+// `folder` valid). No further event names it.
+#define PUNKTFUNK_FILE_ENDED 2
+
+// [`PunktfunkFileEvent::kind`]: how far a pull is (`send` is the pull's id; `sent`,
+// `total` valid).
+#define PUNKTFUNK_FILE_PULLING 3
+
+// [`PunktfunkFileEvent::kind`]: a pull is over (`send` is the pull's id; `end` valid as
+// `END_DONE`, `END_CANCELLED` or `END_LOST`). Only `END_DONE` left anything at the
+// destination. No further event names it.
+#define PUNKTFUNK_FILE_PULLED 4
+
+// [`PunktfunkFileEvent::end`]: every file is on the host, or the pull is at its place.
+#define PUNKTFUNK_FILE_END_DONE 0
+
+// [`PunktfunkFileEvent::end`]: the send was cancelled, or the session ended.
+#define PUNKTFUNK_FILE_END_CANCELLED 1
+
+// [`PunktfunkFileEvent::end`]: the host refused a file; `status` says why.
+#define PUNKTFUNK_FILE_END_REFUSED 2
+
+// [`PunktfunkFileEvent::end`]: a file or folder couldn't be read on this device.
+#define PUNKTFUNK_FILE_END_UNREADABLE 3
+
+// [`PunktfunkFileEvent::end`]: the connection or the host stopped answering.
+#define PUNKTFUNK_FILE_END_LOST 4
+
 // [`punktfunk_connection_recovery_on_decoded`]'s `evidence`: the lane has no parser.
 #define PUNKTFUNK_ANCHOR_EVIDENCE_UNAVAILABLE 0
 
@@ -649,7 +680,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 111
+#define PUNKTFUNK_ABI_VERSION 112
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1267,6 +1298,42 @@
 
 // Not a file fetch (a whole non-file format, or the file manifest).
 #define PUNKTFUNK_CLIP_FILE_INDEX_NONE UINT32_MAX
+
+// Bytes [`FilePut::name`] may have: a file's name, or its path inside a dropped folder.
+#define PUNKTFUNK_FILE_NAME_MAX 1024
+
+// Components that path may have.
+#define PUNKTFUNK_FILE_PATH_PARTS_MAX 32
+
+// Files one send may hold.
+#define PUNKTFUNK_FILE_SEND_MAX 10000
+
+// The file may come, or it landed.
+#define PUNKTFUNK_FILE_OK 0
+
+// The device does not hold the Clipboard right.
+#define PUNKTFUNK_FILE_NOT_PERMITTED 1
+
+// The host's setting does not take files.
+#define PUNKTFUNK_FILE_OFF 2
+
+// Nobody is signed in on the streamed desktop, so no folder is theirs.
+#define PUNKTFUNK_FILE_NOBODY 3
+
+// The disk has no room for the rest of the send.
+#define PUNKTFUNK_FILE_NO_ROOM 4
+
+// The name names nothing the host can create.
+#define PUNKTFUNK_FILE_BAD_NAME 5
+
+// The send holds more than [`FILE_SEND_MAX`] files.
+#define PUNKTFUNK_FILE_TOO_MANY 6
+
+// The host couldn't write the file.
+#define PUNKTFUNK_FILE_FAILED 7
+
+// The host is older than file sends. The client says it of a host; no host sends it.
+#define PUNKTFUNK_FILE_HOST_OLD 255
 
 // Per-side pixel cap. A 0.43 client re-frames a shape behind a `u16` length,
 // so 120² RGBA (57 600 B) is the largest it takes. Host downscales anything larger.
@@ -2656,6 +2723,34 @@ typedef struct {
     // Byte length of `data` (0 when `data` is NULL).
     uintptr_t len;
 } PunktfunkClipEvent;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// One event of this connection's sends, from [`punktfunk_connection_next_file_event`]. Flat
+// tagged struct: read the fields named in the `kind`'s doc; the rest are 0.
+typedef struct {
+    // One of `PUNKTFUNK_FILE_PROGRESS` to `PUNKTFUNK_FILE_PULLED`.
+    uint8_t kind;
+    // `Ended`: one of `PUNKTFUNK_FILE_END_*`.
+    uint8_t end;
+    // `Ended` as `END_REFUSED`: the host's reason, `PUNKTFUNK_FILE_NOT_PERMITTED` to
+    // `PUNKTFUNK_FILE_FAILED`.
+    uint8_t status;
+    // The id [`punktfunk_connection_send_files`] gave the send, or
+    // [`punktfunk_connection_clipboard_files_pull`] the pull.
+    uint32_t send;
+    // `Ended`: sent items with a file on the host. A folder counts once.
+    uint32_t items;
+    // `Progress`: bytes handed to the connection so far. `Pulling`: bytes written here.
+    uint64_t sent;
+    // `Progress`, `Pulling`: bytes of the whole send or pull.
+    uint64_t total;
+    // `Ended`: the name the first item has on the host, NUL-terminated UTF-8. Valid until the
+    // next `next_file_event` on this handle; NULL for the other kinds.
+    const char *name;
+    // `Ended`: the name of the host's folder the items are in. As `name`.
+    const char *folder;
+} PunktfunkFileEvent;
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
@@ -5001,6 +5096,106 @@ PunktfunkStatus punktfunk_connection_clipboard_cancel(const PunktfunkConnection 
 PunktfunkStatus punktfunk_connection_next_clipboard(PunktfunkConnection *c,
                                                     PunktfunkClipEvent *out,
                                                     uint32_t timeout_ms);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Whether this session can send files now: `PUNKTFUNK_FILE_OK`, or why not as
+// `PUNKTFUNK_FILE_HOST_OLD`, `PUNKTFUNK_FILE_OFF` or `PUNKTFUNK_FILE_NOT_PERMITTED`.
+// Read live, so ask before each send and to grey out a control. A null handle reads as
+// `PUNKTFUNK_FILE_FAILED`.
+//
+// # Safety
+// `c` is a valid connection handle.
+uint8_t punktfunk_connection_file_gate(const PunktfunkConnection *c);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Send the `n` files and folders at `paths` to the host; a folder goes with what is in it.
+// The library reads them, so each path must stay readable until the send's `Ended` event.
+// Writes the send's id to `send_out`. [`PunktfunkStatus::Unsupported`] unless
+// [`punktfunk_connection_file_gate`] is open.
+//
+// # Safety
+// `c` is a valid connection handle. `paths` points to `n` NUL-terminated UTF-8 paths.
+// `send_out` is null or writable for one `u32`.
+PunktfunkStatus punktfunk_connection_send_files(const PunktfunkConnection *c,
+                                                const char *const *paths,
+                                                uintptr_t n,
+                                                uint32_t *send_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Name the `n` files and folders this device copied, for the offer `seq` that announces
+// them with the kind `application/x-punktfunk-files`. Call it before
+// [`punktfunk_connection_clipboard_offer`]. The library answers what the host asks about
+// them and reads them itself, so each path must stay readable while the copy is on the
+// clipboard. Nothing crosses until the host pastes.
+//
+// # Safety
+// `c` is a valid connection handle. `paths` points to `n` NUL-terminated UTF-8 paths.
+PunktfunkStatus punktfunk_connection_clipboard_files(const PunktfunkConnection *c,
+                                                     uint32_t seq,
+                                                     const char *const *paths,
+                                                     uintptr_t n);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// What the host's copy of offer `seq` holds at `path`: the copied items for an empty or
+// null `path`, else the entries of a folder. Blocks up to `timeout_ms`, so call it off
+// the thread that draws. Writes records to `*data_out` and their byte count to
+// `*len_out`: for each entry `f` (file) or `d` (folder), the size in decimal, a tab, the
+// name, a NUL. The records stay valid until the next call of this function on this
+// handle. [`PunktfunkStatus::Timeout`] when the host does not answer in time or no
+// longer holds the copy.
+//
+// # Safety
+// `c` is a valid connection handle. `path` is null or a NUL-terminated UTF-8 string.
+// `data_out` and `len_out` are each writable for one value.
+PunktfunkStatus punktfunk_connection_clipboard_files_list(const PunktfunkConnection *c,
+                                                          uint32_t seq,
+                                                          const char *path,
+                                                          uint32_t timeout_ms,
+                                                          const uint8_t **data_out,
+                                                          uintptr_t *len_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Copy the host's item at `path` of offer `seq` to `dest` on this device: a file, or a
+// folder with what is in it. `path` is a copied item's name, or names below one joined by
+// `/`. Writes the pull's id to `pull_out`. `PUNKTFUNK_FILE_PULLING` events say how far it
+// is and one `PUNKTFUNK_FILE_PULLED` how it ended, and
+// [`punktfunk_connection_cancel_send`] with the id stops it. Nothing is at `dest` unless
+// it ended as `PUNKTFUNK_FILE_END_DONE`, and a `dest` that exists is never replaced.
+//
+// # Safety
+// `c` is a valid connection handle. `path` and `dest` are NUL-terminated UTF-8 strings.
+// `pull_out` is null or writable for one `u32`.
+PunktfunkStatus punktfunk_connection_clipboard_files_pull(const PunktfunkConnection *c,
+                                                          uint32_t seq,
+                                                          const char *path,
+                                                          const char *dest,
+                                                          uint32_t *pull_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Stop the send or the pull `send`. Its `Ended` or `Pulled` event follows. Files of a
+// send that landed stay on the host, and a pull leaves nothing.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_cancel_send(const PunktfunkConnection *c, uint32_t send);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Pull the next event of this connection's sends into `*out`. [`PunktfunkStatus::NoFrame`]
+// on timeout, [`PunktfunkStatus::Closed`] once ended. `name`/`folder` borrow until the next
+// `next_file_event` on this handle. One thread pulls this plane.
+//
+// # Safety
+// `c` is a valid connection handle; `out` is writable for one `PunktfunkFileEvent`.
+PunktfunkStatus punktfunk_connection_next_file_event(PunktfunkConnection *c,
+                                                     PunktfunkFileEvent *out,
+                                                     uint32_t timeout_ms);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
