@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -415,7 +417,8 @@ internal fun rememberStreamedGame(handle: Long, host: KnownHost?, ringOpen: Bool
  * watch, and the away countdown. A null [keepAliveSpan] means leaving the app ends the session.
  * [decoded] is [rememberDecodedSize]'s. [endAway] ends it from a path that fires while the app
  * is already away. [onLeft] runs before either end that leaving the app causes. [onAway] hears
- * at once that the stream left the screen, ending or not, and that it is back.
+ * at once that the stream left the screen, ending or not, and that it is back. While [picking],
+ * the system's file picker covers the stream: that is not leaving, whatever the setting.
  */
 @Composable
 internal fun KeepAliveEffects(
@@ -423,6 +426,7 @@ internal fun KeepAliveEffects(
     host: KnownHost?,
     keepAliveSpan: Long?,
     decoded: IntArray?,
+    picking: () -> Boolean,
     endAway: (deliberate: Boolean) -> Unit,
     onAway: (away: Boolean) -> Unit,
     onLeft: () -> Unit,
@@ -475,6 +479,14 @@ internal fun KeepAliveEffects(
     // way to a recreated activity is not leaving: the new one attaches to the same session.
     DisposableEffect(handle, keepAlive) {
         val lifecycle = (context as? LifecycleOwner)?.lifecycle
+        // A picker nobody comes back from holds the host for nobody. Five minutes finds a file.
+        // On a handler: it must run while the activity is stopped.
+        var pickingAway = false
+        val pickLimit = Handler(Looper.getMainLooper())
+        val giveUp = Runnable {
+            onLeft()
+            endAway(false)
+        }
         val obs = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> when {
@@ -483,6 +495,11 @@ internal fun KeepAliveEffects(
                         away = true
                         onAway(true)
                     }
+                    picking() -> {
+                        pickingAway = true
+                        onAway(true)
+                        pickLimit.postDelayed(giveUp, 5 * 60_000L)
+                    }
                     else -> {
                         // The composition is paused from here, so its disposal comes too late.
                         onAway(true)
@@ -490,15 +507,20 @@ internal fun KeepAliveEffects(
                         onSessionEnded(SessionEndClass.LOCAL)
                     }
                 }
-                Lifecycle.Event.ON_START -> if (away) {
+                Lifecycle.Event.ON_START -> if (away || pickingAway) {
                     away = false
+                    pickingAway = false
+                    pickLimit.removeCallbacks(giveUp)
                     onAway(false)
                 }
                 else -> {}
             }
         }
         lifecycle?.addObserver(obs)
-        onDispose { lifecycle?.removeObserver(obs) }
+        onDispose {
+            lifecycle?.removeObserver(obs)
+            pickLimit.removeCallbacks(giveUp)
+        }
     }
 
     // While away the notification counts down, and the session gets exactly that long: a host

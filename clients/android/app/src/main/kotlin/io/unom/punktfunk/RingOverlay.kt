@@ -254,6 +254,11 @@ class RingActions(
     /** `[w, h, hz]`: the asked-for mode at once, then the host's answer (`nativeVideoSize`). */
     val currentMode: () -> IntArray,
     val requestMode: (Int, Int, Int) -> Unit,
+    /** Opens the system's file picker for a send. Null offers no Send files. */
+    val pickFiles: (() -> Unit)? = null,
+    /** Whether a file send runs, and the stop for every one that does. */
+    val sending: () -> Boolean = { false },
+    val stopSending: () -> Unit = {},
     val scrollInverted: () -> Boolean = { false },
     val toggleScrollInversion: () -> Unit = {},
     /** The game this device launched that this stream plays ([RunningGame.streamedHere]); null
@@ -1067,6 +1072,10 @@ private fun sheetRows(
         }
     }
     rows += SheetRowSpec(null, ctx.getString(R.string.ring_disconnect_linger)) { state.close(); actions.disconnectLinger() }
+    actions.pickFiles?.let { pick -> rows += SheetRowSpec(null, ctx.getString(R.string.files_send)) { state.close(); pick() } }
+    if (actions.sending()) {
+        rows += SheetRowSpec(null, ctx.getString(R.string.files_stop)) { state.close(); actions.stopSending() }
+    }
     rows += SheetRowSpec(
         ctx.getString(R.string.ring_group_resolution), ctx.getString(R.string.ring_sheet_resolution), resLabel,
         onAdjust = ::adjustRes,

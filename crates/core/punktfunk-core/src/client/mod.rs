@@ -2444,12 +2444,22 @@ impl NativeClient {
     /// Returns the send's id, which every [`FileEvent`] of it carries. `Unsupported` unless
     /// [`Self::file_gate`] is open: nothing is opened toward a host that would not answer.
     pub fn send_files(&self, paths: Vec<std::path::PathBuf>) -> Result<u32> {
+        self.start_send(|send| FileCommand::Send { send, paths })
+    }
+
+    /// [`Self::send_files`] for files this embedder opened, each under the name beside it.
+    /// For a platform whose file picker hands out an open file and no path.
+    pub fn send_open(&self, files: Vec<(std::fs::File, String)>) -> Result<u32> {
+        self.start_send(|send| FileCommand::SendOpen { send, files })
+    }
+
+    fn start_send(&self, command: impl FnOnce(u32) -> FileCommand) -> Result<u32> {
         if self.file_gate() != crate::quic::FILE_OK {
             return Err(PunktfunkError::Unsupported("the host takes no files now"));
         }
         let send = self.next_send.fetch_add(1, Ordering::Relaxed);
         self.file_cmd_tx
-            .send(FileCommand::Send { send, paths })
+            .send(command(send))
             .map_err(|_| PunktfunkError::Closed)?;
         Ok(send)
     }

@@ -91,10 +91,19 @@ pub enum FileCommand {
         send: u32,
         paths: Vec<PathBuf>,
     },
+    /// Send files the embedder opened, each under the name beside it. For a platform whose
+    /// file picker hands out an open file and no path. A file is read from where it stands.
+    SendOpen {
+        send: u32,
+        files: Vec<(std::fs::File, String)>,
+    },
     Cancel {
         send: u32,
     },
 }
+
+/// What a send carries: paths to read, and open files with their names.
+type Picked = (Vec<PathBuf>, Vec<(std::fs::File, String)>);
 
 /// A count that rises when the session's video loses packets, for [`Pace`].
 pub type VideoLoss = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -110,22 +119,23 @@ pub async fn run(
 ) {
     let mut cancels: HashMap<u32, oneshot::Sender<()>> = HashMap::new();
     while let Some(cmd) = cmd_rx.recv().await {
-        match cmd {
-            FileCommand::Send { send, paths } => {
-                // A send that ended dropped its receiver.
-                cancels.retain(|_, tx| !tx.is_closed());
-                let (cancel_tx, cancel_rx) = oneshot::channel();
-                cancels.insert(send, cancel_tx);
-                let session = (conn.clone(), ep.clone());
-                let (events, loss) = (events.clone(), video_loss.clone());
-                tokio::spawn(run_send(session, send, paths, events, cancel_rx, loss));
-            }
+        let (send, picked) = match cmd {
+            FileCommand::Send { send, paths } => (send, (paths, Vec::new())),
+            FileCommand::SendOpen { send, files } => (send, (Vec::new(), files)),
             FileCommand::Cancel { send } => {
                 if let Some(tx) = cancels.remove(&send) {
                     let _ = tx.send(());
                 }
+                continue;
             }
-        }
+        };
+        // A send that ended dropped its receiver.
+        cancels.retain(|_, tx| !tx.is_closed());
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        cancels.insert(send, cancel_tx);
+        let session = (conn.clone(), ep.clone());
+        let (events, loss) = (events.clone(), video_loss.clone());
+        tokio::spawn(run_send(session, send, picked, events, cancel_rx, loss));
     }
 }
 
@@ -134,14 +144,14 @@ pub async fn run(
 async fn run_send(
     (conn, ep): (quinn::Connection, quinn::Endpoint),
     send: u32,
-    paths: Vec<PathBuf>,
+    picked: Picked,
     events: Sender<FileEvent>,
     cancel: oneshot::Receiver<()>,
     video_loss: VideoLoss,
 ) {
     let mut report = SendReport::default();
     let end = tokio::select! {
-        end = push((&conn, &ep), send, paths, &events, &mut report, video_loss) => end,
+        end = push((&conn, &ep), send, picked, &events, &mut report, video_loss) => end,
         _ = cancel => SendEnd::Cancelled,
         _ = conn.closed() => SendEnd::Lost,
     };
@@ -158,16 +168,17 @@ async fn dial(session: &quinn::Connection, ep: &quinn::Endpoint) -> Option<quinn
     (host(&files).is_some() && host(&files) == host(session)).then_some(files)
 }
 
-/// Sends every file of `paths` in turn, filling `report` as they land.
+/// Sends every file of `picked` in turn, filling `report` as they land.
 async fn push(
     (session, ep): (&quinn::Connection, &quinn::Endpoint),
     send: u32,
-    paths: Vec<PathBuf>,
+    picked: Picked,
     events: &Sender<FileEvent>,
     report: &mut SendReport,
     video_loss: VideoLoss,
 ) -> SendEnd {
-    let entries = match tokio::task::spawn_blocking(move || gather(&paths)).await {
+    let gathering = tokio::task::spawn_blocking(move || gather(&picked.0, picked.1));
+    let entries = match gathering.await {
         Ok(Ok(entries)) => entries,
         Ok(Err(end)) => return end,
         Err(_) => return SendEnd::Unreadable,
@@ -197,7 +208,7 @@ async fn push(
                 let _ = events.send(FileEvent::Progress { send, sent, total });
             }
         };
-        let landed = match send_one(conn, &put, entry.path, &mut pace, on_sent).await {
+        let landed = match send_one(conn, &put, entry.source, &mut pace, on_sent).await {
             Ok(landed) => landed,
             Err(end) => return end,
         };
@@ -218,14 +229,21 @@ async fn push(
 
 /// A file of a send: where it is here, and the name it travels under.
 struct Entry {
-    path: PathBuf,
+    source: Source,
     name: String,
     size: u64,
 }
 
-/// The files `paths` name, a folder as the files in it by their paths inside it. Links and
-/// empty folders inside a folder do not travel. Blocking.
-fn gather(paths: &[PathBuf]) -> Result<Vec<Entry>, SendEnd> {
+/// Where a file's bytes are: at a path, opened when the file's turn comes, or in a file
+/// that is open already.
+enum Source {
+    Path(PathBuf),
+    Open(std::fs::File),
+}
+
+/// The files `paths` name, a folder as the files in it by their paths inside it, then the
+/// files of `open`. Links and empty folders inside a folder do not travel. Blocking.
+fn gather(paths: &[PathBuf], open: Vec<(std::fs::File, String)>) -> Result<Vec<Entry>, SendEnd> {
     let mut entries = Vec::new();
     for path in paths {
         let name = path.file_name().ok_or(SendEnd::Unreadable)?;
@@ -236,7 +254,7 @@ fn gather(paths: &[PathBuf]) -> Result<Vec<Entry>, SendEnd> {
         if meta.is_dir() {
             folders.push((path.clone(), name));
         } else {
-            entries.push(entry(path.clone(), name, meta.len())?);
+            entries.push(entry(Source::Path(path.clone()), name, meta.len())?);
         }
         while let Some((dir, prefix)) = folders.pop() {
             let listed = std::fs::read_dir(&dir).map_err(|_| SendEnd::Unreadable)?;
@@ -249,13 +267,19 @@ fn gather(paths: &[PathBuf]) -> Result<Vec<Entry>, SendEnd> {
                 if meta.is_dir() {
                     folders.push((child.path(), name));
                 } else if meta.is_file() {
-                    entries.push(entry(child.path(), name, meta.len())?);
+                    entries.push(entry(Source::Path(child.path()), name, meta.len())?);
                 }
             }
             if entries.len() > FILE_SEND_MAX as usize {
                 return Err(SendEnd::Refused(FILE_TOO_MANY));
             }
         }
+    }
+    for (file, name) in open {
+        // A pipe has no length to announce: only a regular file travels.
+        let meta = file.metadata().ok().filter(std::fs::Metadata::is_file);
+        let size = meta.ok_or(SendEnd::Unreadable)?.len();
+        entries.push(entry(Source::Open(file), name, size)?);
     }
     if entries.len() > FILE_SEND_MAX as usize {
         return Err(SendEnd::Refused(FILE_TOO_MANY));
@@ -264,11 +288,11 @@ fn gather(paths: &[PathBuf]) -> Result<Vec<Entry>, SendEnd> {
 }
 
 /// One file to send, refused here if the host could only refuse its name.
-fn entry(path: PathBuf, name: String, size: u64) -> Result<Entry, SendEnd> {
+fn entry(source: Source, name: String, size: u64) -> Result<Entry, SendEnd> {
     if name.len() > FILE_NAME_MAX || name.split('/').count() > FILE_PATH_PARTS_MAX {
         return Err(SendEnd::Refused(FILE_BAD_NAME));
     }
-    Ok(Entry { path, name, size })
+    Ok(Entry { source, name, size })
 }
 
 /// One file on one stream: announce, wait for the go-ahead, write at [`Pace`]'s rate, wait
@@ -276,7 +300,7 @@ fn entry(path: PathBuf, name: String, size: u64) -> Result<Entry, SendEnd> {
 async fn send_one(
     conn: &quinn::Connection,
     put: &FilePut,
-    path: PathBuf,
+    source: Source,
     pace: &mut Pace,
     mut on_sent: impl FnMut(u64),
 ) -> Result<FileAnswer, SendEnd> {
@@ -298,7 +322,7 @@ async fn send_one(
     }
     let (chunk_tx, mut chunks) = mpsc::channel(4);
     let size = put.size;
-    tokio::task::spawn_blocking(move || read_file(&path, size, &chunk_tx));
+    tokio::task::spawn_blocking(move || read_file(source, size, &chunk_tx));
     'file: while let Some(chunk) = chunks.recv().await {
         let chunk = chunk.map_err(|_| SendEnd::Unreadable)?;
         let mut rest = &chunk[..];
@@ -344,11 +368,15 @@ async fn read_answer(recv: &mut quinn::RecvStream, wait: Duration) -> Result<Fil
     msg::decode::<FileAnswer>(ty, &body).map_err(|_| SendEnd::Lost)
 }
 
-/// Reads the first `size` bytes of the file at `path` into `chunks`, on a blocking thread. A
+/// Reads the next `size` bytes of the file at `source` into `chunks`, on a blocking thread. A
 /// file that got shorter since it was listed is an error.
-fn read_file(path: &std::path::Path, size: u64, chunks: &mpsc::Sender<std::io::Result<Vec<u8>>>) {
+fn read_file(source: Source, size: u64, chunks: &mpsc::Sender<std::io::Result<Vec<u8>>>) {
     let mut left = size;
-    let mut file = match std::fs::File::open(path) {
+    let opened = match source {
+        Source::Path(path) => std::fs::File::open(path),
+        Source::Open(file) => Ok(file),
+    };
+    let mut file = match opened {
         Ok(file) => file,
         Err(e) => {
             let _ = chunks.blocking_send(Err(e));
@@ -857,7 +885,7 @@ mod tests {
         std::fs::create_dir(scratch.0.join("Photos/empty")).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&loose, scratch.0.join("Photos/link.txt")).unwrap();
-        let entries = gather(&[loose.clone(), scratch.0.join("Photos")]).unwrap();
+        let entries = gather(&[loose.clone(), scratch.0.join("Photos")], vec![]).unwrap();
         let mut names: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.size)).collect();
         names.sort_unstable();
         let want = [
@@ -871,18 +899,35 @@ mod tests {
             "dropped items keep their order"
         );
         assert_eq!(
-            gather(&[scratch.0.join("missing")]).err(),
+            gather(&[scratch.0.join("missing")], vec![]).err(),
             Some(SendEnd::Unreadable)
         );
+    }
+
+    #[test]
+    fn an_open_file_travels_under_the_name_given_with_it() {
+        let scratch = Scratch::new("open");
+        let open = std::fs::File::open(scratch.write("7", b"12345")).unwrap();
+        let entries = gather(&[], vec![(open, "report.pdf".into())]).unwrap();
+        let Entry { source, name, size } = entries.into_iter().next().unwrap();
+        assert_eq!((name.as_str(), size), ("report.pdf", 5));
+        // Its bytes come from the open file: the path it was opened at is not asked again.
+        std::fs::remove_file(scratch.0.join("7")).unwrap();
+        let (tx, mut rx) = mpsc::channel(4);
+        read_file(source, size, &tx);
+        assert_eq!(rx.try_recv().unwrap().unwrap(), b"12345");
+        let folder = std::fs::File::open(&scratch.0).unwrap();
+        let end = gather(&[], vec![(folder, "folder".into())]).err();
+        assert_eq!(end, Some(SendEnd::Unreadable));
     }
 
     #[test]
     fn a_name_the_host_could_only_refuse_stops_the_send_here() {
         let deep = vec!["d"; FILE_PATH_PARTS_MAX + 1].join("/");
         let refused = Some(SendEnd::Refused(FILE_BAD_NAME));
-        assert_eq!(entry(PathBuf::new(), deep, 0).err(), refused);
+        assert_eq!(entry(Source::Path(PathBuf::new()), deep, 0).err(), refused);
         let long = "x".repeat(FILE_NAME_MAX + 1);
-        assert_eq!(entry(PathBuf::new(), long, 0).err(), refused);
-        assert!(entry(PathBuf::new(), "a/b.txt".into(), 0).is_ok());
+        assert_eq!(entry(Source::Path(PathBuf::new()), long, 0).err(), refused);
+        assert!(entry(Source::Path(PathBuf::new()), "a/b.txt".into(), 0).is_ok());
     }
 }
