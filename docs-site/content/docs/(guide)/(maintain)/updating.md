@@ -76,7 +76,7 @@ It asks before it runs, because the host restarts and your stream ends.
 
 | How you installed | Command |
 |---|---|
-| Windows installer | Run the newer `punktfunk-host-setup-<version>.exe` from the [releases page](https://git.unom.io/unom/punktfunk/releases), or `winget upgrade unom.PunktfunkHost` ([winget source](/docs/windows-host#winget), stable only) |
+| Windows installer | Run the newer `punktfunk-host-setup-<version>.exe` from the [releases page](https://git.unom.io/unom/punktfunk/releases) and click **Update**, or `winget upgrade unom.PunktfunkHost` ([winget source](/docs/windows-host#winget), stable only) |
 | Mac | Quit the host, download the new disk image and drag **Punktfunk Host** into **Applications** ([macOS host](/docs/macos-host)) |
 | Debian, Ubuntu (apt) | `sudo apt update && sudo apt install --only-upgrade $(dpkg-query -W -f='${Package}\n' 'punktfunk*')` |
 | Fedora (dnf) | `sudo dnf upgrade --refresh 'punktfunk*'` |

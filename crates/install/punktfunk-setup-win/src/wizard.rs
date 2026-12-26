@@ -9,8 +9,8 @@
 //!
 //! The stepper draws `run_steps()`, this run's real path, never a ghost Network dot. Each
 //! navigation slides the page in from its direction; animations off ⇒ a cut. An installed box
-//! opens in manage mode (Reconfigure or Uninstall), and the payload-less `unins000.exe` (D6) is
-//! the same page offering only the teardown.
+//! opens in manage mode: Update when this installer is newer, else Reconfigure, and Uninstall,
+//! which leads to the page the payload-less `unins000.exe` (D6) opens on.
 
 use pf_fluent::motion::Tween;
 use pf_fluent::{Palette, Token};
@@ -19,7 +19,9 @@ use punktfunk_setup::choices::{LAN_BIND, LOOPBACK_BIND};
 use punktfunk_setup::platform::windows::choices::NetworkAnswer;
 use punktfunk_setup::platform::windows::demo::WinPreset;
 use punktfunk_setup::platform::windows::plan::{self, Artifact};
-use punktfunk_setup::platform::windows::screen::{Editor, Field, Section, WinScreen, WizStep};
+use punktfunk_setup::platform::windows::screen::{
+    Editor, Field, Offer, Section, WinScreen, WizStep,
+};
 use punktfunk_setup::platform::windows::{choices::WinChoices, report as win_report};
 use punktfunk_setup::ui::Reporter;
 use std::rc::Rc;
@@ -126,6 +128,8 @@ pub enum Msg {
     Uninstall,
     /// Welcome's "Delete all data" box, read by the uninstall alone.
     DeleteData(bool),
+    /// Manage Welcome: install this version and change nothing else.
+    Update,
     Reconfigure,
     Toggle(Field, bool),
     TriState(Field, Option<usize>),
@@ -152,6 +156,8 @@ pub struct Wizard {
     preset: WinPreset,
     seams: Seams,
     screen: WinScreen,
+    /// What this installer's version means for the box, fixed for the run.
+    offer: Offer,
     nav: Nav,
     install: InstallPhase,
     /// This run tears down instead of installing: the uninstaller exe, or Uninstall chosen on
@@ -238,6 +244,7 @@ impl Component for Wizard {
         }
         let screen = WinScreen::new(preset.facts.clone(), choices, preset.artifact);
         Wizard {
+            offer: screen.offer(input.seams.version()),
             uninstall: preset.uninstall,
             preset,
             seams: input.seams.clone(),
@@ -272,11 +279,18 @@ impl Component for Wizard {
             Msg::Choose(custom) => self.choose(custom),
             Msg::Continue(cur) => self.advance(cur, cx),
             Msg::Back(cur) => self.back(cur, cx),
+            Msg::Uninstall if self.uninstall => self.advance(WizStep::Welcome, cx),
+            // From the manage page: first the uninstaller's page, which says what goes.
             Msg::Uninstall => {
                 self.uninstall = true;
-                self.advance(WizStep::Welcome, cx);
+                self.go(WizStep::Welcome, true, cx);
             }
             Msg::DeleteData(on) => self.screen.set_delete_data(on),
+            Msg::Update => {
+                self.custom = false;
+                self.screen.reset();
+                self.advance(WizStep::Welcome, cx);
+            }
             Msg::Reconfigure => {
                 self.custom = true;
                 self.advance(WizStep::Welcome, cx);
@@ -377,7 +391,8 @@ impl Component for Wizard {
 impl Wizard {
     /// This run's step list. An uninstall run has nothing to configure — Welcome states what
     /// is about to happen and Install is the teardown. Recommended (the default) skips
-    /// Configure; the Network step still materializes on its own trigger.
+    /// Configure; the Network step still materializes on its own trigger. An update skips both:
+    /// it leaves the box's settings and network alone, like a silent one.
     fn run_steps(&self) -> Vec<WizStep> {
         if self.uninstall {
             vec![WizStep::Welcome, WizStep::Install, WizStep::Done]
@@ -385,7 +400,11 @@ impl Wizard {
             self.screen
                 .steps()
                 .into_iter()
-                .filter(|s| self.custom || *s != WizStep::Configure)
+                .filter(|s| match s {
+                    WizStep::Configure => self.custom,
+                    WizStep::Network => self.custom || self.screen.fresh(),
+                    _ => true,
+                })
                 .collect()
         }
     }
@@ -398,9 +417,27 @@ impl Wizard {
             .skip_while(|s| *s != cur)
             .nth(1);
         if next == Some(WizStep::Install) {
-            tools::wizard_install()
+            self.install_label()
         } else {
             tools::wizard_continue()
+        }
+    }
+
+    /// The button that starts the run.
+    fn install_label(&self) -> &'static str {
+        if self.offer == Offer::Update {
+            tools::wizard_update()
+        } else {
+            tools::wizard_install()
+        }
+    }
+
+    /// The Install step's title: what this run does there.
+    fn step_title(&self, step: WizStep) -> &'static str {
+        match step {
+            WizStep::Install if self.uninstall => tools::wizard_step_uninstall(),
+            WizStep::Install if self.offer == Offer::Update => tools::wizard_step_update(),
+            _ => step.title(),
         }
     }
 
@@ -466,6 +503,13 @@ impl Wizard {
     }
 
     fn back(&mut self, cur: WizStep, cx: &ComponentContext<Self>) {
+        // The uninstall page, reached from the manage page: back there, with its box off.
+        if self.uninstall && cur == WizStep::Welcome {
+            self.uninstall = false;
+            self.screen.set_delete_data(false);
+            self.go(cur, false, cx);
+            return;
+        }
         let steps = self.run_steps();
         if let Some(i) = steps.iter().position(|s| *s == cur)
             && i > 0
@@ -556,14 +600,6 @@ fn note(w: &Wizard, text: impl AsRef<str>) -> TextBlock {
         .foreground(w.palette.get(Token::SecondaryText))
 }
 
-/// The Install step is the teardown on an uninstall run, and its dot says so.
-fn step_title(step: WizStep, uninstall: bool) -> &'static str {
-    match step {
-        WizStep::Install if uninstall => tools::wizard_step_uninstall(),
-        _ => step.title(),
-    }
-}
-
 /// The D9 stepper: dots joined by a line, filled through the current step in the accent,
 /// hollow ahead. Each step owns one equal column: a half-segment either side of its dot,
 /// stopping at the dot's edge, so the line meets every dot and the first/last halves are
@@ -599,7 +635,7 @@ fn stepper(w: &Wizard, steps: &[WizStep], pos: usize) -> Grid {
                     half(i < pos, i + 1 == n, 2),
                 ));
             let label = TextBlock::new()
-                .text(step_title(*step, w.uninstall))
+                .text(w.step_title(*step))
                 .font_size(11.0)
                 .horizontal_alignment(HorizontalAlignment::Center);
             let label = if i == pos {
@@ -642,7 +678,7 @@ fn frame(w: &Wizard, step: WizStep, content: impl Into<View>, buttons: Vec<View>
         .grid_row(0)
         .children((
             TextBlock::new()
-                .text(step_title(step, w.uninstall))
+                .text(w.step_title(step))
                 .font_size(26.0)
                 .font_weight(FontWeight::SEMI_BOLD)
                 .vertical_alignment(VerticalAlignment::Center)

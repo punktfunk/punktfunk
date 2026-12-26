@@ -169,7 +169,7 @@ A DualSense also has a speaker and fine haptics. How to get them to work is on
 | Needs | Without it |
 |---|---|
 | The installer's **Controller drivers**, on by default ([Windows host](/docs/windows-host)) | Games see no controller |
-| Controller drivers at least as new as the type, for Steam Controller, Steam Controller 2, Switch Pro, Joy-Con pair, 8BitDo and HORIPAD for Steam | Xbox 360. Run the installer again with **Controller drivers** on. |
+| Controller drivers at least as new as the type, for Steam Controller, Steam Controller 2, Switch Pro, Joy-Con pair, 8BitDo and HORIPAD for Steam | Xbox 360. Run the installer again, click **Reconfigure** and leave **Controller drivers** on. |
 
 ### macOS
 

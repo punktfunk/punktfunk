@@ -310,7 +310,9 @@ impl<'a> Tui<'a> {
                     out.push_str(&format!("{bar}  {mark} {text}\n"));
                 }
                 Item::Go => {
-                    let label = if screen.manage_mode() {
+                    let label = if screen.updates() {
+                        t::setup_go_update()
+                    } else if screen.manage_mode() {
                         t::setup_go_apply()
                     } else {
                         t::setup_go_install()

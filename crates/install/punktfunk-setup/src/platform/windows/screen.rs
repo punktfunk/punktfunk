@@ -90,6 +90,27 @@ pub enum Editor {
     Bind(Option<String>),
 }
 
+/// What this installer brings to the box, by version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    Install,
+    Update,
+    Same,
+    Older,
+}
+
+/// A version's place in release order. A canary is `M.m.<run>` with a run of 1000 or more and
+/// counts up to the release `M.m.0`, so every release of that minor comes after it.
+fn release_order(version: &str) -> Option<(u64, u64, bool, u64, bool)> {
+    let end = version
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(version.len());
+    let (numbers, suffix) = version.split_at(end);
+    let mut parts = numbers.split('.').map(|n| n.parse::<u64>().ok());
+    let (major, minor, patch) = (parts.next()??, parts.next()??, parts.next()??);
+    Some((major, minor, patch < 1000, patch, suffix.is_empty()))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WinScreen {
     pub facts: WinFacts,
@@ -110,6 +131,28 @@ impl WinScreen {
         self.facts.installed_for(self.artifact).is_none()
     }
 
+    /// What an installer of `version` means for this box. An installed version that can't be
+    /// read counts as older.
+    pub fn offer(&self, version: &str) -> Offer {
+        let Some(installed) = self.facts.installed_for(self.artifact) else {
+            return Offer::Install;
+        };
+        let have = installed.version.as_deref();
+        if have == Some(version) {
+            return Offer::Same;
+        }
+        match (have.and_then(release_order), release_order(version)) {
+            (Some(have), Some(ours)) if ours < have => Offer::Older,
+            _ => Offer::Update,
+        }
+    }
+
+    /// Back to what a silent run of this installer would do: the defaults on a fresh box, every
+    /// setting kept on an installed one.
+    pub fn reset(&mut self) {
+        self.choices = WinChoices::derive(&self.facts, self.artifact);
+    }
+
     /// This run's real path (D9): the Network step exists only while its trigger holds.
     ///
     /// Trigger: host leg, a Public network, and the public rules not already opted through
@@ -120,7 +163,7 @@ impl WinScreen {
         let triggered = self.artifact == Artifact::Host
             && !self.facts.public_networks().is_empty()
             && !(self.choices.network == NetworkAnswer::Skip
-                && self.choices.allow_public_fw == Some(true));
+                && self.choices.opens_public(&self.facts));
         if triggered {
             steps.push(WizStep::Network);
         }
@@ -533,6 +576,68 @@ mod tests {
             .iter()
             .any(|c| c.contains("--allow-public-network=on")));
         assert!(!commands.iter().any(|c| c.contains("--gamestream")));
+    }
+
+    #[test]
+    fn the_offer_follows_release_order() {
+        let offer = |have: Option<&str>, ours: &str| {
+            let mut facts = upgrade_facts();
+            facts.installed.as_mut().unwrap().version = have.map(str::to_string);
+            screen_of(facts, Artifact::Host).offer(ours)
+        };
+        assert_eq!(offer(Some("0.50.0"), "0.51.0"), Offer::Update);
+        assert_eq!(offer(Some("0.9.0"), "0.10.0"), Offer::Update);
+        assert_eq!(offer(Some("0.51.0"), "0.51.0"), Offer::Same);
+        assert_eq!(offer(Some("0.51.1"), "0.51.0"), Offer::Older);
+        // Canaries of a minor lead up to its release; the next minor's canaries follow it.
+        assert_eq!(offer(Some("0.51.66400"), "0.51.66401"), Offer::Update);
+        assert_eq!(offer(Some("0.51.66400"), "0.51.0"), Offer::Update);
+        assert_eq!(offer(Some("0.51.0"), "0.51.66400"), Offer::Older);
+        assert_eq!(offer(Some("0.51.0"), "0.52.66400"), Offer::Update);
+        assert_eq!(offer(Some("0.52.66400"), "0.51.0"), Offer::Older);
+        // The app's installers carry a fourth part.
+        assert_eq!(offer(Some("0.49.0.0"), "0.50.66400.0"), Offer::Update);
+        assert_eq!(offer(Some("0.50.66400.0"), "0.50.0.0"), Offer::Update);
+        assert_eq!(offer(Some("0.51.0-rc1"), "0.51.0"), Offer::Update);
+        // Nothing readable on the box: this installer is the way forward.
+        assert_eq!(offer(None, "0.51.0"), Offer::Update);
+        assert_eq!(offer(Some("unknown"), "0.51.0"), Offer::Update);
+        assert_eq!(
+            screen_of(fresh_facts(), Artifact::Host).offer("0.51.0"),
+            Offer::Install
+        );
+        // The host's version says nothing about the client.
+        assert_eq!(
+            screen_of(upgrade_facts(), Artifact::Client).offer("0.51.0"),
+            Offer::Install
+        );
+    }
+
+    // Settings touched on Configure, then Back and Update: the update must not carry them.
+    #[test]
+    fn reset_drops_every_edit() {
+        let mut s = screen_of(upgrade_facts(), Artifact::Host);
+        let untouched = s.clone();
+        s.set_bool(Field::Gamestream, true);
+        s.set_network(NetworkAnswer::MakePrivate("Cafe".into()));
+        s.set_delete_data(true);
+        s.reset();
+        assert_eq!(s, untouched);
+    }
+
+    #[test]
+    fn a_box_that_opened_public_networks_is_not_asked_again() {
+        let mut s = screen_of(
+            WinFacts {
+                networks: public_facts().networks,
+                public_fw_open: true,
+                ..upgrade_facts()
+            },
+            Artifact::Host,
+        );
+        assert!(!s.steps().contains(&WizStep::Network));
+        s.set_bool(Field::PublicFw, false);
+        assert!(s.steps().contains(&WizStep::Network));
     }
 
     #[test]

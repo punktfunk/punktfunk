@@ -96,7 +96,7 @@ discards a file that doesn't match.
 
 | You installed it with | How to update |
 |---|---|
-| Windows installer | Run the [newer installer](/docs/install-client#windows). |
+| Windows installer | Run the [newer installer](/docs/install-client#windows) and click **Update**. |
 | Windows portable zip | Unzip the newer build over the old one. |
 | Windows MSIX | Install the newer `.msix`. For one named `unom.Punktfunk`, [remove it first](#from-the-msix-to-the-installer). |
 | Flatpak | `flatpak update --user io.unom.punktfunk`, without `sudo` |

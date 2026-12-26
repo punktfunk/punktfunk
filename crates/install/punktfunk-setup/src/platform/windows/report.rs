@@ -153,7 +153,7 @@ pub fn footnotes(facts: &WinFacts, choices: &WinChoices) -> Vec<String> {
         ));
     }
     if matches!(choices.network, NetworkAnswer::Skip)
-        && choices.allow_public_fw != Some(true)
+        && !choices.opens_public(facts)
         && !facts.public_networks().is_empty()
     {
         notes.push(format!(

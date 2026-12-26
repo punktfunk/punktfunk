@@ -2,7 +2,7 @@
 ◆  punktfunk-host 0.34.0 · canary
 │  https://docs.punktfunk.unom.io/docs/arch
 │
-│  ▸ Apply these changes
+│  ▸ Update now with these settings
 │  ──────────────────────────────────────────────────────────
 │    This device is           The computer I stream from (host)
 │    Channel                  canary
