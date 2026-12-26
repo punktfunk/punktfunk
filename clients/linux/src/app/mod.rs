@@ -68,6 +68,8 @@ pub struct AppModel {
     fullscreen_by_setting: bool,
     /// "Streaming from …" on both pages, with Disconnect.
     streaming: Banners,
+    /// The desktop's idle and suspend hold while this device is a controller: its cookie.
+    awake: std::cell::Cell<Option<u32>>,
     /// The app's own update: its notice, its dialog and the timer that checks.
     updates: updates::Updates,
 }
@@ -422,6 +424,7 @@ impl SimpleComponent for AppModel {
             flights: connect::Flights::default(),
             pads: 0,
             streaming,
+            awake: Default::default(),
             updates,
             fullscreen_by_setting: false,
         };

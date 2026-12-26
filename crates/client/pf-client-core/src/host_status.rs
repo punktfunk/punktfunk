@@ -12,6 +12,8 @@ pub enum Phase {
     /// Connected, and the host still starts what it streams: this stage.
     Starting(punktfunk_core::quic::StartStatus),
     Streaming,
+    /// A pad session is up: this device's controllers play on the host, with no picture.
+    Controller,
 }
 
 /// What a saved card says under its name: one sentence, one register
@@ -23,6 +25,8 @@ pub enum Status {
     Starting(punktfunk_core::quic::StartStatus),
     /// This device streams from it.
     Streaming,
+    /// This device is a controller for it.
+    Controller,
     Playing(String),
     Online,
     /// Online, and its host is this device's own ([`crate::trust::local`]).
@@ -89,6 +93,7 @@ impl Status {
             Some(Phase::Connecting) => Status::Connecting,
             Some(Phase::Starting(s)) => Status::Starting(s),
             Some(Phase::Streaming) => Status::Streaming,
+            Some(Phase::Controller) => Status::Controller,
             None if host.invite.is_some() => Status::of_invite(!host.joins()),
             None => {
                 let wakes = auto_wake && !host.mac.is_empty();
@@ -139,6 +144,7 @@ impl Status {
             Status::Starting(s) => crate::connect::start_line(*s)
                 .unwrap_or_else(|| client::hostcard_status_connecting().into()),
             Status::Streaming => client::hostcard_status_streaming().into(),
+            Status::Controller => client::hostcard_status_controller().into(),
             Status::Playing(title) => client::hostcard_status_playing(title),
             Status::Online => client::hostcard_status_online().into(),
             Status::Here => client::hostcard_status_this_device().into(),
@@ -172,6 +178,7 @@ impl Status {
             Status::Online
                 | Status::Here
                 | Status::Streaming
+                | Status::Controller
                 | Status::Playing(_)
                 | Status::NotPaired
         )

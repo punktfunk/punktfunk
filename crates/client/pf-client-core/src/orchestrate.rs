@@ -66,6 +66,8 @@ pub struct ConnectPlan {
     /// This shell asks for a profile's password and spawns again with it after a
     /// `profile-locked` refusal ([`PROMPTS_UNLOCK_ARG`]).
     pub prompts_unlock: bool,
+    /// A pad session: the session opens no window and asks for no picture ([`CONTROLLER_ARG`]).
+    pub controller: bool,
 }
 
 /// Handshake budget when the plan and `--connect-timeout` both omit one.
@@ -164,6 +166,7 @@ impl ConnectPlan {
         plan.wake = false;
         plan.tofu = dial.tofu;
         plan.prompts_unlock = true;
+        plan.controller = req.controller;
         if let Some(profile) = &dial.who.profile {
             plan.play_as(profile.clone());
         }
@@ -205,6 +208,7 @@ impl ConnectPlan {
             tofu: false,
             clipboard: host.clipboard_sync,
             prompts_unlock: false,
+            controller: false,
         }
     }
 
@@ -253,6 +257,9 @@ impl ConnectPlan {
         }
         if self.prompts_unlock {
             args.push(PROMPTS_UNLOCK_ARG.into());
+        }
+        if self.controller {
+            args.push(CONTROLLER_ARG.into());
         }
         // No `--window-pos`: Wayland compositors own placement, so the flag is a silent
         // no-op from GTK/CLI. Windows appends its own. An X11-only special case is drift.
@@ -778,6 +785,8 @@ pub const INVITE_STDIN_ARG: &str = "--invite-stdin";
 pub const PROMPTS_UNLOCK_ARG: &str = "--prompts-unlock";
 /// Session flag: the display name of the profile `--as` names, for the window title.
 pub const PROFILE_NAME_ARG: &str = "--as-name";
+/// Session flag: a pad session, with no window and no picture.
+pub const CONTROLLER_ARG: &str = "--controller";
 /// Longest unlock frame on the session's stdin.
 pub const UNLOCK_STDIN_MAX: usize = 4096;
 /// Longest invite on the session's stdin. Its server name is the one part without a fixed size.
@@ -1496,6 +1505,7 @@ mod tests {
             tofu: false,
             clipboard: false,
             prompts_unlock: false,
+            controller: false,
         };
         assert_eq!(
             plan.session_args(),
@@ -1523,6 +1533,9 @@ mod tests {
         assert!(args.contains(&"--connect-timeout=185".to_string()));
         assert!(args.contains(&"--fullscreen".to_string()));
         assert!(args.contains(&PROMPTS_UNLOCK_ARG.to_string()));
+        assert!(!args.contains(&CONTROLLER_ARG.to_string()));
+        plan.controller = true;
+        assert!(plan.session_args().contains(&CONTROLLER_ARG.to_string()));
         // Fullscreen Always outranks a preset that turned streams fullscreen off.
         plan.settings.fullscreen_on_stream = false;
         plan.settings.set_fullscreen_always(true);
@@ -2359,6 +2372,7 @@ mod tests {
             tofu: false,
             clipboard: true,
             prompts_unlock: false,
+            controller: false,
         };
         let force_software = Arc::new(AtomicBool::new(false));
         let probes = |hdr_enabled: bool, hevc_444_hardware: bool| Probes {

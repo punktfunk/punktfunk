@@ -270,6 +270,7 @@
 	"hostcard_speed_test": "Netzwerkgeschwindigkeit testen…",
 	"controller_connected": "Dieses Gerät ist ein Controller für {host}.",
 	"hostcard_use_as_controller": "Als Controller verwenden",
+	"hostcard_status_controller": "Als Controller verbunden",
 	"hostcard_action_unavailable": "{action} (nicht verfügbar)",
 	"hostcard_action_unavailable_body": "{action} ist gerade nicht verfügbar",
 	"hostcard_action_asking": "„{action}“ wird an {host} gesendet…",

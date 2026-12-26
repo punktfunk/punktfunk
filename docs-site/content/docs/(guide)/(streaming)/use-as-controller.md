@@ -25,6 +25,9 @@ The device must be [paired](/docs/pairing) with the host, and the host must be o
 - **In the controller interface** on Linux, Windows and the Steam Deck: the host's options →
   **Host details…** → **Connection** → **Use as controller**. The screen then says that this
   device is a controller for the host, and how to leave.
+- **In the Linux app**: open the menu of the host's card and pick **Use as controller**. The
+  card then reads **Connected as controller**, and the bar above the hosts has **Disconnect**.
+  The desktop stays awake while it runs.
 - **From a command line**, with no window:
 
   ```sh
@@ -41,8 +44,8 @@ host, then connect again.** It never starts a stream instead.
 
 Hold **L1 + R1 + Start + Select** on a controller for a second: the
 [shortcut that leaves a stream](/docs/shortcuts#leaving-with-a-controller). In the controller
-interface a keyboard's **Esc** leaves too. A controller's other buttons go to the game, **B**
-included.
+interface a keyboard's **Esc** leaves too, in the Linux app **Disconnect**, and on a command
+line **Ctrl+C**. A controller's other buttons go to the game, **B** included.
 
 If your own shortcuts leave no way out on a controller, this mode uses the default one.
 

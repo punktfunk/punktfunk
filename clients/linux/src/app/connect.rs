@@ -40,6 +40,11 @@ impl Flight {
         !matches!(self.slot, Slot::Free)
     }
 
+    /// Its connect asks for a pad session, not a stream.
+    fn controller(&self) -> bool {
+        (self.connect.as_ref()).is_some_and(|c| c.request().controller)
+    }
+
     /// Dismisses the waiting dialog without its Cancel handler running. `close()` emits the
     /// close response, so the handler goes first, or closing it here reads as the user's
     /// Cancel.
@@ -129,13 +134,26 @@ impl Flights {
         Some(card)
     }
 
-    /// What card `card` shows: streaming while one of its sessions does, else what its host
-    /// waits on, else connecting while anything of it is on its way.
+    /// The name of the host a pad session dials or plays on. That session has this device's
+    /// controllers, so no other session runs beside it.
+    pub(super) fn controller(&self) -> Option<&str> {
+        fn request(f: &Flight) -> Option<&ConnectRequest> {
+            f.connect.as_ref().map(Connect::request)
+        }
+        let mut sessions = self.sessions.values().filter_map(request);
+        let pad = sessions.find(|req| req.controller)?;
+        Some(pad.host.name.as_str())
+    }
+
+    /// What card `card` shows: streaming while one of its sessions does (or that this device
+    /// is its controller), else what its host waits on, else connecting while anything of it
+    /// is on its way.
     pub(super) fn phase(&self, card: &CardKey) -> Option<Phase> {
         let mut phase = None;
         for (_, flight) in self.all().filter(|(at, _)| *at == card) {
             match flight.slot {
                 Slot::Free => {}
+                Slot::Session(_, Some(_)) if flight.controller() => return Some(Phase::Controller),
                 Slot::Session(_, Some(_)) => return Some(Phase::Streaming),
                 _ => match flight.start {
                     Some(status) => phase = Some(Phase::Starting(status)),
@@ -279,13 +297,20 @@ fn link_connect(sender: relm4::Sender<AppMsg>, req: ConnectRequest, wake: bool) 
 impl AppModel {
     /// A click on a card, `asleep` when the card reads its host as asleep: the connect starts,
     /// with the magic packet first where [`Connect::start`] says, then its gate. A click while
-    /// the card connects or one of its sessions still starts is ignored.
+    /// the card connects or one of its sessions still starts is ignored. A pad session runs
+    /// alone, so a click beside one says so, and so does a click for one beside a session.
     pub(super) fn connect(
         &mut self,
         req: ConnectRequest,
         asleep: bool,
         sender: &ComponentSender<Self>,
     ) {
+        if let Some(host) = self.flights.controller() {
+            return self.toast(&client::controller_connected(host));
+        }
+        if req.controller && self.flights.any() {
+            return self.toast(client::link_session_running());
+        }
         let key = req.card_key();
         if !self.flights.busy(&key) && !self.flights.starting(&key) {
             self.begin(req, asleep);
@@ -468,16 +493,20 @@ impl AppModel {
         self.hosts.emit(HostsMsg::Refresh);
     }
 
-    /// The banner follows the streams: who is streaming, or that the last ones are closing.
-    /// The pages read from the store which profile each of them plays as.
+    /// The banner follows the sessions: who is streaming or which host this device is a
+    /// controller for, or that the last ones are closing. The pages read from the store which
+    /// profile each of them plays as.
     pub(super) fn show_streams(&self) {
         self.store.set_streams(self.flights.playing());
         let (names, closing) = self.flights.streams();
+        let live = self.flights.controller().filter(|_| !names.is_empty());
+        let controller = live.map(client::controller_connected);
+        self.hold_awake(controller.as_deref());
         match names[..] {
             [] if closing => self.streaming.show(desktop::desktop_disconnecting(), None),
             [] => self.streaming.hide(),
             _ => self.streaming.show(
-                &streaming_line(&names),
+                &controller.unwrap_or_else(|| streaming_line(&names)),
                 Some(match self.flights.live_sessions() {
                     1 => common::common_disconnect(),
                     _ => desktop::desktop_disconnect_all(),
@@ -580,6 +609,23 @@ impl AppModel {
                     &req.host.name,
                     client::dial_no_answer(),
                 ))),
+        }
+    }
+
+    /// Holds the desktop's idle and suspend off while this device is a controller, with `why`
+    /// as the reason the desktop shows. A stream's window holds them itself; a pad session
+    /// has no window, and a controller's input counts as activity on no desktop.
+    fn hold_awake(&self, why: Option<&str>) {
+        let app = relm4::main_application();
+        match (why, self.awake.take()) {
+            (Some(why), None) => {
+                let flags =
+                    gtk::ApplicationInhibitFlags::IDLE | gtk::ApplicationInhibitFlags::SUSPEND;
+                let cookie = app.inhibit(Some(&self.window), flags, Some(why));
+                self.awake.set((cookie != 0).then_some(cookie));
+            }
+            (None, Some(cookie)) => app.uninhibit(cookie),
+            (_, held) => self.awake.set(held),
         }
     }
 
@@ -811,6 +857,28 @@ mod tests {
         fly(&mut flights, "a", None, Some("A"));
         assert_eq!(flights.phase(&a), Some(Phase::Streaming));
         assert_eq!(flights.phase(&key("b")), None);
+    }
+
+    /// A pad session's card says controller, not streaming, and the session is named from its
+    /// dial on, so nothing starts beside it.
+    #[test]
+    fn a_card_shows_its_pad_session() {
+        let (mut flights, a) = (Flights::default(), key("a"));
+        fly(&mut flights, "a", None, None);
+        assert_eq!(flights.controller(), None);
+        let host = HostTarget::typed("Desk".into(), "10.0.0.2".into(), 9777);
+        let req = ConnectRequest {
+            host,
+            controller: true,
+            ..ConnectRequest::default()
+        };
+        for pad in flights.sessions.values_mut() {
+            pad.connect = Some(Connect::start(req.clone(), false, false));
+        }
+        assert_eq!(flights.controller(), Some("Desk"));
+        assert_eq!(flights.phase(&a), Some(Phase::Connecting));
+        fly(&mut flights, "a", None, Some("Desk"));
+        assert_eq!(flights.phase(&a), Some(Phase::Controller));
     }
 
     /// A card's Disconnect ends each of its sessions, the banner lists each host once, and
