@@ -35,8 +35,8 @@ import android.view.InputDevice
  * Feedback: implements [GamepadFeedback.PadFeedbackSink] — rumble / trigger / lightbar / player
  * LED events addressed to this pad's wire index become USB output reports on the physical pad
  * ([DsDevice] builders). Rendering runs on the feedback poll threads; [HidUsbLink.writeRaw] is
- * thread-safe (bounded queue, rumble coalesced to its newest level, sent at once while the
- * endpoint is idle). A USB pad holds its rumble level until written zero, so a backstop timer re-arms per
+ * thread-safe (bounded queue, each feedback kind coalesced to its newest report, sent at once while
+ * the endpoint is idle). A USB pad holds its rumble level until written zero, so a backstop timer re-arms per
  * command and writes the stop itself if the poll thread stalls — the engine's explicit zeros
  * remain the real stop mechanism.
  */
@@ -552,34 +552,36 @@ class DsCapture(
             ds4Rgb = (r shl 16) or (g shl 8) or b
             writeDs4()
         } else {
-            usb.writeRaw(0, DsDevice.ds5LightbarReport(m, r, g, b))
+            usb.writeRaw(0, DsDevice.ds5LightbarReport(m, r, g, b), OutReportQueue.KEY_LIGHTBAR)
         }
     }
 
     override fun playerLeds(pad: Int, bits: Int) {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no player LEDs on a DS4 (host never sends any)
-        usb.writeRaw(0, DsDevice.ds5PlayerLedsReport(m, bits))
+        usb.writeRaw(0, DsDevice.ds5PlayerLedsReport(m, bits), OutReportQueue.KEY_PLAYER_LEDS)
     }
 
     override fun micLed(pad: Int, mode: Int) {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no mic LED on a DS4
-        usb.writeRaw(0, DsDevice.ds5MicLedReport(m, mode))
+        usb.writeRaw(0, DsDevice.ds5MicLedReport(m, mode), OutReportQueue.KEY_MIC_LED)
     }
 
     override fun trigger(pad: Int, which: Int, effect: ByteArray) {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no adaptive triggers on a DS4
-        usb.writeRaw(0, DsDevice.ds5TriggerReport(m, which, effect))
+        usb.writeRaw(0, DsDevice.ds5TriggerReport(m, which, effect), OutReportQueue.triggerKey(which))
     }
 
     override fun audioCtl(pad: Int, flags: Int, raw: ByteArray) {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no speaker
-        val allowed = route.allowed(flags)
-        if (allowed != flags) return audioCtl(pad, allowed, raw)
-        if (padAudioStarted) usb.writeRaw(0, DsDevice.ds5AudioCtlReport(m, flags, raw))
+        // With headphones in the pad, the output path the game asks for stays out.
+        val kept = route.allowed(flags)
+        if (padAudioStarted) {
+            usb.writeRaw(0, DsDevice.ds5AudioCtlReport(m, kept, raw), OutReportQueue.audioCtlKey(kept))
+        }
     }
 
     // Coalescable: the DS4's write is full-state (motors AND lightbar, rebuilt from the current

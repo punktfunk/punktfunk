@@ -395,9 +395,9 @@ class HidUsbLink(
      * interrupt-OUT, else a `SET_REPORT(Output)` control transfer), kind 1 = feature report
      * (`SET_REPORT(Feature)`). [data] is the full report, id byte first, hidapi framing.
      *
-     * [coalesce] tells the pending-OUT queue whether a newer report of the same kind may replace
-     * this one — [OutReportQueue.KEY_RUMBLE] for motor levels, the default [OutReportQueue.NO_COALESCE]
-     * for one-shots (lightbar, player LEDs, trigger effects) the sender will not repeat.
+     * [coalesce] names the report's kind: a newer report of that kind replaces this one while it
+     * still waits in the pending-OUT queue ([OutReportQueue.KEY_RUMBLE] and its neighbours). The
+     * default [OutReportQueue.NO_COALESCE] is for a one-shot, which nothing replaces.
      *
      * Returns whether the report reached the device or is queued for it. A caller that is writing
      * a **stop** needs this: a discarded stop has nothing behind it, so it must not be mistaken
