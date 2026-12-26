@@ -131,7 +131,8 @@ punktfunk-session --controller --connect 192.168.1.20 --ctl-stdin
   `{"mute":true}` stops it. The host's own speakers keep playing. A host too old to send its sound
   gives `rejected` with `unavailable`.
 - `--sound` starts it unmuted, with or without `--ctl-stdin`.
-- `state` holds `mute` alone, as `{"state":{"mute":true}}`.
+- `state` holds `mute` alone, as `{"state":{"mute":true}}`. It comes only when the host can send
+  its sound, so show your sound switch once you read one.
 - Holding the leave shortcut on a controller ends it like `"quit"`: no last message, exit code `0`.
   On Linux so do `SIGTERM` and `SIGINT`: the session closes its connection first, and the host
   drops the controllers at once.

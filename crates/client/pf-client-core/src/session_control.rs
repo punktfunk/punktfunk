@@ -11,7 +11,8 @@
 //! session did not apply. Stdin closing ends the session as `"quit"` does.
 //!
 //! A controller session reads `quit` and `mute` alone. It starts muted, and unmuted it also
-//! plays the host's sound here. Its `state` line holds `mute` alone ([`emit_mute`]).
+//! plays the host's sound here. Its `state` line holds `mute` alone ([`emit_mute`]), and comes
+//! only toward a host that sends its sound on request: a parent shows its switch on one.
 //!
 //! A new command is a [`Command`] variant and its name in [`COMMANDS`]. The `hello` line
 //! lists those names, so a parent can tell what the build it started reads.

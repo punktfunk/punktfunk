@@ -581,8 +581,9 @@ mod session_main {
                         Some(_) => None,
                     };
                 }
+                // No `state` line toward a host that can't: a parent shows its switch on one.
                 let muted = sound.is_none();
-                if control.is_some() && told != Some(muted) {
+                if control.is_some() && takes_asks && told != Some(muted) {
                     session_control::emit_mute(muted);
                     told = Some(muted);
                 }
