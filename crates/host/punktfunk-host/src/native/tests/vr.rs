@@ -4230,10 +4230,11 @@ fn home_with_steamvr() -> (tempfile::TempDir, std::path::PathBuf) {
     (home, steamvr)
 }
 
-/// The OpenXR runtime is set before the host starts SteamVR, which reads it as it starts.
+/// The host's OpenXR links are not there when it starts SteamVR, stand while the driver serves
+/// the session, and are gone once the session is.
 #[test]
-fn the_openxr_runtime_is_set_before_steamvr_starts() {
-    if child("the_openxr_runtime_is_set_before_steamvr_starts", true).is_some() {
+fn the_openxr_links_stand_only_while_the_driver_serves() {
+    if child("the_openxr_links_stand_only_while_the_driver_serves", true).is_some() {
         return;
     }
     let (home, steamvr) = home_with_steamvr();
@@ -4242,23 +4243,27 @@ fn the_openxr_runtime_is_set_before_steamvr_starts() {
         ..Default::default()
     });
     let host = host(20001, 1);
+    let active = in_config("openxr/1/active_runtime.json");
     let client = dial(20001, Some(headset()));
     trailed(&client, |n| n >= 10);
     assert_eq!(seen(&fake).0, 1);
-    let at_launch = fake.state.lock().unwrap().openxr.clone();
-    assert_eq!(at_launch, Some(steamvr.join("steamxr_linux64.json")));
+    assert_eq!(fake.state.lock().unwrap().openxr, None, "at the launch");
+    let own = steamvr.join("steamxr_linux64.json");
+    assert_eq!(active.read_link().unwrap(), own);
     client.disconnect_quit();
     drop(client);
     host.join().unwrap().unwrap();
+    assert!(wait_for(|| active.symlink_metadata().is_err()), "a link");
 }
 
-/// With no OpenXR runtime set, the host sets SteamVR's and tells nothing. A session that finds
-/// another one, or can't set SteamVR's, is told once, streams on, and leaves the files alone.
+/// With no OpenXR runtime set, the host sets SteamVR's for the session and tells nothing. A
+/// session that finds another one, or can't set SteamVR's, is told once, streams on, and leaves
+/// the files alone.
 #[test]
 fn openxr_games_find_steamvr_or_the_client_is_told() {
     if let Some(log) = child("openxr_games_find_steamvr_or_the_client_is_told", true) {
         for (line, times) in [
-            ("steamvr set as the account's openxr runtime", 1),
+            ("steamvr set as the account's openxr runtime", 2),
             ("openxr games may not use steamvr", 2),
             ("message_id=launch_vr_openxr_not_steamvr", 2),
             ("told the client how", 2),
@@ -4283,15 +4288,19 @@ fn openxr_games_find_steamvr_or_the_client_is_told() {
         let said = || client.launch_outcome().map(|o| o.message_id);
         trailed(&client, |n| n >= 10 && (told.is_none() || said().is_some()));
         assert_eq!(said().as_deref(), told);
+        if told.is_none() {
+            assert_eq!(active.read_link().unwrap(), own);
+        }
         leaves(client);
+        if told.is_none() {
+            assert!(wait_for(|| active.symlink_metadata().is_err()), "a link");
+        }
     };
     let not_steamvr = Some("launch_vr_openxr_not_steamvr");
 
     streams(None);
-    assert_eq!(active.read_link().unwrap(), own);
     streams(None);
 
-    std::fs::remove_file(&active).unwrap();
     std::os::unix::fs::symlink("/gone/monado.json", &active).unwrap();
     streams(not_steamvr);
     assert_eq!(

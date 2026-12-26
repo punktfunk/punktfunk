@@ -72,6 +72,9 @@ const DRIVER_FILES: [&str; 2] = ["bin/linux64/driver_punktfunk.so", "driver.vrdr
 /// SteamVR's settings, in the config folder the paths file names first.
 const SETTINGS_FILE: &str = "steamvr.vrsettings";
 
+/// The record of the OpenXR links the host made, under the home ([`super::openxr`]).
+const LINKS: &str = ".local/share/punktfunk/steamvr/openxr-links";
+
 /// The Flatpak Steam's own home, under the account's.
 const FLATPAK_HOME: &str = ".var/app/com.valvesoftware.Steam";
 
@@ -93,9 +96,13 @@ pub(crate) trait Steamvr: Send + Sync {
     /// SteamVR writes its settings itself.
     fn unblock_driver(&self) -> Result<bool>;
     fn steam_running(&self) -> bool;
-    /// Make SteamVR the account's OpenXR runtime when none is set. An error says why OpenXR games
-    /// may not use it ([`openxr`](super::openxr)).
+    /// Whether OpenXR games would use SteamVR once [`Self::link_openxr`] ran; writes nothing. An
+    /// error says why they may not ([`openxr`](super::openxr)).
     fn openxr(&self) -> Result<()>;
+    /// Make SteamVR the account's OpenXR runtime when none is set.
+    fn link_openxr(&self) -> Result<()>;
+    /// Take back the links [`Self::link_openxr`] made, in this run of the host or an earlier one.
+    fn unlink_openxr(&self);
     /// This account's SteamVR processes, each pinned to its start time.
     fn processes(&self) -> Vec<ProcRef>;
     /// This account's SteamVR servers.
@@ -246,6 +253,19 @@ impl Real {
         let paths = read_json(&self.paths_file()).unwrap_or_default();
         let config = listed(&paths, "config").next().map(Path::new);
         config.map(|config| config.join(SETTINGS_FILE))
+    }
+
+    /// Where the games of the native Steam look for their OpenXR runtime.
+    fn openxr_places(&self) -> super::openxr::Places {
+        let steam = crate::vdisplay::home_steam_pid(&self.home);
+        let environ = steam.and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok());
+        let var = |key: &str| match &environ {
+            Some(environ) => value_of(environ, key),
+            // The host runs as the same user, so its environment stands in for Steam's.
+            None => std::env::var_os(key),
+        };
+        let (config, links) = (self.home.join(".config"), self.home.join(LINKS));
+        super::openxr::Places::new(var, config, links)
     }
 
     /// Whether `dir` is the copy's folder, there or not, by either path to a linked home.
@@ -660,18 +680,23 @@ impl Steamvr for Real {
 
     /// With no SteamVR of the native Steam there is no runtime to set, and nothing is said.
     fn openxr(&self) -> Result<()> {
-        let installs = self.installs();
-        if installs.is_empty() {
-            return Ok(());
+        match self.installs() {
+            installs if installs.is_empty() => Ok(()),
+            installs => self.openxr_places().check(&installs),
         }
-        let steam = crate::vdisplay::home_steam_pid(&self.home);
-        let environ = steam.and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok());
-        let var = |key: &str| match &environ {
-            Some(environ) => value_of(environ, key),
-            // The host runs as the same user, so its environment stands in for Steam's.
-            None => std::env::var_os(key),
-        };
-        super::openxr::Places::new(var, self.home.join(".config")).set_steamvr(&installs)
+    }
+
+    fn link_openxr(&self) -> Result<()> {
+        match self.installs() {
+            installs if installs.is_empty() => Ok(()),
+            installs => self.openxr_places().set_steamvr(&installs),
+        }
+    }
+
+    fn unlink_openxr(&self) {
+        if let Err(e) = self.openxr_places().unset() {
+            tracing::warn!(error = %format!("{e:#}"), "openxr links not taken back");
+        }
     }
 
     fn processes(&self) -> Vec<ProcRef> {
@@ -845,7 +870,7 @@ mod tests {
         let snaps = home.path().join("snap/steam/common");
         steam_with_steamvr(&snaps);
         assert!(!real.installed());
-        real.openxr().unwrap();
+        real.link_openxr().unwrap();
         assert!(!home.path().join(".config").exists());
 
         let config = home.path().join(".config/openvr");
@@ -868,12 +893,21 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".steam")).unwrap();
         let pid = home.path().join(".steam/steam.pid");
         std::fs::write(pid, child.id().to_string()).unwrap();
-        let set = real.openxr();
+        let checked = real.openxr();
+        let untouched = !config.join("openxr").exists();
+        let set = real.link_openxr();
         let _ = (child.kill(), child.wait());
+        checked.unwrap();
+        assert!(untouched, "the check wrote");
         set.unwrap();
-        let link = config.join("openxr/1/active_runtime.json").read_link();
-        assert_eq!(link.unwrap(), native.join("steamxr_linux64.json"));
+        let link = config.join("openxr/1/active_runtime.json");
+        assert_eq!(
+            link.read_link().unwrap(),
+            native.join("steamxr_linux64.json")
+        );
         assert!(!home.path().join(".config/openxr").exists());
+        real.unlink_openxr();
+        assert!(link.symlink_metadata().is_err(), "the link stayed");
     }
 
     /// A variable is found by its whole name, and one with no value is an empty one.
@@ -1978,6 +2012,11 @@ pub(crate) mod fake {
         pub(crate) block: Option<Block>,
         /// [`State::block`] as the newest launch found it.
         pub(crate) block_at_launch: Option<Block>,
+        /// The calls that link and unlink the OpenXR runtime.
+        pub(crate) links: u32,
+        pub(crate) unlinks: u32,
+        /// The OpenXR links fail to be made.
+        pub(crate) link_fails: bool,
         /// Every process a signal named, in order.
         pub(crate) signalled: Vec<Signal>,
         /// The reports of the drivers that ended.
@@ -2406,6 +2445,12 @@ pub(crate) mod fake {
             st.runs[run].procs.push(server);
             st.runs[run].driver = Some(driver(&self.setup, Duration::ZERO));
         }
+
+        /// [`Setup::home`] as a host's own.
+        fn account(&self) -> Option<Real> {
+            let home = self.setup.home.clone();
+            home.map(|home| Real::new(Some(home.into())).expect("an absolute home"))
+        }
     }
 
     /// A stand-in driver on the host's socket, `after` from now.
@@ -2471,9 +2516,22 @@ pub(crate) mod fake {
         }
 
         fn openxr(&self) -> Result<()> {
-            let home = self.setup.home.clone();
-            let real = |home: PathBuf| Real::new(Some(home.into())).expect("an absolute home");
-            home.map_or(Ok(()), |home| real(home).openxr())
+            self.account().map_or(Ok(()), |real| real.openxr())
+        }
+
+        fn link_openxr(&self) -> Result<()> {
+            let mut st = self.state();
+            st.links += 1;
+            ensure!(!st.link_fails, "no link on demand");
+            drop(st);
+            self.account().map_or(Ok(()), |real| real.link_openxr())
+        }
+
+        fn unlink_openxr(&self) {
+            self.state().unlinks += 1;
+            if let Some(real) = self.account() {
+                real.unlink_openxr();
+            }
         }
 
         fn processes(&self) -> Vec<ProcRef> {

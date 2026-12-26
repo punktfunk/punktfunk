@@ -360,6 +360,9 @@ mod imp {
         /// changes nothing.
         test_effects: Arc<Mutex<u32>>,
         steamvr: Arc<dyn steamvr::Steamvr>,
+        /// Whether the host's OpenXR links stand ([`Self::follow_openxr`]). Locked before `run`,
+        /// never while `run` is held.
+        linked: Mutex<bool>,
         /// Whether the host offers VR, as the disk was last read ([`Self::read_offer`]).
         offer: Arc<AtomicBool>,
         /// The thread of the newest [`Self::refresh`].
@@ -525,6 +528,7 @@ mod imp {
                 effects,
                 test_effects: Arc::default(),
                 steamvr,
+                linked: Mutex::default(),
                 offer: Arc::default(),
                 refreshing: Mutex::default(),
                 unread: Mutex::default(),
@@ -589,11 +593,18 @@ mod imp {
                 .ok();
         }
 
-        /// The start's [`Self::refresh`]. The driver's socket is in the home, so the host listens
-        /// here only where SteamVR is installed and lists a driver it can load, and elsewhere from
-        /// the first VR ask ([`Self::refusal`]): a driver dials again until then. `false`, and
-        /// logged, when the socket does not bind.
+        /// The start's [`Self::refresh`]. OpenXR links an earlier host run left are taken back. The
+        /// driver's socket is in the home, so the host listens here only where SteamVR is installed
+        /// and lists a driver it can load, and elsewhere from the first VR ask ([`Self::refusal`]):
+        /// a driver dials again until then. `false`, and logged, when the socket does not bind.
         fn first_refresh(&self) -> bool {
+            {
+                // A session that got here first keeps the links it made.
+                let linked = self.linked.lock().unwrap_or_else(|e| e.into_inner());
+                if !*linked {
+                    self.steamvr.unlink_openxr();
+                }
+            }
             if self.read_offer() {
                 if self.steamvr.driver_registered() && !self.listen() {
                     return false;
@@ -726,6 +737,24 @@ mod imp {
             }
         }
 
+        /// Keep SteamVR the account's OpenXR runtime while the driver serves a session, and take
+        /// the links back once it serves none. A link that failed counts as made: it is not tried,
+        /// and logged, each second. Never called with `run` held.
+        fn follow_openxr(&self) {
+            let mut linked = self.linked.lock().unwrap_or_else(|e| e.into_inner());
+            let wanted = self.server.driver_connected()
+                && self.run.lock().unwrap_or_else(|e| e.into_inner()).claims > 0;
+            if wanted == *linked {
+                return;
+            }
+            if !wanted {
+                self.steamvr.unlink_openxr();
+            } else if let Err(e) = self.steamvr.link_openxr() {
+                tracing::warn!(error = %format!("{e:#}"), "openxr runtime links not made");
+            }
+            *linked = wanted;
+        }
+
         /// The VR session for `headset` at `mode`, both eyes side by side: answered, opened on
         /// the driver socket and held by `holder`. Its source starts once a driver connects.
         /// `None` is a plain session: an eye size the wire cannot carry, or no driver socket. A
@@ -789,8 +818,8 @@ mod imp {
             let (stop, quit) = (holder.stop.clone(), holder.quit.clone());
             *slot = Some(holder);
             drop(slot);
-            // SteamVR and its games read the runtime as they start, so it is set before the
-            // session starts SteamVR.
+            // For the client's notice alone: the links are made once the driver serves
+            // ([`Self::follow_openxr`]).
             let openxr = self.steamvr.openxr();
             if let Err(e) = &openxr {
                 tracing::warn!(error = %format!("{e:#}"), "openxr games may not use steamvr");
@@ -1331,8 +1360,19 @@ mod imp {
             });
         }
 
-        /// [`Self::release`], the stop's thread started by `spawn`.
+        /// [`Self::release`], the stop's thread started by `spawn`. The last claim given back takes
+        /// the OpenXR links with it.
         fn release_on(
+            self: &Arc<Self>,
+            quit: bool,
+            spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+        ) {
+            self.give_back(quit, spawn);
+            self.follow_openxr();
+        }
+
+        /// Give one session's claim on SteamVR back, and see to the stop of a run nobody claims.
+        fn give_back(
             self: &Arc<Self>,
             quit: bool,
             spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
@@ -1858,17 +1898,17 @@ mod imp {
 
         /// A pipeline on the source's first frame: the source opened at the handshake, then a
         /// new one each time the last one died, while the session holds the slot
-        /// ([`VrHost::reopen`]). Waits for a driver to start the source in
-        /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`Owned::by`] of
-        /// a run of the host's, this session's or one under way. A slice starts SteamVR once when
-        /// none of its processes runs: at bring-up, and once more after the session's first
-        /// frame. While the input aim still runs ([`Self::aimed`]) the wait is [`AIM_WITHIN`], and
-        /// a launch goes ahead without that aim at its end. A launch whose setup stalls is ended
-        /// and followed by one more ([`VrHost::setup_stalled`]), and so is one that comes up in safe
-        /// mode ([`VrHost::blocked_start`]). Each slice applies the ownership rule. A dead source
-        /// was dropped first, which ended its session on the driver. A new one draws in the range
-        /// the request's plan streams. A source that does not start ends the session with its
-        /// cause.
+        /// ([`VrHost::reopen`]). Waits for a driver to start the source in one-second slices that
+        /// check `stopping`: up to [`RETURN_WITHIN`], or [`Owned::by`] of a run of the host's,
+        /// this session's or one under way. A slice starts SteamVR once when none of its processes
+        /// runs: at bring-up, and once more after the session's first frame. While the input aim
+        /// still runs ([`Self::aimed`]) the wait is [`AIM_WITHIN`], and a launch goes ahead
+        /// without that aim at its end. A launch whose setup stalls ([`VrHost::setup_stalled`]),
+        /// or that comes up in safe mode ([`VrHost::blocked_start`]), is ended and followed by one
+        /// more. Each slice applies the ownership rule and lets the OpenXR links follow the driver
+        /// ([`VrHost::follow_openxr`]). A dead source was dropped first, which ended its session
+        /// on the driver. A new one draws in the range the request's plan streams. A source that
+        /// does not start ends the session with its cause.
         pub(in crate::native::stream) fn start(
             &mut self,
             req: &BuildRequest,
@@ -1885,6 +1925,7 @@ mod imp {
                 AIM_WITHIN
             };
             let mut deadline = Instant::now() + within;
+            self.host.follow_openxr();
             loop {
                 let mut source = match self.source.take() {
                     Some(source) => source,
@@ -1911,6 +1952,7 @@ mod imp {
                         source.next_frame(FirstFrame::Within(left.min(Duration::from_secs(1))));
                     // Before the refusal, so a run that ends the session is seen.
                     self.host.look_now();
+                    self.host.follow_openxr();
                     // The driver reports another headset at its first `RunFrame`, before its first
                     // frame, on the same ordered socket.
                     if let Some(unfit) = self.host.unfit() {
@@ -3665,6 +3707,39 @@ mod imp {
             let second = host.blocked_start(&|| false).unwrap_err();
             assert_eq!(second.downcast_ref(), Some(&VrRefusal::DriverBlocked));
             assert_eq!(fake.state.lock().unwrap().launches, 2);
+        }
+
+        /// The OpenXR links are made once a driver is connected to a claimed host, stay while a
+        /// claim is open, and go with the last one. A link that fails is tried once.
+        #[test]
+        fn the_openxr_links_follow_the_driver_and_the_claims() {
+            use pf_vr::proto::{driver::DriverLink, msg::FormatModifier};
+            for fails in [false, true] {
+                let dir = tempfile::tempdir().expect("a runtime dir");
+                let (host, fake) = no_server(dir.path());
+                let host = Arc::new(host);
+                fake.state.lock().unwrap().link_fails = fails;
+                let calls = || {
+                    let state = fake.state.lock().unwrap();
+                    (state.links, state.unlinks)
+                };
+                host.run.lock().unwrap().claims = 2;
+                host.follow_openxr();
+                assert_eq!(calls(), (0, 0), "no driver");
+                let formats = [FormatModifier::new(pf_vr::proto::XB24, 0)];
+                let link = DriverLink::connect(&dir.path().join("vr.sock"), &formats);
+                let _link = link.expect("a driver connects");
+                while !host.server.driver_connected() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                host.follow_openxr();
+                host.follow_openxr();
+                assert_eq!(calls(), (1, 0));
+                host.release(false);
+                assert_eq!(calls(), (1, 0), "a claim is open");
+                host.release(false);
+                assert_eq!(calls(), (1, 1), "the last claim");
+            }
         }
 
         /// SteamVR is on a mount that hangs. The connect that begins the read waits

@@ -4,13 +4,16 @@
 //! first `active_runtime` file of the account's configuration folder and then the system-wide
 //! ones. With none of them a game finds no runtime and runs flat or not at all.
 //!
-//! A VR session sets SteamVR's where none is set, with the links that SteamVR's own setting
-//! makes, and leaves them there. It never changes another runtime that is set, nor a broken file:
-//! the client is told instead.
+//! While the driver serves a VR session, the host sets SteamVR's where none is set, with the
+//! links that SteamVR's own setting makes, and takes those it made back afterwards. A record of
+//! them outlives a host that dies. While a link stands, a Proton process that asks the runtime for
+//! its Vulkan extensions starts SteamVR's server when none runs, and such a server ends with that
+//! process. The host never changes another runtime that is set, nor a broken file: the client is
+//! told instead.
 
 use anyhow::{Context, Result};
 use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// The files of one folder that set a 64-bit game's runtime, in the loader's order.
@@ -33,12 +36,25 @@ pub(super) struct Places {
     own: PathBuf,
     /// The system-wide folders, in the loader's order.
     system: Vec<PathBuf>,
+    /// The host's record of the links it made, one absolute path a line.
+    record: PathBuf,
+}
+
+/// What [`Places::set_steamvr`] links, to the manifests of `steamvr`.
+struct Wanted<'a> {
+    /// The account's file for 64-bit games; `None` leaves it, and mends the 32-bit link alone.
+    active: Option<PathBuf>,
+    steamvr: &'a PathBuf,
 }
 
 impl Places {
     /// The places a Steam with the environment `var` looks in; `config` is its configuration
-    /// folder when the environment names none.
-    pub(super) fn new(var: impl Fn(&str) -> Option<OsString>, config: PathBuf) -> Places {
+    /// folder when the environment names none, `record` the host's file of its links.
+    pub(super) fn new(
+        var: impl Fn(&str) -> Option<OsString>,
+        config: PathBuf,
+        record: PathBuf,
+    ) -> Places {
         let var = |key| var(key).filter(|v| !v.is_empty());
         let own = var("XDG_CONFIG_HOME").map(PathBuf::from);
         let dirs = var("XDG_CONFIG_DIRS").unwrap_or_else(|| "/etc/xdg".into());
@@ -49,6 +65,7 @@ impl Places {
             named: var("XR_RUNTIME_JSON").map(PathBuf::from),
             own: own.filter(|dir| dir.is_absolute()).unwrap_or(config),
             system,
+            record,
         }
     }
 
@@ -66,29 +83,111 @@ impl Places {
             .or_else(|| files.find(|file| !missing(file)))
     }
 
-    /// Make SteamVR the account's runtime unless one is set; `installs` are the native Steam's
-    /// SteamVRs, the first the one a session starts. Two more cases get the account's links:
-    /// SteamVR set system-wide, which Steam's container hides from Proton games, and a link to a
-    /// SteamVR that has moved. An error says why OpenXR games may not use SteamVR.
-    pub(super) fn set_steamvr(&self, installs: &[PathBuf]) -> Result<()> {
+    /// What to link so that SteamVR is the account's runtime; `installs` are the native Steam's
+    /// SteamVRs, the first the one a session starts. A link is wanted where none is set, and in
+    /// two more cases: SteamVR set system-wide, which Steam's container hides from Proton games,
+    /// and a link to a SteamVR that has moved. An error says why OpenXR games may not use SteamVR.
+    fn wanted<'a>(&self, installs: &'a [PathBuf]) -> Result<Wanted<'a>> {
         let first = installs.first().context("find steamvr's folder")?;
         let link = self.own.join(ACTIVE[1]);
+        let to = |active: PathBuf, steamvr: &'a PathBuf| -> Result<Wanted<'a>> {
+            names_steamvr(&steamvr.join(MANIFEST), installs)?;
+            can_make(&self.own.join("openxr/1"))?;
+            let active = Some(active);
+            Ok(Wanted { active, steamvr })
+        };
         let Some(file) = self.active() else {
-            return self.link_steamvr(&link, first, installs);
+            return to(link, first);
         };
         let own = self.named.is_none() && file.starts_with(&self.own);
         if own && moved(&file, MANIFEST) {
-            return self.link_steamvr(&file, first, installs);
+            return to(file, first);
         }
         let steamvr = names_steamvr(&file, installs)?;
         if self.named.is_none() && !own {
-            return self.link_steamvr(&link, steamvr, installs);
+            return to(link, steamvr);
+        }
+        let active = None;
+        Ok(Wanted { active, steamvr })
+    }
+
+    /// Whether OpenXR games use SteamVR once [`Self::set_steamvr`] ran. Writes nothing.
+    pub(super) fn check(&self, installs: &[PathBuf]) -> Result<()> {
+        self.wanted(installs).map(drop)
+    }
+
+    /// Make SteamVR the account's runtime unless one is set ([`Self::wanted`]), and record each
+    /// link made. An error says why OpenXR games may not use SteamVR.
+    pub(super) fn set_steamvr(&self, installs: &[PathBuf]) -> Result<()> {
+        let Wanted { active, steamvr } = self.wanted(installs)?;
+        if let Some(active) = active {
+            return self.link_steamvr(&active, steamvr, installs);
         }
         let link_32 = self.own.join(ACTIVE_32);
         if moved(&link_32, MANIFEST_32) {
-            set_link(&link_32, &steamvr.join(MANIFEST_32))?;
+            self.link(&link_32, &steamvr.join(MANIFEST_32))?;
         }
         Ok(())
+    }
+
+    /// Remove each recorded path that is still a link to a SteamVR's manifest, then the record.
+    /// Whatever else stands there now is somebody's and stays.
+    pub(super) fn unset(&self) -> Result<()> {
+        let at = || format!("remove {}", self.record.display());
+        for file in self.recorded()? {
+            let to = std::fs::read_link(&file).unwrap_or_default();
+            let ours = to.file_name();
+            if ours.is_some_and(|name| name == MANIFEST || name == MANIFEST_32) {
+                std::fs::remove_file(&file)
+                    .with_context(|| format!("remove {}", file.display()))?;
+            }
+        }
+        match std::fs::remove_file(&self.record) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(at),
+            _ => Ok(()),
+        }
+    }
+
+    /// The paths the record names; none without one. Paths are read as bytes: a home's name need
+    /// not be UTF-8.
+    fn recorded(&self) -> Result<Vec<PathBuf>> {
+        use std::os::unix::ffi::OsStrExt;
+        let text = match std::fs::read(&self.record) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("read {}", self.record.display())),
+        };
+        let lines = text.split(|b| *b == b'\n').filter(|line| !line.is_empty());
+        Ok(lines.map(|line| OsStr::from_bytes(line).into()).collect())
+    }
+
+    /// [`set_link`], recorded when nothing stood at `at`: a link that was mended is its owner's.
+    /// A link the record can't take is removed again, as nothing would take it back.
+    fn link(&self, at: &Path, manifest: &Path) -> Result<bool> {
+        let free = at.symlink_metadata().is_err();
+        let made = set_link(at, manifest)?;
+        if made && free {
+            self.record(at).inspect_err(|_| {
+                let _ = std::fs::remove_file(at);
+            })?;
+        }
+        Ok(made)
+    }
+
+    /// Add `link` to the record, which is replaced whole.
+    fn record(&self, link: &Path) -> Result<()> {
+        let mut links = self.recorded()?;
+        if links.iter().any(|known| known == link) {
+            return Ok(());
+        }
+        links.push(link.to_owned());
+        let mut text = Vec::new();
+        for link in links {
+            text.extend_from_slice(link.as_os_str().as_encoded_bytes());
+            text.push(b'\n');
+        }
+        pf_paths::replace_file(&self.record, &text)
+            .with_context(|| format!("write {}", self.record.display()))
     }
 
     /// Link `active`, a file of the account's, to `steamvr`'s manifest, and the 32-bit file to
@@ -105,15 +204,25 @@ impl Places {
         made.with_context(|| format!("create {}", folder.display()))?;
         // The 64-bit link is last: with it in place no later session adds the other one.
         if manifest_32.is_file() {
-            set_link(&self.own.join(ACTIVE_32), &manifest_32)?;
+            self.link(&self.own.join(ACTIVE_32), &manifest_32)?;
         }
-        if set_link(active, &manifest)? {
+        if self.link(active, &manifest)? {
             tracing::info!(file = %active.display(), runtime = %manifest.display(),
                 "steamvr set as the account's openxr runtime");
         }
         let now = self.active().context("find the runtime just set")?;
         names_steamvr(&now, installs).map(drop)
     }
+}
+
+/// An error when `folder` can't be made: the nearest thing there on its way is no folder, or a
+/// link that leads to none.
+fn can_make(folder: &Path) -> Result<()> {
+    let mut there = folder.ancestors();
+    let there = there.find(|at| at.symlink_metadata().is_ok());
+    let there = there.context("find a folder for the openxr runtime")?;
+    anyhow::ensure!(there.is_dir(), "{} is no folder", there.display());
+    Ok(())
 }
 
 /// Whether the link `at` leads nowhere and once led to a SteamVR's `manifest`: Steam moved
@@ -228,6 +337,7 @@ mod tests {
                 named: None,
                 own,
                 system: vec![system],
+                record: dir.path().join("record/links"),
             };
             Desk {
                 dir,
@@ -264,18 +374,21 @@ mod tests {
             held
         }
 
-        /// The files here stay as they are, and `set` answers `ok`, now and the next time.
+        /// The files here stay as they are, and `set` answers `ok`, now and the next time. The
+        /// check answers the same.
         fn stays(&self, ok: bool, what: &str) {
             let before = self.held();
             for _ in 0..2 {
+                let checked = self.places.check(&self.steamvr);
+                assert_eq!(checked.is_ok(), ok, "{what}: {checked:?}");
                 assert_eq!(self.set().is_ok(), ok, "{what}");
                 assert_eq!(self.held(), before, "{what}");
             }
         }
     }
 
-    /// With no runtime set, both links are made as SteamVR's own setting makes them, and they
-    /// stay. Only the account reads the folders made for them.
+    /// With no runtime set, both links are made as SteamVR's own setting makes them, and a second
+    /// ask leaves them. Only the account reads the folders made for them.
     #[test]
     fn steamvr_is_set_where_no_runtime_is() {
         use std::os::unix::fs::MetadataExt;
@@ -477,7 +590,7 @@ mod tests {
     fn a_steams_environment_names_the_places() {
         let places = |env: &[(&str, &str)]| {
             let var = |key: &str| Some(env.iter().find(|(k, _)| *k == key)?.1.into());
-            let places = Places::new(var, "/home/a/.config".into());
+            let places = Places::new(var, "/home/a/.config".into(), "/home/a/links".into());
             let system: Vec<_> = (places.system.iter())
                 .map(|dir| dir.to_str().unwrap().to_owned())
                 .collect();
@@ -502,6 +615,64 @@ mod tests {
         let named = Some(PathBuf::from("/opt/a.json"));
         let system = "/one /two /etc".to_owned();
         assert_eq!(places(&all), (named, PathBuf::from("/conf"), system));
+    }
+
+    /// The check says what linking would do, and writes neither link, folder nor record.
+    #[test]
+    fn the_check_writes_nothing() {
+        let desk = Desk::new();
+        desk.places.check(&desk.steamvr).unwrap();
+        assert!(!desk.places.own.exists() && !desk.places.record.exists());
+    }
+
+    /// Both links the host made are recorded and taken back, also by the next host's own places.
+    #[test]
+    fn a_link_the_host_made_is_taken_back() {
+        let desk = Desk::new();
+        desk.set().unwrap();
+        desk.set().unwrap();
+        let record = std::fs::read_to_string(&desk.places.record).unwrap();
+        assert_eq!(record.lines().count(), 2, "{record}");
+        let next = Places {
+            named: None,
+            own: desk.places.own.clone(),
+            system: desk.places.system.clone(),
+            record: desk.places.record.clone(),
+        };
+        next.unset().unwrap();
+        assert!(desk.held().is_empty() && !desk.places.record.exists());
+        next.unset().unwrap();
+    }
+
+    /// A link nobody recorded stays, and so does one the host only mended.
+    #[test]
+    fn a_link_the_host_did_not_make_stays() {
+        let desk = Desk::new();
+        let own = desk.at("own/openxr/1/active_runtime.json");
+        symlink(desk.steamvr[0].join(MANIFEST), &own).unwrap();
+        desk.places.unset().unwrap();
+        assert_eq!(desk.held().len(), 1, "no record");
+        std::fs::remove_file(&own).unwrap();
+        symlink("/gone/SteamVR/steamxr_linux64.json", &own).unwrap();
+        desk.set().unwrap();
+        desk.places.unset().unwrap();
+        assert_eq!(own.read_link().unwrap(), desk.steamvr[0].join(MANIFEST));
+    }
+
+    /// What stands at a recorded path and is no link to SteamVR is somebody's.
+    #[test]
+    fn what_replaced_a_recorded_link_stays() {
+        let desk = Desk::new();
+        desk.set().unwrap();
+        let own = desk.places.own.join(ACTIVE[1]);
+        let other = desk.places.own.join(ACTIVE_32);
+        std::fs::remove_file(&own).unwrap();
+        std::fs::write(&own, "a file").unwrap();
+        std::fs::remove_file(&other).unwrap();
+        symlink("/gone/monado.json", &other).unwrap();
+        desk.places.unset().unwrap();
+        assert_eq!(desk.held().len(), 2);
+        assert!(!desk.places.record.exists());
     }
 
     /// The words fit the wire whole, and their kind is one a client shows.
