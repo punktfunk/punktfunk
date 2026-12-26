@@ -1159,6 +1159,7 @@
 	"display_role_main_hint": "Line under 'This device is' while the device is, or follows the host as, the main screen. Your monitors: the host's real monitors. This device: the one the sheet is about.",
 	"display_role_second_hint": "Line under 'This device is' while the device is, or follows the host as, a second screen. Your monitors: the host's real monitors.",
 	"sessions_own_display": "Fact in a session row's details on the Home page: the session runs on a virtual display of its own.",
+	"sessions_used_as_controller": "Fact in a row on the Home page for a device that is connected as a controller only: its gamepad reaches the host's games and the device shows no picture.",
 	"sessions_joined": "Fact in a session row's details on the Home page: the session shares another session's display.",
 	"sessions_shared_path": "Fact in a session row's details on the Home page. names: the other devices' names, comma-separated, whose sessions share this one's network path.",
 	"sessions_plane_web": "Fact in a session row's details on the Home page: the session comes from a web browser rather than an app.",

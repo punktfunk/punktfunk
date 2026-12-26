@@ -1360,6 +1360,7 @@
 	"display_role_main_hint": "Vos moniteurs restent allumés. Les applications s’ouvrent sur cet appareil.",
 	"display_role_second_hint": "Un écran de plus à côté de vos moniteurs.",
 	"sessions_own_display": "Écran dédié",
+	"sessions_used_as_controller": "Sert de manette",
 	"sessions_joined": "A rejoint un autre flux",
 	"sessions_shared_path": "Même réseau que {names}",
 	"sessions_plane_web": "Navigateur",

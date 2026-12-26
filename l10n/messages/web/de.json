@@ -1314,6 +1314,7 @@
 	"display_role_main_hint": "Deine Monitore bleiben an. Apps öffnen sich auf diesem Gerät.",
 	"display_role_second_hint": "Ein weiterer Bildschirm neben deinen Monitoren.",
 	"sessions_own_display": "Eigener Bildschirm",
+	"sessions_used_as_controller": "Dient als Controller",
 	"sessions_joined": "Einem anderen Stream beigetreten",
 	"sessions_shared_path": "Gleiches Netzwerk wie {names}",
 	"sessions_plane_web": "Browser",

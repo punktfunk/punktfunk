@@ -1499,6 +1499,7 @@
 	"display_role_main_hint": "Your monitors stay on. Apps open on this device.",
 	"display_role_second_hint": "One more screen beside your monitors.",
 	"sessions_own_display": "Own display",
+	"sessions_used_as_controller": "Used as a controller",
 	"sessions_joined": "Joined another stream",
 	"sessions_shared_path": "Same network as {names}",
 	"sessions_plane_web": "Browser",

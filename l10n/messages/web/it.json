@@ -1360,6 +1360,7 @@
 	"display_role_main_hint": "I tuoi monitor restano accesi. Le app si aprono su questo dispositivo.",
 	"display_role_second_hint": "Uno schermo in più accanto ai tuoi monitor.",
 	"sessions_own_display": "Schermo dedicato",
+	"sessions_used_as_controller": "Usato come controller",
 	"sessions_joined": "Unito a un altro streaming",
 	"sessions_shared_path": "Stessa rete di {names}",
 	"sessions_plane_web": "Browser",

@@ -1366,6 +1366,7 @@
 	"display_role_main_hint": "Tus monitores siguen encendidos. Las apps se abren en este dispositivo.",
 	"display_role_second_hint": "Una pantalla más junto a tus monitores.",
 	"sessions_own_display": "Pantalla propia",
+	"sessions_used_as_controller": "Se usa como mando",
 	"sessions_joined": "Se unió a otra transmisión",
 	"sessions_shared_path": "Misma red que {names}",
 	"sessions_plane_web": "Navegador",

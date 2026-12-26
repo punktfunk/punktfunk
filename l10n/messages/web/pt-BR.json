@@ -1360,6 +1360,7 @@
 	"display_role_main_hint": "Seus monitores continuam ligados. Os apps abrem neste dispositivo.",
 	"display_role_second_hint": "Mais uma tela ao lado dos seus monitores.",
 	"sessions_own_display": "Tela própria",
+	"sessions_used_as_controller": "Usado como controle",
 	"sessions_joined": "Entrou em outra transmissão",
 	"sessions_shared_path": "Mesma rede que {names}",
 	"sessions_plane_web": "Navegador",
