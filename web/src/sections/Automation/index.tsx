@@ -1,14 +1,15 @@
+import { useBlocker } from "@tanstack/react-router";
 import Section from "@unom/ui/section";
 import { toast } from "@unom/ui/toast";
 import { Pencil, Plus, Terminal, Trash2, Webhook, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { type FC, useEffect, useMemo, useState } from "react";
+import { type FC, useContext, useEffect, useMemo, useState } from "react";
 import { useListPairedClients } from "@/api/gen/clients/clients";
 import { useGetHooks } from "@/api/gen/hooks/hooks";
 import type { HookEntry } from "@/api/gen/model/hookEntry";
 import { useListNativeClients } from "@/api/gen/native/native";
 import { hookAction, hookFilterSummary, useSaveHooks } from "@/api/hooks";
-import { useProfileView, useSeat } from "@/api/seat";
+import { SeatScopeContext, useProfileView, useSeat } from "@/api/seat";
 import { useDialogs } from "@/components/dialogs";
 import { PasswordConfirmDialog } from "@/components/password-confirm";
 import { QueryState } from "@/components/query-state";
@@ -65,7 +66,8 @@ export const AutomationHere: FC = () => {
  *
  * The whole list is written in one PUT (the host has no per-hook route), so this edits a local copy
  * and saves explicitly — no auto-save. That is deliberate for a screen whose contents are shell
- * commands: a half-typed command should never reach the host because a poll landed.
+ * commands: a half-typed command should never reach the host because a poll landed. Both ways out
+ * of the page, a navigation and a pick in its title, ask before they drop unsaved edits.
  */
 const Automation: FC = () => {
 	useLocale();
@@ -110,6 +112,28 @@ const Automation: FC = () => {
 	const list = hooks ?? server ?? [];
 	const dirty =
 		hooks !== null && JSON.stringify(hooks) !== JSON.stringify(server ?? []);
+
+	const mayLeave = async () =>
+		!dirty ||
+		(await confirm({
+			title: m.library_entry_leave_title(),
+			description: m.automation_leave_body(),
+			confirmLabel: m.library_entry_leave_confirm(),
+			destructive: true,
+		}));
+	useBlocker({
+		shouldBlockFn: async ({ current, next }) =>
+			current.pathname !== next.pathname && !(await mayLeave()),
+		enableBeforeUnload: () => dirty,
+	});
+	// Picking another seat remounts the page on that seat's host, with no navigation to block.
+	const scope = useContext(SeatScopeContext);
+	const guarded = scope && {
+		...scope,
+		pick: async (id: string | null) => {
+			if (await mayLeave()) scope.pick(id);
+		},
+	};
 
 	/** Puts `hook` in place of `old`, whose row key it keeps, so the row updates in place. */
 	const replace = (index: number, old: HookEntry, hook: HookEntry) => {
@@ -165,7 +189,9 @@ const Automation: FC = () => {
 		<Section maxWidth={false}>
 			<div className="flex flex-col gap-card">
 				<motion.div variants={ROW} className="space-y-1">
-					<SeatTitle title={m.automation_title()} />
+					<SeatScopeContext.Provider value={guarded}>
+						<SeatTitle title={m.automation_title()} />
+					</SeatScopeContext.Provider>
 					<p className="max-w-prose text-sm text-muted-foreground">
 						{person ? m.person_automation_subtitle() : m.automation_subtitle()}
 					</p>

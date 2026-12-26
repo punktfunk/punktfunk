@@ -8,14 +8,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import Section from "@unom/ui/section";
 import { Lock, RotateCcw, Search } from "lucide-react";
 import { motion } from "motion/react";
-import {
-	type FC,
-	type ReactNode,
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { type FC, type ReactNode, useEffect, useRef, useState } from "react";
 import {
 	type HostSettingsState,
 	SettingGroup,
@@ -33,8 +26,11 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { Loadable } from "@/lib/query";
 import { m } from "@/paraglide/messages";
+import { useGpuRowShown } from "../Host/GpuRow";
 import { Control, labelOf } from "./controls";
 import { GROUP_LABEL, SETTING_COPY } from "./copy";
+import { useSessionGameFields } from "./SessionGameRows";
+import { found, SettingsSearch } from "./search";
 
 const ADVANCED_KEY = "pf-host-settings-advanced";
 
@@ -60,13 +56,39 @@ function useAdvanced(): [boolean, (on: boolean) => void] {
 }
 
 const matches = (row: SettingState, q: string) =>
-	[
-		labelOf(row),
-		SETTING_COPY[row.id]?.hint?.() ?? "",
-		row.id,
-		row.env,
-		row.origin ?? "",
-	].some((s) => s.toLowerCase().includes(q));
+	found(
+		[
+			labelOf(row),
+			SETTING_COPY[row.id]?.hint?.() ?? "",
+			row.id,
+			row.env,
+			row.origin ?? "",
+		],
+		q,
+	);
+
+/**
+ * The groups to show, in the host's order, each with its settings. A search `q` reaches advanced
+ * rows too: an env name typed in is the migration path. `extra` names the groups whose rows from
+ * another plane show, so a group with no setting of its own is there for them.
+ */
+export function settingGroups(
+	settings: SettingState[],
+	q: string,
+	advanced: boolean,
+	extra: SettingGroup[],
+): { group: SettingGroup; rows: SettingState[] }[] {
+	return Object.values(SettingGroup)
+		.map((group) => ({
+			group,
+			rows: settings.filter(
+				(row) =>
+					row.group === group &&
+					(q ? matches(row, q) : advanced || !row.advanced),
+			),
+		}))
+		.filter(({ group, rows }) => rows.length > 0 || extra.includes(group));
+}
 
 const same = (a: unknown, b: unknown) =>
 	JSON.stringify(a) === JSON.stringify(b);
@@ -191,22 +213,20 @@ export const HostSettingsView: FC<{
 	const [advanced, setAdvanced] = useAdvanced();
 	const q = query.trim().toLowerCase();
 
-	const groups = useMemo(() => {
-		const out: { group: SettingGroup; rows: SettingState[] }[] = [];
-		for (const row of state.data?.settings ?? []) {
-			// A search reaches advanced rows too: an env name typed in is the migration path.
-			if (q ? !matches(row, q) : row.advanced && !advanced) continue;
-			const g = out.find((it) => it.group === row.group);
-			if (g) g.rows.push(row);
-			else out.push({ group: row.group, rows: [row] });
-		}
-		// A search narrows to registry rows; otherwise a group with only extra rows still shows.
-		if (!q)
-			for (const group of Object.keys(extra) as SettingGroup[])
-				if (!out.some((g) => g.group === group)) out.push({ group, rows: [] });
-		const order = Object.values(SettingGroup);
-		return out.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
-	}, [state.data, q, advanced, extra]);
+	// Each of these planes says itself whether the search finds a row of it.
+	const hit: Partial<Record<SettingGroup, boolean>> = {
+		video: useGpuRowShown(q),
+		session: useSessionGameFields(q).length > 0,
+	};
+	const extraShown = (Object.keys(extra) as SettingGroup[]).filter(
+		(group) => !q || hit[group],
+	);
+	const groups = settingGroups(
+		state.data?.settings ?? [],
+		q,
+		advanced,
+		extraShown,
+	);
 
 	// One group at a time, named in the URL (`/host#session`). A search shows every match instead.
 	const [tab, setTab] = useState("");
@@ -263,7 +283,7 @@ export const HostSettingsView: FC<{
 							}
 						/>
 					))}
-					{!q && extra[group]}
+					{extraShown.includes(group) && extra[group]}
 				</ul>
 			</CardContent>
 		</Card>
@@ -342,7 +362,9 @@ export const HostSettingsView: FC<{
 								{m.host_settings_no_match({ query: query.trim() })}
 							</motion.p>
 						) : q ? (
-							groups.map(card)
+							<SettingsSearch.Provider value={q}>
+								{groups.map(card)}
+							</SettingsSearch.Provider>
 						) : (
 							<Tabs
 								value={active}

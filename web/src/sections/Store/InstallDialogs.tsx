@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { usePerson } from "@/lib/person";
 import { m } from "@/paraglide/messages";
+import { getLocale } from "@/paraglide/runtime";
 
 // Friction proportional to trust. The three install paths deliberately do NOT share a confirm
 // button: a verified install is one click on a plain dialog, an external one makes you read that
@@ -24,10 +25,32 @@ import { m } from "@/paraglide/messages";
 // the spec and tick a box. The last one is never reachable by accident — no card, no button on a
 // listing, only the small footer link on Browse.
 
+/** The review day in the console's language. The catalog writes a bare date, which is a UTC day. */
+function reviewDay(day: string): string | null {
+	const at = new Date(day);
+	if (Number.isNaN(at.getTime())) return null;
+	return new Intl.DateTimeFormat(getLocale(), {
+		dateStyle: "medium",
+		timeZone: "UTC",
+	}).format(at);
+}
+
+/** What the catalog says about an entry beyond its version. A fact it leaves out has no line. */
+export function entryFacts(
+	entry: Pick<CatalogEntry, "license" | "min_host" | "reviewed_at">,
+): string[] {
+	const reviewed = entry.reviewed_at && reviewDay(entry.reviewed_at);
+	return [
+		entry.license && m.store_install_license({ license: entry.license }),
+		entry.min_host && m.store_install_min_host({ version: entry.min_host }),
+		reviewed && m.store_install_reviewed({ date: reviewed }),
+	].flatMap((fact) => fact || []);
+}
+
 /**
  * Tiers 1 and 2: install a curated catalog entry. Verified entries get an ordinary confirm; an
  * entry from an operator-added source gets the warning treatment and names its source, because
- * "pinned and integrity-checked" is not the same claim as "reviewed".
+ * "pinned and integrity-checked" is not the same claim as "reviewed". Both show the entry's facts.
  */
 export const InstallDialog: FC<{
 	/** The entry being confirmed, or null when the dialog is closed. */
@@ -38,6 +61,7 @@ export const InstallDialog: FC<{
 }> = ({ entry, onCancel, onConfirm, isPending }) => {
 	const external = entry?.tier === "external";
 	const person = usePerson() !== null;
+	const facts = entry ? entryFacts(entry) : [];
 	return (
 		<Dialog open={entry !== null} onOpenChange={(open) => !open && onCancel()}>
 			{entry && (
@@ -63,9 +87,12 @@ export const InstallDialog: FC<{
 						</DialogDescription>
 					</DialogHeader>
 
-					<p className="rounded-md bg-muted px-3 py-2 font-mono text-xs text-muted-foreground">
-						{entry.pkg}@{entry.version}
-					</p>
+					<div className="space-y-2 text-xs text-muted-foreground">
+						<p className="rounded-md bg-muted px-3 py-2 font-mono">
+							{entry.pkg}@{entry.version}
+						</p>
+						{facts.length > 0 && <p>{facts.join(" · ")}</p>}
+					</div>
 
 					{external && (
 						<p className="rounded-md border border-amber-600/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-600 dark:border-amber-500/40 dark:text-amber-500">

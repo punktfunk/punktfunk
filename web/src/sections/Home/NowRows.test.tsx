@@ -1,10 +1,12 @@
 // A game the host runs on its own screen reads as one, with no device behind it, and offers End
 // only while the host can end it.
 import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ActiveGame } from "@/api/gen/model/activeGame";
 import { baseLocale, overwriteGetLocale } from "@/paraglide/runtime";
-import { GameRowView } from "./NowRows";
+import { lastSession } from "@/stories/lib/fixtures";
+import { GameRowView, RecentSessionRow } from "./NowRows";
 
 overwriteGetLocale(() => baseLocale);
 
@@ -76,4 +78,16 @@ test("a GameStream game still names its client and its plane, and offers End", (
 	});
 	expect(row).toContain("Living room · GameStream");
 	expect(row).toContain("End now");
+});
+
+test("a past session says how fast it started, once a picture left the host", () => {
+	const row = (bringup_ms: number) =>
+		renderToStaticMarkup(
+			<QueryClientProvider client={new QueryClient()}>
+				<RecentSessionRow session={{ ...lastSession, bringup_ms }} />
+			</QueryClientProvider>,
+		);
+	expect(row(420)).toContain("started in 0.4 s");
+	expect(row(12_600)).toContain("started in 13 s");
+	expect(row(0)).not.toContain("started in");
 });

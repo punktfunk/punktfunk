@@ -19,6 +19,7 @@ import {
 	ThroughputChart,
 } from "./charts";
 import { ChartBlock } from "./helpers";
+import { LinkCharts } from "./link-charts";
 
 /** Container: the full graph set for the selected recording — fetched by id. */
 export const DetailSection: FC<{ id: string; onClose: () => void }> = ({
@@ -29,8 +30,8 @@ export const DetailSection: FC<{ id: string; onClose: () => void }> = ({
 	return <DetailCard detail={detail} onClose={onClose} />;
 };
 
-/** One recording's graphs: latency (p99 toggle), throughput, health, and the round trip and
- * sealing split when the recording carries them. */
+/** One recording's graphs: latency (p99 toggle), throughput, health, and the round trip, the
+ * sealing split and the link's per-minute history when the recording carries them. */
 export const DetailCard: FC<{
 	detail: Loadable<Capture>;
 	onClose: () => void;
@@ -113,6 +114,7 @@ export const DetailCard: FC<{
 									<SendSplitChart samples={samples} />
 								</ChartBlock>
 							)}
+							{cap?.link && <LinkCharts link={cap.link} />}
 						</Stagger>
 					)}
 				</QueryState>

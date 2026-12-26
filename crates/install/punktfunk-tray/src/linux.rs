@@ -143,7 +143,7 @@ impl ksni::Tray for HostTray {
             StandardItem {
                 label: tools::tray_approve_pairing().into(),
                 visible: self.status.pairing_attention(),
-                activate: Box::new(|t: &mut Self| t.open_console("pairing")),
+                activate: Box::new(|t: &mut Self| t.open_console(status::DEVICES_PAGE)),
                 ..Default::default()
             }
             .into(),
