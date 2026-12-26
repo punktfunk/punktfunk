@@ -1383,16 +1383,18 @@ fn restart_audio_endpoint_services() -> Result<()> {
     let aeb = mgr
         .open_service("AudioEndpointBuilder", access)
         .context("open AudioEndpointBuilder")?;
-    stop_and_wait(&audiosrv, "Audiosrv")?;
     let no_args: &[&std::ffi::OsStr] = &[];
     let cycle = || -> Result<()> {
+        stop_and_wait(&audiosrv, "Audiosrv")?;
         stop_and_wait(&aeb, "AudioEndpointBuilder")?;
         aeb.start(no_args).context("start AudioEndpointBuilder")?;
         audiosrv.start(no_args).context("start Audiosrv")
     };
-    // Audiosrv is down from here: a failure must not leave the box without sound.
+    // A failure must not leave the box without sound. Audiosrv may still be stopping, and a
+    // service in that state refuses a start.
     if let Err(e) = cycle() {
         let _ = aeb.start(no_args);
+        let _ = stop_and_wait(&audiosrv, "Audiosrv");
         let _ = audiosrv.start(no_args);
         return Err(e);
     }
