@@ -366,6 +366,8 @@ v2_message!(Reconfigured = reg::MSG_RECONFIGURED,
     check |m| m.mode.in_reach());
 v2_message!(SetBitrate = reg::MSG_SET_BITRATE, { 1 => bitrate_kbps, 2 => by_user });
 v2_message!(RateLine = reg::MSG_RATE_LINE, { 1 => code, 2 => bitrate_kbps, 3 => loss_ppm });
+v2_message!(HostLoad = reg::MSG_HOST_LOAD, { 1 => cpu_pct, 2 => gpu_pct },
+    check |m| [m.cpu_pct, m.gpu_pct].into_iter().flatten().all(|p| p <= 100));
 v2_message!(PipelineGap = reg::MSG_PIPELINE_GAP, { 1 => gap_ms });
 v2_message!(ProbeShaped = reg::MSG_PROBE_REQUEST,
     { 1 => target_kbps, 2 => duration_ms, 3 => burst_hz, 4 => group_bytes, 5 => group_rate_kbps });
@@ -1137,6 +1139,7 @@ macro_rules! typed_v2_messages {
             $crate::quic::AccessUpdate,
             $crate::quic::SessionCaps,
             $crate::quic::RateLine,
+            $crate::quic::HostLoad,
             $crate::quic::AudioState,
             $crate::quic::LaunchOutcome,
             $crate::quic::PadSlots,
@@ -1258,6 +1261,32 @@ mod tests {
         }
         let longer = line.fields().bytes(9, &[7; 12]).into_body();
         assert_eq!(RateLine::from_body(&longer).unwrap(), line);
+    }
+
+    /// An unmeasured figure writes no tag, a field from a newer host is skipped, and a share past
+    /// whole is refused as [`StartStatus`]'s is.
+    #[test]
+    fn a_host_load_carries_only_what_the_host_measured() {
+        for (cpu_pct, gpu_pct) in [
+            (Some(43), Some(97)),
+            (Some(0), None),
+            (None, Some(100)),
+            (None, None),
+        ] {
+            round_trip(HostLoad { cpu_pct, gpu_pct });
+        }
+        let cpu = HostLoad {
+            cpu_pct: Some(43),
+            gpu_pct: None,
+        };
+        assert_eq!(cpu.encode_v2(), [0x2A, 0x03, 0x01, 0x01, 43]);
+        let newer = cpu.fields().bytes(9, &[7; 12]).into_body();
+        assert_eq!(HostLoad::from_body(&newer).unwrap(), cpu);
+        let past = HostLoad {
+            cpu_pct: Some(43),
+            gpu_pct: Some(101),
+        };
+        assert!(HostLoad::from_body(&past.fields().into_body()).is_err());
     }
 
     #[test]

@@ -228,6 +228,15 @@ impl RateReason {
     ];
 }
 
+/// `host → client`: how busy the whole host is, in percent, each time a figure changes. A figure
+/// the host can't measure is `None` and leaves its tag out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostLoad {
+    pub cpu_pct: Option<u8>,
+    /// The GPU the host encodes on.
+    pub gpu_pct: Option<u8>,
+}
+
 /// Why an ack is short of what was asked: [`BitrateChanged::reason`],
 /// toward a client whose `ClientHello` set
 /// [`EXT_ABR_ACK_REASON`](super::EXT_ABR_ACK_REASON) in its `abr_features`.
