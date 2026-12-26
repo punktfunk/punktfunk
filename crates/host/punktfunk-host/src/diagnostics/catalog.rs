@@ -86,7 +86,7 @@ pub(crate) fn restart_pending() -> HostCheck {
         "The host keeps using its old settings until it restarts.",
     )
     .with_remedy(Remedy {
-        text: "Restart it from Host → Settings in the web console.".into(),
+        text: "Restart it from the Host page of the web console.".into(),
         command: None,
         relogin_required: false,
     })

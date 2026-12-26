@@ -291,6 +291,7 @@
 	"wizard_welcome_uninstall_all": "Esto elimina Punktfunk de este PC, junto con su identidad, sus emparejamientos y sus contraseñas.",
 	"wizard_welcome_manage_all": "«Reconfigurar» conserva tus ajustes actuales y aplica los cambios que hagas. «Desinstalar» elimina Punktfunk junto con su identidad, sus emparejamientos y sus contraseñas.",
 	"wizard_delete_data": "Eliminar todos los datos",
+	"wizard_delete_data_saves": "Los emuladores que instaló Punktfunk y las cuentas que creó para los perfiles también se eliminan, con los juegos y las partidas guardadas que contienen.",
 	"wizard_reconfigure": "Reconfigurar",
 	"wizard_welcome_host": "Este PC pasa a ser el equipo desde el que transmites: el host de Punktfunk envía su pantalla, su audio y sus juegos a los dispositivos con los que juegas.",
 	"wizard_welcome_client": "Este PC pasa a ser un dispositivo en el que juegas. La app de Punktfunk muestra lo que transmite tu host.",

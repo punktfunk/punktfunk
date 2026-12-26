@@ -321,6 +321,7 @@
 	"wizard_welcome_uninstall_all": "Damit entfernst du Punktfunk von diesem PC, samt Identität, Kopplungen und Passwörtern.",
 	"wizard_welcome_manage_all": "„Neu einrichten“ behält deine aktuellen Einstellungen und übernimmt alle Änderungen, die du vornimmst. „Deinstallieren“ entfernt Punktfunk samt Identität, Kopplungen und Passwörtern.",
 	"wizard_delete_data": "Alle Daten löschen",
+	"wizard_delete_data_saves": "Emulatoren, die Punktfunk installiert hat, und Konten, die es für Profile angelegt hat, werden ebenfalls gelöscht, samt den Spielen und Spielständen darin.",
 	"wizard_reconfigure": "Neu einrichten",
 	"wizard_welcome_host": "Von diesem PC streamst du: Der Punktfunk-Host schickt Bild, Ton und Spiele an die Geräte, auf denen du spielst.",
 	"wizard_welcome_client": "Dieser PC wird zum Gerät, auf dem du spielst. Die Punktfunk-App zeigt, was dein Host streamt.",
