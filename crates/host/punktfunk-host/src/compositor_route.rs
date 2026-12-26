@@ -402,13 +402,13 @@ pub(crate) fn gamescope_sessions_live() -> bool {
     LIVE_GAMESCOPE.load(Ordering::SeqCst) > 0
 }
 
-/// Whether a Steam title starts through the Steam of the host's managed Game Mode session, for
-/// a connect that holds its own [`GamescopeHold`]. Steam runs once per account: a gamescope
-/// spawned for the title closes that Steam and starts another. Not beside another session,
-/// which may show the Game Mode session: the title would start in its picture.
+/// Whether a Steam title starts through the Steam of the host's managed Game Mode session.
+/// Steam runs once per account: a gamescope spawned for the title closes that Steam and starts
+/// another. Not beside another session, which may show the Game Mode session: the title would
+/// start in its picture. `holds` says the asking session already has its [`GamescopeHold`].
 #[cfg(target_os = "linux")]
-pub(crate) fn game_mode_takes_steam_titles() -> bool {
-    LIVE_GAMESCOPE.load(Ordering::SeqCst) <= 1 && steam_in_managed_session()
+pub(crate) fn game_mode_takes_steam_titles(holds: bool) -> bool {
+    LIVE_GAMESCOPE.load(Ordering::SeqCst) <= usize::from(holds) && steam_in_managed_session()
 }
 
 /// One count in [`LIVE_GAMESCOPE`], taken before [`follow_live_session`] cancels a pending Game

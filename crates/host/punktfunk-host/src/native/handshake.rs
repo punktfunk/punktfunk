@@ -2117,7 +2117,7 @@ fn launch_game_mode_pref(n: &Negotiation<'_>, hello: &Hello) -> Option<Composito
         !matches!(
             n.resolved.os_account,
             crate::profiles::OsAccount::Seat { .. }
-        ) && crate::compositor_route::game_mode_takes_steam_titles()
+        ) && crate::compositor_route::game_mode_takes_steam_titles(true)
             && crate::library::launch_is_steam_title(id)
     };
     #[cfg(not(target_os = "linux"))]
