@@ -7,7 +7,7 @@
 //!
 //! [`Under`] is the grid alone, in the page that Home scrolls with its hosts.
 
-use super::bar::{Bar, BAR_H};
+use super::bar::{Bar, Choice, BAR_H};
 use super::card::{self, Card, DESK_H, DESK_W};
 use super::games::{title_id, Band, Item, Line, Stack, Zone};
 use super::shelf::{self, Shelf};
@@ -342,7 +342,11 @@ pub(crate) fn View(
     let lines = stack.lines.iter().map(|&line| match line {
         Line::Bar => rsx! {
             column { key: "{key(line)}", whole: 0.0, edge: true, height: BAR_H + BAR_AIR,
-                Bar { applied, on: on.and_then(|z| match z { Zone::Bar(i) => Some(i), _ => None }) }
+                Bar {
+                    all: Choice::all(&stack.titles),
+                    applied,
+                    on: on.and_then(|z| match z { Zone::Bar(i) => Some(i), _ => None }),
+                }
             }
         },
         Line::Chips => rsx! {
@@ -955,7 +959,7 @@ impl Library {
     }
 
     /// What the state card says, and whether the list still loads.
-    fn says(&self, stack: &Stack) -> (String, String, bool) {
+    pub(super) fn says(&self, stack: &Stack) -> (String, String, bool) {
         let (title, line) = match &stack.phase {
             LibraryPhase::Error { title, body, .. } => (title.clone(), body.clone()),
             LibraryPhase::Empty => match &self.hidden {
@@ -970,7 +974,12 @@ impl Library {
             },
             LibraryPhase::Ready if self.finds_nothing(&stack.titles) => (
                 pf_l10n::client::lib_no_matches().into(),
-                pf_l10n::client::lib_no_match_body(self.query.as_deref().unwrap_or_default()),
+                match (&self.query, stack.titles.age) {
+                    (None, Some(limit)) => pf_l10n::client::lib_age_no_match_body(limit.name()),
+                    (query, _) => {
+                        pf_l10n::client::lib_no_match_body(query.as_deref().unwrap_or_default())
+                    }
+                },
             ),
             _ => {
                 let loads = pf_l10n::client::lib_loading();

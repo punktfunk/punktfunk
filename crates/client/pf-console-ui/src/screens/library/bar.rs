@@ -1,6 +1,6 @@
 //! The sort and view pills: the sorts on the leading edge behind an arrows mark, the views
-//! on the trailing behind an eye, and Search last as a magnifier: it opens a screen rather
-//! than applying a state.
+//! on the trailing behind an eye. The age filter, where the titles have ratings, and Search as a
+//! magnifier end the row: each opens a screen rather than applying a state.
 //!
 //! OK applies the focused one. Under each group lies an accent capsule that slides to the pill
 //! it applies. The settings are the state, so this row and Settings never disagree. A window
@@ -8,7 +8,7 @@
 
 use super::games::Zone;
 use super::view::LINE_PAST;
-use super::Msg;
+use super::{Msg, Titles};
 use crate::anim::springs;
 use crate::collate::SortKey;
 use crate::icons::{self, Icon};
@@ -18,6 +18,7 @@ use crate::theme::{Fonts, Frame, Tone, ACCENT_FILL};
 use crate::view::kit;
 use crate::view::prelude::*;
 use crate::widgets::{self, Pill, Size};
+use pf_client_core::library::AgeRating;
 use pf_client_core::lucide;
 use skia_safe::{Canvas, Rect};
 
@@ -31,20 +32,24 @@ const MARK_GAP: f64 = 10.0;
 const GROUP_GAP: f64 = 24.0;
 
 /// One choice in the bar, drawn as a pill: a sort, an arrangement, or the way into a
-/// title search.
+/// title search or the age filter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Choice {
     Sort(SortKey),
     View(LibraryView),
     Search,
+    /// The limit that applies. `None` is any rating.
+    Age(Option<AgeRating>),
 }
 
 impl Choice {
-    /// Every choice in row order.
-    pub(crate) fn all() -> Vec<Choice> {
+    /// Every choice over `titles`. The age filter comes and goes with their ratings, so it is
+    /// last and every other choice keeps its place. [`Bar`] draws it before Search.
+    pub(super) fn all(titles: &Titles) -> Vec<Choice> {
         let sorts = SortKey::ALL.iter().map(|&s| Choice::Sort(s));
         let views = LibraryView::ALL.iter().map(|&v| Choice::View(v));
-        sorts.chain(views).chain([Choice::Search]).collect()
+        let age = (!titles.limits.is_empty()).then_some(Choice::Age(titles.age));
+        (sorts.chain(views).chain([Choice::Search]).chain(age)).collect()
     }
 
     pub(crate) fn label(self) -> &'static str {
@@ -52,16 +57,19 @@ impl Choice {
             Choice::Sort(s) => s.label(),
             Choice::View(v) => v.label(),
             Choice::Search => pf_l10n::client::lib_search(),
+            Choice::Age(limit) => {
+                limit.map_or_else(pf_l10n::client::lib_age_rating, AgeRating::name)
+            }
         }
     }
 }
 
-/// The row. `applied` are the places in it of the sort's pill and the arrangement's, and `on` that
-/// of the one with focus.
+/// The row of `all`. `applied` are the places in it of the sort's pill and the arrangement's, and
+/// `on` that of the one with focus.
 #[component]
-pub(super) fn Bar(applied: [usize; 2], on: Option<usize>) -> Element {
-    let all = Choice::all();
-    let (sorts, search) = (SortKey::ALL.len(), all.len() - 1);
+pub(super) fn Bar(all: Vec<Choice>, applied: [usize; 2], on: Option<usize>) -> Element {
+    let sorts = SortKey::ALL.len();
+    let search = sorts + LibraryView::ALL.len();
     let pills = |from: usize, to: usize| {
         let all = all.clone();
         (from..to).map(move |i| {
@@ -70,6 +78,7 @@ pub(super) fn Bar(applied: [usize; 2], on: Option<usize>) -> Element {
                 Choice::Search => ("", Some(kit::Lead::Icon(Icon(lucide::SEARCH)))),
                 choice => (choice.label(), None),
             };
+            let opens = matches!(all[i], Choice::Age(_));
             rsx! {
                 kit::Pill {
                     key: "{i}",
@@ -77,6 +86,7 @@ pub(super) fn Bar(applied: [usize; 2], on: Option<usize>) -> Element {
                     size: Size::Filter,
                     label,
                     lead,
+                    trail: opens.then_some(kit::Trail::Chevron),
                     chosen: applied.contains(&i),
                     autofocus: on == Some(i),
                     onpress: |()| send(Msg::Open),
@@ -113,7 +123,13 @@ pub(super) fn Bar(applied: [usize; 2], on: Option<usize>) -> Element {
             column { grow: true, least: GROUP_GAP }
             {group(lucide::EYE, sorts, search, applied[1])}
             column { width: GROUP_GAP }
-            {pills(search, search + 1)}
+            row {
+                height: BAR_H,
+                center: true,
+                gap: PILL_GAP,
+                {pills(search + 1, all.len())}
+                {pills(search, search + 1)}
+            }
         }
     }
 }

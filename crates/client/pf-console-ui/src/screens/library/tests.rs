@@ -329,6 +329,229 @@ fn a_search_keeps_only_the_matching_titles() {
     assert!(bed.with(|s, ctx, _| s.stack(ctx).lines.contains(&Line::State)));
 }
 
+/// The age filter's place among the pills, where the titles have ratings.
+const AGE: Zone = Zone::Bar(9);
+
+fn rating(name: &str) -> AgeRating {
+    AgeRating::parse(name).expect("a rating")
+}
+
+/// Titles of two platforms with their ratings: a launcher, one without a rating, and one that another
+/// board rated.
+fn rated() -> Vec<LibraryGame> {
+    let mut list = games(&[
+        ("Steam", None),
+        ("Zeta", None),
+        ("Alpha", None),
+        ("Nimbus", Some("PS2")),
+        ("Bravo", Some("PS2")),
+        ("Kilo", None),
+    ]);
+    list[0].launcher = true;
+    for (i, name) in [(1, "PEGI 3"), (2, "PEGI 16"), (3, "PEGI 12"), (4, "ESRB M")] {
+        list[i].age_ratings = vec![rating(name)];
+    }
+    for (i, g) in list.iter_mut().enumerate() {
+        g.stats = Some(pf_client_core::library::GameStats {
+            last_played_unix_ms: 9 - i as u64,
+            ..Default::default()
+        });
+    }
+    list
+}
+
+impl Bed {
+    /// The field's titles.
+    fn titles(&mut self) -> Vec<String> {
+        (0..).map_while(|i| self.named(i)).collect()
+    }
+
+    /// Up to the pills and on to the age filter's.
+    fn reach_age(&mut self) {
+        while self.zone() != AGE {
+            let on_pills = matches!(self.zone(), Zone::Bar(_));
+            let (pulse, _) = self.press(go(if on_pills { Right } else { Up }));
+            assert_eq!(pulse, Some(MenuPulse::Move), "at {:?}", self.zone());
+        }
+    }
+
+    /// OK on the age filter's pill: its list.
+    fn ages(&mut self) -> Testbed<Hosted<AgeFilter>> {
+        assert_eq!(self.zone(), AGE);
+        let Some(Nav::Push(screen)) = self.press(Confirm).1.nav else {
+            panic!("the pill opens its list");
+        };
+        let Screen::AgeFilter(list) = *screen else {
+            panic!("the age filter's list");
+        };
+        let mut list = Testbed::new(list, &[]);
+        list.settle();
+        list
+    }
+
+    /// From the age filter's pill through its list to the choice called `label`, and back.
+    fn pick_age(&mut self, label: &str) {
+        let mut list = self.ages();
+        while list.pad(go(Up)) == Some(MenuPulse::Move) {}
+        while !list.spoken().is_some_and(|s| s.starts_with(label)) {
+            assert_eq!(list.pad(go(Down)), Some(MenuPulse::Move), "no {label}");
+        }
+        list.pad(Confirm);
+        assert!(matches!(list.fx.nav, Some(Nav::Pop)));
+        self.frames(1);
+    }
+}
+
+/// The age filter leaves the titles within its limit in every row and in the collections, and none
+/// without a rating. The hosts' row stays, and so does focus on the pill, which names the limit.
+#[test]
+fn the_age_filter_narrows_every_row() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid);
+    for id in ["g0", "g2", "g3"] {
+        crate::library::toggle_favorite(&mut bed.settings, &host().fp_hex, id);
+    }
+    let mut bed = bed.list(rated());
+    let rows = |bed: &mut Bed| {
+        let s = bed.with(|s, ctx, _| s.stack(ctx));
+        [Section::Recent, Section::Favorites, Section::Launchers]
+            .map(|row| held(&s.titles, &s.bands, row).join(" "))
+    };
+    let decks = |bed: &mut Bed| -> Vec<(String, usize)> {
+        let decks = &bed.list_now().collections;
+        decks.iter().map(|c| (c.label.clone(), c.count)).collect()
+    };
+    let all = [
+        "Zeta Alpha Nimbus Bravo Kilo",
+        "Steam Alpha Nimbus",
+        "Steam",
+    ];
+    assert_eq!(rows(&mut bed), all);
+    bed.reach_age();
+    assert_eq!(bed.spoken().as_deref(), Some("Age rating, Any rating"));
+
+    bed.pick_age("Up to PEGI 12");
+    assert_eq!(bed.titles(), ["Zeta", "Nimbus"]);
+    assert_eq!(rows(&mut bed), ["Zeta Nimbus", "Nimbus", ""]);
+    assert_eq!(decks(&mut bed), [("PS2".into(), 1), ("Steam".into(), 1)]);
+    let s = bed.with(|s, ctx, _| s.stack(ctx));
+    assert!(s.bands.iter().any(|b| b.section == Section::Desktops));
+    assert_eq!((s.zone, bed.focus().as_deref()), (AGE, Some("pill 9")));
+    assert_eq!(bed.spoken().as_deref(), Some("Age rating, Up to PEGI 12"));
+    let pills = bar::Choice::all(&bed.list_now());
+    assert_eq!(pills[9].label(), "PEGI 12");
+
+    let list = bed.ages().spoken();
+    assert_eq!(list.as_deref(), Some("Up to PEGI 12, Current"));
+    bed.pick_age("Any rating");
+    assert_eq!(rows(&mut bed), all);
+}
+
+/// A search's shelf and a collection's take the age filter along, and lift it for the shelf they
+/// opened from too.
+#[test]
+fn the_age_filter_goes_along_into_a_search_and_a_collection() {
+    let mut bed = Bed::of(LibraryScreen::new(&host()), LibraryView::Grid).list(rated());
+    bed.screen.age.set(Some(rating("PEGI 12")));
+    bed.frames(1);
+    let opened = |bed: &mut Bed, zone: Zone| {
+        bed.screen.state_mut().zone = Some(zone);
+        match bed.press(Confirm).1.nav {
+            Some(Nav::Push(screen)) => *screen,
+            _ => panic!("nothing opened"),
+        }
+    };
+    let Screen::Search(search) = opened(&mut bed, Zone::Bar(8)) else {
+        panic!("the search");
+    };
+    let mut search = Testbed::new(search, &[]);
+    search.text("a");
+    search.pad(Back);
+    search.go(Down);
+    search.pad(Confirm);
+    let Some(Nav::Replace(screen)) = search.fx.nav else {
+        panic!("the results");
+    };
+    let Screen::Library(found) = *screen else {
+        panic!("a shelf");
+    };
+    let mut found = Bed::of(found, LibraryView::Grid).list(rated());
+    assert_eq!(found.titles(), ["Zeta"], "of Zeta, Alpha and Bravo");
+
+    let s = bed.with(|s, ctx, _| s.stack(ctx));
+    let decks = |b: &games::Band| b.section == Section::Collections;
+    let band = s.bands.iter().position(decks).expect("the collections");
+    let Screen::Library(ps2) = opened(&mut bed, Zone::Band { band, item: 0 }) else {
+        panic!("a collection");
+    };
+    let mut ps2 = Bed::of(ps2, LibraryView::Grid).list(rated());
+    assert_eq!(ps2.titles(), ["Nimbus"]);
+    ps2.screen.state_mut().zone = Some(AGE);
+    ps2.pick_age("Any rating");
+    assert_eq!(ps2.titles(), ["Nimbus", "Bravo"]);
+    assert_eq!(bed.list_now().age, None);
+}
+
+/// A filter that leaves nothing says so and keeps its pill in reach, on the tab and on a shelf without
+/// rows, with the search's own words where one was typed.
+#[test]
+fn an_age_filter_that_leaves_nothing_can_be_lifted() {
+    let list = || {
+        let mut list = six();
+        list.iter_mut()
+            .for_each(|g| g.age_ratings = vec![rating("PEGI 16")]);
+        list
+    };
+    let mut search = LibraryScreen::new(&host());
+    search.set_query("a");
+    let of_age = "No game on this host is rated PEGI 12 or lower.";
+    let of_search = pf_l10n::client::lib_no_match_body("a");
+    for (screen, sections, says, back) in [
+        (LibraryScreen::new(&host()), "", of_age, 6),
+        (LibraryScreen::new(&host()), "-games,recent", of_age, 0),
+        (LibraryScreen::new(&host()).plain(), "", of_age, 7),
+        (search, "", &*of_search, 4),
+    ] {
+        let mut bed = Bed::of(screen, LibraryView::Grid);
+        bed.settings.library_sections = sections.into();
+        let mut bed = bed.list(list());
+        bed.screen.age.set(Some(rating("PEGI 12")));
+        bed.frames(1);
+        let s = bed.with(|s, ctx, _| s.stack(ctx));
+        assert!(s.stops.contains(&Line::Bar) && s.lines.contains(&Line::State));
+        let (title, body, loads) = bed.screen.says(&s);
+        assert_eq!((&*title, &*body, loads), ("No matches", says, false));
+        bed.reach_age();
+        bed.pick_age("Any rating");
+        assert_eq!(bed.screen.len_for_test(), back);
+        assert!(!bed.screen.no_match());
+    }
+}
+
+/// Without a rating among the titles there is no age filter, and a limit picked before keeps nothing
+/// off. Focus on its pill goes to the one beside it, and focus on any other stays when it comes back.
+#[test]
+fn the_age_filter_goes_with_the_ratings() {
+    let shelf = |list| Bed::of(LibraryScreen::new(&host()).plain(), LibraryView::Grid).list(list);
+    let mut bed = shelf(six());
+    assert_eq!(bar::Choice::all(&bed.list_now()).len(), 9);
+
+    let mut bed = shelf(rated());
+    bed.reach_age();
+    bed.pick_age("Up to PEGI 12");
+    assert_eq!(bed.titles().len(), 2);
+    bed.library.set_games(&bed.library.req(), six());
+    bed.settle();
+    assert_eq!(bed.zone(), Zone::Bar(8));
+    assert_eq!(bed.focus().as_deref(), Some("pill 8"));
+    assert_eq!(bed.titles().len(), 7, "the desktop and all six");
+    assert!(!bed.screen.no_match());
+
+    bed.library.set_games(&bed.library.req(), rated());
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("pill 8"));
+    assert_eq!(bed.titles().len(), 2);
+}
+
 /// Up from the field reaches the pills like any line. OK on a pill writes the setting
 /// and launches nothing; Up past the pills is the edge, Down returns.
 #[test]
@@ -2189,22 +2412,24 @@ fn a_poster_band_is_one_card_tall() {
     }
 }
 
-/// SORT leads at the margin behind its mark; Search ends on the trailing edge, VIEW before it; no
-/// pill overlaps another, in a page the row fits and in one it scrolls in.
+/// SORT leads at the margin behind its mark; Search ends on the trailing edge, VIEW before it, with
+/// the age filter between them; no pill overlaps another, in a page the row fits and in one it
+/// scrolls in.
 #[test]
 fn the_bars_groups_sit_on_both_edges_without_touching() {
     let bar = |wide: f32| -> Vec<Rect> {
         let mut bed = Bed::of(LibraryScreen::new(&host()).plain(), LibraryView::Grid);
         bed.rect = Rect::from_wh(wide, 800.0);
-        let mut bed = bed.list(six());
-        let pills: Vec<Rect> = (0..9).map(|i| bed.place(&format!("pill {i}"))).collect();
+        let mut bed = bed.list(rated());
+        let order = (0..8).chain([9, 8]);
+        let pills: Vec<Rect> = order.map(|i| bed.place(&format!("pill {i}"))).collect();
         assert!(pills.windows(2).all(|w| w[0].right < w[1].left));
         pills
     };
     let margin = Frame::default().edge(1.0) as f32;
     let pills = bar(1280.0);
     assert_eq!(pills[0].left, margin + 28.0, "after the mark");
-    assert_eq!(pills[8].right, 1280.0 - margin);
+    assert_eq!(pills[9].right, 1280.0 - margin);
     bar(400.0);
 }
 
