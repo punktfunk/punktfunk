@@ -11,8 +11,8 @@
 //! default change and snaps a known-dud back to the plan. Device errors reopen with capped
 //! exponential backoff cut short by an endpoint-set change. A plan with no loopback endpoint
 //! is never retried: [`wiring_plan::plan`](super::wiring_plan) is pure in the set, so the
-//! thread parks on a fingerprint poll until the set moves. On drop, parked default playback
-//! and recording devices are restored — both are session-scoped.
+//! thread parks on a fingerprint poll until the set moves. The parked default playback and
+//! recording devices go back when the last capture that may have parked them ends.
 //!
 //! Pin: `design/hi-res-audio.md`, [`super::wiring_plan`], [`super::audio_control`].
 
@@ -180,17 +180,42 @@ const FIRST_OPEN_ATTEMPTS: u32 = 3;
 /// Endpoint churn settles in well under a second.
 const FIRST_OPEN_RETRY_PAUSE: Duration = Duration::from_secs(1);
 /// Live loopback captures. A join session opens a second one on the same sink, and the
-/// parked defaults, the sink's layout and the voice pins are shared: only the last capture
-/// to end puts them back, and only a capture alone on the sink reshapes it.
-static LIVE_CAPTURES: Mutex<usize> = Mutex::new(0);
+/// sink's layout is shared: only the last capture to end puts it back, and only a capture
+/// alone on the sink reshapes it. The parked defaults are shared by the captures that may
+/// have parked them. A capture that keeps the host's default parks nothing and follows it.
+struct Live {
+    all: usize,
+    /// Those whose plan may have parked the defaults.
+    parking: usize,
+}
 
-fn live_captures() -> std::sync::MutexGuard<'static, usize> {
+impl Live {
+    /// One capture ends. `(defaults, last)`: whether the parked defaults go back now, and
+    /// whether no capture is left.
+    fn end(&mut self, parked: bool) -> (bool, bool) {
+        self.all -= 1;
+        if parked {
+            self.parking -= 1;
+        }
+        let last = self.all == 0;
+        (last || (parked && self.parking == 0), last)
+    }
+}
+
+static LIVE_CAPTURES: Mutex<Live> = Mutex::new(Live { all: 0, parking: 0 });
+
+fn live_captures() -> std::sync::MutexGuard<'static, Live> {
     LIVE_CAPTURES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A loopback capture is running, so the parked defaults are its to manage.
+/// A loopback capture is running: the silent sink may be bound.
 pub fn capture_live() -> bool {
-    *live_captures() > 0
+    live_captures().all > 0
+}
+
+/// A capture that may have parked the defaults is running: its end puts them back.
+pub fn parking_capture_live() -> bool {
+    live_captures().parking > 0
 }
 
 /// One [`LIVE_CAPTURES`] slot, with the voice pins it owns. Drop runs on every exit, a panic
@@ -198,28 +223,43 @@ pub fn capture_live() -> bool {
 struct LiveCapture {
     /// Outlives every reopen: the pins stay while the capture re-plans, and go at the end.
     voice: voice_route::VoiceRoute,
+    /// A plan of this capture may have parked the defaults.
+    parks: bool,
 }
 
 impl LiveCapture {
     fn new() -> LiveCapture {
-        *live_captures() += 1;
+        live_captures().all += 1;
         LiveCapture {
             voice: voice_route::VoiceRoute::default(),
+            parks: false,
+        }
+    }
+
+    /// The next plan may park the defaults. Taking the lock waits for a restore in flight,
+    /// so the park lands after it.
+    fn parks(&mut self) {
+        if !self.parks {
+            self.parks = true;
+            live_captures().parking += 1;
         }
     }
 }
 
 impl Drop for LiveCapture {
-    /// Last capture out: voice apps back first, then both parked defaults (no-op if never
-    /// parked, or if the operator moved them), the sink's speaker layout, and the sink hides.
-    /// Held across the restore so a capture starting now parks after it, not before.
+    /// With the last capture that may have parked them: voice apps back first, then both
+    /// parked defaults (no-op if never parked, or if the operator moved them). Last capture
+    /// out: the sink's speaker layout, and the sink hides. Held across the restore so a
+    /// capture starting now parks after it, not before.
     fn drop(&mut self) {
         let mut live = live_captures();
-        *live -= 1;
-        if *live == 0 {
+        let (defaults, last) = live.end(self.parks);
+        if defaults {
             self.voice.clear();
             audio_control::restore_default_playback();
             audio_control::restore_default_recording();
+        }
+        if last {
             audio_control::restore_endpoint_channels();
             audio_control::forget_levels();
             audio_control::release_idle_sink();
@@ -266,7 +306,7 @@ fn capture_thread(
     let mut unsat_logged: Option<u64> = None;
     while !stop.load(Ordering::Relaxed) {
         let attempt = Instant::now();
-        let open = prepare_plan(mode);
+        let open = prepare_plan(mode, &mut live);
         let pass =
             open_loopback(&open, channels, rate_hz, &opened_rate, &mut ready).and_then(|opened| {
                 run_loop(
@@ -627,10 +667,13 @@ struct OpenPlan {
 
 /// Plans this open. Client-only audio wants a silent sink with working loopback, so a plan
 /// without one tries the Steam pair, once per INF state, and re-plans.
-fn prepare_plan(mode: TargetMode) -> OpenPlan {
+fn prepare_plan(mode: TargetMode, live: &mut LiveCapture) -> OpenPlan {
     let keep_default = audio_control::keep_default_devices();
     let seat = pf_paths::seat::role().is_seat_host();
     let (bind_plan, assert_plan) = binding(mode, keep_default, seat);
+    if assert_plan {
+        live.parks();
+    }
     let mut wired = audio_control::wire_now_full(assert_plan);
     if assert_plan && !audio_control::host_audio_requested() {
         // Without the minted-id half of [`silent_loopback`], a minted session re-attempts a
@@ -698,7 +741,7 @@ fn open_loopback(
         .map(|f| f.get_nchannels())
         .filter(|&have| u32::from(have) != channels)
     {
-        let shared = *live_captures() > 1;
+        let shared = live_captures().all > 1;
         if silent_loopback(&dev_name, &dev_id) && shared {
             tracing::info!(device = %dev_name, engine_ch = have, requested = channels,
                 "another session is capturing this sink — keeping its speaker layout");
@@ -1279,6 +1322,27 @@ mod tests {
         }
         // A seat is `keep_default` by construction (`audio_control::keep_default_devices`).
         assert_eq!(binding(TargetMode::Assert, true, true), (true, false));
+    }
+
+    /// A stream's capture parks the defaults, and a capture that keeps the host's default runs
+    /// beside it. The defaults go back when the stream's capture ends, whichever ends first.
+    #[test]
+    fn the_defaults_go_back_with_the_last_capture_that_parked() {
+        let both = || Live { all: 2, parking: 1 };
+        let mut live = both();
+        assert_eq!(live.end(true), (true, false), "the stream ends first");
+        assert_eq!(live.end(false), (true, true), "then the kept capture");
+        let mut live = both();
+        assert_eq!(
+            live.end(false),
+            (false, false),
+            "the kept capture ends first"
+        );
+        assert_eq!(live.end(true), (true, true));
+        // Two streams share the park: the first to end leaves it.
+        let mut live = Live { all: 2, parking: 2 };
+        assert_eq!(live.end(true), (false, false));
+        assert_eq!(live.end(true), (true, true));
     }
 
     /// Never above the engine, never below what libopus takes, and legacy when unreadable.

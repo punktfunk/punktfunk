@@ -786,7 +786,7 @@ impl DefaultSlot {
     }
 
     /// Poll for the absent device, at most [`RESTORE_RETRY_FOR`]. Ticks skip while a capture
-    /// is live: its end runs the restore itself.
+    /// that may have parked the default is live: its end runs the restore itself.
     fn retry_when_back(&'static self) {
         if self.retrying.swap(true, Ordering::SeqCst) {
             return;
@@ -798,7 +798,7 @@ impl DefaultSlot {
                 if wasapi::initialize_mta().ok().is_ok() {
                     while Instant::now() < deadline {
                         std::thread::sleep(RESTORE_RETRY_EVERY);
-                        if super::wasapi_cap::capture_live() {
+                        if super::wasapi_cap::parking_capture_live() {
                             continue;
                         }
                         if self.try_restore() {
