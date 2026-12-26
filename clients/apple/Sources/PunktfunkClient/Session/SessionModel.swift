@@ -751,7 +751,8 @@ final class SessionModel: ObservableObject {
         }
     }
 
-    /// Make this device a controller for `host`: a pad session, with no picture and no sound.
+    /// Make this device a controller for `host`: a pad session, with no picture, and with the
+    /// host's sound only while `hostSound` is on.
     /// `phase` is `.controlling` while it runs, `activeHost` its host, and `disconnect` leaves it.
     /// A dial that fails and a session that ends say why in `errorMessage`.
     ///
@@ -836,14 +837,19 @@ final class SessionModel: ObservableObject {
     }
 
     /// Start what a pad session runs: the controllers and their feedback, as a stream starts
-    /// them, and the hold on the display. No picture tells that the host ended it, so a watch
-    /// asks the connection.
+    /// them, and the hold on the display. The host's sound waits for its switch. No picture tells
+    /// that the host ended the session, so a watch asks the connection.
     private func beginControlling(_ conn: PunktfunkConnection) {
         padConnection = conn
         phase = .controlling
         displaySleepGuard.acquire()
         resources.add(displaySleepGuard, stop: { [displaySleepGuard] in displaySleepGuard.releaseAfterStream() })
-        startCapture(conn, feedback: startFeedback(conn))
+        let feedback = startFeedback(conn)
+        if let sound = HostSound(
+            connection: conn, speakerUID: settings.speakerUID, spatialAudio: settings.spatialAudio) {
+            resources.add(sound, stop: { sound.set(false) }, join: { sound.settle() })
+        }
+        startCapture(conn, feedback: feedback)
         Task { @MainActor [weak self] in
             while self?.padConnection === conn {
                 if conn.sessionEndReason != .none {
@@ -854,6 +860,10 @@ final class SessionModel: ObservableObject {
             }
         }
     }
+
+    /// The Sound switch of a pad session. nil in a stream, and toward a host that sends no sound on
+    /// request.
+    var hostSound: HostSound? { resources.part() }
 
     /// What `HostStore.markConnected` keeps of a pad session's host.
     var padHostFacts: (mgmtPort: UInt16, pqPin: PQPin?)? {
