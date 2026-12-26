@@ -218,6 +218,41 @@ class HostServicesTest {
         assertEquals(VPN, store.byId(kh.id)!!.address)
     }
 
+    /** Away from home with a link: the dial at the silent address ends once another one answers. */
+    @Test
+    fun a_dial_goes_where_the_host_answers_when_its_saved_address_is_silent() = runBlocking<Unit> {
+        val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true).copy(prevAddresses = listOf(VPN))
+        store.save(kh)
+        native.up = setOf(VPN)
+        native.handles += listOf(0L, 7L)
+        native.tokens += "timeout"
+        native.holdNextConnect()
+        val dialed = services.dial(spec(FP), kh, "Desk") as HostServices.Connected
+        assertEquals(listOf(ADDR, VPN), native.specs.map { it.host })
+        assertEquals(1, native.cancels)
+        assertEquals(VPN, dialed.record!!.address)
+        assertEquals(VPN, dialed.session.redial!!.host)
+        assertEquals(listOf(VPN, ADDR), store.byId(kh.id)!!.let { listOf(it.address) + it.prevAddresses })
+    }
+
+    /** A dial is left alone while the saved address answers too, and where that address is kept. */
+    @Test
+    fun a_dial_stays_at_the_saved_address_while_it_answers_or_is_kept() = runBlocking<Unit> {
+        val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true).copy(prevAddresses = listOf(VPN))
+        store.save(kh)
+        native.up = setOf(ADDR, VPN)
+        native.handles += listOf(0L, 0L)
+        native.tokens += listOf("timeout", "timeout")
+        assertTrue(services.dial(spec(FP), kh, "Desk") is HostServices.Failed)
+        val kept = kh.copy(keepAddress = true)
+        store.save(kept)
+        native.up = setOf(VPN)
+        assertTrue(services.dial(spec(FP), kept, "Desk") is HostServices.Failed)
+        assertEquals(listOf(ADDR, ADDR), native.specs.map { it.host })
+        assertEquals(0, native.cancels)
+        assertEquals(ADDR, store.byId(kh.id)!!.address)
+    }
+
     /** A kept address is probed alone and stays saved, whatever the advert says or answers. */
     @Test
     fun a_kept_address_ignores_the_advert_in_a_wake_and_a_sweep() {
@@ -331,12 +366,20 @@ class HostServicesTest {
         var packets = 0
         private var clock = 0L
         private var wire: CountDownLatch? = null
+        @Volatile private var held: CountDownLatch? = null
         private val onWire = CountDownLatch(1)
 
         /** The next connect waits on the returned latch: the dial is out until it counts down. */
-        fun holdNextConnect() = CountDownLatch(1).also { wire = it }
+        fun holdNextConnect() = CountDownLatch(1).also { wire = it; held = it }
 
         fun awaitOnWire() = assertTrue(onWire.await(5, TimeUnit.SECONDS))
+
+        /** The dials ended from outside: one that is held returns at once. */
+        @Volatile var cancels = 0
+        override fun cancelDial() {
+            cancels++
+            held?.countDown()
+        }
 
         /** What each connect carried; a copy of the secret, taken before the dial wipes it. */
         val unlocks = mutableListOf<ByteArray?>()

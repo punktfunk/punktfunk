@@ -483,7 +483,7 @@ class JoinTest {
             return if (token == null) ++handles else 0L
         }
 
-        override fun cancelJoin() {
+        override fun cancelDial() {
             cancelled = true
         }
 
