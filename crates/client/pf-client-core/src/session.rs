@@ -972,19 +972,7 @@ fn dial(
             _ => None,
         };
         let not_ready = params.not_ready(refused, 0);
-        let msg = match e {
-            PunktfunkError::Crypto => pf_l10n::client::dial_identity_rejected().to_string(),
-            PunktfunkError::Timeout => pf_l10n::client::dial_timed_out().to_string(),
-            // Host said why it turned us away — show that verbatim: "denied on the
-            // host" and "timed out" call for different next steps.
-            PunktfunkError::Rejected(reason, said) => {
-                crate::trust::reject_message(reason, Some(&said))
-            }
-            other => {
-                tracing::warn!(error = %other, "connect failed");
-                pf_l10n::client::dial_no_answer().to_string()
-            }
-        };
+        let msg = dial_message(e);
         if not_ready {
             return SessionEvent::HostNotReady(msg);
         }
@@ -994,6 +982,39 @@ fn dial(
             refused,
         }
     })
+}
+
+/// What a closed session says about its end, read from its
+/// [`end_class`](NativeClient::end_class). `None` is a normal finish to every embedder; only
+/// an ending that went wrong carries a sentence. A typed close names itself, in the host's
+/// words when it sent some.
+pub fn end_message(connector: &NativeClient) -> Option<String> {
+    use punktfunk_core::client::PunktfunkEndClass as End;
+    match connector.end_class() {
+        End::AccessExpired | End::Rejected => Some(crate::trust::reject_message(
+            connector.end_reject()?,
+            connector.end_reject_words(),
+        )),
+        End::GameExited | End::Local | End::HostEnded => None,
+        End::HostError => Some(pf_l10n::client::ended_host_error().to_string()),
+        End::Lost => Some(pf_l10n::client::ended_lost().to_string()),
+        End::Unknown => Some(pf_l10n::client::ended_closed().to_string()),
+    }
+}
+
+/// A failed dial in one sentence for the person. A host that said why it turned the device
+/// away is quoted: "denied on the host" and "timed out" call for different next steps.
+pub(crate) fn dial_message(e: PunktfunkError) -> String {
+    match e {
+        PunktfunkError::Invite(why) => crate::trust::invite_error_message(why).to_string(),
+        PunktfunkError::Crypto => pf_l10n::client::dial_identity_rejected().to_string(),
+        PunktfunkError::Timeout => pf_l10n::client::dial_timed_out().to_string(),
+        PunktfunkError::Rejected(reason, said) => crate::trust::reject_message(reason, Some(&said)),
+        other => {
+            tracing::warn!(error = %other, "connect failed");
+            pf_l10n::client::dial_no_answer().to_string()
+        }
+    }
 }
 
 fn open_decoder(
@@ -2120,25 +2141,18 @@ impl Pump {
         }
     }
 
-    /// The connector closed, read as its [`end_class`](NativeClient::end_class). `None` means
-    /// normal finish to every embedder; only an ending that went wrong carries a message. A
-    /// typed close names itself, in the host's sentence when it sent one.
+    /// The connector closed: its [`end_message`], and whether the host was not ready, which a
+    /// typed close before the first frame can mean.
     fn on_closed(&mut self) -> Option<String> {
         use punktfunk_core::client::PunktfunkEndClass as End;
-        match self.connector.end_class() {
-            End::AccessExpired | End::Rejected => {
-                let reason = self.connector.end_reject()?;
-                self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
-                Some(crate::trust::reject_message(
-                    reason,
-                    self.connector.end_reject_words(),
-                ))
-            }
-            End::GameExited | End::Local | End::HostEnded => None,
-            End::HostError => Some(pf_l10n::client::ended_host_error().to_string()),
-            End::Lost => Some(pf_l10n::client::ended_lost().to_string()),
-            End::Unknown => Some(pf_l10n::client::ended_closed().to_string()),
+        let typed = matches!(
+            self.connector.end_class(),
+            End::AccessExpired | End::Rejected
+        );
+        if let Some(reason) = self.connector.end_reject().filter(|_| typed) {
+            self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
         }
+        end_message(&self.connector)
     }
 
     /// Close the 1-second window: the notices it owes, then the decode facts. A notice names

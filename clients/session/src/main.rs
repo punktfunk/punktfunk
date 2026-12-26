@@ -6,10 +6,13 @@
 //! OS — the GTK client (`punktfunk-client`) on Linux, the WinUI client on Windows — so pairing
 //! on either side makes the other connect silently. `--pair - --connect host` runs the ceremony
 //! here, with no window and no toolkit, for machines that have only a shell.
+//! `--controller --connect host` opens no window either: this device's controllers play on
+//! the host and nothing is streamed back.
 //!
 //! Stdout is the machine interface (the shell↔session contract): one JSON message a line,
-//! each `{"name":{…}}`. `hello` comes first, `ready` after the first presented frame, `stats`
-//! once a second, one `error` or `ended` on the way out. Logs go to stderr. Exit codes:
+//! each `{"name":{…}}`. `hello` comes first, `ready` after the first presented frame (or once
+//! the host took the controllers), `stats` once a second, one `error` or `ended` on the way
+//! out. Logs go to stderr. Exit codes:
 //! 0 clean end, 2 connect failed, 3 trust rejected / pairing required, 4 presenter init failed.
 //! `--unlock-stdin` reads one profile unlock frame from stdin before the dial, then EOF.
 //! `--ctl-stdin` reads commands from stdin for the session's whole life
@@ -402,8 +405,130 @@ mod session_main {
         )
     }
 
-    /// Gamepad-service writes for the controllers on `side` and display probes, then the
-    /// shared params fill.
+    /// The controllers of `side` as `settings` want them, for the session that attaches next.
+    /// Returns the controller type its Hello names: the chosen one, or the active
+    /// controller's under Automatic. The host builds each pad from its arrival, not only
+    /// from this default.
+    ///
+    /// Written on every launch: browse mode reuses one service, so a stream with forwarding
+    /// off must undo the side's previous choice before the attach.
+    fn pad_settings(
+        gamepad: &GamepadService,
+        side: SideId,
+        settings: &trust::Settings,
+    ) -> GamepadPref {
+        gamepad.set_forwarding(side, settings.gamepad_forwarding);
+        gamepad.set_system_buttons(side, settings.system_buttons_forward(gaming_mode()));
+        // The first call binds it, for --connect and for console launches.
+        #[cfg(unix)]
+        crate::ctl_socket::spawn(gamepad.clone());
+        gamepad.set_pad_audio_prefs(
+            side,
+            settings.pad_haptics,
+            pf_client_core::pad_audio::speaker_active(&settings.pad_speaker),
+        );
+        gamepad.set_pad_speaker_volumes(
+            side,
+            settings
+                .pads
+                .iter()
+                .filter_map(|(k, p)| p.speaker_volume.map(|v| (k.clone(), v)))
+                .collect(),
+        );
+        gamepad.set_rumble(side, settings.pad_rumble);
+        let chosen = GamepadPref::from_name(&settings.gamepad).unwrap_or(GamepadPref::Auto);
+        gamepad.set_kind_override(side, chosen);
+        match chosen {
+            GamepadPref::Auto => gamepad.auto_pref(),
+            explicit => explicit,
+        }
+    }
+
+    /// The host connected: its record's last-used stamp, which sorts the host list, and the
+    /// port it serves its library on, from its own Welcome. `0` is a host that named none.
+    fn note_connected(fingerprint: [u8; 32], mgmt_port: u16) {
+        let fp = trust::hex(&fingerprint);
+        trust::touch_last_used(&fp);
+        if mgmt_port != 0 {
+            trust::learn_mgmt_port_by_fp(&fp, mgmt_port);
+        }
+    }
+
+    /// `--controller`: this device's controllers play on the host, with no window and no
+    /// picture. It runs until the host ends it, the leave shortcut is held on a controller,
+    /// or stdin closes under `--ctl-stdin`. A device with a screen shows the same from its
+    /// app's host card.
+    fn controller(
+        mut dial: pf_client_core::pad_session::PadDial,
+        settings: &trust::Settings,
+        control: Option<std::sync::mpsc::Receiver<session_control::Received>>,
+        host: &str,
+    ) -> u8 {
+        use pf_client_core::pad_session;
+        // No SDL video here: the service polls the controllers on its own thread.
+        let gamepad = GamepadService::start();
+        let side = SideId::FIRST;
+        dial.gamepad = pad_settings(&gamepad, side, settings);
+        // A pad session is nothing but forwarding, and carries no sound for a controller.
+        gamepad.set_forwarding(side, true);
+        gamepad.set_pad_audio_prefs(side, false, false);
+        let game_mode = gaming_mode();
+        let shortcuts = &shortcuts_blob(settings);
+        gamepad.set_shortcuts(side, pad_session::leave_bindings(shortcuts, game_mode));
+        let fired = gamepad.shortcut_events();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let pending = || emit(SessionLine::AwaitingApproval);
+        let client = match pad_session::connect(dial, stop, pending) {
+            Ok(client) => client,
+            Err(failed) => {
+                emit(SessionLine::Error {
+                    msg: &failed.msg,
+                    trust_rejected: Some(failed.trust_rejected),
+                    refused: failed.refused,
+                });
+                return match failed.trust_rejected {
+                    true => exit::TRUST_REJECTED,
+                    false => exit::CONNECT_FAILED,
+                };
+            }
+        };
+        note_connected(client.host_fingerprint, client.mgmt_port());
+        gamepad.attach(side, client.clone());
+        emit(SessionLine::Ready);
+        eprintln!("{}", pf_l10n::client::controller_connected(host));
+        if let Some(leave) = pad_session::leave_line(shortcuts, game_mode) {
+            eprintln!("{leave}");
+        }
+
+        let asked_to_quit = || {
+            let quit = |r: session_control::Received| r.command == session_control::Command::Quit;
+            control.as_ref().is_some_and(|c| c.try_iter().any(quit))
+        };
+        let mut left = false;
+        while !left && !client.is_session_ended() {
+            let held = std::iter::from_fn(|| fired.try_recv().ok())
+                .any(|(_, _, action, _)| pad_session::leaves(&action));
+            left = held || asked_to_quit();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        gamepad.detach(side);
+        if left {
+            client.disconnect_quit();
+        } else if let Some(reason) = pf_client_core::session::end_message(&client) {
+            emit(SessionLine::Ended(&reason));
+        }
+        // The service lets go of the session on its next pass. Dropping the last handle then
+        // waits until the close has gone to the host.
+        let patience = std::time::Instant::now() + Duration::from_millis(500);
+        while Arc::strong_count(&client) > 1 && std::time::Instant::now() < patience {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        0
+    }
+
+    /// The settings of the controllers on `side` ([`pad_settings`]) and the display probes,
+    /// then the shared params fill.
     ///
     /// HDR, 4:4:4, and the pad service stay here: the library has no window
     /// and no device. Mode fallback and video caps live in
@@ -423,27 +548,7 @@ mod session_main {
         vulkan: Option<pf_client_core::video::VulkanDecodeDevice>,
     ) -> SessionParams {
         let settings = &spec.settings;
-        // Unconditional on every launch, for this side only. Browse mode reuses one service,
-        // so a stream with forwarding off must undo the side's previous choice before attach.
-        gamepad.set_forwarding(side, settings.gamepad_forwarding);
-        gamepad.set_system_buttons(side, settings.system_buttons_forward(gaming_mode()));
-        // First build binds it, for --connect and for console launches.
-        #[cfg(unix)]
-        crate::ctl_socket::spawn(gamepad.clone());
-        gamepad.set_pad_audio_prefs(
-            side,
-            settings.pad_haptics,
-            pf_client_core::pad_audio::speaker_active(&settings.pad_speaker),
-        );
-        gamepad.set_pad_speaker_volumes(
-            side,
-            settings
-                .pads
-                .iter()
-                .filter_map(|(k, p)| p.speaker_volume.map(|v| (k.clone(), v)))
-                .collect(),
-        );
-        gamepad.set_rumble(side, settings.pad_rumble);
+        let gamepad_pref = pad_settings(gamepad, side, settings);
         // Short-circuit: Full chroma off must not build an HEVC decoder.
         // The probe constructs one to ask about 4:4:4 profiles.
         let hevc_444_hardware = settings.enable_444
@@ -472,14 +577,6 @@ mod session_main {
                 "HDR request declined"
             );
         }
-        // The service hears the chosen kind; the Hello hears Auto resolved.
-        // The host builds each pad from its arrival, not only this default.
-        let chosen = GamepadPref::from_name(&settings.gamepad).unwrap_or(GamepadPref::Auto);
-        gamepad.set_kind_override(side, chosen);
-        let gamepad_pref = match chosen {
-            GamepadPref::Auto => gamepad.auto_pref(),
-            explicit => explicit,
-        };
         let shortcuts = shortcuts_blob(settings);
         let mut params = spec.session_params(
             Dial {
@@ -1005,6 +1102,7 @@ mod session_main {
         } else {
             eprintln!(
                 "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--fullscreen] [--all-screens] [--ctl-stdin]\n\
+                 \x20      punktfunk-session --controller --connect host[:port] [--fp HEX] [--as PROFILE] [--ctl-stdin]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--all-screens] [--json-status] [--until-no-controller]\n\
                  \x20      punktfunk-session --pair - --connect host[:port] [--name LABEL]\n\
                  \n\
@@ -1017,6 +1115,8 @@ mod session_main {
                  --all-screens asks for a host screen per monitor, as the Screens setting does.\n\
                  --ctl-stdin takes commands as JSON lines on stdin and ends the session when\n\
                  stdin closes; the developer docs list them.\n\
+                 --controller opens no window: this device's controllers play on the host and\n\
+                 nothing is streamed back. It ends when the leave shortcut is held.\n\
                  --connect never dials a host it has no pinned fingerprint for —\n\
                  enrol with --pair (no display needed), in the console, or from the desktop\n\
                  client."
@@ -1193,6 +1293,23 @@ mod session_main {
         let host_label = arg_value("--host-label")
             .or_else(|| known_host.map(|h| h.name.clone()))
             .unwrap_or_else(|| addr.clone());
+        if arg_flag("--controller") {
+            let profile = arg_value("--as")
+                .map(|wanted| as_profile(&addr, known_host, &identity, pin, wanted));
+            let dial = pf_client_core::pad_session::PadDial {
+                host: addr,
+                port,
+                pin,
+                identity,
+                profile,
+                // `controller` asks the controllers themselves.
+                gamepad: GamepadPref::Auto,
+                join,
+                unlock,
+                timeout: connect_timeout(),
+            };
+            return controller(dial, &settings, control, &host_label);
+        }
         let launch = arg_value("--launch");
         let as_name = arg_value(orchestrate::PROFILE_NAME_ARG);
 
@@ -1215,17 +1332,7 @@ mod session_main {
             allow_vrr: settings.allow_vrr,
             json_status: true,
             control,
-            on_connected: Some(Box::new(|fingerprint: [u8; 32], mgmt_port: u16| {
-                let fp = trust::hex(&fingerprint);
-                // The host list's "lastConnected" sort reads this stamp.
-                trust::touch_last_used(&fp);
-                // Save where this host serves its library, learned from the session's own
-                // Welcome rather than an mDNS advert — so it keeps working on a network where
-                // discovery never does. `0` = the host advertised none; leave what we have.
-                if mgmt_port != 0 {
-                    trust::learn_mgmt_port_by_fp(&fp, mgmt_port);
-                }
-            })),
+            on_connected: Some(Box::new(note_connected)),
             // The Skia console UI (stats OSD, capture HUD) — compiled out of the
             // power-user build (`--no-default-features` drops the `ui` feature).
             #[cfg(feature = "ui")]

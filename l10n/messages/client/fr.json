@@ -283,6 +283,7 @@
 	"hostcard_logs_sent_body": "Journaux envoyés à {host}. Téléchargez-les depuis la page « Journaux » de sa console web.",
 	"hostcard_logs_failed": "Impossible d’envoyer les journaux — {reason}",
 	"hostcard_speed_test": "Tester la vitesse du réseau…",
+	"controller_connected": "Cet appareil sert de manette à {host}.",
 	"hostcard_action_unavailable": "{action} (indisponible)",
 	"hostcard_action_unavailable_body": "{action} n’est pas disponible pour le moment",
 	"hostcard_action_asking": "Envoi de « {action} » à {host}…",

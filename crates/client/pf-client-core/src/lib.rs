@@ -163,6 +163,9 @@ mod sc2_capture;
 // Override catalog + connect-time resolver (`design/client-settings-profiles.md`). Bindings live on `trust`'s host records.
 #[cfg(portable)]
 pub mod presets;
+// A pad session's dial: this device as a controller for a host, with no picture.
+#[cfg(desktop)]
+pub mod pad_session;
 #[cfg(desktop)]
 pub mod session;
 // The `Settings` model and the preset resolver; `trust` re-exports them.

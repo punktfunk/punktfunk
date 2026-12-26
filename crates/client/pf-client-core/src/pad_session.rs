@@ -1,0 +1,143 @@
+//! A pad session's dial: this device becomes a controller for a host, with no picture.
+//!
+//! [`connect`] returns the session. Its caller hands it to
+//! [`GamepadService::attach`](crate::gamepad::GamepadService::attach), which sends the
+//! controllers and plays their rumble as it does for a stream, and drops it to leave.
+//! [`leave_bindings`] are the pad shortcuts that still mean something with no picture.
+
+use crate::overlay_actions::SlotId;
+use crate::session::{dial_message, Join};
+use crate::shortcuts::{self, Action, Binding, Client, Device};
+use punktfunk_core::client::{ConnectParams, NativeClient};
+use punktfunk_core::config::{GamepadPref, Mode};
+use punktfunk_core::quic::v2::msg::ProfileUnlock;
+use punktfunk_core::reject::RejectReason;
+use punktfunk_core::PunktfunkError;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Where a pad session dials, and as whom.
+pub struct PadDial {
+    pub host: String,
+    pub port: u16,
+    /// The host's pinned fingerprint. A pad session never dials a host without one.
+    pub pin: [u8; 32],
+    pub identity: (String, String),
+    /// The profile whose seat gets the controllers. `None` names none and the host picks.
+    pub profile: Option<String>,
+    /// The controller the host builds for a pad that names no kind of its own.
+    pub gamepad: GamepadPref,
+    /// Set for a host reached through an invite: the dial joins it and names no address.
+    pub join: Option<Join>,
+    pub unlock: Option<ProfileUnlock>,
+    pub timeout: Duration,
+}
+
+/// Why no pad session started, as a stream's failed dial reports it.
+#[derive(Debug)]
+pub struct Failed {
+    /// One sentence for the person.
+    pub msg: String,
+    /// The host's certificate did not match its pin.
+    pub trust_rejected: bool,
+    /// The host answered and turned the device away.
+    pub refused: Option<RejectReason>,
+}
+
+/// Dial `dial` and return the pad session. Blocking: call it off the UI thread. `cancel` ends
+/// a dial that has not landed, and `on_pending` runs once when the host asks its operator
+/// about this device.
+pub fn connect(
+    dial: PadDial,
+    cancel: Arc<AtomicBool>,
+    on_pending: impl Fn() + Send + Sync + 'static,
+) -> Result<Arc<NativeClient>, Failed> {
+    // A join brings the host's ML-DSA-87 pin itself.
+    let held = Some(dial.pin).filter(|_| dial.join.is_none());
+    let pq = held.map(|name| crate::trust::pq_trust(&name)).transpose();
+    // The host answers with this mode and builds nothing from it.
+    let mode = Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+    pq.and_then(|pq| {
+        let params = ConnectParams {
+            pad_only: true,
+            gamepad: dial.gamepad,
+            profile: dial.profile,
+            name: Some(crate::trust::device_name()),
+            pin: Some(dial.pin),
+            identity: Some(dial.identity),
+            pq: pq.flatten(),
+            cancel: Some(cancel),
+            unlock: dial.unlock,
+            on_pending: Some(Arc::new(on_pending)),
+            on_pq_pin: held.map(crate::trust::pq_keep),
+            ..ConnectParams::new(&dial.host, dial.port, mode, dial.timeout)
+        };
+        match &dial.join {
+            Some(join) => join.connect(params),
+            None => NativeClient::connect(params),
+        }
+    })
+    .inspect(|c| {
+        if let (Some(name), Some(pin)) = (held, c.pq_pin) {
+            crate::trust::keep_pq_pin(&name, pin);
+        }
+    })
+    .map(Arc::new)
+    .map_err(|e| Failed {
+        trust_rejected: matches!(e, PunktfunkError::Crypto),
+        refused: match &e {
+            PunktfunkError::Rejected(reason, _) => Some(*reason),
+            _ => None,
+        },
+        msg: dial_message(e),
+    })
+}
+
+/// The pad shortcuts of `blob` (the `shortcuts` setting) that act in a pad session: the one
+/// that leaves, and the ones a pad sends to its own wire. The rest stay the game's presses.
+pub fn leave_bindings(blob: &str, game_mode: bool) -> Vec<Binding> {
+    let all = shortcuts::resolve(blob, Client::Desktop, game_mode, "auto");
+    let acts = |b: &Binding| {
+        let acts = matches!(
+            &b.action,
+            Action::Slot(SlotId::EndStream | SlotId::Guide | SlotId::Qam)
+        );
+        acts && b.trigger.device() == Device::Pad
+    };
+    all.bindings.into_iter().filter(acts).collect()
+}
+
+/// How to leave a pad session from a controller, in one line: "Hold L1 + R1 + Start + Select
+/// to leave". `None` when `blob` binds nothing on a controller that leaves.
+pub fn leave_line(blob: &str, game_mode: bool) -> Option<String> {
+    shortcuts::resolve(blob, Client::Desktop, game_mode, "auto")
+        .leave_line(Device::Pad, Client::Desktop)
+}
+
+/// Whether `action` leaves the pad session.
+pub fn leaves(action: &Action) -> bool {
+    *action == Action::Slot(SlotId::EndStream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default shortcuts leave a pad session on the chord that ends a stream, and bind
+    /// nothing that needs a picture.
+    #[test]
+    fn only_leaving_and_the_pads_own_buttons_stay_bound() {
+        let bound = leave_bindings("", true);
+        assert!(bound.iter().any(|b| leaves(&b.action)), "{bound:?}");
+        for b in &bound {
+            assert_ne!(b.action, Action::Ring);
+            assert_ne!(b.action, Action::Slot(SlotId::Stats));
+        }
+    }
+}

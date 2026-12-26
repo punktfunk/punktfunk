@@ -283,6 +283,7 @@
 	"hostcard_logs_sent_body": "Registros enviados a {host}. Descárgalos desde la página Registros de su consola web.",
 	"hostcard_logs_failed": "No se pudieron enviar los registros — {reason}",
 	"hostcard_speed_test": "Probar la velocidad de red…",
+	"controller_connected": "Este dispositivo es un mando para {host}.",
 	"hostcard_action_unavailable": "{action} (no disponible)",
 	"hostcard_action_unavailable_body": "{action} no está disponible ahora mismo",
 	"hostcard_action_asking": "Enviando «{action}» a {host}…",
