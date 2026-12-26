@@ -870,6 +870,11 @@ fn vulkan_slice_count_native_nv12_h264() {
 }
 
 fn slice_count_native_nv12(codec: Codec) {
+    let offer = super::vulkan_planar_capture_modifiers(&crate::vk_util::box_node(), codec, false);
+    if !offer.contains(&0) {
+        let got = format!("the planar offer is {offer:#x?}");
+        cannot_run("a LINEAR NV12 encode source", codec, &got);
+    }
     let (w, h, stride) = (1920u32, 1080u32, 2048u32);
     let bufs = [0u32, 1].map(|n| {
         let texel = |i: u32| (((i % stride) / 8 + i / stride / 8 + n * 5) % 200 + 20) as u8;
@@ -1147,13 +1152,14 @@ fn vulkan_anchor_soak() {
 }
 
 /// A planar offer on Intel is a video tiling the encode device imports, never LINEAR or
-/// X-tiled, and 8-bit has one; elsewhere it is LINEAR alone. On Intel, run with
-/// `ANV_DEBUG=video-encode`.
+/// X-tiled, and 8-bit has one; elsewhere it is LINEAR alone. The offer on NVIDIA is empty while
+/// its driver imports no LINEAR source. On Intel, run with `ANV_DEBUG=video-encode`.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device"]
 fn the_planar_offer_is_a_video_tiling_on_intel() {
     let gpu = pf_gpu::session::box_gpu().expect("a GPU");
     let intel = gpu.info.vendor_id == pf_gpu::VENDOR_INTEL;
+    let nvidia = gpu.info.vendor_id == pf_gpu::VENDOR_NVIDIA;
     let encodes = super::probe_encode_caps(gpu.node(), Codec::H265).is_some_and(|c| c.supported);
     for ten_bit in [false, true] {
         let offer = super::vulkan_planar_capture_modifiers(gpu.node(), Codec::H265, ten_bit);
@@ -1163,6 +1169,10 @@ fn the_planar_offer_is_a_video_tiling_on_intel() {
             if intel || !encodes {
                 cannot_run("HEVC encode", Codec::H265, "the planar offer is LINEAR");
             }
+            continue;
+        }
+        if nvidia {
+            assert!(encodes && offer.is_empty(), "{offer:#x?}");
             continue;
         }
         let video = crate::vaapi_native::INTEL_PLANAR_TILED;

@@ -1419,6 +1419,64 @@ mod tests {
         assert!(enc.caps().supports_rfi && auto.anchors_a_loss(p.codec));
     }
 
+    /// A `vulkan` pin on an NVIDIA GPU offers HEVC and AV1, whose sessions open there and
+    /// encode, and refuses an H.264 session by the pin's name.
+    #[test]
+    #[cfg(feature = "vulkan-encode")]
+    #[ignore = "needs an NVIDIA GPU whose Vulkan Video encodes HEVC and AV1"]
+    fn a_vulkan_pin_on_an_nvidia_gpu_encodes_all_it_offers() {
+        use pf_frame::{CapturedFrame, FramePayload};
+        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        let pinned = Resolved::new(ResolveInputs {
+            pref: "vulkan".into(),
+            ..ResolveInputs::on(pf_gpu::session::box_gpu().as_ref())
+        });
+        let gpu = &pinned.inputs.gpu;
+        assert!(pinned.inputs.nvidia, "wants an NVIDIA GPU, got {gpu}");
+        let codecs = CODEC_H264 | CODEC_HEVC | CODEC_AV1;
+        assert_eq!(pinned.wire_caps() & codecs, CODEC_HEVC | CODEC_AV1);
+        let session = |codec| OpenParams {
+            width: 640,
+            height: 384,
+            fps: 60,
+            bitrate_bps: 5_000_000,
+            ..params(codec)
+        };
+        for codec in [Codec::H265, Codec::Av1] {
+            let p = session(codec);
+            let (mut enc, backend) = open(&pinned, &p, &Knobs::from_env()).expect("open");
+            assert_eq!(backend, "vulkan");
+            let mut keyframes = Vec::new();
+            for i in 0..8 {
+                let picture = crate::smoke_pattern::scroll_pattern(640, 384, i as usize);
+                let frame = CapturedFrame {
+                    provenance: Default::default(),
+                    width: p.width,
+                    height: p.height,
+                    pts_ns: u64::from(i) * 16_666_667,
+                    format: p.format,
+                    payload: FramePayload::Cpu(picture),
+                    cursor: None,
+                };
+                enc.submit_indexed(&frame, i).expect("submit");
+                if i == 7 {
+                    enc.flush().expect("flush");
+                }
+                while let Some(au) = enc.poll().expect("poll") {
+                    assert!(!au.data.is_empty());
+                    keyframes.push(au.keyframe);
+                }
+            }
+            assert_eq!(keyframes, [0, 1, 2, 3, 4, 5, 6, 7].map(|i| i == 0));
+        }
+        let refused = open(&pinned, &session(Codec::H264), &Knobs::from_env());
+        let why = refused.err().expect("no H.264 on this GPU").to_string();
+        assert!(
+            why.starts_with("the vulkan encoder emits no H.264 on NVIDIA"),
+            "{why}"
+        );
+    }
+
     // The resolution table: hand-filled cells, no GPU, no config.
 
     const ALL: CodecSupport = CodecSupport {
