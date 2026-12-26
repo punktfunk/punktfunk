@@ -193,5 +193,8 @@
 	"android_link_by_id_only": "Dieser Link verweist über Namen oder Adresse auf {host}, was eine andere App fälschen könnte. Öffne den Host über die Liste.",
 	"android_overlay_app_capped": "⚠ App vom System auf {rate} Hz begrenzt",
 	"android_overlay_panel_rate": "⚠ Panel {rate} Hz statt {stream_rate} · Bildratenlimit des Spiels prüfen",
-	"android_redial_gave_up": "Verbindung zu {host} verloren – der Host schläft vielleicht. Weck ihn auf, um neu zu verbinden."
+	"android_redial_gave_up": "Verbindung zu {host} verloren – der Host schläft vielleicht. Weck ihn auf, um neu zu verbinden.",
+	"android_controller_back_again": "Geh noch einmal zurück, um die Verbindung zu trennen.",
+	"android_controller_keep_open": "Deine Controller erreichen den Host nur, solange dieser Bildschirm geöffnet ist.",
+	"android_controller_no_motion": "Mit diesem Controller-Typ funktioniert die Bewegungssteuerung nicht. Stelle „Controller-Typ“ auf DualSense."
 }

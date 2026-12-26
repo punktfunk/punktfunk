@@ -368,13 +368,9 @@ class MainActivity : FragmentActivity() {
         if (live != null && link != null) {
             // Pointing at the host already being streamed is the one exception, and its right
             // answer is to do nothing: the intent has already brought the app forward, which is
-            // what "focus it" means here.
-            if (!targetsHost(link, live)) {
-                Toast.makeText(
-                    this,
-                    getString(R.string.link_session_running),
-                    Toast.LENGTH_LONG,
-                ).show()
+            // what "focus it" means here. A pad session streams no host.
+            if (live.padOnly || !targetsHost(link, live)) {
+                Toast.makeText(this, sessionRunningLine(this, live.hostId, live.padOnly), Toast.LENGTH_LONG).show()
             }
             finish()
             return

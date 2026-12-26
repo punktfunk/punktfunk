@@ -91,13 +91,13 @@ object SessionFactory {
  * it. One launch, one session.
  */
 object SessionGate {
-    /** The host a live stream is on. */
-    data class Live(val hostId: String?)
+    /** The host a live stream is on, or with [padOnly] the one this device is a controller for. */
+    data class Live(val hostId: String?, val padOnly: Boolean = false)
 
     val owner = SessionOwner(::close)
 
-    /** Null when not streaming. Read off the main thread by [take]. */
-    val live: Live? get() = owner.session?.let { Live(it.hostId) }
+    /** Null with no session. Read off the main thread by [take]. */
+    val live: Live? get() = owner.session?.let { Live(it.hostId, it.padOnly) }
 
     private val dialing = AtomicBoolean(false)
 
@@ -124,12 +124,12 @@ object SessionGate {
 
 /**
  * The open session, held outside any composition. It ends on [end] alone: the player ends it, the
- * host closes it, or the process dies with it. A stream screen [attach]es while it shows the
+ * host closes it, or the process dies with it. A session's screen [attach]es while it shows the
  * session and [detach]es when its composition goes; the last screen off an ended session closes
  * the handle, after its planes stopped. With no screen on it, [end] closes at once. Main thread.
  */
 class SessionOwner(private val close: (Long) -> Unit) {
-    /** Null when not streaming. Compose state: the shells follow it. */
+    /** Null with no session, a stream's or a pad session's. Compose state: the shells follow it. */
     var session by mutableStateOf<ActiveSession?>(null)
         private set
 

@@ -188,5 +188,8 @@
 	"android_link_by_id_only": "Questo link identifica {host} tramite nome o indirizzo, che un’altra app potrebbe falsificare. Apri l’host dall’elenco.",
 	"android_overlay_app_capped": "⚠ app limitata a {rate} Hz dal sistema",
 	"android_overlay_panel_rate": "⚠ pannello a {rate} Hz, non {stream_rate} · controlla il limite di frequenza fotogrammi del gioco",
-	"android_redial_gave_up": "Connessione a {host} persa — l’host potrebbe essere in sospensione. Riattivalo per riconnetterti."
+	"android_redial_gave_up": "Connessione a {host} persa — l’host potrebbe essere in sospensione. Riattivalo per riconnetterti.",
+	"android_controller_back_again": "Torna indietro un’altra volta per disconnetterti.",
+	"android_controller_keep_open": "I tuoi controller raggiungono l’host solo finché questa schermata è aperta.",
+	"android_controller_no_motion": "I controlli di movimento non funzionano con questo tipo di controller. Imposta “Tipo di controller” su DualSense."
 }

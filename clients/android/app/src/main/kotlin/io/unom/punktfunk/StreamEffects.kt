@@ -2,6 +2,9 @@ package io.unom.punktfunk
 
 import android.app.Activity
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.widget.Toast
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -231,33 +234,7 @@ internal fun SessionWatchEffect(
         )?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
         while (true) {
             delay(1000)
-            NativeBridge.nativeAccessState(handle)?.let { st ->
-                val grants = st.getOrNull(0) ?: SessionAccess.ALL
-                val seq = st.getOrNull(2) ?: 0
-                if (grants != ui.accessGrants) {
-                    ui.accessGrants = grants
-                    peripherals.applyAccess(grants)
-                }
-                ui.accessRemaining = st.getOrNull(1) ?: 0
-                if (seq != lastAccessSeq) {
-                    lastAccessSeq = seq
-                    // A fresh AccessUpdate close to the deadline is the host's T−5 m / T−1 m
-                    // courtesy warning — surface it. Grant edits (and a warning's grant echo)
-                    // otherwise just move the chip; a toast per edit would be noise.
-                    if (ui.accessRemaining in 1..330) {
-                        val mins = (ui.accessRemaining + 30) / 60
-                        Toast.makeText(
-                            context,
-                            if (mins <= 1) {
-                                context.getString(R.string.grant_ends_soon)
-                            } else {
-                                context.getString(R.string.grant_ends_in, context.accessRemaining(ui.accessRemaining))
-                            },
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                }
-            }
+            lastAccessSeq = followAccess(context, handle, ui, peripherals, lastAccessSeq)
             // The operator's per-session mute rides the control stream, so the badge learns it
             // on this tick. The local bit is in the same mask — the toggle writes it at once.
             ui.audioMute = NativeBridge.nativeAudioMute(handle)
@@ -297,6 +274,56 @@ internal fun SessionWatchEffect(
                 return@LaunchedEffect
             }
         }
+    }
+}
+
+/**
+ * One look at the session's access: its grants into every gate that consults one, its time left
+ * into [ui]. Answers the count of the host's access updates; [seen] is the count of the last look.
+ */
+internal fun followAccess(context: Context, handle: Long, ui: StreamUi, peripherals: StreamPeripherals, seen: Int): Int {
+    val st = NativeBridge.nativeAccessState(handle) ?: return seen
+    val grants = st.getOrNull(0) ?: SessionAccess.ALL
+    if (grants != ui.accessGrants) {
+        ui.accessGrants = grants
+        peripherals.applyAccess(grants)
+    }
+    ui.accessRemaining = st.getOrNull(1) ?: 0
+    val seq = st.getOrNull(2) ?: 0
+    // A fresh AccessUpdate close to the deadline is the host's T−5 m / T−1 m courtesy warning —
+    // surface it. Grant edits (and a warning's grant echo) otherwise just move the chip; a toast
+    // per edit would be noise.
+    if (seq != seen && ui.accessRemaining in 1..330) {
+        val mins = (ui.accessRemaining + 30) / 60
+        Toast.makeText(
+            context,
+            if (mins <= 1) {
+                context.getString(R.string.grant_ends_soon)
+            } else {
+                context.getString(R.string.grant_ends_in, context.accessRemaining(ui.accessRemaining))
+            },
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+    return seq
+}
+
+/**
+ * A roam: the default network or its addresses changed. The socket already follows it; the nudge
+ * tells the host now instead of at the next datagram.
+ */
+@Composable
+internal fun PathChangeEffect(handle: Long) {
+    val context = LocalContext.current
+    DisposableEffect(handle) {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val watch = object : ConnectivityManager.NetworkCallback() {
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
+                NativeBridge.nativePathChanged(handle)
+            }
+        }
+        runCatching { cm?.registerDefaultNetworkCallback(watch) }
+        onDispose { runCatching { cm?.unregisterNetworkCallback(watch) } }
     }
 }
 

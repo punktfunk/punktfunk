@@ -1,11 +1,13 @@
 package io.unom.punktfunk
 
+import android.content.Context
 import android.view.KeyEvent
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Say
 import io.unom.punktfunk.kit.Shortcuts
 import io.unom.punktfunk.kit.SlotId
 import io.unom.punktfunk.kit.say
+import io.unom.punktfunk.kit.security.KnownHostStore
 
 /** `EXT_DELIVERY_PAD_ONLY`: a pad session. The host takes this device's controllers and streams nothing. */
 const val DELIVERY_PAD_ONLY = 4
@@ -16,7 +18,7 @@ val DialSpec.padOnly: Boolean get() = deliveryFlags and DELIVERY_PAD_ONLY != 0
 /**
  * This dial as a pad session: the device is a controller for the host, with no picture and no
  * sound. Any shell starts one with [HostServices.dial] on this spec and [SessionOwner.open] on
- * the session it returns ([io.unom.punktfunk.models.ActiveSession.padOnly]).
+ * the session it returns. [App] then shows [PadSessionScreen] until the session ends.
  *
  * It starts no game. [Settings.gamepadForwarding] is on whatever the player set: turned off, it
  * keeps out of a stream the controllers that reach the host another way, and a pad session
@@ -68,3 +70,13 @@ internal fun padSessionStatus(allowed: Boolean, connected: Boolean, arming: Bool
 
 /** The shortcut that leaves, of [padSessionShortcuts]. */
 internal fun List<Shortcuts.Binding>.leaving(): Shortcuts.Trigger? = firstOrNull { it.action == LEAVE }?.trigger
+
+/** Why nothing else can start now: a stream runs, or in a pad session ([padOnly]) this device is [hostId]'s controller. */
+internal fun sessionRunningLine(context: Context, hostId: String?, padOnly: Boolean): String {
+    val host = hostId?.takeIf { padOnly }?.let { KnownHostStore(context).byId(it) }
+    return if (host != null) {
+        context.getString(R.string.controller_connected, host.name)
+    } else {
+        context.getString(R.string.link_session_running)
+    }
+}
