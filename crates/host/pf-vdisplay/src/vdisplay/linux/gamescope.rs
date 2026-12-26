@@ -113,8 +113,9 @@ pub struct GamescopeDisplay {
     start_report: Option<crate::StartReport>,
 }
 
-/// Mode, HDR and GPU the managed session runs with. HDR and the GPU are in the reuse key:
-/// gamescope can change neither live. The mode is one it can be moved to ([`session_node_at`]).
+/// Mode, HDR and GPU the managed session runs with. gamescope can change neither HDR nor the
+/// GPU live, so an HDR ask on a session lit in SDR launches it again, as another GPU does. The
+/// mode is one it can be moved to ([`session_node_at`]).
 struct SessionState {
     width: u32,
     height: u32,
@@ -128,17 +129,24 @@ struct SessionState {
 }
 
 impl SessionState {
+    /// Whether the session runs at `mode` and serves a stream that asks for `hdr`.
     fn matches(&self, mode: Mode, hdr: bool) -> bool {
         self.width == mode.width
             && self.height == mode.height
             && self.refresh_hz == mode.refresh_hz
-            && self.hdr == hdr
+            && self.serves(hdr)
+    }
+
+    /// A session lit in HDR serves an SDR stream too: gamescope's capture takes the range each
+    /// stream asks for, and maps HDR content down for an SDR one.
+    fn serves(&self, hdr: bool) -> bool {
+        self.hdr || !hdr
     }
 
     /// Whether a connect asking for `hdr`, pinned to `gpu`, keeps this session: `Some`, with
     /// whether it runs at `mode` already. `None` has to launch it again.
     fn keeps(&self, mode: Mode, hdr: bool, gpu: Option<&std::path::Path>) -> Option<bool> {
-        (self.hdr == hdr && self.gpu.as_deref() == gpu).then(|| self.matches(mode, hdr))
+        (self.serves(hdr) && self.gpu.as_deref() == gpu).then(|| self.matches(mode, hdr))
     }
 
     fn set_mode(&mut self, mode: Mode) {
@@ -657,8 +665,8 @@ fn say(report: Option<&crate::StartReport>, stage: StartStage) {
     }
 }
 
-/// Host-managed session at the client's mode, state in [`Takeover::managed`]. A live session with
-/// this HDR and GPU is reused, moved to the mode first when it runs at another
+/// Host-managed session at the client's mode, state in [`Takeover::managed`]. A live session on
+/// this GPU that serves the HDR ask is reused, moved to the mode first when it runs at another
 /// ([`session_node_at`]); anything else relaunches. A launch is told `mm`, the client's screen
 /// size; another size alone never relaunches.
 fn create_managed_session(
@@ -744,8 +752,8 @@ fn create_managed_session(
     let kept = {
         let mut t = takeover();
         let kept = (t.managed.as_ref()).and_then(|s| s.keeps(mode, hdr, pin));
-        // HDR or GPU change: drop the tracked session so a concurrent restore does not read it as
-        // live.
+        // An HDR ask on an SDR session, or another GPU: drop the tracked session so a concurrent
+        // restore does not read it as live.
         // During launch a session that stole nothing is invisible to `takeover_live`; holding the
         // guard instead pins shutdown restore. Failure arms a restore; success re-records.
         if kept.is_none() {
@@ -838,7 +846,8 @@ fn session_node_at(unit: &str, mode: Mode, mm: Option<(u16, u16)>, at_mode: bool
     find_gamescope_node(scope)
 }
 
-/// Whether the tracked managed session runs at `mode` and `hdr`, so a `join` session can share it.
+/// Whether the tracked managed session runs at `mode` and serves an `hdr` ask, so a `join`
+/// session can share it.
 fn managed_session_matches(mode: Mode, hdr: bool) -> bool {
     takeover()
         .managed
@@ -933,8 +942,8 @@ fn home_free_mib() -> Option<u64> {
 }
 
 /// SteamOS: PATH-shim + drop-in, restart `gamescope-session.target`. Restart kills any prior
-/// gamescope, so discovery sees one node. A live session with this HDR and GPU is reused, moved
-/// to the mode first when it runs at another ([`session_node_at`]).
+/// gamescope, so discovery sees one node. A live session on this GPU that serves the HDR ask is
+/// reused, moved to the mode first when it runs at another ([`session_node_at`]).
 fn create_managed_session_steamos(
     mode: Mode,
     hdr: bool,
@@ -948,12 +957,13 @@ fn create_managed_session_steamos(
     // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
     let gpu = pf_gpu::session::session_gpu(true);
     let pin = gpu.as_ref().map(|g| g.node());
-    let kept = (takeover().managed.as_ref()).and_then(|s| s.keeps(mode, hdr, pin));
-    if let Some(at_mode) = kept {
+    let kept = (takeover().managed.as_ref()).and_then(|s| Some((s.keeps(mode, hdr, pin)?, s.hdr)));
+    if let Some((at_mode, lit)) = kept {
         // Not under the lock: a move waits on the compositor.
         if let Some(node_id) = session_node_at(STEAMOS_SESSION_UNIT, mode, mm, at_mode) {
             if !at_mode {
-                name_steamos_mode(gpu.as_ref(), mode, hdr, mm);
+                // The range the session is lit in, which an SDR ask does not name.
+                name_steamos_mode(gpu.as_ref(), mode, lit, mm);
             }
             point_injector_at_eis(Scope::Unit(STEAMOS_SESSION_UNIT));
             tracing::info!(
@@ -2066,7 +2076,9 @@ mod tests {
         }
     }
 
-    /// Another GPU pick relaunches Game Mode. A joiner shares the session on whatever GPU it runs.
+    /// Another GPU pick relaunches Game Mode, and so does an HDR ask on a session lit in SDR. A
+    /// session lit in HDR is kept for an SDR ask. A joiner shares the session on whatever GPU it
+    /// runs.
     #[test]
     fn a_managed_session_is_kept_only_on_its_gpu() {
         let amd = std::path::Path::new("/dev/dri/renderD128");
@@ -2098,6 +2110,9 @@ mod tests {
             "only the mode"
         );
         assert!(state.matches(mode, false));
+        let lit = SessionState { hdr: true, ..state };
+        assert_eq!(lit.keeps(mode, false, Some(amd)), Some(true));
+        assert_eq!(lit.keeps(mode, true, Some(amd)), Some(true));
     }
 
     /// A managed session is taken over in the range it runs in, at its own mode only, and only by
