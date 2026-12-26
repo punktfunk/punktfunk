@@ -66,6 +66,10 @@ struct SessionNotices {
     var launch = Flash<String>()
     /// A shortcut armed a danger action; a second press within the flash fires it.
     var shortcutArm = Flash<ShortcutArm>()
+    /// How far the running file send is, as its line. Up for as long as a send runs.
+    var sending: String?
+    /// How a file send ended, or why none started.
+    var fileSend = Flash<String>()
     /// The last launch line shown, so one verdict is raised once.
     var launchShown: String?
 
@@ -92,5 +96,6 @@ struct SessionNotices {
         accessWarning.clear()
         launch.clear()
         shortcutArm.clear()
+        fileSend.clear()
     }
 }

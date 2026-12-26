@@ -253,6 +253,9 @@ struct RingActions {
     /// Clipboard sharing: whether this host and grant allow it, and the switch.
     var clipboardAvailable: () -> Bool = { false }
     var toggleClipboard: () -> Void = {}
+    /// A file send runs, and the way to stop it. The sheet offers it only meanwhile.
+    var sending: () -> Bool = { false }
+    var stopSending: () -> Void = {}
     /// A shortcut held past its hold: a key combination's keys, or a system button on the
     /// pad that fired it, down on the host until the shortcut lifts.
     var holdKeys: ([String], Bool) -> Void = { _, _ in }
@@ -957,6 +960,12 @@ extension RingOverlay {
             state.close()
             a.disconnectLinger()
         })
+        if a.sending() {
+            rows.append(SheetRowSpec(label: String(localized: L10n.filesStop)) { [state] in
+                state.close()
+                a.stopSending()
+            })
+        }
         rows.append(SheetRowSpec(header: String(localized: L10n.ringGroupResolution),
                                  label: String(localized: L10n.ringSheetResolution),
                                  value: resLabel, adjust: adjustRes) { adjustRes(1) })

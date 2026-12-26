@@ -189,6 +189,11 @@ struct StreamBadgeStack: View {
                 AccessWarningBadge(text: notice, icon: "exclamationmark.triangle")
                     .transition(Self.pop)
             }
+            // A file send: how far it is while it runs, then how it ended.
+            if let line = model.notices.sending ?? model.notices.fileSend.value {
+                AccessWarningBadge(text: line, icon: "arrow.up.doc", tint: .white)
+                    .transition(Self.pop)
+            }
             // A shortcut armed a danger action: the dial's question, until the second press.
             if captureEnabled, let arm = model.notices.shortcutArm.value {
                 AccessWarningBadge(text: arm.text, icon: "exclamationmark.triangle")
@@ -215,6 +220,8 @@ struct StreamBadgeStack: View {
         .animation(.easeOut(duration: 0.2), value: model.notices.accessWarning.value)
         .animation(.easeOut(duration: 0.2), value: model.notices.launch.value)
         .animation(.easeOut(duration: 0.2), value: model.notices.shortcutArm.isShown)
+        .animation(.easeOut(duration: 0.2), value: model.notices.sending != nil)
+        .animation(.easeOut(duration: 0.2), value: model.notices.fileSend.isShown)
         .animation(.easeOut(duration: 0.2), value: model.notices.accessLimited)
         .animation(.easeOut(duration: 0.2), value: statsVerbosity)
         .animation(.easeOut(duration: 0.2), value: model.notices.motionUnreachable.value)
@@ -386,12 +393,14 @@ struct AccessChipBadge: View {
 struct AccessWarningBadge: View {
     let text: String
     var icon = "clock.badge.exclamationmark"
+    /// Yellow warns. A line that only informs passes white.
+    var tint: Color = .yellow
 
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.yellow)
+                .foregroundStyle(tint)
             Text(text)
                 .font(.geist(12, .medium, relativeTo: .caption))
                 .foregroundStyle(.white.opacity(0.9))

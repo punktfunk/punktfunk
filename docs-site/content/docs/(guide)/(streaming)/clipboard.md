@@ -61,8 +61,9 @@ A Windows or Mac host always has one.
 
 ## Send files to the host
 
-On Windows and Linux, drop files or folders onto the stream window. They land in the Downloads
-folder of the person whose desktop you are streaming, and a line over the stream says where.
+On Windows, Linux, a Mac and an iPad, drop files or folders onto the stream. They land in the
+Downloads folder of the person whose desktop you are streaming, and a line over the stream says
+where. On an iPad a picture or video dragged out of another app is sent too.
 
 1. **On the host:** **Shared clipboard** must be **Text and files**.
 2. **For your device:** its [access level](/docs/access-levels) must include **Clipboard**.
@@ -76,7 +77,8 @@ Your client's **Share clipboard** switch plays no part, because you drop each fi
   free, and only some of that on a slow upload, so your input stays quick. A large file over a
   slow upload takes a while.
 - **To stop a send,** open the [quick-action dial](/docs/shortcuts#the-quick-action-dial), then
-  its centre, and choose **Stop sending files**. Files that have arrived stay.
+  its centre, and choose **Stop sending files**. On a Mac, **Stream → Stop Sending Files** does
+  the same. Files that have arrived stay.
 - **A stream that ends stops the send.** Files that have arrived stay, and a file that was cut
   off leaves nothing behind.
 

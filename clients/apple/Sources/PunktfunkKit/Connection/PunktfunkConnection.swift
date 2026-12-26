@@ -509,6 +509,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Same role for the shared-clipboard drain thread (`nextClipboard` — its own plane in the
     /// core). The clip *sends* take `abiLock` instead: this one is held across a 200 ms poll.
     private let clipboardLock = NSLock()
+    /// Same role for the file-send drain thread (`nextFileEvent`). The send calls take
+    /// `abiLock` instead: this one is held across a poll.
+    private let fileLock = NSLock()
     /// Serializes the (single) cursor pull thread against close() — both cursor planes are
     /// drained by ONE thread, so one lock covers them.
     private let cursorLock = NSLock()
@@ -2784,6 +2787,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         hdrLock.lock()
         statsLock.lock()
         clipboardLock.lock()
+        fileLock.lock()
         cursorLock.lock()
         checkLock.lock()
         screenLocks.forEach { $0.lock() }
@@ -2804,6 +2808,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         screenLocks.reversed().forEach { $0.unlock() }
         checkLock.unlock()
         cursorLock.unlock()
+        fileLock.unlock()
         clipboardLock.unlock()
         statsLock.unlock()
         hdrLock.unlock()
@@ -3194,6 +3199,116 @@ public final class PunktfunkConnection: @unchecked Sendable {
             return .cancelled(id: ev.transfer_id)
         case PUNKTFUNK_CLIP_ERROR:
             return .error(id: ev.transfer_id, status: ev.status)
+        default:
+            return nil
+        }
+    }
+
+    // MARK: Sending files
+
+    /// Why the host takes no file, or took none: the `PUNKTFUNK_FILE_*` statuses.
+    public enum FileRefusal: Sendable, Equatable {
+        case notPermitted, hostOff, hostOld, nobodySignedIn, noRoom, badName, tooMany, hostFailed
+
+        /// A status this build has no case for reads as the host's failure.
+        init(status: UInt8) {
+            switch Int32(status) {
+            case PUNKTFUNK_FILE_NOT_PERMITTED: self = .notPermitted
+            case PUNKTFUNK_FILE_OFF: self = .hostOff
+            case PUNKTFUNK_FILE_HOST_OLD: self = .hostOld
+            case PUNKTFUNK_FILE_NOBODY: self = .nobodySignedIn
+            case PUNKTFUNK_FILE_NO_ROOM: self = .noRoom
+            case PUNKTFUNK_FILE_BAD_NAME: self = .badName
+            case PUNKTFUNK_FILE_TOO_MANY: self = .tooMany
+            default: self = .hostFailed
+            }
+        }
+    }
+
+    /// How a send ended.
+    public enum FileSendEnd: Sendable, Equatable {
+        /// Every file is on the host: `items` sent items, the first as `first`, in `folder`.
+        case done(items: UInt32, first: String, folder: String)
+        case cancelled
+        case refused(FileRefusal)
+        /// A file or folder couldn't be read on this device.
+        case unreadable
+        /// The connection or the host stopped answering.
+        case lost
+    }
+
+    /// An event of this session's sends, from `nextFileEvent`.
+    public enum FileEvent: Sendable, Equatable {
+        case progress(send: UInt32, sent: UInt64, total: UInt64)
+        /// The send is over. No further event names it.
+        case ended(send: UInt32, end: FileSendEnd)
+    }
+
+    /// Why this session can't send files now, or nil when it can. Read live: ask before each
+    /// send, and to grey out a control.
+    public var fileRefusal: FileRefusal? {
+        withLiveHandle(or: .hostFailed) { h in
+            let gate = punktfunk_connection_file_gate(h)
+            return Int32(gate) == PUNKTFUNK_FILE_OK ? nil : FileRefusal(status: gate)
+        }
+    }
+
+    /// Send the files and folders at `paths`; a folder goes with what is in it. The core reads
+    /// them, so each must stay readable until the send's `.ended` event. Returns the send's
+    /// id, or nil when the session can't send (`fileRefusal`) or is closing.
+    public func sendFiles(_ paths: [String]) -> UInt32? {
+        guard !paths.isEmpty else { return nil }
+        return withLiveHandle(or: nil) { h in
+            // The C array borrows NUL-terminated strings for the duration of the call only.
+            let cStrings = paths.map { strdup($0) }
+            defer { cStrings.forEach { free($0) } }
+            let arr = cStrings.map { UnsafePointer<CChar>($0) }
+            var send: UInt32 = 0
+            let rc = arr.withUnsafeBufferPointer {
+                punktfunk_connection_send_files(h, $0.baseAddress, UInt(arr.count), &send)
+            }
+            return rc == statusOK ? send : nil
+        }
+    }
+
+    /// Stop the send `send`. Its `.ended` event follows; files that landed stay on the host.
+    public func cancelSend(_ send: UInt32) {
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_cancel_send(h, send)
+        }
+    }
+
+    /// Pull the next event of this session's sends; nil on timeout, throws `.closed` once the
+    /// session ended. Drain from one thread (`FileSends`).
+    public func nextFileEvent(timeoutMs: UInt32) throws -> FileEvent? {
+        var ev = PunktfunkFileEvent()
+        return try poll(fileLock) { h in
+            punktfunk_connection_next_file_event(h, &ev, timeoutMs)
+        } decode: {
+            return Self.decodeFileEvent(ev)
+        }
+    }
+
+    /// Copy a raw C file event, whose strings borrow a per-connection slot, into an owned Swift
+    /// value. A kind this build does not know decodes to nil and the drain skips it.
+    private static func decodeFileEvent(_ ev: PunktfunkFileEvent) -> FileEvent? {
+        switch Int32(ev.kind) {
+        case PUNKTFUNK_FILE_PROGRESS:
+            return .progress(send: ev.send, sent: ev.sent, total: ev.total)
+        case PUNKTFUNK_FILE_ENDED:
+            let end: FileSendEnd
+            switch Int32(ev.end) {
+            case PUNKTFUNK_FILE_END_DONE:
+                end = .done(
+                    items: ev.items,
+                    first: ev.name.map { String(cString: $0) } ?? "",
+                    folder: ev.folder.map { String(cString: $0) } ?? "")
+            case PUNKTFUNK_FILE_END_CANCELLED: end = .cancelled
+            case PUNKTFUNK_FILE_END_REFUSED: end = .refused(FileRefusal(status: ev.status))
+            case PUNKTFUNK_FILE_END_UNREADABLE: end = .unreadable
+            default: end = .lost
+            }
+            return .ended(send: ev.send, end: end)
         default:
             return nil
         }
