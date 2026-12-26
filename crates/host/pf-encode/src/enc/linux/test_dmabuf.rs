@@ -65,10 +65,17 @@ impl LinearDmabuf {
                 }
                 let buf = device.create_buffer(&info, None).expect("buffer");
                 let req = device.get_buffer_memory_requirements(buf);
-                let flags = if export {
-                    vk::MemoryPropertyFlags::DEVICE_LOCAL
-                } else {
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
+                let flags = match (export, vendor) {
+                    // The kernel maps no AMD buffer for a test to read back but a visible one.
+                    (true, pf_gpu::VENDOR_AMD) => {
+                        vk::MemoryPropertyFlags::DEVICE_LOCAL
+                            | vk::MemoryPropertyFlags::HOST_VISIBLE
+                    }
+                    (true, _) => vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                    (false, _) => {
+                        vk::MemoryPropertyFlags::HOST_VISIBLE
+                            | vk::MemoryPropertyFlags::HOST_COHERENT
+                    }
                 };
                 let mut exp = vk::ExportMemoryAllocateInfo::default()
                     .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
