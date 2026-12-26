@@ -211,9 +211,13 @@ To show every device one of your real monitors instead of a virtual screen, see
 - **Auto**: a game launched from the library runs in whatever session the box is in: Steam Game
   Mode, a gamescope session, or your desktop.
 
-On a box in Steam Game Mode, a dedicated Steam launch borrows Game Mode's Steam and hands it back
-when the session ends, or when the game you left running is over. Games launched from Moonlight
-follow the same choice.
+While the host still runs the Game Mode it started for an earlier stream, a Steam game starts
+inside it instead: Steam stays open, and Game Mode takes the device's resolution. This needs no
+other stream to be running.
+
+On a box in its own Steam Game Mode, a dedicated Steam launch borrows Game Mode's Steam and hands
+it back when the session ends, or when the game you left running is over. Games launched from
+Moonlight follow the same rules.
 
 Beside a desktop, a dedicated Steam launch closes the desktop's Steam and any game it runs. If that
 Steam starts with your desktop, and the host can stream that desktop, the host starts it again when
