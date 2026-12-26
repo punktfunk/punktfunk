@@ -8,7 +8,7 @@
     "crates/client/pf-client-core": 18,
     "crates/client/pf-client-video": 26,
     "crates/client/pf-console-ui": 1,
-    "crates/client/punktfunk-ffi": 129,
+    "crates/client/punktfunk-ffi": 133,
     "crates/client/subsecond-stub": 1,
     "crates/codec/pf-libva": 8,
     "crates/codec/pf-v4l2": 4,

@@ -649,7 +649,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 108
+#define PUNKTFUNK_ABI_VERSION 109
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -2651,8 +2651,9 @@ typedef struct {
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Facts only the embedder knows, for [`punktfunk_connection_hud_text`]. Zero-init, set
-// `struct_size = sizeof(PunktfunkHudFacts)`, then the fields you mean. Append only; bump ABI.
+// Facts only the embedder knows, for [`punktfunk_connection_hud_text`] and
+// [`punktfunk_connection_hud_panel`]. Zero-init, set `struct_size = sizeof(PunktfunkHudFacts)`,
+// then the fields you mean. Append only; bump ABI.
 typedef struct {
     // `sizeof(PunktfunkHudFacts)` as this caller was compiled.
     uint32_t struct_size;
@@ -2670,6 +2671,10 @@ typedef struct {
     const char *preset;
     // Embedder-only Advanced Detailed lines, `<role>\t<text>\n` each, or null.
     const char *extras;
+    // The decoded picture's size, `0` = not known. A picture smaller than the mode is named
+    // beside the size the host renders.
+    uint32_t picture_width;
+    uint32_t picture_height;
 } PunktfunkHudFacts;
 #endif
 
@@ -5263,8 +5268,20 @@ PunktfunkStatus punktfunk_connection_hud_os_floor(const PunktfunkConnection *c, 
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Close the stats overlay's window, about once a second. [`punktfunk_connection_hud_text`]
-// formats what this kept as often as the tier changes.
+// Stats overlay: the charge of the device this client runs on, for every window closed from now
+// on. `on_power` = external power feeds it, also when it is full. A negative `percent` = it has
+// no battery. The core decides when the figure shows.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_hud_battery(const PunktfunkConnection *c,
+                                                 int32_t percent,
+                                                 bool on_power);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Close the stats overlay's window, about once a second. [`punktfunk_connection_hud_text`] and
+// [`punktfunk_connection_hud_panel`] read what this kept, as often as the tier changes.
 //
 // # Safety
 // `c` is a valid connection handle.
@@ -5287,6 +5304,23 @@ PunktfunkStatus punktfunk_connection_hud_text(const PunktfunkConnection *c,
                                               char *out,
                                               uintptr_t cap,
                                               uintptr_t *needed);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The last drained window as the structured overlay, with the minute before it in its charts:
+// one record per line, a tag and its tab-separated fields. The format is the comment of
+// `hud::encode_panel` in the core. Takes and answers what [`punktfunk_connection_hud_text`]
+// does and closes no window, so one drain serves both. Empty at Off and before the first drain.
+//
+// # Safety
+// As [`punktfunk_connection_hud_text`].
+PunktfunkStatus punktfunk_connection_hud_panel(const PunktfunkConnection *c,
+                                               uint32_t tier,
+                                               bool advanced,
+                                               const PunktfunkHudFacts *facts,
+                                               char *out,
+                                               uintptr_t cap,
+                                               uintptr_t *needed);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

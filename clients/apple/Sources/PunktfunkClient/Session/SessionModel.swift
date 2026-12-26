@@ -85,7 +85,7 @@ struct SessionUI {
     var launchDownload: HostDownload?
     var startStage: PunktfunkConnection.StartStage?
     var streamedGame: RunningGame?
-    var hudLines: [PunktfunkConnection.HudLine] = []
+    var statsPanel: StatsPanel?
     var notices = SessionNotices()
     var resizing = false
     var mouseCaptured = false
@@ -245,9 +245,9 @@ final class SessionModel: ObservableObject {
     /// global so a preset that overrides the tier actually gets it, without the cycle breaking.
     @Published var statsVerbosity: StatsVerbosity = .normal
     @Published var errorMessage: String?
-    /// The stats overlay's lines for the live tier and vocabulary: formatted by the core each
-    /// second and on every tier change (`renderHud`).
-    private(set) var hudLines: [PunktfunkConnection.HudLine] { get { ui.hudLines } set { ui.hudLines = newValue } }
+    /// The stats overlay for the live tier and vocabulary, as the core lays it out each second and
+    /// on every tier change (`renderHud`). nil until the first window closes.
+    private(set) var statsPanel: StatsPanel? { get { ui.statsPanel } set { ui.statsPanel = newValue } }
     /// Mirrors StreamView's capture state (it owns the input capture; this drives the
     /// HUD's "click to capture" / "⌘⎋ releases" hint).
     var mouseCaptured: Bool { get { ui.mouseCaptured } set { ui.mouseCaptured = newValue } }
@@ -1614,13 +1614,14 @@ final class SessionModel: ObservableObject {
                 // 240 fps window is ~240 reports; a throw (closed) just ends the drain.
                 var burst = 0
                 while burst < 1024, (try? conn.nextHostTiming(timeoutMs: 0)) != nil { burst += 1 }
+                conn.hudBattery(DeviceBattery.charge())
                 conn.hudDrain()
                 self.queueP50Ms = self.clientQueue.drain()?.p50Ms
                 self.renderHud()
                 // The window in the unified log, once a second while frames flow: the Advanced
                 // Detailed text whatever the overlay shows (and stdout, see `statsToStdout`).
                 if frames > 0 {
-                    let text = self.overlayLines(conn, tier: .detailed, advanced: true)
+                    let text = conn.hudLines(tier: .detailed, advanced: true, facts: self.hudFacts())
                         .map(\.text).joined(separator: " | ")
                     statsLog.info("\(text, privacy: .public)")
                     if statsToStdout { print("pf.stats \(text)") }
@@ -1632,34 +1633,23 @@ final class SessionModel: ObservableObject {
         resources.add(timer, stop: timer.invalidate)
     }
 
-    /// Re-format the overlay from the last drained window: each second, and at once on a tier
+    /// Lay the overlay out again from the last drained window: each second, and at once on a tier
     /// change so a cycle never waits for the next tick.
     func renderHud() {
-        guard let conn = connection else {
-            if !hudLines.isEmpty { hudLines = [] }
-            return
-        }
         let advanced = UserDefaults.standard.bool(forKey: DefaultsKey.advancedStats)
-        let lines = overlayLines(conn, tier: statsVerbosity, advanced: advanced)
-        if lines != hudLines { hudLines = lines } // an unchanged overlay must not re-render
+        let panel = connection?.hudPanel(tier: statsVerbosity, advanced: advanced, facts: hudFacts())
+        if panel != statsPanel { statsPanel = panel } // an unchanged overlay must not re-render
     }
 
-    /// The core's lines for `tier`, naming the decoded size beside a larger host mode.
-    private func overlayLines(
-        _ conn: PunktfunkConnection, tier: StatsVerbosity, advanced: Bool
-    ) -> [PunktfunkConnection.HudLine] {
-        PunktfunkConnection.HudLine.naming(
-            picture: picture, mode: conn.currentMode(), milliHz: conn.currentRefreshMilliHz(),
-            in: conn.hudLines(tier: tier, advanced: advanced, facts: hudFacts()))
-    }
-
-    /// What only the app knows: the floor policy, this app's audio ring, the preset and whether
-    /// the host set the game's mode or pad, and the Apple-only lines. Display and end-to-end
-    /// charge what the client controls. The deadline link's pick → glass lead is pipeline depth
-    /// no client paces under, so it comes off both and Detailed names it, as on Android. macOS
-    /// presents straight to the display and feeds no floor, so nothing is shaved there.
+    /// What only the app knows: the floor policy, this app's audio ring, the decoded picture's
+    /// size, the preset and whether the host set the game's mode or pad, and the Apple-only lines.
+    /// Display and end-to-end charge what the client controls. The deadline link's pick → glass
+    /// lead is pipeline depth no client paces under, so it comes off both and Detailed names it,
+    /// as on Android. macOS presents straight to the display and feeds no floor, so nothing is
+    /// shaved there.
     private func hudFacts() -> PunktfunkConnection.HudFacts {
         var f = PunktfunkConnection.HudFacts()
+        f.picture = picture
         #if !os(macOS)
         f.shaveOsFloor = true
         #endif

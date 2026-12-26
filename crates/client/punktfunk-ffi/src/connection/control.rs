@@ -436,8 +436,9 @@ pub unsafe extern "C" fn punktfunk_connection_frames_dropped(
     })
 }
 
-/// Facts only the embedder knows, for [`punktfunk_connection_hud_text`]. Zero-init, set
-/// `struct_size = sizeof(PunktfunkHudFacts)`, then the fields you mean. Append only; bump ABI.
+/// Facts only the embedder knows, for [`punktfunk_connection_hud_text`] and
+/// [`punktfunk_connection_hud_panel`]. Zero-init, set `struct_size = sizeof(PunktfunkHudFacts)`,
+/// then the fields you mean. Append only; bump ABI.
 #[cfg(feature = "quic")]
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -458,12 +459,16 @@ pub struct PunktfunkHudFacts {
     pub preset: *const c_char,
     /// Embedder-only Advanced Detailed lines, `<role>\t<text>\n` each, or null.
     pub extras: *const c_char,
+    /// The decoded picture's size, `0` = not known. A picture smaller than the mode is named
+    /// beside the size the host renders.
+    pub picture_width: u32,
+    pub picture_height: u32,
 }
 
 #[cfg(all(feature = "quic", target_pointer_width = "64"))]
-const _: () = assert!(core::mem::size_of::<PunktfunkHudFacts>() == 32);
+const _: () = assert!(core::mem::size_of::<PunktfunkHudFacts>() == 40);
 
-/// [`punktfunk_connection_hud_text`]'s facts applied to a drained window.
+/// The embedder's facts applied to a drained window.
 ///
 /// # Safety
 /// `facts` is null or points to at least its declared `struct_size` bytes, and its strings are
@@ -483,7 +488,7 @@ unsafe fn hud_with_facts(
     }
     // SAFETY: non-null, and `struct_size` covers this type. Fields are read one at a time and
     // the bools as bytes, so a binding that stores 2 cannot produce an invalid `bool`.
-    let (on_glass, shave_os_floor, audio_buffer_ms, av_offset_ms, preset, extras) = unsafe {
+    let (on_glass, shave_os_floor, audio_buffer_ms, av_offset_ms, preset, extras, picture) = unsafe {
         use std::ptr::addr_of;
         (
             addr_of!((*facts).on_glass).cast::<u8>().read_unaligned() != 0,
@@ -495,10 +500,15 @@ unsafe fn hud_with_facts(
             addr_of!((*facts).av_offset_ms).read_unaligned(),
             addr_of!((*facts).preset).read_unaligned(),
             addr_of!((*facts).extras).read_unaligned(),
+            (
+                addr_of!((*facts).picture_width).read_unaligned(),
+                addr_of!((*facts).picture_height).read_unaligned(),
+            ),
         )
     };
     s.on_glass = on_glass;
     s.shave_os_floor = shave_os_floor;
+    s.picture = Some(picture).filter(|&(w, h)| w > 0 && h > 0);
     if audio_buffer_ms > 0 {
         s.audio_buffer_ms = audio_buffer_ms;
         s.av_offset_ms = av_offset_ms;
@@ -604,8 +614,31 @@ pub unsafe extern "C" fn punktfunk_connection_hud_os_floor(
     })
 }
 
-/// Close the stats overlay's window, about once a second. [`punktfunk_connection_hud_text`]
-/// formats what this kept as often as the tier changes.
+/// Stats overlay: the charge of the device this client runs on, for every window closed from now
+/// on. `on_power` = external power feeds it, also when it is full. A negative `percent` = it has
+/// no battery. The core decides when the figure shows.
+///
+/// # Safety
+/// `c` is a valid connection handle.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_hud_battery(
+    c: *const PunktfunkConnection,
+    percent: i32,
+    on_power: bool,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        let battery = (percent >= 0).then_some(punktfunk_core::hud::Battery {
+            percent: percent.min(100) as u8,
+            charging: on_power,
+        });
+        c.inner.hud().set_battery(battery);
+        PunktfunkStatus::Ok
+    })
+}
+
+/// Close the stats overlay's window, about once a second. [`punktfunk_connection_hud_text`] and
+/// [`punktfunk_connection_hud_panel`] read what this kept, as often as the tier changes.
 ///
 /// # Safety
 /// `c` is a valid connection handle.
@@ -618,6 +651,37 @@ pub unsafe extern "C" fn punktfunk_connection_hud_drain(
         *lock_recover(&c.hud_snap) = c.inner.hud_snapshot();
         PunktfunkStatus::Ok
     })
+}
+
+/// Writes the last drained window, with `facts` applied, as `show` words it. The out-params are
+/// [`punktfunk_connection_hud_text`]'s.
+///
+/// # Safety
+/// `facts` is null or valid per [`PunktfunkHudFacts`]; `out` is null or writable for `cap` bytes;
+/// `needed` is null or writable.
+#[cfg(feature = "quic")]
+unsafe fn write_hud(
+    c: &PunktfunkConnection,
+    facts: *const PunktfunkHudFacts,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+    show: impl FnOnce(&punktfunk_core::hud::StatsSnapshot) -> String,
+) -> PunktfunkStatus {
+    let snap = lock_recover(&c.hud_snap).clone();
+    // SAFETY: the caller's `facts` contract, checked inside.
+    let snap = match unsafe { hud_with_facts(snap, facts) } {
+        Ok(s) => s,
+        Err(status) => return status,
+    };
+    let text = show(&snap);
+    // SAFETY: the caller passes `needed` null or writable for one value.
+    unsafe { put(needed, text.len() + 1) };
+    // SAFETY: `out` is null or writable for `cap` bytes, per this function's contract.
+    if !unsafe { write_cstr(out, cap, &text) } {
+        return PunktfunkStatus::InvalidArg;
+    }
+    PunktfunkStatus::Ok
 }
 
 /// The last drained window as overlay lines, `<role>\t<text>\n` each (role 0 primary, 1 detail,
@@ -639,23 +703,58 @@ pub unsafe extern "C" fn punktfunk_connection_hud_text(
     cap: usize,
     needed: *mut usize,
 ) -> PunktfunkStatus {
+    use punktfunk_core::hud;
     with_conn!(c => {
-        let snap = lock_recover(&c.hud_snap).clone();
-        // SAFETY: the caller's `facts` contract, checked inside.
-        let snap = match unsafe { hud_with_facts(snap, facts) } {
-            Ok(s) => s,
-            Err(status) => return status,
-        };
-        let tier = punktfunk_core::hud::StatsVerbosity::from_index(tier);
-        let text = punktfunk_core::hud::encode_lines(&punktfunk_core::hud::format(&snap, tier, advanced));
-        // SAFETY: the caller passes `needed` null or writable for one value.
-        unsafe { put(needed, text.len() + 1) };
-        // SAFETY: `out` is null or writable for `cap` bytes, per this function's contract.
-        if !unsafe { write_cstr(out, cap, &text) } {
-            return PunktfunkStatus::InvalidArg;
-        }
-        PunktfunkStatus::Ok
+        let tier = hud::StatsVerbosity::from_index(tier);
+        let show = |s: &hud::StatsSnapshot| hud::encode_lines(&hud::format(s, tier, advanced));
+        // SAFETY: this function's contract is `write_hud`'s.
+        unsafe { write_hud(c, facts, out, cap, needed, show) }
     })
+}
+
+/// The last drained window as the structured overlay, with the minute before it in its charts:
+/// one record per line, a tag and its tab-separated fields. The format is the comment of
+/// `hud::encode_panel` in the core. Takes and answers what [`punktfunk_connection_hud_text`]
+/// does and closes no window, so one drain serves both. Empty at Off and before the first drain.
+///
+/// # Safety
+/// As [`punktfunk_connection_hud_text`].
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_hud_panel(
+    c: *const PunktfunkConnection,
+    tier: u32,
+    advanced: bool,
+    facts: *const PunktfunkHudFacts,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> PunktfunkStatus {
+    use punktfunk_core::hud;
+    with_conn!(c => {
+        let show = |s: &hud::StatsSnapshot| {
+            let history = c.inner.hud().history();
+            hud_panel(s, &history, hud::StatsVerbosity::from_index(tier), advanced)
+        };
+        // SAFETY: this function's contract is `write_hud`'s.
+        unsafe { write_hud(c, facts, out, cap, needed, show) }
+    })
+}
+
+/// [`punktfunk_connection_hud_panel`]'s text. Empty where there is no panel.
+#[cfg(feature = "quic")]
+fn hud_panel(
+    s: &punktfunk_core::hud::StatsSnapshot,
+    history: &punktfunk_core::hud::History,
+    tier: punktfunk_core::hud::StatsVerbosity,
+    advanced: bool,
+) -> String {
+    if history.samples().len() == 0 {
+        return String::new();
+    }
+    punktfunk_core::hud::panel(s, history, tier, advanced)
+        .map(|p| punktfunk_core::hud::encode_panel(&p))
+        .unwrap_or_default()
 }
 
 /// Decode-stage latency in µs: AU leave [`next_au`] to decoded output. Include
@@ -976,14 +1075,20 @@ mod tests {
         f.av_offset_ms = -3;
         f.preset = preset.as_ptr();
         f.extras = extras.as_ptr();
+        (f.picture_width, f.picture_height) = (1920, 1080);
         // SAFETY: `f` and its strings outlive the call.
         let s = unsafe { hud_with_facts(Default::default(), &f) }.unwrap();
         assert!(s.on_glass && s.shave_os_floor);
         assert_eq!((s.audio_buffer_ms, s.av_offset_ms), (28, -3));
+        assert_eq!(s.picture, Some((1920, 1080)));
         assert_eq!(s.preset.as_deref(), Some("Work"));
         assert_eq!(s.extras.len(), 2);
         assert_eq!(s.extras[1].role, punktfunk_core::hud::Role::Warn);
         assert!(s.extras.iter().all(|e| e.advanced_only));
+        f.picture_height = 0;
+        // SAFETY: as above.
+        let unsized_picture = unsafe { hud_with_facts(Default::default(), &f) };
+        assert_eq!(unsized_picture.unwrap().picture, None);
         f.struct_size = 8;
         // SAFETY: as above; the short size is the documented rejected case.
         let short = unsafe { hud_with_facts(Default::default(), &f) };
@@ -1008,6 +1113,21 @@ mod tests {
         assert!(s.on_glass);
     }
 
+    /// Before the first drain there is no panel, rather than one of zeroes.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_panel_needs_a_drained_window() {
+        use punktfunk_core::hud::{Counters, Stats, StatsVerbosity as Tier};
+        let stats = Stats::new(Default::default());
+        let empty = Default::default();
+        assert_eq!(hud_panel(&empty, &stats.history(), Tier::Normal, false), "");
+        let window = stats.drain(&Counters::default());
+        let panel = |tier| hud_panel(&window, &stats.history(), tier, false);
+        assert!(panel(Tier::Normal).starts_with("grid\n"));
+        assert!(panel(Tier::Compact).starts_with("chip\n"));
+        assert_eq!(panel(Tier::Off), "");
+    }
+
     #[cfg(feature = "quic")]
     #[test]
     fn hud_calls_report_a_null_connection() {
@@ -1019,7 +1139,17 @@ mod tests {
                 punktfunk_connection_hud_decoded(null, 1, 1, 2),
                 punktfunk_connection_hud_displayed(null, 1, 2, 3),
                 punktfunk_connection_hud_os_floor(null, 1),
+                punktfunk_connection_hud_battery(null, 50, false),
                 punktfunk_connection_hud_drain(null),
+                punktfunk_connection_hud_panel(
+                    null,
+                    3,
+                    true,
+                    std::ptr::null(),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    std::ptr::null_mut(),
+                ),
                 punktfunk_connection_hud_text(
                     null,
                     3,
