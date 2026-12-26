@@ -269,6 +269,8 @@
 	"hostcard_logs_failed": "Logs konnten nicht gesendet werden – {reason}",
 	"hostcard_speed_test": "Netzwerkgeschwindigkeit testen…",
 	"controller_connected": "Dieses Gerät ist ein Controller für {host}.",
+	"controller_sound": "Ton",
+	"controller_sound_hint": "Spielt den Ton des Hosts auch auf diesem Gerät ab.",
 	"controller_sound_off_press": "Drücke hier, um {host} auch auf diesem Gerät zu hören.",
 	"controller_sound_on_press": "Der Ton von {host} läuft auch auf diesem Gerät. Drücke hier, um ihn auszuschalten.",
 	"controller_sound_turn_on": "Ton einschalten",

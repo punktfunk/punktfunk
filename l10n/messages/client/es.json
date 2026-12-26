@@ -284,6 +284,8 @@
 	"hostcard_logs_failed": "No se pudieron enviar los registros — {reason}",
 	"hostcard_speed_test": "Probar la velocidad de red…",
 	"controller_connected": "Este dispositivo es un mando para {host}.",
+	"controller_sound": "Sonido",
+	"controller_sound_hint": "El sonido del host también suena en este dispositivo.",
 	"controller_sound_off_press": "Pulsa aquí para oír también {host} en este dispositivo.",
 	"controller_sound_on_press": "El sonido de {host} suena en este dispositivo. Pulsa aquí para desactivarlo.",
 	"controller_sound_turn_on": "Activar sonido",

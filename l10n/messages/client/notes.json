@@ -199,6 +199,8 @@
 	"hostcard_logs_failed": "Notice after the log upload failed. {reason} is an English error from the network layer.",
 	"hostcard_speed_test": "Menu item that opens the network speed test for this host.",
 	"controller_connected": "Shown while this device is a controller for a host and no picture is streamed back. host: the host's name.",
+	"controller_sound": "Label of a switch on the screen that shows this device is a controller for a host. On, the host's sound also plays on this device.",
+	"controller_sound_hint": "Under the Sound switch on the controller screen. The host's own speakers keep playing.",
 	"controller_sound_off_press": "While this device is a controller for a host and the host's sound does not play here. A press anywhere on the card turns it on; the host's own speakers keep playing. host: the host's name.",
 	"controller_sound_on_press": "The same card while the host's sound plays here too. A press anywhere on it turns the sound off here, never on the host. host: the host's name.",
 	"controller_sound_turn_on": "Beside the key that turns on the host's sound on this device, while it is a controller for that host.",
