@@ -370,19 +370,24 @@ pub struct Recovery {
     pub spoiled: bool,
     /// A fresh wave starts on the frame after the close.
     pub queued: bool,
+    /// The rest of a sweep an IDR cut short, on a driver that finishes it all the same
+    /// ([`RecoveryPolicy::abandons`]). It ships no mark and heals no loss behind that IDR.
+    pub tail: Option<Wave>,
 }
 
 impl Recovery {
     /// A loss no anchor answers: start a wave, or do to the one in flight what [`MidWave`]
-    /// says. `spoils` is [`Wave::spoiled_by`], or `true` where the backend cannot tell.
-    /// `None`: the session cannot wave, and the caller keyframes.
+    /// says. `spoils` is [`Wave::spoiled_by`], or `true` where the backend cannot tell. The
+    /// tail of a sweep counts as one in flight, already spoiled. `None`: the session cannot
+    /// wave, and the caller keyframes.
     pub fn lose(self, policy: &RecoveryPolicy, spoils: bool) -> Option<Recovery> {
         let cycle = policy.cycle?;
-        Some(match (self.wave, policy.mid_wave) {
-            (Some(_), MidWave::Queue) => Recovery {
-                spoiled: self.spoiled || spoils,
+        Some(match (self.wave.or(self.tail), policy.mid_wave) {
+            (wave @ Some(_), MidWave::Queue) => Recovery {
+                wave,
+                spoiled: self.spoiled || spoils || self.wave.is_none(),
                 queued: true,
-                ..self
+                tail: None,
             },
             _ => Recovery {
                 wave: Some(Wave::start(cycle)),
@@ -406,18 +411,24 @@ pub struct FramePlan {
 }
 
 /// Which request wins the next frame: an IDR, then a loss's anchor, then a confirmed
-/// reference, then the wave. An IDR drops every other ask and the wave with it. An anchor
-/// or a confirmed reference is clean on its own, so it abandons a wave in flight unless the
-/// driver sweeps on ([`RecoveryPolicy::abandons`]). An armed loss with no answer starts a
-/// wave, or takes the IDR where the session has none. A wave picture is never an anchor: a
-/// loss the wave answers still damages it, and the close lifts the freeze.
+/// reference, then the wave. An IDR drops every other ask and the wave with it; a driver that
+/// sweeps on ([`RecoveryPolicy::abandons`]) still finishes its sweep ([`Recovery::tail`]). An
+/// anchor or a confirmed reference is clean on its own, so it abandons a wave in flight unless
+/// the driver sweeps on. An armed loss with no answer starts a wave, or takes the IDR where the
+/// session has none. A wave picture is never an anchor: a loss the wave answers still damages
+/// it, and the close lifts the freeze.
 pub fn plan_frame(state: Recovery, pending: Pending, policy: &RecoveryPolicy) -> FramePlan {
+    // Index 0 never reached the driver: there is no sweep to finish.
+    let sweeping = state.wave.filter(|w| w.index > 0 && !policy.abandons);
     let clean = |refs| FramePlan {
         refs,
         wave: None,
         mark: WaveMark::None,
         dirty: false,
-        next: Recovery::default(),
+        next: Recovery {
+            tail: sweeping.or(state.tail).and_then(Wave::next),
+            ..Recovery::default()
+        },
     };
     if pending.idr {
         return clean(FrameRef::Idr);

@@ -332,7 +332,8 @@ fn confirmed(clean: &[bool], top: Option<usize>) -> Option<crate::codec::Acked> 
 /// frames. `PF_WAVE_SMOKE=WxH[:bits[:fps[:mbps]]]` (`256x256:8:120:1`; `10` bits has the
 /// caller feed 10-bit frames). `PF_WAVE_SPOIL=1` loses a frame inside every sweep so the wave
 /// queued behind it must be exact; `PF_WAVE_IDR=1` forces an IDR into every wave, which
-/// flushes it. `PF_WAVE_ANCHOR=1` answers each loss with an RFI anchor instead (leave
+/// flushes it. Both together lose that IDR: the driver sweeps on past it, and the wave behind
+/// that sweep must be exact. `PF_WAVE_ANCHOR=1` answers each loss with an RFI anchor instead (leave
 /// `PUNKTFUNK_NVENC_IR_ALWAYS` unset), and only it takes another lag or `PF_WAVE_CODEC=av1`:
 /// NVENC AV1 never waves. `PF_WAVE_DECLINE=1`, also with that knob unset, follows each anchor
 /// with a loss older than every long-term picture: the wave answers it, and its start carries

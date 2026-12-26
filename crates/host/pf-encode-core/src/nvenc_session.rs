@@ -460,6 +460,8 @@ pub struct Live {
     /// on the frame after it (`wave_queued`).
     pub wave_spoiled: bool,
     pub wave_queued: bool,
+    /// The rest of a sweep an IDR cut short ([`Recovery::tail`]).
+    wave_tail: Option<Wave>,
     /// The range the last anchor answered. Dedupes the client's resends of one loss.
     pub last_rfi_range: Option<(i64, i64)>,
     /// Nothing before this wire index is a short-term anchor. An IDR sets it, having flushed the
@@ -511,6 +513,7 @@ impl Default for Live {
             wave_span: None,
             wave_spoiled: false,
             wave_queued: false,
+            wave_tail: None,
             last_rfi_range: None,
             anchor_floor: 0,
             last_idr: 0,
@@ -742,6 +745,7 @@ impl NvSession {
             wave: self.wave,
             spoiled: self.wave_spoiled && self.wave.is_some_and(|w| w.index > 0),
             queued: self.wave_queued,
+            tail: self.wave_tail,
         }
     }
 
@@ -767,6 +771,7 @@ impl NvSession {
             "nvenc RFI: no clean anchor — intra refresh wave"
         );
         (self.wave, self.wave_queued) = (next.wave, next.queued);
+        self.wave_tail = next.tail;
         self.wave_spoiled |= next.spoiled;
         true
     }
@@ -1541,6 +1546,7 @@ impl NvSession {
             self.wave_span = Some((start, ts + i64::from(w.cycle) - 1));
         }
         (self.wave, self.wave_queued) = (plan.next.wave, plan.next.queued);
+        self.wave_tail = plan.next.tail;
         let spoiled_close = plan.dirty && plan.wave.is_some_and(Wave::closes);
         self.wave_spoiled = plan.next.spoiled || spoiled_close;
         self.ltr_mark(ts, idr, ltr);
