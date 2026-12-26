@@ -4,7 +4,8 @@
 //! and the convert pipeline: a few hundred milliseconds each, paid one after the other once the
 //! display exists. [`start_ahead`] starts the kinds the last pipeline took, each on a thread, so
 //! they come up beside the display. The capture and the encoder take one that matches before
-//! they start their own.
+//! they start their own. The worker that answered whether this box converts stays here as well
+//! ([`keep`]): it is the one the first encoder asks for.
 
 use std::sync::{Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -61,6 +62,16 @@ impl<W: Send + 'static> Pool<W> {
         (self.ahead.len() > before).then_some(call)
     }
 
+    /// Holds `worker`, which is up, for the next taker of `kind`. Returns this call's number,
+    /// `None` when `worker` was dropped instead.
+    fn keep(&mut self, kind: Kind, worker: W) -> Option<u64> {
+        let thread = std::thread::Builder::new().name("pf-worker-ahead".into());
+        let started = thread.spawn(move || Ok(worker)).ok()?;
+        self.calls += 1;
+        self.ahead.push((self.calls, kind, started));
+        Some(self.calls)
+    }
+
     /// The start of a `kind` worker made ahead, if one is left. Notes `kind` as taken.
     fn take(&mut self, kind: Kind) -> Option<Start<W>> {
         if !self.took.contains(&kind) {
@@ -93,9 +104,20 @@ pub fn start_ahead() {
     if super::imports_in_process() {
         return;
     }
-    let Some(call) = pool().start_ahead(start) else {
-        return;
-    };
+    if let Some(call) = pool().start_ahead(start) {
+        reap_after(call);
+    }
+}
+
+/// Holds `worker`, which is up, for the next taker of `kind`, [`TAKEN_WITHIN`] at most.
+pub(super) fn keep(kind: Kind, worker: Importer) {
+    if let Some(call) = pool().keep(kind, worker) {
+        reap_after(call);
+    }
+}
+
+/// Ends what `call` put in the pool and no one took within [`TAKEN_WITHIN`].
+fn reap_after(call: u64) {
     // Dropping a start detaches its thread. The worker ends when that thread returns it.
     let reap = move || {
         std::thread::sleep(TAKEN_WITHIN);
@@ -124,7 +146,8 @@ pub(super) fn take(kind: Kind) -> anyhow::Result<Importer> {
     start(kind)
 }
 
-fn start((full_range, convert): Kind) -> anyhow::Result<Importer> {
+/// A new worker of that kind, beside the pool: it counts as neither taken nor wanted.
+pub(super) fn start((full_range, convert): Kind) -> anyhow::Result<Importer> {
     let mut worker = Importer::Remote(super::client::RemoteImporter::spawn(full_range)?);
     if convert {
         worker.convert_timeline()?;
@@ -167,5 +190,17 @@ mod tests {
         // A pipeline that took nothing leaves the kinds as they were.
         assert!(pool.start_ahead(fake).is_some());
         assert_eq!(pool.wanted, [CONVERT]);
+    }
+
+    /// A worker that is up goes to the next taker of its kind, and to no other kind.
+    #[test]
+    fn a_kept_worker_goes_to_the_next_taker_of_its_kind() {
+        let mut pool = Pool::<u32>::new();
+        let call = pool.keep(CONVERT, 7).expect("held");
+        assert!(pool.take(PLAIN).is_none());
+        assert_eq!(pool.take(CONVERT).unwrap().join().unwrap().unwrap(), 7);
+        assert!(pool.untaken(call).is_empty());
+        let call = pool.keep(CONVERT, 8).expect("held");
+        assert_eq!(pool.untaken(call).len(), 1, "no one took it");
     }
 }
