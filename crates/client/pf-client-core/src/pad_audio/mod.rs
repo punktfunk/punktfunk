@@ -449,7 +449,7 @@ enum Sink {
 }
 
 impl Sink {
-    /// `pad` is the latched wire pad; its Bluetooth registration picks the HID link.
+    /// `pad` is the latched wire pad; its registration picks the HID link or the USB device.
     fn open(pad: u8, haptics: bool, speaker: bool) -> anyhow::Result<Sink> {
         let bt_path = TIER_A_PADS
             .lock()
@@ -459,7 +459,7 @@ impl Sink {
             .and_then(|p| p.hid_path.clone());
         match bt_path {
             Some(path) => bluetooth::BtOut::open(&path, pad, haptics, speaker).map(Sink::Bluetooth),
-            None => PadOut::open().map(Sink::Usb),
+            None => PadOut::open(pad).map(Sink::Usb),
         }
     }
 
