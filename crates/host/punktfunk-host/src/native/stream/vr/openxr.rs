@@ -161,17 +161,14 @@ impl Places {
         Ok(lines.map(|line| OsStr::from_bytes(line).into()).collect())
     }
 
-    /// [`set_link`], recorded when nothing stood at `at`: a link that was mended is its owner's.
-    /// A link the record can't take is removed again, as nothing would take it back.
+    /// [`set_link`], recorded first when nothing stands at `at`: a host that dies between the two
+    /// leaves no link unnamed, and [`Self::unset`] passes over a name with no link. A link that is
+    /// mended is its owner's and is not recorded.
     fn link(&self, at: &Path, manifest: &Path) -> Result<bool> {
-        let free = at.symlink_metadata().is_err();
-        let made = set_link(at, manifest)?;
-        if made && free {
-            self.record(at).inspect_err(|_| {
-                let _ = std::fs::remove_file(at);
-            })?;
+        if at.symlink_metadata().is_err() {
+            self.record(at)?;
         }
-        Ok(made)
+        set_link(at, manifest)
     }
 
     /// Add `link` to the record, which is replaced whole.
@@ -673,6 +670,20 @@ mod tests {
         desk.places.unset().unwrap();
         assert_eq!(desk.held().len(), 2);
         assert!(!desk.places.record.exists());
+    }
+
+    /// The record names a link before the link is made, and no link is made that it can't take.
+    #[test]
+    fn a_link_is_recorded_before_it_is_made() {
+        let mut desk = Desk::new();
+        let to = desk.steamvr[0].join(MANIFEST);
+        let nowhere = desk.dir.path().join("no/folder/active_runtime.json");
+        assert!(desk.places.link(&nowhere, &to).is_err());
+        assert_eq!(desk.places.recorded().unwrap(), [nowhere]);
+        desk.places.unset().unwrap();
+        desk.places.record = desk.at("file").join("links");
+        std::fs::write(desk.at("file"), "a file").unwrap();
+        assert!(desk.set().is_err() && desk.held().is_empty());
     }
 
     /// The words fit the wire whole, and their kind is one a client shows.
