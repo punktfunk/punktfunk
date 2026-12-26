@@ -22,6 +22,13 @@ internal enum class Comeback {
 }
 
 /**
+ * How long after that stream ended coming back to the app resumes it: 30 minutes, a short break.
+ * After a longer one the player may be here for something else, and a stream can turn the host's
+ * monitors off.
+ */
+internal const val COMEBACK_LIMIT_MS = 30 * 60_000L
+
+/**
  * The [Comeback] of a stream that launched [launch]. A null launch is the desktop. A [launcher]
  * tile's program is never tracked, and opening it again is harmless. For a game the host is asked
  * through [games], null for no answer, after each wait of [nextWaitMs] until that runs out.

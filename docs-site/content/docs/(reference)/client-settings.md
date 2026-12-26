@@ -219,7 +219,7 @@ device's touch and remote controls. See [Changing a shortcut](/docs/shortcuts#ch
 | **Start in** | Host list | **Library** opens the default host's games; **Stream** connects to its desktop. With several paired hosts, choose one with **Default host** on its host page (console: **Host details…** → **Connection**) or with `punktfunk default-host`. | All |
 | **Auto-wake on connect** | On | Wakes a sleeping saved host with [Wake-on-LAN](/docs/wake-on-lan) and waits. Turn it off for hosts over a VPN. | All |
 | **Start streams fullscreen** | On | F11 or Alt+Enter leaves fullscreen. On Linux and a Mac, **Always** also keeps the app fullscreen. | Linux, Windows, Mac (Linux and Mac: **Fullscreen**: **Off**, **While streaming**, **Always**) |
-| **Stream in background** | Off | Audio and the connection stay live while you switch apps, for 10 minutes unless you pick another limit. When the stream ended while you were away, it [connects again](/docs/when-a-game-ends#switch-apps-on-a-phone-or-tablet) as you come back. | iPhone, iPad, Apple TV, Apple Vision Pro, Android phones and tablets |
+| **Stream in background** | Off | Audio and the connection stay live while you switch apps, for 10 minutes unless you pick another limit. When the stream ended while you were away, it [connects again](/docs/when-a-game-ends#switch-apps-on-a-phone-or-tablet) when you come back within 30 minutes. | iPhone, iPad, Apple TV, Apple Vision Pro, Android phones and tablets |
 
 ## Interface
 
