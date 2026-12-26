@@ -214,10 +214,10 @@ async fn admit_session(
         };
         let fp = <[u8; 32] as hex::FromHex>::from_hex(&fp_hex)
             .context("a paired device's name is not 32 hex bytes")?;
-        // `effective`, not `list`: an expired record knocks like an unpaired device, and
+        // `admits`, not `list`: an expired record knocks like an unpaired device, and
         // re-approval is the re-grant.
         let now = crate::clock::unix_secs();
-        let knock = match serving.plane.pairing.effective(&fp_hex, now) {
+        let knock = match serving.plane.pairing.admits(&fp_hex, now) {
             Some(_) => {
                 tracing::info!(fingerprint = %fp_hex, "browser authenticated");
                 // A record with no page gets this one, so a page that works today stays familiar.
