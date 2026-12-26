@@ -1508,6 +1508,8 @@
 	"setting_dualsense_usbip_hint": "Da a cada DualSense su propia tarjeta de sonido. Algunos juegos la necesitan para el altavoz del mando.",
 	"setting_gamescope_hdr": "HDR en Modo Juego",
 	"setting_gamescope_hdr_hint": "Si está desactivado, el Modo Juego siempre transmite en SDR.",
+	"setting_vr_game_on_screen": "Juego de VR en la pantalla del host",
+	"setting_vr_game_on_screen_hint": "Mientras transmites un juego de VR, el Modo Juego también lo muestra en el televisor o monitor conectado al host.",
 	"setting_gamescope_managed": "Forzar modo administrado",
 	"setting_gamescope_managed_hint": "Toma siempre el control del Modo Juego del host y lo reinicia con la resolución del dispositivo.",
 	"setting_gamescope_vrr": "Frecuencia adaptativa (VRR)",

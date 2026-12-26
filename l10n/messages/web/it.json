@@ -1502,6 +1502,8 @@
 	"setting_dualsense_usbip_hint": "Dà a ogni DualSense una propria scheda audio. Alcuni giochi ne hanno bisogno per l’altoparlante del controller.",
 	"setting_gamescope_hdr": "HDR in Modalità gioco",
 	"setting_gamescope_hdr_hint": "Se disattivata, la Modalità gioco trasmette sempre in SDR.",
+	"setting_vr_game_on_screen": "Gioco VR sullo schermo dell’host",
+	"setting_vr_game_on_screen_hint": "Durante lo streaming di un gioco VR, la Modalità gioco lo mostra anche sulla TV o sul monitor collegato all’host.",
 	"setting_gamescope_managed": "Forza la modalità gestita",
 	"setting_gamescope_managed_hint": "Prende sempre il controllo della Modalità gioco dell’host e la riavvia alla risoluzione del dispositivo.",
 	"setting_gamescope_vrr": "Sincronizzazione adattiva",
