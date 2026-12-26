@@ -455,4 +455,30 @@ class DsDeviceTest {
         assertEquals(Gamepad.PREF_DUALSENSEEDGE, DsDevice.Model.DUALSENSE_EDGE.pref)
         assertEquals(Gamepad.PREF_DUALSHOCK4, DsDevice.Model.DUALSHOCK4.pref)
     }
+
+    /** The Controller type names the kind a captured pad declares, and only a DualSense declared as
+     *  one plays pad audio. */
+    @Test
+    fun theControllerTypeDecidesTheKindAndPadAudio() {
+        val played = DsDevice.Model.entries.flatMap { m ->
+            listOf(Gamepad.PREF_AUTO, Gamepad.PREF_DUALSENSE, Gamepad.PREF_XBOX360).map { setting ->
+                val declared = GamepadRouter.declaredKind(setting, m.pref)
+                Triple(m, declared, DsDevice.playsPadAudio(m, declared))
+            }
+        }
+        assertEquals(
+            listOf(
+                Triple(DsDevice.Model.DUALSENSE, Gamepad.PREF_DUALSENSE, true),
+                Triple(DsDevice.Model.DUALSENSE, Gamepad.PREF_DUALSENSE, true),
+                Triple(DsDevice.Model.DUALSENSE, Gamepad.PREF_XBOX360, false),
+                Triple(DsDevice.Model.DUALSENSE_EDGE, Gamepad.PREF_DUALSENSEEDGE, true),
+                Triple(DsDevice.Model.DUALSENSE_EDGE, Gamepad.PREF_DUALSENSE, true),
+                Triple(DsDevice.Model.DUALSENSE_EDGE, Gamepad.PREF_XBOX360, false),
+                Triple(DsDevice.Model.DUALSHOCK4, Gamepad.PREF_DUALSHOCK4, false),
+                Triple(DsDevice.Model.DUALSHOCK4, Gamepad.PREF_DUALSENSE, false),
+                Triple(DsDevice.Model.DUALSHOCK4, Gamepad.PREF_XBOX360, false),
+            ),
+            played,
+        )
+    }
 }

@@ -27,9 +27,9 @@ object DsDevice {
     val USB_PIDS = setOf(PID_DUALSENSE, PID_DUALSENSE_EDGE, PID_DUALSHOCK4_V1, PID_DUALSHOCK4_V2)
 
     /**
-     * One captured model: its `GamepadPref` wire byte (the virtual pad the host builds — matching
-     * the physical one), its output-report size (the descriptor-declared size the firmware
-     * expects: DS5 48 = id + 47, Edge 64 = id + 63, DS4 32 = id + 31), its touchpad extent
+     * One captured model: its own kind as the `GamepadPref` wire byte (what the pad declares while
+     * the Controller type is Automatic), its output-report size (the descriptor-declared size the
+     * firmware expects: DS5 48 = id + 47, Edge 64 = id + 63, DS4 32 = id + 31), its touchpad extent
      * (`dualsense_proto::DS_TOUCH_W/H`, `dualshock4_proto::DS4_TOUCH_*`) for normalizing touches
      * onto the wire's 0..65535 space, and the IMU-calibration feature report it answers
      * ([MotionCal]): DS5/Edge `0x05` (id + 40 B), DS4 over USB `0x02` (id + 36 B).
@@ -199,6 +199,13 @@ object DsDevice {
     /** The DualSense or Edge these ids name: the pads with voice coils. A DualShock 4 has none. */
     fun dualSense(vid: Int, pid: Int): Model? =
         if (vid == VID_SONY) modelFor(pid)?.takeIf { it != Model.DUALSHOCK4 } else null
+
+    /**
+     * Whether a captured [model] that is declared to the host as [declared] gets pad audio. The pad
+     * needs voice coils and a speaker (no DualShock 4), and the host sends audio to a DualSense only.
+     */
+    fun playsPadAudio(model: Model, declared: Int): Boolean = model != Model.DUALSHOCK4 &&
+        (declared == Gamepad.PREF_DUALSENSE || declared == Gamepad.PREF_DUALSENSEEDGE)
 
     /**
      * The client-consumed fields of one input report. `buttons` is already the WIRE bitmask

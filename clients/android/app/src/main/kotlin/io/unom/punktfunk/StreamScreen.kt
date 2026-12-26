@@ -634,7 +634,7 @@ fun StreamScreen(
         cycleScreens = ::cycleScreens,
         padType = { activity?.gamepadRouter?.padType ?: Gamepad.PREF_AUTO },
         padTypeAvailable = {
-            activity?.gamepadRouter?.let { it.sendsEnabled() && it.forwardedDevices().isNotEmpty() } == true
+            activity?.gamepadRouter?.let { it.sendsEnabled() && it.takesPadType() } == true
         },
         // This stream only: the next one starts from the Controller type setting.
         cyclePadType = { activity?.gamepadRouter?.let { it.setPadType(nextPadType(it.padType)) } },

@@ -303,24 +303,35 @@ class DsCapture(
      * arrival, hence no virtual pad, no pad-audio capability and so no `0xD1` — a renderer sitting
      * at zero frames, indistinguishable from a broken pipeline. Callable from the main thread
      * (capture start) and the link thread (the fallback).
+     *
+     * The slot is a [GamepadRouter.TypedLink]'s: it declares the kind the Controller type names.
      */
     @Synchronized
     private fun ensureSlot(m: DsDevice.Model): GamepadRouter.ExternalPad? {
         pad?.let { return it }
-        // hasGyro: every pad this link captures is a Sony one with an IMU, and its motion goes out
-        // on the rich plane — so a session that cannot carry it is worth saying out loud.
-        val p = router.openExternal(m.pref, hasGyro = true) ?: return null
+        val typed = GamepadRouter.TypedLink(m.pref, hasMute = m != DsDevice.Model.DUALSHOCK4, ::onRetyped)
+        val p = router.openExternal(m.pref, typed) ?: return null
         pad = p
-        Log.i(TAG, "captured $m → wire pad ${p.index}")
+        Log.i(TAG, "captured $m → wire pad ${p.index} kind=${p.declared}")
         // The wire index exists from here on, and the host addresses pad audio by it.
-        startPadAudio(p.index)
+        startPadAudio(p)
         return p
     }
 
-    /** Hand the renderer its own descriptor. Caller holds the monitor; fires once per capture. */
-    private fun startPadAudio(index: Int) {
+    /** The Controller type moved this pad to another kind, which may or may not play audio. */
+    @Synchronized
+    private fun onRetyped() {
+        stopPadAudio()
+        pad?.let(::startPadAudio)
+    }
+
+    /**
+     * Hand the renderer its own descriptor, for a pad [DsDevice.playsPadAudio] names. Caller holds
+     * the monitor; fires once per capture.
+     */
+    private fun startPadAudio(p: GamepadRouter.ExternalPad) {
         val hook = padAudio ?: return
-        if (padAudioStarted) return
+        if (padAudioStarted || model?.let { DsDevice.playsPadAudio(it, p.declared) } != true) return
         // A dedicated connection, NOT usb.fileDescriptor — see padAudioConn.
         val conn = usb.openAuxConnection()
         val fd = conn?.fileDescriptor ?: -1
@@ -360,7 +371,7 @@ class DsCapture(
             // sending nothing.
             restoreAudioHaptics()
             if (padSpeaker) routeSpeaker()
-            hook.start(index, fd)
+            hook.start(p.index, fd)
         }
     }
 
