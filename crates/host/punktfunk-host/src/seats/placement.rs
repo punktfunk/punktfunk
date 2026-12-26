@@ -7,7 +7,8 @@
 //! a door, which streams nothing itself. A device the box redirects holds its seat until the seat
 //! lists it, at most [`LANDING`], so a second device racing in finds the seat taken before the
 //! first lands. A device whose overlay says **A second device connects → Shares the screen** is redirected to
-//! an occupied seat too; the seat host's admission joins it.
+//! an occupied seat too; the seat host's admission joins it. A pad session takes nobody's
+//! screen: it is redirected to an occupied seat, and holds none.
 
 use super::hosts::Forwarded;
 use super::Occupant;
@@ -50,6 +51,8 @@ pub(crate) struct Asker<'a> {
     /// It came through a friend invite, from behind another router: it reaches the seat's host
     /// only at the address that host has on the internet.
     pub by_invite: bool,
+    /// It asks for a pad session, which shows no picture.
+    pub pad: bool,
 }
 
 /// Whether a connect for `account` plays on the host that was asked, the box's own session,
@@ -100,7 +103,8 @@ pub(crate) fn place(
         Placement::Redirect(to) if asker.by_invite => with_path(to, path),
         placed => placed,
     };
-    if matches!(placed, Placement::Redirect(_)) {
+    // A pad session is nobody's presence: it starts no idle clock and holds no seat.
+    if matches!(placed, Placement::Redirect(_)) && !asker.pad {
         PLACED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -365,7 +369,7 @@ fn decide(
         |client: &str| !client.is_empty() && asker.fp.is_some_and(|fp| fp.starts_with(client));
     let other = occupants.iter().find(|o| !mine(&o.client));
     let held_by_other = held_by.is_some_and(|fp| asker.fp != Some(fp));
-    if (other.is_some() || held_by_other) && !asker.joins {
+    if (other.is_some() || held_by_other) && !asker.joins && !asker.pad {
         return Placement::Refuse(RejectReason::SeatOccupied);
     }
     let port = if asker.browser {
@@ -490,6 +494,7 @@ mod tests {
             browser: false,
             pq: false,
             by_invite: false,
+            pad: false,
         }
     }
 
@@ -685,6 +690,29 @@ mod tests {
             panic!("a joiner is redirected");
         };
         assert_eq!(r.occupant, "Ben's Apple TV");
+    }
+
+    /// A pad session lands beside whoever streams the seat, and beside a device still on its way.
+    #[test]
+    fn a_pad_session_goes_to_an_occupied_seat() {
+        let s = seat(RuntimeState::Running);
+        let there = [Occupant {
+            client: THEM[..16].to_string(),
+            name: Some("Ben's Apple TV".into()),
+        }];
+        let pad = Asker {
+            pad: true,
+            ..asker(true, false)
+        };
+        let streamed = decide("kid", &pad, true, on(&s), &there, None);
+        assert_eq!(port(&streamed), Some(9778));
+        let held = decide("kid", &pad, true, on(&s), &[], Some(THEM));
+        assert_eq!(port(&held), Some(9778));
+        let stopped = seat(RuntimeState::Stopped);
+        assert_eq!(
+            decide("kid", &pad, true, on(&stopped), &[], None),
+            Placement::Refuse(RejectReason::SeatUnavailable)
+        );
     }
 
     /// A redirect holds its seat through a cold seat's start, until its device is listed there or

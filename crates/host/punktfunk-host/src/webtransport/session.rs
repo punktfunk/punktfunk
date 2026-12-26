@@ -1590,6 +1590,7 @@ mod tests {
                 (&admitted.first, None),
                 (&profile, false),
                 &s.host,
+                false,
             )
             .await;
             if !relay.is_relayed() || cfg!(not(target_os = "linux")) {

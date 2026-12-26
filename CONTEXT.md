@@ -119,6 +119,11 @@ and the typed close together. A client words its end message from it, and redial
 8 s, then the connection is lost. A redial that connects carries it on, and a minute of streaming
 fills it again.
 
+**Pad session**: a session that carries a device's controllers to the host and no picture. The
+host makes no display and runs no encoder for it, and it takes no streaming slot. People read
+"Use as controller". It is not the access level "Controller only", which limits what a device
+may send in any session.
+
 **Wake watch**: the host's watch for local input on a desk whose monitors it put back to sleep
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.

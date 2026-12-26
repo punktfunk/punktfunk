@@ -811,6 +811,7 @@ pub(crate) mod tests {
             include_str!("inbound.rs"),
             include_str!("../../native.rs"),
             include_str!("../handshake.rs"),
+            include_str!("../pad_session.rs"),
             include_str!("../pairing.rs"),
             include_str!("../../webtransport/session.rs"),
             include_str!("../../../../pf-clipboard/src/host/session.rs"),

@@ -45,6 +45,9 @@ pub const MSG_PROFILE_UNLOCK: u64 = 0x07;
 /// `host → client`, instead of `ServerHello`: the host holds the pin the hello offered; dial
 /// again with the ML-DSA-87 certificate (`Rollover`).
 pub const MSG_ROLLOVER: u64 = 0x08;
+/// `client → host`, first frame, in place of `ClientHello` and with its fields: the client asks
+/// for a pad session. A host that does not know the type fails the frame, so it never streams.
+pub const MSG_PAD_HELLO: u64 = 0x09;
 
 /// `client → host`: begin pairing (`PairRequest`).
 pub const MSG_PAIR_REQUEST: u64 = 0x10;
@@ -159,6 +162,7 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_REFUSED", MSG_REFUSED, 1024, Client),
         ("MSG_PROFILE_UNLOCK", MSG_PROFILE_UNLOCK, 2048, Host),
         ("MSG_ROLLOVER", MSG_ROLLOVER, 256, Client),
+        ("MSG_PAD_HELLO", MSG_PAD_HELLO, 16 * 1024, Host),
         ("MSG_PAIR_REQUEST", MSG_PAIR_REQUEST, 8 * 1024, Host),
         ("MSG_PAIR_CHALLENGE", MSG_PAIR_CHALLENGE, 1024, Client),
         ("MSG_PAIR_PROOF", MSG_PAIR_PROOF, 256, Host),
@@ -479,6 +483,9 @@ pub const FEATURE_FRAME_REPORT: u32 = 53;
 /// the video rate from the frame report. It sends an opening train and `RateLine`; the client
 /// asks for no rate and measures no link. The user's own choice still goes out as `SetBitrate`.
 pub const FEATURE_HOST_DECIDES: u32 = 54;
+/// Host only, in the `ServerHello` that answers a `PadHello`: the session is a pad session. It
+/// carries the client's controllers and no picture, so the hello's video fields say nothing.
+pub const FEATURE_PAD_SESSION: u32 = 55;
 
 #[cfg(test)]
 mod tests {
@@ -538,6 +545,7 @@ mod tests {
         ("FEATURE_LIVE_CAPS", FEATURE_LIVE_CAPS),
         ("FEATURE_FRAME_REPORT", FEATURE_FRAME_REPORT),
         ("FEATURE_HOST_DECIDES", FEATURE_HOST_DECIDES),
+        ("FEATURE_PAD_SESSION", FEATURE_PAD_SESSION),
     ];
 
     const VR_MODELS: &[(&str, u16)] = &[

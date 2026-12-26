@@ -34,6 +34,7 @@ use punktfunk_core::quic::GrantClass;
 mod abr_share;
 mod audio_policy;
 mod games;
+pub(crate) mod pads;
 pub use abr_share::{share_for, AbrShare};
 pub use audio_policy::{apply_audio_policy, AudioSessions};
 #[cfg(feature = "gamestream")]
@@ -509,7 +510,8 @@ fn with_session<T>(id: u64, f: impl FnOnce(&LiveSession) -> T) -> Option<T> {
     registry().iter().find(|s| s.id == id).map(f)
 }
 
-fn next_id() -> u64 {
+/// The next session id. A pad session takes its id here too, so one id names one session.
+pub(crate) fn next_id() -> u64 {
     static ID: AtomicU64 = AtomicU64::new(1);
     ID.fetch_add(1, Ordering::Relaxed)
 }
@@ -887,9 +889,11 @@ pub(crate) fn session_client_label(
 ///
 /// Match is the registry client label: the fingerprint's 12-hex prefix.
 /// An anonymous/TOFU session carries an IP label and never matches.
-/// Returns how many sessions were signalled.
+/// Returns how many sessions were signalled, the device's pad sessions among them.
 pub fn stop_by_fingerprint(fp_hex: &str) -> usize {
-    let mut n = 0;
+    let mut n = pads::end(SessionEndReason::StoppedByOperator, |s| {
+        is_client(&s.client, fp_hex)
+    });
     for s in registry().iter() {
         if s.client.len() == 12 && fp_hex.starts_with(s.client.as_str()) {
             s.life.end(SessionEndReason::StoppedByOperator);
@@ -948,17 +952,19 @@ pub fn end_on(plane: crate::events::Plane, why: SessionEndReason) {
 ///
 /// A deliberate end, like a client's own Stop: the display skips keep-alive linger and
 /// end-game-on-session-end sees intent. The summary says `stopped_by_operator`; the
-/// client only ever sees `host_ended`.
+/// client only ever sees `host_ended`. Pad sessions end with them.
 pub fn stop_all_quit() {
+    pads::end(SessionEndReason::StoppedByOperator, |_| true);
     for s in registry().iter() {
         s.life.end(SessionEndReason::StoppedByOperator);
     }
 }
 
-/// Tear down ONE live session deliberately (`DELETE /session/{id}`).
+/// Tear down ONE live session or pad session deliberately (`DELETE /session/{id}`).
 /// `false` = no such session. The same end as [`stop_all_quit`].
 pub fn stop_quit(id: u64) -> bool {
     with_session(id, |s| s.life.end(SessionEndReason::StoppedByOperator)).is_some()
+        || pads::end(SessionEndReason::StoppedByOperator, |s| s.id == id) != 0
 }
 
 /// Force a keyframe on ONE live session (`POST /session/{id}/idr`).
@@ -974,10 +980,10 @@ pub fn has_native_lanes(id: u64) -> Option<bool> {
     with_session(id, |s| s.plane != crate::events::Plane::Gamestream)
 }
 
-/// This session's management handles, cloned out so the caller acts without the
-/// registry lock. `None` = no such session (the routes' 404).
+/// This session's management handles, or this pad session's, cloned out so the caller acts
+/// without the registry lock. `None` = no such session (the routes' 404).
 pub fn controls(id: u64) -> Option<SessionControls> {
-    with_session(id, |s| s.controls.clone())
+    with_session(id, |s| s.controls.clone()).or_else(|| pads::controls(id))
 }
 
 /// Force a keyframe on every live session (`POST /session/idr`).

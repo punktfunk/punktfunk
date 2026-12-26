@@ -409,6 +409,7 @@
 	"close_monitor_none": "El host está configurado para transmitir el monitor «{monitor}», pero no encuentra ningún monitor. Desactiva ese ajuste en la página Pantallas de la consola web del host para transmitir una pantalla virtual en su lugar.",
 	"close_niri_no_outputs": "El escritorio niri del host no puede crear una pantalla virtual para esta transmisión. El propietario del host puede instalar biri para solucionarlo. La consola web explica cómo.",
 	"close_no_screen_recording": "El host no tiene permiso para grabar su pantalla. Su propietario puede permitirlo en Ajustes del Sistema, en el host. La consola web explica cómo.",
+	"close_pad_not_allowed": "Este dispositivo no tiene permiso para enviar un mando a este host. El propietario del host puede permitirlo en la página Dispositivos de la consola web del host.",
 	"close_path_changed": "La red cambió, así que no se pudo redimensionar la transmisión.",
 	"close_path_too_small": "Los paquetes de la transmisión son demasiado grandes para esta red.",
 	"close_profile_removed": "El propietario del host eliminó tu perfil.",

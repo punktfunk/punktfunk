@@ -325,6 +325,39 @@ pub(super) fn truncate_to(s: &str, max: usize) -> &str {
 }
 
 impl Welcome {
+    /// The offer that states nothing: every field as a reader takes it when the host left it
+    /// out. A `ServerHello` decodes onto it, and a pad session's answer starts from it.
+    pub fn unstated() -> Welcome {
+        Welcome {
+            mode: Mode::default(),
+            fec: FecConfig {
+                scheme: crate::config::FecScheme::Gf16,
+                fec_percent: 0,
+                max_data_per_block: 0,
+            },
+            shard_payload: 0,
+            frames: 0,
+            compositor: CompositorPref::Auto,
+            gamepad: GamepadPref::Auto,
+            bitrate_kbps: 0,
+            bit_depth: 8,
+            color: ColorInfo::SDR_BT709,
+            chroma_format: CHROMA_IDC_420,
+            audio_channels: 2,
+            codec: Codec::H265,
+            host_caps: 0,
+            mgmt_port: 0,
+            grants: super::GRANT_ALL,
+            expires_in_secs: 0,
+            audio_codec: AUDIO_CODEC_OPUS,
+            audio_rate_hz: crate::audio::SAMPLE_RATE_HZ,
+            audio_bits: crate::audio::pcm::BITS_16,
+            audio_frame_us: 0,
+            host_caps2: 0,
+            audio_layout: 0,
+        }
+    }
+
     /// Build the data-plane [`Config`] this offer describes (for `role`).
     pub fn session_config(&self, role: Role) -> Config {
         let mut c = Config::defaults(role);

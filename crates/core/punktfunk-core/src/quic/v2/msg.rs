@@ -1115,6 +1115,7 @@ macro_rules! typed_v2_messages {
             $crate::quic::Refused,
             $crate::quic::v2::msg::ProfileUnlock,
             $crate::quic::v2::msg::Rollover,
+            $crate::quic::v2::hello::PadHello,
             $crate::quic::PairRequest,
             $crate::quic::PairChallenge,
             $crate::quic::PairProof,

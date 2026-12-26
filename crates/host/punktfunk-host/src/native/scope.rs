@@ -55,6 +55,13 @@ impl SessionScope {
         SessionScope { life, conn, held }
     }
 
+    /// The scope of a session that takes no display: it holds no gamescope, so its end never
+    /// hands the TV's gaming session back, and a stream that ends beside it still does.
+    pub(super) fn without_display(life: Lifecycle, conn: link::SessionLink) -> Self {
+        let held = Held::default();
+        SessionScope { life, conn, held }
+    }
+
     pub(super) fn life(&self) -> &Lifecycle {
         &self.life
     }
