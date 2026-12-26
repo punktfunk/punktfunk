@@ -113,9 +113,14 @@ pub(super) fn box_output_size(scope: Scope<'_>) -> BoxOutputSize {
     classify_output_size(&scoped_argvs(scope))
 }
 
-/// Agreed size, or `None`. Sound only for the libei hint (unknown → raw client pixels). Anything
-/// that would act on Unreported vs Ambiguous must call [`box_output_size`].
+/// The output size of the gamescope in `scope`: the one it reports, else the one every
+/// gamescope's flags agree on. A gamescope moved at runtime keeps its first size in its flags.
+/// `None` is sound only for the libei hint (unknown → raw client pixels). Anything that would
+/// act on Unreported vs Ambiguous must call [`box_output_size`].
 pub(super) fn current_gamescope_output_size(scope: Scope<'_>) -> Option<(u32, u32)> {
+    if let Some(size) = seat_in(scope).and_then(|seat| live_output_size(&seat)) {
+        return Some(size);
+    }
     match box_output_size(scope) {
         BoxOutputSize::Known(size) => Some(size),
         BoxOutputSize::Unreported | BoxOutputSize::Ambiguous => None,

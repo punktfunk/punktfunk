@@ -142,7 +142,7 @@ fn root_cardinals(display: &str, name: &[u8]) -> Option<Vec<u32>> {
     let (conn, root) = root_atoms(display)?;
     let atom = conn.intern_atom(true, name).ok()?.reply().ok()?.atom;
     if atom == 0 {
-        return None; // never interned: this gamescope is not in --steam mode
+        return None; // never interned: this gamescope does not publish it
     }
     let prop = conn
         .get_property(false, root, atom, AtomEnum::CARDINAL, 0, 96)
@@ -881,6 +881,13 @@ pub(crate) fn gamescope_can_resize_output() -> bool {
     gamescope_patch_level() >= 19 && !flags_lost()
 }
 
+/// A Game Mode session takes `GAMESCOPE_SET_OUTPUT_MODE`: Steam's own Xwayland keeps the
+/// output's size (level 45) and the frame limit follows its rate (level 47). Below this a
+/// session asked for another mode is launched again.
+pub(crate) fn gamescope_can_resize_game_mode() -> bool {
+    gamescope_patch_level() >= 47 && !flags_lost()
+}
+
 /// `--output-size-mm` and `GAMESCOPE_SET_OUTPUT_SIZE_MM`. Below this a gamescope refuses the
 /// flag and does not start.
 pub(crate) fn gamescope_takes_output_size() -> bool {
@@ -906,6 +913,15 @@ pub(crate) fn resize_kept_output(seat: Option<&str>, mode: crate::Mode) -> bool 
     xwayland_cursor_targets(Some(seat))
         .into_iter()
         .any(|(dpy, _xauth)| set_output_mode(&dpy, want))
+}
+
+/// The size the gamescope on `seat` runs at now, as it reports it. `None` for a gamescope below
+/// [`gamescope_can_resize_output`]: it reports none, and its flags still name its size.
+pub(super) fn live_output_size(seat: &str) -> Option<(u32, u32)> {
+    xwayland_cursor_targets(Some(seat))
+        .into_iter()
+        .find_map(|(dpy, _xauth)| root_cardinals(&dpy, b"GAMESCOPE_OUTPUT_MODE_FEEDBACK"))
+        .and_then(|mode| Some((*mode.first()?, *mode.get(1)?)))
 }
 
 /// Ask `display`'s gamescope for `want` (width, height, refresh in mHz) and wait for it to

@@ -387,6 +387,12 @@ pub(crate) async fn serve(
             .as_ref()
             .map_or_else(|| std::sync::mpsc::channel().0, |i| i.sender())
     };
+    // The first session's Welcome reads whether the compositor takes uinput devices. Asked
+    // here, off-thread: the answer takes up to two seconds.
+    #[cfg(target_os = "linux")]
+    if !door && matches!(opts.source, Punktfunk1Source::Virtual) {
+        std::thread::spawn(crate::inject::uinput_ask_ahead);
+    }
     // A crashed host's claims left the box's audio defaults on its own nodes. Off-thread: a
     // sick PipeWire must not hold up serving; a session's claim waits on the same lock.
     if !door {

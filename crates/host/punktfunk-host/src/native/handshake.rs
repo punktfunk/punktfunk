@@ -2060,12 +2060,16 @@ async fn negotiate_compositor(
     // Split the pair: compositor for Welcome/cursor; gamescope route as a value, not process env.
     let gamescope_route = compositor.as_ref().and_then(|(_, r)| r.clone());
     let compositor = compositor.map(|(c, _)| c);
-    // The Welcome's pen and touchpad offers read the answer. A desktop gives it in about
-    // 100 ms; a headless one never does, and the connect does not wait out its two seconds.
+    // The Welcome's pen and touchpad offers read the answer. The connect waits only for a
+    // compositor that has never answered: a desktop says yes in about 100 ms, a headless one
+    // takes two seconds to say no. One that answered before is asked again behind the connect.
     #[cfg(target_os = "linux")]
     if compositor.is_some_and(|c| pen_reaches(Some(c))) {
+        let heard = crate::inject::uinput_reach_heard();
         let asked = tokio::task::spawn_blocking(crate::inject::uinput_reaches);
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), asked).await;
+        if !heard {
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), asked).await;
+        }
     }
     Ok((compositor, gamescope_route))
 }

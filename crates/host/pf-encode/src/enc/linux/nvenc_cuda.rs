@@ -1635,11 +1635,7 @@ impl NvencCudaEncoder {
             }
             return;
         }
-        let start = move || {
-            let mut worker = pf_zerocopy::Importer::new_for_capture(full_range)?;
-            worker.convert_timeline()?;
-            Ok(worker)
-        };
+        let start = move || pf_zerocopy::Importer::new_for_convert(full_range);
         self.starting = Some(
             std::thread::Builder::new()
                 .name("pf-nvenc-worker".into())
