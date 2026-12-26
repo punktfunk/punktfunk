@@ -742,7 +742,12 @@ pub fn ensure(pad_index: u8) -> Result<PadEndpoint> {
     let prev_default = audio_control::default_render_id();
     let device_instance = match find_devnode(pad_index)? {
         Some(inst) => inst,
-        None => create_devnode(pad_index)?,
+        None => {
+            // No driver, no node: Windows strips the pad marker off a node it cannot bind, and
+            // every later attempt would leave one more behind.
+            resolve_sss_inf()?;
+            create_devnode(pad_index)?
+        }
     };
     let endpoint_id = match find_endpoint_for_devnode(&device_instance)? {
         Some(ep) => ep,
@@ -1213,6 +1218,7 @@ pub fn provision_at_startup(startup: bool) {
     let spawned = thread::Builder::new()
         .name("punktfunk-pad-audio".into())
         .spawn(move || {
+            super::devnode_cleanup::remove_driverless();
             let mut eps: Vec<PadEndpoint> = Vec::new();
             for idx in 0..slots {
                 match ensure(idx) {

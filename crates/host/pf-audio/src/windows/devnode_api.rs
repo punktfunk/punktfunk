@@ -19,9 +19,10 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW,
     SetupDiGetDevicePropertyW, SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDevRegKey,
     SetupDiRegisterDeviceInfo, SetupDiSetDeviceRegistryPropertyW,
-    UpdateDriverForPlugAndPlayDevicesW, DICD_GENERATE_ID, DICS_FLAG_GLOBAL, DIREG_DEV,
-    GUID_DEVCLASS_MEDIA, HDEVINFO, SETUP_DI_GET_CLASS_DEVS_FLAGS, SETUP_DI_REGISTRY_PROPERTY,
-    SPDRP_FRIENDLYNAME, SPDRP_HARDWAREID, SP_DEVINFO_DATA, UPDATEDRIVERFORPLUGANDPLAYDEVICES_FLAGS,
+    UpdateDriverForPlugAndPlayDevicesW, DICD_GENERATE_ID, DICS_FLAG_GLOBAL, DIGCF_ALLCLASSES,
+    DIREG_DEV, GUID_DEVCLASS_MEDIA, HDEVINFO, SETUP_DI_GET_CLASS_DEVS_FLAGS,
+    SETUP_DI_REGISTRY_PROPERTY, SPDRP_FRIENDLYNAME, SPDRP_HARDWAREID, SP_DEVINFO_DATA,
+    UPDATEDRIVERFORPLUGANDPLAYDEVICES_FLAGS,
 };
 use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_DriverInfPath, DEVPROPTYPE, DEVPROP_TYPE_STRING,
@@ -178,9 +179,10 @@ impl DevInfoSet {
     }
 }
 
+/// Every MEDIA-class devnode, present or not. A devnode whose driver install failed has no
+/// class and is not listed: see [`root_devs`].
 pub fn media_class_devs() -> Result<DevInfoSet> {
-    // SAFETY: the class GUID is a static const; flags 0 (not DIGCF_PRESENT) so a created-but-
-    // never-installed phantom from a previous run is still found and reused, not duplicated.
+    // SAFETY: the class GUID is a static const; flags 0 (not DIGCF_PRESENT) also lists phantoms.
     let set = unsafe {
         SetupDiGetClassDevsW(
             Some(&GUID_DEVCLASS_MEDIA),
@@ -190,6 +192,14 @@ pub fn media_class_devs() -> Result<DevInfoSet> {
         )
     }
     .context("SetupDiGetClassDevs(MEDIA)")?;
+    Ok(DevInfoSet::adopt(set))
+}
+
+/// Every software-created (`ROOT\*`) devnode of any class or none, present or not.
+pub fn root_devs() -> Result<DevInfoSet> {
+    // SAFETY: the enumerator name is a static NUL-terminated string.
+    let set = unsafe { SetupDiGetClassDevsW(None, w!("ROOT"), None, DIGCF_ALLCLASSES) }
+        .context("SetupDiGetClassDevs(ROOT)")?;
     Ok(DevInfoSet::adopt(set))
 }
 

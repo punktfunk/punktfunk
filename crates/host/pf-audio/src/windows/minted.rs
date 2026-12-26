@@ -387,13 +387,14 @@ pub fn ensure_provisioned() {
 }
 
 /// Provisions both roles for one validated identity; one failed role leaves the other usable.
-/// The console's pass first removes what seat hosts left.
+/// The console's pass first removes what seat hosts left and what never got a driver.
 fn ensure_all(identity: &'static AudioIdentity) -> Result<MintedAudio> {
     wasapi::initialize_mta()
         .ok()
         .context("CoInitializeEx (MTA, minted-audio)")?;
     if identity.seat.is_none() {
         remove_seat_devnodes();
+        super::devnode_cleanup::remove_driverless();
     }
     let mut out = MintedAudio::default();
     for role in [Role::Speakers, Role::Mic] {
