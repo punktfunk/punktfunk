@@ -1274,6 +1274,7 @@ fn each_platform_answers_at_the_menus_gates() {
         format!("home screen on a TV: {}", offers(Action::HomeScreen, true)),
         format!("network check: {}", check.join(" ")),
         format!("controller: {}", offers(Action::Controller, false)),
+        format!("controller on a TV: {}", offers(Action::Controller, true)),
     ];
     let want = [
         "clipboard: yes yes yes yes yes yes yes yes yes",
@@ -1283,7 +1284,8 @@ fn each_platform_answers_at_the_menus_gates() {
         "home screen: no yes no no no no no no no",
         "home screen on a TV: no no no no no no no no no",
         "network check: check speed speed speed speed speed speed speed speed",
-        "controller: yes no no no no no no no no",
+        "controller: yes yes no no yes no no no no",
+        "controller on a TV: yes yes no no no no no no no",
     ];
     assert_eq!(got.join("\n"), want.join("\n"));
 }

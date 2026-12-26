@@ -182,8 +182,9 @@ pub(crate) struct PlatformFacts {
     pub keep_address: bool,
     /// The card menu runs the whole network check, not the speed test alone.
     pub network_check: bool,
-    /// A host card offers Use as controller: the shell can run a pad session.
-    pub pad_session: bool,
+    /// A host card offers Use as controller: the shell can run a pad session. By
+    /// [`crate::screens::Device::tv`].
+    pub pad_session: ByFlag,
     /// The host keeps player numbers by the player rules, and a controller can rest without
     /// one. Elsewhere every forwarded controller is numbered in list order.
     pub player_rules: bool,
@@ -203,6 +204,13 @@ const MAC: bool = cfg!(target_os = "macos");
 
 /// A session off a TV shares the clipboard; on a TV, only Android TV's does.
 const CLIPBOARD_OFF_TV: ByFlag = ByFlag {
+    off: true,
+    on: false,
+};
+
+/// An Apple TV's remote and a controller's B both leave the app's connected screen, so a TV
+/// offers no pad session.
+const PAD_SESSION_OFF_TV: ByFlag = ByFlag {
     off: true,
     on: false,
 };
@@ -238,7 +246,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
     network_check: true,
-    pad_session: true,
+    pad_session: ByFlag::both(true),
     player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -292,7 +300,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
     clipboard: ByFlag::both(true),
     keep_address: true,
     network_check: false,
-    pad_session: false,
+    pad_session: ByFlag::both(true),
     player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: true,
@@ -334,7 +342,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
-    pad_session: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -372,7 +380,7 @@ const WEB: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
-    pad_session: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -424,7 +432,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
     network_check: false,
-    pad_session: false,
+    pad_session: PAD_SESSION_OFF_TV,
     player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -465,7 +473,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
-    pad_session: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -502,7 +510,7 @@ const PS5: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
-    pad_session: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_controllers,
     pair_opens_settings: false,
@@ -540,7 +548,7 @@ const SWITCH: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
-    pad_session: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_controllers,
     pair_opens_settings: false,
@@ -578,7 +586,7 @@ const KODI: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
-    pad_session: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,

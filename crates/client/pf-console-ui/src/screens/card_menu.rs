@@ -331,8 +331,8 @@ impl CardMenu {
 
     /// The rows this menu offers. A TV has no clipboard, so no Copy link; home-screen
     /// shortcuts and launcher files are Android's, off TV. Only Android TV's sessions share a
-    /// clipboard, and this row is what turns that off there. This device's own host offers
-    /// no stream verb ([`Self::streams`]).
+    /// clipboard, and this row is what turns that off there. An Apple TV offers no pad
+    /// session. This device's own host offers no stream verb ([`Self::streams`]).
     pub(super) fn actions(
         &self,
         store: &dyn SettingsStore,
@@ -348,7 +348,7 @@ impl CardMenu {
             Action::CopyLink => !device.tv,
             Action::Clipboard => facts.clipboard.given(device.tv),
             Action::KeepAddress => facts.keep_address,
-            Action::Controller => facts.pad_session,
+            Action::Controller => facts.pad_session.given(device.tv),
             Action::HomeScreen | Action::LauncherFile | Action::LauncherFiles => {
                 facts.launcher_files.given(device.tv)
             }
