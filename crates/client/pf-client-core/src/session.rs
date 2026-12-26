@@ -1149,16 +1149,14 @@ fn spawn_plane_threads(
             .ok()
     })
     .flatten();
-    // `set_live` makes the chord real. Disabled settings, failed capture, or no
-    // MIC grant leaves it false because the host would drop uplink datagrams.
+    // Without the MIC grant the host would drop uplink datagrams.
     let mic_uplink = (settings.mic_enabled && access.allows(punktfunk_core::quic::GRANT_MIC))
         .then(|| {
-            audio::MicStreamer::spawn(connector.clone(), mic.flag(), settings.echo_cancel)
+            audio::MicStreamer::spawn(Arc::downgrade(connector), mic.flag(), settings.echo_cancel)
                 .map_err(|e| tracing::warn!(error = %e, "mic uplink disabled"))
                 .ok()
         })
         .flatten();
-    mic.set_live(mic_uplink.is_some());
     PlaneThreads {
         audio_thread,
         pad_audio_thread,
@@ -1753,6 +1751,10 @@ impl Pump {
             }
             self.debug_reconfigure();
             self.on_access_update();
+            // The mute chord is real once capture runs. The mic opens on its own thread.
+            let uplink = self.planes.mic_uplink.as_ref();
+            self.mic
+                .set_live(uplink.is_some_and(audio::MicStreamer::running));
             if self.codec_ask_settled() || self.hdr_ask_settled() {
                 return None;
             }
@@ -1825,16 +1827,14 @@ impl Pump {
         if !mic_on && uplink.is_some() {
             tracing::info!("MIC grant removed mid-session — stopping the mic uplink");
             *uplink = None;
-            self.mic.set_live(false);
         } else if mic_on && uplink.is_none() {
             *uplink = audio::MicStreamer::spawn(
-                self.connector.clone(),
+                Arc::downgrade(&self.connector),
                 self.mic.flag(),
                 self.params.echo_cancel,
             )
             .map_err(|e| tracing::warn!(error = %e, "mic uplink disabled"))
             .ok();
-            self.mic.set_live(uplink.is_some());
         }
         let _ = self.ev_tx.send_blocking(SessionEvent::Access {
             access: self.access,

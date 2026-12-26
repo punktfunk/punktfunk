@@ -17,7 +17,7 @@ use punktfunk_core::client::NativeClient;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use wasapi::{
     AudioClientProperties, DeviceEnumerator, Direction, SampleType, StreamCategory, StreamMode,
@@ -641,7 +641,7 @@ fn play(
 /// Capture → Opus 10 ms mono → 0xCB into the host's virtual mic.
 pub struct MicStreamer {
     stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    running: Arc<AtomicBool>,
 }
 
 impl MicStreamer {
@@ -649,48 +649,42 @@ impl MicStreamer {
     /// the `IAudioClient` — stop/start re-primes buffers and re-runs category negotiation.
     /// `echo_cancel` is the Settings toggle; `PUNKTFUNK_NO_AEC=1` overrides it off.
     ///
-    /// `Err` when capture does not start within [`OPEN_TIMEOUT`]: no uplink runs.
+    /// Returns at once: the caller decodes video, and an open can take seconds.
+    /// [`Self::running`] tells when capture is up. The thread is never waited for, so it holds
+    /// `connector` weakly: a late one does not keep the connection open.
     pub fn spawn(
-        connector: Arc<NativeClient>,
+        connector: Weak<NativeClient>,
         muted: Arc<AtomicBool>,
         echo_cancel: bool,
     ) -> Result<MicStreamer> {
         let stop = Arc::new(AtomicBool::new(false));
-        let stop_t = stop.clone();
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
-        let thread = std::thread::Builder::new()
+        let running = Arc::new(AtomicBool::new(false));
+        let (stop_t, up) = (stop.clone(), running.clone());
+        std::thread::Builder::new()
             .name("punktfunk-mic".into())
             .spawn(move || {
                 let send = |seq, pts, packet: &[u8]| {
-                    let _ = connector.send_mic(seq, pts, packet.to_vec());
+                    if let Some(c) = connector.upgrade() {
+                        let _ = c.send_mic(seq, pts, packet.to_vec());
+                    }
                 };
-                if let Err(e) = mic_thread(send, stop_t, &ready_tx, muted, echo_cancel) {
+                if let Err(e) = mic_thread(send, stop_t, &up, muted, echo_cancel) {
                     tracing::warn!(error = %format!("{e:#}"), "mic uplink thread ended");
-                    let _ = ready_tx.try_send(Err(e));
                 }
             })
             .context("spawn mic thread")?;
-        match ready_rx.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(())) => Ok(MicStreamer {
-                stop,
-                thread: Some(thread),
-            }),
-            Ok(Err(e)) => Err(e),
-            Err(_) => {
-                // A late start sees the flag and ends.
-                stop.store(true, Ordering::SeqCst);
-                Err(anyhow!("wasapi capture init timed out (no microphone?)"))
-            }
-        }
+        Ok(MicStreamer { stop, running })
+    }
+
+    /// Capture has started.
+    pub fn running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
     }
 }
 
 impl Drop for MicStreamer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -711,15 +705,15 @@ struct Microphone {
     id: Option<String>,
 }
 
-/// Own the capture endpoint for the session, as [`render_thread`] owns the render one: open it
-/// again when it goes away (a headset pulled, a format change) or when the endpoint to use
-/// moves. The encoder outlives a reopen, so the host sees one stream: `send` gets each packet
-/// with its sequence number and capture time. Sends `ready` once capture runs; an `Err` before
-/// that is [`MicStreamer::spawn`]'s answer, and none follows it.
+/// Own the capture endpoint for the session, as [`render_thread`] owns the render one: open it,
+/// or wait for one to open, and open it again when it goes away (a headset pulled, a format
+/// change) or when the endpoint to use moves. The encoder outlives a reopen, so the host sees
+/// one stream: `send` gets each packet with its sequence number and capture time. The first
+/// capture that starts raises `running`.
 fn mic_thread(
     mut send: impl FnMut(u32, u64, &[u8]),
     stop: Arc<AtomicBool>,
-    ready: &SyncSender<Result<()>>,
+    running: &AtomicBool,
     muted: Arc<AtomicBool>,
     echo_cancel: bool,
 ) -> Result<()> {
@@ -732,16 +726,14 @@ fn mic_thread(
     let mut encoder = punktfunk_core::audio::mic::MicEncoder::new(false)
         .map_err(|e| anyhow!("opus encoder: {e}"))?;
     let enumerator = DeviceEnumerator::new().context("DeviceEnumerator")?;
-    let mut ready = Some(ready);
     let mut failures: u32 = 0;
     while !stop.load(Ordering::Relaxed) {
         let mic = match open_capture(&enumerator, echo_cancel) {
             Ok(mic) => mic,
-            Err(e) if ready.is_some() => return Err(e),
             Err(e) => {
                 if failures == 0 {
                     tracing::warn!(error = %format!("{e:#}"),
-                        "mic capture not reopened — retrying until an endpoint opens");
+                        "mic capture not opened — retrying until an endpoint opens");
                 }
                 failures += 1;
                 sleep_unless_stopped(&stop, reopen_wait(failures));
@@ -749,12 +741,8 @@ fn mic_thread(
             }
         };
         failures = 0;
-        match ready.take() {
-            Some(r) => {
-                let _ = r.send(Ok(()));
-            }
-            None => tracing::info!(endpoint = %mic.name, "mic capture reopened"),
-        }
+        running.store(true, Ordering::Relaxed);
+        tracing::info!(endpoint = %mic.name, "mic capture running");
         let ended = record(&mic, &enumerator, &stop, |samples| {
             encoder.push(samples);
             // Muted, the client stays started and frames drop unencoded.
@@ -880,6 +868,13 @@ mod tests {
     use punktfunk_core::quic::AUDIO_CODEC_OPUS;
     use std::sync::atomic::AtomicU64;
 
+    /// The session loop starts the mic between two frames: `spawn` must not wait for the open.
+    #[test]
+    fn the_mic_opens_off_the_callers_thread() {
+        let mic = MicStreamer::spawn(Weak::new(), Arc::default(), true).unwrap();
+        assert!(!mic.running());
+    }
+
     /// An outage longer than any run of quick reopens ends neither the sound nor the mic.
     #[test]
     #[ignore = "stops Windows' audio service for six seconds; elevated, with an output and a mic"]
@@ -901,26 +896,22 @@ mod tests {
         };
         let player = AudioPlayer::spawn(fmt, playout.jitter(), None).expect("open the output");
         let packets = Arc::new(AtomicU64::new(0));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
-        let (sent, mic_stop) = (packets.clone(), stop.clone());
+        let (stop, running) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        let (sent, mic_stop, up) = (packets.clone(), stop.clone(), running.clone());
         let mic = std::thread::spawn(move || {
             let send = |_, _, _: &[u8]| {
                 sent.fetch_add(1, Ordering::Relaxed);
             };
-            mic_thread(send, mic_stop, &ready_tx, Arc::default(), true)
+            mic_thread(send, mic_stop, &up, Arc::default(), true)
         });
-        ready_rx
-            .recv_timeout(OPEN_TIMEOUT)
-            .unwrap()
-            .expect("open the mic");
         let progress = || {
             (
                 player.vitals().snapshot().callbacks,
                 packets.load(Ordering::Relaxed),
             )
         };
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert!(running.load(Ordering::Relaxed), "open the mic");
         let before = progress();
         service("Stop-Service Audiosrv -Force");
         std::thread::sleep(Duration::from_secs(6));
