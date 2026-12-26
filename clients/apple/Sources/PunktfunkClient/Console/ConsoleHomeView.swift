@@ -187,11 +187,13 @@ struct ConsoleHomeView: View {
     }
 
     /// Where the session the console asked for stands, in the shell's own vocabulary. Idle
-    /// is only news after a session: at launch it is where the app already is.
+    /// is only news after a session: at launch it is where the app already is. A pad session is
+    /// the app's own screen, so for the console the dial is over.
     private func report(from was: SessionModel.Phase, to now: SessionModel.Phase) {
         switch now {
         case .connecting, .awaitingTrust: console?.session(.connecting)
         case .streaming: console?.session(.streaming)
+        case .controlling: console?.session(.ended)
         case .idle where was != .idle: console?.session(.ended)
         case .idle: break
         }

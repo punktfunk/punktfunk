@@ -9,10 +9,11 @@ import SwiftUI
 enum VrLauncher {
     /// Dials with this Mac's identity and the host's pins, on the settings a normal connect with
     /// `preset` resolves; `VrDial.offer` says which of them a VR stream takes. A host a window
-    /// already streams is left alone: the host would end that stream for this one. The first start
-    /// on this Mac waits in `asking` for the player's answer about gaze.
+    /// already streams is left alone: the host would end that stream for this one. So is every
+    /// host while this Mac is a controller for one. The first start on this Mac waits in `asking`
+    /// for the player's answer about gaze.
     static func start(_ host: StoredHost, preset: PresetSelection, asking: Binding<VrGazeAsk?>) {
-        guard !SessionModel.isStreaming(host.id) else { return }
+        guard !SessionModel.isStreaming(host.id), SessionModel.controllerHost == nil else { return }
         guard VrGazeConsent.isAsked() else {
             asking.wrappedValue = VrGazeAsk { start(host, preset: preset, asking: asking) }
             return

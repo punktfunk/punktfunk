@@ -368,7 +368,7 @@ struct ContentView: View {
         // Backgrounding driver: .inactive (a transient peek) is ignored. The `audio` background
         // mode keeps a streaming app running and answering the host's keep-alives, so the session
         // must end or be held under the opt-in keep-alive (bounded by its own timer): the host
-        // cannot tell that from a viewer. `BackgroundPolicy` decides which.
+        // cannot tell that from a viewer. `BackgroundPolicy` decides which, for a pad session too.
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
@@ -396,8 +396,8 @@ struct ContentView: View {
             }
         }
         // A dial in flight when the user swiped home can land before suspension: same rule.
-        .onChange(of: model.phase) { _, phase in
-            if phase == .streaming, scenePhase == .background { applyBackgroundPolicy() }
+        .onChange(of: model.phase) { _, _ in
+            if scenePhase == .background { applyBackgroundPolicy() }
         }
         #endif
         #if os(iOS)
@@ -517,6 +517,7 @@ struct ContentView: View {
         let model = s.model
         return SessionFocus(
             isStreaming: model.connection != nil,
+            isController: model.phase == .controlling,
             // Host cap AND this device's CLIPBOARD grant (per-client access §7) — an
             // ungranted session's menu item greys out instead of inviting a refused enable.
             clipboardAvailable: model.connection.map {
@@ -669,6 +670,12 @@ struct ContentView: View {
         case .end:
             side.join?.streamEndedAway()
             model.endAway()
+        case .leave:
+            // iOS suspends the app soon after this; the hold lets the close reach the host first.
+            let hold = UIApplication.shared.beginBackgroundTask(withName: "controller-close")
+            model.disconnect(closed: {
+                Task { @MainActor in UIApplication.shared.endBackgroundTask(hold) }
+            })
         case .none: break
         }
     }
@@ -696,7 +703,8 @@ struct ContentView: View {
                 phase: model.phase, redialPending: model.redial != nil,
                 waking: wakeToConnect != nil, preDialFetch: flowLife.asking != nil),
             activeHostID: model.activeHost?.id ?? model.redial?.host.id ?? wakeToConnect?.hostID,
-            activeHostName: model.activeHost?.displayName)
+            activeHostName: model.activeHost?.displayName,
+            controls: model.phase == .controlling ? model.activeHost?.displayName : nil)
     }
 
     /// Route a `punktfunk://` deep link into the existing connect path — the whole §2 grammar

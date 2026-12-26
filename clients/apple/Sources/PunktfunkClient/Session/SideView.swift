@@ -1,6 +1,6 @@
-// One side of a window on screen: its stream, its console or the window's own home, its launch
-// hold, its connect overlay and every prompt its connect raises. The window mounts one per side,
-// keyed by `Side.id`, so mounting another never rebuilds this one's stream.
+// One side of a window on screen: its stream or pad session, its console or the window's own
+// home, its launch hold, its connect overlay and every prompt its connect raises. The window
+// mounts one per side, keyed by `Side.id`, so mounting another never rebuilds this one's stream.
 
 #if os(macOS)
 import AppKit
@@ -130,6 +130,9 @@ struct SideView<Shell: View>: View {
             if model.connection != nil {
                 sessionView
             }
+            if model.phase == .controlling {
+                ControllerScreen(model: model)
+            }
             // The console stays mounted over the stream while its launch hold is up.
             if owner.showsHome {
                 home
@@ -231,6 +234,13 @@ struct SideView<Shell: View>: View {
                 DispatchQueue.main.async {
                     store.markConnected(
                         host.id, mgmtPort: liveMgmtPort, pqPin: learnedPQ, offersVr: offersVr)
+                }
+            case .controlling:
+                guard let host = model.activeHost, let learned = model.padHostFacts else { break }
+                let store = store
+                // On the next run-loop turn, as above. Nothing here speaks of VR.
+                DispatchQueue.main.async {
+                    store.markConnected(host.id, mgmtPort: learned.mgmtPort, pqPin: learned.pqPin)
                 }
             default:
                 break

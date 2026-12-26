@@ -74,7 +74,7 @@ public enum ConnectPlan {
         switch phase {
         case .connecting: return dialing
         case .idle: return asking
-        case .awaitingTrust, .streaming: return nil
+        case .awaitingTrust, .streaming, .controlling: return nil
         }
     }
 
