@@ -61,8 +61,8 @@ pub struct FrameCtx<'a> {
     /// ([`pf_client_core::gamescope::steam_ui_scale`]). `Some` only under gamescope, where the
     /// chrome takes the console's size for the height in place of a display scale.
     pub game_mode: Option<f32>,
-    /// Stats overlay lines, painted by role. `None` = overlay off.
-    pub stats: Option<&'a [HudLine]>,
+    /// What the stats overlay shows ([`punktfunk_core::hud::panel`]). `None` = overlay off.
+    pub stats: Option<&'a punktfunk_core::hud::Panel>,
     /// The stats panel's corner, and its size on top of [`Self::scale`].
     pub stats_corner: punktfunk_core::hud::HudCorner,
     pub stats_scale: f32,
@@ -169,7 +169,6 @@ impl OverlayFrame {
 // console keep the `pf_presenter::overlay::…` path.
 pub use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 pub use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
-pub use punktfunk_core::hud::{HudLine, Role};
 
 /// How to leave a stream from `device`, in one line of the desktop's button names. `None` when
 /// nothing on `device` ends the stream.

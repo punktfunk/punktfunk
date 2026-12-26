@@ -14,7 +14,7 @@ render/focus.rs color 1
 render/focus.rs fg 2
 ring/view.rs color 3
 shell.rs color 1
-stream/chrome.rs color 6
+stream/chrome.rs color 2
 theme/frame.rs color 7
 theme/ink.rs color 5
 theme/paint.rs color 7

@@ -770,8 +770,11 @@ fn stream(
         }
 
         let due = stats.due();
-        let snap = due.then(|| connected.hud_snapshot(decoder));
-        if let Some(core) = snap.and_then(|snap| stats.take(&snap)) {
+        let window = due.then(|| {
+            let snap = connected.hud_snapshot(decoder);
+            (snap, connected.client().hud().history())
+        });
+        if let Some(core) = window.and_then(|(snap, minute)| stats.take(snap, minute)) {
             let clocks = app.clocks_window(&mut slow_cpu);
             tracing::info!("stats: {} | {core}{clocks}", perf.take_window());
             if let Some(line) = app.socket_window(&mut sockets) {

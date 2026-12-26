@@ -141,8 +141,13 @@ impl Rig {
     }
 }
 
-fn line(text: &str) -> HudLine {
-    HudLine::new(punktfunk_core::hud::Role::Primary, text.into())
+/// The statistics at Compact, with one field.
+fn stats(field: &str) -> hud::Panel {
+    hud::Panel::Chip(hud::Chip {
+        fields: vec![field.into()],
+        battery: None,
+        notes: Vec::new(),
+    })
 }
 
 /// The same facts again ask for no frame: nothing is edited, laid out, painted or named. A frame
@@ -150,9 +155,9 @@ fn line(text: &str) -> HudLine {
 #[test]
 fn an_unchanged_stream_asks_for_nothing() {
     let mut rig = Rig::new();
-    let lines = [line("120 fps")];
+    let panel = stats("120 fps");
     let facts = StreamFacts {
-        stats: Some(&lines),
+        stats: Some(&panel),
         exit: Some("Hold Back to leave"),
         access: Some("Guest"),
         mic: Some(true),
@@ -235,8 +240,8 @@ fn come(secs: f64) -> f64 {
     1.0 - (-secs / fade::FIELD).exp()
 }
 
-/// The stats panel fades in as the stats go on, and out with its last lines as they go off. Turned
-/// round on its way it goes on from where it is. Other lines stand at once. Each frame of a fade names
+/// The stats panel fades in as the stats go on, and out with its last figures as they go off. Turned
+/// round on its way it goes on from where it is. Other figures stand at once. Each frame of a fade names
 /// the panel's place, the last ones clear it, and then nothing asks for one.
 #[test]
 fn the_stats_panel_fades_in_and_out() {
@@ -244,12 +249,12 @@ fn the_stats_panel_fades_in_and_out() {
         let mut rig = Rig::new();
         rig.ui.reduce_motion = reduced;
         let quiet = StreamFacts::new(SIZE, 1.0, rig.now);
-        let of = |lines| StreamFacts {
-            stats: Some(lines),
+        let of = |panel| StreamFacts {
+            stats: Some(panel),
             ..quiet
         };
-        let (lines, other) = ([line("120 fps")], [line("119 fps")]);
-        let on = of(&lines);
+        let (panel, other) = (stats("120 fps"), stats("119 fps"));
+        let on = of(&panel);
         rig.after(&on, 2.0);
         let whole = rig.alphas();
         let place = rig.stream.chrome.painted().to_vec();
@@ -257,7 +262,7 @@ fn the_stats_panel_fades_in_and_out() {
         assert!(rig.step(&on).is_none(), "at rest");
         assert!(rig.step(&of(&other)).is_some());
         assert_eq!(Some(&rig.strength()), whole.iter().max());
-        assert!(rig.step(&of(&other)).is_none(), "other lines do not fade");
+        assert!(rig.step(&of(&other)).is_none(), "other figures do not fade");
         rig.step(&on);
 
         rig.fades(&quiet, 40, &place, &whole, |t| 1.0 - come(t));
@@ -332,12 +337,12 @@ fn a_notice_fades_out_where_its_host_ends_it() {
 fn the_chrome_fades_by_the_rules() {
     use crate::motionprobe::{Rules, DT};
     crate::textprobe::set_bare(true);
-    let lines = [line("120 fps"), line("lost 0.1 %")];
-    let step = |rig: &mut Rig, rules: &mut Rules, (stats, says): (bool, bool), k: f32| {
+    let panel = stats("120 fps");
+    let step = |rig: &mut Rig, rules: &mut Rules, (on, says): (bool, bool), k: f32| {
         crate::render::frame_begins();
         rig.now += Duration::from_secs_f64(DT);
         let facts = StreamFacts {
-            stats: stats.then_some(&lines),
+            stats: on.then_some(&panel),
             notice: says.then_some("Player 2 joined"),
             resizing: true,
             ..StreamFacts::new(SIZE, k, rig.now)
@@ -353,8 +358,8 @@ fn the_chrome_fades_by_the_rules() {
             let mut rig = Rig::new();
             rig.ui.reduce_motion = reduced;
             let mut rules = Rules::new(f64::from(k), reduced, 0.0);
-            let mut go = |ms: u32, stats: bool, says: bool| {
-                (0..ms).for_each(|_| step(&mut rig, &mut rules, (stats, says), k));
+            let mut go = |ms: u32, on: bool, says: bool| {
+                (0..ms).for_each(|_| step(&mut rig, &mut rules, (on, says), k));
                 rig.stream.chrome.stand().len()
             };
             go(ms, true, true);
