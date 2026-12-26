@@ -991,9 +991,8 @@ private struct ShotStreamHero: View {
     }
 }
 
-/// A faithful copy of StreamHUDView's overlay (which needs a live PunktfunkConnection for the
-/// mode line), reusing the app's real `.glassBackground`. The mode line is the capturing
-/// display's own pixel size and max refresh rate.
+/// The stream's own statistics panel with a fixed second in it, since a scene has no live session.
+/// The mode is the capturing display's own pixel size and max refresh rate.
 private struct ShotHUD: View {
     let width: Int
     let height: Int
@@ -1017,35 +1016,30 @@ private struct ShotHUD: View {
         #endif
     }
 
-    private var modeLine: String {
+    private var panel: StatsPanel {
         let mbps = Double(width * height * fps) * Self.bitsPerPixelFrame / 1_000_000
-        return "\(width)×\(height)@\(fps)  \(fps) fps  " + String(format: "%.1f Mb/s", mbps)
+        func row(_ label: LocalizedStringResource, _ value: String, _ unit: String = "") -> StatsPanel.Row {
+            .init(String(localized: label), value, unit: unit)
+        }
+        return StatsPanel(layout: .grid(.init(
+            mode: "\(width)×\(height) · \(fps) Hz", facts: ["HEVC 10-bit", "HDR"],
+            columns: [
+                [.init(title: String(localized: L10n.overlaySectionFrames), note: "fps", rows: [
+                    row(L10n.overlayLabelReceived, "\(fps)"), row(L10n.overlayLabelPresented, "\(fps)"),
+                ])],
+                [.init(
+                    title: String(localized: L10n.overlaySectionLatency),
+                    note: "ms · " + String(localized: L10n.overlayCaptureToOnGlass),
+                    rows: [row(L10n.overlayLabelEndToEnd, "2.9"), .init("p95", "3.8")])],
+                [.init(title: String(localized: L10n.overlaySectionLink), rows: [
+                    row(L10n.overlayLabelBitrate, String(format: "%.1f", mbps), "Mb/s"),
+                    row(L10n.overlayLabelLost, "0.0", "%"),
+                ])],
+            ])))
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            HStack(spacing: 6) {
-                Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-                Text(modeLine)
-                    .font(.system(.caption, design: .monospaced))
-            }
-            Text("end-to-end 2.9 ms p50 · 3.8 p95 · capture→on-glass")
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(.secondary)
-            Text("= host+network 1.3 + decode 0.7 + display 0.9")
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(.secondary)
-            #if os(macOS)
-            Text("⌘⎋ releases the mouse")
-                .font(.geist(11, relativeTo: .caption2)).foregroundStyle(.secondary)
-            #elseif os(tvOS)
-            Text("Press Menu to disconnect")
-                .font(.geist(12, relativeTo: .caption)).foregroundStyle(.secondary)
-            #endif
-        }
-        .padding(10)
-        .glassBackground(RoundedRectangle(cornerRadius: 10))
-        .padding(10)
+        StatsPanelView(panel, trailing: true, bottom: false).padding(10)
     }
 }
 

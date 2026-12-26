@@ -38,6 +38,9 @@ struct SideView<Shell: View>: View {
     // view); the absent-key default runs the legacy-hudEnabled migration once per init.
     @AppStorage(DefaultsKey.statsVerbosity) private var statsVerbosityRaw
         = StatsVerbosity.current.rawValue
+    /// What the screen's rounded corners and the camera take from each side of the session, which
+    /// ignores it.
+    @State private var safeArea = EdgeInsets()
 
     private var model: SessionModel { side.model }
     private var ring: RingState { side.ring }
@@ -374,7 +377,8 @@ struct SideView<Shell: View>: View {
             StreamScene(
                 model: model, ring: ring,
                 captureEnabled: owner.streamTakesInput, keyboard: keyboard, split: split,
-                statsVerbosity: statsVerbosity, showTouchExit: $side.showTouchExit)
+                statsVerbosity: statsVerbosity, safeArea: safeArea,
+                showTouchExit: $side.showTouchExit)
                 // Blur the live stream during the trust prompt (heavy) and during a resize (lighter
                 // — the deliberate "hold on" while the host rebuilds its pipeline and the decoder
                 // re-inits on the new-mode IDR). Only the resize blur animates; the trust blur snaps
@@ -440,6 +444,8 @@ struct SideView<Shell: View>: View {
         // indicator, both hidden for the session (they return with the hosts grid).
         .background(Color.black)
         .ignoresSafeArea()
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
+        .ignoresSafeArea(.keyboard) // typing must not move the statistics
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         #else

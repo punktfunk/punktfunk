@@ -26,7 +26,7 @@ final class VrStreamHardwareTests: XCTestCase {
         let states = OSAllocatedUnfairLock<[VrStreamState]>(initialState: [])
         let session = try XCTUnwrap(VrStreamSession(
             dial: { headset, w, h, rate in
-                print("vr: asks for \(RefreshRate.statsLabel(milliHz: rate)) hz")
+                print("vr: asks for \(RefreshRate.label(milliHz: Int(rate))) hz")
                 return try PunktfunkConnection(
                     host: host, port: port, width: w, height: h,
                     refreshHz: UInt32(RefreshRate.whole(milliHz: Int(rate))), refreshMilliHz: rate,

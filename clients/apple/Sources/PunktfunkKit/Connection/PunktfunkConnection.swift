@@ -2020,33 +2020,6 @@ public final class PunktfunkConnection: @unchecked Sendable {
                 return HudLine(role: role, text: String(line[line.index(after: tab)...]))
             }
         }
-
-        /// `lines` led by the size the picture decodes at when the host scaled `mode` down to it:
-        /// `1920×1080@60 · host renders 3840×2160`. A decoder's padded output is no such picture.
-        /// Only a line opening with the mode changes, so Compact, which names no size, stays as it is.
-        /// `milliHz` is the mode's exact rate, which the core's line names: `@59.94`. Zero is
-        /// the whole rate.
-        public static func naming(
-            picture: (width: UInt32, height: UInt32)?,
-            mode: (width: UInt32, height: UInt32, refreshHz: UInt32), milliHz: UInt32 = 0,
-            in lines: [HudLine]
-        ) -> [HudLine] {
-            guard let p = picture, p.width <= mode.width, p.height <= mode.height,
-                (p.width, p.height) != (mode.width, mode.height)
-            else { return lines }
-            let rate = RefreshRate.statsLabel(
-                milliHz: milliHz == 0 ? mode.refreshHz &* 1000 : milliHz)
-            let lead = "\(mode.width)×\(mode.height)@\(rate)"
-            return lines.map { line in
-                guard line.text == lead || line.text.hasPrefix(lead + " · ") else { return line }
-                let host = L10n.overlayHostRenders(
-                    width: String(mode.width), height: String(mode.height))
-                return HudLine(
-                    role: line.role,
-                    text: "\(p.width)×\(p.height)@\(rate) · \(host)"
-                        + line.text.dropFirst(lead.count))
-            }
-        }
     }
 
     /// What only the app knows about the window being drawn: the floor policy, its own audio
@@ -2058,6 +2031,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         public var avOffsetMs: Int32 = 0
         public var preset: String?
         public var extras: [HudLine] = []
+        /// The decoded picture's size. The core names it beside a larger host mode.
+        public var picture: (width: UInt32, height: UInt32)?
         public init() {}
     }
 
@@ -2096,7 +2071,16 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
-    /// Close the overlay's window, once a second; `hudLines` formats what it kept.
+    /// The charge of the device this app runs on, for every window drained from now on; nil = no
+    /// battery. The core decides when the figure shows.
+    public func hudBattery(_ charge: DeviceBattery.Charge?) {
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_hud_battery(
+                h, Int32(charge?.percent ?? -1), charge?.onPower ?? false)
+        }
+    }
+
+    /// Close the overlay's window, once a second; `hudPanel` and `hudLines` read what it kept.
     public func hudDrain() {
         withLiveHandle(or: ()) { h in
             _ = punktfunk_connection_hud_drain(h)
@@ -2106,7 +2090,25 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// The last drained window as overlay lines at `tier`, in the Advanced vocabulary when
     /// `advanced`. Empty after close.
     public func hudLines(tier: StatsVerbosity, advanced: Bool, facts: HudFacts) -> [HudLine] {
-        return withLiveHandle(or: []) { h in
+        hudText(punktfunk_connection_hud_text, tier, advanced, facts).map(HudLine.decode) ?? []
+    }
+
+    /// The last drained window as the panel the overlay draws. nil at Off, before the first drain
+    /// and after close.
+    public func hudPanel(tier: StatsVerbosity, advanced: Bool, facts: HudFacts) -> StatsPanel? {
+        hudText(punktfunk_connection_hud_panel, tier, advanced, facts).flatMap(StatsPanel.decode)
+    }
+
+    /// `punktfunk_connection_hud_text`, or its twin with the same arguments.
+    private typealias HudCall = (
+        OpaquePointer?, UInt32, Bool, UnsafePointer<PunktfunkHudFacts>?,
+        UnsafeMutablePointer<CChar>?, UInt, UnsafeMutablePointer<UInt>?
+    ) -> Int32
+
+    private func hudText(
+        _ call: HudCall, _ tier: StatsVerbosity, _ advanced: Bool, _ facts: HudFacts
+    ) -> String? {
+        return withLiveHandle(or: nil) { h in
             // The C ABI's tier numbers, 0 off to 3 detailed.
             let index: UInt32 = switch tier {
             case .off: 0
@@ -2125,15 +2127,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
                     f.av_offset_ms = facts.avOffsetMs
                     f.preset = facts.preset == nil ? nil : preset
                     f.extras = extrasPtr
-                    var cap = 4096
+                    (f.picture_width, f.picture_height) = facts.picture ?? (0, 0)
+                    var cap = 8192
                     while true {
                         var buf = [CChar](repeating: 0, count: cap)
                         var needed: UInt = 0
-                        let rc = punktfunk_connection_hud_text(
-                            h, index, advanced, &f, &buf, UInt(buf.count), &needed)
-                        if rc == statusOK { return HudLine.decode(String(cString: buf)) }
-                        // A line longer than the buffer: grow once to the size the core asked for.
-                        guard Int(needed) > cap else { return [] }
+                        let rc = call(h, index, advanced, &f, &buf, UInt(buf.count), &needed)
+                        if rc == statusOK { return String(cString: buf) }
+                        // Longer than the buffer: grow once to the size the core asked for.
+                        guard Int(needed) > cap else { return nil }
                         cap = Int(needed)
                     }
                 }
