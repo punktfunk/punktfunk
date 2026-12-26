@@ -493,13 +493,15 @@ impl Fonts {
     /// Draws `text` with every digit as wide as any other, so a number that changes moves nothing
     /// beside it. Answers the advance, and with no canvas only that. A digit narrower than the
     /// widest one, of a face that has no digits of one width, stands in the middle of its cell.
+    /// The advances add up in `f64`, where the sum is exact: two numbers of as many digits are as
+    /// wide to the last bit, wherever the point stands in them.
     fn figures(&self, to: Option<(&Canvas, Point, Color4f)>, text: &str, w: W, size: f64) -> f32 {
         let digits = self.digits(w);
         let mut wide = [0.0; 10];
         self.font(w, size).get_widths(digits, &mut wide);
         let cell = wide.into_iter().fold(0.0, f32::max);
         let whole = || vec![(text, self.face(w).clone())];
-        let mut pen = 0.0;
+        let mut pen = 0.0_f64;
         for (part, face) in self.runs(text, w).unwrap_or_else(whole) {
             let font = sized(&face, size);
             let mut glyphs = font.str_to_glyphs_vec(part);
@@ -510,8 +512,8 @@ impl Fonts {
                 let digit = c.to_digit(10).map(|d| d as usize);
                 let air = digit.map_or(0.0, |d| (cell - wide[d]) / 2.0);
                 *glyph = digit.map_or(*glyph, |d| digits[d]);
-                offsets.push(Point::new(pen + air, 0.0));
-                pen += digit.map_or(width, |_| cell);
+                offsets.push(Point::new((pen + f64::from(air)) as f32, 0.0));
+                pen += f64::from(digit.map_or(width, |_| cell));
             }
             let Some((canvas, at, color)) = to else {
                 continue;
@@ -523,13 +525,13 @@ impl Fonts {
             }
             #[cfg(test)]
             {
-                let left = offsets.first().map_or(pen, |o| o.x);
-                let run = (at.x + left, pen - left);
+                let left = offsets.first().map_or(pen as f32, |o| o.x);
+                let run = (at.x + left, pen as f32 - left);
                 let rows = (at.y - size as f32 * 0.8, at.y + size as f32 * 0.25);
                 crate::textprobe::run(canvas, part, run, rows, None, glyphs.contains(&0));
             }
         }
-        pen
+        pen as f32
     }
 
     /// `draw_str` at a baseline, not a top edge.
@@ -1003,6 +1005,7 @@ mod tests {
             assert!(widths[0] > 0.0 && widths.iter().all(|w| *w == widths[0]));
             let wide = |text| fonts.figures(None, text, w, 14.0);
             assert_eq!(wide("111.1 ms"), wide("408.4 ms"));
+            assert_eq!(wide("0.000 ms"), wide("000.0 ms"), "the point's place");
         }
     }
 

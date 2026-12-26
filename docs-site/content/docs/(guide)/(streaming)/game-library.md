@@ -111,9 +111,19 @@ details away again.
 
 ## Age ratings
 
-A game can carry the ratings PEGI, ESRB and USK gave it. They come from the plugin that lists the
-game or from an Art & Metadata source, once that plugin sends them; on your own entries you pick
-them yourself. A game's details show them.
+A game can carry the ratings PEGI, ESRB and USK gave it. A game's details show them. On your own
+entries you pick them yourself; for the rest they come from these plugins, once each is up to date:
+
+| Plugin | Which games get a rating |
+|---|---|
+| **Steam**, **GOG**, **Xbox**, **Amazon Games** | The ones the store has a rating for. |
+| **Heroic**, **Lutris** | Titles from GOG and Amazon, and a few from Epic. |
+| **Playnite** | The ones rated in Playnite. Needs its Punktfunk Sync extension 0.8.0 or newer. |
+| **Hydra** | Steam games whose page you opened in Hydra. |
+| **ROM Manager** | Titles from a RomM server that has ratings. |
+| **IGDB**, **Libretro** | Games from any plugin that they know, ROMs for Libretro. |
+
+The other plugins' stores give no rating, so IGDB is the way to rate an Epic or Battle.net library.
 
 As soon as one game has a rating, the library in the console and in every app gets an age filter:
 **Up to PEGI 12** shows the games rated up to that. A game rated only by another board counts by
