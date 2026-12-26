@@ -1,12 +1,29 @@
 ---
 title: NixOS
-description: Install the Punktfunk host on NixOS from the repo's flake — add the binary cache, import the module, enable the host.
+description: Install the Punktfunk host on NixOS from its flake, in four steps.
 ---
 
-Install the host on **NixOS 24.11 or newer**, `x86_64-linux`, from the repo's flake and NixOS
-module. The guided installer doesn't cover NixOS.
+Install the host on **NixOS 24.11 or newer** (`x86_64-linux`) from Punktfunk's flake. The guided
+installer doesn't work on NixOS.
 
-## 1. Add the binary cache
+## 1. GPU driver
+
+The host uses the graphics card to encode the video of a stream.
+
+- **AMD:** nothing to do.
+- **Intel:** add the video driver:
+
+  ```nix
+  hardware.graphics.extraPackages = [ pkgs.intel-media-driver ];
+  ```
+
+- **NVIDIA:** set up NVIDIA's own driver:
+  [NixOS wiki](https://wiki.nixos.org/wiki/NVIDIA).
+
+## 2. Add the binary cache
+
+The cache has ready-made packages. Without it, your computer builds the host itself, which can take an
+hour or more:
 
 ```nix
 nix.settings = {
@@ -15,68 +32,74 @@ nix.settings = {
 };
 ```
 
-The host and the client come from the cache when your GPU driver can load into them: when your
-nixpkgs' libraries are no newer than those of the nixpkgs Punktfunk pins. The patched gamescope
-needs them to match exactly, because its layer also loads into your games. Otherwise the module
-builds them against your nixpkgs, which can take an hour or more.
+The ready-made packages work only if your nixpkgs isn't newer than the one Punktfunk was built with.
+`punktfunk-gamescope`, which HDR needs, works only if both are the same. In every other case, NixOS
+builds the package on your computer, even with the cache.
 
-To get all three from the cache every time, let your nixpkgs follow Punktfunk's:
+To always get ready-made packages, use Punktfunk's nixpkgs for your whole system:
 
 ```nix
 inputs.nixpkgs.follows = "punktfunk/nixpkgs";
 ```
 
-Your system then runs the nixpkgs Punktfunk pins. On canary that moves to the newest nixos-unstable
-each night; on stable it is the one the release was built with.
+With releases, that nixpkgs changes with each Punktfunk release. With canary, it moves to the newest
+nixos-unstable each night.
 
-Don't set `inputs.punktfunk.inputs.nixpkgs.follows`: it makes the console and the plugin runner miss
-the cache too
-([packaging/nix](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/nix/README.md#binary-cache)).
+Don't set it the other way round, with `inputs.punktfunk.inputs.nixpkgs.follows`. Then nothing comes
+from the cache.
 
-## 2. Import the module and enable the host
+## 3. Install the host
 
 <Install platform="nixos" />
 
-`?ref=nix-stable` follows releases. For canary, built nightly from `main`, use `?ref=nix-canary`
-([Release Channels](/docs/channels)). Both move only to a commit the binary cache holds.
+`?ref=nix-stable` gives you releases. For canary, the version built each night, use `?ref=nix-canary`
+([Release channels](/docs/channels)).
 
-A typical host block:
+A usual configuration looks like this:
 
 ```nix
 services.punktfunk.host = {
   enable = true;
-  users = [ "alice" ];     # joins the input and punktfunk groups
-  openFirewall = true;
-  desktopSession = true;   # on a machine somebody logs into
-  settings = { RUST_LOG = "info"; };   # host.env settings
+  users = [ "alice" ];     # the account that runs the host
+  openFirewall = true;     # lets other devices reach the host
+  desktopSession = true;   # restarts the host with your desktop
 };
 ```
 
-The module sets up the user services, udev rules, kernel modules, firewall and groups, and adds the
-web console and the plugin runner.
+- **`users`** also adds the account to the `input` and `punktfunk` groups, which controllers need. Restart
+  the computer after you change it.
+- **`desktopSession`** is for a computer where you log in to Plasma or GNOME. Without it, streams fail
+  after the desktop restarts. Leave it out on a computer without a desktop.
+- **`gamestream = true`** turns on [Moonlight](/docs/moonlight) support and opens its ports. Use it only
+  on a network you trust.
+- **`settings`** takes lines for [`host.env`](/docs/configuration), such as
+  `settings = { PUNKTFUNK_10BIT = false; };`. The web console can't change what you set there.
 
-Set **`desktopSession = true`** on a machine somebody logs into with Plasma or GNOME. The host then
-restarts with the desktop; without it, capture fails after the desktop restarts. Leave it off on a
-headless or gamescope box.
+The web console and the plugin runner come with it.
 
-## 3. Start it
+## 4. Start it
 
-From your desktop session:
+From a terminal inside your desktop session:
 
 ```sh
 systemctl --user enable --now punktfunk-host punktfunk-web
 ```
 
-On a box nobody logs into, set `autoStart = true` and enable lingering for the host user instead.
+If nobody logs in to the computer, set `autoStart = true` instead, and let the host's user run services
+without a login: `users.users.alice.linger = true;`.
 
-**Next:** [Quick Start, step 3](/docs/quickstart#3-open-the-web-console): open the console and pair
-a device.
+**Next:** open the web console and pair a device:
+[Quick Start, step 3](/docs/quickstart#3-open-the-web-console).
 
 ## More
 
-- Every option, GPU driver notes and the headless setup:
-  [packaging/nix](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/nix/README.md).
-- Run the host without NixOS (wrapped in [nixGL](https://github.com/nix-community/nixGL) for the
-  GPU drivers): `nix run 'git+https://git.unom.io/unom/punktfunk?ref=nix-stable#punktfunk-host' -- serve`.
-- Update: `nix flake update punktfunk`, then `sudo nixos-rebuild switch`. Remove:
-  [Uninstall](/docs/uninstall#nixos).
+- **Your desktop:** [KDE](/docs/kde), [GNOME](/docs/gnome), [Hyprland](/docs/hyprland),
+  [Umbriel](/docs/umbriel), [niri](/docs/niri), [Game Mode](/docs/gamescope).
+- **Update:** `nix flake update punktfunk`, then `sudo nixos-rebuild switch`.
+- **Remove:** [Uninstall](/docs/uninstall#nixos).
+- **Every option,** with its description:
+  [nixos-module.nix](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/nix/nixos-module.nix).
+- **Nix on another Linux system:**
+  `nix run 'git+https://git.unom.io/unom/punktfunk?ref=nix-stable#punktfunk-host' -- serve` runs the host
+  without installing it. It needs [nixGL](https://github.com/nix-community/nixGL) to find your graphics
+  driver.

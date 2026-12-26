@@ -1,40 +1,25 @@
 ---
 title: Seats on Windows
-description: Let several people play on one Windows Server PC at the same time, each on a desktop of their own — what it needs, how to set it up from a fresh install, and what to do when a seat won't start.
+description: Let several people play on one Windows Server PC at the same time, each on a desktop of their own.
 ---
 
-A seat gives a [profile](/docs/profiles) a Windows desktop of its own, so several people can
-play on one PC **at the same time**, each with their own games, Steam and saves. The host's
-**Seat limit** sets [how many seats](/docs/profiles#how-many-seats) it can have. Playing at the
-same time needs **Windows Server** (see [Windows 11](#windows-11)). If the people sharing the PC
-take turns, use [take-turns profiles](/docs/profiles#on-windows) instead; they work on any edition
-of Windows.
+A **seat** is a Windows desktop of a player's own on the host, with its own games, Steam and saves.
+With seats, several people can play on one PC at the same time. Each seat belongs to a
+[profile](/docs/profiles), and the PC needs **Windows Server**.
+
+If you have Windows 10 or 11, or if the people who share the PC take turns, use
+[**Own account (take turns)**](/docs/profiles#on-windows) instead. It works on every edition of
+Windows, and each person still has their own Steam and saves.
 
 ## What you need
 
 | | |
 |---|---|
-| Windows | **Windows Server 2025** or newer, installed with Desktop Experience. |
-| Graphics card | One that encodes video, as for any host, with its driver installed. All seats share it. |
-| Remote Desktop | The **Remote Desktop Session Host** role with a licensing mode. **Set up Remote Desktop** below installs both. |
-| Licences | A Remote Desktop Services CAL for every player ([Microsoft's rules](https://learn.microsoft.com/windows-server/remote/remote-desktop-services/rds-client-access-license)). Windows lets seats sign in for 120 days without a licence server; after that, they need CALs from [a licence server](https://learn.microsoft.com/windows-server/remote/remote-desktop-services/rds-activate-license-server). **Doctor** counts down the days. |
-| Steam | Installed in its usual folder, `C:\Program Files (x86)\Steam`, and opened once. Seats get their sound and their Steam games from it. |
-
-Each seat signs in to a Windows account of its own, `pf_seat1` to `pf_seat8`, which Punktfunk
-creates and manages. Nobody signs in to those accounts by hand.
-
-A seat can use an account this PC already has instead: an account with its own Steam
-and saves. Sign the account out first. Then, under **Add profile**, pick **Own desktop**, then
-**Existing account**, and enter the account and its Windows password. Punktfunk stores the password
-encrypted on this PC.
-
-- While the account is a seat, nobody can sign in to it at the PC. The seat doesn't start while
-  someone is signed in to the account another way.
-- An administrator's account can be a seat, as long as another administrator can still sign in at
-  the PC. See [Games that need administrator rights](#games-that-need-administrator-rights).
-- Only the player can set this seat's [hooks](/docs/automation#hooks), from the seat's own desktop.
-- If Windows wants the password changed, remove the profile, sign in to the account at the PC and
-  change the password, then add the profile again.
+| Windows | **Windows Server 2025** or newer, installed with Desktop Experience |
+| Graphics card | One that encodes video, as for any host, with its driver installed. All seats share it |
+| Remote Desktop | The **Remote Desktop Session Host** role with a licensing mode. **Set up Remote Desktop**, described below, installs both |
+| Licenses | A Remote Desktop Services license (CAL) for every player ([Microsoft's rules](https://learn.microsoft.com/windows-server/remote/remote-desktop-services/rds-client-access-license)), from [a license server](https://learn.microsoft.com/windows-server/remote/remote-desktop-services/rds-activate-license-server). Seats work for the first 120 days without a license server. **Doctor** counts down the days |
+| Steam | Installed in its usual folder, `C:\Program Files (x86)\Steam`, and opened once. Seats get their sound and their Steam games from it |
 
 ## Prepare Windows Server
 
@@ -61,63 +46,77 @@ A fresh Windows Server needs three things before you install the host:
    it cuts that access off.
 5. Close **Seats**, press **Add profile**, and pick **Own desktop**. Repeat for each player.
 
-Turning seats on installs the seat display driver, turns on Remote Desktop (for this PC only,
-unless you allow it from the network) and records Remote Desktop's certificate.
+Turning seats on installs a display driver for them. It also turns on Remote Desktop, for this PC only
+unless you allow it from the network. How many seats a host can have is under
+[How many seats](/docs/profiles#how-many-seats).
+
+### The account a seat uses
+
+With **New account**, Punktfunk creates a Windows account for the seat and manages it. These accounts
+are called `pf_seat1` to `pf_seat8`, and nobody signs in to them by hand.
+
+With **Existing account**, the seat uses an account this PC already has, with its Steam and saves:
+
+1. Sign the account out of Windows.
+2. Under **Add profile**, pick **Own desktop**, then **Existing account**.
+3. Enter the account and its Windows password. Punktfunk stores the password encrypted on this PC.
+
+- While the account is a seat, nobody can sign in to it at the PC. The seat also doesn't start while
+  someone is signed in to that account in another way.
+- An administrator's account can be a seat, as long as another administrator can still sign in at the
+  PC. See [Games that need administrator rights](#games-that-need-administrator-rights).
+- If Windows wants a new password for the account, remove the profile. Then sign in to the account at
+  the PC, change the password, and add the profile again.
 
 ## Play on a seat
 
-Players connect to this PC from its usual host card, and pick their profile when the app asks
-who's playing. The host sends each player on to their seat.
+Players connect to this PC as usual and pick their profile when the app asks who's playing. The host
+sends each player to their own seat.
 
-The first connection to a stopped seat shows `Getting Kid's desktop ready…` for up to a minute
-while Windows signs the seat in. [Moonlight](/docs/moonlight) and other apps that can't pick a
-profile play on the owner's desktop. A seat streams the game's sound, but a player's microphone
-doesn't reach a seat.
+A stopped seat takes up to a minute to start, while the app shows `Getting Kid's desktop ready…`.
+[Moonlight](/docs/moonlight) and other apps that can't pick a profile play on the owner's desktop.
+A seat streams the game's sound, but a player's microphone doesn't work on a seat.
 
-On **Profiles**, a seat's card has **Start**, **Stop** and **End stream**. A seat nobody plays on
-stops after the time set in **Stop an idle seat after**, under **Host** → **Seats**. Everything
-else a seat can do, the same as on Linux, is under
+What else a seat can do, and when it stops by itself, is the same as on Linux: see
 [What a seat can do](/docs/profiles#what-a-seat-can-do).
 
-A seat's player opens their own Punktfunk console from the seat's desktop, with **Open web
-console** in the tray. On its **Plugins** page they can install plugins from the Punktfunk store
-and turn them on. Plugins run as the seat's account, each in its own sandbox, while the seat runs.
-On a seat that uses an existing account, only the player can install plugins.
+A player can open their own part of the console from the seat's desktop, to hide games or install
+[plugins](/docs/plugins): see
+[What a player can change](/docs/profile-library#what-a-player-can-change). On a seat with an existing
+account, only the player can install plugins and set [hooks](/docs/automation#hooks).
 
 ## Steam on a seat
 
-Only one Steam can run on a Windows PC under its usual name: starting a second one closes the
-first. So each seat gets its own copy of the PC's Steam, and Punktfunk points every usual way of
-opening Steam on a seat at that copy:
+Each seat has its own copy of the PC's Steam, because Windows runs only one Steam at a time under its
+usual name. Punktfunk makes the copy the first time the seat starts. Steam games can't start on that
+seat until the copy is ready.
 
-- the shared **Steam** icon on the desktop and in the Start menu,
-- `steam://` links, such as a game's desktop shortcut,
-- **Run Steam when my computer starts** in the seat's Steam,
-- games started from Punktfunk's library.
+- **Sign in to Steam once on each seat.** One Steam account can play on only one seat at a time, so
+  each player needs their own. [Steam Families](https://store.steampowered.com/families) shares the
+  games.
+- **Games aren't installed twice.** A seat's Steam lists the PC's game folders first.
+- **Non-Steam games** that you added to the PC's Steam are on the seats too, with their art and launch
+  options. A seat on an existing account doesn't get them. A game in someone's user folder stays
+  with that person.
 
-While seats are on, the shared Steam icons start `punktfunk-tray.exe --steam`, which opens the
-seat's copy on a seat and the PC's own Steam for everyone else. Turning seats off puts the icons
-back. A seat's copy is made the first time the seat starts; until the copy is ready, Steam games
-don't start on that seat.
+A seat gets new non-Steam games the next time it starts. **Stop** it under **Profiles**, and it starts
+again when its player connects. Do the same if nobody had signed in to Steam on the seat when it
+started. **Doctor** lists the games that seats don't get, and why.
 
-Sign in to Steam once on each seat. One Steam account can play on only one seat at a time, so each
-player needs an account of their own; [Steam Families](https://store.steampowered.com/families)
-shares the games. Seats don't install games twice: their Steam lists the PC's game folders first.
+### Open Steam the right way
 
-A seat Punktfunk made also sees, in its own Steam, the non-Steam games added to the PC's Steam,
-with their art and launch options. It gets the ones its account can open; a game kept in someone's
-user folder stays theirs. **Doctor** lists the games seats don't get and why. A seat picks up
-changes, such as a game you added, the next time it starts: **Stop** it under **Profiles**, and
-it starts again when its player connects. A seat whose Steam had nobody signed in when it started
-gets the games the same way.
+On a seat, open Steam from the **Steam** icon on the desktop or in the Start menu, or start a game from
+Punktfunk's library. `steam://` links and Steam's own start with Windows work too. All of these open
+the seat's own copy.
 
-Don't pin `steam.exe` from `C:\Program Files (x86)\Steam` on a seat, or start it from File Explorer:
-that starts the PC's Steam and closes the other one.
+Don't start `steam.exe` from `C:\Program Files (x86)\Steam` in File Explorer, and don't pin it to the
+taskbar. That opens the PC's own Steam and closes the other one.
 
-Two cases need care ([#1873](https://git.unom.io/unom/punktfunk/issues/1873)). Starting Steam on
-the PC itself closes a seat's Steam, so start the PC's Steam first. And a Steam that is already
-open on a seat ignores shortcuts, links and library launches: open it from its tray icon and start
-the game there.
+Two more things to know:
+
+- Start Steam on the PC itself before anyone plays on a seat. Starting it later closes a seat's Steam.
+- When Steam is already open on a seat, shortcuts, links and Punktfunk's library can't start a game in
+  it. Open Steam from its icon beside the clock, and start the game there.
 
 ## Games from other launchers
 
@@ -132,14 +131,15 @@ A seat's library is the PC's library, without the games that only the owner's ac
 
 To play one of the last group on a seat, add the game itself:
 
-- Press [**Add game for Kid**](/docs/profiles#each-profiles-own-library) in the console and enter
-  the path of the game's `.exe` as its command.
+- Press [**Add game for Kid**](/docs/profile-library#games-only-one-profile-has) in the console and
+  enter the path of the game's `.exe` as its command. This works for a seat on a **New account**.
 - Or add the `.exe` to the PC's own Steam as a non-Steam game, then stop and start the seat.
-- Or install the launcher's plugin from the seat's own console, if the player uses that launcher
-  on the seat.
+- Or let the player install the launcher's plugin in
+  [their own part of the console](/docs/profile-library#what-a-player-can-change), if they use that
+  launcher on the seat.
 
-The seat's account must be able to open the game's folder. A folder on a second drive usually
-works; one inside another person's user folder doesn't.
+The seat's account must be able to open the game's folder. A folder on a second drive usually works. A
+folder inside another person's user folder doesn't.
 
 ### Games that need administrator rights
 
@@ -154,25 +154,21 @@ whose account is an administrator.
 
 ## Windows 11
 
-Windows 11 runs one desktop at a time, so two people can't play on it at once. It can still give
-each person their own account, Steam and saves, and they take turns: under **Add profile**, pick
-**Own account (take turns)** and choose a Windows account (see
-[take-turns profiles](/docs/profiles#on-windows)). **Own desktop**, a seat for playing at the same
-time, shows **Needs Windows Server**, and turning seats on is refused with a message that this is
-a desktop edition of Windows.
+Windows 11 runs one desktop at a time, so two people can't play on it at the same time. They can take
+turns, each with their own account, Steam and saves:
+[Take turns on Windows](/docs/profiles#on-windows). **Own desktop** stays grayed out there, with
+**Needs Windows Server** under it.
 
 Windows 11's [terms](https://www.microsoft.com/en-us/useterms) license it "for use by one person at
 a time", so running several seats on it at once breaks those terms. Punktfunk doesn't include,
 install or recommend a Remote Desktop wrapper such as TermWrap. On a PC that already has one, seats
-do turn on, without support, and with a warning that playing at the same time is supported only
-on Windows Server.
+can be turned on, but this isn't supported, and **Doctor** says so.
 
 ## Troubleshooting
 
-**Profiles** shows the doctor's verdict under the profile cards. Press **Doctor** to see every
-check: the PC's own checks first, then one group for each seat, each with the next step. A seat's
-own log is `C:\ProgramData\punktfunk\seats\hosts\<seat id>\host.log`; Administrators can read
-it.
+Press **Doctor** at the bottom of the **Profiles** page. It checks the PC first and then each seat, and
+every line says what to do next. A seat's own log is
+`C:\ProgramData\punktfunk\seats\hosts\<seat id>\host.log`. Administrators can read it.
 
 ### The console doesn't open from another computer
 
@@ -224,24 +220,24 @@ icon on the desktop or in the Start menu, or from Punktfunk's library.
 
 ### A game loses its controller when someone else switches apps
 
-The game reads controllers through Microsoft GameInput, which gives them to whichever app came to
-the front last, on any seat or on the PC itself. **Players keep their controllers** under
-**Host** → **Seats**, on by default, lets every game keep its controller in the background. A game
-picks this up the next time it starts, so restart any game that was already running.
+The game reads controllers through Microsoft GameInput, which gives them to the app that came to the
+front last, on any seat or on the PC itself. Make sure that **Players keep their controllers** is on
+under **Host** → **Seats**. It is on by default. Then restart the game.
 
 ### A controller plugged into the PC appears on a seat
 
-Controllers plugged into the PC belong to the PC's own desktop, and a seat's games and Steam don't
-list them. Windows leaves two exceptions. Games on a seat that use Windows.Gaming.Input still list
-an Xbox controller plugged into the PC, though they get no input from it. And plugging an Xbox
-controller into the PC while a seat already has its controller makes that seat's controller
-player 2 in XInput games until the seat next connects.
+A controller plugged into the PC belongs to the PC's own desktop. A seat's games and Steam don't list
+it, except for these two cases with an Xbox controller:
+
+- A game on a seat that uses Windows.Gaming.Input still lists it, but gets no input from it.
+- When you plug it in while a seat already has a controller, that seat's controller can become player 2
+  in XInput games. This lasts until the seat's player connects again.
 
 ### A controller given to a profile
 
-[Give a controller plugged into the PC to a profile](/docs/profiles#give-a-controller-plugged-into-the-pc-to-a-profile)
-works on Windows too. Windows hides a given controller from the PC's desktop and from the other
-seats, but doesn't block them from it. So these things differ from Linux:
+You can [give a controller to a profile](/docs/linux-seats#give-a-controller-to-a-profile) on Windows
+too, with the same steps. Windows hides that controller from the PC's desktop and from the other
+seats, but it doesn't block them. So a few things differ from Linux:
 
 - **Raw Input at the PC.** A game or a browser tab on the PC's desktop that reads controllers
   through Raw Input still gets the controller's input. Steam, and games that use XInput,
@@ -249,12 +245,9 @@ seats, but doesn't block them from it. So these things differ from Linux:
 - **Xbox controllers.** Games on the PC's desktop that use Windows.Gaming.Input still list a given
   Xbox controller.
 - **Sound.** The controller's own sound device stays with the PC. A DualSense's speaker and audio
-  haptics don't follow it to the seat.
-- **Right after plugging in.** The PC's desktop can list the controller for a moment before it
-  is hidden. An app there that opens it in that moment keeps it until the controller is
-  unplugged or given to someone else.
-- **Ports.** A controller without a serial number is recognised by its USB port. A second
-  controller that reports the same serial number as another counts as a separate controller.
+  haptics don't work on the seat.
+- **Right after you plug it in,** the PC's desktop can list the controller for a moment. An app that
+  opens it in that moment keeps it until you unplug the controller or give it to someone else.
 
 ### A seat has no sound
 
@@ -265,9 +258,9 @@ Install Steam, open it once, then stop and start the seat.
 
 Windows' own Remote Desktop display driver is newer than Punktfunk's. Update Punktfunk.
 
-### Remote Desktop's days without a licence server are over
+### Remote Desktop's days without a license server are over
 
-Windows lets seats sign in for 120 days without a licence server. Set one up with a CAL for every
+Windows lets seats sign in for 120 days without a license server. Set one up with a CAL for every
 player: [Activate the Remote Desktop Services license server](https://learn.microsoft.com/windows-server/remote/remote-desktop-services/rds-activate-license-server).
 
 ## Turn seats off

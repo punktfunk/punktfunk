@@ -1,35 +1,38 @@
 ---
 title: Host CLI
-description: Every punktfunk-host command and flag you would run by hand, plus where the client's punktfunk command is documented.
+description: Every punktfunk-host command and flag you can run by hand, and what each one does.
 ---
 
-Look up a `punktfunk-host` command or flag here. Most settings live in the web console or in
-[`host.env`](/docs/configuration), not on the command line. Where a flag and a `host.env` line set
-the same thing, the flag wins. On a Mac, the command is inside the app:
+`punktfunk-host` is the host's command in a terminal. You rarely need it: the [web
+console](/docs/web-console) and [`host.env`](/docs/configuration) hold the settings. Where a flag
+and a `host.env` line set the same thing, the flag wins.
+
+On a Mac, the command is inside the app:
 `"/Applications/Punktfunk Host.app/Contents/MacOS/punktfunk-host"`.
 
 | Command | What it does | Platform |
 |---|---|---|
 | [`serve`](#serve) | Run the host. | all |
-| [`ctl`](#ctl) | Drive a running host: pairing, devices, sessions, displays, stats, events. | all |
-| [`settings`](#settings) | Write one console setting without a running host. | all |
-| [`plugins`](#plugins) | Install, remove and list plugins, grant them folders, switch the runner on. | all |
-| [`library`](#library) | Print the resolved [game library](/docs/game-library) as JSON. | all |
-| [`detect-conflicts`](#detect-conflicts) | Report other Moonlight-compatible hosts on this machine. | all |
+| [`ctl`](#ctl) | Control a running host: pairing, devices, sessions, displays, statistics, events. | all |
+| [`settings`](#settings) | Change one console setting from a terminal. | all |
+| [`plugins`](#plugins) | Install, remove and list plugins, give them folders, turn the plugin runner on. | all |
+| [`library`](#library) | Print the [game library](/docs/game-library) as JSON. | all |
+| [`detect-conflicts`](#detect-conflicts) | Report other Moonlight-compatible hosts on this computer. | all |
 | `openapi` | Print the management API's OpenAPI document. | all |
-| [`abr-record`](#abr-record) | Print the record a streaming session left. | all |
-| [`punktfunk1-host`](#punktfunk1-host) | Standalone native-only test host. | all |
+| [`abr-record`](#abr-record) | Print the record of a session: frames, bitrate, delays. | all |
+| [`punktfunk1-host`](#punktfunk1-host) | A small host for tests. | all |
 | `--version` | Print the host version. | all |
 | [`list-monitors`](#list-monitors) | List the physical monitors by the name the host uses for each. | Linux, macOS |
-| [`mirror-test`](#list-monitors) | Capture one of them with no client, to prove the path works. | Linux |
-| [`anchor-test`](#list-monitors) | Move the pointer across one of them, to check where absolute input lands. | Linux |
-| [`hdr-probe`](#hdr-probe-and-probe-compositor) | Say whether this box can stream 10-bit HDR, and what is missing. | Linux |
-| [`probe-compositor`](#hdr-probe-and-probe-compositor) | Exit 0 once the compositor can create a virtual output. | Linux |
-| [`hdr-p010-selftest`](#hdr-probe-and-probe-compositor) | Check the GPU's HDR capture colour conversion. | Windows |
+| [`mirror-test`](#list-monitors) | Capture one of them with no client, to check that capture works. | Linux |
+| [`anchor-test`](#list-monitors) | Move the pointer across one of them, to check that it lands on the right monitor. | Linux |
+| [`hdr-probe`](#hdr-probe-and-probe-compositor) | Say whether this host can stream 10-bit HDR, and what is missing. | Linux |
+| [`probe-compositor`](#hdr-probe-and-probe-compositor) | Exit 0 once the desktop can create a virtual display. | Linux |
+| [`hdr-p010-selftest`](#hdr-probe-and-probe-compositor) | Check the graphics card's color conversion for HDR. | Windows |
 | [`service`](#service-windows) | Register, control and remove the Windows service. | Windows |
-| [`tray`](#tray-windows) | Start, stop or query the status tray. | Windows |
+| [`tray`](#tray-windows) | Start or stop the status icon beside the clock. | Windows |
 | [`driver`](#driver-windows) | Check or remove the bundled drivers. | Windows |
-| [`seats`](#seats-windows) | Turn seats off without the service. | Windows |
+| [`pad-endpoint`](#pad-endpoint-windows) | Repair the audio device of a virtual DualSense. | Windows |
+| [`seats`](#seats-windows) | Turn seats off, or delete their accounts, without the service. | Windows |
 | [`hooks`](#hooks-windows) | Let hooks and prep steps run as administrator. | Windows |
 | [`web`](#web-windows) | Print the web-console login password. | Windows |
 
@@ -39,7 +42,7 @@ and `web` print their usage when run with no arguments. Commands not listed here
 
 ## `serve`
 
-Runs the host: the native `punktfunk/2` streaming service and the management API, in one process.
+Runs the host. The installed service runs this command for you.
 
 ```sh
 punktfunk-host serve
@@ -47,31 +50,34 @@ punktfunk-host serve
 
 | Flag | `host.env` line | Meaning |
 |---|---|---|
-| `--gamestream` / `--moonlight` | `PUNKTFUNK_GAMESTREAM=1` | Also serve stock [Moonlight](/docs/moonlight) clients. Trusted LAN only: GameStream pairs over plain HTTP. |
-| `--native-port <PORT>` | `PUNKTFUNK_NATIVE_PORT` | Native QUIC port (default `9777`). |
-| `--mgmt-bind <IP:PORT>` | `PUNKTFUNK_MGMT_BIND` | Management API address (default `0.0.0.0:47990`). `127.0.0.1:47990` keeps it off the LAN, and paired clients can't browse your library. |
+| `--gamestream` / `--moonlight` | `PUNKTFUNK_GAMESTREAM=1` | Also serve [Moonlight](/docs/moonlight) clients. Only on a network you trust: GameStream pairs over plain HTTP. |
+| `--native-port <PORT>` | `PUNKTFUNK_NATIVE_PORT` | UDP port for Punktfunk apps (default `9777`). |
+| `--mgmt-bind <IP:PORT>` | `PUNKTFUNK_MGMT_BIND` | Address of the management API (default `0.0.0.0:47990`). With `127.0.0.1:47990` only this computer reaches it, and paired clients can't show your library. |
 | `--webtransport` | `PUNKTFUNK_WEBTRANSPORT=1` | Also accept the [browser client](/docs/browser-client) (preview). |
 | `--webtransport-port <PORT>` | `PUNKTFUNK_WEBTRANSPORT_PORT` | Its UDP port (default `9778`). |
 | `--webtransport-bind <IP>` | `PUNKTFUNK_WEBTRANSPORT_BIND` | Its interface (default: all). |
-| `--open` | — | Serve unpaired devices. Trusted single-user setups only. With the browser client on, it also needs `PUNKTFUNK_WEBTRANSPORT_ORIGINS`, or the host refuses to start. |
-| `--no-mdns` | `PUNKTFUNK_MDNS=0` | Skip the mDNS adverts; add the host on the client by address. |
-| `--door` | — | Linux: run as the box's host, a system service. It advertises, pairs, serves the console and puts every connection on a seat, and opens no display of its own. The [**Reachable without logging in**](/docs/profiles#on-linux) switch starts it this way. |
-| `--native` | — | Does nothing: the native service always runs. |
+| `--open` | — | Let devices stream without pairing. Every device that reaches the host can then use it. With the browser client on, the host also needs `PUNKTFUNK_WEBTRANSPORT_ORIGINS`, or it doesn't start. |
+| `--no-mdns` | `PUNKTFUNK_MDNS=0` | Don't announce the host on the network. Clients then [add it by its address](/docs/pairing#add-a-host-by-its-address). |
+| `--door` | — | You don't pass this flag yourself. The [**Reachable without logging in**](/docs/linux-seats) switch on Linux starts a system service with it. That service answers devices and shows the console while nobody is logged in. Every device that connects gets a [seat](/docs/how-it-works#words-used-here). |
+| `--native` | — | Does nothing. The host always serves Punktfunk apps. |
 
-Devices must pair unless you pass `--open`. Start pairing from the web console: see
-[Pairing & Trust](/docs/pairing).
+Devices must pair unless you pass `--open`. You start pairing from the web console:
+[Pair a device](/docs/pairing).
 
-The management API is HTTPS and listens on every interface by default. Off loopback it serves
-paired devices the status, the library and the host actions their
-[access level](/docs/access-levels) allows. Every admin action needs the token in
-`mgmt-token` and works from loopback only. The host writes that file on first start into its
-config directory (`~/.config/punktfunk`, or `%ProgramData%\punktfunk` on Windows); the console
-and `ctl` read it. Every endpoint is in the [API Reference](/api).
+The management API is the HTTPS interface that the console, `ctl` and the apps use:
+
+- **From the network**, a paired device can read the host's status and library, and do what its
+  [access level](/docs/access-levels) allows.
+- **From the host itself**, a program with the token in `mgmt-token` can do everything. The host
+  writes that file at its first start, into `~/.config/punktfunk`, or `%ProgramData%\punktfunk` on
+  Windows.
+
+Every endpoint is in the [API Reference](/api).
 
 ## `ctl`
 
-Drives a running host over loopback: everything the [web console](/docs/web-console) does day to
-day, from a terminal.
+Controls a running host from a terminal on the same computer. It does most of what the
+[web console](/docs/web-console) does day to day.
 
 ```sh
 punktfunk-host ctl pending
@@ -80,52 +86,65 @@ punktfunk-host ctl approve 3
 
 | Verb | What it does |
 |---|---|
-| `status` | Host state, live session count, paired-device counts. |
+| `status` | The host's state, and how many sessions and paired devices it has. |
 | `sessions` | The active sessions and any launched game. |
-| `summary` | Host version, what is streaming, the streaming client's name, paired counts, conflicting hosts. The only verb that names a connected device. |
-| `pair status` | Whether a pairing window is open and a PIN is waiting. |
-| `pair arm` | Open a native pairing window and print the PIN. `--ttl <s>` window length, `--expires-in <s>` how long the device's access lasts, `--preset <full\|controller\|view>`, `--fingerprint <fp>` binds the window to one device. |
-| `pair disarm` | Close the window. |
+| `summary` | Host version, what is streaming and to which device, how many devices are paired, and other streaming hosts on this computer. |
+| `pair status` | Whether the host accepts a PIN now, and whether a Moonlight client waits for one. |
+| `pair arm` | Start pairing for a Punktfunk app and print the PIN. `--ttl <s>` sets how long the PIN works and `--expires-in <s>` how long the device's access lasts. `--preset <full\|controller\|view>` sets the access level. `--fingerprint <fp>` accepts only that one device. |
+| `pair disarm` | Stop pairing. |
 | `pending` | Devices waiting for approval, with the name each one claims and the end of its fingerprint. |
-| `approve <ID>` | Admit one. Takes `--name`, `--preset`, `--expires-in`. |
+| `approve <ID>` | Let one in. Takes `--name`, `--preset` and `--expires-in`. |
 | `deny <ID>` | Refuse one. |
 | `pin <PIN> <UNIQUEID> <FP> <PEER_IP>` | Submit a Moonlight client's PIN, with the other three values exactly as `ctl pair status` shows them. |
-| `clients` | Paired devices on both planes. |
+| `clients` | Paired devices, Moonlight clients included. |
 | `rename <FP> <NAME>` | Name a device. |
-| `access <FP> <PRESET>` | `full`, `controller` or `view` — see [Access levels](/docs/access-levels). |
-| `unpair <FP>` | Remove one device. `unpair --all` removes every device on both planes; it asks first, or takes `--yes`. |
-| `stop-session` | Stop the active session. Returns once its display stops streaming, 5 s at most, so `display release` can follow it. |
-| `end-game` | End the launched games nobody is streaming: one waiting for its device to reconnect, or one left running after its session ended. A game on a live session keeps running. A game [at the desk](/docs/play-on-this-device) stays too: it ends only when named, from an app or the web console. |
+| `access <FP> <PRESET>` | Set a device's [access level](/docs/access-levels): `full`, `controller` or `view`. |
+| `unpair <FP>` | Remove one device. `unpair --all` removes every device, Moonlight clients included. It asks first, unless you add `--yes`. |
+| `stop-session` | Stop the active session. The command waits until the display stops streaming, 5 seconds at most, so you can run `display release` right after it. |
+| `end-game` | End launched games that nobody is streaming, for example a game that waits for its device to reconnect. A game in a live session keeps running. So does a game someone plays [on the host itself](/docs/play-on-this-device): end that one from an app or the web console. |
 | `launch <ID>` | Start a library title on the host's own screen, with no stream: `launch steam:570`. |
-| `display` | The virtual-display policy, every preset, and the live and kept displays. |
-| `display preset <ID>` | Switch to a preset. The streamed screen and other settings a preset doesn't own stay. |
-| `display release [SLOT]` | Tear down kept displays now; omit `SLOT` for all. Never touches a streaming display. |
-| `stats` | Mode, codec and bitrate of the live stream; frame timings and drops while a capture records. |
+| `display` | The display settings, every display preset, and the virtual displays that are in use or kept. |
+| `display preset <ID>` | Switch to a [display preset](/docs/how-it-works#words-used-here). Settings that aren't part of a preset stay, such as which screen is streamed. |
+| `display release [SLOT]` | Remove kept displays now, or only the one in `SLOT`. A display that is streaming stays. |
+| `stats` | Resolution, codec and bitrate of the live stream. While a capture records, also frame times and lost frames. |
 | `stats record start\|stop` | Start or stop the performance capture; `stop` saves it to disk. The web console uses the same capture, so only one runs at a time. |
-| `watch` | Host events, one JSON object per line. `--kinds pairing.pending,stream.*` filters them; `--since <seq>` resumes after an event. |
-| `console-url` | Print a link that opens the console already signed in: a `file://` page on Linux and macOS. Inside a seat it opens that person's own console; on Windows it works only inside a seat. `--open` also opens it. In the operator's console, `--devices` lands on the Devices page and `--invite` opens **Invite a friend** there. When the console can't prove it belongs to this host, nothing opens, and Linux shows a notification. Linux does the same when no console is running. |
+| `watch` | Host events as they happen, one JSON object per line. `--kinds pairing.pending,stream.*` filters them. `--since <seq>` continues after that event. |
+| `console-url` | Print a link that opens the web console already signed in. Details [below](#a-link-that-signs-you-in). |
 
-In `stats`, `target` is the bitrate the encoder aims for and `sent` is what actually left the box;
-`sent` shows only while a capture records. A still screen sends little, so read the `new` fps
-beside the `repeated` fps.
+In `stats`, `target` is the bitrate the encoder aims for. `sent` is what the host really sent, and
+it shows only while a capture records. A still screen sends little, so compare the `new` fps with
+the `repeated` fps.
 
-Add `--json` to any verb: `{"v":1,"data":…}` on success, `{"v":1,"error":{"code":…,"message":…}}`
-on failure, both on stdout. That envelope is stable; the human tables are not.
+For scripts, add `--json` to any verb. The result is `{"v":1,"data":…}`, or
+`{"v":1,"error":{"code":…,"message":…}}` when it fails, both on stdout. That format stays the same
+between versions. The tables for people can change.
 
 | Exit code | Meaning |
 |---|---|
 | `0` | Success. |
 | `1` | The host refused the request; the message says why. |
 | `2` | Usage error. |
-| `3` | No host reachable, or it never ran on this machine. |
-| `4` | Certificate pin mismatch — something else answers on the management port. Don't retry. For `console-url`: the console didn't prove it is this host's. Right after a seat starts, a retry clears it. |
+| `3` | No host answers, or it never ran on this computer. |
+| `4` | The certificate is wrong: another program answers on the management port, so don't retry. With `console-url`, the console didn't prove that it belongs to this host. Right after a seat starts, trying again helps. |
 
-`watch` reconnects by itself and starts at the live tail (`--since 0` replays the host's ring). It
-adds two lines of its own: `{"kind":"ctl.resync"}` means it fell behind, so re-read `ctl status`
-and `ctl pending`; `{"kind":"ctl.disconnected"}` means a reconnect is under way.
+`watch` starts with the next event and reconnects by itself. `--since 0` first prints the past
+events the host still has. `watch` adds two lines of its own:
 
-`ctl` reads the host's `mgmt-token` and pins its `native-cert.pem` before sending the token. It
-never creates a token and takes none on the command line or from the environment.
+- `{"kind":"ctl.resync"}`: it missed events, so run `ctl status` and `ctl pending` again.
+- `{"kind":"ctl.disconnected"}`: it lost the host and is reconnecting.
+
+`ctl` signs in with the host's own `mgmt-token` file, after it has checked the host's certificate.
+You can't give it a token on the command line or in the environment.
+
+### A link that signs you in
+
+`ctl console-url` prints a link that opens the web console already signed in. On Linux and macOS it
+is a `file://` page. `--open` also opens it. Inside a seat, it opens that player's own console. On
+Windows it works only inside a seat.
+
+On the host's own console, `--devices` opens the **Devices** page, and `--invite` opens **Invite a
+friend** there. Nothing opens when no console is running, or when the console can't prove that it
+belongs to this host. On Linux a notification says so.
 
 ## `settings`
 
@@ -133,38 +152,53 @@ never creates a token and takes none on the command line or from the environment
 punktfunk-host settings set gamestream true
 ```
 
-Writes one setting to `host-settings.json`, the file the console's **Host** page saves to, without
-a running host. Installers use it so that the console can still change what they chose. The value
-is JSON (`true`, `30`, or `null` to clear it) or a bare string. Restart the host to apply it.
+Changes one setting of the console's **Host** page. The host doesn't have to run. Restart it
+afterwards to apply the change. The value is `true` or `false`, a number, or text. `null` puts back
+the default.
+
+The id is the setting's variable from
+[Configuration](/docs/configuration#settings-in-the-web-console) in lower case, without
+`PUNKTFUNK_`: `PUNKTFUNK_MAX_FPS` is `max_fps`. Four ids are different:
+
+| Variable | Id |
+|---|---|
+| `PUNKTFUNK_10BIT` | `ten_bit` |
+| `PUNKTFUNK_10BIT_SDR_WIDEN` | `sdr10_widen` |
+| `PUNKTFUNK_444` | `chroma_444` |
+| `PUNKTFUNK_SEAT_IDLE_STOP_MIN` | `seat_idle_stop` |
+
+No command prints the current values. They are in `host-settings.json` in the host's config
+directory, `~/.config/punktfunk` or `%ProgramData%\punktfunk` on Windows.
 
 ## `plugins`
 
-`punktfunk-host plugins` does what the console's **Plugins** page does. A plugin is code on your
-host; read [Plugins](/docs/plugins) first.
+`punktfunk-host plugins` does what the console's **Plugins** page does. A plugin is a program that
+runs on your host, so read [plugins](/docs/plugins) first.
 
 | Command | What it does |
 |---|---|
-| `punktfunk-host plugins add <name…>` | Install plugins and restart the runner. |
-| `punktfunk-host plugins remove <name…>` | Uninstall plugins, drop their library titles, restart the runner. |
+| `punktfunk-host plugins add <name…>` | Install plugins and restart the runner. A plugin that isn't Punktfunk's own also needs `--allow-public-registry`. |
+| `punktfunk-host plugins remove <name…>` | Uninstall plugins, remove their games from the library, and restart the runner. |
 | `punktfunk-host plugins list` | List installed plugins and their versions. |
 | `punktfunk-host plugins enable` | Enable and start the runner. |
 | `punktfunk-host plugins disable` | Stop and disable the runner. |
 | `punktfunk-host plugins status` | Show whether the runner is installed, enabled and running. |
-| `punktfunk-host plugins grant <plugin> <dir> [--write]` | Let a plugin reach a folder; read-only unless `--write`. |
+| `punktfunk-host plugins grant <plugin> <dir> [--write]` | Let a plugin read a folder. With `--write` it can also change it. |
 | `punktfunk-host plugins grant <plugin> 127.0.0.1:<port>` | Let a plugin connect to a server on this computer, on a Linux or macOS host. `revoke` takes it back. |
-| `punktfunk-host plugins access` | List grants, pending requests and denials. |
-| `punktfunk-host plugins revoke <plugin> <dir>` | Take one grant back. |
+| `punktfunk-host plugins access` | List what plugins may reach, what they ask for, and what you refused. |
+| `punktfunk-host plugins revoke <plugin> <dir>` | Take that access back. |
 
 ## `library`
 
-`punktfunk-host library` prints the game library as JSON, the same as `GET /api/v1/library` — the
-quick answer to "does the host see my games?". `punktfunk-host library art --clear` deletes the
-covers the host cached for clients.
+`punktfunk-host library` prints the game library as JSON, the same as `GET /api/v1/library`. Use it
+to check whether the host sees your games.
+
+`punktfunk-host library art --clear` deletes the covers the host downloaded and saved.
 
 ## `punktfunk1-host`
 
-A standalone native-only host for testing the `punktfunk/2` path, with no GameStream and no console.
-Pairing is required; it logs a PIN at startup.
+A small host for tests. It serves Punktfunk apps only, with no Moonlight and no console. Devices
+have to pair, and the PIN is in its log at startup.
 
 ```sh
 punktfunk-host punktfunk1-host --source virtual
@@ -172,7 +206,7 @@ punktfunk-host punktfunk1-host --source virtual
 
 | Flag | Meaning |
 |---|---|
-| `--port <N>` | QUIC port (default `9777`). |
+| `--port <N>` | UDP port (default `9777`). |
 | `--source <SRC>` | `synthetic` (default, test frames), `synthetic-abr` (frames sized from the live bitrate; no display or GPU needed) or `virtual` (a real virtual display). |
 | `--content <SCRIPT>` | What `synthetic-abr` encodes: `steady` (default), `idle-then-motion`, `frame-driven:<fps>`, or `motion-then-still:<fps>` (a minute of motion, then `<fps>` new frames a second among repeats). |
 | `--fill <PCT>` | Share of each frame's bit budget `synthetic-abr` fills, 1–100 (default 100). |
@@ -183,12 +217,12 @@ punktfunk-host punktfunk1-host --source virtual
 | `--no-ramp` | Don't offer the client a link measurement before the first frame. |
 | `--seconds <N>` | Session length for `virtual` and `synthetic-abr` (default 30). |
 | `--frames <N>` | Session length for `synthetic` (default 300). |
-| `--max-concurrent <N>` | Sessions streaming at once (default 4, `0` = unlimited); the rest queue. |
+| `--max-concurrent <N>` | Sessions that stream at once (default 4, `0` = unlimited). The others wait. |
 | `--max-sessions <N>` | Exit after N sessions (default `0`, serve forever). |
 | `--allow-tofu` | Also accept unpaired clients. Trusted LANs only. |
 | `--pairing-pin <PIN>` | Fixed pairing PIN, for test harnesses. A guessable PIN defeats the rate limit. |
-| `--idle-timeout-ms <MS>` | How fast a dead client is detected (QUIC idle timeout, default 8000). |
-| `--no-mdns` | Skip the mDNS advert. |
+| `--idle-timeout-ms <MS>` | How long a client can be silent before it counts as gone (default 8000). |
+| `--no-mdns` | Don't announce the host on the network. |
 
 ## `service` (Windows)
 
@@ -205,19 +239,20 @@ punktfunk-host service start | stop | restart | status | uninstall
 |---|---|
 | `install` | Registers the auto-start `PunktfunkHost` service, adds the firewall rules, and writes `%ProgramData%\punktfunk\host.env` if missing. Re-run it to change an option. |
 | `--gamestream=on\|off` | The GameStream setting, as in the console. |
-| `--allow-public-network[=on\|off]` | Also open the ports on networks Windows calls **Public**. Default: Private and Domain only; left out, the previous choice stays. |
+| `--allow-public-network[=on\|off]` | Also open the ports on networks Windows calls **Public**. By default they are open on Private and Domain networks only. Without this option, the previous choice stays. |
 | `--mgmt-bind=IP:PORT` | Sets `PUNKTFUNK_MGMT_BIND` and opens that port. |
 | `--web-bind=ADDR` | Sets `PUNKTFUNK_UI_BIND`, the console's address: `127.0.0.1`, `0.0.0.0`, or one of yours. |
-| `uninstall` | Stops and deletes the service and its firewall rules. The host stays — see [Uninstalling](/docs/uninstall). |
-| `start` / `stop` / `restart` | Service control. `restart` waits for the old process, so it picks up a `host.env` edit. |
+| `uninstall` | Stops and deletes the service and its firewall rules. The host stays installed: [Uninstall](/docs/uninstall). |
+| `start` / `stop` / `restart` | Start, stop or restart the service. A restart also applies an edit to `host.env`. |
 | `status` | Same as `sc query PunktfunkHost`. |
 
-See [Running as a Service](/docs/running-as-a-service) and [Windows Host](/docs/windows-host).
+See [Keep the host running](/docs/running-as-a-service) and [Windows host](/docs/windows-host).
 
 ## `tray` (Windows)
 
-`punktfunk-host tray start|stop|status` brings the per-user status tray back after an update or a
-crash, without signing out. `status` says whether it is installed and running.
+The tray is the Punktfunk status icon beside the clock. `punktfunk-host tray start` brings it back
+after an update or a crash, without signing out. `tray stop` closes it, and `tray status` says
+whether it is installed and running.
 
 ## `driver` (Windows)
 
@@ -227,38 +262,56 @@ driver without uninstalling the host:
 ```powershell
 punktfunk-host driver check                # does the virtual display driver answer?
 punktfunk-host driver uninstall            # the virtual display driver
-punktfunk-host driver uninstall --gamepad  # the virtual gamepad driver
+punktfunk-host driver uninstall --gamepad  # the virtual controller driver
 punktfunk-host driver uninstall --audio    # the host's virtual speaker and microphone devices
 ```
 
+## `pad-endpoint` (Windows)
+
+Run this when the console says **The controller speaker doesn't accept 4-channel audio** and a Steam
+update didn't help. It checks the audio device of the virtual DualSense and creates it again if it
+refuses four channels. Run both lines as administrator:
+
+```powershell
+punktfunk-host pad-endpoint repair
+punktfunk-host service restart
+```
+
+The host looks at the device only when it starts, so the restart is needed. `--index 1` repairs the
+device of the second controller. See [Controller audio](/docs/controller-audio).
+
 ## `seats` (Windows)
 
-`punktfunk-host seats off`, run elevated, turns [seats](/docs/windows-seats) off without the
-service. Remote Desktop's listener, its firewall rules and the shared Steam shortcuts go back to how
-they were before seats, and the seats' own listener is removed. The seat accounts stay. The
-uninstaller runs it. While the host runs, use **Profiles** → **Seats** instead, which also stops
-the seats first.
+While the host runs, turn [seats](/docs/windows-seats) off under **Profiles** → **Seats**. That also
+stops the seats first. These two commands work without the service, and the uninstaller uses them.
+Run them as administrator:
+
+| Command | What it does |
+|---|---|
+| `punktfunk-host seats off` | Turns seats off. Remote Desktop, its firewall rules and the shared Steam shortcuts go back to how they were before. The seats' accounts stay. |
+| `punktfunk-host seats delete-accounts` | Deletes the Windows accounts Punktfunk made for seats, with everything in their user folders, and prints the name of each. |
 
 ## `hooks` (Windows)
 
-`punktfunk-host hooks elevated on`, run elevated, lets hooks and prep steps marked `elevated` run
-with the signed-in administrator's full rights. `off` stops them from running at all. The host
-checks the switch each time, so it needs no restart. See
+Run as administrator, `punktfunk-host hooks elevated on` lets hooks and prep steps marked `elevated`
+run with the signed-in administrator's full rights. After `punktfunk-host hooks elevated off`, they
+don't run at all. The change applies at once. See
 [Run as administrator](/docs/automation#run-as-administrator).
 
 ## `web` (Windows)
 
-`punktfunk-host web password` prints the [web console](/docs/web-console) login password. Run it
-elevated: the file is readable by Administrators and SYSTEM only. A silent install (winget,
-`/VERYSILENT`) shows the password nowhere else. It works only until the first sign-in: the console
-then keeps just a hash of the password. To set a new one, see
-[Forgot your Password?](/docs/forgot-password).
+`punktfunk-host web password` prints the password of the [web console](/docs/web-console). Run it as
+administrator. You need it after a silent install (winget, `/VERYSILENT`), which shows the password
+nowhere else.
+
+It works only until the first sign-in, because the console then keeps only a hash of the password.
+To set a new one, see [Forgot or change your password](/docs/forgot-password).
 
 ## `abr-record`
 
-Prints a session's record: what the host sent each second, what the client got, and every bitrate
-change. The host writes one per streaming session, unless
-[`PUNKTFUNK_ABR_RECORD=0`](/docs/configuration) is set.
+Prints the record of a session: what the host sent each second, what the client got, and every
+bitrate change. The host writes a record for every session, unless
+[`PUNKTFUNK_ABR_RECORD=0`](/docs/configuration#diagnostics) is set.
 
 ```sh
 punktfunk-host abr-record <FILE>
@@ -266,7 +319,7 @@ punktfunk-host abr-record --csv <FILE>
 punktfunk-host abr-record --replay <FILE>
 ```
 
-The first form prints a line per second and a line per change, rates in Mbit/s and times in
+The first form prints a line per second and a line per change. Rates are in Mbit/s and times in
 milliseconds:
 
 ```
@@ -280,25 +333,29 @@ milliseconds:
   0:03     15.0      1.5      6        6      0       0.0/0.0     0.3/0.3     6.1/6.1
 ```
 
-`transit`, `wait` and `decode` are the way to the client, the wait for the decoder and the decoder's
-own time, each as the middle and the worst value of the second. `transit` counts from the session's
-first frame.
+The last three columns show the middle and the worst value of that second:
 
-`--csv` prints a row per video frame.
+- `transit` is the way from the host to the client. It counts from the session's first frame, so
+  only its change matters.
+- `wait` is the time a frame waits for the decoder.
+- `decode` is the time the decoder needs.
 
-`--replay` prints the same timeline with a `decision` line for each bitrate the host's new rule would
-have chosen from the same facts. No session runs by that rule yet. A session that shared its path is
-replayed without the others.
+With [**New Automatic bitrate**](/docs/configuration#what-some-settings-do) on, the record also has
+a `decision` line whenever the host changes what it aims for.
 
-The records are `.pfar` files in `logs/abr` under the host's configuration folder, a folder per
-device: `%ProgramData%\punktfunk\logs\abr` on Windows, `~/.config/punktfunk/logs/abr` on Linux and
+`--csv` prints a row for every video frame.
+
+`--replay` shows what **New Automatic bitrate** would decide from the same facts, for a session that
+ran without it too. It looks at that one session alone, even if others shared the connection.
+
+The records are `.pfar` files, in a folder per device. They are in
+`%ProgramData%\punktfunk\logs\abr` on Windows and in `~/.config/punktfunk/logs/abr` on Linux and
 macOS. The oldest are deleted first.
 
 ## `list-monitors`
 
-Prints the physical monitors by the name `PUNKTFUNK_CAPTURE_MONITOR` takes to
-[stream a real monitor](/docs/stream-a-monitor): the connector on Linux (`HDMI-A-1`), the display
-number on macOS. Run it inside the session you want to stream.
+Prints the names of the physical monitors, for `PUNKTFUNK_CAPTURE_MONITOR` when you [stream a real monitor](/docs/stream-a-monitor). On Linux the name is the connector, such as `HDMI-A-1`. On macOS
+it is the display number. Run the command on the desktop you want to stream.
 
 ```
 $ punktfunk-host list-monitors
@@ -307,59 +364,73 @@ Kwin:
   DP-2            2560x1440@144 at +1920,+0  scale 1  ACME 27  [PINNED]
 ```
 
-Tags: `primary`, `disabled`, `punktfunk virtual display` (one of the host's own), `PINNED` (the
-current pick).
+The tag at the end is `primary`, `disabled`, `punktfunk virtual display` (one the host created) or
+`PINNED` (the monitor you chose to stream).
 
-Two Linux-only checks take a connector from that list. `punktfunk-host mirror-test --monitor
-<CONNECTOR> [--seconds N] [--cpu]` captures that monitor with no client and reports the first
-frame, the frame count and the size. Move the mouse while it runs: a still screen produces almost
-no frames.
+Two checks for Linux take a name from that list:
 
-`punktfunk-host anchor-test --monitor <CONNECTOR> [--width W --height H]` walks the pointer to the
-centre and four corners of that monitor, one second apart; `--none` walks it unanchored for
-comparison. The log line `libei: absolute input maps into this output` names the monitor it hit.
-It needs the libei input backend (GNOME, or `PUNKTFUNK_INPUT_BACKEND=libei`).
+```sh
+punktfunk-host mirror-test --monitor DP-2 [--seconds N] [--cpu]
+punktfunk-host anchor-test --monitor DP-2 [--width W --height H] [--none]
+```
+
+`mirror-test` captures the monitor with no client, for 5 seconds unless you set another time. It
+reports the first frame, the number of frames and the size. Move the mouse while it runs, because a
+still screen gives almost no frames. `--cpu` copies the frames through the processor instead of the
+graphics card.
+
+`anchor-test` moves the pointer to the center and the four corners of the monitor, one second apart.
+The log line `libei: absolute input maps into this output` names the monitor it reached. `--none`
+moves the pointer without choosing a monitor, for comparison. The test needs input through libei,
+which GNOME uses. On KDE Plasma, set `PUNKTFUNK_INPUT_BACKEND=libei` for this command.
 
 ## `hdr-probe` and `probe-compositor`
 
-Linux checks that need no client.
+Two checks for Linux. They need no client.
 
 ```sh
 punktfunk-host hdr-probe
 punktfunk-host probe-compositor
 ```
 
-`hdr-probe` answers "why isn't my stream HDR?": a monitor in HDR mode (GNOME), a
-`punktfunk-gamescope` with HDR on, 10-bit HEVC and AV1 encode, the capture plugin on Hyprland,
-and a verdict for Punktfunk's own clients and one for Moonlight. Run it with the host service's environment:
-[HDR → Check it](/docs/hdr#check-it) has the command and reads the output.
+`hdr-probe` says why a stream isn't HDR. It checks:
 
-`probe-compositor` exits 0 once the compositor is ready, so a bring-up script can wait on it
-instead of a `sleep`. It checks that KWin offers its screencast interface and that Hyprland, niri,
-Umbriel and mango answer over their control sockets. GNOME, gamescope, Sway and the other wlroots
-compositors pass once detected.
+- on GNOME, whether a monitor is in HDR mode
+- whether `punktfunk-gamescope` is there and HDR is on
+- whether the graphics card encodes 10-bit HEVC and AV1
+- on Hyprland, the capture plugin
 
-On Windows, `hdr-p010-selftest` checks the GPU's HDR capture conversion with no display or session,
-and prints PASS or FAIL with the largest error:
+Then it gives one result for Punktfunk's own clients and one for Moonlight. It needs the environment
+of the host's service: [HDR → Check it](/docs/hdr#check-it) has the command and explains the output.
+
+`probe-compositor` exits 0 once the [compositor](/docs/how-it-works#words-used-here) is ready, so a
+script can wait for the desktop. It checks that KWin offers its screencast interface, and that
+Hyprland, niri, Umbriel and mango answer on their control sockets. GNOME, gamescope, Sway and the
+other wlroots compositors pass once the host finds them.
+
+On Windows, `hdr-p010-selftest` checks how the graphics card converts HDR pictures, with no display
+and no session. It prints PASS or FAIL with the largest error:
 
 ```powershell
 punktfunk-host hdr-p010-selftest 1920x1080 nvidia
 ```
 
-Both arguments are optional: your capture size (default `64x64`; a 1080-line size tests a
-different driver path) and, on a box with two GPUs, the encoding GPU's vendor (`intel`, `nvidia`
-or `amd`).
+Both arguments are optional. The first is the size of your stream (default `64x64`). A size with
+1080 lines uses another part of the driver, so test that too. The second is for a computer with two
+graphics cards: the maker of the one that encodes, `intel`, `nvidia` or `amd`.
 
 ## `detect-conflicts`
 
-Lists Sunshine, Apollo and other Moonlight-compatible hosts installed on this machine. It exits
-**1** when one runs or starts on its own, **0** otherwise, so scripts can gate on it. Running
-one beside Punktfunk is unsupported: both want the same ports and the virtual display. `serve` runs
-the same check at startup. See
+Lists Sunshine, Apollo and other Moonlight-compatible hosts installed on this computer. For scripts,
+it exits **1** when one runs or starts on its own, and **0** otherwise. `serve` makes the same check
+at startup.
+
+Running one beside Punktfunk isn't supported, because both need the same ports and the virtual
+display. See
 [Troubleshooting](/docs/troubleshooting-connect#another-streaming-host-sunshine-apollo--is-installed).
 
 ## The client's `punktfunk` command
 
-The machine you stream *to* has its own command, `punktfunk`. Its verbs and exit codes are on
-[Clients → the `punktfunk` CLI](/docs/clients#scripting-the-punktfunk-cli); `punktfunk wake` is on
+The computer you play *on* has its own command, `punktfunk`. Its verbs and exit codes are on
+[the `punktfunk` CLI](/docs/clients#scripting-the-punktfunk-cli). `punktfunk wake` is on
 [Wake on LAN](/docs/wake-on-lan#from-the-command-line).

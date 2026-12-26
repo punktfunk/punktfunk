@@ -4,9 +4,9 @@ description: What crosses the network in a punktfunk/2 session — pairing, the 
 ---
 
 Learn what a client and a host say to each other, from the first pairing to a lost packet, so you
-can change the protocol or debug a session. All of it is `punktfunk/2`, the native protocol, and
-all of it lives in `crates/core/punktfunk-core`. Moonlight's GameStream is a separate plane in
-the host.
+can change the protocol or debug a session. This page covers `punktfunk/2`, Punktfunk's own
+protocol, which lives in `crates/core/punktfunk-core`. Moonlight's protocol, GameStream, is separate
+code in the host.
 
 ## Trust comes first
 
@@ -29,14 +29,16 @@ sequenceDiagram
 
 The exchange is SPAKE2 with both fingerprints as its identities. The two sides agree only when
 they share the PIN and saw the same two certificates, so someone in the middle gets one guess
-and nothing to crack offline. Afterwards the host stores the client's fingerprint, the client
-pins the host's, and every later connection is mutual TLS between those two. A browser has no
-client certificate: it pairs a device key instead and signs a challenge from the host once per
-session.
+and nothing to crack offline.
+
+Afterwards each side keeps the other's fingerprint. Every later connection is TLS with both
+certificates, and each side accepts only the fingerprint it kept. The code calls a kept fingerprint
+a **pin**. A browser has no client certificate: it pairs a device key instead and signs a challenge
+from the host once per session.
 
 Each side also holds a second certificate, signed with ML-DSA-87 for post-quantum
-authentication. Once a client has pinned the host's ML-DSA-87 certificate, both sides
-authenticate with those instead.
+authentication. Once the client has pinned the host's ML-DSA-87 certificate, both sides use that
+second pair instead.
 
 A client can also skip the PIN: it connects with its certificate, and the operator approves it in
 the console. What each proves is on [Security](/docs/security#what-protects-you).
@@ -58,12 +60,12 @@ graph TD
   QUIC --> DG[Datagrams]
 ```
 
-Invite packets carry a [friend's join](/docs/how-it-works#a-friend-outside-your-network) before
-there is a connection: the exchange with the invite server, and the packets that open both routers.
-They use the session's own socket because a router's opening belongs to the socket that made it.
+Invite packets let a [friend outside your network](/docs/how-it-works#a-friend-outside-your-network)
+in before there is a connection. They are the exchange with the invite server, and the packets that
+open both routers. They use the session's own socket, because a router lets packets in only for the
+socket that sent some out.
 
-A carrier with no raw UDP path, the browser's WebTransport, sends media as QUIC datagrams
-instead.
+A browser has no raw UDP. It connects over WebTransport, and its video comes as QUIC datagrams.
 
 ## The handshake
 
@@ -81,12 +83,16 @@ sequenceDiagram
 
 | Frame | Says |
 |---|---|
-| `ClientHello` | What the client is and wants: display mode, the codecs and colour formats it decodes, audio layout, gamepad type, a bitrate, a game to launch |
-| `ServerHello` | What the host chose: mode, codec, bit depth and colour, FEC settings, packet size, media cipher, audio format, the device's grants |
+| `ClientHello` | What the client is and wants: display mode, the codecs and color formats it decodes, audio layout, controller type, a bitrate, a game to launch |
+| `ServerHello` | What the host chose: mode, codec, bit depth and color, error-correction settings, packet size, media cipher, audio format, and what the device may do (its grants) |
 | `Ready` | The client's decoder and reassembler exist; send the first frame |
 
 Build the decoder from what the host chose, never from what the client asked for. A capability
 is in force only once one side offered it and the other agreed.
+
+A [controller-only session](/docs/developers/session-process#controller-only) opens with `PadHello`
+in place of `ClientHello`. It has the same fields, and the host then makes no display and sends no
+video.
 
 Both sides then derive the media keys from the TLS exporter of this connection. No key crosses
 the wire.
@@ -102,8 +108,8 @@ The host can answer a `ClientHello` four other ways:
 
 ## What travels where
 
-State goes into datagrams, where the newest one wins and a lost one is never resent. An event
-that must not be lost goes on a stream.
+State, such as where the pointer is, goes into datagrams: the newest one wins, and a lost one is
+never resent. An event that must not be lost, such as a key press, goes on a stream.
 
 | Traffic | Carrier | When a packet is lost |
 |---|---|---|
@@ -113,7 +119,7 @@ that must not be lost goes on a stream.
 | Key and mouse-button presses and releases, typed text | Control stream | Resent |
 | Rumble, lights, cursor position, HDR metadata, host timing | QUIC datagram | The next one replaces it |
 | The client's receive reports and repair asks | QUIC datagram | Repeated a few times; the host acts once |
-| Mode change, bitrate, clock sync, clipboard offers, host load | Control stream | Resent |
+| Mode change, bitrate, clock sync, cursor images, clipboard offers, host load | Control stream | Resent |
 | Clipboard contents and files | One QUIC stream per transfer | Resent |
 | [Management API](/docs/developers/management-api) calls from a paired client | One QUIC stream per request | Resent |
 
@@ -164,15 +170,16 @@ PyroWave skips steps 2 to 4: every frame is a keyframe, so a loss costs one fram
 | Change | Frames | Result |
 |---|---|---|
 | A new resolution or refresh rate | `Reconfigure`, `Reconfigured` | The host rebuilds the display and the encoder; the first frame in the new mode is a keyframe |
-| Adaptive bitrate | `SetBitrate`, `BitrateChanged` | The controller runs in the client's core, so every client decides alike |
+| Automatic bitrate | `SetBitrate`, `BitrateChanged` | The controller runs in the client's core, so every client decides alike. With the host setting **New Automatic bitrate** the host decides instead, and `RateLine` tells the client the rate. |
 | Clock sync | `ClockProbe`, `ClockEcho` | The clock offset between the two machines, which the latency figures need. Timestamps run on a per-session clock. |
 | The operator changes a device's grants | `AccessUpdate` | The client learns its new grants. The host enforces them either way. |
 | The host's load changes | `HostLoad` | The client's statistics overlay shows it |
 
 ## The statistics overlay
 
-The core measures, the client only draws. About once a second the client closes a window of
-figures; the core keeps the last minute of them and lays the overlay out.
+The core does the measuring and the layout, and the client only draws. About once a second the
+client closes a window: it asks the core to sum up what it measured since the last one. The core
+keeps the last minute of these windows for the charts.
 
 ```mermaid From measurements to the overlay
 graph TD
@@ -186,7 +193,7 @@ graph TD
   session. The host then sends `HostLoad` (`cpu_pct`, `gpu_pct`, 0 to 100, each optional) when a
   figure changes, at most once a second. One sampler serves all sessions, and runs only while a
   session listens.
-- `Stats::set_host_load` and `Stats::set_battery` hand the core what the frames don't carry.
+- `Stats::set_battery` hands the core this device's battery, which only the client can read.
 - `History` holds the newest 60 windows, one `Sample` each. A `None` figure was not measured.
 - `hud::panel` returns a `Chip` (Compact) or a `Grid`: a head, three columns of sections with
   rows and charts, and a foot. `hud::format` returns the figures as text lines.
