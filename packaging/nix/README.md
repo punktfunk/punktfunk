@@ -101,9 +101,13 @@ GPU driver. `nix fmt` formats the `.nix` files.
 
 - **Build tool is [crane](https://github.com/ipetkov/crane).** The lockfile carries `windows 0.62.2`
   from both crates.io *and* a pinned `microsoft/windows-rs` git rev, which
-  `rustPlatform.importCargoLock` cannot vendor (colliding `name-version`). Crane vendors per-source
-  and fetches the git rev via `builtins.fetchGit`, so there is no output hash to maintain. Those
-  crates are `cfg(windows)`-gated — vendored, never compiled on Linux.
+  `rustPlatform.importCargoLock` cannot vendor (colliding `name-version`). Crane vendors per-source.
+  Those crates are `cfg(windows)`-gated — vendored, never compiled on Linux.
+
+- **Each git dependency has a hash in `packages.nix`.** `outputHashes` is keyed by the `source` string
+  in `Cargo.lock`, so a new rev needs a new entry. Without one, crane clones the repository while the
+  flake evaluates. `scripts/ci/check-packaging-policy.py` fails on a missing or stale entry and prints
+  the command for the hash.
 
 - **First build compiles from scratch.** There is no split dep cache: `pyrowave-sys` builds a CMake
   tree in its `build.rs` that a crane "dummy" source would drop. `nix develop` gives incremental
