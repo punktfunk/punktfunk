@@ -89,6 +89,7 @@ struct Encoder::Impl final : public WaveletBuffers
 	float get_quant_rdo_distortion_scale(int level, int component, int band) const;
 
 	bool init_block_meta() override;
+	VkDeviceSize whole_buffer_size(VkDeviceSize size) const;
 
 	size_t compute_num_packets(const void *meta, size_t packet_boundary, size_t padding_space) const;
 	size_t compute_num_critical_packets(int bands, const void *meta, size_t packet_boundary, size_t padding_space) const;
@@ -175,6 +176,16 @@ float Encoder::Impl::get_noise_power_normalized_quant_resolution(int level, int 
 	return float(1 << bits);
 }
 
+// PUNKTFUNK (patch 0025): Mesa's Intel driver clears and copies a buffer as a surface of at most
+// 16384 x 16384 elements of 4 bytes or more, and finds the sides by trial division on the CPU. 64 KiB
+// is one row of 4-byte elements, so a multiple of it has sides that fit. Other drivers keep `size`.
+VkDeviceSize Encoder::Impl::whole_buffer_size(VkDeviceSize size) const
+{
+	if (device->get_device_features().driver_id != VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)
+		return size;
+	return (size + 0xffff) & ~VkDeviceSize(0xffff);
+}
+
 // PUNKTFUNK (patch 0016): false on a null buffer.
 bool Encoder::Impl::init_block_meta()
 {
@@ -208,7 +219,7 @@ bool Encoder::Impl::init_block_meta()
 		return false;
 	device->set_name(*payload_data, "payload-data");
 
-	info.size = block_count_32x32 * sizeof(uint32_t);
+	info.size = whole_buffer_size(block_count_32x32 * sizeof(uint32_t));
 	quant_buffer = device->create_buffer(info);
 	if (!quant_buffer)
 		return false;
@@ -218,6 +229,7 @@ bool Encoder::Impl::init_block_meta()
 	info.size += NumRDOBuckets * BlockSpaceSubdivision * sizeof(uint32_t);
 	info.size += NumRDOBuckets * compute_block_count_per_subdivision(block_count_32x32) *
 	             BlockSpaceSubdivision * sizeof(RDOperation);
+	info.size = whole_buffer_size(info.size);
 	bucket_buffer = device->create_buffer(info);
 	if (!bucket_buffer)
 		return false;
@@ -1329,6 +1341,11 @@ void Encoder::report_stats(const void *, const void *) const
 uint64_t Encoder::get_meta_required_size() const
 {
 	return impl->block_count_32x32 * sizeof(BitstreamPacket);
+}
+
+uint64_t Encoder::whole_buffer_size(uint64_t size) const
+{
+	return impl->whole_buffer_size(size);
 }
 
 size_t Encoder::get_num_active_blocks(int bands) const
