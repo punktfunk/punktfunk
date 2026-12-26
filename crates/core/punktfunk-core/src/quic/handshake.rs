@@ -164,7 +164,7 @@ pub const EXT_DELIVERY_PROBE_ONLY: u8 = 0x02;
 
 /// The connect-options bit that dials a pad session
 /// ([`ConnectParams::pad_only`](crate::client::ConnectParams::pad_only)): this device's
-/// controllers play on the host, and no picture or sound is asked for. It rides beside
+/// controllers play on the host, and no picture is asked for. It rides beside
 /// [`EXT_DELIVERY_PROBE_ONLY`] in the FFI `delivery_flags` and the JNI dial.
 pub const EXT_DELIVERY_PAD_ONLY: u8 = 0x04;
 

@@ -649,7 +649,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 110
+#define PUNKTFUNK_ABI_VERSION 111
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1464,7 +1464,7 @@
 
 // The connect-options bit that dials a pad session
 // ([`ConnectParams::pad_only`](crate::client::ConnectParams::pad_only)): this device's
-// controllers play on the host, and no picture or sound is asked for. It rides beside
+// controllers play on the host, and no picture is asked for. It rides beside
 // [`EXT_DELIVERY_PROBE_ONLY`] in the FFI `delivery_flags` and the JNI dial.
 #define PUNKTFUNK_EXT_DELIVERY_PAD_ONLY 4
 
@@ -3822,6 +3822,27 @@ PunktfunkStatus punktfunk_connection_next_au(PunktfunkConnection *c,
 PunktfunkStatus punktfunk_connection_next_audio(PunktfunkConnection *c,
                                                 PunktfunkAudioPacket *out,
                                                 uint32_t timeout_ms);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// `true` in a pad session (`PUNKTFUNK_EXT_DELIVERY_PAD_ONLY`) whose host sends its sound when
+// asked with [`punktfunk_connection_request_audio`]. Never in a stream.
+//
+// # Safety
+// `c` is a valid connection handle; `takes` is writable (NULL is skipped).
+PunktfunkStatus punktfunk_connection_takes_audio_asks(const PunktfunkConnection *c, bool *takes);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Ask the host of a pad session to send its sound (`true`) or to stop (`false`). The host's own
+// speakers keep playing. Packets arrive on [`punktfunk_connection_next_audio`] or
+// [`punktfunk_connection_next_audio_pcm`] a moment later. Before asking again, read what an
+// earlier ask left in the queue. `Unsupported` where
+// [`punktfunk_connection_takes_audio_asks`] is false.
+//
+// # Safety
+// `c` is a valid connection handle. Callable from any thread.
+PunktfunkStatus punktfunk_connection_request_audio(PunktfunkConnection *c, bool wanted);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
