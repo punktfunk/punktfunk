@@ -12,8 +12,8 @@ use punktfunk_core::quic::{StartStage, StartStatus};
 
 use crate::StartReport;
 
-/// Steam's start to its first paint: twice the slowest start seen (7.6 s).
-const STEAM_START: Duration = Duration::from_secs(15);
+/// Steam's start to its first paint: about twice the slowest start seen (32 s, on a busy box).
+const STEAM_START: Duration = Duration::from_secs(60);
 /// An update whose log stays silent this long has stalled. Unpacking writes no line for minutes
 /// (109 s seen).
 const UPDATE_QUIET: Duration = Duration::from_secs(180);
