@@ -21,6 +21,8 @@ pub fn sync_permitted(grants: &AtomicU32, enabled: &AtomicBool) -> bool {
     grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 && enabled.load(Ordering::SeqCst)
 }
 
+pub mod landing;
+
 /// Per-OS backends and the backend-agnostic [`host::session`] coordinator.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub mod host;
