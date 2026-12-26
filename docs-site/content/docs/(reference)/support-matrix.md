@@ -40,7 +40,8 @@ Each session gets its own display at the client's resolution and refresh rate �
 | Umbriel | ✅ ⁹ | ✅ | ⚠️ ¹⁰ |
 | mango | ✅ ¹¹ | ✅ | ⚠️ ¹² |
 | Cinnamon (Mint · LMDE) | ❌ ¹³ | ❌ | ❌ |
-| River, dwl, COSMIC, others | ❌ ¹⁴ | ❌ | ❌ |
+| COSMIC (Pop!_OS) | ❌ ¹⁶ | ❌ | ❌ |
+| River, dwl, others | ❌ ¹⁴ | ❌ | ❌ |
 
 1. Punktfunk's own display driver. Needs Windows 11 22H2 (build 22621); the installer refuses
    anything older. Each paired client gets its own monitor identity carrying its screen's HDR
@@ -70,6 +71,8 @@ Each session gets its own display at the client's resolution and refresh rate �
 14. No host backend. River is detected and takes input, but has no video path.
 15. The host is an app in your login session, so a Mac streams only while you are logged in.
     Turn on automatic login for a Mac nobody sits at. See [macOS host](/docs/macos-host).
+16. COSMIC has no virtual-output API. Its games stream through a headless gamescope: see
+    [COSMIC and Pop!_OS](/docs/cosmic).
 
 ### Input, cursor and HDR
 
