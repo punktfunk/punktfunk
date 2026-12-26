@@ -5,10 +5,11 @@ import {
 	useRouterState,
 } from "@tanstack/react-router";
 import { toast } from "@unom/ui/toast";
-import { LogOut, MoreHorizontal } from "lucide-react";
+import { LogOut, MoreHorizontal, Unplug } from "lucide-react";
 import { AnimatePresence, motion, stagger, type Variants } from "motion/react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useHostEvents } from "@/api/events";
+import { useHostLink } from "@/api/host-link";
 import { endPersonSession, usePersonMe, usePersonPlugins } from "@/api/person";
 import { pluginIcon, uiPlugins, usePlugins } from "@/api/plugins";
 import { BrandMark } from "@/components/brand-mark";
@@ -135,6 +136,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 					{/* Mobile: a 16px side gutter (matching the top bar) so content isn't overly narrow;
 					    pb-24 leaves room for the fixed bottom nav. Roomier padding from sm up. */}
 					<div className="mx-auto max-w-[1700px] px-4 py-6 pb-24 sm:p-10 sm:pb-10">
+						<HostDownLine />
 						{children}
 					</div>
 				</main>
@@ -142,6 +144,34 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 			<MobileNav />
 			<CommandPalette open={palette} onOpenChange={setPalette} />
+		</div>
+	);
+}
+
+/**
+ * The one line that says the host can't be reached; the cards under it load meanwhile. The status
+ * region stays mounted, since a screen reader announces only a change inside one. The height opens
+ * with the line, so the page slides instead of jumping.
+ */
+function HostDownLine() {
+	const down = useHostLink() === "down";
+	return (
+		<div role="status">
+			<AnimatePresence>
+				{down && (
+					<motion.div
+						initial={{ opacity: 0, height: 0 }}
+						animate={{ opacity: 1, height: "auto" }}
+						exit={{ opacity: 0, height: 0 }}
+						className="overflow-hidden text-sm text-muted-foreground"
+					>
+						<p className="flex items-center gap-2 pb-4">
+							<Unplug className="size-4 shrink-0" aria-hidden />
+							{m.shell_host_unreachable()}
+						</p>
+					</motion.div>
+				)}
+			</AnimatePresence>
 		</div>
 	);
 }

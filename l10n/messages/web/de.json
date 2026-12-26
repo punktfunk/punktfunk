@@ -781,6 +781,7 @@
 	"common_loading": "Wird geladen…",
 	"common_confirm": "Bestätigen",
 	"common_unauthorized": "Deine Anmeldung ist abgelaufen. Die Anmeldeseite wird geöffnet…",
+	"shell_host_unreachable": "Der Host ist gerade nicht erreichbar – neuer Versuch läuft",
 	"login_title": "Anmelden",
 	"login_subtitle": "Gib das Konsolen-Passwort ein, um fortzufahren. Du kennst es nicht?",
 	"login_docs_link": "Passwort finden oder zurücksetzen",

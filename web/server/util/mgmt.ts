@@ -140,7 +140,8 @@ export function assertHostTokenAccepted(res: { status: number }): void {
 
 /** Relay `event` to `path` (query included) on the management API. The host's bearer overwrites
  * whatever the browser sent, the session cookie stays behind, and a 401 becomes 502. A dead host
- * is `proxyRequest`'s 502. */
+ * is `proxyRequest`'s 502, which names no cause: it gets `mgmtFetch`'s code here. The host's own
+ * 502 is an answer, not a throw, and passes through. */
 export function relayToMgmt(event: H3Event, path: string) {
 	const base = mgmtUrl();
 	return proxyRequest(event, `${base}${path}`, {
@@ -148,5 +149,8 @@ export function relayToMgmt(event: H3Event, path: string) {
 		fetchOptions: loopbackTls(base) as unknown as RequestInit | undefined,
 		headers: { authorization: mgmtBearer(), cookie: "" },
 		onResponse: (_event, response) => assertHostTokenAccepted(response),
+	}).catch((e) => {
+		if (e.statusCode === 502 && !e.data) e.data = { code: "host_unreachable" };
+		throw e;
 	});
 }

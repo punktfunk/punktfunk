@@ -819,6 +819,7 @@
 	"common_loading": "Caricamento…",
 	"common_confirm": "Conferma",
 	"common_unauthorized": "L’accesso è scaduto. Apertura della pagina di accesso…",
+	"shell_host_unreachable": "Impossibile raggiungere l’host al momento — nuovo tentativo in corso",
 	"login_title": "Accedi",
 	"login_subtitle": "Inserisci la password della console per continuare. Non la conosci?",
 	"login_docs_link": "Trovala o reimpostala",

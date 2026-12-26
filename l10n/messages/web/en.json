@@ -910,6 +910,7 @@
 	"common_loading": "Loading…",
 	"common_confirm": "Confirm",
 	"common_unauthorized": "Your sign-in expired. Opening the sign-in page…",
+	"shell_host_unreachable": "Can't reach the host right now — trying again",
 	"login_title": "Sign in",
 	"login_subtitle": "Enter the console password to continue. Don't know it?",
 	"login_docs_link": "Find or reset it",

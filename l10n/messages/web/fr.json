@@ -819,6 +819,7 @@
 	"common_loading": "Chargement…",
 	"common_confirm": "Confirmer",
 	"common_unauthorized": "Votre session a expiré. Ouverture de la page de connexion…",
+	"shell_host_unreachable": "Impossible de joindre l’hôte pour le moment — nouvelle tentative en cours",
 	"login_title": "Connexion",
 	"login_subtitle": "Saisissez le mot de passe de la console pour continuer. Vous ne le connaissez pas ?",
 	"login_docs_link": "Le retrouver ou le réinitialiser",

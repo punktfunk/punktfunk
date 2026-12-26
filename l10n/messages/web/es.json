@@ -825,6 +825,7 @@
 	"common_loading": "Cargando…",
 	"common_confirm": "Confirmar",
 	"common_unauthorized": "Tu sesión expiró. Abriendo la página de inicio de sesión…",
+	"shell_host_unreachable": "No se puede conectar con el host ahora mismo — reintentando",
 	"login_title": "Iniciar sesión",
 	"login_subtitle": "Introduce la contraseña de la consola para continuar. ¿No la sabes?",
 	"login_docs_link": "Encuéntrala o restablécela",

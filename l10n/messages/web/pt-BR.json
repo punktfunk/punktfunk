@@ -819,6 +819,7 @@
 	"common_loading": "Carregando…",
 	"common_confirm": "Confirmar",
 	"common_unauthorized": "Seu login expirou. Abrindo a página de login…",
+	"shell_host_unreachable": "Não é possível alcançar o host no momento — tentando de novo",
 	"login_title": "Entrar",
 	"login_subtitle": "Digite a senha do console para continuar. Não sabe qual é?",
 	"login_docs_link": "Encontrar ou redefinir a senha",

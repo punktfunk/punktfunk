@@ -58,6 +58,7 @@ import { HOST_EVENT_KINDS, type HostEventKind } from "@/lib/event-kinds";
 import { m } from "@/paraglide/messages";
 import { type ActivityEntry, mergeActivity } from "./activity-ring";
 import { coalesce } from "./coalesce";
+import { linkOpen, linkSettled, linkShut, linkUnused } from "./host-link";
 import { openStream } from "./stream";
 
 export type { ActivityEntry } from "./activity-ring";
@@ -175,9 +176,12 @@ function invalidate(qc: QueryClient, queryKey: readonly unknown[]): void {
 	);
 }
 
-/** Invalidate every query — used on `dropped` (we fell off the ring) and on `host.started`. */
-function resyncAll(qc: QueryClient): void {
-	qc.invalidateQueries({ refetchType: "all" });
+/**
+ * Invalidate every query — used on `dropped` (we fell off the ring) and on `host.started`.
+ * Resolves once every refetch ended, well or not.
+ */
+function resyncAll(qc: QueryClient): Promise<void> {
+	return qc.invalidateQueries({ refetchType: "all" });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -278,6 +282,7 @@ let replayTimer: ReturnType<typeof setTimeout> | null = null;
 const REPLAY_DEADLINE_MS = 3_000;
 
 function startReplay(): void {
+	linkOpen();
 	live = false;
 	replayed = [];
 	replayedKeys.clear();
@@ -327,14 +332,17 @@ function finishReplay(): void {
 		activityReady = true;
 		for (const l of activityListeners) l();
 	}
+	let resync: Promise<void> | undefined;
 	if (client) {
 		// A restart in the replay makes every snapshot stale; the individual keys are a subset.
-		if (replayedResync) resyncAll(client);
+		if (replayedResync) resync = resyncAll(client);
 		else for (const key of replayedKeys.values()) invalidate(client, key);
 		if (replayedBoost) boostPluginPolling();
 	}
 	// A seat's cache is a few pages' worth: one refetch of all of it is the cheap answer.
 	for (const seat of replayedSeats) seatClientIfAny(seat)?.invalidateQueries();
+	// Not before: until its refetch lands, a card holds the error it got while the host was down.
+	void Promise.resolve(resync).then(linkSettled);
 	replayedKeys.clear();
 	replayedSeats.clear();
 	replayedResync = false;
@@ -343,6 +351,7 @@ function finishReplay(): void {
 
 function attach(): void {
 	if (detach) return;
+	linkShut();
 	// A stream that never opens still settles the feed, so the card is not held back forever.
 	if (!replayTimer) replayTimer = setTimeout(finishReplay, REPLAY_DEADLINE_MS);
 	detach = openStream("/api/v1/events", listen);
@@ -352,6 +361,7 @@ function listen(source: EventSource): void {
 	// Every (re)connect replays first; `open` fires before any frame, on auto-reconnect too. A new
 	// connection replays entries the feed already holds, which `mergeActivity` drops by `seq`.
 	source.addEventListener("open", startReplay);
+	source.addEventListener("error", linkShut);
 	source.addEventListener("live", finishReplay);
 	// Every kind the generated union names, so the feed records each one the host publishes.
 	for (const kind of HOST_EVENT_KINDS) {
@@ -437,6 +447,7 @@ function release(): void {
 		if (refs > 0) return; // someone re-subscribed inside the grace window
 		detach?.();
 		detach = null;
+		linkUnused();
 	}, CLOSE_GRACE_MS);
 }
 

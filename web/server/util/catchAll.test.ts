@@ -61,3 +61,21 @@ test("the plugin list and look-alike paths still pass", async () => {
 	}
 	expect(hits).toHaveLength(5);
 });
+
+test("a dead host is named as one, and the host's own 502 passes untouched", async () => {
+	const own = { error: "no answer", code: "seat_supervisor_unreachable" };
+	const other = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		fetch: () => Response.json(own, { status: 502 }),
+	});
+	process.env.PUNKTFUNK_MGMT_URL = `http://127.0.0.1:${other.port}`;
+	const ask = () => handle(new Request("http://console/api/v1/host"));
+	const answered = await ask();
+	expect(answered.status).toBe(502);
+	expect(await answered.json()).toEqual(own);
+	other.stop(true);
+	const dead = await ask();
+	expect(dead.status).toBe(502);
+	expect((await dead.json()).data).toEqual({ code: "host_unreachable" });
+});

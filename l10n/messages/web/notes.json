@@ -682,6 +682,7 @@
 	"common_loading": "Text under a spinner while a page or card loads; also the spinner's screen-reader label.",
 	"common_confirm": "Button that confirms a dialog's action when the dialog has no more specific verb.",
 	"common_unauthorized": "Error line shown instead of a page's content when the console login has expired; the page then redirects to sign-in.",
+	"shell_host_unreachable": "Quiet line above every page while the console can't reach the host. It goes by itself once the host answers.",
 	"login_title": "Card title of the sign-in page.",
 	"login_subtitle": "Sentence under the sign-in title, followed directly by the link 'Find or reset it'.",
 	"login_docs_link": "Link text after 'Don't know what to do?' on the sign-in page; opens the forgotten-password documentation.",
