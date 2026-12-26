@@ -28,6 +28,8 @@ struct PfPose {
 struct PfDisplay {
     uint32_t eye_width;
     uint32_t eye_height;
+    uint32_t named_width; // the size SteamVR gives a game for an eye's picture
+    uint32_t named_height;
     float projection[2][4]; // per eye: left, right, top, bottom
 };
 
@@ -61,7 +63,7 @@ static const PfCalls *pf;
 
 // The layouts Rust mirrors in `ffi.rs`.
 static_assert(sizeof(PfPose) == 120, "PfPose layout");
-static_assert(sizeof(PfDisplay) == 40, "PfDisplay layout");
+static_assert(sizeof(PfDisplay) == 48, "PfDisplay layout");
 static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSetDesc_t) == 16, "desc layout");
 static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSet_t) == 32, "set layout");
 static_assert(sizeof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t) == 152, "layer layout");
@@ -128,8 +130,8 @@ public:
     void GetRecommendedRenderTargetSize(uint32_t *width, uint32_t *height) override {
         PfDisplay d;
         pf->display(&d);
-        *width = d.eye_width;
-        *height = d.eye_height;
+        *width = d.named_width;
+        *height = d.named_height;
     }
     void GetEyeOutputViewport(EVREye eye, uint32_t *x, uint32_t *y, uint32_t *width, uint32_t *height) override {
         PfDisplay d;
@@ -290,7 +292,7 @@ void pf_shim_display(uint32_t id, const PfDisplay *d) {
         eyes[i].vBottomRight.v[1] = d->projection[i][3];
     }
     host->SetDisplayProjectionRaw(id, eyes[0], eyes[1]);
-    host->SetRecommendedRenderTargetSize(id, d->eye_width, d->eye_height);
+    host->SetRecommendedRenderTargetSize(id, d->named_width, d->named_height);
 }
 
 // A vsync of the driver's own timer, now: there is no panel. vrserver times its frames and
