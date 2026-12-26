@@ -315,7 +315,7 @@ impl DsState {
                 self.touch_click[slot] = click;
             }
             // Raw as-is passthrough reports belong to the Triton backend, never a DS state.
-            RichInput::HidReport { .. } => {}
+            RichInput::HidReport { .. } | RichInput::PadStatus { .. } => {}
         }
     }
 

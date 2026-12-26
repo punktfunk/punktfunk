@@ -2500,7 +2500,8 @@ impl NativeClient {
         self.shared.pad_mouse.live()
     }
 
-    /// Rich input (0xCC): touchpads, motion, a Steam Controller 2's raw reports. Best-effort.
+    /// Rich input (0xCC): touchpads, motion, a pad's battery and plugs, a Steam Controller 2's
+    /// raw reports. Best-effort.
     /// A raw report passes its pad's [`Sc2Gate`] first. Under controller mouse a pad's touchpads
     /// move the pointer instead, and a full-mouse pad keeps its gyro too, so it cannot aim the
     /// neutral host pad. A touch or a held button stamps [`Self::input_idle`]'s clock.
