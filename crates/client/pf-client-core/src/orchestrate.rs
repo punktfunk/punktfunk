@@ -695,6 +695,9 @@ pub enum SessionEvent {
     Start(punktfunk_core::quic::StartStatus),
     /// One `stats` window, once a second.
     Stats(Box<punktfunk_core::hud::StatsSnapshot>),
+    /// `{"state":{"mute":…}}`: whether the host's sound is off on this device. A pad session
+    /// sends it only toward a host that can send its sound, so a shell shows its switch on one.
+    Muted(bool),
     Error(SessionError),
     Ended(String),
     /// The host's invite let this device in: the token for the next join, and the host's name.
@@ -744,6 +747,7 @@ pub fn parse_session_line(line: &str) -> Option<SessionEvent> {
         "stats" => serde_json::from_value(body)
             .ok()
             .map(|s| SessionEvent::Stats(Box::new(s))),
+        "state" => Some(SessionEvent::Muted(body.get("mute")?.as_bool()?)),
         "error" => Some(SessionEvent::Error(SessionError {
             msg: text(&body, "message")?.to_string(),
             trust_rejected: body.get("trust_rejected").and_then(|t| t.as_bool()) == Some(true),
@@ -1172,6 +1176,14 @@ impl CancelHandle {
         pipe.write_all(format!("{line}\n").as_bytes())
     }
 
+    /// Turn the host's sound on this device off or on in a pad session, which answers with
+    /// [`SessionEvent::Muted`]. A session that is gone answers with its exit alone.
+    pub fn mute(&self, muted: bool) {
+        if let Err(e) = self.control(&format!(r#"{{"mute":{muted}}}"#)) {
+            tracing::warn!(error = %e, muted, "sound switch did not reach the session");
+        }
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
@@ -1555,7 +1567,7 @@ mod tests {
         let child = spawn_child_with(cmd, None, None, std::io::sink(), secrets, heard).unwrap();
         let next = || rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         // The line waits in the pipe before the child reads a byte.
-        child.control(r#"{"mute":false}"#).unwrap();
+        child.mute(false);
         assert_eq!(next(), SessionEvent::Ended("a.example pw".into()));
         assert_eq!(next(), SessionEvent::Ended("Mute(false)".into()));
         if cfg!(windows) {
@@ -2290,6 +2302,12 @@ mod tests {
             Some(SessionEvent::Stats(s)) => assert_eq!((s.width, s.received), (1280, 60)),
             other => panic!("stats line parsed as {other:?}"),
         }
+        // A pad session's state is its mute alone.
+        assert_eq!(
+            parse_session_line(r#"{"state":{"mute":false}}"#),
+            Some(SessionEvent::Muted(false))
+        );
+        assert_eq!(parse_session_line(r#"{"state":{"mute":"no"}}"#), None);
         // Stray output, an event from a newer session, and an object that names two.
         for skipped in [
             "",
@@ -2303,7 +2321,8 @@ mod tests {
     }
 
     /// Every line the session writes is one line, and parses back to the event it meant.
-    /// The shells read no `hello`, `state` or `rejected`: those are pinned byte for byte.
+    /// The shells read no `hello` or `rejected`, and `mute` alone of a `state`: those are pinned
+    /// byte for byte.
     #[test]
     fn emitted_lines_parse_back() {
         let parse = |l: SessionLine| {

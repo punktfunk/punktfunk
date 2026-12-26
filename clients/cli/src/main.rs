@@ -2028,7 +2028,10 @@ from the config directory for a true factory reset."
                 SessionEvent::Error(e) => failure = Some(e),
                 SessionEvent::Ended(reason) => eprintln!("{}", shown(&reason)),
                 // The window size is persisted by the brain on the way past.
-                SessionEvent::Window { .. } | SessionEvent::Joined(_) | SessionEvent::Stats(_) => {}
+                SessionEvent::Window { .. }
+                | SessionEvent::Joined(_)
+                | SessionEvent::Stats(_)
+                | SessionEvent::Muted(_) => {}
                 // `ended` is printed as it arrives; its absence changes no exit code.
                 SessionEvent::Exited(code) => {
                     return match ConnectOutcome::from_exit(code, failure.take(), None, false) {

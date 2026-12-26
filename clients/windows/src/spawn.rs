@@ -108,7 +108,7 @@ fn spawn(
             SessionEvent::Error(e) => error = Some(e),
             SessionEvent::Ended(msg) => ended = Some(msg),
             // orchestrate persists the window size and a joined host on the way past.
-            SessionEvent::Window { .. } | SessionEvent::Joined(_) => {}
+            SessionEvent::Window { .. } | SessionEvent::Joined(_) | SessionEvent::Muted(_) => {}
             SessionEvent::Exited(code) => on_event(SpawnEvent::Exited(ConnectOutcome::from_exit(
                 code,
                 error.take(),

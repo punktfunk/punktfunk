@@ -312,6 +312,8 @@ mod tests {
             let line = serde_json::json!({ name: value }).to_string();
             assert!(parse(&line).is_ok(), "{line}");
         }
+        let told = crate::orchestrate::parse_session_line(&mute_line(true));
+        assert_eq!(told, Some(crate::orchestrate::SessionEvent::Muted(true)));
         let line: serde_json::Value = serde_json::from_str(&mute_line(true)).unwrap();
         assert_eq!(parse(&line["state"].to_string()), Ok(Command::Mute(true)));
     }
