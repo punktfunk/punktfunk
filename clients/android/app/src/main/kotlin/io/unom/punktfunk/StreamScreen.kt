@@ -358,6 +358,7 @@ fun StreamScreen(
     val statsOn = hudTier != StatsVerbosity.OFF
     // The panel's graphs read the same windows as the lines; the view is remembered.
     val statsHistory = remember(handle) { StatsHistory() }
+    BatteryEffect(handle, statsOn)
     val stats by rememberStats(session, statsOn, hudTier, statsHistory)
     var statsView by remember { mutableStateOf(CompanionMemory.statsView(context)) }
 

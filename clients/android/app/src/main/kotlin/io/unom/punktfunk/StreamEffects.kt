@@ -2,6 +2,9 @@ package io.unom.punktfunk
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.widget.Toast
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -39,6 +42,7 @@ import io.unom.punktfunk.models.ActiveSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * The start-of-stream banner's two moments: [up] composes the pill at all, [alpha] runs it down
@@ -199,6 +203,38 @@ internal fun rememberStats(
         }
     }
     return stats
+}
+
+/** [percent] of a full charge, and whether external power feeds the device, also when it is full. */
+internal data class DeviceCharge(val percent: Int, val onPower: Boolean)
+
+/** The charge in Android's battery broadcast, or null on a device without a battery. */
+internal fun deviceCharge(broadcast: Intent?): DeviceCharge? {
+    val level = broadcast?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: return null
+    val full = broadcast.getIntExtra(BatteryManager.EXTRA_SCALE, 0)
+    if (level < 0 || full <= 0 || !broadcast.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)) return null
+    val onPower = broadcast.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+    return DeviceCharge((level * 100f / full).roundToInt(), onPower)
+}
+
+/** A charge that lasts an hour falls by less than one percent in it. */
+private const val BATTERY_EVERY_MS = 30_000L
+
+/**
+ * Tells the statistics this device's charge while they are [shown], at once and then every
+ * [BATTERY_EVERY_MS]. The broadcast is sticky: a null receiver reads the last one and registers
+ * nothing.
+ */
+@Composable
+internal fun BatteryEffect(handle: Long, shown: Boolean) {
+    val context = LocalContext.current
+    LaunchedEffect(handle, shown) {
+        while (shown) {
+            val charge = deviceCharge(context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
+            NativeBridge.nativeSetDeviceBattery(handle, charge?.percent ?: -1, charge?.onPower == true)
+            delay(BATTERY_EVERY_MS)
+        }
+    }
 }
 
 /**
