@@ -426,7 +426,7 @@ impl Drop for PadAudio {
     }
 }
 
-/// Start the USB renderer for a pad whose descriptor Java has handed over.
+/// Start the USB renderer for a pad whose descriptor Java has handed over. Each pad has its own.
 ///
 /// Returns `None` when neither kind is enabled (nothing to render) or the thread will not start.
 ///
@@ -465,10 +465,12 @@ pub(crate) fn start_bluetooth(
     })
 }
 
-/// What a renderer thread serves. It is the 0xD1 plane's only consumer on Android.
+/// What a renderer thread serves: one pad.
 #[cfg(target_os = "android")]
 struct Render {
     client: Arc<NativeClient>,
+    /// This pad's 0xD1 frames. No other pad's come here.
+    frames: mpsc::Receiver<PadAudioFrame>,
     stop: Arc<AtomicBool>,
     pad: u8,
     haptics: bool,
@@ -489,6 +491,7 @@ fn spawn(
     }
     let stop = Arc::new(AtomicBool::new(false));
     let r = Render {
+        frames: client.open_pad_audio(pad),
         client,
         stop: Arc::clone(&stop),
         pad,
@@ -505,7 +508,6 @@ fn spawn(
             // Without the cap there is nothing to render, so the sink stays unopened.
             if r.client.host_caps() & punktfunk_core::quic::HOST_CAP_PAD_AUDIO == 0 {
                 log::warn!("pad audio: host cannot send it (no HOST_CAP_PAD_AUDIO) — pad {pad} stays on wire rumble");
-                r.drain_until_stop();
                 return;
             }
             render(&r);
@@ -537,47 +539,25 @@ impl Render {
         out
     }
 
-    /// Keep the plane drained without rendering, so a host that is sending 0xD1 does not back up
-    /// against a consumer that never reads.
-    fn drain_until_stop(&self) {
-        while !self.stop.load(Ordering::Relaxed) {
-            if self
-                .client
-                .next_pad_audio(Duration::from_millis(20))
-                .is_none()
-                && (self.stop.load(Ordering::Relaxed) || self.client.is_session_ended())
-            {
-                return;
+    /// Pass every queued frame to `decode`, which drops a kind the settings turn off, after
+    /// waiting up to `wait` for the first. `false` once no more can come: the session has ended,
+    /// or a newer renderer has opened this pad.
+    fn absorb(&self, wait: Duration, mut decode: impl FnMut(&PadAudioFrame)) -> bool {
+        let mut next = self.frames.recv_timeout(wait);
+        loop {
+            match next {
+                Ok(frame) => {
+                    // Stamped on arrival, so a decoder hiccup cannot hand the coils back
+                    // mid-effect. The sink is open for the whole pump.
+                    if is_haptics_evidence(&frame, true) {
+                        HAPTICS.note(self.pad);
+                    }
+                    decode(&frame);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => return !self.client.is_session_ended(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
             }
-        }
-    }
-
-    /// Pass `frame` and everything queued behind it to `decode`, which drops a kind the settings
-    /// turn off.
-    fn absorb(&self, frame: PadAudioFrame, mut decode: impl FnMut(&PadAudioFrame)) {
-        let mut next = Some(frame);
-        while let Some(frame) = next.take() {
-            next = self.client.next_pad_audio(Duration::ZERO);
-
-            // The renderer serves exactly one wire pad. Another pad's frame (a queue still
-            // holding the slot's previous occupant) would seed the gap tracker from a foreign
-            // sequence space and show up as phantom concealment.
-            if frame.pad != self.pad {
-                log::debug!(
-                    "pad audio: dropping frame for pad {} on pad {}",
-                    frame.pad,
-                    self.pad
-                );
-                continue;
-            }
-
-            // Stamped on arrival, so a decoder hiccup cannot hand the coils back mid-effect. The
-            // sink is open for the whole pump.
-            if is_haptics_evidence(&frame, true) {
-                HAPTICS.note(self.pad);
-            }
-
-            decode(&frame);
+            next = self.frames.recv_timeout(Duration::ZERO);
         }
     }
 }
@@ -604,7 +584,6 @@ fn render_usb(r: &Render, dev: &usbfs_iso::UsbFsDevice) {
                 "pad audio unavailable on pad {}, staying on rumble: {e}",
                 r.pad
             );
-            r.drain_until_stop();
         }
     }
 }
@@ -614,7 +593,7 @@ fn render_usb(r: &Render, dev: &usbfs_iso::UsbFsDevice) {
 #[cfg(target_os = "android")]
 fn pump(r: &Render, playback: &mut uac_host::Playback<'_>) {
     let mut playout = PadPlayout::new(USB_TUNING, r.haptics, r.speaker);
-    let mut tally = Tally::new();
+    let mut tally = Tally::new(r.pad);
     let mut block = [0f32; BLOCK_FRAMES * PAD_CHANNELS];
     let mut playing = false;
 
@@ -639,20 +618,15 @@ fn pump(r: &Render, playback: &mut uac_host::Playback<'_>) {
         } else {
             Duration::from_millis(10)
         };
-        match r.client.next_pad_audio(wait) {
-            Some(frame) => r.absorb(frame, |frame| {
-                tally.frames_in += 1;
-                if let Some(stereo) = playout.push(frame, Instant::now()) {
-                    tally.decoded(stereo);
-                }
-            }),
-            // `None` is a timeout or a closed session. Without the question a closed session
-            // would spin this loop at nice -16 until the owner's stop flag lands.
-            None if r.client.is_session_ended() => {
-                log::debug!("pad audio: session ended, leaving the render loop");
-                break;
+        let more = r.absorb(wait, |frame| {
+            tally.frames_in += 1;
+            if let Some(stereo) = playout.push(frame, Instant::now()) {
+                tally.decoded(stereo);
             }
-            None => {}
+        });
+        if !more {
+            log::debug!("pad audio: session ended, leaving the render loop");
+            break;
         }
 
         // Judged at the block's end, so a drought is bridged before the block runs short of it.
@@ -671,7 +645,8 @@ fn pump(r: &Render, playback: &mut uac_host::Playback<'_>) {
     let _ = playback.drain(Duration::from_millis(100));
     let stats = playback.stats();
     log::info!(
-        "pad audio stopped: {} frames, {} underruns, {} short bytes",
+        "pad audio stopped: pad={} {} frames, {} underruns, {} short bytes",
+        r.pad,
         playback.frames_written(),
         stats.underruns,
         stats.short_bytes,
@@ -705,6 +680,7 @@ fn write_out(playback: &mut uac_host::Playback<'_>, out: &[i16], tally: &mut Tal
 /// causes — one is host-side routing, the other is here.
 #[cfg(target_os = "android")]
 struct Tally {
+    pad: u8,
     frames_in: u64,
     samples_in: u64,
     /// Full scale 1.0.
@@ -718,9 +694,10 @@ struct Tally {
 
 #[cfg(target_os = "android")]
 impl Tally {
-    fn new() -> Tally {
+    fn new(pad: u8) -> Tally {
         let now = std::time::Instant::now();
         Tally {
+            pad,
             frames_in: 0,
             samples_in: 0,
             peak: 0.0,
@@ -736,7 +713,8 @@ impl Tally {
             return;
         }
         log::info!(
-            "pad audio: {} frames in, {} samples, peak={:.3}, {}",
+            "pad audio: pad={} {} frames in, {} samples, peak={:.3}, {}",
+            self.pad,
             self.frames_in,
             self.samples_in,
             self.peak,

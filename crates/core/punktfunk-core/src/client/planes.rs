@@ -2,9 +2,10 @@
 //! keeps the [`PlaneTx`] halves and [`NativeClient`](super::NativeClient) the [`PlaneRx`] ones.
 
 use crate::clipboard::ClipEventCore;
+use crate::input::MAX_PADS;
 use crate::quic::{AccessUpdate, CursorState, HdrMeta, HidOutput, HostTiming, PadAudioFrame};
 use crate::rumble::{RumbleFeed, RumbleShared};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
 /// What the datagram demux fills.
@@ -16,7 +17,7 @@ pub(crate) struct DatagramTx {
     pub(crate) rumble_feed: RumbleFeed,
     pub(crate) hidout: SyncSender<HidOutput>,
     /// Inbound `0xD1` pad-audio frames (voice-coil haptics + speaker).
-    pub(crate) pad_audio: SyncSender<PadAudioFrame>,
+    pub(crate) pad_audio: PadAudioSender,
     pub(crate) hdr_meta: SyncSender<HdrMeta>,
     pub(crate) host_timing: SyncSender<HostTiming>,
     pub(crate) cursor_state: SyncSender<CursorState>,
@@ -49,7 +50,7 @@ pub(crate) struct PlaneRx {
     pub(crate) hidout: Mutex<Receiver<HidOutput>>,
     /// DualSense haptics/speaker Opus. Empty unless [`crate::quic::CLIENT_CAP_PAD_AUDIO`] met
     /// [`crate::quic::HOST_CAP_PAD_AUDIO`].
-    pub(crate) pad_audio: Mutex<Receiver<PadAudioFrame>>,
+    pub(crate) pad_audio: PadAudioReceiver,
     pub(crate) hdr_meta: Mutex<Receiver<HdrMeta>>,
     /// Per-AU capture→send timings. The client always advertises
     /// [`crate::quic::VIDEO_CAP_HOST_TIMING`]; an older host never sends any.
@@ -79,7 +80,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
     let (rumble, rumble_rx) = plane(RUMBLE_QUEUE);
     let rumble_sched = Arc::new(RumbleShared::new());
     let (hidout, hidout_rx) = plane(HIDOUT_QUEUE);
-    let (pad_audio, pad_audio_rx) = plane(PAD_AUDIO_QUEUE);
+    let (pad_audio, pad_audio_rx) = pad_audio_queues();
     let (hdr_meta, hdr_meta_rx) = plane(HDR_META_QUEUE);
     let (host_timing, host_timing_rx) = plane(HOST_TIMING_QUEUE);
     let (cursor_state, cursor_state_rx) = plane(CURSOR_STATE_QUEUE);
@@ -145,9 +146,72 @@ pub(crate) type RawRumble = (u16, u16, u16, Option<u16>);
 /// change.
 const HIDOUT_QUEUE: usize = 32;
 
-/// Pad-audio (`0xD1` voice-coil + speaker), all pads on one queue. Same 64
-/// and newest-drop as [`AUDIO_QUEUE`]; the embedder fans out by `pad`/`kind`.
+/// Pad-audio (`0xD1` voice-coil + speaker), per queue of [`pad_audio_queues`]. Same 64 and
+/// newest-drop as [`AUDIO_QUEUE`].
 const PAD_AUDIO_QUEUE: usize = 64;
+
+/// The pads whose frames go to a queue of their own, by wire index.
+type PadQueues = Mutex<[Option<SyncSender<PadAudioFrame>>; MAX_PADS]>;
+
+/// The pad-audio plane: one queue every pad shares, which an embedder with one renderer reads
+/// and splits by `pad`, and a queue per pad for the pads that asked for one
+/// ([`PadAudioReceiver::open`]).
+fn pad_audio_queues() -> (PadAudioSender, PadAudioReceiver) {
+    let (tx, rx) = sync_channel(PAD_AUDIO_QUEUE);
+    let own = Arc::new(PadQueues::default());
+    (
+        PadAudioSender {
+            shared: tx,
+            own: own.clone(),
+        },
+        PadAudioReceiver {
+            shared: Mutex::new(rx),
+            own,
+        },
+    )
+}
+
+pub(crate) struct PadAudioSender {
+    shared: SyncSender<PadAudioFrame>,
+    own: Arc<PadQueues>,
+}
+
+impl PadAudioSender {
+    /// Queue `f` for its pad's own reader, or on the shared queue when there is none. A full
+    /// queue drops it.
+    pub(crate) fn send(&self, mut f: PadAudioFrame) {
+        let mut own = self.own.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(queue) = own.get_mut(usize::from(f.pad)) {
+            if let Some(tx) = queue {
+                match tx.try_send(f) {
+                    Err(TrySendError::Disconnected(unread)) => f = unread,
+                    Ok(()) | Err(TrySendError::Full(_)) => return,
+                }
+            }
+            // No reader, or one that has gone.
+            *queue = None;
+        }
+        let _ = self.shared.try_send(f);
+    }
+}
+
+pub(crate) struct PadAudioReceiver {
+    pub(crate) shared: Mutex<Receiver<PadAudioFrame>>,
+    own: Arc<PadQueues>,
+}
+
+impl PadAudioReceiver {
+    /// A queue of `pad`'s own, empty now. Its frames go there until the receiver is dropped or
+    /// `pad` is opened again, which disconnects it.
+    pub(crate) fn open(&self, pad: u8) -> Receiver<PadAudioFrame> {
+        let (tx, rx) = sync_channel(PAD_AUDIO_QUEUE);
+        let mut own = self.own.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(queue) = own.get_mut(usize::from(pad)) {
+            *queue = Some(tx);
+        }
+        rx
+    }
+}
 
 /// Static HDR metadata (ST.2086 + CLL). One on start, re-sent on mastering
 /// changes / keyframes; 8 is ample.
@@ -283,6 +347,72 @@ mod tests {
             hot_y: 0,
             rgba: vec![0; 4],
         }
+    }
+
+    fn pad_frame(pad: u8, seq: u32) -> PadAudioFrame {
+        PadAudioFrame {
+            pad,
+            kind: crate::quic::PAD_AUDIO_KIND_HAPTICS,
+            seq,
+            pts_ns: 0,
+            opus: vec![pad],
+        }
+    }
+
+    /// The `(pad, seq)` of every frame waiting in `rx`.
+    fn waiting(rx: &Receiver<PadAudioFrame>) -> Vec<(u8, u32)> {
+        rx.try_iter().map(|f| (f.pad, f.seq)).collect()
+    }
+
+    /// Two pads with readers of their own and one without, their frames interleaved: each reader
+    /// sees its pad's frames only, and the third pad's go to the shared queue.
+    #[test]
+    fn each_pad_reader_sees_its_own_frames_only() {
+        let (tx, rx) = pad_audio_queues();
+        let (one, two) = (rx.open(1), rx.open(2));
+        for seq in 0..3 {
+            for pad in [1, 2, 0] {
+                tx.send(pad_frame(pad, seq));
+            }
+        }
+        assert_eq!(waiting(&one), [(1, 0), (1, 1), (1, 2)]);
+        assert_eq!(waiting(&two), [(2, 0), (2, 1), (2, 2)]);
+        let shared = rx.shared.lock().unwrap();
+        assert_eq!(waiting(&shared), [(0, 0), (0, 1), (0, 2)]);
+    }
+
+    /// A pad nobody reads fast enough loses its own frames, never another pad's.
+    #[test]
+    fn a_pad_reader_that_stalls_costs_the_others_nothing() {
+        let (tx, rx) = pad_audio_queues();
+        let (stalled, quick) = (rx.open(1), rx.open(2));
+        for seq in 0..PAD_AUDIO_QUEUE as u32 * 3 {
+            tx.send(pad_frame(1, seq));
+            tx.send(pad_frame(0, seq));
+            tx.send(pad_frame(2, seq));
+            assert_eq!(waiting(&quick), [(2, seq)]);
+        }
+        assert_eq!(waiting(&stalled).len(), PAD_AUDIO_QUEUE);
+    }
+
+    /// A reader that goes hands its pad back to the shared queue. One that opens a pad again
+    /// starts empty and ends the reader before it.
+    #[test]
+    fn a_pad_reader_comes_and_goes() {
+        let (tx, rx) = pad_audio_queues();
+        let first = rx.open(1);
+        tx.send(pad_frame(1, 0));
+        let second = rx.open(1);
+        tx.send(pad_frame(1, 1));
+        assert_eq!(waiting(&first), [(1, 0)]);
+        assert!(matches!(
+            first.recv_timeout(Duration::from_secs(1)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+        assert_eq!(waiting(&second), [(1, 1)]);
+        drop(second);
+        tx.send(pad_frame(1, 2));
+        assert_eq!(waiting(&rx.shared.lock().unwrap()), [(1, 2)]);
     }
 
     #[test]

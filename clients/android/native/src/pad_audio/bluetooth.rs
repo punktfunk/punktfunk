@@ -38,7 +38,7 @@ pub(super) fn render(r: &Render, link: &Global<JObject<'static>>) {
 /// Hand arriving packets to the framer, and write each report as it falls due.
 fn pump(r: &Render, env: &mut Env, link: &JObject) -> Result<(), Box<dyn Error>> {
     let mut framer = BtFramer::new(r.haptics, r.speaker)?;
-    let mut tally = Tally::new();
+    let mut tally = Tally::new(r.pad);
     let array = env.new_byte_array(MEDIA_REPORT_LEN)?;
     let (mut sent, mut refused) = (0u64, 0u32);
     log::info!("pad audio: pad={} over bluetooth", r.pad);
@@ -52,15 +52,14 @@ fn pump(r: &Render, env: &mut Env, link: &JObject) -> Result<(), Box<dyn Error>>
         let wait = framer.due().map_or(IDLE_WAIT, |t| {
             t.saturating_duration_since(Instant::now()).min(IDLE_WAIT)
         });
-        match r.client.next_pad_audio(wait) {
-            Some(frame) => r.absorb(frame, |frame| {
-                tally.frames_in += 1;
-                if let Some(stereo) = framer.push(frame, Instant::now()) {
-                    tally.decoded(stereo);
-                }
-            }),
-            None if r.client.is_session_ended() => break,
-            None => {}
+        let more = r.absorb(wait, |frame| {
+            tally.frames_in += 1;
+            if let Some(stereo) = framer.push(frame, Instant::now()) {
+                tally.decoded(stereo);
+            }
+        });
+        if !more {
+            break;
         }
 
         let rumble = if haptics_owns_coils(r.pad) {
