@@ -38,7 +38,7 @@ fn hand_in(invites: &Invites, invite: &Invite, id: u8, knock: &Knock, from: Addr
 }
 
 /// The answer to a knock with the id `id`, handed in at `now`, that proves the token `rejoin`.
-fn ask_at(
+pub(crate) fn ask_at(
     invites: &Invites,
     invite: &Invite,
     (fingerprint, id): ([u8; 32], u8),
@@ -65,6 +65,15 @@ pub(crate) fn ask(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) -> 
 pub(crate) fn asking(invites: &Invites, invite: &Invite) -> Vec<String> {
     let listed = invites.list().into_iter().find(|i| i.id == invite.id);
     listed.unwrap().asking().map(|k| k.id()).collect()
+}
+
+/// The id of the device `fingerprint` that asks at `invite`, as the console finds it by its code.
+pub(crate) fn entry(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) -> String {
+    let code = punktfunk_core::fp::device_code(&fingerprint);
+    let listed = invites.list().into_iter().find(|i| i.id == invite.id);
+    let listed = listed.unwrap();
+    let id = listed.asking().find(|k| k.code() == code).map(|k| k.id());
+    id.expect("the device asks")
 }
 
 fn go(answer: Answer) -> [u8; 16] {
@@ -98,12 +107,12 @@ fn admit(invites: &Invites, proven: &[u8; 32], record: &[u8; 32], authorized: bo
 /// Lets the device `fingerprint` in through `invite`, and returns its rejoin token.
 pub(crate) fn let_in(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) -> [u8; 16] {
     ask(invites, invite, fingerprint);
-    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    assert!(invites.approve(&invite.id, &entry(invites, invite, fingerprint)));
     assert!(admit(invites, &fingerprint, &fingerprint, false));
     go(ask(invites, invite, fingerprint))
 }
 
-/// Moves the end of `invite` into the past, and of the access that lasts as long.
+/// Moves the end of `invite` to now, and of the access that lasts as long.
 pub(crate) fn end(invites: &Invites, np: &NativePairing, invite: &Invite) {
     let now = crate::clock::unix_secs();
     invites.state().invites.iter_mut().for_each(|i| {
@@ -111,7 +120,7 @@ pub(crate) fn end(invites: &Invites, np: &NativePairing, invite: &Invite) {
             i.expires_unix = now;
         }
     });
-    np.end_invite_access(&invite.id);
+    np.move_invite_end(&invite.id, now);
 }
 
 #[test]
@@ -143,8 +152,9 @@ fn a_knock_is_listed_with_its_code_and_a_clean_name() {
     assert!(np.list().is_empty() && np.pending().is_empty());
 
     // The same device knocks anew, as an app that was started again does.
+    let before = asking(&invites, &invite);
     ask_at(&invites, &invite, (FRIEND, 2), None, Instant::now());
-    assert_eq!(asking(&invites, &invite), [hex::encode([2; 16])]);
+    assert_eq!(asking(&invites, &invite), before);
 }
 
 #[test]
@@ -179,7 +189,8 @@ fn a_ninth_device_waits_for_no_answer() {
     assert_eq!(ask(9, start), Answer::Denied(Denial::TooMany));
     assert_eq!(asking(&invites, &invite).len(), 8);
     // One that is approved waits for the operator no more.
-    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    let first = entry(&invites, &invite, [1; 32]);
+    assert!(invites.approve(&invite.id, &first));
     assert_eq!(ask(9, start), Answer::Waiting);
     assert_eq!(ask(10, start), Answer::Denied(Denial::TooMany));
     // The others went quiet.
@@ -190,9 +201,9 @@ fn a_ninth_device_waits_for_no_answer() {
 #[test]
 fn an_approval_holds_ten_minutes_and_writes_no_record() {
     let (invites, np, invite) = host(GRANT);
-    let id = hex::encode([1; 16]);
-    assert!(!invites.approve(&invite.id, &id));
+    assert!(!invites.approve(&invite.id, &hex::encode([1; 16])));
     ask(&invites, &invite, FRIEND);
+    let id = entry(&invites, &invite, FRIEND);
     assert!(invites.approve(&invite.id, &id));
     // Sent at once and twice more, each letting the device in.
     let sent = std::mem::take(&mut invites.state().replies);
@@ -212,7 +223,7 @@ fn an_approval_holds_ten_minutes_and_writes_no_record() {
 fn a_denied_device_stays_out_for_the_life_of_the_invite() {
     let (invites, np, invite) = host(GRANT);
     ask(&invites, &invite, FRIEND);
-    let id = hex::encode([1; 16]);
+    let id = entry(&invites, &invite, FRIEND);
     assert!(invites.deny(&invite.id, &id).unwrap());
     let sent = std::mem::take(&mut invites.state().replies);
     assert_eq!(sent.len(), 1);
@@ -235,7 +246,7 @@ fn only_an_approved_fingerprint_gets_a_record() {
         !admit(&invites, &FRIEND, &record, false),
         "claimed, not approved"
     );
-    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    assert!(invites.approve(&invite.id, &entry(&invites, &invite, FRIEND)));
     assert!(
         !admit(&invites, &[0xee; 32], &record, false),
         "another certificate"
@@ -303,7 +314,8 @@ fn a_device_comes_back_on_its_token_while_its_record_holds() {
     assert_eq!(shows(4, &invite, FRIEND), Answer::Waiting);
     assert_eq!(shows(4, &next, [0xcd; 32]), Answer::Waiting);
     // Turned away there, whatever it shows.
-    assert!(invites.deny(&next.id, &hex::encode([4; 16])).unwrap());
+    let asks = entry(&invites, &next, FRIEND);
+    assert!(invites.deny(&next.id, &asks).unwrap());
     let declined = Answer::Denied(Denial::Declined);
     assert_eq!(back(&next, 5, token), declined);
 
@@ -333,7 +345,8 @@ fn a_device_let_in_once_comes_back_from_its_network_without_a_token() {
 
     // From elsewhere the operator decides, and a no holds from everywhere.
     assert_eq!(knocks(3, "8.8.8.8:4001", start), Answer::Waiting);
-    assert!(invites.deny(&invite.id, &hex::encode([3; 16])).unwrap());
+    let asks = entry(&invites, &invite, FRIEND);
+    assert!(invites.deny(&invite.id, &asks).unwrap());
     let declined = Answer::Denied(Denial::Declined);
     assert_eq!(knocks(4, "9.9.9.9:4001", start), declined);
 
@@ -536,9 +549,24 @@ async fn closing_an_invite_keeps_a_session_and_refuses_its_return() {
     assert!(np.effective(&fp, now).is_some());
     let back = ask_at(&invites, &next, (FRIEND, 2), Some(token), Instant::now());
     assert_eq!(back, Answer::Waiting);
+    assert!(np.admits(&fp, now).is_none(), "no second session beside it");
     drop(session);
-    tokio::time::sleep(RECONNECT_GRACE * 2).await;
-    assert!(np.effective(&fp, now).is_none());
+    assert!(np.effective(&fp, now).is_none(), "no way back once it left");
+}
+
+/// The operator lets a friend in again through another invite, while the friend plays on the
+/// access of one that is closed.
+#[tokio::test]
+async fn a_new_approval_opens_what_a_closed_invite_shut() {
+    let (invites, np, invite) = host(Grant::DEFAULT);
+    let_in(&invites, &invite, FRIEND);
+    let (fp, now) = (hex::encode(FRIEND), crate::clock::unix_secs());
+    let next = invites.create(in_an_hour(), Grant::DEFAULT).unwrap();
+    let _session = np.session_started(&fp);
+    assert!(invites.close(&invite.id).unwrap());
+    assert!(np.admits(&fp, now).is_none());
+    let_in(&invites, &next, FRIEND);
+    assert!(np.admits(&fp, now).is_some());
 }
 
 /// An edit of the grants keeps the access tied to the invite, an edit of its end cuts the tie.
@@ -656,7 +684,8 @@ async fn approved() -> (Arc<FakeServer>, FakeHost, Invite, Friend) {
     let friend = Friend::new(&server, &invite, 1);
     friend.knock();
     assert_eq!(friend.answer(), Some(Answer::Waiting));
-    assert!(host.invites.approve(&invite.id, &hex::encode([1; 16])));
+    let asks = entry(&host.invites, &invite, [1; 32]);
+    assert!(host.invites.approve(&invite.id, &asks));
     (server, host, invite, friend)
 }
 
@@ -771,7 +800,7 @@ fn a_punch_goes_to_public_addresses_and_to_one_s_own_network() {
 fn an_approval_that_lapsed_admits_nobody() {
     let (invites, np, invite) = host(GRANT);
     ask(&invites, &invite, FRIEND);
-    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    assert!(invites.approve(&invite.id, &entry(&invites, &invite, FRIEND)));
     invites.state().invites[0].knocks[0].standing = Standing::Approved {
         until: Instant::now(),
         rejoin: [3; 16],
@@ -814,7 +843,7 @@ fn a_seat_s_host_is_asked_for_an_invited_device_on_the_internet() {
     ask(&invites, &invite, FRIEND);
     invites.state().server_addr = Some("33.0.0.7:9770".parse().unwrap());
     assert_eq!(asked(FRIEND, outside), None, "it waits for the operator");
-    assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+    assert!(invites.approve(&invite.id, &entry(&invites, &invite, FRIEND)));
     assert_eq!(asked(FRIEND, outside), Some(with_tag(&invite, 1)));
     assert!(admit(&invites, &FRIEND, &FRIEND, false));
     assert_eq!(asked(FRIEND, outside), Some(with_tag(&invite, 1)));
@@ -914,7 +943,7 @@ mod door {
         invites.displays = Box::leak(Box::new(DisplayPolicyStore::following(copy.clone())));
         invites.door = Some(owner.clone());
         ask(&invites, &invite, FRIEND);
-        assert!(invites.approve(&invite.id, &hex::encode([1; 16])));
+        assert!(invites.approve(&invite.id, &entry(&invites, &invite, FRIEND)));
         (invites, owner, invite, copy)
     }
 
@@ -1005,4 +1034,77 @@ mod door {
         assert!(owner.asked.lock().unwrap().is_empty());
         assert_eq!(owner.np.list().len(), 1);
     }
+}
+
+const STRANGER: [u8; 32] = [0x5c; 32];
+
+/// A knock with the id `id` that claims `fingerprint`, from `from`, and its answer. `None`: the
+/// host dropped it.
+fn claim(
+    invites: &Invites,
+    invite: &Invite,
+    (fingerprint, id): ([u8; 32], u8),
+    from: &str,
+) -> Option<Answer> {
+    let from = at(from);
+    let knock = knock(fingerprint, from, None);
+    hand_in(invites, invite, id, &knock, from, Instant::now());
+    invites.state().replies.pop().map(|r| r.answer)
+}
+
+/// A stranger with the link claims the friend's certificate under the id of its own knock.
+#[test]
+fn an_approval_lets_in_the_device_whose_code_was_shown() {
+    let (invites, _, invite) = host(GRANT);
+    claim(&invites, &invite, (STRANGER, 1), "8.8.8.8:4000");
+    claim(&invites, &invite, (FRIEND, 2), "9.9.9.9:4000");
+    let answer = claim(&invites, &invite, (FRIEND, 1), "8.8.8.8:4000");
+    assert_eq!(answer, None, "one id names one device");
+    let id = entry(&invites, &invite, FRIEND);
+    assert!(invites.approve(&invite.id, &id));
+    assert!(!admit(&invites, &STRANGER, &STRANGER, false));
+    assert!(admit(&invites, &FRIEND, &FRIEND, false));
+}
+
+/// Whoever claims the fingerprint of an approved device from elsewhere hears nothing of the host
+/// and takes nothing from the device's own join.
+#[test]
+fn a_claim_from_elsewhere_is_an_entry_of_its_own() {
+    let (invites, _, invite) = host(GRANT);
+    claim(&invites, &invite, (FRIEND, 1), "9.9.9.9:4000");
+    let id = entry(&invites, &invite, FRIEND);
+    let elsewhere = claim(&invites, &invite, (FRIEND, 9), "8.8.8.8:4000");
+    assert_eq!(elsewhere, Some(Answer::Waiting));
+    assert!(invites.approve(&invite.id, &id));
+    invites.state().replies.clear();
+    let elsewhere = claim(&invites, &invite, (FRIEND, 9), "8.8.8.8:4000");
+    assert_eq!(elsewhere, Some(Answer::Waiting));
+
+    // The friend's app keeps its join on another network, and starts a new one on the first.
+    for (id, from) in [
+        (1, "9.9.9.9:4000"),
+        (1, "7.7.7.7:4000"),
+        (2, "7.7.7.7:4001"),
+    ] {
+        go(claim(&invites, &invite, (FRIEND, id), from).unwrap());
+    }
+    assert_eq!(asking(&invites, &invite).len(), 2);
+    assert!(admit(&invites, &FRIEND, &FRIEND, false));
+    assert!(asking(&invites, &invite).is_empty(), "it asks no more");
+}
+
+/// A device whose address changed between two joins is approved twice. Its latest join counts.
+#[test]
+fn the_latest_of_two_approvals_counts() {
+    let (invites, _, invite) = host(GRANT);
+    let mut tokens = Vec::new();
+    for (id, from) in [(1, "9.9.9.9:4000"), (2, "7.7.7.7:4000")] {
+        claim(&invites, &invite, (FRIEND, id), from);
+        let listed = asking(&invites, &invite);
+        assert!(invites.approve(&invite.id, listed.last().unwrap()));
+        invites.state().replies.clear();
+        tokens.push(go(claim(&invites, &invite, (FRIEND, id), from).unwrap()));
+    }
+    assert!(admit(&invites, &FRIEND, &FRIEND, false));
+    assert_eq!(invites.state().devices[0].rejoin, tokens[1]);
 }

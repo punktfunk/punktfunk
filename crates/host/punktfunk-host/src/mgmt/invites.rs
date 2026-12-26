@@ -62,6 +62,7 @@ pub(crate) struct InviteInfo {
 /// A device that asks to be let in through an invite. Its name and platform are its own claims.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct InviteKnock {
+    /// The host's name for this request. It stays while the device keeps knocking.
     #[schema(example = "9b2c4d5e6f708192a3b4c5d6e7f80910")]
     id: String,
     name: String,

@@ -372,12 +372,24 @@ impl NativePairing {
     /// Grant mask authorized at `now_unix` (host wall clock, unix seconds): `None` if unpaired
     /// or expired. Absent grants mean full control; reserved bits are already masked. Access that
     /// lasts as long as a friend invite outlives the invite's end while its device is in a
-    /// session ([`Self::in_session`]).
+    /// session ([`Self::in_session`]). A new session asks [`Self::admits`].
     pub fn effective(&self, fp_hex: &str, now_unix: i64) -> Option<u32> {
         let record = self.store.get(fp_hex)?;
         let expired = record.expires_unix.is_some_and(|t| now_unix >= t);
-        let spared = record.invite.is_some() && self.in_session(&record.fingerprint);
+        let spared = record.invite.is_some()
+            && match record.invite_over {
+                true => self.plays(&record.fingerprint),
+                false => self.in_session(&record.fingerprint),
+            };
         (!expired || spared).then(|| stored_grants(&record))
+    }
+
+    /// [`Self::effective`] for a device that opens a session. Once its friend invite is over, the
+    /// session that is live goes on and no other starts, or each would keep the access for the
+    /// next one.
+    pub fn admits(&self, fp_hex: &str, now_unix: i64) -> Option<u32> {
+        let over = self.store.get(fp_hex)?.invite_over;
+        self.effective(fp_hex, now_unix).filter(|_| !over)
     }
 
     /// Whether `fp_hex` may still play here ([`Self::effective`]), for a game it left running. A
@@ -390,6 +402,12 @@ impl NativePairing {
         self.effective(fp_hex, crate::clock::unix_secs()).is_some() || !self.store.readable()
     }
 
+    /// Whether `fp_hex` holds a live session.
+    fn plays(&self, fp_hex: &str) -> bool {
+        let live = self.live.lock().unwrap();
+        live.counts.contains_key(&fp_hex.to_ascii_lowercase())
+    }
+
     /// Whether `fp_hex` holds a live session, or left its last one less than
     /// [`RECONNECT_GRACE`] ago.
     pub fn in_session(&self, fp_hex: &str) -> bool {
@@ -399,12 +417,12 @@ impl NativePairing {
         live.counts.contains_key(&key) || left.is_some_and(|(_, at)| at.elapsed() < RECONNECT_GRACE)
     }
 
-    /// Whether `fp_hex` is authorized here within `wait`. A seat host's store is a copy of the
-    /// box's file, so a device the box paired a moment ago arrives with the next copy.
+    /// Whether `fp_hex` may open a session here within `wait`. A seat host's store is a copy of
+    /// the box's file, so a device the box paired a moment ago arrives with the next copy.
     pub async fn admits_within(&self, fp_hex: &str, wait: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
-            if self.effective(fp_hex, crate::clock::unix_secs()).is_some() {
+            if self.admits(fp_hex, crate::clock::unix_secs()).is_some() {
                 return true;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -494,14 +512,21 @@ impl NativePairing {
         Ok(())
     }
 
-    /// The friend invite `id` is over, so the access that lasts as long as it ends: at once, or
-    /// with the session its device is in. Returns the names of those records.
+    /// The friend invite `id` is gone, so the access that lasts as long as it ends: at once, or
+    /// with the session its device is in, which it can't come back to. Returns the names of those
+    /// records.
     pub fn end_invite_access(&self, id: &str) -> Vec<String> {
         let now = crate::clock::unix_secs();
         self.store.end_invite(id, now).unwrap_or_else(|e| {
             tracing::warn!(error = %format!("{e:#}"), "access of a friend invite not ended");
             Vec::new()
         })
+    }
+
+    /// The friend invite `id` ends at `unix`, and is still there.
+    #[cfg(test)]
+    pub(crate) fn move_invite_end(&self, id: &str, unix: i64) {
+        self.store.move_invite_end(id, unix);
     }
 
     /// The name of the record a pairing with the credential `hex` pairs again
@@ -976,7 +1001,7 @@ impl NativePairing {
     /// the paired-check closure resolves [`PairingDecision::Approved`] the instant the
     /// fingerprint is authorized. See [`approval::ApprovalQueue::wait_for_decision`].
     ///
-    /// The closure uses [`Self::effective`], not [`Self::is_paired`]: an expired guest is still
+    /// The closure uses [`Self::admits`], not [`Self::is_paired`]: an expired guest is still
     /// listed, and resolving on listing would admit the knock before re-grant, then fail
     /// admission with a typed expiry close. A bare PIN re-pair preserves expired access and
     /// does not admit a parked knock either.
@@ -988,7 +1013,7 @@ impl NativePairing {
     ) -> PairingDecision {
         self.approval
             .wait_for_decision(fp_hex, knock_seq, timeout, |fp| {
-                self.effective(fp, crate::clock::unix_secs()).is_some()
+                self.admits(fp, crate::clock::unix_secs()).is_some()
             })
             .await
     }
