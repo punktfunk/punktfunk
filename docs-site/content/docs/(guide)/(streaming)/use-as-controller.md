@@ -112,7 +112,7 @@ connection is lost, it dials again five seconds later. So the box finds the host
 host sleeps or restarts.
 
 ```mermaid The box dials until it is told to stop
-graph LR
+graph TD
   Dial[Dial the host] -->|Answered| Play[Controllers play]
   Dial -->|No answer, or refused| Wait[Wait 5 s]
   Play -->|Host ended it, or connection lost| Wait
