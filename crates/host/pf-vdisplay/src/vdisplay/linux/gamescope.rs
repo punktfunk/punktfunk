@@ -113,8 +113,8 @@ pub struct GamescopeDisplay {
     start_report: Option<crate::StartReport>,
 }
 
-/// Mode, HDR and GPU the managed session was launched with. HDR and the GPU are in the reuse key:
-/// gamescope can change neither live.
+/// Mode, HDR and GPU the managed session runs with. HDR and the GPU are in the reuse key:
+/// gamescope can change neither live. The mode is one it can be moved to ([`session_node_at`]).
 struct SessionState {
     width: u32,
     height: u32,
@@ -135,9 +135,14 @@ impl SessionState {
             && self.hdr == hdr
     }
 
-    /// Whether a launch pinned to `gpu` would start this session again as it is.
-    fn relaunches_as(&self, mode: Mode, hdr: bool, gpu: Option<&std::path::Path>) -> bool {
-        self.matches(mode, hdr) && self.gpu.as_deref() == gpu
+    /// Whether a connect asking for `hdr`, pinned to `gpu`, keeps this session: `Some`, with
+    /// whether it runs at `mode` already. `None` has to launch it again.
+    fn keeps(&self, mode: Mode, hdr: bool, gpu: Option<&std::path::Path>) -> Option<bool> {
+        (self.hdr == hdr && self.gpu.as_deref() == gpu).then(|| self.matches(mode, hdr))
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        (self.width, self.height, self.refresh_hz) = (mode.width, mode.height, mode.refresh_hz);
     }
 }
 
@@ -303,9 +308,11 @@ impl VirtualDisplay for GamescopeDisplay {
         if !matches!(self.route, Some(crate::GamescopeRoute::Managed { .. })) {
             return None;
         }
+        // Asked before the lock: the first ask runs `gamescope --version`.
+        let moves = gamescope_can_resize_game_mode() && !managed_session_watched();
         let t = takeover();
-        let session = t.managed.as_ref().filter(|s| s.matches(mode, s.hdr))?;
-        Some(session.hdr)
+        let session = t.managed.as_ref();
+        Some(session.filter(|s| moves || s.matches(mode, s.hdr))?.hdr)
     }
 
     fn first_frame_wait(&self) -> Option<Duration> {
@@ -650,9 +657,10 @@ fn say(report: Option<&crate::StartReport>, stage: StartStage) {
     }
 }
 
-/// Host-managed session at the client's mode, state in [`Takeover::managed`]. Reuse if mode and
-/// node are live; otherwise relaunch — a managed session is never resized in place. A launch
-/// is told `mm`, the client's screen size; another size alone never relaunches.
+/// Host-managed session at the client's mode, state in [`Takeover::managed`]. A live session with
+/// this HDR and GPU is reused, moved to the mode first when it runs at another
+/// ([`session_node_at`]); anything else relaunches. A launch is told `mm`, the client's screen
+/// size; another size alone never relaunches.
 fn create_managed_session(
     client: &str,
     mode: Mode,
@@ -733,31 +741,34 @@ fn create_managed_session(
     // is the exclusion: taken before the decision so a second connect re-tests after the first
     // records.
     let _launching = Launching::begin();
-    let same_mode = {
+    let kept = {
         let mut t = takeover();
-        let same = (t.managed.as_ref()).is_some_and(|s| s.relaunches_as(mode, hdr, pin));
-        // Mode or GPU change: drop the tracked session so a concurrent restore does not read it as
+        let kept = (t.managed.as_ref()).and_then(|s| s.keeps(mode, hdr, pin));
+        // HDR or GPU change: drop the tracked session so a concurrent restore does not read it as
         // live.
         // During launch a session that stole nothing is invisible to `takeover_live`; holding the
         // guard instead pins shutdown restore. Failure arms a restore; success re-records.
-        if !same {
+        if kept.is_none() {
             t.managed = None;
         }
-        same
+        kept
     };
-    if same_mode {
-        if let Some(node_id) = find_gamescope_node(Scope::Unit(SESSION_UNIT)) {
+    if let Some(at_mode) = kept {
+        if let Some(node_id) = session_node_at(SESSION_UNIT, mode, mm, at_mode) {
             point_injector_at_eis(Scope::Unit(SESSION_UNIT));
             tracing::info!(
                 node_id,
                 w = mode.width,
                 h = mode.height,
                 hz = mode.refresh_hz,
-                "gamescope session: reusing the running session (same mode — no Steam restart)"
+                moved = !at_mode,
+                "gamescope session: reusing the running session (no Steam restart)"
             );
             return Ok(managed_output(node_id, mode));
         }
-        tracing::warn!("gamescope session: tracked session has no live node — relaunching");
+        if at_mode {
+            tracing::warn!("gamescope session: tracked session has no live node — relaunching");
+        }
         takeover().managed = None;
     }
     takeover().owe_once(TakeoverStep::StopSession);
@@ -797,6 +808,34 @@ fn create_managed_session(
         "gamescope session: launched gamescope-session-plus at the client's mode"
     );
     Ok(managed_output(node_id, mode))
+}
+
+/// The node of the running session in `unit`, once that session runs at `mode`. One at another
+/// mode is moved there and recorded so, unless a stream shows it: its capture would change size
+/// under it. `None` leaves the caller its relaunch.
+fn session_node_at(unit: &str, mode: Mode, mm: Option<(u16, u16)>, at_mode: bool) -> Option<u32> {
+    let scope = Scope::Unit(unit);
+    if !at_mode {
+        if !gamescope_can_resize_game_mode() || managed_session_watched() {
+            return None;
+        }
+        let seat = seat_in(scope);
+        // The size first, so Steam fits its interface to the new mode on the new screen.
+        set_output_size(seat.as_deref(), mm);
+        // Whole hertz, as the session's launch gives the rate.
+        let whole = Mode {
+            refresh_mhz: 0,
+            ..mode
+        };
+        if !resize_kept_output(seat.as_deref(), whole) {
+            tracing::warn!("gamescope session: the running session did not take the client's mode");
+            return None;
+        }
+        if let Some(session) = takeover().managed.as_mut() {
+            session.set_mode(mode);
+        }
+    }
+    find_gamescope_node(scope)
 }
 
 /// Whether the tracked managed session runs at `mode` and `hdr`, so a `join` session can share it.
@@ -894,7 +933,8 @@ fn home_free_mib() -> Option<u64> {
 }
 
 /// SteamOS: PATH-shim + drop-in, restart `gamescope-session.target`. Restart kills any prior
-/// gamescope, so discovery sees one node. Same-mode reconnect reuses.
+/// gamescope, so discovery sees one node. A live session with this HDR and GPU is reused, moved
+/// to the mode first when it runs at another ([`session_node_at`]).
 fn create_managed_session_steamos(
     mode: Mode,
     hdr: bool,
@@ -908,20 +948,26 @@ fn create_managed_session_steamos(
     // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
     let gpu = pf_gpu::session::session_gpu(true);
     let pin = gpu.as_ref().map(|g| g.node());
-    let mut t = takeover();
-    if (t.managed.as_ref()).is_some_and(|s| s.relaunches_as(mode, hdr, pin)) {
-        if let Some(node_id) = find_gamescope_node(Scope::Unit(STEAMOS_SESSION_UNIT)) {
+    let kept = (takeover().managed.as_ref()).and_then(|s| s.keeps(mode, hdr, pin));
+    if let Some(at_mode) = kept {
+        // Not under the lock: a move waits on the compositor.
+        if let Some(node_id) = session_node_at(STEAMOS_SESSION_UNIT, mode, mm, at_mode) {
+            if !at_mode {
+                name_steamos_mode(gpu.as_ref(), mode, hdr, mm);
+            }
             point_injector_at_eis(Scope::Unit(STEAMOS_SESSION_UNIT));
             tracing::info!(
                 node_id,
                 w = mode.width,
                 h = mode.height,
                 hz = mode.refresh_hz,
-                "gamescope (SteamOS): reusing the headless session (same mode — no Steam restart)"
+                moved = !at_mode,
+                "gamescope (SteamOS): reusing the headless session (no Steam restart)"
             );
             return Ok(managed_output(node_id, mode));
         }
-        t.managed = None; // tracked session lost its node — fall through to a clean restart
+        // No live node, or the session stays at its mode: fall through to a clean restart.
+        takeover().managed = None;
     }
     // Reuse may attach; restarting the target would steal the seat from a session the user switched to.
     if crate::rebuild_probe_active() {
@@ -932,8 +978,7 @@ fn create_managed_session_steamos(
         ));
     }
     refuse_low_disk_restart()?;
-    // Not under the lock: a game's teardown may take it.
-    drop(t);
+    // Before the lock: a game's teardown may take it.
     free_spawned_steam()?;
     let mut t = takeover();
     let shim_dir = write_headless_shim()?;
@@ -971,6 +1016,25 @@ fn create_managed_session_steamos(
         "gamescope (SteamOS): took over gamescope-session.target headless at the client's mode"
     );
     Ok(managed_output(node_id, mode))
+}
+
+/// Name `mode` in the drop-in of a SteamOS session moved there, so the target's next start
+/// comes up at it and not at the mode the session left.
+fn name_steamos_mode(
+    gpu: Option<&pf_gpu::session::SessionGpu>,
+    mode: Mode,
+    hdr: bool,
+    mm: Option<(u16, u16)>,
+) {
+    let written =
+        write_headless_shim().and_then(|shim| write_steamos_dropin(&shim, gpu, mode, hdr, mm));
+    match written {
+        Ok(()) => systemctl_user(&["daemon-reload"]),
+        Err(e) => tracing::warn!(
+            error = %format!("{e:#}"),
+            "gamescope (SteamOS): the session's drop-in still names its old mode"
+        ),
+    }
 }
 
 /// The target restart's budget: Steam's clean stop, then the headless shim's wait for
@@ -1351,7 +1415,8 @@ fn point_injector_at_eis(scope: Scope<'_>) {
     match find_gamescope_eis_socket(scope) {
         Some(sock) => {
             // Line 2 is WxH: EIS advertises INT32_MAX, so the injector cannot learn geometry.
-            // Socket and size come from different sources; omit the hint unless every gamescope agrees.
+            // A gamescope that reports no size has it in its flags, and the hint is left out
+            // unless every gamescope's flags agree.
             let size = current_gamescope_output_size(scope);
             let body = match size {
                 Some((w, h)) => format!("{sock}\n{w}x{h}"),
@@ -2020,9 +2085,18 @@ mod tests {
             gpu: Some(amd.into()),
             steam: None,
         };
-        assert!(state.relaunches_as(mode, false, Some(amd)));
-        assert!(!state.relaunches_as(mode, false, Some(nvidia)));
-        assert!(!state.relaunches_as(mode, true, Some(amd)));
+        assert_eq!(state.keeps(mode, false, Some(amd)), Some(true));
+        assert_eq!(state.keeps(mode, false, Some(nvidia)), None);
+        assert_eq!(state.keeps(mode, true, Some(amd)), None);
+        let other = Mode {
+            refresh_hz: 60,
+            ..mode
+        };
+        assert_eq!(
+            state.keeps(other, false, Some(amd)),
+            Some(false),
+            "only the mode"
+        );
         assert!(state.matches(mode, false));
     }
 
@@ -2065,6 +2139,48 @@ mod tests {
                 assert_eq!(range(crate::GamescopeRoute::Spawn, mode(90)), None);
             }
         });
+    }
+
+    /// A managed session whose gamescope takes a new mode names its range at any mode, until a
+    /// stream shows it.
+    #[test]
+    fn a_session_that_takes_a_new_mode_names_its_range_at_any_mode() {
+        let name = "a_session_that_takes_a_new_mode_names_its_range_at_any_mode";
+        let (fake, bin) = fake_gamescope(name, "");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\necho 'gamescope version 3.17.3+pfhdr47 (gcc)'\n",
+        )
+        .unwrap();
+        let env = [("PUNKTFUNK_GAMESCOPE_BIN", bin.as_str())];
+        crate::fake::in_child(module_path!(), name, &env, || {
+            let range = |refresh_hz| {
+                let mode = Mode {
+                    width: 1280,
+                    height: 800,
+                    refresh_hz,
+                    refresh_mhz: 0,
+                };
+                let client = "steam".into();
+                let route = crate::GamescopeRoute::Managed { client };
+                let gamescope = crate::Compositor::Gamescope;
+                crate::registry::kept_compositor(gamescope, Some(route), None, mode).map(|k| k.hdr)
+            };
+            takeover().managed = Some(SessionState {
+                width: 1280,
+                height: 800,
+                refresh_hz: 90,
+                hdr: true,
+                gpu: None,
+                steam: None,
+            });
+            assert_eq!(range(60), Some(true));
+            let viewer = ManagedViewer::new();
+            assert_eq!(range(60), None, "a stream shows it");
+            assert_eq!(range(90), Some(true));
+            drop(viewer);
+        });
+        let _ = std::fs::remove_dir_all(fake);
     }
 
     /// A managed start needs the Steam that a launch started beside a gamescope: it ends that
