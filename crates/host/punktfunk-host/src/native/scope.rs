@@ -25,7 +25,7 @@ use crate::lifecycle::{Lifecycle, Phase};
 /// Audio/input join after close. Both poll `stop`: audio every ≤100 ms, input every ≤25 ms.
 /// A display prep sees `stop` between build attempts, after the one in flight. This only
 /// catches a wedge.
-const SIDE_THREAD_JOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const SIDE_THREAD_JOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) struct SessionScope {
     life: Lifecycle,

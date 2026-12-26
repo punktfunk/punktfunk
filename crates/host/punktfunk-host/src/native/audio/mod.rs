@@ -151,10 +151,12 @@ pub(super) struct PlaneArgs {
 /// [`run_plane`] on the session's plane. A lossless plane whose capture loses its rate runs on
 /// as 48 kHz Opus when the client reopens on an `AudioConfig` (`audio_epochs`, which carries
 /// it to the control stream before the first such datagram); else it ends, video going on.
-/// `seq` runs on across the switch: the config anchors there.
-pub(super) fn audio_thread(args: PlaneArgs) {
+/// `seq` numbers the first packet and runs on across the switch: the config anchors there. The
+/// number after the last packet comes back. A client drops a number it has passed, so a second
+/// run in one session starts there.
+pub(super) fn audio_thread(args: PlaneArgs, mut seq: u32) -> u32 {
     args.counters.note_audio_started();
-    let (mut plane, mut seq, mut epoch) = (args.plane, 0u32, 0u8);
+    let (mut plane, mut epoch) = (args.plane, 0u8);
     loop {
         let end = run_plane(&args, plane, &mut seq);
         let Some(tx) = args
@@ -162,7 +164,7 @@ pub(super) fn audio_thread(args: PlaneArgs) {
             .as_ref()
             .filter(|_| end == PlaneEnd::RateLost)
         else {
-            return;
+            return seq;
         };
         plane = plane.opus_fallback();
         epoch = epoch.wrapping_add(1);
@@ -174,7 +176,7 @@ pub(super) fn audio_thread(args: PlaneArgs) {
             .send(plane.config(args.channels, epoch, seq, args.budget.redundancy))
             .is_err()
         {
-            return;
+            return seq;
         }
     }
 }

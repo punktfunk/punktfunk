@@ -120,9 +120,9 @@ and the typed close together. A client words its end message from it, and redial
 fills it again.
 
 **Pad session**: a session that carries a device's controllers to the host and no picture. The
-host makes no display and runs no encoder for it, and it takes no streaming slot. People read
-"Use as controller". It is not the access level "Controller only", which limits what a device
-may send in any session.
+host makes no display and runs no encoder for it, and it takes no streaming slot. The device can
+ask for the host's sound and stop it again. People read "Use as controller". It is not the access
+level "Controller only", which limits what a device may send in any session.
 
 **Wake watch**: the host's watch for local input on a desk whose monitors it put back to sleep
 after a stream. At the first key press or pointer move there, the host wakes them. Only a

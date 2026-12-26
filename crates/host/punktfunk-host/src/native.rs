@@ -125,6 +125,18 @@ pub enum Punktfunk1Source {
     Software,
 }
 
+impl Punktfunk1Source {
+    /// Whether a session on this host may open an audio capture. The two frame-arithmetic
+    /// sources never do: their clients want nothing else on the wire, and a test must not reach
+    /// a real device.
+    pub(crate) fn captures_sound(self) -> bool {
+        !matches!(
+            self,
+            Punktfunk1Source::Synthetic | Punktfunk1Source::SyntheticAbr(..)
+        )
+    }
+}
+
 pub struct Punktfunk1Options {
     pub port: u16,
     pub source: Punktfunk1Source,

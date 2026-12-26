@@ -1,4 +1,4 @@
-//! A pad session: a device's controllers reach this host's games, and nothing is streamed back.
+//! A pad session: a device's controllers reach this host's games, and no picture is streamed back.
 //!
 //! [`run`] serves a `PadHello` once the pairing gate let the device in. It shares a stream's
 //! admission (trust record, profile, lock, placement), input thread, datagram reader, access
@@ -11,9 +11,15 @@
 //! [`pads`], where an operator's stop and an unpairing find it. One device holds one: a second
 //! hello ends the first and waits for its pads to go, so a redial after a lost link gets its
 //! player numbers back.
+//!
+//! The device may ask for the host's sound and stop it again. While it does, [`HostSound`] runs a
+//! stream's audio thread on the output the host plays to. The host's default device and its
+//! speakers stay as they are.
 
+use super::audio::{audio_thread, PlaneArgs};
 use super::input::{self, ClientInput};
-use super::{link, Admitted, Said, Served, SessionHost, SessionScope};
+use super::scope::SIDE_THREAD_JOIN_GRACE;
+use super::{handshake, link, Admitted, Said, Served, SessionHost, SessionScope};
 use crate::events::SessionEndReason;
 use crate::lifecycle::{Lifecycle, Phase};
 use crate::session_status::{is_client, pads, session_client_label};
@@ -32,6 +38,92 @@ const NOT_ALLOWED: &str = "This device isn't allowed to send a controller to thi
 /// earlier one joins its input thread within the scope's own bound, which is longer; past this
 /// wait the new session starts and its pads may take other player numbers.
 const TAKEOVER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// One run of the audio thread.
+struct Run {
+    stop: Arc<AtomicBool>,
+    /// Ends with the number after its last packet.
+    thread: std::thread::JoinHandle<u32>,
+}
+
+/// The host's sound in one pad session: at most one audio thread, up while the device asks.
+/// Dropping it tells the thread to stop, so a cancelled session leaves none.
+#[derive(Default)]
+struct HostSound {
+    run: Option<Run>,
+    /// The next packet's number. The device drops a number it has passed, so a run counts on
+    /// from the one before it.
+    seq: u32,
+}
+
+impl HostSound {
+    /// One step toward `wanted`. `start` gets the run's stop flag and its first packet's number,
+    /// once the run before it is gone. A run that ended by itself, for want of an encoder or of
+    /// datagrams, starts again only on the device's next ask.
+    fn follow(
+        &mut self,
+        wanted: bool,
+        start: impl FnOnce(Arc<AtomicBool>, u32) -> std::io::Result<std::thread::JoinHandle<u32>>,
+    ) -> std::io::Result<()> {
+        let up = |r: &Run| !r.stop.load(Ordering::SeqCst);
+        if self.run.as_ref().is_some_and(up) == wanted {
+            return Ok(());
+        }
+        if self.stop() && wanted {
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread = start(stop.clone(), self.seq)?;
+            self.run = Some(Run { stop, thread });
+        }
+        Ok(())
+    }
+
+    /// Tells the run to stop. `true` once its thread is gone.
+    fn stop(&mut self) -> bool {
+        if let Some(run) = &self.run {
+            run.stop.store(true, Ordering::SeqCst);
+            if !run.thread.is_finished() {
+                return false;
+            }
+        }
+        if let Some(run) = self.run.take() {
+            self.seq = run.thread.join().unwrap_or(self.seq);
+        }
+        true
+    }
+
+    /// The session's end: stops the run and waits for it, as long as a teardown waits for a side
+    /// thread.
+    async fn end(mut self) {
+        let deadline = tokio::time::Instant::now() + SIDE_THREAD_JOIN_GRACE;
+        while !self.stop() {
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!("the pad session's audio thread did not exit — detaching it");
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+}
+
+impl Drop for HostSound {
+    fn drop(&mut self) {
+        if let Some(run) = &self.run {
+            run.stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A stream's audio thread on what the host itself plays. It keeps the host's sound on the host
+/// for as long as it runs, which is why the guard comes before the capture opens.
+fn spawn_sound(args: PlaneArgs, seq: u32) -> std::io::Result<std::thread::JoinHandle<u32>> {
+    let run = move || {
+        let _keeps_host = crate::audio::capture_policy::keep_host_audio_guard();
+        audio_thread(args, seq)
+    };
+    std::thread::Builder::new()
+        .name("punktfunk1-audio".into())
+        .spawn(run)
+}
 
 /// Ends the pad sessions device `fp` holds and waits until they are off the list, at most
 /// [`TAKEOVER`].
@@ -107,7 +199,8 @@ async fn serve(
     let pad_audio = super::pad_audio::host_cap(hello.client_caps, who.knobs.pad_audio);
     let offered = punktfunk_core::quic::v2::features::FeatureSet::default()
         .with(registry::FEATURE_PAD_WRITES)
-        .with(registry::FEATURE_PROFILES);
+        .with(registry::FEATURE_PROFILES)
+        .with(registry::FEATURE_PAD_SESSION_AUDIO);
     let features = first
         .features
         .intersect(offered)
@@ -125,6 +218,7 @@ async fn serve(
                 },
             grants: who.grants,
             expires_in_secs: who.expires_in_secs,
+            // Its audio fields say stereo Opus at 48 kHz, the format of the host's sound.
             ..Welcome::unstated()
         },
         session_id: session.session_id,
@@ -197,6 +291,8 @@ async fn serve(
         None,
         None,
     );
+    let sound_wanted = Arc::new(AtomicBool::new(false));
+    let takes_asks = features.has(registry::FEATURE_PAD_SESSION_AUDIO);
     scope.task(control(
         (send, recv),
         conn.clone(),
@@ -204,6 +300,7 @@ async fn serve(
         input_tx,
         pad_rx,
         access_rx,
+        takes_asks.then(|| sound_wanted.clone()),
     ));
     let name = super::client_name(&host.np, who.fp_hex.as_deref(), hello);
     let unused_clipboard = Arc::new(AtomicBool::new(false));
@@ -249,9 +346,40 @@ async fn serve(
     );
     // The end watch sets `stop` when the connection closes, as every other end does.
     let stop = scope.life().stop_flag().clone();
+    let plane = handshake::AudioPlane::from_welcome(&answer.welcome);
+    let channels = answer.welcome.audio_channels;
+    let captures = host.opts.source.captures_sound();
+    let mut sound = HostSound::default();
     while !stop.load(Ordering::SeqCst) {
+        let wanted = captures && sound_wanted.load(Ordering::SeqCst);
+        let followed = sound.follow(wanted, |stop, seq| {
+            let args = PlaneArgs {
+                conn: conn.clone(),
+                stop,
+                audio_cap: host.audio_cap.clone(),
+                channels,
+                // No video shares the link, so the operator's tier is granted whole.
+                budget: handshake::audio_budget(false, u32::MAX, channels, plane.layout),
+                plane,
+                isolated: None,
+                keeps_host: true,
+                tap: false,
+                published: Default::default(),
+                tap_from: None,
+                muted: controls.muted.clone(),
+                counters: who.counters.clone(),
+                audio_epochs: None,
+                pcm_parts: false,
+            };
+            spawn_sound(args, seq)
+        });
+        if let Err(e) = followed {
+            tracing::warn!(error = %e, "audio thread spawn");
+            sound_wanted.store(false, Ordering::SeqCst);
+        }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    sound.end().await;
     // The device's pads, for its next emulator launch.
     if let Some(device) = controls.fingerprint.clone() {
         let feed = controls.pads.clone();
@@ -279,8 +407,9 @@ async fn tell<M: v2msg::V2Message>(
 }
 
 /// The control stream of a pad session. In: which controller a pad is, under the gamepad grant,
-/// and the clock probe, echoed in the session clock. Out: the pads' player numbers, a physical
-/// pad's feature reports and access changes. Ends with the stream.
+/// the clock probe, echoed in the session clock, and the ask for the host's sound, kept in
+/// `sound_wanted` (`None`: the answer did not offer it). Out: the pads' player numbers, a
+/// physical pad's feature reports and access changes. Ends with the stream.
 async fn control(
     (mut send, mut recv): (link::CtlSend, link::CtlReader),
     conn: link::SessionLink,
@@ -288,6 +417,7 @@ async fn control(
     input_tx: std::sync::mpsc::SyncSender<ClientInput>,
     mut pad_rx: tokio::sync::mpsc::UnboundedReceiver<input::PadToClient>,
     mut access_rx: tokio::sync::mpsc::UnboundedReceiver<AccessUpdate>,
+    sound_wanted: Option<Arc<AtomicBool>>,
 ) {
     let clock = conn.v2_session().clock.clone();
     let (mut pads_open, mut access_open) = (true, true);
@@ -308,6 +438,13 @@ async fn control(
                         t3_ns: clock.to_wire(super::now_ns()),
                     };
                     tell(&mut send, &conn, &echo).await
+                } else if let Ok(ask) = v2msg::decode::<v2msg::AudioWanted>(ty, &body) {
+                    if let Some(wanted) = &sound_wanted {
+                        if wanted.swap(ask.wanted, Ordering::SeqCst) != ask.wanted {
+                            tracing::info!(wanted = ask.wanted, "pad session: the host's sound");
+                        }
+                    }
+                    Ok(())
                 } else {
                     Ok(())
                 }
@@ -331,5 +468,78 @@ async fn control(
         if sent.is_err() {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Result as Io;
+
+    /// A stand-in for the audio thread: runs until its stop flag and sends five packets.
+    fn five_packets(stop: Arc<AtomicBool>, seq: u32) -> Io<std::thread::JoinHandle<u32>> {
+        Ok(std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            seq + 5
+        }))
+    }
+
+    /// One audio thread at a time, up while the device asks. The next run numbers its packets on
+    /// from the last one, because the device drops a number it has passed. An ask that comes
+    /// back while the thread still stops gets a new run once that thread is gone.
+    #[tokio::test]
+    async fn one_audio_thread_follows_the_ask() {
+        let mut sound = HostSound::default();
+        let starts = std::cell::Cell::new(0);
+        let step = |sound: &mut HostSound, wanted: bool| {
+            sound
+                .follow(wanted, |stop, seq| {
+                    starts.set(starts.get() + 1);
+                    five_packets(stop, seq)
+                })
+                .unwrap();
+        };
+        step(&mut sound, false);
+        assert_eq!(starts.get(), 0, "nothing runs before the device asks");
+        for run in 1..=3 {
+            let last = starts.get();
+            while starts.get() == last {
+                step(&mut sound, true);
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            step(&mut sound, true);
+            assert_eq!((starts.get(), sound.seq), (run, 5 * (run - 1)));
+            step(&mut sound, false);
+        }
+        let stop = sound.run.as_ref().map(|r| r.stop.clone());
+        sound.end().await;
+        assert!(stop.is_none_or(|s| s.load(Ordering::SeqCst)));
+    }
+
+    /// A run that ends by itself is not started over and over. The device's next ask starts one.
+    #[tokio::test]
+    async fn a_run_that_gave_up_waits_for_the_next_ask() {
+        let mut sound = HostSound::default();
+        let gone = |_, seq| Ok(std::thread::spawn(move || seq + 1));
+        sound.follow(true, gone).unwrap();
+        while !sound.run.as_ref().unwrap().thread.is_finished() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        sound.follow(true, |_, _| panic!("started again")).unwrap();
+        sound.follow(false, |_, _| panic!("not asked")).unwrap();
+        sound.follow(true, five_packets).unwrap();
+        assert_eq!(sound.seq, 1);
+        sound.end().await;
+    }
+
+    /// Only a host with a real picture source opens a capture: a test host never does.
+    #[test]
+    fn a_synthetic_host_captures_no_sound() {
+        use super::super::Punktfunk1Source;
+        assert!(!Punktfunk1Source::Synthetic.captures_sound());
+        assert!(Punktfunk1Source::Virtual.captures_sound());
+        assert!(Punktfunk1Source::Software.captures_sound());
     }
 }

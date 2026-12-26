@@ -9,6 +9,11 @@ use punktfunk_core::quic::{ClockEcho, ClockProbe, GRANT_GAMEPAD, GRANT_PRESET_VI
 const PORT: u16 = 19829;
 /// The port of the host the client core dials.
 const CLIENT_PORT: u16 = 19830;
+/// The port of the host a device asks for sound.
+const SOUND_PORT: u16 = 19831;
+
+/// What a client from before the sound switch offers.
+const WRITES: &[u32] = &[registry::FEATURE_PAD_WRITES];
 
 /// A paired device's certificate, with `grants` on `np`.
 fn device(np: &NativePairing, name: &str, grants: u32) -> (String, String) {
@@ -23,10 +28,17 @@ fn device(np: &NativePairing, name: &str, grants: u32) -> (String, String) {
     (cert, key)
 }
 
-/// A `PadHello` on a fresh dial, and what the host answers before the client's `Ready`.
-async fn pad_dial(port: u16, identity: &(String, String)) -> (RawDial, ServerHello) {
+/// A `PadHello` that offers `features` on a fresh dial, and what the host answers before the
+/// client's `Ready`.
+async fn pad_dial(
+    port: u16,
+    identity: &(String, String),
+    features: &[u32],
+) -> (RawDial, ServerHello) {
     let (conn, mut send, mut recv, media) = raw_dial(port, (&identity.0, &identity.1)).await;
-    let offered = FeatureSet::default().with(registry::FEATURE_PAD_WRITES);
+    let offered = features
+        .iter()
+        .fold(FeatureSet::default(), |f, &b| f.with(b));
     v2io::send(&mut send, &PadHello(plain_hello(None, offered)))
         .await
         .expect("PadHello");
@@ -71,11 +83,12 @@ fn a_pad_session_runs_beside_a_stream() {
         let (stream, _send, _recv, _welcome, _media) = raw_session(PORT, (&tv.0, &tv.1)).await;
 
         let ((pad, mut send, mut recv, _media), answer) =
-            tokio::time::timeout(HANG, pad_dial(PORT, &phone))
+            tokio::time::timeout(HANG, pad_dial(PORT, &phone, WRITES))
                 .await
                 .expect("a pad hello waits for no slot");
         assert!(answer.features.has(registry::FEATURE_PAD_SESSION));
         assert!(answer.features.has(registry::FEATURE_PAD_WRITES));
+        assert!(!answer.features.has(registry::FEATURE_PAD_SESSION_AUDIO));
         assert_eq!(answer.welcome.grants, GRANT_GAMEPAD);
         assert_eq!(answer.suite, None, "no media to seal");
         v2io::send(&mut send, &Ready {}).await.expect("Ready");
@@ -97,7 +110,7 @@ fn a_pad_session_runs_beside_a_stream() {
 
         // The phone's link drops and it dials again: the earlier session ends for the new one.
         let ((again, mut send, _recv, _media), _) =
-            tokio::time::timeout(HANG, pad_dial(PORT, &phone))
+            tokio::time::timeout(HANG, pad_dial(PORT, &phone, WRITES))
                 .await
                 .expect("the second pad hello is answered");
         assert_eq!(
@@ -195,6 +208,74 @@ fn the_client_core_runs_a_pad_session() {
 
     drop(client);
     assert!(wait_for(|| pads::count() == 0), "leaving ends the session");
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
+/// A client that offers to ask for the host's sound is answered so, with stereo Opus at 48 kHz
+/// in the welcome. Its ask is taken, nothing leaves a synthetic host for it, and the session
+/// runs on. An ask on a session that did not offer it changes nothing.
+#[test]
+fn a_pad_session_takes_an_ask_for_sound() {
+    use punktfunk_core::quic::v2::msg::AudioWanted;
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let store = access_store_path("pad-sound");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let phone = device(&np, "Phone", GRANT_ALL);
+    let lines = Lines::default();
+    let logs = Some(lines.logger(tracing::Level::INFO));
+    let identity = crate::identity::ephemeral().unwrap();
+    let host = spawn_logged_host(SOUND_PORT, 2, np, test_profiles(), logs, None, identity);
+    let host = up(SOUND_PORT, host);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        const SOUND: &[u32] = &[registry::FEATURE_PAD_SESSION_AUDIO];
+        for (offered, taken) in [(WRITES, 0), (SOUND, 1)] {
+            let ((conn, mut send, mut recv, _media), answer) =
+                pad_dial(SOUND_PORT, &phone, offered).await;
+            let answered = answer.features.has(registry::FEATURE_PAD_SESSION_AUDIO);
+            assert_eq!(answered, taken == 1);
+            let plane = crate::native::handshake::AudioPlane::from_welcome(&answer.welcome);
+            assert_eq!(plane.codec, punktfunk_core::quic::AUDIO_CODEC_OPUS);
+            assert_eq!(plane.capture_rate_hz(), 48_000);
+            assert_eq!(answer.welcome.audio_channels, 2);
+            v2io::send(&mut send, &Ready {}).await.expect("Ready");
+            for wanted in [true, false] {
+                let ask = AudioWanted { wanted };
+                v2io::send(&mut send, &ask).await.expect("the ask");
+                // The echo says the ask before it is read. Two polls later a thread would run.
+                let probe = ClockProbe { t1_ns: 7 };
+                v2io::send(&mut send, &probe).await.expect("clock probe");
+                let echoed = async {
+                    loop {
+                        let (ty, body) = recv.read_frame().await.expect("the echo");
+                        if msg::decode::<ClockEcho>(ty, &body).is_ok() {
+                            break;
+                        }
+                    }
+                };
+                tokio::time::timeout(HANG, echoed).await.expect("an echo");
+                let quiet = std::time::Duration::from_millis(150);
+                let heard = tokio::time::timeout(quiet, conn.read_datagram()).await;
+                assert!(heard.is_err(), "a synthetic host sends no sound");
+                let said = lines.text();
+                let line = format!("pad session: the host's sound wanted={wanted}");
+                assert_eq!(said.matches(&line).count(), taken, "{said}");
+            }
+            assert!(conn.close_reason().is_none(), "the session runs on");
+            conn.close(QUIT_CODE.into(), b"");
+            eventually("the pad session is gone", || {
+                crate::session_status::pads::count() == 0
+            })
+            .await;
+        }
+    });
     let _ = std::fs::remove_file(&store);
     host.join().unwrap().unwrap();
 }
