@@ -640,6 +640,11 @@ pub struct ConnectParams {
     /// A diagnostic session ([`crate::quic::EXT_DELIVERY_PROBE_ONLY`]): the host serves probes
     /// from the bound data plane and never builds a pipeline.
     pub probe_only: bool,
+    /// Ask for a pad session: this device's controllers reach the host's games and nothing is
+    /// streamed back. Input, rumble and the controllers' feedback work as in a stream; no frame
+    /// and no audio arrives. A host too old for it is
+    /// [`RejectReason::HostNeedsUpdate`](crate::reject::RejectReason::HostNeedsUpdate).
+    pub pad_only: bool,
     /// The profile to play as: a host profile id. `None` lets the host choose
     /// ([`NativeClient::profile`] says which it did).
     pub profile: Option<String>,
@@ -766,6 +771,7 @@ impl ConnectParams {
             pq: None,
             preset: None,
             probe_only: false,
+            pad_only: false,
             profile: None,
             screen_wish: None,
             screens: Vec::new(),

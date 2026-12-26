@@ -7,6 +7,8 @@ use punktfunk_core::quic::v2::{io as v2io, msg, registry};
 use punktfunk_core::quic::{ClockEcho, ClockProbe, GRANT_GAMEPAD, GRANT_PRESET_VIEW_ONLY};
 
 const PORT: u16 = 19829;
+/// The port of the host the client core dials.
+const CLIENT_PORT: u16 = 19830;
 
 /// A paired device's certificate, with `grants` on `np`.
 fn device(np: &NativePairing, name: &str, grants: u32) -> (String, String) {
@@ -134,6 +136,65 @@ fn a_pad_session_runs_beside_a_stream() {
         assert!(stream.close_reason().is_none(), "the stream runs on");
         stream.close(QUIT_CODE.into(), b"");
     });
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
+/// The client core asks for a pad session: it lands with the gamepad grant alone, a button it
+/// presses reaches the host's input thread, and its leaving ends the session.
+#[test]
+fn the_client_core_runs_a_pad_session() {
+    use crate::session_status::pads;
+    use punktfunk_core::client::{ConnectParams, NativeClient};
+    use punktfunk_core::input::{gamepad::BTN_A, InputEvent, InputKind};
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let store = access_store_path("pad-client");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let phone = device(&np, "Phone", GRANT_ALL);
+    let host = up(CLIENT_PORT, spawn_access_host(CLIENT_PORT, 1, np.clone()));
+
+    let mode = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+    let client = NativeClient::connect(ConnectParams {
+        pad_only: true,
+        identity: Some(phone),
+        ..ConnectParams::new("127.0.0.1", CLIENT_PORT, mode, HANG)
+    })
+    .expect("the pad session lands");
+    assert_eq!(client.access_grants(), GRANT_GAMEPAD);
+    assert!(wait_for(|| pads::count() == 1), "the pad session is listed");
+    let id = pads::snapshot()[0].id;
+    let controls = crate::session_status::controls(id).expect("its controls, by its id");
+    let feed = std::sync::Mutex::new(controls.pads.subscribe());
+
+    let press = |down: bool| {
+        let event = InputEvent {
+            kind: InputKind::GamepadButton,
+            _pad: [0; 3],
+            code: BTN_A,
+            x: i32::from(down),
+            y: 0,
+            flags: 0,
+        };
+        client.send_input(&event).expect("a button");
+    };
+    // A press reaches the feed once somebody watches it. Press again until one does.
+    let pressed = wait_for(|| {
+        press(false);
+        press(true);
+        let mut feed = feed.lock().unwrap();
+        std::iter::from_fn(|| feed.try_recv().ok()).any(|frame| frame.buttons & BTN_A != 0)
+    });
+    assert!(pressed, "the button reaches the host's input thread");
+
+    drop(client);
+    assert!(wait_for(|| pads::count() == 0), "leaving ends the session");
     let _ = std::fs::remove_file(&store);
     host.join().unwrap().unwrap();
 }
