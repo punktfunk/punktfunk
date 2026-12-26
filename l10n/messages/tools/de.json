@@ -13,6 +13,7 @@
 	"setup_floor_debian": "Debian {version} ist zu alt für das Host-Paket, das {floor} voraussetzt. Stattdessen kannst du aus dem Quellcode bauen: {url}",
 	"setup_floor_ubuntu": "Unter Ubuntu {version} lässt sich das Paket installieren, der Host läuft aber nicht – der Desktop ist zu alt, um einen virtuellen Bildschirm anzulegen ({url}). Der Host braucht {floor}.",
 	"setup_floor_mint": "Unter Linux Mint {version} lässt sich das Paket installieren, der Host läuft aber nicht – diese Version basiert auf Ubuntu 24.04, und das ist zu alt ({url}). Unter LMDE 7 und Mint 23 läuft er.",
+	"setup_floor_pop": "Unter Pop!_OS {version} lässt sich das Paket installieren, der Host läuft aber nicht – die Ubuntu-Basis ist zu alt ({url}). Ab Pop!_OS 26.04 lassen sich Spiele streamen.",
 	"setup_floor_fedora": "Für Fedora {version} gibt es keine Punktfunk-Pakete. Stattdessen kannst du aus dem Quellcode bauen: {url}",
 	"setup_cert_no_certutil_generic": "certutil ist nicht installiert, daher warnt der Browser weiter vor dem Zertifikat der Web-Konsole. Installiere die NSS-Tools deiner Distribution und führ das Setup dann erneut aus.",
 	"setup_phase_uninstall": "Host wird deinstalliert ({url})",

@@ -398,6 +398,8 @@
 	"apierr_worker_seats_stopped": "Der Seat dieses Profils konnte nicht ermittelt werden",
 	"apierr_worker_switch_stopped": "„Ohne Anmeldung erreichbar“ ließ sich nicht ein- oder ausschalten",
 	"apierr_worker_windows_accounts_stopped": "Das Profil für dieses Windows-Konto ließ sich nicht anlegen",
+	"close_desktop_unsupported": "Der Desktop des Hosts lässt sich nicht streamen – dort läuft {desktop}, und das wird nicht unterstützt. Starte stattdessen ein Spiel aus der Bibliothek des Hosts.",
+	"close_desktop_unsupported_no_gamescope": "Von diesem Host lässt sich nichts streamen – dort läuft {desktop}, und das wird nicht unterstützt. Der Besitzer des Hosts kann gamescope installieren, um Spiele zu streamen.",
 	"close_display_asleep": "Der Monitor des Hosts ist im Standby und ließ sich nicht aufwecken. Weck ihn auf und verbinde dich dann erneut.",
 	"close_internet_listed": "Der Host führt dieses Gerät jetzt auf. Lass dir auf der Seite „Geräte“ in der Web-Konsole des Hosts eine PIN dafür anzeigen und kopple dann mit dieser PIN.",
 	"close_internet_pin": "Über das Internet nimmt dieser Host nur eine PIN an, die für dieses Gerät ausgestellt wurde. Öffne den Link des Hosts auf diesem Gerät und fordere zuerst Zugriff an.",

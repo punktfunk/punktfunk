@@ -13,6 +13,7 @@
 	"setup_floor_debian": "Debian {version} est trop ancienne pour le paquet de l’hôte, qui nécessite {floor}. Vous pouvez plutôt compiler depuis les sources : {url}",
 	"setup_floor_ubuntu": "Le paquet s’installe sur Ubuntu {version}, mais l’hôte n’y fonctionne pas — le bureau de cette version est trop ancien pour créer un écran virtuel ({url}). L’hôte nécessite {floor}.",
 	"setup_floor_mint": "Le paquet s’installe sur Linux Mint {version}, mais l’hôte n’y fonctionne pas — sa base Ubuntu 24.04 est trop ancienne ({url}). LMDE 7 et Mint 23 conviennent.",
+	"setup_floor_pop": "Le paquet s’installe sur Pop!_OS {version}, mais l’hôte n’y fonctionne pas — sa base Ubuntu est trop ancienne ({url}). Pop!_OS 26.04 permet de diffuser des jeux.",
 	"setup_floor_fedora": "Il n’existe pas de paquets Punktfunk pour Fedora {version}. Vous pouvez plutôt compiler depuis les sources : {url}",
 	"setup_cert_no_certutil_generic": "certutil n’est pas installé, donc le navigateur continuera d’afficher un avertissement de certificat pour la console web. Installez les outils NSS de votre distribution, puis relancez l’installation.",
 	"setup_phase_uninstall": "Désinstallation de l’hôte ({url})",

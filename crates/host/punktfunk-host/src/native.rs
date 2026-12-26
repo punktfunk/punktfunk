@@ -1211,6 +1211,10 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
         );
     }
     #[cfg(target_os = "linux")]
+    if let Some(d) = e.downcast_ref::<crate::compositor_route::DesktopCantStream>() {
+        return Some(d.words());
+    }
+    #[cfg(target_os = "linux")]
     if let Some(n) = e.downcast_ref::<pf_vdisplay::NoVirtualOutputs>() {
         return Some(Said::new("close_niri_no_outputs", n.user_message()));
     }

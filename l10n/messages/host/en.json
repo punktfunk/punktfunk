@@ -398,6 +398,8 @@
 	"apierr_worker_seats_stopped": "Couldn't look up this profile's seat",
 	"apierr_worker_switch_stopped": "Couldn't turn Reachable without logging in on or off",
 	"apierr_worker_windows_accounts_stopped": "Couldn't create the profile for that Windows account",
+	"close_desktop_unsupported": "Couldn't stream the host's desktop — it runs {desktop}, which can't be streamed. Start a game from the host's library instead.",
+	"close_desktop_unsupported_no_gamescope": "Couldn't stream from this host — it runs {desktop}, which can't be streamed. The host's owner can install gamescope to stream its games.",
 	"close_display_asleep": "The host's screen is asleep and couldn't be woken. Wake it, then connect again.",
 	"close_internet_listed": "The host now lists this device. Get a PIN for it from the host's Devices page, then pair with that PIN.",
 	"close_internet_pin": "Over the internet, this host only takes a PIN made for this device. Open the host's link on this device and request access first.",

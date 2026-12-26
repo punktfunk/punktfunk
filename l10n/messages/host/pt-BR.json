@@ -362,6 +362,8 @@
 	"apierr_worker_seats_stopped": "Não foi possível localizar o posto deste perfil",
 	"apierr_worker_switch_stopped": "Não foi possível ativar ou desativar “Acessível sem fazer login”",
 	"apierr_worker_windows_accounts_stopped": "Não foi possível criar o perfil para essa conta do Windows",
+	"close_desktop_unsupported": "Não foi possível transmitir a área de trabalho do host: ele usa {desktop}, que não pode ser transmitido. Em vez disso, inicie um jogo pela biblioteca do host.",
+	"close_desktop_unsupported_no_gamescope": "Não foi possível transmitir deste host: ele usa {desktop}, que não pode ser transmitido. O proprietário do host pode instalar o gamescope para transmitir os jogos.",
 	"close_display_asleep": "A tela do host está em suspensão e não foi possível ativá-la. Ative-a e conecte novamente.",
 	"close_internet_listed": "O host agora lista este dispositivo. Obtenha um PIN para ele na página Dispositivos do console web do host e pareie com esse PIN.",
 	"close_internet_pin": "Pela internet, este host só aceita um PIN criado para este dispositivo. Abra o link do host neste dispositivo e solicite acesso primeiro.",

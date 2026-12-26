@@ -13,6 +13,7 @@
 	"setup_floor_debian": "Setup stops a host install. {version}: Debian's VERSION_ID. {floor}: the platform's floor line from packaging/platforms.json (English, e.g. 'Debian 13 or newer; Ubuntu 26.04 or newer'). {url}: a docs.punktfunk.unom.io page, never translated.",
 	"setup_floor_ubuntu": "Warning before 'Continue anyway?'. {version}: Ubuntu's VERSION_ID. {floor}: packaging/platforms.json's floor line (English). {url}: a docs.punktfunk.unom.io page, never translated.",
 	"setup_floor_mint": "Warning before 'Continue anyway?'. {version}: Mint's VERSION_ID. {url}: a docs.punktfunk.unom.io page, never translated.",
+	"setup_floor_pop": "Warning before 'Continue anyway?'. {version}: Pop!_OS's VERSION_ID. {url}: a docs.punktfunk.unom.io page, never translated. Its games stream, its desktop doesn't.",
 	"setup_floor_fedora": "Setup stops a host install. {version}: Fedora's VERSION_ID. {url}: a docs.punktfunk.unom.io page, never translated.",
 	"setup_cert_no_certutil_generic": "Warning after the install on a box with no certutil and no known package for it. 'certutil' is a program's name.",
 	"setup_phase_uninstall": "Phase heading of an uninstall, Linux and Windows. {url}: the uninstall docs page.",
