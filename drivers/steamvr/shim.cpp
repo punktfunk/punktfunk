@@ -56,6 +56,7 @@ struct PfCalls {
     void (*deactivate_controller)(uint32_t n);
     void (*haptic)(uint64_t component, float seconds, float hertz, float amplitude);
     void (*dashboard)(bool open);
+    void (*process)(uint32_t event, uint32_t pid, bool forced, bool lost);
 };
 
 // Set by the factory call, before vrserver can call anything else.
@@ -68,7 +69,7 @@ static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSetDesc_t) == 16, 
 static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSet_t) == 32, "set layout");
 static_assert(sizeof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t) == 152, "layer layout");
 static_assert(offsetof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t, mHmdPose) == 96, "pose offset");
-static_assert(sizeof(PfCalls) == 19 * sizeof(void *), "calls layout");
+static_assert(sizeof(PfCalls) == 20 * sizeof(void *), "calls layout");
 
 // A pure virtual call can only come from a broken vtable; the C++ runtime is not linked.
 extern "C" void __cxa_pure_virtual() { abort(); }
@@ -233,6 +234,13 @@ public:
             if (event.eventType == VREvent_Input_HapticVibration) {
                 const VREvent_HapticVibration_t &h = event.data.hapticVibration;
                 pf->haptic(h.componentHandle, h.fDurationSeconds, h.fFrequency, h.fAmplitude);
+            }
+            if (event.eventType == VREvent_ProcessConnected || event.eventType == VREvent_ProcessDisconnected ||
+                event.eventType == VREvent_ProcessQuit || event.eventType == VREvent_Quit) {
+                const VREvent_Process_t &p = event.data.process;
+                // Only a disconnect fills the two flags.
+                const bool gone = event.eventType == VREvent_ProcessDisconnected;
+                pf->process(event.eventType, p.pid, gone && p.bForced, gone && p.bConnectionLost);
             }
         }
         pf->run_frame();

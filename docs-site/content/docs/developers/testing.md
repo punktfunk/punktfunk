@@ -3,7 +3,7 @@ title: Run and test
 description: Stream from a source build to a client, then run the checks that prove a change — the workspace suite and the commands for each area.
 ---
 
-Stream from a source build, then run the checks that prove a change before you push it.
+Stream from your own build first, then run the checks that prove a change before you push it.
 
 ## Run a host from source
 
@@ -11,15 +11,21 @@ Stream from a source build, then run the checks that prove a change before you p
 |---|---|---|
 | [Synthetic host and the probe](#without-a-desktop) | Any OS. No GPU, no desktop. | The protocol: handshake, encryption, error correction, reassembly |
 | [A real host and a real client](#on-a-linux-desktop) | A Linux desktop session | The whole pipeline, on a real screen |
-| [The probe against a live host](#one-plane-at-a-time) | A running host | One plane: input, microphone, touch |
+| [The probe against a running host](#one-plane-at-a-time) | A running host | One kind of data at a time: input, microphone, touch |
 
 ### Without a desktop
 
 The [first run](/docs/developers#first-run) is this setup: the synthetic host speaks `punktfunk/2`
-with generated frames, and `punktfunk-probe` byte-checks them. It runs anywhere the host
-compiles, macOS included. `--allow-tofu` lets an unpaired client connect. Leave it out to test
-pairing: the host logs a PIN when it starts, and `punktfunk-probe --pair -` reads that PIN from
-standard input.
+with generated frames, and `punktfunk-probe`, a client without a window, checks every byte. It runs
+anywhere the host compiles, macOS included.
+
+`--allow-tofu` lets a client connect that was never paired. Leave it out to test pairing: the host
+prints a PIN in its terminal when it starts. Give that PIN to the probe on standard input, and the
+probe prints the `--pin` value to connect with afterwards:
+
+```sh
+echo <PIN> | cargo run -rp punktfunk-probe -- --connect 127.0.0.1:9777 --pair -
+```
 
 ### On a Linux desktop
 
@@ -60,8 +66,9 @@ Any installed client pairs the same way. To manage this host from the web consol
 
 ### One plane at a time
 
-`punktfunk-probe` exercises single planes against a live host: `--input-test`, `--mic-test`,
-`--touch-test`, `--rich-input-test`. Its flags are in
+A plane is one kind of data in a session, such as the controller input or the microphone.
+`punktfunk-probe` sends a single one to a running host with `--input-test`, `--mic-test`,
+`--touch-test` or `--rich-input-test`. All its flags are in
 [clients/probe](https://git.unom.io/unom/punktfunk/src/branch/main/clients/probe/README.md).
 
 ## The workspace suite
@@ -82,20 +89,20 @@ themselves or are `#[ignore]`d.
 
 Two traps:
 
-- `punktfunk-core` and `punktfunk-ffi` alone build without their `quic` feature, which drops the
-  connection tests. Use `cargo test -p punktfunk-core -p punktfunk-ffi --features quic`.
+- Built on their own, `punktfunk-core` and `punktfunk-ffi` leave out their `quic` feature, and with
+  it every connection test. Use `cargo test -p punktfunk-core -p punktfunk-ffi --features quic`.
 - `punktfunk-host` has no library target: pass test filters after `--`, never `--lib`.
 
 ## Checks by area
 
 | You touched | Run |
 |---|---|
-| FEC or loss handling | `cargo run -p loss-harness` (loss with no network) |
+| Error correction (FEC) or loss handling | `cargo run -p loss-harness` (loses packets on purpose, with no network) |
 | The C ABI | `bash crates/client/punktfunk-ffi/tests/c/run.sh` (links from C) |
 | Scroll, on the wire | `cargo test -p punktfunk-core --features quic scroll` |
 | Scroll, host mapping (any OS) | `cargo test -p pf-inject --lib scroll` |
 | Touch and scroll in the presenter (macOS too) | `cargo test -p pf-presenter --no-default-features` |
-| The console UI (macOS too, CPU raster) | `cargo test -p pf-console-ui`; how to compare its screens is on [Build a screen](/docs/developers/console-ui#check-your-change) |
+| The controller interface (macOS too, no GPU) | `cargo test -p pf-console-ui`; to compare its screens, see [Build a screen](/docs/developers/console-ui#check-your-change) |
 | Messages in `l10n/` | `cargo run -p pf-l10n --locked -- check` |
 | A Linux GPU encoder | `cargo test -p pf-encode -p pf-encode-core --locked --features nvenc,vulkan-encode,pyrowave` |
 | Vulkan code, on a machine with a Vulkan device and the validation layer | `sh scripts/vk-validation-tests.sh` |

@@ -22,7 +22,7 @@ graph TD
 | You have | Do this first |
 |---|---|
 | A new feature or design | Talk it through with the maintainer, on [Discord](https://discord.gg/wzEGg9y45z) or as an idea on [improve unom](https://improve.unom.io/p/punktfunk), before you open an issue or a pull request. The tracker holds bugs and agreed work. |
-| A bug | Report it on improve unom, which opens its tracker issue ([Reporting an Issue](/docs/report-an-issue)). |
+| A bug | Report it on improve unom, which opens its tracker issue ([Report an issue](/docs/report-an-issue)). |
 | A new player-facing setting | Get the maintainer's yes ([docs/settings.md](https://git.unom.io/unom/punktfunk/src/branch/main/docs/settings.md)). |
 | A security problem | Email **security@punktfunk.com**. Never open an issue for it. |
 
@@ -34,35 +34,43 @@ Enable the repo hooks once per clone:
 git config core.hooksPath scripts/git-hooks
 ```
 
-On commit they format your staged Rust and JavaScript, re-stage it, and run the writing gate. A
-file with both staged and unstaged edits is refused rather than rewritten. On push they check
-rustfmt (main and driver workspaces), Biome, the writing gate and unsafe hygiene, and print the
-command that fixes each failure. Biome runs only where `web/` or `plugin-kit/` has `node_modules`.
+On commit they format your staged Rust and JavaScript, stage the result, and check the writing rules
+(`scripts/ci/check-writing.sh`). If a file has both staged and unstaged edits, the commit stops and
+leaves the file alone.
+
+On push they check formatting (rustfmt in the main and driver workspaces, Biome in `web/` and
+`plugin-kit/` once you have run `bun install` there), the writing rules, and the repo's rules
+for `unsafe` code. Each failure prints the command that fixes it.
 
 ## The full local pass
 
 Run [the workspace suite](/docs/developers/testing#the-workspace-suite), then the
-[checks for what you touched](/docs/developers/testing#checks-by-area). When your local `main`
-lags, run the writing gate against the remote:
-`WRITING_BASE=origin/main sh scripts/ci/check-writing.sh`.
+[checks for what you touched](/docs/developers/testing#checks-by-area).
+
+The writing check compares your branch with your local `main`. If that is behind, compare with the
+remote: `WRITING_BASE=origin/main sh scripts/ci/check-writing.sh`.
 
 ## Open a pull request
 
-Open it as a draft while you iterate: a `WIP:` title prefix in Gitea. Each lane runs only when the
-change touches its paths.
+Pull requests go to [git.unom.io](https://git.unom.io/unom/punktfunk). Sign-up there is closed, so ask
+for an account on [Discord](https://discord.gg/wzEGg9y45z) when you have a change to send.
+
+Open the pull request as a draft while you work on it: start its title with `WIP:`. CI is split into
+lanes, one per part of the repo, and a lane runs only when your change touches its paths.
 
 | Pull request is | CI runs |
 |---|---|
 | A draft | The cheap gates: writing style, docs drift and links, the message check, the text census, secret scan, the `bun.nix` check, and the SDK, plugin-kit and Decky checks |
-| Ready for review, or labelled `ci:all` | Also `rust`, `rust-arm64`, `web` and `docs-site` |
-| Labelled for a platform | Also that [platform lane](#platform-lanes) |
+| Ready for review, or labeled `ci:all` | Also `rust`, `rust-arm64`, `web` and `docs-site` |
+| Labeled for a platform | Also that [platform lane](#platform-lanes) |
 | Merged to `main` | Every `ci.yml` lane; the platform workflows when their own paths change |
 
-Marking a pull request ready starts no run by itself: push again, or press **Re-run** on the latest
-run in the Actions tab. Adding a label starts a new run of the `ci.yml` lanes only, so a platform
-lane also waits for a push or a re-run. The installer smoke test, the packaging lint, the
-setup binary build, the macOS host compile check and the Windows host lint filter by path alone,
-so they run on drafts too.
+- **Marking a pull request ready starts no run by itself.** Push again, or press **Re-run** on the
+  latest run in the Actions tab.
+- **Adding a label starts the `ci.yml` lanes again, not the platform lanes.** They wait for your next
+  push or a re-run.
+- **Some checks run on drafts too**, because only their paths decide: the installer smoke test, the
+  packaging lint, the setup binary build, the macOS host compile check and the Windows host lint.
 
 ### Platform lanes
 

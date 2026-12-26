@@ -1,6 +1,6 @@
 ---
 title: COSMIC and Pop!_OS
-description: Stream games from a Pop!_OS or other COSMIC PC — what works, what doesn't, and how to set it up.
+description: Stream games from a Pop!_OS or other COSMIC PC, what doesn't work there, and how to set it up.
 ---
 
 Stream games from a PC that runs COSMIC, the desktop of Pop!_OS. Its games stream; the desktop
@@ -15,8 +15,8 @@ itself can't, because COSMIC has no way to create a virtual display.
 | The host itself, or its **Desktop** tile | ❌ |
 | [A real monitor](/docs/stream-a-monitor) | ❌ |
 
-The host starts a [gamescope](/docs/gamescope) for each game. A Steam game closes the Steam on your
-desktop first, so open that again after the stream.
+The host runs each game in a [gamescope](/docs/gamescope) of its own, the program that Steam's Game Mode
+runs in. A Steam game closes the Steam on your desktop first, so open that again after the stream.
 
 ## Set up Pop!_OS
 

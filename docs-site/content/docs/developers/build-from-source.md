@@ -3,8 +3,11 @@ title: Build from source
 description: Compile the host, a client, the web console or the Windows drivers from a clone, with the packages and commands each one needs.
 ---
 
-Build any part of Punktfunk from a clone. Rust comes from [rustup](https://rustup.rs);
-`rust-toolchain.toml` pins the version, and rustup installs it on the first build:
+Build any part of Punktfunk from a clone. If you only want to see it run, start with the
+[first run](/docs/developers#first-run), which needs no GPU and no desktop.
+
+Rust comes from [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version, and rustup
+installs it on the first build:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -35,7 +38,7 @@ git clone https://git.unom.io/unom/punktfunk.git && cd punktfunk
 cargo build --workspace --locked
 ```
 
-The first build downloads a prebuilt Skia (about 19 MB) for the console UI. Then enable the
+The first build downloads a prebuilt Skia (about 19 MB) for the controller interface. Then enable the
 [git hooks](/docs/developers/contributing#git-hooks).
 
 ## Linux host
@@ -44,8 +47,8 @@ The package repos are the supported way to run a host ([Install the host](/docs/
 source build gets no packaged service and no updates.
 
 Build with the `nvenc` and `vulkan-encode` features, as the packages do. Without `nvenc` an NVIDIA
-card has no hardware encoder; without `vulkan-encode` AMD and Intel fall back to VAAPI, which needs a
-keyframe to recover from every lost frame.
+card has no hardware encoder. Without `vulkan-encode` AMD and Intel cards encode through VAAPI, which
+has no AV1 in Punktfunk.
 
 ### Ubuntu / Debian
 
@@ -75,15 +78,20 @@ then run `packaging/rpm/build-rpm.sh` inside it.
 
 ### Arch (PKGBUILD)
 
-The split `PKGBUILD` in `packaging/arch/` builds `punktfunk-host`, `punktfunk-client` and
-`punktfunk-seats`. Set `PF_WITH_WEB=1` to also build `punktfunk-web` and `PF_WITH_SCRIPTING=1` for
-`punktfunk-scripting` (both need `bun`):
+The `PKGBUILD` in `packaging/arch/` builds several packages at once: `punktfunk-host`,
+`punktfunk-client`, and `punktfunk-seats` and `punktfunk-icons`, which the host depends on. The host
+also depends on `punktfunk-gamescope`. Install that one from the
+[Punktfunk repo](/docs/arch), or build it with `makepkg -si` in `packaging/gamescope/`.
 
 ```sh
 git clone https://git.unom.io/unom/punktfunk.git && cd punktfunk/packaging/arch
 PF_SRCDIR="$(git rev-parse --show-toplevel)" makepkg -f --holdver   # builds the working tree
-sudo pacman -U punktfunk-host-*.pkg.tar.zst
+sudo pacman -U punktfunk-{host,seats,icons}-*.pkg.tar.zst
 ```
+
+Set `PF_WITH_WEB=1` to also build `punktfunk-web`, and `PF_WITH_SCRIPTING=1` for
+`punktfunk-scripting`. Both need `bun`, and both install together with the `punktfunk-bun` package
+that either one builds.
 
 On an NVIDIA computer, NVENC and EGL come from `nvidia-utils` at run time; the build needs no GPU.
 Packager notes:
@@ -112,7 +120,7 @@ To run the host as a user service from a clone at `~/punktfunk`, copy
 systemctl --user daemon-reload && systemctl --user enable --now punktfunk-host
 ```
 
-[Running as a service](/docs/running-as-a-service) covers the rest.
+[Keep the host running](/docs/running-as-a-service) covers the rest.
 
 ## Linux client
 
@@ -123,8 +131,8 @@ cargo build --release -p punktfunk-client-linux -p punktfunk-client-session -p p
 target/release/punktfunk-client
 ```
 
-It needs GTK 4.20+, libadwaita 1.8+ and SDL3. The app starts `punktfunk-session` from beside
-itself, so build both. More:
+It needs GTK 4.20+, libadwaita 1.8+ and SDL3. The app starts `punktfunk-session` from its own folder,
+so build both. More:
 [clients/linux](https://git.unom.io/unom/punktfunk/src/branch/main/clients/linux/README.md).
 
 ## Windows host and client
@@ -140,17 +148,23 @@ cargo build --release --manifest-path crates/host/pf-seat-keeper/Cargo.toml
 cargo build --release -p punktfunk-client-windows -p punktfunk-client-session -p punktfunk-cli
 ```
 
-`CARGO_HOME` must be an ASCII path; SDL3's build breaks otherwise. Pack the host installer, which
-needs the tray, capture worker and seat keeper beside the host, with
-`pwsh -File packaging\windows\pack-host-installer.ps1 -Version 0.0.0-dev -TargetDir C:\t\release`
-(`-NoDriver` skips the driver build). More:
+`CARGO_HOME` must be an ASCII path; SDL3's build breaks otherwise.
+
+The first four builds put everything the host installer needs into `C:\t\release`. Pack it with:
+
+```powershell
+pwsh -File packaging\windows\pack-host-installer.ps1 -Version 0.0.0-dev -TargetDir C:\t\release
+```
+
+`-NoDriver` skips the driver build, which needs the [WDK](#windows-drivers). More:
 [packaging/windows](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/windows/README.md),
 [clients/windows](https://git.unom.io/unom/punktfunk/src/branch/main/clients/windows/README.md).
 
 ## Windows drivers
 
-The drivers are a separate workspace that needs the WDK. `scripts/ci/ensure-windows-toolchain.ps1`
-installs it. From an MSVC developer shell:
+The drivers are a separate workspace that needs Microsoft's Windows Driver Kit (WDK). Run
+`scripts/ci/provision-windows-wdk.ps1` once from an elevated PowerShell: it installs the kit and
+`cargo-wdk`. Then build from an MSVC developer shell:
 
 ```powershell
 cd packaging\windows\drivers
@@ -159,8 +173,11 @@ $env:Version_Number = '10.0.26100.0'
 ```
 
 `drivers-cargo.ps1` runs cargo through a short drive letter, because the CMake builds inside
-overflow `MAX_PATH`. To install a build on a test machine, run `deploy-dev.ps1 -Install` from an
-elevated shell after stopping the host (`punktfunk-host service stop`). Signing and the dev loop:
+overflow `MAX_PATH`.
+
+To install a build on a test machine, stop the host (`punktfunk-host service stop`), then run
+`deploy-dev.ps1 -Install -Thumbprint <sha1>` from an elevated shell. The thumbprint names a
+code-signing certificate of your own that the test machine trusts. Signing and the dev loop:
 [packaging/windows](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/windows/README.md).
 
 ## macOS host
@@ -171,10 +188,10 @@ On a Mac with Apple silicon, Xcode and CMake (`brew install cmake`):
 cargo build --release --locked -p punktfunk-host
 ```
 
-macOS ties screen recording, input and virtual gamepads to a signed app, so a host that streams
+macOS ties screen recording, input and virtual controllers to a signed app, so a host that streams
 the Mac's screen runs from `Punktfunk Host.app`, not as a bare binary. The scripts in
 `packaging/macos/` assemble and sign that bundle; an ad-hoc signature works on your own Mac,
-without virtual gamepads. Steps and signing modes:
+without virtual controllers. Steps and signing modes:
 [packaging/macos](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/macos/README.md).
 
 ## Apple client
@@ -235,6 +252,7 @@ More:
 
 ## Client builds on 32-bit ARM
 
-A client that embeds `punktfunk-core` can add the `chacha-aws-lc-rs` feature to cut streaming CPU
-on 32-bit ARM devices such as webOS TVs. The client still has to ask for ChaCha20 when it connects;
-hosts need no change.
+Many 32-bit ARM devices, webOS TVs among them, have no AES hardware, so a stream sealed with ChaCha20
+costs them less CPU than AES. A client that embeds `punktfunk-core` gets the fast ChaCha20 with the
+`chacha-aws-lc-rs` feature. The client still has to ask for ChaCha20 when it connects; hosts need no
+change.

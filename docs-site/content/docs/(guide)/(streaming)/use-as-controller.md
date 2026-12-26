@@ -1,12 +1,11 @@
 ---
 title: Use a device as a controller
-description: Make a handheld, a phone or a small box a controller for a host — its buttons, sticks, gyro and rumble reach the game, and no picture is streamed back.
+description: Turn a Steam Deck, a phone or a small PC into a controller for a host whose game is already on a screen in front of you.
 ---
 
-A device can be a controller for a host and nothing more. Its controllers play on the host, and
-no picture comes back. The host's sound comes only if you [turn it on](#sound). Use it when the
-game is already on a screen in front of you: a Steam Deck as the gamepad for the PC under the TV,
-or a small box that only carries the controllers plugged into it.
+Your device can be just a controller for the host. Its buttons, sticks and gyro play the game, and
+no picture comes back. Use it when the game is already on a screen in front of you: a Steam Deck as
+the controller for the PC under the TV, or a small PC that only has controllers plugged into it.
 
 ```mermaid Input goes to the host, feedback comes back
 graph LR
@@ -14,113 +13,90 @@ graph LR
   H -->|Rumble, lights, adaptive triggers| D
 ```
 
-The host starts no stream for it: no virtual display, no encoder, and its monitors stay as they
-are. A running game and a stream to another device go on undisturbed, so one device can show the
-picture while another is the controller.
+Nothing changes on the host: its monitors stay on, and a running game or a stream to another device
+goes on. So one device can show the picture while another is the controller.
 
 ## Start it
 
-The device must be [paired](/docs/pairing) with the host, and the host must be on.
+The device must be [paired](/docs/pairing) with the host, and the host must be on. Then choose **Use
+as controller**:
 
-- **In the controller interface** on Linux, Windows, the Steam Deck, Android, iPhone, iPad and
-  Mac: the host's options → **Host details…** → **Connection** → **Use as controller**. The
-  screen then says that this device is a controller for the host, and how to leave.
-- **In the Linux app**: open the menu of the host's card and pick **Use as controller**. The
-  card then reads **Connected as controller**, and the bar above the hosts has **Disconnect**.
-  The desktop stays awake while it runs.
-- **In the Windows app**: open the menu of the host's card and pick **Use as controller**. The
-  window then reads **Connected as controller** and has **Disconnect**. The PC stays awake while
-  it runs, and closing the app ends it.
-- **In the Android app**: open the menu of the host's card and pick **Use as controller**. The
-  screen then names the host and has **Disconnect**.
-- **On iPhone, iPad and Mac**: open the menu of the host's card, or the host's page, and pick
-  **Use as controller**. The screen then names the host and has **Disconnect**. On iPhone and
-  iPad, **Virtual controller** puts a controller on the screen.
-- **From a command line**, with no window:
+| App | Where it is |
+|---|---|
+| Linux, Windows, Android | The menu of the host's card |
+| iPhone, iPad, Mac | The menu of the host's card, or the host's page |
+| Controller interface, the Steam Deck included | The host's menu → **Host details…** → **Connection** |
 
-  ```sh
-  punktfunk-session --controller --connect 192.168.1.20
-  ```
+The app then says that this device is a controller for the host. While it is:
 
-  The command runs until you leave, the host ends the session, or the connection is lost.
-  [A box with no screen](#a-box-with-no-screen) keeps it running.
+- **On Linux and Windows**, your device doesn't go to sleep. Closing the Windows app ends it.
+- **On Android, iPhone and iPad**, keep the app open. Switching to another app or locking the device
+  ends it.
+- **On a Mac**, keep Punktfunk in front. Only the app in front gets the controllers.
+- **On iPhone and iPad**, **Virtual controller** puts a controller on the screen.
 
-A host older than this feature answers **This host runs an older version of Punktfunk. Update the
-host, then connect again.** It never starts a stream instead.
+If it says **This host runs an older version of Punktfunk. Update the host, then connect again.**,
+do that first.
 
 ## Leave
 
-Hold **L1 + R1 + Start + Select** on a controller for a second: the
-[shortcut that leaves a stream](/docs/shortcuts#leaving-with-a-controller). A controller's other
-buttons go to the game, **B** included. Each device has a second way out:
+Hold **L1 + R1 + Start + Select** on a controller for a second, the same [shortcut that leaves a
+stream](/docs/shortcuts#leaving-with-a-controller). All other buttons go to the game, **B**
+included. There is a second way on each device:
 
-| | |
+| Device | Second way out |
 |---|---|
-| Controller interface on Linux, Windows and the Steam Deck | A keyboard's **Esc** |
-| Linux app, Windows app, Android, iPhone, iPad, Mac | **Disconnect** on the screen |
-| Android | Going back twice |
+| Controller interface on Linux, Windows and the Steam Deck | **Esc** on a keyboard |
+| The app on Linux, Windows, Android, iPhone, iPad and Mac | **Disconnect** on the screen |
+| Android | Go back twice |
 | Mac | **⌃⌥⇧D** |
 | Command line | **Ctrl+C** |
 
-A phone or tablet is a controller only while the app is open. Switching to another app or
-locking the device ends the session.
-
-If your own shortcuts leave no way out on a controller, this mode uses the default one.
+If you removed every way to leave from your own [shortcuts](/docs/shortcuts#changing-a-shortcut),
+the one above still works here.
 
 ## What reaches the host
 
 | | |
 |---|---|
-| Buttons, sticks, triggers, gyro, touchpad | As in a stream, passed through unchanged |
+| Buttons, sticks, triggers, gyro, touchpad | Reach the game as in a stream |
 | Rumble, light bar, adaptive triggers | Come back to the controller |
-| [Controller speaker and haptics](/docs/controller-audio) | As in a stream, with the same settings |
-| Keyboard and mouse | Not sent |
-| The host's sound | Stays on the host, and plays on the device too once you [turn it on](#sound) |
+| [Controller speaker and haptics](/docs/controller-audio) | Work as in a stream, with the same settings |
+| Keyboard and mouse | Aren't sent |
+| The host's sound | Stays on the host, unless you [turn it on](#sound) |
 
-The device's controllers join the ones already playing on the host. They stay when another
-device's stream ends.
-
-On a Mac, keep Punktfunk in front: controllers are sent only while it is the active app.
+The device's controllers join the ones that already play on the host, and stay when another device's
+stream ends.
 
 ## Sound
 
-The host's sound can also play on the device, for headphones on a Steam Deck or a speaker beside
-the box. It is off each time you connect. Turning it on or off does not reconnect, and the host's
-own speakers keep playing.
+The host's sound can play on the device too, for headphones on a Steam Deck for example. It is off
+each time you connect. The host's own speakers keep playing.
 
-- **In the controller interface** on Linux, Windows and the Steam Deck: press the screen that says
-  this device is a controller, with a finger or the mouse. **Enter** on a keyboard does the same.
-  Press again to turn it off.
-- **In the Linux app**: the **Sound** switch under the bar that has **Disconnect**.
-- **In the Windows and Android apps, and on iPhone, iPad and Mac**: the **Sound** switch above
-  **Disconnect**.
-- **From a command line**: add `--sound`. In the [unit](#a-box-with-no-screen), add it to the
-  `ExecStart` line.
+- **In the apps**, turn on **Sound**, beside **Disconnect**.
+- **In the controller interface** on Linux, Windows and the Steam Deck, tap or click the screen that
+  says this device is a controller, or press **Enter** on a keyboard. Do it again to turn the sound
+  off.
+- **On the command line**, add `--sound`.
 
-The host needs this feature too. With an older host the screen offers no sound, the apps show
-no switch, and `--sound` says **This host can't send its sound to a controller. Update the host,
-then connect again.** The controllers work either way.
+If there is no switch, or the app says **This host can't send its sound to a controller. Update the
+host, then connect again.**, the host is too old for this. The controllers work either way.
 
-## A box with no screen
+## A computer with no screen [#a-box-with-no-screen]
 
-A small Linux box with controllers plugged in can be a controller and nothing else.
-[Install the app](/docs/install-client), then pair the box once with
-[`punktfunk pair`](/docs/clients#scripting-the-punktfunk-cli).
+A small Linux PC with controllers plugged in can do this by itself, without a window. [Install the
+app](/docs/install-client) and pair the PC once with [`punktfunk
+pair`](/docs/clients#scripting-the-punktfunk-cli). Then try it, with your host's address:
 
-With `--redial` the command never gives up: when a dial fails, the host ends the session or the
-connection is lost, it dials again five seconds later. So the box finds the host again after the
-host sleeps or restarts.
-
-```mermaid The box dials until it is told to stop
-graph TD
-  Dial[Dial the host] -->|Answered| Play[Controllers play]
-  Dial -->|No answer, or refused| Wait[Wait 5 s]
-  Play -->|Host ended it, or connection lost| Wait
-  Wait --> Dial
-  Play -->|Leave shortcut| Stop[Command ends]
+```sh
+punktfunk-session --controller --connect 192.168.1.20
 ```
 
-To start it with the box, save this as `~/.config/systemd/user/punktfunk-controller.service`:
+The command runs until you leave, the host ends it or the connection is lost. With `--redial` it
+never gives up: it connects again five seconds later, so it finds the host after the host slept or
+restarted.
+
+To start it with the computer, save this as `~/.config/systemd/user/punktfunk-controller.service`:
 
 ```ini
 [Unit]
@@ -135,25 +111,26 @@ Restart=on-failure
 WantedBy=default.target
 ```
 
+Then turn it on. The second line lets it start before anyone logs in:
+
 ```sh
 systemctl --user enable --now punktfunk-controller
-loginctl enable-linger "$USER"     # start at boot, before anyone logs in
+loginctl enable-linger "$USER"
 ```
 
-Holding the leave shortcut ends the command, and the unit leaves it ended.
-`systemctl --user start punktfunk-controller` connects again, as does a restart of the box.
-[Embed the player](/docs/developers/session-process#controller-only) lists what the command
-prints.
+If you leave with the shortcut, it stays off until the computer restarts or you run `systemctl
+--user start punktfunk-controller`.
 
-## Which desktop gets the controllers
+For scripts, [Embed the player](/docs/developers/session-process#controller-only) lists what the
+command prints.
 
-On a host where [profiles](/docs/profiles) have a desktop of their own, the controllers go where
-a stream from this device would: to the desktop of the profile the device remembers for that
-host, or the one `--as` names on the command line. That desktop must already be running. A
-controller never starts it.
+## On a host with several profiles [#which-desktop-gets-the-controllers]
 
-## Access
+Where [profiles](/docs/profiles) have a desktop of their own, the controllers go to the profile this
+device last used on that host. On the command line, `--as` picks another one. That desktop must
+already be running; a controller doesn't start it.
 
-A device whose [access level](/docs/access-levels) is **Controller only** can use this mode: the
-level limits what a device may send, and this mode sends nothing but controller input. A **View
-only** device is refused.
+## Who may use it [#access]
+
+A device with the [access level](/docs/access-levels) **Controller only** or **Full control** can
+use this. A **View only** device can't.
