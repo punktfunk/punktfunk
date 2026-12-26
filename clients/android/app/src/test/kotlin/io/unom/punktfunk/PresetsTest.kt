@@ -61,6 +61,7 @@ class PresetsTest {
             invertScroll = true,
             gamepad = 6,
             statsVerbosity = StatsVerbosity.DETAILED,
+            statsScalePct = 200,
             lowLatencyMode = false,
         )
         assertFalse(overlay.isEmpty())
@@ -79,6 +80,8 @@ class PresetsTest {
         assertTrue(out.invertScroll)
         assertEquals(6, out.gamepad)
         assertEquals(StatsVerbosity.DETAILED, out.statsVerbosity)
+        assertEquals(200, out.statsScalePct)
+        assertEquals(150, SettingsOverlay().apply(base.copy(statsScalePct = 150)).statsScalePct)
         assertFalse(out.lowLatencyMode)
 
         // Device-scope settings are not in the overlay at all, so no preset can move them.
@@ -192,7 +195,7 @@ class PresetsTest {
             echoCancel = false, audioOutput = AudioOutput.HOST, touchMode = TouchMode.POINTER,
             mouseMode = MouseMode.CAPTURE, invertScroll = true, overlayActions = "ring-blob", shortcuts = "shortcuts-blob",
             gamepad = 6, gamepadForwarding = false, systemButtons = "local", guideGesture = "on",
-            statsVerbosity = StatsVerbosity.DETAILED, lowLatencyMode = false,
+            statsVerbosity = StatsVerbosity.DETAILED, statsScalePct = 200, lowLatencyMode = false,
             presentPriority = "smooth", smoothBuffer = 2,
         )
         val p = newPreset("Everything").copy(overrides = all)

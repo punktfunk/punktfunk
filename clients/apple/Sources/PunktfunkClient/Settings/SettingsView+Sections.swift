@@ -960,11 +960,11 @@ extension SettingsView {
         }
     }
 
-    /// The overlay's vocabulary, corner and size, and the exit hint: this device's screen,
-    /// never a preset's (tier G), so the section sits out preset scope.
+    /// The overlay's vocabulary and corner and the exit hint are this device's screen. Its size
+    /// a preset may override.
     @ViewBuilder var generalAdvancedSection: some View {
-        if !inPresetScope {
-            advancedSection(changed: generalChanged) {
+        advancedSection(changed: generalChanged, fields: ["stats_scale_pct"]) {
+            if !inPresetScope {
                 described(Self.advancedStatisticsDescription) {
                     Toggle(L10n.playerAdvancedStats, isOn: $advancedStats)
                 }
@@ -974,11 +974,13 @@ extension SettingsView {
                         selection: $hudPlacement)
                 }
                 .disabled(effective.statsVerbosity == StatsVerbosity.off.rawValue)
-                described(L10n.appleStatsScalePctHint) {
-                    settingPicker(
-                        L10n.playerStatsScalePct, options: SettingsOptions.statsScales,
-                        selection: $statsScalePct)
-                }
+            }
+            described(L10n.appleStatsScalePctHint, field: "stats_scale_pct") {
+                settingPicker(
+                    L10n.playerStatsScalePct, options: SettingsOptions.statsScales,
+                    selection: scoped(SettingsFields.statsScalePct))
+            }
+            if !inPresetScope {
                 described(L10n.playerExitHintHint) {
                     Toggle(L10n.playerExitHint, isOn: $exitHint)
                 }

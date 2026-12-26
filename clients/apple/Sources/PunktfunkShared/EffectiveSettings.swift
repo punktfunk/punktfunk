@@ -64,6 +64,7 @@ public struct EffectiveSettings: Equatable, Sendable {
     public var guideGesture = SettingDefault.guideGesture
     /// A `StatsVerbosity` raw value; the enum lives in PunktfunkKit, which this module can't see.
     public var statsVerbosity = SettingDefault.statsVerbosity
+    public var statsScalePct = SettingDefault.statsScalePct
     public var fullscreenWhileStreaming = SettingDefault.fullscreenWhileStreaming
     public var enable444 = SettingDefault.enable444
     /// Cross-client `ten_bit_sdr`. Subsumed by `hdrEnabled`, which advertises the depth already.
@@ -134,6 +135,7 @@ public struct EffectiveSettings: Equatable, Sendable {
         systemButtons = str(DefaultsKey.systemButtons, systemButtons)
         guideGesture = str(DefaultsKey.guideGesture, guideGesture)
         statsVerbosity = Self.storedStatsVerbosity(defaults)
+        statsScalePct = int(DefaultsKey.statsScalePct, statsScalePct)
         fullscreenWhileStreaming = bool(
             DefaultsKey.fullscreenWhileStreaming, fullscreenWhileStreaming)
         enable444 = bool(DefaultsKey.enable444, enable444)
@@ -225,6 +227,7 @@ public struct EffectiveSettings: Equatable, Sendable {
         if let v = overlay.systemButtons { s.systemButtons = v }
         if let v = overlay.guideGesture { s.guideGesture = v }
         if let v = overlay.statsVerbosity { s.statsVerbosity = v }
+        if let v = overlay.statsScalePct { s.statsScalePct = v }
         if let v = overlay.fullscreenWhileStreaming { s.fullscreenWhileStreaming = v }
         if let v = overlay.enable444 { s.enable444 = v }
         if let v = overlay.tenBitSdr { s.tenBitSdr = v }
