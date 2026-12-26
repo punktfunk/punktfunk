@@ -89,7 +89,7 @@ use windows::planted;
 mod encode {
     pub(crate) use pf_encode::*;
 
-    // These three replace pf-encode's on Windows, where the host-wide screen names the GPU of a
+    // These four replace pf-encode's on Windows, where the host-wide screen names the GPU of a
     // session that is not here yet. pf-encode knows the selected GPU, not the screen.
     #[cfg(windows)]
     fn offered() -> std::sync::Arc<Resolved> {
@@ -106,6 +106,10 @@ mod encode {
     #[cfg(windows)]
     pub(crate) fn offer_advertised() -> Option<CodecSupport> {
         offered().advertised()
+    }
+    #[cfg(windows)]
+    pub(crate) fn warm() {
+        offered().warm()
     }
 
     /// Refresh rate a client may ask for, the companion to [`validate_dimensions`].

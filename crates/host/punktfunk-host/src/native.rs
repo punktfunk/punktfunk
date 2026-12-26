@@ -390,6 +390,15 @@ pub(crate) async fn serve(
     if !door {
         std::thread::spawn(crate::audio::heal_audio_defaults);
     }
+    // The first session reads kept encoder answers. Off-thread: the first question opens the
+    // driver. Linux asks the compositor for its GPU first, as a handshake does.
+    if !door && matches!(opts.source, Punktfunk1Source::Virtual) {
+        std::thread::spawn(|| {
+            #[cfg(target_os = "linux")]
+            crate::session_gpu::observe_live();
+            crate::encode::warm();
+        });
+    }
     // Host-lifetime virtual mic ([`crate::audio::MicPump`]): 0xCB Opus → a persistent source
     // games can bind before they launch. Opens eagerly; self-heals if the backend dies.
     let mic_service = (!door).then(crate::audio::MicPump::start);
