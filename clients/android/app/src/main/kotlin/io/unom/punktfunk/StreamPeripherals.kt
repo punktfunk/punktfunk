@@ -64,6 +64,7 @@ internal class StreamPeripherals(
     private var padSensors: PadSensors? = null
     private var sc2: Sc2Capture? = null
     private var sc2UsbReceiver: BroadcastReceiver? = null
+    private val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
     private var wired: WiredPads<UsbDevice>? = null
     private var dsBluetooth: DsBluetooth? = null
     private var dsUsbReceiver: BroadcastReceiver? = null
@@ -336,7 +337,7 @@ internal class StreamPeripherals(
             val usbDev = sc2.findUsbDevice()
             if (usbDev != null) {
                 sc2UsbReceiver = requestUsbCapture(
-                    context, usbDev, "io.unom.punktfunk.SC2_USB_PERMISSION", 0, "SC2", sc2::startUsb,
+                    context, usbDev, "io.unom.punktfunk.SC2_USB_PERMISSION", 0, "SC2", start = sc2::startUsb,
                 )
             } else {
                 // No USB pad: fall back to a bonded BLE one. The Bluetooth-permission gate lives
@@ -349,7 +350,7 @@ internal class StreamPeripherals(
                 }
             }
         }
-        // Sony pad capture (DualSense / Edge / DualShock 4, opt-out): claim a USB-connected
+        // Sony pad capture (DualSense / Edge / DualShock 4, opt-out): claim each USB-connected
         // pad's HID interface and drive it directly — rumble without a kernel force-feedback
         // driver, plus adaptive triggers (no platform API), the touchpad, and lightbar, player
         // LEDs (platform path: API 33+) and gyro (API 31+). Uncaptured (toggle
@@ -357,50 +358,10 @@ internal class StreamPeripherals(
         // the automatic fallback. Host feedback routes back through feedback.sinks; the claim
         // frees the pad's InputDevice slot itself (see DsCapture.startUsb), so the wire index
         // hands over deterministically.
-        val ds = if (settings.dsCapture && settings.gamepadForwarding) {
-            DsCapture(context, router, padMic)
-        } else {
-            null
-        }
-        feedback.sinks = listOfNotNull(ds, dsBluetooth)
-        if (ds != null) {
-            // Tier-A pad audio: render the host's 0xD1 streams on the pad's own 4-channel USB
-            // audio device. Bound here rather than inside DsCapture because the session handle
-            // lives at this layer; DsCapture decides WHEN (it knows the wire index and the link
-            // lifetime), this decides WHETHER.
-            if (settings.padHaptics || settings.padSpeaker) {
-                ds.padSpeaker = settings.padSpeaker
-                ds.padAudio = object : DsCapture.PadAudioHook {
-                    override fun start(pad: Int, fd: Int) {
-                        // The console's per-controller volume, set before the first frame decodes.
-                        val volume = ds.padKey?.let { SkiaConsole.padSpeakerVolume(context, it) } ?: 100
-                        NativeBridge.nativeSetPadSpeakerVolume(pad, volume)
-                        val ok = NativeBridge.nativeStartPadAudio(
-                            handle,
-                            pad,
-                            fd,
-                            settings.padHaptics,
-                            settings.padSpeaker,
-                        )
-                        Log.i("punktfunk", "pad audio on pad $pad: ${if (ok) "started" else "unavailable"}")
-                    }
-
-                    // Returns only once the render thread is joined — DsCapture calls this before
-                    // closing the connection whose descriptor that thread borrows.
-                    override fun stop(pad: Int) = NativeBridge.nativeStopPadAudio(handle, pad)
-                }
-            }
-            // Its OWN action, not [DS_USB_PERMISSION_ACTION] — the Controllers screen, MainActivity
-            // and the console shell request their grants with that one, and a stream must not
-            // answer them. requestCode 2: 0/1 are the SC2 stream/menu grants.
-            val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
-            val pads = WiredPads({ DsCapture.attached(usb).take(1) }, usb::hasPermission) { ds }
-            wired = pads
-            DsCapture.attached(usb).firstOrNull()?.let { usbDev ->
-                dsUsbReceiver = requestUsbCapture(
-                    context, usbDev, "io.unom.punktfunk.DS_USB_PERMISSION", 2, "Sony pad",
-                ) { pads.sync() }
-            }
+        feedback.sinks = listOfNotNull(dsBluetooth)
+        if (settings.dsCapture && settings.gamepadForwarding) {
+            wired = WiredPads({ DsCapture.attached(usb) }, usb::hasPermission, ::wiredCapture).also { it.sync() }
+            askForWiredPads(DsCapture.attached(usb))
         }
         // A Razer Kishi's coils: Android reports no vibrator for them, so its rumble goes over
         // USB. The gamepad itself stays on the InputDevice path.
@@ -413,6 +374,61 @@ internal class StreamPeripherals(
             ) { kishi.start(it) }
         }
         activity?.recaptureUsbPads = ::recaptureUsbPads
+    }
+
+    /** One wired Sony pad's capture, which renders the host's feedback for the pad it holds. */
+    private fun wiredCapture(): DsCapture {
+        val ds = DsCapture(context, router, padMic)
+        // Tier-A pad audio: render the host's 0xD1 streams on the pad's own 4-channel USB
+        // audio device. Bound here rather than inside DsCapture because the session handle
+        // lives at this layer; DsCapture decides WHEN (it knows the wire index and the link
+        // lifetime), this decides WHETHER.
+        if (settings.padHaptics || settings.padSpeaker) {
+            ds.padSpeaker = settings.padSpeaker
+            ds.padAudio = object : DsCapture.PadAudioHook {
+                override fun start(pad: Int, fd: Int): Boolean {
+                    // The console's per-controller volume, set before the first frame decodes.
+                    val volume = ds.padKey?.let { SkiaConsole.padSpeakerVolume(context, it) } ?: 100
+                    NativeBridge.nativeSetPadSpeakerVolume(pad, volume)
+                    val ok = NativeBridge.nativeStartPadAudio(
+                        handle,
+                        pad,
+                        fd,
+                        settings.padHaptics,
+                        settings.padSpeaker,
+                    )
+                    Log.i("punktfunk", "pad audio on pad $pad: ${if (ok) "started" else "unavailable"}")
+                    return ok
+                }
+
+                // Returns only once the render thread is joined — DsCapture calls this before
+                // closing the connection whose descriptor that thread borrows.
+                override fun stop(pad: Int) = NativeBridge.nativeStopPadAudio(handle, pad)
+            }
+        }
+        feedback.sinks += ds
+        return ds
+    }
+
+    /**
+     * Ask for each of [pads] without a grant, one after the other: Android may drop a second
+     * request while the first one's dialog is up. A refused pad stays on the ordinary input path.
+     */
+    private fun askForWiredPads(pads: List<UsbDevice>) {
+        dsUsbReceiver?.let { runCatching { context.unregisterReceiver(it) } }
+        dsUsbReceiver = null
+        val left = pads.dropWhile(usb::hasPermission)
+        val dev = left.firstOrNull() ?: return
+        val answered = {
+            wired?.sync()
+            askForWiredPads(left.drop(1))
+        }
+        // Its OWN action, not [DS_USB_PERMISSION_ACTION] — the Controllers screen, MainActivity
+        // and the console shell request their grants with that one, and a stream must not
+        // answer them. requestCode 2: 0/1 are the SC2 stream/menu grants.
+        dsUsbReceiver = requestUsbCapture(
+            context, dev, "io.unom.punktfunk.DS_USB_PERMISSION", 2, "Sony pad", denied = answered,
+        ) { answered() }
     }
 
     /**
@@ -452,12 +468,11 @@ internal class StreamPeripherals(
     }
 
     /**
-     * A pad plugged in or out mid-stream: capture one whose grant already stands. An unplug ends
+     * A pad plugged in or out mid-stream: capture each whose grant already stands. An unplug ends
      * the link; without this the pad stays on the plain input path for the rest of the session.
      * Never asks — a permission dialog does not belong in the middle of a game.
      */
     private fun recaptureUsbPads() {
-        val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
         wired?.sync()
         sc2?.takeIf { !it.isActive }?.findUsbDevice()?.takeIf(usb::hasPermission)?.let { sc2?.startUsb(it) }
         kishi?.takeIf { !it.isActive }?.findDevice()?.takeIf(usb::hasPermission)?.let { kishi?.start(it) }

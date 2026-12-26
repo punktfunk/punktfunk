@@ -1121,6 +1121,8 @@ internal fun requestUsbCapture(
     requestCode: Int,
     /** What the denial is called in the log — the pad the user just refused. */
     label: String,
+    /** The user refused, or the device left while the dialog was up. */
+    denied: () -> Unit = {},
     start: (UsbDevice) -> Unit,
 ): BroadcastReceiver? {
     val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -1132,7 +1134,12 @@ internal fun requestUsbCapture(
         override fun onReceive(c: Context?, intent: Intent?) {
             if (intent?.action != action) return
             val ok = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            if (ok) start(dev) else Log.i("punktfunk", "$label USB permission denied")
+            if (ok) {
+                start(dev)
+            } else {
+                Log.i("punktfunk", "$label USB permission denied")
+                denied()
+            }
         }
     }
     ContextCompat.registerReceiver(

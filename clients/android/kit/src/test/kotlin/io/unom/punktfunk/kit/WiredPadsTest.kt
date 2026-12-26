@@ -39,7 +39,8 @@ class WiredPadsTest {
         }
     }
 
-    private val pads = WiredPads({ attached.toList() }, { it !in denied }) { FakePad() }
+    private val made = mutableListOf<FakePad>()
+    private val pads = WiredPads({ attached.toList() }, { it !in denied }) { FakePad().also { made += it } }
 
     private fun happened(vararg events: String) {
         assertEquals(events.toList(), log)
@@ -101,5 +102,35 @@ class WiredPadsTest {
         pads.sync()
         pads.sync()
         happened("claim a")
+    }
+
+    /** Two pads, one of them refused by the system: the other still plays. */
+    @Test
+    fun everyAttachedPadHasItsOwnCapture() {
+        attached += listOf("a", "b", "c")
+        refused += "a"
+        pads.sync()
+        happened("claim b", "claim c")
+        pads.setAway(true)
+        happened("lend b", "lend c")
+        pads.setAway(false)
+        happened("resume b", "resume c")
+    }
+
+    /** An unplug ends one link, and the next pad may arrive before that link is closed. */
+    @Test
+    fun aPadPluggedInTakesAFreeCaptureOrANewOne() {
+        attached += listOf("a", "b")
+        pads.sync()
+        log.clear()
+        attached -= "a"
+        attached += "c"
+        pads.sync()
+        assertEquals(3, made.size)
+        made.first { it.device == "a" }.device = null // the link's own unplug is through
+        attached += "d"
+        pads.sync()
+        assertEquals(3, made.size)
+        happened("claim c", "claim d")
     }
 }

@@ -103,7 +103,9 @@ class DsCapture(
      * unplug alike — and must not return until nothing is still writing to the descriptor.
      */
     interface PadAudioHook {
-        fun start(pad: Int, fd: Int)
+        /** Whether a renderer now runs for [pad]. False leaves [fd] unused and the pad without
+         *  audio; its input, rumble and lights work on. */
+        fun start(pad: Int, fd: Int): Boolean
         fun stop(pad: Int)
     }
 
@@ -408,13 +410,13 @@ class DsCapture(
                 Log.i(TAG, "pad audio self-test → ${if (r > 0) "PASS ($r frames)" else "FAIL ($r)"}")
             }, "pf-pad-selftest").start()
         } else {
-            padAudioConn = conn
             // Hand the coils back before the first haptics frame. Any rumble earlier in this
             // session asserted HAPTICS_SELECT, which firmware-mutes them, so without this the
             // stream renders into a muted actuator and looks for all the world like the host is
             // sending nothing.
             restoreAudioHaptics()
-            hook.start(p.index, fd)
+            padAudioStarted = hook.start(p.index, fd)
+            if (padAudioStarted) padAudioConn = conn else conn?.close()
         }
     }
 
