@@ -43,6 +43,7 @@ import android.view.InputDevice
 class DsCapture(
     context: Context,
     private val router: GamepadRouter,
+    private val mic: PadMic,
 ) : GamepadFeedback.PadFeedbackSink, WiredPad<UsbDevice> {
     private val usb = HidUsbLink(
         context,
@@ -334,8 +335,8 @@ class DsCapture(
     }
 
     /**
-     * Claim this capture's wire slot and start pad audio on it. Idempotent; null when all 16
-     * indices are taken.
+     * Claim this capture's wire slot, then start pad audio on it and show the microphone's state.
+     * A lent pad that is back keeps its slot. Null when all 16 indices are taken.
      *
      * Claimed when the capture engages rather than on the first report, because a pad that reports
      * nothing is still a pad: a lazy claim would leave a captured-but-silent pad with no host
@@ -347,16 +348,13 @@ class DsCapture(
      */
     @Synchronized
     private fun ensureSlot(m: DsDevice.Model): GamepadRouter.ExternalPad? {
-        pad?.let {
-            startPadAudio(it) // a lent pad is back: its renderer stopped with the claim
-            return it
-        }
         val typed = GamepadRouter.TypedLink(m.pref, hasMute = m != DsDevice.Model.DUALSHOCK4, ::onRetyped)
-        val p = router.openExternal(m.pref, typed) ?: return null
+        val p = pad ?: router.openExternal(m.pref, typed) ?: return null
         pad = p
         Log.i(TAG, "captured $m → wire pad ${p.index} kind=${p.declared}")
         // The wire index exists from here on, and the host addresses pad audio by it.
         startPadAudio(p)
+        mic.light?.let { micLed(p.index, it) }
         return p
     }
 

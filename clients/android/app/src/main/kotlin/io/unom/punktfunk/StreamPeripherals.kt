@@ -18,6 +18,7 @@ import io.unom.punktfunk.kit.GamepadFeedback
 import io.unom.punktfunk.kit.GamepadRouter
 import io.unom.punktfunk.kit.KishiCoils
 import io.unom.punktfunk.kit.NativeBridge
+import io.unom.punktfunk.kit.PadMic
 import io.unom.punktfunk.kit.PadSensors
 import io.unom.punktfunk.kit.Sc2Capture
 import io.unom.punktfunk.kit.SessionAccess
@@ -53,6 +54,7 @@ internal class StreamPeripherals(
     private val handle = session.handle
     private val settings = session.settings
     private lateinit var router: GamepadRouter
+    private val padMic = PadMic(settings.systemButtonsForward())
     private lateinit var mouse: MouseForwarder
     private var remote: RemotePointer? = null
     private var hostCursor: HostCursor? = null
@@ -227,10 +229,15 @@ internal class StreamPeripherals(
         feedback = GamepadFeedback(
             handle,
             router,
+            padMic,
             bodyVibrator = deviceBodyVibrator(context),
             mirrorPad0 = settings.rumbleOnPhone,
             rumble = settings.padRumble,
         ).also { it.start() }
+        // Ahead of the links below, which show the microphone's state on the pad they open.
+        val followMic = { if (padMic.follow(ui.micMuted, ui.micRunning)) feedback.showMicLight() }
+        ui.onMicChange = followMic
+        followMic()
         // "Gyro from this phone" (opt-in): this device's IMU speaks for controller 1's motion
         // while wire pad 0 is a controller without a gyro of its own — the rumble mirror's
         // sibling, data flowing the other way. The mirror gates itself per sample (it stands
@@ -277,7 +284,7 @@ internal class StreamPeripherals(
         // A Bluetooth DualSense's triggers, lights, haptics and speaker, where this Android lets an
         // app write to the pad. Nothing to opt out of: it claims nothing and falls back by itself.
         dsBluetooth = if (settings.gamepadForwarding) {
-            DsBluetooth(context, router).also { bt ->
+            DsBluetooth(context, router, padMic).also { bt ->
                 bt.onLinked = feedback::onDeviceRemoved
                 if (settings.padHaptics || settings.padSpeaker) {
                     bt.padSpeaker = settings.padSpeaker
@@ -351,7 +358,7 @@ internal class StreamPeripherals(
         // frees the pad's InputDevice slot itself (see DsCapture.startUsb), so the wire index
         // hands over deterministically.
         val ds = if (settings.dsCapture && settings.gamepadForwarding) {
-            DsCapture(context, router)
+            DsCapture(context, router, padMic)
         } else {
             null
         }
@@ -510,6 +517,7 @@ internal class StreamPeripherals(
         wired = null // a late lifecycle event must not claim it again
         router.onExitArmed = null // don't poke Compose state from release()'s flush while tearing down
         router.onMicChord = null // same: no mute toggle on buttons released during teardown
+        ui.onMicChange = null
         router.onShortcut = null // same: no action fired by a held key combination coming up
         router.onRingChord = null
         router.onRingNav = null
