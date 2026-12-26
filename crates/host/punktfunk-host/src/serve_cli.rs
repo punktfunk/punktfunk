@@ -264,6 +264,7 @@ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::N
         // One token per installed plugin, so the API can tell them apart: a plugin may write its
         // own registration and its own provider, and no other's.
         opts.plugin_tokens = crate::mgmt_token::load_or_generate_per_plugin()?;
+        crate::bringup::host_start_step("plugin_tokens");
         // An upgrade or a hand-edited grants file may have changed what the runner must see.
         #[cfg(windows)]
         {
@@ -271,6 +272,7 @@ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::N
             crate::plugins::recheck_runner_roots();
         }
         crate::plugins::converge_runner_roots();
+        crate::bringup::host_start_step("plugin_roots");
         // A launcher installed after the runner started brings a declared folder the runner
         // can't reach yet, and on Windows a recorded ACE can go from its folder; this puts
         // either right within a minute.
@@ -283,10 +285,12 @@ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::N
             });
         crate::plugins::converge_runner_acls(&runner);
         crate::plugins::converge_seat_denies();
+        crate::bringup::host_start_step("plugin_grants");
     }
     // A runner or console up before a port move still dials the old one, and a refused hop
     // never ends the console. Only a plain host has a console beside it.
     let moved = mgmt::publish_endpoint(opts.bind);
+    crate::bringup::host_start_step("endpoint");
     opts.restart_runner |= moved && runner.installed && mints && may_restart;
     #[cfg(target_os = "linux")]
     if moved && role == HostRole::Plain {
