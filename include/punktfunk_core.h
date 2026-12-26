@@ -649,7 +649,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 108
+#define PUNKTFUNK_ABI_VERSION 109
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1462,6 +1462,12 @@
 // FFI `delivery_flags` and the JNI dial carry it.
 #define PUNKTFUNK_EXT_DELIVERY_PROBE_ONLY 2
 
+// The connect-options bit that dials a pad session
+// ([`ConnectParams::pad_only`](crate::client::ConnectParams::pad_only)): this device's
+// controllers play on the host, and no picture or sound is asked for. It rides beside
+// [`EXT_DELIVERY_PROBE_ONLY`] in the FFI `delivery_flags` and the JNI dial.
+#define PUNKTFUNK_EXT_DELIVERY_PAD_ONLY 4
+
 // Entry `7` in `ClientHello`: `bpp_x100 u16`, the player's PyroWave quality in hundredths of
 // a bit per pixel. Absent or `0` leaves the host's own; the host holds it inside
 // [`crate::pyrowave::BPP_FLOOR`]..=[`crate::pyrowave::BPP_MAX`].
@@ -2195,8 +2201,10 @@ typedef struct {
     const char *preset_name;
     // Always `0`.
     uint8_t reserved3;
-    // `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`). `0` streams,
-    // which is what a shorter prefix defaults to.
+    // `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`). `4` dials a
+    // pad session (`EXT_DELIVERY_PAD_ONLY`): controllers only, and a host that can't serve one
+    // rejects the dial with `PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE`. `0` streams, which
+    // is what a shorter prefix defaults to.
     uint8_t delivery_flags;
     // Always `0`. Fills what would otherwise be padding, as `reserved0` does.
     uint8_t reserved2[6];

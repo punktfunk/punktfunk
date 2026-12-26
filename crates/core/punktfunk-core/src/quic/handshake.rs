@@ -162,6 +162,12 @@ pub const EXT_ABR_ACK_REASON: u8 = 0x01;
 /// FFI `delivery_flags` and the JNI dial carry it.
 pub const EXT_DELIVERY_PROBE_ONLY: u8 = 0x02;
 
+/// The connect-options bit that dials a pad session
+/// ([`ConnectParams::pad_only`](crate::client::ConnectParams::pad_only)): this device's
+/// controllers play on the host, and no picture or sound is asked for. It rides beside
+/// [`EXT_DELIVERY_PROBE_ONLY`] in the FFI `delivery_flags` and the JNI dial.
+pub const EXT_DELIVERY_PAD_ONLY: u8 = 0x04;
+
 /// Entry `7` in `ClientHello`: `bpp_x100 u16`, the player's PyroWave quality in hundredths of
 /// a bit per pixel. Absent or `0` leaves the host's own; the host holds it inside
 /// [`crate::pyrowave::BPP_FLOOR`]..=[`crate::pyrowave::BPP_MAX`].

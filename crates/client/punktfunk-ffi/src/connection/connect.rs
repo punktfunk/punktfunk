@@ -762,8 +762,10 @@ pub struct PunktfunkConnectOpts {
     pub preset_name: *const std::os::raw::c_char,
     /// Always `0`.
     pub reserved3: u8,
-    /// `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`). `0` streams,
-    /// which is what a shorter prefix defaults to.
+    /// `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`). `4` dials a
+    /// pad session (`EXT_DELIVERY_PAD_ONLY`): controllers only, and a host that can't serve one
+    /// rejects the dial with `PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE`. `0` streams, which
+    /// is what a shorter prefix defaults to.
     pub delivery_flags: u8,
     /// Always `0`. Fills what would otherwise be padding, as `reserved0` does.
     pub reserved2: [u8; 6],
@@ -1604,6 +1606,7 @@ unsafe fn connect_params(
         profile,
         screen_wish,
         probe_only: o.delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
+        pad_only: o.delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PAD_ONLY != 0,
         rebuilds_decoder: o.reformat & PUNKTFUNK_REFORMAT_VIDEO != 0,
         reopens_audio: o.reformat & PUNKTFUNK_REFORMAT_AUDIO != 0,
         follows_caps: o.reformat & PUNKTFUNK_REFORMAT_CAPS != 0,
