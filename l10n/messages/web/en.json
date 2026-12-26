@@ -163,6 +163,7 @@
 		}
 	],
 	"status_last_join": "shared another stream's screen",
+	"status_last_started": "started in {seconds} s",
 	"status_last_ended": "ended: {reason}",
 	"status_last_end_local": "the device stopped it",
 	"status_last_end_game_exited": "the game exited",

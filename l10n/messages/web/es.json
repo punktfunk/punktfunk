@@ -139,6 +139,7 @@
 		}
 	}],
 	"status_last_join": "compartió la pantalla de otra transmisión",
+	"status_last_started": "iniciada en {seconds} s",
 	"status_last_ended": "finalizada: {reason}",
 	"status_last_end_local": "el dispositivo la detuvo",
 	"status_last_end_game_exited": "el juego se cerró",

@@ -139,6 +139,7 @@
 		}
 	}],
 	"status_last_join": "ha condiviso lo schermo di un altro streaming",
+	"status_last_started": "avviata in {seconds} s",
 	"status_last_ended": "terminata: {reason}",
 	"status_last_end_local": "il dispositivo l’ha interrotta",
 	"status_last_end_game_exited": "il gioco è terminato",

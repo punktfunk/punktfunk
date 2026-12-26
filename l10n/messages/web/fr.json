@@ -139,6 +139,7 @@
 		}
 	}],
 	"status_last_join": "a partagé l’écran d’un autre flux",
+	"status_last_started": "démarrée en {seconds} s",
 	"status_last_ended": "terminée : {reason}",
 	"status_last_end_local": "l’appareil y a mis fin",
 	"status_last_end_game_exited": "le jeu s’est fermé",

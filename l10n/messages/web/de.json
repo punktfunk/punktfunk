@@ -135,6 +135,7 @@
 		}
 	}],
 	"status_last_join": "nutzte den Bildschirm eines anderen Streams",
+	"status_last_started": "in {seconds} s gestartet",
 	"status_last_ended": "Ende: {reason}",
 	"status_last_end_local": "das Gerät hat ihn beendet",
 	"status_last_end_game_exited": "das Spiel wurde beendet",

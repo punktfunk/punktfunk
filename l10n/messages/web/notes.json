@@ -106,6 +106,7 @@
 	"status_last_gyro": "One fact in a finished session's details line. count: times the client's motion-sensor (gyro) data stopped arriving.",
 	"status_last_dropped": "One fact in a finished session's details line. count: video frames lost on the way to the client.",
 	"status_last_join": "One fact in a finished session's details line: it used a display that another session already had. A fragment, no final period.",
+	"status_last_started": "One fact in a finished session's details line. seconds: a number such as 0.4, from the client's connect to the first picture data sent. A fragment, no final period.",
 	"status_last_ended": "Last fact in a finished session's details line. reason: one of the 'the device stopped it' style fragments.",
 	"status_last_end_local": "A reason after 'ended:' in a finished session's details; a fragment, not a sentence. The client device ended the session.",
 	"status_last_end_game_exited": "A reason after 'ended:' in a finished session's details; a fragment, not a sentence. The game quit.",

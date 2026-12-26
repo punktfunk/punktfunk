@@ -606,6 +606,7 @@ export const RecentSessionRow: FC<{
 	recording?: string;
 }> = ({ session, recording }) => {
 	const span = session.bitrate;
+	const started = session.bringup_ms / 1000;
 	const facts = [
 		session.mode,
 		`${session.codec.toUpperCase()} ${session.bit_depth}-bit ${session.chroma}`,
@@ -623,6 +624,10 @@ export const RecentSessionRow: FC<{
 		session.gyro && m.status_last_gyro({ count: session.gyro.stalls }),
 		session.hdr && "HDR",
 		session.join && m.status_last_join(),
+		started > 0 &&
+			m.status_last_started({
+				seconds: fmtNumber(started, started < 10 ? 1 : 0),
+			}),
 		m.status_last_ended({ reason: endedLabel(session) }),
 	].filter(Boolean) as string[];
 	return (
