@@ -1783,6 +1783,8 @@ async fn admit_here(
     first: &ClientHello,
 ) -> Result<Option<(Admitted, crate::profiles::Resolved)>> {
     let fp_hex = conn.peer_fingerprint().map(hex::encode);
+    // What the host spends between a paired device's hello and the session's negotiation.
+    let admission = crate::bringup::Trace::start("admission", Arc::new(AtomicU32::new(0)));
     let Admission {
         grants,
         deadline_unix,
@@ -1791,6 +1793,7 @@ async fn admit_here(
         session,
     } = admit(host, fp_hex.as_deref(), conn, first).await?;
     let rollover = hold_offered_pin(&host.np, &host.host_pq, conn, first);
+    admission.mark("admitted");
     // Before anything is built for it: an unknown profile closes with no display touched.
     let resolved = match host
         .profiles
@@ -1808,11 +1811,13 @@ async fn admit_here(
             anyhow::bail!("profile refused: {e:?}");
         }
     };
+    admission.mark("profile");
     tracing::info!(profile = %resolved.id, name = %resolved.display_name, via = ?resolved.via, "profile");
     // Before placement, so a profile that plays here and one sent to its seat pass one check.
     let fp = fp_hex.as_deref();
     let wire = (&mut *send, &mut *recv);
     let (presence, unlocked) = lock::admit(host, conn, wire, first, &resolved, fp).await?;
+    admission.mark("unlocked");
     // A refusal ends the connect here and leaves the profile's last-used time alone.
     let placed = place_profile(
         conn,
@@ -1823,6 +1828,7 @@ async fn admit_here(
         host,
     )
     .await?;
+    admission.finish("placed");
     host.profiles.touch(&resolved.id);
     if let Some(sent) = placed {
         // Every redirect record is held, so each one ends when its device leaves. A "this session"

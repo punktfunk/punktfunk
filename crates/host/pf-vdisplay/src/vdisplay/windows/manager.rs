@@ -206,6 +206,49 @@ fn acquire_kind(slot: Option<&Slot>) -> Acquire {
     life.acquire()
 }
 
+thread_local! {
+    /// The acquire running on this thread: when it began, and each step it finished since.
+    static STEPS: std::cell::RefCell<Option<(Instant, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Notes that the acquire on this thread finished `name`, in milliseconds since it began.
+/// The time between two marks is what the later step cost. A no-op outside an acquire.
+fn step(name: &'static str) {
+    use std::fmt::Write;
+    STEPS.with_borrow_mut(|steps| {
+        if let Some((began, marks)) = steps {
+            let _ = write!(marks, " {name}+{}", began.elapsed().as_millis());
+        }
+    });
+}
+
+/// Times the steps of one acquire and logs them in one line when it ends. An acquire that
+/// added no monitor (a join, a resize in place) logs nothing.
+struct StepLog;
+
+impl StepLog {
+    fn begin() -> Self {
+        STEPS.set(Some((Instant::now(), String::new())));
+        StepLog
+    }
+}
+
+impl Drop for StepLog {
+    fn drop(&mut self) {
+        let Some((began, marks)) = STEPS.take() else {
+            return;
+        };
+        if marks.contains(" added+") {
+            tracing::info!(
+                total_ms = began.elapsed().as_millis() as u64,
+                steps = marks.trim_start(),
+                "display acquire steps"
+            );
+        }
+    }
+}
+
 /// What one acquire asks for.
 struct Ask {
     slot: u32,
@@ -263,6 +306,7 @@ impl Rungs {
             );
         }
         self.settle_start = Some(start);
+        step("settled");
         Seen::Settled
     }
 
@@ -1291,16 +1335,23 @@ impl VirtualDisplayManager {
             took_over: std::cell::Cell::new(false),
         };
         let mut reopened = false;
+        let _steps = StepLog::begin();
         loop {
             // Before the transition: the open can spawn PowerShell for an adapter reload, and
             // every release would wait on the turn meanwhile.
             let dev = self.ensure_device()?;
+            step("device");
             if reopened {
                 tracing::info!(
                     "virtual-display control device reopened — retrying the monitor create"
                 );
             }
-            let climbed = self.climb(&dev, &mut self.transition(), &ask, reopened);
+            // The transition ends with this block: a retired device is reopened outside any.
+            let climbed = {
+                let mut turn = self.transition();
+                step("turn");
+                self.climb(&dev, &mut turn, &ask, reopened)
+            };
             match climbed {
                 Climb::Done(out) => return out,
                 Climb::Retire(e) => {
@@ -1534,6 +1585,7 @@ impl VirtualDisplayManager {
             t.group.topology = topology_action(ask.topology, ask.client_fp);
         }
         let was_dark = wake_console_display()?;
+        step("woken");
         if r.first && was_dark && t.group.topology == crate::policy::Topology::Exclusive {
             t.group.console_was_dark = true;
             pf_win_display::console_display::mark_was_dark(true);
@@ -1546,6 +1598,7 @@ impl VirtualDisplayManager {
         if r.first && crate::policy::prefs().standby_sink_neutralise() {
             r.baseline = standby_baseline();
         }
+        step("baseline");
         // The slot id doubles as the driver-preferred monitor id (EDID serial / ConnectorIndex),
         // so Windows reapplies saved DPI on reconnect; `0` (anonymous) auto-allocates.
         let added = self.driver.add_monitor(
@@ -1557,6 +1610,7 @@ impl VirtualDisplayManager {
             ask.screen.glass().picture,
             hw_cursor,
         )?;
+        step("added");
         self.refuse_cross_slot(dev, slot_plan, &added)?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
         let arrived = Monitor::arrived(
@@ -1618,6 +1672,7 @@ impl VirtualDisplayManager {
         };
         let key = mon.ccd_key();
         mon.gdi_name = self.resolve_target_gdi(key);
+        step("target");
         match (&mon.gdi_name, rearrival) {
             (Some(n), false) => tracing::info!(
                 backend = self.driver.name(),
@@ -1683,6 +1738,7 @@ impl VirtualDisplayManager {
                 "neither CCD nor GDI wrote the mode — the display stays on the one it runs"
             );
         }
+        step("mode");
         if r.old.is_some() {
             self.reisolate_after_swap(t, key);
         } else {
@@ -1704,7 +1760,9 @@ impl VirtualDisplayManager {
         {
             neutralise_standby_sinks(&*self.ccd, t, key, baseline, start);
         }
+        step("standby");
         settle_scale(mon);
+        step("scale");
         Seen::Verified
     }
 
@@ -1730,6 +1788,7 @@ impl VirtualDisplayManager {
                 .map(|s| s.mon.position);
             self.arrange_group(t, made, was, false);
         }
+        step("arranged");
         out
     }
 
@@ -2185,6 +2244,7 @@ impl VirtualDisplayManager {
         if !inner.group.ccd_exclusive {
             pf_win_display::layout_db::repair();
         }
+        step("repaired");
         match inner.group.topology {
             Topology::Exclusive if first_member => {
                 self.isolate_group_first(inner, added_key, gdi, seat_hdr);
@@ -2290,6 +2350,7 @@ impl VirtualDisplayManager {
             ISOLATE_HOLD,
             false,
         );
+        step("isolated");
         inner.group.ccd_saved = saved;
         // After isolate, disable deactivated monitor PnP devnodes so standby wake events do
         // not cascade. Evidence: `pf_win_display::monitor_devnode`.
@@ -2302,6 +2363,7 @@ impl VirtualDisplayManager {
                 );
             }
         }
+        step("pnp");
         // Verified isolate is not durable — see `ensure_exclusive_watch`.
         inner.group.ccd_exclusive = inner.group.ccd_saved.is_some();
         if inner.group.ccd_exclusive {
