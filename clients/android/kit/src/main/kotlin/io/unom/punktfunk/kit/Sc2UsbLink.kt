@@ -140,8 +140,8 @@ class Sc2UsbLink(
 
     fun serialNumber(): String? = link.serialNumber()
 
-    /** One output report on EP0 to [iface], for a write that must land while the link stops. */
-    fun writeControl(frame: ByteArray, iface: Int): Boolean = link.writeControl(frame, iface)
+    /** One output report to [iface], for a write that must land while the link stops. */
+    fun writeBlocking(frame: ByteArray, iface: Int): Boolean = link.writeBlocking(frame, iface)
 
     /** Restore lizard mode, stop the read loop, release the interfaces. Idempotent; fires no callback. */
     fun stop() = link.stop()
