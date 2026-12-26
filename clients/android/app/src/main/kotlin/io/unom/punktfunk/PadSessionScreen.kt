@@ -104,7 +104,12 @@ internal fun PadSessionScreen(session: ActiveSession, onEnded: (SessionEndClass)
     DisposableEffect(handle) {
         val lifecycle = (context as? LifecycleOwner)?.lifecycle
         val away = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && (context as? Activity)?.isChangingConfigurations != true) leave()
+            if (event == Lifecycle.Event.ON_STOP && (context as? Activity)?.isChangingConfigurations != true) {
+                // The composition is paused from here, so its disposal comes too late to give a
+                // wired pad back to Android for the next app.
+                peripherals.setAway(true)
+                leave()
+            }
         }
         lifecycle?.addObserver(away)
         onDispose { lifecycle?.removeObserver(away) }
