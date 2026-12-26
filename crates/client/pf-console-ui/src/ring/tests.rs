@@ -59,6 +59,28 @@ fn discs(r: &mut Ring) -> Vec<Rect> {
     r.host.tree().parts()
 }
 
+/// The sheet offers to stop a file send only while one runs. Picking the row closes the ring
+/// and asks the embedder to stop it.
+#[test]
+fn stopping_a_send_is_offered_only_while_one_runs() {
+    let mut r = Ring::new();
+    r.set_facts(&facts());
+    r.input(RingInput::Toggle { x: 1.0, y: 1.0 });
+    assert!(!r.state.sheet_rows().contains(&SheetRow::StopSend));
+    r.set_facts(&RingFacts {
+        sending: true,
+        ..facts()
+    });
+    assert!(r.state.sheet_rows().contains(&SheetRow::StopSend));
+    assert_eq!(
+        r.state.sheet_row_spec(&SheetRow::StopSend).label,
+        "Stop sending files"
+    );
+    r.tell(Msg::Pick(SheetRow::StopSend));
+    assert!(!r.open());
+    assert_eq!(r.take_command(), Some(RingCommand::StopSend));
+}
+
 /// A stream started outside the console has no Split screen row. On a console's side the
 /// row opens the map: the ring closes and the host hears it once.
 #[test]

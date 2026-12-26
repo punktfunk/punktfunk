@@ -33,7 +33,7 @@ Under **Advanced** in the access dialog:
 | **Controller** | Buttons, sticks and motion, the host's virtual controllers, rumble and controller audio. |
 | **Mouse, touch and pen** | Mouse, scroll, touch and pen input. |
 | **Keyboard** | Key presses. |
-| **Clipboard** | The [shared clipboard](/docs/clipboard), when the host's own clipboard setting allows it too. Without it the client's clipboard control is greyed out. |
+| **Clipboard** | The [shared clipboard](/docs/clipboard) and [sending files](/docs/clipboard#send-files-to-the-host), when the host's own clipboard setting allows it too. Without it the client's clipboard control is greyed out. |
 | **Microphone** | Sending the client's microphone to the host. |
 | **Launch games** | Starting a title from the [library](/docs/game-library) when connecting. Without it, such a connect is refused with a message; the library stays visible. |
 | **Host power** | Sleep, restart and shut down the host from the client ([Host power](/docs/host-power)). |

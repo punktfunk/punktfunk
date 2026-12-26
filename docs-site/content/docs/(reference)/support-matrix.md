@@ -392,7 +392,8 @@ Keyboard chords are in [Shortcuts and quick actions](/docs/shortcuts).
 13. PyroWave only, from a Moonlight fork that asks for it. See
     [PyroWave](/docs/pyrowave#from-a-moonlight-client).
 
-No client offers file transfer through the clipboard yet. See [Shared clipboard](/docs/clipboard).
+Windows and Linux send files to the host by drop; no client copies and pastes files yet. See
+[Shared clipboard](/docs/clipboard#send-files-to-the-host).
 
 ### Things both ends have to agree on
 

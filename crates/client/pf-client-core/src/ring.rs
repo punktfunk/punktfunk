@@ -64,6 +64,8 @@ pub enum RingCommand {
     ToggleFullscreen,
     /// Minimize the window and release capture; the stream keeps running.
     Minimize,
+    /// Stop the file send that is running ([`RingFacts::sending`]).
+    StopSend,
 }
 
 impl RingCommand {
@@ -200,4 +202,6 @@ pub struct RingFacts {
     /// `(app_id, title)` of the game this device launched that this stream plays
     /// ([`crate::library::RunningGame::streamed_here`]). `None` offers no End game.
     pub streamed_game: Option<(String, String)>,
+    /// A file send to the host is running: the sheet offers to stop it.
+    pub sending: bool,
 }

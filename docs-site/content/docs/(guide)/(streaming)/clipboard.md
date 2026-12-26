@@ -1,6 +1,6 @@
 ---
 title: Shared clipboard
-description: Copy on your device and paste on the host, and back. The three switches that must be on, what each client moves, and why nothing crosses.
+description: Copy on your device and paste on the host, and back, and drop files onto the stream. The three switches that must be on, what each client moves, and why nothing crosses.
 ---
 
 Copy on your device and paste on the host, or the other way round, once three switches are on.
@@ -50,13 +50,37 @@ A `PUNKTFUNK_CLIPBOARD` line in `host.env` overrides step 1 and locks it in the 
 - **Passwords stay put.** Neither your client nor the host sends a copy that a password manager
   marks as secret. On Linux, that takes a password manager that marks copies the KDE way, such as
   KeePassXC.
-- **No client sends files yet**, so **Text** and **Text and files** behave the same.
+- **Files don't cross by copy and paste yet.** [Drop them onto the stream](#send-files-to-the-host)
+  instead.
 - **Moonlight has no clipboard.** It exists only in Punktfunk sessions.
 
 A Linux host needs a desktop that offers a clipboard to it: `ext-data-control-v1` (KWin, Sway,
 Hyprland, niri, Umbriel and other wlroots compositors) or GNOME's remote-desktop clipboard. A
 [gamescope](/docs/gamescope) session keeps one plain-text clipboard, so only text crosses there.
 A Windows or Mac host always has one.
+
+## Send files to the host
+
+On Windows and Linux, drop files or folders onto the stream window. They land in the Downloads
+folder of the person whose desktop you are streaming, and a line over the stream says where.
+
+1. **On the host:** **Shared clipboard** must be **Text and files**.
+2. **For your device:** its [access level](/docs/access-levels) must include **Clipboard**.
+
+Your client's **Share clipboard** switch plays no part, because you drop each file yourself.
+
+- **Nothing is replaced.** A name that is taken gets a number: a second `report.pdf` lands as
+  `report (1).pdf`. A folder lands as one new folder.
+- **There is no size limit.** The host refuses a send that would leave it less than 1 GiB free.
+- **A send gives way to the stream.** It uses the part of your connection that the stream leaves
+  free, and only some of that on a slow upload, so your input stays quick. A large file over a
+  slow upload takes a while.
+- **To stop a send,** open the [quick-action dial](/docs/shortcuts#the-quick-action-dial), then
+  its centre, and choose **Stop sending files**. Files that have arrived stay.
+- **A stream that ends stops the send.** Files that have arrived stay, and a file that was cut
+  off leaves nothing behind.
+
+When a drop sends nothing, the line over the stream says why.
 
 ## Why the toggle does nothing (or is greyed out)
 

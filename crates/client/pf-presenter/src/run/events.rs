@@ -17,6 +17,17 @@ impl Shell {
         event: Event,
     ) -> Result<ControlFlow<Outcome>> {
         let kb = keyboard_at(sides, &self.layout);
+        // A drop names its files one event each. They go to the keyboard's side: SDL says
+        // which window took a drop, not where in it.
+        match &event {
+            Event::DropBegin { .. } => self.dropped.clear(),
+            Event::DropFile { filename, .. } => self.dropped.push(filename.into()),
+            Event::DropComplete { .. } => {
+                let paths = std::mem::take(&mut self.dropped);
+                self.send_files(&mut sides[kb], paths);
+            }
+            _ => {}
+        }
         if !matches!(event, Event::TextInput { .. }) {
             self.send_typed_key(&mut sides[kb]);
         }

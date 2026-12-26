@@ -34,6 +34,8 @@ pub(super) enum SheetRow {
     Slot(SlotId),
     /// Split screen: opens the map. Only a stream started from the console has it.
     Split,
+    /// Stops the file send that is running. Only there while one runs.
+    StopSend,
     Resolution,
     Refresh,
     ScrollInvert,
@@ -45,6 +47,7 @@ impl SheetRow {
         match self {
             SheetRow::Slot(slot) => slot.id(),
             SheetRow::Split => "split".into(),
+            SheetRow::StopSend => "stop_send".into(),
             SheetRow::Resolution => "resolution".into(),
             SheetRow::Refresh => "refresh".into(),
             SheetRow::ScrollInvert => "scroll_invert".into(),
@@ -167,6 +170,10 @@ impl State {
                     SheetRow::Split => {
                         self.close();
                         self.map = true;
+                    }
+                    SheetRow::StopSend => {
+                        self.close();
+                        self.pending.push_back(RingCommand::StopSend);
                     }
                     _ => self.adjust(&row, 1),
                 }
@@ -389,6 +396,9 @@ impl State {
         if self.split {
             rows.push(SheetRow::Split);
         }
+        if facts.sending {
+            rows.push(SheetRow::StopSend);
+        }
         rows.extend([
             SheetRow::Slot(SlotId::DisconnectLinger),
             SheetRow::Resolution,
@@ -447,6 +457,7 @@ impl State {
         let facts = self.slots.facts();
         let (label, value, enabled) = match row {
             SheetRow::Split => (con::console_map_title().into(), String::new(), true),
+            SheetRow::StopSend => (c::files_stop().into(), String::new(), true),
             SheetRow::Resolution => (c::ring_sheet_resolution().into(), self.res_label(), true),
             SheetRow::Refresh => {
                 let hz = pf_l10n::common::common_hz(facts.mode.2);
@@ -518,7 +529,7 @@ impl State {
                     self.pending.push_back(RingCommand::ToggleScrollInvert);
                 }
             }
-            SheetRow::Slot(_) | SheetRow::Split => {}
+            SheetRow::Slot(_) | SheetRow::Split | SheetRow::StopSend => {}
         }
     }
 }
