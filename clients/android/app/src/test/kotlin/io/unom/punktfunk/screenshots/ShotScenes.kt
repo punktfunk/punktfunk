@@ -9,7 +9,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -88,8 +90,12 @@ import io.unom.punktfunk.Settings
 import io.unom.punktfunk.TouchMode
 import io.unom.punktfunk.SettingsCategory
 import io.unom.punktfunk.SettingsScreen
+import io.unom.punktfunk.CHART_SPAN_S
 import io.unom.punktfunk.HudLine
 import io.unom.punktfunk.StatsOverlay
+import io.unom.punktfunk.StatsPanel
+import io.unom.punktfunk.StatsPanel.Key
+import io.unom.punktfunk.StatsPanel.Kind
 import io.unom.punktfunk.StatsVerbosity
 import io.unom.punktfunk.StreamStartBanner
 import io.unom.punktfunk.PresetEditorFields
@@ -343,15 +349,17 @@ internal fun PairDialog() {
 
 /**
  * The live stats HUD (the real StatsOverlay) at the given [verbosity] tier, over the PNG [frame]
- * names (`PUNKTFUNK_SHOT_HERO` by default), else a synthetic gradient. The mode line is this
- * canvas's own pixel size and refresh rate, as a stream sized to the display would report.
- * [loss] false zeroes the lost, skipped and FEC counters, so a store shot has no counter line.
+ * names (`PUNKTFUNK_SHOT_HERO` by default), else a synthetic gradient. The mode is this canvas's
+ * own pixel size and refresh rate, as a stream sized to the display would report. [loss] false
+ * leaves the minute without its dip and its lost frames, for a store shot.
  */
 @Composable
 internal fun StreamScene(
     verbosity: StatsVerbosity = StatsVerbosity.DETAILED,
     loss: Boolean = true,
     frame: String? = System.getenv("PUNKTFUNK_SHOT_HERO"),
+    advanced: Boolean = false,
+    battery: StatsPanel.Battery? = null,
 ) {
     val config = LocalConfiguration.current
     val density = LocalDensity.current.density
@@ -361,7 +369,6 @@ internal fun StreamScene(
     // 921.4 Mb/s at 5120×1440@240: the bitrate scales with pixel rate.
     val mbps = w.toDouble() * h * hz * (921.4 / (5120.0 * 1440 * 240))
     val fps = hz * 238.0 / 240.0
-    val (lost, skipped, fec) = if (loss) Triple(2.0, 1.0, 5.0) else Triple(0.0, 0.0, 0.0)
     val hero = remember {
         frame?.takeIf { it.isNotEmpty() }
             ?.let {
@@ -379,44 +386,155 @@ internal fun StreamScene(
             ),
     ) {
         hero?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        // The Standard view (the default) as `punktfunk_core::hud` formats this window: a 10-bit
-        // HDR HEVC feed on the ranked low-latency decoder, light loss (2 of 240 lost, 1 skipped)
-        // and a converged audio ring. OsdScaled as in StreamScreen, so the tv- shots carry the
-        // TV overlay scale.
-        OsdScaled { StatsOverlay(shotLines(verbosity, w, h, hz, fps, mbps, loss), Modifier.align(Alignment.TopStart).padding(12.dp)) }
+        // OsdScaled as in StreamScreen, so the tv- shots carry the TV overlay scale.
+        shotPanel(verbosity, "$w×$h · $hz Hz", hz.toFloat(), fps.toFloat(), mbps.toFloat(), loss, advanced, battery)?.let {
+            OsdScaled { StatsOverlay(it, Alignment.TopStart, Modifier.align(Alignment.TopStart).padding(12.dp)) }
+        }
     }
 }
 
-/** [StreamScene]'s overlay lines, the Standard vocabulary at [verbosity]. */
-private fun shotLines(
-    verbosity: StatsVerbosity,
-    w: Int,
-    h: Int,
-    hz: Int,
-    fps: Double,
-    mbps: Double,
-    loss: Boolean,
-): List<HudLine> {
-    fun f(format: String, vararg v: Any) = String.format(java.util.Locale.ROOT, format, *v)
-    val lostPct = if (loss) " · lost 0.8%" else ""
-    val compact = HudLine(0, f("%.0f fps · %.1f Mb/s · decode 0.4 ms", fps, mbps) + lostPct)
-    val normal = listOf(
-        HudLine(0, "$w×$h@$hz · HEVC 10-bit · c2.qti.hevc.decoder · low-latency · HDR"),
-        HudLine(1, f("received %.0f fps · decoded %.0f · presented %.0f · %.1f Mb/s", fps, fps, fps - 1, mbps)),
-        HudLine(1, "host 0.6 ms · decode 0.4 ms · display 0.2 ms (avg)"),
-        HudLine(if (loss) 3 else 1, if (loss) "lost 0.8% · skipped 0.4% · rtt 1.2 ms" else "lost 0.0% · skipped 0.0% · rtt 1.2 ms"),
-    )
-    val detailed = normal + listOf(
-        HudLine(1, "host min/max 0.4/1.1 ms"),
-        HudLine(2, "audio buffer 28 ms · a/v +4 ms"),
-    )
-    return when (verbosity) {
-        StatsVerbosity.OFF -> emptyList()
-        StatsVerbosity.COMPACT -> listOf(compact)
-        StatsVerbosity.NORMAL -> normal
-        StatsVerbosity.DETAILED -> detailed
-    }
+/** A minute around [base] with one event of [dip] in it, the same at every run. */
+private fun minute(base: Float, wobble: Float, seed: Float, dip: Float = 0f): List<Float?> = List(CHART_SPAN_S) { t ->
+    val wave = sin(t / 3.1f + seed) * 0.6f + sin(t / 1.3f + seed * 2) * 0.4f
+    val event = if (t in 38..41) dip * (1 - abs(t - 39.2f) / 3) else 0f
+    (base + wobble * wave + event).coerceAtLeast(0f)
 }
+
+/** [StreamScene]'s panel, as `punktfunk_core::hud::panel` lays such a window out at [verbosity]. */
+private fun shotPanel(
+    verbosity: StatsVerbosity,
+    mode: String,
+    hz: Float,
+    fps: Float,
+    mbps: Float,
+    loss: Boolean,
+    advanced: Boolean,
+    battery: StatsPanel.Battery?,
+): StatsPanel? {
+    fun f(format: String, v: Float) = String.format(java.util.Locale.ROOT, format, v)
+    val rate = f("%.1f", mbps)
+    if (verbosity == StatsVerbosity.OFF) return null
+    if (verbosity == StatsVerbosity.COMPACT) {
+        val fields = listOf(f("%.0f fps", fps), "$rate Mb/s", "decode 0.4 ms")
+        return StatsPanel.Chip(
+            if (loss) fields + "lost 0.8%" else fields,
+            battery?.takeIf { it.low },
+            listOfNotNull(HudLine(3, "⚠ app capped at 60 Hz by the system").takeIf { battery != null }),
+        )
+    }
+    val detailed = verbosity == StatsVerbosity.DETAILED
+    val dip = if (loss) 1f else 0f
+
+    fun section(
+        title: String,
+        note: String,
+        rows: List<StatsPanel.Row>,
+        kind: Kind? = null,
+        top: Float = 0f,
+        vararg series: StatsPanel.Series,
+    ) = StatsPanel.Section(
+        title, note, kind?.takeIf { detailed }?.let { StatsPanel.Chart(it, top, series.toList()) },
+        if (detailed) rows else rows.map { it.copy(key = null, pairs = emptyList()) },
+    )
+
+    val frames = section(
+        "Frames", "fps",
+        listOfNotNull(
+            StatsPanel.Row("received", f("%.0f", fps), key = Key.RECEIVED),
+            StatsPanel.Row("decoded", f("%.0f", fps)).takeIf { !advanced },
+            StatsPanel.Row("presented", f("%.0f", fps - 1), key = Key.PRESENTED),
+        ),
+        Kind.FRAMES, hz,
+        StatsPanel.Series(Key.RECEIVED, minute(fps, hz / 130, 0.3f, dip * -hz / 6)),
+        StatsPanel.Series(Key.PRESENTED, minute(fps - 1, hz / 120, 1.1f, dip * -hz / 4)),
+    )
+    val load = section(
+        "Host load", "%",
+        listOf(StatsPanel.Row("gpu", "97", key = Key.GPU), StatsPanel.Row("cpu", "43", key = Key.CPU)),
+        Kind.LOAD, 100f,
+        StatsPanel.Series(Key.GPU, minute(96.5f, 1.6f, 0.9f)),
+        StatsPanel.Series(Key.CPU, minute(43f, 4f, 1.7f, dip * 9)),
+    )
+    val latency = if (!advanced) {
+        section(
+            "Latency", "ms · avg",
+            listOf(
+                StatsPanel.Row("host", "3.1", key = Key.HOST, pairs = listOf("min" to "2.1", "max" to "6.3")),
+                StatsPanel.Row("decode", "2.1", key = Key.DECODE),
+                StatsPanel.Row("display", "2.3", key = Key.DISPLAY, pairs = listOf("queue" to "1.2", "render" to "1.1")),
+            ),
+            Kind.STACK, 12f,
+            StatsPanel.Series(Key.HOST, minute(3.1f, 0.25f, 1.9f, dip * 1.6f)),
+            StatsPanel.Series(Key.DECODE, minute(2.1f, 0.08f, 3.3f)),
+            StatsPanel.Series(Key.DISPLAY, minute(2.3f, 0.15f, 4.1f, dip * 0.9f)),
+        )
+    } else if (!detailed) {
+        section(
+            "Latency", "ms · capture→on-glass",
+            listOf(StatsPanel.Row("end-to-end", "14.2"), StatsPanel.Row("p95", "19.8")),
+        )
+    } else {
+        section(
+            "Latency", "ms · capture→on-glass",
+            listOf(
+                StatsPanel.Row("end-to-end", "14.2", pairs = listOf("p95" to "19.8")),
+                StatsPanel.Row(
+                    "host", "3.1", key = Key.HOST,
+                    pairs = listOf("queue" to "0.6", "encode" to "1.8", "xfer" to "0.2", "pace" to "0.5"),
+                ),
+                StatsPanel.Row("network", "6.7", key = Key.NETWORK),
+                StatsPanel.Row("decode", "2.1", key = Key.DECODE),
+                StatsPanel.Row("display", "2.3", key = Key.DISPLAY, pairs = listOf("pace" to "0.6", "latch" to "1.7")),
+            ),
+            Kind.STACK, 40f,
+            StatsPanel.Series(Key.HOST, minute(3.1f, 0.25f, 1.9f, dip * 1.6f)),
+            StatsPanel.Series(Key.NETWORK, minute(6.7f, 0.6f, 2.6f, dip * 15)),
+            StatsPanel.Series(Key.DECODE, minute(2.1f, 0.08f, 3.3f)),
+            StatsPanel.Series(Key.DISPLAY, minute(2.3f, 0.15f, 4.1f, dip * 0.9f)),
+        )
+    }
+    val share = if (loss) "0.8" else "0.0"
+    val link = section(
+        "Link", "",
+        listOfNotNull(
+            StatsPanel.Row("bitrate", rate, "Mb/s", Key.BITRATE),
+            StatsPanel.Row("target", f("%.0f", mbps * 1.05f), "Mb/s", Key.TARGET).takeIf { detailed },
+            StatsPanel.Row("lost", share, "%", Key.LOST, role = if (loss) 3 else 0),
+            StatsPanel.Row("skipped", if (loss) "0.4" else "0.0", "%").takeIf { !advanced },
+            StatsPanel.Row("skipped", if (loss) "1" else "0").takeIf { advanced && detailed },
+            StatsPanel.Row("FEC", if (loss) "12" else "0").takeIf { advanced && detailed },
+            StatsPanel.Row("rtt", "0.6", "ms").takeIf { detailed || !advanced },
+        ),
+        Kind.LINK, mbps * 1.26f,
+        StatsPanel.Series(Key.BITRATE, minute(mbps, mbps / 30, 2f, dip * mbps * -0.55f)),
+        StatsPanel.Series(Key.TARGET, List(CHART_SPAN_S) { mbps * 1.05f }),
+        StatsPanel.Series(Key.LOST, List(CHART_SPAN_S) { t -> if (loss && t in 39..40) 2f else 0f }),
+    )
+    val audio = section("Audio", "ms", listOf(StatsPanel.Row("buffer", "28"), StatsPanel.Row("a/v", "+4")))
+    return StatsPanel.Grid(
+        player = null,
+        mode = mode,
+        facts = listOfNotNull(
+            "HEVC 10-bit", "HDR", "c2.qti.hevc.decoder · low-latency".takeIf { detailed || !advanced },
+        ),
+        preset = "TV".takeIf { battery != null },
+        battery = battery,
+        columns = listOf(
+            listOfNotNull(frames, load.takeIf { detailed }),
+            listOf(latency),
+            listOfNotNull(link, audio.takeIf { detailed }),
+        ),
+        notes = listOfNotNull(HudLine(2, "judder 3‰ · coalesced 1").takeIf { advanced && detailed }),
+    )
+}
+
+/** The Normal lines of the same stream, for the companion panel's text page. */
+private val SHOT_LINES = listOf(
+    HudLine(0, "1920×1080@120 · HEVC 10-bit · c2.qti.hevc.decoder · low-latency · HDR"),
+    HudLine(1, "received 119 fps · decoded 119 · presented 118 · 92.1 Mb/s"),
+    HudLine(1, "host 0.6 ms · decode 0.4 ms · display 0.2 ms (avg)"),
+    HudLine(1, "lost 0.0% · skipped 0.0% · rtt 1.2 ms"),
+)
 
 /**
  * The default-UI connect flow (the real [ConnectModal]) in each phase — instant "Connecting…"
@@ -486,7 +604,7 @@ internal fun CompanionScene(
         onDark = {},
         header = io.unom.punktfunk.PanelHeader("Living Room PC · Starfall Vale", "1920×1080 · 120 Hz"),
         history = remember { io.unom.punktfunk.StatsHistory.demo() },
-        stats = shotLines(StatsVerbosity.NORMAL, 1920, 1080, 120, 119.0, 92.1, loss = false),
+        stats = SHOT_LINES,
         statsView = statsView,
         onStatsView = {},
         tier = StatsVerbosity.NORMAL,
