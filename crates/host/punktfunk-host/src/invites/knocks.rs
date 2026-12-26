@@ -45,7 +45,11 @@ pub(super) struct Device {
 /// fingerprint are the device's own claims.
 #[derive(Clone)]
 pub(crate) struct Knocker {
+    /// The id the device gave its join. Its answers and punch packets go by it.
     pub(super) id: [u8; 16],
+    /// The entry's name in the management API, made by the host: a device can't choose which
+    /// entry an approval means.
+    entry: [u8; 16],
     /// SHA-256 of the certificate the device says it will dial with.
     pub(super) fingerprint: [u8; 32],
     pub(crate) name: String,
@@ -124,9 +128,17 @@ fn is_test(ip: Ipv4Addr) -> bool {
 }
 
 impl Knocker {
-    /// The knock's id in the management API.
+    /// The entry's id in the management API. It stays while the device keeps knocking.
     pub(crate) fn id(&self) -> String {
-        hex::encode(self.id)
+        hex::encode(self.entry)
+    }
+
+    /// Whether a knock that claims `fingerprint` comes from this entry's device: in the same
+    /// join, or from an address it knocked from before. Anyone can claim a fingerprint, so a
+    /// knock from elsewhere is an entry of its own and changes nothing here.
+    fn is(&self, fingerprint: &[u8; 32], id: &[u8; 16], addrs: &Addrs) -> bool {
+        let seen = |ip| self.addrs.iter().any(|a| a.ip() == ip);
+        self.fingerprint == *fingerprint && (self.id == *id || addrs.iter().any(|a| seen(a.ip())))
     }
 
     /// The code the device shows its user, for the operator to compare.
@@ -193,18 +205,20 @@ impl State {
     }
 
     /// The live approval of the device that proved `proven`: its invite, its knock there and its
-    /// rejoin token.
+    /// rejoin token. The latest knock counts when the operator approved two.
     fn approved(&self, proven: &[u8; 32]) -> Option<(usize, usize, [u8; 16])> {
         let now = Instant::now();
-        let mut open = self.invites.iter().enumerate().filter(|(_, i)| i.is_open());
-        open.find_map(|(at, i)| {
-            let mut knocks = i.knocks.iter();
-            let k = knocks.position(|k| k.fingerprint == *proven && k.approved())?;
-            match i.knocks[k].standing {
-                Standing::Approved { until, rejoin } if now < until => Some((at, k, rejoin)),
-                _ => None,
+        let open = self.invites.iter().enumerate().filter(|(_, i)| i.is_open());
+        let knocks = open.flat_map(|(at, i)| i.knocks.iter().enumerate().map(move |k| (at, k)));
+        let live = knocks.filter_map(|(at, (k, knocker))| match knocker.standing {
+            Standing::Approved { until, rejoin }
+                if now < until && knocker.fingerprint == *proven =>
+            {
+                Some((knocker.last, (at, k, rejoin)))
             }
-        })
+            _ => None,
+        });
+        live.max_by_key(|(last, _)| *last).map(|(_, found)| found)
     }
 }
 
@@ -239,8 +253,17 @@ impl Invites {
             tracing::debug!("invite knock from an address it does not name");
             return;
         }
-        state.invites[at].tidy(now);
-        let standing = match self.stands(state, at, &knock) {
+        let invite = &mut state.invites[at];
+        invite.tidy(now);
+        // Answers go by the knock's id, so one id names one device.
+        let of_another = |k: &Knocker| k.id == knock_id && k.fingerprint != knock.fingerprint;
+        if invite.knocks.iter().any(of_another) {
+            tracing::debug!("invite knock under another device's id");
+            return;
+        }
+        let mut listed = invite.knocks.iter();
+        let known = listed.position(|k| k.is(&knock.fingerprint, &knock_id, &addrs));
+        let standing = match self.stands(state, at, &knock, known) {
             Ok(standing) => standing,
             Err(denial) => {
                 state.owe(now, (invite_id, knock_id), Answer::Denied(denial));
@@ -251,10 +274,6 @@ impl Invites {
         let name = crate::native_pairing::sanitize_device_name(&knock.name, &fp_hex);
         let platform = crate::native_pairing::clean_name(&knock.platform).unwrap_or_default();
         let invite = &mut state.invites[at];
-        let known = invite
-            .knocks
-            .iter()
-            .position(|k| k.fingerprint == knock.fingerprint);
         let before = known.map(|i| invite.knocks[i].clone());
         let asks_anew =
             standing == Standing::Waiting && before.as_ref().is_none_or(|k| k.standing != standing);
@@ -265,6 +284,7 @@ impl Invites {
         };
         let knocker = Knocker {
             id: knock_id,
+            entry: before.as_ref().map_or_else(rand::random, |k| k.entry),
             fingerprint: knock.fingerprint,
             name,
             platform,
@@ -308,12 +328,14 @@ impl Invites {
         state.owe(now, (invite_id, knock_id), answer);
     }
 
-    /// Where `knock` stands at the invite `at`, or why it is denied.
+    /// Where `knock` stands at the invite `at`, or why it is denied. `known` is the entry of its
+    /// device there.
     fn stands(
         &self,
         state: &State,
         at: usize,
         knock: &pf_invite::seal::Knock,
+        known: Option<usize>,
     ) -> Result<Standing, Denial> {
         let invite = &state.invites[at];
         let keys = Keys::new(&invite.secret);
@@ -321,10 +343,7 @@ impl Invites {
         if invite.denied.contains(&fp_hex) {
             return Err(Denial::Declined);
         }
-        let listed = invite
-            .knocks
-            .iter()
-            .find(|k| k.fingerprint == knock.fingerprint);
+        let listed = known.map(|i| &invite.knocks[i]);
         let device = state.devices.iter().find(|d| d.fingerprint == fp_hex);
         if let Some(device) = device.filter(|_| self.in_force(&fp_hex)) {
             let (token, from) = (&device.rejoin, &knock.seen_at);
@@ -470,6 +489,10 @@ impl Invites {
         }
         invite.knocks[k].standing = Standing::Paired { rejoin };
         let knock_id = invite.knocks[k].id;
+        // The device asks no more, wherever else its fingerprint was claimed from.
+        invite
+            .knocks
+            .retain(|k| k.id == knock_id || k.fingerprint != *proven);
         let device = Device {
             invite: invite.id.clone(),
             fingerprint: hex::encode(proven),
