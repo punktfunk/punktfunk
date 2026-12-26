@@ -12,6 +12,7 @@
     "game-library",
     "when-a-game-ends",
     "stats",
+    "stats-advanced",
     "stats-capture"
   ]
 }
