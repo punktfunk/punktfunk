@@ -49,6 +49,9 @@ public:
 	//
 
 	uint64_t get_meta_required_size() const;
+	// PUNKTFUNK LOCAL PATCH (patches/0025-whole-buffer-sizes.patch), not upstream: the size to give a
+	// buffer that each frame clears or copies whole and that needs `size` bytes.
+	uint64_t whole_buffer_size(uint64_t size) const;
 
 	struct Packet
 	{

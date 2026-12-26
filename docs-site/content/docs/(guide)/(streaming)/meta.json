@@ -11,6 +11,8 @@
     "pyrowave",
     "game-library",
     "when-a-game-ends",
-    "stats"
+    "stats",
+    "stats-advanced",
+    "stats-capture"
   ]
 }
