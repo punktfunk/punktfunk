@@ -110,9 +110,11 @@ class DsCapture(
     @Volatile
     var padAudio: PadAudioHook? = null
 
-    /** The speaker lane is on, so the pad's output route is pointed at its speaker. */
+    /** The speaker lane is on, so [route] points the pad's output at its speaker or its jack. */
     @Volatile
     var padSpeaker = false
+
+    private val route = SpeakerRoute { usb.writeRaw(0, it) }
 
     /** The console's key for this pad (`vendor:product:name` of its InputDevice), if it had one. */
     @Volatile
@@ -332,6 +334,7 @@ class DsCapture(
         val p = pad ?: ensureSlot(m) ?: return // all 16 taken — drop until one frees
         mirrorTyped(p)
         mirrorRich(p, m)
+        if (padSpeaker && padAudioStarted) route.follow(m, state.headphones)
     }
 
     /**
@@ -380,6 +383,7 @@ class DsCapture(
             Log.w(TAG, "pad audio: second USB connection failed")
             return
         }
+        route.reset()
         padAudioStarted = true
         // Real-world self test, opt-in: `adb shell setprop debug.punktfunk.pad_audio_selftest 3`
         // drives the voice coils for N seconds through the actual client path before the renderer
@@ -410,7 +414,6 @@ class DsCapture(
             // stream renders into a muted actuator and looks for all the world like the host is
             // sending nothing.
             restoreAudioHaptics()
-            if (padSpeaker) routeSpeaker()
             hook.start(p.index, fd)
         }
     }
@@ -425,15 +428,6 @@ class DsCapture(
         if (m == DsDevice.Model.DUALSHOCK4) return // no voice coils, no audio-haptics path
         if (!usb.writeBlocking(DsDevice.ds5AudioHapticsReport(m))) {
             Log.w(TAG, "pad audio: handing the coils back to audio haptics failed")
-        }
-    }
-
-    /** Select the speaker output path, once per capture; the pad keeps it until power-off. */
-    private fun routeSpeaker() {
-        val m = model ?: return
-        if (m == DsDevice.Model.DUALSHOCK4) return // no speaker
-        if (!usb.writeBlocking(DsDevice.ds5SpeakerRouteReport(m))) {
-            Log.w(TAG, "pad audio: routing the speaker failed")
         }
     }
 
@@ -585,6 +579,8 @@ class DsCapture(
     override fun audioCtl(pad: Int, flags: Int, raw: ByteArray) {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no speaker
+        val allowed = route.allowed(flags)
+        if (allowed != flags) return audioCtl(pad, allowed, raw)
         if (padAudioStarted) usb.writeRaw(0, DsDevice.ds5AudioCtlReport(m, flags, raw))
     }
 

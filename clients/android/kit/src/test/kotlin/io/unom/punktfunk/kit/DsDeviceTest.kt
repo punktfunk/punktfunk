@@ -393,6 +393,28 @@ class DsDeviceTest {
         assertEquals(64, DsDevice.ds5SpeakerRouteReport(DsDevice.Model.DUALSENSE_EDGE).size)
     }
 
+    /** Only the output path is valid, and it is the jack's: the pad keeps its headphone volume. */
+    @Test
+    fun ds5JackRouteReportSetsNothingButThePath() {
+        val want = ByteArray(48).also {
+            it[0] = 0x02
+            it[1] = 0x80.toByte()
+        }
+        assertArrayEquals(want, DsDevice.ds5JackRouteReport(DsDevice.Model.DUALSENSE))
+    }
+
+    @Test
+    fun ds5HeadphonesAreReadFromThePlugStates() {
+        val s = DsDevice.State()
+        val plugged = ds5Report { it[54] = 0x03 }
+        assertTrue(DsDevice.parseState(DsDevice.Model.DUALSENSE_EDGE, plugged, 64, s))
+        assertTrue(s.headphones)
+        DsDevice.parseState(DsDevice.Model.DUALSENSE, ds5Report { it[54] = 0x02 }, 64, s)
+        assertFalse("a microphone alone is no headphones", s.headphones)
+        DsDevice.parseState(DsDevice.Model.DUALSHOCK4, ds4Report { it[54] = 0x01 }, 64, s)
+        assertFalse(s.headphones)
+    }
+
     @Test
     fun ds5TriggerReportPlacesTheBlockPerSide() {
         val effect = ByteArray(11) { (it + 1).toByte() }
