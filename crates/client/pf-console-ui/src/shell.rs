@@ -2118,10 +2118,12 @@ impl Shell {
     }
 
     /// Leave the pad session, or cancel its dial: the takeover goes on both sides, and the
-    /// service ends the session when it sees the slot empty.
+    /// service ends the session on the command, or when it sees the slot empty.
     pub(crate) fn close_pad_session(&mut self) {
         self.console.put_pad_session(None);
-        self.pad_session = None;
+        if let Some(left) = self.pad_session.take() {
+            self.bus.send(ConsoleCmd::LeavePadSession { req: left.req });
+        }
     }
 
     /// The bitrate Confirm would write, or `None` when there is nothing to write: no answer

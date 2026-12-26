@@ -581,6 +581,9 @@ pub enum Push {
     DialEnd = 25,
     /// `{"fp_hex", "id", "answer": SeatWake}`: a `WakeProfile` that did not start its seat.
     SeatWake = 26,
+    /// `{"req", "phase": PadSessionPhase | null}` under the `PadSession` command's `req`: the
+    /// pad session moved on, or with `null` ended.
+    PadSession = 27,
 }
 
 impl Push {
@@ -613,6 +616,7 @@ impl Push {
         Push::DeviceCode,
         Push::DialEnd,
         Push::SeatWake,
+        Push::PadSession,
     ];
 
     /// The kind a host's code names; `None` past the last.
@@ -662,6 +666,12 @@ impl DialEndJson {
 struct SpeedJson {
     key: String,
     phase: crate::SpeedPhase,
+}
+
+#[derive(serde::Deserialize)]
+struct PadSessionJson {
+    req: RequestKey,
+    phase: Option<crate::PadSessionPhase>,
 }
 
 #[derive(serde::Deserialize)]
@@ -743,6 +753,10 @@ pub fn apply_push(
         Push::SeatWake => {
             parse::<SeatWakeJson>(json).map(|v| console.set_seat_wake(&v.fp_hex, &v.id, v.answer))
         }
+        Push::PadSession => parse::<PadSessionJson>(json).map(|v| match v.phase {
+            Some(phase) => console.advance_pad_session(&v.req, phase),
+            None => console.end_pad_session(&v.req),
+        }),
     };
     applied.map(|()| Routed::Done)
 }
@@ -1239,6 +1253,33 @@ mod tests {
         assert_eq!(Push::from_code(names.len() as u8), None);
         let (h, store) = model();
         assert!(apply_push(&h, &store, Push::Hosts, "not json").is_none());
+    }
+
+    /// A pad session push moves the card its command raised, `null` drops it, and a push under
+    /// another request moves nothing.
+    #[test]
+    fn a_pad_session_push_moves_its_own_card() {
+        use crate::{model::PadSessionStatus, PadSessionPhase};
+        let store = SnapshotStore::new(Settings::default(), Vec::new());
+        let h = crate::ConsoleHandles::new();
+        let sample = vectors()["pushes"]["pad_session"].clone();
+        let req: RequestKey = serde_json::from_value(sample["req"].clone()).unwrap();
+        h.console.put_pad_session(Some(PadSessionStatus {
+            req,
+            name: "Desk".into(),
+            phase: PadSessionPhase::Connecting,
+        }));
+        let push = |json: serde_json::Value| {
+            apply_push(&h, &store, Push::PadSession, &json.to_string()).expect("it parses");
+            let card = h.console.pad_session_unless(&None).flatten();
+            card.map(|p| p.phase)
+        };
+        let other = serde_json::json!({"req": {"host": "ab12", "epoch": 7}, "phase": null});
+        assert_eq!(push(other), Some(PadSessionPhase::Connecting));
+        let leave = Some("Hold Start and Select to leave.".to_string());
+        assert_eq!(push(sample.clone()), Some(PadSessionPhase::Live { leave }));
+        let ended = serde_json::json!({"req": sample["req"], "phase": null});
+        assert_eq!(push(ended), None);
     }
 
     /// A failed dial reads as core's outcome: a known refusal by its reason, a token this build

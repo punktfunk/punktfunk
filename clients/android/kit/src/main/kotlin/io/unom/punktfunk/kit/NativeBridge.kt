@@ -1395,6 +1395,7 @@ object NativeBridge {
         const val DEVICE_CODE = 24
         const val DIAL_END = 25
         const val SEAT_WAKE = 26
+        const val PAD_SESSION = 27
     }
 
     /**

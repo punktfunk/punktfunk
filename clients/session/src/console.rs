@@ -979,6 +979,8 @@ impl ServiceState {
                 let side = self.consoles[at].side;
                 self.pad_session(to, side, req, addr, port, fp_hex, host_name);
             }
+            // The pad session's worker ends it when it sees its takeover gone.
+            ConsoleCmd::LeavePadSession { .. } => {}
             ConsoleCmd::HostAction {
                 addr,
                 mgmt,

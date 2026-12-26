@@ -54,6 +54,9 @@ extension ConsoleModel {
         case .cancelPair:
             // The native request takes no cancel flag: it runs on, and its answer still pins.
             break
+        case .padSession, .leavePadSession:
+            // The console offers no pad session on Apple devices, so neither arrives.
+            break
         case .sendLogs:
             sendLogs(fp: a["fp_hex"] as? String ?? "", addr: a["addr"] as? String ?? "")
         case .saveHost:

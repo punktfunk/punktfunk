@@ -1118,8 +1118,9 @@ object SkiaConsole {
     /**
      * `ConsoleCmd`s this shell drops. It raises no prompt, so no `PromptAnswer` comes back. The
      * native request takes no cancel flag, so a `CancelPair`'s request runs on and still pins.
+     * The console offers no pad session on Android, so neither of its commands arrives.
      */
-    internal val ignoredCommands = setOf("PromptAnswer", "CancelPair")
+    internal val ignoredCommands = setOf("PromptAnswer", "CancelPair", "PadSession", "LeavePadSession")
 
     /**
      * The stream port of the saved host [fp] pins, where its management API answers without TCP.

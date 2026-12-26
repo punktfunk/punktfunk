@@ -275,7 +275,7 @@ pub struct PadSessionStatus {
 }
 
 /// Where a pad session is: it dials, the host asks its operator, then the controllers play.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PadSessionPhase {
     Connecting,
     AwaitingApproval,
@@ -1094,17 +1094,21 @@ pub enum ConsoleCmd {
         host_name: String,
     },
     /// Make this device a controller for the host, with no picture: dial a pad session and
-    /// hold it while [`ConsoleShared::pad_session_wanted`] says so. The dial's progress comes
-    /// back as [`ConsoleShared::advance_pad_session`], a refusal as a notice. Never crosses a
-    /// bridge: only a shell whose platform has [`crate::platform::PlatformFacts::pad_session`]
-    /// offers it.
-    #[serde(skip)]
+    /// hold it until [`Self::LeavePadSession`] names it or another `PadSession` replaces it.
+    /// A service that polls reads the same from [`ConsoleShared::pad_session_wanted`]. The
+    /// dial's progress comes back as [`ConsoleShared::advance_pad_session`], a refusal as a
+    /// notice. Only a shell whose platform has
+    /// [`crate::platform::PlatformFacts::pad_session`] sends it.
     PadSession {
         req: RequestKey,
         addr: String,
         port: u16,
         fp_hex: String,
         host_name: String,
+    },
+    /// The person left the pad session of `req`, or cancelled its dial: close its connection.
+    LeavePadSession {
+        req: RequestKey,
     },
     /// Save a manually entered host, unpaired, and refresh the rows.
     SaveHost {

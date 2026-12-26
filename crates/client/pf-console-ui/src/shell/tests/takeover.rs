@@ -840,3 +840,14 @@ fn a_live_controller_card_names_back_only_for_keys() {
     s.glyphs = crate::glyphs::GlyphStyle::Letters;
     assert_eq!(keys(&s), Some(0));
 }
+
+/// Leaving the controller card tells the service which pad session to close.
+#[test]
+fn leaving_the_controller_card_names_its_pad_session() {
+    let (mut s, bus) = build(&[pad_live]);
+    let req = s.pad_session.as_ref().expect("the card").req.clone();
+    bus.drain();
+    s.close_pad_session();
+    assert_eq!(bus.drain(), vec![ConsoleCmd::LeavePadSession { req }]);
+    assert!(s.pad_session.is_none());
+}
