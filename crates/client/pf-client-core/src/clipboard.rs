@@ -10,6 +10,10 @@
 //! a network fetch on the presenter's thread (SDL). [`EAGER_FETCH_CAP`] skips a
 //! payload too large to pull for a paste that may never happen.
 //!
+//! Copied files are a kind of their own, on Linux. A local copy of files names its paths
+//! to core, which answers the host. The host's copy shows in a folder ([`host_files`]) and
+//! its paths go on the clipboard: a file crosses when a file manager opens it there.
+//!
 //! After our own write, that sequence number is ignored, or each side re-offers
 //! the other's apply. A copy a password manager marks secret is never announced
 //! or served. `run` is a no-op without `HOST_CAP_CLIPBOARD`.
@@ -20,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::clipboard::ClipEventCore;
-use punktfunk_core::quic::{ClipKind, CLIP_FILE_INDEX_NONE, HOST_CAP_CLIPBOARD};
+use punktfunk_core::quic::{ClipKind, CLIP_FILE_INDEX_NONE, CLIP_MIME_FILES, HOST_CAP_CLIPBOARD};
 
 /// UTF-8 text — every peer must handle this mime.
 const MIME_TEXT: &str = "text/plain;charset=utf-8";
@@ -50,8 +54,11 @@ pub fn run(client: Arc<NativeClient>, stop: Arc<AtomicBool>, here: Arc<AtomicBoo
         tracing::info!("host has no clipboard capability — shared clipboard off");
         return;
     }
-    // Opt-in: nothing is announced or served until the host sees enabled.
-    if let Err(e) = client.clip_control(true, 0) {
+    // Opt-in: nothing is announced or served until the host sees enabled. Files cross
+    // where this module can paste them.
+    let files = cfg!(target_os = "linux");
+    let flags = u8::from(files) * punktfunk_core::quic::CLIP_FLAG_FILES;
+    if let Err(e) = client.clip_control(true, flags) {
         tracing::warn!(error = %e, "clipboard: enable failed");
         return;
     }
@@ -102,6 +109,9 @@ struct State {
     pending_fetch: Option<(u32, String)>,
     /// Last local apply, reused when the host fetches our echo (CF_UNICODETEXT round-trips are lossy).
     last_applied: Option<(String, Vec<u8>)>,
+    /// The host's copied files, in the folder. They leave it when this drops.
+    #[cfg(target_os = "linux")]
+    shown: Option<pf_filemount::Shown>,
 }
 
 /// The spec floor between two offers.
@@ -144,7 +154,7 @@ impl State {
 }
 
 /// Announce the local format list; never the bytes.
-fn poll_local(client: &NativeClient, state: &mut State) {
+fn poll_local(client: &Arc<NativeClient>, state: &mut State) {
     if !state.take_local_change(os::sequence_number(), Instant::now()) {
         return;
     }
@@ -159,6 +169,17 @@ fn poll_local(client: &NativeClient, state: &mut State) {
             size_hint: size,
         });
     }
+    // A copy of files names its paths to core, which answers what the host asks of them.
+    #[cfg(target_os = "linux")]
+    let files = os::copied_files();
+    #[cfg(not(target_os = "linux"))]
+    let files: Vec<std::path::PathBuf> = Vec::new();
+    if !files.is_empty() {
+        kinds.push(ClipKind {
+            mime: CLIP_MIME_FILES.to_string(),
+            size_hint: 0,
+        });
+    }
     if kinds.is_empty() {
         return;
     }
@@ -168,12 +189,15 @@ fn poll_local(client: &NativeClient, state: &mut State) {
         kinds = kinds.len(),
         "clipboard: offering local copy"
     );
+    if !files.is_empty() {
+        let _ = client.clip_files(seq_id, files);
+    }
     if let Err(e) = client.clip_offer(seq_id, kinds) {
         tracing::warn!(error = %e, "clipboard: offer failed");
     }
 }
 
-fn handle_event(client: &NativeClient, state: &mut State, ev: ClipEventCore) {
+fn handle_event(client: &Arc<NativeClient>, state: &mut State, ev: ClipEventCore) {
     match ev {
         ClipEventCore::State {
             enabled,
@@ -184,6 +208,16 @@ fn handle_event(client: &NativeClient, state: &mut State, ev: ClipEventCore) {
         }
         ClipEventCore::RemoteOffer { seq, kinds } => {
             state.remote_offer = Some(seq);
+            #[cfg(target_os = "linux")]
+            {
+                state.shown = None;
+                // A file manager's other kinds only spell the paths: they are placed
+                // where the files can't be shown.
+                let files = kinds.iter().any(|k| k.mime == CLIP_MIME_FILES);
+                if files && place_files(client, state, seq) {
+                    return;
+                }
+            }
             let pick = kinds
                 .iter()
                 .find(|k| k.mime == MIME_TEXT)
@@ -272,6 +306,24 @@ fn handle_event(client: &NativeClient, state: &mut State, ev: ClipEventCore) {
             }
         }
     }
+}
+
+/// Shows the files of the host's offer `seq` in the folder and puts their paths on the
+/// clipboard. False when the host does not list them or this desktop has no folder.
+#[cfg(target_os = "linux")]
+fn place_files(client: &Arc<NativeClient>, state: &mut State, seq: u32) -> bool {
+    let Some(shown) = host_files::show(client, seq) else {
+        tracing::debug!("clipboard: the host's copied files could not be shown");
+        return false;
+    };
+    let list = pf_filemount::uri_list(&shown.paths());
+    if let Err(e) = os::set(os::MIME_URI_LIST, list.as_bytes()) {
+        tracing::warn!(error = %e, "clipboard: placing the host's files failed");
+        return false;
+    }
+    state.self_written_seq = Some(os::sequence_number());
+    state.shown = Some(shown);
+    true
 }
 
 /// Best-effort local text set ("Copy link"). Not the session bridge; never fails the caller.
@@ -562,6 +614,8 @@ mod os {
     use std::sync::{mpsc, Mutex, PoisonError};
     use std::time::Duration;
 
+    /// A copy of files on a Linux desktop: one `file://` line for each.
+    pub const MIME_URI_LIST: &str = "text/uri-list";
     /// SDL's text getter reads any of these as UTF-8.
     const TEXT_MIMES: [&str; 5] = [MIME_TEXT, "text/plain", "TEXT", "UTF8_STRING", "STRING"];
     /// Read back verbatim: Wayland and X11 name these as the wire does.
@@ -634,6 +688,25 @@ mod os {
         wire_kinds(&mimes).into_iter().map(|m| (m, 0)).collect()
     }
 
+    /// The files of this machine the clipboard's copy names. None for a copy of anything
+    /// else, for the host's own files as the folder shows them, and for a path this
+    /// process can't see, as inside a sandbox.
+    pub fn copied_files() -> Vec<std::path::PathBuf> {
+        let listed = |m: &String| m == MIME_URI_LIST;
+        if !MIMES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(listed)
+        {
+            return Vec::new();
+        }
+        let list = get(MIME_URI_LIST).unwrap_or_default();
+        let mut paths = pf_filemount::paths_of(&String::from_utf8_lossy(&list));
+        paths.retain(|path| !super::host_files::is_shown(path) && path.symlink_metadata().is_ok());
+        paths
+    }
+
     fn concealed(mimes: &[String]) -> bool {
         mimes.iter().any(|m| m == SECRET_HINT)
     }
@@ -658,7 +731,8 @@ mod os {
             MIME_TEXT => Payload::Text(CString::new(
                 String::from_utf8_lossy(bytes).replace('\0', ""),
             )?),
-            MIME_PNG => Payload::Png(bytes.to_vec()),
+            MIME_PNG => Payload::Data(c"image/png", bytes.to_vec()),
+            MIME_URI_LIST => Payload::Data(c"text/uri-list", bytes.to_vec()),
             other => bail!("unsupported clipboard format {other}"),
         };
         on_main(move || write(payload))?
@@ -666,7 +740,8 @@ mod os {
 
     enum Payload {
         Text(CString),
-        Png(Vec<u8>),
+        /// Bytes under one mime type, handed over when an app pastes.
+        Data(&'static CStr, Vec<u8>),
     }
 
     fn read(mime: &CStr) -> Result<Vec<u8>> {
@@ -702,8 +777,8 @@ mod os {
         let ok = match payload {
             // SAFETY: main thread, video up; SDL copies the string before returning.
             Payload::Text(text) => unsafe { SDL_SetClipboardText(text.as_ptr()) },
-            Payload::Png(bytes) => {
-                let mimes: [*const c_char; 1] = [c"image/png".as_ptr()];
+            Payload::Data(mime, bytes) => {
+                let mimes: [*const c_char; 1] = [mime.as_ptr()];
                 let data = Box::into_raw(Box::new(bytes));
                 // SAFETY: main thread, video up. SDL copies the mime list and owns `data` from
                 // this call on, success or not, and frees it once through `release`.
@@ -807,5 +882,94 @@ mod os {
             assert!(concealed(&secret));
             assert!(!concealed(&list(&["text/plain;charset=utf-8"])));
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod host_files {
+    //! The host's copied files on this desktop: a folder of `pf-filemount` whose files are
+    //! read from the host when a file manager opens them.
+
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+
+    use pf_filemount::{Asked, Bytes, Entry, Mount, Remote, Shown};
+    use punktfunk_core::client::NativeClient;
+    use punktfunk_core::quic::FILE_KIND_FOLDER;
+
+    /// The host answers a list of its copied items within this, or nothing is placed.
+    const LIST_WAIT: Duration = Duration::from_secs(5);
+
+    /// One copy on the host, as the folder reads it.
+    struct HostCopy {
+        client: Arc<NativeClient>,
+        seq: u32,
+    }
+
+    impl Remote for HostCopy {
+        fn list(&self, path: &str) -> Asked<Vec<Entry>> {
+            let told = self.client.clip_files_list(self.seq, path.to_owned());
+            Box::pin(async move {
+                let listed = told.await.map_err(io::Error::other)??;
+                let entry = |e: punktfunk_core::quic::FileEntry| Entry {
+                    name: e.name,
+                    folder: e.kind == FILE_KIND_FOLDER,
+                    size: e.size,
+                    modified: e.modified,
+                };
+                Ok(listed.into_iter().map(entry).collect())
+            })
+        }
+
+        fn read(&self, path: &str, offset: u64) -> Asked<Bytes> {
+            let told = self
+                .client
+                .clip_files_read(self.seq, path.to_owned(), offset);
+            // Dropping the bytes ends the host's read of the file.
+            Box::pin(async move { Ok(Box::new(told.await.map_err(io::Error::other)??.1) as Bytes) })
+        }
+    }
+
+    /// Where the folder is. Not the host's own: a host and a client may run for one user.
+    fn dir() -> Option<PathBuf> {
+        let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        Some(runtime.join("punktfunk/client-files"))
+    }
+
+    /// Whether `path` is one of the host's files this client shows. Such a file is the
+    /// host's to offer, never this device's.
+    pub fn is_shown(path: &Path) -> bool {
+        dir().is_some_and(|dir| path.starts_with(dir))
+    }
+
+    /// The folder, mounted at the first copy of files, with the runtime its reads run on.
+    /// `None` on a desktop that can't mount one.
+    fn mount() -> Option<&'static (Mount, tokio::runtime::Runtime)> {
+        static MOUNT: OnceLock<Option<(Mount, tokio::runtime::Runtime)>> = OnceLock::new();
+        let open = || {
+            let mut runtime = tokio::runtime::Builder::new_multi_thread();
+            let runtime = runtime.worker_threads(1).enable_time().build().ok()?;
+            let failed = |e: &io::Error| {
+                tracing::info!(error = %e, "copied files folder did not mount");
+            };
+            let mount = Mount::open(&dir()?, runtime.handle().clone());
+            Some((mount.inspect_err(failed).ok()?, runtime))
+        };
+        MOUNT.get_or_init(open).as_ref()
+    }
+
+    /// Shows the files of the host's offer `seq`. `None` when the host does not list them
+    /// in time or the folder is missing.
+    pub fn show(client: &Arc<NativeClient>, seq: u32) -> Option<Shown> {
+        let (mount, runtime) = mount()?;
+        let copy = HostCopy {
+            client: client.clone(),
+            seq,
+        };
+        let listing = tokio::time::timeout(LIST_WAIT, copy.list(""));
+        let items = runtime.block_on(listing).ok()?.ok()?;
+        Some(mount.show(items, Arc::new(copy)))
     }
 }

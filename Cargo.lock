@@ -3932,6 +3932,7 @@ dependencies = [
  "opus",
  "pf-client-video",
  "pf-dmabuf",
+ "pf-filemount",
  "pf-installer-fetch",
  "pf-invite",
  "pf-l10n",
