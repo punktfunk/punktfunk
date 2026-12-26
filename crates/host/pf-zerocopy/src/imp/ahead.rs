@@ -1,8 +1,8 @@
 //! Workers started ahead of the capture and the encoder that take them.
 //!
-//! A worker costs its process start and its EGL display, and the encoder's also a Vulkan device
-//! and the convert pipeline: a few hundred milliseconds each, paid one after the other once the
-//! display exists. [`start_ahead`] starts the kinds the last pipeline took, each on a thread, so
+//! A capture's worker costs its process start and its EGL display, the encoder's its process
+//! start, a Vulkan device and the convert pipeline: a few hundred milliseconds each, paid one
+//! after the other once the display exists. [`start_ahead`] starts the kinds the last pipeline took, each on a thread, so
 //! they come up beside the display. The capture and the encoder take one that matches before
 //! they start their own. The worker that answered whether this box converts stays here as well
 //! ([`keep`]): it is the one the first encoder asks for.
@@ -18,7 +18,7 @@ use super::vkslot::VkSlotBlend;
 use super::{cuda, Importer};
 
 /// What a capture or an encoder asks of a worker: the range its converts write, and whether
-/// its convert pipeline is built. A slot device has the range alone.
+/// it is the encoder's, which only converts and has its convert pipeline built. A slot device has the range alone.
 pub(super) type Kind = (bool, bool);
 
 /// A worker started ahead is taken within this, or ends. Ten seconds covers a slow display. Past
@@ -178,9 +178,9 @@ pub(super) fn take(kind: Kind) -> anyhow::Result<Importer> {
     start(kind)
 }
 
-/// A new worker of that kind, beside the pool: it counts as neither taken nor wanted.
-pub(super) fn start((full_range, convert): Kind) -> anyhow::Result<Importer> {
-    let mut worker = Importer::Remote(super::client::RemoteImporter::spawn(full_range)?);
+/// A new worker of that kind. The encoder's only converts, and builds its convert pipeline here.
+fn start((full_range, convert): Kind) -> anyhow::Result<Importer> {
+    let mut worker = Importer::Remote(super::client::RemoteImporter::spawn(full_range, convert)?);
     if convert {
         worker.convert_timeline()?;
     }

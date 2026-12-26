@@ -162,10 +162,11 @@ fn probe_fused_convert() -> Option<bool> {
         return Some(false);
     }
     // Started beside the pool: this worker is no capture's, and must not count as one taken.
+    // It only converts, as the encoder's does.
     let started = if imports_in_process() {
         Importer::new_for_capture(true)
     } else {
-        ahead::start((true, false))
+        client::RemoteImporter::spawn(true, true).map(Importer::Remote)
     };
     let mut importer = match started {
         Ok(i) => i,
@@ -491,7 +492,7 @@ pub fn probe() -> anyhow::Result<()> {
     let _importer = EglImporter::new(true)?;
     let ctx = cuda::context()?;
     tracing::info!(cuda_ctx = ?ctx, "zero-copy probe OK — EGL display + CUDA context initialized");
-    let mut worker = client::RemoteImporter::spawn(true)?;
+    let mut worker = client::RemoteImporter::spawn(true, false)?;
     let modifiers = worker.supported_modifiers(drm::XR24).len();
     tracing::info!(
         modifiers,
