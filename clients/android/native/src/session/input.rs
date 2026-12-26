@@ -14,7 +14,7 @@ use punktfunk_core::client::SurfaceTouch;
 use punktfunk_core::input::scroll::ScrollEvent;
 use punktfunk_core::input::{InputEvent, InputKind, TAP_RELEASE};
 use punktfunk_core::quic::{
-    PenSample, PenTool, RichInput, HID_REPORT_MAX, HOST_CAP2_TOUCH, HOST_CAP_PEN,
+    PadStatus, PenSample, PenTool, RichInput, HID_REPORT_MAX, HOST_CAP2_TOUCH, HOST_CAP_PEN,
     HOST_CAP_TEXT_INPUT, PEN_ANGLE_UNKNOWN, PEN_BATCH_MAX, PEN_DISTANCE_UNKNOWN, PEN_TILT_UNKNOWN,
 };
 
@@ -1122,6 +1122,37 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendPadMoti
     })
 }
 
+/// The pad status for Kotlin's ints: `battery` clamps to a percentage, `flags` is its low byte.
+fn pad_status(pad: jint, battery: jint, flags: jint) -> RichInput {
+    RichInput::PadStatus {
+        pad: wire_pad(pad),
+        status: PadStatus {
+            battery: battery.clamp(0, 100) as u8,
+            flags: flags as u8,
+        },
+    }
+}
+
+/// `NativeBridge.nativeSendPadStatus(handle, pad, battery, flags)` — a client-captured
+/// controller's battery in percent and its plugs (`RichInput::PadStatus`, 0xCC), for the host's
+/// virtual pad to report as its own. `flags` are the [`PadStatus`] bits. The caller sends one
+/// when it changes and again every 15 s.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendPadStatus(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+    pad: jint,
+    battery: jint,
+    flags: jint,
+) {
+    jni_guard((), || {
+        if let Some(h) = SESSIONS.get(handle) {
+            let _ = h.client.send_rich_input(pad_status(pad, battery, flags));
+        }
+    })
+}
+
 /// `NativeBridge.nativeHoldsScreenAwake(handle, keepAwake)` — whether this stream holds the
 /// screen awake right now: always with the "Keep screen awake" setting on, else only while the
 /// player's input is recent.
@@ -1679,6 +1710,27 @@ mod tests {
             panic!("not a motion sample");
         };
         assert_eq!(pad, 2, "a pad past 15 wraps");
+    }
+
+    /// The flag values are those of Kotlin's `PadStatus`, whose test pins the same values.
+    #[test]
+    fn a_pad_status_is_a_percentage_and_the_wire_flags() {
+        // (Kotlin's [pad, battery, flags], the datagram's bytes after its tag and kind)
+        for ([pad, battery, flags], wire) in [
+            ([1, 65, 0x18], [1, 65, 0x18]),
+            ([17, 101, 0x07], [1, 100, 0x07]),
+            ([0, -1, 0x11F], [0, 0, 0x1F]),
+        ] {
+            assert_eq!(pad_status(pad, battery, flags).encode()[2..], wire);
+        }
+        let flags = [
+            PadStatus::HEADPHONES,
+            PadStatus::HEADSET_MIC,
+            PadStatus::MIC_MUTED,
+            PadStatus::CHARGING,
+            PadStatus::WIRED,
+        ];
+        assert_eq!(flags, [0x01, 0x02, 0x04, 0x08, 0x10]);
     }
 
     #[test]

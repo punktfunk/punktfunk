@@ -369,7 +369,8 @@ internal fun rememberStreamedGame(handle: Long, host: KnownHost?, ringOpen: Bool
  * The background keep-alive (Settings › General): its ongoing notification, the leave-the-app
  * watch, and the away countdown. A null [keepAliveSpan] means leaving the app ends the session.
  * [decoded] is [rememberDecodedSize]'s. [endAway] ends it from a path that fires while the app
- * is already away. [onLeft] runs before either end that leaving the app causes.
+ * is already away. [onLeft] runs before either end that leaving the app causes. [onAway] hears
+ * at once that the stream left the screen, ending or not, and that it is back.
  */
 @Composable
 internal fun KeepAliveEffects(
@@ -378,6 +379,7 @@ internal fun KeepAliveEffects(
     keepAliveSpan: Long?,
     decoded: IntArray?,
     endAway: (deliberate: Boolean) -> Unit,
+    onAway: (away: Boolean) -> Unit,
     onLeft: () -> Unit,
     onSessionEnded: (SessionEndClass) -> Unit,
 ) {
@@ -432,13 +434,21 @@ internal fun KeepAliveEffects(
             when (event) {
                 Lifecycle.Event.ON_STOP -> when {
                     (context as? Activity)?.isChangingConfigurations == true -> {}
-                    keepAlive -> away = true
+                    keepAlive -> {
+                        away = true
+                        onAway(true)
+                    }
                     else -> {
+                        // The composition is paused from here, so its disposal comes too late.
+                        onAway(true)
                         onLeft()
                         onSessionEnded(SessionEndClass.LOCAL)
                     }
                 }
-                Lifecycle.Event.ON_START -> away = false
+                Lifecycle.Event.ON_START -> if (away) {
+                    away = false
+                    onAway(false)
+                }
                 else -> {}
             }
         }

@@ -342,10 +342,50 @@ pub(super) const RICH_PEN: u8 = 0x05;
 /// Touchpad plane ([`TouchpadFrame`](super::touchpad::TouchpadFrame)), outside
 /// [`RichInput`] like [`RICH_PEN`]: frames go to the session's virtual touchpad.
 pub(super) const RICH_TOUCHPAD_FRAME: u8 = 0x06;
+pub(super) const RICH_PAD_STATUS: u8 = 0x07;
 
 /// Longest raw HID report on [`RichInput::HidReport`] / [`HidOutput::HidRaw`].
 /// Valve interrupt/feature reports are 64 bytes.
 pub const HID_REPORT_MAX: usize = 64;
+
+/// What a physical pad says about itself, for [`RichInput::PadStatus`]. Wire: `[battery][flags]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadStatus {
+    /// Charge in percent, `0..=100`. Decode clamps.
+    pub battery: u8,
+    /// The flag constants below. A bit with no constant is carried and ignored.
+    pub flags: u8,
+}
+
+/// A pad whose client sends no status: full, on a cable, nothing in the jack.
+impl Default for PadStatus {
+    fn default() -> PadStatus {
+        PadStatus {
+            battery: 100,
+            flags: PadStatus::WIRED,
+        }
+    }
+}
+
+/// cbindgen:ignore
+impl PadStatus {
+    /// Headphones sit in the pad's jack. This flag and the next two have the bit positions of a
+    /// DualSense's plug byte.
+    pub const HEADPHONES: u8 = 1 << 0;
+    /// The headset in the pad's jack has a microphone.
+    pub const HEADSET_MIC: u8 = 1 << 1;
+    /// The pad's microphone is muted.
+    pub const MIC_MUTED: u8 = 1 << 2;
+    /// The battery is charging.
+    pub const CHARGING: u8 = 1 << 3;
+    /// A cable powers the pad.
+    pub const WIRED: u8 = 1 << 4;
+
+    /// Whether any flag of `mask` is set.
+    pub fn has(self, mask: u8) -> bool {
+        self.flags & mask != 0
+    }
+}
 
 /// Client→host controller input beyond the 18-byte [`InputEvent`](crate::input::InputEvent).
 /// Wire: `[0xCC][kind][fields…]`. Unknown kind → `None` (dropped). Kind `0x05` is
@@ -394,6 +434,10 @@ pub enum RichInput {
         len: u8,
         data: [u8; HID_REPORT_MAX],
     },
+    /// The physical pad's battery and plugs, for the virtual pad to report as its own. The client
+    /// sends it when it changes and again every 15 s, because a datagram can be lost. A pad whose
+    /// client sends none reports [`PadStatus::default`].
+    PadStatus { pad: u8, status: PadStatus },
 }
 
 impl RichInput {
@@ -404,13 +448,14 @@ impl RichInput {
             RichInput::Touchpad { pad, .. }
             | RichInput::Motion { pad, .. }
             | RichInput::TouchpadEx { pad, .. }
-            | RichInput::HidReport { pad, .. } => *pad,
+            | RichInput::HidReport { pad, .. }
+            | RichInput::PadStatus { pad, .. } => *pad,
         }
     }
 
     /// What the host gets of this while the client masks its input
-    /// (`NativeClient::set_input_masked`): the finger lifted, and a raw report as it is, because
-    /// its pad's filter has put it at rest.
+    /// (`NativeClient::set_input_masked`): the finger lifted, a raw report as it is, because its
+    /// pad's filter has put it at rest, and a pad's status, which is no input.
     pub fn masked(mut self) -> Option<RichInput> {
         match &mut self {
             RichInput::Touchpad { active, .. } => *active = false,
@@ -421,7 +466,7 @@ impl RichInput {
                 ..
             } => (*touch, *click, *pressure) = (false, false, 0),
             RichInput::Motion { .. } => return None,
-            RichInput::HidReport { .. } => {}
+            RichInput::HidReport { .. } | RichInput::PadStatus { .. } => {}
         }
         Some(self)
     }
@@ -435,7 +480,8 @@ impl RichInput {
             RichInput::Touchpad { pad, .. }
             | RichInput::Motion { pad, .. }
             | RichInput::TouchpadEx { pad, .. }
-            | RichInput::HidReport { pad, .. } => *pad = slot,
+            | RichInput::HidReport { pad, .. }
+            | RichInput::PadStatus { pad, .. } => *pad = slot,
         }
     }
 
@@ -479,6 +525,9 @@ impl RichInput {
                 let len = (len as usize).min(HID_REPORT_MAX);
                 out.extend_from_slice(&[RICH_HID_REPORT, pad, len as u8]);
                 out.extend_from_slice(&data[..len]);
+            }
+            RichInput::PadStatus { pad, status } => {
+                out.extend_from_slice(&[RICH_PAD_STATUS, pad, status.battery, status.flags]);
             }
         }
         out
@@ -526,6 +575,13 @@ impl RichInput {
                     data,
                 })
             }
+            RICH_PAD_STATUS if b.len() >= 5 => Some(RichInput::PadStatus {
+                pad: b[2],
+                status: PadStatus {
+                    battery: b[3].min(100),
+                    flags: b[4],
+                },
+            }),
             _ => None,
         }
     }
@@ -1621,6 +1677,13 @@ mod tests {
                 y: 30000,
                 pressure: 4000,
             },
+            RichInput::PadStatus {
+                pad: 4,
+                status: PadStatus {
+                    battery: 65,
+                    flags: PadStatus::WIRED | PadStatus::CHARGING | PadStatus::HEADPHONES,
+                },
+            },
         ] {
             let d = ev.encode();
             assert_eq!(d[0], RICH_INPUT_MAGIC);
@@ -1656,6 +1719,27 @@ mod tests {
         assert!(RichInput::decode(&[RICH_INPUT_MAGIC, 0x7F]).is_none());
         assert!(RichInput::decode(&[RICH_INPUT_MAGIC, RICH_TOUCHPAD, 0]).is_none());
         assert!(RichInput::decode(&[RICH_INPUT_MAGIC, RICH_TOUCHPAD_EX, 0, 0, 0, 0]).is_none());
+        assert!(RichInput::decode(&[RICH_INPUT_MAGIC, RICH_PAD_STATUS, 0, 50]).is_none());
+    }
+
+    /// The bytes a client writes, a charge past 100 % clamped, a flag this build does not know
+    /// carried, and a status still sent while the client masks its input.
+    #[test]
+    fn a_pad_status_is_five_bytes_and_no_input() {
+        let wire = [RICH_INPUT_MAGIC, 0x07, 2, 60, 0x18];
+        let status = PadStatus {
+            battery: 60,
+            flags: PadStatus::CHARGING | PadStatus::WIRED,
+        };
+        let rich = RichInput::PadStatus { pad: 2, status };
+        assert_eq!(rich.encode(), wire);
+        assert_eq!(rich.masked(), Some(rich));
+        let odd = RichInput::decode(&[RICH_INPUT_MAGIC, 0x07, 2, 255, 0x80, 9]);
+        let status = PadStatus {
+            battery: 100,
+            flags: 0x80,
+        };
+        assert_eq!(odd, Some(RichInput::PadStatus { pad: 2, status }));
     }
 
     #[test]

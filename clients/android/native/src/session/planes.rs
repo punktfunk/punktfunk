@@ -763,14 +763,14 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartPadAud
     speaker: jboolean,
 ) -> jboolean {
     jni_guard(false, || {
-        if fd < 0 || !(0..16).contains(&pad) {
-            return false;
-        }
-        let Some(h) = SESSIONS.get(handle) else {
+        let Some(h) = SESSIONS.get(handle).filter(|_| fd >= 0) else {
             return false;
         };
-        // The previous renderer is joined before the new one starts, so two of them can never
-        // hold the same descriptor at once.
+        let Some(slot) = h.pad_audio_slot(pad) else {
+            return false;
+        };
+        // This pad's previous renderer is joined before the new one starts, so two of them can
+        // never hold the same descriptor at once. Other pads' renderers play on.
         let open = || {
             // SAFETY: Kotlin keeps the connection that owns `fd` open until `nativeStopPadAudio`
             // returns, and that call (or `nativeClose`) drops, and so joins, this renderer first.
@@ -788,14 +788,13 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartPadAud
         // makes both only once its USB stream actually opens (see `pad_audio::render`). Doing them
         // at spawn time would, on a kernel that refuses the interface claim, take the pad off wire
         // rumble and give it nothing in return — no haptics of any kind.
-        h.pad_audio.replace(open)
+        slot.replace(open)
     })
 }
 
 /// `NativeBridge.nativeStartPadAudioBt(handle, pad, link, haptics, speaker): Boolean` — start pad
 /// audio for a Bluetooth DualSense, writing each output report through `link`, a `DsBtPad`.
-/// `false` when there is nothing to render or another pad's renderer runs: the 0xD1 plane has one
-/// consumer.
+/// `false` when there is nothing to render or a renderer already runs, this pad's or another's.
 #[unsafe(no_mangle)]
 #[cfg(target_os = "android")]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartPadAudioBt<'local>(
@@ -808,18 +807,18 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartPadAud
     speaker: jboolean,
 ) -> jboolean {
     env.with_env(|env| -> jni::errors::Result<jboolean> {
-        if !(0..16).contains(&pad) || link.is_null() {
-            return Ok(false);
-        }
-        let Some(h) = SESSIONS.get(handle) else {
+        let Some(h) = SESSIONS.get(handle).filter(|_| !link.is_null()) else {
             return Ok(false);
         };
-        if h.pad_audio.running() {
+        let Some(slot) = h.pad_audio_slot(pad) else {
+            return Ok(false);
+        };
+        if h.pad_audio.iter().any(|slot| slot.running()) {
             return Ok(false);
         }
         let link = env.new_global_ref(&link)?;
         let client = std::sync::Arc::clone(&h.client);
-        Ok(h.pad_audio.replace(|| {
+        Ok(slot.replace(|| {
             crate::pad_audio::start_bluetooth(client, pad as u8, link, haptics, speaker)
         }))
     })
@@ -973,8 +972,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadCuesClos
     jni_guard((), crate::pad_audio::close_cues)
 }
 
-/// `NativeBridge.nativeStopPadAudio(handle, pad)` — stop `pad`'s renderer and join its thread. A
-/// renderer another pad has started since stays.
+/// `NativeBridge.nativeStopPadAudio(handle, pad)` — stop `pad`'s renderer and join its thread.
+/// Other pads' renderers play on.
 ///
 /// Returns only once the render thread is joined, which is the point: Kotlin may close the
 /// `UsbDeviceConnection` as soon as this returns and not before.
@@ -987,15 +986,16 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStopPadAudi
     pad: jni::sys::jint,
 ) {
     jni_guard((), || {
-        if let Some(h) = SESSIONS.get(handle) {
-            h.pad_audio.stop_if(|p| i32::from(p.pad) == pad);
-            if (0..16).contains(&pad) {
-                // Withdraw the capability and hand the pad back to wire rumble, in that order:
-                // the host stops sending 0xD1 before tier C resumes, so the two never overlap.
-                h.client.set_pad_audio_caps(pad as u8, 0);
-                crate::pad_audio::set_tier_a(pad as u8, false);
-                crate::pad_audio::clear_haptics_liveness(pad as u8);
-            }
+        let Some(h) = SESSIONS.get(handle) else {
+            return;
+        };
+        if let Some(slot) = h.pad_audio_slot(pad) {
+            slot.stop();
+            // Withdraw the capability and hand the pad back to wire rumble, in that order: the
+            // host stops sending 0xD1 before tier C resumes, so the two never overlap.
+            h.client.set_pad_audio_caps(pad as u8, 0);
+            crate::pad_audio::set_tier_a(pad as u8, false);
+            crate::pad_audio::clear_haptics_liveness(pad as u8);
         }
     })
 }

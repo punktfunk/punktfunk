@@ -157,7 +157,7 @@ specs! {
     STATS_POSITION: "hud_placement", client::player_hud_placement(),
         client::player_hud_placement_hint(), General, true, Device;
     STATS_SIZE: "stats_scale_pct", client::player_stats_scale_pct(),
-        client::player_stats_scale_pct_hint(), General, true, Device;
+        client::player_stats_scale_pct_hint(), General, true, Stream;
     EXIT_HINT: "exit_hint", client::player_exit_hint(), client::player_exit_hint_hint(),
         General, true, Device;
 

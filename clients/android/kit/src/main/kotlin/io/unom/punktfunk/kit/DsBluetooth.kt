@@ -74,6 +74,7 @@ class DsBtPad private constructor(private val host: BluetoothProfile, private va
 class DsBluetooth(
     private val context: Context,
     private val router: GamepadRouter,
+    private val mic: PadMic,
 ) : GamepadFeedback.PadFeedbackSink {
 
     /** Pad audio, bound by the app layer, which owns the session handle. */
@@ -131,6 +132,7 @@ class DsBluetooth(
          *  shows now stays. */
         internal fun open(platformLights: Boolean) {
             if (!platformLights) send(DsDevice.ds5InitReport(model))
+            mic.light?.let(::micLed)
             val hook = padAudio ?: return
             if (padSpeaker) send(DsDevice.ds5SpeakerRouteReport(model))
             audio = hook.start(this)

@@ -141,6 +141,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
     /// A `StatsVerbosity` raw value ("off"/"compact"/"normal"/"detailed") — the enum lives in
     /// PunktfunkKit, which this module must not depend on.
     public var statsVerbosity: String?
+    public var statsScalePct: Int?
     public var fullscreenWhileStreaming: Bool?
     // Presentation, video-format and modifier fields (design §3).
     public var enable444: Bool?
@@ -197,6 +198,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         case systemButtons = "system_buttons"
         case guideGesture = "guide_gesture"
         case statsVerbosity = "stats_verbosity"
+        case statsScalePct = "stats_scale_pct"
         case fullscreenWhileStreaming = "fullscreen_on_stream"
         case enable444 = "enable_444"
         case tenBitSdr = "ten_bit_sdr"
@@ -245,6 +247,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         systemButtons = str(.systemButtons)
         guideGesture = str(.guideGesture)
         statsVerbosity = str(.statsVerbosity)
+        statsScalePct = int(.statsScalePct)
         fullscreenWhileStreaming = bool(.fullscreenWhileStreaming)
         enable444 = bool(.enable444)
         tenBitSdr = bool(.tenBitSdr)
@@ -293,6 +296,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         try c.encodeIfPresent(systemButtons, forKey: AnyKey(Key.systemButtons.rawValue))
         try c.encodeIfPresent(guideGesture, forKey: AnyKey(Key.guideGesture.rawValue))
         try c.encodeIfPresent(statsVerbosity, forKey: AnyKey(Key.statsVerbosity.rawValue))
+        try c.encodeIfPresent(statsScalePct, forKey: AnyKey(Key.statsScalePct.rawValue))
         try c.encodeIfPresent(
             fullscreenWhileStreaming, forKey: AnyKey(Key.fullscreenWhileStreaming.rawValue))
         try c.encodeIfPresent(enable444, forKey: AnyKey(Key.enable444.rawValue))
@@ -356,6 +360,7 @@ public enum OverlayField {
         case "system_buttons": overlay.systemButtons = nil
         case "guide_gesture": overlay.guideGesture = nil
         case "stats_verbosity": overlay.statsVerbosity = nil
+        case "stats_scale_pct": overlay.statsScalePct = nil
         case "fullscreen_on_stream": overlay.fullscreenWhileStreaming = nil
         case "enable_444": overlay.enable444 = nil
         case "ten_bit_sdr": overlay.tenBitSdr = nil
@@ -403,6 +408,7 @@ public enum OverlayField {
         case "system_buttons": return o.systemButtons != nil
         case "guide_gesture": return o.guideGesture != nil
         case "stats_verbosity": return o.statsVerbosity != nil
+        case "stats_scale_pct": return o.statsScalePct != nil
         case "fullscreen_on_stream": return o.fullscreenWhileStreaming != nil
         case "enable_444": return o.enable444 != nil
         case "ten_bit_sdr": return o.tenBitSdr != nil

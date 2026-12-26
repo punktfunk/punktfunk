@@ -2047,12 +2047,21 @@ impl NativeClient {
         pull(&self.planes.hidout, timeout)
     }
 
-    /// Pad-audio Opus (haptics 5 ms / speaker 10 ms). Shared queue; fan out by `pad`/`kind`.
+    /// Pad-audio Opus (haptics 5 ms / speaker 10 ms) of every pad without a queue of its own
+    /// ([`open_pad_audio`](Self::open_pad_audio)); fan out by `pad`/`kind`.
     /// `None` on timeout and on end ([`is_session_ended`](Self::is_session_ended) distinguishes).
     /// Empty unless [`quic::CLIENT_CAP_PAD_AUDIO`] met [`quic::HOST_CAP_PAD_AUDIO`] and
     /// [`set_pad_audio_caps`](Self::set_pad_audio_caps) declared the pad.
     pub fn next_pad_audio(&self, timeout: Duration) -> Option<PadAudioFrame> {
-        pull(&self.planes.pad_audio, timeout).ok()
+        pull(&self.planes.pad_audio.shared, timeout).ok()
+    }
+
+    /// Wire pad `pad`'s pad-audio frames on a queue of their own, from this call until the
+    /// receiver is dropped, for an embedder that renders several pads at once: no renderer takes
+    /// or waits behind another pad's frames. Opening a pad again disconnects the receiver before
+    /// it. On a timeout [`is_session_ended`](Self::is_session_ended) tells whether more can come.
+    pub fn open_pad_audio(&self, pad: u8) -> Receiver<PadAudioFrame> {
+        self.planes.pad_audio.open(pad)
     }
 
     /// Pad-audio render caps: bit0 haptics, bit1 speaker. Call at attach, before arrival —
@@ -2491,7 +2500,8 @@ impl NativeClient {
         self.shared.pad_mouse.live()
     }
 
-    /// Rich input (0xCC): touchpads, motion, a Steam Controller 2's raw reports. Best-effort.
+    /// Rich input (0xCC): touchpads, motion, a pad's battery and plugs, a Steam Controller 2's
+    /// raw reports. Best-effort.
     /// A raw report passes its pad's [`Sc2Gate`] first. Under controller mouse a pad's touchpads
     /// move the pointer instead, and a full-mouse pad keeps its gyro too, so it cannot aim the
     /// neutral host pad. A touch or a held button stamps [`Self::input_idle`]'s clock.

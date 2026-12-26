@@ -70,6 +70,7 @@ data class SettingsOverlay(
     val systemButtons: String? = null,
     val guideGesture: String? = null,
     val statsVerbosity: StatsVerbosity? = null,
+    val statsScalePct: Int? = null,
     /**
      * Android-only tier-P addition (design §3): the decode pipeline is a device fact everywhere
      * else, but here it is the one knob a marginal link wants turned off per host.

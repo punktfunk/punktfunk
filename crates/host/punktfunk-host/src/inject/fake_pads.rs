@@ -68,12 +68,10 @@ impl PadProto for Buzzing {
 
 /// A pad that keeps every report written to it, in a DualSense's shape.
 #[derive(Clone, Default)]
-#[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
 pub(crate) struct Recording(std::rc::Rc<std::cell::RefCell<Vec<DsState>>>);
 
 impl Recording {
     /// The reports written since the last call.
-    #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
     pub(crate) fn take(&self) -> Vec<DsState> {
         self.0.take()
     }

@@ -1033,7 +1033,9 @@ object Gamepad {
                 map.level(event.getAxisValue(resolvedAxis))
             }
 
-        private fun sendAxis(id: Int, v: Int) {
+        /** One axis value, sent when it moved. Every axis of the pad goes through here, so [reset]
+         *  knows what the host holds. */
+        fun sendAxis(id: Int, v: Int) {
             if (last[id] == v) return
             last[id] = v
             NativeBridge.nativeSendGamepadAxis(handle, id, v, pad)

@@ -499,6 +499,7 @@ public enum ConsoleJSON {
         ("system_buttons", { $0.systemButtons }),
         ("guide_gesture", { $0.guideGesture }),
         ("stats_verbosity", { $0.statsVerbosity }),
+        ("stats_scale_pct", { $0.statsScalePct }),
         ("fullscreen_on_stream", { $0.fullscreenWhileStreaming }),
         ("present_priority", { $0.presentPriority }),
         ("smooth_buffer", { $0.smoothBuffer }),

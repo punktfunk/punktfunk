@@ -797,6 +797,19 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertEqual(round.preset(id: "a1b2c3d4e5f6")?.extra.count, 1)
     }
 
+    /// A preset's statistics size beats the device's, across a save; one without leaves it.
+    func testPresetCarriesTheStatisticsSize() throws {
+        var base = EffectiveSettings()
+        base.statsScalePct = 150
+        var overlay = SettingsOverlay()
+        XCTAssertEqual(base.applying(overlay).statsScalePct, 150)
+        overlay.statsScalePct = 200
+        let round = try JSONDecoder().decode(
+            SettingsOverlay.self, from: JSONEncoder().encode(overlay))
+        XCTAssertEqual(base.applying(round).statsScalePct, 200)
+        XCTAssertTrue(round.extra.isEmpty)
+    }
+
     /// A host saved before the rename keeps its bindings, and encoding writes both spellings so an
     /// older build reads them too. Both present: the new one wins, since only this build writes it.
     func testStoredHostReadsAndMirrorsPreRenameKeys() throws {

@@ -586,6 +586,7 @@ mod tests {
             ("RICH_HID_REPORT", RICH_HID_REPORT),
             ("RICH_PEN", RICH_PEN),
             ("RICH_TOUCHPAD_FRAME", RICH_TOUCHPAD_FRAME),
+            ("RICH_PAD_STATUS", RICH_PAD_STATUS),
         ]
     };
 
