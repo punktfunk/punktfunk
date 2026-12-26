@@ -6,6 +6,7 @@ import { useGetHostSettings } from "@/api/gen/host/host";
 import { useGetLibraryPage } from "@/api/gen/library/library";
 import { useListNativeClients } from "@/api/gen/native/native";
 import { pluginIcon, uiPlugins, usePlugins } from "@/api/plugins";
+import { usePaletteCommands } from "@/components/palette-commands";
 import { Button } from "@/components/ui/button";
 import {
 	CommandDialog,
@@ -36,9 +37,9 @@ function useShortcutLabel(): string {
 }
 
 /**
- * The console's search: every page, a few actions, the plugin pages, then the host's games,
- * paired devices and settings, each a jump to where it lives. Opens on ⌘K / Ctrl+K or `open`.
- * Its lists load only while it is open.
+ * The console's search: every page and plugin page, the actions the host allows right now
+ * (`usePaletteCommands`), then the host's games, paired devices and settings, each a jump to
+ * where it lives. Opens on ⌘K / Ctrl+K or `open`. Its lists load only while it is open.
  */
 export const CommandPalette: FC<{
 	open: boolean;
@@ -73,6 +74,7 @@ export const CommandPalette: FC<{
 		{ q, limit: GAMES },
 		{ query: { enabled: open && q.length >= 2, retry: false } },
 	);
+	const { commands, dialog } = usePaletteCommands(open);
 
 	const go = (to: () => void) => {
 		onOpenChange(false);
@@ -80,141 +82,160 @@ export const CommandPalette: FC<{
 	};
 
 	return (
-		<CommandDialog
-			open={open}
-			onOpenChange={onOpenChange}
-			title={m.palette_title()}
-			description={m.palette_description()}
-			commandProps={{ filter: byKeywords }}
-		>
-			<CommandInput
-				placeholder={m.palette_placeholder()}
-				value={search}
-				onValueChange={setSearch}
-			/>
-			<CommandList>
-				<CommandEmpty>{m.palette_empty()}</CommandEmpty>
-				<CommandGroup heading={m.palette_group_pages()}>
-					{NAV.map((n) => (
+		<>
+			<CommandDialog
+				open={open}
+				onOpenChange={onOpenChange}
+				title={m.palette_title()}
+				description={m.palette_description()}
+				commandProps={{ filter: byKeywords }}
+			>
+				<CommandInput
+					placeholder={m.palette_placeholder()}
+					value={search}
+					onValueChange={setSearch}
+				/>
+				<CommandList>
+					<CommandEmpty>{m.palette_empty()}</CommandEmpty>
+					<CommandGroup heading={m.palette_group_pages()}>
+						{NAV.map((n) => (
+							<CommandItem
+								key={n.to}
+								value={`page ${n.to}`}
+								keywords={[n.label(), n.hint()]}
+								onSelect={() => go(() => navigate({ to: n.to }))}
+							>
+								<n.icon />
+								{n.label()}
+							</CommandItem>
+						))}
+						{uiPlugins(plugins.data).map((p) => {
+							const Icon = pluginIcon(p.ui?.icon);
+							return (
+								<CommandItem
+									key={p.id}
+									value={`plugin ${p.id}`}
+									keywords={[p.title]}
+									onSelect={() =>
+										go(() =>
+											navigate({
+												to: "/plugins/$pluginId/$",
+												params: { pluginId: p.id, _splat: "" },
+											}),
+										)
+									}
+								>
+									<Icon />
+									{p.title}
+								</CommandItem>
+							);
+						})}
+					</CommandGroup>
+					<CommandGroup heading={m.palette_group_actions()}>
 						<CommandItem
-							key={n.to}
-							value={`page ${n.to}`}
-							keywords={[n.label(), n.hint()]}
-							onSelect={() => go(() => navigate({ to: n.to }))}
+							value="action pair"
+							keywords={[m.pairing_native_title()]}
+							onSelect={() =>
+								go(() => navigate({ to: "/devices", search: { pair: true } }))
+							}
 						>
-							<n.icon />
-							{n.label()}
+							<Plus />
+							{m.pairing_native_title()}
 						</CommandItem>
-					))}
-					{uiPlugins(plugins.data).map((p) => {
-						const Icon = pluginIcon(p.ui?.icon);
-						return (
+						<CommandItem
+							value="action add-game"
+							keywords={[m.library_add_button()]}
+							onSelect={() =>
+								go(() =>
+									navigate({
+										to: "/library/$gameId",
+										params: { gameId: "new" },
+									}),
+								)
+							}
+						>
+							<Plus />
+							{m.library_add_button()}
+						</CommandItem>
+						{commands.map((c) => (
 							<CommandItem
-								key={p.id}
-								value={`plugin ${p.id}`}
-								keywords={[p.title]}
-								onSelect={() =>
-									go(() =>
-										navigate({
-											to: "/plugins/$pluginId/$",
-											params: { pluginId: p.id, _splat: "" },
-										}),
-									)
-								}
+								key={c.id}
+								value={`action ${c.id}`}
+								keywords={[c.label, c.detail ?? ""]}
+								onSelect={() => go(c.run)}
 							>
-								<Icon />
-								{p.title}
-							</CommandItem>
-						);
-					})}
-				</CommandGroup>
-				<CommandGroup heading={m.palette_group_actions()}>
-					<CommandItem
-						value="action pair"
-						keywords={[m.pairing_native_title()]}
-						onSelect={() =>
-							go(() => navigate({ to: "/devices", search: { pair: true } }))
-						}
-					>
-						<Plus />
-						{m.pairing_native_title()}
-					</CommandItem>
-					<CommandItem
-						value="action add-game"
-						keywords={[m.library_add_button()]}
-						onSelect={() =>
-							go(() =>
-								navigate({
-									to: "/library/$gameId",
-									params: { gameId: "new" },
-								}),
-							)
-						}
-					>
-						<Plus />
-						{m.library_add_button()}
-					</CommandItem>
-				</CommandGroup>
-				{(games.data?.items.length ?? 0) > 0 && (
-					<CommandGroup heading={m.palette_group_games()}>
-						{games.data?.items.map((g) => (
-							<CommandItem
-								key={g.id}
-								value={`game ${g.id}`}
-								// The host matched it already, on more than the title.
-								keywords={[g.title, q]}
-								onSelect={() =>
-									go(() =>
-										navigate({
-											to: "/library/$gameId",
-											params: { gameId: g.id },
-										}),
-									)
-								}
-							>
-								<Gamepad2 />
-								<span className="truncate">{g.title}</span>
+								<c.icon />
+								<span className="shrink-0">{c.label}</span>
+								{c.detail && (
+									<span className="truncate text-muted-foreground">
+										{c.detail}
+									</span>
+								)}
 							</CommandItem>
 						))}
 					</CommandGroup>
-				)}
-				{(devices.data?.length ?? 0) > 0 && (
-					<CommandGroup heading={m.palette_group_devices()}>
-						{devices.data?.map((d) => (
-							<CommandItem
-								key={d.fingerprint}
-								value={`device ${d.fingerprint}`}
-								keywords={[d.name]}
-								onSelect={() => go(() => navigate({ to: "/devices" }))}
-							>
-								<Smartphone />
-								<span className="truncate">{d.name}</span>
-							</CommandItem>
-						))}
-					</CommandGroup>
-				)}
-				{/* Settings only once something is typed: forty rows would bury the pages. */}
-				{q && (settings.data?.settings.length ?? 0) > 0 && (
-					<CommandGroup heading={m.palette_group_settings()}>
-						{settings.data?.settings.map((row) => (
-							<CommandItem
-								key={row.id}
-								value={`setting ${row.id}`}
-								keywords={[labelOf(row), row.env]}
-								onSelect={() =>
-									go(() =>
-										navigate({ to: "/host", search: { q: labelOf(row) } }),
-									)
-								}
-							>
-								<Settings2 />
-								<span className="truncate">{labelOf(row)}</span>
-							</CommandItem>
-						))}
-					</CommandGroup>
-				)}
-			</CommandList>
-		</CommandDialog>
+					{(games.data?.items.length ?? 0) > 0 && (
+						<CommandGroup heading={m.palette_group_games()}>
+							{games.data?.items.map((g) => (
+								<CommandItem
+									key={g.id}
+									value={`game ${g.id}`}
+									// The host matched it already, on more than the title.
+									keywords={[g.title, q]}
+									onSelect={() =>
+										go(() =>
+											navigate({
+												to: "/library/$gameId",
+												params: { gameId: g.id },
+											}),
+										)
+									}
+								>
+									<Gamepad2 />
+									<span className="truncate">{g.title}</span>
+								</CommandItem>
+							))}
+						</CommandGroup>
+					)}
+					{(devices.data?.length ?? 0) > 0 && (
+						<CommandGroup heading={m.palette_group_devices()}>
+							{devices.data?.map((d) => (
+								<CommandItem
+									key={d.fingerprint}
+									value={`device ${d.fingerprint}`}
+									keywords={[d.name]}
+									onSelect={() => go(() => navigate({ to: "/devices" }))}
+								>
+									<Smartphone />
+									<span className="truncate">{d.name}</span>
+								</CommandItem>
+							))}
+						</CommandGroup>
+					)}
+					{/* Settings only once something is typed: forty rows would bury the pages. */}
+					{q && (settings.data?.settings.length ?? 0) > 0 && (
+						<CommandGroup heading={m.palette_group_settings()}>
+							{settings.data?.settings.map((row) => (
+								<CommandItem
+									key={row.id}
+									value={`setting ${row.id}`}
+									keywords={[labelOf(row), row.env]}
+									onSelect={() =>
+										go(() =>
+											navigate({ to: "/host", search: { q: labelOf(row) } }),
+										)
+									}
+								>
+									<Settings2 />
+									<span className="truncate">{labelOf(row)}</span>
+								</CommandItem>
+							))}
+						</CommandGroup>
+					)}
+				</CommandList>
+			</CommandDialog>
+			{dialog}
+		</>
 	);
 };
 

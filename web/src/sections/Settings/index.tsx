@@ -1,5 +1,4 @@
 import Section from "@unom/ui/section";
-import { toast } from "@unom/ui/toast";
 import { Globe, Languages, LogOut, PanelLeft, UserRound } from "lucide-react";
 import { motion } from "motion/react";
 import type { FC } from "react";
@@ -14,6 +13,7 @@ import { changeLocale, type Locale, locales, useLocale } from "@/lib/i18n";
 import { languageName } from "@/lib/language-name";
 import { pluginPin, togglePin, usePins } from "@/lib/nav";
 import { usePerson } from "@/lib/person";
+import { signOut } from "@/lib/sign-out";
 import { m } from "@/paraglide/messages";
 import { AppearanceCard } from "./Appearance";
 
@@ -23,19 +23,6 @@ import { AppearanceCard } from "./Appearance";
 export const SectionSettings: FC = () => {
 	const current = useLocale();
 	const person = usePerson();
-
-	const onLogout = async () => {
-		try {
-			const res = await fetch("/_auth/logout", { method: "POST" });
-			if (!res.ok) throw new Error(`logout failed: ${res.status}`);
-			window.location.href = "/login";
-		} catch {
-			// The logout POST failed, so the session cookie likely survives. Navigating to /login
-			// anyway would look logged out while a live session still re-admits on the next gated
-			// nav — surface the failure and stay put so the user can retry.
-			toast.error(m.settings_logout_failed());
-		}
-	};
 
 	return (
 		<Section maxWidth={false}>
@@ -81,7 +68,7 @@ export const SectionSettings: FC = () => {
 							</CardTitle>
 						</CardHeader>
 						<CardContent>
-							<Button variant="outline" onClick={onLogout}>
+							<Button variant="outline" onClick={signOut}>
 								<LogOut className="size-4" />
 								{m.action_logout()}
 							</Button>
