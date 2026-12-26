@@ -361,7 +361,7 @@ pub struct Settings {
     #[serde(default)]
     pub hud_placement: String,
     /// Stats overlay size in percent, on top of the display scale; resolve with
-    /// [`punktfunk_core::hud::stats_scale`]. The stats panel only. Device-wide.
+    /// [`punktfunk_core::hud::stats_scale`]. The stats panel only. A preset may override it.
     #[serde(default = "hundred_pct")]
     pub stats_scale_pct: u16,
     /// The whole interface's size in percent of the automatic size, the console and the stream

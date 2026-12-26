@@ -675,7 +675,7 @@ impl RowId {
             RowId::StatsSize => RowFacts {
                 advanced: true,
                 on: OVERLAY,
-                ..setting("chart-column", "stats_scale_pct")
+                ..preset("chart-column", "stats_scale_pct")
             },
             RowId::ExitHint => RowFacts {
                 advanced: true,

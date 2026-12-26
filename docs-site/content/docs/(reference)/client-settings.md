@@ -255,7 +255,7 @@ audio**, the **Speaker** and **Microphone** devices, **Capture pointer for games
 rumble**, **Controller haptics**, **Controller speaker**, **Steam Controller 2 passthrough**,
 **DualSense over USB**, **Rumble on this device**, **Gyro from this device**,
 **Auto-wake on connect**, **Start in**, **Stream in background**, **Show advanced**, the
-[Overlay](#overlay) rows except **Statistics overlay**, and the [Interface](#interface) rows.
+[Overlay](#overlay) rows except **Statistics overlay** and **Statistics size**, and the [Interface](#interface) rows.
 
 **Share clipboard** isn't in Settings: it's per host, on the host's page. See
 [Shared clipboard](/docs/clipboard).

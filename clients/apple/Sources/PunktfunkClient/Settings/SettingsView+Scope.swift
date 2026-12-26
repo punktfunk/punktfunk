@@ -144,6 +144,10 @@ enum SettingsFields {
         .init(name: "stats_verbosity", key: DefaultsKey.statsVerbosity,
               overlay: \.statsVerbosity, effective: \.statsVerbosity)
     }
+    static var statsScalePct: SettingsField<Int> {
+        .init(name: "stats_scale_pct", key: DefaultsKey.statsScalePct,
+              overlay: \.statsScalePct, effective: \.statsScalePct)
+    }
     static var fullscreenWhileStreaming: SettingsField<Bool> {
         .init(name: "fullscreen_on_stream", key: DefaultsKey.fullscreenWhileStreaming,
               overlay: \.fullscreenWhileStreaming, effective: \.fullscreenWhileStreaming)
@@ -215,6 +219,7 @@ extension SettingsView {
         base.systemButtons = systemButtons
         base.guideGesture = guideGesture
         base.statsVerbosity = statsVerbosityRaw
+        base.statsScalePct = statsScalePct
         base.fullscreenWhileStreaming = fullscreenWhileStreaming
         base.presentPriority = presentPriority
         base.smoothBuffer = smoothBuffer
