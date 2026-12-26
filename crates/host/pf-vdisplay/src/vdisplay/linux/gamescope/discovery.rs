@@ -135,7 +135,8 @@ fn root_atoms(display: &str) -> Option<(x11rb::rust_connection::RustConnection, 
     Some((conn, root))
 }
 
-/// One `CARDINAL` list from `display`'s root window. `None` once the display is gone.
+/// One `CARDINAL` list from `display`'s root window, its first 96 values: room for the 32 windows
+/// of [`focusable`]. `None` once the display is gone.
 fn root_cardinals(display: &str, name: &[u8]) -> Option<Vec<u32>> {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
     let (conn, root) = root_atoms(display)?;
@@ -144,7 +145,7 @@ fn root_cardinals(display: &str, name: &[u8]) -> Option<Vec<u32>> {
         return None; // never interned: this gamescope is not in --steam mode
     }
     let prop = conn
-        .get_property(false, root, atom, AtomEnum::CARDINAL, 0, 16)
+        .get_property(false, root, atom, AtomEnum::CARDINAL, 0, 96)
         .ok()?
         .reply()
         .ok()?;
@@ -187,6 +188,98 @@ fn owns_desk(
     steam: impl FnOnce() -> bool,
 ) -> bool {
     kind == crate::ActiveKind::Gaming && baselayer() && steam()
+}
+
+/// The root property that names the window gamescope shows, before any app id. 0 names none.
+const SHOWN_WINDOW: &[u8] = b"GAMESCOPECTRL_BASELAYER_WINDOW";
+
+/// The windows gamescope can show, each as its id, its app id and its process. Only the first
+/// Xwayland of a gamescope lists them, those of its other Xwaylands included.
+fn focusable(display: &str) -> Option<Vec<u32>> {
+    root_cardinals(display, b"GAMESCOPE_FOCUSABLE_WINDOWS")
+}
+
+/// The window of the process `pid` in a [`focusable`] list. gamescope sorts the list, so the
+/// first is the one it would show itself.
+fn window_of(pid: u32, focusable: &[u32]) -> Option<u32> {
+    let mut windows = focusable.chunks_exact(3);
+    windows.find(|w| w[2] == pid).map(|w| w[0])
+}
+
+/// A process's window held on the screen of the box's own Game Mode, over what Steam would show.
+/// Dropping it gives the choice back to Steam.
+pub struct HeldOnScreen {
+    display: String,
+    pid: u32,
+    window: u32,
+}
+
+impl HeldOnScreen {
+    /// Hold the window of the process `pid`. `None` while it has none in Game Mode.
+    pub fn show(pid: u32) -> Option<HeldOnScreen> {
+        if !steam_owns_desk() {
+            return None;
+        }
+        let mut displays = xwayland_cursor_targets(None).into_iter();
+        displays.find_map(|(display, _)| {
+            let window = window_of(pid, &focusable(&display)?)?;
+            set_shown_window(&display, window).then_some(HeldOnScreen {
+                display,
+                pid,
+                window,
+            })
+        })
+    }
+
+    /// The window is there and nothing else took its place. X gives a closed window's id to a
+    /// later game's window, so the process counts too.
+    pub fn holds(&self) -> bool {
+        let listed = focusable(&self.display).and_then(|list| window_of(self.pid, &list));
+        listed == Some(self.window) && self.is_shown()
+    }
+
+    fn is_shown(&self) -> bool {
+        root_cardinals(&self.display, SHOWN_WINDOW).is_some_and(|w| w.first() == Some(&self.window))
+    }
+}
+
+impl Drop for HeldOnScreen {
+    fn drop(&mut self) {
+        if self.is_shown() {
+            set_shown_window(&self.display, 0);
+        }
+    }
+}
+
+/// Let go of a window that a host which crashed left held. A later game's window can have the
+/// same id, and would cover Steam's own pages.
+pub(crate) fn release_left_on_screen() {
+    for (display, _) in xwayland_cursor_targets(None) {
+        let left = root_cardinals(&display, SHOWN_WINDOW).unwrap_or_default();
+        if left.first().is_some_and(|window| *window != 0) {
+            set_shown_window(&display, 0);
+        }
+    }
+}
+
+/// Have `display`'s gamescope show `window`. `false` when it was not told.
+fn set_shown_window(display: &str, window: u32) -> bool {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+    let set = || {
+        let (conn, root) = root_atoms(display)?;
+        let atom = conn
+            .intern_atom(false, SHOWN_WINDOW)
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let value = [window];
+        let sent =
+            conn.change_property32(PropMode::REPLACE, root, atom, AtomEnum::CARDINAL, &value);
+        sent.ok()?.check().ok()
+    };
+    set().is_some()
 }
 
 /// Whether the focused app presents an HDR surface on `display`, from gamescope's
@@ -1546,5 +1639,25 @@ mod tests {
         assert!(parse_version("gamescope version 3.16.22").unwrap() < MIN_GAMESCOPE_OVERLAY);
         assert!(parse_version("gamescope version 3.16.23").unwrap() >= MIN_GAMESCOPE_OVERLAY);
         assert!(parse_version("gamescope version 3.16.25").unwrap() >= MIN_GAMESCOPE_OVERLAY);
+    }
+
+    /// gamescope lists a window, its app and its process for each. The first window of the
+    /// process counts, and a list cut short ends before the cut one.
+    #[test]
+    fn a_process_is_shown_by_its_first_window() {
+        let list = [
+            69206017, 2206320, 438083, 16777254, 250820, 435057, 16777221, 250820, 435057,
+            35651657, 769, 348624,
+        ];
+        for (pid, len, want) in [
+            (438083, 12, Some(69206017)),
+            (435057, 12, Some(16777254)),
+            (348624, 12, Some(35651657)),
+            (348624, 11, None),
+            (769, 12, None),
+            (1, 12, None),
+        ] {
+            assert_eq!(super::window_of(pid, &list[..len]), want, "{pid} of {len}");
+        }
     }
 }

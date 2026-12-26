@@ -1334,6 +1334,8 @@
 	"setting_dualsense_usbip_hint": "Under 'DualSense over USB/IP'. A real sound card is an actual audio device the system sees for the controller's speaker.",
 	"setting_gamescope_hdr": "Setting label, Game Mode tab (Linux); Off/On buttons. Game Mode is the console-style gamescope session; HDR is high dynamic range.",
 	"setting_gamescope_hdr_hint": "Under 'Game Mode HDR'. 'Off' is that setting's Off button; SDR is standard, non-HDR range.",
+	"setting_vr_game_on_screen": "Setting label, Game Mode tab (Linux); Off/On buttons. The host is the PC that runs the game; its screen is the TV or monitor plugged into it.",
+	"setting_vr_game_on_screen_hint": "Under 'VR game on the host's screen'. Game Mode is the console-style gamescope session. The headset's picture stays as it is.",
 	"setting_gamescope_managed": "Setting label, Game Mode tab (Linux, advanced); Off/On buttons. Managed means Punktfunk launches and controls the Game Mode session.",
 	"setting_gamescope_managed_hint": "Under 'Force managed mode'. Game Mode is the console-style gamescope session; the device is the client.",
 	"setting_gamescope_vrr": "Setting label, Game Mode tab (Linux, advanced); Off/On buttons. Variable refresh rate, as in G-Sync or FreeSync.",

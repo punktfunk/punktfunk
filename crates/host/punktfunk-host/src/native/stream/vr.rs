@@ -36,6 +36,8 @@ mod flat;
 #[cfg(target_os = "linux")]
 mod home;
 #[cfg(target_os = "linux")]
+mod on_screen;
+#[cfg(target_os = "linux")]
 mod openxr;
 #[cfg(target_os = "linux")]
 mod output;
@@ -1745,6 +1747,13 @@ mod imp {
         pub(in crate::native) fn look_for_flat_games(&self, told: crate::gamelease::OutcomeTx) {
             let shared = self.flat.shared.clone();
             tokio::spawn(flat::watch(self.host.clone(), shared, told));
+        }
+
+        /// Put the VR game this session streams on the host's own screen while the setting asks
+        /// for it ([`on_screen::watch`]). `told` ends it with the session. Called once a session.
+        pub(in crate::native) fn show_on_host(&self, told: crate::gamelease::OutcomeTx) {
+            let (shared, room) = (self.flat.shared.clone(), self.room.clone());
+            tokio::spawn(on_screen::watch(shared, room, told));
         }
 
         /// Whether the room screen shows now. `wanted`: the client asks for one.
@@ -4698,6 +4707,10 @@ mod none {
         }
 
         pub(in crate::native) fn look_for_flat_games(&self, _told: crate::gamelease::OutcomeTx) {
+            match *self {}
+        }
+
+        pub(in crate::native) fn show_on_host(&self, _told: crate::gamelease::OutcomeTx) {
             match *self {}
         }
 

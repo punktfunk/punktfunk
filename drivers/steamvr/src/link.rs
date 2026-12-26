@@ -10,6 +10,7 @@
 use crate::ffi::log;
 use pf_vr_proto::driver::{DriverLink, Event, Lent, LinkError};
 use pf_vr_proto::msg::{dashboard, FormatModifier, Haptic, Health, Pool, SessionStart};
+use pf_vr_proto::shape::{is_window, FLAT};
 use pf_vr_proto::shm::PoseReader;
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
@@ -265,39 +266,58 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
             Err(e) => return Some(e),
         };
         let pooled = got.iter().any(|e| matches!(e, Event::Pool(_)));
-        let mut lent = match link.lent().filter(|_| pooled).map(copy).transpose() {
+        let lent = match link.lent().filter(|_| pooled).map(copy).transpose() {
             Ok(lent) => lent,
             Err(e) => return Some(LinkError::Io(e)),
         };
         drop(guard);
-        for event in got {
-            match event {
-                Event::SessionStart(s) => {
-                    log(&format!(
-                        "vr session {} started: {}x{} per eye at {} mHz",
-                        s.session, s.eye_width, s.eye_height, s.refresh_mhz
-                    ));
-                    events.gone();
-                    shared.state().session = Some(s);
-                }
-                Event::Pool(_) => {
-                    if let Some((pool, fds)) = lent.take() {
-                        events.pool(pool, fds);
-                    }
-                }
-                Event::SessionEnd => {
-                    log("vr session ended");
-                    events.gone();
-                    shared.state().session = None;
-                }
-                Event::Quit => {
-                    log("vr host asks SteamVR to quit");
-                    shared.quit.store(true, Ordering::Relaxed);
-                }
+        hand_over(shared, events, got, lent);
+    }
+    None
+}
+
+/// Acts on what one poll brought, in its order. `lent` is the newest pool of them, if any came.
+fn hand_over(
+    shared: &Shared,
+    events: &mut impl Events,
+    got: Vec<Event>,
+    lent: Option<(Pool, Vec<OwnedFd>)>,
+) {
+    for event in got {
+        match event {
+            Event::SessionStart(s) => {
+                log(&format!(
+                    "vr session {} started: {}x{} per eye at {} mHz",
+                    s.session, s.eye_width, s.eye_height, s.refresh_mhz
+                ));
+                events.gone();
+                shared.state().session = Some(squeezable(s));
+            }
+            Event::Pool(_) => {}
+            Event::SessionEnd => {
+                log("vr session ended");
+                events.gone();
+                shared.state().session = None;
+            }
+            Event::Quit => {
+                log("vr host asks SteamVR to quit");
+                shared.quit.store(true, Ordering::Relaxed);
             }
         }
     }
-    None
+    // After the events: it is the newest pool, and `shared` holds its session by now.
+    if let Some((pool, fds)) = lent {
+        events.pool(pool, fds);
+    }
+}
+
+/// `s`, flat when the curve can't squeeze a window of its headset. The link takes any finite one.
+fn squeezable(mut s: SessionStart) -> SessionStart {
+    if s.strongest_shape != FLAT && !s.projection.into_iter().all(is_window) {
+        log("a window of this headset can't be squeezed: its pictures stay flat");
+        s.strongest_shape = FLAT;
+    }
+    s
 }
 
 fn copy(lent: &Lent) -> std::io::Result<(Pool, Vec<OwnedFd>)> {
@@ -427,6 +447,68 @@ mod tests {
         shared.stop();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One poll may bring a session's end with the next session and both their pools. The pool that
+    /// is lent then comes in once, after its own session.
+    #[test]
+    fn a_pool_comes_with_its_own_session() {
+        struct Widths(Arc<Shared>, Vec<[u32; 2]>);
+        impl Events for Widths {
+            fn pool(&mut self, pool: Pool, _: Vec<OwnedFd>) {
+                let session = self.0.state().session.unwrap();
+                self.1.push([session.eye_width * 2, pool.width]);
+            }
+            fn gone(&mut self) {}
+        }
+        let of = |eye_width| {
+            let session = SessionStart {
+                eye_width,
+                ..spec().headset
+            };
+            let pool = Pool {
+                modifier: 0,
+                session: 0,
+                generation: 1,
+                count: 0,
+                width: eye_width * 2,
+                height: 32,
+                fourcc: XB24,
+                strides: [0; pf_vr_proto::MAX_POOL],
+                offsets: [0; pf_vr_proto::MAX_POOL],
+            };
+            (session, pool)
+        };
+        let ((first, old), (second, new)) = (of(64), of(32));
+        let shared = Arc::new(Shared::default());
+        let mut events = Widths(shared.clone(), Vec::new());
+        let got = vec![
+            Event::SessionStart(first),
+            Event::Pool(old),
+            Event::SessionEnd,
+            Event::SessionStart(second),
+            Event::Pool(new),
+        ];
+        hand_over(&shared, &mut events, got, Some((new, Vec::new())));
+        assert_eq!(events.1, [[64, 64]]);
+        hand_over(&shared, &mut events, vec![Event::SessionEnd], None);
+        assert_eq!(events.1.len(), 1, "no pool came");
+    }
+
+    /// One bad window, of either eye, keeps the whole session flat.
+    #[test]
+    fn a_session_with_a_bad_window_stays_flat() {
+        let mut s = spec().headset;
+        s.strongest_shape = [0.8, 1.0];
+        assert_eq!(squeezable(s), s);
+        for eye in 0..2 {
+            for bad in [[0.0; 4], [1.0, -1.0, -1.0, 1.0], [-1.0, 1.0, -1e38, 1e38]] {
+                let mut s = s;
+                s.projection[eye] = bad;
+                let got = squeezable(s);
+                assert_eq!((got.strongest_shape, got.projection), (FLAT, s.projection));
+            }
+        }
     }
 
     /// The dashboard's state is unknown until SteamVR's first event, whichever it is, then follows

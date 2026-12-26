@@ -44,7 +44,7 @@ const USAGE: &str = "usage: vr-smoke <host> <port> <CERT> <KEY> [seconds] [--dro
      [--controllers[=rest|inputs|poses|all]] [--wait-file PATH] [--wait-s N] \
      [--gaze[=walk|fixed|left|none]] \
      [--hdr] [--codec=hevc|pyrowave] [--dump DIR] [--dump-n N] [--lead-ms N] \
-     [--strongest-shape X,Y]";
+     [--strongest-shape X,Y] [--window L,R,T,B]";
 
 /// What `--hdr` says the panel reaches over SDR white while it shows HDR.
 const HDR_PEAK: f32 = 2.4;
@@ -161,6 +161,14 @@ fn shape_of(arg: &str) -> Option<Shape> {
     is_shape(&shape).then_some(shape)
 }
 
+/// `--window L,R,T,B` as the left eye's tangents: left, right, top, bottom. A host gives no VR to
+/// a client whose window is not finite.
+fn window_of(arg: &str) -> Option<[f32; 4]> {
+    let all: Result<Vec<f32>, _> = arg.split(',').map(str::parse).collect();
+    let window: [f32; 4] = all.ok()?.try_into().ok()?;
+    window.iter().all(|t| t.is_finite()).then_some(window)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let kind = args.iter().find_map(|a| match a.as_str() {
@@ -223,6 +231,19 @@ fn main() {
                 std::process::exit(2);
             }),
     };
+    let window = match args.iter().position(|a| a == "--window") {
+        None => [-1.2, 1.0, -1.1, 1.1],
+        Some(at) => args
+            .get(at + 1)
+            .and_then(|s| window_of(s))
+            .unwrap_or_else(|| {
+                eprintln!(
+                    "vr-smoke: --window wants the left eye's four tangents, as -1.2,1,-1.1,1.1"
+                );
+                std::process::exit(2);
+            }),
+    };
+    let [left, right, top, bottom] = window;
     let lead_ns = (lead_ms * 1e6).round() as u64;
     let default_s = if kind.is_some() { 300 } else { 20 };
     let secs: u64 = args
@@ -252,7 +273,7 @@ fn main() {
         refresh_mhz: 0,
     };
     let headset = VrHeadset {
-        projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
+        projection: [window, [-right, -left, top, bottom]],
         eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
         refresh_mhz: vec![90_000, 120_000],
         peak_over_sdr_white: if hdr { HDR_PEAK } else { 1.0 },
@@ -1003,6 +1024,23 @@ mod tests {
         assert_eq!(shape_of("1,0.8"), Some([1.0, 0.8]));
         for bad in ["", "1", "1,", "1,0.8,0", "1.01,0", "0,-0.1", "NaN,0", "x,y"] {
             assert_eq!(shape_of(bad), None, "{bad}");
+        }
+    }
+
+    /// Four finite numbers are a window, and nothing else is one.
+    #[test]
+    fn a_window_is_four_finite_tangents() {
+        let psvr2 = Some([-1.8418, 0.9490, -1.3270, 1.3270]);
+        assert_eq!(window_of("-1.8418,0.9490,-1.3270,1.3270"), psvr2);
+        for bad in [
+            "",
+            "-1,1,-1",
+            "-1,1,-1,1,0",
+            "NaN,1,-1,1",
+            "-1,inf,-1,1",
+            "x,1,-1,1",
+        ] {
+            assert_eq!(window_of(bad), None, "{bad}");
         }
     }
 

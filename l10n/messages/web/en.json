@@ -1674,6 +1674,8 @@
 	"setting_dualsense_usbip_hint": "Gives each DualSense its own sound card. Some games need it for the controller's speaker.",
 	"setting_gamescope_hdr": "Game Mode HDR",
 	"setting_gamescope_hdr_hint": "When off, Game Mode always streams in SDR.",
+	"setting_vr_game_on_screen": "VR game on the host's screen",
+	"setting_vr_game_on_screen_hint": "While you stream a VR game, Game Mode also shows it on the TV or monitor connected to the host.",
 	"setting_gamescope_managed": "Force managed mode",
 	"setting_gamescope_managed_hint": "Always takes over the host's Game Mode and restarts it at the device's resolution.",
 	"setting_gamescope_vrr": "Adaptive sync",

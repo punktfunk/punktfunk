@@ -689,6 +689,10 @@ pub fn steam_in_spawned_gamescope() -> bool {
 #[cfg(target_os = "linux")]
 pub use gamescope::HdrContent as GamescopeHdrContent;
 
+/// A process's window held on the screen of the box's own Game Mode.
+#[cfg(target_os = "linux")]
+pub use gamescope::HeldOnScreen as GamescopeHeldOnScreen;
+
 /// This seat's gamescope is presenting Steam `appid`: its focused-app atom names it. Steam's own
 /// launch screen is its client's appid, so this turns true only once the game is up.
 #[cfg(target_os = "linux")]
@@ -837,9 +841,13 @@ pub fn start_restore_worker() -> std::sync::Arc<()> {
 
 /// Recover a stranded TV takeover from a crashed previous host. Call once at
 /// `serve` startup, after [`reclaim_topology_journal`] adopts its steps and beside
-/// [`start_restore_worker`]. No-op when nothing was journaled.
+/// [`start_restore_worker`]. No-op when nothing was journaled. Also lets go of a VR game's
+/// window left on the screen, on a host whose setting shows one.
 #[cfg(target_os = "linux")]
 pub fn restore_takeover_on_startup() {
+    if pf_host_config::row_bool("PUNKTFUNK_VR_GAME_ON_SCREEN") {
+        gamescope::release_left_on_screen();
+    }
     gamescope::restore_takeover_on_startup();
 }
 
