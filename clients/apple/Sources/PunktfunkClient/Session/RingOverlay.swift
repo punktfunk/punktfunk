@@ -256,6 +256,8 @@ struct RingActions {
     /// A file send runs, and the way to stop it. The sheet offers it only meanwhile.
     var sending: () -> Bool = { false }
     var stopSending: () -> Void = {}
+    /// Opens the system's file picker for a send. A row only where no file can be dropped.
+    var pickFiles: () -> Void = {}
     /// A shortcut held past its hold: a key combination's keys, or a system button on the
     /// pad that fired it, down on the host until the shortcut lifts.
     var holdKeys: ([String], Bool) -> Void = { _, _ in }
@@ -960,6 +962,12 @@ extension RingOverlay {
             state.close()
             a.disconnectLinger()
         })
+        #if os(iOS) || os(visionOS)
+        rows.append(SheetRowSpec(label: String(localized: L10n.filesSend)) { [state] in
+            state.close()
+            a.pickFiles()
+        })
+        #endif
         if a.sending() {
             rows.append(SheetRowSpec(label: String(localized: L10n.filesStop)) { [state] in
                 state.close()

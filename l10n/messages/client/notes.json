@@ -994,6 +994,7 @@
 	"files_sending": "Line over the stream while files go to the host. host: the host's name. percent: 0 to 100.",
 	"files_landed_one": "Line over the stream once one sent file or folder is on the host. name: its name there. folder: the host folder's name, such as 'Downloads'. host: the host's name.",
 	"files_landed_many": "Line over the stream once several sent files or folders are on the host. count: how many. folder: the host folder's name. host: the host's name.",
+	"files_send": "Row in the dial's sheet on phones and tablets. Opens the system's file picker; the files chosen go to the host.",
 	"files_not_permitted": "Why a send didn't start: the host's operator gave this device no Clipboard right. host: the host's name.",
 	"files_host_off": "Why a send didn't start: the host's setting takes no files. host: the host's name.",
 	"files_host_old": "Why a send didn't start: the host's version predates sending files. host: the host's name.",

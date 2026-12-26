@@ -1410,6 +1410,7 @@
 			"n=other": "{count} itens estão em {folder} em {host}"
 		}
 	}],
+	"files_send": "Enviar arquivos",
 	"files_stop": "Parar o envio de arquivos",
 	"files_stopped": "Envio de arquivos interrompido",
 	"files_none": "Nenhum arquivo para enviar",

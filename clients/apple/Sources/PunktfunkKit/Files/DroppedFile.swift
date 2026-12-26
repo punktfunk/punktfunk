@@ -1,10 +1,10 @@
-// What a person dropped on the stream, as files the core can read by path.
+// What a person dropped on the stream or picked to send, as files the core can read by path.
 
 #if !os(tvOS)
 import Foundation
 import UniformTypeIdentifiers
 
-/// A file or folder dropped on the stream, readable until `release`.
+/// A file or folder dropped on the stream or picked to send, readable until `release`.
 public struct DroppedFile: Sendable {
     public let url: URL
     /// The folder this app made for its own copy of the file. `release` removes it.
@@ -16,6 +16,11 @@ public struct DroppedFile: Sendable {
     public func release() {
         if scoped { url.stopAccessingSecurityScopedResource() }
         if let scratch { try? FileManager.default.removeItem(at: scratch) }
+    }
+
+    /// The files and folders a person chose in the system's file picker.
+    public static func picked(_ urls: [URL]) -> [DroppedFile] {
+        urls.map { DroppedFile(url: $0, scratch: nil, scoped: $0.startAccessingSecurityScopedResource()) }
     }
 
     /// The files and folders `providers` hold. A provider that holds neither gives none.

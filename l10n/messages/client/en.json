@@ -1511,6 +1511,7 @@
 			}
 		}
 	],
+	"files_send": "Send files",
 	"files_stop": "Stop sending files",
 	"files_stopped": "Stopped sending files",
 	"files_none": "No files to send",

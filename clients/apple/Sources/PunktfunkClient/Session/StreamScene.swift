@@ -184,6 +184,17 @@ struct StreamScene: View {
             return true
         }
         #endif
+        #if os(iOS) || os(visionOS)
+        // A phone has no drag to drop: the dial's Send files opens the picker over the stream.
+        .fileImporter(
+            isPresented: Binding(
+                get: { [weak model] in model?.pickingFiles == true },
+                set: { [weak model] in model?.pickingFiles = $0 }),
+            allowedContentTypes: [.item, .folder], allowsMultipleSelection: true
+        ) { [weak model] result in
+            if case .success(let urls) = result { model?.sendFiles(DroppedFile.picked(urls)) }
+        }
+        #endif
         .overlay(alignment: placement.alignment) {
             // No `.id`: a tier change keeps the StreamHUDView identity, so its plate
             // morphs to the new tier. The `.transition` fires only on off↔on, a scale-up
@@ -475,6 +486,7 @@ extension SessionModel {
             toggleClipboard: { [weak self] in self?.toggleClipboardSync() },
             sending: { [weak self] in self?.sending == true },
             stopSending: { [weak self] in self?.stopSending() },
+            pickFiles: { [weak self] in self?.pickFiles() },
             holdKeys: { keys, down in
                 let vks = keys.compactMap(keyVk)
                 guard vks.count == keys.count else { return }

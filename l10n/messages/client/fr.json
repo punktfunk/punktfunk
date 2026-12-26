@@ -1410,6 +1410,7 @@
 			"n=other": "{count} éléments se trouvent dans {folder} sur {host}"
 		}
 	}],
+	"files_send": "Envoyer des fichiers",
 	"files_stop": "Arrêter l’envoi des fichiers",
 	"files_stopped": "Envoi des fichiers arrêté",
 	"files_none": "Aucun fichier à envoyer",

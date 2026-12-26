@@ -65,6 +65,10 @@ On Windows, Linux, a Mac and an iPad, drop files or folders onto the stream. The
 Downloads folder of the person whose desktop you are streaming, and a line over the stream says
 where. On an iPad a picture or video dragged out of another app is sent too.
 
+On an iPhone, an iPad or a Vision Pro you can also pick them: open the
+[quick-action dial](/docs/shortcuts#the-quick-action-dial), then its centre, and choose
+**Send files**.
+
 1. **On the host:** **Shared clipboard** must be **Text and files**.
 2. **For your device:** its [access level](/docs/access-levels) must include **Clipboard**.
 

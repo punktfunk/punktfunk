@@ -1410,6 +1410,7 @@
 			"n=other": "{count} elementi si trovano in {folder} su {host}"
 		}
 	}],
+	"files_send": "Invia file",
 	"files_stop": "Interrompi l’invio dei file",
 	"files_stopped": "Invio dei file interrotto",
 	"files_none": "Nessun file da inviare",

@@ -92,6 +92,7 @@ struct SessionUI {
     var micMuted = false
     var virtualPadShown = false
     var clipboardEnabled = false
+    var pickingFiles = false
     var isBackgrounded = false
     var backgroundDeadline: Date?
 }
@@ -1551,6 +1552,21 @@ final class SessionModel: ObservableObject {
     #endif
 
     // MARK: Sending files
+
+    /// The system's file picker is up, opened by the dial's **Send files**.
+    var pickingFiles: Bool { get { ui.pickingFiles } set { ui.pickingFiles = newValue } }
+
+    /// Open the file picker for a send, or say why this session can't send.
+    func pickFiles() {
+        #if !os(tvOS)
+        guard let conn = connection, phase == .streaming, let host = activeHost?.displayName else { return }
+        if let why = conn.fileRefusal {
+            flash(\.fileSend, FileSendWords.refused(why, host: host))
+        } else {
+            pickingFiles = true
+        }
+        #endif
+    }
 
     /// A file send runs: the dial's sheet and the Stream menu offer to stop it.
     var sending: Bool { notices.sending != nil }
