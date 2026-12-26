@@ -91,12 +91,15 @@ own speakers keep playing.
 - **In the controller interface** on Linux, Windows and the Steam Deck: press the screen that says
   this device is a controller, with a finger or the mouse. **Enter** on a keyboard does the same.
   Press again to turn it off.
+- **In the Linux app**: the **Sound** switch under the bar that has **Disconnect**.
+- **In the Windows and Android apps, and on iPhone, iPad and Mac**: the **Sound** switch above
+  **Disconnect**.
 - **From a command line**: add `--sound`. In the [unit](#a-box-with-no-screen), add it to the
   `ExecStart` line.
 
-The host needs this feature too. With an older host the screen offers no sound, and `--sound`
-says **This host can't send its sound to a controller. Update the host, then connect again.**
-The controllers work either way.
+The host needs this feature too. With an older host the screen offers no sound, the apps show
+no switch, and `--sound` says **This host can't send its sound to a controller. Update the host,
+then connect again.** The controllers work either way.
 
 ## A box with no screen
 
