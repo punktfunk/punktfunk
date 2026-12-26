@@ -62,7 +62,7 @@ final class VrSpacePresenter: VrSpaceStage, VrSpacePresenting, @unchecked Sendab
             if !self.stopped.withLock({ $0 }) { onEnd() }
             (self.onHeadset, self.onRefresh) = (nil, nil)
         }
-        thread.name = "Punktfunk VR"
+        thread.name = "punktfunk-vr-present"
         thread.qualityOfService = .userInteractive
         thread.start()
     }
