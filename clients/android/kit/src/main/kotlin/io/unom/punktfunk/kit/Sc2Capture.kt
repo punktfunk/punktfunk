@@ -259,10 +259,10 @@ class Sc2Capture(
     fun stop() {
         val wasActive = activeLink != LINK_NONE
         // The firmware holds the last rumble level it got: put the motors down before letting go.
-        // USB goes EP0-direct, since the interrupt queue stops draining with the reader.
+        // USB writes blocking, since the interrupt queue stops draining with the reader.
         for (iface in pads.keys.takeIf { !classic }.orEmpty()) {
             when (activeLink) {
-                LINK_USB -> usb.writeControl(RUMBLE_STOP, iface)
+                LINK_USB -> usb.writeBlocking(RUMBLE_STOP, iface)
                 LINK_BLE -> ble.writeRaw(HID_RAW_OUTPUT, RUMBLE_STOP)
             }
         }

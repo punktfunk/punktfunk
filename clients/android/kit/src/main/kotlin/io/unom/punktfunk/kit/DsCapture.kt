@@ -259,10 +259,10 @@ class DsCapture(
         if (m != null) {
             // The interfaces are about to release with the kernel driver still detached — a
             // mid-rumble teardown would leave the motors running with nobody to stop them.
-            // EP0-direct (the reader thread is stopping; the queue would never drain).
+            // Blocking (the reader thread is stopping; the queue would never drain).
             // Nothing can retry after this point, so a failure is worth saying out loud: it is
             // the difference between a quiet pad and one that buzzes until it is unplugged.
-            if (!usb.writeControl(stopReport(m))) Log.w(TAG, "teardown rumble stop was not written")
+            if (!usb.writeBlocking(stopReport(m))) Log.w(TAG, "teardown rumble stop was not written")
             // Motors silenced above; this hands back the lightbar, player LEDs and adaptive
             // triggers the game was holding, which outlive the link just as stubbornly.
             resetRichFeedback(m)
@@ -366,13 +366,13 @@ class DsCapture(
 
     /**
      * Clear the rumble/haptics-select bits so the pad's voice coils answer the audio-haptics
-     * path again. EP0-direct, like the other out-of-band writes here: this has to land even when
+     * path again. Blocking, like the other out-of-band writes here: this has to land even when
      * the interrupt-OUT queue is busy or draining, and it is idempotent.
      */
     private fun restoreAudioHaptics() {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no voice coils, no audio-haptics path
-        if (!usb.writeControl(DsDevice.ds5AudioHapticsReport(m))) {
+        if (!usb.writeBlocking(DsDevice.ds5AudioHapticsReport(m))) {
             Log.w(TAG, "pad audio: handing the coils back to audio haptics failed")
         }
     }
@@ -381,7 +381,7 @@ class DsCapture(
     private fun routeSpeaker() {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no speaker
-        if (!usb.writeControl(DsDevice.ds5SpeakerRouteReport(m))) {
+        if (!usb.writeBlocking(DsDevice.ds5SpeakerRouteReport(m))) {
             Log.w(TAG, "pad audio: routing the speaker failed")
         }
     }
@@ -545,7 +545,7 @@ class DsCapture(
      * weapon's trigger resistance would leave the physical trigger stiff afterwards, with nothing
      * to release it but another game that happens to set one.
      *
-     * EP0-direct like the rumble stop above: the reader thread is stopping, so the interrupt-OUT
+     * Blocking like the rumble stop above: the reader thread is stopping, so the interrupt-OUT
      * queue would never drain. Writes are best-effort — the pad may already be gone.
      */
     private fun resetRichFeedback(m: DsDevice.Model) {
@@ -553,10 +553,10 @@ class DsCapture(
             // No adaptive triggers or player LEDs on a DS4, and its write is full-state, so
             // blacking the lightbar is a single composed report.
             ds4Rgb = 0
-            usb.writeControl(DsDevice.ds4Report(0, 0, 0, 0, 0))
+            usb.writeBlocking(DsDevice.ds4Report(0, 0, 0, 0, 0))
             return
         }
-        for (report in DsDevice.ds5ResetReports(m)) usb.writeControl(report)
+        for (report in DsDevice.ds5ResetReports(m)) usb.writeBlocking(report)
     }
 
     /** The report that stops the motors. The DS4's is a full-state write, so it zeroes the
