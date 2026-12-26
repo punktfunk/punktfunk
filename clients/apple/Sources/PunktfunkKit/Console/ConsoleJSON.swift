@@ -560,7 +560,8 @@ public enum ConsoleJSON {
     }
 
     /// One `LibraryGame` — the desktop service's `to_model` mapping. Without `stats` the Recent
-    /// and Most played sorts fall back to host order. `overrides` only when the host set some.
+    /// and Most played sorts fall back to host order. `overrides` only when the host set some, and
+    /// `age_ratings` only when the title has one.
     private static func libraryGame(_ g: GameEntry) -> [String: Any] {
         var row: [String: Any] = [
             "id": g.id, "title": g.title, "store": g.store,
@@ -584,6 +585,9 @@ public enum ConsoleJSON {
         ]
         if let o = g.overrides, let data = try? JSONEncoder().encode(o) {
             row["overrides"] = try? JSONSerialization.jsonObject(with: data)
+        }
+        if let ratings = g.ageRatings?.known, !ratings.isEmpty {
+            row["age_ratings"] = ratings.map(\.name)
         }
         return row
     }

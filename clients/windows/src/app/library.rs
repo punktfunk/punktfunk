@@ -19,8 +19,8 @@ use super::{AppCtx, AsyncSetState, ConnectRequest, Dest, Msg, Shell, Svc};
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::hide;
 use pf_client_core::library::{
-    self, initials, store_label, GameEntry, LibraryError, PlayAct, RunningGame, ShelfStep,
-    DESKTOP_ID,
+    self, initials, store_label, AgeRating, GameEntry, LibraryError, PlayAct, RunningGame,
+    ShelfStep, DESKTOP_ID,
 };
 use pf_client_core::library_layout as layout;
 pub(crate) use pf_client_core::library_layout::shelf_key;
@@ -651,14 +651,15 @@ impl Stores {
 }
 
 /// What a shelf's rows are built from, beside its titles: sections, favourites, what this
-/// device can resume, sort, grouping, search, columns, the Desktops names and whether the host
-/// has a desktop.
+/// device can resume, sort, grouping, age filter, search, columns, the Desktops names and
+/// whether the host has a desktop.
 type RowsKey = (
     Vec<(layout::Section, bool)>,
     Vec<String>,
     Vec<String>,
     SortKey,
     Option<GroupBy>,
+    Option<AgeRating>,
     String,
     usize,
     Vec<String>,
@@ -686,6 +687,7 @@ impl RowsMemo {
             l.resumable.to_vec(),
             l.sort,
             l.group,
+            l.age,
             l.search.to_string(),
             l.columns,
             l.desktops.clone(),
@@ -1253,9 +1255,10 @@ fn shelf_chips(all: &[Shelf], picked: &str, set_shelf: &AsyncSetState<String>) -
 /// The groupings the flyout offers, in its order.
 const GROUPINGS: [Option<GroupBy>; 3] = [None, Some(GroupBy::Platform), Some(GroupBy::Store)];
 
-/// The Sort and group flyout. Sort is the device's `library_sort`, shared with the console;
-/// Group is this run's.
-fn arrange_button(shell: &Shell) -> View {
+/// The Sort and group flyout, with the age filter while the shelf has rated titles to offer it
+/// (`ages`). Sort is the device's `library_sort`, shared with the console; Group and the age
+/// filter are this run's.
+fn arrange_button(shell: &Shell, ages: &[AgeRating], age: Option<AgeRating>) -> View {
     let (set_sort, set_group) = (shell.set(Msg::LibrarySort), shell.set(Msg::LibraryGroup));
     let sort = choice_group(
         client::lib_sort(),
@@ -1288,7 +1291,29 @@ fn arrange_button(shell: &Shell) -> View {
             }
         },
     );
-    arrange_flyout(client::lib_sort_group(), vec![sort, group])
+    let mut groups = vec![sort, group];
+    if !ages.is_empty() {
+        let set_age = shell.set(Msg::LibraryAge);
+        let limits: Vec<Option<AgeRating>> = std::iter::once(None)
+            .chain(ages.iter().copied().map(Some))
+            .collect();
+        let labels: Vec<String> = limits.iter().map(|l| library::age_label(*l)).collect();
+        let label = client::lib_age_rating();
+        let picker = ComboBox::new()
+            .items_source(labels)
+            .selected_index(limits.iter().position(|l| *l == age))
+            .automation_name(label)
+            .on_selection_changed(move |i: Option<usize>| {
+                // None is "nothing selected", which an in-place items rebuild raises: not a pick.
+                if let Some(limit) = i.and_then(|i| limits.get(i)).filter(|l| **l != age) {
+                    set_age.call(*limit);
+                }
+            });
+        let heading = text(label).font_weight(FontWeight::SEMI_BOLD);
+        let rows: Vec<View> = vec![heading.into(), picker.into()];
+        groups.push(vstack(rows).spacing(8.0).into());
+    }
+    arrange_flyout(client::lib_sort_group(), groups)
 }
 
 /// The Customize flyout: the sections this device keeps, each with its switch and its place.
@@ -1438,7 +1463,10 @@ pub(crate) fn library_page(shell: &Shell) -> View {
     let tile_w = (content_w / columns as f64).floor();
 
     // The header: the title, then the page's actions.
-    let mut actions: Vec<View> = vec![arrange_button(shell)];
+    let ages = library::age_limits(&shell.shelf_games);
+    // A limit the shelf's titles no longer call for is lifted: nothing would offer to widen it.
+    let age = shell.library_age.filter(|a| ages.contains(a));
+    let mut actions: Vec<View> = vec![arrange_button(shell, &ages, age)];
     if let Some(hides) = state.hides.as_ref().filter(|_| hidden.is_none()) {
         let (svc, sh, shelf, hides) = (svc.clone(), set_hide.clone(), shelf.clone(), hides.clone());
         let name = client::lib_hidden_for(&hides.name);
@@ -1529,6 +1557,7 @@ pub(crate) fn library_page(shell: &Shell) -> View {
                     },
                     sort: shell.library_sort,
                     group: shell.library_group,
+                    age,
                     search,
                     columns,
                     desktops: desks().map(|k| k.name.clone()).collect(),
@@ -1590,9 +1619,10 @@ pub(crate) fn library_page(shell: &Shell) -> View {
     };
     // The shelf listed nothing to play: say which nothing.
     if instead.is_none() && hidden.is_none() && !has_titles {
-        let said = match search.is_empty() {
-            true => client::lib_empty().to_string(),
-            false => client::lib_no_match_body(search),
+        let said = match (search.is_empty(), age) {
+            (false, _) => client::lib_no_match_body(search),
+            (true, Some(limit)) => client::lib_age_no_match_body(limit.name()),
+            (true, None) => client::lib_empty().to_string(),
         };
         top.push(muted(pal, said).text_wrapping(TextWrapping::Wrap).into());
     }
@@ -1739,6 +1769,7 @@ fn details_sheet(
             (!origin.is_empty()).then(|| origin.join(" \u{b7} ")),
             g.developer.clone(),
             (!g.genres.is_empty()).then(|| g.genres.join(", ")),
+            library::age_line(&g.age_ratings),
             g.overrides.as_ref().and_then(library::host_line),
             (g.stats.as_ref()).and_then(|s| layout::stats_line(s, cx.now_ms)),
         ]

@@ -29,12 +29,12 @@ public enum LibraryShelf {
     /// `games` collated by the shared rules: launchers lead, then one section per group under
     /// `groupBy` (none: one section of games), each in `sort`. Under `hostOrder` a running title
     /// leads its group (`LibraryOrder`); any other sort places it by its key. The desktop tile is
-    /// never a section's.
+    /// never a section's. `limit` leaves out as in `rows`.
     public static func grid(
         _ games: [GameEntry], sort: LibrarySortKey, groupBy: LibraryGroupBy?,
-        running: Set<String>
+        running: Set<String>, limit: AgeRating? = nil
     ) -> [Section] {
-        let ordered = LibraryOrder.display(games, running: running)
+        let ordered = LibraryOrder.display(within(limit, games), running: running)
         return LibraryCollation.collate(ordered, sort: sort, groupBy: groupBy).map { group in
             // The ungrouped bucket names itself "All"; on this grid it is "Games".
             let label = groupBy == nil && group.key != .launchers
@@ -43,14 +43,23 @@ public enum LibraryShelf {
         }
     }
 
-    /// The tab's rows over the titles `search` leaves. Each row is filtered before it is
-    /// sorted, so a sort runs over its row and not the shelf. `resumable` holds the ids of the
-    /// running games this device started.
+    /// `games` rated `limit` or lower; all of them without a limit. A limit leaves out a title
+    /// with no rating, and every launcher.
+    private static func within(_ limit: AgeRating?, _ games: [GameEntry]) -> [GameEntry] {
+        guard let limit else { return games }
+        return games.filter { !$0.isLauncher && limit.admits($0.ageRatings?.known ?? []) == true }
+    }
+
+    /// The tab's rows over the titles `search` and the age `limit` leave. Each row is filtered
+    /// before it is sorted, so a sort runs over its row and not the shelf. `resumable` holds the
+    /// ids of the running games this device started.
     public static func rows(
         _ games: [GameEntry], sort: LibrarySortKey, groupBy: LibraryGroupBy?,
-        running: Set<String>, resumable: Set<String> = [], favorites: Set<String>, search: String
+        running: Set<String>, resumable: Set<String> = [], favorites: Set<String>, search: String,
+        limit: AgeRating? = nil
     ) -> Rows {
-        let shelf = search.isEmpty ? games : games.filter { $0.title.localizedStandardContains(search) }
+        let rated = within(limit, games)
+        let shelf = search.isEmpty ? rated : rated.filter { $0.title.localizedStandardContains(search) }
         let titles = shelf.filter { !$0.isLauncher }
         let played = titles.filter { ($0.stats?.lastPlayedUnixMs ?? 0) > 0 }
         let recent = LibraryCollation.collate(played, sort: .recent, groupBy: nil).first?.indices ?? []
@@ -79,6 +88,7 @@ public enum LibraryShelf {
             var resumable: Set<String> = []
             var favorites: Set<String> = []
             var search = ""
+            var limit: AgeRating?
         }
 
         private var lastGrid: (key: Key, value: [Section])?
@@ -88,25 +98,27 @@ public enum LibraryShelf {
 
         public func grid(
             _ games: [GameEntry], sort: LibrarySortKey, groupBy: LibraryGroupBy?,
-            running: Set<String>
+            running: Set<String>, limit: AgeRating? = nil
         ) -> [Section] {
-            let key = Key(games: games, sort: sort, groupBy: groupBy, running: running)
+            let key = Key(games: games, sort: sort, groupBy: groupBy, running: running, limit: limit)
             return Self.remembered(&lastGrid, key) {
-                LibraryShelf.grid(games, sort: sort, groupBy: groupBy, running: running)
+                LibraryShelf.grid(
+                    games, sort: sort, groupBy: groupBy, running: running, limit: limit)
             }
         }
 
         public func rows(
             _ games: [GameEntry], sort: LibrarySortKey, groupBy: LibraryGroupBy?,
-            running: Set<String>, resumable: Set<String>, favorites: Set<String>, search: String
+            running: Set<String>, resumable: Set<String>, favorites: Set<String>, search: String,
+            limit: AgeRating? = nil
         ) -> Rows {
             let key = Key(
                 games: games, sort: sort, groupBy: groupBy, running: running,
-                resumable: resumable, favorites: favorites, search: search)
+                resumable: resumable, favorites: favorites, search: search, limit: limit)
             return Self.remembered(&lastRows, key) {
                 LibraryShelf.rows(
                     games, sort: sort, groupBy: groupBy, running: running,
-                    resumable: resumable, favorites: favorites, search: search)
+                    resumable: resumable, favorites: favorites, search: search, limit: limit)
             }
         }
 

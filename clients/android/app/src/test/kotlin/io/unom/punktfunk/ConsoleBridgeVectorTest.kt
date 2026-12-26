@@ -6,6 +6,7 @@ import io.unom.punktfunk.kit.ListedProfile
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.Seat
 import io.unom.punktfunk.kit.SeatState
+import io.unom.punktfunk.kit.library.AgeRating
 import io.unom.punktfunk.kit.library.Artwork
 import io.unom.punktfunk.kit.library.Download
 import io.unom.punktfunk.kit.library.GameEntry
@@ -148,6 +149,7 @@ class ConsoleBridgeVectorTest {
         assertWrites("GamesPush", 0, ConsoleJson.libraryGames(fetch, listOf(dota)))
         val cyberpunk = GameEntry(
             "steam:1091500", "steam", "Cyberpunk 2077", Artwork(null, null, null),
+            ageRatings = listOf(AgeRating.PEGI_18, AgeRating.ESRB_M),
             overrides = GameOverrides(name = "1080p60 DualSense", lines = 1080, hz = 60, gamepad = "dualsense"),
         )
         assertWrites("GamesPush", 1, ConsoleJson.libraryGames(fetch, listOf(cyberpunk)))
