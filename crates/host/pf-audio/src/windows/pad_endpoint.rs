@@ -739,7 +739,7 @@ pub fn ensure(pad_index: u8) -> Result<PadEndpoint> {
     wasapi::initialize_mta()
         .ok()
         .context("CoInitializeEx (MTA)")?;
-    let prev_default = audio_control::default_render_id();
+    let prev = audio_control::defaults(wasapi::Direction::Render);
     let device_instance = match find_devnode(pad_index)? {
         Some(inst) => inst,
         None => {
@@ -780,19 +780,25 @@ pub fn ensure(pad_index: u8) -> Result<PadEndpoint> {
     }
     // A freshly registered render endpoint can grab the default. A pad speaker
     // as default swallows desktop audio — put the previous one back.
-    if audio_control::default_render_id().as_deref() == Some(endpoint_id.as_str())
-        && prev_default.as_deref() != Some(endpoint_id.as_str())
-    {
-        match &prev_default {
-            Some(prev) => match audio_control::set_default_endpoint(prev) {
-                Ok(()) => tracing::info!(pad = pad_index,
+    match &prev {
+        Some(prev) => {
+            match audio_control::move_defaults(wasapi::Direction::Render, prev, |now| {
+                now == endpoint_id
+            }) {
+                Ok(true) => tracing::info!(pad = pad_index,
                     "default playback had moved to the new pad endpoint — restored the previous default"),
+                Ok(false) => {}
                 Err(e) => tracing::warn!(pad = pad_index, error = %format!("{e:#}"),
                     "default playback moved to the new pad endpoint and could not be restored"),
-            },
-            None => tracing::warn!(pad = pad_index,
-                "default playback moved to the new pad endpoint and no previous default is known"),
+            }
         }
+        None if audio_control::default_render_id().as_deref() == Some(endpoint_id.as_str()) => {
+            tracing::warn!(
+                pad = pad_index,
+                "default playback moved to the new pad endpoint and no previous default is known"
+            )
+        }
+        None => {}
     }
     Ok(PadEndpoint {
         endpoint_id,

@@ -475,8 +475,8 @@ fn ensure_role(
         return Ok((devnode, render, capture));
     }
 
-    let prev_render = audio_control::default_render_id();
-    let prev_capture = audio_control::default_capture_id();
+    let dirs = [wasapi::Direction::Render, wasapi::Direction::Capture];
+    let prev = dirs.map(audio_control::defaults);
 
     let (hwid, inf) = discover_driver(role.needle(), role.inf_name())?;
     let devnode = match find_role_devnode(identity, role)? {
@@ -540,37 +540,16 @@ fn ensure_role(
 
     // A fresh endpoint can grab a default; routing policy belongs to the wiring plan. Undo only
     // that grab: a capture that parked the default meanwhile made its own choice.
-    let grabbed = |now: Option<String>, prev: &str| {
-        now.is_some_and(|now| {
-            now != prev
-                && match &endpoints {
-                    Ok((render, capture)) => {
-                        now == *render || capture.as_deref() == Some(now.as_str())
-                    }
-                    Err(_) => !super::wasapi_cap::capture_live(),
-                }
-        })
+    let grabbed = |now: &str| match &endpoints {
+        Ok((render, capture)) => now == render || capture.as_deref() == Some(now),
+        Err(_) => !super::wasapi_cap::capture_live(),
     };
-    if let Some(prev) = prev_render {
-        if grabbed(audio_control::default_render_id(), &prev)
-            && audio_control::set_default_endpoint(&prev).is_ok()
+    for (dir, prev) in dirs.into_iter().zip(prev) {
+        if let Some(prev) = prev
+            && audio_control::move_defaults(dir, &prev, grabbed).unwrap_or(false)
         {
-            tracing::info!(
-                seat = identity.label(),
-                role = role.label(),
-                "default playback restored after minting"
-            );
-        }
-    }
-    if let Some(prev) = prev_capture {
-        if grabbed(audio_control::default_capture_id(), &prev)
-            && audio_control::set_default_endpoint(&prev).is_ok()
-        {
-            tracing::info!(
-                seat = identity.label(),
-                role = role.label(),
-                "default recording restored after minting"
-            );
+            tracing::info!(seat = identity.label(), role = role.label(), direction = %dir,
+                "default device restored after minting");
         }
     }
     let (render, capture) = endpoints?;
