@@ -50,6 +50,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod aim;
+mod battery;
 mod control;
 mod events;
 mod map;
@@ -511,6 +512,8 @@ struct StreamState {
     clock_offset: Option<Arc<std::sync::atomic::AtomicI64>>,
     /// Video-leg e2e in ns, published on every presented frame for the audio plane.
     video_e2e: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Keeps the overlay's battery figure current. Held from `Connected`, never read.
+    _battery: Option<battery::BatteryWatch>,
     hdr: bool,
     /// OSD `HDR→SDR (raw)`: this lane showed PQ with no tone-map. Nothing sets it —
     /// every lane goes through planar CSC. Kept so a future bypass can say so.

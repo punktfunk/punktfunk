@@ -65,6 +65,7 @@ impl StreamState {
             preset,
             clock_offset: None,
             video_e2e: None,
+            _battery: None,
             hdr: false,
             hdr_untonemapped: false,
             win: PresentWindow::new(),
@@ -969,6 +970,7 @@ impl Shell {
         self.gamepad.attach(side, c.clone());
         st.clock_offset = Some(c.clock_offset_shared());
         st.video_e2e = Some(c.video_e2e_shared());
+        st._battery = Some(battery::BatteryWatch::start(c.hud_shared()));
         // Before the capture reads the host, so a change in between shows in `caps_tick`.
         let seq = c.caps_seq();
         let compositor = c.resolved_compositor();
