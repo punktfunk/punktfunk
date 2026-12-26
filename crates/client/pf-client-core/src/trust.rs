@@ -51,6 +51,8 @@ pub use messages::{
     access_error_message, connect_reject_message, invite_error_message, pair_error_message,
     reject_message, request_needs_pin,
 };
+#[cfg(desktop)]
+pub(crate) use probe::dial_where_it_answers;
 #[cfg(fetch)]
 pub use probe::sweep;
 #[cfg(not(target_family = "wasm"))]

@@ -188,11 +188,35 @@ pub struct Failed {
 
 /// Dial `dial` and return the pad session. Blocking: call it off the UI thread. `cancel` ends
 /// a dial that has not landed, and `on_pending` runs once when the host asks its operator
-/// about this device.
+/// about this device. A host silent at its saved address is dialed where it answers.
 pub fn connect(
-    dial: PadDial,
+    mut dial: PadDial,
     cancel: Arc<AtomicBool>,
     on_pending: impl Fn() + Send + Sync + 'static,
+) -> Result<Arc<NativeClient>, Failed> {
+    let on_pending = Arc::new(on_pending);
+    let (dialed, _) = crate::trust::dial_where_it_answers(
+        Some(dial.pin).filter(|_| dial.join.is_none()),
+        (dial.host.clone(), dial.port),
+        &cancel,
+        |e: &Failed| !e.trust_rejected && e.refused.is_none(),
+        |(host, port), cancel| {
+            let dial = PadDial {
+                host: host.clone(),
+                port: *port,
+                ..dial.again()
+            };
+            connect_at(dial, cancel, on_pending.clone())
+        },
+    );
+    dialed
+}
+
+/// One dial of [`connect`], at the address `dial` names.
+fn connect_at(
+    dial: PadDial,
+    cancel: Arc<AtomicBool>,
+    on_pending: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<Arc<NativeClient>, Failed> {
     // A join brings the host's ML-DSA-87 pin itself.
     let held = Some(dial.pin).filter(|_| dial.join.is_none());
@@ -216,7 +240,7 @@ pub fn connect(
             pq: pq.flatten(),
             cancel: Some(cancel),
             unlock: dial.unlock,
-            on_pending: Some(Arc::new(on_pending)),
+            on_pending: Some(on_pending),
             on_pq_pin: held.map(crate::trust::pq_keep),
             ..ConnectParams::new(&dial.host, dial.port, mode, dial.timeout)
         };
