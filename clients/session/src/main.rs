@@ -445,9 +445,9 @@ mod session_main {
     }
 
     /// The controllers of `side` for a pad session: [`pad_settings`], then what a pad session
-    /// overrides. It is nothing but forwarding, carries no sound for a controller, and keeps
-    /// only the shortcuts that act with no picture. Returns the controller type its hello
-    /// names, and the line that says how a controller leaves.
+    /// overrides. It is nothing but forwarding, and keeps only the shortcuts that act with no
+    /// picture. Returns the controller type its hello names, and the line that says how a
+    /// controller leaves.
     pub(crate) fn pad_session_setup(
         gamepad: &GamepadService,
         side: SideId,
@@ -456,7 +456,6 @@ mod session_main {
         use pf_client_core::pad_session::{leave_bindings, leave_line};
         let kind = pad_settings(gamepad, side, settings);
         gamepad.set_forwarding(side, true);
-        gamepad.set_pad_audio_prefs(side, false, false);
         let (shortcuts, game_mode) = (shortcuts_blob(settings), gaming_mode());
         gamepad.set_shortcuts(side, leave_bindings(&shortcuts, game_mode));
         (kind, leave_line(&shortcuts, game_mode))
@@ -549,6 +548,7 @@ mod session_main {
             };
             note_connected(client.host_fingerprint, client.mgmt_port());
             gamepad.attach(side, client.clone());
+            let playing = dial.sound.play(&client);
             emit(SessionLine::Ready);
             eprintln!("{}", pf_l10n::client::controller_connected(host));
             if let Some(leave) = &leave {
@@ -563,6 +563,7 @@ mod session_main {
                 std::thread::sleep(Duration::from_millis(20));
             }
             gamepad.detach(side);
+            drop(playing);
             if left {
                 client.disconnect_quit();
             } else if let Some(reason) = pf_client_core::session::end_message(&client) {
@@ -1361,6 +1362,7 @@ mod session_main {
                 profile,
                 // `controller` asks the controllers themselves.
                 gamepad: GamepadPref::Auto,
+                sound: pf_client_core::pad_session::PadSound::of(&settings),
                 join,
                 unlock,
                 timeout: connect_timeout(),

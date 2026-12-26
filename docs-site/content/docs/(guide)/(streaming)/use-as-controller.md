@@ -55,7 +55,7 @@ If your own shortcuts leave no way out on a controller, this mode uses the defau
 |---|---|
 | Buttons, sticks, triggers, gyro, touchpad | As in a stream, passed through unchanged |
 | Rumble, light bar, adaptive triggers | Come back to the controller |
-| [Controller speaker and haptics](/docs/controller-audio) | Not carried |
+| [Controller speaker and haptics](/docs/controller-audio) | As in a stream, with the same settings |
 | Keyboard and mouse | Not sent |
 
 The device's controllers join the ones already playing on the host. They stay when another

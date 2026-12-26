@@ -3,7 +3,8 @@
 //! [`connect`] returns the session. Its caller hands it to
 //! [`GamepadService::attach`](crate::gamepad::GamepadService::attach), which sends the
 //! controllers and plays their rumble as it does for a stream, and drops it to leave.
-//! [`leave_bindings`] are the pad shortcuts that still mean something with no picture.
+//! [`PadSound::play`] plays a DualSense's haptics and speaker for as long as the session
+//! lasts. [`leave_bindings`] are the pad shortcuts that still mean something with no picture.
 
 use crate::overlay_actions::SlotId;
 use crate::session::{dial_message, Join};
@@ -13,7 +14,7 @@ use punktfunk_core::config::{GamepadPref, Mode};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use punktfunk_core::reject::RejectReason;
 use punktfunk_core::PunktfunkError;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -41,6 +42,61 @@ pub fn end_signals() -> Arc<AtomicBool> {
     flag
 }
 
+/// What a controller plays itself in a pad session: a DualSense's haptics and its speaker.
+/// The player's settings turn each on, as they do for a stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PadSound {
+    pub haptics: bool,
+    pub speaker: bool,
+}
+
+impl PadSound {
+    /// What `settings` turn on.
+    pub fn of(settings: &crate::trust::Settings) -> PadSound {
+        PadSound {
+            haptics: settings.pad_haptics,
+            speaker: crate::pad_audio::speaker_active(&settings.pad_speaker),
+        }
+    }
+
+    fn any(self) -> bool {
+        self.haptics || self.speaker
+    }
+
+    /// The capability the hello names. A host sends a controller's sound only toward it.
+    fn client_caps(self) -> u8 {
+        match self.any() {
+            true => punktfunk_core::quic::CLIENT_CAP_PAD_AUDIO,
+            false => 0,
+        }
+    }
+
+    /// Plays the controller sound `client`'s host sends, until the returned value drops.
+    pub fn play(self, client: &Arc<NativeClient>) -> Playing {
+        let stop = Arc::new(AtomicBool::new(false));
+        let renderer =
+            || crate::pad_audio::spawn(client.clone(), stop.clone(), self.haptics, self.speaker);
+        let thread = self.any().then(renderer).flatten();
+        Playing { stop, thread }
+    }
+}
+
+/// A pad session's controller sound, playing. Dropping it stops the renderer and waits for
+/// it: the renderer holds the session, which closes once its last holder lets go.
+pub struct Playing {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Where a pad session dials, and as whom.
 pub struct PadDial {
     pub host: String,
@@ -52,6 +108,8 @@ pub struct PadDial {
     pub profile: Option<String>,
     /// The controller the host builds for a pad that names no kind of its own.
     pub gamepad: GamepadPref,
+    /// The controller sound the hello asks the host for.
+    pub sound: PadSound,
     /// Set for a host reached through an invite: the dial joins it and names no address.
     pub join: Option<Join>,
     pub unlock: Option<ProfileUnlock>,
@@ -105,6 +163,7 @@ pub fn connect(
         let params = ConnectParams {
             pad_only: true,
             gamepad: dial.gamepad,
+            client_caps: dial.sound.client_caps(),
             profile: dial.profile,
             name: Some(crate::trust::device_name()),
             pin: Some(dial.pin),
@@ -174,6 +233,16 @@ pub fn leaves(action: &Action) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pad session asks the host for a controller's sound only when the player has one on.
+    #[test]
+    fn the_hello_asks_for_controller_sound_only_when_one_is_on() {
+        let sound = |haptics, speaker| PadSound { haptics, speaker };
+        assert_eq!(PadSound::default().client_caps(), 0);
+        for on in [sound(true, false), sound(false, true), sound(true, true)] {
+            assert_eq!(on.client_caps(), punktfunk_core::quic::CLIENT_CAP_PAD_AUDIO);
+        }
+    }
 
     /// The default shortcuts leave a pad session on the chord that ends a stream, and bind
     /// nothing that needs a picture.

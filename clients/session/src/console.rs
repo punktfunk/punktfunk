@@ -1457,6 +1457,7 @@ impl ServiceState {
             }
             let (settings, _) = trust::effective_settings(Some(&fp_hex), &addr, port, None, None);
             let (kind, leave) = pad_session_setup(&gamepad, side, &settings);
+            let sound = pf_client_core::pad_session::PadSound::of(&settings);
             let remembered = saved
                 .and_then(|h| h.profile.as_ref())
                 .filter(|p| p.remember);
@@ -1467,6 +1468,7 @@ impl ServiceState {
                 identity,
                 profile: remembered.map(|p| p.id.clone()),
                 gamepad: kind,
+                sound,
                 join,
                 unlock: None,
                 timeout: connect_timeout(),
@@ -1500,11 +1502,13 @@ impl ServiceState {
             };
             note_connected(client.host_fingerprint, client.mgmt_port());
             gamepad.attach(side, client.clone());
+            let playing = sound.play(&client);
             console.advance_pad_session(&req, PadSessionPhase::Live { leave });
             while wanted() && !client.is_session_ended() {
                 std::thread::sleep(Duration::from_millis(20));
             }
             gamepad.detach(side);
+            drop(playing);
             if !wanted() {
                 return client.disconnect_quit();
             }
