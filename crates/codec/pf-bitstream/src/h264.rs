@@ -1577,6 +1577,25 @@ impl H264Planner {
         }
     }
 
+    /// Unmark the oldest gap placeholders until the current reference fits `max_num_ref_frames`.
+    /// 8.2.5 leaves that room in a whole stream. A gap slides older placeholders out only when
+    /// the buffer is already full, and a picture marked by MMCO never slides.
+    fn retire_placeholders(&mut self, sps: &Sps) {
+        let limit = usize::from(sps.max_num_ref_frames).max(1);
+        while self.dpb.num_ref_frames() >= limit {
+            let Some(mut oldest) = self
+                .dpb
+                .entries()
+                .iter()
+                .map(|entry| entry.pic.borrow_mut())
+                .find(|pic| pic.nonexisting && pic.is_ref())
+            else {
+                return;
+            };
+            oldest.set_reference(Reference::None, true);
+        }
+    }
+
     fn finish_picture(
         &mut self,
         cur: CurrentPicState,
@@ -1596,6 +1615,7 @@ impl H264Planner {
                 });
             }
             self.prev_ref_pic_info.fill(&pic);
+            self.retire_placeholders(&pps.sps);
         }
 
         self.prev_pic_info.fill(&pic);
@@ -2479,6 +2499,37 @@ mod tests {
             .warnings
             .iter()
             .any(|w| matches!(w, PlanWarning::FrameNumGap { .. })));
+    }
+
+    /// A host that names each reference by long-term index marks every picture by MMCO, so the
+    /// sliding window never retires a gap's placeholder. Two frames lost before the buffer is full
+    /// leave two, and the pictures that follow still find room.
+    #[test]
+    fn two_losses_leave_room_in_a_stream_marked_by_mmco() {
+        let sps = base_sps()
+            .resolution(64, 64)
+            .bitstream_restriction(0)
+            .build();
+        let pps = PpsBuilder::new(Rc::clone(&sps))
+            .pic_parameter_set_id(0)
+            .pic_init_qp(26)
+            .build();
+        let mut au0 = param_set_au(&sps, &pps);
+        au0.extend(write_idr_slice());
+        let mut planner = H264Planner::new();
+        planner.plan_au(&au0).unwrap();
+        // Three long-term indices, one picture each in turn, under four reference frames. The
+        // first P also unmarks the IDR. Frames 2 and 4 are lost.
+        let mut plan = |n: u32| {
+            let ops = [(4, 3), (6, n % 3), (1, 0)];
+            let ops = &ops[..if n == 1 { 3 } else { 2 }];
+            planner.plan_au(&write_p_slice(n, 2 * n % 16, 1, 1, Some(ops)))
+        };
+        for n in [1, 3, 5, 6, 7, 8] {
+            plan(n).unwrap_or_else(|e| panic!("frame {n}: {e:?}"));
+        }
+        let refs = plan(9).unwrap().dpb_refs;
+        assert_eq!(refs.len(), 3, "no picture gave way to a placeholder");
     }
 
     #[test]
