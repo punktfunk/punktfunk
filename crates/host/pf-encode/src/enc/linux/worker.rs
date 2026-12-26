@@ -664,8 +664,8 @@ fn encode_one(
         }),
         cursor,
     };
-    // submit then poll in one breath: encode is synchronous at depth 1, so the
-    // AU is ready when `poll` returns and `frame` is alive across both halves.
+    // submit then poll in one breath: `poll` waits for the frame, so its AU is
+    // ready when `poll` returns and `frame` is alive across both halves.
     let t0 = Instant::now();
     if let Err(e) = enc.submit(&frame) {
         // Only an import refusal: an OOM or a device loss must not latch the host's capture.
