@@ -47,6 +47,9 @@ pub struct Removed {
 ///
 /// Stuck devices are counted, never fatal.
 pub fn purge() -> Result<Removed> {
+    // The uninstaller's thread has no COM yet, and a default device is restored through it.
+    // Without it the sweep still runs.
+    let _ = wasapi::initialize_mta();
     // Restore first: the parked default may still point at a device this sweep is about to delete.
     // Windows would re-pick by its own ranking, not the operator's original device.
     if audio_control::unpark_default_for_uninstall() {
@@ -270,16 +273,14 @@ mod tests {
         assert!(!is_removable_instance(r"SWD\ROOT\MEDIA\0003"));
     }
 
-    /// Elevated, on a box without Steam's drivers. The wait covers the install Windows tries
-    /// on a new node: only its failure strips the class.
+    /// Elevated, on a box without Steam's drivers: there a pad attempt creates no node.
     #[test]
-    #[ignore = "live: removes this box's driverless audio devnodes"]
-    fn live_a_box_without_the_driver_keeps_no_pad_node() {
-        remove_driverless();
-        assert_eq!(driverless_mints().unwrap(), Vec::<String>::new());
+    #[ignore = "live: removes this box's minted audio devnodes, as the uninstaller does"]
+    fn live_a_box_without_the_driver_gets_no_pad_node() {
+        purge().unwrap();
         assert!(pe::ensure(0).is_err(), "this box has the Steam driver");
-        std::thread::sleep(std::time::Duration::from_secs(5));
-        assert_eq!(driverless_mints().unwrap(), Vec::<String>::new());
+        let left = [owned_devnodes().unwrap(), driverless_mints().unwrap()].concat();
+        assert_eq!(left, Vec::<String>::new());
     }
 
     #[test]
