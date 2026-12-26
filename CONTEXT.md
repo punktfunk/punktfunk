@@ -262,6 +262,14 @@ host runs SteamVR for it, and a driver there tells SteamVR that headset is plugg
 describe it to SteamVR: each eye's projection and offset, the panel's refresh rates, its peak
 over SDR white, whether it tracks gaze, and the strongest shape the client reads.
 
+**View** (of a Vision Pro): what the system asks an app to draw for one eye: where that eye is, how
+the view is turned against the head, and its projection. The system may change it from one refresh to
+the next, and it undoes its own lens.
+
+**Stream eye**: the eye the host draws one picture for. It stands where a view's eye is, but looks
+straight along the head, however the view is turned. Its picture covers all the view shows. Where a
+view is not turned the two are one.
+
 **VR state**: the datagram from client to host with the newest of everything the client tracks:
 head, hands, gaze and controllers. A **complete** one leaves at every refresh, and what it lacks
 is gone. Each controller report sends it again, until the moment of that refresh's poses. A report

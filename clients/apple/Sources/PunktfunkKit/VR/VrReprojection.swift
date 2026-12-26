@@ -26,7 +26,13 @@ enum VrReprojection {
     /// Outside 0...1 the frame does not reach; nil is behind the frame's eye.
     static func frameUV(_ uv: SIMD2<Float>, tangents t: SIMD4<Float>, toFrame m: simd_float3x3,
                         shape k: SIMD2<Float> = VrShape.flat) -> SIMD2<Float>? {
-        let f = m * ray(uv, tangents: t)
+        frameUV(ray: ray(uv, tangents: t), tangents: t, toFrame: m, shape: k)
+    }
+
+    /// `frameUV` along a ray in the eye's axes, whose picture covers `t`.
+    static func frameUV(ray: SIMD3<Float>, tangents t: SIMD4<Float>, toFrame m: simd_float3x3,
+                        shape k: SIMD2<Float>) -> SIMD2<Float>? {
+        let f = m * ray
         guard f.z < -1e-4 else { return nil }
         let window = VrShape.window(t, k)
         return (VrShape.squeeze(SIMD2(f.x, -f.y) / -f.z, k) - window.lowHalf) / window.highHalf
