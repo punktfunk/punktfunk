@@ -5,7 +5,7 @@ import type { FC } from "react";
 import { useGetDiagnostics } from "@/api/gen/diagnostics/diagnostics";
 import type { AudioWiring } from "@/api/gen/model/audioWiring";
 import type { HostCheck } from "@/api/gen/model/hostCheck";
-import { useListPendingDevices } from "@/api/gen/native/native";
+import { useWaiting } from "@/api/waiting";
 import { ROW, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -18,7 +18,6 @@ import {
 	worstFirst,
 } from "@/lib/diagnostics";
 import { m } from "@/paraglide/messages";
-import { useInviteFlow } from "@/sections/Devices/InviteFlow";
 
 /**
  * Home's *Attention*: "something about this host needs you". Renders nothing when nothing does,
@@ -35,18 +34,11 @@ export const Attention: FC<{ audio?: AudioWiring | null }> = ({ audio }) => {
 	const diagnostics = useGetDiagnostics({
 		query: { staleTime: 5 * 60_000, retry: false },
 	});
-	const pending = useListPendingDevices({ query: { refetchInterval: 10_000 } });
-	const { list } = useInviteFlow();
-	const waiting = [
-		...(pending.data ?? []),
-		...(list?.invites ?? []).flatMap((i) =>
-			i.knocks.filter((k) => k.state === "waiting"),
-		),
-	];
+	const waiting = useWaiting();
 	return (
 		<AttentionStrip
 			checks={diagnostics.data?.checks ?? []}
-			waiting={waiting.map((d) => d.name)}
+			waiting={waiting}
 			audio={audio}
 		/>
 	);

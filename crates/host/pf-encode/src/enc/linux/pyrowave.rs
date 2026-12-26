@@ -35,7 +35,7 @@ use crate::env_knobs::Knobs;
 use crate::pyrowave_ffi::{forward_log, packetize_to, pw_check, Packets};
 use crate::pyrowave_open::{
     converts_to, missing, plan_open, DeviceFacts, DeviceStep, Features, OpenStep, Plane,
-    PlaneFormat, Priority, Shader, EXT_FOREIGN, PROBED, REQUIRED, SLOTS,
+    PlaneFormat, Priority, Shader, EXT_FOREIGN, PROBED, REQUIRED,
 };
 use crate::pyrowave_wire::{AuLayout, AuStream, FrameBudget};
 use crate::vk_util::ext_advertised;
@@ -336,9 +336,9 @@ fn mono_ns() -> u64 {
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
-/// `PUNKTFUNK_PERF` GPU split of one encode: three timestamps per slot (start, after
-/// CSC, end) mapped onto `CLOCK_MONOTONIC`, so a slow submit→AU reads as a late GPU
-/// start, GPU work, or a late CPU wake. Without calibration only the GPU spans are real.
+/// `PUNKTFUNK_PERF` GPU split of one encode: three timestamps (start, after CSC, end)
+/// mapped onto `CLOCK_MONOTONIC`, so a slow submit→AU reads as a late GPU start, GPU
+/// work, or a late CPU wake. Without calibration only the GPU spans are real.
 struct GpuTimer {
     pool: vk::QueryPool,
     period_ns: f64,
@@ -373,7 +373,7 @@ impl GpuTimer {
             .create_query_pool(
                 &vk::QueryPoolCreateInfo::default()
                     .query_type(vk::QueryType::TIMESTAMP)
-                    .query_count(3 * SLOTS as u32),
+                    .query_count(3),
                 None,
             )
             .ok()?;
@@ -456,9 +456,8 @@ fn pct(sorted: &[u32], q: f64) -> u32 {
     sorted[rank.clamp(1, sorted.len()) - 1]
 }
 
-/// Log once per process when the AU's wire sequence is not `seq`. Without patch 0007 the two
-/// encoder handles count independently and clients swallow repeats; a re-vendor that loses the
-/// patch still builds.
+/// Log once per process when the AU's wire sequence is not `seq`: the number went out as the
+/// encoder object's own count, which starts over when that object is rebuilt.
 fn check_wire_sequence(bitstream: &[u8], offset: usize, seq: u8) {
     let got = crate::pyrowave_wire::wire_sequence(bitstream, offset);
     if got == Some(seq) {
@@ -471,29 +470,24 @@ fn check_wire_sequence(bitstream: &[u8], offset: usize, seq: u8) {
             got = ?got,
             "pyrowave: the wire sequence counter isn't what we stamped — \
              patches/0007-encoder-sequence-override.patch is missing or ineffective. \
-             With two alternating encoder handles this silently halves the frame rate \
-             on every client"
+             After an encoder rebuild every client drops frames until the count catches up"
         );
     }
 }
 
-/// A depth and colour this encoder took before: its CSC pipeline, and the planes that pipeline
-/// writes, two a slot. Kept until `Drop`, so the next switch to it builds nothing, and no later
+/// A depth and colour this encoder took before: its CSC pipeline, and the two planes that
+/// pipeline writes. Kept until `Drop`, so the next switch to it builds nothing, and no later
 /// image takes the handle of one whose view pyrowave still caches.
 struct Parked {
     ten_bit: bool,
     pq: bool,
     pipe: vk::Pipeline,
-    planes: Vec<[VkImageAlloc; 2]>,
+    planes: [VkImageAlloc; 2],
 }
 
-/// Exclusive resources for one in-flight frame. Overlap on a shared copy is a
-/// correctness bug: `csc_set` rewritten while still PENDING
-/// (VUID-vkUpdateDescriptorSets-None-03047), CSC of N+1 writing images N is sampling,
-/// cursor host-write racing N's sampled read, recording into a PENDING `cmd`, CPU
-/// staging written while N's copy is pending. `bitstream` stays shared (packetize is
-/// poll-side, one frame at a time). `import_cache` retains `VkImage`/`VkDeviceMemory`
-/// per dmabuf inode so dropping a `CapturedFrame` is not a use-after-free.
+/// What the GPU works on for the frame in flight. Until `fence` signals, nothing here may be
+/// rewritten: the GPU still reads the planes, the cursor, the CPU staging and `csc_set`
+/// (VUID-vkUpdateDescriptorSets-None-03047), and `cmd` is PENDING.
 struct Slot {
     cmd: vk::CommandBuffer,
     fence: vk::Fence,
@@ -510,7 +504,7 @@ impl Parked {
     /// The device must be idle.
     unsafe fn destroy(self, dev: &ash::Device) {
         dev.destroy_pipeline(self.pipe, None);
-        for image in self.planes.into_iter().flatten() {
+        for image in self.planes {
             image.destroy(dev);
         }
     }
@@ -536,8 +530,6 @@ impl Slot {
 /// Submitted frame state kept until its fence is waited and packetized.
 #[derive(Clone)]
 struct InFlight {
-    /// Slot whose fence and bitstream belong to this frame.
-    slot: usize,
     pts_ns: u64,
     /// Submit-time cap; a later bitrate update cannot change this frame's boundary.
     cap: usize,
@@ -550,8 +542,6 @@ struct InFlight {
     cpu_ns: [u64; 4],
     /// Keeps a raw producer buffer stable through the GPU read.
     _src_hold: Option<pf_frame::FrameHold>,
-    /// The dmabuf this frame reads, by `import_cache` key.
-    src_key: Option<(u64, u64)>,
 }
 
 pub struct PyroWaveEncoder {
@@ -571,21 +561,17 @@ pub struct PyroWaveEncoder {
 
     // Destroyed before the VkDevice they borrow.
     pw_dev: pw::pyrowave_device,
-    /// One `pyrowave_encoder` per [`Slot`]. `Encoder::Impl` owns one wavelet/scratch
-    /// set and `Impl::encode` opens by discarding it (`UNDEFINED` old layout + buffer
-    /// fills). Two encodes on one handle have no Vulkan execution dependency, so N+1
-    /// would overwrite bands N is still packing. Overlap is two handles; within a
-    /// handle, encodes stay serialized so its pooled scratch buffers stay intact.
-    pw_encs: Vec<pw::pyrowave_encoder>,
-    /// Wire sequence, kept here not in the encoder objects. Each handle has its own
-    /// `sequence_count`, so alternating them emits 1,1,2,2… The decoder restarts a
-    /// frame only when the value changes, so a repeat is swallowed as more blocks of
-    /// the same frame. `patches/0007-encoder-sequence-override.patch` stamps this
-    /// counter regardless of which handle encodes.
+    /// The pyrowave encoder, null after a rebuild failed. It owns one set of wavelet images and
+    /// scratch buffers, and each encode begins by discarding them, with no dependency on the
+    /// encode before. So the frame in flight is retired before the next one is submitted.
+    pw_enc: pw::pyrowave_encoder,
+    /// The next frame's wire sequence. A decoder drops a frame numbered up to four behind its
+    /// last, and the encoder object's own count starts over when it is rebuilt. This one goes on
+    /// and is stamped before each encode (`patches/0007-encoder-sequence-override.patch`).
     wire_seq: u32,
 
     // Shared CSC pipeline + sampler, read-only while recording. [`Self::recolour`] swaps the
-    // pipeline and the slots' planes with those of another depth and colour.
+    // pipeline and the slot's planes with those of another depth and colour.
     csc_pipe: vk::Pipeline,
     parked: Vec<Parked>,
     csc_layout: vk::PipelineLayout,
@@ -595,8 +581,8 @@ pub struct PyroWaveEncoder {
     /// The host's crop and scale ahead of the CSC ([`Encoder::set_input_crop`]).
     reframe: Option<Reframe>,
 
-    // Per-buffer, not per-slot: it retains the VkImage/VkDeviceMemory per inode, which is
-    // what makes two slots sampling the same imported buffer safe.
+    // One import per dmabuf inode. It holds the VkImage and its memory, so a frame dropped by the
+    // capturer stays readable to the GPU.
     import_cache: ImportCache,
     /// LINEAR sources this device reads as words, beside `import_cache`'s images.
     words: WordsCache,
@@ -605,14 +591,10 @@ pub struct PyroWaveEncoder {
     cpu_ingest: CpuIngest,
 
     cmd_pool: vk::CommandPool,
-    slots: Vec<Slot>,
-    next_slot: usize,
-    /// Submitted frames whose fence has not been waited. `reset()` keys its bounded
-    /// wait on this being non-empty: a never-submitted fence starts unsignaled and
-    /// would read as wedged.
-    inflight: VecDeque<InFlight>,
-    /// Submitted-but-not-polled cap. Never exceeds `SLOTS`.
-    max_inflight: usize,
+    slot: Slot,
+    /// The submitted frame whose fence has not been waited. `reset()` waits the fence only when
+    /// there is one: a never-submitted fence is unsignaled and would read as wedged.
+    inflight: Option<InFlight>,
 
     width: u32,
     height: u32,
@@ -747,8 +729,7 @@ unsafe impl Send for PyroWaveEncoder {}
 impl PyroWaveEncoder {
     /// `PUNKTFUNK_PERF`: record one encode duration and summarise on a slow cadence.
     /// Sample is stamped when `submit` starts and taken when the AU is readable
-    /// (CSC + encode + fence wait + packetize). At depth > 1 this grows by about one
-    /// loop period: N's AU is not retrieved until after N+1 has been submitted.
+    /// (CSC + encode + fence wait + packetize).
     fn note_encode_us(&mut self, us: u32) {
         if !pf_host_config::config().perf {
             return;
@@ -774,10 +755,9 @@ impl PyroWaveEncoder {
             p50_us = pct(&s, 0.50),
             p99_us = pct(&s, 0.99),
             max_us = *s.last().unwrap_or(&0),
-            depth = self.max_inflight,
             "pyrowave encode, submit->AU (CSC + encode + fence wait + packetize). Under a \
              GPU-bound game this is the number the global-priority queue exists to protect — \
-             watch p99, not the mean. At depth > 1 it includes one loop period of pipelining"
+             watch p99, not the mean"
         );
         let Some(t) = self.gpu_timer.as_mut() else {
             return;
@@ -1032,7 +1012,7 @@ impl PyroWaveEncoder {
         let mem_props = instance.get_physical_device_memory_properties(pd);
 
         // `Self` starts with later resources null and each step fills its own. Any `?` drops
-        // `me`; `Drop` tears down the prefix: idle first, null-guard `pw_encs`, and
+        // `me`; `Drop` tears down the prefix: idle first, null-guard `pw_enc`, and
         // `pyrowave_device_destroy(null)` and `vkDestroy*(VK_NULL_HANDLE)` are no-ops.
         let mut me = Self {
             _entry: entry,
@@ -1046,7 +1026,7 @@ impl PyroWaveEncoder {
             mem_props,
             _hold: hold,
             pw_dev: std::ptr::null_mut(),
-            pw_encs: Vec::new(),
+            pw_enc: std::ptr::null_mut(),
             wire_seq: 0,
             csc_pipe: vk::Pipeline::null(),
             parked: Vec::new(),
@@ -1059,10 +1039,8 @@ impl PyroWaveEncoder {
             words: WordsCache::default(),
             cpu_ingest: CpuIngest::default(),
             cmd_pool: vk::CommandPool::null(),
-            slots: Vec::new(),
-            next_slot: 0,
-            inflight: VecDeque::new(),
-            max_inflight: 1,
+            slot: Slot::null(),
+            inflight: None,
             width: w,
             height: h,
             chroma444,
@@ -1104,22 +1082,12 @@ impl PyroWaveEncoder {
                 };
             }
             OpenStep::PyroWave {
-                encoders,
                 width,
                 height,
                 chroma444,
-            } => self.open_pyrowave(encoders, width, height, chroma444)?,
-            OpenStep::Csc {
-                shader,
-                sets,
-                sampled,
-                storage,
-            } => self.build_csc(shader, sets, sampled, storage)?,
-            OpenStep::Slots {
-                count,
-                luma,
-                chroma,
-            } => self.build_slots(count, luma, chroma)?,
+            } => self.open_pyrowave(width, height, chroma444)?,
+            OpenStep::Csc(shader) => self.build_csc(shader)?,
+            OpenStep::Slot { luma, chroma } => self.build_slot(luma, chroma)?,
             OpenStep::Timer { calibrate } => {
                 self.gpu_timer = GpuTimer::new(
                     &self.instance,
@@ -1133,16 +1101,10 @@ impl PyroWaveEncoder {
         Ok(())
     }
 
-    /// The pyrowave device on `self.queue`, then `encoders` encoders at `w`×`h`. Its
+    /// The pyrowave device on `self.queue`, then its encoder at `w`×`h`. The device's
     /// create-infos stay pinned in `self._hold`: pyrowave retains the pointers for the device's
     /// lifetime, and the Boxes' heap data does not move when `Self` does.
-    unsafe fn open_pyrowave(
-        &mut self,
-        encoders: usize,
-        w: u32,
-        h: u32,
-        chroma444: bool,
-    ) -> Result<()> {
+    unsafe fn open_pyrowave(&mut self, w: u32, h: u32, chroma444: bool) -> Result<()> {
         let mut queue_info = pw::pyrowave_device_create_queue_info {
             queue: self.queue.as_raw() as pw::VkQueue,
             familyIndex: self.family,
@@ -1189,26 +1151,15 @@ impl PyroWaveEncoder {
                 pw::pyrowave_chroma_subsampling_PYROWAVE_CHROMA_SUBSAMPLING_420
             },
         };
-        for _ in 0..encoders {
-            let mut enc: pw::pyrowave_encoder = std::ptr::null_mut();
-            pw_check(
-                pw::pyrowave_encoder_create(&einfo, &mut enc),
-                "encoder_create",
-            )?;
-            self.pw_encs.push(enc);
-        }
-        Ok(())
+        pw_check(
+            pw::pyrowave_encoder_create(&einfo, &mut self.pw_enc),
+            "encoder_create",
+        )
     }
 
-    /// The sampler, the CSC layout, `shader`'s pipeline, and the pool the slots' descriptor
-    /// sets come from.
-    unsafe fn build_csc(
-        &mut self,
-        shader: Shader,
-        sets: u32,
-        sampled: u32,
-        storage: u32,
-    ) -> Result<()> {
+    /// The sampler, the CSC layout, `shader`'s pipeline, and the pool the slot's descriptor set
+    /// comes from.
+    unsafe fn build_csc(&mut self, shader: Shader) -> Result<()> {
         let dev = &self.device;
         self.sampler = dev.create_sampler(
             &vk::SamplerCreateInfo::default()
@@ -1229,20 +1180,22 @@ impl PyroWaveEncoder {
         self.csc_pipe = self.csc_pipeline(shader)?;
         let dev = &self.device;
         let pool_sizes = [
+            // The frame and the cursor.
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(sampled),
+                .descriptor_count(2),
+            // Luma and chroma.
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_IMAGE)
-                .descriptor_count(storage),
+                .descriptor_count(2),
             // Binding 4: a LINEAR source's words.
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::STORAGE_BUFFER)
-                .descriptor_count(sets),
+                .descriptor_count(1),
         ];
         self.csc_pool = dev.create_descriptor_pool(
             &vk::DescriptorPoolCreateInfo::default()
-                .max_sets(sets)
+                .max_sets(1)
                 .pool_sizes(&pool_sizes),
             None,
         )?;
@@ -1298,8 +1251,9 @@ impl PyroWaveEncoder {
         )
     }
 
-    /// Point `slot`'s descriptor set at its planes: bindings 1 and 2, luma and chroma.
-    unsafe fn bind_planes(&self, slot: &Slot) {
+    /// Point the slot's descriptor set at its planes: bindings 1 and 2, luma and chroma.
+    unsafe fn bind_planes(&self) {
+        let slot = &self.slot;
         for (binding, plane) in [(1, &slot.y), (2, &slot.uv)] {
             let info = [vk::DescriptorImageInfo::default()
                 .image_view(plane.view)
@@ -1315,9 +1269,9 @@ impl PyroWaveEncoder {
         }
     }
 
-    /// The command pool, then `count` slots, one complete `Slot` per iteration: a failure leaves
-    /// earlier slots formed and the last one partly null, which `Drop` handles.
-    unsafe fn build_slots(&mut self, count: usize, luma: Plane, chroma: Plane) -> Result<()> {
+    /// The command pool, then the slot. A failure leaves the slot partly null, which `Drop`
+    /// handles.
+    unsafe fn build_slot(&mut self, luma: Plane, chroma: Plane) -> Result<()> {
         let dev = &self.device.clone();
         self.cmd_pool = dev.create_command_pool(
             &vk::CommandPoolCreateInfo::default()
@@ -1325,40 +1279,37 @@ impl PyroWaveEncoder {
                 .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
             None,
         )?;
-        for i in 0..count {
-            self.slots.push(Slot::null());
-            self.slots[i].y = self.plane(luma)?;
-            self.slots[i].uv = self.plane(chroma)?;
-            let slot = &mut self.slots[i];
-            slot.cursor = CursorPlane::new(dev, &self.mem_props)?;
-            slot.csc_set = dev.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(self.csc_pool)
-                    .set_layouts(&[self.csc_dsl]),
-            )?[0];
-            // Binding 0 is rewritten per frame, so each slot needs its own set. 1 and 2 are
-            // the planes ([`Self::bind_planes`]), 3 is fixed for the slot's life.
-            let curi = [vk::DescriptorImageInfo::default()
-                .sampler(self.sampler)
-                .image_view(slot.cursor.img.view)
-                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-            dev.update_descriptor_sets(
-                &[vk::WriteDescriptorSet::default()
-                    .dst_set(slot.csc_set)
-                    .dst_binding(3)
-                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                    .image_info(&curi)],
-                &[],
-            );
-            slot.cmd = dev.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(self.cmd_pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )?[0];
-            slot.fence = dev.create_fence(&vk::FenceCreateInfo::default(), None)?;
-            self.bind_planes(&self.slots[i]);
-        }
+        self.slot.y = self.plane(luma)?;
+        self.slot.uv = self.plane(chroma)?;
+        let slot = &mut self.slot;
+        slot.cursor = CursorPlane::new(dev, &self.mem_props)?;
+        slot.csc_set = dev.allocate_descriptor_sets(
+            &vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(self.csc_pool)
+                .set_layouts(&[self.csc_dsl]),
+        )?[0];
+        // Binding 0 is rewritten per frame. 1 and 2 are the planes ([`Self::bind_planes`]), 3 is
+        // fixed for the slot's life.
+        let curi = [vk::DescriptorImageInfo::default()
+            .sampler(self.sampler)
+            .image_view(slot.cursor.img.view)
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        dev.update_descriptor_sets(
+            &[vk::WriteDescriptorSet::default()
+                .dst_set(slot.csc_set)
+                .dst_binding(3)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(&curi)],
+            &[],
+        );
+        slot.cmd = dev.allocate_command_buffers(
+            &vk::CommandBufferAllocateInfo::default()
+                .command_pool(self.cmd_pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1),
+        )?[0];
+        slot.fence = dev.create_fence(&vk::FenceCreateInfo::default(), None)?;
+        self.bind_planes();
         Ok(())
     }
 
@@ -1375,22 +1326,19 @@ impl PyroWaveEncoder {
             ten_bit,
             pq,
             pipe: self.csc_pipeline(shader)?,
-            planes: Vec::new(),
+            planes: [VkImageAlloc::default(); 2],
         };
-        for slot in 0..self.slots.len() {
-            made.planes.push([VkImageAlloc::default(); 2]);
-            for (i, (width, height)) in [(w, h), chroma].into_iter().enumerate() {
-                let format = formats[i];
-                match self.plane(Plane {
-                    format,
-                    width,
-                    height,
-                }) {
-                    Ok(image) => made.planes[slot][i] = image,
-                    Err(e) => {
-                        made.destroy(&self.device);
-                        return Err(e);
-                    }
+        for (i, (width, height)) in [(w, h), chroma].into_iter().enumerate() {
+            let format = formats[i];
+            match self.plane(Plane {
+                format,
+                width,
+                height,
+            }) {
+                Ok(image) => made.planes[i] = image,
+                Err(e) => {
+                    made.destroy(&self.device);
+                    return Err(e);
                 }
             }
         }
@@ -1398,15 +1346,15 @@ impl PyroWaveEncoder {
     }
 
     /// Encode at another depth, colour and rate from the next frame on, with no crop, as after
-    /// [`Self::open`]. The device, its queue priority, pyrowave's encoders and their compiled
+    /// [`Self::open`]. The device, its queue priority, pyrowave's encoder and its compiled
     /// shaders stay. The last pool's imports go. An error leaves the encoder as it was. The wire
     /// sequence counts on.
     pub(crate) fn recolour(&mut self, bit_depth: u8, hdr: bool, bitrate_bps: u64) -> Result<()> {
-        anyhow::ensure!(self.inflight.is_empty(), "a frame is in flight");
+        anyhow::ensure!(self.inflight.is_none(), "a frame is in flight");
         let ten_bit = bit_depth >= 10;
         let pq = hdr && ten_bit;
         // SAFETY: nothing is in flight and the device is idle before a handle changes hands, so
-        // no queued command reads the pipeline, the planes, the sets or the imports.
+        // no queued command reads the pipeline, the planes, the set or the imports.
         unsafe {
             self.device.device_wait_idle()?;
             if (ten_bit, pq) != (self.ten_bit, self.pq) {
@@ -1418,14 +1366,11 @@ impl PyroWaveEncoder {
                 std::mem::swap(&mut self.csc_pipe, &mut next.pipe);
                 (next.ten_bit, next.pq) = (self.ten_bit, self.pq);
                 (self.ten_bit, self.pq) = (ten_bit, pq);
-                for (slot, [y, uv]) in self.slots.iter_mut().zip(&mut next.planes) {
-                    std::mem::swap(&mut slot.y, y);
-                    std::mem::swap(&mut slot.uv, uv);
-                }
+                let [y, uv] = &mut next.planes;
+                std::mem::swap(&mut self.slot.y, y);
+                std::mem::swap(&mut self.slot.uv, uv);
                 self.parked.push(next);
-                for slot in &self.slots {
-                    self.bind_planes(slot);
-                }
+                self.bind_planes();
             }
             self.import_cache.clear(&self.device);
             self.words.clear(&self.device);
@@ -1440,11 +1385,11 @@ impl PyroWaveEncoder {
         Ok(())
     }
 
-    /// The open log, with a slot's size as the driver reports it (not an estimate). CPU
+    /// The open log, with the slot's size as the driver reports it (not an estimate). CPU
     /// staging is excluded: lazy, software capture only.
     fn log_open(&self) {
-        let s = &self.slots[0];
-        // SAFETY: queries on this encoder's live device, its first slot's images and buffer.
+        let s = &self.slot;
+        // SAFETY: queries on this encoder's live device, its slot's images and buffer.
         let (slot_bytes, props) = unsafe {
             let images = [s.y.image, s.uv.image, s.cursor.img.image]
                 .iter()
@@ -1463,22 +1408,21 @@ impl PyroWaveEncoder {
             chroma = if self.chroma444 { "4:4:4" } else { "4:2:0" },
             bit_depth = if self.ten_bit { 10 } else { 8 },
             colour = if self.pq { "BT.2020 PQ" } else { "BT.709" },
-            slots = self.slots.len(),
             slot_kib = slot_bytes / 1024,
-            slots_kib = slot_bytes * self.slots.len() as u64 / 1024,
             "PyroWave encoder open (intra-only wavelet)"
         );
     }
 
     /// `d`'s [`ImportCache`] key: `(st_dev, st_ino)`, or a sentinel on the frame count when
-    /// `fstat` fails. `submit_frame` stores the same key in flight, so the cache sees the import.
+    /// `fstat` fails.
     fn import_key(&self, d: &pf_frame::DmabufFrame) -> (u64, u64) {
         pf_zerocopy::fd_identity(d.fd.as_fd()).unwrap_or((u64::MAX, self.frame_count))
     }
 
     /// Import a dmabuf through [`ImportCache`]. A deterministic refusal feeds this capture's
     /// latch and carries [`ImportRejected`], which the encode worker forwards as a rebuild.
-    /// Transient OOM stays out of that sticky verdict.
+    /// Transient OOM stays out of that sticky verdict. `submit` retired the frame before, so no
+    /// import is in use and a miss frees every older one.
     unsafe fn import_cached(
         &mut self,
         d: &pf_frame::DmabufFrame,
@@ -1510,19 +1454,15 @@ impl PyroWaveEncoder {
                 }
                 Err(e) => Err(e),
             },
-            |k| self.inflight.iter().any(|f| f.src_key == Some(k)),
-            self.inflight.len(),
+            |_| false,
+            0,
         )
     }
 
     /// Stage a CPU frame as 4-byte pixels ([`CpuIngest`]) in the slot's upload buffer, sized
-    /// to the capture (a reframed session's is larger than the session). Per-slot: a host
-    /// write while the previous frame's copy is still pending would race that copy.
-    unsafe fn ensure_cpu_rgb(
-        &mut self,
-        slot: usize,
-        frame: &CapturedFrame,
-    ) -> Result<vk::ImageView> {
+    /// to the capture (a reframed session's is larger than the session). Only once the frame
+    /// before is retired: its copy reads the same buffer.
+    unsafe fn ensure_cpu_rgb(&mut self, frame: &CapturedFrame) -> Result<vk::ImageView> {
         let staged = self.cpu_ingest.stage(frame, Target::AsCaptured)?;
         let fmt = pixel_to_vk(staged.fmt).context("unsupported CPU pixel format")?;
         let bytes = staged.bytes;
@@ -1530,8 +1470,8 @@ impl PyroWaveEncoder {
         let (w, h) = (frame.width, frame.height);
         // Widen before the multiply: `w * h * 4` wraps in u32 once `w * h > 2^30`.
         let need = w as u64 * h as u64 * 4;
-        if self.slots[slot].cpu_img.map(|(_, f, size)| (f, size)) != Some((fmt, (w, h))) {
-            if let Some((old, ..)) = self.slots[slot].cpu_img.take() {
+        if self.slot.cpu_img.map(|(_, f, size)| (f, size)) != Some((fmt, (w, h))) {
+            if let Some((old, ..)) = self.slot.cpu_img.take() {
                 old.destroy(&dev);
             }
             let img = make_plain_image(
@@ -1542,14 +1482,10 @@ impl PyroWaveEncoder {
                 h,
                 vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
             )?;
-            self.slots[slot].cpu_img = Some((img, fmt, (w, h)));
+            self.slot.cpu_img = Some((img, fmt, (w, h)));
         }
-        if self.slots[slot]
-            .cpu_stage
-            .map(|(_, s)| s < need)
-            .unwrap_or(true)
-        {
-            if let Some((old, _)) = self.slots[slot].cpu_stage.take() {
+        if self.slot.cpu_stage.map(|(_, s)| s < need).unwrap_or(true) {
+            if let Some((old, _)) = self.slot.cpu_stage.take() {
                 old.destroy(&dev);
             }
             let buf = make_host_buffer(
@@ -1558,13 +1494,13 @@ impl PyroWaveEncoder {
                 need,
                 vk::BufferUsageFlags::TRANSFER_SRC,
             )?;
-            self.slots[slot].cpu_stage = Some((buf, need));
+            self.slot.cpu_stage = Some((buf, need));
         }
-        let (stage, _) = self.slots[slot].cpu_stage.unwrap();
+        let (stage, _) = self.slot.cpu_stage.unwrap();
         let n = bytes.len().min(need as usize);
         // The slot's staging memory: host-visible, at least `need` bytes, mapped only here.
         MappedMemory::map(&dev, stage.memory, n)?.copy_from_slice(&bytes[..n]);
-        Ok(self.slots[slot].cpu_img.unwrap().0.view)
+        Ok(self.slot.cpu_img.unwrap().0.view)
     }
 
     /// Record and submit ingest, the reframe when set, CSC and encode. The in-flight entry
@@ -1573,7 +1509,7 @@ impl PyroWaveEncoder {
         // A failed `reset()` leaves the encoder destroyed and null. A null here is a
         // use-after-free inside pyrowave, so fail loudly.
         anyhow::ensure!(
-            self.pw_encs.iter().all(|e| !e.is_null()),
+            !self.pw_enc.is_null(),
             "pyrowave: encode after a failed reset (encoder was destroyed and not rebuilt)"
         );
         let dev = self.device.clone();
@@ -1598,13 +1534,11 @@ impl PyroWaveEncoder {
         // leaves PENDING (VUID-vkResetCommandBuffer-commandBuffer-00045).
         // Before the closure, which mutably borrows `self`.
         let rate_budget = self.budget.rate_control(self.stream.wire_chunk.is_some());
-        let slot = self.next_slot;
         let seq = self.wire_seq;
-        let cmd = self.slots[slot].cmd;
-        let fence = self.slots[slot].fence;
+        let cmd = self.slot.cmd;
+        let fence = self.slot.fence;
         let mut cpu_ns = [mono_ns(), 0, 0, 0];
         let ts_pool = self.gpu_timer.as_ref().map(|t| t.pool);
-        let q0 = slot as u32 * 3;
         let record_and_submit = (|| -> Result<()> {
             dev.begin_command_buffer(
                 cmd,
@@ -1612,14 +1546,14 @@ impl PyroWaveEncoder {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
             if let Some(pool) = ts_pool {
-                dev.cmd_reset_query_pool(cmd, pool, q0, 3);
-                dev.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, pool, q0);
+                dev.cmd_reset_query_pool(cmd, pool, 0, 3);
+                dev.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, pool, 0);
             }
 
-            let cursor_pc =
-                self.slots[slot]
-                    .cursor
-                    .prep(&dev, cmd, frame.cursor.as_ref(), self.pq)?;
+            let cursor_pc = self
+                .slot
+                .cursor
+                .prep(&dev, cmd, frame.cursor.as_ref(), self.pq)?;
 
             let (rgb_view, imported, lin) = match &frame.payload {
                 FramePayload::Dmabuf(d) => {
@@ -1650,9 +1584,9 @@ impl PyroWaveEncoder {
                     (view, Some(img), lin)
                 }
                 FramePayload::Cpu(_) => {
-                    let view = self.ensure_cpu_rgb(slot, frame)?;
-                    let img = self.slots[slot].cpu_img.unwrap().0.image;
-                    let stage = self.slots[slot].cpu_stage.unwrap().0.buffer;
+                    let view = self.ensure_cpu_rgb(frame)?;
+                    let img = self.slot.cpu_img.unwrap().0.image;
+                    let stage = self.slot.cpu_stage.unwrap().0.buffer;
                     let to_dst = vk::ImageMemoryBarrier2::default()
                         .src_stage_mask(vk::PipelineStageFlags2::NONE)
                         .src_access_mask(vk::AccessFlags2::NONE)
@@ -1709,10 +1643,10 @@ impl PyroWaveEncoder {
                     r.record(
                         &dev,
                         cmd,
-                        slot,
+                        0,
                         self.sampler,
                         rgb_view,
-                        self.slots[slot].cursor.img.view,
+                        self.slot.cursor.img.view,
                         cursor_pc,
                         lin,
                         idle,
@@ -1721,18 +1655,18 @@ impl PyroWaveEncoder {
                 ),
                 None => (cursor_pc, rgb_view, lin),
             };
-            // This slot's previous frame was retired before `submit` chose it.
+            // `submit` retired the frame before, so the GPU reads neither the set nor the planes.
             bind_rgb(
                 &dev,
                 self.sampler,
-                self.slots[slot].csc_set,
+                self.slot.csc_set,
                 rgb_view,
                 lin.map_or(self.words.idle(), |l| l.buffer),
             );
 
-            // y/uv → GENERAL for CSC storage writes. This slot's previous frame was retired
-            // before `submit` chose it (the execution barrier pyrowave asks for).
-            let (y_img, uv_img) = (self.slots[slot].y.image, self.slots[slot].uv.image);
+            // y/uv → GENERAL for CSC storage writes. The wait that retired the frame before is
+            // the execution barrier pyrowave asks for.
+            let (y_img, uv_img) = (self.slot.y.image, self.slot.uv.image);
             let to_general = |img| {
                 vk::ImageMemoryBarrier2::default()
                     .src_stage_mask(vk::PipelineStageFlags2::NONE)
@@ -1755,7 +1689,7 @@ impl PyroWaveEncoder {
                 vk::PipelineBindPoint::COMPUTE,
                 self.csc_layout,
                 0,
-                &[self.slots[slot].csc_set],
+                &[self.slot.csc_set],
                 &[],
             );
             dev.cmd_push_constants(
@@ -1788,7 +1722,7 @@ impl PyroWaveEncoder {
                 );
             }
             if let Some(pool) = ts_pool {
-                dev.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, pool, q0 + 1);
+                dev.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, pool, 1);
             }
 
             // CSC writes → pyrowave sampled reads. Stay GENERAL (pyrowave's GPU-buffer layout).
@@ -1873,18 +1807,16 @@ impl PyroWaveEncoder {
                 self.pw_dev,
                 cmd.as_raw() as usize as pw::VkCommandBuffer,
             );
-            // Stamp our monotonic counter before encode, or alternating handles emit
-            // 1,1,2,2… and the decoder swallows repeats as more blocks of the same frame.
-            // Needs `patches/0007-encoder-sequence-override.patch`.
+            // Our count, not the encoder object's: see `wire_seq`.
             pw_check(
                 pw::pyrowave_encoder_set_next_sequence(
-                    self.pw_encs[slot],
+                    self.pw_enc,
                     seq & pw::PYROWAVE_SEQUENCE_MASK,
                 ),
                 "set_next_sequence",
             )?;
             let enc_res = pw::pyrowave_encoder_encode_gpu(
-                self.pw_encs[slot],
+                self.pw_enc,
                 std::ptr::null(),
                 std::ptr::null(),
                 &buffers,
@@ -1894,7 +1826,7 @@ impl PyroWaveEncoder {
             pw_check(enc_res, "encode_gpu")?;
 
             if let Some(pool) = ts_pool {
-                dev.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, pool, q0 + 2);
+                dev.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, pool, 2);
             }
             dev.end_command_buffer(cmd)?;
             dev.reset_fences(&[fence])?;
@@ -1913,16 +1845,14 @@ impl PyroWaveEncoder {
             // (nothing was enqueued) — and the pool allows the reset. The reset discards any
             // cursor upload recorded here, so the slot forgets it had one.
             let _ = dev.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty());
-            self.slots[slot].cursor.forget();
+            self.slot.cursor.forget();
             return Err(e);
         }
         // GPU may be executing: do not touch `cmd`, y/uv, or `csc_set` until retired.
-        self.next_slot = (slot + 1) % SLOTS;
         // Advance only on success: a gap reads as a restart, which is right for a dropped
         // frame and wrong for one that was never emitted.
         self.wire_seq = self.wire_seq.wrapping_add(1);
-        self.inflight.push_back(InFlight {
-            slot,
+        self.inflight = Some(InFlight {
             seq: (seq & pw::PYROWAVE_SEQUENCE_MASK) as u8,
             pts_ns: frame.pts_ns,
             cap: self.budget.bytes + BS_SLACK,
@@ -1933,39 +1863,31 @@ impl PyroWaveEncoder {
                 FramePayload::Dmabuf(d) => d.hold.clone(),
                 _ => None,
             },
-            src_key: match &frame.payload {
-                FramePayload::Dmabuf(d) => Some(self.import_key(d)),
-                _ => None,
-            },
         });
         Ok(())
     }
 
-    /// Wait the oldest in-flight fence, then packetize into `pending`. The packets, the
-    /// layout and the AU buffer reuse the last frame's memory. Failure does not
-    /// reset the command buffer (timeout leaves PENDING —
-    /// VUID-vkResetCommandBuffer-commandBuffer-00045) and does not pop the entry: that is
-    /// what tells `reset()` there is still live GPU work.
+    /// Retire the frame in flight, if there is one: wait its fence, then packetize it into
+    /// `pending`. The packets, the layout and the AU buffer reuse the last frame's memory. A
+    /// failed wait does not reset the command buffer (timeout leaves PENDING —
+    /// VUID-vkResetCommandBuffer-commandBuffer-00045) and leaves the frame in `inflight`: that
+    /// is what tells `reset()` there is still live GPU work.
     unsafe fn wait_and_packetize(&mut self) -> Result<()> {
-        let Some(fr) = self.inflight.front().cloned() else {
+        let Some(fr) = self.inflight.clone() else {
             return Ok(());
         };
         let dev = self.device.clone();
-        dev.wait_for_fences(
-            &[self.slots[fr.slot].fence],
-            true,
-            ENCODE_WAIT.as_nanos() as u64,
-        )
-        .context("pyrowave encode fence")?;
+        dev.wait_for_fences(&[self.slot.fence], true, ENCODE_WAIT.as_nanos() as u64)
+            .context("pyrowave encode fence")?;
         let t_fence = mono_ns();
         // One-time submit: command buffer is INVALID; next `begin` may implicitly reset.
-        self.inflight.pop_front();
+        self.inflight = None;
 
         // Dense: one packet. Datagram-aligned: one packet per block, packed into shard-sized
         // windows so a lost shard costs only its blocks. Use `fr.cap` / `fr.wire_chunk`,
         // not the live fields: bitrate/chunking can land mid-flight. On the worker's return
         // buffer the frame carries the AU's length and no bytes.
-        let enc = self.pw_encs[fr.slot];
+        let enc = self.pw_enc;
         let (au, au_len) = match self.au_arena.as_mut() {
             // A dense AU is its one packet, so packetized into the buffer it is laid out.
             Some(arena) if fr.wire_chunk.is_none() => {
@@ -2037,12 +1959,7 @@ impl PyroWaveEncoder {
             let mut ts = [0u64; 3];
             // The fence signaled, so all three queries are available; no WAIT flag needed.
             if dev
-                .get_query_pool_results(
-                    t.pool,
-                    fr.slot as u32 * 3,
-                    &mut ts,
-                    vk::QueryResultFlags::TYPE_64,
-                )
+                .get_query_pool_results(t.pool, 0, &mut ts, vk::QueryResultFlags::TYPE_64)
                 .is_ok()
             {
                 t.recalibrate(&dev);
@@ -2070,13 +1987,6 @@ impl PyroWaveEncoder {
         self.note_encode_us(fr.t0.elapsed().as_micros() as u32);
         Ok(())
     }
-
-    unsafe fn drain_to(&mut self, keep: usize) -> Result<()> {
-        while self.inflight.len() > keep {
-            self.wait_and_packetize()?;
-        }
-        Ok(())
-    }
 }
 
 impl Encoder for PyroWaveEncoder {
@@ -2088,8 +1998,8 @@ impl Encoder for PyroWaveEncoder {
         // failure (buffer possibly PENDING) must not reset
         // (VUID-vkResetCommandBuffer-commandBuffer-00045). Recovery idles the device first.
         unsafe {
-            // At most `max_inflight - 1` still in flight, so `next_slot` is free.
-            self.drain_to(self.max_inflight.saturating_sub(1))?;
+            // The slot and the encoder's scratch buffers belong to the frame in flight.
+            self.wait_and_packetize()?;
             self.submit_frame(frame, t0)
         }
     }
@@ -2124,7 +2034,7 @@ impl Encoder for PyroWaveEncoder {
                 &self.mem_props,
                 rect,
                 (self.width, self.height),
-                self.slots.len(),
+                1,
             )?;
             if let Some(mut old) = self.reframe.replace(fresh) {
                 self.device.device_wait_idle()?;
@@ -2142,7 +2052,7 @@ impl Encoder for PyroWaveEncoder {
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
         // Before the fence wait: a cut still open is a caller bug, not a reason to block.
         self.stream.check_whole_poll()?;
-        if self.pending.is_empty() && !self.inflight.is_empty() {
+        if self.pending.is_empty() {
             // SAFETY: single-threaded encoder, waiting its own fence and reading its own
             // bitstream; failure leaves the entry in flight for `reset()` to re-wait.
             unsafe { self.wait_and_packetize()? };
@@ -2159,7 +2069,7 @@ impl Encoder for PyroWaveEncoder {
             return Ok(Some(chunk));
         }
         // `submit` only queues GPU work; mirror `poll`'s wait so the AU reaches `pending`.
-        if self.pending.is_empty() && !self.inflight.is_empty() {
+        if self.pending.is_empty() {
             // SAFETY: single-threaded encoder, waiting its own fence and reading its own
             // bitstream; failure leaves the entry in flight for `reset()` to re-wait.
             unsafe { self.wait_and_packetize()? };
@@ -2174,16 +2084,13 @@ impl Encoder for PyroWaveEncoder {
         // Recreate the pyrowave encoder object only (no RC history). Bounded wait first:
         // an untimed `device_wait_idle` would park recovery on a wedged GPU. Destroying
         // the encoder under live GPU work is a use-after-free.
-        if !self.inflight.is_empty() {
-            // Every in-flight fence, not just the oldest: destroying under any live GPU
-            // work is a use-after-free.
-            let fences: Vec<vk::Fence> = self
-                .inflight
-                .iter()
-                .map(|f| self.slots[f.slot].fence)
-                .collect();
-            // SAFETY: waiting this encoder's own fences under `&mut self`.
-            if unsafe { self.device.wait_for_fences(&fences, true, 5_000_000_000) }.is_err() {
+        if self.inflight.is_some() {
+            // SAFETY: waiting this encoder's own fence under `&mut self`.
+            let waited = unsafe {
+                self.device
+                    .wait_for_fences(&[self.slot.fence], true, 5_000_000_000)
+            };
+            if waited.is_err() {
                 tracing::error!(
                     "pyrowave: in-flight encode did not complete within the reset budget — GPU \
                      or driver wedged; in-place rebuild abandoned"
@@ -2191,13 +2098,13 @@ impl Encoder for PyroWaveEncoder {
                 self.pending.clear();
                 return false;
             }
-            // Bitstream lives in the encoder about to be destroyed; GPU is done with them.
-            self.inflight.clear();
+            // Bitstream lives in the encoder about to be destroyed; the GPU is done with it.
+            self.inflight = None;
         }
         // SAFETY: device idle for this encoder's work; pyrowave device outlives the encoder
         // being swapped.
         unsafe {
-            // Encoders rebuilt on a lost device would each fail their first frame.
+            // An encoder rebuilt on a lost device would fail its first frame.
             if let Err(e) = self.device.device_wait_idle() {
                 tracing::error!(error = %e, "pyrowave: Vulkan device lost, in-place rebuild abandoned");
                 self.pending.clear();
@@ -2217,29 +2124,22 @@ impl Encoder for PyroWaveEncoder {
                     pw::pyrowave_chroma_subsampling_PYROWAVE_CHROMA_SUBSAMPLING_420
                 },
             };
-            for i in 0..SLOTS {
-                // Null after an earlier rebuild failed on this slot. `pyrowave_encoder_destroy`
-                // reads `encoder->device` with no null check.
-                if !self.pw_encs[i].is_null() {
-                    pw::pyrowave_encoder_destroy(self.pw_encs[i]);
-                }
-                // Null immediately: create below is fallible, and `Drop` on a stale handle
-                // is a double free.
-                self.pw_encs[i] = std::ptr::null_mut();
-                let mut enc: pw::pyrowave_encoder = std::ptr::null_mut();
-                let r = pw::pyrowave_encoder_create(&einfo, &mut enc);
-                if r != pw::pyrowave_result_PYROWAVE_SUCCESS {
-                    tracing::error!(result = ?r, slot = i, "pyrowave: encoder rebuild failed");
-                    // Stays null — `Drop` and `submit_frame` both guard on it. Drop queued AUs
-                    // rather than shipping output from a dead encoder.
-                    self.pending.clear();
-                    return false;
-                }
-                self.pw_encs[i] = enc;
+            // Null after an earlier rebuild failed. `pyrowave_encoder_destroy` reads
+            // `encoder->device` with no null check.
+            if !self.pw_enc.is_null() {
+                pw::pyrowave_encoder_destroy(self.pw_enc);
             }
-            // Fresh handles start at 0; the client's `last_seq` does not. Keep counting so
-            // a gap tells the decoder to restart.
-            self.next_slot = 0;
+            // Null before the create, which writes the handle only on success: `Drop` on a stale
+            // one is a double free.
+            self.pw_enc = std::ptr::null_mut();
+            let r = pw::pyrowave_encoder_create(&einfo, &mut self.pw_enc);
+            if r != pw::pyrowave_result_PYROWAVE_SUCCESS {
+                tracing::error!(result = ?r, "pyrowave: encoder rebuild failed");
+                // Stays null — `Drop` and `submit_frame` both guard on it. Drop queued AUs
+                // rather than shipping output from a dead encoder.
+                self.pending.clear();
+                return false;
+            }
         }
         self.pending.clear();
         true
@@ -2264,9 +2164,9 @@ impl Encoder for PyroWaveEncoder {
     }
 
     fn flush(&mut self) -> Result<()> {
-        // Retire submitted-but-unwaited frames so `poll`-until-`None` returns every AU.
+        // `poll`-until-`None` returns the AU of the frame in flight too.
         // SAFETY: single-threaded encoder, waiting its own fence.
-        unsafe { self.drain_to(0) }
+        unsafe { self.wait_and_packetize() }
     }
 }
 
@@ -2275,14 +2175,12 @@ impl Drop for PyroWaveEncoder {
         // SAFETY: owned handles, destroyed once, GPU idled first; pyrowave objects go
         // before the VkDevice they borrow. Also `open_inner`'s unwind: a failed open runs
         // this against a partial prefix. `pyrowave_device_destroy(null)` is `delete nullptr`;
-        // `vkDestroy*` of VK_NULL_HANDLE is a spec no-op; `pw_encs` are not null-safe.
+        // `vkDestroy*` of VK_NULL_HANDLE is a spec no-op; `pw_enc` is not null-safe.
         unsafe {
             self.device.device_wait_idle().ok();
-            // Null when a failed `reset()` already destroyed it.
-            for &e in &self.pw_encs {
-                if !e.is_null() {
-                    pw::pyrowave_encoder_destroy(e);
-                }
+            // Null when the open failed before it, or a `reset()` could not rebuild it.
+            if !self.pw_enc.is_null() {
+                pw::pyrowave_encoder_destroy(self.pw_enc);
             }
             pw::pyrowave_device_destroy(self.pw_dev);
             if let Some(mut r) = self.reframe.take() {
@@ -2291,22 +2189,21 @@ impl Drop for PyroWaveEncoder {
             self.import_cache.clear(&self.device);
             self.words.destroy(&self.device);
             // Failed open leaves a partial prefix; `vkDestroy*(VK_NULL_HANDLE)` is a no-op.
-            for sl in std::mem::take(&mut self.slots) {
-                if let Some((img, ..)) = sl.cpu_img {
-                    img.destroy(&self.device);
-                }
-                if let Some((stage, _)) = sl.cpu_stage {
-                    stage.destroy(&self.device);
-                }
-                self.device.destroy_fence(sl.fence, None);
-                sl.y.destroy(&self.device);
-                sl.uv.destroy(&self.device);
-                sl.cursor.destroy(&self.device);
+            let sl = std::mem::replace(&mut self.slot, Slot::null());
+            if let Some((img, ..)) = sl.cpu_img {
+                img.destroy(&self.device);
             }
+            if let Some((stage, _)) = sl.cpu_stage {
+                stage.destroy(&self.device);
+            }
+            self.device.destroy_fence(sl.fence, None);
+            sl.y.destroy(&self.device);
+            sl.uv.destroy(&self.device);
+            sl.cursor.destroy(&self.device);
             if let Some(t) = self.gpu_timer.take() {
                 self.device.destroy_query_pool(t.pool, None);
             }
-            // Command buffers and descriptor sets are freed with their pools.
+            // The command buffer and the descriptor set are freed with their pools.
             self.device.destroy_command_pool(self.cmd_pool, None);
             self.device.destroy_descriptor_pool(self.csc_pool, None);
             self.device.destroy_pipeline(self.csc_pipe, None);

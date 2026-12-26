@@ -215,9 +215,9 @@ export default defineConfig({
 			outputStructure: "message-modules",
 			strategy: ["localStorage", "preferredLanguage", "baseLocale"],
 		}),
-		// Full SSR on the TanStack Start runtime (the management console's data queries run
-		// client-side after hydration — React Query doesn't fetch during SSR — so the server
-		// renders a data-free shell that hydrates in the browser).
+		// Full SSR on the TanStack Start runtime. The console's data queries run in the browser
+		// after hydration, so the server renders a shell with no host data. The root route's
+		// loader is the one exception: it reads the desktop's theme for the first paint.
 		tanstackStart(),
 		// Nitro v2 is the deployment target: the `bun` preset bundles a Bun-runnable server to
 		// .output/ (`bun run .output/server/index.mjs`). Auth + the /api proxy live in the

@@ -307,19 +307,6 @@
 		--spacing-padding-card: 1rem;
 		--spacing-main: 0px;
 	}
-
-	/* D-F A/B, `?density=flush`: a page-level card meets the screen edges, a list rather than a
-	   tile. A nested card and a grid tile keep their shape. Deleted with the pick. */
-	:root[data-density="flush"]
-		main
-		.pf-card:not(.pf-card .pf-card):not(.grid > .pf-card) {
-		margin-inline: -1rem;
-		/* The card's inline radius is computed from these. */
-		--radius-card: 0px;
-		--radius-card-min: 0px;
-		box-shadow: none;
-		border-block: 1px solid color-mix(in oklab, var(--accent) 40%, transparent);
-	}
 }
 
 /* Accordion / collapsible keyframes @unom/ui's interactive surfaces animate to. */

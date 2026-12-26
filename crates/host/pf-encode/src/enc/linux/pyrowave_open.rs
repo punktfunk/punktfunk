@@ -15,13 +15,6 @@
 use anyhow::{bail, Result};
 use std::ffi::{CStr, CString};
 
-/// Independent per-frame resource sets. Two: Granite's device defaults to
-/// `init_frame_contexts(2)` and `next_frame_context()` waits the context it rotates
-/// into, so frame N may not begin until N-2 completed. A third slot needs a
-/// vendored `init_frame_contexts(3)`, which is not exposed. `max_inflight` is how
-/// many are live; this is capacity only.
-pub(crate) const SLOTS: usize = 2;
-
 /// PCI vendor id of NVIDIA, whose REALTIME queues pay extra on every submit.
 pub(crate) const VENDOR_NVIDIA: u32 = 0x10de;
 
@@ -177,25 +170,17 @@ pub(crate) enum OpenStep {
         family: u32,
         foreign: bool,
     },
-    /// The pyrowave device on that queue, and one encoder per slot at this size and chroma.
+    /// The pyrowave device on that queue, and its encoder at this size and chroma.
     PyroWave {
-        encoders: usize,
         width: u32,
         height: u32,
         chroma444: bool,
     },
-    /// The CSC pipeline running `shader`, and a pool of `sets` descriptor sets. Each set samples
-    /// the frame and the slot's cursor plane, and stores luma and chroma.
-    Csc {
-        shader: Shader,
-        sets: u32,
-        sampled: u32,
-        storage: u32,
-    },
-    /// The command pool, then `count` slots: each the two planes, a cursor plane, a descriptor
-    /// set, a command buffer and a fence.
-    Slots {
-        count: usize,
+    /// The CSC pipeline running this shader, and the pool its descriptor set comes from.
+    Csc(Shader),
+    /// The command pool and the slot: the two planes, a cursor plane, a descriptor set, a command
+    /// buffer and a fence.
+    Slot {
         luma: Plane,
         chroma: Plane,
     },
@@ -307,19 +292,12 @@ pub(crate) fn plan_open(f: &DeviceFacts) -> Result<Vec<OpenStep>> {
             foreign,
         },
         OpenStep::PyroWave {
-            encoders: SLOTS,
             width: w,
             height: h,
             chroma444,
         },
-        OpenStep::Csc {
-            shader,
-            sets: SLOTS as u32,
-            sampled: 2 * SLOTS as u32,
-            storage: 2 * SLOTS as u32,
-        },
-        OpenStep::Slots {
-            count: SLOTS,
+        OpenStep::Csc(shader),
+        OpenStep::Slot {
             luma: Plane {
                 format: luma,
                 width: w,
@@ -423,26 +401,12 @@ mod tests {
         }
     }
 
-    fn csc(shader: Shader) -> OpenStep {
-        Csc {
-            shader,
-            sets: 2,
-            sampled: 4,
-            storage: 4,
-        }
-    }
-
-    fn slots(luma: Plane, chroma: Plane) -> OpenStep {
-        Slots {
-            count: 2,
-            luma,
-            chroma,
-        }
+    fn slot(luma: Plane, chroma: Plane) -> OpenStep {
+        Slot { luma, chroma }
     }
 
     fn full_chroma() -> OpenStep {
         PyroWave {
-            encoders: 2,
             width: 1920,
             height: 1080,
             chroma444: true,
@@ -459,13 +423,12 @@ mod tests {
                 foreign: true,
             },
             PyroWave {
-                encoders: 2,
                 width: 1920,
                 height: 1080,
                 chroma444: false,
             },
-            csc(Shader::Sdr420),
-            slots(plane(R8, 1920, 1080), plane(Rg8, 960, 540)),
+            Csc(Shader::Sdr420),
+            slot(plane(R8, 1920, 1080), plane(Rg8, 960, 540)),
         ];
         for e in edits {
             let kind = std::mem::discriminant(&e);
@@ -488,7 +451,7 @@ mod tests {
     fn open_table() {
         let rows: Vec<Row> = vec![
             (
-                "two slots, each sampling its own cursor plane beside the frame",
+                "BT.709 4:2:0 at 8 bits, foreign acquire and KHR priority, no timer",
                 facts(|_| {}),
                 Ok(plan(vec![])),
             ),
@@ -594,16 +557,16 @@ mod tests {
                 facts(|f| f.chroma444 = true),
                 Ok(plan(vec![
                     full_chroma(),
-                    csc(Shader::Sdr444),
-                    slots(plane(R8, 1920, 1080), plane(Rg8, 1920, 1080)),
+                    Csc(Shader::Sdr444),
+                    slot(plane(R8, 1920, 1080), plane(Rg8, 1920, 1080)),
                 ])),
             ),
             (
                 "10-bit SDR widens to R16 planes under BT.709",
                 facts(|f| f.bit_depth = 10),
                 Ok(plan(vec![
-                    csc(Shader::Sdr420x10),
-                    slots(plane(R16, 1920, 1080), plane(Rg16, 960, 540)),
+                    Csc(Shader::Sdr420x10),
+                    slot(plane(R16, 1920, 1080), plane(Rg16, 960, 540)),
                 ])),
             ),
             (
@@ -613,8 +576,8 @@ mod tests {
                     f.hdr = true;
                 }),
                 Ok(plan(vec![
-                    csc(Shader::Pq420),
-                    slots(plane(R16, 1920, 1080), plane(Rg16, 960, 540)),
+                    Csc(Shader::Pq420),
+                    slot(plane(R16, 1920, 1080), plane(Rg16, 960, 540)),
                 ])),
             ),
             (
@@ -630,8 +593,8 @@ mod tests {
                 }),
                 Ok(plan(vec![
                     full_chroma(),
-                    csc(Shader::Sdr444x10),
-                    slots(plane(R16, 1920, 1080), plane(Rg16, 1920, 1080)),
+                    Csc(Shader::Sdr444x10),
+                    slot(plane(R16, 1920, 1080), plane(Rg16, 1920, 1080)),
                 ])),
             ),
             (
@@ -643,8 +606,8 @@ mod tests {
                 }),
                 Ok(plan(vec![
                     full_chroma(),
-                    csc(Shader::Pq444),
-                    slots(plane(R16, 1920, 1080), plane(Rg16, 1920, 1080)),
+                    Csc(Shader::Pq444),
+                    slot(plane(R16, 1920, 1080), plane(Rg16, 1920, 1080)),
                 ])),
             ),
         ];

@@ -322,7 +322,8 @@ Elsewhere:
   one connect.
 - The [Decky plugin](/docs/steam-deck) lists the profiles in a host row's **▾** menu. Picking one
   streams as that profile this time.
-- [Moonlight](/docs/moonlight) and other clients that don't ask play as the owner.
+- [Moonlight](/docs/moonlight) and other clients that don't ask play as the default profile. That
+  is the owner, until you pick **Make default** in another profile's menu.
 
 Anyone on a paired device may pick any profile, except one you [lock](#lock-a-profile) and one on
 [someone's own account](/docs/own-account), which asks for that person's password. What a device
@@ -389,9 +390,10 @@ file or remove it. Removing it unlocks every profile.
 ## Change or remove a profile
 
 In the profile's menu: **Edit**, **Choose picture** or **Remove picture** (PNG or JPEG under
-1 MB), and **Remove**. **Edit** changes the name and the
+1 MB), **Make default** and **Remove**. **Edit** changes the name, the color and the
 [age limit](#limit-a-profile-by-age-rating). For a profile with a desktop of its own, it also has
-**When the game exits**. **As the host does** follows **End a seat's stream when
+**When the game exits**, and on a Linux host **When Kid connects**: **Opens the desktop** or
+**Opens Big Picture**. **As the host does** follows **End a seat's stream when
 its game exits**; **End the stream** and **Keep streaming** set it for this profile alone. On
 [someone's own account](/docs/own-account), a game's exit always goes back to their desktop.
 

@@ -112,6 +112,10 @@ const SessionPads: FC<{ sessions: (SessionRow & { id: number })[] }> = ({
 						</p>
 					</CardContent>
 				</Card>
+			) : !feed.connected ? (
+				<QueryState isLoading error={null}>
+					{null}
+				</QueryState>
 			) : feed.pads.length === 0 ? (
 				<Card>
 					<CardContent>
