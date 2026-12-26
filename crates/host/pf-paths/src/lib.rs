@@ -288,10 +288,12 @@ fn harden_dir(dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A later pass: the first one proved `dir`, so a lock that fails leaves it as it was.
+/// A later pass: the first one proved `dir`, so a lock that fails leaves it as it was. A lock
+/// that still stands is not written again: every private write passes here, and the write
+/// re-inherits each entry below `dir`.
 #[cfg(windows)]
 fn relock(dir: &std::path::Path) -> std::io::Result<()> {
-    if create_locked(dir)? {
+    if create_locked(dir)? || pf_paths_win::is_locked_admin_only(dir) {
         return Ok(());
     }
     let _hold = hold_plain_directory(dir)?;
