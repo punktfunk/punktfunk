@@ -210,12 +210,16 @@ final class SessionModel: ObservableObject {
         var autoWake = false
         /// When that host first refused; nil until it has.
         var wakeSince: ContinuousClock.Instant?
+        /// `resumeLeft` dials it: a link that brought the app forward wins over it.
+        var resumes = false
     }
     /// The last connect's arguments.
     private var lastDial: Redial?
     /// A lost session waiting to dial again, or dialing: the connect overlay stays up for it.
     /// Cleared once a redial streams, fails for good, or the user cancels.
     @Published private(set) var redial: Redial?
+    /// The dial of the stream that leaving the app ended, until the player is back (`resumeLeft`).
+    private var leftDial: Redial?
     /// The library entry this session was launched with (`connect(launchID:)`), or nil if the user
     /// just connected to the host's desktop. Kept because where the client should go when the
     /// session ends depends on where it came FROM: a title launched out of the library belongs back
@@ -807,7 +811,7 @@ final class SessionModel: ObservableObject {
         timer.schedule(wallDeadline: .now() + .seconds(minutes * 60))
         timer.setEventHandler { [weak self] in
             // The timer fires on `.main`, so the actor's executor is the main thread here.
-            MainActor.assumeIsolated { self?.disconnect(deliberate: false) }
+            MainActor.assumeIsolated { self?.endAway() }
         }
         cancelBackgroundTimer()
         resources.add(timer, stop: { timer.cancel() })
@@ -834,6 +838,65 @@ final class SessionModel: ObservableObject {
             conn.setVideoDropped(false)
             conn.requestKeyframe()
         }
+    }
+
+    /// End the session because the player left the app: not deliberately, so the host keeps its
+    /// game and display, and with the dial kept for `resumeLeft`.
+    func endAway() {
+        if var plan = lastDial, let conn = connection,
+           let pin = phase.lossRedialPin(dialed: plan.host.pinnedSHA256, live: conn.hostFingerprint) {
+            plan.host = plan.host.redialed(current: nil, pin: pin)
+            leftDial = plan
+        }
+        disconnect(deliberate: false)
+    }
+
+    /// Back in the app: dial the stream that leaving ended again, once. A launch whose game quit
+    /// meanwhile opens its shelf instead, since dialing would start that game anew.
+    func resumeLeft() {
+        guard var plan = leftDial else { return }
+        leftDial = nil
+        guard phase == .idle, redial == nil else { return }
+        // Only a paired host can be asked what still runs.
+        let target = try? MgmtTarget.make(host: plan.host).get()
+        guard plan.launchID == nil || (target != nil && plan.host.invite == nil) else { return }
+        plan.resumes = true
+        redial = plan
+        let seq = connectSeq
+        Task { @MainActor [weak self, plan] in
+            var launcher = false
+            if let id = plan.launchID {
+                let cached = await LibraryCache.shared?.load(
+                    hostID: plan.host.id.uuidString, profile: plan.profileID)
+                launcher = cached?.games.first { $0.id == id }?.isLauncher ?? false
+            }
+            let lands = await Comeback.decide(
+                launchID: plan.launchID, launcher: launcher, nextWait: RedialBudget().next,
+                games: {
+                    guard let target else { return nil }
+                    return await LibraryClient.statusIfAnswered(target)?.games
+                })
+            guard let self, self.connectSeq == seq, self.redial != nil, self.phase == .idle
+            else { return }
+            switch lands {
+            case .stream:
+                var plan = plan
+                plan.budget = RedialBudget()
+                self.redialAfterLoss(plan)
+            case .gameGone:
+                self.redial = nil
+                self.returnToLibrary = plan.shelf
+            case .noAnswer:
+                self.redial = nil
+                self.errorMessage = L10n.appleEndedLost(host: plan.host.displayName)
+            }
+        }
+    }
+
+    /// A link brought the app forward and says where to go: nothing resumes over it.
+    func dropLeft() {
+        leftDial = nil
+        if redial?.resumes == true, phase == .idle { redial = nil }
     }
 
     // MARK: - Microphone mute (in-stream, remembered)

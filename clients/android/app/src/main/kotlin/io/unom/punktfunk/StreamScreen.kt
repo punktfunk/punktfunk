@@ -116,6 +116,8 @@ fun StreamScreen(
     hinge: IntRect?,
     /** The session ended as a woken host not yet ready: dial it again; true when that is on its way. */
     wakeRedial: () -> Boolean = { false },
+    /** Leaving the app is about to end the session; [onSessionEnded] follows. */
+    onLeft: () -> Unit = {},
     onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     val handle = session.handle
@@ -440,7 +442,7 @@ fun StreamScreen(
         onSessionEnded(reason)
     }
 
-    KeepAliveEffects(session, hostRecord, keepAliveSpan, decodedSize, { endAway(it) }, onSessionEnded)
+    KeepAliveEffects(session, hostRecord, keepAliveSpan, decodedSize, { endAway(it) }, onLeft, onSessionEnded)
 
     // "Keep screen awake": asked every few seconds, since with the setting off the answer
     // follows the player's input. With it on the answer never changes.
