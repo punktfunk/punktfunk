@@ -11,6 +11,7 @@
 //! `pf-encode`; dmabuf negotiation lives in `pf-capture`. Isolation:
 //! `design/zerocopy-worker-isolation.md`.
 
+mod ahead;
 pub mod client;
 pub mod cuda;
 pub mod direct;
@@ -30,6 +31,7 @@ pub mod vkslot;
 pub mod vulkan;
 pub mod worker;
 
+pub use ahead::{slot_blend, start_ahead};
 pub use cuda::DeviceBuffer;
 pub use direct::{DirectImporter, Mapping, Span};
 pub use egl::{DmabufPlane, EglImporter};
@@ -154,12 +156,19 @@ fn fused_convert_in(
 }
 
 /// `Some(verdict)` once a worker answered; `None` when none did (it did not start, or died
-/// mid-ask).
+/// mid-ask). A worker that said yes stays for the first encoder ([`ahead::keep`]).
 fn probe_fused_convert() -> Option<bool> {
     if !nvenc_raw_enabled() {
         return Some(false);
     }
-    let mut importer = match Importer::new_for_capture(true) {
+    // Started beside the pool: this worker is no capture's, and must not count as one taken.
+    // It only converts, as the encoder's does.
+    let started = if imports_in_process() {
+        Importer::new_for_capture(true)
+    } else {
+        client::RemoteImporter::spawn(true, true).map(Importer::Remote)
+    };
+    let mut importer = match started {
         Ok(i) => i,
         Err(e) => {
             tracing::info!(
@@ -170,7 +179,13 @@ fn probe_fused_convert() -> Option<bool> {
         }
     };
     match importer.convert_timeline() {
-        Ok(_) => Some(true),
+        Ok(_) => {
+            // Full range with its convert pipeline built: what a full-range encoder asks for.
+            if !importer.in_process() {
+                ahead::keep((true, true), importer);
+            }
+            Some(true)
+        }
         Err(e) if importer.dead() => {
             tracing::info!(
                 error = %format!("{e:#}"),
@@ -230,7 +245,8 @@ pub fn imports_in_process() -> bool {
 
 impl Importer {
     /// An importer whose every YUV convert (NV12, YUV444, the fused pass) writes the session's
-    /// `full_range`, or studio. `Err` means no GPU import — callers fall back to CPU.
+    /// `full_range`, or studio: the worker [`start_ahead`] started when one matches, else a new
+    /// one. `Err` means no GPU import — callers fall back to CPU.
     pub fn new_for_capture(full_range: bool) -> anyhow::Result<Importer> {
         if imports_in_process() {
             tracing::warn!(
@@ -239,7 +255,13 @@ impl Importer {
             );
             return Ok(Importer::InProc(Box::new(EglImporter::new(full_range)?)));
         }
-        Ok(Importer::Remote(client::RemoteImporter::spawn(full_range)?))
+        ahead::take((full_range, false))
+    }
+
+    /// [`Self::new_for_capture`] for the encoder's convert pass: a worker process with its convert
+    /// pipeline built.
+    pub fn new_for_convert(full_range: bool) -> anyhow::Result<Importer> {
+        ahead::take((full_range, true))
     }
 
     /// In-process: its GL context is current only on the thread that built it, so every
@@ -470,7 +492,7 @@ pub fn probe() -> anyhow::Result<()> {
     let _importer = EglImporter::new(true)?;
     let ctx = cuda::context()?;
     tracing::info!(cuda_ctx = ?ctx, "zero-copy probe OK — EGL display + CUDA context initialized");
-    let mut worker = client::RemoteImporter::spawn(true)?;
+    let mut worker = client::RemoteImporter::spawn(true, false)?;
     let modifiers = worker.supported_modifiers(drm::XR24).len();
     tracing::info!(
         modifiers,

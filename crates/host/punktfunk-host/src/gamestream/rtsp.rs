@@ -273,7 +273,7 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                 tracing::warn!(why, "RTSP ANNOUNCE — refused PyroWave");
                 return response_status("400 Bad Request", &req.cseq, &[], None);
             }
-            let app = super::apps::by_id(ls.appid);
+            let app = super::apps::by_id(ls.appid).map(super::apps::AppEntry::routed);
             match stream_config(&map, app.as_ref(), ls.owner_fp) {
                 Some(mut cfg) => {
                     cfg.studio_asked = cfg.studio_asked.on_own_display();
@@ -350,7 +350,9 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
             match cfg {
                 Some(mut cfg) if !state.streaming.swap(true, Ordering::SeqCst) => {
                     cfg.joined = joined.clone();
-                    let app = super::apps::by_id(ls.appid).filter(|_| joined.is_none());
+                    let app = super::apps::by_id(ls.appid)
+                        .filter(|_| joined.is_none())
+                        .map(super::apps::AppEntry::routed);
                     tracing::info!(app = ?app.as_ref().map(|a| &a.title), joined = joined.is_some(),
                         "RTSP PLAY — starting video stream");
                     // Rikey reaches the video plane only when `SS_ENC_VIDEO` was negotiated.

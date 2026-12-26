@@ -687,8 +687,9 @@ pub trait VirtualDisplay: Send {
     fn hold_through_create(&self) -> Option<std::sync::Arc<dyn Send + Sync>> {
         None
     }
-    /// Whether the managed session this request reuses at `mode` is lit in HDR. `None` (the
-    /// default) where the host manages no session, or `mode` starts it again.
+    /// Whether the managed session this request reuses at `mode` is lit in HDR: one that runs at
+    /// `mode`, or that its compositor can move there. `None` (the default) where the host
+    /// manages no session, or `mode` starts it again.
     fn managed_range(&self, _mode: Mode) -> Option<bool> {
         None
     }
