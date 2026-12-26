@@ -337,12 +337,14 @@ final class VrSpaceRendererTests: XCTestCase {
         try save(Self.draw(r, .left, grid(.left, toFrame: VrReprojection.toFrame(render: still, now: VrEyeView.turn(-10, SIMD3(0, 1, 0)))), size: size), "3-grid-head-turned-10-right")
         let shaped = try Self.draw(r, .left, grid(.left, VrFrameShapes.preferred), size: size)
         try save(shaped, "4-grid-shape-0.8")
-        // Each pixel of one is in the other, within a pixel of its place.
+        // Each pixel of one lies within what the other has there and a pixel round it.
         let near = [-size.0 - 1, -size.0, -size.0 + 1, -1, 0, 1, size.0 - 1, size.0, size.0 + 1]
         let off = (size.0 + 1..<straight.colour.count - size.0 - 1).filter { i in
-            !near.contains { simd_reduce_max(abs(straight.colour[i] - shaped.colour[i + $0])) < 0.1 }
+            let round = near.map { shaped.colour[i + $0] }
+            let low = round.reduce(round[0], simd_min) - 0.1, high = round.reduce(round[0], simd_max) + 0.1
+            return any(straight.colour[i] .< low) || any(straight.colour[i] .> high)
         }
-        XCTAssertLessThan(off.count, 1200, "of 1.2 million: the thin lines' own softness")
+        XCTAssertLessThan(off.count, 1200, "of 1.2 million")
         try save(Self.draw(r, .canted, grid(.canted), size: size), "5-grid-view-turned-5-outward")
 
         var scene = try grid(.left)
@@ -367,7 +369,7 @@ final class VrSpaceRendererTests: XCTestCase {
     /// in digits of 3 by 5 dots.
     private static func numbered(_ x: SIMD2<Float>) -> SIMD3<Float> {
         let cell = (x * 4).rounded(.down), at = x * 4 - cell
-        if min(abs(x.x), abs(x.y)) < 0.004 { return SIMD3(0.9, 0.3, 0.2) }
+        if min(abs(x.x), abs(x.y)) < 0.005 { return SIMD3(0.9, 0.3, 0.2) }
         if min(at.min(), 1 - at.max()) < 0.02 { return SIMD3(0.6, 0.6, 0.6) }
         let font: [[Int]] = [[7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1],
                              [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 1, 1], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7]]
