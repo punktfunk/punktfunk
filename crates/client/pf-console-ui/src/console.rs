@@ -185,8 +185,10 @@ impl Console {
         if let Some(cmd) = fetch {
             shell.send_cmd(cmd);
         }
-        if let Some(intent) = stream {
-            shell.start_connect_covered(intent);
+        match stream {
+            Some(intent) => shell.start_connect_covered(intent),
+            // A stream that Steam started ends in Steam, so its question waits for this start.
+            None => shell.offer_wifi_lock(),
         }
         let fonts = crate::theme::build_fonts()?;
         Ok(Console { shell, fonts })

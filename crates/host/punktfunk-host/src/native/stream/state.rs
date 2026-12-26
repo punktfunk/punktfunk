@@ -1443,7 +1443,7 @@ fn first_live(
         #[cfg(target_os = "linux")]
         lease,
     } = pipe;
-    *shared.frame_map.lock().unwrap_or_else(|e| e.into_inner()) = geometry.reframe();
+    *shared.frame_map.framing() = geometry.reframe();
     #[cfg(target_os = "linux")]
     {
         publish_gamescope_xwayland(&shared.gamescope_xwayland, lease.as_ref());
@@ -1904,6 +1904,7 @@ mod tests {
                     width: w.mode.width,
                     height: w.mode.height,
                 },
+                nests: false,
                 prep: Vec::new(),
                 prep_env: Vec::new(),
             },
@@ -2325,6 +2326,7 @@ mod tests {
                     width: w.mode.width,
                     height: w.mode.height,
                 },
+                nests: false,
                 prep: Vec::new(),
                 prep_env: Vec::new(),
             },

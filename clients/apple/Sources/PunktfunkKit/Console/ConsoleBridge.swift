@@ -43,6 +43,7 @@ public final class ConsoleBridge {
         case deviceCode = 24
         case dialEnd = 25
         case seatWake = 26
+        case padSession = 27
     }
 
     /// A discrete menu event, as the shell numbers them.
@@ -99,6 +100,7 @@ public final class ConsoleBridge {
         case promptAnswer = "PromptAnswer", padAction = "PadAction", hostAction = "HostAction"
         case setScreen = "SetScreen", endGame = "EndGame", install = "Install"
         case setHidden = "SetHidden", fetchHidden = "FetchHidden"
+        case padSession = "PadSession", leavePadSession = "LeavePadSession"
     }
 
     /// Where the session the console asked for stands. A refusal the host typed goes as the

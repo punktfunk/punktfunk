@@ -1012,6 +1012,68 @@ fn a_small_picture_encodes_at_its_floor() {
     }
 }
 
+/// Each frame copies the bitstream and its block table whole. Mesa's Intel driver searches for the
+/// sides of such a copy on the CPU, up to milliseconds, unless its size is a multiple of 64 KiB.
+/// Every other driver gets the bytes the frame needs and no more.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn copied_buffers_are_rounded_on_mesas_intel_driver_only() {
+    let (w, h) = (640u32, 360u32);
+    let table_need = 8 * crate::pyrowave_wire::block_count_32x32(w, h, false) as usize;
+    for bitrate in [20_000_000u64, 61_234_567, 123_456_789] {
+        let mut enc = PyroWaveEncoder::open(
+            &crate::vk_util::box_node(),
+            w,
+            h,
+            60,
+            bitrate,
+            crate::ChromaFormat::Yuv420,
+            8,
+            false,
+            &Knobs::from_env(),
+        )
+        .expect("open");
+        enc.submit(&test_card(w, h, 7)).expect("submit");
+        enc.poll().expect("poll").expect("AU");
+        let (mut bits, mut table) = (std::ptr::null(), std::ptr::null());
+        let (mut bits_len, mut table_len) = (0usize, 0usize);
+        let mut driver = vk::PhysicalDeviceDriverProperties::default();
+        let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+        // SAFETY: slot 0 coded the frame above and its GPU work is done. The first call writes two
+        // pointers and two lengths through live locals; nothing reads the pointers. The second is a
+        // query on the encoder's live instance.
+        let asked = unsafe {
+            let asked = pw::pyrowave_encoder_get_mapped_raw_bitstream(
+                enc.pw_encs[0],
+                &mut bits,
+                &mut bits_len,
+                &mut table,
+                &mut table_len,
+            );
+            enc.instance
+                .get_physical_device_properties2(enc.pd, &mut props);
+            asked
+        };
+        assert_eq!(asked, pw::pyrowave_result_PYROWAVE_SUCCESS);
+        let bits_need = (enc.budget.bytes & !3) + table_need;
+        let round = driver.driver_id == vk::DriverId::INTEL_OPEN_SOURCE_MESA;
+        let size = |need: usize| {
+            if round {
+                need.next_multiple_of(65536)
+            } else {
+                need
+            }
+        };
+        eprintln!(
+            "{} ({:?}): {}, bitstream {bits_len} for {bits_need}, table {table_len} for {table_need}",
+            enc.device_name(),
+            driver.driver_id,
+            if round { "rounded to 64 KiB" } else { "not rounded" },
+        );
+        assert_eq!((bits_len, table_len), (size(bits_need), size(table_need)));
+    }
+}
+
 /// Two `pyrowave_encoder` objects each keep a 3-bit `sequence_count`, so alternating
 /// them emits 1,1,2,2… The decoder restarts only when the value changes, so a repeat
 /// is swallowed. Patch 0007 stamps one counter. Over 20 frames (past the wrap at 8):

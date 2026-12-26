@@ -33,11 +33,19 @@ pub(super) struct Flight {
     pub(super) waiting: crate::app::gate::WaitingSlot,
     /// The last thing a session's host waited on before the first picture.
     pub(super) start: Option<StartStatus>,
+    /// Whether the host's sound is off here, as a pad session last reported. `None` toward a
+    /// host that can't send it.
+    pub(super) muted: Option<bool>,
 }
 
 impl Flight {
     fn busy(&self) -> bool {
         !matches!(self.slot, Slot::Free)
+    }
+
+    /// Its connect asks for a pad session, not a stream.
+    fn controller(&self) -> bool {
+        (self.connect.as_ref()).is_some_and(|c| c.request().controller)
     }
 
     /// Dismisses the waiting dialog without its Cancel handler running. `close()` emits the
@@ -129,13 +137,40 @@ impl Flights {
         Some(card)
     }
 
-    /// What card `card` shows: streaming while one of its sessions does, else what its host
-    /// waits on, else connecting while anything of it is on its way.
+    /// The pad session, dialing or playing. It has this device's controllers, so no other
+    /// session runs beside it.
+    fn pad(&self) -> Option<&Flight> {
+        self.sessions.values().find(|f| f.controller())
+    }
+
+    /// The name of the host the pad session dials or plays on.
+    pub(super) fn controller(&self) -> Option<&str> {
+        let connect = self.pad()?.connect.as_ref()?;
+        Some(connect.request().host.name.as_str())
+    }
+
+    /// Whether the pad session plays its host's sound here, as it last reported. `None` while
+    /// there is nothing to switch.
+    fn sound(&self) -> Option<bool> {
+        self.pad()?.muted.map(|muted| !muted)
+    }
+
+    /// Asks the pad session to play its host's sound here, or to stop.
+    pub(super) fn set_sound(&self, on: bool) {
+        if let Some(Slot::Session(child, _)) = self.pad().map(|f| &f.slot) {
+            child.mute(!on);
+        }
+    }
+
+    /// What card `card` shows: streaming while one of its sessions does (or that this device
+    /// is its controller), else what its host waits on, else connecting while anything of it
+    /// is on its way.
     pub(super) fn phase(&self, card: &CardKey) -> Option<Phase> {
         let mut phase = None;
         for (_, flight) in self.all().filter(|(at, _)| *at == card) {
             match flight.slot {
                 Slot::Free => {}
+                Slot::Session(_, Some(_)) if flight.controller() => return Some(Phase::Controller),
                 Slot::Session(_, Some(_)) => return Some(Phase::Streaming),
                 _ => match flight.start {
                     Some(status) => phase = Some(Phase::Starting(status)),
@@ -279,13 +314,20 @@ fn link_connect(sender: relm4::Sender<AppMsg>, req: ConnectRequest, wake: bool) 
 impl AppModel {
     /// A click on a card, `asleep` when the card reads its host as asleep: the connect starts,
     /// with the magic packet first where [`Connect::start`] says, then its gate. A click while
-    /// the card connects or one of its sessions still starts is ignored.
+    /// the card connects or one of its sessions still starts is ignored. A pad session runs
+    /// alone, so a click beside one says so, and so does a click for one beside a session.
     pub(super) fn connect(
         &mut self,
         req: ConnectRequest,
         asleep: bool,
         sender: &ComponentSender<Self>,
     ) {
+        if let Some(host) = self.flights.controller() {
+            return self.toast(&client::controller_connected(host));
+        }
+        if req.controller && self.flights.any() {
+            return self.toast(client::link_session_running());
+        }
         let key = req.card_key();
         if !self.flights.busy(&key) && !self.flights.starting(&key) {
             self.begin(req, asleep);
@@ -468,16 +510,22 @@ impl AppModel {
         self.hosts.emit(HostsMsg::Refresh);
     }
 
-    /// The banner follows the streams: who is streaming, or that the last ones are closing.
-    /// The pages read from the store which profile each of them plays as.
+    /// The banner follows the sessions: who is streaming or which host this device is a
+    /// controller for, or that the last ones are closing. The sound row stands under a
+    /// controller's banner. The pages read from the store which profile each session plays as.
     pub(super) fn show_streams(&self) {
         self.store.set_streams(self.flights.playing());
         let (names, closing) = self.flights.streams();
+        let live = self.flights.controller().filter(|_| !names.is_empty());
+        let controller = live.map(client::controller_connected);
+        self.hold_awake(controller.as_deref());
+        self.sound
+            .show(self.flights.sound().filter(|_| controller.is_some()));
         match names[..] {
             [] if closing => self.streaming.show(desktop::desktop_disconnecting(), None),
             [] => self.streaming.hide(),
             _ => self.streaming.show(
-                &streaming_line(&names),
+                &controller.unwrap_or_else(|| streaming_line(&names)),
                 Some(match self.flights.live_sessions() {
                     1 => common::common_disconnect(),
                     _ => desktop::desktop_disconnect_all(),
@@ -516,6 +564,9 @@ impl AppModel {
         let Some((route, req, restored)) = exit else {
             return;
         };
+        if matches!(route, ExitRoute::Silent | ExitRoute::Banner(_)) {
+            self.offer_wifi_lock();
+        }
         match route {
             ExitRoute::Silent => {}
             ExitRoute::Banner(msg) => {
@@ -580,6 +631,36 @@ impl AppModel {
                     &req.host.name,
                     client::dial_no_answer(),
                 ))),
+        }
+    }
+
+    /// Offers to keep the Wi-Fi on one access point after a stream that a scan stalled, once
+    /// nothing streams. The session noted the stall in the settings file.
+    fn offer_wifi_lock(&self) {
+        if self.flights.any() {
+            return;
+        }
+        self.store.reload(Changed::Settings);
+        let asks = self.store.settings().wifi_lock_asks();
+        if asks && pf_client_core::wifi_lock::offered() {
+            gate::wifi_lock_dialog(&self.window, self.store.clone());
+        }
+    }
+
+    /// Holds the desktop's idle and suspend off while this device is a controller, with `why`
+    /// as the reason the desktop shows. A stream's window holds them itself; a pad session
+    /// has no window, and a controller's input counts as activity on no desktop.
+    fn hold_awake(&self, why: Option<&str>) {
+        let app = relm4::main_application();
+        match (why, self.awake.take()) {
+            (Some(why), None) => {
+                let flags =
+                    gtk::ApplicationInhibitFlags::IDLE | gtk::ApplicationInhibitFlags::SUSPEND;
+                let cookie = app.inhibit(Some(&self.window), flags, Some(why));
+                self.awake.set((cookie != 0).then_some(cookie));
+            }
+            (None, Some(cookie)) => app.uninhibit(cookie),
+            (_, held) => self.awake.set(held),
         }
     }
 
@@ -811,6 +892,37 @@ mod tests {
         fly(&mut flights, "a", None, Some("A"));
         assert_eq!(flights.phase(&a), Some(Phase::Streaming));
         assert_eq!(flights.phase(&key("b")), None);
+    }
+
+    /// A pad session's card says controller, not streaming, and the session is named from its
+    /// dial on, so nothing starts beside it.
+    #[test]
+    fn a_card_shows_its_pad_session() {
+        let (mut flights, a) = (Flights::default(), key("a"));
+        fly(&mut flights, "a", None, None);
+        assert_eq!(flights.controller(), None);
+        let host = HostTarget::typed("Desk".into(), "10.0.0.2".into(), 9777);
+        let req = ConnectRequest {
+            host,
+            controller: true,
+            ..ConnectRequest::default()
+        };
+        for pad in flights.sessions.values_mut() {
+            pad.connect = Some(Connect::start(req.clone(), false, false));
+        }
+        assert_eq!(flights.controller(), Some("Desk"));
+        assert_eq!(
+            flights.sound(),
+            None,
+            "no switch before the session reports"
+        );
+        for pad in flights.sessions.values_mut() {
+            pad.muted = Some(true);
+        }
+        assert_eq!(flights.sound(), Some(false));
+        assert_eq!(flights.phase(&a), Some(Phase::Connecting));
+        fly(&mut flights, "a", None, Some("Desk"));
+        assert_eq!(flights.phase(&a), Some(Phase::Controller));
     }
 
     /// A card's Disconnect ends each of its sessions, the banner lists each host once, and

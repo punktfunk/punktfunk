@@ -12,8 +12,8 @@
 //!
 //! [`Stats::history`] keeps the last minute of windows as numbers, for charts.
 //!
-//! Platforms draw what either returns and nothing else. `docs-site/content/docs/(guide)/(streaming)/stats.md`
-//! explains every number.
+//! Platforms draw what either returns and nothing else. `stats.md` and `stats-advanced.md` in
+//! `docs-site/content/docs/(guide)/(streaming)/` explain every number.
 //!
 //! The words come from pf-l10n with the `l10n` feature, which every client turns on. Without
 //! it this module collects and ranks but has no text: [`format`], [`panel`] and the labels are

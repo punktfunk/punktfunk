@@ -11,6 +11,7 @@ feature, is in the [Support matrix](/docs/support-matrix).
 | System | Floor |
 |---|---|
 | [Ubuntu](/docs/ubuntu) | 26.04 or newer |
+| [Pop!_OS](/docs/cosmic) | 26.04 or newer, for games only |
 | [Debian](/docs/debian) | 13 or newer, including LMDE 7 |
 | [Fedora](/docs/fedora) | 43, 44 or 45 |
 | [Arch](/docs/arch), CachyOS | current |
@@ -20,9 +21,10 @@ feature, is in the [Support matrix](/docs/support-matrix).
 | [Windows](/docs/windows-host) | Windows 11 22H2 (build 22621) or newer, x64. Windows 10 isn't supported |
 | [macOS](/docs/macos-host) | macOS 15 or newer, on a Mac with Apple silicon |
 
-On Linux the desktop sets the floor, not the package. **Ubuntu 24.04** installs `punktfunk-host`
-but can't stream: its KWin 5.27 and GNOME 46 are below the [desktop floors](#desktop), and there is
-no gamescope for it. **Debian 12** is below the package's glibc (2.39).
+On Linux the desktop sets the floor, not the package. **Ubuntu 24.04**, and Pop!_OS 24.04 built on
+it, install `punktfunk-host` but can't stream: KWin 5.27 and GNOME 46 are below the
+[desktop floors](#desktop), COSMIC can't stream its desktop, and there is no gamescope for them.
+**Debian 12** is below the package's glibc (2.39).
 
 ### Cinnamon, Linux Mint and LMDE
 
@@ -53,6 +55,7 @@ starts for each client. On a box that boots to no session, set `PUNKTFUNK_COMPOS
 | [Umbriel](/docs/umbriel) | Built 2026-09-28 or later; streams need a GPU encoder |
 | [Omarchy](/docs/omarchy) | Omarchy 4.0 |
 | [gamescope](/docs/gamescope) | 3.16.22; 3.16.23 for the Steam overlay; HDR needs `punktfunk-gamescope` |
+| [COSMIC](/docs/cosmic) | Games only, through gamescope |
 | Cinnamon | Can't host ([above](#cinnamon-linux-mint-and-lmde)) |
 
 On Hyprland with `ecosystem.enforce_permissions` turned on, the host needs a permission rule, or

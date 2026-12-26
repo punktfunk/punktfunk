@@ -72,6 +72,21 @@ final class DeepLinkRouterTests: XCTestCase {
         XCTAssertEqual(out, .alreadyHere)
     }
 
+    /// While this device is a controller, a link streams nothing beside it, that host included,
+    /// and the notice names what runs.
+    func testALinkSaysThisDeviceIsAController() throws {
+        let saved = host()
+        let other = host("Couch", address: "10.0.0.3")
+        for target in [saved, other] {
+            let out = DeepLinkRouter.resolve(
+                link: try link("punktfunk://connect/\(target.id.uuidString)"),
+                hosts: [saved, other], catalog: PresetCatalog(presets: []),
+                session: .init(isIdle: false, activeHostID: saved.id, controls: "Desk"),
+                browse: false)
+            XCTAssertEqual(out, .notice(L10n.controllerConnected(host: "Desk")))
+        }
+    }
+
     func testAnUnknownPresetRefusesRatherThanInheriting() throws {
         // The quiet degrade is the dangerous one: it streams with settings nobody asked for.
         let saved = host()

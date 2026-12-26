@@ -1082,6 +1082,15 @@ v2_message!(AudioConfig = reg::MSG_AUDIO_CONFIG,
     { 1 => stream, 2 => epoch, 3 => codec, 4 => rate_hz, 5 => bits, 6 => channels, 7 => layout,
       8 => frame_us, 9 => redundant, 10 => first_seq });
 
+/// `client → host`, in a pad session: `true` asks for the host's sound, `false` stops it. The
+/// newest one counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioWanted {
+    pub wanted: bool,
+}
+
+v2_message!(AudioWanted = reg::MSG_AUDIO_WANTED, { 1 => wanted });
+
 impl FieldValue for [u8; 4] {
     fn put(&self, f: Fields, tag: u64) -> Fields {
         f.bytes(tag, self)
@@ -1128,6 +1137,7 @@ macro_rules! typed_v2_messages {
             $crate::quic::Refused,
             $crate::quic::v2::msg::ProfileUnlock,
             $crate::quic::v2::msg::Rollover,
+            $crate::quic::v2::hello::PadHello,
             $crate::quic::PairRequest,
             $crate::quic::PairChallenge,
             $crate::quic::PairProof,
@@ -1151,6 +1161,7 @@ macro_rules! typed_v2_messages {
             $crate::quic::SessionCaps,
             $crate::quic::RateLine,
             $crate::quic::HostLoad,
+            $crate::quic::v2::msg::AudioWanted,
             $crate::quic::AudioState,
             $crate::quic::LaunchOutcome,
             $crate::quic::PadSlots,
@@ -1303,6 +1314,19 @@ mod tests {
             gpu_pct: Some(101),
         };
         assert!(HostLoad::from_body(&past.fields().into_body()).is_err());
+    }
+
+    /// A field from a newer client is skipped, and a body that names no answer asks for none.
+    #[test]
+    fn an_audio_ask_says_yes_or_no() {
+        for wanted in [true, false] {
+            round_trip(AudioWanted { wanted });
+        }
+        let on = AudioWanted { wanted: true };
+        assert_eq!(on.encode_v2(), [0x3F, 0x03, 0x01, 0x01, 1]);
+        let newer = on.fields().bytes(9, &[7; 12]).into_body();
+        assert_eq!(AudioWanted::from_body(&newer).unwrap(), on);
+        assert!(!AudioWanted::from_body(&[]).unwrap().wanted);
     }
 
     #[test]

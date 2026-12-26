@@ -328,10 +328,19 @@ impl Shell {
         if let Some(reason) = reason {
             self.show_toast(pf_l10n::client::ended_with_reason(reason));
         }
-        let stalled = std::mem::take(&mut self.scan_stalled);
-        if stalled && crate::screens::settings::rows::wifi_lock_asks(&self.device, &self.settings) {
+        // The session's own note may not have reached this copy of the settings yet.
+        if std::mem::take(&mut self.scan_stalled) {
+            self.settings.note_wifi_scan_stall();
+        }
+        self.offer_wifi_lock();
+    }
+
+    /// Offers to keep the Wi-Fi on one access point, where the device can and
+    /// [`pf_client_core::trust::Settings::wifi_lock_asks`] says so.
+    pub(crate) fn offer_wifi_lock(&mut self) {
+        if self.device.wifi_lock && self.settings.wifi_lock_asks() {
             let ask = crate::view::Hosted::of(crate::screens::prompt::Question::wifi_lock());
-            self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+            self.push_screen(Screen::Prompt(ask));
         }
     }
 

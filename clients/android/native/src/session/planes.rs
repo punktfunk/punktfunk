@@ -730,6 +730,41 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStopAudio(
     })
 }
 
+/// `NativeBridge.nativeTakesAudioAsks(handle): Boolean` — whether this is a pad session whose host
+/// sends its sound when asked. Settled at the handshake. `false` in a stream or on a `0` handle.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeTakesAudioAsks(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+) -> jboolean {
+    jni_guard(false, || {
+        SESSIONS
+            .get(handle)
+            .is_some_and(|h| h.client.takes_audio_asks())
+    })
+}
+
+/// `NativeBridge.nativeRequestAudio(handle, wanted): Boolean` — ask a pad session's host to send
+/// its sound or to stop. Drops the packets that came in after an earlier playback stopped, so the
+/// next one starts at the live sound: call it with `true` only while no playback runs, which would
+/// lose them. `false` = nothing was asked, by a host that takes no ask or a session that is over.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAudio(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+    wanted: jboolean,
+) -> jboolean {
+    jni_guard(false, || {
+        let Some(h) = SESSIONS.get(handle) else {
+            return false;
+        };
+        while wanted && h.client.next_audio(std::time::Duration::ZERO).is_ok() {}
+        h.client.request_audio(wanted).is_ok()
+    })
+}
+
 /// `NativeBridge.nativeStartMic(handle, echoCancel): Int` — start mic capture (AAudio input →
 /// Opus → host `send_mic`). `echoCancel` opens the capture under the `VoiceCommunication` preset
 /// (the HAL's echo canceller / noise suppressor) and allocates an audio session id; the return

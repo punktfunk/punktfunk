@@ -64,6 +64,9 @@ internal class ConsoleState {
      */
     var pendingSession: ActiveSession? = null
 
+    /** The pad session the console asked for last, until its job ends. */
+    var padSession: ConsolePad? = null
+
     /** The input test's reading while it is on (`ConsoleCmd::PadTest`). */
     var padTest: PadTestReading? = null
 

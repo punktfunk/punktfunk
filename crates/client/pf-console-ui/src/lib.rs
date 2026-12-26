@@ -94,9 +94,9 @@ pub use library::{
 };
 pub use model::{
     AppUpdate, BluetoothView, BtAdapter, BtStep, ConsoleBus, ConsoleCmd, ConsoleShared, FoundPad,
-    HiddenAnswer, HideAnswer, HostAction, HostRow, LicenseSection, OtherDevice, PadTestState,
-    PairPhase, PairStatus, PresetChip, ProfilesAnswer, RequestKey, SeatWake, SpeedPhase,
-    SpeedStatus, UpdateAsk, UpdateEnd, UpdateHow, UpdateOffer, UpdatePhase, WakeStatus,
+    HiddenAnswer, HideAnswer, HostAction, HostRow, LicenseSection, OtherDevice, PadSessionPhase,
+    PadTestState, PairPhase, PairStatus, PresetChip, ProfilesAnswer, RequestKey, SeatWake,
+    SpeedPhase, SpeedStatus, UpdateAsk, UpdateEnd, UpdateHow, UpdateOffer, UpdatePhase, WakeStatus,
 };
 pub use platform::Platform;
 pub use ring::Ring;

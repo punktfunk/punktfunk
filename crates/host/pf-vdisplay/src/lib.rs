@@ -129,11 +129,11 @@ pub use routing::{
 /// Each compositor's facts and how the host picks the one it drives.
 #[path = "vdisplay/compositor.rs"]
 mod compositor;
-#[cfg(target_os = "linux")]
-pub use compositor::in_use;
 pub use compositor::{
     available, detect, live_compositor, to_probe, Compositor, DisplayKind, WindowList,
 };
+#[cfg(target_os = "linux")]
+pub use compositor::{in_use, unsupported_desktop, UnsupportedDesktop};
 
 /// Serializes this crate's process-env reads against its env writers.
 ///

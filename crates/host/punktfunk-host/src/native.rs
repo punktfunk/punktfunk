@@ -22,7 +22,7 @@ use anyhow::{anyhow, Context, Result};
 use punktfunk_core::config::{CompositorPref, FecConfig, FecScheme, GamepadPref, Role};
 use punktfunk_core::input::{InputEvent, InputKind};
 use punktfunk_core::packet::{FLAG_PIC, FLAG_PROBE, FLAG_SOF};
-use punktfunk_core::quic::v2::hello::{ClientHello, Ready, ServerHello};
+use punktfunk_core::quic::v2::hello::{ClientHello, PadHello, Ready, ServerHello};
 use punktfunk_core::quic::v2::msg as v2msg;
 use punktfunk_core::quic::{
     classify, endpoint, pkf1, AccessUpdate, AckReason, BitrateChanged, ClockEcho, ClockProbe,
@@ -104,6 +104,7 @@ use scope::SessionScope;
 mod planes;
 use planes::PlaneEnds;
 mod launch;
+mod pad_session;
 use crate::session_launch::SessionLaunch;
 /// A locked profile: its list, or its PIN, before anything places or plays it.
 mod lock;
@@ -124,6 +125,18 @@ pub enum Punktfunk1Source {
     /// A moving test picture through the software H.264 encoder, unbounded. No display and no
     /// GPU: what a headless host serves so a real client can be proved against it.
     Software,
+}
+
+impl Punktfunk1Source {
+    /// Whether a session on this host may open an audio capture. The two frame-arithmetic
+    /// sources never do: their clients want nothing else on the wire, and a test must not reach
+    /// a real device.
+    pub(crate) fn captures_sound(self) -> bool {
+        !matches!(
+            self,
+            Punktfunk1Source::Synthetic | Punktfunk1Source::SyntheticAbr(..)
+        )
+    }
 }
 
 pub struct Punktfunk1Options {
@@ -367,6 +380,8 @@ pub(crate) async fn serve(
         fingerprint = %hex::encode(fingerprint),
         "punktfunk host listening (QUIC) — clients pin this fingerprint"
     );
+    crate::bringup::host_start_step("listening");
+    crate::bringup::host_start_done();
 
     // The door places every connect and runs no session, so it opens no audio, input or display
     // and the senders below reach nobody.
@@ -387,10 +402,28 @@ pub(crate) async fn serve(
             .as_ref()
             .map_or_else(|| std::sync::mpsc::channel().0, |i| i.sender())
     };
+    // The first session's Welcome reads whether the compositor takes uinput devices. Asked
+    // here, off-thread: the answer takes up to two seconds.
+    #[cfg(target_os = "linux")]
+    if !door && matches!(opts.source, Punktfunk1Source::Virtual) {
+        std::thread::spawn(crate::inject::uinput_ask_ahead);
+    }
     // A crashed host's claims left the box's audio defaults on its own nodes. Off-thread: a
     // sick PipeWire must not hold up serving; a session's claim waits on the same lock.
     if !door {
         std::thread::spawn(crate::audio::heal_audio_defaults);
+    }
+    // The first session reads kept encoder answers and, on Windows, finds the display driver's
+    // control device open. Off-thread: each opens a driver. Linux asks the compositor for its
+    // GPU first, as a handshake does.
+    if !door && matches!(opts.source, Punktfunk1Source::Virtual) {
+        std::thread::spawn(|| {
+            #[cfg(target_os = "linux")]
+            crate::session_gpu::observe_live();
+            #[cfg(target_os = "windows")]
+            crate::vdisplay::manager::open_ahead();
+            crate::encode::warm();
+        });
     }
     // Host-lifetime virtual mic ([`crate::audio::MicPump`]): 0xCB Opus → a persistent source
     // games can bind before they launch. Opens eagerly; self-heals if the backend dies.
@@ -1183,6 +1216,10 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
         );
     }
     #[cfg(target_os = "linux")]
+    if let Some(d) = e.downcast_ref::<crate::compositor_route::DesktopCantStream>() {
+        return Some(d.words());
+    }
+    #[cfg(target_os = "linux")]
     if let Some(n) = e.downcast_ref::<pf_vdisplay::NoVirtualOutputs>() {
         return Some(Said::new("close_niri_no_outputs", n.user_message()));
     }
@@ -1313,15 +1350,24 @@ async fn serve_session(
         };
         return serve_pairing(&conn, wire, req, host, np, pairing_clocks).await;
     }
-    let first = v2msg::decode::<ClientHello>(ty, &body)
-        .map_err(|e| anyhow!("ClientHello decode: {e:?}"))?;
+    // A pad hello asks for a session with no picture ([`pad_session`]).
+    let (first, pad) = match v2msg::decode::<PadHello>(ty, &body) {
+        Ok(pad) => (pad.0, true),
+        Err(_) => (
+            v2msg::decode::<ClientHello>(ty, &body)
+                .map_err(|e| anyhow!("ClientHello decode: {e:?}"))?,
+            false,
+        ),
+    };
 
     // A slot only once the peer has spoken: one that stalls the handshake holds none, so it
     // cannot queue paired clients behind it. A full host still accepts, so the waiter sees a
     // live path (keep-alive) instead of a silent dial timeout. An access-only hello never
-    // takes one, so a busy host or seat cannot turn it away.
-    let access_only = first.access_only;
-    let mut permit = match access_only {
+    // takes one, so a busy host or seat cannot turn it away, and a pad session has no encoder
+    // to take one for.
+    let access_only = first.access_only && !pad;
+    let slotless = access_only || pad;
+    let mut permit = match slotless {
         true => None,
         false => Some(slot_while_connected(&conn, &sem).await?),
     };
@@ -1404,7 +1450,7 @@ async fn serve_session(
                      {label} ({fp_hex}) on the console's Devices page"
                 );
             }
-            let decision = if access_only {
+            let decision = if slotless {
                 wait_for_approval(&conn, Some(&mut send), np, &label, &fp_hex, &first)
                     .await?
                     .map(|()| None)
@@ -1423,7 +1469,7 @@ async fn serve_session(
             np.note_mldsa87(&conn, &fp_hex);
         }
     }
-    let Some(permit) = permit else {
+    if access_only {
         // A request for access is how a device moves to its ML-DSA-87 certificate without a
         // stream: the answer comes first, the grant on the dial that follows it.
         if let Some(host_pq) = hold_offered_pin(np, &host_pq, &conn, &first) {
@@ -1435,7 +1481,7 @@ async fn serve_session(
         )
         .await;
         return Ok(Served::Access);
-    };
+    }
     // Admitted. From here the session is the same on every carrier.
     let host = SessionHost {
         opts: Arc::clone(opts),
@@ -1451,6 +1497,9 @@ async fn serve_session(
         vr,
         mgmt_port,
         invites,
+    };
+    let Some(permit) = permit else {
+        return pad_session::run(conn, send, recv, first, &host).await;
     };
     let data_plane = DataPlane::Shared(
         conn.v2()
@@ -1673,7 +1722,7 @@ pub(crate) async fn run_admitted(
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<Served> {
     let (mut send, mut recv) = (send, recv);
-    let admitted = admit_here(host, &conn, &mut send, &mut recv, &first).await?;
+    let admitted = admit_here(host, &conn, &mut send, &mut recv, &first, false).await?;
     let Some((mut who, resolved)) = admitted else {
         // Placed on its seat's host: the redirect was this connect's session.
         return Ok(Served::Session);
@@ -1784,15 +1833,18 @@ fn hold_offered_pin(
 }
 
 /// The trust record, the profile and its placement, a person's own account unlocked first.
-/// `None` once the profile was sent to play on its seat's host.
+/// `None` once the profile was sent to play on its seat's host. `pad` places a pad session.
 async fn admit_here(
     host: &SessionHost,
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
     recv: &mut link::CtlReader,
     first: &ClientHello,
+    pad: bool,
 ) -> Result<Option<(Admitted, crate::profiles::Resolved)>> {
     let fp_hex = conn.peer_fingerprint().map(hex::encode);
+    // What the host spends between a paired device's hello and the session's negotiation.
+    let admission = crate::bringup::Trace::start("admission", Arc::new(AtomicU32::new(0)));
     let Admission {
         grants,
         deadline_unix,
@@ -1801,6 +1853,7 @@ async fn admit_here(
         session,
     } = admit(host, fp_hex.as_deref(), conn, first).await?;
     let rollover = hold_offered_pin(&host.np, &host.host_pq, conn, first);
+    admission.mark("admitted");
     // Before anything is built for it: an unknown profile closes with no display touched.
     let resolved = match host
         .profiles
@@ -1818,11 +1871,13 @@ async fn admit_here(
             anyhow::bail!("profile refused: {e:?}");
         }
     };
+    admission.mark("profile");
     tracing::info!(profile = %resolved.id, name = %resolved.display_name, via = ?resolved.via, "profile");
     // Before placement, so a profile that plays here and one sent to its seat pass one check.
     let fp = fp_hex.as_deref();
     let wire = (&mut *send, &mut *recv);
     let (presence, unlocked) = lock::admit(host, conn, wire, first, &resolved, fp).await?;
+    admission.mark("unlocked");
     // A refusal ends the connect here and leaves the profile's last-used time alone.
     let placed = place_profile(
         conn,
@@ -1831,8 +1886,10 @@ async fn admit_here(
         (first, rollover),
         (&resolved, unlocked),
         host,
+        pad,
     )
     .await?;
+    admission.finish("placed");
     host.profiles.touch(&resolved.id);
     if let Some(sent) = placed {
         // Every redirect record is held, so each one ends when its device leaves. A "this session"
@@ -2179,27 +2236,29 @@ struct Lanes {
     planes: PlaneEnds,
 }
 
-fn session_lanes(host: &SessionHost, who: &Admitted, n: &handshake::Negotiated) -> Lanes {
-    // Lifecycle and the per-session management routes → control task. Both lanes stay
-    // open for the whole session: the console can re-point or mute an anonymous client too.
-    let (access_tx, access_rx) = tokio::sync::mpsc::unbounded_channel::<AccessUpdate>();
-    let (audio_tx, audio_rx) =
-        tokio::sync::mpsc::unbounded_channel::<punktfunk_core::quic::AudioState>();
-    // Input thread → client: which player each of this session's pads is.
-    let (pad_tx, pad_rx) = tokio::sync::mpsc::unbounded_channel::<input::PadToClient>();
-    let pad_writes = n
-        .features
-        .has(punktfunk_core::quic::v2::registry::FEATURE_PAD_WRITES);
-    // The device's stored player pick. Keyed by the pairing fingerprint, never by
-    // an address: the same device reconnecting is the same player.
+/// One bounded channel for pointer/keyboard and rich input, fed by the datagram loop and by the
+/// control loop's key edges. Unbounded is RSS DoS: the producer outruns the consumer; pen
+/// batches amplify. Drop is correct: stale input is already worthless; the injector re-syncs
+/// from the next event.
+const INPUT_QUEUE_DEPTH: usize = 1024;
+
+/// What `DELETE /session/{id}` and its siblings act on, and whose pads the session's are: the
+/// device's stored player pick, keyed by the pairing fingerprint and never by an address, so
+/// the same device reconnecting is the same player. `ceiling` is the pairing's own mask: a
+/// live re-point clamps to it, so the console never grants past the pairing.
+fn session_controls(
+    host: &SessionHost,
+    who: &Admitted,
+    preset: Option<crate::events::PresetRef>,
+    access_tx: tokio::sync::mpsc::UnboundedSender<AccessUpdate>,
+    audio_tx: Option<tokio::sync::mpsc::UnboundedSender<punktfunk_core::quic::AudioState>>,
+) -> (
+    crate::session_status::SessionControls,
+    crate::inject::pad_pool::PadIdentity,
+) {
     let fp_hex = who.fp_hex.as_deref();
     let preferred_pad_slot = fp_hex.and_then(|fp| host.np.pad_slot_of(fp));
     let pad_id = crate::inject::pad_pool::PadIdentity::new(fp_hex, preferred_pad_slot);
-    // Launch verdict lane. Unbounded and opened here so the launch's library resolve can
-    // refuse onto it before the stream thread exists.
-    let launch_outcome = tokio::sync::mpsc::unbounded_channel();
-    // What `DELETE /session/{id}` and its siblings act on. `ceiling` is the pairing's own
-    // mask: a live re-point clamps to it, so the console never grants past the pairing.
     let controls = crate::session_status::SessionControls {
         // One relaxed load per event. Written by `access_lifecycle` and by the console's
         // re-point (`SessionControls::set_grants`).
@@ -2209,11 +2268,11 @@ fn session_lanes(host: &SessionHost, who: &Admitted, n: &handshake::Negotiated) 
         deadline_unix: Arc::new(std::sync::atomic::AtomicI64::new(
             who.deadline_unix.unwrap_or(0),
         )),
-        access_tx: Some(access_tx.clone()),
-        audio_tx: Some(audio_tx),
+        access_tx: Some(access_tx),
+        audio_tx,
         pad_slots: Arc::new(std::sync::atomic::AtomicU16::new(0)),
         fingerprint: who.fp_hex.clone(),
-        preset: n.preset.clone(),
+        preset,
         profile: Some(who.profile_ref.clone()),
         pad_owner: pad_id.owner,
         preferred_pad_slot: Arc::new(std::sync::atomic::AtomicU8::new(
@@ -2225,11 +2284,30 @@ fn session_lanes(host: &SessionHost, who: &Admitted, n: &handshake::Negotiated) 
         // Written by the input thread, read by `GET /session/{id}/pads`.
         pads: Arc::new(crate::pad_feed::PadFeed::new()),
     };
-    // One bounded channel for pointer/keyboard and rich input, fed by the datagram loop and
-    // by the control loop's key edges. Unbounded is RSS DoS: the producer outruns the
-    // consumer; pen batches amplify. Drop is correct — stale input is already worthless;
-    // the injector re-syncs from the next event.
-    const INPUT_QUEUE_DEPTH: usize = 1024;
+    (controls, pad_id)
+}
+
+fn session_lanes(host: &SessionHost, who: &Admitted, n: &handshake::Negotiated) -> Lanes {
+    // Lifecycle and the per-session management routes → control task. Both lanes stay
+    // open for the whole session: the console can re-point or mute an anonymous client too.
+    let (access_tx, access_rx) = tokio::sync::mpsc::unbounded_channel::<AccessUpdate>();
+    let (audio_tx, audio_rx) =
+        tokio::sync::mpsc::unbounded_channel::<punktfunk_core::quic::AudioState>();
+    // Input thread → client: which player each of this session's pads is.
+    let (pad_tx, pad_rx) = tokio::sync::mpsc::unbounded_channel::<input::PadToClient>();
+    let pad_writes = n
+        .features
+        .has(punktfunk_core::quic::v2::registry::FEATURE_PAD_WRITES);
+    // Launch verdict lane. Unbounded and opened here so the launch's library resolve can
+    // refuse onto it before the stream thread exists.
+    let launch_outcome = tokio::sync::mpsc::unbounded_channel();
+    let (controls, pad_id) = session_controls(
+        host,
+        who,
+        n.preset.clone(),
+        access_tx.clone(),
+        Some(audio_tx),
+    );
     let input = input::queue(INPUT_QUEUE_DEPTH);
     // The client's feedback datagrams, datagram reader → control task. Bounded: the peer sets
     // the rate, and each datagram repeats the last closed window, so a full lane drops.
@@ -2676,7 +2754,7 @@ fn display_half(
 /// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]). A
 /// browser waits for its seat's browser plane ([`await_browser_plane`]), and a relayed one is
 /// refused at a person's own Linux account. A device that came through a friend invite waits for
-/// its seat's host to open a path to it ([`path_ask`]).
+/// its seat's host to open a path to it ([`path_ask`]). A `pad` session starts no seat.
 /// `Some` when the session ended in a redirect, with the redirect record made once the redirect
 /// left (none for a device with no fingerprint); `None` when it plays here.
 pub(crate) async fn place_profile(
@@ -2686,6 +2764,7 @@ pub(crate) async fn place_profile(
     (first, rollover): (&ClientHello, Option<[u8; 32]>),
     (resolved, unlocked): (&crate::profiles::Resolved, bool),
     host: &SessionHost,
+    pad: bool,
 ) -> Result<Option<Option<crate::seats::sent::Sent>>> {
     use crate::seats::placement::{here, place, Asker, Placement};
     if here(&resolved.os_account) {
@@ -2723,6 +2802,7 @@ pub(crate) async fn place_profile(
     // A dial with an announced unlock starts its stopped seat when that unlock opened the
     // lock, or as a wake would.
     if claim.is_none()
+        && !pad
         && first.unlock_follows()
         && (unlocked
             || crate::seats::wake::may_wake(
@@ -2793,6 +2873,7 @@ pub(crate) async fn place_profile(
             browser,
             pq,
             by_invite,
+            pad,
         };
         place(&who, &asker, &snap, plane, path)
     })

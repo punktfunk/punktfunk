@@ -250,10 +250,13 @@ impl Resolved {
         }
     }
 
-    /// Whether the adapter opens PyroWave. The answer is kept: an adapter whose driver restarts
-    /// has another LUID, and so another resolution.
+    /// Whether the adapter opens PyroWave. The answer is kept ([`kept_pyrowave`]): an adapter
+    /// whose driver restarts has another LUID, and so another resolution.
     fn opens_pyrowave(&self) -> bool {
-        let probe = || self.inputs.adapter.map(|a| probe_pyrowave(a.luid));
+        let probe = || {
+            let verdict = probe_pyrowave(self.inputs.adapter?.luid);
+            kept_pyrowave(verdict, super::WARMING.get())
+        };
         self.probes.pyrowave.ask(probe).unwrap_or(true)
     }
 
@@ -282,10 +285,21 @@ impl ResolveInputs {
 /// How long a PyroWave probe may take. Opening the device takes well under a second.
 const PYROWAVE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// What a PyroWave probe's `verdict` leaves as the kept answer. A probe that could not ask is
+/// kept as a yes: the session's own open then decides. A warm-up keeps only a yes: it may ask
+/// before a host that has just started can open the device, and the next session asks again.
+fn kept_pyrowave(verdict: Option<bool>, warming: bool) -> Option<bool> {
+    match verdict {
+        Some(true) => Some(true),
+        _ if warming => None,
+        verdict => Some(verdict.unwrap_or(true)),
+    }
+}
+
 /// Whether the adapter with `luid` opens PyroWave, asked in a process of its own
-/// ([`worker::PROBE_PYROWAVE`]) under the display driver's Vulkan environment. A probe that
-/// could not ask is a `true`: the session's own open then decides.
-fn probe_pyrowave(luid: i64) -> bool {
+/// ([`worker::PROBE_PYROWAVE`]) under the display driver's Vulkan environment. `None` when the
+/// probe could not ask.
+fn probe_pyrowave(luid: i64) -> Option<bool> {
     let (verdict, said) = match run_pyrowave_probe(luid) {
         Ok((ended, said)) => (pyrowave_verdict(ended, &said), said),
         Err(e) => (None, format!("{e:#}")),
@@ -302,7 +316,7 @@ fn probe_pyrowave(luid: i64) -> bool {
             "the PyroWave probe did not answer: it stays offered"
         ),
     }
-    verdict.unwrap_or(true)
+    verdict
 }
 
 /// What a probe's end says. `ended` is whether it exited with success, `None` past the time
@@ -486,7 +500,18 @@ mod tests {
         assert_eq!(pyrowave_verdict(Some(false), ""), None);
         assert_eq!(pyrowave_verdict(None, ""), None);
         // This test binary has no worker beside it.
-        assert!(run_pyrowave_probe(-1).is_err() && probe_pyrowave(-1));
+        assert!(run_pyrowave_probe(-1).is_err() && probe_pyrowave(-1).is_none());
+    }
+
+    /// A warm-up keeps only a yes. Any other ask also keeps a no, and no answer as a yes.
+    #[test]
+    fn a_warm_up_keeps_only_a_pyrowave_yes() {
+        assert_eq!(kept_pyrowave(Some(true), true), Some(true));
+        assert_eq!(kept_pyrowave(Some(false), true), None);
+        assert_eq!(kept_pyrowave(None, true), None);
+        assert_eq!(kept_pyrowave(Some(true), false), Some(true));
+        assert_eq!(kept_pyrowave(Some(false), false), Some(false));
+        assert_eq!(kept_pyrowave(None, false), Some(true));
     }
 
     /// An adapter whose encoder is not found is asked again: the miss is not kept as an answer.

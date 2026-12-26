@@ -210,10 +210,10 @@ pub(super) fn spawn_input_plane(
     Ok(())
 }
 
-/// The audio thread, except for the two frame-arithmetic sources: their clients want nothing
-/// else on the wire, and the rig's budget carries the audio reservation without a capture
-/// behind it. A joiner (`joined`) taps the owner's sink; `published` is where this session's
-/// thread names the sink it captures. `pcm_parts` is the session's `FEATURE_PCM_PARTS`.
+/// The audio thread, unless `source` captures no sound
+/// ([`Punktfunk1Source::captures_sound`]). A joiner (`joined`) taps the owner's sink;
+/// `published` is where this session's thread names the sink it captures. `pcm_parts` is the
+/// session's `FEATURE_PCM_PARTS`.
 /// Best-effort: a failed spawn is logged and the session streams without audio, because the
 /// other threads are already up.
 #[allow(clippy::too_many_arguments)]
@@ -232,10 +232,7 @@ pub(super) fn spawn_audio_plane(
     pcm_parts: bool,
     keeps_host: bool,
 ) {
-    if matches!(
-        source,
-        Punktfunk1Source::Synthetic | Punktfunk1Source::SyntheticAbr(..)
-    ) {
+    if !source.captures_sound() {
         return;
     }
     let conn = scope.conn().clone();
@@ -260,7 +257,7 @@ pub(super) fn spawn_audio_plane(
     let muted = controls.muted.clone();
     let counters = counters.clone();
     let spawned = scope.thread("punktfunk1-audio", move || {
-        audio_thread(super::audio::PlaneArgs {
+        let args = super::audio::PlaneArgs {
             conn,
             stop,
             audio_cap: cap,
@@ -276,7 +273,8 @@ pub(super) fn spawn_audio_plane(
             counters,
             audio_epochs,
             pcm_parts,
-        })
+        };
+        audio_thread(args, 0);
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "audio thread spawn failed — session continues without audio");

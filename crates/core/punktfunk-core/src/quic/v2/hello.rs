@@ -13,7 +13,7 @@ use super::features::FeatureSet;
 use super::field::*;
 use super::msg::{FieldValue, V2Message, PROFILE_ID_MAX};
 use super::registry as reg;
-use crate::config::{CompositorPref, FecConfig, FecScheme, GamepadPref, Mode};
+use crate::config::{CompositorPref, FecScheme, GamepadPref, Mode};
 use crate::crypto::MediaSuite;
 use crate::error::Result;
 use crate::quic::*;
@@ -712,34 +712,7 @@ impl V2Message for ServerHello {
     }
 
     fn from_body(body: &[u8]) -> Result<Self> {
-        let mut w = Welcome {
-            mode: Mode::default(),
-            fec: FecConfig {
-                scheme: FecScheme::Gf16,
-                fec_percent: 0,
-                max_data_per_block: 0,
-            },
-            shard_payload: 0,
-            frames: 0,
-            compositor: CompositorPref::Auto,
-            gamepad: GamepadPref::Auto,
-            bitrate_kbps: 0,
-            bit_depth: 8,
-            color: ColorInfo::SDR_BT709,
-            chroma_format: CHROMA_IDC_420,
-            audio_channels: 2,
-            codec: Codec::H265,
-            host_caps: 0,
-            mgmt_port: 0,
-            grants: GRANT_ALL,
-            expires_in_secs: 0,
-            audio_codec: AUDIO_CODEC_OPUS,
-            audio_rate_hz: crate::audio::SAMPLE_RATE_HZ,
-            audio_bits: crate::audio::pcm::BITS_16,
-            audio_frame_us: 0,
-            host_caps2: 0,
-            audio_layout: 0,
-        };
+        let mut w = Welcome::unstated();
         let (mut session_id, mut clock_origin_ns, mut suite) = (None, 0, None);
         let mut features = FeatureSet::default();
         let (mut profile, mut screen, mut picture, mut role) = (None, None, None, None);
@@ -837,6 +810,24 @@ impl V2Message for ServerHello {
     }
 }
 
+/// `client → host`, first frame of the control stream, in place of a [`ClientHello`]: the
+/// client asks for a pad session. The fields are a `ClientHello`'s, tag for tag; the host reads
+/// the device, its profile and its controller from them, and nothing about a picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PadHello(pub ClientHello);
+
+impl V2Message for PadHello {
+    const TYPE: u64 = reg::MSG_PAD_HELLO;
+
+    fn fields(&self) -> Fields {
+        self.0.fields()
+    }
+
+    fn from_body(body: &[u8]) -> Result<Self> {
+        ClientHello::from_body(body).map(PadHello)
+    }
+}
+
 /// `client → host`: reassembler and decoder exist; send the first frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ready {}
@@ -858,6 +849,7 @@ impl V2Message for Ready {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::FecConfig;
     use proptest::prelude::*;
 
     fn hello_strategy() -> impl Strategy<Value = Hello> {
@@ -1388,6 +1380,22 @@ mod tests {
         assert_eq!(ClientHello::from_body(&ch).unwrap().hello.audio_channels, 6);
         let sh = Fields::new().bytes(1, &[0; 16]).bytes(31, &[9]).into_body();
         assert_eq!(ServerHello::from_body(&sh).unwrap().session_id, [0; 16]);
+    }
+
+    /// A pad hello carries a `ClientHello`'s fields under its own type. A reader that takes
+    /// only a `ClientHello` fails it, which is how a host that predates it answers.
+    #[test]
+    fn a_pad_hello_is_not_read_as_a_client_hello() {
+        use super::super::msg::decode;
+        let mut ch = ClientHello::from_body(&Fields::new().into_body()).unwrap();
+        ch.profile = Some("9a3f1c2b7e40".into());
+        ch.features = FeatureSet::default().with(reg::FEATURE_PROFILES);
+        let wire = PadHello(ch.clone()).encode_v2();
+        let (ty, body, _) = split_frame(&wire, reg::max_body).unwrap().unwrap();
+        assert_eq!(ty, reg::MSG_PAD_HELLO);
+        assert_eq!(decode::<PadHello>(ty, body).unwrap().0, ch);
+        assert!(decode::<ClientHello>(ty, body).is_err());
+        assert!(decode::<PadHello>(reg::MSG_CLIENT_HELLO, body).is_err());
     }
 
     /// A tag sent twice fails either hello, whether this build knows the tag or not.

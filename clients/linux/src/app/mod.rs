@@ -68,6 +68,10 @@ pub struct AppModel {
     fullscreen_by_setting: bool,
     /// "Streaming from …" on both pages, with Disconnect.
     streaming: Banners,
+    /// A pad session's sound switch, under that banner.
+    sound: SoundRows,
+    /// The desktop's idle and suspend hold while this device is a controller: its cookie.
+    awake: std::cell::Cell<Option<u32>>,
     /// The app's own update: its notice, its dialog and the timer that checks.
     updates: updates::Updates,
 }
@@ -178,6 +182,10 @@ pub enum AppMsg {
     SessionReady(connect::SessionKey),
     /// What the host waits on before the session's first picture: the session's line.
     SessionStarting(connect::SessionKey, punktfunk_core::quic::StartStatus),
+    /// The pad session says whether the host's sound is off here.
+    SessionMuted(connect::SessionKey, bool),
+    /// The sound switch was flipped: play the host's sound here, or stop.
+    Sound(bool),
     /// The session's child exited (the session is over, or the connect failed).
     SessionExited {
         key: connect::SessionKey,
@@ -396,6 +404,10 @@ impl SimpleComponent for AppModel {
             let sender = sender.clone();
             move || sender.input(AppMsg::Disconnect(None))
         });
+        let sound = SoundRows::new(&pages, {
+            let sender = sender.clone();
+            move |on| sender.input(AppMsg::Sound(on))
+        });
         let updates = updates::Updates::new(&pages, &sender);
         nav.add(
             &adw::NavigationPage::builder()
@@ -422,6 +434,8 @@ impl SimpleComponent for AppModel {
             flights: connect::Flights::default(),
             pads: 0,
             streaming,
+            sound,
+            awake: Default::default(),
             updates,
             fullscreen_by_setting: false,
         };
@@ -611,6 +625,13 @@ impl SimpleComponent for AppModel {
                     self.show_card(&key.card);
                 }
             }
+            AppMsg::SessionMuted(key, muted) => {
+                if let Some(flight) = self.flights.sessions.get_mut(&key) {
+                    flight.muted = Some(muted);
+                    self.show_streams();
+                }
+            }
+            AppMsg::Sound(on) => self.flights.set_sound(on),
             AppMsg::SessionExited {
                 key,
                 code,
@@ -1072,6 +1093,61 @@ impl Banners {
     }
 }
 
+/// One sound row under each destination's banner, kept in step: the row, its switch, and the
+/// switch's handler.
+struct SoundRows(Vec<(gtk::Revealer, gtk::Switch, glib::SignalHandlerId)>);
+
+impl SoundRows {
+    /// `flip` runs when a person flips a switch. The switch then slides over at once and takes
+    /// on's or off's colour from the next [`SoundRows::show`].
+    fn new(pages: &[adw::ToolbarView], flip: impl Fn(bool) + Clone + 'static) -> SoundRows {
+        let row = |page: &adw::ToolbarView| {
+            let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
+            let flip = flip.clone();
+            let flipped = switch.connect_state_set(move |_, on| {
+                flip(on);
+                glib::Propagation::Stop
+            });
+            let row = adw::ActionRow::builder()
+                .title(client::controller_sound())
+                .subtitle(client::controller_sound_hint())
+                .activatable_widget(&switch)
+                .build();
+            row.add_suffix(&switch);
+            let list = gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .css_classes(["boxed-list"])
+                .build();
+            list.append(&row);
+            let clamp = adw::Clamp::builder()
+                .child(&list)
+                .margin_top(12)
+                .margin_bottom(12)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
+            let bar = gtk::Revealer::builder().child(&clamp).build();
+            page.add_top_bar(&bar);
+            (bar, switch, flipped)
+        };
+        SoundRows(pages.iter().map(row).collect())
+    }
+
+    /// Shows the rows with their switches at `on`, or hides them on `None`.
+    fn show(&self, on: Option<bool>) {
+        for (bar, switch, flipped) in &self.0 {
+            if let Some(on) = on {
+                // GTK reports a switch the app sets as it reports a click.
+                switch.block_signal(flipped);
+                switch.set_active(on);
+                switch.set_state(on);
+                switch.unblock_signal(flipped);
+            }
+            bar.set_reveal_child(on.is_some());
+        }
+    }
+}
+
 /// "Your changes aren't being saved", while the last write to the config dir failed.
 fn store_health_banner(pages: &[adw::ToolbarView], store: &Store) {
     let banners = Banners::new(pages, || {});
@@ -1117,6 +1193,44 @@ fn shortcut_sections(s: &crate::trust::Settings) -> Vec<adw::ShortcutsSection> {
         sections.push(section);
     }
     sections
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use super::*;
+
+    /// A click asks once and leaves the switch's state alone. The session's report settles both
+    /// pages' switches and asks for nothing. Needs a display and its own process:
+    /// `cargo test -p punktfunk-client-linux -- --ignored the_sound_switch_shows`.
+    #[test]
+    #[ignore = "needs a Wayland/X display"]
+    fn the_sound_switch_shows_the_sessions_report() {
+        assert!(gtk::init().is_ok() && adw::init().is_ok(), "no display");
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let pages = [adw::ToolbarView::new(), adw::ToolbarView::new()];
+        let rows = SoundRows::new(&pages, {
+            let asked = asked.clone();
+            move |on| asked.borrow_mut().push(on)
+        });
+        let states = || rows.0.iter().map(|(_, s, _)| (s.is_active(), s.state()));
+        let shown = || rows.0.iter().all(|(bar, ..)| bar.reveals_child());
+        let hosts = &rows.0[0].1;
+        assert!(!shown(), "hidden until a session reports");
+        rows.show(Some(false));
+        assert!(shown());
+        hosts.set_active(true);
+        assert_eq!(*asked.borrow(), [true]);
+        assert!(!hosts.state(), "the session has not answered");
+        rows.show(Some(true));
+        assert!(states().all(|s| s == (true, true)));
+        // A click the last session never answered is gone once the next one reports.
+        hosts.set_active(false);
+        rows.show(None);
+        assert!(!shown());
+        rows.show(Some(true));
+        assert!(states().all(|s| s == (true, true)));
+        assert_eq!(*asked.borrow(), [true, false]);
+    }
 }
 
 #[cfg(test)]

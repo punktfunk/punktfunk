@@ -24,7 +24,7 @@ pub(super) struct HandshakeOut {
     /// Kept alive so [`super::run_pump`] can flush `CONNECTION_CLOSE` before the runtime
     /// drops. Without the driver, a deliberate quit is silence and the host lingers.
     pub(super) ep: quinn::Endpoint,
-    pub(super) session: Session,
+    pub(super) media: Media,
     pub(super) ctrl_send: CtlSend,
     pub(super) ctrl_recv: CtlRecv,
     pub(super) negotiated: Negotiated,
@@ -42,10 +42,32 @@ enum Dialed {
     Moved([u8; 32], tokio::task::JoinHandle<()>),
 }
 
+/// What a session receives media through. A pad session receives none: it holds the media
+/// side of its socket, whose reader serves the connection too, and never reads from it.
+pub(super) enum Media {
+    Stream(Box<Session>),
+    Pad(Box<ClientMedia>),
+}
+
+/// What a refused dial reports. A host that can't read a pad hello fails the frame, which
+/// closes as a failed setup with no words before any answer. That host needs an update, and
+/// is not dialed again as a host that is waking up is.
+fn refusal(
+    pad_unanswered: bool,
+    reason: RejectReason,
+    said: crate::quic::Refused,
+) -> PunktfunkError {
+    let wordless = said.reason.is_empty() && said.reason_id.is_empty();
+    if pad_unanswered && wordless && reason == RejectReason::SetupFailed {
+        return PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, said);
+    }
+    PunktfunkError::Rejected(reason, said)
+}
+
 /// The handshake's end: a session, the host's `Redirect` with the media side of the dial's
 /// socket, or its `Rollover`.
 enum Step {
-    Session(Box<(Session, CtlSend, CtlRecv, Negotiated)>),
+    Session(Box<(Media, CtlSend, CtlRecv, Negotiated)>),
     Redirected(Redirect, Box<ClientMedia>),
     Moved([u8; 32]),
 }
@@ -302,7 +324,8 @@ async fn dial_through(
 /// offer needs none either: the client only reads it back. Nor does the frame report: what no
 /// embedder tells core goes out as not measured, or not at all. Nor does leaving the rate to the
 /// host: core's own controller is what stands down. Nor does the host's load: core's overlay
-/// shows it. Nor do file sends: core reads the files.
+/// shows it. Nor does a pad session's sound: none comes until the embedder asks for it. Nor do
+/// file sends: core reads the files.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     use crate::quic::v2::registry;
     let mut set = crate::quic::v2::features::FeatureSet::default()
@@ -349,6 +372,9 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     }
     if p.vr.is_some() {
         set = set.with(registry::FEATURE_VR);
+    }
+    if p.pad_only {
+        set = set.with(registry::FEATURE_PAD_SESSION_AUDIO);
     }
     set
 }
@@ -550,8 +576,14 @@ async fn dial(
     tracing::info!(pq = certs.pq, "connected");
     carried.reached = true;
     let unlock = carried.unlock.take();
-    let resume = crate::client::resume::peek(host, port);
+    // A pad session resumes nothing, and leaves a lost stream's entry for the stream's dial.
+    let resume = match p.pad_only {
+        true => None,
+        false => crate::client::resume::peek(host, port),
+    };
     let confirming = &mut carried.confirming;
+    // Whether the host answered the hello. Read after the handshake, by `refusal`.
+    let greeted = std::sync::atomic::AtomicBool::new(false);
     // The host streams as soon as it has `Start`, so its address is whitelisted for media
     // before the handshake. Later is the opening IDR.
     media.set_host(conn.remote_address());
@@ -578,7 +610,7 @@ async fn dial(
             .local_ip()
             .map(crate::transport::ifinfo::link_facts)
             .unwrap_or_default();
-        use crate::quic::v2::hello::{ClientHello, Ready, ServerHello};
+        use crate::quic::v2::hello::{ClientHello, PadHello, Ready, ServerHello};
         use crate::quic::v2::{io as v2io, msg::V2Message, registry};
         v2io::write_stream_type(&mut send, registry::STREAM_CONTROL).await?;
         let wants_chacha = p.video_caps & crate::quic::VIDEO_CAP_CHACHA20 != 0;
@@ -660,14 +692,21 @@ async fn dial(
             monitor_mm: p.monitor_mm,
         }
         .within_cap();
-        v2io::send(&mut send, &hello).await?;
+        // The frame type is the ask: a host that predates pad sessions can't read this one,
+        // so it never answers with a stream.
+        match p.pad_only {
+            true => v2io::send(&mut send, &PadHello(hello)).await?,
+            false => v2io::send(&mut send, &hello).await?,
+        }
         if let Some(unlock) = &unlock {
             // quinn's send buffer holds an unwiped copy until the host acks it; wiping that
             // one needs a hook in quinn.
             v2io::write_frame(&mut send, &unlock.encode()).await?;
         }
         // The hello carried the resume id, so the entry is spent now, not by a dial that died.
-        crate::client::resume::take(host, port);
+        if resume.is_some() {
+            crate::client::resume::take(host, port);
+        }
         // `Pending` repeats while the host asks its console about this device.
         let mut waiting = false;
         let server = loop {
@@ -694,9 +733,21 @@ async fn dial(
                 _ => {}
             }
         };
+        greeted.store(true, std::sync::atomic::Ordering::Relaxed);
+        // The host says which kind of session it answered with. The other kind ends the dial.
+        if server.features.has(registry::FEATURE_PAD_SESSION) != p.pad_only {
+            tracing::warn!(
+                pad = p.pad_only,
+                "host answered with the other kind of session"
+            );
+            return Err(PunktfunkError::Rejected(
+                RejectReason::WireVersionMismatch,
+                Default::default(),
+            ));
+        }
         // Every embedder sizes its decoder from this answer, so one outside the offer ends the
-        // dial before any pin is confirmed.
-        if !server.within_offer(p.video_codecs) {
+        // dial before any pin is confirmed. A pad session's answer names no picture.
+        if !p.pad_only && !server.within_offer(p.video_codecs) {
             let w = &server.welcome;
             tracing::warn!(
                 mode = ?w.mode,
@@ -748,6 +799,29 @@ async fn dial(
                 None => (0, None),
             };
 
+        let negotiated = |frame_parts, vr| Negotiated {
+            welcome,
+            host_fingerprint: fingerprint,
+            pq_pin: answered.map(PqPin::Pending),
+            joined: joined.clone(),
+            clock_offset_ns,
+            clock_rtt_ns,
+            profile: server.profile.clone(),
+            screen: server.screen.clone(),
+            role: server.role,
+            scroll_axis_units: server.features.has(registry::FEATURE_SCROLL_AXIS_UNITS),
+            features: server.features,
+            picture: server.picture,
+            vr,
+            frame_parts,
+        };
+        if p.pad_only {
+            *args.shared.local_ip.lock().unwrap() = conn.local_ip();
+            *args.shared.client_link.lock().unwrap() = link;
+            let media = Media::Pad(Box::new(media));
+            let landed = (media, send, recv, negotiated(false, None));
+            return Ok(Step::Session(Box::new(landed)));
+        }
         let suite = server
             .suite
             .ok_or(PunktfunkError::Unsupported("unsealed native media"))?;
@@ -813,27 +887,9 @@ async fn dial(
         session.set_screens(screens);
         session.set_note_arrivals(server.features.has(registry::FEATURE_FRAME_REPORT));
         session.set_measure_train(server.features.host_decides());
-        Ok::<_, PunktfunkError>(Step::Session(Box::new((
-            session,
-            send,
-            recv,
-            Negotiated {
-                welcome,
-                host_fingerprint: fingerprint,
-                pq_pin: answered.map(PqPin::Pending),
-                joined,
-                clock_offset_ns,
-                clock_rtt_ns,
-                profile: server.profile.clone(),
-                screen: server.screen.clone(),
-                role: server.role,
-                scroll_axis_units: server.features.has(registry::FEATURE_SCROLL_AXIS_UNITS),
-                features: server.features,
-                picture: server.picture,
-                vr,
-                frame_parts,
-            },
-        ))))
+        let terms = negotiated(frame_parts, vr);
+        let media = Media::Stream(Box::new(session));
+        Ok::<_, PunktfunkError>(Step::Session(Box::new((media, send, recv, terms))))
     };
     // Cancel and the connect deadline (both `shutdown`) reach a parked handshake too: the host
     // withdraws a request-access knock only when the connection closes. The connect deadline
@@ -850,11 +906,11 @@ async fn dial(
     };
     match outcome {
         Ok(Step::Session(landed)) => {
-            let (session, send, recv, negotiated) = *landed;
+            let (media, send, recv, negotiated) = *landed;
             Ok(Dialed::Session(Box::new(HandshakeOut {
                 conn: ClientConn::new(conn),
                 ep,
-                session,
+                media,
                 ctrl_send: send,
                 ctrl_recv: recv,
                 negotiated,
@@ -885,8 +941,9 @@ async fn dial(
                 let _ = tokio::time::timeout(std::time::Duration::from_millis(300), conn.closed())
                     .await;
             }
+            let pad_unanswered = p.pad_only && !greeted.load(std::sync::atomic::Ordering::Relaxed);
             Err(match reject_from_close(&conn).await {
-                Some((r, said)) => PunktfunkError::Rejected(r, said),
+                Some((r, said)) => refusal(pad_unanswered, r, said),
                 None => e,
             })
         }
@@ -911,6 +968,31 @@ mod tests {
     use super::*;
     use crate::client::join::fake;
     use crate::quic::v2::{field::Fields, hello::ServerHello};
+
+    /// A host from before pad sessions is told apart by one answer: a pad hello that fails as
+    /// a setup with no words before the host said anything.
+    #[test]
+    fn only_a_wordless_failed_setup_of_a_pad_hello_is_an_old_host() {
+        use crate::quic::Refused;
+        let read = |pad_unanswered, reason, said| match refusal(pad_unanswered, reason, said) {
+            PunktfunkError::Rejected(r, _) => r,
+            other => panic!("a refusal is a rejection, got {other:?}"),
+        };
+        let (failed, busy) = (RejectReason::SetupFailed, RejectReason::Busy);
+        let silent = Refused::default;
+        assert_eq!(read(true, failed, silent()), RejectReason::HostNeedsUpdate);
+        assert_eq!(read(false, failed, silent()), failed, "a stream's dial");
+        assert_eq!(read(true, busy, silent()), busy, "another code");
+        let worded = Refused {
+            reason: "The host can't start its controller service.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            read(true, failed, worded),
+            failed,
+            "this host's own failure"
+        );
+    }
 
     /// A failed connect hands over the pin it learned; one that landed keeps it in the session.
     #[test]
@@ -1073,6 +1155,87 @@ mod tests {
         p.rebuilds_decoder = true;
         let offered = client_features(&p);
         assert!(offered.has(FEATURE_HDR_ASK) && offered.has(FEATURE_FORMAT_EPOCH));
+    }
+
+    /// The host's sound on request is a pad session's, so a stream never offers it.
+    #[test]
+    fn a_pad_session_alone_offers_to_ask_for_sound() {
+        use crate::quic::v2::registry::FEATURE_PAD_SESSION_AUDIO;
+        let mut p = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        assert!(!client_features(&p).has(FEATURE_PAD_SESSION_AUDIO));
+        p.pad_only = true;
+        assert!(client_features(&p).has(FEATURE_PAD_SESSION_AUDIO));
+    }
+
+    /// A pad session's ask reaches a host that answered the bit, and its sound arrives as a
+    /// stream's does. Toward a host that did not, the ask is refused here and nothing is sent.
+    #[test]
+    fn a_pad_session_asks_for_the_hosts_sound() {
+        use crate::quic::v2::{
+            dgram,
+            msg::{decode, AudioWanted},
+            registry::{FEATURE_PAD_SESSION, FEATURE_PAD_SESSION_AUDIO},
+        };
+        use crate::quic::{ClockEcho, ClockProbe};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        for answered in [false, true] {
+            let (door, _media, pin) = media_box();
+            let port = door.local_addr().unwrap().port();
+            let mut hello_out = vr_hello(None);
+            hello_out.suite = None;
+            hello_out.features =
+                crate::quic::v2::features::FeatureSet::default().with(FEATURE_PAD_SESSION);
+            if answered {
+                hello_out.features = hello_out.features.with(FEATURE_PAD_SESSION_AUDIO);
+            }
+            let (heard, asks) = std::sync::mpsc::channel();
+            rt.spawn(async move {
+                use crate::quic::v2::io;
+                let conn = door.accept().await.unwrap().await.unwrap();
+                let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+                io::read_stream_type(&mut rx).await.unwrap();
+                let mut r = io::FrameReader::new(rx);
+                let (ty, _) = r.read_frame().await.unwrap();
+                assert_eq!(ty, crate::quic::v2::registry::MSG_PAD_HELLO);
+                io::send(&mut tx, &hello_out).await.unwrap();
+                while let Ok((ty, body)) = r.read_frame().await {
+                    if let Ok(p) = decode::<ClockProbe>(ty, &body) {
+                        let t = crate::quic::wall_clock_ns();
+                        let echo = ClockEcho {
+                            t1_ns: p.t1_ns,
+                            t2_ns: t,
+                            t3_ns: t,
+                        };
+                        io::send(&mut tx, &echo).await.unwrap();
+                    } else if let Ok(ask) = decode::<AudioWanted>(ty, &body) {
+                        let packet = crate::quic::encode_audio_datagram(7, 99, &[1, 2, 3]);
+                        let packet = dgram::wrap(&packet).expect("audio has a kind");
+                        conn.send_datagram(packet.into()).unwrap();
+                        heard.send(ask.wanted).unwrap();
+                    }
+                }
+            });
+            let client = crate::client::NativeClient::connect(ConnectParams {
+                pin: Some(pin),
+                pad_only: true,
+                ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+            })
+            .unwrap();
+            assert_eq!(client.takes_audio_asks(), answered);
+            let asked = client.request_audio(true);
+            if !answered {
+                assert!(matches!(asked, Err(PunktfunkError::Unsupported(_))));
+                continue;
+            }
+            asked.unwrap();
+            let five = Duration::from_secs(5);
+            assert!(asks.recv_timeout(five).unwrap());
+            let packet = client.next_audio(five).unwrap();
+            assert_eq!((packet.seq, packet.data), (7, vec![1, 2, 3]));
+            client.request_audio(false).unwrap();
+            assert!(!asks.recv_timeout(five).unwrap());
+        }
     }
 
     /// The unlock feature is offered on the embedder's promise to prompt, never by default.

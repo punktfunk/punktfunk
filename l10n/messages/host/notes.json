@@ -94,6 +94,8 @@
 	"apierr_worker_seats_stopped": "500 when a request about all seats never finished.",
 	"apierr_worker_switch_stopped": "500 when turning Reachable without logging in on or off never finished starting.",
 	"apierr_worker_windows_accounts_stopped": "500 when the host never finished reading this PC's Windows accounts.",
+	"close_desktop_unsupported": "Why a connect to the host's desktop was refused. {desktop} is the desktop's product name, such as COSMIC. Its games still stream.",
+	"close_desktop_unsupported_no_gamescope": "Why a connect was refused. {desktop} is the desktop's product name, such as COSMIC. gamescope is a program; its games would stream with it installed.",
 	"close_lock_pin_wait_hours": "A locked profile's PIN lockout once it lasts over two hours. {count} is hours left, rounded up.",
 	"close_lock_pin_wait_minutes": "A locked profile's PIN lockout. {count} is minutes left, rounded up.",
 	"close_lock_pin_wait_seconds": "A locked profile's PIN lockout. {count} is seconds left, rounded up.",

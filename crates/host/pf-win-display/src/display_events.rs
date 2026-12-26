@@ -78,7 +78,7 @@ const RING_CAP: usize = 128;
 /// The slow safety refresh (timer 1) and the coalescing one-shot (timer 2) — see `snapshot`.
 const TIMER_SAFETY: usize = 1;
 const TIMER_COALESCE: usize = 2;
-/// Posted by [`request_refresh`] from any thread; the pump coalesces it like an OS event.
+/// Posted by [`request_refresh`] from any thread; the pump reads the inventory at once.
 const WM_PF_REFRESH: u32 = WM_APP + 0x50;
 
 /// The pump's window, once created (0 until then / if bring-up failed).
@@ -125,9 +125,9 @@ pub fn snapshot() -> Arc<DisplaySnapshot> {
     lock().cache.current()
 }
 
-/// Ask the actor for a refresh (coalesced with any pending event). Fire-and-forget; pair with
-/// [`wait_for_change`] or use [`refresh_and_wait`] to observe the result. No-op before the
-/// window exists.
+/// Ask the actor for a refresh now: a caller waits on the answer, so the request skips the
+/// window that coalesces OS events. Fire-and-forget; pair with [`wait_for_change`] or use
+/// [`refresh_and_wait`] to observe the result. No-op before the window exists.
 pub fn request_refresh() {
     let hwnd = HWND_CELL.load(Ordering::Acquire);
     if hwnd == 0 {
@@ -360,7 +360,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_PF_REFRESH => {
-            schedule_refresh(hwnd);
+            refresh_inventory(hwnd);
             LRESULT(0)
         }
         WM_TIMER => {

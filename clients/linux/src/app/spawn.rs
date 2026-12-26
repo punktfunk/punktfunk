@@ -67,6 +67,9 @@ pub fn spawn_session(
             SessionEvent::Ready => {
                 let _ = sender.send(AppMsg::SessionReady(key.clone()));
             }
+            SessionEvent::Muted(muted) => {
+                let _ = sender.send(AppMsg::SessionMuted(key.clone(), muted));
+            }
             SessionEvent::Error(e) => error = Some(e),
             SessionEvent::Ended(msg) => ended = Some(msg),
             // The brain persists the window size and a joined host; this shell shows no
@@ -103,14 +106,15 @@ pub fn spawn_console(
             let banner = outcome.console_banner(None);
             let _ = sender.send(AppMsg::ConsoleExited(banner));
         }
-        // This shell draws nothing for a ready, an approval wait or a stats line (the console
-        // draws its own wait), and `spawn_child` saves the window size.
+        // This shell draws nothing for a ready, an approval wait, a stats or a sound line (the
+        // console draws its own), and `spawn_child` saves the window size.
         SessionEvent::Ready
         | SessionEvent::AwaitingApproval
         | SessionEvent::Start(_)
         | SessionEvent::Window { .. }
         | SessionEvent::Joined(_)
-        | SessionEvent::Stats(_) => {}
+        | SessionEvent::Stats(_)
+        | SessionEvent::Muted(_) => {}
     };
     orchestrate::spawn_child(cmd, None, None, std::io::stderr(), on_event)
         .map(drop)

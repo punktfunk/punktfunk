@@ -1224,7 +1224,7 @@ pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
 	                VK_BUFFER_USAGE_TRANSFER_DST_BIT |
 	                VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
-	bufinfo.size = encoder->encoder.get_meta_required_size();
+	bufinfo.size = encoder->encoder.whole_buffer_size(encoder->encoder.get_meta_required_size());
 	bufinfo.domain = BufferDomain::CachedHost;
 	if (!context.queued_meta || context.queued_meta->get_create_info().size < bufinfo.size)
 		context.queued_meta = device->create_buffer(bufinfo);
@@ -1245,7 +1245,7 @@ pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
 	if (target_bitstream_size > UINT32_MAX || target_bitstream_size == 0)
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 
-	bufinfo.size = target_bitstream_size + encoder->encoder.get_meta_required_size();
+	bufinfo.size = encoder->encoder.whole_buffer_size(target_bitstream_size + encoder->encoder.get_meta_required_size());
 	bufinfo.domain = BufferDomain::CachedHost;
 	if (!context.queued_bitstream || context.queued_bitstream->get_create_info().size < bufinfo.size)
 		context.queued_bitstream = device->create_buffer(bufinfo);

@@ -4,6 +4,7 @@ use punktfunk_core::quic::v2::msg::V2Message;
 #[cfg(target_os = "linux")]
 mod invite;
 mod invite_seat;
+mod pad;
 #[cfg(target_os = "linux")]
 mod vr;
 #[cfg(target_os = "linux")]
@@ -346,6 +347,26 @@ fn a_buried_pin_miss_still_reaches_the_client_in_words() {
     let said = setup_failed_sentence(&bare).expect("a GPU with no encoder has words");
     assert_eq!(said.id, "close_gpu_no_encoder");
     assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+}
+
+/// COSMIC sends the player to the library while gamescope can stream it, and names gamescope
+/// where it is missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_desktop_that_cannot_stream_reaches_the_client_in_words() {
+    for (gamescope, id) in [
+        (true, "close_desktop_unsupported"),
+        (false, "close_desktop_unsupported_no_gamescope"),
+    ] {
+        let desktop = pf_vdisplay::UnsupportedDesktop::COSMIC;
+        let refused = crate::compositor_route::DesktopCantStream { desktop, gamescope };
+        let said = setup_failed_sentence(&anyhow::Error::new(refused).context("resolve"))
+            .expect("the desktop has words for the user");
+        assert_eq!(said.id, id);
+        let message = pf_l10n::get(id).expect("the message exists");
+        assert_eq!(said.text, message.format(&[("desktop", &"COSMIC")]));
+        assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+    }
 }
 
 /// Stock niri names biri to the player, whatever `.context` the pipeline wrapped it in.

@@ -53,6 +53,11 @@ impl HeldInput {
         }
     }
 
+    /// Whether a mouse button is down.
+    pub fn pressing(&self) -> bool {
+        !self.buttons.is_empty()
+    }
+
     /// Whether touch `id` is down.
     pub fn touching(&self, id: u32) -> bool {
         self.touch.contains(&id)

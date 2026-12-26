@@ -377,6 +377,8 @@ pub(crate) struct NvencToday {
     wave_span: Option<(i64, i64)>,
     wave_spoiled: bool,
     wave_queued: bool,
+    /// The first frame past the driver's sweep, which an IDR does not end.
+    sweep_end: i64,
     floor: bool,
 }
 
@@ -412,6 +414,14 @@ impl NvencToday {
             self.wave_queued = true;
             return true;
         }
+        if self.frame_idx < self.sweep_end {
+            self.wave = Some(Wave {
+                cycle: self.cycle,
+                index: self.cycle - (self.sweep_end - self.frame_idx) as u32,
+            });
+            (self.wave_spoiled, self.wave_queued) = (true, true);
+            return true;
+        }
         self.wave = Some(Wave::start(self.cycle));
         true
     }
@@ -439,6 +449,7 @@ impl NvencToday {
                 };
                 self.wave_span = Some((start, pts + i64::from(w.cycle) - 1));
                 self.wave_spoiled = false;
+                self.sweep_end = pts + i64::from(w.cycle);
             }
             self.wave = w.next();
             if self.wave.is_none() && std::mem::take(&mut self.wave_queued) {
@@ -671,6 +682,12 @@ pub(crate) const NVENC: &[Row] = &[
         "a declined loss leaves the wave start untagged",
     ),
     ("flffakff", "I S w I .", "an IDR drops wave and queue"),
+    (
+        "flfkflfffffff",
+        "I S I w x S w w C .",
+        "a wave behind an IDR waits for the sweep it cut short",
+    ),
+    ("flfkfaff", "I S I A .", "an anchor there needs no wait"),
     ("fakff", "I I .", "an IDR outranks the anchor"),
     ("f+ff-f", "I K K .", "a confirmed reference"),
     ("f+aff", "I A K", "an anchor outranks it"),

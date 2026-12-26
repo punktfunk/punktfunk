@@ -187,6 +187,10 @@ pub(super) async fn launch_session(
             width: n.welcome.mode.width,
             height: n.welcome.mode.height,
         },
+        nests: matches!(
+            n.terms.gamescope_route,
+            Some(crate::vdisplay::GamescopeRoute::Spawn)
+        ),
         prep,
         prep_env,
     };

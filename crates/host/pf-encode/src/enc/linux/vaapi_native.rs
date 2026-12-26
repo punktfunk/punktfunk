@@ -862,22 +862,23 @@ fn cached_answer<K: Eq + std::hash::Hash, V: Clone>(
 /// entrypoint, and whether it reads LINEAR right: all but a P010 in the shader encoder. `None`
 /// when no session opens.
 fn planar_layouts(node: &std::path::Path, codec: Codec, ten_bit: bool) -> Option<(bool, bool)> {
-    let enc = probe_session(node, codec, ten_bit).ok()?;
+    let enc = probe_session(node, codec, ten_bit, PROBE_DIM).ok()?;
     let session = enc.session.as_ref()?;
     Some((!session.low_power(), !ten_bit || session.vdenc()))
 }
 
-/// A `PROBE_DIM`² session of the codec and depth a real one opens with.
+/// A `dim`² session of the codec and depth a real one opens with.
 fn probe_session(
     node: &std::path::Path,
     codec: Codec,
     ten_bit: bool,
+    dim: u32,
 ) -> Result<NativeVaapiEncoder> {
     NativeVaapiEncoder::open(
         node,
         codec,
-        PROBE_DIM,
-        PROBE_DIM,
+        dim,
+        dim,
         60,
         1_000_000,
         if ten_bit { 10 } else { 8 },
@@ -922,7 +923,10 @@ fn probe_planar_modifier(
     let Some(buf) = planar_probe::paint(node, modifier, ten_bit, dim, &picture) else {
         return false;
     };
-    let (Ok(mut enc), Ok(fd)) = (probe_session(node, codec, ten_bit), buf.fd.try_clone()) else {
+    let (Ok(mut enc), Ok(fd)) = (
+        probe_session(node, codec, ten_bit, PROBE_DIM),
+        buf.fd.try_clone(),
+    ) else {
         return false;
     };
     let [luma, chroma] = buf.planes;
@@ -2625,7 +2629,8 @@ mod tests {
     }
 
     /// The probe says yes to a codec and depth exactly when a session opens for it: H.264 and
-    /// both HEVC depths yes, AV1 and ten-bit H.264 no.
+    /// both HEVC depths yes, AV1 and ten-bit H.264 no. AMD's HEVC encoder takes no picture
+    /// narrower than 130 pixels.
     #[test]
     #[ignore = "needs a real VAAPI device"]
     fn native_probe_matches_open() {
@@ -2636,7 +2641,7 @@ mod tests {
             (Codec::Av1, false, false),
             (Codec::H264, true, false),
         ] {
-            let opened = probe_session(&box_node(), codec, ten_bit);
+            let opened = probe_session(&box_node(), codec, ten_bit, 256);
             let name = format!("{codec:?} ten_bit={ten_bit}: {:?}", opened.as_ref().err());
             assert_eq!(opened.is_ok(), want, "{name}");
             assert_eq!(
@@ -2661,6 +2666,26 @@ mod tests {
             (0..w).map(move |i| pair[(i % 2) as usize])
         });
         luma.chain(chroma.flat_map(sample)).collect()
+    }
+
+    /// Bytes from one LINEAR row to the next: tight, but AMD imports whole multiples of 256 only.
+    #[cfg(any(feature = "nvenc", feature = "vulkan-encode"))]
+    fn linear_pitch(vendor: u32, row: u32) -> u32 {
+        match vendor {
+            pf_gpu::VENDOR_AMD => row.next_multiple_of(256),
+            _ => row,
+        }
+    }
+
+    /// The tight rows of `row` bytes in `tight`, laid out `pitch` bytes apart.
+    #[cfg(any(feature = "nvenc", feature = "vulkan-encode"))]
+    fn pitched(tight: &[u8], row: u32, pitch: u32) -> Vec<u8> {
+        let mut out = Vec::with_capacity(tight.len() / row as usize * pitch as usize);
+        for bytes in tight.chunks(row as usize) {
+            out.extend_from_slice(bytes);
+            out.resize(out.len() + (pitch - row) as usize, 0);
+        }
+        out
     }
 
     /// [`planar_picture`] as `modifier` lays it out, through the lane that hands it to the
@@ -2695,8 +2720,9 @@ mod tests {
                 .find(|g| g.handle.render_node.as_deref() == Some(node.as_path()))
                 .map(|g| g.vendor_id)
                 .expect("the render node's GPU");
-            linear = LinearDmabuf::on(vendor, &bytes);
-            linear.planar_frame(fmt, fourcc, (w, h), stride, chroma_row * stride)
+            let pitch = linear_pitch(vendor, stride);
+            linear = LinearDmabuf::on(vendor, &pitched(&bytes, stride, pitch));
+            linear.planar_frame(fmt, fourcc, (w, h), pitch, chroma_row * pitch)
         } else {
             tiled = crate::planar_probe::paint(&node, modifier, ten_bit, (w, h), &tight)
                 .expect("the node's Vulkan device has that planar image");
@@ -2849,6 +2875,7 @@ mod tests {
             .find(|g| g.handle.render_node.as_deref() == Some(node.as_path()))
             .map(|g| g.vendor_id)
             .expect("the render node's GPU");
+        let pitch = linear_pitch(vendor, w);
         for (codec, demuxer, chroma_row) in [
             (Codec::H264, "h264", 1088),
             (Codec::H264, "h264", 1080),
@@ -2884,12 +2911,13 @@ mod tests {
                 nv12.resize(row * chroma_row, 235);
                 nv12.extend(CHROMA.repeat(luma / 4));
                 nv12.extend(BELOW.repeat(row * 8));
+                let nv12 = pitched(&nv12, w, pitch);
                 let buffer = crate::test_dmabuf::LinearDmabuf::on(vendor, &nv12);
-                let chroma = (row * chroma_row) as u32;
-                let frame = buffer.planar_frame(PixelFormat::Nv12, b"NV12", (w, h), w, chroma);
+                let chroma = pitch * chroma_row as u32;
+                let frame = buffer.planar_frame(PixelFormat::Nv12, b"NV12", (w, h), pitch, chroma);
                 enc.submit(&frame).expect("submit");
                 stream.extend(enc.poll().expect("poll").expect("an AU per submit").data);
-                let changed = first_change(&frame, &nv12).map(|at| at / row);
+                let changed = first_change(&frame, &nv12).map(|at| at / pitch as usize);
                 assert_eq!(changed, None, "{name}, picture {i}: a row was written");
             }
             let (yuv, log) = decode_all(&stream, &format!("pf-linear-{codec:?}"), demuxer);

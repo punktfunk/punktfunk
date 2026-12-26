@@ -149,7 +149,8 @@ object SkiaConsole {
     /** Dial, pin, wake and presence: every host fact the console shows comes from here. */
     internal lateinit var services: HostServices
         private set
-    private lateinit var presetStore: PresetStore
+    internal lateinit var presetStore: PresetStore
+        private set
     private lateinit var settingsStore: SettingsStore
     internal lateinit var identities: IdentityHolder
         private set
@@ -332,7 +333,7 @@ object SkiaConsole {
      * [pauseDiscovery], which drops the subscription; the browse itself ends only once nobody has
      * claimed it back.
      */
-    private fun resumeDiscovery() {
+    internal fun resumeDiscovery() {
         discovery?.let {
             it.addListener(onDiscovered)
             it.rescan()
@@ -341,7 +342,7 @@ object SkiaConsole {
     }
 
     /** Let the browse go, so the radio belongs to the stream that is about to start. */
-    private fun pauseDiscovery() {
+    internal fun pauseDiscovery() {
         discovery?.removeListener(onDiscovered)
     }
 
@@ -1113,6 +1114,8 @@ object SkiaConsole {
         "SetKeepAddress" to ::setKeepAddress,
         "PadTest" to ::setPadTest,
         "PadAction" to { c -> state.now { onPadAction }?.invoke(c) },
+        "PadSession" to this::startPadSession,
+        "LeavePadSession" to this::leavePadSession,
     )
 
     /**
@@ -1465,8 +1468,8 @@ object SkiaConsole {
     /**
      * The wake-and-wait loop ([HostServices.wake], the desktop's `spawn_wake`), each status under
      * the command's `req`; the console reads `online`/`timed_out` off it and acts (a `then_connect`
-     * wake dials from the shell's side once online). Online is a probe of the host, at its live
-     * advert's address if it has one.
+     * wake dials from the shell's side once online). Online is an answer from the host at any
+     * address it is known by, where the dial then goes ([HostServices.find]).
      */
     private fun wake(c: JSONObject) {
         val key = c.optString("key"); val thenConnect = c.optBoolean("then_connect")
@@ -1478,7 +1481,7 @@ object SkiaConsole {
         ioPool.execute {
             services.wake(
                 claim, kh.mac, kh.address,
-                isOnline = { services.answers(kh, services.discovered.firstOrNull { kh.matches(it) }, 900) },
+                isOnline = { services.find(kh) },
                 cancelled = { handle == 0L },
             ) { seconds, timedOut, online ->
                 NativeBridge.nativeConsolePush(

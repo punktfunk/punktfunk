@@ -434,6 +434,35 @@ impl Resolved {
     pub fn vcn_firmware(&self) -> Option<VcnFirmware> {
         imp::vcn_firmware(self)
     }
+
+    /// Ask now what a session start asks of each codec this resolution offers, so the first
+    /// session reads kept answers. The first question opens the driver, so a blocking thread
+    /// calls this. A probe that can't ask here starts no [`RETRY_AFTER`] window: the driver may
+    /// still be starting, and the session that follows asks again.
+    pub fn warm(&self) {
+        WARMING.set(true);
+        let caps = self.wire_caps();
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+            if caps & codec.bit() == 0 {
+                continue;
+            }
+            self.can_encode_10bit(codec);
+            self.can_encode_444_at_depth(codec, 8);
+            self.can_encode_444_at_depth(codec, 10);
+            self.anchors_a_loss(codec);
+            self.rgb_full_range(codec);
+            // Only the GPU's own limit is wanted, so the size is one every codec takes.
+            let _ = self.validate_dimensions(codec, 1920, 1080);
+        }
+        #[cfg(target_os = "linux")]
+        self.warm_cursor_blend();
+        WARMING.set(false);
+    }
+}
+
+thread_local! {
+    /// Set on a thread while it runs [`Resolved::warm`].
+    static WARMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The Encoder row `pref` on a session GPU of `vendor`: a pin naming another vendor's encoder
@@ -547,6 +576,18 @@ pub fn offer_advertised() -> Option<CodecSupport> {
     resolve().advertised()
 }
 
+/// [`Resolved::warm`] on every GPU a session may land on before its route is known.
+pub fn warm() {
+    #[cfg(target_os = "linux")]
+    {
+        let gpus = pf_gpu::session::candidate_gpus();
+        if !gpus.is_empty() {
+            return gpus.iter().for_each(|g| resolve_on(g).warm());
+        }
+    }
+    resolve().warm()
+}
+
 /// [`resolve`] over `cache`. Building probes nothing, so it runs under the lock.
 fn resolve_in(
     cache: &Mutex<HashMap<ResolveInputs, Arc<Resolved>>>,
@@ -569,8 +610,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// One probe's kept answer. A probe that could not ask (`None`) leaves the cell empty and is not
 /// run again for [`RETRY_AFTER`]: asks inside that window answer "unanswered" without probing,
-/// so asks made together get the same answer. The probe runs under the cell's lock, one at a
-/// time, and must not ask its own cell.
+/// so asks made together get the same answer. A warm-up ([`Resolved::warm`]) that could not ask
+/// starts no window. The probe runs under the cell's lock, one at a time, and must not ask its
+/// own cell.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 #[derive(Debug)]
 pub(crate) struct Probed<T> {
@@ -596,7 +638,7 @@ impl<T: Clone> Probed<T> {
     }
 
     /// The kept answer, else what `probe` finds, unless one missed inside [`RETRY_AFTER`]. A
-    /// `None` from `probe` starts the window.
+    /// `None` from `probe` starts the window, except on a thread that is warming up.
     pub(crate) fn ask(&self, probe: impl FnOnce() -> Option<T>) -> Option<T> {
         self.ask_at(Instant::now(), probe)
     }
@@ -616,6 +658,7 @@ impl<T: Clone> Probed<T> {
         }
         match probe() {
             Some(v) => Some(self.answer.get_or_init(|| v).clone()),
+            None if WARMING.get() => None,
             None => {
                 *missed_at = Some(now);
                 None
@@ -892,5 +935,17 @@ mod tests {
         assert_eq!(runs.get(), 3);
         assert_eq!(cell.ask_at(t0, counted(Some(false))), Some(true));
         assert_eq!(runs.get(), 3, "an answer is kept");
+    }
+
+    /// A warm-up that could not ask starts no window: the next ask probes.
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn a_warm_up_that_could_not_ask_starts_no_window() {
+        let cell = Probed::<bool>::default();
+        let t0 = Instant::now();
+        WARMING.set(true);
+        assert_eq!(cell.ask_at(t0, || None), None);
+        WARMING.set(false);
+        assert_eq!(cell.ask_at(t0, || Some(true)), Some(true));
     }
 }

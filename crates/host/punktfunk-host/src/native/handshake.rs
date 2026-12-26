@@ -704,7 +704,7 @@ pub(super) async fn negotiate(
     #[cfg(target_os = "linux")]
     let mut encoder = {
         let routed = matches!(n.source, Punktfunk1Source::Virtual) && !super::plays_seat_mode();
-        let spawns = routed && dedicated_launch(&n, &hello);
+        let spawns = routed && dedicated_launch(&n, &hello, launch_game_mode_pref(&n, &hello));
         tokio::task::spawn_blocking(move || {
             use crate::session_gpu::{encoder_on, observe_live, takes_over_game_mode};
             observe_live();
@@ -2044,15 +2044,16 @@ async fn negotiate_compositor(
             Some(crate::seats::session_switch::connect_route())
         }
         Punktfunk1Source::Virtual => {
-            let game_mode = game_mode_pref(hello.launch.as_deref());
+            let game_mode = launch_game_mode_pref(n, hello);
             if game_mode.is_some() {
                 tracing::info!(
                     asked = hello.compositor.as_str(),
-                    "gamescope compositor for the Game Mode tile"
+                    launch = hello.launch.as_deref().unwrap_or("-"),
+                    "gamescope compositor for a launch into Game Mode"
                 );
             }
             let pref = game_mode.unwrap_or(hello.compositor);
-            let dedicated = dedicated_launch(n, hello);
+            let dedicated = dedicated_launch(n, hello, game_mode);
             Some(
                 tokio::task::spawn_blocking(move || {
                     resolve_compositor(pref, dedicated, true, true)
@@ -2068,12 +2069,16 @@ async fn negotiate_compositor(
     // Split the pair: compositor for Welcome/cursor; gamescope route as a value, not process env.
     let gamescope_route = compositor.as_ref().and_then(|(_, r)| r.clone());
     let compositor = compositor.map(|(c, _)| c);
-    // The Welcome's pen and touchpad offers read the answer. A desktop gives it in about
-    // 100 ms; a headless one never does, and the connect does not wait out its two seconds.
+    // The Welcome's pen and touchpad offers read the answer. The connect waits only for a
+    // compositor that has never answered: a desktop says yes in about 100 ms, a headless one
+    // takes two seconds to say no. One that answered before is asked again behind the connect.
     #[cfg(target_os = "linux")]
     if compositor.is_some_and(|c| pen_reaches(Some(c))) {
+        let heard = crate::inject::uinput_reach_heard();
         let asked = tokio::task::spawn_blocking(crate::inject::uinput_reaches);
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), asked).await;
+        if !heard {
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), asked).await;
+        }
     }
     Ok((compositor, gamescope_route))
 }
@@ -2081,9 +2086,9 @@ async fn negotiate_compositor(
 /// Whether a virtual-display connect gets a dedicated gamescope. Only a launch id that resolves
 /// to a command does: an unknown id must not spawn a blank "sleep infinity" gamescope.
 /// `launch_is_resolvable`, not `resolve_launch`: a plugin command is loopback I/O and this is
-/// the async path. A seat profile's bare connect opens its home, which is a launch too. Game
-/// Mode is the box's own session, never a dedicated spawn.
-fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello) -> bool {
+/// the async path. A seat profile's bare connect opens its home, which is a launch too. A
+/// launch into Game Mode (`game_mode`, [`launch_game_mode_pref`]) is never a dedicated spawn.
+fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello, game_mode: Option<CompositorPref>) -> bool {
     let profile = &n.resolved;
     let has_resolvable_launch = hello
         .launch
@@ -2091,7 +2096,7 @@ fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello) -> bool {
         .is_some_and(crate::library::launch_is_resolvable)
         || (hello.launch.is_none() && super::opens_big_picture(profile));
     let seat_profile = matches!(profile.os_account, crate::profiles::OsAccount::Seat { .. });
-    game_mode_pref(hello.launch.as_deref()).is_none()
+    game_mode.is_none()
         && crate::vdisplay::wants_dedicated_game_session(
             has_resolvable_launch,
             n.conn.peer_fingerprint(),
@@ -2099,11 +2104,36 @@ fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello) -> bool {
         )
 }
 
-/// What a Game Mode tile connect ([`crate::library::GAME_MODE_ID`]) asks for: gamescope, which
-/// the routing ladder takes over where the box's own session allows, else spawns with Big
-/// Picture. `None` for any other launch.
-fn game_mode_pref(launch: Option<&str>) -> Option<CompositorPref> {
-    (launch == Some(crate::library::GAME_MODE_ID)).then_some(CompositorPref::Gamescope)
+/// What a launch into Game Mode asks for: gamescope, which the routing ladder takes over where
+/// the box's own session allows, else spawns with Big Picture. The Game Mode tile
+/// ([`crate::library::GAME_MODE_ID`]) is such a launch, and so is a title that `steam_starts`
+/// says the Steam of the host's Game Mode session starts. `None` for any other launch.
+fn game_mode_pref(
+    launch: Option<&str>,
+    steam_starts: impl FnOnce(&str) -> bool,
+) -> Option<CompositorPref> {
+    let id = launch?;
+    (id == crate::library::GAME_MODE_ID || steam_starts(id)).then_some(CompositorPref::Gamescope)
+}
+
+/// [`game_mode_pref`] for this connect. Steam starts a Steam title there while it runs in the
+/// host's Game Mode session and no other session is live. A seat profile's title never goes
+/// there: a second person never takes the box's own session.
+fn launch_game_mode_pref(n: &Negotiation<'_>, hello: &Hello) -> Option<CompositorPref> {
+    #[cfg(target_os = "linux")]
+    let steam_starts = |id: &str| {
+        !matches!(
+            n.resolved.os_account,
+            crate::profiles::OsAccount::Seat { .. }
+        ) && crate::compositor_route::game_mode_takes_steam_titles(true)
+            && crate::library::launch_is_steam_title(id)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let steam_starts = |_: &str| {
+        let _ = n;
+        false
+    };
+    game_mode_pref(hello.launch.as_deref(), steam_starts)
 }
 
 /// The connector a `screen` echo names: the monitor the session mirrors.
@@ -3600,13 +3630,17 @@ pub(crate) mod tests {
         assert_eq!(cfg.layout, AudioLayout::Standard.wire());
     }
 
-    /// The Game Mode tile asks for gamescope whatever the device prefers; no other launch does.
+    /// The Game Mode tile asks for gamescope whatever the device prefers. A title does only
+    /// while the Game Mode session's Steam takes it, and a connect with no launch never does.
     #[test]
-    fn the_game_mode_tile_asks_for_gamescope() {
+    fn a_launch_into_game_mode_asks_for_gamescope() {
+        let (elsewhere, in_game_mode) = (|_: &str| false, |_: &str| true);
         let tile = Some(crate::library::GAME_MODE_ID);
-        assert_eq!(game_mode_pref(tile), Some(CompositorPref::Gamescope));
-        assert_eq!(game_mode_pref(Some("steam:570")), None);
-        assert_eq!(game_mode_pref(None), None);
+        let gamescope = Some(CompositorPref::Gamescope);
+        assert_eq!(game_mode_pref(tile, elsewhere), gamescope);
+        assert_eq!(game_mode_pref(Some("steam:570"), elsewhere), None);
+        assert_eq!(game_mode_pref(Some("steam:570"), in_game_mode), gamescope);
+        assert_eq!(game_mode_pref(None, in_game_mode), None);
     }
 
     /// The negotiation line names the preference, and a preference that lost says which

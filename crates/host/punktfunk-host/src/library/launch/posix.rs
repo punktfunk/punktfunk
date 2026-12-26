@@ -96,6 +96,15 @@ pub fn launch_is_resolvable(id: &str) -> bool {
     command_for(spec).is_some()
 }
 
+/// Whether Steam runs the title `id`: its recipe is a Steam app id. Read as
+/// [`launch_is_resolvable`] reads, for the same handshake routing.
+#[cfg(target_os = "linux")]
+pub fn launch_is_steam_title(id: &str) -> bool {
+    find_game_for(&View::here(), id)
+        .and_then(|entry| entry.launch)
+        .is_some_and(|spec| spec.kind == "steam_appid" && valid_steam_appid(&spec.value))
+}
+
 /// What hands a `steam://` link to Steam: its own binary on Linux, LaunchServices on macOS,
 /// where Steam.app is no command on `PATH`.
 #[cfg(not(target_os = "macos"))]

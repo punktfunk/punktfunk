@@ -109,6 +109,7 @@ pub fn serve(
         stats.clone(),
     );
     let state = Arc::new(AppState::new(host, Arc::new(gs)));
+    crate::bringup::host_start_step("identity");
     // Hand GameStream the grants registry so nvhttp launch and ENet resolve a Moonlight
     // fingerprint against the same mask the native plane enforces.
     #[cfg(feature = "gamestream")]
@@ -179,7 +180,9 @@ pub fn serve(
     }
     // Scan once (cached for `/local/summary`). Warn only when a clash is active;
     // a dormant leftover logs at INFO so every boot is not a warning.
+    crate::bringup::host_start_step("profiles");
     let conflicts = crate::detect::init();
+    crate::bringup::host_start_step("scanned");
     if !conflicts.is_empty() {
         let report = crate::detect::render_report(conflicts);
         if crate::detect::any_active(conflicts) {

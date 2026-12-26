@@ -73,6 +73,20 @@ final class AddressVectorTests: XCTestCase {
         }
     }
 
+    /// A dial's own address comes first, or an answer from a better one would end a healthy dial.
+    func testADialIsAskedAtItsOwnAddressFirst() throws {
+        let at = { HostEndpoint(address: $0, port: 9777) }
+        var h = StoredHost(
+            name: "", address: "100.64.0.2", port: 9777, previousAddresses: ["10.0.0.2"])
+        XCTAssertEqual(
+            h.asksBesideDial(advert: at("10.0.0.9")),
+            [at("100.64.0.2"), at("10.0.0.9"), at("10.0.0.2")])
+        h.previousAddresses = nil
+        XCTAssertEqual(h.asksBesideDial(advert: at("100.64.0.2")), [], "nowhere else to ask")
+        h.keepAddress = true
+        XCTAssertEqual(h.asksBesideDial(advert: at("10.0.0.9")), [], "it keeps its address")
+    }
+
     func testEverySharedMoveGiveAndEditAgrees() throws {
         for c in try cases("move", atLeast: 5) {
             var h = try host(c["host"])

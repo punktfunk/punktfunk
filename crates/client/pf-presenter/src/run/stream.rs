@@ -684,7 +684,9 @@ impl Shell {
                     connector,
                     mode,
                     fingerprint,
+                    at,
                 } => {
+                    (st.params.host, st.params.port) = at;
                     st.redial.streamed(Instant::now());
                     self.on_connected(id, st, connector, mode, fingerprint)
                 }

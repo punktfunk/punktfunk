@@ -97,6 +97,11 @@ struct HostDetailView: View {
                             Label(L10n.hostcardBrowseLibrary, systemImage: "square.grid.2x2")
                         }
                     }
+                    if let useAsController = a.useAsController {
+                        Button(action: useAsController) {
+                            Label(L10n.hostcardUseAsController, systemImage: "gamecontroller")
+                        }
+                    }
                 }
             }
             if shows(.presets) { presetsSection(host, a) }

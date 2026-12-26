@@ -185,6 +185,7 @@ pub(in crate::native) fn prepare_display(
         !compositor.pointer().carries_metadata(),
     );
     let mut vd = crate::vdisplay::open_for(compositor, client_identity, terms.wanted.clone())?;
+    trace.mark("display_opened");
     let params = crate::vdisplay::SessionParams {
         screen: terms.wanted.clone(),
         topology: terms.topology,
@@ -212,6 +213,7 @@ pub(in crate::native) fn prepare_display(
         (mode.width, mode.height),
         stop,
     )?;
+    trace.mark("slot_reserved");
     let req = BuildRequest {
         intent: terms.intent,
         bitrate_kbps: terms.bitrate_kbps,
@@ -299,6 +301,9 @@ pub(super) fn build_pipeline_with_retry(
 ) -> Result<Pipeline> {
     let mode = display_mode_for(req.intent.mode(), vd.kind());
     let _retry_hold = idd_retry_hold(vd, req.plan.capture, mode, req.who, req.glass, quit.clone())?;
+    if let Some(t) = trace {
+        t.mark("display_made");
+    }
     #[cfg(target_os = "linux")]
     let for_good =
         |e| crate::session_gpu::name_missing_encoder(&req.terms.encoder, req.plan.codec, e);
@@ -425,7 +430,8 @@ fn report_achieved_hz(
 }
 
 /// Acquire a display at `req`'s mode and attach capture and an encoder to it. On Linux the
-/// capture's fused-convert probe starts beside the acquire (`prewarm_fused_convert`).
+/// capture's fused-convert probe starts beside the acquire (`prewarm_fused_convert`), and so do
+/// the import workers the last pipeline took.
 pub(super) fn build_pipeline(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
     req: &BuildRequest,
@@ -436,7 +442,10 @@ pub(super) fn build_pipeline(
 ) -> Result<Pipeline> {
     let display_mode = display_mode_for(req.intent.mode(), vd.kind());
     #[cfg(target_os = "linux")]
-    crate::capture::prewarm_fused_convert(&req.terms.encoder);
+    {
+        crate::capture::prewarm_fused_convert(&req.terms.encoder);
+        pf_zerocopy::start_ahead();
+    }
     let vout = crate::vdisplay::registry::acquire(
         vd,
         display_mode,
@@ -454,7 +463,8 @@ pub(super) fn build_pipeline(
 
 /// A capture-only rebuild: the output the session already holds, a new capture and encoder
 /// on it. `keepalive` is what the old capturer handed back; it moves into the new one, or
-/// drops with the error and releases the output like any failed build.
+/// drops with the error and releases the output like any failed build. The import workers
+/// the last pipeline took start first.
 #[cfg(target_os = "linux")]
 pub(super) fn reattach_pipeline(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
@@ -463,6 +473,7 @@ pub(super) fn reattach_pipeline(
     req: &BuildRequest,
 ) -> Result<Pipeline> {
     let display_mode = display_mode_for(req.intent.mode(), vd.kind());
+    pf_zerocopy::start_ahead();
     attach_pipeline(
         vd,
         lease.into_output(keepalive),

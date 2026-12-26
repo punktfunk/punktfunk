@@ -514,6 +514,11 @@ pub const LIBRARY_SHELF_KEY: &str = "library_shelf";
 pub const FAVORITES_PREFIX: &str = "favorites.";
 pub const MIC_MUTED_KEY: &str = "mic_muted";
 
+/// [`Settings::extra`] keys of the one question about [`Settings::wifi_lock`]: a Wi-Fi scan
+/// stalled a stream on this device, and an interface asked.
+const WIFI_SCAN_STALLED_KEY: &str = "desktop.wifi_scan_stalled";
+const WIFI_LOCK_ASKED_KEY: &str = "desktop.wifi_lock_asked";
+
 /// The rate Fixed stores under PyroWave, kbps. The host pins the session at the quality, so
 /// only "not zero" counts. If the host picks another codec the session is Automatic
 /// ([`punktfunk_core::quic::session_bitrate_kbps`]).
@@ -819,6 +824,29 @@ impl Settings {
     pub fn set_mic_muted(&mut self, muted: bool) {
         self.extra
             .insert(MIC_MUTED_KEY.into(), serde_json::Value::Bool(muted));
+    }
+
+    /// Note that a Wi-Fi scan stalled a stream. `false`: it is noted already. The session
+    /// writes it, because a stream started by Steam or a command line has no interface to tell.
+    pub fn note_wifi_scan_stall(&mut self) -> bool {
+        let new = !self.extra_bool(WIFI_SCAN_STALLED_KEY, false);
+        self.extra.insert(WIFI_SCAN_STALLED_KEY.into(), true.into());
+        new
+    }
+
+    /// An interface should offer [`wifi_lock`](Self::wifi_lock): a scan stalled a stream, the
+    /// lock is off and none has asked. Whether the device can lock is the caller's check.
+    pub fn wifi_lock_asks(&self) -> bool {
+        !self.wifi_lock
+            && self.extra_bool(WIFI_SCAN_STALLED_KEY, false)
+            && !self.extra_bool(WIFI_LOCK_ASKED_KEY, false)
+    }
+
+    /// The player's answer. Any answer ends the asking, in every interface of this device; the
+    /// settings row stays for a change of mind.
+    pub fn answer_wifi_lock(&mut self, yes: bool) {
+        self.extra.insert(WIFI_LOCK_ASKED_KEY.into(), true.into());
+        self.wifi_lock |= yes;
     }
 
     pub fn set_gamepad_ui_enabled(&mut self, on: bool) {
@@ -1497,6 +1525,25 @@ mod tests {
         s.set_gamepad_ui_enabled(true);
         s.extra.insert(GAMEPAD_UI_MODE_KEY.into(), "later".into());
         assert_eq!(s.gamepad_ui(), GamepadUi::WithController);
+    }
+
+    /// The Wi-Fi question comes once, after a scan stalled a stream, and never with the lock on.
+    #[test]
+    fn the_wifi_lock_is_offered_once_after_a_stall() {
+        let mut s = Settings::default();
+        assert!(!s.wifi_lock_asks(), "no scan stalled a stream");
+        assert!(s.note_wifi_scan_stall());
+        assert!(!s.note_wifi_scan_stall(), "noted already");
+        assert!(s.wifi_lock_asks());
+
+        let mut on = s.clone();
+        on.wifi_lock = true;
+        assert!(!on.wifi_lock_asks(), "the lock is on");
+        on.answer_wifi_lock(false);
+        assert!(on.wifi_lock, "a no turns nothing off");
+
+        s.answer_wifi_lock(false);
+        assert!(!s.wifi_lock && !s.wifi_lock_asks(), "asked before");
     }
 
     /// A reset reads back as a fresh install, `extra` settings included, and keeps the default

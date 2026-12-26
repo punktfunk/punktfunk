@@ -11,8 +11,8 @@
 //! default change and snaps a known-dud back to the plan. Device errors reopen with capped
 //! exponential backoff cut short by an endpoint-set change. A plan with no loopback endpoint
 //! is never retried: [`wiring_plan::plan`](super::wiring_plan) is pure in the set, so the
-//! thread parks on a fingerprint poll until the set moves. On drop, parked default playback
-//! and recording devices are restored — both are session-scoped.
+//! thread parks on a fingerprint poll until the set moves. The parked default playback and
+//! recording devices go back when the last capture that may have parked them ends.
 //!
 //! Pin: `design/hi-res-audio.md`, [`super::wiring_plan`], [`super::audio_control`].
 
@@ -180,17 +180,42 @@ const FIRST_OPEN_ATTEMPTS: u32 = 3;
 /// Endpoint churn settles in well under a second.
 const FIRST_OPEN_RETRY_PAUSE: Duration = Duration::from_secs(1);
 /// Live loopback captures. A join session opens a second one on the same sink, and the
-/// parked defaults, the sink's layout and the voice pins are shared: only the last capture
-/// to end puts them back, and only a capture alone on the sink reshapes it.
-static LIVE_CAPTURES: Mutex<usize> = Mutex::new(0);
+/// sink's layout is shared: only the last capture to end puts it back, and only a capture
+/// alone on the sink reshapes it. The parked defaults are shared by the captures that may
+/// have parked them. A capture that keeps the host's default parks nothing and follows it.
+struct Live {
+    all: usize,
+    /// Those whose plan may have parked the defaults.
+    parking: usize,
+}
 
-fn live_captures() -> std::sync::MutexGuard<'static, usize> {
+impl Live {
+    /// One capture ends. `(defaults, last)`: whether the parked defaults go back now, and
+    /// whether no capture is left.
+    fn end(&mut self, parked: bool) -> (bool, bool) {
+        self.all -= 1;
+        if parked {
+            self.parking -= 1;
+        }
+        let last = self.all == 0;
+        (last || (parked && self.parking == 0), last)
+    }
+}
+
+static LIVE_CAPTURES: Mutex<Live> = Mutex::new(Live { all: 0, parking: 0 });
+
+fn live_captures() -> std::sync::MutexGuard<'static, Live> {
     LIVE_CAPTURES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A loopback capture is running, so the parked defaults are its to manage.
+/// A loopback capture is running: the silent sink may be bound.
 pub fn capture_live() -> bool {
-    *live_captures() > 0
+    live_captures().all > 0
+}
+
+/// A capture that may have parked the defaults is running: its end puts them back.
+pub fn parking_capture_live() -> bool {
+    live_captures().parking > 0
 }
 
 /// One [`LIVE_CAPTURES`] slot, with the voice pins it owns. Drop runs on every exit, a panic
@@ -198,28 +223,43 @@ pub fn capture_live() -> bool {
 struct LiveCapture {
     /// Outlives every reopen: the pins stay while the capture re-plans, and go at the end.
     voice: voice_route::VoiceRoute,
+    /// A plan of this capture may have parked the defaults.
+    parks: bool,
 }
 
 impl LiveCapture {
     fn new() -> LiveCapture {
-        *live_captures() += 1;
+        live_captures().all += 1;
         LiveCapture {
             voice: voice_route::VoiceRoute::default(),
+            parks: false,
+        }
+    }
+
+    /// The next plan may park the defaults. Taking the lock waits for a restore in flight,
+    /// so the park lands after it.
+    fn parks(&mut self) {
+        if !self.parks {
+            self.parks = true;
+            live_captures().parking += 1;
         }
     }
 }
 
 impl Drop for LiveCapture {
-    /// Last capture out: voice apps back first, then both parked defaults (no-op if never
-    /// parked, or if the operator moved them), the sink's speaker layout, and the sink hides.
-    /// Held across the restore so a capture starting now parks after it, not before.
+    /// With the last capture that may have parked them: voice apps back first, then both
+    /// parked defaults (no-op if never parked, or if the operator moved them). Last capture
+    /// out: the sink's speaker layout, and the sink hides. Held across the restore so a
+    /// capture starting now parks after it, not before.
     fn drop(&mut self) {
         let mut live = live_captures();
-        *live -= 1;
-        if *live == 0 {
+        let (defaults, last) = live.end(self.parks);
+        if defaults {
             self.voice.clear();
             audio_control::restore_default_playback();
             audio_control::restore_default_recording();
+        }
+        if last {
             audio_control::restore_endpoint_channels();
             audio_control::forget_levels();
             audio_control::release_idle_sink();
@@ -266,7 +306,7 @@ fn capture_thread(
     let mut unsat_logged: Option<u64> = None;
     while !stop.load(Ordering::Relaxed) {
         let attempt = Instant::now();
-        let open = prepare_plan(mode);
+        let open = prepare_plan(mode, &mut live);
         let pass =
             open_loopback(&open, channels, rate_hz, &opened_rate, &mut ready).and_then(|opened| {
                 run_loop(
@@ -627,10 +667,13 @@ struct OpenPlan {
 
 /// Plans this open. Client-only audio wants a silent sink with working loopback, so a plan
 /// without one tries the Steam pair, once per INF state, and re-plans.
-fn prepare_plan(mode: TargetMode) -> OpenPlan {
+fn prepare_plan(mode: TargetMode, live: &mut LiveCapture) -> OpenPlan {
     let keep_default = audio_control::keep_default_devices();
     let seat = pf_paths::seat::role().is_seat_host();
     let (bind_plan, assert_plan) = binding(mode, keep_default, seat);
+    if assert_plan {
+        live.parks();
+    }
     let mut wired = audio_control::wire_now_full(assert_plan);
     if assert_plan && !audio_control::host_audio_requested() {
         // Without the minted-id half of [`silent_loopback`], a minted session re-attempts a
@@ -698,7 +741,7 @@ fn open_loopback(
         .map(|f| f.get_nchannels())
         .filter(|&have| u32::from(have) != channels)
     {
-        let shared = *live_captures() > 1;
+        let shared = live_captures().all > 1;
         if silent_loopback(&dev_name, &dev_id) && shared {
             tracing::info!(device = %dev_name, engine_ch = have, requested = channels,
                 "another session is capturing this sink — keeping its speaker layout");
@@ -1262,7 +1305,10 @@ fn judge_default(wiring: &wiring_plan::Wiring, id: &str) -> DefaultKind {
 
 #[cfg(test)]
 mod tests {
+    use super::super::minted::mint_as_the_host_does;
     use super::*;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::System::Com::CLSCTX_ALL;
 
     /// The seat rule may only add plan binding. Off a seat, both are `Assert && !keep_default`.
     #[test]
@@ -1279,6 +1325,27 @@ mod tests {
         }
         // A seat is `keep_default` by construction (`audio_control::keep_default_devices`).
         assert_eq!(binding(TargetMode::Assert, true, true), (true, false));
+    }
+
+    /// A stream's capture parks the defaults, and a capture that keeps the host's default runs
+    /// beside it. The defaults go back when the stream's capture ends, whichever ends first.
+    #[test]
+    fn the_defaults_go_back_with_the_last_capture_that_parked() {
+        let both = || Live { all: 2, parking: 1 };
+        let mut live = both();
+        assert_eq!(live.end(true), (true, false), "the stream ends first");
+        assert_eq!(live.end(false), (true, true), "then the kept capture");
+        let mut live = both();
+        assert_eq!(
+            live.end(false),
+            (false, false),
+            "the kept capture ends first"
+        );
+        assert_eq!(live.end(true), (true, true));
+        // Two streams share the park: the first to end leaves it.
+        let mut live = Live { all: 2, parking: 2 };
+        assert_eq!(live.end(true), (false, false));
+        assert_eq!(live.end(true), (true, true));
     }
 
     /// Never above the engine, never below what libopus takes, and legacy when unreadable.
@@ -1323,59 +1390,149 @@ mod tests {
         assert_eq!(g.next_index, 441);
     }
 
+    /// The volume of the output `id`. COM-initialized thread.
+    fn volume_of(id: &str) -> IAudioEndpointVolume {
+        let dev = super::super::pad_endpoint::open_wasapi_device(id).expect("the output");
+        // SAFETY: live IMMDevice on this COM-initialized thread.
+        unsafe { dev.as_immdevice().Activate(CLSCTX_ALL, None) }.expect("its volume")
+    }
+
+    /// Mutes an output until dropped, then puts its own mute state back.
+    struct Muted(IAudioEndpointVolume, bool);
+
+    impl Muted {
+        fn new(id: &str) -> Muted {
+            let vol = volume_of(id);
+            // SAFETY: live interface on this COM-initialized thread; null event context.
+            unsafe {
+                let was = vol.GetMute().expect("read the mute state").as_bool();
+                let muted = Muted(vol, was);
+                muted.0.SetMute(true, std::ptr::null()).expect("mute");
+                assert!(muted.0.GetMute().unwrap().as_bool(), "not muted");
+                muted
+            }
+        }
+    }
+
+    impl Drop for Muted {
+        fn drop(&mut self) {
+            // SAFETY: as in `new`; the guard stays on the test's thread.
+            let _ = unsafe { self.0.SetMute(self.1, std::ptr::null()) };
+        }
+    }
+
+    /// The peak `cap` captures over the next 500 ms.
+    fn listen(cap: &mut WasapiLoopbackCapturer) -> Result<f32> {
+        cap.drain();
+        let until = Instant::now() + Duration::from_millis(500);
+        let mut peak = 0f32;
+        while Instant::now() < until {
+            let chunk = cap.next_chunk_within(Duration::from_millis(50))?;
+            peak = chunk.iter().fold(peak, |p, s| p.max(s.abs()));
+        }
+        Ok(peak)
+    }
+
+    /// Plays the 0.5 tone into `id` for 2 s and returns the peak `cap` captures 1 s in. The
+    /// tone has ended when this returns, and before a failed capture panics, so a muted `id`
+    /// stays muted for all of it.
+    fn tone_peak(cap: &mut WasapiLoopbackCapturer, id: &str) -> f32 {
+        let tone_id = id.to_owned();
+        let tone = thread::spawn(move || {
+            wasapi::initialize_mta().ok().unwrap();
+            let dev = super::super::pad_endpoint::open_wasapi_device(&tone_id).unwrap();
+            let stop = AtomicBool::new(false);
+            super::super::pad_capture::play_tone(&dev, 2, None, |_| true, 2, 440.0, &stop)
+        });
+        thread::sleep(Duration::from_millis(1_000));
+        let peak = listen(cap);
+        tone.join().unwrap().expect("play the tone");
+        peak.expect("capture the tone")
+    }
+
     /// A sink left at 25 % by the last stream captures at full level, and its slider still
     /// sets the level while streaming.
     #[test]
     #[ignore = "needs Steam's streaming drivers and a stopped host service — run with --ignored"]
     fn live_a_quiet_sink_captures_at_full_level() {
-        use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-        use windows::Win32::System::Com::CLSCTX_ALL;
-
-        wasapi::initialize_mta().ok().expect("CoInitializeEx (MTA)");
-        super::super::minted::ensure_blocking();
+        mint_as_the_host_does();
         let open = || WasapiLoopbackCapturer::open(2, SAMPLE_RATE).expect("open the sink");
         let mut cap = open();
         let wiring = audio_control::last_wiring().expect("a wiring plan");
         let (name, id) = wiring.loopback_render.expect("a loopback endpoint");
         assert!(silent_loopback(&name, &id), "{name:?} is not a silent sink");
-        let set = |v: f32| {
-            let dev = super::super::pad_endpoint::open_wasapi_device(&id).expect("the sink");
-            // SAFETY: live IMMDevice on this COM-initialized thread; null event context.
-            unsafe {
-                let vol: IAudioEndpointVolume =
-                    dev.as_immdevice().Activate(CLSCTX_ALL, None).unwrap();
-                vol.SetMasterVolumeLevelScalar(v, std::ptr::null()).unwrap();
-            }
-        };
-        // Plays the 0.5 tone for its length and returns the captured peak of the second half.
-        let peak = |cap: &mut WasapiLoopbackCapturer| {
-            let tone_id = id.clone();
-            let tone = thread::spawn(move || {
-                wasapi::initialize_mta().ok().unwrap();
-                let dev = super::super::pad_endpoint::open_wasapi_device(&tone_id).unwrap();
-                let stop = AtomicBool::new(false);
-                super::super::pad_capture::play_tone(&dev, 2, None, |_| true, 2, 440.0, &stop)
-            });
-            thread::sleep(Duration::from_millis(1_000));
-            cap.drain();
-            let until = Instant::now() + Duration::from_millis(500);
-            let mut peak = 0f32;
-            while Instant::now() < until {
-                let chunk = cap.next_chunk_within(Duration::from_millis(50)).unwrap();
-                peak = chunk.iter().fold(peak, |p, s| p.max(s.abs()));
-            }
-            tone.join().unwrap().expect("play the tone");
-            peak
-        };
 
-        set(0.25);
-        let turned_down = peak(&mut cap);
+        // SAFETY: live interface on this COM-initialized thread; null event context.
+        unsafe { volume_of(&id).SetMasterVolumeLevelScalar(0.25, std::ptr::null()) }.unwrap();
+        let turned_down = tone_peak(&mut cap, &id);
         drop(cap);
         let mut cap = open();
-        let next_stream = peak(&mut cap);
+        let next_stream = tone_peak(&mut cap, &id);
         println!("slider at 25 %: {turned_down:.3}, next stream: {next_stream:.3}");
         assert!(turned_down < 0.1, "the slider sets the live stream's level");
         assert!(next_stream > 0.45, "the next stream starts at full level");
+    }
+
+    /// Makes the minted Speakers the default and hides them again, so Windows ranks them first
+    /// and picks them as soon as they appear. A host that ended mid-stream leaves them so.
+    fn rank_the_sink_first() {
+        let sink = super::super::minted::minted_ids().speakers_render;
+        let sink = sink.expect("the minted Speakers");
+        audio_control::set_endpoint_visibility(&sink, true).expect("show the sink");
+        audio_control::set_default_endpoint(&sink).expect("make it the default");
+        audio_control::set_endpoint_visibility(&sink, false).expect("hide the sink");
+        // Windows picks another output right after.
+        thread::sleep(Duration::from_secs(1));
+    }
+
+    /// The host's output comes back when the stream that parked it ends, while a capture that
+    /// keeps the host's default still runs. That capture then captures the output that is back.
+    #[test]
+    #[ignore = "needs a real default output and a stopped host service, mutes that output for \
+                some seconds — run with --ignored"]
+    fn live_the_default_comes_back_while_a_kept_capture_runs() {
+        mint_as_the_host_does();
+        let outputs = || audio_control::defaults(Direction::Render);
+        let open = || WasapiLoopbackCapturer::open(2, SAMPLE_RATE).expect("open a capture");
+        let at_first = outputs().expect("a default output");
+        rank_the_sink_first();
+        let before = outputs().expect("a default output");
+        let own = before.console.clone();
+
+        let stream = open();
+        let wiring = audio_control::last_wiring().expect("a wiring plan");
+        let (sink_name, sink) = wiring.loopback_render.expect("a loopback endpoint");
+        let streaming = audio_control::default_render_id();
+        let keeps_host = super::super::capture_policy::keep_host_audio_guard();
+        let mut kept = open();
+        drop(stream);
+        let after = outputs();
+        println!("own {own}\nsink {sink_name:?} {sink}\nstreaming {streaming:?}\nafter {after:?}");
+
+        // The kept capture looks at the default once a second, then reopens. Only the muted
+        // output gets the tone, so a capture that hears it is on that output.
+        let heard = (after.as_ref() == Some(&before)).then(|| {
+            thread::sleep(Duration::from_secs(2));
+            let _muted = Muted::new(&own);
+            let quiet = listen(&mut kept).expect("capture the quiet output");
+            (quiet, tone_peak(&mut kept, &own))
+        });
+        println!("kept capture (quiet, tone): {heard:?}");
+        drop(kept);
+        drop(keeps_host);
+        audio_control::move_defaults(Direction::Render, &at_first, |_| true).unwrap();
+
+        assert!(
+            silent_loopback(&sink_name, &sink),
+            "{sink_name:?} is not a silent sink"
+        );
+        assert_eq!(streaming, Some(sink), "the stream parks the default");
+        assert_eq!(after, Some(before), "the stream's end gives it back");
+        let (quiet, tone) = heard.unwrap();
+        assert!(
+            tone > quiet.max(0.001),
+            "the kept capture follows the default"
+        );
     }
 
     /// The mix moves to another output while the host's own is gone, and comes back with it.

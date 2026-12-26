@@ -670,6 +670,35 @@ fn send_marked(
     quinn_send()
 }
 
+/// Sends `t` through quinn-udp, and a segmented `t` the interface refuses once more, one datagram
+/// per segment. A VPN interface can refuse segmentation offload (`EIO`). quinn-udp turns the
+/// offload off for the next send and drops this one. At a connect that is the first flight, which
+/// QUIC repeats only after a second.
+fn send_split_if_refused(
+    socket: &UdpSocket,
+    state: &UdpSocketState,
+    t: &Transmit,
+) -> std::io::Result<()> {
+    let Some(segment) = t.segment_size.filter(|s| (1..t.contents.len()).contains(s)) else {
+        return state.send(socket.into(), t);
+    };
+    match state.try_send(socket.into(), t) {
+        Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => {
+            t.contents.chunks(segment).try_for_each(|datagram| {
+                let one = Transmit {
+                    destination: t.destination,
+                    ecn: t.ecn,
+                    contents: datagram,
+                    segment_size: None,
+                    src_ip: t.src_ip,
+                };
+                state.send(socket.into(), &one)
+            })
+        }
+        sent => sent,
+    }
+}
+
 /// Invite packets a host endpoint queues for their reader; past this it drops the newest.
 const INVITE_QUEUE: usize = 64;
 
@@ -810,7 +839,7 @@ impl quinn::AsyncUdpSocket for ClientSocket {
                 send_connected(&self.socket, transmit, &self.stats)
             }
             _ => send_marked(&self.socket, transmit, super::MediaClass::Audio, || {
-                self.state.send((&*self.socket).into(), transmit)
+                send_split_if_refused(&self.socket, &self.state, transmit)
             }),
         };
         if matches!(&sent, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock) {
@@ -1214,6 +1243,33 @@ impl Transport for MediaSender {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU8;
+
+    /// The kernel takes at most 128 segments in one send, so it refuses these 130. All of them fit
+    /// the receiver's default buffer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_refused_segmented_send_goes_out_datagram_by_datagram() {
+        let host = UdpSocket::bind("127.0.0.1:0").unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let state = UdpSocketState::new((&client).into()).unwrap();
+        let contents: Vec<u8> = (0..130u8).flat_map(|i| [i; 4]).collect();
+        let t = Transmit {
+            destination: host.local_addr().unwrap(),
+            ecn: None,
+            contents: &contents,
+            segment_size: Some(4),
+            src_ip: None,
+        };
+        assert!(state.try_send((&client).into(), &t).is_err());
+        send_split_if_refused(&client, &state, &t).unwrap();
+        let mut got = [0; 16];
+        for i in 0..130u8 {
+            let n = host.recv(&mut got);
+            assert_eq!(n.unwrap_or_else(|e| panic!("datagram {i}: {e}")), 4);
+            assert_eq!(got[..4], [i; 4]);
+        }
+    }
 
     /// The waker ends a wait in progress with an empty batch, which holds no datagram.
     #[tokio::test]

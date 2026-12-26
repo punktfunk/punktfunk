@@ -208,6 +208,7 @@ impl StreamState {
         if forwards == self.display.cursor_fwd.is_some() {
             return;
         }
+        (self.shared.frame_map.pointer_hidden).store(false, Ordering::Relaxed);
         if forwards {
             self.shared
                 .cursor_client_draws
@@ -248,6 +249,7 @@ impl StreamState {
                 self.forward_pointer();
                 self.live.frame.cursor = None;
             } else {
+                (self.shared.frame_map.pointer_hidden).store(false, Ordering::Relaxed);
                 #[cfg(not(target_os = "windows"))]
                 self.composite_live_cursor(
                     "host-composite active but the capture has no live cursor overlay (no \
@@ -272,8 +274,9 @@ impl StreamState {
         }
     }
 
-    /// Send a client that draws the pointer its live place: each tick, and on a move between
-    /// ticks ([`crate::send_pacing::Waited::Pointer`]).
+    /// Send a client that draws the pointer its live place, and tell the input thread whether an
+    /// app hides it: each tick, and on a move between ticks
+    /// ([`crate::send_pacing::Waited::Pointer`]).
     pub(super) fn forward_pointer(&mut self) {
         let Some(fwd) = self.display.cursor_fwd.as_mut() else {
             return;
@@ -282,13 +285,12 @@ impl StreamState {
             return;
         }
         let live = self.live.capturer.cursor().and_then(|c| c.overlay());
-        let reframe = *self
-            .shared
-            .frame_map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let overlay = live.as_ref().or(self.live.frame.cursor.as_ref());
+        let map = &self.shared.frame_map;
+        (map.pointer_hidden).store(overlay.is_some_and(|o| !o.visible), Ordering::Relaxed);
+        let reframe = *map.framing();
         fwd.tick(
-            live.as_ref().or(self.live.frame.cursor.as_ref()),
+            overlay,
             &reframe,
             &self.facts.conn,
             &self.ends.cursor_shape_tx,
@@ -371,8 +373,47 @@ impl StreamState {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "linux")]
     use super::*;
+
+    /// The input thread hears of a hide while the client draws the pointer, and only then: a
+    /// host that composites reads no hide, and a stale one would turn positions into motion.
+    #[test]
+    fn the_input_thread_hears_of_a_hidden_pointer() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.display.cursor_fwd = Some(crate::native::cursor_fwd::CursorForwarder::new());
+        for (visible, client_draws, hidden) in [
+            (true, true, false),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            let overlay = pf_frame::CursorOverlay {
+                x: 4,
+                y: 4,
+                w: 1,
+                h: 1,
+                rgba: Arc::new(vec![255; 4]),
+                serial: 1,
+                hot_x: 0,
+                hot_y: 0,
+                visible,
+            };
+            f.st.live.capturer = Box::new(pf_capture::FakeCapturer {
+                cursor: Some(pf_capture::FakeCursor {
+                    overlay: Some(overlay),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            (f.st.shared.cursor_client_draws).store(client_draws, Ordering::Relaxed);
+            f.st.tick_cursor();
+            let heard = &f.st.shared.frame_map.pointer_hidden;
+            assert_eq!(
+                heard.load(Ordering::Relaxed),
+                hidden,
+                "{visible} {client_draws}"
+            );
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

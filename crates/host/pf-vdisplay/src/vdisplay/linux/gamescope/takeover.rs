@@ -354,6 +354,11 @@ impl Drop for ManagedViewer {
     }
 }
 
+/// Whether a stream shows our managed session now.
+pub(super) fn managed_session_watched() -> bool {
+    MANAGED_VIEWERS.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
 /// Stop our managed session while no stream shows it: a spawn is about to be streamed beside
 /// it, and that session's Steam would read the spawn's pads and play its menu into the stream.
 /// The box stays idled; the hand-back still runs when the keep-alive says.
@@ -364,8 +369,7 @@ pub(super) fn stop_unwatched_session() {
     }
     // A launch in flight finishes first, and its output is a viewer before it ends.
     let _launching = Launching::begin();
-    let watched = MANAGED_VIEWERS.load(std::sync::atomic::Ordering::SeqCst) > 0;
-    if !held() || watched || !session_unit_running() {
+    if !held() || managed_session_watched() || !session_unit_running() {
         return;
     }
     takeover().managed = None;

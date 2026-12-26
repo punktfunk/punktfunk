@@ -595,7 +595,18 @@ impl Shell {
                 ));
             }
         } else {
-            cap.on_motion(xrel, yrel, deltas);
+            // Only a locked pointer reports the mouse's own counts. A free one reports window
+            // coordinates, which a small picture in a large window has too many of.
+            let (dx, dy) = match video.filter(|_| deltas) {
+                Some(video) => {
+                    let (lw, lh) = self.window.size();
+                    let (pw, ph) = self.window.size_in_pixels();
+                    let density = (pw as f32 / lw.max(1) as f32, ph as f32 / lh.max(1) as f32);
+                    motion_to_frame(fit, density, (part.w, part.h), video, (xrel, yrel))
+                }
+                None => (xrel, yrel),
+            };
+            cap.on_motion(dx, dy, deltas);
         }
     }
 
@@ -1485,6 +1496,23 @@ pub(super) fn finger_to_frame(
     }
 }
 
+/// A motion in logical window coordinates as frame pixels, under [`finger_to_frame`]'s placement.
+/// `density` is physical pixels per logical one. Past the picture's edge it goes on.
+fn motion_to_frame(
+    fit: VideoFit,
+    density: (f32, f32),
+    surface: (u32, u32),
+    video: (u32, u32),
+    (dx, dy): (f32, f32),
+) -> (f32, f32) {
+    let p = video_fit::place(fit, surface, video);
+    let along = |d: f32, density: f32, scale: f64| (f64::from(d * density) / scale) as f32;
+    (
+        along(dx, density.0, p.scale_x),
+        along(dy, density.1, p.scale_y),
+    )
+}
+
 /// Inverse of [`finger_to_frame`] for the reappear warp: a host-frame pixel → logical
 /// window coordinates (what `warp_mouse_in_window` takes). Coordinates outside the
 /// visible frame clamp onto it.
@@ -1559,6 +1587,19 @@ mod tests {
         assert!(!is_warp_device(b"xwayland-relative-pointer:13"));
         assert!(!is_warp_device(b"xwayland-pointer-gestures:13"));
         assert!(!is_warp_device(b"Logitech USB Receiver"));
+    }
+
+    /// A drag moves the host's pointer as far as the picture moved under the local one.
+    #[test]
+    fn a_free_pointers_motion_is_priced_in_frame_pixels() {
+        let video = (1920, 1080);
+        let moved = |density, surface| {
+            motion_to_frame(VideoFit::Fit, density, surface, video, (30.0, -12.0))
+        };
+        assert_eq!(moved((1.0, 1.0), video), (30.0, -12.0));
+        assert_eq!(moved((1.0, 1.0), (3840, 2160)), (15.0, -6.0));
+        // 4K at 200 %: SDL reports logical coordinates.
+        assert_eq!(moved((2.0, 2.0), (3840, 2160)), (30.0, -12.0));
     }
 
     #[test]

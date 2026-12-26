@@ -462,6 +462,9 @@ pub enum SessionEvent {
         connector: Arc<NativeClient>,
         mode: Mode,
         fingerprint: [u8; 32],
+        /// Where the host was dialed: [`SessionParams::host`], or another address it is known by
+        /// when that one was silent. Requests beside the stream and the next dial go there.
+        at: (String, u16),
     },
     /// `trust_rejected` is set on a TLS trust failure (`Crypto`): for a pinned connect
     /// this is the fingerprint-changed signal, so the UI can offer re-pair rather than
@@ -857,13 +860,14 @@ fn client_caps(params: &SessionParams, pad_audio_on: bool) -> u8 {
         | bit(params.audio_output.host_plays(), CLIENT_CAP_KEEP_HOST_AUDIO)
 }
 
-/// Dial the host. `Err` is the terminal event the pump sends instead of `Connected`; a host
+/// Dial the host at `at` until `cancel` is set. `Err` is the terminal event the pump sends instead of `Connected`; a host
 /// that parks the dial for its operator raises [`SessionEvent::AwaitingApproval`] on `ev_tx`.
 /// The params' unlock goes with this dial and no later one. Params with a [`Join`] join the
 /// host, on this device's ML-DSA-87 identity alone.
 fn dial(
     params: &SessionParams,
-    stop: &Arc<AtomicBool>,
+    at: &(String, u16),
+    cancel: Arc<AtomicBool>,
     plan: &ConnectPlan,
     ev_tx: &async_channel::Sender<SessionEvent>,
 ) -> Result<Arc<NativeClient>, SessionEvent> {
@@ -922,7 +926,7 @@ fn dial(
             // Session stop flag, so cancel reaches a dial that has not landed. Without
             // it this parks the pump for the whole budget (`REQUEST_ACCESS_TIMEOUT` on a
             // request-access connect the host holds pending) and cancel waits for the return.
-            cancel: Some(stop.clone()),
+            cancel: Some(cancel),
             screen_wish: params.screen_wish.clone(),
             screens: params.screens.clone(),
             shows_screens: params.shows_screens,
@@ -942,12 +946,7 @@ fn dial(
             display_mm: params.display_mm,
             monitor_mm: params.monitor_mm,
             on_pq_pin: name.map(crate::trust::pq_keep),
-            ..ConnectParams::new(
-                &params.host,
-                params.port,
-                params.mode,
-                params.connect_timeout,
-            )
+            ..ConnectParams::new(&at.0, at.1, params.mode, params.connect_timeout)
         };
         match &params.join {
             Some(join) => join.connect(p),
@@ -972,19 +971,7 @@ fn dial(
             _ => None,
         };
         let not_ready = params.not_ready(refused, 0);
-        let msg = match e {
-            PunktfunkError::Crypto => pf_l10n::client::dial_identity_rejected().to_string(),
-            PunktfunkError::Timeout => pf_l10n::client::dial_timed_out().to_string(),
-            // Host said why it turned us away — show that verbatim: "denied on the
-            // host" and "timed out" call for different next steps.
-            PunktfunkError::Rejected(reason, said) => {
-                crate::trust::reject_message(reason, Some(&said))
-            }
-            other => {
-                tracing::warn!(error = %other, "connect failed");
-                pf_l10n::client::dial_no_answer().to_string()
-            }
-        };
+        let msg = dial_message(e);
         if not_ready {
             return SessionEvent::HostNotReady(msg);
         }
@@ -994,6 +981,39 @@ fn dial(
             refused,
         }
     })
+}
+
+/// What a closed session says about its end, read from its
+/// [`end_class`](NativeClient::end_class). `None` is a normal finish to every embedder; only
+/// an ending that went wrong carries a sentence. A typed close names itself, in the host's
+/// words when it sent some.
+pub fn end_message(connector: &NativeClient) -> Option<String> {
+    use punktfunk_core::client::PunktfunkEndClass as End;
+    match connector.end_class() {
+        End::AccessExpired | End::Rejected => Some(crate::trust::reject_message(
+            connector.end_reject()?,
+            connector.end_reject_words(),
+        )),
+        End::GameExited | End::Local | End::HostEnded => None,
+        End::HostError => Some(pf_l10n::client::ended_host_error().to_string()),
+        End::Lost => Some(pf_l10n::client::ended_lost().to_string()),
+        End::Unknown => Some(pf_l10n::client::ended_closed().to_string()),
+    }
+}
+
+/// A failed dial in one sentence for the person. A host that said why it turned the device
+/// away is quoted: "denied on the host" and "timed out" call for different next steps.
+pub(crate) fn dial_message(e: PunktfunkError) -> String {
+    match e {
+        PunktfunkError::Invite(why) => crate::trust::invite_error_message(why).to_string(),
+        PunktfunkError::Crypto => pf_l10n::client::dial_identity_rejected().to_string(),
+        PunktfunkError::Timeout => pf_l10n::client::dial_timed_out().to_string(),
+        PunktfunkError::Rejected(reason, said) => crate::trust::reject_message(reason, Some(&said)),
+        other => {
+            tracing::warn!(error = %other, "connect failed");
+            pf_l10n::client::dial_no_answer().to_string()
+        }
+    }
 }
 
 fn open_decoder(
@@ -1459,7 +1479,25 @@ fn pump(
         end_session(&stop, &mic, None, &ev_tx, SessionEvent::Ended(None));
         return;
     }
-    let connector = match dial(&params, &stop, &plan, &ev_tx) {
+    let silent = |e: &SessionEvent| {
+        matches!(
+            e,
+            SessionEvent::Failed {
+                trust_rejected: false,
+                refused: None,
+                ..
+            }
+        )
+    };
+    // A join finds its host by the invite, whatever address the card shows.
+    let (dialed, at) = crate::trust::dial_where_it_answers(
+        params.pin.filter(|_| params.join.is_none()),
+        (params.host.clone(), params.port),
+        &stop,
+        silent,
+        |at, cancel| dial(&params, at, cancel, &plan, &ev_tx),
+    );
+    let connector = match dialed {
         Ok(c) => c,
         Err(failed) => {
             let _ = ev_tx.send_blocking(failed);
@@ -1470,6 +1508,7 @@ fn pump(
         connector: connector.clone(),
         mode: connector.mode(),
         fingerprint: connector.host_fingerprint,
+        at,
     });
     // Welcome's access advert, straight after Connected so the embedder can gate
     // capture before it engages. Old hosts decode to full-control/permanent.
@@ -2120,25 +2159,18 @@ impl Pump {
         }
     }
 
-    /// The connector closed, read as its [`end_class`](NativeClient::end_class). `None` means
-    /// normal finish to every embedder; only an ending that went wrong carries a message. A
-    /// typed close names itself, in the host's sentence when it sent one.
+    /// The connector closed: its [`end_message`], and whether the host was not ready, which a
+    /// typed close before the first frame can mean.
     fn on_closed(&mut self) -> Option<String> {
         use punktfunk_core::client::PunktfunkEndClass as End;
-        match self.connector.end_class() {
-            End::AccessExpired | End::Rejected => {
-                let reason = self.connector.end_reject()?;
-                self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
-                Some(crate::trust::reject_message(
-                    reason,
-                    self.connector.end_reject_words(),
-                ))
-            }
-            End::GameExited | End::Local | End::HostEnded => None,
-            End::HostError => Some(pf_l10n::client::ended_host_error().to_string()),
-            End::Lost => Some(pf_l10n::client::ended_lost().to_string()),
-            End::Unknown => Some(pf_l10n::client::ended_closed().to_string()),
+        let typed = matches!(
+            self.connector.end_class(),
+            End::AccessExpired | End::Rejected
+        );
+        if let Some(reason) = self.connector.end_reject().filter(|_| typed) {
+            self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
         }
+        end_message(&self.connector)
     }
 
     /// Close the 1-second window: the notices it owes, then the decode facts. A notice names
@@ -2149,13 +2181,18 @@ impl Pump {
         let decoded = self
             .picture
             .map_or(m, |(width, height)| Mode { width, height, ..m });
+        let scan_stalled = c.wifi_scan_stalled();
+        #[cfg(target_os = "linux")]
+        if scan_stalled != self.notices.scan_told {
+            crate::wifi_lock::note_stall();
+        }
         for notice in self.notices.tick(
             c.frames_behind(),
             self.total_frames,
             c.unsustainable_pin_kbps(),
             decoded,
             c.launch_outcome(),
-            c.wifi_scan_stalled(),
+            scan_stalled,
         ) {
             let _ = self.ev_tx.try_send(SessionEvent::Notice(notice));
         }
@@ -2390,8 +2427,9 @@ fn codec_fallback_event(
 /// decodes and still queues, in silence: the device never closes, so a toggle costs
 /// neither a click nor a resync. A format the host moves to mid-stream reopens decoder and
 /// player at its first packet ([`play_audio`]). Best-effort: setup failure logs and the
-/// session streams video-only. Exits on stop or a closed plane.
-fn spawn_audio(
+/// session streams video-only. Exits on stop or a closed plane. A pad session that plays the
+/// host's sound runs it too ([`crate::pad_session::HostSound`]).
+pub(crate) fn spawn_audio(
     connector: Arc<NativeClient>,
     stop: Arc<AtomicBool>,
     name: Option<String>,

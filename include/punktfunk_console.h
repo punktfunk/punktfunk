@@ -104,6 +104,11 @@
 // wake that did not start its seat.
 #define PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE 26
 
+// `{"req": RequestKey, "phase": "Connecting" | "AwaitingApproval" | {"Live": {"leave": "…" |
+// null}} | null}` — the pad session of the `PadSession` command moved on, or with `null`
+// ended. `leave` is the line that says how a controller leaves.
+#define PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION 27
+
 // The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
 #define PUNKTFUNK_CONSOLE_UNLOCK_MAX 512
 

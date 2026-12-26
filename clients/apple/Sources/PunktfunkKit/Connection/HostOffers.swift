@@ -19,6 +19,8 @@ public struct HostOffers: OptionSet, Sendable {
     public static let power = HostOffers(rawValue: 1 << 6)
     /// Start in VR, beside the normal start.
     public static let vr = HostOffers(rawValue: 1 << 7)
+    /// Make this device a controller for the host, with no picture.
+    public static let controller = HostOffers(rawValue: 1 << 8)
 
     /// What `host` offers. A pinned card is a shortcut, not a second host: it starts the host,
     /// in VR too, and carries no host acts. Library, speed test and logs dial with the pinned
@@ -26,8 +28,9 @@ public struct HostOffers: OptionSet, Sendable {
     /// profiles. `canWake` is `WakePolicy.canWake` for the host's MACs. `profiles` is how many
     /// profiles the host listed: as on the console, Switch profile needs a remembered pick or two.
     /// `vrReady`: this device may start a VR stream (`VrStreamDriver.canStart`), the headset up or
-    /// not; VR then needs a paired host that answers and says it offers VR. A host joined through
-    /// an invite offers its page alone: every other act needs a connection a join doesn't open.
+    /// not; VR then needs a paired host that answers and says it offers VR. A pad session needs a
+    /// paired host that answers, and is not offered on Apple TV. A host joined through an invite
+    /// offers its page alone: every other act needs a connection a join doesn't open.
     public static func resolve(
         host: StoredHost, pinned: Bool, online: Bool, isDemo: Bool, canWake: Bool,
         profiles: Int = 0, vrReady: Bool = false
@@ -42,6 +45,9 @@ public struct HostOffers: OptionSet, Sendable {
         if vrReady && paired && online && !isDemo && host.offersVr == true { offers.insert(.vr) }
         guard !pinned else { return offers }
         offers.formUnion([.details, .power])
+        #if !os(tvOS)
+        if paired && online && !isDemo { offers.insert(.controller) }
+        #endif
         if !online && canWake { offers.insert(.wake) }
         let choice = host.pickedProfile?.remember == true || profiles > 1
         if paired && !isDemo && choice { offers.insert(.switchProfile) }

@@ -107,7 +107,7 @@ internal fun LibraryTab(
             // The laps wait while the app is away.
             lifecycle?.withStarted {}
             val up = withContext(Dispatchers.IO) {
-                hosts.map { host -> async { host.takeIf { services.answers(host, null, 1_500) } } }
+                hosts.map { host -> async { host.takeIf { services.answers(host, 1_500) } } }
                     .awaitAll().filterNotNull()
             }
             online = up.map { it.id }.toSet()

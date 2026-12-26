@@ -8,9 +8,6 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
-import android.net.ConnectivityManager
-import android.net.LinkProperties
-import android.net.Network
 import android.os.Build
 import android.text.InputType
 import android.util.Log
@@ -278,18 +275,7 @@ fun StreamScreen(
     val hasTouch = remember {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
-    // A roam: the default network or its addresses changed. The socket already follows it; the
-    // nudge tells the host now instead of at the next datagram.
-    DisposableEffect(handle) {
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val watch = object : ConnectivityManager.NetworkCallback() {
-            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
-                NativeBridge.nativePathChanged(handle)
-            }
-        }
-        runCatching { cm?.registerDefaultNetworkCallback(watch) }
-        onDispose { runCatching { cm?.unregisterNetworkCallback(watch) } }
-    }
+    PathChangeEffect(handle)
     // The companion panel (design/android-dual-screen.md): a second screen below the picture —
     // the lower half of a hinge with room for it, else a small second display — carries pages the
     // player flips between. Only while streaming; showing the pad brings its page forward.
@@ -446,11 +432,11 @@ fun StreamScreen(
     // appear there, so a held session would be one nothing outside the app could stop.
     val keepAliveSpan = keepAliveSpanMs(initialSettings, isTv)
 
-    // Ending from a path that fires while the app is already away — minutes after the recomposer
-    // paused, so the disposal that `onSessionEnded` schedules will not run until the user comes
-    // back, leaving the host streaming to an empty room. Repeating is free: a stale handle makes
-    // every native call here a no-op, and the disposal runs the same ones. `reason` decides where
-    // the app lands: `GAME_EXITED` returns a library launch to its own shelf.
+    // Ends the session at once. A stopped activity runs no animation, so this screen's fade-out and
+    // the disposal after it wait until the player is back, and the host streams until then.
+    // Repeating is free: a stale handle makes every native call here a no-op, and the disposal runs
+    // the same ones. `reason` decides where the app lands: `GAME_EXITED` returns a library launch
+    // to its own shelf.
     fun endAway(deliberate: Boolean, reason: SessionEndClass = SessionEndClass.LOCAL) {
         if (deliberate) NativeBridge.nativeDisconnectQuit(handle) else NativeBridge.nativeClose(handle)
         StreamKeepAliveService.stop(context)
@@ -458,8 +444,8 @@ fun StreamScreen(
     }
 
     KeepAliveEffects(
-        session, hostRecord, keepAliveSpan, decodedSize, { ui.picking }, { endAway(it) }, peripherals::setAway, onLeft,
-        onSessionEnded,
+        session, hostRecord, keepAliveSpan, rememberModeLine(handle, decodedSize), { ui.picking },
+        { endAway(it) }, peripherals::setAway, onLeft,
     )
 
     // File sends, from the dial's Send files. Android's picker hands out content addresses, so

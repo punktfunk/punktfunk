@@ -175,6 +175,10 @@ number is never reused.
   0024-device-on-adapter.patch — pyrowave_create_device_on_adapter picks the
     GPU by PCI ids and, where the driver reports one, by LUID. The caller walks
     on to the next card of the same model when an import fails.
+  0025-whole-buffer-sizes.patch — on Mesa's Intel driver the buffers a frame
+    clears or copies whole are multiples of 64 KiB, so the driver finds a
+    surface for them without a long search on the CPU. Other drivers keep the
+    sizes as they are.
 
 Retired (upstream carries the fix):
   0003 devel-encode-16bit-read — pyrowave a62f374 (2026-10-03) sizes the devel

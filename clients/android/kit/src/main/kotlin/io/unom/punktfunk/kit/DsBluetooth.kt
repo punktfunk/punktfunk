@@ -113,11 +113,21 @@ class DsBluetooth(
 
         @Volatile internal var audio = false
 
+        // The rumble this pad plays, as `(low, high)`, which each report carries. The lock spans
+        // the level and the write: no report with an older level lands after a rumble report.
+        private var held = 0 to 0
+
+        @Synchronized
         private fun send(usb: ByteArray) {
-            out.write(DsDevice.ds5BluetoothReport(usb))
+            out.write(DsDevice.ds5BluetoothReport(DsDevice.ds5HoldRumble(usb, held.first, held.second)))
         }
 
-        internal fun rumble(low: Int, high: Int) = send(DsDevice.ds5RumbleReport(model, low, high))
+        @Synchronized
+        internal fun rumble(low: Int, high: Int) {
+            held = low to high
+            send(DsDevice.ds5RumbleReport(model, low, high))
+        }
+
         internal fun led(r: Int, g: Int, b: Int) = send(DsDevice.ds5LightbarReport(model, r, g, b))
         internal fun playerLeds(bits: Int) = send(DsDevice.ds5PlayerLedsReport(model, bits))
         internal fun micLed(mode: Int) = send(DsDevice.ds5MicLedReport(model, mode))

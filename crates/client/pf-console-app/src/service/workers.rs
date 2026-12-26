@@ -502,7 +502,7 @@ impl Service {
             };
             let advert = || advert.try_iter().last();
             let probe = budget::PROBE;
-            let ended = connect::wake_and_wait_with(&target, host.keep_addr, probe, advert, each);
+            let ended = connect::wake_and_wait_with(&target, Some(&host), probe, advert, each);
             if let Woken::At(at) = ended {
                 let found = Answered {
                     at: Some((at.addr, at.port)),

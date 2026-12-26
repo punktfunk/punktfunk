@@ -48,15 +48,27 @@ pub fn run_from_args(args: &[String]) -> Result<()> {
     run(ipc::adopt_spawned_socket(args)?)
 }
 
-/// The handshake, then [`serve`]. The Hello names the range every convert of this worker writes.
+/// The handshake, then [`serve`]. The Hello names the range every convert of this worker writes,
+/// and whether the worker only converts: such a one opens no EGL display.
 fn run(sock: OwnedFd) -> Result<()> {
     let mut buf = Vec::new();
-    let full_range = match ipc::recv::<Request>(sock.as_fd(), &mut buf) {
-        Ok((Request::Hello { full_range }, _)) => full_range,
+    let (full_range, convert_only) = match ipc::recv::<Request>(sock.as_fd(), &mut buf) {
+        Ok((
+            Request::Hello {
+                full_range,
+                convert_only,
+            },
+            _,
+        )) => (full_range, convert_only),
         Ok((other, _)) => bail!("first message was {other:?}, not Hello"),
         Err(e) => return Err(e).context("recv Hello"),
     };
-    let importer = match EglImporter::new(full_range) {
+    let importer = if convert_only {
+        Ok(EglImporter::convert_only(full_range))
+    } else {
+        EglImporter::new(full_range)
+    };
+    let importer = match importer {
         Ok(i) => i,
         Err(e) => {
             // Init failure is an answer, not a crash: the host falls back to the CPU path.

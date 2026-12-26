@@ -3,6 +3,7 @@
 
 // AVFoundation: AVCaptureDevice.authorizationStatus (the mic TCC grant behind `micAvailable`).
 import AVFoundation
+import Combine
 import Foundation
 import GameController
 import os
@@ -114,12 +115,23 @@ final class SessionModel: ObservableObject {
     /// resets it whole.
     @Published private var ui = SessionUI()
     private(set) var phase: Phase { get { ui.phase } set { ui.phase = newValue } }
+    /// `phase` now and at each change, just before the views hear of it.
+    var phases: some Publisher<Phase, Never> { $ui.map(\.phase).removeDuplicates() }
     @Published private(set) var connection: PunktfunkConnection? {
         didSet {
             #if os(macOS)
             Self.liveConnections[ObjectIdentifier(self)] = connection
             #endif
             maskInput()
+        }
+    }
+    /// The pad session's connection, up while `phase` is `.controlling`. Apart from `connection`,
+    /// so nothing that reads a stream's picture, sound, microphone or statistics starts on it.
+    private var padConnection: PunktfunkConnection? {
+        didSet {
+            #if os(macOS)
+            Self.liveConnections[ObjectIdentifier(self)] = padConnection
+            #endif
         }
     }
     #if os(macOS)
@@ -176,10 +188,21 @@ final class SessionModel: ObservableObject {
     /// phase plus host id is not enough, because cancelling a dial and re-dialling the same host
     /// satisfies both and the abandoned attempt can land first.
     private var connectSeq = 0
+    /// The dial now going out replaces one whose address is silent (`leaveForAnswer`). `phase`
+    /// stays `.connecting` across the two, so nothing that hears it ends the connect.
+    private var leavesDial = false
     /// The host this session is for (a value copy; identity = id).
     @Published private(set) var activeHost: StoredHost? {
-        didSet { Self.activeHosts[ObjectIdentifier(self)] = activeHost?.id }
+        didSet {
+            if activeHost == nil, Self.controller === self { Self.controller = nil }
+            Self.activeHosts[ObjectIdentifier(self)] = activeHost?.id
+        }
     }
+    /// The window whose pad session dials or runs: it is the only session on this device.
+    private static weak var controller: SessionModel?
+
+    /// The host this device is a controller for, in any window; nil outside a pad session.
+    static var controllerHost: String? { controller?.activeHost?.displayName }
     /// Every window's dialing or live host. A host replaces a second session from this device,
     /// so a connect to one already live elsewhere would end that window's stream.
     private static var activeHosts: [ObjectIdentifier: StoredHost.ID] = [:] {
@@ -411,7 +434,8 @@ final class SessionModel: ObservableObject {
             virtualPadShown = false
             return
         }
-        guard let conn = connection, let pad = VirtualPadWire(connection: conn, manager: .shared) else { return }
+        guard let conn = connection ?? padConnection,
+              let pad = VirtualPadWire(connection: conn, manager: .shared) else { return }
         // Toggled from the ring, so the ring is up: the pad starts masked and unmasks on close.
         pad.masked = gamepadCapture?.ringOpen ?? false
         // Started last, so it closes first: its pad leaves the wire before any capture stops.
@@ -473,6 +497,7 @@ final class SessionModel: ObservableObject {
     ///
     /// A host another window or the Mac's VR stream already streams is refused: the host would
     /// end that stream for this one. A VR stream that still waits for its headset gives way.
+    /// While this device is a controller for a host, no window streams.
     func connect(to host: StoredHost, invite: HostInvite? = nil, effective: EffectiveSettings,
                  gamepad: PunktfunkConnection.GamepadType = .auto,
                  /// The host's overrides for the launched game; `effective` already carries
@@ -507,8 +532,15 @@ final class SessionModel: ObservableObject {
                  /// The host closed with `ProfileLocked` and this sentence. Return true when the
                  /// caller prompts: the error is then not shown.
                  onProfileLocked: (@MainActor (String?) -> Bool)? = nil,
+                 /// Where `host` answers while its address is silent, asked beside the dial.
+                 elsewhere: (@MainActor () async -> StoredHost?)? = nil,
                  onUnreachable: (@MainActor () -> Void)? = nil) {
-        guard phase == .idle else { return }
+        guard phase == .idle || leavesDial else { return }
+        if let controls = Self.controllerHost {
+            redial = nil
+            errorMessage = L10n.controllerConnected(host: controls)
+            return
+        }
         #if os(macOS)
         let streamsVr = VrStreamDriver.shared.yieldHost(host.id)
         #else
@@ -595,6 +627,15 @@ final class SessionModel: ObservableObject {
         // Main actor: a screen read. HDR is advertised only to a display that presents it.
         let displayHDR = NativeDisplay.presentsHDR
         let unlocking = unlock != nil
+        let moved = leaveForAnswer(attempt, elsewhere) { [weak self] there in
+            guard let self else { return }
+            self.connect(
+                to: there, effective: effective, gamepad: gamepad, overrides: overrides,
+                launchID: launchID, profileID: profileID, shelf: shelf, allowTofu: allowTofu,
+                autoTrust: autoTrust, autoWake: autoWake, budget: budget, hold: self.launchHold,
+                onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked,
+                onUnreachable: onUnreachable)
+        }
         Task.detached(priority: .userInitiated) {
             // PunktfunkConnection.init blocks on the QUIC handshake — keep it off the main
             // actor. The persistent identity is presented on every connect so a paired
@@ -659,6 +700,9 @@ final class SessionModel: ObservableObject {
                         if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host) }
                     }
                 }) }
+            if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
+                return
+            }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 // The user may have abandoned this attempt (window closed, another host
@@ -724,6 +768,160 @@ final class SessionModel: ObservableObject {
             }
         }
     }
+
+    /// Make this device a controller for `host`: a pad session, with no picture, and with the
+    /// host's sound only while `hostSound` is on.
+    /// `phase` is `.controlling` while it runs, `activeHost` its host, and `disconnect` leaves it.
+    /// A dial that fails and a session that ends say why in `errorMessage`.
+    ///
+    /// It runs alone, so a stream in any window refuses it, and so does a VR stream; one that
+    /// still waits for its headset gives way. Nothing dials it again, after a lost connection or
+    /// on the way back to the app. The profile arguments are `connect`'s.
+    func connectController(
+        to host: StoredHost, effective: EffectiveSettings,
+        gamepad: PunktfunkConnection.GamepadType, profileID: String?,
+        onProfileUnknown: (@MainActor () -> Bool)? = nil,
+        unlock: ProfileUnlock? = nil, onUnlockPending: (@MainActor () -> Void)? = nil,
+        onProfileLocked: (@MainActor (String?) -> Bool)? = nil,
+        elsewhere: (@MainActor () async -> StoredHost?)? = nil
+    ) {
+        guard phase == .idle || leavesDial else { return }
+        if let controls = Self.controllerHost {
+            errorMessage = L10n.controllerConnected(host: controls)
+            return
+        }
+        #if os(macOS)
+        let vr = VrStreamDriver.shared
+        let streamsVr = vr.live.map { vr.yieldHost($0.hostID) } ?? false
+        #else
+        let streamsVr = false
+        #endif
+        guard !streamsVr, Self.activeHosts.isEmpty else {
+            errorMessage = String(localized: L10n.linkSessionRunning)
+            return
+        }
+        connectSeq += 1
+        let attempt = connectSeq
+        // No dial to repeat: every redial and `resumeLeft` start from `lastDial`.
+        lastDial = nil
+        redial = nil
+        phase = .connecting
+        Self.controller = self
+        activeHost = host
+        errorMessage = nil
+        let own = effective.forPadSession
+        settings = own
+        let unlocking = unlock != nil
+        let moved = leaveForAnswer(attempt, elsewhere) { [weak self] there in
+            self?.connectController(
+                to: there, effective: effective, gamepad: gamepad, profileID: profileID,
+                onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked)
+        }
+        // The handshake and the Keychain block, so they run off the main actor.
+        Task.detached(priority: .userInitiated) {
+            sessionLog.info("controller dial \(host.displayName, privacy: .public)")
+            let result = Result {
+                try PadDial.connect(
+                    host: host, settings: own, gamepad: gamepad,
+                    identity: (try? ClientIdentityStore.shared.load())?.identity,
+                    pq: ClientIdentityStore.pqTrust(for: host), profileID: profileID,
+                    unlock: unlock,
+                    onPending: { [weak self] in
+                        Task { @MainActor in
+                            guard let self, self.connectSeq == attempt, self.phase == .connecting
+                            else { return }
+                            if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host) }
+                        }
+                    })
+            }
+            if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
+                return
+            }
+            await MainActor.run { [weak self] in
+                // The player cancelled this attempt meanwhile, or its window closed.
+                guard let self, self.connectSeq == attempt, self.phase == .connecting else {
+                    if case .success(let conn) = result {
+                        Task.detached { conn.disconnectQuit(); conn.close() }
+                    }
+                    return
+                }
+                switch result {
+                case .success(let conn): self.beginControlling(conn)
+                case .failure(let error):
+                    sessionLog.warning(
+                        "controller dial \(host.displayName, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+                    self.phase = .idle
+                    self.activeHost = nil
+                    self.recover(
+                        DialRecovery.decide(
+                            error, wakeDelay: nil, hostName: host.displayName, pinned: true,
+                            requestAccess: false, callerRecovers: false),
+                        onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked,
+                        onUnreachable: nil)
+                }
+            }
+        }
+    }
+
+    /// Beside dial `attempt`, wait for `elsewhere` to say where the host answers while the dialed
+    /// address is silent, and `dial` there under the same overlay. `true` once it did. The dial
+    /// left behind reads the next attempt as its cancel and closes what it still lands. An unlock
+    /// goes with the first dial only.
+    private func leaveForAnswer(
+        _ attempt: Int, _ elsewhere: (@MainActor () async -> StoredHost?)?,
+        dial: @escaping @MainActor (StoredHost) -> Void
+    ) -> Task<Bool, Never>? {
+        guard let elsewhere else { return nil }
+        return Task { @MainActor [weak self] in
+            guard let there = await elsewhere(), let self, self.connectSeq == attempt,
+                  self.phase == .connecting else { return false }
+            sessionLog.info("host silent at its saved address — dialing where it answered")
+            self.activeHost = nil
+            self.leavesDial = true
+            defer { self.leavesDial = false }
+            dial(there)
+            // Another window can have taken the host meanwhile: that dial was refused.
+            if self.connectSeq == attempt { self.phase = .idle }
+            return true
+        }
+    }
+
+    /// Start what a pad session runs: the controllers and their feedback, as a stream starts
+    /// them, and the hold on the display. The host's sound waits for its switch. No picture tells
+    /// that the host ended the session, so a watch asks the connection.
+    private func beginControlling(_ conn: PunktfunkConnection) {
+        padConnection = conn
+        phase = .controlling
+        displaySleepGuard.acquire()
+        resources.add(displaySleepGuard, stop: { [displaySleepGuard] in displaySleepGuard.releaseAfterStream() })
+        let feedback = startFeedback(conn)
+        if let sound = HostSound(
+            connection: conn, speakerUID: settings.speakerUID, spatialAudio: settings.spatialAudio) {
+            resources.add(sound, stop: { sound.set(false) }, join: { sound.settle() })
+        }
+        startCapture(conn, feedback: feedback)
+        Task { @MainActor [weak self] in
+            while self?.padConnection === conn {
+                if conn.sessionEndReason != .none {
+                    self?.sessionEnded()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    /// The Sound switch of a pad session. nil in a stream, and toward a host that sends no sound on
+    /// request.
+    var hostSound: HostSound? { resources.part() }
+
+    /// What `HostStore.markConnected` keeps of a pad session's host.
+    var padHostFacts: (mgmtPort: UInt16, pqPin: PQPin?)? {
+        padConnection.map { ($0.hostMgmtPort, $0.pqPin) }
+    }
+
+    /// How a controller leaves the pad session, in one line.
+    var padLeaveHint: String? { settings.padLeaveTrigger.map(leaveLine) }
 
     /// Perform a failed dial's recovery. A profile handler returns true when it takes the failure
     /// over (it dials again or prompts); otherwise the recovery after it runs.
@@ -1029,9 +1227,7 @@ final class SessionModel: ObservableObject {
     var exitHintText: String {
         let shortcuts = settings.resolvedShortcuts
         func line(_ device: Shortcuts.Device) -> String? {
-            guard let t = shortcuts.trigger(for: .slot(.endStream), device: device) else { return nil }
-            let keys = t.chord(client: shortcutClient)
-            return t.hold ? L10n.noticeExitHold(keys: keys) : L10n.noticeExitKeys(keys: keys)
+            shortcuts.trigger(for: .slot(.endStream), device: device).map(leaveLine)
         }
         if !GCController.controllers().isEmpty, let pad = line(.pad) { return pad }
         #if os(tvOS)
@@ -1042,6 +1238,11 @@ final class SessionModel: ObservableObject {
         if GCKeyboard.coalesced != nil, let keys = line(.keyboard) { return keys }
         return String(localized: touchPassthrough ? L10n.noticeRingEdgePull : L10n.noticeRingTwist)
         #endif
+    }
+
+    private func leaveLine(_ trigger: Shortcuts.Trigger) -> String {
+        let keys = trigger.chord(client: shortcutClient)
+        return trigger.hold ? L10n.noticeExitHold(keys: keys) : L10n.noticeExitKeys(keys: keys)
     }
 
     /// Fingers reach the host as wire touches, so no twist opens the ring.
@@ -1164,17 +1365,17 @@ final class SessionModel: ObservableObject {
     /// Tear the session down: stop what it started, then reset `ui` whole. `deliberate` (the
     /// default) means a user-initiated quit — signal `disconnectQuit()` so the host skips the
     /// keep-alive linger; `sessionEnded()` (a host-ended / dropped session) passes `false` to
-    /// leave the linger intact.
-    func disconnect(deliberate: Bool = true) {
+    /// leave the linger intact. `closed` runs off-main once the close has gone out.
+    func disconnect(deliberate: Bool = true, closed: (@Sendable () -> Void)? = nil) {
         if deliberate { redial = nil }
-        if connection != nil {
+        let conn = connection ?? padConnection
+        if conn != nil {
             let line = "disconnect \(activeHost?.displayName ?? "-") deliberate=\(deliberate) phase=\(phase)"
             sessionLog.info("\(line, privacy: .public)")
         }
         // What this host has up is about to change, so the cards must ask again rather than wait
         // out the cache's TTL naming the game the user just left.
         if let host = activeHost { NowPlayingStore.shared.invalidate(host) }
-        let conn = connection
         #if os(macOS)
         let closing = Self.closing
         closing.enter()
@@ -1187,6 +1388,7 @@ final class SessionModel: ObservableObject {
             #if os(macOS)
             closing.leave()
             #endif
+            closed?()
         }
         // A user-ended stream that STARTED on a shelf goes back to it — the same rule a game
         // exit follows, because "I'm done with this game" arrives both ways. Gated on having
@@ -1205,6 +1407,7 @@ final class SessionModel: ObservableObject {
         launchWatch?.cancel()
         launchWatch = nil
         connection = nil
+        padConnection = nil
         activeHost = nil
         // Read by `sessionEnded` BEFORE it calls us, so clearing here can't rob it of the answer.
         launchedTitleID = nil
@@ -1218,10 +1421,12 @@ final class SessionModel: ObservableObject {
         onEnded?()
     }
 
-    /// Called (via the main actor) when the pump hits end-of-session: reads why off the ended
-    /// connection, tears the session down, then takes the `SessionEndRoute` those facts name.
+    /// Called (via the main actor) when the pump hits end-of-session, or a pad session's watch
+    /// sees its end: reads why off the ended connection, tears the session down, then takes the
+    /// `SessionEndRoute` those facts name. A pad session has no `lastDial`, so none dials again.
     func sessionEnded() {
-        guard let conn = connection else { return }
+        guard let conn = connection ?? padConnection else { return }
+        let pads = phase == .controlling
         let name = activeHost?.displayName ?? "host"
         // WHY it ended, asked while the connection is still up — `disconnect` tears it down.
         let reason = conn.sessionEndReason
@@ -1248,7 +1453,7 @@ final class SessionModel: ObservableObject {
             plan.host = plan.host.redialed(current: nil, pin: pin)
             redialAfterLoss(plan)
         case .message(let message):
-            errorMessage = message.text(host: name)
+            errorMessage = message.text(host: name, pads: pads)
         case .library:
             returnToLibrary = shelf
         case .none:
@@ -1457,10 +1662,7 @@ final class SessionModel: ObservableObject {
         }
         startFileSends(conn)
         #endif
-        // The host's rumble, lightbar, player LEDs and triggers, back onto the pad each names.
-        let feedback = GamepadFeedback(connection: conn, manager: .shared, side: side)
-        feedback.start()
-        resources.add(feedback, join: { feedback.stop() })
+        let feedback = startFeedback(conn)
         // Devices and the mic switch come from the session's resolved settings ("" = system
         // default), so a preset that turns the mic on applies to the uplink too.
         let audio = SessionAudio(connection: conn)
@@ -1496,6 +1698,20 @@ final class SessionModel: ObservableObject {
         pointer.start()
         resources.add(pointer, stop: pointer.stop)
         #endif
+        startCapture(conn, feedback: feedback)
+    }
+
+    /// The host's rumble, lightbar, player LEDs and triggers, back onto the pad each names.
+    private func startFeedback(_ conn: PunktfunkConnection) -> GamepadFeedback {
+        let feedback = GamepadFeedback(connection: conn, manager: .shared, side: side)
+        feedback.start()
+        resources.add(feedback, join: { feedback.stop() })
+        return feedback
+    }
+
+    /// This side's controllers to the host, in a stream or a pad session. The Steam Controller 2
+    /// starts before the capture and so stops after it (`beginStreaming`).
+    private func startCapture(_ conn: PunktfunkConnection, feedback: GamepadFeedback) {
         // Steam Controller 2 as-is passthrough (opt-in, gated like Android and on the controller
         // grant): its raw reports go to the host, and Steam's writes come back through the
         // feedback's hidRaw sink. The wire slot is claimed on the first state report.
@@ -1505,7 +1721,7 @@ final class SessionModel: ObservableObject {
             // A captured SC2's raw feed bypasses GC, so it brings its own escape chord.
             sc2.onDisconnectRequest = { [weak self] in self?.disconnect() }
             // The shortcuts and the ring's pad path, the same hooks GamepadCapture gets below.
-            sc2.onShortcut = { [weak self] action, phase in self?.onShortcut?(action, phase, nil) }
+            sc2.onShortcut = { [weak self] action, phase in self?.padShortcut(action, phase, nil) }
             sc2.onRingNav = { [weak self] nav, pad in self?.padNav(nav, pad) }
             sc2.ringOpen = consoleNav != nil
             // Claim/release → the bottom-stack badge (the capture's only UI surface).
@@ -1527,12 +1743,31 @@ final class SessionModel: ObservableObject {
         // A pad with a gyro that this session cannot carry — say so once, briefly, and name the
         // setting that fixes it. Already main-actor (GamepadCapture fires it there).
         capture.onMotionUnreachable = { [weak self] kind in self?.flash(\.motionUnreachable, kind) }
-        capture.onShortcut = { [weak self] action, phase, pad in self?.onShortcut?(action, phase, pad) }
+        capture.onShortcut = { [weak self] action, phase, pad in self?.padShortcut(action, phase, pad) }
         capture.onRingNav = { [weak self] nav, pad in self?.padNav(nav, pad) }
         capture.ringOpen = consoleNav != nil
         capture.start()
         capture.onOwnershipChange = { [weak feedback] owned in feedback?.setSilenced(!owned) }
         resources.add(capture, stop: capture.stop)
+    }
+
+    /// A controller's shortcut other than End stream. A stream's window runs it (`onShortcut`). A
+    /// pad session has no dial, and presses Guide or Quick Access on the host's controller itself.
+    private func padShortcut(_ action: Shortcuts.Action, _ press: Shortcuts.Phase, _ pad: UInt32?) {
+        guard phase == .controlling else {
+            onShortcut?(action, press, pad)
+            return
+        }
+        let bit: UInt32
+        switch action {
+        case .slot(.guide): bit = GamepadWire.guide
+        case .slot(.qam): bit = GamepadWire.misc1
+        default: return
+        }
+        switch press {
+        case .down, .up: holdPadButton(bit, down: press == .down, pad: pad)
+        case .once, .tap: tapPadButton(bit, pad: pad)
+        }
     }
 
     #if !os(tvOS)

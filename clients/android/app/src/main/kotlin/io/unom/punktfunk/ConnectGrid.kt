@@ -47,13 +47,14 @@ import io.unom.punktfunk.kit.library.toResume
 import io.unom.punktfunk.kit.security.KnownHost
 
 /** One act of a saved host's card, in menu order. */
-internal enum class CardAct { RESUME, LIBRARY, WAKE, SWITCH_PROFILE, COPY_LINK, UNPIN, DETAILS, CONNECT_WITH }
+internal enum class CardAct { RESUME, LIBRARY, WAKE, CONTROLLER, SWITCH_PROFILE, COPY_LINK, UNPIN, DETAILS, CONNECT_WITH }
 
 /**
  * What a card's menu offers. [resumes]: a game this device left is still up there. [switches]:
  * the host has another profile to play as. A host with an invite takes no connection but the
  * join, so it offers nothing that asks the host or names its address, and once the invite has
- * ended it offers no connect either. A pinned card offers only its own acts.
+ * ended it offers no connect either. A pinned card offers only its own acts. Only a paired host
+ * that answers takes this device as a controller: such a connection never asks to pair.
  */
 internal fun cardActs(
     kh: KnownHost,
@@ -72,6 +73,7 @@ internal fun cardActs(
         return@buildList
     }
     if (dials && kh.mac.isNotEmpty() && !online) add(CardAct.WAKE)
+    if (dials && kh.paired && online) add(CardAct.CONTROLLER)
     if (dials && switches) add(CardAct.SWITCH_PROFILE)
     if (dials) add(CardAct.COPY_LINK)
     add(CardAct.DETAILS)
@@ -112,6 +114,8 @@ internal fun ConnectGrid(
     /** Open the host page. */
     onDetails: (KnownHost) -> Unit,
     onWake: (KnownHost) -> Unit,
+    /** This device becomes a controller for the host, with no stream. */
+    onUseAsController: (KnownHost) -> Unit,
     /** Open the profile picker for this host; offered where [canSwitchProfile]. */
     onSwitchProfile: (KnownHost) -> Unit,
     /** The fingerprints of the hosts that list two profiles or more. */
@@ -149,6 +153,8 @@ internal fun ConnectGrid(
             CardAct.LIBRARY ->
                 add(HostMenuItem(stringResource(R.string.hostcard_browse_library)) { onBrowseLibrary(kh, pin) })
             CardAct.WAKE -> add(HostMenuItem(stringResource(R.string.hostcard_wake)) { onWake(kh) })
+            CardAct.CONTROLLER ->
+                add(HostMenuItem(stringResource(R.string.hostcard_use_as_controller)) { onUseAsController(kh) })
             CardAct.SWITCH_PROFILE ->
                 add(HostMenuItem(stringResource(R.string.hostcard_switch_profile)) { onSwitchProfile(kh) })
             CardAct.COPY_LINK ->

@@ -1,5 +1,6 @@
-//! Every takeover's card and keys, over the connect's phases, the wake and the speed test:
-//! which takeover owns the input, what the card draws, and what each key and each press does.
+//! Every takeover's card and keys, over the connect's phases, the wake, the speed test and
+//! the pad session: which takeover owns the input, what the card draws, and what each key and
+//! each press does.
 
 use super::launch_hold::{intent, on_shelf};
 use super::*;
@@ -26,6 +27,7 @@ const HOST: &str = "Living Room PC";
 const OTHER: &str = "Office Tower";
 const GAME: &str = "Dota 2";
 const SIZE: (u32, u32) = (1280, 800);
+const LEAVE: &str = "Hold to leave";
 
 fn game_row(state: &str, plane: &str, awaiting_window: bool) -> RunningGame {
     RunningGame {
@@ -264,6 +266,40 @@ fn measured_pinned(s: &mut Shell) {
     speed(s, done());
 }
 
+/// The pad session's phase set as a service sets it, on the card the shell raised.
+fn pad_session(s: &mut Shell, phase: PadSessionPhase) {
+    s.send_cmd(ConsoleCmd::pad_session(&hosts()[0]));
+    let req = s.pad_session.as_ref().expect("the card").req.clone();
+    s.console.advance_pad_session(&req, phase);
+    s.sync();
+}
+
+fn pad_dialing(s: &mut Shell) {
+    pad_session(s, PadSessionPhase::Connecting);
+}
+
+fn pad_approval(s: &mut Shell) {
+    pad_session(s, PadSessionPhase::AwaitingApproval);
+}
+
+fn pad_live(s: &mut Shell) {
+    let leave = Some(LEAVE.into());
+    pad_session(s, PadSessionPhase::Live { leave });
+}
+
+/// Live, with the host's sound offered by the service.
+fn pad_sound(s: &mut Shell) {
+    pad_live(s);
+    let req = s.pad_session.as_ref().expect("the card").req.clone();
+    s.console.offer_pad_session_sound(&req);
+    s.sync();
+}
+
+fn pad_sound_on(s: &mut Shell) {
+    pad_sound(s);
+    s.handle_menu(MenuEvent::Confirm);
+}
+
 fn build(raise: &[Raise]) -> (Shell, ConsoleBus) {
     let (mut s, _library, bus) = on_shelf();
     s.sync();
@@ -335,6 +371,10 @@ fn phase(s: &Shell) -> String {
     let beside = [
         (s.wake.card()).map(|w| if w.timed_out { "parked" } else { "waking" }),
         s.speed.as_ref().map(|_| "speed"),
+        (s.pad_session.as_ref()).map(|p| match p.sound {
+            Some(true) => "controller+sound",
+            _ => "controller",
+        }),
         s.in_stream.then_some("stream"),
     ];
     std::iter::once(connect)
@@ -374,6 +414,7 @@ fn after(
             ConsoleCmd::CancelWake => out.push("+CancelWake".into()),
             ConsoleCmd::Wake { .. } => out.push("+Wake".into()),
             ConsoleCmd::EndGame { .. } => out.push("+EndGame".into()),
+            ConsoleCmd::PadSession { .. } => out.push("+PadSession".into()),
             _ => {}
         }
     }
@@ -581,6 +622,25 @@ fn rows() -> Vec<Row> {
         row("measured, pinned", &[measured_pinned], Some(T::Speed),
             own(&[Shape::Chart], &[HOST, "0.0 Mbit/s", "0 s", "2 s", &cn::console_speedtest_preset_sets_body("Work"), ESC, close]),
             "A - | B idle | Y - | tap [Back idle] | elsewhere - | right idle"),
+        // The dial's B cancels it. Live, the pads play on the host: keys leave, B does not.
+        row("controller, dialing", &[pad_dialing], Some(T::Controller),
+            own(&[plain(true)], &[&connecting_to, l::dial_connecting_detail(), ESC, cancel]),
+            "A - | B idle | Y - | tap [Back idle] | elsewhere - | right idle"),
+        row("controller, approval", &[pad_approval], Some(T::Controller),
+            own(&[plain(true)], &[l::pair_waiting_for_approval(), &l::dial_approve_no_pin(HOST), ESC, cancel]),
+            "A - | B idle | Y - | tap [Back idle] | elsewhere - | right idle"),
+        row("controller", &[pad_live], Some(T::Controller),
+            own(&[plain(false)], &[&l::controller_connected(HOST), LEAVE, ESC, c::common_disconnect()]),
+            "A - | B idle | Y - | tap [Back idle] | elsewhere - | right idle"),
+        // The host's sound is offered: a press anywhere but on Disconnect turns it on or off.
+        row("controller, sound off", &[pad_sound], Some(T::Controller),
+            own(&[plain(false)], &[&l::controller_connected(HOST), &format!("{LEAVE}\n{}", l::controller_sound_off_press(HOST)), ENTER, l::controller_sound_turn_on(), ESC, c::common_disconnect()]),
+            "A idle controller+sound | B idle | Y - | tap [Confirm idle controller+sound, Back idle] | elsewhere idle controller+sound | right idle"),
+        row("controller, sound on", &[pad_sound_on], Some(T::Controller),
+            own(&[plain(false)], &[&l::controller_connected(HOST), &format!("{LEAVE}\n{}", l::controller_sound_on_press(HOST)), ENTER, l::controller_sound_turn_off(), ESC, c::common_disconnect()]),
+            "A idle controller | B idle | Y - | tap [Confirm idle controller, Back idle] | elsewhere idle controller | right idle"),
+        row("measuring + controller", &[measuring, pad_live], Some(T::Speed), Draws::Like(&["measuring"]),
+            "A - | B idle controller | Y - | tap [Back idle controller] | elsewhere - | right idle controller"),
         row("parked + measuring", &[parked, measuring], Some(T::Wake), Draws::Like(&["parked"]),
             "A idle waking speed +Wake | B idle speed +CancelWake | Y - | tap [Confirm idle waking speed +Wake, Back idle speed +CancelWake] | elsewhere - | right idle speed +CancelWake"),
         row("parked + speed failed", &[parked, speed_failed], Some(T::Wake), Draws::Like(&["parked"]),
@@ -792,4 +852,48 @@ fn only_a_joins_wait_asks_for_the_code_to_be_sent() {
     assert_eq!(wait(Some(false)), format!("{send}\n{starts}\n{code}"));
     let approve = l::dial_approve_no_pin(HOST);
     assert_eq!(wait(None), format!("{approve}\n{code}"));
+}
+
+/// Live, a pad's buttons are the game's: while a controller drives, the card names no key. A
+/// press on the card still turns the sound on.
+#[test]
+fn a_live_controller_card_names_keys_only_for_keys() {
+    let card = |s: &Shell| s.card().map(|(_, c)| (c.keys.len(), c.tap));
+    let rows: [(Raise, _, _); 2] = [
+        (pad_live, 1, None),
+        (pad_sound, 2, Some(MenuEvent::Confirm)),
+    ];
+    for (raise, keys, tap) in rows {
+        let (mut s, _bus) = build(&[raise]);
+        assert_eq!(card(&s), Some((keys, tap)));
+        s.glyphs = crate::glyphs::GlyphStyle::Letters;
+        assert_eq!(card(&s), Some((0, tap)));
+    }
+}
+
+/// The service reads the switch under its own pad session's key only. Its offer starts off, and
+/// a new pad session starts with none.
+#[test]
+fn the_service_follows_the_sound_switch() {
+    let (mut s, _bus) = build(&[pad_sound]);
+    let req = s.pad_session.as_ref().expect("the card").req.clone();
+    assert!(!s.console.pad_session_sound(&req));
+    s.handle_menu(MenuEvent::Confirm);
+    assert!(s.console.pad_session_sound(&req));
+    pad_live(&mut s);
+    let next = s.pad_session.as_ref().expect("the card").req.clone();
+    assert!(!s.console.pad_session_sound(&req) && !s.console.pad_session_sound(&next));
+    s.console.offer_pad_session_sound(&req);
+    assert_eq!(s.console.flip_pad_session_sound(), None, "an old offer");
+}
+
+/// Leaving the controller card tells the service which pad session to close.
+#[test]
+fn leaving_the_controller_card_names_its_pad_session() {
+    let (mut s, bus) = build(&[pad_live]);
+    let req = s.pad_session.as_ref().expect("the card").req.clone();
+    bus.drain();
+    s.close_pad_session();
+    assert_eq!(bus.drain(), vec![ConsoleCmd::LeavePadSession { req }]);
+    assert!(s.pad_session.is_none());
 }

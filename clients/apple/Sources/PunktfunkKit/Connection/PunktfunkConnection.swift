@@ -1303,6 +1303,29 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// This is a pad session whose host sends its sound when asked (`requestAudio`). Never in a
+    /// stream, whose sound needs no ask.
+    public var takesAudioAsks: Bool {
+        withLiveHandle(or: false) { h in
+            var takes = false
+            return punktfunk_connection_takes_audio_asks(h, &takes) == statusOK && takes
+        }
+    }
+
+    /// Ask a pad session's host to send its sound, or to stop. `withNextAudioPcm` has it a moment
+    /// later. False when the ask didn't go out: no `takesAudioAsks`, or the session is gone.
+    func requestAudio(_ wanted: Bool) -> Bool {
+        withLiveHandle(or: false) { h in
+            punktfunk_connection_request_audio(h, wanted) == statusOK
+        }
+    }
+
+    /// Throw away the sound that waits unplayed. It is decoded all the same, so the decoder sees
+    /// no gap before the next packet. The core's queue holds 64 packets.
+    func dropQueuedAudio() {
+        for _ in 0..<64 { _ = try? withNextAudioPcm(timeoutMs: 0) { _ in } }
+    }
+
     /// Whether this stream holds the screen awake right now: always with `keepAwake` (the
     /// "Keep screen awake" setting) on, else only while the player's input is recent. The core
     /// answers, since every input leaves through it. True once closed.
@@ -1452,7 +1475,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         profileID: String? = nil, // the host profile to play as; nil lets the host choose
         deviceName: String? = nil, // nil = this device's OS name (`DeviceName.current`)
         timeoutMs: UInt32 = 10_000,
-        // `deliveryProbeOnly` dials a network check's probes-only session; 0 streams.
+        // `deliveryProbeOnly` dials a network check's probes-only session, `deliveryPadOnly` a
+        // pad session; 0 streams.
         deliveryFlags: UInt8 = 0,
         settings: EffectiveSettings = EffectiveSettings(defaults: .standard),
         // Every display the stream shows, screen 0 first at this mode; none for one. With
@@ -1776,6 +1800,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
 
     /// `EXT_DELIVERY_PROBE_ONLY`: a diagnostic session that builds no pipeline.
     public static let deliveryProbeOnly: UInt8 = 2
+
+    /// A pad session: this device's controllers and their feedback, with no picture. The
+    /// host's sound comes only when asked for (`requestAudio`).
+    public static let deliveryPadOnly = UInt8(PUNKTFUNK_EXT_DELIVERY_PAD_ONLY)
 
     /// One round at a rate the link holds: the loss figure a speed test shows.
     public struct CleanRound: Sendable, Equatable {

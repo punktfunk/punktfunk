@@ -143,6 +143,9 @@ impl ControlTask {
                         CtrlRequest::CursorRender(m) => m.encode_v2(),
                         CtrlRequest::InputEdge(ev) => v2msg::encode_input_event(&ev),
                         CtrlRequest::PadIdentity(id) => id.encode_v2(),
+                        CtrlRequest::AudioWanted(wanted) => {
+                            v2msg::AudioWanted { wanted }.encode_v2()
+                        }
                         CtrlRequest::Screens(screens) => v2msg::Screens { screens }.encode_v2(),
                     };
                     if v2io::write_frame(&mut ctrl_send, &frame).await.is_err() {

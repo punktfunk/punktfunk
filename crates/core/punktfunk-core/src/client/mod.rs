@@ -644,6 +644,12 @@ pub struct ConnectParams {
     /// A diagnostic session ([`crate::quic::EXT_DELIVERY_PROBE_ONLY`]): the host serves probes
     /// from the bound data plane and never builds a pipeline.
     pub probe_only: bool,
+    /// Ask for a pad session: this device's controllers reach the host's games and nothing is
+    /// streamed back. Input, rumble and the controllers' feedback work as in a stream. No frame
+    /// arrives, and the host's sound only while [`NativeClient::request_audio`] asks for it. A
+    /// host too old for pad sessions is
+    /// [`RejectReason::HostNeedsUpdate`](crate::reject::RejectReason::HostNeedsUpdate).
+    pub pad_only: bool,
     /// The profile to play as: a host profile id. `None` lets the host choose
     /// ([`NativeClient::profile`] says which it did).
     pub profile: Option<String>,
@@ -770,6 +776,7 @@ impl ConnectParams {
             pq: None,
             preset: None,
             probe_only: false,
+            pad_only: false,
             profile: None,
             screen_wish: None,
             screens: Vec::new(),
@@ -1962,6 +1969,26 @@ impl NativeClient {
             *self.shared.audio_out.lock().unwrap() = Some(format);
         }
         Ok(pkt)
+    }
+
+    /// This is a pad session whose host sends its sound when asked
+    /// ([`FEATURE_PAD_SESSION_AUDIO`](crate::quic::v2::registry::FEATURE_PAD_SESSION_AUDIO)).
+    pub fn takes_audio_asks(&self) -> bool {
+        self.features()
+            .has(crate::quic::v2::registry::FEATURE_PAD_SESSION_AUDIO)
+    }
+
+    /// Ask the host of a pad session to send its sound (`true`) or to stop (`false`). The packets
+    /// arrive on [`next_audio`](Self::next_audio) in [`audio_format`](Self::audio_format), a
+    /// moment after the ask. [`PunktfunkError::Unsupported`] without
+    /// [`takes_audio_asks`](Self::takes_audio_asks).
+    pub fn request_audio(&self, wanted: bool) -> Result<()> {
+        if !self.takes_audio_asks() {
+            return Err(PunktfunkError::Unsupported("audio asks"));
+        }
+        self.ctrl_tx
+            .try_send(CtrlRequest::AudioWanted(wanted))
+            .map_err(|_| PunktfunkError::Closed)
     }
 
     /// Mute this client's own speakers. Nothing leaves for the host: it keeps encoding, and a

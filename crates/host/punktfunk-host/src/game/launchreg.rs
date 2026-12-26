@@ -113,6 +113,8 @@ struct Record {
     /// How [`detached`] names this launch once no session holds it. Set by
     /// [`Claim::describe`]; the game id stands in until then.
     about: Option<(crate::gamelease::GameRef, crate::events::Plane)>,
+    /// Id of the profile the launch plays as, for [`take_over`]. Set by [`Claim::describe`].
+    profile: Option<String>,
     /// A session of this launch has seen its game up ([`up`]).
     up: bool,
     /// The emulator bindings this launch's prepare wrote ([`Claim::bind`]).
@@ -140,6 +142,7 @@ impl Record {
             workspace: None,
             watch: 0,
             about: None,
+            profile: None,
             up: false,
             bindings: None,
             compositor: None,
@@ -543,6 +546,59 @@ pub fn take_detached(owner: Option<&str>, app: Option<&str>) -> Vec<Detached> {
     taken
 }
 
+/// Whether a screen left on plane `a` goes to a session of the same profile on `b`. Moonlight's
+/// screens are its own, and the desk leaves none.
+fn shares_kept_screens(a: crate::events::Plane, b: crate::events::Plane) -> bool {
+    use crate::events::Plane::{Gamestream, Native, Web};
+    matches!(
+        (a, b),
+        (Native | Web, Native | Web) | (Gamestream, Gamestream)
+    )
+}
+
+/// Make the launch another device left running this device's own, so its [`claim`] adopts it.
+/// A kept gamescope goes to the next session of its profile, whichever device that is, and Steam
+/// refuses to start a game that still runs there. A launch with no gamescope of its own runs in
+/// the box's session, the desktop or Game Mode, which any device streams unless its session
+/// `nests` in a gamescope of its own. `None` when this device has a launch of the title
+/// itself, or when no such launch is both up and unheld. Otherwise the device that started it,
+/// whose pending end ([`crate::gamelease::readopt`]) the caller has to call off. The caller has
+/// checked that no other session has the profile's screen.
+pub fn take_over(
+    fingerprint: Option<&str>,
+    game_id: Option<&str>,
+    profile: &str,
+    plane: crate::events::Plane,
+    nests: bool,
+) -> Option<String> {
+    let key = key_for(fingerprint, game_id)?;
+    let now = Instant::now();
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    let up = |r: &Record| covers(r, claim_liveness(r), now, IN_FLIGHT_WINDOW);
+    if (recs.iter()).any(|r| r.key == key && (r.holders > 0 || up(r))) {
+        return None;
+    }
+    let left = (recs.iter())
+        .filter(|r| r.key.game_id == key.game_id && r.holders == 0)
+        .filter(|r| r.compositor.is_some() || !nests)
+        .filter(|r| r.profile.as_deref() == Some(profile))
+        .filter(|r| (r.about.as_ref()).is_some_and(|(_, p)| shares_kept_screens(*p, plane)))
+        .filter(|r| up(r))
+        .max_by_key(|r| r.claim)
+        .map(|r| r.procs.clone())?;
+    // This device's own launch of the title is over. One record per key.
+    recs.retain(|r| r.key != key);
+    let rec = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, &left))?;
+    let from = std::mem::replace(&mut rec.key, key).fingerprint;
+    tracing::info!(
+        app = %rec.key.game_id,
+        from = from.get(..12).unwrap_or(&from),
+        client = %rec.key.short_client(),
+        "another device of this profile left this title running — it goes to this one"
+    );
+    Some(from)
+}
+
 /// Decide this session's launch plan and claim the record.
 ///
 /// `fresh_stamp` is this session's [`crate::gamelease::launch_clock`],
@@ -722,11 +778,18 @@ impl Claim {
         });
     }
 
-    /// Name the launch for [`detached`]. Same claim check as [`Claim::launched`].
-    pub fn describe(&self, game: &crate::gamelease::GameRef, plane: crate::events::Plane) {
+    /// Name the launch for [`detached`], and the profile it plays as for [`take_over`]. Same
+    /// claim check as [`Claim::launched`].
+    pub fn describe(
+        &self,
+        game: &crate::gamelease::GameRef,
+        plane: crate::events::Plane,
+        profile: Option<&str>,
+    ) {
         self.with_record(|r| {
             if r.claim == self.id {
                 r.about = Some((game.clone(), plane));
+                r.profile = profile.map(str::to_owned);
             }
         });
     }
@@ -834,6 +897,7 @@ mod tests {
             workspace: None,
             watch: 0,
             about: None,
+            profile: None,
             up: false,
             bindings: None,
             compositor: None,
@@ -1050,6 +1114,31 @@ mod tests {
             assert_eq!(back.must_spawn(), spawns, "{app:?}");
             back.abandon();
         }
+    }
+
+    /// The desktop and the host's Game Mode session record no compositor, so a title left there
+    /// goes to the profile's next device unless that one's session has a gamescope of its own.
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    #[test]
+    fn a_title_left_in_the_box_session_goes_to_the_device_that_streams_it() {
+        let me = crate::procscan::resolve(std::process::id())
+            .expect("this process must be resolvable by the scanner");
+        let (id, plane) = ("custom:left-box-session", crate::events::Plane::Native);
+        let game = crate::gamelease::GameRef {
+            id: Some(id.into()),
+            ..Default::default()
+        };
+        let first = claim(Some("fp-gm-1"), Some(id), false, Some(100.0));
+        first.describe(&game, plane, Some("ann"));
+        first.launched();
+        first.procs().expect("a record").lock().unwrap().push(me);
+        drop(first);
+        let take = |nests| take_over(Some("fp-gm-2"), Some(id), "ann", plane, nests);
+        assert_eq!(take(true), None);
+        assert_eq!(take(false).as_deref(), Some("fp-gm-1"));
+        let next = claim(Some("fp-gm-2"), Some(id), false, Some(900.0));
+        assert!(!next.must_spawn(), "it adopts the copy that runs");
+        next.abandon();
     }
 
     /// A process found after its session left belongs to the launch only while that launch can

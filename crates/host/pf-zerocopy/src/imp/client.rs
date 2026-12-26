@@ -90,9 +90,13 @@ impl RemoteImporter {
     /// Vulkan bridge's convert gets a priority queue ahead of a GPU-bound game. Missing, off, or
     /// refusing, this host binary re-execs as the worker at default priority. Never the other way
     /// round: a host image carrying the worker's capability is unidentifiable to KWin.
-    pub fn spawn(full_range: bool) -> Result<RemoteImporter> {
+    pub fn spawn(full_range: bool, convert_only: bool) -> Result<RemoteImporter> {
+        let hello = Request::Hello {
+            full_range,
+            convert_only,
+        };
         match ipc::resolve_worker_path() {
-            ipc::WorkerPath::Found(path) => match Self::spawn_encode_worker(&path, full_range) {
+            ipc::WorkerPath::Found(path) => match Self::spawn_encode_worker(&path, &hello) {
                 Ok(importer) => return Ok(importer),
                 Err(e) => tracing::warn!(
                     worker = %path.display(),
@@ -109,40 +113,36 @@ impl RemoteImporter {
             ipc::WorkerPath::Off => {}
         }
         match ipc::self_exe() {
-            Some(exe) => Self::spawn_exe(&exe.exec_path(), "punktfunk-host", full_range),
+            Some(exe) => Self::spawn_exe(&exe.exec_path(), "punktfunk-host", &hello),
             None => Self::spawn_exe(
                 &std::env::current_exe().context("resolve /proc/self/exe for the worker")?,
                 "punktfunk-host",
-                full_range,
+                &hello,
             ),
         }
     }
 
     /// Pinned by fd like the host image, so a package upgrade mid-spawn execs one inode.
-    fn spawn_encode_worker(path: &Path, full_range: bool) -> Result<RemoteImporter> {
+    fn spawn_encode_worker(path: &Path, hello: &Request) -> Result<RemoteImporter> {
         let pinned = ipc::PinnedExe::open(path)
             .with_context(|| format!("open {} for exec", path.display()))?;
-        Self::spawn_exe(&pinned.exec_path(), ipc::ENCODE_WORKER_BIN, full_range)
+        Self::spawn_exe(&pinned.exec_path(), ipc::ENCODE_WORKER_BIN, hello)
     }
 
-    /// Exec `exe` as the worker and handshake at `full_range`. `--parent` is for the encode worker,
+    /// Exec `exe` as the worker and handshake with `hello`. `--parent` is for the encode worker,
     /// which does not run once this host is gone; the host's own image ignores it.
-    fn spawn_exe(exe: &Path, argv0: &str, full_range: bool) -> Result<RemoteImporter> {
+    fn spawn_exe(exe: &Path, argv0: &str, hello: &Request) -> Result<RemoteImporter> {
         // `exe` is normally `/proc/self/fd/<n>`; argv[0] is what `ps` shows.
         let host = std::process::id().to_string();
         let args = ["zerocopy-worker", "--fd", "3", "--parent", &host];
         let (host_end, child) =
             ipc::spawn_worker(exe, argv0, &args).context("spawn zerocopy-worker")?;
-        Self::from_socket(host_end, Some(child), full_range)
+        Self::from_socket(host_end, Some(child), hello)
     }
 
-    /// Handshake on an already-connected socket (tests use a mock peer); the Hello carries
-    /// `full_range`.
-    fn from_socket(
-        sock: OwnedFd,
-        child: Option<Child>,
-        full_range: bool,
-    ) -> Result<RemoteImporter> {
+    /// Handshake on an already-connected socket (tests use a mock peer), with `hello` as its
+    /// first message.
+    fn from_socket(sock: OwnedFd, child: Option<Child>, hello: &Request) -> Result<RemoteImporter> {
         let mut importer = RemoteImporter {
             shared: Arc::new(Shared {
                 sock,
@@ -154,8 +154,7 @@ impl RemoteImporter {
             sent_keys: HashSet::new(),
         };
         ipc::set_recv_timeout(importer.shared.sock.as_fd(), Some(HANDSHAKE_TIMEOUT))?;
-        let hello = Request::Hello { full_range };
-        let ready = ipc::send(importer.shared.sock.as_fd(), &hello, None)
+        let ready = ipc::send(importer.shared.sock.as_fd(), hello, None)
             .and_then(|()| ipc::recv::<Reply>(importer.shared.sock.as_fd(), &mut importer.rbuf));
         ipc::set_recv_timeout(importer.shared.sock.as_fd(), Some(REPLY_TIMEOUT))?;
         match ready {
@@ -593,6 +592,14 @@ mod tests {
         (host, worker)
     }
 
+    /// A capture worker's Hello.
+    fn hello(full_range: bool) -> Request {
+        Request::Hello {
+            full_range,
+            convert_only: false,
+        }
+    }
+
     fn ready() -> Reply {
         Reply::Ready {
             version: PROTO_VERSION,
@@ -603,27 +610,23 @@ mod tests {
     #[test]
     fn handshake_ready_and_version_gate() {
         let (host, worker) = handshake_server(ready());
-        let imp = RemoteImporter::from_socket(host, None, false).unwrap();
+        let imp = RemoteImporter::from_socket(host, None, &hello(false)).unwrap();
         assert!(!imp.dead());
-        let (hello, _) = ipc::recv::<Request>(worker.as_fd(), &mut Vec::new()).unwrap();
-        assert_eq!(
-            hello,
-            Request::Hello { full_range: false },
-            "the range reaches the worker"
-        );
+        let (got, _) = ipc::recv::<Request>(worker.as_fd(), &mut Vec::new()).unwrap();
+        assert_eq!(got, hello(false), "the range reaches the worker");
 
         let (host, _worker) = handshake_server(Reply::Ready {
             version: 999,
             workspace: WORKSPACE_VERSION.into(),
         });
-        assert!(RemoteImporter::from_socket(host, None, true).is_err());
+        assert!(RemoteImporter::from_socket(host, None, &hello(true)).is_err());
 
         // A stale encode-worker binary can share the protocol number with a newer host.
         let (host, _worker) = handshake_server(Reply::Ready {
             version: PROTO_VERSION,
             workspace: "0.0.0-stale".into(),
         });
-        let Err(err) = RemoteImporter::from_socket(host, None, true) else {
+        let Err(err) = RemoteImporter::from_socket(host, None, &hello(true)) else {
             panic!("a workspace mismatch must fail the handshake")
         };
         assert!(format!("{err:#}").contains("skew"), "{err:#}");
@@ -634,7 +637,7 @@ mod tests {
         let (host, _worker) = handshake_server(Reply::InitErr {
             message: "no GPU".into(),
         });
-        let Err(err) = RemoteImporter::from_socket(host, None, true) else {
+        let Err(err) = RemoteImporter::from_socket(host, None, &hello(true)) else {
             panic!("InitErr handshake must fail")
         };
         assert!(format!("{err:#}").contains("no GPU"), "{err:#}");
@@ -644,7 +647,7 @@ mod tests {
     fn handshake_eof_is_an_error() {
         let (host, worker) = ipc::socketpair_seqpacket().unwrap();
         drop(worker);
-        assert!(RemoteImporter::from_socket(host, None, true).is_err());
+        assert!(RemoteImporter::from_socket(host, None, &hello(true)).is_err());
     }
 
     /// An encoder's worker that stops answering costs its encode thread 2 s, not the 10 s a
@@ -653,7 +656,7 @@ mod tests {
     fn a_worker_that_gave_its_timeline_answers_in_two_seconds() {
         use rustix::net::sockopt::{socket_timeout, Timeout};
         let (host, worker) = handshake_server(ready());
-        let mut imp = RemoteImporter::from_socket(host, None, true).unwrap();
+        let mut imp = RemoteImporter::from_socket(host, None, &hello(true)).unwrap();
         let limit = |i: &RemoteImporter| socket_timeout(&i.shared.sock, Timeout::Recv).unwrap();
         assert_eq!(limit(&imp), Some(REPLY_TIMEOUT));
         let fd = std::fs::File::open("/dev/null").unwrap();
@@ -665,7 +668,7 @@ mod tests {
     #[test]
     fn spawning_a_non_worker_fails_cleanly() {
         // `true` exits with no handshake → EOF, same fallback as a GPU-less box.
-        let Err(err) = RemoteImporter::spawn_exe(Path::new("true"), "true", true) else {
+        let Err(err) = RemoteImporter::spawn_exe(Path::new("true"), "true", &hello(true)) else {
             panic!("spawning a non-worker must fail")
         };
         assert!(format!("{err:#}").contains("handshake"), "{err:#}");
@@ -677,7 +680,7 @@ mod tests {
         // libtest harness, which rejects `--fd` and exits without a handshake
         // — so "handshake" in the error proves exec succeeded (an exec failure
         // would say "spawn zerocopy-worker").
-        let Err(err) = RemoteImporter::spawn(true) else {
+        let Err(err) = RemoteImporter::spawn(true, false) else {
             panic!("the test harness is not a worker; spawn must fail at the handshake")
         };
         assert!(format!("{err:#}").contains("handshake"), "{err:#}");
@@ -714,7 +717,7 @@ mod tests {
             }
             seen
         });
-        let imp = RemoteImporter::from_socket(host, None, true).unwrap();
+        let imp = RemoteImporter::from_socket(host, None, &hello(true)).unwrap();
         (imp, join)
     }
 

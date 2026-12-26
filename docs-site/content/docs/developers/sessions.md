@@ -175,7 +175,7 @@ The core measures, the client only draws. About once a second the client closes 
 figures; the core keeps the last minute of them and lays the overlay out.
 
 ```mermaid From measurements to the overlay
-graph LR
+graph TD
   HOST[Host load sampler] -->|HostLoad| STATS[Stats]
   DEV[Device battery] --> STATS
   STATS --> HIST[History]

@@ -133,7 +133,6 @@ fn load_or_generate_per_plugin_in(
     let dir = config_dir.join(crate::plugins::RUNNER_DATA_DIR);
     let path = dir.join(PER_PLUGIN_FILE);
     let planted = crate::planted::quarantine_planted_secret(&path);
-    pf_paths::create_private_dir(&dir).with_context(|| format!("create {}", dir.display()))?;
     let current = (!planted).then(|| fs::read_to_string(&path).ok()).flatten();
     let legacy = config_dir.join(PER_PLUGIN_FILE);
     let migrated =
@@ -148,7 +147,13 @@ fn load_or_generate_per_plugin_in(
     for id in ids {
         tokens.entry(id.clone()).or_insert_with(random_token);
     }
-    if tokens != before || migrated || !path.exists() {
+    let write = tokens != before || migrated || !path.exists();
+    // On Windows a lock takes the runner's read ACE off the folder and the grant below puts it
+    // back. With nothing to write, the folder stays as it stands there.
+    if write || !cfg!(windows) {
+        pf_paths::create_private_dir(&dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    if write {
         let body = serde_json::to_string_pretty(&tokens)?;
         pf_paths::write_secret_file(&path, body.as_bytes())
             .with_context(|| format!("write {}", path.display()))?;
@@ -157,11 +162,10 @@ fn load_or_generate_per_plugin_in(
             plugins = tokens.len(),
             "minted per-plugin API tokens (owner-only)"
         );
-    }
-    // Unconditional: `create_private_dir` above resets the directory ACL on Windows even when
-    // the file is unchanged. A failure costs the runner, never `serve`.
-    if let Err(e) = crate::plugins::converge_runner_credential(&path) {
-        tracing::warn!(path = %path.display(), error = %format!("{e:#}"), "runner token grant did not apply");
+        // A failure costs the runner, never `serve`.
+        if let Err(e) = crate::plugins::converge_runner_credential(&path) {
+            tracing::warn!(path = %path.display(), error = %format!("{e:#}"), "runner token grant did not apply");
+        }
     }
     Ok(tokens)
 }

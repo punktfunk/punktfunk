@@ -1328,12 +1328,23 @@ fn vulkan_smoke_10bit_sdr_av1() {
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
 fn vulkan_encode_cursor_switch_follows_the_cursor() {
+    cursor_switch_follows_the_cursor(Codec::H265);
+}
+
+/// AV1 twin of [`vulkan_encode_cursor_switch_follows_the_cursor`].
+#[test]
+#[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
+fn vulkan_encode_cursor_switch_follows_the_cursor_av1() {
+    cursor_switch_follows_the_cursor(Codec::Av1);
+}
+
+fn cursor_switch_follows_the_cursor(codec: Codec) {
     use std::time::{Duration, Instant};
     // Within every VCN's size limits, and whole 64x16 blocks.
     let (w, h) = (640, 384);
     let mut enc = VulkanVideoEncoder::open(
         &crate::vk_util::box_node(),
-        Codec::Av1,
+        codec,
         PixelFormat::Bgrx,
         w,
         h,
@@ -1349,7 +1360,7 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
     .expect("open");
     assert!(enc.rgb.is_none(), "a blend session opens on the CSC");
     if !enc.cursor_switch {
-        cannot_run(EFC, Codec::Av1, "the session has no EFC to switch to");
+        cannot_run(EFC, codec, "the session has no EFC to switch to");
     }
     let mut pts = 0;
     let mut aus: Vec<crate::EncodedFrame> = Vec::new();
@@ -1849,10 +1860,14 @@ fn phase_stats_warn_once_a_second_then_report_the_window() {
 
 /// Hardware: a LINEAR packed-RGB dmabuf whose row is off any driver's pitch alignment goes
 /// through the compute CSC unsheared. NVIDIA reads it as an image at a pitch rounded up to 32
-/// bytes; there the CSC reads the buffer's words.
+/// bytes; there the CSC reads the buffer's words. RADV refuses to import such a row.
 #[test]
-#[ignore = "needs a real VK_KHR_video_encode_h265 device, a dma-buf exporting driver and ffmpeg"]
+#[ignore = "needs an NVIDIA GPU whose driver encodes HEVC through Vulkan, and ffmpeg"]
 fn vulkan_csc_reads_a_linear_source_at_its_stride() {
+    let gpu = pf_gpu::session::box_gpu().expect("a GPU");
+    if gpu.info.vendor_id != pf_gpu::VENDOR_NVIDIA {
+        cannot_run("an NVIDIA GPU", Codec::H265, &gpu.info.name);
+    }
     let buf = LinearDmabuf::new(&edge_frame(ODD_W, ODD_H, ODD_W * 4));
     let mut enc = VulkanVideoEncoder::open_opts(Codec::H265, ODD_W, ODD_H, 60, 40_000_000, false)
         .expect("open");

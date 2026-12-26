@@ -18,6 +18,10 @@ impl Ds5Feedback {
     /// Audio-control-2 (speaker preamp gain in bits 0..2): USB report byte 38.
     const AUDIO2: usize = 38 - Self::REPORT_ID_LEN;
     const LED_RGB: usize = 45 - Self::REPORT_ID_LEN;
+    /// `ucRumbleRight`, then `ucRumbleLeft`: USB report bytes 3 and 4.
+    const RUMBLE_RIGHT: usize = 3 - Self::REPORT_ID_LEN;
+    /// `ucEnableBits3`: USB report byte 39.
+    const FLAGS3: usize = 39 - Self::REPORT_ID_LEN;
     /// Mode byte plus 10 parameters: the wire's trigger-effect clamp.
     const TRIGGER_LEN: usize = punktfunk_core::quic::TRIGGER_EFFECT_MAX;
 
@@ -82,6 +86,28 @@ impl Ds5Feedback {
         p
     }
 
+    /// Whether SDL writes this pad's rumble as improved emulation: an Edge, firmware 2.24 or
+    /// later, or a firmware version SDL did not read.
+    pub fn improved_rumble(product: Option<u16>, firmware: Option<u16>) -> bool {
+        product == Some(0x0DF2) || firmware.is_none_or(|v| v >= 0x0224)
+    }
+
+    /// Keep the rumble SDL plays through a raw packet. A pad takes its coil source from every
+    /// output report, so a packet without the motor levels returns the coils to audio haptics
+    /// and the rumble stops. `(left, right)` are SDL's 8-bit levels, in the form SDL writes.
+    pub fn hold_rumble(p: &mut [u8; 47], (left, right): (u8, u8), improved: bool) {
+        p[0] |= 0x02; // the motor levels drive the coils
+        let halve = if improved {
+            p[Self::FLAGS3] |= 0x04;
+            0
+        } else {
+            p[0] |= 0x01;
+            1
+        };
+        p[Self::RUMBLE_RIGHT] = right >> halve;
+        p[Self::RUMBLE_RIGHT + 1] = left >> halve;
+    }
+
     /// Fold [`HidOutput::AudioCtl`](punktfunk_core::quic::HidOutput::AudioCtl): `raw` is
     /// report `0x02` bytes 5..=10 → offsets 4..=9.
     /// `flags` bits 1..4 become `p[0]` bits 4..7. Bit 0 is not replayed — bits 0/1 stay
@@ -108,10 +134,32 @@ mod ds5_feedback_tests {
             (45, Ds5Feedback::LED_RGB),
             (9, Ds5Feedback::MIC_LED),
             (38, Ds5Feedback::AUDIO2),
+            (3, Ds5Feedback::RUMBLE_RIGHT),
+            (39, Ds5Feedback::FLAGS3),
         ] {
             assert_eq!(payload, usb - 1, "payload offset for USB byte {usb}");
         }
         assert_eq!(Ds5Feedback::TRIGGER_LEN, 11);
+    }
+
+    /// The bytes SDL 3.4 writes for `set_rumble(0xC000, 0x4000)`, around a lightbar change.
+    #[test]
+    fn a_held_rumble_rides_a_raw_packet_as_sdl_writes_it() {
+        let bar = Ds5Feedback::lightbar_packet(0x11, 0x22, 0x33);
+        let mut p = bar;
+        Ds5Feedback::hold_rumble(&mut p, (0xC0, 0x40), true);
+        assert_eq!((p[0], p[2], p[3], p[38]), (0x02, 0x40, 0xC0, 0x04));
+        let rest = |p: &[u8; 47]| [&p[1..2], &p[4..38], &p[39..]].concat();
+        assert_eq!(rest(&p), rest(&bar), "the lightbar change is intact");
+
+        let mut old = bar;
+        Ds5Feedback::hold_rumble(&mut old, (0xC0, 0x40), false);
+        assert_eq!((old[0], old[2], old[3], old[38]), (0x03, 0x20, 0x60, 0));
+
+        assert!(Ds5Feedback::improved_rumble(Some(0x0CE6), None));
+        assert!(Ds5Feedback::improved_rumble(Some(0x0CE6), Some(0x0224)));
+        assert!(!Ds5Feedback::improved_rumble(Some(0x0CE6), Some(0x0223)));
+        assert!(Ds5Feedback::improved_rumble(Some(0x0DF2), Some(0x0100)));
     }
 
     #[test]

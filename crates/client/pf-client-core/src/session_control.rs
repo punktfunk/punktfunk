@@ -10,6 +10,10 @@
 //! again when one of its values changes, whoever changed it. [`Rejected`] answers a line the
 //! session did not apply. Stdin closing ends the session as `"quit"` does.
 //!
+//! A controller session reads `quit` and `mute` alone. It starts muted, and unmuted it also
+//! plays the host's sound here. Its `state` line holds `mute` alone ([`emit_mute`]), and comes
+//! only toward a host that sends its sound on request: a parent shows its switch on one.
+//!
 //! A new command is a [`Command`] variant and its name in [`COMMANDS`]. The `hello` line
 //! lists those names, so a parent can tell what the build it started reads.
 
@@ -96,6 +100,20 @@ pub struct State {
     pub stats: StatsVerbosity,
     pub mouse: MouseMode,
     pub fullscreen: bool,
+}
+
+/// The `state` line of a controller session, which has no picture to set.
+fn mute_line(muted: bool) -> String {
+    format!(r#"{{"state":{{"mute":{muted}}}}}"#)
+}
+
+/// Write a controller session's [`State`] to stdout, as [`crate::orchestrate::emit`] writes a
+/// line: a reader that is gone is no error.
+pub fn emit_mute(muted: bool) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{}", mute_line(muted));
+    let _ = out.flush();
 }
 
 /// Why a line was not applied: a stable word for a program to branch on.
@@ -294,6 +312,10 @@ mod tests {
             let line = serde_json::json!({ name: value }).to_string();
             assert!(parse(&line).is_ok(), "{line}");
         }
+        let told = crate::orchestrate::parse_session_line(&mute_line(true));
+        assert_eq!(told, Some(crate::orchestrate::SessionEvent::Muted(true)));
+        let line: serde_json::Value = serde_json::from_str(&mute_line(true)).unwrap();
+        assert_eq!(parse(&line["state"].to_string()), Ok(Command::Mute(true)));
     }
 
     /// Commands arrive in order, a bad line is answered and skipped, and the end of the
