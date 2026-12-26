@@ -160,6 +160,8 @@ final class ScreenWindows {
     var onPointer: ((_ screen: UInt8, _ x: Int32, _ y: Int32, _ width: UInt32, _ height: UInt32) -> Void)?
     var onButton: ((_ button: UInt32, _ down: Bool) -> Void)?
     var onScroll: ((NSEvent) -> Void)?
+    /// The owner's recognizer for a touchscreen's fingers on a window's picture.
+    var fingers: ((ScreenStreamView) -> NSGestureRecognizer?)?
 
     init(connection: PunktfunkConnection) {
         self.connection = connection
@@ -289,6 +291,7 @@ final class ScreenWindows {
         view.onPointer = { [weak self] in self?.onPointer?($0, $1, $2, $3, $4) }
         view.onButton = { [weak self] in self?.onButton?($0, $1) }
         view.onScroll = { [weak self] in self?.onScroll?($0) }
+        if let fingers = fingers?(view) { view.addGestureRecognizer(fingers) }
         window.contentView = view
         window.setFrame(display.frame, display: false)
         window.orderFront(nil)
