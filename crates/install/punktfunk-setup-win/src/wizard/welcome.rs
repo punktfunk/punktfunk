@@ -206,9 +206,9 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
                 .into(),
         );
     }
-    // A host's seat accounts go with its data, so the sentence says so before the click.
+    // A host's emulators and seat accounts go with its data. The sentence says so before the click.
     let sentence = if delete_data && w.preset.artifact == Artifact::Host {
-        format!("{sentence} {}", tools::setup_delete_data_accounts())
+        format!("{sentence} {}", tools::wizard_delete_data_saves())
     } else {
         sentence.to_string()
     };

@@ -49,7 +49,7 @@ Find the message:
 | The app says | What to do |
 |---|---|
 | The host didn't answer, or: Connection timed out | The host is off or asleep, or a firewall blocks it. Go through [My host isn't in the list](#the-host-isnt-found-on-the-network) |
-| Couldn't reach the host. | The same. Check also that the device isn't on a VPN or a guest Wi-Fi |
+| Couldn't reach the host. | The same. Check also that the device isn't on a guest Wi-Fi, or on a VPN that doesn't lead to the host |
 | Couldn't connect. Check the host's address and port. | The same. If you typed the address yourself, compare it with **Host address** on the console's **Host** page |
 | Couldn't reach … — it may be asleep, or not paired yet. | Wake the host. If the device was never paired, [pair it](/docs/pairing) |
 | This host only accepts paired devices. | [Pair the device](/docs/pairing) |
