@@ -388,6 +388,38 @@ final class Psvr2DeviceTests: XCTestCase {
         session.end(nil)
     }
 
+    /// The port is reset once, for a silent headset alone, and the claim is then tried until the
+    /// time is up. The clock here moves a second with each look.
+    func testASilentHeadsetGetsOnePortResetAndIsClaimedAgain() throws {
+        let silent = NSError(domain: NSMachErrorDomain, code: Int(kIOReturnNotResponding))
+        func run(_ answers: [Error?], resets: Bool = true) -> (result: Result<Int, Error>, claims: Int, resets: Int) {
+            var (claims, asked, clock) = (0, 0, UInt64(0))
+            let result = Result {
+                try Psvr2Device.claimed(reset: { asked += 1; return resets },
+                                        now: { clock += 1_000_000_000; return clock }, pause: {}) {
+                    claims += 1
+                    if let error = answers[min(claims, answers.count) - 1] { throw error }
+                    return claims
+                }
+            }
+            return (result, claims, asked)
+        }
+        // The interfaces are gone for a moment after the reset.
+        var ran = run([silent, Psvr2Error.notFound, nil])
+        XCTAssertEqual(try ran.result.get(), 3)
+        XCTAssertEqual(ran.resets, 1)
+        // A headset that stays silent is asked for `resetS`, and reset once.
+        ran = run([silent])
+        XCTAssertThrowsError(try ran.result.get()) { XCTAssertEqual(Psvr2Error.status($0), kIOReturnNotResponding) }
+        XCTAssertEqual([ran.claims, ran.resets], [1 + Int(Psvr2Device.resetS), 1])
+        // Any other failure, and a reset that macOS refuses, end the open at once.
+        for (answers, resets, asked) in [([Psvr2Error.busy as Error?], true, 0), ([silent], false, 1)] {
+            ran = run(answers, resets: resets)
+            XCTAssertThrowsError(try ran.result.get())
+            XCTAssertEqual([ran.claims, ran.resets], [1, asked])
+        }
+    }
+
     func testClosedDeviceRefusesRequests() {
         let device = Psvr2Device { _ in }
         device.close()
