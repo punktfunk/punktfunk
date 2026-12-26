@@ -164,7 +164,7 @@ mod session_main {
     use punktfunk_core::client::Joined;
     use punktfunk_core::config::{GamepadPref, Mode};
     use punktfunk_core::error::InviteError;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -476,10 +476,10 @@ mod session_main {
 
     /// `--controller`: this device's controllers play on the host, with no window and no
     /// picture. It runs until the host ends it, the leave shortcut is held on a controller,
-    /// or stdin closes under `--ctl-stdin`. With `redial` only the last two and a host whose
-    /// identity does not match end it: a failed dial, an ended session and a lost connection
-    /// are each followed by another dial. A device with a screen shows the same from its
-    /// app's host card.
+    /// the process is told to end, or stdin closes under `--ctl-stdin`. With `redial` only
+    /// the last three and a host whose identity does not match end it: a failed dial, an
+    /// ended session and a lost connection are each followed by another dial. A device with
+    /// a screen shows the same from its app's host card.
     fn controller(
         mut dial: pf_client_core::pad_session::PadDial,
         settings: &trust::Settings,
@@ -495,10 +495,12 @@ mod session_main {
         let leave;
         (dial.gamepad, leave) = pad_session_setup(&gamepad, side, settings);
         let fired = gamepad.shortcut_events();
+        // A parent's SIGTERM and a terminal's Ctrl+C leave as the shortcut does.
+        let ending = pad_session::end_signals();
         // Only quit means something with no picture: any other command is turned away.
         let asked_to_quit = || {
             let lines = control.iter().flat_map(|c| c.try_iter());
-            lines.fold(false, |quit, r| {
+            let quit = lines.fold(false, |quit, r| {
                 if r.command == session_control::Command::Quit {
                     return true;
                 }
@@ -507,7 +509,8 @@ mod session_main {
                 let rejected = session_control::Rejected::new(&r.line, unavailable, why);
                 emit(SessionLine::Rejected(&rejected));
                 quit
-            })
+            });
+            quit || ending.load(Ordering::SeqCst)
         };
         // The pause before a redial: `true` when a quit cut it short.
         let quit_within = |pause: Duration| {
@@ -521,10 +524,10 @@ mod session_main {
             false
         };
         loop {
-            let stop = Arc::new(AtomicBool::new(false));
             let pending = || emit(SessionLine::AwaitingApproval);
-            let client = match pad_session::connect(dial.again(), stop, pending) {
+            let client = match pad_session::connect(dial.again(), ending.clone(), pending) {
                 Ok(client) => client,
+                Err(_) if ending.load(Ordering::SeqCst) => return 0,
                 Err(failed) if redial && !failed.trust_rejected => {
                     tracing::warn!(reason = %failed.msg, "pad session did not start, dialing again");
                     if quit_within(REDIAL_PAUSE) {
@@ -1180,7 +1183,7 @@ mod session_main {
         emit(SessionLine::Hello {
             version: crate::version::get(),
             // A controller session has no picture or sound to set.
-            commands: match (controlled, arg_flag("--controller")) {
+            commands: match (controlled, arg_flag(orchestrate::CONTROLLER_ARG)) {
                 (true, false) => session_control::COMMANDS,
                 (true, true) => &["quit"],
                 (false, _) => &[],
@@ -1347,7 +1350,7 @@ mod session_main {
         let host_label = arg_value("--host-label")
             .or_else(|| known_host.map(|h| h.name.clone()))
             .unwrap_or_else(|| addr.clone());
-        if arg_flag("--controller") {
+        if arg_flag(orchestrate::CONTROLLER_ARG) {
             let profile = arg_value("--as")
                 .map(|wanted| as_profile(&addr, known_host, &identity, pin, wanted));
             let dial = pf_client_core::pad_session::PadDial {

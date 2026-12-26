@@ -128,12 +128,14 @@ punktfunk-session --controller --connect 192.168.1.20 --ctl-stdin
 - `"quit"` is the one command it applies, and the one `hello.commands` lists. Any other is
   answered with `rejected` and the reason `unavailable`.
 - Holding the leave shortcut on a controller ends it like `"quit"`: no last message, exit code `0`.
+  On Linux so do `SIGTERM` and `SIGINT`: the session closes its connection first, and the host
+  drops the controllers at once.
 - A host too old for this mode gives `error` with `refused` set to `host-needs-update`. No stream
   starts in its place.
 - With `--redial` it dials again five seconds after a dial fails, the host ends the session or
   the connection is lost. `ready` and `ended` then come more than once, and `error` comes only
-  when the host's identity does not match. `"quit"`, a closed stdin and the leave shortcut still
-  end it.
+  when the host's identity does not match. `"quit"`, a closed stdin, a signal and the leave
+  shortcut still end it.
 
 ## Example
 

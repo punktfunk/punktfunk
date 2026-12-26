@@ -14,8 +14,32 @@ use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use punktfunk_core::reject::RejectReason;
 use punktfunk_core::PunktfunkError;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+
+/// Takes SIGTERM and SIGINT from here on, and returns the flag they set. A session with no
+/// window ends on that flag and closes its connection, so the host drops the controllers at
+/// once and not when the link goes quiet. Windows ends a process without a signal, so there
+/// the flag stays unset.
+pub fn end_signals() -> Arc<AtomicBool> {
+    static ENDING: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    let flag = ENDING.get_or_init(Arc::default).clone();
+    #[cfg(unix)]
+    {
+        extern "C" fn note(_: libc::c_int) {
+            if let Some(flag) = ENDING.get() {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let note = note as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            // SAFETY: `note` reads a set `OnceLock` and stores to an atomic. Neither locks
+            // nor allocates, so a signal handler may do both.
+            unsafe { libc::signal(signal, note) };
+        }
+    }
+    flag
+}
 
 /// Where a pad session dials, and as whom.
 pub struct PadDial {
