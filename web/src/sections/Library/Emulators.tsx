@@ -6,6 +6,7 @@ import { type FC, type FormEvent, useState } from "react";
 import {
 	getGetEmulatorsQueryKey,
 	useAdoptEmulator,
+	useGetEmulatorRegistry,
 	useGetEmulators,
 	useInstallEmulator,
 	useRemoveEmulator,
@@ -22,6 +23,11 @@ import { usePerson } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
 import { SourceGroup, SourceItem } from "./AddSource";
+import { firmwarePlatforms, type Registry } from "./EmulatorFacts";
+import { EmulatorFirmware } from "./EmulatorFirmware";
+
+/** On this host: managed, or a copy the host found. */
+const here = (e: EmulatorStatus) => !!e.managed || e.detected.length > 0;
 
 /** One line on where the emulator is, or why it is not. */
 const Where: FC<{ e: EmulatorStatus }> = ({ e }) => {
@@ -135,8 +141,14 @@ export const EmulatorsCard: FC = () => {
 	const [adopting, setAdopting] = useState<string>();
 	const [showAbsent, setShowAbsent] = useState(false);
 	const list = rows.data ?? [];
+	// What each one needs and keeps, fixed per host version. A person's console may not read it,
+	// nor the checks and saves it leads to.
+	const registry = useGetEmulatorRegistry({
+		query: { enabled: !me && list.some(here), staleTime: Infinity },
+	}).data as Registry | undefined;
 	if (list.length === 0) return null;
-	const here = (e: EmulatorStatus) => !!e.managed || e.detected.length > 0;
+	const factsOf = (e: EmulatorStatus) =>
+		registry?.emulators?.find((row) => row.id === e.id);
 	const present = list.filter(here);
 	const absent = list.filter((e) => !here(e));
 	// With nothing on the box, the list is the offer itself.
@@ -206,6 +218,12 @@ export const EmulatorsCard: FC = () => {
 							</>
 						}
 					>
+						{here(e) && (
+							<EmulatorFirmware
+								id={e.id}
+								platforms={firmwarePlatforms(e, factsOf(e))}
+							/>
+						)}
 						{adopting === e.id && (
 							<motion.div variants={ROW} className="mt-2">
 								<Adopt
