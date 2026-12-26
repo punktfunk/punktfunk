@@ -60,7 +60,10 @@ impl AppEntry {
                 launch = self.library_id.as_deref(),
                 "gamescope compositor for a launch into Game Mode"
             );
-            self.compositor = Some(crate::vdisplay::Compositor::Gamescope);
+            let game_mode = |c: &crate::vdisplay::Compositor| c.session().is_game_mode();
+            self.compositor = crate::vdisplay::Compositor::all()
+                .into_iter()
+                .find(game_mode);
         }
         self
     }
