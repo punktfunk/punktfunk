@@ -635,11 +635,11 @@ impl Invites {
             .collect()
     }
 
-    /// Whether the pairing record of a device this host let in still authorizes it.
+    /// Whether the pairing record of a device this host let in still opens a session for it.
     fn in_force(&self, fp_hex: &str) -> bool {
         let unix = crate::clock::unix_secs();
         let record = self.np.paired_as(fp_hex);
-        record.is_some_and(|name| self.np.effective(&name, unix).is_some())
+        record.is_some_and(|name| self.np.admits(&name, unix).is_some())
     }
 
     /// Whether a device that came through the invite `id` is in a session, or left one less

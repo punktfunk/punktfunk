@@ -112,7 +112,7 @@ pub(crate) fn let_in(invites: &Invites, invite: &Invite, fingerprint: [u8; 32]) 
     go(ask(invites, invite, fingerprint))
 }
 
-/// Moves the end of `invite` into the past, and of the access that lasts as long.
+/// Moves the end of `invite` to now, and of the access that lasts as long.
 pub(crate) fn end(invites: &Invites, np: &NativePairing, invite: &Invite) {
     let now = crate::clock::unix_secs();
     invites.state().invites.iter_mut().for_each(|i| {
@@ -120,7 +120,7 @@ pub(crate) fn end(invites: &Invites, np: &NativePairing, invite: &Invite) {
             i.expires_unix = now;
         }
     });
-    np.end_invite_access(&invite.id);
+    np.move_invite_end(&invite.id, now);
 }
 
 #[test]
@@ -549,9 +549,24 @@ async fn closing_an_invite_keeps_a_session_and_refuses_its_return() {
     assert!(np.effective(&fp, now).is_some());
     let back = ask_at(&invites, &next, (FRIEND, 2), Some(token), Instant::now());
     assert_eq!(back, Answer::Waiting);
+    assert!(np.admits(&fp, now).is_none(), "no second session beside it");
     drop(session);
-    tokio::time::sleep(RECONNECT_GRACE * 2).await;
-    assert!(np.effective(&fp, now).is_none());
+    assert!(np.effective(&fp, now).is_none(), "no way back once it left");
+}
+
+/// The operator lets a friend in again through another invite, while the friend plays on the
+/// access of one that is closed.
+#[tokio::test]
+async fn a_new_approval_opens_what_a_closed_invite_shut() {
+    let (invites, np, invite) = host(Grant::DEFAULT);
+    let_in(&invites, &invite, FRIEND);
+    let (fp, now) = (hex::encode(FRIEND), crate::clock::unix_secs());
+    let next = invites.create(in_an_hour(), Grant::DEFAULT).unwrap();
+    let _session = np.session_started(&fp);
+    assert!(invites.close(&invite.id).unwrap());
+    assert!(np.admits(&fp, now).is_none());
+    let_in(&invites, &next, FRIEND);
+    assert!(np.admits(&fp, now).is_some());
 }
 
 /// An edit of the grants keeps the access tied to the invite, an edit of its end cuts the tie.
