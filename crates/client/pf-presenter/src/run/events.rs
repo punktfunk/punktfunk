@@ -527,6 +527,8 @@ impl Shell {
         }
     }
 
+    /// The mouse over the stream window: a place in the picture, or deltas. The motion of our
+    /// own warp in the desktop model goes nowhere: the host's pointer is there already.
     fn on_mouse_motion(
         &mut self,
         side: &mut Side,
@@ -541,11 +543,14 @@ impl Shell {
             return;
         };
         let (video, fit) = (st.last_video, st.fit());
-        st.cursor.user_moved(Instant::now());
         let Some(cap) = st.capture.as_mut() else {
             return;
         };
         let deltas = st.cursor.takes_deltas(cap.desktop(), cap.buttons_held());
+        if cap.desktop() && !deltas && st.cursor.is_warp_echo((x, y)) {
+            return;
+        }
+        st.cursor.user_moved(Instant::now());
         let warped = !cap.desktop() && !cap.pinned() && warps_pointer(which);
         if (cap.desktop() && !deltas) || warped {
             // Window position through the placement. Relative mode freezes SDL's own
@@ -747,24 +752,25 @@ impl Shell {
             return;
         };
         let fit = st.fit();
+        let mut reappears = false;
         if let (Some(desktop), Some(cap)) = (a.want_desktop, st.capture.as_mut()) {
             if cap.set_desktop(desktop) {
                 self.capture_on(cap);
                 // Reappear where the host last had the pointer so the hand-back is seamless.
-                if let (true, Some(video)) = (cap.desktop(), st.last_video) {
-                    self.warp_to_host(fit, part, video, (hs.x, hs.y));
-                }
+                reappears = cap.desktop();
                 tracing::info!(
                     desktop = cap.desktop(),
                     "host cursor hint: mouse model flipped"
                 );
             }
         }
-        // Gathered again: the flip and its warp above change what the follow reads.
+        // Gathered again: the flip above changes what the follow reads.
         let inputs = self.cursor_inputs(st, hint_state, ring_open);
-        if st.cursor.follow(&inputs, Instant::now()) {
+        let follows = st.cursor.follow(&inputs, Instant::now());
+        if follows || reappears {
             if let (Some(cap), Some(video)) = (st.capture.as_mut(), st.last_video) {
-                self.warp_to_host(fit, part, video, (hs.x, hs.y));
+                let at = self.warp_to_host(fit, part, video, (hs.x, hs.y));
+                st.cursor.warped(at);
                 cap.followed_host((hs.x, hs.y));
             }
         }
@@ -798,12 +804,19 @@ impl Shell {
             over_us: self.mouse.focused_window_id() == Some(self.window.id()),
             ring_open,
             video: st.last_video.is_some(),
+            rtt: Duration::from_micros(st.connector.as_ref().map_or(0, |c| c.rtt_us().into())),
         }
     }
 
     /// Put the local cursor on the host's pointer at frame pixel `pos` of the picture placed by
-    /// `fit` in `part` of the window.
-    fn warp_to_host(&self, fit: VideoFit, part: Rect, video: (u32, u32), pos: (i32, i32)) {
+    /// `fit` in `part` of the window. Returns where that is, in window coordinates.
+    fn warp_to_host(
+        &self,
+        fit: VideoFit,
+        part: Rect,
+        video: (u32, u32),
+        pos: (i32, i32),
+    ) -> (f32, f32) {
         let (lw, lh) = self.window.size();
         let (pw, ph) = self.window.size_in_pixels();
         // The part in window coordinates: its size, and where it starts.
@@ -812,8 +825,9 @@ impl Shell {
         let oy = (part.y * lh / ph.max(1)) as f32;
         let surface = (part.w, part.h);
         let (wx, wy) = content_to_window(fit, logical, surface, video, pos.0, pos.1);
-        self.mouse
-            .warp_mouse_in_window(&self.window, wx + ox, wy + oy);
+        let at = (wx + ox, wy + oy);
+        self.mouse.warp_mouse_in_window(&self.window, at.0, at.1);
+        at
     }
 
     /// SDL text input tracks the editing of `side`'s console, the ring's Keyboard slot (IME /

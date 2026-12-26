@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 /// Outlasts the pointer hide Windows does for a click, short against a game's grab.
 pub(crate) const HINT_SETTLE: Duration = Duration::from_millis(250);
 
-/// Past a round trip: the host's echo of the user's own motion is never someone else's.
+/// How long past a round trip the user's mouse is still before the host's pointer counts as
+/// moved by someone else: the host's report of the user's own motion is in by then.
 pub(crate) const FOLLOW_HOST_AFTER: Duration = Duration::from_millis(250);
 
-/// How long motion events after a follow-warp are its echo, not the user.
-pub(crate) const WARP_ECHO: Duration = Duration::from_millis(50);
+/// A backend warps to a whole window coordinate, so its motion event is less than this off.
+const WARP_ROUNDING: f32 = 1.0;
 
 /// Rounding between window and frame pixels; a smaller difference is the same spot.
 pub(crate) const FOLLOW_SLACK_PX: i32 = 2;
@@ -54,6 +55,8 @@ pub(crate) struct Inputs {
     pub(crate) ring_open: bool,
     /// A frame is shown, so a host position maps onto the window.
     pub(crate) video: bool,
+    /// The link's smoothed round trip: how old the host's report of our motion is.
+    pub(crate) rtt: Duration,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,8 +78,8 @@ pub(crate) struct CursorModel {
     hint_override: bool,
     /// When the user last moved the mouse.
     last_user_motion: Instant,
-    /// Motion events before this are the echo of a follow-warp.
-    warp_echo_until: Instant,
+    /// Where our last warp put the local cursor, in window coordinates, until the user moves.
+    warped_to: Option<(f32, f32)>,
     /// Last `client_draws` told to the host; `None` = nothing sent yet. Edge-detected so
     /// chord, auto-flip, and engage/release share one path.
     sent_client_draws: Option<bool>,
@@ -95,7 +98,7 @@ impl CursorModel {
             hint_since: now,
             hint_override: false,
             last_user_motion: now,
-            warp_echo_until: now,
+            warped_to: None,
             sent_client_draws: None,
             press_grab: false,
             rejoin: false,
@@ -131,11 +134,24 @@ impl CursorModel {
         deltas
     }
 
-    /// The mouse moved. The echo of our own follow-warp is not the user moving.
+    /// The user moved the mouse.
     pub(crate) fn user_moved(&mut self, now: Instant) {
-        if now >= self.warp_echo_until {
-            self.last_user_motion = now;
-        }
+        self.warped_to = None;
+        self.last_user_motion = now;
+    }
+
+    /// The local cursor was warped to `at`, in window coordinates.
+    pub(crate) fn warped(&mut self, at: (f32, f32)) {
+        self.warped_to = Some(at);
+    }
+
+    /// Whether motion to `at` is the event SDL posts for our own warp. It must not reach the
+    /// host: the host reports it back a round trip later, the local cursor follows that, and
+    /// the positions on the link go round for good.
+    pub(crate) fn is_warp_echo(&self, at: (f32, f32)) -> bool {
+        self.warped_to.is_some_and(|(x, y)| {
+            (x - at.0).abs() < WARP_ROUNDING && (y - at.1).abs() < WARP_ROUNDING
+        })
     }
 
     /// A manual flip outranks the standing hint until the host's intent next changes.
@@ -198,22 +214,19 @@ impl CursorModel {
             return false;
         };
         let rejoin = !h.relative_hint && std::mem::take(&mut self.rejoin);
-        let still = now.saturating_duration_since(self.last_user_motion) >= FOLLOW_HOST_AFTER;
+        let still =
+            now.saturating_duration_since(self.last_user_motion) >= FOLLOW_HOST_AFTER + i.rtt;
         let drifted = c.last_abs.is_some_and(|(x, y)| {
             (x - h.pos.0).abs() > FOLLOW_SLACK_PX || (y - h.pos.1).abs() > FOLLOW_SLACK_PX
         });
-        let follow =
-            c.captured && c.desktop && h.visible && i.over_us && (rejoin || still && drifted);
-        if follow {
-            self.warp_echo_until = now + WARP_ECHO;
-        }
-        follow
+        c.captured && c.desktop && h.visible && i.over_us && (rejoin || still && drifted)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
 
     const HOST_AT: (i32, i32) = (100, 100);
 
@@ -240,6 +253,7 @@ mod tests {
             over_us: true,
             ring_open: false,
             video: true,
+            rtt: Duration::ZERO,
         }
     }
 
@@ -461,11 +475,12 @@ mod tests {
                     Op::Moved(100),
                     tick(349, inputs(drifted, false), act(None, None), false),
                     tick(350, inputs(drifted, false), act(None, None), true),
-                    // Motion inside the warp's echo is not the user: still still.
+                    // The user takes the pointer back at once.
                     Op::Moved(380),
-                    tick(380, inputs(drifted, false), act(None, None), true),
+                    tick(380, inputs(drifted, false), act(None, None), false),
+                    tick(630, inputs(drifted, false), act(None, None), true),
                     // Within the slack it is the same spot.
-                    tick(400, inputs(captured(true), false), act(None, None), false),
+                    tick(640, inputs(captured(true), false), act(None, None), false),
                 ],
             ),
             (
@@ -564,5 +579,77 @@ mod tests {
             m.decide(&relative, at(1300));
             assert_eq!(m.decide(&relative, at(1600)).want_desktop, Some(true));
         }
+    }
+
+    /// The host's pointer moves over several frames, so several positions are on the link at
+    /// once. The local cursor lands on the last one and nothing moves after that.
+    #[test]
+    fn following_the_host_settles_on_a_long_link() {
+        const HALF_RTT: u64 = 48;
+        const TICK: u64 = 11;
+        let t0 = Instant::now();
+        let mut m = CursorModel::new(t0);
+        let (mut host, mut last_abs) = (HOST_AT, HOST_AT);
+        let (mut up, mut down) = (VecDeque::new(), VecDeque::from([(0, HOST_AT)]));
+        let (mut events, mut last_warp) = (Vec::new(), 0);
+        for ms in (0..5_000).step_by(TICK as usize) {
+            while up.front().is_some_and(|&(due, _)| due <= ms) {
+                host = up.pop_front().unwrap().1;
+            }
+            if (1_000..1_060).contains(&ms) {
+                host.0 += 10;
+            }
+            down.push_back((ms + HALF_RTT, host));
+            for (x, y) in events.drain(..) {
+                if !m.is_warp_echo((x, y)) {
+                    m.user_moved(t0 + Duration::from_millis(ms));
+                    last_abs = (x as i32, y as i32);
+                    up.push_back((ms + HALF_RTT, last_abs));
+                }
+            }
+            while down.len() > 1 && down[1].0 <= ms {
+                down.pop_front();
+            }
+            let mut i = inputs(captured(true), false);
+            i.rtt = Duration::from_millis(2 * HALF_RTT);
+            i.host.as_mut().unwrap().pos = down[0].1;
+            i.capture.as_mut().unwrap().last_abs = Some(last_abs);
+            if m.follow(&i, t0 + Duration::from_millis(ms)) {
+                last_abs = down[0].1;
+                let at = (last_abs.0 as f32, last_abs.1 as f32);
+                m.warped(at);
+                events.push(at);
+                last_warp = ms;
+            }
+        }
+        assert_eq!((last_abs, host), ((160, 100), (160, 100)));
+        assert!(last_warp < 1_200, "still warping at {last_warp} ms");
+    }
+
+    #[test]
+    fn a_warp_echo_is_known_by_its_place() {
+        let t0 = Instant::now();
+        let mut m = CursorModel::new(t0);
+        assert!(!m.is_warp_echo((66.7, 40.0)), "no warp yet");
+        m.warped((66.7, 40.0));
+        // SDL posts the exact target, then the window system the rounded one.
+        assert!(m.is_warp_echo((66.7, 40.0)) && m.is_warp_echo((67.0, 40.0)));
+        assert!(!m.is_warp_echo((68.0, 40.0)));
+        m.user_moved(t0);
+        assert!(
+            !m.is_warp_echo((67.0, 40.0)),
+            "the user came back to the spot"
+        );
+    }
+
+    #[test]
+    fn a_longer_round_trip_is_a_longer_wait() {
+        let t0 = Instant::now();
+        let mut m = CursorModel::new(t0);
+        let mut i = inputs(captured(true), false);
+        i.capture.as_mut().unwrap().last_abs = Some((HOST_AT.0 + 50, HOST_AT.1));
+        i.rtt = Duration::from_millis(300);
+        assert!(!m.follow(&i, t0 + Duration::from_millis(549)));
+        assert!(m.follow(&i, t0 + Duration::from_millis(550)));
     }
 }
