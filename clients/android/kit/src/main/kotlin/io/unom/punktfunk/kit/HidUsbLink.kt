@@ -307,7 +307,7 @@ class HidUsbLink(
                     o.clientData = c
                     c.outReq = o
                 } else {
-                    Log.w(config.tag, "UsbRequest.initialize(OUT, iface ${c.iface.id}) failed — output reports via EP0")
+                    Log.w(config.tag, "UsbRequest.initialize(OUT, iface ${c.iface.id}) failed — output reports block their caller")
                 }
             }
             c.inBuf.clear()
@@ -431,7 +431,8 @@ class HidUsbLink(
                     // Interrupt-OUT: queued, and sent at once unless a transfer is in flight.
                     target.outQueue.offer(data, coalesce).also { target.submitOut() }
                 } else {
-                    setReport(REPORT_TYPE_OUTPUT, data, iface)
+                    // The reader has not set the request up yet, or could not.
+                    writeBlocking(target, data)
                 }
             }
             1 -> setReport(REPORT_TYPE_FEATURE, data, iface)
@@ -455,13 +456,25 @@ class HidUsbLink(
     }
 
     /**
-     * Write one output report EP0-direct (`SET_REPORT(Output)`), bypassing the interrupt-OUT
-     * queue — for a teardown write that must land while the reader thread is stopping and the
-     * queue would never drain (e.g. a rumble stop before the interfaces release). Safe from any
-     * thread: EP0 control transfers are independent of the reader's `requestWait`.
+     * Write one output report and return once the device has taken it, bypassing the pending-OUT
+     * queue: for a write that must land before the link stops, when the queue no longer drains
+     * (a rumble stop before the interfaces release). Safe from any thread: a synchronous
+     * transfer never passes through the reader's `requestWait`.
      */
-    fun writeControl(data: ByteArray, iface: Int = ANY_IFACE): Boolean =
-        data.isNotEmpty() && setReport(REPORT_TYPE_OUTPUT, data, iface)
+    fun writeBlocking(data: ByteArray, iface: Int = ANY_IFACE): Boolean {
+        if (data.isEmpty()) return false
+        return writeBlocking(claimFor(iface) ?: return false, data)
+    }
+
+    /**
+     * The interrupt-OUT endpoint when the interface has one, else `SET_REPORT(Output)` on EP0.
+     * A DualSense refuses an output report on EP0.
+     */
+    private fun writeBlocking(claim: Claim, data: ByteArray): Boolean {
+        val conn = connection ?: return false
+        val ep = claim.epOut ?: return sendReport(conn, claim.iface.id, REPORT_TYPE_OUTPUT, data)
+        return runCatching { conn.bulkTransfer(ep, data, data.size, WRITE_TIMEOUT_MS) }.getOrDefault(-1) >= 0
+    }
 
     private fun sendKeepAlive(conn: UsbDeviceConnection, ifaceId: Int) {
         for (f in config.keepAliveFeatures) sendReport(conn, ifaceId, REPORT_TYPE_FEATURE, f)

@@ -115,10 +115,9 @@ Each session gets its own display at the client's resolution and refresh rate �
 14. Virtual displays are 8-bit. A real monitor in HDR mode streams HDR where the compositor
     reports the output's colour.
 15. Keyboard, mouse, stylus and touch are posted as system events. A stylus arrives as a
-    drawing tablet. macOS has no touch screens, so touch works as with Sidecar: a tap clicks,
-    a pan scrolls, a long press right-clicks, two fingers zoom and rotate. Games that read
-    input through Apple's GameController don't see posted events: see
-    [Input](/docs/input) for the virtual mouse and keyboard.
+    drawing tablet. A tap clicks, a pan scrolls, a long press right-clicks, two fingers zoom
+    and rotate. Games that read input through Apple's GameController don't see posted events:
+    see [Input](/docs/input) for the virtual mouse and keyboard.
 16. macOS asks for screen recording, system audio and keyboard-and-mouse control; the app's
     setup window walks through them. See [macOS host](/docs/macos-host).
 17. While macOS hands out the pointer's image. Otherwise the pointer is drawn into the video.
@@ -317,7 +316,7 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
 | Client | Gamepads | Rumble | Gyro · touchpad · triggers | Pen | Touch modes | Mouse modes |
 |---|---|---|---|---|---|---|
 | Linux · Windows desktop | ✅ ¹ | ✅ | ✅ ² | ❌ ³ | ⚠️ ⁴ | ⚠️ ⁵ |
-| macOS | ✅ ¹ | ✅ | ✅ ² | ❌ | ❌ | ⚠️ ⁵ |
+| macOS | ✅ ¹ | ✅ | ✅ ² | ❌ | ⚠️ ¹⁶ | ⚠️ ⁵ |
 | iPhone · iPad | ✅ ¹ | ✅ | ✅ ² | ✅ ⁶ | ✅ | ⚠️ ⁷ |
 | Apple TV | ✅ ¹ | ✅ | ✅ ² | ❌ | ❌ | ⚠️ ⁸ |
 | Android · Android TV | ✅ ¹ | ⚠️ ⁹ | ⚠️ ¹⁰ | ✅ ¹¹ | ✅ ¹² | ✅ |
@@ -355,6 +354,8 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
 14. The host takes Moonlight's pen and touch extensions; whether your Moonlight app sends them is
     up to it.
 15. Pressure and contact area are dropped.
+16. Touch passthrough only, on a Mac with a touchscreen or an iPad connected through Sidecar. See
+    [Touch modes](/docs/input#touch-modes).
 
 Keyboard chords are in [Shortcuts and quick actions](/docs/shortcuts).
 
