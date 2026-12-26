@@ -1562,7 +1562,9 @@ pub(super) fn close_window(
     snap.preset = st.preset.clone();
     snap.on_glass = presenter.present_timing_active();
     let prev = std::mem::replace(&mut st.health_seen, st.facts.health);
-    snap.extras = desktop_extras(present, st.facts.health, prev, session::codec_fallbacks());
+    // Core's own come first: the link line, and the warning at the quality floor.
+    let own = desktop_extras(present, st.facts.health, prev, session::codec_fallbacks());
+    snap.extras.extend(own);
     // The field bundle's per-second record, whatever the HUD tier: a report with no
     // stats line cannot say where its frames went.
     let text = hud::join(&hud::format(&snap, StatsVerbosity::Detailed, true), " | ");
