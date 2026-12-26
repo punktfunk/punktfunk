@@ -11,6 +11,7 @@
 //! `pf-encode`; dmabuf negotiation lives in `pf-capture`. Isolation:
 //! `design/zerocopy-worker-isolation.md`.
 
+mod ahead;
 pub mod client;
 pub mod cuda;
 pub mod direct;
@@ -30,6 +31,7 @@ pub mod vkslot;
 pub mod vulkan;
 pub mod worker;
 
+pub use ahead::start_ahead;
 pub use cuda::DeviceBuffer;
 pub use direct::{DirectImporter, Mapping, Span};
 pub use egl::{DmabufPlane, EglImporter};
@@ -230,7 +232,8 @@ pub fn imports_in_process() -> bool {
 
 impl Importer {
     /// An importer whose every YUV convert (NV12, YUV444, the fused pass) writes the session's
-    /// `full_range`, or studio. `Err` means no GPU import — callers fall back to CPU.
+    /// `full_range`, or studio: the worker [`start_ahead`] started when one matches, else a new
+    /// one. `Err` means no GPU import — callers fall back to CPU.
     pub fn new_for_capture(full_range: bool) -> anyhow::Result<Importer> {
         if imports_in_process() {
             tracing::warn!(
@@ -239,7 +242,13 @@ impl Importer {
             );
             return Ok(Importer::InProc(Box::new(EglImporter::new(full_range)?)));
         }
-        Ok(Importer::Remote(client::RemoteImporter::spawn(full_range)?))
+        ahead::take((full_range, false))
+    }
+
+    /// [`Self::new_for_capture`] for the encoder's convert pass: a worker process with its convert
+    /// pipeline built.
+    pub fn new_for_convert(full_range: bool) -> anyhow::Result<Importer> {
+        ahead::take((full_range, true))
     }
 
     /// In-process: its GL context is current only on the thread that built it, so every
