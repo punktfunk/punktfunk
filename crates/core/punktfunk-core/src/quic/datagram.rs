@@ -357,6 +357,16 @@ pub struct PadStatus {
     pub flags: u8,
 }
 
+/// A pad whose client sends no status: full, on a cable, nothing in the jack.
+impl Default for PadStatus {
+    fn default() -> PadStatus {
+        PadStatus {
+            battery: 100,
+            flags: PadStatus::WIRED,
+        }
+    }
+}
+
 /// cbindgen:ignore
 impl PadStatus {
     /// Headphones sit in the pad's jack. This flag and the next two have the bit positions of a
@@ -426,7 +436,7 @@ pub enum RichInput {
     },
     /// The physical pad's battery and plugs, for the virtual pad to report as its own. The client
     /// sends it when it changes and again every 15 s, because a datagram can be lost. A pad whose
-    /// client sends none reports a full battery and an empty jack.
+    /// client sends none reports [`PadStatus::default`].
     PadStatus { pad: u8, status: PadStatus },
 }
 

@@ -11,7 +11,7 @@
 
 use crate::sensor_clock::SensorClock;
 use punktfunk_core::input::{gamepad as gs, GamepadFrame};
-use punktfunk_core::quic::{HidOutput, RichInput};
+use punktfunk_core::quic::{HidOutput, PadStatus, RichInput};
 use std::time::Instant;
 
 // GET_REPORT during init (`0x05` calibration, `0x09` pairing, `0x20` firmware). Without these
@@ -120,6 +120,8 @@ pub struct DsState {
     /// one DualSense click bit. Lives outside `buttons`: `from_gamepad` rebuilds those every
     /// frame, so managers must persist this with `touch`/`gyro`/`accel`.
     pub touch_click: [bool; 2],
+    /// Battery and plugs of the physical pad, from the rich plane.
+    pub status: PadStatus,
 }
 
 impl DsState {
@@ -145,14 +147,16 @@ impl DsState {
         changed
     }
 
-    /// Reset touch, pad-click, and motion; leave buttons/sticks/triggers. `PadState::clear_rich`:
-    /// a pad that takes this slot during replug grace must not inherit the last one's contacts.
+    /// Reset touch, pad-click, motion and status; leave buttons/sticks/triggers.
+    /// `PadState::clear_rich`: a pad that takes this slot during replug grace must not inherit
+    /// the last one's contacts or its battery.
     pub fn clear_rich(&mut self) {
         let fresh = DsState::neutral();
         self.touch = fresh.touch;
         self.touch_click = fresh.touch_click;
         self.gyro = fresh.gyro;
         self.accel = fresh.accel;
+        self.status = fresh.status;
     }
 
     /// GameStream/XInput frame → DualSense fields. Invert Y in i16 (XInput `+y` is up, DualSense
@@ -236,14 +240,15 @@ impl DsState {
         s
     }
 
-    /// Fold a button/stick frame over `prev`. Touch, motion and pad clicks arrive on the rich
-    /// plane and survive it. `buttons` is the frame's, after any paddle fold.
+    /// Fold a button/stick frame over `prev`. Touch, motion, pad clicks and status arrive on the
+    /// rich plane and survive it. `buttons` is the frame's, after any paddle fold.
     pub fn merge_frame(prev: &DsState, f: &GamepadFrame, buttons: u32) -> DsState {
         DsState {
             touch: prev.touch,
             gyro: prev.gyro,
             accel: prev.accel,
             touch_click: prev.touch_click,
+            status: prev.status,
             ..DsState::from_gamepad(
                 buttons,
                 f.ls_x,
@@ -315,7 +320,8 @@ impl DsState {
                 self.touch_click[slot] = click;
             }
             // Raw as-is passthrough reports belong to the Triton backend, never a DS state.
-            RichInput::HidReport { .. } | RichInput::PadStatus { .. } => {}
+            RichInput::HidReport { .. } => {}
+            RichInput::PadStatus { status, .. } => self.status = status,
         }
     }
 
@@ -327,6 +333,21 @@ impl DsState {
         }
         b
     }
+}
+
+/// Report bytes 53 and 54. 53: low nibble the charge in tenths, high nibble 0 discharging,
+/// 1 charging, 2 full. 54: USB data + power (`0x18`), which this virtual pad always has, over
+/// the jack and the microphone mute.
+fn status_bytes(s: PadStatus) -> [u8; 2] {
+    const PLUGS: u8 = PadStatus::HEADPHONES | PadStatus::HEADSET_MIC | PadStatus::MIC_MUTED;
+    let state = if s.has(PadStatus::CHARGING) {
+        1
+    } else if s.has(PadStatus::WIRED) && s.battery >= 100 {
+        2
+    } else {
+        0
+    };
+    [(state << 4) | (s.battery / 10), 0x18 | (s.flags & PLUGS)]
 }
 
 /// Report `0x01`. Offsets match kernel `struct dualsense_input_report` (id at `r[0]`, so
@@ -358,10 +379,7 @@ pub fn serialize_state(r: &mut [u8; DS_INPUT_REPORT_LEN], st: &DsState, seq: u8,
 
     // IMU temperature: a real pad reads 0x0b–0x14 indoors.
     r[32] = 0x14;
-    // A USB pad runs on cable power: charge complete (a zero battery reads ~5 % and SteamOS
-    // warns), and the plug byte says USB data + power with no headset in the jack.
-    r[53] = 0x2A;
-    r[54] = 0x18;
+    r[53..55].copy_from_slice(&status_bytes(st.status));
 }
 
 /// Report-`0x01` encoder a DualSense keeps across writes: its sequence byte, sensor clock and
@@ -1094,6 +1112,35 @@ mod tests {
             (0x2A, 0x18),
             "charge complete, USB data + power"
         );
+    }
+
+    /// Bytes 53 and 54 follow the physical pad's status through a button frame, and read full
+    /// with an empty jack again for the next pad on the slot.
+    #[test]
+    fn the_status_bytes_follow_the_physical_pad() {
+        use PadStatus as P;
+        let mut st = DsState::neutral();
+        let mut r = [0u8; DS_INPUT_REPORT_LEN];
+        // (battery, flags, byte 53, byte 54)
+        for (battery, flags, power, plugs) in [
+            (65, P::WIRED | P::CHARGING, 0x16, 0x18),
+            (100, P::WIRED | P::CHARGING, 0x1A, 0x18),
+            (100, P::WIRED, 0x2A, 0x18),
+            (80, P::WIRED, 0x08, 0x18),
+            (100, 0, 0x0A, 0x18),
+            (0, P::MIC_MUTED | 0xE0, 0x00, 0x1C),
+            (9, P::HEADPHONES | P::HEADSET_MIC, 0x00, 0x1B),
+        ] {
+            let status = PadStatus { battery, flags };
+            let rich = RichInput::PadStatus { pad: 0, status };
+            st.apply_rich(rich, DS_TOUCH_W, DS_TOUCH_H);
+            st = DsState::merge_frame(&st, &GamepadFrame::default(), 0);
+            serialize_state(&mut r, &st, 0, 0);
+            assert_eq!((r[53], r[54]), (power, plugs), "{status:?}");
+        }
+        st.clear_rich();
+        serialize_state(&mut r, &st, 0, 0);
+        assert_eq!((r[53], r[54]), (0x2A, 0x18), "the next pad's");
     }
 
     /// Centre encodes as `DsState::neutral` on both axes. `255 - v` after quantise puts Y at
