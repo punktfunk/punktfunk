@@ -2181,13 +2181,18 @@ impl Pump {
         let decoded = self
             .picture
             .map_or(m, |(width, height)| Mode { width, height, ..m });
+        let scan_stalled = c.wifi_scan_stalled();
+        #[cfg(target_os = "linux")]
+        if scan_stalled != self.notices.scan_told {
+            crate::wifi_lock::note_stall();
+        }
         for notice in self.notices.tick(
             c.frames_behind(),
             self.total_frames,
             c.unsustainable_pin_kbps(),
             decoded,
             c.launch_outcome(),
-            c.wifi_scan_stalled(),
+            scan_stalled,
         ) {
             let _ = self.ev_tx.try_send(SessionEvent::Notice(notice));
         }

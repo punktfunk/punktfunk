@@ -3670,3 +3670,16 @@ fn a_stalled_stream_asks_about_the_wifi_lock_once() {
     shell.settings.wifi_lock = false;
     assert!(!over(&mut shell), "asked before");
 }
+
+/// A stream that Steam started has no console to ask in, so the next one asks as it opens,
+/// from the session's note in the settings. A console that opens on a stream doesn't.
+#[test]
+fn a_console_asks_about_an_earlier_stalled_stream_as_it_opens() {
+    let (mut shell, _shared, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    shell.device.wifi_lock = true;
+    shell.offer_wifi_lock();
+    assert!(matches!(shell.stack.last(), Some(Screen::Home(_))));
+    shell.settings.note_wifi_scan_stall();
+    shell.offer_wifi_lock();
+    assert!(matches!(shell.stack.last(), Some(Screen::Prompt(_))));
+}
