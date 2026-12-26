@@ -530,15 +530,17 @@ fn ensure_role(
     // runs on every exit from here.
     let endpoints = (|| -> Result<(String, Option<String>)> {
         da::bind_driver(&hwid, &inf)?;
-        let render = pe::wait_for_endpoint(&devnode, wasapi::Direction::Render, ENDPOINT_WAIT)?;
-        let capture = match role {
-            Role::Mic => Some(
-                pe::wait_for_endpoint(&devnode, wasapi::Direction::Capture, ENDPOINT_WAIT)
-                    .with_context(|| {
-                        format!("the minted mic devnode {devnode} produced no capture endpoint")
-                    })?,
-            ),
-            Role::Speakers => None,
+        let [out, cap] = dirs;
+        let (render, capture) = match role {
+            Role::Mic => {
+                let [render, capture] =
+                    pe::wait_for_endpoints(&devnode, [out, cap], ENDPOINT_WAIT)?;
+                (render, Some(capture))
+            }
+            Role::Speakers => {
+                let [render] = pe::wait_for_endpoints(&devnode, [out], ENDPOINT_WAIT)?;
+                (render, None)
+            }
         };
         // After the bind: the INF install writes the driver's DeviceDesc.
         da::name_devnode(&devnode, DEVICE_NAME);
@@ -970,5 +972,25 @@ mod format_tests {
         let mut avg = WFX_PCM16_2CH_48K;
         avg[8] ^= 1;
         assert!(same_pcm_shape(&avg, &WFX_PCM16_2CH_48K));
+    }
+
+    /// The first mint on a box plans with its own endpoints, under ids that last.
+    #[test]
+    #[ignore = "live: mints this box's audio devnodes anew; elevated, with Steam's drivers and a stopped host service"]
+    fn live_a_fresh_mint_reports_ids_that_last() {
+        super::super::devnode_cleanup::purge().unwrap();
+        ensure_blocking();
+        let m = minted_ids();
+        thread::sleep(Duration::from_secs(2));
+        let renders = audio_control::list_endpoints(wasapi::Direction::Render);
+        let captures = audio_control::list_endpoints(wasapi::Direction::Capture);
+        for (id, listed) in [
+            (m.speakers_render, &renders),
+            (m.mic_render, &renders),
+            (m.mic_capture, &captures),
+        ] {
+            let id = id.expect("a minted endpoint");
+            assert!(listed.iter().any(|(_, have)| *have == id), "{id} is gone");
+        }
     }
 }

@@ -34,7 +34,7 @@ use windows::core::{Owned, GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{SPDRP_HARDWAREID, SP_DEVINFO_DATA};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
-    IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_NOTPRESENT,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STGM_READ, STGM_READWRITE};
 use windows::Win32::System::Registry::{KEY_QUERY_VALUE, KEY_SET_VALUE};
@@ -361,26 +361,29 @@ fn install_sss_driver() -> Result<()> {
 
 /// Render endpoint owned by `instance_id`, via the store's `"{1}.<instance id>"` link.
 pub fn find_endpoint_for_devnode(instance_id: &str) -> Result<Option<String>> {
-    endpoint_for_devnode_in(MMDEV_RENDER_PATH, ENDPOINT_ID_PREFIX, instance_id)
+    Ok(endpoint_of(instance_id, wasapi::Direction::Render)?.map(|(id, _)| id))
 }
 
 /// Capture endpoint owned by `instance_id`. Pad devices are render-only; the
 /// minted-audio provider and the `audio-probe` devtest need this direction.
 pub fn find_capture_endpoint_for_devnode(instance_id: &str) -> Result<Option<String>> {
-    endpoint_for_devnode_in(MMDEV_CAPTURE_PATH, CAPTURE_ENDPOINT_ID_PREFIX, instance_id)
+    Ok(endpoint_of(instance_id, wasapi::Direction::Capture)?.map(|(id, _)| id))
 }
 
-fn endpoint_for_devnode_in(
-    reg_path: &str,
-    id_prefix: &str,
-    instance_id: &str,
-) -> Result<Option<String>> {
+/// `instance_id`'s endpoint in `dir`, and whether it is present. A device whose endpoint
+/// Windows is replacing has two records for a moment, and the present one wins.
+fn endpoint_of(instance_id: &str, dir: wasapi::Direction) -> Result<Option<(String, bool)>> {
     use winreg::enums::HKEY_LOCAL_MACHINE;
     use winreg::RegKey;
+    let (reg_path, id_prefix) = match dir {
+        wasapi::Direction::Render => (MMDEV_RENDER_PATH, ENDPOINT_ID_PREFIX),
+        wasapi::Direction::Capture => (MMDEV_CAPTURE_PATH, CAPTURE_ENDPOINT_ID_PREFIX),
+    };
     let want = format!("{{1}}.{instance_id}");
     let root = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(reg_path)
         .with_context(|| format!(r"open HKLM\{reg_path}"))?;
+    let mut absent = None;
     for key in root.enum_keys().flatten() {
         let Ok(props) = root.open_subkey(format!(r"{key}\Properties")) else {
             continue;
@@ -389,40 +392,61 @@ fn endpoint_for_devnode_in(
             continue;
         };
         if link.eq_ignore_ascii_case(&want) {
-            return Ok(Some(format!("{id_prefix}{key}")));
+            let state = root
+                .open_subkey(&key)
+                .and_then(|k| k.get_value::<u32, _>("DeviceState"));
+            let present = state.is_ok_and(|s| s & DEVICE_STATE_NOTPRESENT.0 == 0);
+            let found = Some((format!("{id_prefix}{key}"), present));
+            if present {
+                return Ok(found);
+            }
+            absent = found;
         }
     }
-    Ok(None)
+    Ok(absent)
 }
 
-/// Poll until audiosrv has registered `devnode`'s endpoint in `dir`, which it does
-/// asynchronously after a driver install.
-pub fn wait_for_endpoint(
+/// How long nothing about a new endpoint may change before it counts as settled. Windows can
+/// register a freshly bound device twice: the second set of endpoints, under new ids, starts
+/// within a second and takes up to four. A name or format written before that is lost.
+const ENDPOINT_QUIET: Duration = Duration::from_secs(2);
+
+/// Poll until audiosrv has registered `devnode`'s endpoint in each of `dirs`, which it does
+/// asynchronously after a driver install, and all of them have settled ([`ENDPOINT_QUIET`]).
+/// Endpoints that never settle are returned at the timeout as they are.
+pub fn wait_for_endpoints<const N: usize>(
     devnode: &str,
-    dir: wasapi::Direction,
+    dirs: [wasapi::Direction; N],
     timeout: Duration,
-) -> Result<String> {
+) -> Result<[String; N]> {
     let deadline = Instant::now() + timeout;
+    let mut last = Vec::new();
+    let mut since = Instant::now();
     loop {
-        let found = match dir {
-            wasapi::Direction::Render => find_endpoint_for_devnode(devnode)?,
-            wasapi::Direction::Capture => find_capture_endpoint_for_devnode(devnode)?,
-        };
-        if let Some(ep) = found {
-            return Ok(ep);
+        let found = dirs
+            .iter()
+            .map(|dir| endpoint_of(devnode, *dir))
+            .collect::<Result<Vec<_>>>()?;
+        if found != last {
+            since = Instant::now();
+            last = found;
         }
-        if Instant::now() >= deadline {
-            let which = match dir {
-                wasapi::Direction::Render => "render",
-                wasapi::Direction::Capture => "capture",
-            };
-            bail!(
-                "no {which} endpoint appeared for {devnode} within {}s — is Audiosrv running?",
-                timeout.as_secs()
-            );
+        let present = last.iter().flatten().filter(|(_, present)| *present);
+        if (present.count() == N && since.elapsed() >= ENDPOINT_QUIET) || Instant::now() >= deadline
+        {
+            break;
         }
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(50));
     }
+    if let Some(missing) = last.iter().position(Option::is_none) {
+        bail!(
+            "no {} endpoint appeared for {devnode} within {}s — is Audiosrv running?",
+            dirs[missing],
+            timeout.as_secs()
+        );
+    }
+    let mut ids = last.into_iter().flatten().map(|(id, _)| id);
+    Ok(std::array::from_fn(|_| ids.next().unwrap_or_default()))
 }
 
 fn open_mmdevice(endpoint_id: &str) -> Result<IMMDevice> {
@@ -753,7 +777,9 @@ pub fn ensure(pad_index: u8) -> Result<PadEndpoint> {
         Some(ep) => ep,
         None => {
             install_sss_driver().context("bind the Steam Streaming Speakers driver")?;
-            wait_for_endpoint(&device_instance, wasapi::Direction::Render, ENDPOINT_WAIT)?
+            let [ep] =
+                wait_for_endpoints(&device_instance, [wasapi::Direction::Render], ENDPOINT_WAIT)?;
+            ep
         }
     };
     name_devnode(&device_instance, DEVICE_NAME);

@@ -141,7 +141,7 @@ pub fn probe_capture_rate() -> super::CaptureRate {
 }
 
 /// Active endpoints only (`friendly_name`, `endpoint_id`).
-fn list_endpoints(dir: Direction) -> Vec<Endpoint> {
+pub(super) fn list_endpoints(dir: Direction) -> Vec<Endpoint> {
     let mut out = Vec::new();
     let Ok(en) = wasapi::DeviceEnumerator::new() else {
         return out;
