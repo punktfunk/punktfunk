@@ -157,6 +157,10 @@ pub(crate) enum InviteState {
     Registered,
     /// The invite server does not answer.
     NoAnswer,
+    /// The invite server speaks only a newer protocol than this host.
+    HostOutdated,
+    /// The invite server speaks only an older protocol than this host.
+    ServerOutdated,
 }
 
 /// Where an open invite stands with the invite server.

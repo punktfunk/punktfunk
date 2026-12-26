@@ -241,6 +241,8 @@ pub(crate) struct FakeServer {
     from: Mutex<Vec<SocketAddr>>,
     /// The host the server sees at [`ROUTER`].
     behind: Mutex<Option<SocketAddr>>,
+    /// The only protocol version it speaks, when that is not ours.
+    version: Mutex<Option<u8>>,
     /// Every packet it sent, in order.
     sent: Mutex<Vec<Vec<u8>>>,
 }
@@ -260,6 +262,7 @@ impl FakeServer {
             got: Mutex::default(),
             from: Mutex::default(),
             behind: Mutex::default(),
+            version: Mutex::default(),
             sent: Mutex::default(),
         });
         let this = server.clone();
@@ -285,6 +288,12 @@ impl FakeServer {
         let behind = *self.behind.lock().unwrap();
         let outside = |host: SocketAddr| SocketAddr::new(ROUTER, host.port());
         let seen = behind.filter(|host| *host == from).map_or(from, outside);
+        if let Some(v) = *self.version.lock().unwrap() {
+            let (lowest, highest) = (v, v);
+            let mut answer = Message::Unsupported { lowest, highest }.encode();
+            answer[5] = v;
+            return vec![(from, answer)];
+        }
         let mut out = Vec::new();
         let mut relay = self.relay.lock().unwrap();
         relay.handle(now, seen, datagram, &mut out);
@@ -532,4 +541,24 @@ async fn a_server_that_never_answers_shows_on_the_invite() {
     host.invites.create(in_an_hour(), GRANT).unwrap();
     assert_eq!(host.state(), InviteState::Connecting);
     eventually("no answer", || host.state() == InviteState::NoAnswer).await;
+}
+
+/// Either side may be the older one, from the start or after the other's update. Once both speak
+/// one version, the invite works without a click.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_of_another_version_shows_which_side_to_update() {
+    let server = FakeServer::start(true);
+    let speaks = |version| *server.version.lock().unwrap() = version;
+    speaks(Some(pf_invite::VERSION - 1));
+    let every = Duration::from_millis(50);
+    let host = &FakeHost::start(&server, every);
+    host.invites.create(in_an_hour(), GRANT).unwrap();
+    let becomes = |state| eventually("the state changes", move || host.state() == state);
+    becomes(InviteState::ServerOutdated).await;
+    speaks(None);
+    becomes(InviteState::Registered).await;
+    speaks(Some(pf_invite::VERSION + 1));
+    becomes(InviteState::HostOutdated).await;
+    tokio::time::sleep(every * 20).await;
+    assert_eq!(host.state(), InviteState::HostOutdated, "it answers");
 }

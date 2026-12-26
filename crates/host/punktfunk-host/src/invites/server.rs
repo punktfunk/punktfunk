@@ -13,7 +13,7 @@
 use super::knocks::Knocker;
 use super::{backoff, parse_server, Contact, InviteState, Invites, State};
 use pf_invite::seal::Answer;
-use pf_invite::{Addrs, InviteId, Message};
+use pf_invite::{Addrs, InviteId, Message, Outdated};
 use punktfunk_core::transport::shared::InvitePackets;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::{Arc, PoisonError};
@@ -494,7 +494,20 @@ impl Client {
                 let ids = (invite_id, knock_id);
                 invites.knocked(&mut state, ids, addrs, sealed, Instant::now());
             }
-            _ => {}
+            answer => {
+                let state_of = |outdated| match outdated {
+                    Outdated::Sender => InviteState::HostOutdated,
+                    Outdated::Server => InviteState::ServerOutdated,
+                };
+                // The invites stay due as they are: either side may be updated any time.
+                if let Some(outdated) = Outdated::of(&answer).map(state_of) {
+                    for contact in state.invites.iter_mut().map(|i| &mut i.contact) {
+                        contact.state = outdated;
+                        contact.waiting = false;
+                        contact.misses = 0;
+                    }
+                }
+            }
         }
     }
 
