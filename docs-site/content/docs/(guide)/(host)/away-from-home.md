@@ -79,9 +79,7 @@ On a computer where you can't install the app, use the browser client:
 
 ## The app can't reach the host
 
-The app tells you to check that this device is **not on a VPN or guest Wi-Fi**. That advice is for
-home, where some VPNs hide the host from your device. Away from home, the VPN has to be on. Check
-that:
+Away from home, the VPN has to be on. Check that:
 
 - the VPN is connected on the host computer and on the device
 - the host computer is on and awake, and Punktfunk is running on it

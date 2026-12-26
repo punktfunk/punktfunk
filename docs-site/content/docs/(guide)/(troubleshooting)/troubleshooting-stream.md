@@ -235,8 +235,7 @@ can't reach the host or isn't let in, see [Connecting and pairing](/docs/trouble
 
 The network and the pairing are fine, but the host couldn't create or record a screen for your device.
 
-1. In the web console, open **Diagnostics** → **Troubleshooting**. The message calls this page
-   **Logs**.
+1. In the web console, open **Diagnostics** → **Troubleshooting**.
 2. Choose **Re-run checks** and fix what the health checks name.
 3. In the log on the same page, read the newest warnings and errors from the time you connected.
 4. Go through the entry for your host under [No picture](#no-picture).
