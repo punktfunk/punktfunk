@@ -296,6 +296,7 @@
 	"hostcard_logs_failed": "Couldn't send logs — {reason}",
 	"hostcard_speed_test": "Test network speed…",
 	"controller_connected": "This device is a controller for {host}.",
+	"hostcard_use_as_controller": "Use as controller",
 	"hostcard_action_unavailable": "{action} (unavailable)",
 	"hostcard_action_unavailable_body": "{action} isn't available right now",
 	"hostcard_action_asking": "Sending “{action}” to {host}…",

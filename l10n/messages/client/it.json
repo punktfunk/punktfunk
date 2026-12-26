@@ -284,6 +284,7 @@
 	"hostcard_logs_failed": "Impossibile inviare i log — {reason}",
 	"hostcard_speed_test": "Esegui test di velocità della rete…",
 	"controller_connected": "Questo dispositivo è un controller per {host}.",
+	"hostcard_use_as_controller": "Usa come controller",
 	"hostcard_action_unavailable": "{action} (non disponibile)",
 	"hostcard_action_unavailable_body": "{action} non è disponibile al momento",
 	"hostcard_action_asking": "Invio di “{action}” a {host}…",

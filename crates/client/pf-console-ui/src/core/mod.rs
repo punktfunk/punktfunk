@@ -101,7 +101,7 @@ pub(crate) enum ToastKind {
 }
 
 /// The full-screen card that owns input: the connect's phase, else the wake card, else the
-/// speed test. A woken host goes on to connect.
+/// speed test, else the pad session. A woken host goes on to connect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Takeover {
     Launching,
@@ -112,4 +112,6 @@ pub(crate) enum Takeover {
     Connecting,
     Wake,
     Speed,
+    /// This device is a controller for a host: its pads go there, not to the console.
+    Controller,
 }

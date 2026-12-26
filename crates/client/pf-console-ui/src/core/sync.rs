@@ -13,7 +13,7 @@ use super::timers::{Timer, Timers};
 use crate::library::{LibraryGame, LibraryShared};
 use crate::model::{
     AppUpdate, BtAdapter, ConsoleShared, HiddenAnswer, HideAnswer, HostRow, LicenseSection,
-    PadTestState, PairStatus, ProfilesAnswer, SeatWake, SpeedStatus, WakeStatus,
+    PadSessionStatus, PadTestState, PairStatus, ProfilesAnswer, SeatWake, SpeedStatus, WakeStatus,
 };
 use crate::screens::home::{HOST_GROUPING_KEY, HOST_SORT_KEY};
 use crate::store::{Seen, SettingsStore};
@@ -59,6 +59,8 @@ pub(crate) enum Event {
     Wake(Option<WakeStatus>),
     /// So did the speed test.
     Speed(Option<SpeedStatus>),
+    /// So did the pad session.
+    PadSession(Option<PadSessionStatus>),
     /// The wake of profile `id`'s seat on host `fp` did not start it.
     Woken {
         fp: String,
@@ -147,6 +149,7 @@ pub(crate) struct Events {
     hosts: HostsSeen,
     wake: Option<WakeStatus>,
     speed: Option<SpeedStatus>,
+    pad_session: Option<PadSessionStatus>,
     testing: bool,
     ordering: bool,
     /// As the shell last heard of it, and settled by then. `None` before the first call, and once
@@ -222,6 +225,10 @@ impl Events {
         if let Some(speed) = now.console.speed_unless(&self.speed) {
             self.speed.clone_from(&speed);
             self.queue.push_back(Event::Speed(speed));
+        }
+        if let Some(pad) = now.console.pad_session_unless(&self.pad_session) {
+            self.pad_session.clone_from(&pad);
+            self.queue.push_back(Event::PadSession(pad));
         }
         // A wake that did not work ends the wait that a list would go on with.
         let woken = now.console.take_seat_wake();
@@ -477,6 +484,7 @@ mod tests {
             Event::Pair(_) => "Pair",
             Event::Wake(_) => "Wake",
             Event::Speed(_) => "Speed",
+            Event::PadSession(_) => "PadSession",
             Event::Woken { .. } => "Woken",
             Event::Profiles { .. } => "Profiles",
             Event::Avatar { .. } => "Avatar",
@@ -495,7 +503,7 @@ mod tests {
     #[test]
     fn a_slot_is_an_event_only_when_it_holds_something_new() {
         type Write = fn(&mut Bed);
-        let rows: [(&str, Write, &[&str]); 22] = [
+        let rows: [(&str, Write, &[&str]); 23] = [
             ("nothing new", |_| {}, &[]),
             (
                 "another host list",
@@ -592,6 +600,17 @@ mod tests {
                     b.console.set_speed(Some(test));
                 },
                 &["Speed"],
+            ),
+            (
+                "a pad session",
+                |b| {
+                    b.console.put_pad_session(Some(PadSessionStatus {
+                        req: Default::default(),
+                        name: "Desk".into(),
+                        phase: crate::model::PadSessionPhase::Connecting,
+                    }));
+                },
+                &["PadSession"],
             ),
             (
                 "a seat that was not woken",

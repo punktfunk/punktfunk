@@ -263,6 +263,28 @@ pub struct WakeStatus {
     pub then_connect: bool,
 }
 
+/// This device as a controller for a host, with no picture (one at a time). The service
+/// thread dials and holds the pad session while this stands; the shell draws its takeover
+/// and drops it to leave.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PadSessionStatus {
+    /// The [`ConsoleCmd::PadSession`] this answers.
+    pub req: RequestKey,
+    pub name: String,
+    pub phase: PadSessionPhase,
+}
+
+/// Where a pad session is: it dials, the host asks its operator, then the controllers play.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PadSessionPhase {
+    Connecting,
+    AwaitingApproval,
+    /// `leave` says how a controller leaves, in one line. `None` when no shortcut does.
+    Live {
+        leave: Option<String>,
+    },
+}
+
 /// A network speed test in progress (one at a time). The service thread connects, asks the
 /// host to burst, and reports; the shell renders the takeover and applies the answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -362,6 +384,7 @@ struct ConsoleState {
     pair: PairStatus,
     wake: Option<WakeStatus>,
     speed: Option<SpeedStatus>,
+    pad_session: Option<PadSessionStatus>,
     /// One-shot toast. The shell `take`s it on the next sync — unlike [`PairPhase`]
     /// there is no modal state, so a take-once string is the whole protocol.
     notice: Option<String>,
@@ -829,6 +852,43 @@ impl ConsoleShared {
         self.own.lock().unwrap().speed.clone()
     }
 
+    /// The pad session's takeover, unless it stands as in `seen`.
+    pub(crate) fn pad_session_unless(
+        &self,
+        seen: &Option<PadSessionStatus>,
+    ) -> Option<Option<PadSessionStatus>> {
+        let s = self.own.lock().unwrap();
+        (s.pad_session != *seen).then(|| s.pad_session.clone())
+    }
+
+    /// The shell's own card: raised as it sends a `PadSession`, dropped when the person leaves.
+    pub(crate) fn put_pad_session(&self, card: Option<PadSessionStatus>) {
+        self.own.lock().unwrap().pad_session = card;
+    }
+
+    /// Whether the takeover of `req` stands. The service holds its pad session while it does,
+    /// and ends it once the person left or asked for another.
+    pub fn pad_session_wanted(&self, req: &RequestKey) -> bool {
+        let s = self.own.lock().unwrap();
+        s.pad_session.as_ref().is_some_and(|p| p.req == *req)
+    }
+
+    /// The pad session of `req` moved to `phase`. A no-op once its takeover is gone.
+    pub fn advance_pad_session(&self, req: &RequestKey, phase: PadSessionPhase) {
+        let mut s = self.own.lock().unwrap();
+        if let Some(p) = s.pad_session.as_mut().filter(|p| p.req == *req) {
+            p.phase = phase;
+        }
+    }
+
+    /// The service's pad session of `req` is over: its takeover goes.
+    pub fn end_pad_session(&self, req: &RequestKey) {
+        let mut s = self.own.lock().unwrap();
+        if s.pad_session.as_ref().is_some_and(|p| p.req == *req) {
+            s.pad_session = None;
+        }
+    }
+
     /// The answer for the host pinned as `fp_hex`. A newer one replaces an untaken older one.
     pub fn set_profiles(&self, fp_hex: &str, answer: ProfilesAnswer) {
         let mut s = self.own.lock().unwrap();
@@ -1028,6 +1088,19 @@ pub enum ConsoleCmd {
     /// (`on_probe_active` asks for a keyframe), not something to invite.
     SpeedTest {
         key: String,
+        addr: String,
+        port: u16,
+        fp_hex: String,
+        host_name: String,
+    },
+    /// Make this device a controller for the host, with no picture: dial a pad session and
+    /// hold it while [`ConsoleShared::pad_session_wanted`] says so. The dial's progress comes
+    /// back as [`ConsoleShared::advance_pad_session`], a refusal as a notice. Never crosses a
+    /// bridge: only a shell whose platform has [`crate::platform::PlatformFacts::pad_session`]
+    /// offers it.
+    #[serde(skip)]
+    PadSession {
+        req: RequestKey,
         addr: String,
         port: u16,
         fp_hex: String,
@@ -1296,6 +1369,17 @@ impl ConsoleCmd {
             mgmt: host.mgmt_port,
             fp_hex: host.fp_hex.clone(),
             req: RequestKey::new(&host.fp_hex),
+        }
+    }
+
+    /// Make this device a controller for `host`, under a fresh key.
+    pub(crate) fn pad_session(host: &HostRow) -> ConsoleCmd {
+        ConsoleCmd::PadSession {
+            req: RequestKey::new(&host.fp_hex),
+            addr: host.addr.clone(),
+            port: host.port,
+            fp_hex: host.fp_hex.clone(),
+            host_name: host.name.clone(),
         }
     }
 

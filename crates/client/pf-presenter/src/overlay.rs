@@ -231,6 +231,10 @@ pub trait Overlay {
     /// at [`SessionPhase::Streaming`], which comes when the host answers.
     fn first_picture(&mut self, _side: SideId) {}
 
+    /// The End stream shortcut fired on `side` with no stream there. Browse mode leaves the
+    /// pad session its console holds, if any.
+    fn leave_pad_session(&mut self, _side: SideId) {}
+
     /// A text field is being edited. The run loop starts and stops SDL text
     /// input (IME / `Event::TextInput`) from this.
     fn text_input_active(&self, _side: SideId) -> bool {

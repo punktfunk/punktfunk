@@ -73,6 +73,8 @@ pub(super) enum Action {
     Pin(usize),
     /// Measure this host's link: a second connect, so it needs a paired host that answers.
     SpeedTest,
+    /// Make this device a controller for the host, with no picture. Needs the same host.
+    Controller,
     /// Per-host clipboard share. On the host, not in Settings: the other end is this machine.
     Clipboard,
     /// Per-host: dial and probe the saved address alone. Shown where the shell runs the command.
@@ -154,7 +156,7 @@ impl Action {
             },
             Action::BindPreset | Action::Pin(_) => tab(Section::Presets, stream),
             Action::Screen(_) | Action::ScreenNote => tab(Section::Screen, stream),
-            Action::SpeedTest | Action::Clipboard | Action::LauncherFiles => {
+            Action::SpeedTest | Action::Controller | Action::Clipboard | Action::LauncherFiles => {
                 tab(Section::Connection, stream)
             }
             Action::KeepAddress | Action::Edit | Action::MakeDefault => {
@@ -346,6 +348,7 @@ impl CardMenu {
             Action::CopyLink => !device.tv,
             Action::Clipboard => facts.clipboard.given(device.tv),
             Action::KeepAddress => facts.keep_address,
+            Action::Controller => facts.pad_session,
             Action::HomeScreen | Action::LauncherFile | Action::LauncherFiles => {
                 facts.launcher_files.given(device.tv)
             }
@@ -475,7 +478,7 @@ impl CardMenu {
             a.extend(s.note_under(preset).map(|_| Action::ScreenNote));
         }
         if host.paired && host.online {
-            a.push(Action::SpeedTest);
+            a.extend([Action::Controller, Action::SpeedTest]);
         }
         a.push(Action::Clipboard);
         a.push(Action::KeepAddress);
@@ -530,6 +533,7 @@ impl CardMenu {
             Action::AddHost => "plus",
             Action::BindPreset => "settings",
             Action::SpeedTest => "gauge",
+            Action::Controller => "gamepad-2",
             Action::Edit => "pencil",
             Action::MakeDefault => "house",
             Action::Host(i) => match self.host().actions.get(i).map(|x| x.id.as_str()) {
@@ -667,6 +671,7 @@ impl CardMenu {
                 pf_l10n::console::console_card_check_network().into()
             }
             Action::SpeedTest => pf_l10n::client::hostcard_speed_test().into(),
+            Action::Controller => pf_l10n::client::hostcard_use_as_controller().into(),
             Action::Clipboard if self.host().clipboard_sync => {
                 pf_l10n::console::console_card_clipboard_on().into()
             }
@@ -872,6 +877,10 @@ impl CardMenu {
                     host_name: host.name.clone(),
                 });
                 // No toast: the takeover the service raises is the feedback.
+                fx.pop();
+            }
+            Action::Controller => {
+                fx.cmds.push(ConsoleCmd::pad_session(self.host()));
                 fx.pop();
             }
             Action::CopyLink => {

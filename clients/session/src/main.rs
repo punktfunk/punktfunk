@@ -444,14 +444,31 @@ mod session_main {
         }
     }
 
+    /// The controllers of `side` for a pad session: [`pad_settings`], then what a pad session
+    /// overrides. It is nothing but forwarding, carries no sound for a controller, and keeps
+    /// only the shortcuts that act with no picture. Returns the controller type its hello
+    /// names, and the line that says how a controller leaves.
+    pub(crate) fn pad_session_setup(
+        gamepad: &GamepadService,
+        side: SideId,
+        settings: &trust::Settings,
+    ) -> (GamepadPref, Option<String>) {
+        use pf_client_core::pad_session::{leave_bindings, leave_line};
+        let kind = pad_settings(gamepad, side, settings);
+        gamepad.set_forwarding(side, true);
+        gamepad.set_pad_audio_prefs(side, false, false);
+        let (shortcuts, game_mode) = (shortcuts_blob(settings), gaming_mode());
+        gamepad.set_shortcuts(side, leave_bindings(&shortcuts, game_mode));
+        (kind, leave_line(&shortcuts, game_mode))
+    }
+
     /// The host connected: its record's last-used stamp, which sorts the host list, and the
-    /// port it serves its library on, from its own Welcome. `0` is a host that named none.
-    fn note_connected(fingerprint: [u8; 32], mgmt_port: u16) {
+    /// port it serves its library on, from its own Welcome. `0` is a host that named none,
+    /// and records nothing.
+    pub(crate) fn note_connected(fingerprint: [u8; 32], mgmt_port: u16) {
         let fp = trust::hex(&fingerprint);
         trust::touch_last_used(&fp);
-        if mgmt_port != 0 {
-            trust::learn_mgmt_port_by_fp(&fp, mgmt_port);
-        }
+        trust::learn_mgmt_port_by_fp(&fp, mgmt_port);
     }
 
     /// `--controller`: this device's controllers play on the host, with no window and no
@@ -468,13 +485,8 @@ mod session_main {
         // No SDL video here: the service polls the controllers on its own thread.
         let gamepad = GamepadService::start();
         let side = SideId::FIRST;
-        dial.gamepad = pad_settings(&gamepad, side, settings);
-        // A pad session is nothing but forwarding, and carries no sound for a controller.
-        gamepad.set_forwarding(side, true);
-        gamepad.set_pad_audio_prefs(side, false, false);
-        let game_mode = gaming_mode();
-        let shortcuts = &shortcuts_blob(settings);
-        gamepad.set_shortcuts(side, pad_session::leave_bindings(shortcuts, game_mode));
+        let leave;
+        (dial.gamepad, leave) = pad_session_setup(&gamepad, side, settings);
         let fired = gamepad.shortcut_events();
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -497,7 +509,7 @@ mod session_main {
         gamepad.attach(side, client.clone());
         emit(SessionLine::Ready);
         eprintln!("{}", pf_l10n::client::controller_connected(host));
-        if let Some(leave) = pad_session::leave_line(shortcuts, game_mode) {
+        if let Some(leave) = leave {
             eprintln!("{leave}");
         }
 

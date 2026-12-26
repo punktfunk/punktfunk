@@ -99,10 +99,18 @@ pub fn connect(
     })
 }
 
-/// The pad shortcuts of `blob` (the `shortcuts` setting) that act in a pad session: the one
-/// that leaves, and the ones a pad sends to its own wire. The rest stay the game's presses.
+/// The shortcuts a pad session reads: `blob`'s (the `shortcuts` setting), or the defaults
+/// when `blob` binds nothing on a controller that leaves. A device with nothing but its
+/// controllers must be able to leave.
+fn resolved(blob: &str, game_mode: bool) -> shortcuts::Shortcuts {
+    let of = |blob| shortcuts::resolve(blob, Client::Desktop, game_mode, "auto");
+    let leaves = |s: &shortcuts::Shortcuts| s.leave_line(Device::Pad, Client::Desktop).is_some();
+    Some(of(blob)).filter(leaves).unwrap_or_else(|| of(""))
+}
+
+/// The pad shortcuts that act in a pad session: the one that leaves, and the ones a pad
+/// sends to its own wire. The rest stay the game's presses.
 pub fn leave_bindings(blob: &str, game_mode: bool) -> Vec<Binding> {
-    let all = shortcuts::resolve(blob, Client::Desktop, game_mode, "auto");
     let acts = |b: &Binding| {
         let acts = matches!(
             &b.action,
@@ -110,14 +118,14 @@ pub fn leave_bindings(blob: &str, game_mode: bool) -> Vec<Binding> {
         );
         acts && b.trigger.device() == Device::Pad
     };
-    all.bindings.into_iter().filter(acts).collect()
+    let all = resolved(blob, game_mode).bindings;
+    all.into_iter().filter(acts).collect()
 }
 
 /// How to leave a pad session from a controller, in one line: "Hold L1 + R1 + Start + Select
-/// to leave". `None` when `blob` binds nothing on a controller that leaves.
+/// to leave".
 pub fn leave_line(blob: &str, game_mode: bool) -> Option<String> {
-    shortcuts::resolve(blob, Client::Desktop, game_mode, "auto")
-        .leave_line(Device::Pad, Client::Desktop)
+    resolved(blob, game_mode).leave_line(Device::Pad, Client::Desktop)
 }
 
 /// Whether `action` leaves the pad session.
@@ -139,5 +147,14 @@ mod tests {
             assert_ne!(b.action, Action::Ring);
             assert_ne!(b.action, Action::Slot(SlotId::Stats));
         }
+    }
+
+    /// Shortcuts with no way to leave from a controller fall back to the default one.
+    #[test]
+    fn a_controller_can_always_leave() {
+        let none = r#"{"v":1,"bindings":[]}"#;
+        assert!(leave_bindings(none, true).iter().any(|b| leaves(&b.action)));
+        assert_eq!(leave_line(none, true), leave_line("", true));
+        assert!(leave_line("", true).is_some());
     }
 }

@@ -199,6 +199,7 @@
 	"hostcard_logs_failed": "Notice after the log upload failed. {reason} is an English error from the network layer.",
 	"hostcard_speed_test": "Menu item that opens the network speed test for this host.",
 	"controller_connected": "Shown while this device is a controller for a host and nothing is streamed back. host: the host's name.",
+	"hostcard_use_as_controller": "Menu item on a host: this device becomes a controller for the host, and no picture is streamed back.",
 	"hostcard_action_unavailable": "A host action's menu row when the host can't run it now. {action} is the action's name (a host may send its own, untranslated).",
 	"hostcard_action_unavailable_body": "Notice when a host action can't run now and the host gave no reason. {action} is the action's name.",
 	"hostcard_action_asking": "Notice while a host action is sent. {action} is the action's name, {host} the host's name.",

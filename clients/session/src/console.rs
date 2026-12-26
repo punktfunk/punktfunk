@@ -17,7 +17,8 @@
 #![warn(clippy::unchecked_time_subtraction)]
 
 use crate::session_main::{
-    arg_flag, arg_value, fullscreen_mode, parse_host_port, session_params, stats_tier, window_pos,
+    arg_flag, arg_value, connect_timeout, fullscreen_mode, note_connected, pad_session_setup,
+    parse_host_port, session_params, stats_tier, window_pos,
 };
 use pf_client_core::connect::{CardKey, HostTarget};
 use pf_client_core::gamepad::{is_steam_deck, GamepadService, PadReading};
@@ -28,8 +29,9 @@ use pf_client_core::sides::SideId;
 use pf_client_core::{discovery, hide, host_list, library, presets, profiles, start, trust};
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
-    HideAnswer, HostRow, LibraryGame, LibraryPhase, LibraryShared, PadTestState, PairPhase,
-    PairStatus, ProfilesAnswer, RequestKey, SeatWake, SkiaOverlay, SpeedPhase, WakeStatus,
+    HideAnswer, HostRow, LibraryGame, LibraryPhase, LibraryShared, PadSessionPhase, PadTestState,
+    PairPhase, PairStatus, ProfilesAnswer, RequestKey, SeatWake, SkiaOverlay, SpeedPhase,
+    WakeStatus,
 };
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
@@ -97,14 +99,6 @@ fn console_entry(
             }
         }
     }
-}
-
-/// The session let us in: the host's last-used stamp moves, and its library port from the
-/// Welcome is recorded (`0` = none advertised, a no-op).
-fn note_connected(fingerprint: [u8; 32], mgmt_port: u16) {
-    let fp_hex = trust::hex(&fingerprint);
-    trust::touch_last_used(&fp_hex);
-    trust::learn_mgmt_port_by_fp(&fp_hex, mgmt_port);
 }
 
 /// What the launch handler holds across actions: the client identity for the session,
@@ -975,6 +969,16 @@ impl ServiceState {
                 fp_hex,
                 host_name,
             } => self.speed_test(to, key, addr, port, fp_hex, host_name),
+            ConsoleCmd::PadSession {
+                req,
+                addr,
+                port,
+                fp_hex,
+                host_name,
+            } => {
+                let side = self.consoles[at].side;
+                self.pad_session(to, side, req, addr, port, fp_hex, host_name);
+            }
             ConsoleCmd::HostAction {
                 addr,
                 mgmt,
@@ -1411,6 +1415,108 @@ impl ServiceState {
                     }
                 }
             })
+            .ok();
+    }
+
+    /// The controllers of `side` play on a host with no picture, until the console drops the
+    /// takeover of `req` or the host ends the session. A worker like the speed test's: the
+    /// shell raised the takeover, and this advances it and holds the session. A refusal is a
+    /// notice. The dial follows the profile this device remembers for the host.
+    #[allow(clippy::too_many_arguments)]
+    fn pad_session(
+        &self,
+        to: &ConsoleHandles,
+        side: SideId,
+        req: RequestKey,
+        addr: String,
+        port: u16,
+        fp_hex: String,
+        host_name: String,
+    ) {
+        use pf_client_core::pad_session::{connect, PadDial};
+        let identity = self.identity.clone();
+        let (console, gamepad) = (to.console.clone(), self.gamepad.clone());
+        let work = move || {
+            let wanted = || console.pad_session_wanted(&req);
+            let refused = |line: String| {
+                console.end_pad_session(&req);
+                console.set_notice(line);
+            };
+            let known = trust::KnownHosts::load();
+            let saved = known.find_by_fp(&fp_hex);
+            let join = saved.map(HostTarget::from).and_then(Join::saved);
+            let pinned = join.as_ref().map(Join::pin);
+            let Some(pin) = pinned.or_else(|| trust::parse_hex32(&fp_hex)) else {
+                tracing::warn!(%addr, "pad session without a stored pin");
+                return console.end_pad_session(&req);
+            };
+            tell_code(&console, &identity, join.is_some());
+            trust::local::look_once(port, &fp_hex);
+            if trust::local::is_this_device(&fp_hex) {
+                return refused(pf_l10n::client::error_local_nothing_to_stream().into());
+            }
+            let (settings, _) = trust::effective_settings(Some(&fp_hex), &addr, port, None, None);
+            let (kind, leave) = pad_session_setup(&gamepad, side, &settings);
+            let remembered = saved
+                .and_then(|h| h.profile.as_ref())
+                .filter(|p| p.remember);
+            let dial = PadDial {
+                host: addr,
+                port,
+                pin,
+                identity,
+                profile: remembered.map(|p| p.id.clone()),
+                gamepad: kind,
+                join,
+                unlock: None,
+                timeout: connect_timeout(),
+            };
+            // The dial blocks: a watcher turns the dropped takeover into its cancel.
+            let (cancel, landed) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+            let pending = {
+                let (console, req) = (console.clone(), req.clone());
+                move || console.advance_pad_session(&req, PadSessionPhase::AwaitingApproval)
+            };
+            let dialed = std::thread::scope(|s| {
+                s.spawn(|| {
+                    while !landed.load(Ordering::Relaxed) {
+                        if !wanted() {
+                            return cancel.store(true, Ordering::Relaxed);
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                });
+                let dialed = connect(dial, cancel.clone(), pending);
+                landed.store(true, Ordering::Relaxed);
+                dialed
+            });
+            let client = match dialed {
+                Ok(client) => client,
+                // A dial the person cancelled says nothing.
+                Err(_) if !wanted() => return,
+                Err(failed) => {
+                    return refused(pf_l10n::client::dial_host_reason(&host_name, &failed.msg));
+                }
+            };
+            note_connected(client.host_fingerprint, client.mgmt_port());
+            gamepad.attach(side, client.clone());
+            console.advance_pad_session(&req, PadSessionPhase::Live { leave });
+            while wanted() && !client.is_session_ended() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            gamepad.detach(side);
+            if !wanted() {
+                return client.disconnect_quit();
+            }
+            // The host ended it.
+            console.end_pad_session(&req);
+            if let Some(reason) = pf_client_core::session::end_message(&client) {
+                console.set_notice(reason);
+            }
+        };
+        std::thread::Builder::new()
+            .name("punktfunk-pad-session".into())
+            .spawn(work)
             .ok();
     }
 

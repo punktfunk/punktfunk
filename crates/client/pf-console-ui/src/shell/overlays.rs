@@ -1,11 +1,11 @@
 //! Modal overlays: connecting, waking, toast, full-screen takeover.
 
 use crate::anim::{approach, springs};
-use crate::glyphs::{Hint, HintKey};
+use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::theme::fade;
 
 use super::{Connect, Launching, Shell, Takeover};
-use crate::model::{SpeedPhase, SpeedStatus};
+use crate::model::{PadSessionPhase, PadSessionStatus, SpeedPhase, SpeedStatus};
 use crate::view::shell;
 use crate::view::shell::hold::{Hold, Poster};
 use crate::view::shell::speed::{mbps, SpeedPage};
@@ -98,8 +98,9 @@ impl Shell {
         Some((owner, own.or_else(|| self.raised_card())?))
     }
 
-    /// The card the wake or the speed test raised, the wake's first as [`Self::takeover`]
-    /// orders them. The service drives both: each is up at once, with no fade-in.
+    /// The card the wake, the speed test or the pad session raised, in the order
+    /// [`Self::takeover`] gives them. The service drives each: it is up at once, with no
+    /// fade-in.
     fn raised_card(&self) -> Option<Card> {
         let cancel = || Hint::new(HintKey::Back, pf_l10n::common::common_cancel());
         let card = |spinner, title, body, keys| Card {
@@ -136,7 +137,9 @@ impl Shell {
                 )
             });
         }
-        let sp = self.speed.as_ref()?;
+        let Some(sp) = self.speed.as_ref() else {
+            return self.pad_session.as_ref().map(|p| self.controller_card(p));
+        };
         let close = Hint::new(HintKey::Back, pf_l10n::common::common_close());
         let testing = || pf_l10n::console::console_speedtest_testing(&sp.name);
         let mut c = match &sp.phase {
@@ -189,6 +192,50 @@ impl Shell {
         };
         c.chart = charts(sp);
         Some(c)
+    }
+
+    /// The pad session's card: the connect card's words while it dials, then that this device
+    /// is a controller and how a controller leaves. Live, the pads play on the host, so the
+    /// legend names Back only for keys: a pad's B is the game's.
+    fn controller_card(&self, p: &PadSessionStatus) -> Card {
+        use pf_l10n::{client, common};
+        let back = |label: &str| vec![Hint::new(HintKey::Back, label)];
+        let keys_drive = matches!(self.glyphs, GlyphStyle::Keyboard | GlyphStyle::Remote);
+        let (spinner, title, body, keys) = match &p.phase {
+            PadSessionPhase::Connecting => (
+                true,
+                client::dial_connecting_to(&p.name),
+                client::dial_connecting_detail().into(),
+                back(common::common_cancel()),
+            ),
+            PadSessionPhase::AwaitingApproval => {
+                let mut body = client::dial_approve_no_pin(&p.name);
+                if let Some(code) = &self.device.code {
+                    body.push('\n');
+                    body.push_str(&client::pair_device_code(code));
+                }
+                let title = client::pair_waiting_for_approval().into();
+                (true, title, body, back(common::common_cancel()))
+            }
+            PadSessionPhase::Live { leave } => (
+                false,
+                client::controller_connected(&p.name),
+                leave.clone().unwrap_or_default(),
+                match keys_drive {
+                    true => back(common::common_disconnect()),
+                    false => Vec::new(),
+                },
+            ),
+        };
+        Card {
+            appear: 1.0,
+            spinner,
+            title,
+            body,
+            keys,
+            chart: false,
+            tap: None,
+        }
     }
 
     /// How far what stands in the foot band has left it for a toast, 0–1: the hint bar, or on

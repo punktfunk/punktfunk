@@ -284,6 +284,7 @@
 	"hostcard_logs_failed": "No se pudieron enviar los registros — {reason}",
 	"hostcard_speed_test": "Probar la velocidad de red…",
 	"controller_connected": "Este dispositivo es un mando para {host}.",
+	"hostcard_use_as_controller": "Usar como mando",
 	"hostcard_action_unavailable": "{action} (no disponible)",
 	"hostcard_action_unavailable_body": "{action} no está disponible ahora mismo",
 	"hostcard_action_asking": "Enviando «{action}» a {host}…",
