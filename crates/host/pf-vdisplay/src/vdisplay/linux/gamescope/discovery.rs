@@ -410,7 +410,8 @@ pub(super) fn wait_for_node(
         if Instant::now() >= deadline {
             return find_gamescope_node(Scope::Spawned(child_pid));
         }
-        std::thread::sleep(Duration::from_millis(300));
+        // The connect waits on this line, and a look is one read of a short log.
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 

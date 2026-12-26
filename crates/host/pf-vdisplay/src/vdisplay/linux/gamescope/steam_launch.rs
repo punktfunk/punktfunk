@@ -153,7 +153,8 @@ pub(super) fn shut_steam_down(pid: u32, wait: Duration) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        // A takeover's connect waits on this exit, and a look reads one `/proc` entry.
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
