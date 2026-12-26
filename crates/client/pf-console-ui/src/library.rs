@@ -77,6 +77,13 @@ pub struct LibraryGame {
     pub year: Option<u16>,
     #[serde(default)]
     pub genres: Vec<String>,
+    /// What age boards gave the title, for the shelf's age filter.
+    #[serde(
+        default,
+        deserialize_with = "punktfunk_core::age_rating::known",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub age_ratings: Vec<pf_client_core::library::AgeRating>,
     /// Host play stats, for the Recent and Most played sorts.
     #[serde(default)]
     pub stats: Option<pf_client_core::library::GameStats>,
@@ -719,6 +726,7 @@ fn desktop_tile() -> LibraryGame {
         developer: None,
         year: None,
         genres: Vec::new(),
+        age_ratings: Vec::new(),
         stats: None,
         running: false,
         endable: false,

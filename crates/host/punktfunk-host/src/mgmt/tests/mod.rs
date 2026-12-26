@@ -41,6 +41,7 @@ fn the_published_port_is_the_one_a_reader_dials() {
     assert_eq!(super::published_port(dir.path()), super::DEFAULT_PORT);
 }
 
+mod age_limit;
 mod auth_lanes;
 mod clients;
 mod display;

@@ -235,6 +235,10 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         // Hide is curation: the operator's, or a locked profile's person's for that profile alone
         // (`mgmt::tests::person`). Never the plugin lane, unlike the scanner toggle.
         ("PUT", "/api/v1/library/hidden/{id}", false, true),
+        // A profile's age limit is set for its person: no device and no plugin moves it.
+        ("GET", "/api/v1/library/age-limit", false, false),
+        ("PUT", "/api/v1/library/age-limit", false, false),
+        ("PUT", "/api/v1/library/allowed/{id}", false, false),
         ("POST", "/api/v1/library/custom", true, false),
         // The stored row names host paths (`detect`): operator only, like hide.
         ("GET", "/api/v1/library/custom/{id}", false, false),
@@ -555,9 +559,9 @@ async fn only_the_operator_writes_a_profile_s_layer() {
         }
     }
     // Hidden, scanner, pick, three on shared overrides, game, source, session settings' two, a
-    // seat's own titles.
+    // seat's own titles, the age limit, a title allowed past it.
     assert_eq!(
-        writes, 11,
+        writes, 13,
         "a new write that takes `as` belongs in this list"
     );
     // The operator passes the lane check and meets the profile check.
@@ -869,6 +873,9 @@ fn every_route_has_a_side_on_the_door() {
         ("GET", "/api/v1/library/own", false),
         ("PUT", "/api/v1/library/own", false),
         ("PUT", "/api/v1/library/hidden/{id}", false),
+        ("GET", "/api/v1/library/age-limit", false),
+        ("PUT", "/api/v1/library/age-limit", false),
+        ("PUT", "/api/v1/library/allowed/{id}", false),
         ("PUT", "/api/v1/library/picks/{id}", false),
         ("GET", "/api/v1/library/overrides", false),
         ("POST", "/api/v1/library/overrides/sets", false),

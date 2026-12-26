@@ -7,6 +7,7 @@ use crate::collate::{self, Collatable, GroupBy, GroupKey, SortKey};
 use crate::library::{badge_label, GameEntry, DESKTOP_ID};
 use crate::library_layout::Section;
 use pf_l10n::client;
+use punktfunk_core::age_rating::AgeRating;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -97,6 +98,8 @@ pub struct Layout<'a> {
     pub sort: SortKey,
     pub group: Option<GroupBy>,
     pub search: &'a str,
+    /// The strictest rating shown; a title with none is then left out.
+    pub age: Option<AgeRating>,
     pub columns: usize,
     /// What each paired host's Desktops tile shows, in order.
     pub desktops: Vec<String>,
@@ -105,12 +108,18 @@ pub struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    /// Which titles show, by index: every one the search finds ([`finder`]), never the
-    /// desktop entry. One pass, so each title is folded once however many sections ask.
+    /// Which titles show, by index: every one the search finds ([`finder`]) within the age
+    /// filter, never the desktop entry. One pass, so each title is folded once however many
+    /// sections ask.
     fn listed(&self) -> Vec<bool> {
         let finds = finder(self.search);
         (self.games.iter())
-            .map(|g| g.id != DESKTOP_ID && (self.search.is_empty() || finds(&g.title)))
+            .map(|g| {
+                let of_age = |a: AgeRating| a.admits(&g.age_ratings) == Some(true);
+                g.id != DESKTOP_ID
+                    && self.age.is_none_or(of_age)
+                    && (self.search.is_empty() || finds(&g.title))
+            })
             .collect()
     }
 
@@ -221,6 +230,7 @@ pub fn hidden(
         sort,
         group: None,
         search,
+        age: None,
         columns,
         desktops: Vec::new(),
         own_desktop: false,
@@ -369,6 +379,7 @@ mod tests {
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            age_ratings: Vec::new(),
             role: None,
             icon: None,
             stats: (played > 0).then_some(GameStats {
@@ -403,6 +414,7 @@ mod tests {
             sort: SortKey::HostOrder,
             group: None,
             search,
+            age: None,
             columns: 2,
             desktops: vec!["desk".into()],
             own_desktop: true,
@@ -437,6 +449,32 @@ mod tests {
             })
             .unwrap();
         assert_eq!(recent, [Tile::Game(2), Tile::Game(0)], "newest first");
+    }
+
+    /// The age filter leaves out what is rated above it, a title with no rating and a launcher.
+    #[test]
+    fn the_age_filter_keeps_what_is_rated_up_to_it() {
+        let rated = |id: &str, rating: &str| GameEntry {
+            age_ratings: AgeRating::parse(rating).into_iter().collect(),
+            ..game(id, id, 0)
+        };
+        let games = [
+            rated("a", "PEGI 12"),
+            rated("b", "PEGI 16"),
+            game("c", "Gamma", 0),
+            launcher("d"),
+        ];
+        let limits = crate::library::age_limits(&games);
+        assert_eq!(limits.len(), 4, "one board's, without its strictest");
+        let order = sections("games,launchers,-desktops");
+        let shown = rows(&Layout {
+            age: AgeRating::parse("PEGI 12"),
+            own_desktop: false,
+            ..layout(&games, &order, &[], "")
+        });
+        let tiles = vec![Tile::Game(0)];
+        let caption = Caption::None;
+        assert_eq!(shown[1..], [Row::Posters { tiles, caption }]);
     }
 
     /// What this device can resume leads whatever order is stored, and only while there is

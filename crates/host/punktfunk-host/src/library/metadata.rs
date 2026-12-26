@@ -294,6 +294,7 @@ fn fill_is_empty(f: &MetadataFill) -> bool {
         && m.tags.is_empty()
         && m.region.is_none()
         && m.players.is_none()
+        && m.age_ratings.is_empty()
 }
 
 /// Insert `source` where a new one of its kind belongs, or update its declared matching.
@@ -567,6 +568,12 @@ fn fill_entry(g: &mut GameEntry, pick: Option<&Artwork>, found: &[Contribution])
         if let Some(c) = found.iter().find(|c| c.fill.meta.players.is_some()) {
             m.players = c.fill.meta.players;
             filled.insert("players".into(), c.source.to_string());
+        }
+    }
+    if m.age_ratings.is_empty() {
+        if let Some(c) = found.iter().find(|c| !c.fill.meta.age_ratings.is_empty()) {
+            m.age_ratings.clone_from(&c.fill.meta.age_ratings);
+            filled.insert("age_ratings".into(), c.source.to_string());
         }
     }
     filled.extend(genres.into_iter().chain(tags));

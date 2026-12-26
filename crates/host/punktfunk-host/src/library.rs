@@ -15,11 +15,12 @@
 pub(crate) use anyhow::{Context, Result};
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use sha2::{Digest, Sha256};
-pub(crate) use std::collections::{BTreeMap, HashSet};
+pub(crate) use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub(crate) use std::path::{Path, PathBuf};
 pub(crate) use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) use utoipa::ToSchema;
 
+mod age_limit;
 mod art;
 mod custom;
 mod detect;
@@ -33,6 +34,7 @@ mod scanners;
 mod stats;
 mod steam_entries;
 
+pub use age_limit::*;
 pub use art::*;
 pub use custom::*;
 pub use detect::*;
@@ -127,6 +129,16 @@ pub struct GameMeta {
         skip_serializing_if = "Option::is_none"
     )]
     pub players: Option<u8>,
+    /// What age boards gave the title: `PEGI 3`, `7`, `12`, `16`, `18`; `ESRB E`, `E10+`, `T`,
+    /// `M`, `AO`; `USK 0`, `6`, `12`, `16`, `18`. Any other name is dropped. A profile's age
+    /// limit goes by them.
+    #[serde(
+        default,
+        deserialize_with = "punktfunk_core::age_rating::known",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[schema(value_type = Vec<String>, required = false, example = json!(["PEGI 12", "ESRB T"]))]
+    pub age_ratings: Vec<punktfunk_core::age_rating::AgeRating>,
 }
 
 /// A number that does not fit the field (`players: 300`, `2001.5`, a string) reads as absent.
@@ -326,6 +338,11 @@ pub struct OperatorGameEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(required = false)]
     pub profile: Option<ProfileValues>,
+    /// With a profile in view that has an age limit: `held` back by it, or `allowed` past it.
+    /// Absent for a title within the limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub age_limit: Option<AgeStanding>,
 }
 
 fn is_not_hidden(hidden: &bool) -> bool {
@@ -376,14 +393,15 @@ pub fn all_games() -> Vec<GameEntry> {
 /// Both gates run at read time and never mutate stored state. Source toggles
 /// (`scanners.rs` / `library-scanners.json`) hide a source from this grid, native
 /// clients, `/applist`, and launch resolution — the plugin may keep reconciling.
-/// Per-entry hides (`hidden.rs`), the box's and the profile's, apply here so every surface
-/// agrees; [`all_games_for_operator`] is the one exception. Operator-typed custom entries
-/// carry no source, so no toggle hides them; `source_off` can still leave one out on a seat.
+/// Per-entry hides (`hidden.rs`), the box's and the profile's, and the profile's age limit
+/// (`age_limit.rs`) apply here so every surface agrees; [`all_games_for_operator`] is the one
+/// exception. Operator-typed custom entries carry no source, so no toggle hides them;
+/// `source_off` can still leave one out on a seat.
 pub fn all_games_for(view: &View) -> Vec<GameEntry> {
-    let (by_box, by_profile) = hidden_layers(view);
+    let held = Withheld::load(view);
     sorted_games_for(view)
         .iter()
-        .filter(|g| !by_box.contains(&g.id) && !by_profile.contains(&g.id))
+        .filter(|g| !held.holds(g))
         .cloned()
         .collect()
 }
@@ -391,8 +409,7 @@ pub fn all_games_for(view: &View) -> Vec<GameEntry> {
 /// Title `id` as [`all_games_for`] lists it in `view`, with one entry cloned, not the list.
 pub fn find_game_for(view: &View, id: &str) -> Option<GameEntry> {
     let game = sorted_games_for(view).iter().find(|g| g.id == id)?.clone();
-    let (by_box, by_profile) = hidden_layers(view);
-    (!by_box.contains(id) && !by_profile.contains(id)).then_some(game)
+    (!Withheld::load(view).holds(&game)).then_some(game)
 }
 
 /// Whether `view`'s library lists title `id`, hidden or not.
@@ -431,13 +448,14 @@ pub(crate) fn listed_entries(
 /// be visible somewhere or it could never be brought back. Paired clients, the GameStream app
 /// list, and launch resolution use [`all_games_for`] and [`find_game_for`], which omit hidden
 /// titles. With a profile in view the flag is the profile's, and a title the box hides is left
-/// out: only the box brings it back.
+/// out: only the box brings it back. A title the profile's age limit holds back is listed, and
+/// says so.
 pub fn all_games_for_operator(view: &View) -> Vec<OperatorGameEntry> {
-    let (by_box, by_profile) = hidden_layers(view);
+    let held = Withheld::load(view);
     let own = OwnValues::load(view);
     sorted_games_for(view)
         .iter()
-        .filter_map(|entry| operator_row(entry, view, &by_box, &by_profile, &own))
+        .filter_map(|entry| operator_row(entry, view, &held, &own))
         .collect()
 }
 
@@ -445,17 +463,16 @@ pub fn all_games_for_operator(view: &View) -> Vec<OperatorGameEntry> {
 pub(crate) fn operator_row(
     entry: &GameEntry,
     view: &View,
-    by_box: &HashSet<String>,
-    by_profile: &HashSet<String>,
+    held: &Withheld,
     own: &OwnValues,
 ) -> Option<OperatorGameEntry> {
-    let box_hides = by_box.contains(&entry.id);
-    if box_hides && view.layer().is_some() {
+    if held.by_box.contains(&entry.id) && view.layer().is_some() {
         return None;
     }
     Some(OperatorGameEntry {
-        hidden: box_hides || by_profile.contains(&entry.id),
+        hidden: held.hides(&entry.id),
         profile: own.of(&entry.id),
+        age_limit: held.age.standing(entry),
         entry: entry.clone(),
     })
 }
@@ -759,6 +776,7 @@ mod tests {
             entry: entry("steam:70", "Half-Life"),
             hidden: false,
             profile: None,
+            age_limit: None,
         };
         let v = serde_json::to_value(&visible).expect("serializes");
         assert_eq!(v["id"], "steam:70", "the entry's fields stay at top level");
@@ -772,6 +790,7 @@ mod tests {
             entry: entry("steam:70", "Half-Life"),
             hidden: true,
             profile: None,
+            age_limit: None,
         };
         let v = serde_json::to_value(&hidden).expect("serializes");
         assert_eq!(v["hidden"], true);
@@ -811,6 +830,7 @@ mod tests {
                 hidden: hidden.contains(&entry.id),
                 entry,
                 profile: None,
+                age_limit: None,
             })
             .collect();
         let played: Vec<GameEntry> = games

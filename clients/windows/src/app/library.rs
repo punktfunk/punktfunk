@@ -1941,6 +1941,7 @@ mod tests {
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            age_ratings: Vec::new(),
             role: None,
             icon: None,
             stats: None,

@@ -294,6 +294,7 @@ fn mock_library() -> (
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            age_ratings: Vec::new(),
             role: None,
             icon: None,
             stats: (played > 0).then_some(pf_client_core::library::GameStats {
@@ -350,6 +351,7 @@ fn bench_library(n: usize) -> Vec<pf_client_core::library::GameEntry> {
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            age_ratings: Vec::new(),
             role: (i < 5).then(|| "launcher".to_string()),
             icon: None,
             stats: (i % 50 == 0).then(|| pf_client_core::library::GameStats {

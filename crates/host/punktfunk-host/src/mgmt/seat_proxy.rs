@@ -260,6 +260,7 @@ mod tests {
             ("GET", "/api/v1/display/presets"),
             ("GET", "/api/v1/display/settings"),
             ("GET", "/api/v1/invites"),
+            ("GET", "/api/v1/library/age-limit"),
             ("GET", "/api/v1/webtransport"),
             ("POST", "/api/v1/auth/device/challenge"),
             ("POST", "/api/v1/auth/device/token"),
@@ -275,6 +276,8 @@ mod tests {
             ("PUT", "/api/v1/display/presets/{id}"),
             ("PUT", "/api/v1/display/settings"),
             ("PUT", "/api/v1/gpus/preference"),
+            ("PUT", "/api/v1/library/age-limit"),
+            ("PUT", "/api/v1/library/allowed/{id}"),
             ("PUT", "/api/v1/library/own"),
         ];
         let doc: serde_json::Value = serde_json::from_str(&crate::mgmt::openapi_json()).unwrap();
