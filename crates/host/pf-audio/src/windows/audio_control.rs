@@ -1323,8 +1323,7 @@ mod tests {
     #[ignore = "needs two outputs beside the minted ones and a stopped host service — run with --ignored"]
     fn live_a_stream_gives_back_a_separate_communications_device() {
         use super::super::wasapi_cap::WasapiLoopbackCapturer;
-        wasapi::initialize_mta().ok().expect("CoInitializeEx (MTA)");
-        super::super::minted::ensure_blocking();
+        super::super::minted::mint_as_the_host_does();
         let minted = super::super::minted::minted_ids();
         let before = defaults(Direction::Render).expect("a default output");
         let mut others = list_endpoints(Direction::Render)
