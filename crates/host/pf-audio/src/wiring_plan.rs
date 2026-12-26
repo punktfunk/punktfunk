@@ -196,6 +196,25 @@ fn virtualish(lname: &str) -> bool {
         || lname.contains("punktfunk")
 }
 
+/// Where the operator hears the host now: `parked`, the output from before the stream, or the
+/// first other real one while `parked` is unplugged. Never `captured`, whose sound is the
+/// stream's. `None` when no output is left.
+pub fn host_output<'a>(
+    renders: &'a [Endpoint],
+    parked: &str,
+    captured: &str,
+    pad_renders: &[String],
+) -> Option<&'a str> {
+    let real = |(n, id): &&Endpoint| {
+        id != captured && !is_pad_render(id, pad_renders) && !virtualish(&n.to_lowercase())
+    };
+    renders
+        .iter()
+        .find(|(_, id)| id == parked)
+        .or_else(|| renders.iter().find(real))
+        .map(|(_, id)| id.as_str())
+}
+
 /// Whether this render id is a pad-audio endpoint the provisioner minted.
 ///
 /// Pad endpoints are stamped with the controller name so games treat them as
@@ -1024,6 +1043,23 @@ mod tests {
         let only = [ep("Desk Mic (USB)")];
         assert!(real_capture(&only, Some("id-desk mic (usb)")).is_none());
         assert!(real_capture(&[], None).is_none());
+    }
+
+    #[test]
+    fn the_host_output_is_the_parked_one_until_it_is_unplugged() {
+        let (sink, pad) = (
+            ep("Punktfunk Speakers"),
+            ep("DualSense Wireless Controller"),
+        );
+        let (headset, desk) = (ep("Headset (USB)"), ep("Speakers (Realtek)"));
+        let pads = [pad.1.clone()];
+        let now = |renders: &[Endpoint]| {
+            host_output(renders, &headset.1, &sink.1, &pads).map(str::to_owned)
+        };
+        let all = [sink.clone(), pad.clone(), desk.clone(), headset.clone()];
+        assert_eq!(now(&all).as_ref(), Some(&headset.1));
+        assert_eq!(now(&all[..3]).as_ref(), Some(&desk.1));
+        assert_eq!(now(&all[..2]), None, "neither the stream's sink nor a pad");
     }
 
     #[test]

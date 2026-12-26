@@ -192,6 +192,13 @@ pub fn parked_previous_render() -> Option<String> {
         .map(|(prev, _)| prev.console.clone())
 }
 
+/// [`wiring_plan::host_output`] over the outputs Windows lists now.
+pub fn host_output(parked: &str, captured: &str) -> Option<String> {
+    let renders = list_endpoints(Direction::Render);
+    let pads = pad_render_ids(&renders);
+    wiring_plan::host_output(&renders, parked, captured, &pads).map(str::to_owned)
+}
+
 /// Skip default-device writes: `follow_default` mode, a session's keep-host-audio
 /// ask, or a seat host.
 ///

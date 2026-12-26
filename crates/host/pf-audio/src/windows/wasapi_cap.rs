@@ -20,7 +20,7 @@ use super::capture_policy::{CaptureStats, FightDamper, FIGHT_BACKOFF};
 use super::{audio_control, voice_route, wiring_plan, AudioCapturer, SAMPLE_RATE};
 use anyhow::{anyhow, Context, Result};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -820,20 +820,22 @@ fn open_loopback(
 /// The operator's own output, while this capture owns the defaults: voice apps get pinned to
 /// it, and `host_and_client` renders the mix to it (the plan kept the silent sink). The render
 /// opens only when the capture is silent on the host: a plan that fell back to real hardware
-/// is already audible, and a second render would play the mix twice.
+/// is already audible, and a second render would play the mix twice. `None` when voice chat
+/// goes to the client.
 fn host_output(
     open: &OpenPlan,
     opened: &OpenedLoopback,
     channels: u32,
     voice: &mut voice_route::VoiceRoute,
-) -> Option<Playthrough> {
+) -> Option<HostOutput> {
+    if !voice_route::wanted() {
+        return None;
+    }
     let host_out = (open.bind_plan && !open.keep_default)
         .then(audio_control::parked_previous_render)
         .flatten()
         .filter(|id| *id != opened.dev_id);
-    if let Some(id) = &host_out {
-        voice.arm(id);
-    } else if voice_route::wanted() {
+    let Some(parked) = host_out else {
         static NOTED: std::sync::Once = std::sync::Once::new();
         NOTED.call_once(|| {
             tracing::warn!(
@@ -843,19 +845,17 @@ fn host_output(
                  reach the stream"
             )
         });
+        return None;
+    };
+    voice.arm(&parked);
+    let silent = silent_loopback(&opened.dev_name, &opened.dev_id);
+    let mix = audio_control::playthrough_requested();
+    if mix && !silent {
+        tracing::info!(device = %opened.dev_name,
+            "host playthrough not needed — the captured endpoint is audible on the host");
     }
-    match &host_out {
-        Some(id) if audio_control::playthrough_requested() => {
-            if silent_loopback(&opened.dev_name, &opened.dev_id) {
-                Playthrough::open(id, channels, opened.open_hz)
-            } else {
-                tracing::info!(device = %opened.dev_name,
-                    "host playthrough not needed — the captured endpoint is audible on the host");
-                None
-            }
-        }
-        _ => None,
-    }
+    let render = (mix && silent).then_some((channels, opened.open_hz));
+    HostOutput::spawn(parked, opened.dev_id.clone(), render)
 }
 
 /// Assert's park did not stick when `default`, read right after open, is another endpoint.
@@ -953,7 +953,7 @@ fn run_loop(
 ) -> Result<Next> {
     let wiring = &open.wired.wiring;
     let ids = (opened.dev_name.as_str(), opened.dev_id.as_str());
-    let mut playthrough = host_output(open, &opened, channels, voice);
+    let host = host_output(open, &opened, channels, voice);
     let seen_default = default_render(&opened.en).map(|(_, id)| id);
     if open.assert_plan {
         if let Some(next) = converge_default(wiring, ids, seen_default.as_deref()) {
@@ -988,6 +988,9 @@ fn run_loop(
         }
         // Events fire only while audio renders; finite timeout keeps `stop` and the watchdog alive.
         let _ = opened.event.wait_for_event(100);
+        if let Some(id) = host.as_ref().and_then(|h| h.moved.try_recv().ok()) {
+            voice.arm(&id);
+        }
         voice.tick();
         saw_packets |= read_packets(
             &opened.capture,
@@ -1015,8 +1018,8 @@ fn run_loop(
         if !samples.is_empty() {
             let samples = std::mem::take(&mut samples);
             stats.observe(&samples, channels);
-            if let Some(p) = playthrough.as_mut() {
-                p.write(&samples);
+            if let Some(h) = &host {
+                h.play(&samples);
             }
             // Lossy, non-blocking. Count only while a session is reading: a full channel under
             // a live consumer is encode lag (click + permanent shift). A parked capturer fills
@@ -1055,9 +1058,100 @@ fn run_loop(
     }
 }
 
+/// How often the host's output is looked up, and one that is lost or refused tried again.
+const HOST_OUTPUT_LOOK_EVERY: Duration = Duration::from_secs(2);
+
+/// Keeps voice chat, and the mix if the host hears it, on an output that is plugged in. Its
+/// own thread finds and opens outputs, so the capture never waits for one; dropping this ends
+/// the thread.
+struct HostOutput {
+    mix: SyncSender<Vec<f32>>,
+    /// The host hears the mix too, not only voice chat.
+    renders: bool,
+    /// The endpoint id each time the output in use changes.
+    moved: Receiver<String>,
+}
+
+impl HostOutput {
+    /// `render` is the mix's channels and rate; `None` keeps only voice chat on the host.
+    fn spawn(parked: String, captured: String, render: Option<(u32, u32)>) -> Option<HostOutput> {
+        let (mix, mix_rx) = sync_channel::<Vec<f32>>(16);
+        let (moved_tx, moved) = channel::<String>();
+        thread::Builder::new()
+            .name("punktfunk-host-output".into())
+            .spawn(move || follow_host_output(&parked, &captured, render, &mix_rx, &moved_tx))
+            .map_err(|e| tracing::warn!(error = %e, "host output thread did not start"))
+            .ok()?;
+        Some(HostOutput {
+            mix,
+            renders: render.is_some(),
+            moved,
+        })
+    }
+
+    /// Never blocks: a thread still opening an output misses the chunk.
+    fn play(&self, samples: &[f32]) {
+        if self.renders {
+            let _ = self.mix.try_send(samples.to_vec());
+        }
+    }
+}
+
+/// [`HostOutput`]'s thread: `parked` while it is there, another real output while it is not.
+fn follow_host_output(
+    parked: &str,
+    captured: &str,
+    render: Option<(u32, u32)>,
+    mix: &Receiver<Vec<f32>>,
+    moved: &Sender<String>,
+) {
+    if let Err(e) = wasapi::initialize_mta().ok() {
+        tracing::warn!(error = %e, "host output not followed — COM did not start");
+        return;
+    }
+    pf_frame::thread_qos::boost_thread_priority(true);
+    let mut target = parked.to_owned();
+    let mut out: Option<Playthrough> = None;
+    let mut refused = false;
+    let mut next_look = Instant::now();
+    loop {
+        if Instant::now() >= next_look {
+            next_look = Instant::now() + HOST_OUTPUT_LOOK_EVERY;
+            let now = audio_control::host_output(parked, captured);
+            if let Some(id) = now.as_ref().filter(|id| **id != target) {
+                target.clone_from(id);
+                out = None;
+                let _ = moved.send(target.clone());
+            }
+            if let (Some(_), None, Some((channels, rate_hz))) = (&now, &out, render) {
+                match Playthrough::open(&target, channels, rate_hz) {
+                    Ok(p) => out = Some(p),
+                    Err(e) if !refused => tracing::warn!(error = %format!("{e:#}"),
+                        "host playthrough not opened — retrying; the host does not hear the mix"),
+                    Err(_) => {}
+                }
+                refused = out.is_none();
+                // Sound from before the open would play late.
+                while mix.try_recv().is_ok() {}
+            }
+        }
+        match mix.recv_timeout(Duration::from_millis(100)) {
+            Ok(samples) => {
+                if let Some(Err(e)) = out.as_mut().map(|p| p.write(&samples)) {
+                    tracing::warn!(error = %format!("{e:#}"),
+                        "host playthrough lost its output — looking for one");
+                    out = None;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
 /// `host_and_client` with voice chat on the host: the capture stays on the silent sink and
-/// this render stream on the operator's output is how the host hears the mix. Polled from
-/// the capture loop; a full buffer drops the excess rather than stalling the capture.
+/// this render stream on the operator's output is how the host hears the mix. A full buffer
+/// drops the excess.
 struct Playthrough {
     client: wasapi::AudioClient,
     render: wasapi::AudioRenderClient,
@@ -1066,22 +1160,7 @@ struct Playthrough {
 }
 
 impl Playthrough {
-    /// `None` on any failure, logged once: the stream keeps going without the host hearing it.
-    fn open(device_id: &str, channels: u32, rate_hz: u32) -> Option<Playthrough> {
-        match Self::try_open(device_id, channels, rate_hz) {
-            Ok((p, name)) => {
-                tracing::info!(device = %name, "host playthrough: rendering the stream mix to the operator's output");
-                Some(p)
-            }
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"),
-                    "host playthrough not opened — the host will not hear the stream mix");
-                None
-            }
-        }
-    }
-
-    fn try_open(device_id: &str, channels: u32, rate_hz: u32) -> Result<(Playthrough, String)> {
+    fn open(device_id: &str, channels: u32, rate_hz: u32) -> Result<Playthrough> {
         let device = super::pad_endpoint::open_wasapi_device(device_id)?;
         let name = device.get_friendlyname().unwrap_or_default();
         let mut client = device.get_iaudioclient().context("IAudioClient")?;
@@ -1110,32 +1189,31 @@ impl Playthrough {
         let frames = client.get_buffer_size().context("buffer size")? as usize;
         let _ = render.write_to_device(&vec![0u8; frames * channels as usize * 4], None);
         client.start_stream().context("start playthrough stream")?;
-        Ok((
-            Playthrough {
-                client,
-                render,
-                channels: channels as usize,
-                dropped_frames: 0,
-            },
-            name,
-        ))
+        tracing::info!(device = %name, "host playthrough: rendering the stream mix to the operator's output");
+        Ok(Playthrough {
+            client,
+            render,
+            channels: channels as usize,
+            dropped_frames: 0,
+        })
     }
 
-    fn write(&mut self, samples: &[f32]) {
+    /// `Err` when the output is gone or changed its format: this stream never plays again.
+    fn write(&mut self, samples: &[f32]) -> Result<()> {
         let frames = samples.len() / self.channels;
-        let space = self.client.get_available_space_in_frames().unwrap_or(0) as usize;
+        let space = self.client.get_available_space_in_frames();
+        let space = space.context("playthrough buffer space")? as usize;
         let n = frames.min(space);
         self.dropped_frames += (frames - n) as u64;
         if n == 0 {
-            return;
+            return Ok(());
         }
         let bytes: Vec<u8> = samples[..n * self.channels]
             .iter()
             .flat_map(|s| s.to_le_bytes())
             .collect();
-        if let Err(e) = self.render.write_to_device(&bytes, None) {
-            tracing::debug!(error = %e, "playthrough write");
-        }
+        let wrote = self.render.write_to_device(&bytes, None);
+        wrote.context("playthrough write")
     }
 }
 
@@ -1298,6 +1376,39 @@ mod tests {
         println!("slider at 25 %: {turned_down:.3}, next stream: {next_stream:.3}");
         assert!(turned_down < 0.1, "the slider sets the live stream's level");
         assert!(next_stream > 0.45, "the next stream starts at full level");
+    }
+
+    /// The mix moves to another output while the host's own is gone, and comes back with it.
+    #[test]
+    #[ignore = "hides the default output for some seconds; elevated, with two real outputs"]
+    fn live_the_mix_follows_the_host_output() {
+        wasapi::initialize_mta().ok().expect("CoInitializeEx (MTA)");
+        let en = DeviceEnumerator::new().unwrap();
+        let (_, own) = default_render(&en).expect("a default output");
+        let host = HostOutput::spawn(own.clone(), String::new(), Some((2, SAMPLE_RATE)));
+        let host = host.expect("start the thread");
+        // Plays 4 s of a square wave and returns the peak at `id`'s own meter at the end.
+        let heard = |id: &str| {
+            let chunk = [[0.5f32; 480], [-0.5f32; 480]].concat();
+            for _ in 0..400 {
+                host.play(&chunk);
+                thread::sleep(Duration::from_millis(10));
+            }
+            let dev = super::super::pad_endpoint::open_wasapi_device(id).expect("the output");
+            let meter = dev.get_audiometerinformation().expect("its meter");
+            meter.get_peak_value().expect("its peak")
+        };
+        let before = heard(&own);
+        audio_control::set_endpoint_visibility(&own, false).expect("hide the output");
+        let other = audio_control::host_output(&own, "");
+        let moved = other.as_deref().map(heard);
+        audio_control::set_endpoint_visibility(&own, true).expect("show the output");
+        let after = heard(&own);
+        println!("own {before:.3}, other {moved:?}, own again {after:.3}");
+        assert!(before > 0.1 && moved.is_none_or(|p| p > 0.1) && after > 0.1);
+        let ids: Vec<String> = host.moved.try_iter().collect();
+        let want: Vec<String> = other.into_iter().flat_map(|id| [id, own.clone()]).collect();
+        assert_eq!(ids, want, "voice apps are told of each move");
     }
 
     /// Live loopback round trip on the default render endpoint.
