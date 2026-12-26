@@ -389,9 +389,10 @@ mod imp {
         epoch: u64,
         /// A stop is ending SteamVR.
         stopping: bool,
-        /// When the host launched a run whose setup then stalled: SteamVR is owed its second
-        /// launch, which takes this ([`Owned::first`]). Never set beside `owned`, and forgotten
-        /// once no session is open or a SteamVR of the owner's runs.
+        /// When the host launched a run whose setup then stalled, or that came up with the driver
+        /// blocked: SteamVR is owed its second launch, which takes this ([`Owned::first`]). Never
+        /// set beside `owned`, and forgotten once no session is open or a SteamVR of the owner's
+        /// runs.
         stalled: Option<Instant>,
     }
 
@@ -402,8 +403,8 @@ mod imp {
         /// launch's window.
         stamp: Option<f64>,
         at: Instant,
-        /// When the launch before this one was, whose setup stalled: a run that has one is not
-        /// followed by a third.
+        /// When the launch before this one was, whose setup stalled or whose driver was blocked: a
+        /// run that has one is not followed by a third.
         first: Option<Instant>,
         /// The run's processes, empty until first seen. At each look a SteamVR process, or the
         /// app's reaper, is one when it started inside the launch's window, from two seconds
@@ -682,8 +683,7 @@ mod imp {
 
         /// Why SteamVR can serve no session. Another driver's headset is active, which the driver
         /// reports only at its first `RunFrame`, about 0.7 s after it connects. Or SteamVR's
-        /// settings turn the driver off, which only the user takes back there. They hold from
-        /// SteamVR's next start, so a connected driver serves on.
+        /// settings turn the driver off ([`Self::blocked`]).
         /// Or the driver is of another version than the host, known once it has dialled: it does
         /// at least every 5 s. A restart of SteamVR replaces an older driver, unless the host
         /// started that SteamVR itself: then the driver on disk is the older one. Beside the
@@ -695,7 +695,7 @@ mod imp {
             if self.server.other_headset() {
                 return Some(VrRefusal::HeadsetInUse);
             }
-            if !self.server.driver_connected() && self.steamvr.driver_blocked() {
+            if !self.server.driver_connected() && self.blocked() {
                 return Some(VrRefusal::DriverBlocked);
             }
             let driver = self.server.other_version()?;
@@ -708,6 +708,21 @@ mod imp {
             match driver.version < pf_vr::proto::VERSION && !ours {
                 true => Some(VrRefusal::DriverOld),
                 false => Some(VrRefusal::DriverMismatch),
+            }
+        }
+
+        /// Whether SteamVR's settings keep every session from the driver. They hold from SteamVR's
+        /// next start, so the caller asks only with no driver connected. The user's switch always
+        /// does. Safe mode's block is lifted before the host starts SteamVR
+        /// ([`Self::ensure_running`]), so it counts only beside a SteamVR that is the owner's.
+        fn blocked(&self) -> bool {
+            match self.steamvr.driver_block() {
+                None => false,
+                Some(steamvr::Block::Off) => true,
+                Some(steamvr::Block::SafeMode) => {
+                    let run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+                    run.owned.is_none() && !run.stopping && self.steamvr_runs()
+                }
             }
         }
 
@@ -959,13 +974,14 @@ mod imp {
         /// Start SteamVR when none of its processes runs, after any stop in progress has ended,
         /// with a kept display of `size` first on a desktop with no screen of its own. While a run
         /// of the host's has time for its first frame, this call's or an earlier one's, the end of
-        /// that time ([`Owned::by`]), with whether this call launched; `None` when the run is past it,
-        /// or SteamVR is the owner's. A launch after a stalled setup ([`Run::stalled`]) is that
-        /// start's second. `stopping`, and whether the host is exiting, are read each second of
-        /// the wait for a stop, before the display, and last after the scan that follows it, just
-        /// before the launch. A run the host started whose SteamVR has ended while its reaper
-        /// lingers is cleared first ([`Self::clear_left`]), which reads neither, then started
-        /// again. A start that fails to reach Steam is [`VrRefusal::SteamNotRunning`].
+        /// that time ([`Owned::by`]), with whether this call launched; `None` when the run is past
+        /// it, or SteamVR is the owner's. A launch after a stalled setup ([`Run::stalled`]) is that
+        /// start's second. Safe mode's block on the driver is lifted just before a launch.
+        /// `stopping`, and whether the host is exiting, are read each second of the wait for a
+        /// stop, before the display, and last after the scan that follows it, just before the
+        /// launch. A run the host started whose SteamVR has ended while its reaper lingers is
+        /// cleared first ([`Self::clear_left`]), which reads neither, then started again. A start
+        /// that fails to reach Steam is [`VrRefusal::SteamNotRunning`].
         fn ensure_running(
             &self,
             size: punktfunk_core::Mode,
@@ -1043,6 +1059,15 @@ mod imp {
                 compositor = compositor.map(Compositor::label),
                 "starting steamvr through steam"
             );
+            // Nothing of SteamVR runs, so nobody else writes its settings.
+            match self.steamvr.unblock_driver() {
+                Ok(true) => tracing::info!("steamvr's safe-mode block on the driver lifted"),
+                Ok(false) => {}
+                Err(e) => tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "steamvr's safe-mode block on the driver not lifted"
+                ),
+            }
             let at = Instant::now();
             if let Err(e) = self.steamvr.launch(compositor) {
                 tracing::warn!(error = %format!("{e:#}"), "steamvr did not start");
@@ -1112,14 +1137,49 @@ mod imp {
             let Some(owned) = run.owned.take_if(|_| stalled) else {
                 return Ok(false);
             };
+            self.end_for_second(run, owned, VrRefusal::SetupStuck)
+        }
+
+        /// [`Self::setup_stalled`] for a run the host started that came up in safe mode: SteamVR
+        /// set the block during that start, as its last exit was a crash, and loads no driver. The
+        /// run is ended, and `Ok(true)` owes the second launch, which lifts the block. A second
+        /// launch that comes up blocked too, and a run that outlives its end, is
+        /// [`VrRefusal::DriverBlocked`].
+        fn blocked_start(&self, stopping: &dyn Fn() -> bool) -> Result<bool> {
+            if self.server.driver_connected()
+                || self.steamvr.driver_block() != Some(steamvr::Block::SafeMode)
+            {
+                return Ok(false);
+            }
+            let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+            if stopping() || run.stopping {
+                return Ok(false);
+            }
+            let Some(owned) = run.owned.take_if(|owned| self.lives(owned)) else {
+                return Ok(false);
+            };
+            let again = owned.first.is_some();
+            tracing::warn!(again, "steamvr started in safe mode without the driver");
+            self.end_for_second(run, owned, VrRefusal::DriverBlocked)
+        }
+
+        /// End `owned`, a run no driver is connected to, taken from `run`. `Ok(true)` owes SteamVR
+        /// its second launch; `cause` when this was that launch, or the run outlives its end.
+        fn end_for_second(
+            &self,
+            mut run: std::sync::MutexGuard<'_, Run>,
+            owned: Owned,
+            cause: VrRefusal,
+        ) -> Result<bool> {
+            let again = owned.first.is_some();
             run.stalled = (!again).then_some(owned.at);
             run.stopping = true;
             drop(run);
-            // No server runs, so no driver is there to ask.
+            // No driver of this run is there to ask.
             let gone = self.stop_run(owned, Instant::now());
             match gone && !again {
                 true => Ok(true),
-                false => Err(VrRefusal::SetupStuck.into()),
+                false => Err(cause.into()),
             }
         }
 
@@ -1804,10 +1864,11 @@ mod imp {
         /// none of its processes runs: at bring-up, and once more after the session's first
         /// frame. While the input aim still runs ([`Self::aimed`]) the wait is [`AIM_WITHIN`], and
         /// a launch goes ahead without that aim at its end. A launch whose setup stalls is ended
-        /// and followed by one more ([`VrHost::setup_stalled`]). Each slice applies the ownership
-        /// rule. A dead source was dropped first, which ended its session on the driver. A new
-        /// one draws in the range the request's plan streams. A source that does not start ends
-        /// the session with its cause.
+        /// and followed by one more ([`VrHost::setup_stalled`]), and so is one that comes up in safe
+        /// mode ([`VrHost::blocked_start`]). Each slice applies the ownership rule. A dead source
+        /// was dropped first, which ended its session on the driver. A new one draws in the range
+        /// the request's plan streams. A source that does not start ends the session with its
+        /// cause.
         pub(in crate::native::stream) fn start(
             &mut self,
             req: &BuildRequest,
@@ -1865,6 +1926,12 @@ mod imp {
                     let stalled = self.host.setup_stalled(&stopping);
                     if stalled.context("no vr source started")? {
                         launched = false;
+                    }
+                    if may {
+                        let blocked = self.host.blocked_start(&stopping);
+                        if blocked.context("vr source not started")? {
+                            launched = false;
+                        }
                     }
                     if !source.is_alive() {
                         break;
@@ -3539,6 +3606,65 @@ mod imp {
             });
             let server = VrServer::bind(&dir.join("vr.sock")).expect("bind");
             (VrHost::new(server, fake.clone()), fake)
+        }
+
+        /// Safe mode's block refuses nothing while no SteamVR runs, and is gone when the host
+        /// launches it. The user's switch still refuses.
+        #[test]
+        fn a_safe_mode_block_is_lifted_before_the_launch() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let (host, fake) = no_server(dir.path());
+            fake.state.lock().unwrap().block = Some(steamvr::Block::Off);
+            assert_eq!(host.unfit(), Some(VrRefusal::DriverBlocked), "the switch");
+            fake.state.lock().unwrap().block = Some(steamvr::Block::SafeMode);
+            assert_eq!(host.unfit(), None);
+            host.ensure_running(KEPT_MODE, &|| false)
+                .unwrap()
+                .expect("a run");
+            let state = fake.state.lock().unwrap();
+            assert_eq!((state.launches, state.block_at_launch), (1, None));
+        }
+
+        /// Beside a SteamVR the owner started, safe mode's block is one the host can't lift.
+        #[test]
+        fn an_owners_steamvr_with_the_block_refuses() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let fake = steamvr::fake::Fake::new(steamvr::fake::Setup {
+                owners: true,
+                ..Default::default()
+            });
+            let server = VrServer::bind(&dir.path().join("vr.sock")).expect("bind");
+            let host = VrHost::new(server, fake.clone());
+            fake.state.lock().unwrap().block = Some(steamvr::Block::SafeMode);
+            assert_eq!(host.unfit(), Some(VrRefusal::DriverBlocked));
+        }
+
+        /// A run of the host's that comes up in safe mode is ended and launched once more. A
+        /// second one that does ends the session with the block's refusal.
+        #[test]
+        fn a_run_that_comes_up_blocked_is_launched_once_more() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let fake = steamvr::fake::Fake::new(steamvr::fake::Setup {
+                draws: false,
+                blocks: 1..3,
+                ..Default::default()
+            });
+            let server = VrServer::bind(&dir.path().join("vr.sock")).expect("bind");
+            let host = VrHost::new(server, fake.clone());
+            let launch = || {
+                host.ensure_running(KEPT_MODE, &|| false)
+                    .unwrap()
+                    .expect("a run");
+            };
+            launch();
+            assert_eq!(host.unfit(), None, "the host's own run");
+            assert!(!host.blocked_start(&|| true).unwrap(), "a stopping session");
+            assert!(host.blocked_start(&|| false).unwrap(), "launch again");
+            assert!(!fake.running(), "the run is left");
+            launch();
+            let second = host.blocked_start(&|| false).unwrap_err();
+            assert_eq!(second.downcast_ref(), Some(&VrRefusal::DriverBlocked));
+            assert_eq!(fake.state.lock().unwrap().launches, 2);
         }
 
         /// SteamVR is on a mount that hangs. The connect that begins the read waits

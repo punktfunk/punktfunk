@@ -1701,12 +1701,12 @@ fn in_home(name: &str) -> std::path::PathBuf {
 
 const LIBRARY: &str = "bin/linux64/driver_punktfunk.so";
 
-/// Turn the driver off in the child's SteamVR settings, as SteamVR does after a crash, and
-/// return their file.
+/// Turn the driver off in the child's SteamVR settings, as the user does among SteamVR's
+/// add-ons, and return their file.
 fn block_driver() -> std::path::PathBuf {
     let config = in_home(".local/share/Steam/config");
     std::fs::create_dir_all(&config).unwrap();
-    let text = r#"{"driver_punktfunk":{"blocked_by_safe_mode":true}}"#;
+    let text = r#"{"driver_punktfunk":{"enable":false}}"#;
     let settings = config.join("steamvr.vrsettings");
     std::fs::write(&settings, text).unwrap();
     settings
@@ -1752,6 +1752,38 @@ fn a_blocked_driver_says_so() {
     assert_eq!(refused(19997).1, "close_vr_driver_blocked");
     assert!(asked.elapsed() < RETURN_WITHIN, "{:?}", asked.elapsed());
     assert_eq!(seen(&fake).0, launches);
+}
+
+/// A SteamVR in safe mode refuses nothing while it is down: the host lifts the block on its driver
+/// in SteamVR's settings, touching no other section, and the ask streams.
+#[test]
+fn a_safe_mode_block_is_lifted_and_the_ask_streams() {
+    if child("a_safe_mode_block_is_lifted_and_the_ask_streams", true).is_some() {
+        return;
+    }
+    let _fake = fake_steamvr(SteamvrSetup {
+        files: Some(steamvr_files()),
+        ..Default::default()
+    });
+    let config = in_home(".local/share/Steam/config");
+    std::fs::create_dir_all(&config).unwrap();
+    let settings = config.join("steamvr.vrsettings");
+    let written = |blocked: bool| {
+        serde_json::json!({
+            "steamvr": { "enableHomeApp": false },
+            "driver_punktfunk": { "blocked_by_safe_mode": blocked },
+        })
+    };
+    std::fs::write(&settings, written(true).to_string()).unwrap();
+    let host = host(20050, 1);
+    let client = dial(20050, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let now: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(now, written(false));
 }
 
 /// A SteamVR that can't get the Punktfunk driver refuses a VR ask with the reason: the package
