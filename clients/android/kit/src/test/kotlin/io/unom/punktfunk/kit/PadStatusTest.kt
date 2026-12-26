@@ -70,15 +70,18 @@ class PadStatusTest {
     }
 
     @Test
-    fun aStatusGoesOutOnChangeAndEveryFifteenSeconds() {
+    fun aStatusGoesOutOnChangeThenOnceMoreThenEveryFifteenSeconds() {
         val gate = PadStatusGate()
         val (low, high) = PadStatus(65, 0x18) to PadStatus(75, 0x18)
         assertTrue("the first", gate.due(low, 1_000))
         assertFalse(gate.due(low, 1_004))
         assertTrue("a change", gate.due(high, 1_008))
-        assertFalse(gate.due(high, 16_007))
-        assertTrue("15 s after the last send", gate.due(high, 16_008))
-        assertFalse(gate.due(high, 16_012))
-        assertTrue("back again", gate.due(low, 16_016))
+        assertFalse(gate.due(high, 2_007))
+        assertTrue("once more, 1 s after the change", gate.due(high, 2_008))
+        assertFalse(gate.due(high, 17_007))
+        assertTrue("15 s after the last send", gate.due(high, 17_008))
+        assertFalse(gate.due(high, 17_012))
+        assertTrue("back again", gate.due(low, 17_016))
+        assertTrue("and once more", gate.due(low, 18_016))
     }
 }

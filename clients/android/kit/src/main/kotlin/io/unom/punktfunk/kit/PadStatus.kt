@@ -70,22 +70,28 @@ data class PadStatus(val battery: Int, val flags: Int) {
 }
 
 /**
- * Says when a pad's [PadStatus] goes out: when it changed, and every [REPEAT_MS] after the last
- * send, because a datagram can be lost. One per wire pad, used on one thread.
+ * Says when a pad's [PadStatus] goes out: when it changed, once more [CONFIRM_MS] later, and then
+ * every [REPEAT_MS]. A datagram can be lost, and the host forgets a pad's status with each of the
+ * removals a pad sends for 200 ms after it is plugged in again on its index. One per wire pad,
+ * used on one thread.
  */
 internal class PadStatusGate {
     private var sent: PadStatus? = null
     private var sentAt = 0L
+    private var confirmed = false
 
     /** Whether [status] goes out at [nowMs], a monotonic time. A true counts as sent. */
     fun due(status: PadStatus, nowMs: Long): Boolean {
-        if (status == sent && nowMs - sentAt < REPEAT_MS) return false
+        val same = status == sent
+        if (same && nowMs - sentAt < (if (confirmed) REPEAT_MS else CONFIRM_MS)) return false
+        confirmed = same
         sent = status
         sentAt = nowMs
         return true
     }
 
     companion object {
+        const val CONFIRM_MS = 1_000L
         const val REPEAT_MS = 15_000L
     }
 }
