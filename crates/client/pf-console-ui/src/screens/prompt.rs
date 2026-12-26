@@ -114,7 +114,7 @@ impl Question {
     }
 
     /// After a stream that a Wi-Fi scan stalled: whether streams keep this device on one
-    /// access point from now on. Asked once (`rows::wifi_lock_asks`).
+    /// access point from now on. Asked once (`Settings::wifi_lock_asks`).
     pub(crate) fn wifi_lock() -> Question {
         use pf_l10n::client;
         Self::own(
@@ -156,7 +156,12 @@ impl Question {
             }
             Some(Own::ResetSettings | Own::HdrWithoutHeadroom(_)) => {}
             Some(Own::JoinSide(sides)) => fx.join = choice.and_then(|i| sides.get(i).copied()),
-            Some(Own::WifiLock) => rows::answer_wifi_lock(choice == Some(0), ctx),
+            Some(Own::WifiLock) => {
+                ctx.write(|c| {
+                    c.settings.answer_wifi_lock(choice == Some(0));
+                    true
+                });
+            }
             None => fx.cmds.push(ConsoleCmd::PromptAnswer {
                 id: self.prompt.id.clone(),
                 choice,
