@@ -1769,9 +1769,16 @@ impl VulkanVideoEncoder {
             consecutive_bipredictive_frame_count: 0,
             temporal_layer_count: 1,
         };
-        // No q-index or frame-size bounds: the driver's rate control alone.
+        // The driver's rate control, with the lowest index stated. Without it NVIDIA codes an easy
+        // key frame that dav1d and libaom refuse.
         let mut av1_rc_layer: av1::VideoEncodeAV1RateControlLayerInfoKHR = std::mem::zeroed();
         av1_rc_layer.s_type = av1::stype(av1::ST_RATE_CONTROL_LAYER_INFO);
+        av1_rc_layer.use_min_q_index = vk::TRUE;
+        av1_rc_layer.min_q_index = av1::VideoEncodeAV1QIndexKHR {
+            intra_q_index: 1,
+            predictive_q_index: 1,
+            bipredictive_q_index: 1,
+        };
         self.record_coding_common(
             slot,
             src,

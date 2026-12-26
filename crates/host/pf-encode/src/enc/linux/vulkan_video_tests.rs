@@ -934,11 +934,33 @@ fn slice_count_row(
     assert_eq!(counts, [enc.slices.len() as u32; 12]);
 }
 
-/// AV1 smoke. Dumps `.obu` (TD + seq-header prefixes ahead of each frame OBU).
+/// AV1 smoke. Dumps `.obu` (TD + seq-header prefixes ahead of each frame OBU). Its flat pictures
+/// take the lowest quantizer the encoder has, and a software decoder shows each of them.
 #[test]
-#[ignore = "needs a real VK_KHR_video_encode_av1 device (run on the RADV host, not the build box)"]
+#[ignore = "needs a real VK_KHR_video_encode_av1 device and ffmpeg"]
 fn vulkan_smoke_av1() {
-    dump_smoke(&run_smoke(Codec::Av1, false), "obu");
+    let aus = run_smoke(Codec::Av1, false);
+    dump_smoke(&aus, "obu");
+    let path = std::env::temp_dir().join(format!("vkenc-smoke-{}.obu", std::process::id()));
+    let stream: Vec<u8> = aus.iter().flat_map(|a| a.data.iter().copied()).collect();
+    std::fs::write(&path, stream).expect("write the stream");
+    let (w, h) = smoke_size();
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-c:v", "libdav1d", "-f", "obu", "-i"])
+        .arg(&path)
+        // The decoder returns the coded rows, 1088 for a 1080p session.
+        .args(["-vf", &format!("crop={w}:{h}:0:0")])
+        .args(["-fps_mode", "passthrough", "-pix_fmt", "gray"])
+        .args(["-f", "rawvideo", "-"])
+        .output()
+        .expect("run ffmpeg");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        out.stdout.len(),
+        aus.len() * (w * h) as usize,
+        "a picture is missing: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// RGB-direct (EFC) smoke.
