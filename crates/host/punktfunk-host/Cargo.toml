@@ -317,6 +317,8 @@ windows = { version = "0.62", features = [
     # logger is punktfunk-core's (`crash_windows.rs`).
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
+    # The "GPU Engine" counters (telemetry/host_load/windows.rs).
+    "Win32_System_Performance",
     # CreateToolhelp32Snapshot/Process32*W — the process scan in src/game/procscan/windows.rs;
     # the conflicting-host check (src/detect/windows.rs) reads it.
     "Win32_System_Diagnostics_ToolHelp",

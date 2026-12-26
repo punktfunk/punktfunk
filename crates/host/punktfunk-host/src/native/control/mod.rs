@@ -3,7 +3,7 @@
 //! After handshake the control stream stays open. This task is its sole writer:
 //! inbound client requests share a `select!` with outbound probe results, mode
 //! corrections, bitrate retargets, pipeline gaps, shard-payload changes, cursor
-//! shapes, clipboard offers, and access updates. Validated changes go to the
+//! shapes, clipboard offers, host load, and access updates. Validated changes go to the
 //! data-plane thread over the session's mpsc bridges.
 //!
 //! `run` is the `select!` over a `ControlTask`: one method per arm here, one per inbound
@@ -30,7 +30,7 @@ use punktfunk_core::abr::governor::{ShareWindow, NO_SHARE_KBPS};
 use punktfunk_core::abr::record::AskedBy;
 use punktfunk_core::abr::{Shape, ShapeState};
 use punktfunk_core::quic::v2::{dgram::Feedback, io as v2io, msg as v2msg};
-use punktfunk_core::quic::{AckReason, ClipControl, ClipOffer, ClipState, RateLine};
+use punktfunk_core::quic::{AckReason, ClipControl, ClipOffer, ClipState, HostLoad, RateLine};
 
 /// The ack this client can read. The reason byte goes only to a client that
 /// asked for it (`EXT_ABR_ACK_REASON`); every other client gets the rate alone,
@@ -45,16 +45,16 @@ fn bitrate_ack(kbps: u32, why: AckReason, client_reads_reason: bool) -> BitrateC
 /// Least time between two `RateLine`s. What sets the rate may change with every frame.
 const LINE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// The next line the host's rule has for the client, no sooner than `at`. Never, for a session
-/// with no `lines`.
-async fn next_line(
-    lines: &mut Option<tokio::sync::watch::Receiver<Option<RateLine>>>,
+/// The next value `told` has for the client, no sooner than `at`. Never, for a session with no
+/// `told`.
+async fn next_told<T: Copy>(
+    told: &mut Option<tokio::sync::watch::Receiver<Option<T>>>,
     at: tokio::time::Instant,
-) -> Option<RateLine> {
-    if let Some(lines) = lines {
+) -> Option<T> {
+    if let Some(told) = told {
         tokio::time::sleep_until(at).await;
-        if lines.changed().await.is_ok() {
-            return *lines.borrow_and_update();
+        if told.changed().await.is_ok() {
+            return *told.borrow_and_update();
         }
     }
     std::future::pending().await
@@ -338,6 +338,9 @@ pub(super) struct Task {
     /// from the lease when the game dies on the spot.
     pub(super) launch_outcome_rx:
         tokio::sync::mpsc::UnboundedReceiver<punktfunk_core::quic::LaunchOutcome>,
+    /// The host's load, for a client that shows it (`FEATURE_HOST_LOAD`). Holding a receiver is
+    /// what keeps the host measuring.
+    pub(super) load: Option<tokio::sync::watch::Receiver<Option<HostLoad>>>,
     /// Named on the per-minute `link health` line, so a journal sorts by client.
     pub(super) peer: std::net::IpAddr,
     /// Which plane carries this session; named on grant-drop warnings.
@@ -515,6 +518,8 @@ struct ControlTask {
     /// What the host's rule has to say to the client, and when the next of it may leave.
     lines: Option<tokio::sync::watch::Receiver<Option<RateLine>>>,
     line_at: tokio::time::Instant,
+    /// When the next `HostLoad` may leave.
+    load_at: tokio::time::Instant,
     /// Feedback numbers acted on so far; a repeat or a reordered older copy is skipped.
     last_window: u32,
     last_ask: u32,
@@ -592,7 +597,8 @@ pub(super) async fn run(task: Task) {
             caps = c.task.ends.caps_rx.recv(), if !c.closed.caps => c.on_caps(caps).await,
             retarget = c.task.ends.retarget_rx.recv() => c.on_retarget(retarget).await,
             gap = c.task.ends.gap_rx.recv() => c.on_gap(gap).await,
-            line = next_line(&mut c.lines, c.line_at) => c.on_line(line).await,
+            line = next_told(&mut c.lines, c.line_at) => c.on_line(line).await,
+            load = next_told(&mut c.task.load, c.load_at) => c.on_load(load).await,
             _ = c.link_tick.tick() => {
                 c.emit_link();
                 Ok(())
@@ -661,6 +667,7 @@ impl ControlTask {
             link_tick,
             lines: task.shared.decided.as_ref().map(|d| d.lines()),
             line_at: tokio::time::Instant::now(),
+            load_at: tokio::time::Instant::now(),
             last_window: 0,
             last_ask: 0,
             retired: Default::default(),
@@ -1091,6 +1098,15 @@ impl ControlTask {
         };
         self.line_at = tokio::time::Instant::now() + LINE_EVERY;
         self.send(&line).await
+    }
+
+    /// How busy the host is now. `None` before the sampler's first reading.
+    async fn on_load(&mut self, load: Option<HostLoad>) -> Step {
+        let Some(load) = load else {
+            return Ok(());
+        };
+        self.load_at = tokio::time::Instant::now() + crate::telemetry::host_load::EVERY;
+        self.send(&load).await
     }
 
     /// A rebuild's measured gap, after the fact: the client's bitrate controller drops the
