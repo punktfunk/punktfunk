@@ -129,6 +129,15 @@ In **Trackpad** mode on [the host's touchpad](#the-hosts-touchpad), a Windows ho
 click on makes the clicks itself. Its touchpad settings decide what a tap and a two-finger tap
 do, a double tap and drag holds the left button, and press and hold does nothing.
 
+**A Mac's touchscreen** needs no setting: while the stream has your mouse and keyboard, every
+finger is sent as a real touch, gestures of three and more fingers included. So are fingers on an
+iPad that extends the Mac through Sidecar. Release your input with **⌃⌥⇧Q** and the fingers are
+the Mac's again.
+
+On a host without touch passthrough, a tap on a Mac's touchscreen clicks and a swipe scrolls. In
+**Desktop (absolute)** the click lands under your finger, in **Capture (games)** where the host's
+pointer is.
+
 Touch passthrough depends on the host:
 
 | Host | Touch passthrough |
@@ -136,7 +145,7 @@ Touch passthrough depends on the host:
 | KDE Plasma, GNOME | Full multi-touch |
 | Windows 10 1809 and newer | Full multi-touch |
 | macOS | As Sidecar does it: a tap clicks, a pan scrolls with momentum, a long press right-clicks and drags, two fingers scroll or pinch and rotate |
-| Sway and other wlroots compositors, Hyprland, niri, Umbriel | Not supported: the client uses Trackpad and says so |
+| Sway and other wlroots compositors, Hyprland, niri, Umbriel | Not supported: the client uses Trackpad and says so. On a Mac a tap clicks and a swipe scrolls |
 | gamescope | One finger, as an absolute pointer ([gamescope](/docs/gamescope)) |
 
 ## On-screen keyboard
