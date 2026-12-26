@@ -118,6 +118,9 @@ pub const MSG_SESSION_CAPS: u64 = 0x3D;
 /// `host → client`: the video rate in force and what sets it (`RateLine`). Under
 /// [`FEATURE_HOST_DECIDES`].
 pub const MSG_RATE_LINE: u64 = 0x3E;
+/// `client → host`: send the host's sound, or stop it (`AudioWanted`). Under
+/// [`FEATURE_PAD_SESSION_AUDIO`].
+pub const MSG_AUDIO_WANTED: u64 = 0x3F;
 
 /// `client → host`, control stream: turn the shared clipboard on or off.
 pub const MSG_CLIP_CONTROL: u64 = 0x40;
@@ -203,6 +206,7 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_START_STATUS", MSG_START_STATUS, 256, Client),
         ("MSG_SESSION_CAPS", MSG_SESSION_CAPS, 256, Client),
         ("MSG_RATE_LINE", MSG_RATE_LINE, 256, Client),
+        ("MSG_AUDIO_WANTED", MSG_AUDIO_WANTED, 256, Host),
         ("MSG_CLIP_CONTROL", MSG_CLIP_CONTROL, 256, Host),
         ("MSG_CLIP_STATE", MSG_CLIP_STATE, 256, Client),
         ("MSG_CLIP_OFFER", MSG_CLIP_OFFER, 8 * 1024, Both),
@@ -494,6 +498,10 @@ pub const FEATURE_HOST_LOAD: u32 = 55;
 /// Host only, in the `ServerHello` that answers a `PadHello`: the session is a pad session. It
 /// carries the client's controllers and no picture, so the hello's video fields say nothing.
 pub const FEATURE_PAD_SESSION: u32 = 56;
+/// Both ends, in a pad session only: the host sends its sound when the client asks
+/// (`AudioWanted`). It sends none before that, and captures nothing. The `Welcome`'s audio fields
+/// state the format.
+pub const FEATURE_PAD_SESSION_AUDIO: u32 = 57;
 
 #[cfg(test)]
 mod tests {
@@ -555,6 +563,7 @@ mod tests {
         ("FEATURE_HOST_DECIDES", FEATURE_HOST_DECIDES),
         ("FEATURE_HOST_LOAD", FEATURE_HOST_LOAD),
         ("FEATURE_PAD_SESSION", FEATURE_PAD_SESSION),
+        ("FEATURE_PAD_SESSION_AUDIO", FEATURE_PAD_SESSION_AUDIO),
     ];
 
     const VR_MODELS: &[(&str, u16)] = &[

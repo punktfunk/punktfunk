@@ -324,7 +324,7 @@ async fn dial_through(
 /// offer needs none either: the client only reads it back. Nor does the frame report: what no
 /// embedder tells core goes out as not measured, or not at all. Nor does leaving the rate to the
 /// host: core's own controller is what stands down. Nor does the host's load: core's overlay
-/// shows it.
+/// shows it. Nor does a pad session's sound: none comes until the embedder asks for it.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     use crate::quic::v2::registry;
     let mut set = crate::quic::v2::features::FeatureSet::default()
@@ -369,6 +369,9 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     }
     if p.vr.is_some() {
         set = set.with(registry::FEATURE_VR);
+    }
+    if p.pad_only {
+        set = set.with(registry::FEATURE_PAD_SESSION_AUDIO);
     }
     set
 }
@@ -1149,6 +1152,87 @@ mod tests {
         p.rebuilds_decoder = true;
         let offered = client_features(&p);
         assert!(offered.has(FEATURE_HDR_ASK) && offered.has(FEATURE_FORMAT_EPOCH));
+    }
+
+    /// The host's sound on request is a pad session's, so a stream never offers it.
+    #[test]
+    fn a_pad_session_alone_offers_to_ask_for_sound() {
+        use crate::quic::v2::registry::FEATURE_PAD_SESSION_AUDIO;
+        let mut p = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        assert!(!client_features(&p).has(FEATURE_PAD_SESSION_AUDIO));
+        p.pad_only = true;
+        assert!(client_features(&p).has(FEATURE_PAD_SESSION_AUDIO));
+    }
+
+    /// A pad session's ask reaches a host that answered the bit, and its sound arrives as a
+    /// stream's does. Toward a host that did not, the ask is refused here and nothing is sent.
+    #[test]
+    fn a_pad_session_asks_for_the_hosts_sound() {
+        use crate::quic::v2::{
+            dgram,
+            msg::{decode, AudioWanted},
+            registry::{FEATURE_PAD_SESSION, FEATURE_PAD_SESSION_AUDIO},
+        };
+        use crate::quic::{ClockEcho, ClockProbe};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        for answered in [false, true] {
+            let (door, _media, pin) = media_box();
+            let port = door.local_addr().unwrap().port();
+            let mut hello_out = vr_hello(None);
+            hello_out.suite = None;
+            hello_out.features =
+                crate::quic::v2::features::FeatureSet::default().with(FEATURE_PAD_SESSION);
+            if answered {
+                hello_out.features = hello_out.features.with(FEATURE_PAD_SESSION_AUDIO);
+            }
+            let (heard, asks) = std::sync::mpsc::channel();
+            rt.spawn(async move {
+                use crate::quic::v2::io;
+                let conn = door.accept().await.unwrap().await.unwrap();
+                let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+                io::read_stream_type(&mut rx).await.unwrap();
+                let mut r = io::FrameReader::new(rx);
+                let (ty, _) = r.read_frame().await.unwrap();
+                assert_eq!(ty, crate::quic::v2::registry::MSG_PAD_HELLO);
+                io::send(&mut tx, &hello_out).await.unwrap();
+                while let Ok((ty, body)) = r.read_frame().await {
+                    if let Ok(p) = decode::<ClockProbe>(ty, &body) {
+                        let t = crate::quic::wall_clock_ns();
+                        let echo = ClockEcho {
+                            t1_ns: p.t1_ns,
+                            t2_ns: t,
+                            t3_ns: t,
+                        };
+                        io::send(&mut tx, &echo).await.unwrap();
+                    } else if let Ok(ask) = decode::<AudioWanted>(ty, &body) {
+                        let packet = crate::quic::encode_audio_datagram(7, 99, &[1, 2, 3]);
+                        let packet = dgram::wrap(&packet).expect("audio has a kind");
+                        conn.send_datagram(packet.into()).unwrap();
+                        heard.send(ask.wanted).unwrap();
+                    }
+                }
+            });
+            let client = crate::client::NativeClient::connect(ConnectParams {
+                pin: Some(pin),
+                pad_only: true,
+                ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+            })
+            .unwrap();
+            assert_eq!(client.takes_audio_asks(), answered);
+            let asked = client.request_audio(true);
+            if !answered {
+                assert!(matches!(asked, Err(PunktfunkError::Unsupported(_))));
+                continue;
+            }
+            asked.unwrap();
+            let five = Duration::from_secs(5);
+            assert!(asks.recv_timeout(five).unwrap());
+            let packet = client.next_audio(five).unwrap();
+            assert_eq!((packet.seq, packet.data), (7, vec![1, 2, 3]));
+            client.request_audio(false).unwrap();
+            assert!(!asks.recv_timeout(five).unwrap());
+        }
     }
 
     /// The unlock feature is offered on the embedder's promise to prompt, never by default.

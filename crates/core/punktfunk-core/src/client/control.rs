@@ -40,6 +40,8 @@ pub(crate) enum CtrlRequest {
     InputEdge(crate::input::InputEvent),
     /// A captured Steam Controller 2's identity, ahead of its arrival.
     PadIdentity(crate::quic::PadIdentity),
+    /// A pad session's ask for the host's sound, or for none.
+    AudioWanted(bool),
     /// The screens the embedder shows now, screen 0 first.
     Screens(Vec<crate::quic::v2::msg::Screen>),
 }
