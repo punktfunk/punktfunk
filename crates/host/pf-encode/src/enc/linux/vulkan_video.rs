@@ -1640,6 +1640,9 @@ pub struct VulkanVideoEncoder {
     av1_frame: vk::Extent2D,
     /// AV1 tile columns and rows ([`record::av1_tile_layout`]). Unused for the others.
     av1_tiles: (u8, u8),
+    /// The lowest quantizer index the AV1 rate control may pick; 0 is lossless. At 10 bit
+    /// NVIDIA's driver writes key frames below 8 that dav1d and libaom refuse.
+    av1_min_q: u32,
     poc: i32,          // the next picture's number since its IDR ([`RefSlots::poc`])
     enc_count: u64,    // frames coded; names an import whose fd has no identity
     auto_wire: i64,    // fallback when submit() (not submit_indexed) is used
@@ -2262,11 +2265,9 @@ impl VulkanVideoEncoder {
             None,
         )?;
         guard.csc_pool = csc_pool;
-        guard.words = WordsCache::new(
-            &device,
-            &mem_props,
-            instance.get_physical_device_properties(pd).vendor_id,
-        )?;
+        let vendor_id = instance.get_physical_device_properties(pd).vendor_id;
+        guard.words = WordsCache::new(&device, &mem_props, vendor_id)?;
+        let nvidia = vendor_id == pf_gpu::VENDOR_NVIDIA;
 
         let bs_size = align_up(3 * w as u64 * h as u64 + (1 << 16), min_bs_align);
         let limits = instance.get_physical_device_properties(pd).limits;
@@ -2401,6 +2402,7 @@ impl VulkanVideoEncoder {
             wave_unfiltered: radv && codec == Codec::H264,
             av1_frame,
             av1_tiles: record::av1_tile_layout(av1_frame, av1_superblock128),
+            av1_min_q: if nvidia && ten_bit { 8 } else { 1 },
             poc: 0,
             enc_count: 0,
             auto_wire: 0,
