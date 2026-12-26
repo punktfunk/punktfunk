@@ -10,6 +10,8 @@ pub(crate) mod encoder_qp;
 pub(crate) mod export;
 // Who else holds an NVENC session (NVML); names the neighbour when a stream falls behind.
 pub(crate) mod encoder_sessions;
+// How busy the CPU and the encoding GPU are, once a second, for a client that shows it.
+pub(crate) mod host_load;
 #[forbid(unsafe_code)]
 pub(crate) mod link_health;
 pub(crate) mod log_capture;
