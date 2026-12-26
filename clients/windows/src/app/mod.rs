@@ -144,8 +144,8 @@ pub(crate) struct Shared {
     /// request-access Cancel kills it. A FRESH handle is installed per spawn, so a stale
     /// handle never kills a newer session.
     pub(crate) session: Mutex<pf_client_core::orchestrate::CancelHandle>,
-    /// Posts the session child's latest stats window to the session status page. Installed
-    /// by root ([`Shared::show_stats`]).
+    /// Posts what the session child last reported to the session status page. Installed by root
+    /// ([`Shared::show_stats`], [`Shared::show_muted`]).
     pub(crate) set_hud: Mutex<Option<AsyncSetState<stream::HudSample>>>,
     /// Cancel flag for the in-flight "request access" connect. A FRESH flag is installed per
     /// request: the waiting screen's Cancel button reads it back from here and sets it, and that
@@ -1173,7 +1173,16 @@ impl Shared {
     /// it. The child reports once a second.
     pub(crate) fn show_stats(&self, stats: Option<punktfunk_core::hud::StatsSnapshot>) {
         if let Some(set) = self.set_hud.lock().unwrap().as_ref() {
-            set.call(stream::HudSample { stats });
+            set.call(stream::HudSample { stats, muted: None });
+        }
+    }
+
+    /// Whether the host's sound is off here, as a pad session reports it: the status page shows
+    /// its switch from the first report on. A pad session sends no stats.
+    pub(crate) fn show_muted(&self, muted: bool) {
+        if let Some(set) = self.set_hud.lock().unwrap().as_ref() {
+            let (stats, muted) = (None, Some(muted));
+            set.call(stream::HudSample { stats, muted });
         }
     }
 }

@@ -23,6 +23,8 @@ pub(crate) enum SpawnEvent {
     Ready,
     /// One stats window for the session status page.
     Stats(Box<punktfunk_core::hud::StatsSnapshot>),
+    /// Whether the host's sound is off on this device in a pad session whose host can send it.
+    Muted(bool),
     /// The child exited (stdout EOF + reap; a kill lands here too), classified.
     Exited(ConnectOutcome),
 }
@@ -105,10 +107,11 @@ fn spawn(
             SessionEvent::Start(status) => on_event(SpawnEvent::Start(status)),
             SessionEvent::Ready => on_event(SpawnEvent::Ready),
             SessionEvent::Stats(s) => on_event(SpawnEvent::Stats(s)),
+            SessionEvent::Muted(muted) => on_event(SpawnEvent::Muted(muted)),
             SessionEvent::Error(e) => error = Some(e),
             SessionEvent::Ended(msg) => ended = Some(msg),
             // orchestrate persists the window size and a joined host on the way past.
-            SessionEvent::Window { .. } | SessionEvent::Joined(_) | SessionEvent::Muted(_) => {}
+            SessionEvent::Window { .. } | SessionEvent::Joined(_) => {}
             SessionEvent::Exited(code) => on_event(SpawnEvent::Exited(ConnectOutcome::from_exit(
                 code,
                 error.take(),

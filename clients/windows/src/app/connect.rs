@@ -259,6 +259,7 @@ fn connect_spawn(
                 ss.call(Screen::Stream);
             }
             SpawnEvent::Stats(s) => shared.show_stats(Some(*s)),
+            SpawnEvent::Muted(muted) => shared.show_muted(muted),
             SpawnEvent::Exited(outcome) => {
                 if std::mem::take(&mut starting) {
                     st.call(String::new());
@@ -364,8 +365,9 @@ pub(crate) fn open_console(
                 ss.call(Screen::Stream);
             }
             SpawnEvent::Stats(s) => shared.show_stats(Some(*s)),
-            // The console's own window shows the approval wait and the host's start stage.
-            SpawnEvent::AwaitingApproval | SpawnEvent::Start(_) => {}
+            // The console's own window shows the approval wait, the host's start stage and the
+            // sound.
+            SpawnEvent::AwaitingApproval | SpawnEvent::Start(_) | SpawnEvent::Muted(_) => {}
             SpawnEvent::Exited(outcome) => {
                 crate::shell_window::restore();
                 // A quit from the library or Disconnect returns silently.

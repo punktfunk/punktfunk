@@ -16,12 +16,14 @@ use windows_reactor::*;
 /// How long a pad session has to tell the host it leaves before it is killed.
 const DISCONNECT_GRACE: Duration = Duration::from_secs(2);
 
-/// One HUD refresh: the session child's latest `stats` window, mirrored into root state
-/// by the poll thread (`pf-hud`) and passed down as a prop.
+/// What the session child last reported, held in root state and passed down as a prop. Each
+/// spawn starts it empty.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct HudSample {
     /// `None` before the child's first stats window.
     pub(crate) stats: Option<punktfunk_core::hud::StatsSnapshot>,
+    /// Whether the host's sound is off here. `None` unless a pad session's host can send it.
+    pub(crate) muted: Option<bool>,
 }
 
 /// The card's head: the host's tile, then `title` over one line of detail.
@@ -45,6 +47,20 @@ fn header(pal: &Palette, host: &str, title: &str, line: &str) -> View {
         ))
         .columns([GridLength::Auto, GridLength::STAR])
         .into()
+}
+
+/// A pad session's sound switch, drawn as a settings row. A flip asks the child, and `on` is what
+/// the child last reported: the page sets the switch back to it at the next draw.
+fn sound_row(pal: &Palette, ctx: &Arc<super::AppCtx>, on: bool) -> View {
+    let ctx = ctx.clone();
+    let switch = ToggleSwitch::new()
+        .is_on(on)
+        .on_content(common::common_on())
+        .off_content(common::common_off())
+        .automation_name(client::controller_sound())
+        .on_toggled(move |on: bool| ctx.shared.session.lock().unwrap().mute(!on));
+    let hint = client::controller_sound_hint();
+    super::settings::described_labeled(pal, client::controller_sound(), switch, hint)
 }
 
 /// `body` over Disconnect, in one centred card. Disconnect ends the child; its exit event (the
@@ -74,9 +90,9 @@ fn status_card(ctx: &Arc<super::AppCtx>, mut body: Vec<View>) -> View {
 /// The Stream screen: the stream runs in the punktfunk-session child's own
 /// window, so the shell shows a status card in the app's card language — monogram +
 /// host header, the child's live stats window as a chip row + stage lines, the
-/// in-window shortcuts, and a Disconnect. A pad session's card reads as the host's own does and
-/// says how a controller leaves. This window is up meanwhile, so `status` shows there too: why
-/// a link was turned away.
+/// in-window shortcuts, and a Disconnect. A pad session's card reads as the host's own does,
+/// says how a controller leaves and has the sound switch where the host can send its sound. This
+/// window is up meanwhile, so `status` shows there too: why a link was turned away.
 pub(crate) fn session_page(
     pal: &Palette,
     ctx: &Arc<super::AppCtx>,
@@ -105,6 +121,7 @@ pub(crate) fn session_page(
         let words = words.map(|s| muted(pal, s).text_wrapping(TextWrapping::Wrap).into());
         let mut body = vec![header(pal, &host, &host, line)];
         body.extend(words);
+        body.extend(hud.muted.map(|muted| sound_row(pal, ctx, !muted)));
         return status_card(ctx, body);
     }
     let title = match (browse, host.is_empty()) {
