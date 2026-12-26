@@ -9,7 +9,7 @@
 use super::{Invite, Invites, Reply, State};
 use crate::seats::hosts::{Answer as HostAnswer, Forwarded, Target};
 use crate::seats::Caller;
-use crate::vdisplay::policy::{ClientOverlay, ModeConflict, Topology};
+use crate::vdisplay::policy::{ClientOverlay, DisplayPolicy, ModeConflict, Topology};
 use anyhow::Context;
 use pf_invite::seal::{Answer, Denial, Keys};
 use pf_invite::Addrs;
@@ -90,6 +90,28 @@ pub(crate) struct PathAsk {
     device: SocketAddr,
     /// The tag of its knock's punch packets, as 16 hex characters.
     tag: String,
+}
+
+/// The display settings of a device that shares the operator's screen.
+fn shared_screen_row() -> ClientOverlay {
+    let mut row = ClientOverlay::default();
+    row.mode_conflict = Some(ModeConflict::Join);
+    row.topology = Some(Topology::Extend);
+    row.joins_desk = Some(true);
+    row
+}
+
+/// Sets `joins_desk` on the row of `record` when nothing else is missing from what an invite
+/// writes. Any other row holds what the operator chose. True if the policy changed.
+fn complete_row(policy: &mut DisplayPolicy, record: &str) -> bool {
+    let mut incomplete = shared_screen_row().console_write(None);
+    incomplete.joins_desk = None;
+    let row = policy.clients.get_mut(record);
+    let Some(row) = row.filter(|row| **row == incomplete) else {
+        return false;
+    };
+    row.joins_desk = Some(true);
+    true
 }
 
 /// Whether `ip` is an address on the internet. A test's device is on this machine.
@@ -466,22 +488,21 @@ impl Invites {
         true
     }
 
-    /// Lets the device `record` join the stream that is live, and keeps the host's monitors on
-    /// when it connects while none is. A device that has display settings of its own keeps them.
+    /// Lets the device `record` join the stream that is live, and the desk while none is: it
+    /// streams the host's monitor, or gets a screen of its own beside the monitors, which stay on.
+    /// A device that has display settings of its own keeps them ([`complete_row`]).
     /// On a door the owner's host writes them, and the wait ends once the door's copy shows them,
     /// so placement and the seats read the same. A copy slower than [`COPY_WAIT`] is no failure.
     async fn share_screen(&self, record: &str) -> anyhow::Result<()> {
-        let mut row = ClientOverlay::default();
-        row.mode_conflict = Some(ModeConflict::Join);
-        row.topology = Some(Topology::Extend);
+        let row = shared_screen_row();
         let Some(seats) = &self.door else {
             self.displays.update(|policy| {
-                let is_new = !policy.clients.contains_key(record);
-                if is_new {
-                    let row = row.console_write(None);
-                    policy.clients.insert(record.to_string(), row);
+                if policy.clients.contains_key(record) {
+                    return complete_row(policy, record);
                 }
-                is_new
+                let row = row.console_write(None);
+                policy.clients.insert(record.to_string(), row);
+                true
             })?;
             return Ok(());
         };
@@ -509,6 +530,38 @@ impl Invites {
         };
         let _ = tokio::time::timeout(COPY_WAIT, copied).await;
         Ok(())
+    }
+
+    /// [`complete_row`] for every device let in to share the screen. An invite can end before the
+    /// access it gave, so a device whose invite is gone counts too. A door does nothing: the
+    /// owner's host holds the rows.
+    pub(super) fn complete_rows(&self) {
+        let records: Vec<String> = {
+            let state = self.state();
+            let shares_screen = |d: &&Device| {
+                let invite = state.invites.iter().find(|i| i.id == d.invite);
+                invite.is_none_or(|i| i.grant.shares_screen)
+            };
+            let let_in = state.devices.iter().filter(shares_screen);
+            let_in
+                .filter_map(|d| self.np.paired_as(&d.fingerprint))
+                .collect()
+        };
+        if self.door.is_some() || records.is_empty() {
+            return;
+        }
+        let mut devices = 0;
+        let saved = self.displays.update(|policy| {
+            devices = records.iter().filter(|r| complete_row(policy, r)).count();
+            devices > 0
+        });
+        match saved {
+            Ok(true) => tracing::info!(devices, "invited devices now join the desk"),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "invited devices' display settings not saved");
+            }
+        }
     }
 
     /// What the host of a seat is asked so that the device that proved `proven`, whose connection

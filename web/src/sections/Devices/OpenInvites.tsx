@@ -1,12 +1,11 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
 import { Link2, UserPlus, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { type FC, type ReactNode, useState } from "react";
+import type { FC, ReactNode } from "react";
 import {
 	getListInvitesQueryKey,
 	useCloseInvite,
-	useListInvites,
 } from "@/api/gen/invites/invites";
 import type { InviteInfo } from "@/api/gen/model/inviteInfo";
 import type { InviteKnock } from "@/api/gen/model/inviteKnock";
@@ -19,42 +18,28 @@ import { platformName } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
 import { fmtRemaining, levelLabel, levelOfMask, useNowUnix } from "./access";
-import { CopyLinkButton, InviteSheet } from "./InviteSheet";
+import { useInviteFlow } from "./InviteFlow";
+import { CopyLinkButton } from "./InviteSheet";
+import { useKnockAnswer } from "./InviteViews";
 import {
-	answerKnock,
 	closeInviteAsk,
 	hasEnded,
 	inviteStatus,
 	isOwnServer,
-	isUnavailable,
 	linkToShare,
 	refusalText,
 } from "./invites";
 
 /**
- * Friend invites: the header's button, why it is off, one row per open invite, and the sheet that
- * makes one. The `invite.knock` event refreshes the list; the poll covers a server's answer, which
- * raises no event.
+ * Friend invites on the Devices page: the header's button, why it is off, and one row per open
+ * invite. `InviteFlow` holds the list and the sheet the button opens.
  */
 export function useInvites() {
 	const qc = useQueryClient();
 	const { confirm } = useDialogs();
 	const nowUnix = useNowUnix();
-	const [open, setOpen] = useState(false);
-	const query = useListInvites({
-		query: {
-			refetchInterval: (q) =>
-				q.state.data?.invites.some((i) => i.state === "connecting")
-					? 2_000
-					: 10_000,
-		},
-	});
-	const list = query.data;
-	const answer = useMutation({
-		mutationFn: (v: { invite: string; knock: string; approve: boolean }) =>
-			answerKnock(qc, v),
-		onError: (e) => toast.error(refusalText(e, m.invite_answer_failed())),
-	});
+	const { list, off, open } = useInviteFlow();
+	const { answering, onAnswer } = useKnockAnswer();
 	const close = useCloseInvite();
 	const onClose = async (id: string) => {
 		if (!(await confirm(closeInviteAsk()))) return;
@@ -67,20 +52,18 @@ export function useInvites() {
 			},
 		);
 	};
-	const off = list != null && isUnavailable(list);
+	const why = off ? list?.unavailable : null;
 	return {
 		// A host older than invites, or one that keeps none, answers with an error: no button.
-		button: (list || !query.error) && (
-			<InviteButton disabled={!list || off} onClick={() => setOpen(true)} />
+		button: (list || !off) && (
+			<InviteButton
+				disabled={!list || off}
+				describedBy={why ? NOTE_ID : undefined}
+				onClick={open}
+			/>
 		),
-		note: off && list.unavailable && (
-			<span id={NOTE_ID}>
-				{apiText(
-					list.unavailable.code,
-					list.unavailable.params,
-					list.unavailable.error,
-				)}
-			</span>
+		note: why && (
+			<span id={NOTE_ID}>{apiText(why.code, why.params, why.error)}</span>
 		),
 		rows: (list?.invites ?? []).map((invite) => (
 			<InviteRow
@@ -89,27 +72,26 @@ export function useInvites() {
 				own={list != null && isOwnServer(list)}
 				nowUnix={nowUnix}
 				busy={close.isPending && close.variables?.id === invite.id}
-				answering={answer.isPending ? answer.variables.knock : null}
-				onAnswer={(knock, approve) =>
-					answer.mutate({ invite: invite.id, knock, approve })
-				}
+				answering={answering}
+				onAnswer={(knock, approve) => onAnswer({ invite, knock }, approve)}
 				onClose={() => onClose(invite.id)}
 			/>
 		)),
-		dialog: <InviteSheet open={open} onOpenChange={setOpen} list={list} />,
 	};
 }
 
 const NOTE_ID = "invite-unavailable";
 
-export const InviteButton: FC<{ disabled: boolean; onClick: () => void }> = ({
-	disabled,
-	onClick,
-}) => (
+export const InviteButton: FC<{
+	disabled: boolean;
+	/** The element that says why the button is off. */
+	describedBy?: string;
+	onClick: () => void;
+}> = ({ disabled, describedBy, onClick }) => (
 	<Button
 		variant="outline"
 		disabled={disabled}
-		aria-describedby={disabled ? NOTE_ID : undefined}
+		aria-describedby={describedBy}
 		onClick={onClick}
 	>
 		<UserPlus className="size-4" />
@@ -126,7 +108,7 @@ export const InviteRow: FC<{
 	busy: boolean;
 	/** The id of the waiting device whose answer is in flight. */
 	answering: string | null;
-	onAnswer: (knock: string, approve: boolean) => void;
+	onAnswer: (knock: InviteKnock, approve: boolean) => void;
 	onClose: () => void;
 }> = ({ invite, own, nowUnix, busy, answering, onAnswer, onClose }) => {
 	const status = inviteStatus(invite, own, nowUnix);
@@ -179,7 +161,7 @@ export const InviteRow: FC<{
 									key={k.code}
 									knock={k}
 									busy={answering === k.id}
-									onAnswer={(approve) => onAnswer(k.id, approve)}
+									onAnswer={(approve) => onAnswer(k, approve)}
 								/>
 							))}
 						</AnimatePresence>

@@ -160,10 +160,11 @@ export default defineEventHandler(async (event) => {
 		setResponseStatus(event, 401);
 		return { error: "unauthorized" };
 	}
-	// Page navigation → bounce to the login screen, remembering where they were headed.
+	// Page navigation → bounce to the login screen, remembering where they were headed. The query
+	// goes along: `/devices?invite` opens the invite sheet once they signed in.
 	return sendRedirect(
 		event,
-		`/login?next=${encodeURIComponent(pathname)}`,
+		`/login?next=${encodeURIComponent(pathname + url.search)}`,
 		302,
 	);
 });

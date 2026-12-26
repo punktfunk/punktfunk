@@ -19,7 +19,11 @@ import java.nio.charset.StandardCharsets
  * punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>][&launch=<id>]
  *                               [&preset=<ref>][&as=<profile>][&name=<label>]
  * punktfunk://invite/<code>?server=<host[:port]>&pq=<64-hex>&name=<label>
+ * https://punktfunk.unom.io[/<locale>]/invite#<code>?server=<host[:port]>&pq=<64-hex>&name=<label>
  * ```
+ *
+ * The web address is an invite link and nothing else: what follows its `#` is read as the part
+ * after `punktfunk://invite/`.
  *
  * The invariant the grammar exists to keep: **a URL may only ever do what a click on an existing
  * card could do, minus trust decisions.** So it carries *references* to things that already exist
@@ -45,16 +49,18 @@ object DeepLinks {
     const val DEFAULT_PORT = 9777
 
     /**
-     * Parse a `punktfunk://` (or `pf://`) URL. Everything hostile is rejected here, once: over-long
-     * input, malformed escapes, control characters, out-of-charset launch ids and fingerprints that
-     * aren't fingerprints. What the caller still has to do is *resolve* — the references may name
-     * things that don't exist on this device (see [resolveHost]).
+     * Parse a `punktfunk://` (or `pf://`) URL, or an invite's web address. Everything hostile is
+     * rejected here, once: over-long input, malformed escapes, control characters, out-of-charset
+     * launch ids and fingerprints that aren't fingerprints. What the caller still has to do is
+     * *resolve* — the references may name things that don't exist on this device (see
+     * [resolveHost]).
      */
     fun parse(url: String): DeepLinkResult {
         if (url.length > MAX_URL_LEN) return DeepLinkResult.Refused(LinkError.TOO_LONG)
         val sep = url.indexOf("://")
         if (sep < 0) return DeepLinkResult.Refused(LinkError.NOT_OUR_SCHEME)
         val scheme = url.substring(0, sep)
+        if (scheme.equals("https", ignoreCase = true)) return parseWebInvite(url.substring(sep + 3))
         if (!scheme.equals("punktfunk", ignoreCase = true) && !scheme.equals("pf", ignoreCase = true)) {
             return DeepLinkResult.Refused(LinkError.NOT_OUR_SCHEME)
         }
@@ -174,6 +180,25 @@ object DeepLinks {
             DeepLink(route, hostRef, fp, pq, host, launch, preset ?: legacyPreset, name, asProfile),
         )
     }
+
+    /**
+     * An invite's web address, after `https://`. Only Punktfunk's invite page counts, spelled as
+     * the manifest's intent filter matches it; every other web address is not ours. That filter
+     * matches the page with any query, so a query a chat app added is skipped.
+     */
+    private fun parseWebInvite(rest: String): DeepLinkResult {
+        val page = rest.substringBefore('#').substringBefore('?')
+        val host = page.substringBefore('/')
+        if (!host.equals(WEB_HOST, ignoreCase = true) || !WEB_PATH.matches(page.drop(host.length))) {
+            return DeepLinkResult.Refused(LinkError.NOT_OUR_SCHEME)
+        }
+        return parse("punktfunk://invite/" + rest.substringAfter('#', ""))
+    }
+
+    private const val WEB_HOST = "punktfunk.unom.io"
+
+    /** `/invite`, or the page in one language, `/<two letters>/invite`. */
+    private val WEB_PATH = Regex("(/[a-z]{2})?/invite")
 
     /**
      * The `invite` route. [code] is the invite's secret, so no refusal carries it. The first of a

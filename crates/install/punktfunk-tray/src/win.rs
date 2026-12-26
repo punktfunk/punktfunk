@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL, WM_SETTINGCHANGE, WNDCLASSW, WS_OVERLAPPED,
 };
 
-use crate::status::{Poller, TrayStatus, DEVICES_PAGE};
+use crate::status::{Poller, TrayStatus, DEVICES_PAGE, INVITE_PAGE};
 use crate::win_theme;
 
 /// Enter/Space on the icon: `NIN_SELECT | NINF_KEY`. windows 0.62 has no `NIN_KEYSELECT`.
@@ -73,6 +73,7 @@ const IDM_EXIT: usize = 0x0106;
 const IDM_PAIRING: usize = 0x0107;
 const IDM_DISPLAYS: usize = 0x0108;
 const IDM_UPDATE: usize = 0x0109;
+const IDM_INVITE: usize = 0x010A;
 
 /// Resource ordinals from `build.rs`.
 fn icon_ordinal(status: &TrayStatus) -> u16 {
@@ -504,6 +505,15 @@ fn show_menu(hwnd: HWND) {
                 Some(win_theme::GLYPH_APPROVE),
             );
         }
+        // Invites belong to the box's operator, so a seat's person gets no entry.
+        if running && app().web_console.load(Ordering::SeqCst) && !on_seat() {
+            add(
+                IDM_INVITE,
+                tools::tray_invite_friend(),
+                false,
+                Some(win_theme::GLYPH_INVITE),
+            );
+        }
         if let Some(label) = status.release_label() {
             add(IDM_DISPLAYS, &label, false, Some(win_theme::GLYPH_DISPLAY));
         }
@@ -753,6 +763,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_COMMAND => {
             match (wparam.0) & 0xffff {
                 IDM_OPEN_WEB => open_console(hwnd),
+                IDM_INVITE => open_web_console(hwnd, INVITE_PAGE),
                 IDM_PAIRING => open_web_console(hwnd, "pairing"),
                 IDM_DISPLAYS => open_web_console(hwnd, "displays"),
                 IDM_UPDATE => open_web_console(hwnd, crate::status::UPDATE_PAGE),

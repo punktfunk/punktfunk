@@ -468,6 +468,7 @@ export const inviteList: InviteList = {
 					fingerprint: "ab12",
 					code: "AB12 34CD 56EF 7890",
 					admitted_unix: accessNowUnix - 1800,
+					connected: true,
 				},
 			],
 		},

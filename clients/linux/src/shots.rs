@@ -170,6 +170,31 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         "pair" | "05-pair" => {
             crate::app::gate::pin_dialog(&ctx.window, sender, ctx.identity.clone(), mock_req())
         }
+        "join-connecting" => {
+            let slot = crate::app::gate::WaitingSlot::default();
+            let host = mock_req().host;
+            crate::app::gate::present_connecting(&ctx.window, &slot, &host.name, || {});
+        }
+        // The wait for the operator of a host joined through an invite, and of a saved one.
+        "join-code" | "approval" => {
+            let mut host = mock_req().host;
+            if scene == "join-code" {
+                host.invite = Some(Box::new(crate::trust::HostInvite {
+                    server: "invite.example".into(),
+                    secret: [0; 10],
+                    pq: [0; 32],
+                    rejoin: None,
+                    ended: false,
+                }));
+            }
+            let slot = crate::app::gate::WaitingSlot::default();
+            // The window takes its first focus after this callback, and that clears the one a
+            // dialog presented before it asks for.
+            let (window, identity) = (ctx.window.clone(), ctx.identity.clone());
+            glib::idle_add_local_once(move || {
+                crate::app::gate::present_waiting(&window, &slot, &host, &identity, || {});
+            });
+        }
         "addhost" | "06-addhost" => {
             let _ = hosts.send(HostsMsg::ShowAddHost);
         }

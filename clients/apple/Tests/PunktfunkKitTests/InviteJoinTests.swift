@@ -55,6 +55,44 @@ final class InviteJoinTests: XCTestCase {
         XCTAssertEqual(host.invite, .active)
     }
 
+    /// The website sends `/invite` on to a page per language, and a chat app may add a query.
+    func testAnInvitesWebAddressAsksTheSame() throws {
+        let invite = "\(code)?server=invite.example.net&pq=\(pq)&name=Desk"
+        let asked = try deepLink()
+        for page in [
+            "https://punktfunk.unom.io/invite", "https://punktfunk.unom.io/invite/",
+            "https://punktfunk.unom.io/en/invite", "https://punktfunk.unom.io/de/invite",
+            "https://punktfunk.unom.io/pt-BR/invite", "HTTPS://Punktfunk.unom.io/invite",
+            "https://punktfunk.unom.io/invite?via=chat",
+        ] {
+            let link = try DeepLink(url: XCTUnwrap(URL(string: "\(page)#\(invite)")))
+            XCTAssertEqual(link, asked, page)
+            guard case .join(_, let joined) = resolve(link) else { return XCTFail(page) }
+            XCTAssertEqual(joined, self.link, page)
+            // Cut off when it was sent: the app says so.
+            for cut in [page, "\(page)#", "\(page)#\(code)"] {
+                XCTAssertThrowsError(try DeepLink.parse(cut), cut) {
+                    XCTAssertEqual($0 as? DeepLinkError, .incompleteInvite, cut)
+                }
+            }
+        }
+        for page in [
+            "http://punktfunk.unom.io/invite", "https://unom.io/invite",
+            "https://www.punktfunk.unom.io/invite", "https://punktfunk.unom.io.example.net/invite",
+            "https://punktfunk.unom.io@example.net/invite", "https://a@punktfunk.unom.io/invite",
+            "https://punktfunk.unom.io:443/invite", "https://punktfunkXunom.io/invite",
+            "https://punktfunk.unom.io", "https://punktfunk.unom.io/", "https://punktfunk.unom.io/en",
+            "https://punktfunk.unom.io/invites", "https://punktfunk.unom.io/Invite",
+            "https://punktfunk.unom.io/docs/invite", "https://punktfunk.unom.io/en/de/invite",
+            "https://punktfunk.unom.io/invite/en", "https://punktfunk.unom.io//invite",
+            "https://example.net/?https://punktfunk.unom.io/invite",
+        ] {
+            XCTAssertThrowsError(try DeepLink.parse("\(page)#\(invite)"), page) {
+                XCTAssertEqual($0 as? DeepLinkError, .notOurScheme, page)
+            }
+        }
+    }
+
     func testAnInviteLinkWaitsForTheSessionToEnd() throws {
         XCTAssertEqual(
             resolve(try deepLink(), idle: false),

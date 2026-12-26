@@ -167,6 +167,7 @@ impl Launcher {
                     tracing::warn!(%addr, "launch without a stored pin — refusing");
                     return ActionOutcome::Handled;
                 };
+                tell_code(console, &self.identity, join.is_some());
                 // A press before any sweep asked this host still learns whether it is here.
                 trust::local::look_once(port, &fp_hex);
                 if trust::local::is_this_device(&fp_hex) {
@@ -231,6 +232,19 @@ impl Launcher {
             | OverlayAction::SaveLauncherFiles { .. } => ActionOutcome::Handled,
             OverlayAction::Quit => ActionOutcome::Quit,
         }
+    }
+}
+
+/// Gives `console` the code its approval wait shows, before each dial that can wait: the code of
+/// the certificate that dial presents, which is the one the host's operator sees. A join presents
+/// this device's ML-DSA-87 certificate, and any other dial the P-256 one in `identity`.
+fn tell_code(console: &ConsoleShared, identity: &(String, String), joins: bool) {
+    let code = match joins {
+        true => trust::invite_device_code(),
+        false => trust::device_code(identity),
+    };
+    if let Some(code) = code {
+        console.set_device_code(code);
     }
 }
 
@@ -1042,6 +1056,7 @@ impl ServiceState {
                 else {
                     return;
                 };
+                tell_code(&to.console, &self.identity, false);
                 self.run_pairing(at, req, trust::access_error_message, move |id, cancel| {
                     trust::request_access_and_save(&host, id, &device_name, Some(cancel))
                 })

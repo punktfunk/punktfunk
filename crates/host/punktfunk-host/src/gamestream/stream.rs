@@ -409,6 +409,8 @@ fn run(
     // Decided once: every plan of this stream, and the pooled capturer's key, read this pick.
     let screen = crate::vdisplay::resolve_screen(device.fp, None);
     cfg.mirrored = crate::vdisplay::mirrors(&screen.target);
+    let monitor = (cfg.mirrored.then(|| screen.target.clone()))
+        .and_then(crate::vdisplay::policy::DisplayTarget::into_monitor);
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.
     if pf_host_config::config().video_source.as_deref() == Some("virtual") {
@@ -444,6 +446,7 @@ fn run(
                     hdr: cfg.display_hdr(),
                     format: crate::vdisplay::admission::shares_capture(Some(compositor))
                         .then(|| sample_format(&cfg)),
+                    monitor: monitor.clone(),
                 },
             ),
         };
@@ -526,6 +529,7 @@ fn run(
                 s.route.clone(),
                 cfg.display_hdr(),
                 sample_format(&cfg),
+                monitor.clone(),
             );
             let painted = device.pointer_painted.get();
             let blend = gs_cursor_blend(s.compositor, s.route.as_ref(), &cfg, painted);

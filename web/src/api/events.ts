@@ -359,10 +359,9 @@ function attach(): void {
 			// Record it first: the feed should show an event even for a kind we invalidate nothing for.
 			if (entry) commitActivity([entry]);
 			// A device that waits needs someone to act on it, whatever page they are on. Replayed
-			// knocks never reach here: they are history the Devices page already shows.
-			if (kind === "pairing.pending")
-				announceKnock(m.pairing_knock_title(), entry);
-			if (kind === "invite.knock") announceKnock(m.invite_ask_title(), entry);
+			// knocks never reach here: they are history the Devices page already shows. A friend's
+			// device needs no toast: the list this event refetches opens the request dialog.
+			if (kind === "pairing.pending") announceKnock(entry);
 			if (!client) return;
 			// The installed set changed — but the runner is probably still restarting, so keep
 			// checking for a while rather than trusting this one refetch (see boostPluginPolling).
@@ -411,10 +410,10 @@ function parseEntry(kind: string, ev: Event): ActivityEntry | null {
  * The action is a plain navigation rather than a router push: this module is not a component and
  * has no router to reach. It costs a page load, on a button someone pressed on purpose.
  */
-function announceKnock(title: string, entry: ActivityEntry | null): void {
+function announceKnock(entry: ActivityEntry | null): void {
 	const device = entry?.data.device as { name?: unknown } | undefined;
 	const name = typeof device?.name === "string" ? device.name : null;
-	toast.info(title, {
+	toast.info(m.pairing_knock_title(), {
 		description: name ? m.pairing_knock_desc({ name }) : undefined,
 		action: {
 			label: m.pairing_knock_action(),

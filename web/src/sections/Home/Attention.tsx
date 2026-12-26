@@ -3,7 +3,6 @@ import { AlertTriangle, ArrowRight } from "lucide-react";
 import { motion } from "motion/react";
 import type { FC } from "react";
 import { useGetDiagnostics } from "@/api/gen/diagnostics/diagnostics";
-import { useListInvites } from "@/api/gen/invites/invites";
 import type { AudioWiring } from "@/api/gen/model/audioWiring";
 import type { HostCheck } from "@/api/gen/model/hostCheck";
 import { useListPendingDevices } from "@/api/gen/native/native";
@@ -19,6 +18,7 @@ import {
 	worstFirst,
 } from "@/lib/diagnostics";
 import { m } from "@/paraglide/messages";
+import { useInviteFlow } from "@/sections/Devices/InviteFlow";
 
 /**
  * Home's *Attention*: "something about this host needs you". Renders nothing when nothing does,
@@ -36,12 +36,10 @@ export const Attention: FC<{ audio?: AudioWiring | null }> = ({ audio }) => {
 		query: { staleTime: 5 * 60_000, retry: false },
 	});
 	const pending = useListPendingDevices({ query: { refetchInterval: 10_000 } });
-	const invites = useListInvites({
-		query: { refetchInterval: 10_000, retry: false },
-	});
+	const { list } = useInviteFlow();
 	const waiting = [
 		...(pending.data ?? []),
-		...(invites.data?.invites ?? []).flatMap((i) =>
+		...(list?.invites ?? []).flatMap((i) =>
 			i.knocks.filter((k) => k.state === "waiting"),
 		),
 	];

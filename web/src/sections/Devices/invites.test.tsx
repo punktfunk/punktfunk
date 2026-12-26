@@ -1,36 +1,48 @@
-// Friend invites: the choice of a server, the sheet's defaults, the link that is copied, a device
-// that asks to join, and the questions before invites end.
+// Friend invites: the choice of a server, the sheet's defaults, the steps from the link to a device
+// that plays, the request dialog, and the questions before invites end.
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { FC } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "@/api/fetcher";
 import { getListInvitesQueryKey } from "@/api/gen/invites/invites";
+import type { InviteDevice } from "@/api/gen/model/inviteDevice";
 import type { InviteInfo } from "@/api/gen/model/inviteInfo";
 import type { InviteKnock } from "@/api/gen/model/inviteKnock";
 import type { InviteList } from "@/api/gen/model/inviteList";
+import type { SessionRow } from "@/api/gen/model/sessionRow";
 import { DialogsProvider } from "@/components/dialogs";
+import { Dialog } from "@/components/ui/dialog";
 import { baseLocale, overwriteGetLocale } from "@/paraglide/runtime";
+import { Route } from "@/routes/devices";
 import { type AccessDraft, PRESET_CONTROLLER, PRESET_VIEW } from "./access";
-import { InviteForm, InviteReady, ServerChoice } from "./InviteSheet";
+import { InviteFlow } from "./InviteFlow";
+import { InviteForm, SendView, ServerChoice } from "./InviteSheet";
+import { GuestView, RequestView } from "./InviteViews";
 import {
 	answerKnock,
 	changeServerAsk,
 	chosenServer,
 	closeInviteAsk,
 	DAY,
+	givenAccess,
+	guestSees,
 	HOUR,
 	hasOpenInvites,
 	INVITE_ACCESS,
 	inviteBody,
 	inviteStatus,
+	inviteStep,
 	isOwnServer,
 	linkToShare,
 	makeInvite,
+	putOff,
 	refusalText,
 	saveInviteServer,
+	seesNow,
 } from "./invites";
 import { InviteRow, KnockRow, useInvites } from "./OpenInvites";
+import { sessionOf } from "./pairedRows";
 
 overwriteGetLocale(() => baseLocale);
 
@@ -61,6 +73,14 @@ const knock = (more: Partial<InviteKnock> = {}): InviteKnock => ({
 	code: "4F2A 91C3 07BE D512",
 	state: "waiting",
 	first_unix: NOW,
+	...more,
+});
+const device = (more: Partial<InviteDevice> = {}): InviteDevice => ({
+	name: "Tom's Deck",
+	fingerprint: "ab".repeat(32),
+	code: "4F2A 91C3 07BE D512",
+	admitted_unix: NOW,
+	connected: false,
 	...more,
 });
 const list = (more: Partial<InviteList> = {}): InviteList => ({
@@ -140,16 +160,32 @@ test("each choice writes the setting on this host and nowhere else", async () =>
 	}
 });
 
-test("the sheet starts at a day, Controller only, on the operator's screen", () => {
-	const html = renderToStaticMarkup(
+const form = (changing: boolean) =>
+	renderToStaticMarkup(
 		<InviteForm
 			onCreate={() => {}}
 			onCancel={() => {}}
 			isPending={false}
 			failure={null}
 			error={null}
+			changing={changing}
 		/>,
 	);
+
+test("the form sums the defaults up and shows no control", () => {
+	const html = form(false);
+	for (const fact of ["Controller only", "Sees your screen", "24 hours"])
+		expect(html).toContain(fact);
+	expect(html).not.toContain("aria-pressed");
+	expect(html).not.toContain("Access level");
+	expect(isOff(html, "Change")).toBe(false);
+	expect(html).toContain("Console password");
+	expect(isOff(html, "Create invite")).toBe(true);
+});
+
+test("Change shows the controls, on a day and the operator's screen", () => {
+	const html = form(true);
+	expect(html).toContain("Access level");
 	const pressed = (label: string) =>
 		button(html, label).includes('aria-pressed="true"');
 	expect(["1 hour", "24 hours", "7 days"].map(pressed)).toEqual([
@@ -209,14 +245,28 @@ test("making an invite carries the console password", async () => {
 	]);
 });
 
+const send = (
+	it: InviteInfo,
+	more: Partial<Parameters<typeof SendView>[0]> = {},
+) =>
+	renderToStaticMarkup(
+		<Dialog>
+			<SendView
+				invite={it}
+				own={false}
+				status={inviteStatus(it, false, NOW)}
+				sees={null}
+				onDone={() => {}}
+				{...more}
+			/>
+		</Dialog>,
+	);
+
 test("Punktfunk's server shares the web link, an own one the app's", () => {
 	const it = invite();
 	expect(linkToShare(it, isOwnServer(list()))).toBe(it.web_link);
 	expect(linkToShare(it, isOwnServer(list({ server: OWN })))).toBe(it.link);
-	const ready = (own: boolean) =>
-		renderToStaticMarkup(
-			<InviteReady invite={it} own={own} onDone={() => {}} />,
-		);
+	const ready = (own: boolean) => send(it, { own });
 	expect(ready(false)).toContain(it.web_link);
 	expect(ready(false)).not.toContain(it.link);
 	expect(ready(true).indexOf(it.link)).toBeLessThan(
@@ -280,8 +330,8 @@ test("a row says how long, who joined, and whose server is silent", () => {
 	const joined = row(
 		invite({
 			devices: [
-				{ name: "Deck", fingerprint: "aa", code: "", admitted_unix: NOW },
-				{ name: "Pixel", fingerprint: "bb", code: "", admitted_unix: NOW },
+				device({ name: "Deck", fingerprint: "aa" }),
+				device({ name: "Pixel", fingerprint: "bb" }),
 			],
 		}),
 	);
@@ -314,7 +364,9 @@ const header = (data?: InviteList) => {
 	return renderToStaticMarkup(
 		<QueryClientProvider client={qc}>
 			<DialogsProvider>
-				<Header />
+				<InviteFlow>
+					<Header />
+				</InviteFlow>
 			</DialogsProvider>
 		</QueryClientProvider>,
 	);
@@ -336,6 +388,148 @@ test("the button is off with its reason, and on when only a server is missing", 
 	expect(isOff(unchosen, label)).toBe(false);
 	expect(unchosen).not.toContain("invite-unavailable");
 	expect(isOff(header(list()), label)).toBe(false);
+});
+
+test("the steps go from the link to the request, the approval and the connection", () => {
+	const approved = { invite: "5f0c9a1e", code: knock().code };
+	expect(inviteStep([invite()], null)).toBeNull();
+	const asks = inviteStep([invite({ knocks: [knock()] })], null);
+	expect(asks).toMatchObject({ at: "approve", asks: [{ knock: knock() }] });
+
+	// Approve is pressed before the host's list says so.
+	const waiting = invite({ knocks: [knock({ state: "approved" })] });
+	expect(inviteStep([waiting], null)).toBeNull();
+	expect(inviteStep([waiting], approved)).toMatchObject({
+		at: "connected",
+		guest: { name: "Tom's Deck", device: undefined },
+	});
+	const here = invite({ devices: [device({ connected: true })] });
+	expect(inviteStep([here], approved)).toMatchObject({
+		guest: { device: { connected: true } },
+	});
+
+	// Approved again after an earlier visit: it isn't here until this request is through.
+	const again = { ...here, knocks: waiting.knocks };
+	expect(inviteStep([again], approved)).toMatchObject({
+		guest: { device: undefined },
+	});
+
+	// A device that never connected leaves the list: back to the link.
+	expect(inviteStep([invite()], approved)).toBeNull();
+	// Another device that asks comes before the one that was let in.
+	const more = { ...here, knocks: [knock({ id: "c0de", code: "0000" })] };
+	expect(inviteStep([more], approved)?.at).toBe("approve");
+	// The same code let in by another invite is not this approval.
+	expect(inviteStep([{ ...here, id: "other" }], approved)).toBeNull();
+});
+
+test("Later hides that one request, and a new one opens the dialog again", () => {
+	const one = invite({ knocks: [knock()] });
+	const asked = inviteStep([one], null);
+	const later = putOff([one], [], asked?.at === "approve" ? asked.asks : []);
+	expect(later).toEqual(["9b2c"]);
+	expect(inviteStep([one], null, later)).toBeNull();
+	const two = invite({ knocks: [knock(), knock({ id: "c0de" })] });
+	expect(inviteStep([two], null, later)).toMatchObject({
+		asks: [{ knock: { id: "c0de" } }],
+	});
+	// A request that is gone is forgotten.
+	expect(putOff([invite()], later, [])).toEqual([]);
+});
+
+test("the request shows each device, its code and what it gets", () => {
+	const it = invite();
+	const view = (knocks: InviteKnock[], answering: string | null = null) =>
+		renderToStaticMarkup(
+			<Dialog>
+				<RequestView
+					asks={knocks.map((k) => ({ invite: it, knock: k }))}
+					answering={answering}
+					onAnswer={() => {}}
+					onLater={() => {}}
+				/>
+			</Dialog>,
+		);
+	const one = view([knock({ name: "<b>x</b>" })]);
+	expect(one).toContain("&lt;b&gt;x&lt;/b&gt;");
+	for (const text of [
+		"A friend&#x27;s device asks to join",
+		"Compare this device code",
+		"Linux",
+		"4F2A 91C3 07BE D512",
+		"Controller only",
+		"Sees your screen",
+		"Later</button>",
+	])
+		expect(one).toContain(text);
+	const two = view([knock(), knock({ id: "c0de", name: "iPad" })], "9b2c");
+	expect(two).toContain("2 devices ask to join");
+	expect(two.match(/Approve<\/button>/g)).toHaveLength(2);
+	// Only the device whose answer is on its way is held.
+	expect(two.match(/disabled=""/g)).toHaveLength(2);
+});
+
+test("the sheet says what the friend would see now", () => {
+	expect(seesNow({ kind: "monitor", label: "Dell" })).toContain("your monitor");
+	expect(seesNow({ kind: "stream", label: "TV" })).toContain("stream on TV");
+	expect(seesNow({ kind: "stream", label: null })).toContain("your stream");
+	expect(seesNow({ kind: "new", label: null })).toContain("empty screen");
+	const html = send(invite(), { sees: "Right now: this" });
+	expect(html).toContain("Right now: this");
+	expect(html).toContain("Your friend can open the link");
+});
+
+test("a connected device is named with what it sees", () => {
+	const session = (more: Partial<SessionRow>): SessionRow[] => [
+		{
+			id: 1,
+			plane: "native",
+			client: "ab".repeat(8),
+			...more,
+		} as SessionRow,
+	];
+	const sees = (more: Partial<SessionRow>) =>
+		guestSees("Deck", sessionOf(session(more), device().fingerprint));
+	expect(sees({ monitor: "DP-1", join: true })).toContain("sees your monitor");
+	expect(sees({ monitor: null, join: true })).toContain("sees your stream");
+	expect(sees({ join: false })).toContain("a screen of its own");
+	expect(sees({ client: "cd".repeat(8) })).toBe("Deck is connected.");
+
+	const view = (seen: string | null) =>
+		renderToStaticMarkup(
+			<Dialog>
+				<GuestView
+					name="Deck"
+					sees={seen}
+					onEditAccess={() => {}}
+					onAnother={() => {}}
+					onDone={() => {}}
+				/>
+			</Dialog>,
+		);
+	expect(view(null)).toContain("Waiting for the device to connect.");
+	const here = view("Deck is connected.");
+	expect(here).toContain("Your friend is here");
+	for (const label of ["Edit access", "Invite another friend", "Done"])
+		expect(isOff(here, label)).toBe(false);
+});
+
+test("a device on its way shows the access its invite gives", () => {
+	const ends = (over: Partial<InviteInfo>) =>
+		givenAccess(invite({ expires_unix: 9_000, ...over }), 1_000).expiresUnix;
+	expect(ends({ until_invite_ends: true })).toBe(9_000);
+	expect(ends({ until_invite_ends: false, access_secs: 60 })).toBe(1_060);
+	expect(ends({ until_invite_ends: false, access_secs: null })).toBeNull();
+});
+
+test("the address opens a sheet by its flag alone", () => {
+	const search = Route.options.validateSearch as (s: object) => object;
+	expect(search({ invite: "" })).toEqual({ invite: true });
+	expect(search({ invite: true, pair: true })).toEqual({
+		invite: true,
+		pair: true,
+	});
+	expect(search({ invite: "no", pair: "" })).toEqual({});
 });
 
 test("Close and a server change say what ends", () => {

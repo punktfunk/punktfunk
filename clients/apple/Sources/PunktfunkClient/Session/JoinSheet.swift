@@ -14,6 +14,14 @@ struct JoinSheet: View {
     /// What Punktfunk's invite server keeps. Another server's operator answers for that one.
     private static let privacyPolicy = URL(string: "https://punktfunk.unom.io/legal/privacy")!
 
+    #if os(macOS)
+    /// What a copy came to, a moment between the buttons.
+    @State private var doneLine: String?
+    #endif
+
+    /// This device's code, shown and sent as one and the same text.
+    private var deviceCode: String? { ClientIdentityStore.waitingCode(byInvite: true) }
+
     var body: some View {
         VStack(spacing: 0) {
             // A phone on its side, or a large text size, scrolls; the buttons stay in place.
@@ -71,8 +79,8 @@ struct JoinSheet: View {
     }
 
     @ViewBuilder private var code: some View {
-        if let code = ClientIdentityStore.waitingCode(byInvite: true) {
-            Text(verbatim: code)
+        if let deviceCode {
+            Text(verbatim: deviceCode)
                 .font(.system(.title, design: .monospaced).weight(.semibold))
                 // Every digit is the check: a narrow phone wraps the groups, never cuts them.
                 .fixedSize(horizontal: false, vertical: true)
@@ -80,9 +88,12 @@ struct JoinSheet: View {
                 .padding(12)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        Text(L10n.joinSendCodeHint)
-            .font(.geist(16, relativeTo: .callout))
-            .foregroundStyle(.secondary)
+        Group {
+            Text(L10n.joinSendCodeHint)
+            Text(L10n.joinStartsItself)
+        }
+        .font(.geist(16, relativeTo: .callout))
+        .foregroundStyle(.secondary)
         ProgressView()
     }
 
@@ -92,19 +103,38 @@ struct JoinSheet: View {
                 .keyboardShortcut(.cancelAction)
             Spacer()
             switch join.step {
-            case .ask: primary(L10n.joinAction)
-            case .failed(_, retry: true): primary(L10n.commonRetry)
-            case .joining, .waiting, .failed: EmptyView()
+            case .ask: primary(L10n.joinAction, action: onJoin)
+            case .waiting: if let deviceCode { send(deviceCode) }
+            case .failed(_, retry: true): primary(L10n.commonRetry, action: onJoin)
+            case .joining, .failed: EmptyView()
             }
         }
         #if os(iOS)
         .controlSize(.large)
         #endif
         .padding(16)
+        #if os(macOS)
+        .modifier(DoneLine(line: $doneLine, alignment: .center))
+        #endif
     }
 
-    private func primary(_ title: LocalizedStringResource) -> some View {
-        Button(title, action: onJoin)
+    /// Sends the code alone, for the chat the invite came through.
+    private func send(_ code: String) -> some View {
+        #if os(macOS)
+        primary(L10n.joinCopyCode) {
+            LinkClipboard.copy(code)
+            doneLine = String(localized: L10n.joinCodeCopied)
+        }
+        #else
+        ShareLink(item: code) { Label(L10n.joinShareCode, systemImage: "square.and.arrow.up") }
+            .glassProminentButtonStyle()
+        #endif
+    }
+
+    private func primary(
+        _ title: LocalizedStringResource, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, action: action)
             .glassProminentButtonStyle()
             .keyboardShortcut(.defaultAction)
     }

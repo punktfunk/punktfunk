@@ -17,6 +17,8 @@ import { m } from "@/paraglide/messages";
  * the way in for a device; the past sessions are a card of their own.
  */
 export const HomeView: FC<{
+	/** The page's actions, beside its title. */
+	actions?: ReactNode;
 	attention?: ReactNode;
 	status: Loadable<RuntimeStatus>;
 	live: boolean;
@@ -26,12 +28,18 @@ export const HomeView: FC<{
 	/** The last few sessions, as a card; absent while the host remembers none. */
 	sessions?: ReactNode;
 	recent?: ReactNode;
-}> = ({ attention, status, live, now, idle, sessions, recent }) => (
+}> = ({ actions, attention, status, live, now, idle, sessions, recent }) => (
 	<Section maxWidth={false}>
 		<div className="flex flex-col gap-card">
-			<motion.h1 variants={ROW} className="text-2xl font-semibold">
-				{m.nav_home()}
-			</motion.h1>
+			<motion.div
+				variants={ROW}
+				className="flex flex-wrap items-center justify-between gap-3"
+			>
+				<h1 className="text-2xl font-semibold">{m.nav_home()}</h1>
+				{actions && (
+					<div className="flex flex-wrap items-center gap-1">{actions}</div>
+				)}
+			</motion.div>
 			{attention}
 			<Card>
 				<CardHeader>

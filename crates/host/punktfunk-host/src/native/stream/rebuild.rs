@@ -680,6 +680,7 @@ impl StreamState {
         // both, and the new encoder numbered its first AU past it.
         self.close_open_frame();
         self.swap_pipeline(built.next, plan.reason);
+        let reopened = built.vd.is_some();
         if let Some(vd) = built.vd {
             self.display.vd = vd;
         }
@@ -697,9 +698,13 @@ impl StreamState {
         // A capture loss retargets in its build, with no switch in the plan: compare, not ask.
         let moved = self.display.compositor != prep.before.compositor;
         let moved_or_rerouted = moved || self.display.vd_params.route != prep.before.params.route;
-        if moved_or_rerouted {
+        if moved_or_rerouted || reopened {
             let d = &self.display;
             let mirrors = d.vd.kind().mirrors();
+            // A monitor wanted, else the main display a macOS session without its own streams.
+            let wanted = d.vd_params.screen.clone();
+            let wanted = wanted.and_then(crate::vdisplay::policy::DisplayTarget::into_monitor);
+            let monitor = wanted.or_else(|| self.facts.terms.mirrored().map(str::to_owned));
             let route = d.vd_params.route.as_ref();
             crate::vdisplay::admission::publish_display(
                 self.facts.life.stop_flag(),
@@ -707,6 +712,7 @@ impl StreamState {
                 crate::vdisplay::GamescopeRoute::captured(route, mirrors),
                 d.vd_params.hdr,
                 format,
+                monitor.filter(|_| mirrors),
             );
         }
         if e.input {
@@ -3026,6 +3032,46 @@ pub(crate) mod tests {
                 told, mode_told,
                 "{name} ({verdict:?}): {joins_at:?} / {ran:?}"
             );
+        }
+    }
+
+    /// A rebuild that opens another display tells the next joiner whether that is a monitor, also
+    /// where the compositor stays.
+    #[test]
+    fn a_joiner_reads_the_monitor_a_rebuild_moved_to() {
+        use crate::vdisplay::{admission, policy::DisplayTarget, DisplayKind};
+        struct Shows(DisplayKind);
+        impl crate::vdisplay::VirtualDisplay for Shows {
+            fn kind(&self) -> DisplayKind {
+                self.0
+            }
+            fn create(
+                &mut self,
+                _: &crate::vdisplay::Screen,
+            ) -> Result<crate::vdisplay::VirtualOutput> {
+                anyhow::bail!("the test opens no display")
+            }
+        }
+        let mut f = super::super::swap::tests::fake();
+        let on = DisplayTarget::Monitor("DP-1".into());
+        f.st.display.vd_params.screen = Some(on.clone());
+        let stop = f.st.facts.life.stop_flag().clone();
+        let at = (SMALL.0, SMALL.1, 60);
+        let _row = admission::register(None, at, stop, "o".into(), Default::default(), None);
+        let kwin = crate::vdisplay::Compositor::Kwin;
+        for (kind, reads) in [
+            (DisplayKind::Mirror(kwin), on),
+            (DisplayKind::Own(kwin), DisplayTarget::Own),
+        ] {
+            let ask = RebuildAsk::Format(crate::encode::Codec::H264);
+            let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a rebuild");
+            let _ = f.st.perform(plan, ask, |_, plan, _, _| {
+                let built = script(Script::Pipeline(SMALL, 20_000), plan, &Arc::default())?;
+                let vd = Some(Box::new(Shows(kind)) as Box<_>);
+                Ok(Built { vd, ..built })
+            });
+            let (_, read) = admission::join_target(&Arc::default()).expect("the owner's row");
+            assert_eq!(read.screen(), reads);
         }
     }
 

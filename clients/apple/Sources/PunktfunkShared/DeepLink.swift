@@ -60,7 +60,8 @@ public struct DeepLinkAddress: Equatable, Sendable {
 /// Why a URL was rejected. The `code` strings are the cross-language contract (the vector file
 /// names them) — Rust and Kotlin report the same code for the same input.
 public enum DeepLinkError: Error, Equatable, Sendable {
-    /// Not a `punktfunk://` (or `pf://`) URL at all — the caller should ignore it, not warn.
+    /// Neither a `punktfunk://` (or `pf://`) URL nor an invite's web address: the caller should
+    /// ignore it, not warn.
     case notOurScheme
     case tooLong
     /// A route this grammar doesn't define.
@@ -254,6 +255,7 @@ public struct DeepLink: Equatable, Sendable {
 
     public static func parse(_ text: String) throws -> DeepLink {
         guard text.utf8.count <= DeepLinkLimits.url else { throw DeepLinkError.tooLong }
+        if let invite = webInvite(text) { return try parse("punktfunk://invite/\(invite)") }
         guard let separator = text.range(of: "://") else { throw DeepLinkError.notOurScheme }
         let scheme = text[text.startIndex..<separator.lowerBound].lowercased()
         guard scheme == "punktfunk" || scheme == "pf" else { throw DeepLinkError.notOurScheme }
@@ -360,6 +362,14 @@ public struct DeepLink: Equatable, Sendable {
         }
         if link.preset == nil { link.preset = legacyPreset }
         return link
+    }
+
+    /// What an invite's web address says after its `#`: `https://punktfunk.unom.io/invite#<invite>`,
+    /// which the website serves as `/<locale>/invite`. Empty without a `#`; nil for any other
+    /// address, a port or a user name included. The Rust parser refuses this form.
+    private static func webInvite(_ text: String) -> Substring? {
+        let page = #/(?i:https://punktfunk\.unom\.io)(?:/[a-z]{2}(?:-[A-Za-z]{2,4})?)?/invite/?(?:\?[^#]*)?(?:#(.*))?/#
+        return text.wholeMatch(of: page).map { $0.output.1 ?? "" }
     }
 
     /// An invite link: `code` as written, which is never percent-encoded, and the three parameters.

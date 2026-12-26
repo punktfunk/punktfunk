@@ -9,25 +9,30 @@ own devices away from home, use [a VPN](/docs/security#keep-it-on-a-trusted-netw
 
 ## Invite a friend
 
-1. In the [web console](/docs/web-console), open **Devices** and click **Invite a friend**.
+1. In the [web console](/docs/web-console), click **Invite a friend** on **Home** or in
+   **Devices**. The host's [status icon](/docs/install#good-to-know), or its menu bar item on a Mac,
+   has the same entry.
 2. The first time, the console asks **How should invites connect?** Pick **Use Punktfunk's invite
    server**, or **Set up your own server** and enter the address of
    [the one you run](/docs/run-an-invite-server). Then click **Next**. Your host contacts no
    invite server until you have picked one.
-3. Choose what the invite gives. It starts at **Controller only** and **When the invite ends**. What
-   each level allows: [Access levels](/docs/access-levels#the-three-presets).
-4. Under **What your friend sees**, keep **My screen** to play together, or pick **A screen of their
-   own** ([what each one shows](#what-your-friend-sees)).
-5. Under **Open for**, keep **24 hours** or pick **1 hour** or **7 days**. Then enter your console
-   password and click **Create invite**.
-6. Click **Copy link** and send the link to your friend in any chat.
-7. When your friend opens it, their device shows up in **Devices** under **Open invites**, with a
-   code. The host's [status icon](/docs/install#good-to-know), or its menu bar item on a Mac, also
-   shows a notification that opens **Devices**. On Linux and macOS it names the device and its code.
-8. Compare the code with the one your friend sends you. If the two match, click **Approve**. If they
+3. The dialog shows what the invite gives: **Controller only**, **Sees your screen** and
+   **24 hours**. Click **Change** to pick another [access level](/docs/access-levels#the-three-presets),
+   another end for the access, **A screen of their own**
+   ([what each one shows](#what-your-friend-sees)), or **1 hour** or **7 days**.
+4. Enter your console password and click **Create invite**.
+5. Click **Copy link** and send the link to your friend in any chat. Under the link, the dialog
+   says what your friend would see right now.
+6. When your friend opens the link, their device asks to join, and its request appears in the
+   dialog with a code. With the dialog closed, the request opens on whatever page of the console
+   you are on. **Later** puts it away: it waits in **Devices** under **Open invites**. The host's
+   status icon, or its menu bar item on a Mac, also shows a notification that opens **Devices**. On
+   Linux and macOS it names the device and its code.
+7. Compare the code with the one your friend sends you. If the two match, click **Approve**. If they
    differ, or you don't expect the device, click **Deny**: it can't ask again through this invite.
 
-The stream then starts on your friend's device. On a host with several profiles, your friend is asked
+The stream then starts on your friend's device, and the dialog says that the device is connected
+and what it sees. On a host with several profiles, your friend is asked
 who is playing, like on any paired device, and can open every profile that isn't locked:
 [Lock a profile](/docs/profiles#lock-a-profile).
 
@@ -48,20 +53,22 @@ invite itself.
 
 ## What your friend sees
 
-With **My screen**, it depends on what the host streams when your friend connects:
+With **My screen**, it depends on what the host shows when your friend connects:
 
-| You are | Your friend sees |
+| The host | Your friend sees |
 |---|---|
-| Playing on a stream | The same stream, shared as [Play together](/docs/play-together#what-everyone-gets) describes |
-| Playing at the host's own monitor, with **Stream this monitor** on | That monitor |
-| Neither | An empty screen beside your monitors, which stay on |
+| Streams to a device already | The same stream, shared as [Play together](/docs/play-together#what-everyone-gets) describes |
+| Streams to nobody, and its desktop has a monitor on | Your main monitor, or another one while the main one is off |
+| Streams to nobody, and every monitor is off | An empty screen, which the next friend shares |
 
-- **Playing at the host itself?** Before your friend joins, open **Displays** and click **Stream this
-  monitor** on that monitor's row ([Stream a real monitor](/docs/stream-a-monitor)). Only one device
-  at a time can stream a monitor, and a second one can't join it.
-- **Your friend sees only an empty desktop?** Start your own stream, or click **Stream this
-  monitor**. Then your friend disconnects and connects again.
-- **Your stream is in HDR?** Your friend needs HDR on in their app to join it.
+- **Playing at the host itself?** Your friend sees everything on your monitor, notifications
+  included. More friends can join, and they all see the same monitor. To show another monitor, open
+  **Displays** and click **Stream this monitor** on its row before they connect
+  ([Stream a real monitor](/docs/stream-a-monitor)).
+- **Your friend sees only an empty desktop?** Start your own stream, or turn a monitor on. Then your
+  friend disconnects and connects again.
+- **Your stream is in HDR?** Your friend needs HDR on in their app to join it, unless you stream one
+  of the host's monitors.
 - **On a gamescope or Game Mode host**, a stream that was already running when you made the invite
   can't be joined: connect your own device again, then your friend can join. With seats on, that
   goes for a stream that was running when your friend was first let in.
@@ -79,8 +86,10 @@ one you chose: **Sees your screen** or **Gets a separate screen**.
    **Install Punktfunk** is for a friend without it. After installing, they open the link again.
 2. The app names your host, and the invite server that learns their device's internet address. They
    choose **Join**.
-3. The app shows a code. They send it to you. The app waits ten minutes for your answer.
-4. You approve, and the stream starts. A device that doesn't connect within ten minutes asks again.
+3. The app shows a code, with **Copy code** or **Share code** under it. They send it to you. The
+   app waits ten minutes for your answer.
+4. You approve, and the stream starts by itself. A device that doesn't connect within ten minutes
+   asks again.
 
 Invites work in the Windows, Linux, Mac, iPhone, iPad and Android apps, version 1.0.0 or newer. The
 friend's side in detail: [Join a friend's host](/docs/pairing#join-a-friends-host).

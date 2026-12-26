@@ -391,6 +391,8 @@ pub(crate) struct ConnectIntent {
     pub seat: Option<Seated>,
     /// The host is this device's own ([`HostRow::local`]): `launch` starts there, no dial.
     pub local: bool,
+    /// The dial goes through the host's invite ([`HostRow::invite_ended`]).
+    pub joins: bool,
 }
 
 /// A picked profile as the host last listed it, and where to reach the host's management lane.
@@ -444,6 +446,7 @@ impl ConnectIntent {
             ask: ProfileAsk::of(h),
             seat: None,
             local: h.local,
+            joins: h.invite_ended.is_some(),
         }
     }
 

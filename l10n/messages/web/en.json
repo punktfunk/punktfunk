@@ -412,10 +412,11 @@
 	"invite_server_address_hint": "Its name, then its port after a colon if it needs one.",
 	"invite_server_save_failed": "Couldn't save the invite server",
 	"invite_form_body": "You get a link to send. Every device that opens it waits for your approval.",
+	"invite_send_body": "Send the link to your friend. Once their device asks to join, the request opens here, whichever page you are on.",
 	"invite_sees": "What your friend sees",
 	"invite_sees_mine": "My screen",
 	"invite_sees_mine_hint": "Your friend joins the stream you are playing on.",
-	"invite_sees_mine_idle_hint": "If nothing is streaming, they see the monitor chosen under Displays, or an empty screen next to yours.",
+	"invite_sees_mine_desk_hint": "If nothing is streaming, they see the monitor that is on, or else a new, empty screen.",
 	"invite_sees_mine_docs": "Playing at the host's own monitor?",
 	"invite_sees_own": "A screen of their own",
 	"invite_sees_own_hint": "This host's display settings decide what they see, as for any device that connects.",
@@ -427,7 +428,6 @@
 	"invite_create": "Create invite",
 	"invite_create_failed": "Couldn't create the invite",
 	"invite_ready_title": "Your invite is ready",
-	"invite_ready_body": "Send the link to your friend. Their device then shows up under Devices for you to approve.",
 	"invite_link": "Invite link",
 	"invite_web_link": "Web link",
 	"invite_web_link_hint": "For a friend without the app: it opens a page on the Punktfunk website.",
@@ -435,6 +435,15 @@
 	"invite_link_copied": "Copied",
 	"invite_open_title": "Open invites",
 	"invite_ended": "Ended",
+	"invite_over_title": "This invite has ended",
+	"invite_over_body": "No new device can join with its link.",
+	"invite_now_monitor": "Right now your friend would see your monitor.",
+	"invite_now_stream": "Right now your friend would join the stream on {device}.",
+	"invite_now_stream_unnamed": "Right now your friend would join your stream.",
+	"invite_now_new": "Right now your friend would see a new, empty screen, because nothing is streaming and no monitor is on.",
+	"invite_step_send": "Send link",
+	"invite_step_approve": "Approve device",
+	"invite_step_play": "Start playing",
 	"invite_row_mine": "Sees your screen",
 	"invite_row_own": "Gets a separate screen",
 	"invite_state_connecting": "Connecting to the invite server…",
@@ -447,9 +456,32 @@
 	"invite_close_body": "Its link stops working. Friends who are playing stay connected and can't rejoin.",
 	"invite_close_failed": "Couldn't close the invite",
 	"invite_code_compare": "Compare this device code with the one your friend sent you.",
+	"invite_codes_compare": "Compare each device code with the one your friend sent you.",
 	"invite_approved": "Approved. Waiting for the device to connect.",
+	"invite_approved_title": "Your friend can join now",
+	"invite_connected_title": "Your friend is here",
+	"invite_connected": "{device} is connected.",
+	"invite_connected_monitor": "{device} is connected and sees your monitor.",
+	"invite_connected_stream": "{device} is connected and sees your stream.",
+	"invite_connected_own": "{device} is connected and has a screen of its own.",
+	"invite_another": "Invite another friend",
 	"invite_answer_failed": "Couldn't send your answer to the device",
 	"invite_ask_title": "A friend's device asks to join",
+	"invite_asks_title": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} device asks to join",
+				"n=*": "{count} devices ask to join"
+			}
+		}
+	],
 	"library_title": "Library",
 	"library_empty": "No games found yet.",
 	"library_sources_title": "Game sources",

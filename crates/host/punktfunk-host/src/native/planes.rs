@@ -463,6 +463,7 @@ fn register_live(
                     hdr: n.welcome.color.is_hdr(),
                 },
             ),
+            monitor: n.terms.mirrored().map(str::to_owned),
         },
         Some(conn.v2_session().session_id),
     ))

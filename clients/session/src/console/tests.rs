@@ -731,9 +731,98 @@ fn an_unreadable_catalog_refuses_a_preset_edit() {
 /// The notice the console shows next; reading it takes it.
 #[cfg(unix)]
 fn notice(handles: &ConsoleHandles) -> serde_json::Value {
+    slot(handles, "notice")
+}
+
+/// What the console's take-once slot `name` holds; reading it takes it, and every other's.
+#[cfg(unix)]
+fn slot(handles: &ConsoleHandles, name: &str) -> serde_json::Value {
     let model = pf_console_ui::SnapshotStore::new(Default::default(), Vec::new());
     let slots = pf_console_ui::bridge::slots_for_test(handles, &model, "", "");
-    serde_json::from_str(&slots["notice"]).unwrap()
+    serde_json::from_str(&slots[name]).unwrap()
+}
+
+/// A host can park a join for its operator again, and the console then shows the code of the
+/// certificate that join presents, as the operator's side does. Every other dial presents the
+/// P-256 certificate, also one after a join.
+#[cfg(unix)]
+#[test]
+fn an_approval_wait_shows_the_code_of_the_certificate_the_dial_presents() {
+    let test =
+        "console::tests::an_approval_wait_shows_the_code_of_the_certificate_the_dial_presents";
+    common::in_scratch_home(test, "PF_SESSION_CODE_TEST_HOME", |_| {
+        let pq = [0xb1; 32];
+        let joined = trust::KnownHost {
+            invite: Some(Box::new(trust::HostInvite {
+                server: "a.example".into(),
+                secret: [7; 10],
+                pq,
+                rejoin: Some([1; 16]),
+                ended: false,
+            })),
+            ..saved("Friend", "127.0.0.1", &format!("pq:{}", trust::hex(&pq)))
+        };
+        let plain = saved("Desk", "127.0.0.1", &fp('a'));
+        let rows = [&joined, &plain].map(|h| h.fp_hex.clone());
+        trust::KnownHosts::update(|known| known.hosts = vec![joined, plain]).unwrap();
+
+        let handles = ConsoleHandles::new();
+        let mut svc = service_of(vec![handles.clone()]);
+        let launcher = Launcher {
+            identity: svc.identity.clone(),
+            all_screens: false,
+            consoles: std::rc::Rc::new(std::cell::RefCell::new(vec![(
+                SideId::FIRST,
+                handles.console.clone(),
+            )])),
+        };
+        let launch = |fp_hex: &str| {
+            let action = OverlayAction::Launch {
+                addr: "127.0.0.1".into(),
+                port: 1,
+                fp_hex: fp_hex.into(),
+                launch: None,
+                title: String::new(),
+                preset: None,
+                profile: None,
+            };
+            let mode = punktfunk_core::config::Mode {
+                width: 1920,
+                height: 1080,
+                refresh_hz: 60,
+                refresh_mhz: 0,
+            };
+            let (pads, soft) = (GamepadService::pumped(true).0, Arc::default());
+            match launcher.act(SideId::FIRST, action, &pads, mode, None, soft, None) {
+                ActionOutcome::Start(params) => params.join.is_some(),
+                _ => panic!("the launch started nothing"),
+            }
+        };
+        let (own, invited) = (
+            trust::device_code(&svc.identity).unwrap(),
+            trust::invite_device_code().unwrap(),
+        );
+        assert_ne!(own, invited);
+        assert!(launch(&rows[0]));
+        assert_eq!(slot(&handles, "device_code"), invited);
+        assert!(!launch(&rows[1]));
+        assert_eq!(slot(&handles, "device_code"), own);
+
+        // A request for access after a join.
+        assert!(launch(&rows[0]));
+        let ask = ConsoleCmd::RequestAccess {
+            addr: "127.0.0.1".into(),
+            port: 1,
+            fp_hex: fp('c'),
+            device_name: "Test".into(),
+            req: RequestKey {
+                host: fp('c'),
+                epoch: 1,
+            },
+        };
+        svc.handle(0, ask);
+        assert_eq!(slot(&handles, "device_code"), own);
+    });
 }
 
 /// A `CancelPair` sets the withdraw flag of the pairing sent under its key, and no other's.

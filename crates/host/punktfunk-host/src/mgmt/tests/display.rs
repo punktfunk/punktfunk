@@ -901,6 +901,13 @@ async fn display_state_and_release_empty() {
         Some(0),
         "no managed displays on an idle test host"
     );
+    // The kind is this machine's to say: a Mac that runs the tests has a monitor on.
+    let shared = &body["shared_screen"];
+    let kind = shared["kind"].as_str().unwrap();
+    assert!(["stream", "monitor", "new"].contains(&kind), "{shared}");
+    if kind != "stream" {
+        assert_eq!(shared["label"].is_null(), kind == "new", "{shared}");
+    }
 
     let (status, body) = send(
         &app,

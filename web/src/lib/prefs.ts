@@ -20,10 +20,15 @@ const subscribe = (fn: () => void) => {
 // tab, devtools) still invalidates.
 const parsed = new Map<string, { raw: string | null; value: unknown }>();
 
-function read<T>(key: string, fallback: T, valid: (v: unknown) => v is T): T {
+function read<T>(
+	key: string,
+	fallback: T,
+	valid: (v: unknown) => v is T,
+	store: "localStorage" | "sessionStorage",
+): T {
 	let raw: string | null = null;
 	try {
-		raw = window.localStorage.getItem(key);
+		raw = window[store].getItem(key);
 	} catch {
 		// Private mode, or storage disabled: the choice still holds for this session, it just
 		// does not survive a reload.
@@ -54,29 +59,32 @@ function read<T>(key: string, fallback: T, valid: (v: unknown) => v is T): T {
  * `fallback` must be a stable reference for an object or array — it is the server snapshot,
  * and a fresh `[]` on every render is a new snapshot on every render. Hoist it to a module
  * constant.
+ *
+ * `store` is `sessionStorage` for a choice that holds in this tab alone.
  */
 export function useLocalPref<T>(
 	key: string,
 	fallback: T,
 	valid: (v: unknown) => v is T,
+	store: "localStorage" | "sessionStorage" = "localStorage",
 ): [T, (next: T) => void] {
 	const value = useSyncExternalStore(
 		subscribe,
-		() => read(key, fallback, valid),
+		() => read(key, fallback, valid, store),
 		() => fallback,
 	);
 	const set = useCallback(
 		(next: T) => {
 			const raw = JSON.stringify(next);
 			try {
-				window.localStorage.setItem(key, raw);
+				window[store].setItem(key, raw);
 			} catch {
 				// Unwritable storage still gets the change for this session, from the cache below.
 			}
 			parsed.set(key, { raw, value: next });
 			for (const fn of listeners) fn();
 		},
-		[key],
+		[key, store],
 	);
 	return [value, set];
 }

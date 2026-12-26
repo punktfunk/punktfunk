@@ -53,6 +53,8 @@ import { useLocale } from "@/lib/i18n";
 import { usePerson } from "@/lib/person";
 import { m } from "@/paraglide/messages";
 import { ActivityCard } from "@/sections/Activity";
+import { useInviteFlow } from "@/sections/Devices/InviteFlow";
+import { InviteButton } from "@/sections/Devices/OpenInvites";
 import { connectLink } from "@/sections/Host/ConnectQr";
 import { CopyRow } from "@/sections/Host/CopyRow";
 import { PersonHome } from "@/sections/Person/Home";
@@ -304,6 +306,7 @@ const OperatorHome: FC = () => {
 		},
 	});
 	const host = useGetHostInfo();
+	const invites = useInviteFlow();
 	// A host without profiles answers 404: no names, no seats.
 	const profiles = useListProfiles({
 		query: {
@@ -417,6 +420,12 @@ const OperatorHome: FC = () => {
 
 	return (
 		<HomeView
+			// A host that can make no invite shows no button here; the Devices page says why.
+			actions={
+				!invites.off && (
+					<InviteButton disabled={!invites.list} onClick={invites.open} />
+				)
+			}
 			attention={<Attention audio={s?.audio} />}
 			status={status}
 			live={live}

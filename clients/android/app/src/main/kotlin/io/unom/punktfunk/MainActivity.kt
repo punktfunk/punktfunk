@@ -462,9 +462,10 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * The link of a VIEW intent, or null: a `punktfunk://` URL, or the launcher file a frontend
-     * hands over as `content://` (read now, while its grant holds). Only VIEW: the launcher's MAIN
-     * intent carries no data, and nothing else may inject a URL into the router.
+     * The link of a VIEW intent, or null: a `punktfunk://` URL, an invite's web address, or the
+     * launcher file a frontend hands over as `content://` (read now, while its grant holds). Only
+     * VIEW: the launcher's MAIN intent carries no data, and nothing else may inject a URL into the
+     * router.
      */
     private fun deepLinkFrom(intent: Intent?): String? {
         val data = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return null

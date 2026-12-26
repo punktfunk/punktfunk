@@ -41,7 +41,8 @@ pub const PUNKTFUNK_INVITE_SERVER: &str = "invite.punktfunk.unom.io";
 /// Where [`JoinWords::privacy_policy`] leads.
 pub const PRIVACY_POLICY_URL: &str = "https://punktfunk.unom.io/legal/privacy";
 
-/// What a join screen says, top to bottom, before anything is sent to the invite server.
+/// What a join says, top to bottom: the screen before anything is sent to the invite server, and
+/// from `send_code` on the wait for the host's operator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinWords {
     pub title: String,
@@ -52,8 +53,13 @@ pub struct JoinWords {
     /// its own.
     pub privacy_policy: Option<&'static str>,
     pub join: &'static str,
-    /// Under the device code, once the host says its operator decides.
+    /// Asks for the device code to be sent, once the host says its operator decides.
     pub send_code: &'static str,
+    /// Under `send_code`: nothing else is left to do.
+    pub starts_itself: &'static str,
+    /// The button that puts the code on the clipboard, and its label once it did.
+    pub copy_code: &'static str,
+    pub code_copied: &'static str,
 }
 
 impl std::fmt::Debug for HostInvite {
@@ -65,12 +71,22 @@ impl std::fmt::Debug for HostInvite {
     }
 }
 
+impl JoinWords {
+    /// `send_code` and `starts_itself`, for a wait that knows it is a join and not through which
+    /// invite.
+    pub fn wait() -> [&'static str; 2] {
+        use pf_l10n::client as m;
+        [m::join_send_code_hint(), m::join_starts_itself()]
+    }
+}
+
 impl HostInvite {
-    /// What the screen that joins `host` through this invite says.
+    /// What the screens that join `host` through this invite say.
     pub fn join_words(&self, host: &str) -> JoinWords {
         use pf_l10n::client as m;
         let name = self.server.strip_suffix(":9770").unwrap_or(&self.server);
         let ours = name.eq_ignore_ascii_case(PUNKTFUNK_INVITE_SERVER);
+        let [send_code, starts_itself] = JoinWords::wait();
         JoinWords {
             title: m::join_title(host),
             approval: m::join_approval_hint(),
@@ -80,7 +96,10 @@ impl HostInvite {
             },
             privacy_policy: ours.then(m::join_privacy_policy),
             join: m::join_action(),
-            send_code: m::join_send_code_hint(),
+            send_code,
+            starts_itself,
+            copy_code: m::join_copy_code(),
+            code_copied: m::join_code_copied(),
         }
     }
 

@@ -164,6 +164,8 @@ struct HiddenTitlesView: View {
 /// rises in with a success tap, VoiceOver reads it, and it fades out after 3 s.
 struct DoneLine: ViewModifier {
     @Binding var line: String?
+    /// `.center` puts the line in the middle of what it is on: a row of buttons at a sheet's foot.
+    var alignment = Alignment.bottom
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     #if os(tvOS)
@@ -174,7 +176,7 @@ struct DoneLine: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: alignment) {
                 ZStack {
                     if let line {
                         Text(line)
@@ -184,7 +186,7 @@ struct DoneLine: ViewModifier {
                             .padding(.vertical, 10)
                             .glassBackground(Capsule())
                             .padding(.horizontal)
-                            .padding(.bottom, 24)
+                            .padding(.bottom, alignment == .bottom ? 24 : 0)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                             .transition(

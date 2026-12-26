@@ -1,7 +1,7 @@
 //! The friend invites: what they answer, and the reasons a host makes none.
 
 use super::*;
-use crate::invites::knock_tests::Friend;
+use crate::invites::knock_tests::{let_in, Friend};
 use crate::invites::tests::{displays, eventually, FakeHost, FakeServer};
 use crate::invites::{InviteState, Invites, LinkHost};
 use crate::mgmt::shared::{ApiJson, Code};
@@ -237,6 +237,32 @@ async fn a_device_that_knocks_is_let_in_through_the_route() {
             (StatusCode::NOT_FOUND, &"invite_knock_gone".into())
         );
     }
+}
+
+/// A device that came through an invite reads connected while it is in a session, on this host or,
+/// behind a door, on a seat of the box.
+#[tokio::test]
+async fn an_admitted_device_is_listed_connected_while_it_plays() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let device = [0xc7; 32];
+    let state = state_with("invite.example.org", None);
+    let invites = state.invites.get().unwrap().clone();
+    let soon = crate::clock::unix_secs() + 60;
+    let invite = invites.create(soon, crate::invites::Grant::DEFAULT);
+    let_in(&invites, &invite.unwrap(), device);
+    let connected = async |app: &Router| {
+        let (_, b) = send(app, get_req("/api/v1/invites")).await;
+        b["invites"][0]["devices"][0]["connected"].clone()
+    };
+    let app = test_app(state.clone(), None);
+    assert_eq!(connected(&app).await, false);
+    let (live, ..) = fake_session_with_flags(&hex::encode(device)[..12]);
+    assert_eq!(connected(&app).await, true);
+    drop(live);
+
+    let playing = super::door::box_snapshot(Some(&hex::encode(device)));
+    let door = test_app_door(state, None, super::door::FakeSeats::new(playing));
+    assert_eq!(connected(&door).await, true);
 }
 
 /// The invite path route of a host that is a seat's host.

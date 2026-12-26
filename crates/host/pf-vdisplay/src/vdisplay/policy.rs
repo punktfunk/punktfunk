@@ -402,6 +402,11 @@ pub struct ClientOverlay {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(deprecated)]
     pub capture_monitor: Option<String>,
+    /// This device joins the desk: with no stream to join and no screen named for it, it streams
+    /// the host's monitor that is on, and it joins a stream of a monitor on that monitor. An
+    /// invite that shares the host's screen sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joins_desk: Option<bool>,
     /// Scale this device's first screen starts at, on Mutter and niri. A further screen gets
     /// none. On Mutter a scale set in the desktop for that screen wins over this one: Mutter
     /// mints a fresh EDID serial per session, so the host remembers that scale where Mutter's
@@ -614,6 +619,19 @@ impl DisplayPolicy {
     /// This device's overlay, if it has one.
     pub fn overlay_for(&self, fp: Option<&str>) -> Option<&ClientOverlay> {
         self.clients.get(fp?)
+    }
+
+    /// Whether this device streams the desk's monitor when nothing else gives it a screen
+    /// ([`ClientOverlay::joins_desk`]).
+    pub fn joins_desk(&self, fp: Option<&str>) -> bool {
+        self.overlay_for(fp)
+            .is_some_and(|o| o.joins_desk == Some(true))
+    }
+
+    /// Whether this device streams a monitor beside another device: it joins the desk, and it
+    /// joins live streams. Every other device has a monitor to itself.
+    pub fn shares_monitor(&self, fp: Option<&str>) -> bool {
+        self.joins_desk(fp) && self.effective_for(fp).mode_conflict == ModeConflict::Join
     }
 
     /// The scale the operator set for this device's first screen. Only the screen can make
@@ -2076,6 +2094,35 @@ mod tests {
             stored.clients.is_empty(),
             "the box's overlays stay the box's"
         );
+    }
+
+    /// A device shares a monitor while its row joins the desk and it joins live streams. The
+    /// flag alone keeps a row, and stays off a seat, which has no desk.
+    #[test]
+    fn a_device_shares_a_monitor_only_by_its_own_row() {
+        let row = |joins_desk, mode_conflict| ClientOverlay {
+            joins_desk,
+            mode_conflict,
+            ..ClientOverlay::default()
+        };
+        let (join, separate) = (Some(ModeConflict::Join), Some(ModeConflict::Separate));
+        for (row, joins, shares) in [
+            (row(Some(true), join), true, true),
+            (row(Some(true), separate), true, false),
+            (row(Some(false), join), false, false),
+            (row(None, join), false, false),
+        ] {
+            let mut p = DisplayPolicy::default();
+            p.clients.insert("aa".into(), row.clone());
+            let reads = (p.joins_desk(Some("aa")), p.shares_monitor(Some("aa")));
+            assert_eq!(reads, (joins, shares), "{row:?}");
+            assert!(!p.joins_desk(Some("bb")) && !p.joins_desk(None));
+            assert_eq!(row.seat_part().joins_desk, None);
+        }
+        let flag = row(Some(true), None);
+        assert!(!flag.is_empty());
+        let stored = serde_json::to_value(&flag).unwrap();
+        assert_eq!(stored, serde_json::json!({ "joins_desk": true }));
     }
 
     /// A contract seat never reads its own file, takes only a device's cap, scale, identity and

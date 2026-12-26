@@ -335,6 +335,11 @@ impl Shell {
         }
     }
 
+    /// The dial joins its host through an invite.
+    pub(super) fn joins(&self) -> bool {
+        self.dialed.as_ref().is_some_and(|d| d.intent.joins)
+    }
+
     /// The host holds the dial with `Pending`: the card says "Waiting for approval", or, for a
     /// dial that carries an unlock, that the profile's desktop is starting.
     pub(crate) fn session_awaiting_approval(&mut self) {

@@ -122,6 +122,18 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="punktfunk" />
             </intent-filter>
+            <!-- An invite's web address. Android opens it here only once the website's
+                 assetlinks.json names this app; otherwise it opens in the browser. The paths are
+                 the ones DeepLinks accepts. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="punktfunk.unom.io" />
+                <data android:path="/invite" />
+                <data android:pathPattern="/../invite" />
+            </intent-filter>
         </activity>
 
         <!-- The ongoing-session notification, and the background keep-alive behind it. Not

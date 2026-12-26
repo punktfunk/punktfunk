@@ -264,8 +264,9 @@ pub(crate) struct Invites {
 }
 
 impl Invites {
-    /// Reads the invites kept at `path`. A file that can't be read counts as empty: the host
-    /// serves its paired devices either way. `server` and `refused` are asked at each use.
+    /// Reads the invites kept at `path`, and completes the display settings of the devices they
+    /// let in. A file that can't be read counts as empty: the host serves its paired devices
+    /// either way. `server` and `refused` are asked at each use.
     pub(crate) fn open(
         path: PathBuf,
         server: impl Fn() -> String + Send + Sync + 'static,
@@ -298,6 +299,7 @@ impl Invites {
             asks: Mutex::default(),
         };
         invites.sweep(&mut invites.state());
+        invites.complete_rows();
         SHARING_UNTIL.store(invites.state().sharing_until(), Ordering::Relaxed);
         invites
     }

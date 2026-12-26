@@ -732,6 +732,40 @@ pub(crate) struct ApiDisplayInfo {
 #[derive(Serialize, ToSchema)]
 pub(crate) struct DisplayStateResponse {
     displays: Vec<ApiDisplayInfo>,
+    shared_screen: SharedScreen,
+}
+
+/// What a device invited to share the host's screen gets if it connects now.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SharedScreen {
+    kind: SharedScreenKind,
+    /// `stream`: the name of the device whose stream it joins, `null` if nameless. `monitor`:
+    /// the monitor's description. `new`: `null`.
+    #[schema(example = "Dell U2723QE")]
+    label: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum SharedScreenKind {
+    /// The stream that is live.
+    Stream,
+    /// The host's monitor that is on, while nobody streams.
+    Monitor,
+    /// A new screen of its own.
+    New,
+}
+
+impl From<crate::vdisplay::SharedScreen> for SharedScreen {
+    fn from(shared: crate::vdisplay::SharedScreen) -> Self {
+        use crate::vdisplay::SharedScreen as Now;
+        let (kind, label) = match shared {
+            Now::Stream(device) => (SharedScreenKind::Stream, device),
+            Now::Monitor(description) => (SharedScreenKind::Monitor, Some(description)),
+            Now::New => (SharedScreenKind::New, None),
+        };
+        SharedScreen { kind, label }
+    }
 }
 
 /// Physical monitor as the compositor reports it.
@@ -1021,10 +1055,7 @@ pub(crate) async fn get_display_targets(
         .map(|fp| crate::vdisplay::screen_target(Some(fp), may_choose).0);
     // Shells out / D-Bus / Wayland, or walks CCD on Windows: off the async worker.
     let (compositor, heads) = blocking("monitor_list", || {
-        #[cfg(windows)]
-        let compositor = Some(Compositor::Windows);
-        #[cfg(not(windows))]
-        let compositor = crate::vdisplay::detect().ok();
+        let compositor = crate::vdisplay::live_compositor();
         (compositor, crate::vdisplay::heads(compositor))
     })
     .await?;
@@ -1088,7 +1119,8 @@ pub(crate) struct ReleaseDisplayResult {
 
 /// Live virtual displays
 ///
-/// Active (streaming), lingering (countdown to teardown), or pinned.
+/// Active (streaming), lingering (countdown to teardown), or pinned. `shared_screen` is what a
+/// device invited to share the screen gets if it connects now.
 /// See `design/display-management.md`.
 #[utoipa::path(
     get,
@@ -1100,7 +1132,9 @@ pub(crate) struct ReleaseDisplayResult {
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
     )
 )]
-pub(crate) async fn get_display_state() -> Json<DisplayStateResponse> {
+pub(crate) async fn get_display_state() -> Result<Json<DisplayStateResponse>, Response> {
+    // Asks the compositor for its monitors while nobody streams: off the async worker.
+    let shared = blocking("monitor_list", crate::vdisplay::shared_screen).await?;
     let snap = crate::vdisplay::registry::snapshot();
     let displays = snap.displays.into_iter().map(|d| ApiDisplayInfo {
         slot: d.slot,
@@ -1120,9 +1154,10 @@ pub(crate) async fn get_display_state() -> Json<DisplayStateResponse> {
     });
     #[cfg(target_os = "linux")]
     let displays = displays.chain(held_game_mode());
-    Json(DisplayStateResponse {
+    Ok(Json(DisplayStateResponse {
         displays: displays.collect(),
-    })
+        shared_screen: shared.into(),
+    }))
 }
 
 /// The `slot` of a held gamescope takeover. Not a pool generation, and safe as a JS number.

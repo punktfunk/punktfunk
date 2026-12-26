@@ -382,10 +382,11 @@
 	"invite_server_address_hint": "O nome e, se necessário, a porta depois de dois-pontos.",
 	"invite_server_save_failed": "Não foi possível salvar o servidor de convites",
 	"invite_form_body": "Você recebe um link para enviar. Cada dispositivo que o abrir espera sua aprovação.",
+	"invite_send_body": "Envie o link para seu amigo. Assim que o dispositivo dele pedir para entrar, o pedido abre aqui, seja qual for a página em que você está.",
 	"invite_sees": "O que seu amigo vê",
 	"invite_sees_mine": "Minha tela",
 	"invite_sees_mine_hint": "Seu amigo entra na transmissão em que você está jogando.",
-	"invite_sees_mine_idle_hint": "Se não houver transmissão, ele vê o monitor escolhido em Telas ou uma tela vazia ao lado das suas.",
+	"invite_sees_mine_desk_hint": "Se não houver transmissão, ele vê o monitor que estiver ligado ou, se não, uma tela nova e vazia.",
 	"invite_sees_mine_docs": "Vai jogar no monitor do próprio host?",
 	"invite_sees_own": "Uma tela própria",
 	"invite_sees_own_hint": "As configurações de tela deste host decidem o que ele vê, como para qualquer dispositivo que se conecta.",
@@ -397,7 +398,6 @@
 	"invite_create": "Criar convite",
 	"invite_create_failed": "Não foi possível criar o convite",
 	"invite_ready_title": "Seu convite está pronto",
-	"invite_ready_body": "Envie o link para seu amigo. O dispositivo dele aparecerá em Dispositivos para você aprovar.",
 	"invite_link": "Link do convite",
 	"invite_web_link": "Link da web",
 	"invite_web_link_hint": "Para um amigo sem o app: abre uma página no site do Punktfunk.",
@@ -405,6 +405,15 @@
 	"invite_link_copied": "Copiado",
 	"invite_open_title": "Convites abertos",
 	"invite_ended": "Encerrado",
+	"invite_over_title": "Este convite terminou",
+	"invite_over_body": "Nenhum dispositivo novo pode entrar com o link dele.",
+	"invite_now_monitor": "Neste momento, seu amigo veria seu monitor.",
+	"invite_now_stream": "Neste momento, seu amigo entraria na transmissão em {device}.",
+	"invite_now_stream_unnamed": "Neste momento, seu amigo entraria na sua transmissão.",
+	"invite_now_new": "Neste momento, seu amigo veria uma tela nova e vazia, porque não há transmissão e nenhum monitor está ligado.",
+	"invite_step_send": "Enviar",
+	"invite_step_approve": "Aprovar",
+	"invite_step_play": "Jogar",
 	"invite_row_mine": "Vê sua tela",
 	"invite_row_own": "Tela própria",
 	"invite_state_connecting": "Conectando ao servidor de convites…",
@@ -417,9 +426,33 @@
 	"invite_close_body": "O link para de funcionar. Os amigos que estão jogando continuam conectados, mas não poderão entrar de novo.",
 	"invite_close_failed": "Não foi possível fechar o convite",
 	"invite_code_compare": "Compare este código do dispositivo com o que seu amigo enviou.",
+	"invite_codes_compare": "Compare cada código de dispositivo com o que seu amigo enviou.",
 	"invite_approved": "Aprovado. Aguardando o dispositivo se conectar.",
+	"invite_approved_title": "Seu amigo já pode entrar",
+	"invite_connected_title": "Seu amigo chegou",
+	"invite_connected": "{device} está conectado.",
+	"invite_connected_monitor": "{device} está conectado e vê seu monitor.",
+	"invite_connected_stream": "{device} está conectado e vê sua transmissão.",
+	"invite_connected_own": "{device} está conectado e tem uma tela própria.",
+	"invite_another": "Convidar outro amigo",
 	"invite_answer_failed": "Não foi possível enviar sua resposta ao dispositivo",
 	"invite_ask_title": "O dispositivo de um amigo quer entrar",
+	"invite_asks_title": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} dispositivo quer entrar",
+				"n=many": "{count} dispositivos querem entrar",
+				"n=*": "{count} dispositivos querem entrar"
+			}
+		}
+	],
 	"library_title": "Biblioteca",
 	"library_empty": "Nenhum jogo encontrado ainda.",
 	"library_sources_title": "Fontes de jogos",

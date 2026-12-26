@@ -43,6 +43,7 @@ pub(super) fn intent(id: &str) -> ConnectIntent {
         ask: None,
         seat: None,
         local: false,
+        joins: false,
     }
 }
 

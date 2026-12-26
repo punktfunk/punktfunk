@@ -10,6 +10,7 @@ use crate::view::shell;
 use crate::view::shell::hold::{Hold, Poster};
 use crate::view::shell::speed::{mbps, SpeedPage};
 use pf_client_core::menu_nav::MenuEvent;
+use pf_client_core::trust::JoinWords;
 
 /// A takeover's card: its fade, its words and its legend. Connect, wake and the speed test
 /// share one full-screen shape; the launch hold paints its own around these.
@@ -41,10 +42,12 @@ impl Shell {
                     (line.clone(), String::new())
                 } else if c.approval {
                     let mut body = match &c.title {
+                        // A friend can't open the host's console, so they send the code.
+                        _ if self.joins() => JoinWords::wait().join("\n"),
                         Some(host) => pf_l10n::client::dial_approve_no_pin(host),
                         None => pf_l10n::console::console_dial_approve_no_pin_unnamed().into(),
                     };
-                    // A second line: the host's console shows the same code.
+                    // The last line: the host's console shows the same code.
                     if let Some(code) = &self.device.code {
                         body.push('\n');
                         body.push_str(&pf_l10n::client::pair_device_code(code));

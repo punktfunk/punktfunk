@@ -834,7 +834,9 @@ impl Component for Shell {
             Screen::Connecting => {
                 connect::connecting_page(pal, &self.ctx, &svc.set_screen, &self.status)
             }
-            Screen::RequestAccess => connect::request_access_page(pal, &self.ctx, &svc.set_screen),
+            Screen::RequestAccess => {
+                component::<connect::WaitingPage>("waiting", svc.clone()).into()
+            }
             Screen::Waking => connect::waking_page(pal, &self.ctx, &svc.set_screen),
             Screen::WakeParked => {
                 connect::wake_parked_page(pal, &self.ctx, &svc.set_screen, &svc.set_status)

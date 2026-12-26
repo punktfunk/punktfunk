@@ -272,6 +272,21 @@ final class SharedFoundationTests: XCTestCase {
         for testCase in file.cases + file.rollover + file.invite { try assertVector(testCase) }
     }
 
+    /// The website's address of an invite is one more way to write the app's link: every shared
+    /// case parses, or is refused, the same.
+    func testAnInvitesWebAddressParsesAsTheAppsLink() throws {
+        let file = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: Self.vectorFileURL))
+        let app = "punktfunk://invite/"
+        let cases = file.invite.filter { $0.url.hasPrefix(app) }
+        XCTAssertGreaterThanOrEqual(cases.count, 30)
+        for row in cases {
+            try assertVector(VectorFile.Case(
+                name: "web \(row.name)",
+                url: "https://punktfunk.unom.io/invite#" + row.url.dropFirst(app.count),
+                error: row.error, emit: row.emit, expect: row.expect))
+        }
+    }
+
     func testDeepLinkForHostVectors() throws {
         let file = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: Self.vectorFileURL))
         XCTAssertFalse(file.for_host.isEmpty)

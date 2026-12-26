@@ -382,10 +382,11 @@
 	"invite_server_address_hint": "Son nom puis, si nécessaire, son port après deux-points.",
 	"invite_server_save_failed": "Impossible d’enregistrer le serveur d’invitations",
 	"invite_form_body": "Vous obtenez un lien à envoyer. Chaque appareil qui l’ouvre attend votre approbation.",
+	"invite_send_body": "Envoyez le lien à votre ami. Dès que son appareil demande à rejoindre, la demande s’ouvre ici, quelle que soit la page affichée.",
 	"invite_sees": "Ce que voit votre ami",
 	"invite_sees_mine": "Mon écran",
 	"invite_sees_mine_hint": "Votre ami rejoint le flux sur lequel vous jouez.",
-	"invite_sees_mine_idle_hint": "Si aucun flux n’est en cours, il voit le moniteur choisi dans Écrans, ou un écran vide à côté des vôtres.",
+	"invite_sees_mine_desk_hint": "Si aucun flux n’est en cours, il voit le moniteur allumé, sinon un nouvel écran vide.",
 	"invite_sees_mine_docs": "Vous jouez sur le moniteur de l’hôte ?",
 	"invite_sees_own": "Un écran à lui",
 	"invite_sees_own_hint": "Les réglages d’affichage de cet hôte décident de ce qu’il voit, comme pour tout appareil qui se connecte.",
@@ -397,7 +398,6 @@
 	"invite_create": "Créer l’invitation",
 	"invite_create_failed": "Impossible de créer l’invitation",
 	"invite_ready_title": "Votre invitation est prête",
-	"invite_ready_body": "Envoyez le lien à votre ami. Son appareil apparaîtra ensuite dans Appareils, où vous pourrez l’approuver.",
 	"invite_link": "Lien d’invitation",
 	"invite_web_link": "Lien web",
 	"invite_web_link_hint": "Pour un ami sans l’application : il ouvre une page du site web de Punktfunk.",
@@ -405,6 +405,15 @@
 	"invite_link_copied": "Copié",
 	"invite_open_title": "Invitations ouvertes",
 	"invite_ended": "Terminée",
+	"invite_over_title": "Cette invitation est terminée",
+	"invite_over_body": "Aucun nouvel appareil ne peut rejoindre avec son lien.",
+	"invite_now_monitor": "En ce moment, votre ami verrait votre moniteur.",
+	"invite_now_stream": "En ce moment, votre ami rejoindrait le flux sur {device}.",
+	"invite_now_stream_unnamed": "En ce moment, votre ami rejoindrait votre flux.",
+	"invite_now_new": "En ce moment, votre ami verrait un nouvel écran vide, car aucun flux n’est en cours et aucun moniteur n’est allumé.",
+	"invite_step_send": "Envoyer",
+	"invite_step_approve": "Approuver",
+	"invite_step_play": "Jouer",
 	"invite_row_mine": "Voit votre écran",
 	"invite_row_own": "Écran séparé",
 	"invite_state_connecting": "Connexion au serveur d’invitations…",
@@ -417,9 +426,33 @@
 	"invite_close_body": "Son lien ne fonctionnera plus. Les amis en train de jouer restent connectés, mais ne pourront pas revenir.",
 	"invite_close_failed": "Impossible de fermer l’invitation",
 	"invite_code_compare": "Comparez ce code d’appareil avec celui que votre ami vous a envoyé.",
+	"invite_codes_compare": "Comparez chaque code d’appareil avec celui que votre ami vous a envoyé.",
 	"invite_approved": "Approuvé. En attente de la connexion de l’appareil.",
+	"invite_approved_title": "Votre ami peut rejoindre maintenant",
+	"invite_connected_title": "Votre ami est là",
+	"invite_connected": "{device} est connecté.",
+	"invite_connected_monitor": "{device} est connecté et voit votre moniteur.",
+	"invite_connected_stream": "{device} est connecté et voit votre flux.",
+	"invite_connected_own": "{device} est connecté et dispose de son propre écran.",
+	"invite_another": "Inviter un autre ami",
 	"invite_answer_failed": "Impossible d’envoyer votre réponse à l’appareil",
 	"invite_ask_title": "L’appareil d’un ami demande à rejoindre",
+	"invite_asks_title": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} appareil demande à rejoindre",
+				"n=many": "{count} appareils demandent à rejoindre",
+				"n=*": "{count} appareils demandent à rejoindre"
+			}
+		}
+	],
 	"library_title": "Bibliothèque",
 	"library_empty": "Aucun jeu trouvé pour l’instant.",
 	"library_sources_title": "Sources de jeux",

@@ -148,6 +148,13 @@ impl ksni::Tray for HostTray {
             }
             .into(),
             StandardItem {
+                label: tools::tray_invite_friend().into(),
+                visible: self.status.is_running() && self.web_console,
+                activate: Box::new(|t: &mut Self| t.open_console(status::INVITE_PAGE)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
                 visible: release.is_some(),
                 label: release.unwrap_or_default(),
                 activate: Box::new(|t: &mut Self| t.open_console("displays")),
