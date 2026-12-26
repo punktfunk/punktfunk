@@ -344,35 +344,27 @@ impl<'a> Pill<'a> {
         self.content(canvas, ui, fonts, r, k);
     }
 
-    /// The capsule alone: what lies under it and its outline. A video plate's edge lies inside
-    /// `r`.
+    /// The capsule alone: what lies under it and its outline.
     pub fn capsule(&self, canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
+        let c = match self.tagged() {
+            true => self.corner(r, k) * k as f32,
+            false => r.height() / 2.0,
+        };
         let under = match self.look {
+            Look::Video => return video_plate(canvas, ui, r, c, k),
             Look::Quiet | Look::Float => None,
             Look::Raised => Some(ui.shade(FLOAT_RAISED)),
             Look::Fill(c) => Some(c),
-            Look::Video => Some(faded(VIDEO_FILL, ui)),
         };
         let outline = match (self.look, self.size) {
             (Look::Quiet, _) => Some(PanelStroke::QUIET),
-            (Look::Video, _) | (Look::Fill(_), Size::Badge) => None,
+            (Look::Fill(_), Size::Badge) => None,
             _ => Some(PanelStroke::FLOAT),
         };
         match (outline, under) {
             (Some(line), _) => panel(canvas, ui, r, self.corner(r, k), under, line, k as f32),
             (None, Some(under)) => {
-                let c = match self.tagged() {
-                    true => self.corner(r, k) * k as f32,
-                    false => r.height() / 2.0,
-                };
                 canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(under));
-                if self.look == Look::Video {
-                    // Inside the plate, so the pill touches no pixel past its rectangle.
-                    let w = (k as f32).max(1.0);
-                    let (edge, c) = (r.with_inset((w / 2.0, w / 2.0)), c - w / 2.0);
-                    let ink = faded(VIDEO_EDGE, ui);
-                    canvas.draw_rrect(RRect::new_rect_xy(edge, c, c), &stroke(ink, w));
-                }
             }
             (None, None) => {}
         }
@@ -558,6 +550,18 @@ impl<'a> Pill<'a> {
             }
         }
     }
+}
+
+/// What lies under a pill or a panel over the stream's picture, its corner `c` px. The edge lies
+/// inside `r`, so the plate touches no pixel past its rectangle.
+pub(crate) fn video_plate(canvas: &Canvas, ui: &Frame, r: Rect, c: f32, k: f64) {
+    canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(faded(VIDEO_FILL, ui)));
+    let w = (k as f32).max(1.0);
+    let (edge, c) = (r.with_inset((w / 2.0, w / 2.0)), c - w / 2.0);
+    canvas.draw_rrect(
+        RRect::new_rect_xy(edge, c, c),
+        &stroke(faded(VIDEO_EDGE, ui), w),
+    );
 }
 
 /// The tag a pill `h` design units high holds: a line's in a short pill, a stream's in a tall.

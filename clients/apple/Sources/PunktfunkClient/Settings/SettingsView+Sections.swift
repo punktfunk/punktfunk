@@ -80,7 +80,7 @@ extension SettingsView {
             Text(L10n.playerResolutionAspect)
                 .font(.geist(15, relativeTo: .subheadline))
                 .foregroundStyle(.secondary)
-            WrapLayout(spacing: 8) {
+            WrapLayout(spacing: 8, lineSpacing: 8) {
                 ForEach(Array(SettingsOptions.families().enumerated()), id: \.offset) { i, family in
                     aspectChip(family.label, index: i)
                 }
@@ -1636,40 +1636,3 @@ extension SettingsView {
     }
     #endif
 }
-
-#if os(iOS) || os(visionOS)
-/// Its children left to right at their own size, starting a new line where the next one would
-/// pass the proposed width.
-private struct WrapLayout: Layout {
-    var spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let frames = frames(subviews, width: proposal.width ?? .infinity)
-        return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, frame) in zip(subviews, frames(subviews, width: bounds.width)) {
-            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                       proposal: ProposedViewSize(frame.size))
-        }
-    }
-
-    private func frames(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
-        var frames: [CGRect] = []
-        var origin = CGPoint.zero
-        var lineHeight: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if origin.x > 0, origin.x + size.width > width {
-                origin = CGPoint(x: 0, y: origin.y + lineHeight + spacing)
-                lineHeight = 0
-            }
-            frames.append(CGRect(origin: origin, size: size))
-            origin.x += size.width + spacing
-            lineHeight = max(lineHeight, size.height)
-        }
-        return frames
-    }
-}
-#endif

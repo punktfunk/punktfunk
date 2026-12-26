@@ -13,7 +13,7 @@ use skia_safe::textlayout::{
 use skia_safe::{
     Canvas, Color4f, Data, Font, FontMgr, FontStyle, GlyphId, Paint, Point, Typeface, Unichar,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 
 /// Geist weights, matching the Apple client's `.geist(size, weight)`.
@@ -50,6 +50,8 @@ pub struct Fonts {
     /// takes it) so a scrolling shelf reuses the same layout. `RefCell`: every draw
     /// path is `&self` and the shell is one render thread.
     paragraphs: RefCell<HashMap<ParaKey, Cached>>,
+    /// [`Fonts::digits`] of each weight, found at the first use.
+    digits: [OnceCell<[GlyphId; 10]>; 4],
     /// Liveness clock, bumped by [`Fonts::begin_frame`].
     frame: Cell<u64>,
     /// What is drawn now goes into a layer ([`Fonts::in_layer`]).
@@ -293,6 +295,7 @@ fn build(fallback: &[&[u8]], mgr: FontMgr, system: FontMgr) -> Result<Fonts> {
         fallback: RefCell::default(),
         missing: RefCell::default(),
         paragraphs: RefCell::new(HashMap::new()),
+        digits: Default::default(),
         frame: Cell::new(0),
         layer: Cell::new(false),
     };
@@ -452,6 +455,81 @@ impl Fonts {
         let mut offsets = vec![Point::default(); glyphs.len()];
         font.get_pos(&glyphs, &mut offsets, None);
         draw_steady(canvas, &glyphs, &offsets, at, font, paint);
+    }
+
+    /// The glyphs that [`Self::figures`] draws 0 to 9 with. Geist has digits of one width under
+    /// the font feature `tnum`, which only a shaped text reaches. A face without them gives its
+    /// plain digits.
+    fn digits(&self, w: W) -> &[GlyphId; 10] {
+        self.digits[w as usize].get_or_init(|| {
+            const ALL: &str = "0123456789";
+            let mut text = TextStyle::new();
+            text.set_font_families(&["Geist"]);
+            text.set_font_style(font_style(w));
+            text.add_font_feature("tnum", 1);
+            let mut style = ParagraphStyle::new();
+            style.set_text_style(&text);
+            let mut builder = ParagraphBuilder::new(&style, self.collection.clone());
+            builder.add_text(ALL);
+            let mut line = builder.build();
+            line.layout(f32::INFINITY);
+            let mut shaped = Vec::new();
+            line.visit(|_, run| shaped.extend(run.into_iter().flat_map(|r| r.glyphs())));
+
+            let font = self.font(w, 1000.0);
+            let one_width = |ids: &[GlyphId; 10]| {
+                let mut widths = [0.0; 10];
+                font.get_widths(ids, &mut widths);
+                widths.iter().all(|w| *w == widths[0])
+            };
+            (shaped.try_into().ok().filter(one_width)).unwrap_or_else(|| {
+                let mut plain = [0; 10];
+                font.str_to_glyphs(ALL, &mut plain);
+                plain
+            })
+        })
+    }
+
+    /// Draws `text` with every digit as wide as any other, so a number that changes moves nothing
+    /// beside it. Answers the advance, and with no canvas only that. A digit narrower than the
+    /// widest one, of a face that has no digits of one width, stands in the middle of its cell.
+    fn figures(&self, to: Option<(&Canvas, Point, Color4f)>, text: &str, w: W, size: f64) -> f32 {
+        let digits = self.digits(w);
+        let mut wide = [0.0; 10];
+        self.font(w, size).get_widths(digits, &mut wide);
+        let cell = wide.into_iter().fold(0.0, f32::max);
+        let whole = || vec![(text, self.face(w).clone())];
+        let mut pen = 0.0;
+        for (part, face) in self.runs(text, w).unwrap_or_else(whole) {
+            let font = sized(&face, size);
+            let mut glyphs = font.str_to_glyphs_vec(part);
+            let mut widths = vec![0.0; glyphs.len()];
+            font.get_widths(&glyphs, &mut widths);
+            let mut offsets = Vec::with_capacity(glyphs.len());
+            for ((c, glyph), width) in part.chars().zip(&mut glyphs).zip(widths) {
+                let digit = c.to_digit(10).map(|d| d as usize);
+                let air = digit.map_or(0.0, |d| (cell - wide[d]) / 2.0);
+                *glyph = digit.map_or(*glyph, |d| digits[d]);
+                offsets.push(Point::new(pen + air, 0.0));
+                pen += digit.map_or(width, |_| cell);
+            }
+            let Some((canvas, at, color)) = to else {
+                continue;
+            };
+            if self.layer.get() {
+                draw_steady(canvas, &glyphs, &offsets, at, &font, &fill(color));
+            } else {
+                canvas.draw_glyphs_at(&glyphs, &offsets[..], at, &font, &fill(color));
+            }
+            #[cfg(test)]
+            {
+                let left = offsets.first().map_or(pen, |o| o.x);
+                let run = (at.x + left, pen - left);
+                let rows = (at.y - size as f32 * 0.8, at.y + size as f32 * 0.25);
+                crate::textprobe::run(canvas, part, run, rows, None, glyphs.contains(&0));
+            }
+        }
+        pen
     }
 
     /// `draw_str` at a baseline, not a top edge.
@@ -781,6 +859,17 @@ impl Styled<'_> {
             .draw(canvas, text, x, baseline, self.weight, self.size, color);
     }
 
+    /// The advance [`figures`](Self::figures) gives `text`.
+    pub(crate) fn measure_figures(&self, text: &str) -> f32 {
+        self.fonts.figures(None, text, self.weight, self.size)
+    }
+
+    /// [`draw`](Self::draw) with digits of one width ([`Fonts::figures`]).
+    pub(crate) fn figures(&self, canvas: &Canvas, text: &str, at: Point, color: Color4f) {
+        let to = Some((canvas, at, color));
+        self.fonts.figures(to, text, self.weight, self.size);
+    }
+
     pub fn draw_clipped(
         &self,
         canvas: &Canvas,
@@ -897,6 +986,53 @@ mod tests {
         let size = 17.0 * 1.5;
         assert_eq!(tile.size(), size);
         assert_eq!(tile.measure("Ready"), fonts.measure("Ready", W::Bold, size));
+    }
+
+    /// Each weight has ten more digits, all of one width, and its plain 1 is not one of them. A
+    /// number is as wide as any other with as many digits.
+    #[test]
+    fn figures_take_the_digits_of_one_width() {
+        let fonts = test_fonts(&[]);
+        for w in [W::Regular, W::Medium, W::SemiBold, W::Bold] {
+            let digits = *fonts.digits(w);
+            let font = fonts.font(w, 1000.0);
+            assert_eq!(BTreeSet::from(digits).len(), 10);
+            assert_ne!(digits[1], font.unichar_to_glyph('1' as Unichar));
+            let mut widths = [0.0; 10];
+            font.get_widths(&digits, &mut widths);
+            assert!(widths[0] > 0.0 && widths.iter().all(|w| *w == widths[0]));
+            let wide = |text| fonts.figures(None, text, w, 14.0);
+            assert_eq!(wide("111.1 ms"), wide("408.4 ms"));
+        }
+    }
+
+    /// What is drawn is the 1 as wide as the other digits, not the plain one.
+    #[test]
+    fn figures_draw_the_wide_one() {
+        let (fonts, ink) = (test_fonts(&[]), Color4f::new(1.0, 1.0, 1.0, 1.0));
+        let drawn = |figures: bool| {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((40, 40)).unwrap();
+            let (canvas, note) = (surface.canvas(), fonts.at(Type::NOTE, 2.0));
+            match figures {
+                true => note.figures(canvas, "1", Point::new(4.0, 32.0), ink),
+                false => note.draw(canvas, "1", 4.0, 32.0, ink),
+            }
+            surface.peek_pixels().unwrap().bytes().unwrap().to_vec()
+        };
+        assert_ne!(drawn(true), drawn(false));
+    }
+
+    /// A face with no digits of one width has its plain ones in cells as wide as its widest.
+    #[test]
+    fn plain_digits_stand_in_even_cells() {
+        let fonts = test_fonts(&[]);
+        let font = fonts.font(W::Medium, 14.0);
+        let mut plain = [0; 10];
+        font.str_to_glyphs("0123456789", &mut plain);
+        assert!(fonts.digits[W::Medium as usize].set(plain).is_ok());
+        let wide = |text| fonts.figures(None, text, W::Medium, 14.0);
+        assert_eq!(wide("11"), wide("00"));
+        assert_eq!(wide("11"), 2.0 * font.measure_str("0", None).0);
     }
 
     /// Latin and Cyrillic stay one Geist `draw_str`, at the width Geist alone gives.

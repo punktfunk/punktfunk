@@ -134,7 +134,7 @@ pub fn pad_mark(canvas: &Canvas, icon: Icon, x: f64, cy: f64, w: f64, k: f64, in
     );
 }
 
-/// Outline is always the full cell so the chip never reflows as bars drop.
+/// A controller's battery, as [`battery_cell`].
 ///
 /// Charging uses accent and outranks the low warning (4 % on the cable is
 /// not 4 % off it). Under 20 % is a fixed red, not accent: on `jade`/`emerald`
@@ -148,8 +148,6 @@ pub fn battery_pip(
     k: f64,
     b: pf_client_core::menu_nav::PadBattery,
 ) {
-    let h = w * 0.5;
-    let cell = Rect::from_xywh(x as f32, (cy - h / 2.0) as f32, (w * 0.86) as f32, h as f32);
     let ink = if b.charging {
         ui.accent(1.0)
     } else if b.percent < 20 {
@@ -157,6 +155,21 @@ pub fn battery_pip(
     } else {
         ui.fg(0.7)
     };
+    battery_cell(canvas, (x, cy), w, k, b.percent, ink);
+}
+
+/// A battery `w` wide from `x`, centred on `cy`: its cell, its nub and up to four bars, in the
+/// caller's ink. The outline is always the full cell, so nothing reflows as bars drop.
+pub(crate) fn battery_cell(
+    canvas: &Canvas,
+    (x, cy): (f64, f64),
+    w: f64,
+    k: f64,
+    percent: u8,
+    ink: Color4f,
+) {
+    let h = w * 0.5;
+    let cell = Rect::from_xywh(x as f32, (cy - h / 2.0) as f32, (w * 0.86) as f32, h as f32);
     let outline = stroke(ink, (HAIRLINE * k) as f32);
     let r = (2.0 * k) as f32;
     canvas.draw_rrect(RRect::new_rect_xy(cell, r, r), &outline);
@@ -175,9 +188,7 @@ pub fn battery_pip(
         &fill(ink),
     );
     // Ceil so any remaining charge shows at least one bar; empty-looking-but-alive reads as broken.
-    let filled = ((f32::from(b.percent) / 100.0) * 4.0)
-        .ceil()
-        .clamp(0.0, 4.0) as i32;
+    let filled = ((f32::from(percent) / 100.0) * 4.0).ceil().clamp(0.0, 4.0) as i32;
     let pad = (1.6 * k) as f32;
     let seg_w = (cell.width() - 2.0 * pad) / 4.0;
     for i in 0..filled {

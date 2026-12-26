@@ -1562,7 +1562,9 @@ pub(super) fn close_window(
     snap.preset = st.preset.clone();
     snap.on_glass = presenter.present_timing_active();
     let prev = std::mem::replace(&mut st.health_seen, st.facts.health);
-    snap.extras = desktop_extras(present, st.facts.health, prev, session::codec_fallbacks());
+    // Core's own come first: the link line, and the warning at the quality floor.
+    let own = desktop_extras(present, st.facts.health, prev, session::codec_fallbacks());
+    snap.extras.extend(own);
     // The field bundle's per-second record, whatever the HUD tier: a report with no
     // stats line cannot say where its frames went.
     let text = hud::join(&hud::format(&snap, StatsVerbosity::Detailed, true), " | ");
@@ -1579,12 +1581,13 @@ pub(super) fn close_window(
     split
 }
 
-/// Re-render the OSD from the last closed window at `tier`.
+/// Lay the OSD out at `tier` from the last closed window and the minute up to it.
 pub(super) fn render_osd(st: &mut StreamState, tier: StatsVerbosity) {
-    st.osd = match &st.last_snap {
-        Some(s) => hud::format(s, tier, st.params.advanced_stats),
-        None => Vec::new(),
-    };
+    let window = st.last_snap.as_ref().zip(st.connector.as_ref());
+    st.osd = window.and_then(|(snap, c)| {
+        let advanced = st.params.advanced_stats;
+        hud::panel(snap, &c.hud().history(), tier, advanced)
+    });
 }
 
 /// How the stream reaches the screen. No present arm sets `untonemapped`; the tag stays

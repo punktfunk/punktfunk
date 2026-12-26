@@ -427,14 +427,6 @@ public enum RefreshRate {
         guard milliHz % 1000 != 0 else { return String(milliHz / 1000) }
         return (Double(milliHz) / 1000).formatted(.number.precision(.fractionLength(2)))
     }
-
-    /// The rate as the core's stats lines write it: `60`, else `59.94` with a point.
-    public static func statsLabel(milliHz: UInt32) -> String {
-        guard milliHz % 1000 != 0 else { return String(milliHz / 1000) }
-        let hundredths = (milliHz + 5) / 10
-        let fraction = hundredths % 100
-        return "\(hundredths / 100).\(fraction < 10 ? "0" : "")\(fraction)"
-    }
 }
 
 extension EffectiveSettings {

@@ -23,7 +23,7 @@ pub(super) struct OverlayFacts<'s> {
     scale: f32,
     ui_scale: f32,
     game_mode: Option<f32>,
-    stats: Option<&'s [HudLine]>,
+    stats: Option<&'s hud::Panel>,
     stats_corner: HudCorner,
     stats_scale: f32,
     exit_hint: bool,
@@ -121,9 +121,7 @@ impl Shell {
             ),
             ui_scale: stream.map_or(1.0, |st| st.params.ui_scale),
             game_mode: self.game_mode,
-            stats: live
-                .filter(|st| chrome && !st.osd.is_empty())
-                .map(|st| st.osd.as_slice()),
+            stats: live.filter(|_| chrome).and_then(|st| st.osd.as_ref()),
             stats_corner: stream.map_or(HudCorner::TopLeft, |st| st.params.stats_corner),
             stats_scale: stream.map_or(1.0, |st| st.params.stats_scale),
             exit_hint: stream.is_some_and(|st| st.params.exit_hint),

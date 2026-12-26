@@ -30,6 +30,7 @@ enum VrLauncher {
             tier: StatsVerbosity(rawValue: settings.statsVerbosity) ?? .normal,
             coreLines: { tier in
                 guard let connection = dialed.connection else { return [] }
+                connection.hudBattery(DeviceBattery.charge())
                 connection.hudDrain()
                 return connection.hudLines(tier: tier, advanced: advanced, facts: facts)
             },

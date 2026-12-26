@@ -19,6 +19,8 @@ struct StreamScene: View {
     var split = false
     /// The tier the overlay shows, resolved by SideView.
     let statsVerbosity: StatsVerbosity
+    /// The screen's safe area, for the statistics; the picture itself ignores it.
+    var safeArea = EdgeInsets()
     /// The stats-OFF tier's touch-exit disc window. The disc must LEAVE the hierarchy so nothing
     /// composites over the metal layer; SideView opens the window at each session start.
     @Binding var showTouchExit: Bool
@@ -164,7 +166,7 @@ struct StreamScene: View {
         }
         #endif
         .overlay(alignment: placement.alignment) {
-            // No `.id`: a tier change keeps the StreamHUDView identity, so its glass card
+            // No `.id`: a tier change keeps the StreamHUDView identity, so its plate
             // morphs to the new tier. The `.transition` fires only on off↔on, a scale-up
             // from the HUD's corner. The ZStack is the stable host `.animation` watches.
             ZStack {
@@ -172,7 +174,8 @@ struct StreamScene: View {
                     StreamHUDView(
                         model: model, connection: conn, placement: placement,
                         verbosity: statsVerbosity,
-                        scale: Double(min(max(model.settings.statsScalePct, 75), 200)) / 100)
+                        scale: Double(min(max(model.settings.statsScalePct, 75), 200)) / 100,
+                        safeArea: safeArea)
                         .transition(
                             .scale(scale: 0.8, anchor: placement.unitPoint)
                                 .combined(with: .opacity))

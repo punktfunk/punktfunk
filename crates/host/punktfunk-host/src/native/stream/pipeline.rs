@@ -185,6 +185,7 @@ pub(in crate::native) fn prepare_display(
         !compositor.pointer().carries_metadata(),
     );
     let mut vd = crate::vdisplay::open_for(compositor, client_identity, terms.wanted.clone())?;
+    trace.mark("display_opened");
     let params = crate::vdisplay::SessionParams {
         screen: terms.wanted.clone(),
         topology: terms.topology,
@@ -212,6 +213,7 @@ pub(in crate::native) fn prepare_display(
         (mode.width, mode.height),
         stop,
     )?;
+    trace.mark("slot_reserved");
     let req = BuildRequest {
         intent: terms.intent,
         bitrate_kbps: terms.bitrate_kbps,
@@ -299,6 +301,9 @@ pub(super) fn build_pipeline_with_retry(
 ) -> Result<Pipeline> {
     let mode = display_mode_for(req.intent.mode(), vd.kind());
     let _retry_hold = idd_retry_hold(vd, req.plan.capture, mode, req.who, req.glass, quit.clone())?;
+    if let Some(t) = trace {
+        t.mark("display_made");
+    }
     #[cfg(target_os = "linux")]
     let for_good =
         |e| crate::session_gpu::name_missing_encoder(&req.terms.encoder, req.plan.codec, e);

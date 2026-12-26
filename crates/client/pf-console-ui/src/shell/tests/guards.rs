@@ -130,10 +130,10 @@ fn one_hud_draws_over_a_stream() {
         "the tree knows whether a frame would differ:\n  {}",
         hashes.join("\n  ")
     );
-    let mut drawn = offenders(&["canvas.draw_", "HudLine"]);
+    let mut drawn = offenders(&["canvas.draw_", "hud::Panel"]);
     drawn.retain(|hit| {
         let hosts = ["skia_overlay.rs", "console.rs", "bridge.rs"];
-        hosts.contains(&file_of(hit)) || (hit.contains("HudLine") && !hit.starts_with("stream/"))
+        hosts.contains(&file_of(hit)) || (hit.contains("hud::Panel") && !hit.starts_with("stream/"))
     });
     assert!(
         drawn.is_empty(),

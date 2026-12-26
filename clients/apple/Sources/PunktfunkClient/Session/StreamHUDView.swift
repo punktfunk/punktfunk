@@ -1,13 +1,10 @@
-// The streaming overlay HUD: the core formats every stats line (`SessionModel.hudLines`, one
-// vocabulary for every client) and this view paints them by role on one glass card, beside the
-// Apple-only chrome (the tvOS access line, the capture hints, the buttons). `.off` never
-// reaches this view (StreamScene and the curve's HUD attachment mount it only above `.off`).
+// The statistics over a stream, and beside them the Apple-only chrome: the capture hint, the mute and
+// the Disconnect button. The core lays the panel out (`SessionModel.statsPanel`) and
+// `StatsPanelView` paints it. `.off` never reaches this view (StreamScene and the curve's HUD
+// attachment mount it only above `.off`).
 
 import PunktfunkKit
 import SwiftUI
-#if canImport(UIKit)
-import UIKit
-#endif
 
 struct StreamHUDView: View {
     @ObservedObject var model: SessionModel
@@ -16,119 +13,66 @@ struct StreamHUDView: View {
     let verbosity: StatsVerbosity
     /// The player's Statistics size on top of the system text size; 1 is the stock look.
     var scale: Double = 1
-    /// Read so a text-size change redraws the scaled styles below.
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// What the screen's rounded corners and the camera take from each side of the picture.
+    var safeArea = EdgeInsets()
 
     var body: some View {
-        // .off is gated upstream (StreamScene and the curve's attachment mount the HUD only
-        // when the tier is on) — render nothing if it ever slips through.
-        if verbosity != .off {
-            // ONE shared glass card wraps the tier-dependent content, so a verbosity change MORPHS
-            // this card — its frame (and, on iOS, its clamped corner) animate to the new size — rather
-            // than cross-fading a whole new card in. Only the inner content switches per tier.
-            tierContent
-                .padding(cardPadding)
-                .glassBackground(cardShape)
-                .padding(edgeInset)
+        // The chrome stands on the side away from the screen's edge, at its own size: a panel that
+        // shrinks to a narrow screen never takes a button's touch target with it.
+        VStack(alignment: placement.isTrailing ? .trailing : .leading, spacing: 8) {
+            if placement.isBottom { chrome }
+            if let panel {
+                StatsPanelView(
+                    panel, trailing: placement.isTrailing, bottom: placement.isBottom, scale: scale)
+            }
+            if !placement.isBottom { chrome }
         }
+        .padding(insets)
     }
 
-    /// The tier-dependent content, unwrapped (the shared card in `body` supplies the padding +
-    /// glass background). Compact is a one-line pill; normal/detailed the full stack.
-    @ViewBuilder private var tierContent: some View {
-        if verbosity == .compact {
-            compactContent
-        } else {
-            fullContent
+    /// The core's panel. On tvOS its foot states a limited session's access: the floating chip the
+    /// other platforms show would cover more of the picture on a TV.
+    private var panel: StatsPanel? {
+        #if os(tvOS)
+        var panel = model.statsPanel
+        if verbosity != .compact, model.notices.accessLimited {
+            panel?.notes.insert(.init(role: .detail, text: accessLine), at: 0)
         }
+        return panel
+        #else
+        return model.statsPanel
+        #endif
     }
 
-    // MARK: - Compact tier
-
-    /// The core's one Compact line, plus any warning a platform raises at that tier.
-    private var compactContent: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 7, height: 7)
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(model.hudLines.enumerated()), id: \.offset) { _, line in
-                    Text(line.text)
-                        .font(hudFont(.caption))
-                        .foregroundStyle(line.role.style)
+    /// tvOS has none: a focusable button would steal the controller's A press from the host, and
+    /// `exitHintText` teaches how to leave. Compact shows the capsule alone.
+    @ViewBuilder private var chrome: some View {
+        #if !os(tvOS)
+        if verbosity != .compact {
+            VStack(alignment: placement.isTrailing ? .trailing : .leading, spacing: 6) {
+                // Shown only until input is captured, and only where the session's live grants
+                // allow a capture. How to release it is on the Stream menu.
+                if !model.mouseCaptured, connection.canSendPointer || connection.canSendKeyboard {
+                    Text(captureHint)
+                        .font(.geist(11, relativeTo: .caption2))
+                        .foregroundStyle(.white.opacity(0.7))
                 }
-            }
-        }
-    }
-
-    // MARK: - Normal / detailed tiers
-
-    private var fullContent: some View {
-        VStack(alignment: placement.isTrailing ? .trailing : .leading, spacing: 4) {
-            if let first = model.hudLines.first {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 7, height: 7)
-                    Text(first.text)
-                        .font(hudFont(.caption))
+                HStack(spacing: 12) {
+                    // Absent, not greyed, when the session sends no microphone: a dead control
+                    // reads as "there is a mic, and it is on".
+                    if model.micAvailable {
+                        Button(micButtonTitle) { model.toggleMicMute() }
+                    }
+                    Button(disconnectTitle) { model.disconnect() }
                 }
-            }
-            #if os(tvOS)
-            // The session's access level (per-client access §7). tvOS shows it HERE, as a stats
-            // line, not as the floating chip the pointer platforms wear: an extra overlay
-            // competes with the picture on a couch. Absent for full-and-permanent sessions.
-            if model.notices.accessLimited {
-                Text(accessLine)
-                    .font(hudFont(.caption2))
-                    .foregroundStyle(.secondary)
-            }
-            #endif
-            ForEach(Array(model.hudLines.dropFirst().enumerated()), id: \.offset) { _, line in
-                Text(line.text)
-                    .font(hudFont(.caption2))
-                    .foregroundStyle(line.role.style)
-            }
-            // Capture hint, shown only until input is captured. The RELEASE shortcut is not
-            // surfaced here (it lives on the Stream menu), keeping the HUD uncluttered. Both
-            // hints need the session's grants to ALLOW a capture (per-client access §7), read
-            // live off the connection: a View-only or Controller-only session is not invited.
-            #if os(macOS)
-            if !model.mouseCaptured, connection.canSendPointer || connection.canSendKeyboard {
-                Text(L10n.noticeCaptureClick)
-                    .font(.geist(11, relativeTo: .caption2))
-                    .foregroundStyle(.secondary)
-            }
-            #elseif os(iOS) || os(visionOS)
-            // Touch always plays directly; ⌘⎋ (hardware keyboard) captures kb/mouse.
-            if !model.mouseCaptured, connection.canSendPointer || connection.canSendKeyboard {
-                Text(L10n.appleCaptureKeys(keys: "⌘⎋"))
-                    .font(.geist(11, relativeTo: .caption2))
-                    .foregroundStyle(.secondary)
-            }
-            #endif
-            // Mic mute: absent (not greyed) when the session sends no microphone, since a dead
-            // control on a status card reads as "there is a mic, and it is on". The badge over the
-            // stream shows the muted state. tvOS gets no control: its app opens no mic, and a
-            // focusable one would steal the controller's A press from the host.
-            #if !os(tvOS)
-            if model.micAvailable {
-                Button(micButtonTitle) { model.toggleMicMute() }
-                    .font(.geist(12, relativeTo: .caption))
-            }
-            #endif
-            // ⌃⌥⇧D lives on the app's Stream menu (so it still works when the HUD is hidden)
-            // and in InputCapture's monitor while captured; this button is the in-overlay
-            // disconnect. tvOS gets NEITHER a button (a focusable control would steal the
-            // controller's A press) NOR a hint line: `exitHintText` teaches its hold gestures.
-            #if os(macOS)
-            Button(L10n.appleHudDisconnectKeys(keys: "⌃⌥⇧D")) { model.disconnect() }
                 .font(.geist(12, relativeTo: .caption))
-            #elseif os(iOS) || os(visionOS)
-            Button(L10n.commonDisconnect) { model.disconnect() }
-                .font(.geist(12, relativeTo: .caption))
-            #endif
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .statsPlate()
+            .environment(\.colorScheme, .dark) // reads over any frame, like the badges
         }
+        #endif
     }
 
     #if os(tvOS)
@@ -147,95 +91,37 @@ struct StreamHUDView: View {
                 SessionModel.accessChipEnd(remaining)]
             .joined(separator: " \u{b7} ")
     }
-    #endif
-
-    /// A monospaced HUD text style at the player's Statistics size. At 1 it is the stock style;
-    /// otherwise the style's current point size, so Dynamic Type still applies underneath.
-    private func hudFont(_ style: Font.TextStyle) -> Font {
-        guard scale != 1 else { return .system(style, design: .monospaced) }
-        #if os(macOS)
-        let base = NSFont.preferredFont(forTextStyle: style == .caption ? .caption1 : .caption2)
-        #else
-        let base = UIFont.preferredFont(forTextStyle: style == .caption ? .caption1 : .caption2)
-        #endif
-        return .system(size: base.pointSize * scale, design: .monospaced)
-    }
-
-
-    #if !os(tvOS)
-    /// The mute button's wording. macOS names the chord, exactly as its Disconnect button does;
-    /// iOS/iPadOS spells the action out (the HUD's buttons there carry no shortcuts, even where a
-    /// hardware keyboard could fire one — the Stream menu is that keyboard's surface).
+    #elseif os(macOS)
+    private var captureHint: String { String(localized: L10n.noticeCaptureClick) }
+    /// The chords work while captured too, and from the Stream menu when the HUD is hidden.
+    private var disconnectTitle: String { L10n.appleHudDisconnectKeys(keys: "⌃⌥⇧D") }
     private var micButtonTitle: String {
-        #if os(macOS)
-        return model.micMuted
+        model.micMuted
             ? L10n.appleHudUnmuteMicKeys(keys: "⌃⌥⇧A") : L10n.appleHudMuteMicKeys(keys: "⌃⌥⇧A")
-        #else
-        return String(localized: model.micMuted ? L10n.appleUnmuteMicrophone : L10n.appleMuteMicrophone)
-        #endif
+    }
+    #else
+    /// Touch always plays directly; ⌘⎋ on a hardware keyboard captures it and the mouse.
+    private var captureHint: String { L10n.appleCaptureKeys(keys: "⌘⎋") }
+    private var disconnectTitle: String { String(localized: L10n.commonDisconnect) }
+    private var micButtonTitle: String {
+        String(localized: model.micMuted ? L10n.appleUnmuteMicrophone : L10n.appleMuteMicrophone)
     }
     #endif
 
-    // MARK: - Card metrics
-
-    /// The card's inner content padding. Roomier on tvOS — the stat text auto-scales for the
-    /// couch (relative system styles), so the card's chrome must keep pace or it reads cramped.
-    ///
-    /// On iOS it also has to CLEAR THE CORNER. A rounded corner of radius `r` pulls the card's
-    /// edge inward by `r − √(r² − (r−y)²)` at a distance `y` below the top, so the first and last
-    /// lines of a padded stack sit inside the arc unless the padding keeps pace with the radius.
-    /// At `0.45 · r` that intrusion stays well inside the padding across the whole range this
-    /// card can wear (≈4.6 pt of arc against 12.6 pt of padding at the 28 pt cap), so no line
-    /// ever runs into the curve.
-    private var cardPadding: CGFloat {
-        #if os(tvOS)
-        return 16
-        #elseif os(iOS) || os(visionOS)
-        return max(10, cardCornerRadius * 0.45)
-        #else
-        return 10
-        #endif
-    }
-
-    /// The OUTER gap between the card and the screen edge. On iOS the card hugs a physically
-    /// rounded display corner, so it sits a little further in and pairs with a concentric corner
-    /// radius (below); tvOS floats it well clear of the TV's overscan-ish edge; macOS windows
-    /// keep the classic 10.
-    private var edgeInset: CGFloat {
+    /// The gap to the screen's edge: clear of a TV's overscan, and of the camera and the rounded
+    /// corners where they reach further in. Compact's capsule fits into a corner beside them.
+    private var insets: EdgeInsets {
         #if os(iOS) || os(visionOS)
-        return 14
+        let gap: CGFloat = 14
         #elseif os(tvOS)
-        return 24
+        let gap: CGFloat = 24
         #else
-        return 10
+        let gap: CGFloat = 10
         #endif
-    }
-
-    /// The card's corner radius. On iOS it aims to be concentric with the physical display
-    /// corner — `displayCornerRadius − edgeInset`, so the gap to the screen edge stays uniform
-    /// right around the corner instead of a small-radius card cutting into the very rounded
-    /// glass — but that aim is BOUNDED by what a card this small can actually carry.
-    ///
-    /// Unbounded, a modern phone (~62 pt of display radius) asked for a 48 pt corner on a card
-    /// whose lines sit 10 pt from the edge: the arc reaches ~19 pt inward at the first line, so
-    /// the top and bottom lines rendered INSIDE the curve. Concentricity is only a virtue while
-    /// the radius is small next to the card; past that it is just a blob eating its own text.
-    /// 28 pt is the most this card's stack can wear (with `cardPadding` scaling alongside), and
-    /// devices whose display radius asks for less than that still get a truly concentric corner.
-    private var cardCornerRadius: CGFloat {
-        #if os(iOS) || os(visionOS)
-        return min(28, max(12, DeviceMetrics.displayCornerRadius - edgeInset))
-        #elseif os(tvOS)
-        return 16 // scales with the roomier padding
-        #else
-        return 10
-        #endif
-    }
-
-    /// The card background shape — a continuous (squircle) rounded rectangle, matching the curve
-    /// Apple's hardware display corners use so the concentric inset actually reads as parallel.
-    private var cardShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
+        let side = verbosity == .compact ? EdgeInsets() : safeArea
+        return EdgeInsets(
+            top: max(gap, safeArea.top), leading: max(gap, side.leading),
+            bottom: max(gap, safeArea.bottom), trailing: max(gap, side.trailing))
     }
 }
 
@@ -547,33 +433,6 @@ struct MicNoticeBadge: View {
         .environment(\.colorScheme, .dark) // reads over any frame, like the resize overlay
         .accessibilityElement(children: .combine)
         .accessibilityLabel(text)
-    }
-}
-#endif
-
-#if os(iOS) || os(visionOS)
-/// Device display geometry the overlay needs but UIKit doesn't expose publicly.
-enum DeviceMetrics {
-    /// The physical display's corner radius, read from the screen's private
-    /// `_displayCornerRadius` by KVC: there is no public API. KVC raises on a key the object
-    /// lacks, so the read is behind `responds(to:)`, and a screen without it gets 44, close to
-    /// a modern rounded device. The key is assembled from parts so it is no plain literal in
-    /// the binary; it is private API all the same.
-    static var displayCornerRadius: CGFloat {
-        #if os(visionOS)
-        return 46 // an assumed visionOS window corner radius
-        #else
-        let key = ["_display", "Corner", "Radius"].joined()
-        guard
-            let screen = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .first?.screen,
-            screen.responds(to: NSSelectorFromString(key)),
-            let radius = screen.value(forKey: key) as? NSNumber,
-            radius.doubleValue > 0
-        else { return 44 }
-        return CGFloat(radius.doubleValue)
-        #endif
     }
 }
 #endif
