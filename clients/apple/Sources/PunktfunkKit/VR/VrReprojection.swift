@@ -7,7 +7,7 @@
 //
 // A frame may be squeezed towards its rim. `VrShape` holds that curve, which is undone after the turn.
 
-#if os(macOS)
+#if os(macOS) || os(visionOS)
 import simd
 
 enum VrReprojection {

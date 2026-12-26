@@ -1,6 +1,6 @@
 // What the Mac app needs around a VR stream: what this Mac sees of a headset and when a started
-// stream may open it, the connect a VR stream dials, how each end reads, and the VR lines of the
-// stats overlay. `VrStreamDriver` ties them to the app.
+// stream may open it, the connect a VR stream dials, and the VR lines of the stats overlay.
+// `VrStreamDriver` ties them to the app.
 
 #if os(macOS)
 import AppKit
@@ -262,27 +262,6 @@ public enum VrDial {
             videoCodecs: ask.videoCodecs, preferredCodec: ask.preferredCodec,
             clientCaps: ask.clientCaps, profileID: host.pickedProfile?.id, settings: settings,
             screens: screens(beside: (ask.width, ask.height, ask.hz)), vrHeadset: headset)
-    }
-}
-
-public extension VrStreamEnd {
-    /// What the app says when a VR stream to `host` ends this way: the words a normal session's
-    /// matching end uses, and words of its own for the headset. Nil when the player ended it.
-    /// VR is offered only to a paired host, so a failed connect reads as one to a paired host.
-    func message(host: String) -> String? {
-        switch self {
-        case .stopped: nil
-        case .headsetUnavailable: String(localized: L10n.appleVrHeadsetUnavailable)
-        case .headsetLeft, .displayGone: String(localized: L10n.appleVrHeadsetLeft)
-        case .displayUnavailable: String(localized: L10n.appleVrDisplayUnavailable)
-        case .hostAnsweredPlain: L10n.appleVrHostPlain(host: host)
-        case .connectFailed: L10n.appleDialUnreachablePinned(host: host)
-        case .refused(let why, let said): L10n.dialHostReason(host: host, reason: said ?? why.userMessage)
-        case .connectionLost: L10n.appleEndedLost(host: host)
-        case .hostEnded: L10n.appleEndedByHost(host: host)
-        case .hostError: L10n.appleEndedHostError(host: host)
-        case .unknown: L10n.appleEndedUnknown(host: host)
-        }
     }
 }
 
