@@ -62,6 +62,10 @@ import { setList } from "./overrides";
 import { useSourceNames } from "./Sources";
 import { refreshOverrides, useOverrideDocs } from "./Stream";
 
+/** The host's own words for `age`: titles with no rating, and those the profile's limit holds. */
+const AGE_NONE = "none";
+const AGE_HELD = "held";
+
 /** Titles asked for at a time: a few rows of a wide grid, a screen and a half of the list. */
 const PAGE = 60;
 /** The stagger between cards of a page. A page enters in under a second, not one card a beat. */
@@ -96,7 +100,13 @@ export const LibraryGridSection: FC<{
 	const q = useDebounced(query.trim(), 250);
 	const [platform, setPlatform] = useState<string | null>(null);
 	const [install, setInstall] = useState<InstallFilter | null>(null);
-	const [age, setAge] = useState<string | null>(null);
+	// **Held back** is about one profile's limit, so that pick ends with the profile's view.
+	const [agePick, setAgePick] = useState<{
+		age: string | null;
+		as: string | undefined;
+	}>({ age: null, as: undefined });
+	const age =
+		agePick.age === AGE_HELD && agePick.as !== as?.as ? null : agePick.age;
 	const downloads = useDownloads();
 	const [view, setView] = useLocalPref<LibraryView>(
 		"pf-library-view",
@@ -296,7 +306,7 @@ export const LibraryGridSection: FC<{
 				onInstall={setInstall}
 				notInstalled={first?.not_installed ?? 0}
 				age={age}
-				onAge={setAge}
+				onAge={(next) => setAgePick({ age: next, as: as?.as })}
 				ageLimits={first?.age_limits ?? []}
 				{...(first?.age_limit ? { ageLimit: first.age_limit } : {})}
 				onToggleAllowed={onToggleAllowed}
@@ -360,10 +370,6 @@ export const LibraryGridSection: FC<{
 
 /** On this host, or not yet: the filter appears once any title isn't installed. */
 type InstallFilter = "installed" | "missing";
-
-/** The host's own words for `age`: titles with no rating, and those the profile's limit holds. */
-const AGE_NONE = "none";
-const AGE_HELD = "held";
 
 /** Selection mode: checkboxes on the titles, and one action for all the checked ones. */
 export interface LibrarySelection {
@@ -758,7 +764,7 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 								</SelectTrigger>
 								<SelectContent>
 									<SelectItem value={ALL}>{m.lib_age_any()}</SelectItem>
-									{ageLimit && (
+									{(ageLimit || age === AGE_HELD) && (
 										<SelectItem value={AGE_HELD}>
 											{m.library_age_held()}
 										</SelectItem>
