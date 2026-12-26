@@ -249,8 +249,13 @@ class DsCapture(
         return cal
     }
 
-    /** Stop the link and free the wire slot (host tears the virtual pad down). Idempotent. */
+    /**
+     * Stop the link and free the wire slot (host tears the virtual pad down). Idempotent. The
+     * blocking stop and reset reports are the last the pad gets: the feedback threads may still
+     * write, and a rumble after the stop would run until the pad is unplugged.
+     */
     fun stop() {
+        usb.sealOutput()
         // Before anything touches the link: the pad-audio renderer borrows this connection's
         // descriptor, and `usb.stop()` closes it. The hook does not return until its thread is
         // joined, so ordering this first is what makes the borrow sound.
