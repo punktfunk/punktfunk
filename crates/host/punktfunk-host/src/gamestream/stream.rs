@@ -783,6 +783,8 @@ fn prepare_gs_launch(
     prep_env.extend(crate::hooks::prep_mode_env(
         cfg.width, cfg.height, cfg.fps, cfg.hdr,
     ));
+    let launches = (target.as_ref()).is_some_and(|t| t.command.is_some());
+    let nests = gs_nests(app.and_then(|a| a.compositor), launches);
     let ask = crate::session_launch::LaunchAsk {
         target,
         client: client_label.to_owned(),
@@ -795,6 +797,7 @@ fn prepare_gs_launch(
             width: cfg.width,
             height: cfg.height,
         },
+        nests,
         prep,
         prep_env,
     };
@@ -1032,6 +1035,12 @@ struct GsSource {
     lease: Option<crate::capture::OutputLease>,
 }
 
+/// Whether a session asks for a gamescope of its own: an unpinned entry that launches, by host
+/// policy only, as a Moonlight cert is not a console device.
+fn gs_nests(pin: Option<crate::vdisplay::Compositor>, has_launch: bool) -> bool {
+    pin.is_none() && crate::vdisplay::wants_dedicated_game_session(has_launch, None, false)
+}
+
 /// The compositor and gamescope route of a session on its own display, as
 /// [`crate::compositor_route::resolve_compositor`] picks them for both planes. It also sends
 /// input there and keeps a pending Game Mode hand-back from ending the stream. An entry's `pin`
@@ -1046,9 +1055,7 @@ fn gs_route(
     Option<crate::vdisplay::GamescopeRoute>,
 )> {
     use punktfunk_core::config::CompositorPref;
-    // Host policy only: a Moonlight cert is not a console device, same as admission.
-    let dedicated =
-        pin.is_none() && crate::vdisplay::wants_dedicated_game_session(has_launch, None, false);
+    let dedicated = gs_nests(pin, has_launch);
     // No per-session injector on this plane: input always takes the shared backend.
     crate::compositor_route::resolve_compositor(
         pin.map_or(CompositorPref::Auto, |c| c.as_pref()),
