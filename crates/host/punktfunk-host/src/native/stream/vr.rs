@@ -740,9 +740,9 @@ mod imp {
         }
 
         /// Keep SteamVR the account's OpenXR runtime while the driver serves a session and the host
-        /// is not exiting, and take the links back else: a host that is down takes none back. A
-        /// link that failed counts as made: it is not tried, and logged, each second. Never called
-        /// with `run` held.
+        /// is not exiting, and take the links back otherwise: a host that is down takes none back.
+        /// A link that failed counts as made: it is not tried, and logged, each second. Never
+        /// called with `run` held.
         fn follow_openxr(&self) {
             let mut linked = self.linked.lock().unwrap_or_else(|e| e.into_inner());
             let wanted = !self.exiting.load(Ordering::SeqCst)
