@@ -33,6 +33,9 @@ pub(super) struct Flight {
     pub(super) waiting: crate::app::gate::WaitingSlot,
     /// The last thing a session's host waited on before the first picture.
     pub(super) start: Option<StartStatus>,
+    /// Whether the host's sound is off here, as a pad session last reported. `None` toward a
+    /// host that can't send it.
+    pub(super) muted: Option<bool>,
 }
 
 impl Flight {
@@ -134,15 +137,29 @@ impl Flights {
         Some(card)
     }
 
-    /// The name of the host a pad session dials or plays on. That session has this device's
-    /// controllers, so no other session runs beside it.
+    /// The pad session, dialing or playing. It has this device's controllers, so no other
+    /// session runs beside it.
+    fn pad(&self) -> Option<&Flight> {
+        self.sessions.values().find(|f| f.controller())
+    }
+
+    /// The name of the host the pad session dials or plays on.
     pub(super) fn controller(&self) -> Option<&str> {
-        fn request(f: &Flight) -> Option<&ConnectRequest> {
-            f.connect.as_ref().map(Connect::request)
+        let connect = self.pad()?.connect.as_ref()?;
+        Some(connect.request().host.name.as_str())
+    }
+
+    /// Whether the pad session plays its host's sound here, as it last reported. `None` while
+    /// there is nothing to switch.
+    fn sound(&self) -> Option<bool> {
+        self.pad()?.muted.map(|muted| !muted)
+    }
+
+    /// Asks the pad session to play its host's sound here, or to stop.
+    pub(super) fn set_sound(&self, on: bool) {
+        if let Some(Slot::Session(child, _)) = self.pad().map(|f| &f.slot) {
+            child.mute(!on);
         }
-        let mut sessions = self.sessions.values().filter_map(request);
-        let pad = sessions.find(|req| req.controller)?;
-        Some(pad.host.name.as_str())
     }
 
     /// What card `card` shows: streaming while one of its sessions does (or that this device
@@ -494,14 +511,16 @@ impl AppModel {
     }
 
     /// The banner follows the sessions: who is streaming or which host this device is a
-    /// controller for, or that the last ones are closing. The pages read from the store which
-    /// profile each of them plays as.
+    /// controller for, or that the last ones are closing. The sound row stands under a
+    /// controller's banner. The pages read from the store which profile each session plays as.
     pub(super) fn show_streams(&self) {
         self.store.set_streams(self.flights.playing());
         let (names, closing) = self.flights.streams();
         let live = self.flights.controller().filter(|_| !names.is_empty());
         let controller = live.map(client::controller_connected);
         self.hold_awake(controller.as_deref());
+        self.sound
+            .show(self.flights.sound().filter(|_| controller.is_some()));
         match names[..] {
             [] if closing => self.streaming.show(desktop::desktop_disconnecting(), None),
             [] => self.streaming.hide(),
@@ -876,6 +895,15 @@ mod tests {
             pad.connect = Some(Connect::start(req.clone(), false, false));
         }
         assert_eq!(flights.controller(), Some("Desk"));
+        assert_eq!(
+            flights.sound(),
+            None,
+            "no switch before the session reports"
+        );
+        for pad in flights.sessions.values_mut() {
+            pad.muted = Some(true);
+        }
+        assert_eq!(flights.sound(), Some(false));
         assert_eq!(flights.phase(&a), Some(Phase::Connecting));
         fly(&mut flights, "a", None, Some("Desk"));
         assert_eq!(flights.phase(&a), Some(Phase::Controller));

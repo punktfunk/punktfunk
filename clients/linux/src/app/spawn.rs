@@ -67,14 +67,14 @@ pub fn spawn_session(
             SessionEvent::Ready => {
                 let _ = sender.send(AppMsg::SessionReady(key.clone()));
             }
+            SessionEvent::Muted(muted) => {
+                let _ = sender.send(AppMsg::SessionMuted(key.clone(), muted));
+            }
             SessionEvent::Error(e) => error = Some(e),
             SessionEvent::Ended(msg) => ended = Some(msg),
             // The brain persists the window size and a joined host; this shell shows no
             // live stats.
-            SessionEvent::Window { .. }
-            | SessionEvent::Joined(_)
-            | SessionEvent::Stats(_)
-            | SessionEvent::Muted(_) => {}
+            SessionEvent::Window { .. } | SessionEvent::Joined(_) | SessionEvent::Stats(_) => {}
             SessionEvent::Exited(code) => {
                 let _ = sender.send(AppMsg::SessionExited {
                     key: key.clone(),
