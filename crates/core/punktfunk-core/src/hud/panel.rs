@@ -17,6 +17,9 @@ use super::{
 };
 use pf_l10n::client as m;
 
+mod encode;
+pub use encode::encode_panel;
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Panel {
     /// Compact.
@@ -523,7 +526,7 @@ mod tests {
     }
 
     /// A session that measures every figure, on a device that runs on its battery.
-    fn snapshot() -> StatsSnapshot {
+    pub(super) fn snapshot() -> StatsSnapshot {
         StatsSnapshot {
             window_ms: 1000,
             width: 2560,
@@ -579,7 +582,7 @@ mod tests {
         }
     }
 
-    fn history(windows: &[&StatsSnapshot]) -> History {
+    pub(super) fn history(windows: &[&StatsSnapshot]) -> History {
         let mut h = History::default();
         for s in windows {
             h.push(Sample::of(s, s.millihz()));

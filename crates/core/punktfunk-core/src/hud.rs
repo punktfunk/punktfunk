@@ -31,7 +31,9 @@ pub use history::{History, Sample};
 #[cfg(any(test, feature = "l10n"))]
 mod panel;
 #[cfg(any(test, feature = "l10n"))]
-pub use panel::{panel, Chart, ChartKind, Chip, Grid, Head, Key, Panel, Row, Section, Series};
+pub use panel::{
+    encode_panel, panel, Chart, ChartKind, Chip, Grid, Head, Key, Panel, Row, Section, Series,
+};
 
 /// Overlay depth. Each tier shows everything the tier below it shows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
