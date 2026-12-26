@@ -47,7 +47,7 @@ Pipe all three streams. Stdout carries only messages, stderr the log, and stdin 
 | `hello` | First, before anything else | `version`, and `commands`: the commands this build reads on stdin, empty without `--ctl-stdin` |
 | `start` | The host is preparing the first picture | `stage`, and `percent` from 0 to 100 or `null` |
 | `awaiting_approval` | The host waits for its owner to approve this device | none |
-| `ready` | The first picture is on screen | none |
+| `ready` | The first picture is on screen, or with `--controller` the controllers play on the host | none |
 | `state` | With `--ctl-stdin`: once connected, then on each change | [What the commands set](#what-you-write) |
 | `stats` | Once a second while the statistics overlay is on, and always with `--ctl-stdin` | Every figure of the [statistics overlay](/docs/stats) |
 | `rejected` | A line on stdin was not applied | [`line`, `reason`, `detail`](#when-a-line-is-not-applied) |
@@ -114,6 +114,26 @@ behind. Keep the pipe open for as long as the stream should run.
 | `refused` | The host refused the mode. |
 
 `detail` is English, for your log. Branch on `reason`.
+
+## Controller only
+
+With `--controller` the player opens no window and streams nothing back: the device's
+controllers play on the host. See [Use a device as a controller](/docs/use-as-controller).
+
+```sh
+punktfunk-session --controller --connect 192.168.1.20 --ctl-stdin
+```
+
+- `ready` comes once the controllers play on the host. `start`, `state` and `stats` never come.
+- `"quit"` is the one command it applies, and the one `hello.commands` lists. Any other is
+  answered with `rejected` and the reason `unavailable`.
+- Holding the leave shortcut on a controller ends it like `"quit"`: no last message, exit code `0`.
+- A host too old for this mode gives `error` with `refused` set to `host-needs-update`. No stream
+  starts in its place.
+- With `--redial` it dials again five seconds after a dial fails, the host ends the session or
+  the connection is lost. `ready` and `ended` then come more than once, and `error` comes only
+  when the host's identity does not match. `"quit"`, a closed stdin and the leave shortcut still
+  end it.
 
 ## Example
 

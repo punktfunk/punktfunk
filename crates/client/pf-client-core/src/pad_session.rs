@@ -34,6 +34,20 @@ pub struct PadDial {
     pub timeout: Duration,
 }
 
+impl PadDial {
+    /// This dial once more, for a redial. The unlock goes with the first dial only.
+    pub fn again(&mut self) -> PadDial {
+        PadDial {
+            host: self.host.clone(),
+            identity: self.identity.clone(),
+            profile: self.profile.clone(),
+            join: self.join.clone(),
+            unlock: self.unlock.take(),
+            ..*self
+        }
+    }
+}
+
 /// Why no pad session started, as a stream's failed dial reports it.
 #[derive(Debug)]
 pub struct Failed {

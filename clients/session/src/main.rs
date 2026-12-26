@@ -471,72 +471,111 @@ mod session_main {
         trust::learn_mgmt_port_by_fp(&fp, mgmt_port);
     }
 
+    /// How long `--redial` waits before it dials again.
+    const REDIAL_PAUSE: Duration = Duration::from_secs(5);
+
     /// `--controller`: this device's controllers play on the host, with no window and no
     /// picture. It runs until the host ends it, the leave shortcut is held on a controller,
-    /// or stdin closes under `--ctl-stdin`. A device with a screen shows the same from its
+    /// or stdin closes under `--ctl-stdin`. With `redial` only the last two and a host whose
+    /// identity does not match end it: a failed dial, an ended session and a lost connection
+    /// are each followed by another dial. A device with a screen shows the same from its
     /// app's host card.
     fn controller(
         mut dial: pf_client_core::pad_session::PadDial,
         settings: &trust::Settings,
         control: Option<std::sync::mpsc::Receiver<session_control::Received>>,
         host: &str,
+        redial: bool,
     ) -> u8 {
         use pf_client_core::pad_session;
+        use std::time::Instant;
         // No SDL video here: the service polls the controllers on its own thread.
         let gamepad = GamepadService::start();
         let side = SideId::FIRST;
         let leave;
         (dial.gamepad, leave) = pad_session_setup(&gamepad, side, settings);
         let fired = gamepad.shortcut_events();
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let pending = || emit(SessionLine::AwaitingApproval);
-        let client = match pad_session::connect(dial, stop, pending) {
-            Ok(client) => client,
-            Err(failed) => {
-                emit(SessionLine::Error {
-                    msg: &failed.msg,
-                    trust_rejected: Some(failed.trust_rejected),
-                    refused: failed.refused,
-                });
-                return match failed.trust_rejected {
-                    true => exit::TRUST_REJECTED,
-                    false => exit::CONNECT_FAILED,
-                };
-            }
-        };
-        note_connected(client.host_fingerprint, client.mgmt_port());
-        gamepad.attach(side, client.clone());
-        emit(SessionLine::Ready);
-        eprintln!("{}", pf_l10n::client::controller_connected(host));
-        if let Some(leave) = leave {
-            eprintln!("{leave}");
-        }
-
+        // Only quit means something with no picture: any other command is turned away.
         let asked_to_quit = || {
-            let quit = |r: session_control::Received| r.command == session_control::Command::Quit;
-            control.as_ref().is_some_and(|c| c.try_iter().any(quit))
+            let lines = control.iter().flat_map(|c| c.try_iter());
+            lines.fold(false, |quit, r| {
+                if r.command == session_control::Command::Quit {
+                    return true;
+                }
+                let why = "a controller session has no picture or sound to set";
+                let unavailable = session_control::Reason::Unavailable;
+                let rejected = session_control::Rejected::new(&r.line, unavailable, why);
+                emit(SessionLine::Rejected(&rejected));
+                quit
+            })
         };
-        let mut left = false;
-        while !left && !client.is_session_ended() {
-            let held = std::iter::from_fn(|| fired.try_recv().ok())
-                .any(|(_, _, action, _)| pad_session::leaves(&action));
-            left = held || asked_to_quit();
-            std::thread::sleep(Duration::from_millis(20));
+        // The pause before a redial: `true` when a quit cut it short.
+        let quit_within = |pause: Duration| {
+            let until = Instant::now() + pause;
+            while Instant::now() < until {
+                if asked_to_quit() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            false
+        };
+        loop {
+            let stop = Arc::new(AtomicBool::new(false));
+            let pending = || emit(SessionLine::AwaitingApproval);
+            let client = match pad_session::connect(dial.again(), stop, pending) {
+                Ok(client) => client,
+                Err(failed) if redial && !failed.trust_rejected => {
+                    tracing::warn!(reason = %failed.msg, "pad session did not start, dialing again");
+                    if quit_within(REDIAL_PAUSE) {
+                        return 0;
+                    }
+                    continue;
+                }
+                Err(failed) => {
+                    emit(SessionLine::Error {
+                        msg: &failed.msg,
+                        trust_rejected: Some(failed.trust_rejected),
+                        refused: failed.refused,
+                    });
+                    return match failed.trust_rejected {
+                        true => exit::TRUST_REJECTED,
+                        false => exit::CONNECT_FAILED,
+                    };
+                }
+            };
+            note_connected(client.host_fingerprint, client.mgmt_port());
+            gamepad.attach(side, client.clone());
+            emit(SessionLine::Ready);
+            eprintln!("{}", pf_l10n::client::controller_connected(host));
+            if let Some(leave) = &leave {
+                eprintln!("{leave}");
+            }
+
+            let mut left = false;
+            while !left && !client.is_session_ended() {
+                let held = std::iter::from_fn(|| fired.try_recv().ok())
+                    .any(|(_, _, action, _)| pad_session::leaves(&action));
+                left = held || asked_to_quit();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            gamepad.detach(side);
+            if left {
+                client.disconnect_quit();
+            } else if let Some(reason) = pf_client_core::session::end_message(&client) {
+                emit(SessionLine::Ended(&reason));
+            }
+            // The service lets go of the session on its next pass. Dropping the last handle
+            // then waits until the close has gone to the host.
+            let patience = Instant::now() + Duration::from_millis(500);
+            while Arc::strong_count(&client) > 1 && Instant::now() < patience {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(client);
+            if left || !redial || quit_within(REDIAL_PAUSE) {
+                return 0;
+            }
         }
-        gamepad.detach(side);
-        if left {
-            client.disconnect_quit();
-        } else if let Some(reason) = pf_client_core::session::end_message(&client) {
-            emit(SessionLine::Ended(&reason));
-        }
-        // The service lets go of the session on its next pass. Dropping the last handle then
-        // waits until the close has gone to the host.
-        let patience = std::time::Instant::now() + Duration::from_millis(500);
-        while Arc::strong_count(&client) > 1 && std::time::Instant::now() < patience {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        0
     }
 
     /// The settings of the controllers on `side` ([`pad_settings`]) and the display probes,
@@ -1114,7 +1153,7 @@ mod session_main {
         } else {
             eprintln!(
                 "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--fullscreen] [--all-screens] [--ctl-stdin]\n\
-                 \x20      punktfunk-session --controller --connect host[:port] [--fp HEX] [--as PROFILE] [--ctl-stdin]\n\
+                 \x20      punktfunk-session --controller --connect host[:port] [--fp HEX] [--as PROFILE] [--redial] [--ctl-stdin]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--all-screens] [--json-status] [--until-no-controller]\n\
                  \x20      punktfunk-session --pair - --connect host[:port] [--name LABEL]\n\
                  \n\
@@ -1128,7 +1167,8 @@ mod session_main {
                  --ctl-stdin takes commands as JSON lines on stdin and ends the session when\n\
                  stdin closes; the developer docs list them.\n\
                  --controller opens no window: this device's controllers play on the host and\n\
-                 nothing is streamed back. It ends when the leave shortcut is held.\n\
+                 nothing is streamed back. It ends when the leave shortcut is held. With\n\
+                 --redial it dials again whenever the host is away or ends the session.\n\
                  --connect never dials a host it has no pinned fingerprint for —\n\
                  enrol with --pair (no display needed), in the console, or from the desktop\n\
                  client."
@@ -1139,9 +1179,11 @@ mod session_main {
         let controlled = arg_flag(session_control::STDIN_ARG);
         emit(SessionLine::Hello {
             version: crate::version::get(),
-            commands: match controlled {
-                true => session_control::COMMANDS,
-                false => &[],
+            // A controller session has no picture or sound to set.
+            commands: match (controlled, arg_flag("--controller")) {
+                (true, false) => session_control::COMMANDS,
+                (true, true) => &["quit"],
+                (false, _) => &[],
             },
         });
         // A secret on stdin ends with the end of stdin, which the control channel reads as quit.
@@ -1320,7 +1362,8 @@ mod session_main {
                 unlock,
                 timeout: connect_timeout(),
             };
-            return controller(dial, &settings, control, &host_label);
+            let redial = arg_flag("--redial");
+            return controller(dial, &settings, control, &host_label, redial);
         }
         let launch = arg_value("--launch");
         let as_name = arg_value(orchestrate::PROFILE_NAME_ARG);
