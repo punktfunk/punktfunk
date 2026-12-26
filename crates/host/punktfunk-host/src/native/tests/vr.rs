@@ -1786,6 +1786,60 @@ fn a_safe_mode_block_is_lifted_and_the_ask_streams() {
     assert_eq!(now, written(false));
 }
 
+/// A session whose first launch comes up in safe mode gets a second one, and streams from it.
+#[test]
+fn a_session_whose_steamvr_comes_up_blocked_gets_a_second_launch() {
+    if child(
+        "a_session_whose_steamvr_comes_up_blocked_gets_a_second_launch",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        blocks: 1..2,
+        ..Default::default()
+    });
+    let host = host(20052, 1);
+    let client = dial(20052, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 2);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A block that can't be lifted, as in read-only settings, holds no launch back. The session ends
+/// with the block's refusal once the second SteamVR comes up without the driver too.
+#[test]
+fn a_block_that_cannot_be_lifted_ends_the_session_after_two_launches() {
+    if let Some(log) = child(
+        "a_block_that_cannot_be_lifted_ends_the_session_after_two_launches",
+        true,
+    ) {
+        let line = "safe-mode block on the driver not lifted";
+        assert_eq!(log.matches(line).count(), 2, "{log}");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let fake = fake_steamvr(SteamvrSetup {
+        files: Some(steamvr_files()),
+        ..Default::default()
+    });
+    let config = in_home(".local/share/Steam/config");
+    std::fs::create_dir_all(&config).unwrap();
+    let settings = config.join("steamvr.vrsettings");
+    let text = r#"{"driver_punktfunk":{"blocked_by_safe_mode":true}}"#;
+    std::fs::write(&settings, text).unwrap();
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let _host = host(20053, 0);
+    let client = dial(20053, Some(headset()));
+    assert_eq!(ended_with(&client), "close_vr_driver_blocked");
+    assert_eq!(seen(&fake).0, 2);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
+}
+
 /// A SteamVR that can't get the Punktfunk driver refuses a VR ask with the reason: the package
 /// has none, or SteamVR's list of drivers is broken. Nothing is started.
 #[test]

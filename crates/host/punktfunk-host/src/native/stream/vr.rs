@@ -3684,6 +3684,35 @@ mod imp {
             let host = VrHost::new(server, fake.clone());
             fake.state.lock().unwrap().block = Some(steamvr::Block::SafeMode);
             assert_eq!(host.unfit(), Some(VrRefusal::DriverBlocked));
+            host.run.lock().unwrap().stopping = true;
+            assert_eq!(host.unfit(), None, "a stop of the host's run");
+        }
+
+        /// The host's start takes back the links an earlier run recorded, and leaves them when a
+        /// session linked first.
+        #[test]
+        fn the_first_refresh_takes_back_an_earlier_runs_links() {
+            for linked in [false, true] {
+                let home = tempfile::tempdir().expect("a home");
+                let link = home.path().join("active_runtime.json");
+                let record = home
+                    .path()
+                    .join(".local/share/punktfunk/steamvr/openxr-links");
+                std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+                std::fs::write(&record, format!("{}\n", link.display())).unwrap();
+                std::os::unix::fs::symlink("/gone/steamxr_linux64.json", &link).unwrap();
+                let fake = steamvr::fake::Fake::new(steamvr::fake::Setup {
+                    installed: false,
+                    home: Some(home.path().to_owned()),
+                    ..Default::default()
+                });
+                let server = VrServer::bind(&home.path().join("vr.sock")).expect("bind");
+                let host = VrHost::new(server, fake);
+                *host.linked.lock().unwrap() = linked;
+                assert!(host.first_refresh());
+                assert_eq!(link.symlink_metadata().is_ok(), linked);
+                assert_eq!(record.exists(), linked);
+            }
         }
 
         /// A run of the host's that comes up in safe mode is ended and launched once more. A
@@ -3708,6 +3737,11 @@ mod imp {
             assert!(!host.blocked_start(&|| true).unwrap(), "a stopping session");
             assert!(host.blocked_start(&|| false).unwrap(), "launch again");
             assert!(!fake.running(), "the run is left");
+            assert!(
+                host.run.lock().unwrap().stalled.is_some(),
+                "a launch is owed"
+            );
+            assert_eq!(host.unfit(), None, "a launch is owed");
             launch();
             let second = host.blocked_start(&|| false).unwrap_err();
             assert_eq!(second.downcast_ref(), Some(&VrRefusal::DriverBlocked));
