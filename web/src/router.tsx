@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { dehydrate, hydrate, QueryClient } from "@tanstack/react-query";
 import { createRouter as createTanStackRouter } from "@tanstack/react-router";
 import { reloadOnStaleChunk } from "@unom/ui/preload-reload";
 import { ApiError } from "./api/fetcher";
@@ -53,6 +53,10 @@ export function getRouter() {
 	const router = createTanStackRouter({
 		routeTree,
 		context: { queryClient },
+		// What a loader fetched during the server render reaches the browser's cache before hydration.
+		// `as object`: the router's serializable check refuses the `unknown` in React Query's type.
+		dehydrate: () => ({ queries: dehydrate(queryClient) as object }),
+		hydrate: ({ queries }) => hydrate(queryClient, queries),
 		defaultPreload: "intent",
 		scrollRestoration: true,
 		// 128 random bits per server render; the browser reads it back from the page's csp-nonce meta.

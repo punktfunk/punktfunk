@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import type { QueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import {
 	createRootRouteWithContext,
 	HeadContent,
@@ -13,7 +13,7 @@ import { AnimationProvider } from "@unom/ui/animation";
 import { Toaster } from "@unom/ui/toast";
 import { MotionConfig } from "motion/react";
 import { type CSSProperties, Suspense, useEffect, useState } from "react";
-import { useUiConfig } from "@/api/uiConfig";
+import { uiConfigQuery } from "@/api/uiConfig";
 import { AppShell, PersonShell } from "@/components/app-shell";
 import { DialogsProvider } from "@/components/dialogs";
 import { ANIMATION_THEME } from "@/components/stagger";
@@ -21,6 +21,7 @@ import { currentAppearance } from "@/lib/appearanceRequest";
 import { consoleCsp } from "@/lib/csp";
 import { adoptStoredLocale, useLocale } from "@/lib/i18n";
 import { currentPersonMode } from "@/lib/personRequest";
+import { currentUiConfig } from "@/lib/uiConfigRequest";
 import { InviteFlow } from "@/sections/Devices/InviteFlow";
 import { AccessPrompt } from "@/sections/PluginAccess";
 import appCss from "@/styles.css?url";
@@ -53,6 +54,18 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 	}),
 	// Replaces the gate's policy on every rendered page, at any status, with this render's nonce.
 	headers: ({ ssr }) => ({ "Content-Security-Policy": consoleCsp(ssr?.nonce) }),
+	// The desktop's theme, in the cache before the page renders. Without an answer the page renders in
+	// the console's own palette and the browser's poll follows up.
+	loader: async ({ context }) => {
+		await context.queryClient
+			.query({
+				...uiConfigQuery,
+				queryFn: currentUiConfig,
+				retry: false,
+				staleTime: "static",
+			})
+			.catch(() => undefined);
+	},
 	component: RootComponent,
 });
 
@@ -88,7 +101,7 @@ function RootComponent() {
 	// The expansion lives in CSS rather than here on purpose: `color-mix()` does it natively, in
 	// one place, for both modes at once — and it is the only way `.dark`'s own values get
 	// overridden without this component knowing which of them each mode uses.
-	const { data: uiConfig } = useUiConfig();
+	const { data: uiConfig } = useQuery(uiConfigQuery);
 	const theme = uiConfig?.theme ?? null;
 	// The operator's own pick outranks the desktop. Read isomorphically, so the server render
 	// already carries it and there is no flash to correct after hydration.
