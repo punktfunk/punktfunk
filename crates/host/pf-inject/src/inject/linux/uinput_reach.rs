@@ -48,15 +48,46 @@ static ASKING: Mutex<()> = Mutex::new(());
 /// The first call for a compositor process blocks until it announces the probe tablet, at most
 /// [`ANNOUNCE_WAIT`]; later calls answer at once.
 pub fn reaches() -> bool {
-    answer(true)
+    answer(Ask::Now)
 }
 
 /// What that compositor last said, without asking it: `false` until [`reaches`] has.
 pub fn known() -> bool {
-    answer(false)
+    answer(Ask::Never)
 }
 
-fn answer(ask: bool) -> bool {
+/// Ask before a session does, at host start. Only a yes is kept: a compositor that is still
+/// starting up says no, and the first session asks it again.
+pub fn ask_ahead() {
+    answer(Ask::Ahead);
+}
+
+/// Whether this compositor process has answered, however long ago. A session waits only for
+/// one that has not: an old no is asked again behind the session.
+pub fn heard() -> bool {
+    let last = *ANSWER.lock().unwrap_or_else(|e| e.into_inner());
+    compositor().is_some_and(|(_, pid)| heard_from(last, pid))
+}
+
+/// What [`answer`] does for a compositor with no kept answer.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Never,
+    Now,
+    Ahead,
+}
+
+/// The kept answer of the compositor `pid` at `now`: a yes for good, a no for [`NO_HOLDS`].
+fn kept_at(last: Option<(i32, bool, Instant)>, pid: i32, now: Instant) -> Option<bool> {
+    last.filter(|&(p, said, at)| p == pid && (said || now.duration_since(at) < NO_HOLDS))
+        .map(|(_, said, _)| said)
+}
+
+fn heard_from(last: Option<(i32, bool, Instant)>, pid: i32) -> bool {
+    last.is_some_and(|(p, ..)| p == pid)
+}
+
+fn answer(ask: Ask) -> bool {
     // A seat's node is the supervisor's proxy, which refuses a tablet.
     if crate::pad_broker::proxied(std::path::Path::new("/dev/uinput")) {
         return false;
@@ -65,18 +96,18 @@ fn answer(ask: bool) -> bool {
         return false;
     };
     let kept = || {
-        let answer = *ANSWER.lock().unwrap_or_else(|e| e.into_inner());
-        answer.filter(|&(p, said, at)| p == pid && (said || at.elapsed() < NO_HOLDS))
+        let last = *ANSWER.lock().unwrap_or_else(|e| e.into_inner());
+        kept_at(last, pid, Instant::now())
     };
-    if let Some((_, said, _)) = kept() {
+    if let Some(said) = kept() {
         return said;
     }
-    if !ask {
+    if ask == Ask::Never {
         return false;
     }
     let _asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
     // Another caller may have asked while this one waited.
-    if let Some((_, said, _)) = kept() {
+    if let Some(said) = kept() {
         return said;
     }
     let said = match read_by(stream, pid) {
@@ -91,7 +122,9 @@ fn answer(ask: bool) -> bool {
         reads_uinput = said,
         "asked the compositor whether it reads uinput devices"
     );
-    *ANSWER.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid, said, Instant::now()));
+    if said || ask != Ask::Ahead {
+        *ANSWER.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid, said, Instant::now()));
+    }
     said
 }
 
@@ -332,6 +365,21 @@ ignored!(
 
 #[cfg(test)]
 mod tests {
+    use super::{heard_from, kept_at, NO_HOLDS};
+
+    /// A no runs out and its compositor is still one that answered. Another process is new.
+    #[test]
+    fn an_old_no_is_asked_again_from_a_compositor_that_answered() {
+        let at = std::time::Instant::now();
+        let (yes, no) = (Some((7, true, at)), Some((7, false, at)));
+        assert_eq!(kept_at(no, 7, at), Some(false));
+        assert_eq!(kept_at(no, 7, at + NO_HOLDS), None);
+        assert_eq!(kept_at(yes, 7, at + NO_HOLDS), Some(true));
+        assert!(heard_from(no, 7));
+        assert_eq!(kept_at(yes, 8, at), None);
+        assert!(!heard_from(yes, 8) && !heard_from(None, 7));
+    }
+
     /// On a box with a compositor: prints what it says. `WAYLAND_DISPLAY` names it.
     #[test]
     #[ignore = "needs /dev/uinput and a Wayland compositor"]

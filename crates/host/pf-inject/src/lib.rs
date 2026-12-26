@@ -646,6 +646,18 @@ pub fn uinput_reach_known() -> bool {
     uinput_reach::known()
 }
 
+/// Ask the compositor at host start, so the first session reads a kept yes.
+#[cfg(target_os = "linux")]
+pub fn uinput_ask_ahead() {
+    uinput_reach::ask_ahead();
+}
+
+/// Whether the session's compositor has answered [`uinput_reaches`] before, however long ago.
+#[cfg(target_os = "linux")]
+pub fn uinput_reach_heard() -> bool {
+    uinput_reach::heard()
+}
+
 /// No uinput off Linux: each device's own probe decides.
 #[cfg(not(target_os = "linux"))]
 pub fn uinput_reaches() -> bool {
