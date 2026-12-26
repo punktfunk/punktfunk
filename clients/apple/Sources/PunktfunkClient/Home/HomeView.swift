@@ -255,9 +255,9 @@ struct HomeView: View {
         ) {
             Button(L10n.commonOk, role: .cancel) {}
         }
-        // A destructive host action asks first: restart and shut down lose whatever is running
-        // on that machine, and a mis-tap on a phone must not be able to do that. Sleep is
-        // reversible from the same menu ("Wake Host"), so it never reaches here.
+        // A host action that loses something running on that machine asks first: a mis-tap on a
+        // phone must not be able to do that. Sleep is reversible from the same menu
+        // ("Wake Host"), so it never reaches here.
         .alert(
             confirmHostAction.map { L10n.hostPowerConfirmTitle(action: $0.action.label) } ?? "",
             isPresented: Binding(
@@ -274,7 +274,7 @@ struct HomeView: View {
         } message: {
             Text(
                 confirmHostAction.map {
-                    L10n.hostcardActionConfirmBody(host: $0.host.displayName)
+                    SlotId.hostConfirmBody($0.action.id, host: $0.host.displayName)
                 } ?? "")
         }
         .alert(

@@ -156,6 +156,7 @@ class HostTextTest {
         assertEquals("The host's English.", action("").reason(res))
         assertEquals("Restart Punktfunk", action("", "host.restart").text(res))
         assertEquals("Next monitor", action("", "display.next").text(res))
+        assertEquals("Release kept screens", action("", "display.release").text(res))
     }
 
     /** Every close token the core names reads as `reject_<token>`. */

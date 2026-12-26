@@ -96,7 +96,7 @@ struct HostSectionsView: View {
         } message: {
             Text(
                 confirmPower.map {
-                    L10n.hostcardActionConfirmBody(host: $0.host.displayName)
+                    SlotId.hostConfirmBody($0.action.id, host: $0.host.displayName)
                 } ?? "")
         }
         .alert(

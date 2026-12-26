@@ -19,7 +19,7 @@
           "actions"
         ],
         "summary": "List host actions",
-        "description": "Per-caller view: platform availability plus whether this caller may invoke each one.\nAdmin: everything permitted. Paired cert: power per the device's live Host-power grant,\n`host.update` per its Manage-host grant, `display.next` while the device streams a session\nof its own and may choose its screen. `host.update` is listed only while a newer release is\nout and this install updates in one click. Unknown ids still render with the\nserver-supplied title.",
+        "description": "Per-caller view: platform availability plus whether this caller may invoke each one.\nAdmin: everything permitted. Paired cert: power per the device's live Host-power grant,\n`host.update` per its Manage-host grant, `display.next` while the device streams a session\nof its own and may choose its screen, `display.release` per its Manage-host grant.\n`host.update` is listed only while a newer release is out and this install updates in one\nclick, `display.release` only while a screen is kept after its stream. Unknown ids still\nrender with the server-supplied title.",
         "operationId": "listActions",
         "responses": {
           "200": {
@@ -52,13 +52,13 @@
           "actions"
         ],
         "summary": "Invoke a host action",
-        "description": "Id-only, empty body: nothing in the request reaches the privileged path. Power actions\nanswer `202`, end every session (typed HostPower close), wait ~1 s so this response\nflushes, then act; paired-cert callers need Host power and are `409` while another\ndevice's session is live or a seat host doesn't answer, the admin console never is. One\npower action at a time.\n`host.update` answers `202` and starts the update the host's own check offers, which ends\nevery stream when the host restarts; a paired cert needs Manage host and is `409` while\nanother device's session is live. Progress and outcome are on `GET /update/status`.\n`display.next` answers `200` with the monitor now streamed and ends nothing; a paired\ncert needs a live session of its own and the Choose-its-screen grant.",
+        "description": "Id-only, empty body: nothing in the request reaches the privileged path. Power actions\nanswer `202`, end every session (typed HostPower close), wait ~1 s so this response\nflushes, then act; paired-cert callers need Host power and are `409` while another\ndevice's session is live or a seat host doesn't answer, the admin console never is. One\npower action at a time.\n`host.update` answers `202` and starts the update the host's own check offers, which ends\nevery stream when the host restarts; a paired cert needs Manage host and is `409` while\nanother device's session is live. Progress and outcome are on `GET /update/status`.\n`display.next` answers `200` with the monitor now streamed and ends nothing; a paired\ncert needs a live session of its own and the Choose-its-screen grant.\n`display.release` answers `200` once every screen kept after its stream is gone and the\nmonitors it turned off are back; no stream ends. A paired cert needs Manage host and is\n`409` while that would close a game another device left running.",
         "operationId": "invokeAction",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "Action id (`power.sleep`, `power.reboot`, `power.shutdown`, `host.restart`, `host.update`, `display.next`)",
+            "description": "Action id (`power.sleep`, `power.reboot`, `power.shutdown`, `host.restart`, `host.update`, `display.next`, `display.release`)",
             "required": true,
             "schema": {
               "type": "string"
@@ -67,7 +67,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Done (`display.next`): the monitor streamed from now on",
+            "description": "Done: the monitor streamed from now on (`display.next`), or the kept screens are released (`display.release`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -90,7 +90,7 @@
             }
           },
           "403": {
-            "description": "This caller's access does not include this action (no Host power grant; for `host.update`, no Manage host grant; for `display.next`, no live session of its own or no Choose-its-screen grant)",
+            "description": "This caller's access does not include this action (no Host power grant; for `host.update` and `display.release`, no Manage host grant; for `display.next`, no live session of its own or no Choose-its-screen grant)",
             "content": {
               "application/json": {
                 "schema": {
@@ -110,7 +110,7 @@
             }
           },
           "409": {
-            "description": "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, a Mac host asked to restart or shut down, …), or `host.update` has nothing to install or no one-click update on this install",
+            "description": "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, a Mac host asked to restart or shut down, …), `host.update` has nothing to install or no one-click update on this install, or `display.release` would close another device's game (cert lane)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12740,7 +12740,7 @@
           },
           "danger": {
             "type": "boolean",
-            "description": "Double-confirm hint: reboot/shutdown lose state."
+            "description": "Double-confirm hint: reboot/shutdown lose state, and so does `display.release` while a\nkept screen is a gamescope, whose programs close with it."
           },
           "group": {
             "type": "string"
@@ -12752,7 +12752,7 @@
           },
           "permitted": {
             "type": "boolean",
-            "description": "Whether THIS caller may invoke it. Admin: always. Cert: the live `GRANT_POWER` bit for\npower, the manage grant for `host.update`, its own live session for `display.next`."
+            "description": "Whether THIS caller may invoke it. Admin: always. Cert: the live `GRANT_POWER` bit for\npower, the manage grant for `host.update` and `display.release`, its own live session for\n`display.next`."
           },
           "title": {
             "type": "string",
@@ -12789,14 +12789,14 @@
       },
       "ActionOutcome": {
         "type": "object",
-        "description": "What `display.next` did (`200`). Power actions answer `202` with no body.",
-        "required": [
-          "monitor"
-        ],
+        "description": "What `display.next` or `display.release` did (`200`). Power actions answer `202` with no body.",
         "properties": {
           "monitor": {
-            "type": "string",
-            "description": "Connector streamed from now on.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`display.next`: the connector streamed from now on.",
             "example": "HDMI-A-1"
           }
         }

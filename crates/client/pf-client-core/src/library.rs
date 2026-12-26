@@ -1807,9 +1807,8 @@ impl<T: Clone + Send + 'static> FpCache<T> {
     }
 }
 
-/// 20 s. What a host has up changes minute to minute, unlike the grants
-/// [`crate::host_actions::TTL`] governs — but a home carousel ticks far faster
-/// than that, so this is the rate limit, not the display cadence.
+/// 20 s. What a host has up changes minute to minute — but a home carousel ticks
+/// far faster than that, so this is the rate limit, not the display cadence.
 #[cfg(fetch)]
 pub const RUNNING_TTL: Duration = Duration::from_secs(20);
 

@@ -418,6 +418,8 @@ const LABELS: &[&str] = &[
     "host_power_shutdown",
     "host_power_sleep",
     "hostaction_display_next",
+    "hostaction_display_release",
+    "hostaction_display_release_confirm_body",
     "hostaction_update",
 ];
 
