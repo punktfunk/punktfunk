@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
-// The host's tray opens `/pairing` when a device waits for approval; that page is `/devices`.
+// A tray that an update left running opens `/pairing` for a waiting device; that page is `/devices`.
 export const Route = createFileRoute("/pairing")({
 	beforeLoad: () => {
 		throw redirect({ to: "/devices", replace: true });
