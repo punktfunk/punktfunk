@@ -19,6 +19,14 @@ HERE=$(dirname "$0")
 profile "$PROFILE"
 
 export PUNKTFUNK_GSO=${PUNKTFUNK_GSO:-0}
+# PF_RIG_SEND_MB: the first probe sends a file of that many MiB to the host twenty seconds in,
+# and prints the stream before and during it. The host takes files only with this setting.
+SEND_ARG=""
+if [ "${PF_RIG_SEND_MB:-0}" != 0 ]; then
+  export PUNKTFUNK_CLIPBOARD=files
+  truncate -s "${PF_RIG_SEND_MB}M" /tmp/pf-rig-send.bin
+  SEND_ARG="--send-file /tmp/pf-rig-send.bin"
+fi
 export CARGO_TARGET_DIR=/target
 export CARGO_HOME=${CARGO_HOME:-/cargohome}
 BIN=$CARGO_TARGET_DIR/release
@@ -224,9 +232,11 @@ run_probe() {
   # what the row is read on is its delivered rate.
   rate_arg=""
   if [ "$rate" != 0 ]; then rate_arg="--bitrate $rate"; fi
+  local send_arg=""
+  if [ "$n" = 1 ]; then send_arg=$SEND_ARG; fi
   HOME="$PROBE_HOME/$n" ip netns exec c "$BIN/punktfunk-probe" \
     --connect $HOST_IP:$PORT --pin "$FP" --name "abr-rig-$n" \
-    --mode "$MODE" --seconds "$secs" $HOLD_ARG $rate_arg \
+    --mode "$MODE" --seconds "$secs" $HOLD_ARG $rate_arg $send_arg \
     --trajectory "$OUT/$PROFILE-$n.jsonl" \
     --link "$ACHIEVABLE_KBPS:$RATE_KBIT" --profile "$PROFILE" \
     > "$OUT/$PROFILE-$n.log" 2>&1
@@ -286,6 +296,23 @@ for n in $(seq "$PROBES"); do
           d[1] * f, d[2] * f, d[3] * f, d[4] * f }'
 done
 echo "trajectories: $OUT/$PROFILE-*.jsonl   host log: $OUT/$PROFILE-host.log"
+
+# ---- the send ---------------------------------------------------------------
+# The stream's numbers come from the session above. A key press is timed in a second
+# session, where the probe owns the control stream a key edge rides.
+if [ -n "$SEND_ARG" ]; then
+  echo
+  echo "== a ${PF_RIG_SEND_MB} MiB send, 20 s in =="
+  grep -A14 '^send:' "$OUT/$PROFILE-1.log" || echo "the probe printed no send"
+  # shellcheck disable=SC2086
+  HOME="$PROBE_HOME/1" ip netns exec c "$BIN/punktfunk-probe" \
+    --connect $HOST_IP:$PORT --pin "$FP" --name abr-rig-1 \
+    --mode "$MODE" --seconds "$SECONDS_RUN" --out /dev/null $SEND_ARG \
+    > "$OUT/$PROFILE-keys.log" 2>&1 || true
+  echo
+  grep -A5 '^send:' "$OUT/$PROFILE-keys.log" || echo "the probe printed no key press times"
+  clean "$OUT/$PROFILE-host.log" | grep 'send received' | sed 's/^/host  /' || true
+fi
 
 # ---- the roam ---------------------------------------------------------------
 # What the host's MTU watch did, and the delivered rate per window around the move: a
