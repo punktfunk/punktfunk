@@ -355,6 +355,25 @@ class DsDeviceTest {
         assertArrayEquals(ByteArray(48).also { it[0] = 0x02 }, stop)
     }
 
+    /** A report for another field would give the coils to audio haptics and stop the rumble. */
+    @Test
+    fun ds5HoldRumbleWritesThePlayingLevelIntoAnotherReport() {
+        val m = DsDevice.Model.DUALSENSE
+        val bare = DsDevice.ds5LightbarReport(m, 1, 2, 3)
+        val held = DsDevice.ds5HoldRumble(bare, low = 0xFF00, high = 0x1200)
+        val rumble = DsDevice.ds5RumbleReport(m, 0xFF00, 0x1200)
+        val source = setOf(1, 3, 4, 39)
+        for (i in source) assertEquals("byte $i", rumble[i], held[i])
+        for (i in bare.indices - source) assertEquals("byte $i", bare[i], held[i])
+        assertArrayEquals("the report given is left as built", DsDevice.ds5LightbarReport(m, 1, 2, 3), bare)
+        // Nothing plays, the report names the coil source itself, or it is no DS5 report.
+        assertArrayEquals(bare, DsDevice.ds5HoldRumble(bare, 0, 0))
+        val other = DsDevice.ds5RumbleReport(m, 0x4000, 0x4000)
+        assertArrayEquals(other, DsDevice.ds5HoldRumble(other, 0xFF00, 0x1200))
+        val ds4 = DsDevice.ds4Report(1, 1, 0, 0, 0)
+        assertArrayEquals(ds4, DsDevice.ds5HoldRumble(ds4, 0xFF00, 0x1200))
+    }
+
     /** The USB report of `Ds5Feedback::audio_ctl_packet`: the haptics select never replays. */
     @Test
     fun ds5AudioCtlReportCarriesTheGamesBytes() {

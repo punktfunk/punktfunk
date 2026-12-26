@@ -172,6 +172,8 @@ struct Pad {
     pad: Gamepad,
     kind: PadKind,
     moves: bool,
+    /// The rumble SDL plays, as the 8-bit `(left, right)` a raw packet must carry.
+    held: (u8, u8),
 }
 
 impl Pad {
@@ -189,7 +191,12 @@ impl Pad {
             moves,
             "pad"
         );
-        Self { pad, kind, moves }
+        Self {
+            pad,
+            kind,
+            moves,
+            held: (0, 0),
+        }
     }
 
     fn sample(&self, slot: u8) -> PadSample {
@@ -259,24 +266,36 @@ impl Pad {
         let dualsense = matches!(self.kind, PadKind::DualSense | PadKind::DualSenseEdge);
         match feedback {
             PadFeedback::Rumble { low, high } => {
-                let _ = self.pad.set_rumble(*low, *high, RUMBLE_MS);
+                self.rumble(*low, *high);
             }
             // SDL's two motors play the louder side of each band.
             PadFeedback::Hd([left, right]) => {
                 let level = |a: f32, b: f32| (a.max(b).clamp(0.0, 1.0) * 65535.0) as u16;
                 let low = level(left.amp_low, right.amp_low);
                 let high = level(left.amp_high, right.amp_high);
-                let _ = self.pad.set_rumble(low, high, RUMBLE_MS);
+                self.rumble(low, high);
             }
             PadFeedback::Light { r, g, b } => {
                 let _ = self.pad.set_led(*r, *g, *b);
             }
             PadFeedback::Trigger { which, effect } if dualsense => {
-                let packet = Ds5Feedback::trigger_packet(*which, effect);
+                let mut packet = Ds5Feedback::trigger_packet(*which, effect);
+                if self.held != (0, 0) {
+                    let improved = Ds5Feedback::improved_rumble(
+                        self.pad.product_id(),
+                        self.pad.firmware_version(),
+                    );
+                    Ds5Feedback::hold_rumble(&mut packet, self.held, improved);
+                }
                 let _ = self.pad.send_effect(&packet);
             }
             PadFeedback::Trigger { .. } | PadFeedback::Haptics(_) => {}
         }
+    }
+
+    fn rumble(&mut self, low: u16, high: u16) {
+        self.held = ((low >> 8) as u8, (high >> 8) as u8);
+        let _ = self.pad.set_rumble(low, high, RUMBLE_MS);
     }
 }
 

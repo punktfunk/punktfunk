@@ -1380,6 +1380,7 @@ impl Worker {
         // SDL's rumble call writes nothing to a pad its own rumble left silent, so a playing
         // Switch rumble report needs its own stop.
         let _ = self.slots[i].pad.set_rumble(0, 0, 100);
+        punktfunk_core::audio::pad_bt::note_rumble(self.slots[i].index, 0, 0, 0);
         let stop_wait = self.slots[i]
             .hd
             .as_ref()
@@ -2541,7 +2542,7 @@ impl Worker {
     /// Apply one engine command verbatim, all four motors. `backstop_ms` is the SDL duration —
     /// a hardware net under a stalled worker; the engine emits explicit zeros at every policy
     /// stop. Trigger motors render only on a backend that has them (HIDAPI, WGI; not evdev).
-    /// A tier-A pad's level is mirrored so its Bluetooth media reports carry it.
+    /// The level is mirrored for the pad's other writes, which must carry it.
     fn issue_rumble(slot: &mut Slot, cmd: RumbleCommand) {
         let (low, high, lt, rt) = (cmd.low, cmd.high, cmd.left_trigger, cmd.right_trigger);
         let dur_ms: u32 = if (low, high) == (0, 0) {
@@ -2550,9 +2551,7 @@ impl Worker {
             // No local floor: actuator floors live in `ActuatorQuirks::min_pulse_ms`.
             cmd.backstop_ms
         };
-        if slot.audio_caps != 0 {
-            punktfunk_core::audio::pad_bt::note_rumble(slot.index, low, high, dur_ms);
-        }
+        punktfunk_core::audio::pad_bt::note_rumble(slot.index, low, high, dur_ms);
         slot.sdl_level = Some(((low, high) != (0, 0), Instant::now()));
         match slot.pad.set_rumble(low, high, dur_ms) {
             Err(e) => {
@@ -2664,7 +2663,14 @@ impl Worker {
             deck: slot.pref == GamepadPref::SteamDeck && slot.declared == GamepadPref::SteamDeck,
         };
         match hid_plan(hid, target) {
-            HidPlan::Effect(packet) => {
+            HidPlan::Effect(mut packet) => {
+                if let Some(levels) = crate::pad_audio::held_rumble(slot.index) {
+                    let improved = Ds5Feedback::improved_rumble(
+                        slot.pad.product_id(),
+                        slot.pad.firmware_version(),
+                    );
+                    Ds5Feedback::hold_rumble(&mut packet, levels, improved);
+                }
                 let _ = slot.pad.send_effect(&packet);
             }
             HidPlan::Led(r, g, b) => {

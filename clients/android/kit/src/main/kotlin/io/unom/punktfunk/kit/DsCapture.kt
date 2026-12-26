@@ -54,6 +54,7 @@ class DsCapture(
             // No ifaceFilter: the pad's audio interfaces are not HID class, so the link's built-in
             // class check already leaves them (and the pad's headset routing) to Android; the
             // single HID interface is the only claim.
+            leaving = { report -> held.let { (low, high) -> DsDevice.ds5HoldRumble(report, low, high) } },
         ),
         { report, len, _ -> onReport(report, len) },
         ::onLinkClosed,
@@ -82,6 +83,10 @@ class DsCapture(
     @Volatile private var ds4Low = 0
     @Volatile private var ds4High = 0
     @Volatile private var ds4Rgb = 0x000040
+
+    // The rumble a DS5 plays, as `(low, high)`, which each of its reports carries. Set before the
+    // rumble report is queued: a report that left with the older level is then ahead of it.
+    @Volatile private var held = 0 to 0
 
     // Rumble backstop: a USB pad holds its level until told zero, so a stalled poll thread would
     // leave the motors running — re-armed per command, cancelled by an explicit (0,0).
@@ -458,6 +463,7 @@ class DsCapture(
         // Before releaseSlot(), which forgets the wire index the renderer is addressed by.
         stopPadAudio()
         disarmBackstop()
+        held = 0 to 0
         val wasActive = model != null
         model = null
         releaseSlot()
@@ -538,6 +544,7 @@ class DsCapture(
             ds4High = high
             writeDs4()
         } else {
+            held = low to high
             usb.writeRaw(0, DsDevice.ds5RumbleReport(m, low, high), OutReportQueue.KEY_RUMBLE)
         }
         if (stop) {
@@ -624,8 +631,8 @@ class DsCapture(
         for (report in DsDevice.ds5ResetReports(m)) usb.writeBlocking(report)
     }
 
-    /** The report that stops the motors. The DS4's is a full-state write, so it zeroes the
-     *  composed motor state and carries the current lightbar rather than blacking it out. */
+    /** The report that stops the motors. It also zeroes the level this capture holds. The DS4's
+     *  is a full-state write, so it carries the current lightbar. */
     private fun stopReport(m: DsDevice.Model): ByteArray = if (m == DsDevice.Model.DUALSHOCK4) {
         ds4Low = 0
         ds4High = 0
@@ -637,6 +644,7 @@ class DsCapture(
             ds4Rgb and 0xFF,
         )
     } else {
+        held = 0 to 0
         DsDevice.ds5RumbleReport(m, 0, 0)
     }
 
