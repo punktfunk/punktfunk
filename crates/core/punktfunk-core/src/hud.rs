@@ -9,6 +9,8 @@
 //!   and round trip. No end-to-end figure, because Moonlight has none to compare it with.
 //! - **Advanced**: the capture→glass headline as p50/p95 and every stage that tiles it.
 //!
+//! [`Stats::history`] keeps the last minute of windows as numbers, for charts.
+//!
 //! Platforms draw the returned lines and nothing else. `docs-site/content/docs/(guide)/(streaming)/stats.md`
 //! explains every number.
 //!
@@ -21,6 +23,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+mod history;
+pub use history::{History, Sample};
 
 /// Overlay depth. Each tier shows everything the tier below it shows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -440,6 +445,8 @@ pub struct Counters {
     pub rfis_last_min: u32,
     /// OS pad slots this session holds, one bit each ([`crate::quic::PadSlots`]).
     pub pad_slots: u16,
+    /// The mode's refresh rate, millihertz. `0` = unknown.
+    pub refresh_mhz: u32,
 }
 
 /// One closed window. Latencies are raw; [`format`] applies the OS-floor policy.
@@ -643,7 +650,6 @@ impl StatsSnapshot {
         self.skipped.map(|k| pct(k, shown.max(k)))
     }
 
-    #[cfg(any(test, feature = "l10n"))]
     fn floor_us(&self, pick: fn(&Summary) -> u32) -> u32 {
         if self.shave_os_floor && self.os_floor.is_measured() {
             pick(&self.os_floor)
@@ -828,6 +834,7 @@ struct Window {
     // Gauges their owner sets. They hold until the next set, across windows.
     battery: Option<Battery>,
     host_load: HostLoad,
+    history: History,
     // `(pts, host_net)`. Survive a window boundary: a timing lands a frame or two after its AU.
     pending: VecDeque<(u64, u32)>,
     cursors: Cursors,
@@ -865,6 +872,7 @@ impl Window {
             counts_skipped: false,
             battery: None,
             host_load: HostLoad::default(),
+            history: History::default(),
             pending: VecDeque::with_capacity(PENDING_CAP),
             cursors: Cursors::default(),
         }
@@ -962,14 +970,15 @@ impl Stats {
         self.live()
     }
 
-    /// Turning sampling on opens a fresh window and re-seeds the counter cursors from `c`, so
-    /// the first snapshot covers only time the overlay was up.
+    /// Turning sampling on opens a fresh window, re-seeds the counter cursors from `c` and
+    /// empties the history, so both cover only time the overlay was up.
     pub fn set_enabled(&self, on: bool, c: &Counters) {
         let was = self.enabled.swap(on, Ordering::Relaxed);
         if on && !was {
             let mut w = self.lock();
             w.restart(Instant::now());
             w.cursors = Cursors::seed(c);
+            w.history = History::default();
         }
     }
 
@@ -1191,12 +1200,17 @@ impl Stats {
         self.lock().host_load = load;
     }
 
+    /// The newest drained windows as numbers, the last snapshot's among them.
+    pub fn history(&self) -> History {
+        self.lock().history.clone()
+    }
+
     pub fn drain(&self, c: &Counters) -> StatsSnapshot {
         self.drain_at(c, Instant::now())
     }
 
-    /// Close the window at `now`. Facts the window cannot see (mode, codec, decoder) stay at
-    /// their defaults for the caller to fill.
+    /// Close the window at `now` and keep its [`Sample`]. Facts the window cannot see (mode,
+    /// codec, decoder) stay at their defaults for the caller to fill.
     pub fn drain_at(&self, c: &Counters, now: Instant) -> StatsSnapshot {
         let offset = self.clock_offset.load(Ordering::Relaxed);
         let mut guard = self.lock();
@@ -1251,6 +1265,7 @@ impl Stats {
             host_load: w.host_load,
             ..StatsSnapshot::default()
         };
+        w.history.push(Sample::of(&snap, c.refresh_mhz));
         w.restart(now);
         snap
     }
@@ -1593,7 +1608,6 @@ fn host_load(s: &StatsSnapshot) -> Option<HudLine> {
 }
 
 /// `(p50, p95, endpoint)` with the OS floor shaved where the platform asks for it.
-#[cfg(any(test, feature = "l10n"))]
 fn headline(s: &StatsSnapshot) -> Option<(u32, u32, Endpoint)> {
     let ep = s.endpoint()?;
     let floor = s.floor_us(|f| f.p50_us);
@@ -1622,7 +1636,6 @@ pub struct Stages {
 
 /// The stages that tile the headline interval up to `ep`, as p50s. They sum only roughly:
 /// percentiles are not additive, and the headline is measured directly.
-#[cfg(any(test, feature = "l10n"))]
 fn advanced_stages(s: &StatsSnapshot, ep: Endpoint) -> Stages {
     let p50 = |x: &Summary| x.is_measured().then_some(x.p50_us);
     let host_us = p50(&s.host);
@@ -1812,7 +1825,6 @@ fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
 
 /// Moonlight's slice, read from [`MoonlightStats`], as means. A figure the platform or an older
 /// host does not stamp falls back to the nearest full span, which is never shorter.
-#[cfg(any(test, feature = "l10n"))]
 fn standard_stages(s: &StatsSnapshot) -> Stages {
     let ml = &s.moonlight;
     let mean = |x: &Summary| x.is_measured().then_some(x.mean_us);
@@ -1833,7 +1845,6 @@ fn standard_stages(s: &StatsSnapshot) -> Stages {
     }
 }
 
-#[cfg(any(test, feature = "l10n"))]
 fn standard_host(s: &StatsSnapshot) -> &Summary {
     if s.moonlight.host.is_measured() {
         &s.moonlight.host

@@ -1508,6 +1508,7 @@ impl NativeClient {
                 .unwrap()
                 .count(Instant::now()),
             pad_slots: self.pad_slots(),
+            refresh_mhz: self.mode().millihz(),
         }
     }
 
