@@ -77,3 +77,27 @@ impl Trace {
         );
     }
 }
+
+/// A host start's timeline: its origin and the steps stamped so far, as `name+ms`.
+static HOST_START: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+
+/// Stamp `step` on the host-start timeline, in milliseconds since the first stamp.
+pub(crate) fn host_start_step(step: &str) {
+    use std::fmt::Write;
+    let mut timeline = HOST_START.lock().unwrap_or_else(|e| e.into_inner());
+    let (origin, steps) = timeline.get_or_insert_with(|| (Instant::now(), String::new()));
+    let _ = write!(steps, "{step}+{} ", origin.elapsed().as_millis());
+}
+
+/// Log the host-start timeline and end it: the host is listening. A start that stamped no step
+/// logs nothing.
+pub(crate) fn host_start_done() {
+    let timeline = HOST_START.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((origin, steps)) = timeline {
+        tracing::info!(
+            total_ms = origin.elapsed().as_millis() as u64,
+            steps = steps.trim_end(),
+            "host start steps"
+        );
+    }
+}

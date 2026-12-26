@@ -89,7 +89,7 @@ use windows::planted;
 mod encode {
     pub(crate) use pf_encode::*;
 
-    // These three replace pf-encode's on Windows, where the host-wide screen names the GPU of a
+    // These four replace pf-encode's on Windows, where the host-wide screen names the GPU of a
     // session that is not here yet. pf-encode knows the selected GPU, not the screen.
     #[cfg(windows)]
     fn offered() -> std::sync::Arc<Resolved> {
@@ -106,6 +106,10 @@ mod encode {
     #[cfg(windows)]
     pub(crate) fn offer_advertised() -> Option<CodecSupport> {
         offered().advertised()
+    }
+    #[cfg(windows)]
+    pub(crate) fn warm() {
+        offered().warm()
     }
 
     /// Refresh rate a client may ask for, the companion to [`validate_dimensions`].
@@ -580,6 +584,7 @@ fn real_main() -> Result<()> {
 
     // Before `startup`: it skips the display and GPU work for the door.
     if args.first().map(String::as_str) == Some("serve") {
+        bringup::host_start_step("launched");
         let door_flag = args.iter().any(|a| a == "--door");
         pf_paths::seat::resolve(door_flag);
         for (setting, reason) in pf_paths::seat::ignored(door_flag) {
@@ -592,10 +597,12 @@ fn real_main() -> Result<()> {
         Some("serve") => {
             let serve = serve_cli::parse_serve_args(&args[1..])?;
             let (mgmt_opts, native, gamestream) = serve_cli::prepare_serve(serve)?;
+            bringup::host_start_step("prepared");
             // Restart-class settings changed after this point wait for a restart.
             pf_host_config::mark_started();
             // Must run before any new session touches the topology.
             windows::entry::serve_startup_recover();
+            bringup::host_start_step("recovered");
             host::serve(mgmt_opts, native, gamestream)
         }
         Some("detect-conflicts") => {

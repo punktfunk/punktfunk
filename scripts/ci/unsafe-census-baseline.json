@@ -26,7 +26,7 @@
     "crates/host/pf-encode-win": 107,
     "crates/host/pf-frame": 4,
     "crates/host/pf-inject": 26,
-    "crates/host/pf-paths-win": 7,
+    "crates/host/pf-paths-win": 8,
     "crates/host/pf-seat-audio": 17,
     "crates/host/pf-seats": 47,
     "crates/host/pf-vdisplay": 5,

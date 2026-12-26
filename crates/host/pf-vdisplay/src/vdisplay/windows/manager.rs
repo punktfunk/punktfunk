@@ -206,6 +206,49 @@ fn acquire_kind(slot: Option<&Slot>) -> Acquire {
     life.acquire()
 }
 
+thread_local! {
+    /// The acquire running on this thread: when it began, and each step it finished since.
+    static STEPS: std::cell::RefCell<Option<(Instant, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Notes that the acquire on this thread finished `name`, in milliseconds since it began.
+/// The time between two marks is what the later step cost. A no-op outside an acquire.
+fn step(name: &'static str) {
+    use std::fmt::Write;
+    STEPS.with_borrow_mut(|steps| {
+        if let Some((began, marks)) = steps {
+            let _ = write!(marks, " {name}+{}", began.elapsed().as_millis());
+        }
+    });
+}
+
+/// Times the steps of one acquire and logs them in one line when it ends. An acquire that
+/// added no monitor (a join, a resize in place) logs nothing.
+struct StepLog;
+
+impl StepLog {
+    fn begin() -> Self {
+        STEPS.set(Some((Instant::now(), String::new())));
+        StepLog
+    }
+}
+
+impl Drop for StepLog {
+    fn drop(&mut self) {
+        let Some((began, marks)) = STEPS.take() else {
+            return;
+        };
+        if marks.contains(" added+") {
+            tracing::info!(
+                total_ms = began.elapsed().as_millis() as u64,
+                steps = marks.trim_start(),
+                "display acquire steps"
+            );
+        }
+    }
+}
+
 /// What one acquire asks for.
 struct Ask {
     slot: u32,
@@ -263,6 +306,7 @@ impl Rungs {
             );
         }
         self.settle_start = Some(start);
+        step("settled");
         Seen::Settled
     }
 
@@ -455,6 +499,9 @@ struct GroupState {
     /// The console display was off when the first member of an `Exclusive` group woke it.
     /// Last-member teardown turns it off again; the mark on disk covers a crash.
     console_was_dark: bool,
+    /// The standby pass the group still owes ([`MgrInner::pay_standby`]): the
+    /// targets active before the first acquire, and when the pass may read the desk.
+    standby_owed: Option<(Vec<CcdTargetKey>, Instant)>,
 }
 
 /// The 3 s ceiling of a stage of [`VirtualDisplayManager::resolve_target_gdi`]'s ladder.
@@ -463,17 +510,20 @@ const GDI_POLLS: u32 = 60;
 /// adapter's first monitor never does.
 const SEAT_GDI_POLLS: u32 = 8;
 
-/// One stage of [`VirtualDisplayManager::resolve_target_gdi`]'s ladder: poll for the target's GDI
-/// name `polls` times. 50 ms sampling (latency plan P0.5) — a typical activation resolves on an
-/// early poll, so finer sampling shaves ~150 ms off every stage crossing.
+/// One stage of [`VirtualDisplayManager::resolve_target_gdi`]'s ladder: look for the target's
+/// GDI name for `polls` × 50 ms. It looks every 10 ms: a typical activation lands well inside
+/// the first 50, and every session start waits here.
 fn poll_gdi_name(key: CcdTargetKey, polls: u32) -> Option<String> {
-    for _ in 0..polls {
-        thread::sleep(Duration::from_millis(50));
+    let deadline = Instant::now() + Duration::from_millis(50) * polls;
+    loop {
+        thread::sleep(Duration::from_millis(10));
         if let Some(n) = resolve_gdi_name(key) {
             return Some(n);
         }
+        if Instant::now() >= deadline {
+            return None;
+        }
     }
-    None
 }
 
 /// Test-only: fail the next N CCD isolates against the real driver.
@@ -875,6 +925,31 @@ impl MgrInner {
             }
         }
     }
+
+    /// PnP-disables the sinks that are connected but were dark before the group's first
+    /// acquire (a standby TV): the deactivated-set pass never sees one, and its wake events
+    /// re-resolve the desk. It runs one [`ladder::SETTLE`] after the isolate, when a display
+    /// a force-EXTEND lit is no longer mid-activation. A debt due after `now` is a newer
+    /// group's, which its own thread pays. Call inside a transition.
+    fn pay_standby(&mut self, ccd: &dyn CcdOps, now: Instant) {
+        let Some((baseline, _)) = self.group.standby_owed.take_if(|(_, due)| *due <= now) else {
+            return;
+        };
+        let parked = ccd.disable_connected_inactive(
+            &self.target_keys(),
+            &baseline,
+            topology_churn::generation(),
+        );
+        if !parked.is_empty() {
+            // The stream is up by now, and a devnode that leaves can bounce its swap-chain.
+            topology_churn::hold(ISOLATE_HOLD);
+        }
+        for id in parked {
+            if !self.group.pnp_disabled.contains(&id) {
+                self.group.pnp_disabled.push(id);
+            }
+        }
+    }
 }
 
 /// One slot or group transition. It holds `turn` from decide to commit and checks the slot
@@ -1090,6 +1165,17 @@ pub fn hw_cursor_capable() -> bool {
     m.driver_proto.load(Ordering::Relaxed) != 0
 }
 
+/// Open the control device ahead of the first session, whose Welcome otherwise opens it. The
+/// open hand-shakes the driver, clears this process's orphaned monitors and removes ghost
+/// monitor nodes. A driver that is missing or still starting stays for that session to open.
+/// Blocks for as long as the driver's brief retry.
+pub fn open_ahead() {
+    let m = init(Box::new(crate::driver::PfVdisplayDriver));
+    if let Err(e) = m.ensure_device() {
+        tracing::debug!(error = %format!("{e:#}"), "control device not opened at host start");
+    }
+}
+
 /// Live control device for IDD-push sealed-channel delivery. `None` before
 /// the first backend open. A caller that outlives one IOCTL keeps a `Weak`:
 /// a held `Arc` keeps a retired handle open (see [`DeviceSlot`]).
@@ -1291,16 +1377,23 @@ impl VirtualDisplayManager {
             took_over: std::cell::Cell::new(false),
         };
         let mut reopened = false;
+        let _steps = StepLog::begin();
         loop {
             // Before the transition: the open can spawn PowerShell for an adapter reload, and
             // every release would wait on the turn meanwhile.
             let dev = self.ensure_device()?;
+            step("device");
             if reopened {
                 tracing::info!(
                     "virtual-display control device reopened — retrying the monitor create"
                 );
             }
-            let climbed = self.climb(&dev, &mut self.transition(), &ask, reopened);
+            // The transition ends with this block: a retired device is reopened outside any.
+            let climbed = {
+                let mut turn = self.transition();
+                step("turn");
+                self.climb(&dev, &mut turn, &ask, reopened)
+            };
             match climbed {
                 Climb::Done(out) => return out,
                 Climb::Retire(e) => {
@@ -1371,7 +1464,7 @@ impl VirtualDisplayManager {
                 Next::ResolveTarget => self.resolve(t, ask.slot, &mut r),
                 Next::Isolate => self.isolate(t, ask, &r),
                 Next::WaitSettle(ceiling) => r.settle(ceiling),
-                Next::Verify => self.verify(t, &mut r),
+                Next::Verify => self.verify(&mut r),
                 Next::Commit(change) => return Climb::Done(self.commit(t, ask, r, change)),
                 Next::Fail(Reason::Budget) => {
                     return Climb::Done(Err(budget_spent(t.slots.len(), max)));
@@ -1534,6 +1627,7 @@ impl VirtualDisplayManager {
             t.group.topology = topology_action(ask.topology, ask.client_fp);
         }
         let was_dark = wake_console_display()?;
+        step("woken");
         if r.first && was_dark && t.group.topology == crate::policy::Topology::Exclusive {
             t.group.console_was_dark = true;
             pf_win_display::console_display::mark_was_dark(true);
@@ -1546,6 +1640,7 @@ impl VirtualDisplayManager {
         if r.first && crate::policy::prefs().standby_sink_neutralise() {
             r.baseline = standby_baseline();
         }
+        step("baseline");
         // The slot id doubles as the driver-preferred monitor id (EDID serial / ConnectorIndex),
         // so Windows reapplies saved DPI on reconnect; `0` (anonymous) auto-allocates.
         let added = self.driver.add_monitor(
@@ -1557,6 +1652,7 @@ impl VirtualDisplayManager {
             ask.screen.glass().picture,
             hw_cursor,
         )?;
+        step("added");
         self.refuse_cross_slot(dev, slot_plan, &added)?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
         let arrived = Monitor::arrived(
@@ -1618,6 +1714,7 @@ impl VirtualDisplayManager {
         };
         let key = mon.ccd_key();
         mon.gdi_name = self.resolve_target_gdi(key);
+        step("target");
         match (&mon.gdi_name, rearrival) {
             (Some(n), false) => tracing::info!(
                 backend = self.driver.name(),
@@ -1683,6 +1780,7 @@ impl VirtualDisplayManager {
                 "neither CCD nor GDI wrote the mode — the display stays on the one it runs"
             );
         }
+        step("mode");
         if r.old.is_some() {
             self.reisolate_after_swap(t, key);
         } else {
@@ -1691,24 +1789,19 @@ impl VirtualDisplayManager {
         Seen::Isolated
     }
 
-    /// Records the mode the OS committed, not the one asked for ([`committed_mode_or`]); a
-    /// first member with a baseline then parks the standby sinks. Last, the display takes its
-    /// device's remembered desktop scale ([`settle_scale`]).
-    fn verify(&self, t: &mut MgrInner, r: &mut Rungs) -> Seen {
+    /// Records the mode the OS committed, not the one asked for ([`committed_mode_or`]), then
+    /// the display takes its device's remembered desktop scale ([`settle_scale`]).
+    fn verify(&self, r: &mut Rungs) -> Seen {
         let mon = r.mon.as_mut().expect("the verify rung follows an ADD");
-        let key = mon.ccd_key();
-        mon.mode = committed_mode_or(key, mon.requested_mode);
-        // No baseline ⇒ no pass: see `standby_baseline`.
-        if let (Some(baseline), Some(start)) = (r.baseline.as_deref(), r.settle_start)
-            && crate::policy::prefs().standby_sink_neutralise()
-        {
-            neutralise_standby_sinks(&*self.ccd, t, key, baseline, start);
-        }
+        mon.mode = committed_mode_or(mon.ccd_key(), mon.requested_mode);
         settle_scale(mon);
+        step("scale");
         Seen::Verified
     }
 
-    /// Stores the slot change, then pays what it owes the group ([`SlotChange::owes`]).
+    /// Stores the slot change, then pays what it owes the group ([`SlotChange::owes`]). A first
+    /// member with a baseline leaves the standby pass owed: that pass waits out the settle
+    /// window, so it runs behind the acquire ([`MgrInner::pay_standby`]).
     fn commit(
         &'static self,
         t: &mut MgrInner,
@@ -1730,7 +1823,36 @@ impl VirtualDisplayManager {
                 .map(|s| s.mon.position);
             self.arrange_group(t, made, was, false);
         }
+        step("arranged");
+        // No baseline ⇒ no pass: see `standby_baseline`.
+        if let (Some(baseline), Some(start), true) = (r.baseline, r.settle_start, out.is_ok())
+            && crate::policy::prefs().standby_sink_neutralise()
+        {
+            let due = start + ladder::SETTLE;
+            t.group.standby_owed = Some((baseline, due));
+            self.pay_standby_at(due);
+        }
         out
+    }
+
+    /// Starts the thread that runs the standby pass at `due`. It never waits for the turn: a
+    /// teardown drops the debt inside its own transition, and the thread then finds none.
+    fn pay_standby_at(&'static self, due: Instant) {
+        let pay = move || {
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+            loop {
+                if let Some(mut inner) = self.try_transition() {
+                    return inner.pay_standby(&*self.ccd, Instant::now());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        };
+        if let Err(e) = thread::Builder::new()
+            .name("vdisplay-standby".into())
+            .spawn(pay)
+        {
+            tracing::warn!(error = %e, "standby pass thread did not start");
+        }
     }
 
     /// The slot change itself. A join or a resize adds a hold and keeps the generation, so
@@ -2185,6 +2307,7 @@ impl VirtualDisplayManager {
         if !inner.group.ccd_exclusive {
             pf_win_display::layout_db::repair();
         }
+        step("repaired");
         match inner.group.topology {
             Topology::Exclusive if first_member => {
                 self.isolate_group_first(inner, added_key, gdi, seat_hdr);
@@ -2290,6 +2413,7 @@ impl VirtualDisplayManager {
             ISOLATE_HOLD,
             false,
         );
+        step("isolated");
         inner.group.ccd_saved = saved;
         // After isolate, disable deactivated monitor PnP devnodes so standby wake events do
         // not cascade. Evidence: `pf_win_display::monitor_devnode`.
@@ -2302,6 +2426,7 @@ impl VirtualDisplayManager {
                 );
             }
         }
+        step("pnp");
         // Verified isolate is not durable — see `ensure_exclusive_watch`.
         inner.group.ccd_exclusive = inner.group.ccd_saved.is_some();
         if inner.group.ccd_exclusive {
@@ -2469,6 +2594,7 @@ impl VirtualDisplayManager {
         // Re-enable PnP first and let them re-arrive, so CCD restore
         // finds monitors that exist. Outside the ccd_saved gate: the
         // connected-inactive sweep also runs in Extend/Primary.
+        inner.group.standby_owed = None;
         let pnp_disabled = std::mem::take(&mut inner.group.pnp_disabled);
         if !pnp_disabled.is_empty() {
             pf_win_display::monitor_devnode::enable_instances(&pnp_disabled);
@@ -3027,31 +3153,6 @@ fn standby_baseline() -> Option<Vec<CcdTargetKey>> {
                 .ok()
                 .map(|ts| ts.iter().filter(|t| t.active).map(|t| t.key).collect())
         })
-}
-
-/// PnP-disable connected-but-inactive sinks (a standby TV) whose wake events the
-/// deactivated-set selector misses. First member only, and only past the [`ladder::SETTLE`]
-/// window from `settle_start`, so force-EXTEND physicals are not still mid-activation.
-/// Extend leaves active panels untouched by construction.
-fn neutralise_standby_sinks(
-    ccd: &dyn CcdOps,
-    inner: &mut MgrInner,
-    added_key: CcdTargetKey,
-    baseline_active: &[CcdTargetKey],
-    settle_start: Instant,
-) {
-    if let Some(rest) = ladder::SETTLE.checked_sub(settle_start.elapsed()) {
-        thread::sleep(rest);
-    }
-    for id in ccd.disable_connected_inactive(
-        &inner.keep_with(added_key),
-        baseline_active,
-        pf_win_display::topology_churn::generation(),
-    ) {
-        if !inner.group.pnp_disabled.contains(&id) {
-            inner.group.pnp_disabled.push(id);
-        }
-    }
 }
 
 /// A reused monitor keeps the ADD-time render pin. If the current pick has
@@ -3850,6 +3951,36 @@ mod tests {
             assert_eq!(ccd.take_calls(), want);
         }
         assert_eq!(inner.group.pnp_disabled.len(), usize::from(parks));
+        topology_churn::release();
+    }
+
+    /// The standby pass runs once, when it is due, against the baseline of the group that
+    /// owes it. A pass that disabled a devnode holds descriptor-following.
+    #[test]
+    fn the_standby_pass_waits_until_it_is_due() {
+        let _turn = GENERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let ccd = FakeCcd::new();
+        ccd.script(|s| s.disabled = vec!["DISPLAY\\TV\\1".into()]);
+        let mut inner = exclusive_group(&[7]);
+        let due = Instant::now();
+        inner.group.standby_owed = Some((vec![key(3)], due));
+        topology_churn::release();
+
+        inner.pay_standby(&ccd, due - Duration::from_millis(1));
+        assert!(ccd.take_calls().is_empty() && inner.group.standby_owed.is_some());
+
+        inner.pay_standby(&ccd, due);
+        let pass = CcdCall::DisableConnectedInactive {
+            keep: vec![key(7)],
+            baseline_active: vec![key(3)],
+            generation: topology_churn::generation(),
+        };
+        assert_eq!(ccd.take_calls(), [pass]);
+        assert_eq!(inner.group.pnp_disabled, ["DISPLAY\\TV\\1"]);
+        assert!(topology_churn::held() && inner.group.standby_owed.is_none());
+
+        inner.pay_standby(&ccd, due);
+        assert!(ccd.take_calls().is_empty());
         topology_churn::release();
     }
 }
