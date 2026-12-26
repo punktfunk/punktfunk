@@ -333,6 +333,14 @@ internal object ConsoleJson {
     private fun pair(req: JSONObject, phase: Any): String =
         JSONObject().put("req", req).put("phase", phase).toString()
 
+    /** The `pad_session` push under the command's [req]: a `PadSessionPhase`, null once it is over. */
+    fun padSession(req: JSONObject, phase: Any?): String =
+        JSONObject().put("req", req).put("phase", phase ?: JSONObject.NULL).toString()
+
+    /** `PadSessionPhase::Live`, with the line that says how a controller leaves. */
+    fun padLive(leave: String?): JSONObject =
+        JSONObject().put("Live", JSONObject().put("leave", leave ?: JSONObject.NULL))
+
     // ---- speed test / profiles ----------------------------------------------------------------
 
     /** `SpeedPhase`: unit variants are bare strings. */

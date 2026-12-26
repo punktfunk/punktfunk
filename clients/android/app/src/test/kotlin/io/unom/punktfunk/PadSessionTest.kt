@@ -2,8 +2,10 @@ package io.unom.punktfunk
 
 import android.view.InputDevice
 import android.view.KeyEvent
+import io.unom.punktfunk.console.padSessionSpec
 import io.unom.punktfunk.kit.ConnectRequest
 import io.unom.punktfunk.kit.Gamepad
+import io.unom.punktfunk.kit.ProfilePick
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.SessionAccess
 import io.unom.punktfunk.kit.Shortcuts
@@ -67,6 +69,22 @@ class PadSessionTest {
         assertFalse(offers(desk, pinned = true))
         assertFalse(offers(desk.copy(paired = false)))
         assertFalse(offers(desk.copy(invite = SavedInvite("https://example.invalid", "0b".repeat(32)))))
+    }
+
+    @Test
+    fun the_console_dials_a_pad_session_as_the_remembered_profile() {
+        val kid = ProfilePick("kid", "Kid", remember = true)
+        val desk = KnownHost("10.0.0.2", 9777, "Desk", "ab".repeat(32), paired = true, asProfile = kid)
+        fun dial(kh: KnownHost) =
+            padSessionSpec(kh, ClientIdentity("cert", "key"), Settings(gamepadForwarding = false), preset = null)
+        val spec = dial(desk)
+        assertTrue(spec.padOnly)
+        assertTrue(spec.settings.gamepadForwarding)
+        assertEquals(null, spec.launch)
+        assertEquals("ab".repeat(32), spec.pinHex)
+        assertEquals("console/controller", spec.dialer)
+        assertEquals("kid", spec.profile)
+        assertEquals("a pick for one connect only", null, dial(desk.copy(asProfile = kid.copy(remember = false))).profile)
     }
 
     private fun shortcuts(vararg bindings: Shortcuts.Binding) =

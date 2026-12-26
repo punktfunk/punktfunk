@@ -63,10 +63,11 @@ internal fun padSessionStatus(allowed: Boolean, connected: Boolean, arming: Bool
         !allowed -> say(R.string.close_pad_not_allowed)
         !connected -> say(R.string.ring_no_controller)
         arming -> say(R.string.notice_exit_arming)
-        leave == null -> null
-        leave.hold -> say(R.string.notice_exit_hold, leave.chord())
-        else -> say(R.string.notice_exit_keys, leave.chord())
+        else -> leave?.leaveLine()
     }
+
+/** How this shortcut leaves a session, in one line. */
+internal fun Shortcuts.Trigger.leaveLine(): Say = say(if (hold) R.string.notice_exit_hold else R.string.notice_exit_keys, chord())
 
 /** The shortcut that leaves, of [padSessionShortcuts]. */
 internal fun List<Shortcuts.Binding>.leaving(): Shortcuts.Trigger? = firstOrNull { it.action == LEAVE }?.trigger
