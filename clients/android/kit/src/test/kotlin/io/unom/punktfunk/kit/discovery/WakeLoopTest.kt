@@ -51,4 +51,13 @@ class WakeLoopTest {
         assertEquals(0, sent)
         assertTrue(ticks.isEmpty())
     }
+
+    /** A probe that takes longer than a lap: the status counts on, and its answer still counts. */
+    @Test
+    fun a_slow_answer_ends_the_wait_in_a_later_lap() {
+        var probes = 0
+        assertTrue(wake(isOnline = { probes++; Thread.sleep(1_200); true }))
+        assertEquals(1, probes)
+        assertEquals(listOf(Triple(0, false, false), Triple(1, false, true)), ticks)
+    }
 }

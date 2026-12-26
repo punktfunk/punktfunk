@@ -21,13 +21,16 @@ data class Answer(val at: HostAddr, val fp: String)
  * mobile data. A record that keeps its address ([KnownHost.keepAddress]) is asked there alone.
  */
 object Presence {
-    /** The probe's budget per address. A LAN host answers in milliseconds. */
+    /**
+     * The probe's budget per address. A LAN host answers in milliseconds. Over a VPN the first
+     * packets can be lost, and QUIC sends them again after a second.
+     */
     const val PROBE_MS = 3_000
 
     /** How long a typed address is given to say who it is before it is saved as typed. */
     const val ADD_PROBE_MS = 1_500
 
-    private val pool = Executors.newCachedThreadPool { r ->
+    internal val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "pf-presence").apply { isDaemon = true }
     }
 
@@ -63,13 +66,16 @@ object Presence {
     fun isSelf(saved: KnownHost, answered: String?): Boolean = isSelf(saved.fpHex, answered)
 
     /**
-     * Is [saved] up? Asked at [live]'s address when there is an advert (a cold boot can move the
-     * lease), else at the saved one; a record that keeps its address ignores the advert. The
-     * advert alone never counts. Blocking.
+     * Where [saved] answers as itself: at its saved address when that one does, else at the first
+     * of its others in the order of [rounds]. All are asked at once, so a silent saved address
+     * costs one probe budget. The advert alone never counts. Blocking.
      */
-    fun probeSelf(saved: KnownHost, live: DiscoveredHost?, probe: (String, Int) -> String?): Boolean {
-        val at = live.takeUnless { saved.keepAddress }
-        return isSelf(saved, probe(at?.host ?: saved.address, at?.port ?: saved.port))
+    fun locate(saved: KnownHost, live: DiscoveredHost?, probe: (String, Int) -> String?): HostAddr? {
+        val stored = HostAddr(saved.address, saved.port)
+        return rounds(saved, live).flatten().sortedBy { it != stored }
+            .map { at -> at to pool.submit(Callable { probe(at.address, at.port) }) }
+            .firstOrNull { (_, asked) -> isSelf(saved, runCatching { asked.get() }.getOrNull()) }
+            ?.first
     }
 
     /**

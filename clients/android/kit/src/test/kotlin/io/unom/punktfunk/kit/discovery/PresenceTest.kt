@@ -100,7 +100,7 @@ class PresenceTest {
         assertNull(up["desk"])
         assertEquals(listOf("192.168.1.9"), asked)
         asked.clear()
-        assertFalse(Presence.probeSelf(kept, advert("192.168.1.20")) { addr, _ -> asked += addr; null })
+        assertNull(Presence.locate(kept, advert("192.168.1.20")) { addr, _ -> asked += addr; null })
         assertEquals(listOf("192.168.1.9"), asked)
     }
 
@@ -146,13 +146,16 @@ class PresenceTest {
         assertFalse(Presence.isSelf(unpinned, null))
     }
 
-    /** A warm advert is not a woken host: only a probe answer is, at the advert's new lease. */
+    /** A warm advert is not a woken host: only its own answer is, at any address it is known by. */
     @Test
-    fun a_wake_probe_follows_the_advert_and_never_trusts_it_alone() {
-        val asked = mutableListOf<String>()
-        assertFalse(Presence.probeSelf(desk, advert("192.168.1.20")) { addr, _ -> asked += addr; null })
-        assertEquals(listOf("192.168.1.20"), asked)
-        assertTrue(Presence.probeSelf(desk, advert("192.168.1.20")) { addr, _ -> fp.takeIf { addr == "192.168.1.20" } })
-        assertTrue(Presence.probeSelf(desk, null) { addr, _ -> fp.takeIf { addr == "192.168.1.9" } })
+    fun a_host_is_located_where_it_answers_the_saved_address_first() {
+        val known = desk.copy(prevAddresses = listOf("100.64.0.7"))
+        fun at(vararg up: String) =
+            Presence.locate(known, advert("192.168.1.20")) { addr, _ -> fp.takeIf { addr in up } }?.address
+        assertNull(at())
+        assertEquals("100.64.0.7", at("100.64.0.7"))
+        assertEquals("192.168.1.20", at("192.168.1.20", "100.64.0.7"))
+        assertEquals("192.168.1.9", at("192.168.1.9", "192.168.1.20", "100.64.0.7"))
+        assertNull(Presence.locate(known, null) { _, _ -> "cd".repeat(32) })
     }
 }

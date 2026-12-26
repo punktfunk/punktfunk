@@ -1468,8 +1468,8 @@ object SkiaConsole {
     /**
      * The wake-and-wait loop ([HostServices.wake], the desktop's `spawn_wake`), each status under
      * the command's `req`; the console reads `online`/`timed_out` off it and acts (a `then_connect`
-     * wake dials from the shell's side once online). Online is a probe of the host, at its live
-     * advert's address if it has one.
+     * wake dials from the shell's side once online). Online is an answer from the host at any
+     * address it is known by, where the dial then goes ([HostServices.find]).
      */
     private fun wake(c: JSONObject) {
         val key = c.optString("key"); val thenConnect = c.optBoolean("then_connect")
@@ -1481,7 +1481,7 @@ object SkiaConsole {
         ioPool.execute {
             services.wake(
                 claim, kh.mac, kh.address,
-                isOnline = { services.answers(kh, services.discovered.firstOrNull { kh.matches(it) }, 900) },
+                isOnline = { services.find(kh) },
                 cancelled = { handle == 0L },
             ) { seconds, timedOut, online ->
                 NativeBridge.nativeConsolePush(

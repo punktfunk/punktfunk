@@ -6,6 +6,7 @@ import android.util.Log
 import io.unom.punktfunk.kit.HostText
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
+import io.unom.punktfunk.kit.discovery.HostAddr
 import io.unom.punktfunk.kit.discovery.Presence
 import io.unom.punktfunk.kit.discovery.PresenceTracker
 import io.unom.punktfunk.kit.discovery.WakeLoop
@@ -466,19 +467,25 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     fun joinTyped(address: String, port: Int): KnownHost? =
         native.probe(address, port, Presence.ADD_PROBE_MS)?.let { store.join(it, address, port) }
 
-    /**
-     * Whether the host pinned to [pinHex] answers as itself: at [live]'s address when there is an
-     * advert (a cold boot can move the lease), else at [address]:[port]. Blocking.
-     */
-    fun answers(pinHex: String, address: String, port: Int, live: DiscoveredHost?, timeoutMs: Int): Boolean =
-        Presence.isSelf(pinHex, native.probe(live?.host ?: address, live?.port ?: port, timeoutMs))
+    /** Whether [kh] answers as itself at its saved address. Blocking, up to [timeoutMs]. */
+    fun answers(kh: KnownHost, timeoutMs: Int): Boolean =
+        Presence.isSelf(kh, native.probe(kh.address, kh.port, timeoutMs))
 
     /**
-     * [answers] for a saved record, which carries its own pin and address. A record that keeps
-     * its address ignores [live].
+     * Whether [kh]'s host answers as itself at any address it is known by ([Presence.locate]).
+     * The record moves to the one that did, so the next dial goes there. Blocking.
      */
-    fun answers(kh: KnownHost, live: DiscoveredHost?, timeoutMs: Int): Boolean =
-        answers(kh.fpHex, kh.address, kh.port, live.takeUnless { kh.keepAddress }, timeoutMs)
+    fun find(kh: KnownHost): Boolean {
+        // Read again: a presence sweep can move the record while a caller waits on it.
+        val at = locate(store.byId(kh.id) ?: kh) ?: return false
+        store.learnAddress(kh.fpHex, at.address, at.port)
+        return true
+    }
+
+    private fun locate(kh: KnownHost): HostAddr? =
+        Presence.locate(kh, discovered.firstOrNull { kh.matches(it) }) { address, port ->
+            native.probe(address, port, Presence.PROBE_MS)
+        }
 
     /**
      * Wakes [macs] at [lastIp] and waits for [isOnline] ([WakeLoop]) while [claim] is the latest
