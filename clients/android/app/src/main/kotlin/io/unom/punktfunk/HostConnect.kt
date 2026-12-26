@@ -46,8 +46,9 @@ const val PENDING_POLL_MS = 250L
 /** The session [HostServices.dial] hands every shell once a dial lands. */
 object SessionFactory {
     /**
-     * The session a dial opened, for the stream screen. [settings] is what the dial used. The
+     * The session a dial opened, for its screen. [settings] is what the dial used. The
      * clipboard decision is [record]'s: a host never saved gets none until the user enables it.
+     * A dial that was a pad session's gives one with no clipboard and no [redial].
      * The Welcome's management port is saved on [record]: it is the one source that needs no mDNS
      * advert, so a host off DEFAULT_MGMT_PORT stays browsable over a VPN or when added by address.
      * `0` means not advertised and is ignored.
@@ -62,13 +63,15 @@ object SessionFactory {
         redial: DialSpec? = null,
     ): ActiveSession {
         if (record != null) store.learnMgmtPort(record, mgmtPort)
+        val padOnly = redial?.padOnly == true
         return ActiveSession(
             handle,
             settings,
-            clipboardSync = record?.clipboardSync ?: false,
+            clipboardSync = !padOnly && record?.clipboardSync == true,
             presetName = preset?.name,
             hostId = record?.id,
-            redial = redial,
+            redial = redial.takeUnless { padOnly },
+            padOnly = padOnly,
         )
     }
 
@@ -191,7 +194,67 @@ fun readVendorKeysAtStart() {
 }
 
 /**
- * The one place [NativeBridge.nativeConnect] is assembled, for [JniHostNative]. Derives the mode
+ * What every dial of [spec] says: who dials and where, the profile and preset, its controllers.
+ * A pad session asks nothing else, and the host builds nothing from the mode it names. A
+ * stream's dial adds its picture and sound to this ([connectToHost]).
+ */
+internal fun dialRequest(
+    spec: DialSpec,
+    gamepadPref: Int,
+    deviceName: String,
+    appVersion: String,
+    unlocks: Boolean,
+): ConnectRequest {
+    // A join reaches the host through its invite, and its ML-DSA-87 pin is the only identity.
+    val invite = spec.invite
+    return ConnectRequest(
+        host = if (invite == null) spec.host else "", port = if (invite == null) spec.port else 0,
+        width = 1280, height = 720, refreshHz = 60, refreshMilliHz = 0,
+        certPem = spec.identity.certPem, keyPem = spec.identity.privateKeyPem,
+        pinHex = if (invite == null) spec.pinHex else "",
+        inviteServer = invite?.server.orEmpty(), inviteCode = invite?.code.orEmpty(),
+        inviteRejoinHex = invite?.rejoin.orEmpty(),
+        // Always offered: core dials on the ML-DSA-87 pin once it is confirmed, else offers this.
+        pqCertPem = spec.identity.pqCertPem, pqKeyPem = spec.identity.pqKeyPem,
+        pqPinHex = spec.pqPin, pqPinConfirmed = spec.pqConfirmed,
+        bitrateKbps = 0, compositorPref = 0, gamepadPref = gamepadPref,
+        hdrEnabled = false, tenBitSdr = false, multiSliceOk = false, framePartsOk = false,
+        audioChannels = 2, audioRateHz = 0, audioBits = 0, videoCodecs = 0, preferredCodec = 0,
+        timeoutMs = if (unlocks) maxOf(spec.timeoutMs, UNLOCK_TIMEOUT_MS) else spec.timeoutMs,
+        launch = spec.launch,
+        // The host's approval-list / trust-store label for this device — the same user-set
+        // device name the pairing dialogs offer for nativePair.
+        deviceName = deviceName,
+        // Tier-A pad audio: ask for the 0xD1 plane only when a setting would render it, so a
+        // user with it off does not make the host provision endpoints it will never feed.
+        padAudioOk = spec.settings.padHaptics || spec.settings.padSpeaker,
+        keepHostAudio = false,
+        // Which build, and which shell and path, opened this session — the host's
+        // `handshake complete` `client=` field.
+        dialer = "android $appVersion ${spec.dialer}",
+        presetId = spec.preset?.id,
+        presetName = spec.preset?.name,
+        deliveryFlags = spec.deliveryFlags,
+        profile = spec.profile,
+    )
+}
+
+/** The native dial of [request] for [spec], off the main thread. Wipes [unlock]. */
+private fun dialNative(spec: DialSpec, request: ConnectRequest, unlock: Unlock?): Long {
+    if (!spec.promptsUnlock && unlock == null) return NativeBridge.nativeConnect(request.toJson())
+    try {
+        return NativeBridge.nativeConnectWithUnlock(
+            request.toJson(), spec.promptsUnlock || unlock != null, unlock?.kind ?: 0, unlock?.secret,
+            unlock?.staySignedIn == true, unlock?.enrollAlg ?: 0, unlock?.enrollKey,
+        )
+    } finally {
+        unlock?.wipe()
+    }
+}
+
+/**
+ * The one place [NativeBridge.nativeConnect] is assembled, for [JniHostNative]. A pad session
+ * sends [dialRequest] as it is and reads no decoder and no display. For a stream it derives the mode
  * and view ([streamAsk]), the picture's size and its monitor's ([pictureSizeMm]), HDR and gamepad
  * settings the host needs from [spec]'s settings under its game overrides, keeps the codecs and
  * 10-bit a hardware decoder takes at that mode from one walk of the codec list
@@ -202,6 +265,18 @@ fun readVendorKeysAtStart() {
  */
 suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = null): Long {
     val settings = spec.settings.underHost(spec.overrides)
+    val said = dialRequest(
+        // "Automatic" resolves to a concrete pad type from the connected controller's VID/PID.
+        spec, Gamepad.resolvePref(settings.gamepad), deviceName(context), appVersion(context), unlocks = unlock != null,
+    )
+    if (spec.padOnly) {
+        return withContext(Dispatchers.IO + NonCancellable) {
+            SessionGate.awaitClosed()
+            // DSCP marking: the controllers' datagrams take it as a stream's do.
+            NativeBridge.nativeSetLowLatencyMode(settings.lowLatencyMode)
+            dialNative(spec, said, unlock)
+        }
+    }
     val base = settings.effectiveMode(context)
     val (mode, view) = settings.streamAsk(base, spec.overrides) {
         val panel = nativeDisplayMode(context, secondScreen = settings.secondScreen)
@@ -223,8 +298,6 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
     // ordinary display, and the compositor dithers what it cannot show. So this is the user's
     // setting alone, with no display probe — unlike HDR directly above it.
     val tenBitSdr = settings.tenBitSdr
-    // "Automatic" resolves to a concrete pad type from the connected controller's VID/PID.
-    val gamepadPref = Gamepad.resolvePref(settings.gamepad)
     // The requested audio format as the two Hello fields — `0`/`0` for Standard, or for a muted
     // host-only session, which keeps the lossless capability bit OFF (see `audioFormatWire`). Sent
     // at every channel count: the host's frame ladder decides with the real datagram size in hand.
@@ -267,25 +340,15 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
             NativeBridge.nativeLogCaps(caps)
             NativeBridge.nativeLogCaps("decoders at ${w}x$h@$hz: ${decoders.census}")
         }
-        // A join reaches the host through its invite, and its ML-DSA-87 pin is the only identity.
-        val invite = spec.invite
-        val request = ConnectRequest(
-            host = if (invite == null) spec.host else "", port = if (invite == null) spec.port else 0,
+        val request = said.copy(
             width = w, height = h, refreshHz = hz,
             // Native's exact rate. Core drops it where an override moved the whole rate.
             refreshMilliHz = settings.effectiveRefreshMilliHz(context),
             viewWidth = view?.first ?: 0, viewHeight = view?.second ?: 0,
-            certPem = spec.identity.certPem, keyPem = spec.identity.privateKeyPem,
-            pinHex = if (invite == null) spec.pinHex else "",
-            inviteServer = invite?.server.orEmpty(), inviteCode = invite?.code.orEmpty(),
-            inviteRejoinHex = invite?.rejoin.orEmpty(),
-            // Always offered: core dials on the ML-DSA-87 pin once it is confirmed, else offers this.
-            pqCertPem = spec.identity.pqCertPem, pqKeyPem = spec.identity.pqKeyPem,
-            pqPinHex = spec.pqPin, pqPinConfirmed = spec.pqConfirmed,
             // Zero is Automatic. Under PyroWave any other value is Fixed: the host ignores the
             // number and pins the player's quality.
             bitrateKbps = settings.bitrateKbps, compositorPref = settings.compositor,
-            pyrowaveBppX100 = settings.pyrowaveBppX100(), gamepadPref = gamepadPref,
+            pyrowaveBppX100 = settings.pyrowaveBppX100(),
             hdrEnabled = hdrEnabled && decode.tenBit, tenBitSdr = tenBitSdr && decode.tenBit,
             multiSliceOk = multiSlice,
             framePartsOk = frameParts, studioRange = studioRange,
@@ -299,14 +362,6 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
             // the soft codec preference (user choice, or the Automatic AV1 rule above) — the
             // host resolves the emitted codec from both.
             videoCodecs = codecBits, preferredCodec = preferredCodec,
-            timeoutMs = if (unlock != null) maxOf(spec.timeoutMs, UNLOCK_TIMEOUT_MS) else spec.timeoutMs,
-            launch = spec.launch,
-            // The host's approval-list / trust-store label for this device — the same
-            // user-set device name the pairing dialogs offer for nativePair.
-            deviceName = deviceName(context),
-            // Tier-A pad audio: ask for the 0xD1 plane only when a setting would render it, so a
-            // user with it off does not make the host provision endpoints it will never feed.
-            padAudioOk = settings.padHaptics || settings.padSpeaker,
             // The host taps its own default output rather than silencing it for the session.
             // Free to ask for — an older host just ignores it.
             keepHostAudio = settings.audioOutput != AudioOutput.CLIENT,
@@ -314,25 +369,10 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
             // an encoder blend for nothing.
             clientCursor = settings.mouseMode == MouseMode.DESKTOP && hasPhysicalMouse(),
             videoFit = settings.videoFit,
-            // Which build, and which shell and path, opened this session — the host's
-            // `handshake complete` `client=` field.
-            dialer = "android ${appVersion(context)} ${spec.dialer}",
-            presetId = spec.preset?.id,
-            presetName = spec.preset?.name,
-            deliveryFlags = spec.deliveryFlags,
-            profile = spec.profile,
             hostScreen = settings.hostScreen,
             displayWidthMm = mm?.size?.first ?: 0, displayHeightMm = mm?.size?.second ?: 0,
             monitorWidthMm = mm?.monitor?.first ?: 0, monitorHeightMm = mm?.monitor?.second ?: 0,
         )
-        if (!spec.promptsUnlock && unlock == null) return@withContext NativeBridge.nativeConnect(request.toJson())
-        try {
-            NativeBridge.nativeConnectWithUnlock(
-                request.toJson(), spec.promptsUnlock || unlock != null, unlock?.kind ?: 0, unlock?.secret,
-                unlock?.staySignedIn == true, unlock?.enrollAlg ?: 0, unlock?.enrollKey,
-            )
-        } finally {
-            unlock?.wipe()
-        }
+        dialNative(spec, request, unlock)
     }
 }

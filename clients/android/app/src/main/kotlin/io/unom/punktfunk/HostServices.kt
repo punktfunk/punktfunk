@@ -37,7 +37,8 @@ import org.json.JSONObject
  * What one dial asks for. [pinHex] is the pinned fingerprint (empty ⇒ TOFU); [launch] a
  * store-qualified library id to boot into, or `null` for the desktop; [dialer] names the shell
  * and path, for the log and the wire. [deliveryFlags] is [DELIVERY_PROBE_ONLY] for a network
- * check; [profile] the host profile to play as, `null` for none. [wakeSince] is when the host
+ * check and [DELIVERY_PAD_ONLY] for a pad session ([asPadSession]); [profile] the host profile to
+ * play as, `null` for none. [wakeSince] is when the host
  * first refused as still waking ([HostNative.elapsedMs]), `null` until it has. [promptsUnlock]:
  * the shell that dials shows the password prompt after a `profile-locked` refusal. [overrides]
  * are what the host sets for the [launch]ed game, applied over [settings] ([underHost]). [pqPin]
@@ -365,7 +366,7 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
         }
         // The record the dial leaves carries the pin it learned, not the one it started with.
         if (learned != null) dialed = dialed?.let { store.byId(it.id) ?: it }
-        // A redial is pinned to the identity this session proved.
+        // A redial is pinned to the identity this session proved. A pad session keeps none.
         val redial = dialing.copy(pinHex = dialing.pinHex.ifEmpty { native.fingerprint(handle) })
         val session = SessionFactory.afterDial(
             handle, dialed, spec.settings.underHost(spec.overrides), spec.preset, store, native.mgmtPort(handle), redial,
