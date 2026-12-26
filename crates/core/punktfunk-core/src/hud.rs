@@ -3,17 +3,21 @@
 //! [`Stats`] collects a window of per-frame stamps. The connector
 //! ([`crate::client::NativeClient`]) feeds receipt, host timing and its own counters; a client
 //! adds decode and display stamps. [`Stats::drain`] closes the window into a
-//! [`StatsSnapshot`], and [`format`] renders a snapshot in one of two vocabularies:
+//! [`StatsSnapshot`], and [`format`] renders a snapshot as text lines, [`panel`] as sections with
+//! charts, both in one of two vocabularies:
 //!
 //! - **Standard**: Moonlight's slice as means. Frame rates, host, decode and display time, loss
 //!   and round trip. No end-to-end figure, because Moonlight has none to compare it with.
 //! - **Advanced**: the capture→glass headline as p50/p95 and every stage that tiles it.
 //!
-//! Platforms draw the returned lines and nothing else. `docs-site/content/docs/(guide)/(streaming)/stats.md`
+//! [`Stats::history`] keeps the last minute of windows as numbers, for charts.
+//!
+//! Platforms draw what either returns and nothing else. `docs-site/content/docs/(guide)/(streaming)/stats.md`
 //! explains every number.
 //!
 //! The words come from pf-l10n with the `l10n` feature, which every client turns on. Without
-//! it this module collects and ranks but has no text: [`format`] and the labels are absent.
+//! it this module collects and ranks but has no text: [`format`], [`panel`] and the labels are
+//! absent.
 
 #[cfg(any(test, feature = "l10n"))]
 use pf_l10n::client as m;
@@ -21,6 +25,13 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+mod history;
+pub use history::{History, Sample};
+#[cfg(any(test, feature = "l10n"))]
+mod panel;
+#[cfg(any(test, feature = "l10n"))]
+pub use panel::{panel, Chart, ChartKind, Chip, Grid, Head, Key, Panel, Row, Section, Series};
 
 /// Overlay depth. Each tier shows everything the tier below it shows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -387,6 +398,39 @@ impl Extra {
     }
 }
 
+/// The charge of the device this client runs on. A device without a battery has none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Battery {
+    /// 0–100.
+    pub percent: u8,
+    /// On external power, also while the level no longer rises.
+    pub charging: bool,
+}
+
+impl Battery {
+    /// 20 %, where a controller's battery reads low too.
+    pub const LOW_PCT: u8 = 20;
+
+    pub fn is_low(self) -> bool {
+        self.percent <= Self::LOW_PCT
+    }
+}
+
+/// How busy the host is, 0–100 each. `None` = the host does not measure it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default)
+)]
+pub struct HostLoad {
+    /// The graphics card the stream is encoded on.
+    pub gpu_pct: Option<u8>,
+    /// The whole computer.
+    pub cpu_pct: Option<u8>,
+}
+
 /// Session-cumulative counters and live gauges, read when a window closes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
@@ -407,6 +451,8 @@ pub struct Counters {
     pub rfis_last_min: u32,
     /// OS pad slots this session holds, one bit each ([`crate::quic::PadSlots`]).
     pub pad_slots: u16,
+    /// The mode's refresh rate, millihertz. `0` = unknown.
+    pub refresh_mhz: u32,
 }
 
 /// One closed window. Latencies are raw; [`format`] applies the OS-floor policy.
@@ -496,10 +542,14 @@ pub struct StatsSnapshot {
     pub fec: u32,
     pub mic_sent: u32,
     pub mic_dropped: u32,
+    /// The microphone sent something this session, so its figures stay while it is silent.
+    pub mic_used: bool,
     pub rtt_us: Option<u32>,
     pub audio_buffer_ms: u32,
     /// Positive = audio behind the picture.
     pub av_offset_ms: i32,
+    /// An offset was measured this session, so `av_offset_ms` 0 is a figure and not a gap.
+    pub av_measured: bool,
     pub audio_lossless: bool,
     pub audio_rate_hz: u32,
     pub audio_bits: u8,
@@ -507,6 +557,8 @@ pub struct StatsSnapshot {
     /// OS pad slots this session holds, one bit each. Bit `n` = player `n + 1`;
     /// `0` = no pad, which is most sessions.
     pub pad_slots: u16,
+    pub battery: Option<Battery>,
+    pub host_load: HostLoad,
     pub extras: Vec<Extra>,
 }
 
@@ -589,7 +641,25 @@ impl StatsSnapshot {
         }
     }
 
+    /// The mode's refresh rate, millihertz.
     #[cfg(any(test, feature = "l10n"))]
+    fn millihz(&self) -> u32 {
+        crate::config::Mode {
+            width: self.width,
+            height: self.height,
+            refresh_hz: self.refresh_hz,
+            refresh_mhz: self.refresh_mhz,
+        }
+        .millihz()
+    }
+
+    /// `skipped` over the frames there were to show, percent.
+    #[cfg(any(test, feature = "l10n"))]
+    fn skipped_pct(&self) -> Option<f64> {
+        let shown = self.decoded.unwrap_or(self.received);
+        self.skipped.map(|k| pct(k, shown.max(k)))
+    }
+
     fn floor_us(&self, pick: fn(&Summary) -> u32) -> u32 {
         if self.shave_os_floor && self.os_floor.is_measured() {
             pick(&self.os_floor)
@@ -771,6 +841,11 @@ struct Window {
     counts_decoded: bool,
     counts_presented: bool,
     counts_skipped: bool,
+    measures_av: bool,
+    // Gauges their owner sets. They hold until the next set, across windows.
+    battery: Option<Battery>,
+    host_load: HostLoad,
+    history: History,
     // `(pts, host_net)`. Survive a window boundary: a timing lands a frame or two after its AU.
     pending: VecDeque<(u64, u32)>,
     cursors: Cursors,
@@ -806,6 +881,10 @@ impl Window {
             counts_decoded: false,
             counts_presented: false,
             counts_skipped: false,
+            measures_av: false,
+            battery: None,
+            host_load: HostLoad::default(),
+            history: History::default(),
             pending: VecDeque::with_capacity(PENDING_CAP),
             cursors: Cursors::default(),
         }
@@ -903,14 +982,15 @@ impl Stats {
         self.live()
     }
 
-    /// Turning sampling on opens a fresh window and re-seeds the counter cursors from `c`, so
-    /// the first snapshot covers only time the overlay was up.
+    /// Turning sampling on opens a fresh window, re-seeds the counter cursors from `c` and
+    /// empties the history, so both cover only time the overlay was up.
     pub fn set_enabled(&self, on: bool, c: &Counters) {
         let was = self.enabled.swap(on, Ordering::Relaxed);
         if on && !was {
             let mut w = self.lock();
             w.restart(Instant::now());
             w.cursors = Cursors::seed(c);
+            w.history = History::default();
         }
     }
 
@@ -1122,12 +1202,27 @@ impl Stats {
         w.skipped_overflow = w.skipped_overflow.saturating_add(overflow);
     }
 
+    /// This device's battery, from whoever reads it. `None` = it has none.
+    pub fn set_battery(&self, battery: Option<Battery>) {
+        self.lock().battery = battery;
+    }
+
+    /// The host's newest report of its load. The default clears it.
+    pub fn set_host_load(&self, load: HostLoad) {
+        self.lock().host_load = load;
+    }
+
+    /// The newest drained windows as numbers, the last snapshot's among them.
+    pub fn history(&self) -> History {
+        self.lock().history.clone()
+    }
+
     pub fn drain(&self, c: &Counters) -> StatsSnapshot {
         self.drain_at(c, Instant::now())
     }
 
-    /// Close the window at `now`. Facts the window cannot see (mode, codec, decoder) stay at
-    /// their defaults for the caller to fill.
+    /// Close the window at `now` and keep its [`Sample`]. Facts the window cannot see (mode,
+    /// codec, decoder) stay at their defaults for the caller to fill.
     pub fn drain_at(&self, c: &Counters, now: Instant) -> StatsSnapshot {
         let offset = self.clock_offset.load(Ordering::Relaxed);
         let mut guard = self.lock();
@@ -1135,6 +1230,7 @@ impl Stats {
         let elapsed = now
             .saturating_duration_since(w.start)
             .max(Duration::from_millis(1));
+        w.measures_av |= c.av_offset_ms != 0;
         let snap = StatsSnapshot {
             window_ms: elapsed.as_millis().min(u128::from(u32::MAX)) as u32,
             received: w.received,
@@ -1174,12 +1270,17 @@ impl Stats {
             fec: delta(c.fec_recovered, &mut w.cursors.fec),
             mic_sent: delta(c.mic_sent, &mut w.cursors.mic_sent),
             mic_dropped: delta(c.mic_dropped, &mut w.cursors.mic_dropped),
+            mic_used: c.mic_sent > 0 || c.mic_dropped > 0,
             rtt_us: (c.rtt_us > 0).then_some(c.rtt_us),
             audio_buffer_ms: c.audio_buffer_ms,
             av_offset_ms: c.av_offset_ms,
+            av_measured: w.measures_av,
             pad_slots: c.pad_slots,
+            battery: w.battery,
+            host_load: w.host_load,
             ..StatsSnapshot::default()
         };
+        w.history.push(Sample::of(&snap, c.refresh_mhz));
         w.restart(now);
         snap
     }
@@ -1195,7 +1296,11 @@ pub fn format(s: &StatsSnapshot, tier: StatsVerbosity, advanced: bool) -> Vec<Hu
     if tier == StatsVerbosity::Off {
         return Vec::new();
     }
-    let mut lines = if advanced {
+    let mut lines = if tier == StatsVerbosity::Compact {
+        let mut fields = compact_fields(s, advanced);
+        fields.extend(battery_field(s, tier));
+        vec![line(Role::Primary, fields)]
+    } else if advanced {
         advanced_lines(s, tier)
     } else {
         standard_lines(s, tier)
@@ -1203,13 +1308,35 @@ pub fn format(s: &StatsSnapshot, tier: StatsVerbosity, advanced: bool) -> Vec<Hu
     if let Some(player) = player_label(s.pad_slots) {
         lines.insert(0, text(Role::Primary, player));
     }
-    lines.extend(
-        s.extras
-            .iter()
-            .filter(|e| tier >= e.tier && (advanced || !e.advanced_only))
-            .map(|e| HudLine::new(e.role, e.text.clone())),
-    );
+    lines.extend(extras(s, tier, advanced));
     lines
+}
+
+/// The battery where `tier` shows it: only while the device runs on it, and at Compact only
+/// once it is low.
+#[cfg(any(test, feature = "l10n"))]
+fn battery(s: &StatsSnapshot, tier: StatsVerbosity) -> Option<Battery> {
+    s.battery
+        .filter(|b| !b.charging && (tier > StatsVerbosity::Compact || b.is_low()))
+}
+
+/// [`battery`] as the last field of the first line.
+#[cfg(any(test, feature = "l10n"))]
+fn battery_field(s: &StatsSnapshot, tier: StatsVerbosity) -> Option<String> {
+    battery(s, tier).map(|b| m::overlay_battery(format!("{}%", b.percent)))
+}
+
+/// The platform's own lines that `tier` and the view show.
+#[cfg(any(test, feature = "l10n"))]
+fn extras(
+    s: &StatsSnapshot,
+    tier: StatsVerbosity,
+    advanced: bool,
+) -> impl Iterator<Item = HudLine> + '_ {
+    s.extras
+        .iter()
+        .filter(move |e| tier >= e.tier && (advanced || !e.advanced_only))
+        .map(|e| HudLine::new(e.role, e.text.clone()))
 }
 
 /// The link every frame is paced at, in one line a player can read, with why: both ends'
@@ -1321,22 +1448,27 @@ fn text(role: Role, text: String) -> HudLine {
 
 #[cfg(any(test, feature = "l10n"))]
 fn mode(s: &StatsSnapshot) -> Vec<String> {
+    let (size, hz, host) = mode_parts(s);
+    let mut out = vec![format!("{size}@{hz}")];
+    out.extend(host);
+    out
+}
+
+/// The picture's size, the refresh rate in hertz, and the host's own size when it scales the
+/// picture down.
+#[cfg(any(test, feature = "l10n"))]
+fn mode_parts(s: &StatsSnapshot) -> (String, String, Option<String>) {
     // Only a picture the host scaled down: a decoder's padded output is not one.
     let smaller =
         |(w, h): (u32, u32)| w <= s.width && h <= s.height && (w, h) != (s.width, s.height);
-    let rate = crate::config::Mode {
-        width: s.width,
-        height: s.height,
-        refresh_hz: s.refresh_hz,
-        refresh_mhz: s.refresh_mhz,
-    };
-    let hz = crate::config::hz_label(rate.millihz());
+    let hz = crate::config::hz_label(s.millihz());
     match s.picture.filter(|&p| smaller(p)) {
-        Some((w, h)) => vec![
-            format!("{w}×{h}@{hz}"),
-            m::overlay_host_renders(s.width, s.height),
-        ],
-        None => vec![format!("{}×{}@{hz}", s.width, s.height)],
+        Some((w, h)) => (
+            format!("{w}×{h}"),
+            hz,
+            Some(m::overlay_host_renders(s.width, s.height)),
+        ),
+        None => (format!("{}×{}", s.width, s.height), hz, None),
     }
 }
 
@@ -1399,6 +1531,14 @@ fn target(s: &StatsSnapshot) -> Option<String> {
 /// Codec and depth, decoder, HDR, chroma: what decodes what.
 #[cfg(any(test, feature = "l10n"))]
 fn media_fields(s: &StatsSnapshot, out: &mut Vec<String>) {
+    out.extend(codec_field(s));
+    out.extend(decoder_field(s));
+    out.extend(s.hdr.tag().map(String::from));
+    out.extend(chroma_field(s));
+}
+
+#[cfg(any(test, feature = "l10n"))]
+fn codec_field(s: &StatsSnapshot) -> Option<String> {
     let mut codec = s.codec.clone();
     if s.bit_depth > 0 {
         if !codec.is_empty() {
@@ -1406,19 +1546,20 @@ fn media_fields(s: &StatsSnapshot, out: &mut Vec<String>) {
         }
         codec.push_str(&format!("{}-bit", s.bit_depth));
     }
-    if !codec.is_empty() {
-        out.push(codec);
-    }
-    if !s.decoder.is_empty() {
-        out.push(s.decoder.clone());
-    }
-    if let Some(t) = s.hdr.tag() {
-        out.push(t.into());
-    }
+    (!codec.is_empty()).then_some(codec)
+}
+
+#[cfg(any(test, feature = "l10n"))]
+fn decoder_field(s: &StatsSnapshot) -> Option<String> {
+    (!s.decoder.is_empty()).then(|| s.decoder.clone())
+}
+
+#[cfg(any(test, feature = "l10n"))]
+fn chroma_field(s: &StatsSnapshot) -> Option<String> {
     match (s.asked_444, s.chroma_444) {
-        (_, true) => out.push("4:4:4".into()),
-        (true, false) => out.push("4:4:4→4:2:0".into()),
-        _ => {}
+        (_, true) => Some("4:4:4".into()),
+        (true, false) => Some("4:4:4→4:2:0".into()),
+        _ => None,
     }
 }
 
@@ -1473,8 +1614,15 @@ fn mic(s: &StatsSnapshot) -> Option<HudLine> {
     Some(text(Role::Muted, t))
 }
 
-/// `(p50, p95, endpoint)` with the OS floor shaved where the platform asks for it.
 #[cfg(any(test, feature = "l10n"))]
+fn host_load(s: &StatsSnapshot) -> Option<HudLine> {
+    let mut f = Vec::new();
+    f.extend((s.host_load.gpu_pct).map(|v| m::overlay_host_gpu(format!("{v}%"))));
+    f.extend((s.host_load.cpu_pct).map(|v| m::overlay_host_cpu(format!("{v}%"))));
+    (!f.is_empty()).then(|| line(Role::Muted, f))
+}
+
+/// `(p50, p95, endpoint)` with the OS floor shaved where the platform asks for it.
 fn headline(s: &StatsSnapshot) -> Option<(u32, u32, Endpoint)> {
     let ep = s.endpoint()?;
     let floor = s.floor_us(|f| f.p50_us);
@@ -1489,36 +1637,61 @@ fn headline(s: &StatsSnapshot) -> Option<(u32, u32, Endpoint)> {
     })
 }
 
-/// The stages that tile the headline interval, as p50s. They sum only roughly: percentiles
-/// are not additive, and the headline is measured directly.
+/// One view's latency stages, µs. `None` is a stage this window did not measure, or one the
+/// view does not have.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Stages {
+    pub host_us: Option<u32>,
+    pub network_us: Option<u32>,
+    /// Host and network together, while the host does not say its own share.
+    pub host_network_us: Option<u32>,
+    pub decode_us: Option<u32>,
+    pub display_us: Option<u32>,
+}
+
+/// The stages that tile the headline interval up to `ep`, as p50s. They sum only roughly:
+/// percentiles are not additive, and the headline is measured directly.
+fn advanced_stages(s: &StatsSnapshot, ep: Endpoint) -> Stages {
+    let p50 = |x: &Summary| x.is_measured().then_some(x.p50_us);
+    let host_us = p50(&s.host);
+    let past_receipt = ep != Endpoint::Received;
+    let shown = matches!(ep, Endpoint::Displayed | Endpoint::OnGlass);
+    let floor = s.floor_us(|f| f.p50_us);
+    Stages {
+        host_us,
+        network_us: host_us.map(|_| s.net.p50_us),
+        host_network_us: p50(&s.host_net).filter(|_| host_us.is_none() && past_receipt),
+        decode_us: p50(&s.decode).filter(|_| past_receipt && !s.decode_overlaps_display),
+        display_us: p50(&s.display)
+            .filter(|_| shown)
+            .map(|d| d.saturating_sub(floor)),
+    }
+}
+
+/// `display` split as p50s: pace, latch, and the compositor's share where one is measured.
+/// `None` with the floor shaved: `display` is then pace alone, and a split counts latch twice.
+#[cfg(any(test, feature = "l10n"))]
+fn display_split(s: &StatsSnapshot) -> Option<(u32, u32, Option<u32>)> {
+    let split = s.floor_us(|f| f.p50_us) == 0 && s.pace.is_measured() && s.latch.is_measured();
+    let os = s.os_floor.is_measured().then_some(s.os_floor.p50_us);
+    split.then_some((s.pace.p50_us, s.latch.p50_us, os))
+}
+
+/// [`advanced_stages`] written as a sum.
 #[cfg(any(test, feature = "l10n"))]
 fn equation(s: &StatsSnapshot, ep: Endpoint) -> Option<HudLine> {
+    let st = advanced_stages(s, ep);
     let mut terms = Vec::new();
-    if s.host.is_measured() {
-        terms.push(m::overlay_host(ms(s.host.p50_us)));
-        terms.push(m::overlay_network(ms(s.net.p50_us)));
-    } else if s.host_net.is_measured() && ep != Endpoint::Received {
-        terms.push(m::overlay_host_network(ms(s.host_net.p50_us)));
-    }
-    if ep != Endpoint::Received && s.decode.is_measured() && !s.decode_overlaps_display {
-        terms.push(m::overlay_decode(ms(s.decode.p50_us)));
-    }
-    if matches!(ep, Endpoint::Displayed | Endpoint::OnGlass) && s.display.is_measured() {
-        let floor = s.floor_us(|f| f.p50_us);
-        let mut t = m::overlay_display(ms(s.display.p50_us.saturating_sub(floor)));
-        // With the floor shaved, display is already pace alone; the split would count latch twice.
-        if floor == 0 && s.pace.is_measured() && s.latch.is_measured() {
-            t.push_str(&format!(
-                " ({} + {}",
-                m::overlay_pace(ms(s.pace.p50_us)),
-                m::overlay_latch(ms(s.latch.p50_us))
-            ));
-            // A measured, unshaved floor is the compositor's share, named beside ours.
-            if s.os_floor.is_measured() {
-                let os = m::overlay_os_floor(ms(s.os_floor.p50_us));
-                t.push_str(&format!(" + {os}"));
-            }
-            t.push(')');
+    terms.extend(st.host_us.map(|v| m::overlay_host(ms(v))));
+    terms.extend(st.network_us.map(|v| m::overlay_network(ms(v))));
+    terms.extend(st.host_network_us.map(|v| m::overlay_host_network(ms(v))));
+    terms.extend(st.decode_us.map(|v| m::overlay_decode(ms(v))));
+    if let Some(d) = st.display_us {
+        let mut t = m::overlay_display(ms(d));
+        if let Some((pace, latch, os)) = display_split(s) {
+            let mut parts = vec![m::overlay_pace(ms(pace)), m::overlay_latch(ms(latch))];
+            parts.extend(os.map(|v| m::overlay_os_floor(ms(v))));
+            t.push_str(&format!(" ({})", parts.join(" + ")));
         }
         terms.push(t);
     }
@@ -1532,23 +1705,59 @@ fn equation(s: &StatsSnapshot, ep: Endpoint) -> Option<HudLine> {
     Some(text(Role::Detail, t))
 }
 
+/// A decode that runs inside `display`, named apart from the sum it is not part of.
+#[cfg(any(test, feature = "l10n"))]
+fn decode_inside_display(s: &StatsSnapshot) -> Option<HudLine> {
+    let shown = s.decode_overlaps_display && s.decode.is_measured() && s.decode.p50_us > 0;
+    shown.then(|| {
+        text(
+            Role::Detail,
+            m::overlay_decode_inside_display(
+                format!("{} ms", ms(s.decode.p50_us)),
+                u64::from(s.decode.n),
+            ),
+        )
+    })
+}
+
+/// The OS floor taken off the headline and `display`.
+#[cfg(any(test, feature = "l10n"))]
+fn excluded_floor(s: &StatsSnapshot) -> Option<HudLine> {
+    let floor = s.floor_us(|f| f.p50_us);
+    (floor > 0).then(|| text(Role::Muted, m::overlay_os_present_excluded(ms(floor))))
+}
+
+#[cfg(any(test, feature = "l10n"))]
+fn clock_suspect(s: &StatsSnapshot) -> Option<HudLine> {
+    (s.skew_trimmed > 0).then(|| {
+        let rate = format!("{:.0}", f64::from(s.skew_trimmed) / s.secs());
+        text(Role::Warn, m::overlay_clock_suspect(rate))
+    })
+}
+
+/// The glanceable fields of either view, in reading order.
+#[cfg(any(test, feature = "l10n"))]
+fn compact_fields(s: &StatsSnapshot, advanced: bool) -> Vec<String> {
+    let mut f = vec![fps(s.received_fps())];
+    if advanced {
+        f.extend(headline(s).map(|(p50, _, _)| format!("{} ms", ms(p50))));
+        f.push(mbps(s.mbps()));
+    } else {
+        f.push(mbps(s.mbps()));
+        let decode = standard_stages(s).decode_us;
+        f.extend(decode.map(|d| m::overlay_decode(format!("{} ms", ms(d)))));
+    }
+    if s.lost > 0 {
+        f.push(s.lost_label());
+    }
+    f.extend(s.preset.clone());
+    f
+}
+
 #[cfg(any(test, feature = "l10n"))]
 fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     let head = headline(s);
     let mut out = Vec::new();
-    if tier == StatsVerbosity::Compact {
-        let mut f = vec![fps(s.received_fps())];
-        if let Some((p50, _, _)) = head {
-            f.push(format!("{} ms", ms(p50)));
-        }
-        f.push(mbps(s.mbps()));
-        if s.lost > 0 {
-            f.push(s.lost_label());
-        }
-        f.extend(s.preset.clone());
-        out.push(line(Role::Primary, f));
-        return out;
-    }
     let detailed = tier == StatsVerbosity::Detailed;
     let mut l1 = mode(s);
     l1.extend([fps(s.received_fps()), mbps(s.mbps())]);
@@ -1558,6 +1767,7 @@ fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     }
     l1.extend(s.preset.clone());
     l1.extend(screen_field(s));
+    l1.extend(battery_field(s, tier));
     out.push(line(Role::Primary, l1));
     if let Some((p50, p95, ep)) = head {
         let mut t = format!(
@@ -1574,15 +1784,7 @@ fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     }
     if detailed {
         out.extend(head.and_then(|(_, _, ep)| equation(s, ep)));
-        if s.decode_overlaps_display && s.decode.is_measured() && s.decode.p50_us > 0 {
-            out.push(text(
-                Role::Detail,
-                m::overlay_decode_inside_display(
-                    format!("{} ms", ms(s.decode.p50_us)),
-                    u64::from(s.decode.n),
-                ),
-            ));
-        }
+        out.extend(decode_inside_display(s));
         if s.host_queue.is_measured() {
             out.push(text(
                 Role::Detail,
@@ -1594,19 +1796,14 @@ fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
                 ),
             ));
         }
-        let floor = s.floor_us(|f| f.p50_us);
-        if floor > 0 {
-            out.push(text(Role::Muted, m::overlay_os_present_excluded(ms(floor))));
-        }
+        out.extend(excluded_floor(s));
         if let Some(r) = s.rtt_us {
             out.push(text(Role::Muted, m::overlay_rtt(format!("{} ms", ms(r)))));
         }
-        if s.skew_trimmed > 0 {
-            let rate = format!("{:.0}", f64::from(s.skew_trimmed) / s.secs());
-            out.push(text(Role::Warn, m::overlay_clock_suspect(rate)));
-        }
+        out.extend(clock_suspect(s));
         out.extend(mic(s));
         out.extend(audio_buffer(s));
+        out.extend(host_load(s));
     }
     out.extend(audio_format(s));
     let mut counters = Vec::new();
@@ -1641,50 +1838,44 @@ fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     out
 }
 
-/// Moonlight's slice, read from [`MoonlightStats`]. A figure the platform or an older host does
-/// not stamp falls back to the nearest full span, which is never shorter.
-#[cfg(any(test, feature = "l10n"))]
-fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
+/// Moonlight's slice, read from [`MoonlightStats`], as means. A figure the platform or an older
+/// host does not stamp falls back to the nearest full span, which is never shorter.
+fn standard_stages(s: &StatsSnapshot) -> Stages {
     let ml = &s.moonlight;
-    let measured = |a: &Summary, b: &Summary| if a.is_measured() { *a } else { *b };
-    let host = measured(&ml.host, &s.host);
-    let decode = measured(&ml.decode, &s.decode);
-    let decode = decode.is_measured().then_some(decode.mean_us);
+    let mean = |x: &Summary| x.is_measured().then_some(x.mean_us);
     // Without a render stamp: the queue delay alone, else decoded → present submit, else
     // decoded → shown without the OS floor.
-    let floor = if s.os_floor.is_measured() {
-        s.os_floor.mean_us
-    } else {
-        0
-    };
-    let display = if ml.render.is_measured() {
+    let display_us = if ml.render.is_measured() {
         Some(ml.queue.mean_us + ml.render.mean_us)
-    } else if ml.queue.is_measured() {
-        Some(ml.queue.mean_us)
-    } else if s.pace.is_measured() {
-        Some(s.pace.mean_us)
     } else {
-        s.display
-            .is_measured()
-            .then(|| s.display.mean_us.saturating_sub(floor))
+        let floor = mean(&s.os_floor).unwrap_or(0);
+        let shown = mean(&s.display).map(|d| d.saturating_sub(floor));
+        mean(&ml.queue).or(mean(&s.pace)).or(shown)
     };
-    let mut out = Vec::new();
-    if tier == StatsVerbosity::Compact {
-        let mut f = vec![fps(s.received_fps()), mbps(s.mbps())];
-        if let Some(d) = decode {
-            f.push(m::overlay_decode(format!("{} ms", ms(d))));
-        }
-        if s.lost > 0 {
-            f.push(s.lost_label());
-        }
-        f.extend(s.preset.clone());
-        out.push(line(Role::Primary, f));
-        return out;
+    Stages {
+        host_us: mean(standard_host(s)),
+        decode_us: mean(&ml.decode).or(mean(&s.decode)),
+        display_us,
+        ..Stages::default()
     }
+}
+
+fn standard_host(s: &StatsSnapshot) -> &Summary {
+    if s.moonlight.host.is_measured() {
+        &s.moonlight.host
+    } else {
+        &s.host
+    }
+}
+
+#[cfg(any(test, feature = "l10n"))]
+fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
+    let mut out = Vec::new();
     let mut l1 = mode(s);
     media_fields(s, &mut l1);
     l1.extend(s.preset.clone());
     l1.extend(screen_field(s));
+    l1.extend(battery_field(s, tier));
     out.push(line(Role::Primary, l1));
 
     let mut rates = vec![m::overlay_received(fps(s.received_fps()))];
@@ -1697,14 +1888,15 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     rates.push(mbps(s.mbps()));
     out.push(line(Role::Detail, rates));
 
+    let st = standard_stages(s);
     let mut times = Vec::new();
-    if host.is_measured() {
-        times.push(m::overlay_host(format!("{} ms", ms(host.mean_us))));
+    if let Some(h) = st.host_us {
+        times.push(m::overlay_host(format!("{} ms", ms(h))));
     }
-    if let Some(d) = decode {
+    if let Some(d) = st.decode_us {
         times.push(m::overlay_decode(format!("{} ms", ms(d))));
     }
-    if let Some(d) = display {
+    if let Some(d) = st.display_us {
         times.push(m::overlay_display(format!("{} ms", ms(d))));
     }
     if !times.is_empty() {
@@ -1713,9 +1905,8 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     }
 
     let mut link = vec![s.lost_label()];
-    if let Some(k) = s.skipped {
-        let shown = s.decoded.unwrap_or(s.received);
-        link.push(m::overlay_skipped(format!("{:.1}%", pct(k, shown.max(k)))));
+    if let Some(p) = s.skipped_pct() {
+        link.push(m::overlay_skipped(format!("{p:.1}%")));
     }
     if let Some(r) = s.rtt_us {
         link.push(m::overlay_rtt(format!("{} ms", ms(r))));
@@ -1727,6 +1918,7 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
 
     if tier == StatsVerbosity::Detailed {
         let mut spread = Vec::new();
+        let (host, ml) = (standard_host(s), &s.moonlight);
         if host.is_measured() {
             spread.push(m::overlay_host_min_max(ms(host.min_us), ms(host.max_us)));
         }
@@ -1742,6 +1934,7 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
         out.extend(target(s).map(|t| text(Role::Detail, t)));
         out.extend(mic(s));
         out.extend(audio_buffer(s));
+        out.extend(host_load(s));
     }
     out.extend(audio_format(s));
     out
@@ -2449,6 +2642,50 @@ mod tests {
         );
     }
 
+    /// The device's battery closes the first line while it drains, and Compact names it only
+    /// at 20 % or less.
+    #[test]
+    fn the_battery_is_named_only_while_it_drains() {
+        use StatsVerbosity::*;
+        let mut s = desktop();
+        let mut first = |battery: Option<(u8, bool)>, tier, advanced| {
+            s.battery = battery.map(|(percent, charging)| Battery { percent, charging });
+            let lines = format(&s, tier, advanced);
+            assert_eq!(lines[0].fields.join(" · "), lines[0].text);
+            lines[0].text.clone()
+        };
+        for advanced in [false, true] {
+            for tier in [Normal, Detailed] {
+                let t = first(Some((21, false)), tier, advanced);
+                assert!(t.ends_with(" · battery 21%"), "{tier:?} {advanced}: {t}");
+            }
+            assert!(!first(Some((21, false)), Compact, advanced).contains("battery"));
+            assert!(first(Some((20, false)), Compact, advanced).ends_with(" · battery 20%"));
+            for tier in [Compact, Normal, Detailed] {
+                assert!(!first(Some((5, true)), tier, advanced).contains("battery"));
+                assert!(!first(None, tier, advanced).contains("battery"));
+            }
+        }
+    }
+
+    #[test]
+    fn detailed_names_the_host_load_it_is_told() {
+        let mut s = desktop();
+        for advanced in [false, true] {
+            s.host_load = HostLoad {
+                gpu_pct: Some(97),
+                cpu_pct: Some(0),
+            };
+            let d = texts(&s, StatsVerbosity::Detailed, advanced);
+            assert!(d.contains(&"host gpu 97% · host cpu 0%".into()), "{d:?}");
+            assert!(!all(&s, StatsVerbosity::Normal, advanced).contains("cpu"));
+            s.host_load.gpu_pct = None;
+            assert!(texts(&s, StatsVerbosity::Detailed, advanced).contains(&"host cpu 0%".into()));
+            s.host_load = HostLoad::default();
+            assert!(!all(&s, StatsVerbosity::Detailed, advanced).contains("cpu"));
+        }
+    }
+
     /// Every field a Normal line shows sits on some Detailed line, in both vocabularies.
     #[test]
     fn detailed_is_a_superset_of_normal() {
@@ -2608,6 +2845,48 @@ mod tests {
             (Some(0), Some(0), None)
         );
         assert!(!s2.e2e.is_measured() && !s2.moonlight.host.is_measured());
+    }
+
+    /// A gauge is set when its reader has news, not once a window: it holds until the next set.
+    #[test]
+    fn a_set_gauge_holds_across_windows() {
+        let st = stats(0);
+        let battery = Some(Battery {
+            percent: 40,
+            charging: false,
+        });
+        let load = HostLoad {
+            gpu_pct: Some(90),
+            cpu_pct: None,
+        };
+        st.set_battery(battery);
+        st.set_host_load(load);
+        for _ in 0..2 {
+            let s = st.drain(&Counters::default());
+            assert_eq!((s.battery, s.host_load), (battery, load));
+        }
+        st.set_battery(None);
+        st.set_host_load(HostLoad::default());
+        let s = st.drain(&Counters::default());
+        assert_eq!((s.battery, s.host_load), (None, HostLoad::default()));
+    }
+
+    /// The audio offset and the microphone read 0 both before they start and while they rest.
+    /// What was measured once stays a figure of the session.
+    #[test]
+    fn an_offset_and_a_microphone_stay_measured_at_zero() {
+        let st = stats(0);
+        let known = |av_offset_ms, mic_sent| {
+            let s = st.drain(&Counters {
+                av_offset_ms,
+                mic_sent,
+                ..Counters::default()
+            });
+            ((s.av_measured, s.av_offset_ms), (s.mic_used, s.mic_sent))
+        };
+        assert_eq!(known(0, 0), ((false, 0), (false, 0)));
+        assert_eq!(known(-3, 50), ((true, -3), (true, 50)));
+        assert_eq!(known(0, 50), ((true, 0), (true, 0)));
     }
 
     #[test]
