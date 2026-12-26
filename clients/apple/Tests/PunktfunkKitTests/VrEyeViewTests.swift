@@ -167,18 +167,23 @@ final class VrEyeViewTests: XCTestCase {
         return VrHeadPose(m, tracking: tracking, uptimeNs: Int64(ms * 1e6), trackingGeneration: generation, after: last)
     }
 
-    /// A head that turns at 90° a second about the room's upright while it walks and looks down.
+    /// A head that turns at 90° a second about the room's upright while it walks and looks down. Somewhere on
+    /// the way round the quaternion of the matrix changes its sign.
     func testTheHeadMovesAsTheWayFromTheLastPoseSays() {
         let down = V.turn(-30, SIMD3(1, 0, 0)), up = SIMD3<Float>(0, 1, 0)
-        let first = head(V.turn(175, up) * down, at: SIMD3(1, 1.6, 0), ms: 5000)
-        XCTAssertEqual(first.body.angularVelocity, .zero)
-        XCTAssertEqual(first.body.linearVelocity, .zero)
-        XCTAssertEqual(first.view, VrView(position: SIMD3(1, 1.6, 0), orientation: first.body.orientation))
-        // Past 180° the quaternion of the matrix changes its sign.
-        let next = head(V.turn(184, up) * down, at: SIMD3(1.1, 1.6, -0.05), ms: 5100, after: first)
-        XCTAssertLessThan(simd_length(next.body.angularVelocity - SIMD3(0, .pi / 2, 0)), 1e-3)
-        XCTAssertLessThan(simd_length(next.body.linearVelocity - SIMD3(1, 0, -0.5)), 1e-4)
-        XCTAssertEqual(next.uptimeNs, 5_100_000_000)
+        var flips = 0
+        for from in stride(from: Float(0), to: 360, by: 9) {
+            let first = head(V.turn(from, up) * down, at: SIMD3(1, 1.6, 0), ms: 5000)
+            XCTAssertEqual(first.body.angularVelocity, .zero)
+            XCTAssertEqual(first.body.linearVelocity, .zero)
+            XCTAssertEqual(first.view, VrView(position: SIMD3(1, 1.6, 0), orientation: first.body.orientation))
+            let next = head(V.turn(from + 9, up) * down, at: SIMD3(1.1, 1.6, -0.05), ms: 5100, after: first)
+            XCTAssertLessThan(simd_length(next.body.angularVelocity - SIMD3(0, .pi / 2, 0)), 1e-3, "from \(from)")
+            XCTAssertLessThan(simd_length(next.body.linearVelocity - SIMD3(1, 0, -0.5)), 1e-4)
+            XCTAssertEqual(next.uptimeNs, 5_100_000_000)
+            flips += simd_dot(first.body.orientation.vector, next.body.orientation.vector) < 0 ? 1 : 0
+        }
+        XCTAssertGreaterThan(flips, 0)
     }
 
     func testTheHeadStandsStillWhereThereIsNoWay() {
