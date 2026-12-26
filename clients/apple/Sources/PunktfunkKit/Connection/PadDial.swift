@@ -1,5 +1,6 @@
-// A pad session's dial: this device becomes a controller for a host, with no picture and no
-// sound. The session's controllers and their feedback run on the connection as a stream's do.
+// A pad session's dial: this device becomes a controller for a host, with no picture. The
+// session's controllers and their feedback run on the connection as a stream's do, and the host's
+// sound plays only when asked for (`HostSound`).
 
 import Foundation
 import PunktfunkShared
