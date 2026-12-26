@@ -189,6 +189,12 @@ impl VideoStats {
         Some(hud::encode_panel(&panel))
     }
 
+    /// The core's sample of the window that closed last. All zero before the first.
+    pub fn newest(&self) -> hud::Sample {
+        let history = self.hud.history();
+        history.samples().last().copied().unwrap_or_default()
+    }
+
     /// The charge of the device this app runs on. `None` = it has no battery.
     pub fn set_battery(&self, battery: Option<hud::Battery>) {
         self.hud.set_battery(battery);
