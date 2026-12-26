@@ -50,8 +50,8 @@ A `PUNKTFUNK_CLIPBOARD` line in `host.env` overrides step 1 and locks it in the 
 - **Passwords stay put.** Neither your client nor the host sends a copy that a password manager
   marks as secret. On Linux, that takes a password manager that marks copies the KDE way, such as
   KeePassXC.
-- **Files don't cross by copy and paste yet.** [Drop them onto the stream](#send-files-to-the-host)
-  instead.
+- **Files cross between some pairs.** See [Copy and paste files](#copy-and-paste-files). On
+  the others, [drop them onto the stream](#send-files-to-the-host).
 - **Moonlight has no clipboard.** It exists only in Punktfunk sessions.
 
 A Linux host needs a desktop that offers a clipboard to it: `ext-data-control-v1` (KWin, Sway,
@@ -87,6 +87,30 @@ Your client's **Share clipboard** switch plays no part, because you drop each fi
   off leaves nothing behind.
 
 When a drop sends nothing, the line over the stream says why.
+
+## Copy and paste files
+
+Copy files or folders in a file manager on one side and paste them in a file manager on the
+other.
+
+| Copy on | Paste on |
+|---|---|
+| Mac | Linux host |
+| Linux, Steam Deck | Linux host |
+| Linux host | Linux, Steam Deck |
+
+All three switches of [Turn it on](#turn-it-on) must be on, with the host's **Shared
+clipboard** set to **Text and files**.
+
+- **A file crosses when it is pasted.** A copy sends only the names. The file manager that
+  pastes shows its own progress, and its cancel stops the transfer.
+- **Paste while the stream runs.** The files are read from where they were copied, so they
+  must still be there, and the stream must still be running.
+- **Folders cross whole,** except links inside them.
+- **A paste gives way to the stream,** as a [send](#send-files-to-the-host) does.
+- **The side that pastes needs FUSE,** the `fuse3` package that most Linux desktops install.
+  Without it the files' paths cross as text, as before.
+- **A [gamescope](/docs/gamescope) session takes no files.** Its clipboard holds text only.
 
 ## Why the toggle does nothing (or is greyed out)
 
