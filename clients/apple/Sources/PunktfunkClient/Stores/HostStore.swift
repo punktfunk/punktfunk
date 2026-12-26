@@ -266,6 +266,18 @@ final class HostStore: ObservableObject {
         return false
     }
 
+    /// Where a paired host answers while its saved address is silent, with its record moved there.
+    /// Nil while the saved one answers, and when none does. A dial asks it beside itself.
+    func elsewhere(_ host: StoredHost, discovery: HostDiscovery) async -> StoredHost? {
+        guard host.invite == nil, let pin = host.pinnedSHA256 else { return nil }
+        let live = discovery.hosts.first { host.matches($0) }
+        let asks = host.asksBesideDial(
+            advert: live.map { HostEndpoint(address: $0.host, port: $0.port) })
+        guard let at = await Self.firstAnswering(asks, pin: pin), at != asks.first else { return nil }
+        updateAddress(host.id, address: at.address, port: at.port)
+        return hosts.first { $0.id == host.id }
+    }
+
     /// The first of `candidates`, in order, that the host pinned to `pin` answers at — all
     /// asked at once.
     private static func firstAnswering(
