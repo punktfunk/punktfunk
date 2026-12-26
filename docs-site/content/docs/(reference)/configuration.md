@@ -211,7 +211,7 @@ Env-only additions to the **Game Mode** rows above. See [gamescope](/docs/gamesc
 
 | Variable | Values | What it does |
 |---|---|---|
-| `PUNKTFUNK_AUDIO_GAIN` | number (default `1.0`, max `8.0`) | Boosts captured desktop audio on both protocols; a soft limiter rounds off peaks. The only host-side level on Windows, where capture ignores the speaker volume. |
+| `PUNKTFUNK_AUDIO_GAIN` | number (default `1.0`, max `8.0`) | Boosts captured desktop audio on both protocols; a soft limiter rounds off peaks. On Windows the streaming output starts every session at full volume, and its volume slider only lowers the stream. |
 | `PUNKTFUNK_STREAM_SINK` | unset · `stream` · `0` | Linux: where desktop audio is captured. Unset, the host creates **Punktfunk Stream Speaker**, makes it the default while streaming and records it. `stream` uses a capture stream in its place; `0` records your current default output. |
 | `PUNKTFUNK_MIC_DEVICE` | name substring | Windows: the device the client's microphone is routed to. |
 | `PUNKTFUNK_LOOPBACK_DEVICE` | name substring | Windows: the output device desktop audio is captured from, in place of the host's own pick. With **Where audio plays** on **Host's own output**, the host captures the default output instead. |

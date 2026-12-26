@@ -11,14 +11,15 @@
 //! `push` feeds a bounded drop-oldest ring. A COM-apartment thread (`!Send`
 //! WASAPI objects live only there) event-renders through a prime→hold→re-prime
 //! jitter buffer whose depth the pump sets ([`VirtualMic::set_target_depth`]).
-//! Any WASAPI error exits the thread, `alive` goes false, and the pump reopens.
+//! Any WASAPI error, or a plan that moved the mic, exits the thread: `alive` goes false,
+//! and the pump reopens.
 //!
 //! A running stream holds a kernel power request that vetoes sleep. After
 //! [`IDLE_STOP_AFTER`] of silence the loop `IAudioClient::Stop`s (endpoint
 //! stays; only the request is released) and parks on the queue condvar.
 //! `PUNKTFUNK_MIC_ALWAYS_ON=1` never idle-stops.
 
-use super::{audio_control, MicBackendStats, VirtualMic, SAMPLE_RATE};
+use super::{audio_control, wiring_plan, MicBackendStats, VirtualMic, SAMPLE_RATE};
 use anyhow::{anyhow, Context, Result};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -44,6 +45,8 @@ const CAP_HEADROOM_BYTES: usize = (SAMPLE_RATE as usize * 32 / 1000) * BLOCK_ALI
 /// sleep (a running WASAPI stream holds a power request). Longer than a talk
 /// pause; resume is one condvar wake + `IAudioClient::Start`.
 const IDLE_STOP_AFTER: Duration = Duration::from_secs(10);
+/// How often a running stream asks whether the plan still wants its device ([`replanned`]).
+const PLAN_CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// Inject ring plus the idle-stop wake: `push` notifies empty→non-empty, which
 /// is when a stopped stream must resume.
@@ -220,8 +223,9 @@ impl VirtualMic for WasapiVirtualMic {
 /// Resolve the mic inject target from the wiring plan, auto-installing the
 /// Steam Streaming pair when nothing usable exists (then re-planning). Runs
 /// on the COM-initialized render thread.
-/// The device, its name, and whether it is the minted mic (whose pins [`repair_pins`] owns).
-fn resolve_target() -> Result<(wasapi::Device, String, bool)> {
+/// The device, its `(name, id)`, and whether it is the minted mic (whose pins [`repair_pins`]
+/// owns).
+fn resolve_target() -> Result<(wasapi::Device, wiring_plan::Endpoint, bool)> {
     // Endpoints must exist before this open: the pump holds one device for its
     // life, so racing provision here latches the cable while later plans pair
     // default recording with a minted mic nothing writes into.
@@ -260,8 +264,13 @@ fn resolve_target() -> Result<(wasapi::Device, String, bool)> {
     };
     let minted = super::minted::minted_ids().mic_render.as_deref() == Some(ep.1.as_str());
     repair_pins(minted);
-    let name = ep.0.clone();
-    Ok((audio_control::open_endpoint(&ep)?, name, minted))
+    Ok((audio_control::open_endpoint(&ep)?, ep, minted))
+}
+
+/// Whether the last wiring pass wants the mic elsewhere than on `open`: on a mic minted since,
+/// or nowhere, as the loopback took this device. Apps record the plan's mic, not `open`.
+fn replanned(last: Option<&wiring_plan::Wiring>, open: &str) -> bool {
+    last.is_some_and(|w| w.mic_render.as_ref().is_none_or(|(_, id)| id != open))
 }
 
 /// Before the stream opens or resumes: a pin set to another format since only turns the mic
@@ -402,8 +411,8 @@ fn render_thread(
     }
     // Build WASAPI objects here so they outlive the loop; a returning closure
     // would drop them. Failure reports Err and exits.
-    let setup = (|| -> Result<(wasapi::AudioClient, wasapi::AudioRenderClient, wasapi::Handle, i64, String, bool)> {
-        let (device, name, minted) = resolve_target()?;
+    let setup = (|| -> Result<(wasapi::AudioClient, wasapi::AudioRenderClient, wasapi::Handle, i64, wiring_plan::Endpoint, bool)> {
+        let (device, target, minted) = resolve_target()?;
         let mut audio_client = device.get_iaudioclient().context("IAudioClient")?;
         // Autoconvert: WASAPI shared-mode SRC matches the device mix format.
         let desired = WaveFormat::new(
@@ -430,15 +439,16 @@ fn render_thread(
         let buf_frames = audio_client.get_buffer_size().context("buffer size")? as usize;
         let _ = render_client.write_to_device(&vec![0u8; buf_frames * BLOCK_ALIGN], None);
         audio_client.start_stream().context("start render stream")?;
-        Ok((audio_client, render_client, h_event, default_period, name, minted))
+        Ok((audio_client, render_client, h_event, default_period, target, minted))
     })();
-    let (audio_client, render_client, h_event, default_period, name, minted) = match setup {
+    let (audio_client, render_client, h_event, default_period, target, minted) = match setup {
         Ok(t) => t,
         Err(e) => {
             let _ = ready.send(Err(anyhow!("{e:#}")));
             return Ok(());
         }
     };
+    let (name, open_id) = target;
     let _ = ready.send(Ok(name));
     // Device period in bytes (period is 100 ns units; floor 10 ms if it reads
     // absurd) — pull granularity the adaptive prime builds on.
@@ -459,6 +469,7 @@ fn render_thread(
     let always_on = mic_always_on();
     let mut running = true;
     let mut idle_mark: Option<(usize, Instant)> = None;
+    let mut plan_checked = Instant::now();
     'render: while !stop.load(Ordering::Relaxed) {
         if !running {
             // Park until push notifies empty→non-empty, or `Drop` notifies a stop.
@@ -480,6 +491,13 @@ fn render_thread(
             running = true;
             idle_mark = None;
             tracing::debug!("virtual mic stream resumed (client mic audio arrived)");
+        }
+        if plan_checked.elapsed() >= PLAN_CHECK_EVERY {
+            plan_checked = Instant::now();
+            if replanned(audio_control::last_wiring().as_ref(), &open_id) {
+                tracing::info!("the wiring plan moved the virtual mic — reopening on its device");
+                break;
+            }
         }
         // Finite timeout keeps `stop` responsive.
         if h_event.wait_for_event(100).is_err() {
@@ -551,4 +569,26 @@ fn render_thread(
     }
     audio_client.stop_stream().ok();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The writer leaves a device the plan gave away or replaced, and only then.
+    #[test]
+    fn a_moved_mic_ends_the_stream_on_its_old_device() {
+        let wiring = |mic: Option<&str>| wiring_plan::Wiring {
+            mic_render: mic.map(|id| ("Punktfunk Microphone".into(), id.into())),
+            mic_capture: None,
+            loopback_render: None,
+            loopback_last_resort: false,
+            loopback_narrowing: None,
+            mic_withheld: false,
+        };
+        assert!(!replanned(None, "cable"));
+        assert!(!replanned(Some(&wiring(Some("cable"))), "cable"));
+        assert!(replanned(Some(&wiring(Some("minted"))), "cable"));
+        assert!(replanned(Some(&wiring(None)), "cable"));
+    }
 }

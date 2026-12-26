@@ -12,8 +12,9 @@
 use anyhow::{anyhow, Context, Result};
 use punktfunk_core::client::NativeClient;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 /// Mic uplink only. libopus is 48 kHz; playback takes its rate from [`PlaybackFormat`].
@@ -506,7 +507,7 @@ fn pw_thread(
 /// Capture → Opus 10 ms mono → 0xCB into the host virtual source.
 pub struct MicStreamer {
     quit_tx: pipewire::channel::Sender<Terminate>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    running: Arc<AtomicBool>,
 }
 
 impl MicStreamer {
@@ -516,55 +517,49 @@ impl MicStreamer {
     ///
     /// `echo_cancel` is the Settings toggle; `PUNKTFUNK_NO_AEC=1` overrides it off.
     ///
-    /// `Err` when the stream does not connect within [`OPEN_TIMEOUT`]: no uplink runs.
+    /// Returns at once: the caller decodes video, and an open can take seconds.
+    /// [`Self::running`] tells when capture is up. The thread is never waited for, so it holds
+    /// `connector` weakly: a late one does not keep the connection open.
     pub fn spawn(
-        connector: Arc<NativeClient>,
-        muted: Arc<std::sync::atomic::AtomicBool>,
+        connector: Weak<NativeClient>,
+        muted: Arc<AtomicBool>,
         echo_cancel: bool,
     ) -> Result<MicStreamer> {
         let (quit_tx, quit_rx) = pipewire::channel::channel::<Terminate>();
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
-        let thread = std::thread::Builder::new()
+        let running = Arc::new(AtomicBool::new(false));
+        let up = running.clone();
+        std::thread::Builder::new()
             .name("punktfunk-mic".into())
             .spawn(move || {
                 // Capture `process` runs here (no RT_PROCESS): encode and send are on this thread; a late tick is mic latency.
                 crate::audio_rt::boost_and_log("punktfunk-mic");
-                if let Err(e) = mic_thread(&connector, quit_rx, &ready_tx, muted, echo_cancel) {
+                if let Err(e) = mic_thread(connector, quit_rx, &up, muted, echo_cancel) {
                     tracing::warn!(error = %format!("{e:#}"), "mic uplink thread ended");
-                    let _ = ready_tx.try_send(Err(e));
                 }
             })
             .context("spawn mic thread")?;
-        match ready_rx.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(())) => Ok(MicStreamer {
-                quit_tx,
-                thread: Some(thread),
-            }),
-            Ok(Err(e)) => Err(e),
-            Err(_) => {
-                // The thread quits as soon as its loop runs.
-                let _ = quit_tx.send(Terminate);
-                Err(anyhow!("pipewire mic open timed out"))
-            }
-        }
+        Ok(MicStreamer { quit_tx, running })
+    }
+
+    /// The capture stream connected.
+    pub fn running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
     }
 }
 
 impl Drop for MicStreamer {
+    /// A thread still opening quits as soon as its loop runs.
     fn drop(&mut self) {
         let _ = self.quit_tx.send(Terminate);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
 /// Encode-in-callback is fine: 10 ms Opus is well under 100 µs.
 struct MicData {
-    connector: Arc<NativeClient>,
+    connector: Weak<NativeClient>,
     mic: punktfunk_core::audio::mic::MicEncoder,
     /// In-stream mute (B4); session chord flips it. Read per callback.
-    muted: Arc<std::sync::atomic::AtomicBool>,
+    muted: Arc<AtomicBool>,
 }
 
 /// Settings toggle, with `PUNKTFUNK_NO_AEC=1` as a one-way override off.
@@ -611,12 +606,12 @@ fn echo_cancel_source() -> Option<String> {
     })
 }
 
-/// Every `Err` precedes the `ready` signal, which [`MicStreamer::spawn`] waits on.
+/// Raises `running` once the stream is connected; every `Err` comes before that.
 fn mic_thread(
-    connector: &Arc<NativeClient>,
+    connector: Weak<NativeClient>,
     quit_rx: pipewire::channel::Receiver<Terminate>,
-    ready: &SyncSender<Result<()>>,
-    muted: Arc<std::sync::atomic::AtomicBool>,
+    running: &AtomicBool,
+    muted: Arc<AtomicBool>,
     echo_cancel: bool,
 ) -> Result<()> {
     use pipewire as pw;
@@ -658,7 +653,7 @@ fn mic_thread(
         .context("pw mic Stream")?;
 
     let ud = MicData {
-        connector: connector.clone(),
+        connector,
         mic,
         muted,
     };
@@ -688,12 +683,12 @@ fn mic_thread(
                 }
                 // In-stream mute: the stream stays open so the device keeps primed buffers.
                 let connector = &ud.connector;
-                ud.mic.drain(
-                    ud.muted.load(std::sync::atomic::Ordering::Relaxed),
-                    |seq, pts, packet| {
-                        let _ = connector.send_mic(seq, pts, packet.to_vec());
-                    },
-                );
+                ud.mic
+                    .drain(ud.muted.load(Ordering::Relaxed), |seq, pts, packet| {
+                        if let Some(c) = connector.upgrade() {
+                            let _ = c.send_mic(seq, pts, packet.to_vec());
+                        }
+                    });
             }));
             if outcome.is_err() {
                 tracing::error!("panic in pipewire mic callback");
@@ -729,7 +724,7 @@ fn mic_thread(
             &mut params,
         )
         .context("pw mic stream connect")?;
-    let _ = ready.send(Ok(()));
+    running.store(true, Ordering::Relaxed);
 
     mainloop.run();
     tracing::debug!("pipewire mic capture loop exited");
@@ -746,6 +741,13 @@ mod tests {
             rate_hz,
             frame_us,
         }
+    }
+
+    /// The session loop starts the mic between two frames: `spawn` must not wait for the open.
+    #[test]
+    fn the_mic_opens_off_the_callers_thread() {
+        let mic = MicStreamer::spawn(Weak::new(), Arc::default(), true).unwrap();
+        assert!(!mic.running());
     }
 
     /// `NODE_LATENCY` is `<frames>/<rate>`; both halves follow the session.

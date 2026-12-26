@@ -183,13 +183,13 @@ pub struct MintedAudio {
 }
 
 impl MintedAudio {
-    fn any(&self) -> bool {
-        self.speakers_render.is_some() || self.mic_render.is_some()
+    fn roles(&self) -> usize {
+        usize::from(self.speakers_render.is_some()) + usize::from(self.mic_render.is_some())
     }
 }
 
-/// Latch only a non-empty result. An empty latch freezes a transient failure for the process lifetime.
-static PROVISIONED: OnceLock<Arc<MintedAudio>> = OnceLock::new();
+/// The best pass so far. Passes go on until one has both roles: see [`publish`].
+static PROVISIONED: Mutex<Option<Arc<MintedAudio>>> = Mutex::new(None);
 /// Keeps concurrent askers to one worker.
 static PROVISIONING: AtomicBool = AtomicBool::new(false);
 /// When the last attempt started — the [`RETRY_COOLDOWN`] anchor, not when it finished.
@@ -199,7 +199,25 @@ static UNLATCHED_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 /// Steam's INFs were missing when the attempts ran out: their arrival re-arms minting.
 static GAVE_UP_WITHOUT_INFS: AtomicBool = AtomicBool::new(false);
 
-/// Count one finished-but-unlatched pass. The crossing attempt logs the give-up exactly once.
+/// Both roles are minted: no further pass is due.
+fn complete() -> bool {
+    provisioned().is_some_and(|m| m.roles() == 2)
+}
+
+/// Take a finished pass's result where it has more roles than the last. A missing role counts
+/// as a failed attempt, so later passes try it again; the other one works meanwhile.
+fn publish(m: MintedAudio) {
+    if m.roles() < 2 {
+        record_unlatched_attempt();
+    }
+    let had = provisioned().map_or(0, |old| old.roles());
+    if m.roles() > had {
+        *PROVISIONED.lock().unwrap() = Some(Arc::new(m));
+        settle_idle_visibility();
+    }
+}
+
+/// Count one pass that left a role out. The crossing attempt logs the give-up exactly once.
 fn record_unlatched_attempt() {
     let n = UNLATCHED_ATTEMPTS.fetch_add(1, Ordering::SeqCst) + 1;
     if n == MAX_UNLATCHED_ATTEMPTS {
@@ -240,7 +258,7 @@ fn mints_nothing() -> bool {
 
 /// Wiring-plan tier-0: minted endpoint ids, or all-empty while nothing is provisioned.
 pub fn minted_ids() -> wiring_plan::MintedIds {
-    match PROVISIONED.get() {
+    match provisioned() {
         Some(m) => wiring_plan::MintedIds {
             speakers_render: m.speakers_render.clone(),
             mic_render: m.mic_render.clone(),
@@ -252,7 +270,7 @@ pub fn minted_ids() -> wiring_plan::MintedIds {
 
 /// The full record including devnode instance ids. [`minted_ids`] is the wiring-plan subset.
 pub fn provisioned() -> Option<Arc<MintedAudio>> {
-    PROVISIONED.get().cloned()
+    PROVISIONED.lock().unwrap().clone()
 }
 
 /// Set by the host service: the console Speakers hide while no capture binds them. Off in
@@ -265,7 +283,7 @@ fn managed_speakers() -> Option<String> {
     if !HIDE_IDLE.load(Ordering::Relaxed) || pf_paths::seat::role().is_seat_host() {
         return None;
     }
-    PROVISIONED.get()?.speakers_render.clone()
+    provisioned()?.speakers_render.clone()
 }
 
 /// Show the Speakers for a capture about to bind them. `true` once they are ACTIVE, already
@@ -318,7 +336,7 @@ pub fn provision_at_startup(hide_idle: bool) {
     if mints_nothing() || gave_up() {
         return;
     }
-    if PROVISIONED.get().is_some() || PROVISIONING.swap(true, Ordering::SeqCst) {
+    if complete() || PROVISIONING.swap(true, Ordering::SeqCst) {
         return;
     }
     *LAST_ATTEMPT.lock().unwrap() = Some(Instant::now());
@@ -337,24 +355,16 @@ pub fn provision_at_startup(hide_idle: bool) {
         .name(identity.thread_name())
         .spawn(move || {
             match ensure_all(identity) {
-                Ok(m) if m.any() => {
+                Ok(m) => {
                     tracing::info!(
                         seat = identity.label(),
                         speakers = m.speakers_render.as_deref().unwrap_or("-"),
                         mic_render = m.mic_render.as_deref().unwrap_or("-"),
                         mic_capture = m.mic_capture.as_deref().unwrap_or("-"),
-                        "minted audio endpoints ready (the wiring plan's tier-0)"
+                        "minted audio endpoints; for a missing one Steam's streaming driver is \
+                         absent or failed, and the wiring plan picks that device by name"
                     );
-                    let _ = PROVISIONED.set(Arc::new(m));
-                    settle_idle_visibility();
-                }
-                Ok(_) => {
-                    tracing::info!(
-                        seat = identity.label(),
-                        "no minted audio endpoints (Steam's streaming drivers absent?) — the \
-                         wiring plan keeps the name-based ladder"
-                    );
-                    record_unlatched_attempt();
+                    publish(m);
                 }
                 Err(e) => {
                     tracing::warn!(seat = identity.label(), error = %format!("{e:#}"),
@@ -372,9 +382,10 @@ pub fn provision_at_startup(hide_idle: bool) {
     }
 }
 
-/// Wiring-pass retry. Cheap once latched; while unlatched, at most every [`RETRY_COOLDOWN`] so a late Steam install still mints.
+/// Wiring-pass retry. Cheap once both roles are minted; until then at most every
+/// [`RETRY_COOLDOWN`], so a late Steam install still mints.
 pub fn ensure_provisioned() {
-    if PROVISIONED.get().is_some() || gave_up() {
+    if complete() || gave_up() {
         return;
     }
     {
@@ -387,13 +398,14 @@ pub fn ensure_provisioned() {
 }
 
 /// Provisions both roles for one validated identity; one failed role leaves the other usable.
-/// The console's pass first removes what seat hosts left.
+/// The console's pass first removes what seat hosts left and what never got a driver.
 fn ensure_all(identity: &'static AudioIdentity) -> Result<MintedAudio> {
     wasapi::initialize_mta()
         .ok()
         .context("CoInitializeEx (MTA, minted-audio)")?;
     if identity.seat.is_none() {
         remove_seat_devnodes();
+        super::devnode_cleanup::remove_driverless();
     }
     let mut out = MintedAudio::default();
     for role in [Role::Speakers, Role::Mic] {
@@ -474,8 +486,8 @@ fn ensure_role(
         return Ok((devnode, render, capture));
     }
 
-    let prev_render = audio_control::default_render_id();
-    let prev_capture = audio_control::default_capture_id();
+    let dirs = [wasapi::Direction::Render, wasapi::Direction::Capture];
+    let prev = dirs.map(audio_control::defaults);
 
     let (hwid, inf) = discover_driver(role.needle(), role.inf_name())?;
     let devnode = match find_role_devnode(identity, role)? {
@@ -518,15 +530,17 @@ fn ensure_role(
     // runs on every exit from here.
     let endpoints = (|| -> Result<(String, Option<String>)> {
         da::bind_driver(&hwid, &inf)?;
-        let render = pe::wait_for_endpoint(&devnode, wasapi::Direction::Render, ENDPOINT_WAIT)?;
-        let capture = match role {
-            Role::Mic => Some(
-                pe::wait_for_endpoint(&devnode, wasapi::Direction::Capture, ENDPOINT_WAIT)
-                    .with_context(|| {
-                        format!("the minted mic devnode {devnode} produced no capture endpoint")
-                    })?,
-            ),
-            Role::Speakers => None,
+        let [out, cap] = dirs;
+        let (render, capture) = match role {
+            Role::Mic => {
+                let [render, capture] =
+                    pe::wait_for_endpoints(&devnode, [out, cap], ENDPOINT_WAIT)?;
+                (render, Some(capture))
+            }
+            Role::Speakers => {
+                let [render] = pe::wait_for_endpoints(&devnode, [out], ENDPOINT_WAIT)?;
+                (render, None)
+            }
         };
         // After the bind: the INF install writes the driver's DeviceDesc.
         da::name_devnode(&devnode, DEVICE_NAME);
@@ -539,37 +553,16 @@ fn ensure_role(
 
     // A fresh endpoint can grab a default; routing policy belongs to the wiring plan. Undo only
     // that grab: a capture that parked the default meanwhile made its own choice.
-    let grabbed = |now: Option<String>, prev: &str| {
-        now.is_some_and(|now| {
-            now != prev
-                && match &endpoints {
-                    Ok((render, capture)) => {
-                        now == *render || capture.as_deref() == Some(now.as_str())
-                    }
-                    Err(_) => !super::wasapi_cap::capture_live(),
-                }
-        })
+    let grabbed = |now: &str| match &endpoints {
+        Ok((render, capture)) => now == render || capture.as_deref() == Some(now),
+        Err(_) => !super::wasapi_cap::capture_live(),
     };
-    if let Some(prev) = prev_render {
-        if grabbed(audio_control::default_render_id(), &prev)
-            && audio_control::set_default_endpoint(&prev).is_ok()
+    for (dir, prev) in dirs.into_iter().zip(prev) {
+        if let Some(prev) = prev
+            && audio_control::move_defaults(dir, &prev, grabbed).unwrap_or(false)
         {
-            tracing::info!(
-                seat = identity.label(),
-                role = role.label(),
-                "default playback restored after minting"
-            );
-        }
-    }
-    if let Some(prev) = prev_capture {
-        if grabbed(audio_control::default_capture_id(), &prev)
-            && audio_control::set_default_endpoint(&prev).is_ok()
-        {
-            tracing::info!(
-                seat = identity.label(),
-                role = role.label(),
-                "default recording restored after minting"
-            );
+            tracing::info!(seat = identity.label(), role = role.label(), direction = %dir,
+                "default device restored after minting");
         }
     }
     let (render, capture) = endpoints?;
@@ -838,7 +831,7 @@ pub fn discover_driver(needle: &str, inf_name: &str) -> Result<(String, String)>
 /// A latched result or [`mints_nothing`] returns immediately. Otherwise an in-flight pass
 /// wins, failed passes respect [`RETRY_COOLDOWN`], and the process attempt cap still applies.
 pub fn ensure_blocking() {
-    if mints_nothing() || PROVISIONED.get().is_some() || gave_up() {
+    if mints_nothing() || complete() || gave_up() {
         return;
     }
     // One SetupAPI/PnP sweep runs at a time inside this process.
@@ -861,11 +854,7 @@ pub fn ensure_blocking() {
     };
     if run {
         match process_identity().and_then(ensure_all) {
-            Ok(m) if m.any() => {
-                let _ = PROVISIONED.set(Arc::new(m));
-                settle_idle_visibility();
-            }
-            Ok(_) => record_unlatched_attempt(),
+            Ok(m) => publish(m),
             Err(e) => {
                 tracing::warn!(error = %format!("{e:#}"),
                     "blocking minted-audio provisioning failed");
@@ -891,8 +880,8 @@ pub fn devtest_mint() -> Result<()> {
         m.mic_render.as_deref().unwrap_or("-"),
         m.mic_capture.as_deref().unwrap_or("-")
     );
-    if m.any() {
-        let _ = PROVISIONED.set(Arc::new(m));
+    if m.roles() > 0 {
+        *PROVISIONED.lock().unwrap() = Some(Arc::new(m));
         println!(
             "audio-mint: published for this process — `audio-probe plan` shows the tier-0 pick"
         );
@@ -983,5 +972,25 @@ mod format_tests {
         let mut avg = WFX_PCM16_2CH_48K;
         avg[8] ^= 1;
         assert!(same_pcm_shape(&avg, &WFX_PCM16_2CH_48K));
+    }
+
+    /// The first mint on a box plans with its own endpoints, under ids that last.
+    #[test]
+    #[ignore = "live: mints this box's audio devnodes anew; elevated, with Steam's drivers and a stopped host service"]
+    fn live_a_fresh_mint_reports_ids_that_last() {
+        super::super::devnode_cleanup::purge().unwrap();
+        ensure_blocking();
+        let m = minted_ids();
+        thread::sleep(Duration::from_secs(2));
+        let renders = audio_control::list_endpoints(wasapi::Direction::Render);
+        let captures = audio_control::list_endpoints(wasapi::Direction::Capture);
+        for (id, listed) in [
+            (m.speakers_render, &renders),
+            (m.mic_render, &renders),
+            (m.mic_capture, &captures),
+        ] {
+            let id = id.expect("a minted endpoint");
+            assert!(listed.iter().any(|(_, have)| *have == id), "{id} is gone");
+        }
     }
 }

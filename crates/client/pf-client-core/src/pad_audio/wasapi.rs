@@ -15,13 +15,13 @@ pub(crate) fn wired_audio_sibling(hid_path: Option<&str>) -> bool {
     hid_path.is_some_and(|p| correlate_pad_endpoint(p).is_ok())
 }
 
-/// First registered USB pad's HID path — v1 renders one DualSense.
-fn first_tier_a_hid_path() -> Option<String> {
+/// The HID path of wire pad `pad`, when it is registered over USB.
+fn tier_a_hid_path(pad: u8) -> Option<String> {
     TIER_A_PADS
         .lock()
         .unwrap()
         .iter()
-        .find(|p| !p.bluetooth)
+        .find(|p| p.index == pad && !p.bluetooth)
         .and_then(|p| p.hid_path.clone())
 }
 
@@ -114,10 +114,10 @@ pub(super) struct PadOut {
 }
 
 impl PadOut {
-    /// On the session's pad.
-    pub(super) fn open() -> anyhow::Result<PadOut> {
-        let hid_path =
-            first_tier_a_hid_path().ok_or_else(|| anyhow::anyhow!("no tier-A pad registered"))?;
+    /// On wire pad `pad`.
+    pub(super) fn open(pad: u8) -> anyhow::Result<PadOut> {
+        let hid_path = tier_a_hid_path(pad)
+            .ok_or_else(|| anyhow::anyhow!("no wired DualSense registered as pad {pad}"))?;
         PadOut::on(correlate_pad_endpoint(&hid_path)?)
     }
 

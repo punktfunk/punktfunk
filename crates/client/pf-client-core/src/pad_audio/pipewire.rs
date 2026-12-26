@@ -618,7 +618,7 @@ fn pad_audio_test_inner(seconds: u64, coils: bool, speaker: bool) -> anyhow::Res
         ),
     }
 
-    let out = PadOut::open()?;
+    let out = PadOut::open(0)?;
     println!(
         "playing {seconds}s: {} — the coils are channels 3/4, the speaker 1/2",
         match (coils, speaker) {
@@ -658,7 +658,8 @@ pub(super) struct PadOut {
 }
 
 impl PadOut {
-    pub(super) fn open() -> anyhow::Result<PadOut> {
+    /// On the first DualSense sink: the graph does not say which wire pad a sound card is.
+    pub(super) fn open(_pad: u8) -> anyhow::Result<PadOut> {
         PadOut::on(correlate_pad_sink()?)
     }
 
