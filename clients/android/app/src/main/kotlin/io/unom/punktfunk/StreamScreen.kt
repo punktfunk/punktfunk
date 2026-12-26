@@ -453,7 +453,9 @@ fun StreamScreen(
         onSessionEnded(reason)
     }
 
-    KeepAliveEffects(session, hostRecord, keepAliveSpan, decodedSize, { endAway(it) }, onLeft, onSessionEnded)
+    KeepAliveEffects(
+        session, hostRecord, keepAliveSpan, decodedSize, { endAway(it) }, peripherals::setAway, onLeft, onSessionEnded,
+    )
 
     // "Keep screen awake": asked every few seconds, since with the setting off the answer
     // follows the player's input. With it on the answer never changes.

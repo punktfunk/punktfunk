@@ -711,7 +711,7 @@ class GamepadRouter(
          * the wire, and a stick still held under the ring must not write over that.
          */
         fun axis(id: Int, value: Int) {
-            if (slot != null && forwarding && !ringOpen) NativeBridge.nativeSendGamepadAxis(handle, id, value, index)
+            if (forwarding && !ringOpen) slot?.mapper?.sendAxis(id, value)
         }
 
         /** The pad's identity, for the host's virtual pad ([NativeBridge.nativeSendPadIdentity]). */
@@ -744,6 +744,17 @@ class GamepadRouter(
                     accel[0], accel[1], accel[2],
                 )
             }
+        }
+
+        /**
+         * Lift everything the pad holds and keep it plugged in on the host, on its index and its
+         * player number. For a link that gives the physical pad away for a while. Main thread.
+         */
+        fun rest() {
+            val s = slot ?: return
+            apply(s, s.engine.flush())
+            releaseHeld(s)
+            settle()
         }
 
         /** Flush held state, signal the removal, and free the wire index. Idempotent. */

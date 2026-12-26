@@ -2,6 +2,7 @@ package io.unom.punktfunk
 
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.util.Log
 import android.view.SurfaceView
@@ -22,6 +23,7 @@ import io.unom.punktfunk.kit.Sc2Capture
 import io.unom.punktfunk.kit.SessionAccess
 import io.unom.punktfunk.kit.SessionEndClass
 import io.unom.punktfunk.kit.Shortcuts
+import io.unom.punktfunk.kit.WiredPads
 import io.unom.punktfunk.models.ActiveSession
 import io.unom.punktfunk.kit.deviceBodyVibrator
 
@@ -60,7 +62,7 @@ internal class StreamPeripherals(
     private var padSensors: PadSensors? = null
     private var sc2: Sc2Capture? = null
     private var sc2UsbReceiver: BroadcastReceiver? = null
-    private var ds: DsCapture? = null
+    private var wired: WiredPads<UsbDevice>? = null
     private var dsBluetooth: DsBluetooth? = null
     private var dsUsbReceiver: BroadcastReceiver? = null
     private var kishi: KishiCoils? = null
@@ -353,7 +355,6 @@ internal class StreamPeripherals(
         } else {
             null
         }
-        this.ds = ds
         feedback.sinks = listOfNotNull(ds, dsBluetooth)
         if (ds != null) {
             // Tier-A pad audio: render the host's 0xD1 streams on the pad's own 4-channel USB
@@ -385,10 +386,13 @@ internal class StreamPeripherals(
             // Its OWN action, not [DS_USB_PERMISSION_ACTION] — the Controllers screen, MainActivity
             // and the console shell request their grants with that one, and a stream must not
             // answer them. requestCode 2: 0/1 are the SC2 stream/menu grants.
-            ds.findUsbDevice()?.let { usbDev ->
+            val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
+            val pads = WiredPads({ DsCapture.attached(usb).take(1) }, usb::hasPermission) { ds }
+            wired = pads
+            DsCapture.attached(usb).firstOrNull()?.let { usbDev ->
                 dsUsbReceiver = requestUsbCapture(
-                    context, usbDev, "io.unom.punktfunk.DS_USB_PERMISSION", 2, "Sony pad", ds::startUsb,
-                )
+                    context, usbDev, "io.unom.punktfunk.DS_USB_PERMISSION", 2, "Sony pad",
+                ) { pads.sync() }
             }
         }
         // A Razer Kishi's coils: Android reports no vibrator for them, so its rumble goes over
@@ -441,15 +445,20 @@ internal class StreamPeripherals(
     }
 
     /**
-     * A pad plugged back in mid-stream: capture it again when its grant already stands. An unplug
-     * ends the link; without this the pad stays on the plain input path for the rest of the
-     * session. Never asks — a permission dialog does not belong in the middle of a game.
+     * A pad plugged in or out mid-stream: capture one whose grant already stands. An unplug ends
+     * the link; without this the pad stays on the plain input path for the rest of the session.
+     * Never asks — a permission dialog does not belong in the middle of a game.
      */
     private fun recaptureUsbPads() {
         val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
-        ds?.takeIf { !it.isActive }?.findUsbDevice()?.takeIf(usb::hasPermission)?.let { ds?.startUsb(it) }
+        wired?.sync()
         sc2?.takeIf { !it.isActive }?.findUsbDevice()?.takeIf(usb::hasPermission)?.let { sc2?.startUsb(it) }
         kishi?.takeIf { !it.isActive }?.findDevice()?.takeIf(usb::hasPermission)?.let { kishi?.start(it) }
+    }
+
+    /** The stream left the screen but lives on, or is about to end there; false once it is back. */
+    fun setAway(away: Boolean) {
+        wired?.setAway(away)
     }
 
     /**
@@ -497,7 +506,8 @@ internal class StreamPeripherals(
         sc2UsbReceiver?.let { runCatching { context.unregisterReceiver(it) } }
         sc2?.stop() // release the USB/BLE link + free the wire slot (host tears the pad down)
         dsUsbReceiver?.let { runCatching { context.unregisterReceiver(it) } }
-        ds?.stop() // rumble-stop on the physical pad + release the USB link + free the wire slot
+        wired?.stop() // rumble-stop on the physical pad + release the USB link + free the wire slot
+        wired = null // a late lifecycle event must not claim it again
         router.onExitArmed = null // don't poke Compose state from release()'s flush while tearing down
         router.onMicChord = null // same: no mute toggle on buttons released during teardown
         router.onShortcut = null // same: no action fired by a held key combination coming up

@@ -267,8 +267,9 @@ class MainActivity : FragmentActivity() {
     var remotePointer: RemotePointer? = null
 
     /**
-     * Set by the stream's peripherals: capture a USB pad plugged in mid-stream. Called on an
-     * attach and on resume, since the default handler's grant lands after the attach broadcast.
+     * Set by the stream's peripherals: follow the USB pads plugged in and out mid-stream. Called on
+     * an attach, a detach and on resume, since the default handler's grant lands after the attach
+     * broadcast.
      */
     var recaptureUsbPads: (() -> Unit)? = null
 
@@ -401,9 +402,7 @@ class MainActivity : FragmentActivity() {
                     UsbManager.ACTION_USB_DEVICE_ATTACHED,
                     UsbManager.ACTION_USB_DEVICE_DETACHED,
                     -> {
-                        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-                            recaptureUsbPads?.invoke()
-                        }
+                        recaptureUsbPads?.invoke()
                         sc2PermissionAsked = false // a fresh attach may ask once again
                         startSc2MenuNav()
                         dsPermissionAsked = false
