@@ -387,6 +387,39 @@ impl Extra {
     }
 }
 
+/// The charge of the device this client runs on. A device without a battery has none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Battery {
+    /// 0–100.
+    pub percent: u8,
+    /// On external power, also while the level no longer rises.
+    pub charging: bool,
+}
+
+impl Battery {
+    /// 20 %, where a controller's battery reads low too.
+    pub const LOW_PCT: u8 = 20;
+
+    pub fn is_low(self) -> bool {
+        self.percent <= Self::LOW_PCT
+    }
+}
+
+/// How busy the host is, 0–100 each. `None` = the host does not measure it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default)
+)]
+pub struct HostLoad {
+    /// The graphics card the stream is encoded on.
+    pub gpu_pct: Option<u8>,
+    /// The whole computer.
+    pub cpu_pct: Option<u8>,
+}
+
 /// Session-cumulative counters and live gauges, read when a window closes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counters {
@@ -507,6 +540,8 @@ pub struct StatsSnapshot {
     /// OS pad slots this session holds, one bit each. Bit `n` = player `n + 1`;
     /// `0` = no pad, which is most sessions.
     pub pad_slots: u16,
+    pub battery: Option<Battery>,
+    pub host_load: HostLoad,
     pub extras: Vec<Extra>,
 }
 
@@ -790,6 +825,9 @@ struct Window {
     counts_decoded: bool,
     counts_presented: bool,
     counts_skipped: bool,
+    // Gauges their owner sets. They hold until the next set, across windows.
+    battery: Option<Battery>,
+    host_load: HostLoad,
     // `(pts, host_net)`. Survive a window boundary: a timing lands a frame or two after its AU.
     pending: VecDeque<(u64, u32)>,
     cursors: Cursors,
@@ -825,6 +863,8 @@ impl Window {
             counts_decoded: false,
             counts_presented: false,
             counts_skipped: false,
+            battery: None,
+            host_load: HostLoad::default(),
             pending: VecDeque::with_capacity(PENDING_CAP),
             cursors: Cursors::default(),
         }
@@ -1141,6 +1181,16 @@ impl Stats {
         w.skipped_overflow = w.skipped_overflow.saturating_add(overflow);
     }
 
+    /// This device's battery, from whoever reads it. `None` = it has none.
+    pub fn set_battery(&self, battery: Option<Battery>) {
+        self.lock().battery = battery;
+    }
+
+    /// The host's newest report of its load. The default clears it.
+    pub fn set_host_load(&self, load: HostLoad) {
+        self.lock().host_load = load;
+    }
+
     pub fn drain(&self, c: &Counters) -> StatsSnapshot {
         self.drain_at(c, Instant::now())
     }
@@ -1197,6 +1247,8 @@ impl Stats {
             audio_buffer_ms: c.audio_buffer_ms,
             av_offset_ms: c.av_offset_ms,
             pad_slots: c.pad_slots,
+            battery: w.battery,
+            host_load: w.host_load,
             ..StatsSnapshot::default()
         };
         w.restart(now);
@@ -1215,7 +1267,9 @@ pub fn format(s: &StatsSnapshot, tier: StatsVerbosity, advanced: bool) -> Vec<Hu
         return Vec::new();
     }
     let mut lines = if tier == StatsVerbosity::Compact {
-        vec![line(Role::Primary, compact_fields(s, advanced))]
+        let mut fields = compact_fields(s, advanced);
+        fields.extend(battery_field(s, tier));
+        vec![line(Role::Primary, fields)]
     } else if advanced {
         advanced_lines(s, tier)
     } else {
@@ -1226,6 +1280,20 @@ pub fn format(s: &StatsSnapshot, tier: StatsVerbosity, advanced: bool) -> Vec<Hu
     }
     lines.extend(extras(s, tier, advanced));
     lines
+}
+
+/// The battery where `tier` shows it: only while the device runs on it, and at Compact only
+/// once it is low.
+#[cfg(any(test, feature = "l10n"))]
+fn battery(s: &StatsSnapshot, tier: StatsVerbosity) -> Option<Battery> {
+    s.battery
+        .filter(|b| !b.charging && (tier > StatsVerbosity::Compact || b.is_low()))
+}
+
+/// [`battery`] as the last field of the first line.
+#[cfg(any(test, feature = "l10n"))]
+fn battery_field(s: &StatsSnapshot, tier: StatsVerbosity) -> Option<String> {
+    battery(s, tier).map(|b| m::overlay_battery(format!("{}%", b.percent)))
 }
 
 /// The platform's own lines that `tier` and the view show.
@@ -1516,6 +1584,14 @@ fn mic(s: &StatsSnapshot) -> Option<HudLine> {
     Some(text(Role::Muted, t))
 }
 
+#[cfg(any(test, feature = "l10n"))]
+fn host_load(s: &StatsSnapshot) -> Option<HudLine> {
+    let mut f = Vec::new();
+    f.extend((s.host_load.gpu_pct).map(|v| m::overlay_host_gpu(format!("{v}%"))));
+    f.extend((s.host_load.cpu_pct).map(|v| m::overlay_host_cpu(format!("{v}%"))));
+    (!f.is_empty()).then(|| line(Role::Muted, f))
+}
+
 /// `(p50, p95, endpoint)` with the OS floor shaved where the platform asks for it.
 #[cfg(any(test, feature = "l10n"))]
 fn headline(s: &StatsSnapshot) -> Option<(u32, u32, Endpoint)> {
@@ -1663,6 +1739,7 @@ fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     }
     l1.extend(s.preset.clone());
     l1.extend(screen_field(s));
+    l1.extend(battery_field(s, tier));
     out.push(line(Role::Primary, l1));
     if let Some((p50, p95, ep)) = head {
         let mut t = format!(
@@ -1698,6 +1775,7 @@ fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
         out.extend(clock_suspect(s));
         out.extend(mic(s));
         out.extend(audio_buffer(s));
+        out.extend(host_load(s));
     }
     out.extend(audio_format(s));
     let mut counters = Vec::new();
@@ -1771,6 +1849,7 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     media_fields(s, &mut l1);
     l1.extend(s.preset.clone());
     l1.extend(screen_field(s));
+    l1.extend(battery_field(s, tier));
     out.push(line(Role::Primary, l1));
 
     let mut rates = vec![m::overlay_received(fps(s.received_fps()))];
@@ -1829,6 +1908,7 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
         out.extend(target(s).map(|t| text(Role::Detail, t)));
         out.extend(mic(s));
         out.extend(audio_buffer(s));
+        out.extend(host_load(s));
     }
     out.extend(audio_format(s));
     out
@@ -2536,6 +2616,50 @@ mod tests {
         );
     }
 
+    /// The device's battery closes the first line while it drains, and Compact names it only
+    /// at 20 % or less.
+    #[test]
+    fn the_battery_is_named_only_while_it_drains() {
+        use StatsVerbosity::*;
+        let mut s = desktop();
+        let mut first = |battery: Option<(u8, bool)>, tier, advanced| {
+            s.battery = battery.map(|(percent, charging)| Battery { percent, charging });
+            let lines = format(&s, tier, advanced);
+            assert_eq!(lines[0].fields.join(" · "), lines[0].text);
+            lines[0].text.clone()
+        };
+        for advanced in [false, true] {
+            for tier in [Normal, Detailed] {
+                let t = first(Some((21, false)), tier, advanced);
+                assert!(t.ends_with(" · battery 21%"), "{tier:?} {advanced}: {t}");
+            }
+            assert!(!first(Some((21, false)), Compact, advanced).contains("battery"));
+            assert!(first(Some((20, false)), Compact, advanced).ends_with(" · battery 20%"));
+            for tier in [Compact, Normal, Detailed] {
+                assert!(!first(Some((5, true)), tier, advanced).contains("battery"));
+                assert!(!first(None, tier, advanced).contains("battery"));
+            }
+        }
+    }
+
+    #[test]
+    fn detailed_names_the_host_load_it_is_told() {
+        let mut s = desktop();
+        for advanced in [false, true] {
+            s.host_load = HostLoad {
+                gpu_pct: Some(97),
+                cpu_pct: Some(0),
+            };
+            let d = texts(&s, StatsVerbosity::Detailed, advanced);
+            assert!(d.contains(&"host gpu 97% · host cpu 0%".into()), "{d:?}");
+            assert!(!all(&s, StatsVerbosity::Normal, advanced).contains("cpu"));
+            s.host_load.gpu_pct = None;
+            assert!(texts(&s, StatsVerbosity::Detailed, advanced).contains(&"host cpu 0%".into()));
+            s.host_load = HostLoad::default();
+            assert!(!all(&s, StatsVerbosity::Detailed, advanced).contains("cpu"));
+        }
+    }
+
     /// Every field a Normal line shows sits on some Detailed line, in both vocabularies.
     #[test]
     fn detailed_is_a_superset_of_normal() {
@@ -2695,6 +2819,30 @@ mod tests {
             (Some(0), Some(0), None)
         );
         assert!(!s2.e2e.is_measured() && !s2.moonlight.host.is_measured());
+    }
+
+    /// A gauge is set when its reader has news, not once a window: it holds until the next set.
+    #[test]
+    fn a_set_gauge_holds_across_windows() {
+        let st = stats(0);
+        let battery = Some(Battery {
+            percent: 40,
+            charging: false,
+        });
+        let load = HostLoad {
+            gpu_pct: Some(90),
+            cpu_pct: None,
+        };
+        st.set_battery(battery);
+        st.set_host_load(load);
+        for _ in 0..2 {
+            let s = st.drain(&Counters::default());
+            assert_eq!((s.battery, s.host_load), (battery, load));
+        }
+        st.set_battery(None);
+        st.set_host_load(HostLoad::default());
+        let s = st.drain(&Counters::default());
+        assert_eq!((s.battery, s.host_load), (None, HostLoad::default()));
     }
 
     #[test]
