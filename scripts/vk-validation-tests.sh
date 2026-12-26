@@ -26,13 +26,16 @@ fi
 export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
 # Errors only: warnings and performance notes are not what this gate is for.
 export VK_KHRONOS_VALIDATION_REPORT_FLAGS=error
+# The loader names each layer it inserts; it skips one whose libraries are missing.
+export VK_LOADER_DEBUG=layer
 log=$(mktemp "${TMPDIR:-/tmp}/pf-vk-validation.XXXXXX")
 trap 'rm -f "$log"' EXIT
 
 # `--no-fail-fast`: a test binary that fails for its own reasons must not stop the ones after it.
 run() {
   echo "== cargo test $*"
-  cargo test --no-fail-fast "$@" -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$log"
+  cargo test --no-fail-fast "$@" -- --ignored --test-threads=1 --nocapture 2>&1 | tee -a "$log" |
+    grep -v '^\[Vulkan Loader\]'
 }
 run -p pf-zerocopy --lib "$@"
 run -p pf-encode --lib --features vulkan-encode,pyrowave "$@"
@@ -41,6 +44,10 @@ run -p pf-vkdecode --test gpu_smoke --test gpu_parity "$@"
 PUNKTFUNK_VKDECODE_ARRANGEMENT=sampler run -p pf-vkdecode --test gpu_smoke --test gpu_parity "$@"
 run -p pf-presenter --lib csc "$@"
 
+if ! grep -q 'Insert instance layer "VK_LAYER_KHRONOS_validation"' "$log"; then
+  echo "vk-validation-tests: the layer in $found did not load, so nothing was checked." >&2
+  exit 2
+fi
 errors=$(grep -c 'Validation Error' "$log")
 if [ "$errors" -ne 0 ]; then
   echo "vk-validation-tests: $errors validation errors (layer in $found). Each is above, under its test." >&2
