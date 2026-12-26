@@ -80,7 +80,7 @@ describe("describePolicy (en)", () => {
 			"Each device sees DP-1.",
 		);
 		expect(describePolicy(base, { gameSession: "dedicated" })).toContain(
-			"Games open in their own session.",
+			"Games open in their own session, Steam games in a running Game Mode.",
 		);
 		expect(describePolicy(base, { gameSession: "auto" })).not.toContain(
 			"Games",
