@@ -510,17 +510,20 @@ const GDI_POLLS: u32 = 60;
 /// adapter's first monitor never does.
 const SEAT_GDI_POLLS: u32 = 8;
 
-/// One stage of [`VirtualDisplayManager::resolve_target_gdi`]'s ladder: poll for the target's GDI
-/// name `polls` times. 50 ms sampling (latency plan P0.5) — a typical activation resolves on an
-/// early poll, so finer sampling shaves ~150 ms off every stage crossing.
+/// One stage of [`VirtualDisplayManager::resolve_target_gdi`]'s ladder: look for the target's
+/// GDI name for `polls` × 50 ms. It looks every 10 ms: a typical activation lands well inside
+/// the first 50, and every session start waits here.
 fn poll_gdi_name(key: CcdTargetKey, polls: u32) -> Option<String> {
-    for _ in 0..polls {
-        thread::sleep(Duration::from_millis(50));
+    let deadline = Instant::now() + Duration::from_millis(50) * polls;
+    loop {
+        thread::sleep(Duration::from_millis(10));
         if let Some(n) = resolve_gdi_name(key) {
             return Some(n);
         }
+        if Instant::now() >= deadline {
+            return None;
+        }
     }
-    None
 }
 
 /// Test-only: fail the next N CCD isolates against the real driver.
