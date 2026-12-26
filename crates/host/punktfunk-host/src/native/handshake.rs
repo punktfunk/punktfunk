@@ -1388,6 +1388,7 @@ fn server_hello(
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE_HDR)
         .with(punktfunk_core::quic::v2::registry::FEATURE_LIVE_CAPS)
         .with(punktfunk_core::quic::v2::registry::FEATURE_FRAME_REPORT)
+        .with(punktfunk_core::quic::v2::registry::FEATURE_HOST_LOAD)
         .union(t.caps.features());
     // Further screens only where this session builds displays of its own. gamescope has one
     // output: there the screen set holds them back until the session moves to a desktop, so a
