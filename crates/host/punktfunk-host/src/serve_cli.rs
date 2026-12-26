@@ -202,6 +202,7 @@ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::N
     if opts.token.is_none() {
         opts.token = Some(crate::mgmt_token::load_or_generate()?);
     }
+    crate::bringup::host_start_step("token");
     // An older install may still grant every local account read on the config tree; this strips it.
     #[cfg(windows)]
     crate::plugins::converge_config_dir_acls();
@@ -235,7 +236,9 @@ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::N
     }
     // Mint only if the runner is installed — otherwise a second admin-adjacent credential sits
     // on disk for a subsystem that is not running. Scope: `plugin_may_access`, not pairing/hooks.
+    crate::bringup::host_start_step("tray");
     let runner = crate::plugins::runtime_status();
+    crate::bringup::host_start_step("runner");
     tracing::info!(
         installed = runner.installed,
         enabled = runner.enabled,

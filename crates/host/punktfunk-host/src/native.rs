@@ -365,6 +365,8 @@ pub(crate) async fn serve(
         fingerprint = %hex::encode(fingerprint),
         "punktfunk host listening (QUIC) — clients pin this fingerprint"
     );
+    crate::bringup::host_start_step("listening");
+    crate::bringup::host_start_done();
 
     // The door places every connect and runs no session, so it opens no audio, input or display
     // and the senders below reach nobody.

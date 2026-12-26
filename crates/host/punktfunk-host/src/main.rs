@@ -584,6 +584,7 @@ fn real_main() -> Result<()> {
 
     // Before `startup`: it skips the display and GPU work for the door.
     if args.first().map(String::as_str) == Some("serve") {
+        bringup::host_start_step("launched");
         let door_flag = args.iter().any(|a| a == "--door");
         pf_paths::seat::resolve(door_flag);
         for (setting, reason) in pf_paths::seat::ignored(door_flag) {
@@ -596,10 +597,12 @@ fn real_main() -> Result<()> {
         Some("serve") => {
             let serve = serve_cli::parse_serve_args(&args[1..])?;
             let (mgmt_opts, native, gamestream) = serve_cli::prepare_serve(serve)?;
+            bringup::host_start_step("prepared");
             // Restart-class settings changed after this point wait for a restart.
             pf_host_config::mark_started();
             // Must run before any new session touches the topology.
             windows::entry::serve_startup_recover();
+            bringup::host_start_step("recovered");
             host::serve(mgmt_opts, native, gamestream)
         }
         Some("detect-conflicts") => {
