@@ -115,7 +115,8 @@ Generated code is **not committed** (gitignored) — reproduced from sources:
 
 ```
 src/
-  routes/            file-based routes (index=dashboard, host, clients, pairing, settings)
+  routes/            file-based routes (index=home, profiles, devices, displays, library, host, diagnostics,
+                     automation, plugins, settings, login, closed)
   components/
     app-shell.tsx    sidebar nav (brand lens + wordmark) + language switcher
     brand-mark/wordmark/logo.tsx   punktfunk lens mark + wordmark (shared with the site/docs)

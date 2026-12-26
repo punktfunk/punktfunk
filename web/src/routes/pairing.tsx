@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
-// The page moved to `/devices`. Kept for one release so bookmarks land; then delete.
+// The host's tray opens `/pairing` when a device waits for approval; that page is `/devices`.
 export const Route = createFileRoute("/pairing")({
 	beforeLoad: () => {
 		throw redirect({ to: "/devices", replace: true });
