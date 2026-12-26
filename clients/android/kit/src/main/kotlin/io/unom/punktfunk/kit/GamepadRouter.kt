@@ -174,6 +174,10 @@ class GamepadRouter(
     ) {
         /** Button bits down on the host (Gamepad.BTN_*): what [releaseHeld] lifts. */
         var held = 0
+
+        /** When this slot's [PadStatus] goes out. A pad plugged in again on the index is a new
+         *  pad to the host, so it starts over. */
+        val statusGate = PadStatusGate()
     }
 
     /**
@@ -712,6 +716,19 @@ class GamepadRouter(
         fun identity(puckSlot: Int, serial: String, replies: ByteArray) {
             if (slot != null && forwarding) {
                 NativeBridge.nativeSendPadIdentity(handle, index, puckSlot, serial, replies)
+            }
+        }
+
+        /**
+         * The pad's battery and plugs as its latest report has them, null where it names none.
+         * Call per report: what goes out is a change or one of [PadStatusGate]'s repeats. No
+         * input, so an open ring does not hold it.
+         */
+        fun status(now: PadStatus?) {
+            val s = slot
+            if (now == null || s == null || !forwarding) return
+            if (s.statusGate.due(now, SystemClock.uptimeMillis())) {
+                NativeBridge.nativeSendPadStatus(handle, index, now.battery, now.flags)
             }
         }
 

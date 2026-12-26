@@ -336,6 +336,8 @@ class DsCapture(
         val p = pad ?: ensureSlot(m) ?: return // all 16 taken — drop until one frees
         mirrorTyped(p)
         mirrorRich(p, m)
+        // Muted as the mic light shows it: only while that light answers for this device's mute.
+        p.status(PadStatus.fromUsbReport(m, report, len, micMuted = mic.light == 1))
         if (padSpeaker && padAudioStarted) route.follow(m, state.headphones)
     }
 
