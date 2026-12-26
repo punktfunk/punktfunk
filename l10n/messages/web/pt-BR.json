@@ -16,6 +16,7 @@
 	"automation_delete": "Excluir hook",
 	"automation_delete_confirm": "Excluir este hook?",
 	"automation_unsaved": "Alterações não salvas",
+	"automation_leave_body": "Suas alterações nos hooks de evento serão perdidas.",
 	"automation_saved": "Automação salva",
 	"automation_save_failed": "Não foi possível salvar a automação",
 	"automation_debounce_badge": "Intervalo mínimo de {ms} ms",

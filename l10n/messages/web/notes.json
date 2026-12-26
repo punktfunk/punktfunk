@@ -15,6 +15,7 @@
 	"automation_delete": "Screen-reader label of the trash button on a hook row, and the red confirm button of 'Delete this hook?'.",
 	"automation_delete_confirm": "Title of the confirm dialog opened by a hook row's trash button.",
 	"automation_unsaved": "Bar under the hook list while edits are not yet sent to the host; next to the 'Discard changes' and 'Save' buttons.",
+	"automation_leave_body": "Body of the dialog 'Leave without saving?' on the Automation page, while edits to the hook list are not yet sent to the host.",
 	"automation_saved": "Success toast after the hooks were saved to the host.",
 	"automation_save_failed": "Error line in the 'Save automation?' password dialog when saving fails and the host gave no reason of its own.",
 	"automation_debounce_badge": "Badge on a hook row. ms: whole milliseconds, the shortest time allowed between two runs of the hook, e.g. 500.",

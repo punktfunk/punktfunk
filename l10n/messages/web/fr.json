@@ -16,6 +16,7 @@
 	"automation_delete": "Supprimer le hook",
 	"automation_delete_confirm": "Supprimer ce hook ?",
 	"automation_unsaved": "Modifications non enregistrées",
+	"automation_leave_body": "Vos modifications des hooks d’événements seront perdues.",
 	"automation_saved": "Automatisation enregistrée",
 	"automation_save_failed": "Impossible d’enregistrer l’automatisation",
 	"automation_debounce_badge": "Au moins {ms} ms d’écart",

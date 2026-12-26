@@ -16,6 +16,7 @@
 	"automation_delete": "Delete hook",
 	"automation_delete_confirm": "Delete this hook?",
 	"automation_unsaved": "Unsaved changes",
+	"automation_leave_body": "Your changes to the event hooks will be lost.",
 	"automation_saved": "Automation saved",
 	"automation_save_failed": "Couldn't save the automation",
 	"automation_debounce_badge": "At least {ms} ms apart",

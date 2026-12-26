@@ -25,6 +25,7 @@
 	"automation_delete": "Hook löschen",
 	"automation_delete_confirm": "Diesen Hook löschen?",
 	"automation_unsaved": "Nicht gespeicherte Änderungen",
+	"automation_leave_body": "Deine Änderungen an den Ereignis-Hooks gehen verloren.",
 	"automation_saved": "Automatisierung gespeichert",
 	"automation_save_failed": "Die Automatisierung konnte nicht gespeichert werden",
 	"automation_debounce_badge": "Mindestens {ms} ms Abstand",
