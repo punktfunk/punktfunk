@@ -12,6 +12,7 @@ import { useHostEvents } from "@/api/events";
 import { useHostLink } from "@/api/host-link";
 import { endPersonSession, usePersonMe, usePersonPlugins } from "@/api/person";
 import { pluginIcon, uiPlugins, usePlugins } from "@/api/plugins";
+import { useWaitingTitle } from "@/api/waiting";
 import { BrandMark } from "@/components/brand-mark";
 import { CommandPalette, PaletteButton } from "@/components/command-palette";
 import { ProfileAvatar } from "@/components/profile-avatar";
@@ -97,6 +98,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 	// Plugin UIs do not add themselves to the sidebar, so a fresh install says where it went
 	// (design/web-console-overhaul.md §4.1).
 	useNewPluginToast();
+	useWaitingTitle();
 	const [palette, setPalette] = useState(false);
 	const openPalette = () => setPalette(true);
 	return (
