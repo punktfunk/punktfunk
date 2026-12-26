@@ -220,6 +220,9 @@ the stream takes one screen and a panel takes the other. The panel holds the sta
 dial's actions, a trackpad, the virtual controller, and a keyboard that types on the host while
 the handheld's own buttons stay on the game.
 
+**Screen off**, below the panel's pages, turns the panel black. Touch it to bring the panel back. It
+stays black for the next stream too.
+
 **Screens**, on the dial or the panel, cycles three layouts: **Panel below**, **Picture below**
 and **Across both**. **Across both** spreads one picture over the two screens, its top half above
 and its bottom half below, and a touch on the lower screen lands on its half of the picture.

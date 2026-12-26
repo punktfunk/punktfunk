@@ -332,7 +332,18 @@ fun StreamScreen(
     )
     var companionPick by remember { mutableStateOf(CompanionMemory.page(context)) }
     val companionPage = companionPick.takeIf { it in companionPages } ?: CompanionPage.STATS
-    LaunchedEffect(padShown) { if (padShown) companionPick = CompanionPage.PAD }
+    // Black until touched: an OLED under a game then uses no power and can't burn in.
+    var companionDark by remember { mutableStateOf(CompanionMemory.dark(context)) }
+    fun darkenCompanion(dark: Boolean) {
+        companionDark = dark
+        CompanionMemory.keepDark(context, dark)
+    }
+    LaunchedEffect(padShown) {
+        if (padShown) {
+            companionPick = CompanionPage.PAD
+            companionDark = false
+        }
+    }
 
     // The tier the HUD is polled at. `statsOn` gates the whole native pipeline: the per-frame
     // sampling (a hidden HUD costs one atomic load per frame) and the 1 s poll. With a companion
@@ -649,6 +660,8 @@ fun StreamScreen(
             pages = companionPages,
             page = companionPage,
             onPage = { companionPick = it; CompanionMemory.keep(context, it) },
+            dark = companionDark,
+            onDark = ::darkenCompanion,
             header = PanelHeader(
                 title = listOfNotNull(hostRecord?.name, streamedGame?.title ?: session.launchHold?.game?.title)
                     .joinToString(" · ").ifEmpty { "Punktfunk" },

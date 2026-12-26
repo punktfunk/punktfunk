@@ -94,6 +94,8 @@
 	"android_companion_keyboard": "Tastiera",
 	"android_companion_trackpad": "Trackpad",
 	"android_companion_controller": "Controller",
+	"android_companion_dark": "Schermo nero",
+	"android_companion_wake_a11y": "Mostra il pannello",
 	"android_companion_layout_panel": "Pannello sotto",
 	"android_companion_layout_swapped": "Immagine sotto",
 	"android_companion_layout_spanned": "Su entrambi",
