@@ -1235,6 +1235,13 @@ object NativeBridge {
         accelZ: Int,
     )
 
+    /**
+     * A client-captured controller's own [battery] in percent and its [PadStatus] flags
+     * (`RichInput::PadStatus`), which the host's virtual pad reports as its own. Send on change
+     * and again every 15 s: a datagram can be lost ([PadStatusGate]).
+     */
+    external fun nativeSendPadStatus(handle: Long, pad: Int, battery: Int, flags: Int)
+
     // ---- Host→client gamepad feedback: Rust pulls block ~100ms, Kotlin renders (see GamepadFeedback) ----
 
     /**

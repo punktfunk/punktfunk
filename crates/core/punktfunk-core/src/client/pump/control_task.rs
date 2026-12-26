@@ -297,6 +297,9 @@ impl ControlTask {
                             live_bitrate.store(line.bitrate_kbps, Ordering::Relaxed);
                         }
                         *shared.rate_line.lock().unwrap() = Some(line);
+                    } else if let Ok(load) = decode::<crate::quic::HostLoad>(ty, &body) {
+                        // Each report replaces the last: a figure it leaves out is gone.
+                        *shared.host_load.lock().unwrap() = load;
                     } else if let Ok(gap) = decode::<crate::quic::PipelineGap>(ty, &body) {
                         // Host rebuilt capture+encoder: the pump discards the in-flight
                         // report window (not congestion).

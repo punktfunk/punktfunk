@@ -2403,6 +2403,9 @@ fn spawn_control(
         audio_config_rx,
         pad_rx,
         launch_outcome_rx,
+        load: features
+            .has(punktfunk_core::quic::v2::registry::FEATURE_HOST_LOAD)
+            .then(crate::telemetry::host_load::subscribe),
         peer: conn.remote_address().ip(),
         plane: conn.plane(),
         counters: who.counters.clone(),

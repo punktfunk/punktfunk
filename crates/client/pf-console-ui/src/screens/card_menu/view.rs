@@ -193,6 +193,7 @@ impl Title {
             game.developer.clone(),
             game.year.map(|y| y.to_string()),
             (!game.genres.is_empty()).then(|| game.genres.join(", ")),
+            pf_client_core::library::age_line(&game.age_ratings),
             (game.stats.as_ref()).and_then(|s| crate::library::stats_line(s, now)),
         ];
         Title {

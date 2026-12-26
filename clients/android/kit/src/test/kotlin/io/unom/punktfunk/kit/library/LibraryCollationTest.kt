@@ -252,6 +252,26 @@ class LibraryCollationTest {
         assertEquals(listOf("c"), running("charlie"))
     }
 
+    /** A limit narrows every row, on top of the search; a title with no rating and a launcher go. */
+    @Test
+    fun anAgeLimitNarrowsEveryRow() {
+        val games = listOf(
+            entry("kart", "Kart", played = 3).copy(ageRatings = listOf(AgeRating.PEGI_3)),
+            entry("kill", "Kill", played = 2).copy(ageRatings = listOf(AgeRating.PEGI_18)),
+            entry("kid", "Kid", played = 1),
+            launcher("l"),
+        )
+        val all = setOf("kart", "kill", "kid", "l")
+        fun rows(search: String) = LibraryShelf.rows(
+            games, LibrarySortKey.HOST, null, all, all, search, label, resumable = all, upTo = AgeRating.PEGI_12,
+        )
+        val rows = rows("k")
+        val listed = listOf(rows.recent, rows.favorites, rows.running, rows.games.flatMap { it.games })
+        assertEquals(List(4) { listOf("kart") }, listed.map(::ids))
+        assertTrue(rows.launchers.isEmpty())
+        assertTrue(rows("kill").games.isEmpty())
+    }
+
     @Test
     fun searchFoldsWidthAndKana() {
         val games = listOf(

@@ -494,6 +494,7 @@ final class ConsoleJSONTests: XCTestCase {
         try check("GamesPush", 0, ConsoleJSON.libraryGames(fetch, [dota]))
         let cyberpunk = try JSONDecoder().decode(GameEntry.self, from: Data(#"""
             {"id": "steam:1091500", "store": "steam", "title": "Cyberpunk 2077", "art": {},
+             "age_ratings": ["PEGI 18", "ESRB M"],
              "overrides": {"name": "1080p60 DualSense", "lines": 1080, "hz": 60,
                            "gamepad": "dualsense"}}
             """#.utf8))

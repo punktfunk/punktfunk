@@ -328,8 +328,9 @@ impl SteamState {
                     self.rpad_pressure = pressure;
                 }
             }
-            // A raw report is never typed state: [`ScState`] mirrors it, the Deck has none.
-            RichInput::HidReport { .. } => {}
+            // A raw report is never typed state: [`ScState`] mirrors it, the Deck has none. Neither
+            // pad's state report carries a battery or a jack.
+            RichInput::HidReport { .. } | RichInput::PadStatus { .. } => {}
         }
     }
 }

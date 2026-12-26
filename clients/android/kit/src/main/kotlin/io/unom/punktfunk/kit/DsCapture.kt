@@ -2,6 +2,7 @@ package io.unom.punktfunk.kit
 
 import android.content.Context
 import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -29,26 +30,27 @@ import android.view.InputDevice
  * thread, with the nominal scaling standing in for the millisecond that read is in flight rather
  * than the UI waiting on a control transfer). The wire slot is claimed when the capture engages,
  * with the first parsed report as the fallback for a claim that found no free index, and freed on
- * unplug/[stop], so indices never leak.
+ * unplug/[stop], so indices never leak. [lend] gives the claim back and keeps the slot.
  *
  * Feedback: implements [GamepadFeedback.PadFeedbackSink] — rumble / trigger / lightbar / player
  * LED events addressed to this pad's wire index become USB output reports on the physical pad
  * ([DsDevice] builders). Rendering runs on the feedback poll threads; [HidUsbLink.writeRaw] is
- * thread-safe (bounded queue, rumble coalesced to its newest level, sent at once while the
- * endpoint is idle). A USB pad holds its rumble level until written zero, so a backstop timer re-arms per
+ * thread-safe (bounded queue, each feedback kind coalesced to its newest report, sent at once while
+ * the endpoint is idle). A USB pad holds its rumble level until written zero, so a backstop timer re-arms per
  * command and writes the stop itself if the poll thread stalls — the engine's explicit zeros
  * remain the real stop mechanism.
  */
 class DsCapture(
     context: Context,
     private val router: GamepadRouter,
-) : GamepadFeedback.PadFeedbackSink {
+    private val mic: PadMic,
+) : GamepadFeedback.PadFeedbackSink, WiredPad<UsbDevice> {
     private val usb = HidUsbLink(
         context,
         HidUsbLink.Config(
             tag = TAG,
             threadName = "pf-ds-usb",
-            deviceMatch = { it.vendorId == DsDevice.VID_SONY && it.productId in DsDevice.USB_PIDS },
+            deviceMatch = ::isSonyPad,
             // No ifaceFilter: the pad's audio interfaces are not HID class, so the link's built-in
             // class check already leaves them (and the pad's headset routing) to Android; the
             // single HID interface is the only claim.
@@ -101,16 +103,20 @@ class DsCapture(
      * unplug alike — and must not return until nothing is still writing to the descriptor.
      */
     interface PadAudioHook {
-        fun start(pad: Int, fd: Int)
+        /** Whether a renderer now runs for [pad]. False leaves [fd] unused and the pad without
+         *  audio; its input, rumble and lights work on. */
+        fun start(pad: Int, fd: Int): Boolean
         fun stop(pad: Int)
     }
 
     @Volatile
     var padAudio: PadAudioHook? = null
 
-    /** The speaker lane is on, so the pad's output route is pointed at its speaker. */
+    /** The speaker lane is on, so [route] points the pad's output at its speaker or its jack. */
     @Volatile
     var padSpeaker = false
+
+    private val route = SpeakerRoute { usb.writeRaw(0, it) }
 
     /** The console's key for this pad (`vendor:product:name` of its InputDevice), if it had one. */
     @Volatile
@@ -129,10 +135,13 @@ class DsCapture(
      */
     @Volatile private var padAudioConn: android.hardware.usb.UsbDeviceConnection? = null
 
-    val isActive: Boolean get() = model != null
+    @Volatile
+    override var device: UsbDevice? = null
+        private set
 
-    /** First attached Sony USB pad, for the permission flow. Needs no permission to enumerate. */
-    fun findUsbDevice(): UsbDevice? = usb.findDevice()
+    @Volatile
+    override var isLent = false
+        private set
 
     /**
      * Start capturing [dev] (permission already granted). Claims the HID interface — the kernel
@@ -142,15 +151,23 @@ class DsCapture(
      * for this capture's ExternalPad instead of racing the first report against the callback. A
      * released sibling that still exists as an InputDevice (a same-model Bluetooth pad) lazily
      * reopens a slot on its next input event, so over-matching self-heals.
+     *
+     * A pad that was lent out ([lend]) goes on with the slot it kept.
      */
-    fun startUsb(dev: UsbDevice): Boolean {
+    override fun startUsb(dev: UsbDevice): Boolean {
         if (model != null) return false
         val m = DsDevice.modelFor(dev.productId) ?: return false
-        // Read before the claim: the InputDevice leaves with the kernel driver.
-        padKey = InputDevice.getDeviceIds().toList().mapNotNull { InputDevice.getDevice(it) }
-            .firstOrNull { it.vendorId == dev.vendorId && it.productId == dev.productId }
-            ?.let { "${it.vendorId}:${it.productId}:${it.name}" }
+        val lent = isLent
+        // Read before the claim: the InputDevice leaves with the kernel driver. Right after a
+        // stream came back it may not be there yet, so a lent pad keeps the key it had.
+        if (!lent) {
+            padKey = InputDevice.getDeviceIds().toList().mapNotNull { InputDevice.getDevice(it) }
+                .firstOrNull { it.vendorId == dev.vendorId && it.productId == dev.productId }
+                ?.let { "${it.vendorId}:${it.productId}:${it.name}" }
+        }
         if (!usb.start(dev)) return false
+        device = dev
+        isLent = false
         // Before `model`, which is what lets the link thread into the parse at all: opening the
         // claim forgets the last pad's calibration, so reports arriving while this pad's own read
         // (below, off this thread) is in flight fall back to the nominal scaling rather than to
@@ -159,7 +176,10 @@ class DsCapture(
         model = m
         for (id in InputDevice.getDeviceIds()) {
             val d = InputDevice.getDevice(id) ?: continue
-            if (d.vendorId == dev.vendorId && d.productId == dev.productId) router.releaseDevice(id)
+            if (d.vendorId != dev.vendorId || d.productId != dev.productId) continue
+            // A lent pad's InputDevice opened no slot: one with a slot is a sibling at play.
+            if (lent && router.padOf(id) != null) continue
+            router.releaseDevice(id)
         }
         // Release the firmware's lightbar animation once so host lightbar writes take effect
         // (the same init hid-playstation/SDL send on open).
@@ -250,7 +270,33 @@ class DsCapture(
     }
 
     /** Stop the link and free the wire slot (host tears the virtual pad down). Idempotent. */
-    fun stop() {
+    override fun stop() {
+        val wasActive = letGo()
+        releaseSlot()
+        isLent = false
+        device = null
+        if (wasActive) onActiveChanged?.invoke(false)
+    }
+
+    /**
+     * Give the pad back to Android and leave its wire slot plugged in, at rest, for [startUsb] to
+     * go on with. The pad's InputDevice comes back, so other apps can use it. Main thread.
+     */
+    override fun lend() {
+        if (!letGo()) return
+        isLent = pad != null
+        if (!isLent) device = null // no wire slot was free, so there is none to keep
+        restSlot()
+        onActiveChanged?.invoke(false)
+    }
+
+    /**
+     * Release the claim with the pad neutral. The blocking stop and reset reports are the last the
+     * pad gets: the feedback threads may still write, and a rumble after the stop would run until
+     * the pad is unplugged. False when there was no claim.
+     */
+    private fun letGo(): Boolean {
+        usb.sealOutput()
         // Before anything touches the link: the pad-audio renderer borrows this connection's
         // descriptor, and `usb.stop()` closes it. The hook does not return until its thread is
         // joined, so ordering this first is what makes the borrow sound.
@@ -259,10 +305,10 @@ class DsCapture(
         if (m != null) {
             // The interfaces are about to release with the kernel driver still detached — a
             // mid-rumble teardown would leave the motors running with nobody to stop them.
-            // EP0-direct (the reader thread is stopping; the queue would never drain).
+            // Blocking (the reader thread is stopping; the queue would never drain).
             // Nothing can retry after this point, so a failure is worth saying out loud: it is
             // the difference between a quiet pad and one that buzzes until it is unplugged.
-            if (!usb.writeControl(stopReport(m))) Log.w(TAG, "teardown rumble stop was not written")
+            if (!usb.writeBlocking(stopReport(m))) Log.w(TAG, "teardown rumble stop was not written")
             // Motors silenced above; this hands back the lightbar, player LEDs and adaptive
             // triggers the game was holding, which outlive the link just as stubbornly.
             resetRichFeedback(m)
@@ -273,10 +319,8 @@ class DsCapture(
         motionCal.end()
         awaitCalRead()
         usb.stop()
-        val wasActive = model != null
         model = null
-        releaseSlot()
-        if (wasActive) onActiveChanged?.invoke(false)
+        return m != null
     }
 
     // ---- link callbacks (link thread) ----
@@ -292,35 +336,49 @@ class DsCapture(
         val p = pad ?: ensureSlot(m) ?: return // all 16 taken — drop until one frees
         mirrorTyped(p)
         mirrorRich(p, m)
+        // Muted as the mic light shows it: only while that light answers for this device's mute.
+        p.status(PadStatus.fromUsbReport(m, report, len, micMuted = mic.light == 1))
+        if (padSpeaker && padAudioStarted) route.follow(m, state.headphones)
     }
 
     /**
-     * Claim this capture's wire slot and start pad audio on it. Idempotent; null when all 16
-     * indices are taken.
+     * Claim this capture's wire slot, then start pad audio on it and show the microphone's state.
+     * A lent pad that is back keeps its slot. Null when all 16 indices are taken.
      *
      * Claimed when the capture engages rather than on the first report, because a pad that reports
      * nothing is still a pad: a lazy claim would leave a captured-but-silent pad with no host
      * arrival, hence no virtual pad, no pad-audio capability and so no `0xD1` — a renderer sitting
      * at zero frames, indistinguishable from a broken pipeline. Callable from the main thread
      * (capture start) and the link thread (the fallback).
+     *
+     * The slot is a [GamepadRouter.TypedLink]'s: it declares the kind the Controller type names.
      */
     @Synchronized
     private fun ensureSlot(m: DsDevice.Model): GamepadRouter.ExternalPad? {
-        pad?.let { return it }
-        // hasGyro: every pad this link captures is a Sony one with an IMU, and its motion goes out
-        // on the rich plane — so a session that cannot carry it is worth saying out loud.
-        val p = router.openExternal(m.pref, hasGyro = true) ?: return null
+        val typed = GamepadRouter.TypedLink(m.pref, hasMute = m != DsDevice.Model.DUALSHOCK4, ::onRetyped)
+        val p = pad ?: router.openExternal(m.pref, typed) ?: return null
         pad = p
-        Log.i(TAG, "captured $m → wire pad ${p.index}")
+        Log.i(TAG, "captured $m → wire pad ${p.index} kind=${p.declared}")
         // The wire index exists from here on, and the host addresses pad audio by it.
-        startPadAudio(p.index)
+        startPadAudio(p)
+        mic.light?.let { micLed(p.index, it) }
         return p
     }
 
-    /** Hand the renderer its own descriptor. Caller holds the monitor; fires once per capture. */
-    private fun startPadAudio(index: Int) {
+    /** The Controller type moved this pad to another kind, which may or may not play audio. */
+    @Synchronized
+    private fun onRetyped() {
+        stopPadAudio()
+        pad?.let(::startPadAudio)
+    }
+
+    /**
+     * Hand the renderer its own descriptor, for a pad [DsDevice.playsPadAudio] names. Caller holds
+     * the monitor; fires once per capture.
+     */
+    private fun startPadAudio(p: GamepadRouter.ExternalPad) {
         val hook = padAudio ?: return
-        if (padAudioStarted) return
+        if (padAudioStarted || model?.let { DsDevice.playsPadAudio(it, p.declared) } != true) return
         // A dedicated connection, NOT usb.fileDescriptor — see padAudioConn.
         val conn = usb.openAuxConnection()
         val fd = conn?.fileDescriptor ?: -1
@@ -329,6 +387,7 @@ class DsCapture(
             Log.w(TAG, "pad audio: second USB connection failed")
             return
         }
+        route.reset()
         padAudioStarted = true
         // Real-world self test, opt-in: `adb shell setprop debug.punktfunk.pad_audio_selftest 3`
         // drives the voice coils for N seconds through the actual client path before the renderer
@@ -353,36 +412,26 @@ class DsCapture(
                 Log.i(TAG, "pad audio self-test → ${if (r > 0) "PASS ($r frames)" else "FAIL ($r)"}")
             }, "pf-pad-selftest").start()
         } else {
-            padAudioConn = conn
             // Hand the coils back before the first haptics frame. Any rumble earlier in this
             // session asserted HAPTICS_SELECT, which firmware-mutes them, so without this the
             // stream renders into a muted actuator and looks for all the world like the host is
             // sending nothing.
             restoreAudioHaptics()
-            if (padSpeaker) routeSpeaker()
-            hook.start(index, fd)
+            padAudioStarted = hook.start(p.index, fd)
+            if (padAudioStarted) padAudioConn = conn else conn?.close()
         }
     }
 
     /**
      * Clear the rumble/haptics-select bits so the pad's voice coils answer the audio-haptics
-     * path again. EP0-direct, like the other out-of-band writes here: this has to land even when
+     * path again. Blocking, like the other out-of-band writes here: this has to land even when
      * the interrupt-OUT queue is busy or draining, and it is idempotent.
      */
     private fun restoreAudioHaptics() {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no voice coils, no audio-haptics path
-        if (!usb.writeControl(DsDevice.ds5AudioHapticsReport(m))) {
+        if (!usb.writeBlocking(DsDevice.ds5AudioHapticsReport(m))) {
             Log.w(TAG, "pad audio: handing the coils back to audio haptics failed")
-        }
-    }
-
-    /** Select the speaker output path, once per capture; the pad keeps it until power-off. */
-    private fun routeSpeaker() {
-        val m = model ?: return
-        if (m == DsDevice.Model.DUALSHOCK4) return // no speaker
-        if (!usb.writeControl(DsDevice.ds5SpeakerRouteReport(m))) {
-            Log.w(TAG, "pad audio: routing the speaker failed")
         }
     }
 
@@ -412,13 +461,14 @@ class DsCapture(
         val wasActive = model != null
         model = null
         releaseSlot()
-        // As in stop(): end the claim so a late calibration publishes nothing, then wait for the
+        // As in letGo(): end the claim so a late calibration publishes nothing, then wait for the
         // read to let go of the connection the line below closes.
         motionCal.end()
         awaitCalRead()
         // Release the transport too: the link only *signals* the drop, so without this an unplug
         // leaves its connection open, its interfaces claimed and its detach receiver registered.
         usb.stop()
+        device = null // last: a device plugged in meanwhile must not start a link still closing
         if (wasActive) onActiveChanged?.invoke(false)
     }
 
@@ -451,14 +501,25 @@ class DsCapture(
     }
 
     private fun releaseSlot() {
-        // Lift any still-touching finger so the host's virtual touchpad doesn't hold a contact.
-        val p = pad
-        if (p != null) {
-            for (f in 0 until 2) if (lastTouchActive[f]) p.touch(f, false, lastTouchX[f], lastTouchY[f])
-        }
-        p?.close()
+        liftTouches()
+        pad?.close()
         pad = null
         mirror = TypedMirror()
+    }
+
+    /** Leave the slot plugged in with nothing held: no button, stick, contact or rotation. */
+    private fun restSlot() {
+        val p = pad ?: return
+        liftTouches()
+        p.rest()
+        mirror = TypedMirror()
+    }
+
+    /** Lift any still-touching finger so the host's virtual touchpad doesn't hold a contact. */
+    private fun liftTouches() {
+        pad?.let { p ->
+            for (f in 0 until 2) if (lastTouchActive[f]) p.touch(f, false, lastTouchX[f], lastTouchY[f])
+        }
         lastTouchActive.fill(false)
         lastTouchX.fill(-1)
         lastTouchY.fill(-1)
@@ -493,32 +554,36 @@ class DsCapture(
             ds4Rgb = (r shl 16) or (g shl 8) or b
             writeDs4()
         } else {
-            usb.writeRaw(0, DsDevice.ds5LightbarReport(m, r, g, b))
+            usb.writeRaw(0, DsDevice.ds5LightbarReport(m, r, g, b), OutReportQueue.KEY_LIGHTBAR)
         }
     }
 
     override fun playerLeds(pad: Int, bits: Int) {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no player LEDs on a DS4 (host never sends any)
-        usb.writeRaw(0, DsDevice.ds5PlayerLedsReport(m, bits))
+        usb.writeRaw(0, DsDevice.ds5PlayerLedsReport(m, bits), OutReportQueue.KEY_PLAYER_LEDS)
     }
 
     override fun micLed(pad: Int, mode: Int) {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no mic LED on a DS4
-        usb.writeRaw(0, DsDevice.ds5MicLedReport(m, mode))
+        usb.writeRaw(0, DsDevice.ds5MicLedReport(m, mode), OutReportQueue.KEY_MIC_LED)
     }
 
     override fun trigger(pad: Int, which: Int, effect: ByteArray) {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no adaptive triggers on a DS4
-        usb.writeRaw(0, DsDevice.ds5TriggerReport(m, which, effect))
+        usb.writeRaw(0, DsDevice.ds5TriggerReport(m, which, effect), OutReportQueue.triggerKey(which))
     }
 
     override fun audioCtl(pad: Int, flags: Int, raw: ByteArray) {
         val m = model ?: return
         if (m == DsDevice.Model.DUALSHOCK4) return // no speaker
-        if (padAudioStarted) usb.writeRaw(0, DsDevice.ds5AudioCtlReport(m, flags, raw))
+        // With headphones in the pad, the output path the game asks for stays out.
+        val kept = route.allowed(flags)
+        if (padAudioStarted) {
+            usb.writeRaw(0, DsDevice.ds5AudioCtlReport(m, kept, raw), OutReportQueue.audioCtlKey(kept))
+        }
     }
 
     // Coalescable: the DS4's write is full-state (motors AND lightbar, rebuilt from the current
@@ -545,7 +610,7 @@ class DsCapture(
      * weapon's trigger resistance would leave the physical trigger stiff afterwards, with nothing
      * to release it but another game that happens to set one.
      *
-     * EP0-direct like the rumble stop above: the reader thread is stopping, so the interrupt-OUT
+     * Blocking like the rumble stop above: the reader thread is stopping, so the interrupt-OUT
      * queue would never drain. Writes are best-effort — the pad may already be gone.
      */
     private fun resetRichFeedback(m: DsDevice.Model) {
@@ -553,10 +618,10 @@ class DsCapture(
             // No adaptive triggers or player LEDs on a DS4, and its write is full-state, so
             // blacking the lightbar is a single composed report.
             ds4Rgb = 0
-            usb.writeControl(DsDevice.ds4Report(0, 0, 0, 0, 0))
+            usb.writeBlocking(DsDevice.ds4Report(0, 0, 0, 0, 0))
             return
         }
-        for (report in DsDevice.ds5ResetReports(m)) usb.writeControl(report)
+        for (report in DsDevice.ds5ResetReports(m)) usb.writeBlocking(report)
     }
 
     /** The report that stops the motors. The DS4's is a full-state write, so it zeroes the
@@ -596,15 +661,22 @@ class DsCapture(
         backstop = null
     }
 
-    private companion object {
-        const val TAG = "DsCapture"
+    companion object {
+        private const val TAG = "DsCapture"
+
+        /** The Sony pads on USB, in a stable order. Needs no permission to enumerate. */
+        fun attached(usb: UsbManager): List<UsbDevice> =
+            usb.deviceList.values.filter(::isSonyPad).sortedBy { it.deviceName }
+
+        private fun isSonyPad(dev: UsbDevice) =
+            dev.vendorId == DsDevice.VID_SONY && dev.productId in DsDevice.USB_PIDS
 
         /** How soon to retry a rumble stop whose write was rejected. Short: the motors are running
          *  and the host has already moved on, so nothing else is coming to silence them. */
-        const val STOP_RETRY_MS = 100L
+        private const val STOP_RETRY_MS = 100L
 
         /** Teardown's budget for an in-flight calibration read. Comfortably past the link's own
          *  EP0 timeout, so it only ever elapses for a pad that has stopped answering entirely. */
-        const val CAL_JOIN_MS = 500L
+        private const val CAL_JOIN_MS = 500L
     }
 }

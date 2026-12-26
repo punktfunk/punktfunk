@@ -5,7 +5,7 @@
 use super::{LibraryMsg, Shelf, View};
 use crate::store::Store;
 use adw::prelude::*;
-use pf_client_core::library::{host_line, store_label};
+use pf_client_core::library::{age_line, host_line, store_label};
 use pf_client_core::library_layout::stats_line;
 use pf_l10n::{client, desktop};
 use std::rc::Rc;
@@ -74,6 +74,9 @@ pub fn show(
     }
     if !g.genres.is_empty() {
         body.append(&dim(&g.genres.join(", ")));
+    }
+    if let Some(line) = age_line(&g.age_ratings) {
+        body.append(&dim(&line));
     }
     if let Some(line) = g.overrides.as_ref().and_then(host_line) {
         body.append(&dim(&line));

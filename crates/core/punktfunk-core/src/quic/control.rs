@@ -228,6 +228,10 @@ impl RateReason {
     ];
 }
 
+/// `host → client`: how busy the whole host is, each time a figure changes. A figure the host
+/// can't measure leaves its tag out.
+pub use crate::hud::HostLoad;
+
 /// Why an ack is short of what was asked: [`BitrateChanged::reason`],
 /// toward a client whose `ClientHello` set
 /// [`EXT_ABR_ACK_REASON`](super::EXT_ABR_ACK_REASON) in its `abr_features`.

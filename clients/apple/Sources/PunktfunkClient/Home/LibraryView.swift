@@ -282,13 +282,13 @@ struct LibraryView: View {
                 if !inTab {
                     #if os(macOS)
                     ToolbarItemGroup {
-                        LibrarySortMenu()
+                        LibrarySortMenu(model: model)
                         hiddenButton
                         reloadButton
                     }
                     #else
                     ToolbarItem(placement: .primaryAction) { reloadButton }
-                    ToolbarItem(placement: .primaryAction) { LibrarySortMenu() }
+                    ToolbarItem(placement: .primaryAction) { LibrarySortMenu(model: model) }
                     if HideForMe.hiddenEntry(hidesFor) != nil {
                         ToolbarItem(placement: .primaryAction) { hiddenButton }
                     }
@@ -419,10 +419,12 @@ struct LibraryView: View {
     /// A touch screen reloads it with a pull.
     private var grid: some View {
         let sections = shelfMemo.grid(
-            shelf.games, sort: sort, groupBy: groupBy, running: Set(shelf.running.keys))
+            shelf.games, sort: sort, groupBy: groupBy, running: Set(shelf.running.keys),
+            limit: model.ageLimit)
         return ScrollViewReader { proxy in
             keyNavigation(sections: sections, proxy: proxy) {
                 ScrollView {
+                    if sections.isEmpty { noMatches }
                     gridBlock(sections, showsHeaders: sections.count > 1, proxy: proxy)
                         .padding(.vertical)
                 }
@@ -500,14 +502,15 @@ struct LibraryView: View {
 
     /// The Library tab: the games this device left running, then the stored sections in order,
     /// each hidden while it has nothing to show.
-    /// The rows are computed once here, over the titles the search leaves; a word that leaves
-    /// none says so. Under an animation (`animateIn`, a cold load's first titles) the sections
-    /// rise in, a beat apart; a touch screen reloads the shelf with a pull. The sections are
-    /// keyed by the shelf (`ShelfEntrance`); the header and the scroll outlive it.
+    /// The rows are computed once here, over the titles the search and the age limit leave; when
+    /// they leave none, `noMatches` says so. Under an animation (`animateIn`, a cold load's first
+    /// titles) the sections rise in, a beat apart; a touch screen reloads the shelf with a pull.
+    /// The sections are keyed by the shelf (`ShelfEntrance`); the header and the scroll outlive it.
     private var tabBody: some View {
         let rows = shelfMemo.rows(
             shelf.games, sort: sort, groupBy: groupBy, running: Set(shelf.running.keys),
-            resumable: shelf.resumable, favorites: Set(favoriteIDs), search: query)
+            resumable: shelf.resumable, favorites: Set(favoriteIDs), search: query,
+            limit: model.ageLimit)
         let rise: AnyTransition = reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8))
         return ScrollViewReader { proxy in
             keyNavigation(sections: rows.games, proxy: proxy) {
@@ -541,8 +544,8 @@ struct LibraryView: View {
                                     }
                                 }
                                 shelfState
-                                if !query.isEmpty, !shelf.games.isEmpty, rows.launchers.isEmpty,
-                                   rows.games.isEmpty {
+                                if !query.isEmpty || model.ageLimit != nil, !shelf.games.isEmpty,
+                                   rows.launchers.isEmpty, rows.games.isEmpty {
                                     noMatches
                                 }
                             }
@@ -562,7 +565,8 @@ struct LibraryView: View {
 
     /// What the search shows for `query`: the Recently played row while it is empty, else the
     /// paired hosts whose name matches and the matching titles, launchers first, in the shelf's
-    /// sort and in no groups.
+    /// sort and in no groups. The Library tab's age limit has no control here, so it doesn't
+    /// apply.
     private var searchFound: (recent: [GameEntry], hosts: [StoredHost], titles: [GameEntry]) {
         let rows = LibraryShelf.rows(
             shelf.games, sort: sort, groupBy: nil, running: Set(shelf.running.keys),
@@ -729,12 +733,17 @@ struct LibraryView: View {
         }
     }
 
-    /// A typed word that matches no title, in the tab's filter and the search tab alike.
+    /// No title matches the typed word, in the tab's filter and the search tab alike, or, with
+    /// no word typed, none is within the age limit.
     private var noMatches: some View {
         ContentUnavailableView {
             Label(L10n.libNoMatches, systemImage: "magnifyingglass")
         } description: {
-            Text(L10n.libNoMatchBody(query: query))
+            if query.isEmpty, let limit = model.ageLimit {
+                Text(L10n.libAgeNoMatchBody(rating: limit.name))
+            } else {
+                Text(L10n.libNoMatchBody(query: query))
+            }
         }
         .frame(maxWidth: .infinity, minHeight: Self.stateHeight)
     }
@@ -821,7 +830,7 @@ struct LibraryView: View {
     /// target, so a move down from the tab bar lands here.
     private var tvActions: some View {
         HStack(spacing: 24) {
-            LibrarySortMenu()
+            LibrarySortMenu(model: model)
             hiddenButton
             Button { showCustomize = true } label: {
                 Label(L10n.libCustomize, systemImage: "slider.horizontal.3")
@@ -1028,12 +1037,14 @@ struct LibraryView: View {
                 : [found.titles.map(\.id)]
         }
         guard inTab else {
-            return LibraryShelf.grid(shelf.games, sort: sort, groupBy: groupBy, running: running)
-                .map { $0.games.map(\.id) }
+            return LibraryShelf.grid(
+                shelf.games, sort: sort, groupBy: groupBy, running: running, limit: model.ageLimit
+            ).map { $0.games.map(\.id) }
         }
         let rows = LibraryShelf.rows(
             shelf.games, sort: sort, groupBy: groupBy, running: running,
-            resumable: shelf.resumable, favorites: Set(favoriteIDs), search: query)
+            resumable: shelf.resumable, favorites: Set(favoriteIDs), search: query,
+            limit: model.ageLimit)
         func keys(_ games: [GameEntry], _ scope: String) -> [[String]] {
             [games.map { Self.tileKey($0.id, scope: scope) }]
         }
@@ -1510,8 +1521,10 @@ private struct LibraryTitle: ViewModifier {
 
 /// Sort and group for the shelf: the console's bar, as a menu. The sort is the shared key
 /// (`LibrarySortKey`); the grouping is the touch and Mac grid's own (sections stand in for the
-/// console's Collections place). Each list is a submenu row (`MenuChoices`).
+/// console's Collections place). A shelf with rated titles adds the age filter, which `model`
+/// holds. Each list is a submenu row (`MenuChoices`).
 struct LibrarySortMenu: View {
+    let model: LibraryShelfModel
     @AppStorage(DefaultsKey.librarySort) private var sortRaw = SettingDefault.librarySort
     @AppStorage(DefaultsKey.libraryGroupBy) private var groupByRaw = ""
 
@@ -1531,6 +1544,17 @@ struct LibrarySortMenu: View {
                     MenuChoice(label: String(localized: L10n.libGroupStore), tag: "store"),
                 ],
                 selection: $groupByRaw)
+            if !model.ageLimits.isEmpty {
+                MenuChoices(
+                    title: String(localized: L10n.libAgeRating),
+                    symbol: "figure.and.child.holdinghands",
+                    choices: [MenuChoice(label: String(localized: L10n.libAgeAny), tag: "")]
+                        + model.ageLimits.map {
+                            MenuChoice(label: L10n.libAgeUpTo(rating: $0.name), tag: $0.name)
+                        },
+                    selection: Binding(
+                        get: { model.ageLimit?.name ?? "" }, set: { model.agePick = $0 }))
+            }
         } label: {
             Label(L10n.libSortGroup, systemImage: "line.3.horizontal.decrease")
         }

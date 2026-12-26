@@ -866,6 +866,7 @@ fn dump_title_details() {
         developer: Some("Supergiant Games".into()),
         year: Some(2024),
         genres: vec!["Roguelike".into(), "Action".into()],
+        age_ratings: Vec::new(),
         ..Default::default()
     };
     let cover = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&poster_png(1)));
@@ -1200,6 +1201,7 @@ fn ps5_shots() {
                     developer: None,
                     year: None,
                     genres: Vec::new(),
+                    age_ratings: Vec::new(),
                     ..g
                 })
                 .collect();
@@ -1436,6 +1438,7 @@ fn store_games() -> Vec<crate::library::LibraryGame> {
                     developer: Some((*studio).into()),
                     year: Some(*year),
                     genres: genres.iter().map(|g| (*g).into()).collect(),
+                    age_ratings: Vec::new(),
                     ..game(format!("steam:{i}"), title, false)
                 },
             ),

@@ -81,6 +81,9 @@ pub const MSG_PIPELINE_GAP: u64 = 0x26;
 pub const MSG_SCREEN_LAYOUT: u64 = 0x28;
 /// `client → host`: the screens the client shows now (`Screens`). Under [`FEATURE_SCREENS`].
 pub const MSG_SCREENS: u64 = 0x29;
+/// `host → client`: how busy the host's CPU and GPU are (`HostLoad`). Under
+/// [`FEATURE_HOST_LOAD`].
+pub const MSG_HOST_LOAD: u64 = 0x2A;
 /// `client → host`: a bandwidth probe, smooth or shaped.
 pub const MSG_PROBE_REQUEST: u64 = 0x2B;
 /// `host → client`: the probe's counts.
@@ -178,6 +181,7 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_PIPELINE_GAP", MSG_PIPELINE_GAP, 256, Client),
         ("MSG_SCREEN_LAYOUT", MSG_SCREEN_LAYOUT, 1024, Client),
         ("MSG_SCREENS", MSG_SCREENS, 1024, Host),
+        ("MSG_HOST_LOAD", MSG_HOST_LOAD, 256, Client),
         ("MSG_PROBE_REQUEST", MSG_PROBE_REQUEST, 256, Host),
         ("MSG_PROBE_RESULT", MSG_PROBE_RESULT, 256, Client),
         ("MSG_PHASE_REPORT", MSG_PHASE_REPORT, 256, Nobody),
@@ -483,9 +487,13 @@ pub const FEATURE_FRAME_REPORT: u32 = 53;
 /// the video rate from the frame report. It sends an opening train and `RateLine`; the client
 /// asks for no rate and measures no link. The user's own choice still goes out as `SetBitrate`.
 pub const FEATURE_HOST_DECIDES: u32 = 54;
+/// Both ends: the host sends how busy its CPU and GPU are (`HostLoad`), at most once a second. A
+/// client whose overlay has the figures sets it, open or not: the host measures nothing until
+/// one does.
+pub const FEATURE_HOST_LOAD: u32 = 55;
 /// Host only, in the `ServerHello` that answers a `PadHello`: the session is a pad session. It
 /// carries the client's controllers and no picture, so the hello's video fields say nothing.
-pub const FEATURE_PAD_SESSION: u32 = 55;
+pub const FEATURE_PAD_SESSION: u32 = 56;
 
 #[cfg(test)]
 mod tests {
@@ -545,6 +553,7 @@ mod tests {
         ("FEATURE_LIVE_CAPS", FEATURE_LIVE_CAPS),
         ("FEATURE_FRAME_REPORT", FEATURE_FRAME_REPORT),
         ("FEATURE_HOST_DECIDES", FEATURE_HOST_DECIDES),
+        ("FEATURE_HOST_LOAD", FEATURE_HOST_LOAD),
         ("FEATURE_PAD_SESSION", FEATURE_PAD_SESSION),
     ];
 
@@ -594,6 +603,7 @@ mod tests {
             ("RICH_HID_REPORT", RICH_HID_REPORT),
             ("RICH_PEN", RICH_PEN),
             ("RICH_TOUCHPAD_FRAME", RICH_TOUCHPAD_FRAME),
+            ("RICH_PAD_STATUS", RICH_PAD_STATUS),
         ]
     };
 

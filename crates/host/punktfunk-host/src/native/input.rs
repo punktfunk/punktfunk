@@ -161,6 +161,9 @@ struct Pads {
     /// What a captured Steam Controller told us it is, by wire pad. Kept across a re-plug: a
     /// new pad on the index sends its own before it arrives.
     identities: [Option<std::sync::Arc<crate::inject::triton_proto::Sc2Identity>>; MAX_WIRE_PADS],
+    /// Each pad's last [`RichInput::PadStatus`](punktfunk_core::quic::RichInput), for the device
+    /// built next ([`Pads::apply_rich`]).
+    status: [Option<punktfunk_core::quic::RichInput>; MAX_WIRE_PADS],
     /// When each pad declared a kind that [`takes_identity`] ([`Pads::waits_for_identity`]).
     identity_since: [Option<std::time::Instant>; MAX_WIRE_PADS],
     /// When each pad's first frame came with no kind declared ([`Pads::waits_for_arrival`]).
@@ -196,6 +199,7 @@ impl Pads {
             slots_exhausted_warned: false,
             declared: [None; MAX_WIRE_PADS],
             identities: Default::default(),
+            status: [None; MAX_WIRE_PADS],
             identity_since: [None; MAX_WIRE_PADS],
             undeclared_since: [None; MAX_WIRE_PADS],
             placed: [false; MAX_WIRE_PADS],
@@ -306,13 +310,14 @@ impl Pads {
         true
     }
 
-    /// A removal ends what wire pad `idx` declared: its kind, its placed mark, both waits, and
-    /// its raw reports' right to build it. Its Steam identity stays: a re-plugged pad sends its
-    /// own before it arrives.
+    /// A removal ends what wire pad `idx` said: its kind, its placed mark, its battery and plugs,
+    /// both waits, and its raw reports' right to build it. Its Steam identity stays: a re-plugged
+    /// pad sends its own before it arrives.
     fn forget_declaration(&mut self, idx: usize) {
         if idx < MAX_WIRE_PADS {
             self.declared[idx] = None;
             self.placed[idx] = false;
+            self.status[idx] = None;
             self.identity_since[idx] = None;
             self.undeclared_since[idx] = None;
             self.raw_armed[idx] = false;
@@ -363,7 +368,8 @@ impl Pads {
     }
 
     /// One event onto its device ([`PadRouter::place`]), once a present pad has what it waits
-    /// for. A Steam Controller's first device is built as the pad its client named.
+    /// for. A Steam Controller's first device is built as the pad its client named, and any
+    /// first device hears the status that came before it.
     fn handle(&mut self, ev: &punktfunk_core::input::GamepadEvent) {
         let Some((idx, present)) = subject(ev) else {
             return;
@@ -385,15 +391,30 @@ impl Pads {
             }
             return;
         };
-        if present && !had_device && takes_identity(placed.kind) {
+        let first = present && !had_device;
+        if first && takes_identity(placed.kind) {
             let identity = self.identities[idx].clone();
             crate::inject::triton_proto::stage_identity(placed.slot, identity);
         }
         self.router.deliver(&placed);
+        if let Some(status) = self.status[idx].filter(|_| first) {
+            self.router.apply_rich(status);
+        }
         // A pad with no device has nothing to wait for.
         if !present && !had_device {
             self.router.slots.release(idx);
         }
+    }
+
+    /// Rich input for its pad's device ([`PadRouter::apply_rich`]). A status is kept as well: a
+    /// client sends one with the pad's first report, before the frame that builds the device.
+    fn apply_rich(&mut self, rich: punktfunk_core::quic::RichInput) {
+        if matches!(rich, punktfunk_core::quic::RichInput::PadStatus { .. }) {
+            if let Some(last) = self.status.get_mut(usize::from(rich.pad())) {
+                *last = Some(rich);
+            }
+        }
+        self.router.apply_rich(rich);
     }
 
     /// Unplug every device and slot this session holds: its pads now play another's slot.
@@ -1610,8 +1631,8 @@ impl InputLoop {
     }
 
     /// A raw report builds its Steam Controller ([`Pads::raw_builds`]) through [`Self::apply`]
-    /// before it lands; any other rich input only reaches a device that exists. A buddy's goes
-    /// nowhere.
+    /// before it lands; any other rich input only reaches a device that exists, a pad's status
+    /// also the one built next. A buddy's goes nowhere.
     fn on_rich(&mut self, rich: punktfunk_core::quic::RichInput) {
         use punktfunk_core::quic::RichInput;
         match rich {
@@ -1628,7 +1649,7 @@ impl InputLoop {
             }
             _ => {}
         }
-        self.pads.router.apply_rich(rich);
+        self.pads.apply_rich(rich);
     }
 
     /// A button or axis move drops while the pads rest off the console. Arrivals and removals
@@ -2895,6 +2916,38 @@ mod tests {
         assert_eq!(sent(&mut pads, true), (vec![rumble], vec![led]));
         assert_eq!(sent(&mut pads, true), (vec![], vec![]), "held, sent once");
         assert_eq!(sent(&mut buzzing(), false), (vec![], vec![]), "at rest");
+    }
+
+    /// A pad's battery and plugs reach the device built after them, and end with the pad.
+    #[test]
+    fn a_status_waits_for_its_pads_device() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        use punktfunk_core::quic::{PadStatus, RichInput};
+        static POOL: PadSlotPool = PadSlotPool::new();
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        pads.router.slots = PadSlotMap::with_pool(&POOL);
+        pads.router.kinds[3] = GamepadPref::DualSense;
+        pads.declared[3] = Some(GamepadPref::DualSense);
+        let written = crate::inject::fake_pads::Recording::default();
+        pads.router
+            .backends
+            .fake(GamepadPref::DualSense, written.clone());
+
+        let status = PadStatus {
+            battery: 40,
+            flags: PadStatus::WIRED | PadStatus::CHARGING,
+        };
+        pads.apply_rich(RichInput::PadStatus { pad: 3, status });
+        assert!(written.take().is_empty(), "no device yet");
+        pads.handle(&attached(3));
+        assert_eq!(written.take().last().map(|st| st.status), Some(status));
+        pads.handle(&attached(3));
+        assert_eq!(written.take().len(), 1, "handed over once");
+
+        pads.forget_declaration(3);
+        assert_eq!(pads.status[3], None);
+        // An index past the last pad is dropped.
+        pads.apply_rich(RichInput::PadStatus { pad: 255, status });
     }
 
     /// Incremental events fold in, a newer snapshot replaces the pad, and a removal

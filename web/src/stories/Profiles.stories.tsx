@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { ComponentProps, ReactNode } from "react";
 import type { SessionSettingsState } from "@/api/gen/model/sessionSettingsState";
+import { AgeLimitView } from "@/sections/Profiles/ageLimit";
 import { GameExitFixed, GameExitView } from "@/sections/Profiles/session";
 import {
 	AddProfileDialog,
@@ -327,7 +328,7 @@ const edit = (name: string, exit?: ReactNode) => {
 			{profile && (
 				<EditProfileDialog
 					profile={profile}
-					exit={exit}
+					parts={exit}
 					onRename={noop}
 					onClose={noop}
 				/>
@@ -350,6 +351,25 @@ const exitView = (
 		{...more}
 	/>
 );
+
+/** **Age limit** in the edit dialog, over what a game's exit does. */
+export const EditAgeLimit: Story = {
+	render: () =>
+		edit(
+			"Kid",
+			<>
+				<AgeLimitView
+					name="Kid"
+					value="PEGI 12"
+					error={null}
+					onRetry={noop}
+					busy={false}
+					onPick={noop}
+				/>
+				{exitView(exit(false, true))}
+			</>,
+		),
+};
 
 /** Kid's seat follows the host, which ends the session. */
 export const EditFollowsHost: Story = {

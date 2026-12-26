@@ -718,8 +718,9 @@ mod kind_constants {
         }
     }
 
-    /// Each `PUNKTFUNK_RICH_*` kind is the wire byte of the `RichInput` variant it names. The
-    /// `match` has no wildcard, so a variant without a constant stops the build.
+    /// Each `PUNKTFUNK_RICH_*` kind is the wire byte of the `RichInput` variant it names. A pad's
+    /// status has none: no C call sends it. The `match` has no wildcard, so a variant without an
+    /// answer here stops the build.
     #[test]
     fn rich_constants_cover_every_rich_input() {
         let every = [
@@ -757,6 +758,7 @@ mod kind_constants {
                 RichInput::Motion { .. } => PUNKTFUNK_RICH_MOTION,
                 RichInput::TouchpadEx { .. } => PUNKTFUNK_RICH_TOUCHPAD_EX,
                 RichInput::HidReport { .. } => PUNKTFUNK_RICH_HID_REPORT,
+                RichInput::PadStatus { .. } => continue,
             };
             assert_eq!(rich.encode()[1], constant, "{rich:?}");
         }

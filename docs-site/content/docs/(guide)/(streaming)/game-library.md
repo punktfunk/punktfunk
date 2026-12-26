@@ -59,6 +59,7 @@ optional:
 | Tab | Field | What it does |
 |---|---|---|
 | **Information** | Platform, description, developer, publisher, release year, players, region, genres, tags | Free text. A poster shows the platform unless it is `PC`. |
+| **Information** | **Age rating** | A PEGI, ESRB or USK rating, picked from the board's list. |
 | **Media** | **Portrait**, **Hero**, **Header**, **Logo** | The title's art, previewed as you type. See [Cover art](#cover-art). |
 | **Media** | **Brand mark** | Drawn on a launcher tile that has no cover art. |
 | **Launch** | **This entry opens a launcher** | Puts it in the **Launchers** row above your games. |
@@ -107,6 +108,18 @@ Metadata**. Which hosts each runs on is in [Plugins](/docs/plugins).
 
 Your picks survive the plugin's next sync. Turning a source off or removing it takes its art and
 details away again.
+
+## Age ratings
+
+A game can carry the ratings PEGI, ESRB and USK gave it. They come from the plugin that lists the
+game or from an Art & Metadata source, once that plugin sends them; on your own entries you pick
+them yourself. A game's details show them.
+
+As soon as one game has a rating, the library in the console and in every app gets an age filter:
+**Up to PEGI 12** shows the games rated up to that. A game rated only by another board counts by
+its age, and a game with no rating is left out. The filter is for looking only and resets when you
+leave. To limit what a child's profile can open, see
+[Limit a profile by age rating](/docs/profiles#limit-a-profile-by-age-rating).
 
 ## Launching a game
 

@@ -54,6 +54,7 @@ use hosts::HostRef;
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::discovery::{self, Adverts};
 use pf_client_core::gamepad::GamepadService;
+use pf_client_core::library::AgeRating;
 use pf_client_core::orchestrate::{self, Connect, ConnectRequest, HostTarget, LinkStep, Opens};
 use pf_client_core::presets::PresetsFile;
 use pf_client_core::settings::GamepadUi;
@@ -288,6 +289,7 @@ pub(crate) enum Msg {
     Hide(library::HideEdit),
     LibrarySort(SortKey),
     LibraryGroup(Option<GroupBy>),
+    LibraryAge(Option<AgeRating>),
     LibrarySearch(String),
     /// A pick among the shelf chips.
     Shelf(String),
@@ -409,6 +411,8 @@ pub(crate) struct Shell {
     library_search: String,
     /// The grid's grouping, this run's.
     library_group: Option<GroupBy>,
+    /// The strictest rating the shelf shows, this run's.
+    library_age: Option<AgeRating>,
     details: Option<String>,
     /// The Library's search box, for the shortcut that focuses it.
     search: ElementRef<AutoSuggestBox>,
@@ -510,6 +514,7 @@ impl Component for Shell {
             library_shelf: String::new(),
             library_search: String::new(),
             library_group: None,
+            library_age: None,
             details: None,
             search: ElementRef::new(),
             focus_search: None,
@@ -639,6 +644,7 @@ impl Component for Shell {
             }
             Msg::LibrarySort(k) => self.library_sort = k,
             Msg::LibraryGroup(g) => self.library_group = g,
+            Msg::LibraryAge(a) => self.library_age = a,
             Msg::LibrarySearch(s) => self.library_search = s,
             Msg::Shelf(key) => {
                 // The pick is this device's, kept under the key the GTK shell keeps it under.

@@ -2467,6 +2467,7 @@ fn to_model(games: &[library::GameEntry]) -> Vec<LibraryGame> {
             developer: g.developer.clone(),
             year: g.release_year,
             genres: g.genres.clone(),
+            age_ratings: g.age_ratings.clone(),
             stats: g.stats,
             running: false,
             endable: false,

@@ -4127,6 +4127,265 @@
         "x-scope": "profile-data"
       }
     },
+    "/api/v1/library/age-limit": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "A profile's age limit",
+        "description": "The strictest rating the profile's library shows, and the titles the operator allows past it.\nThe operator's alone.",
+        "operationId": "getAgeLimit",
+        "parameters": [
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The limit; without `limit`, none is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgeLimit"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No profile named, or the owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      },
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Set a profile's age limit",
+        "description": "The profile's library then lists and starts only titles rated up to `limit`. The limit's own\nboard decides where it rated a title, else the strictest age another board gave. A title with\nno known rating, a launcher and a title of the profile's own are held back until allowed\n(`PUT /library/allowed/{id}`). It limits the library, not what the profile's desktop reaches.\nThe operator's alone. Emits `library.changed` on a real change.",
+        "operationId": "setAgeLimit",
+        "parameters": [
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgeLimitInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgeLimit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A rating this host doesn't know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No profile named, or the owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't save the limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/library/allowed/{id}": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Allow one title past a profile's age limit",
+        "description": "The profile's library shows and starts it whatever its rating. Kept while the profile has no\nlimit. The id is not required to exist now. The operator's alone. Emits `library.changed` on a\nreal change.",
+        "operationId": "setAgeAllowed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The library entry id (e.g. `steam:70`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllowedToggle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgeLimit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty entry id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No profile named, or the owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't save the limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
     "/api/v1/library/art/{id}/{kind}": {
       "get": {
         "tags": [
@@ -5908,7 +6167,7 @@
           "library"
         ],
         "summary": "One page of the library.",
-        "description": "Title order, `limit` titles a page (60 when absent, 200 at most). `next_cursor` names the\nlast title sent; pass it back as `cursor` for the next page. It is a place in the order, not\nan offset: a title added or removed between two pages neither repeats nor skips one.\n`q` matches inside the title, any case. `provider`, `platform`, `role` (`game`,\n`launcher`) and `install` (`installed`, `missing`) narrow, and `id` names one title, for a\ncaller that needs only that entry. Lanes see what `GET /library` shows them, `as`\nincluded. `hidden=true` lists only hidden titles: every one on the operator's lane, and to\na device that is the person of the profile `as` names, the titles that profile hides. Any\nother caller gets the page it would get without it. `event_seq` is where\n`GET /library/changes` picks up after this page.",
+        "description": "Title order, `limit` titles a page (60 when absent, 200 at most). `next_cursor` names the\nlast title sent; pass it back as `cursor` for the next page. It is a place in the order, not\nan offset: a title added or removed between two pages neither repeats nor skips one.\n`q` matches inside the title, any case. `provider`, `platform`, `role` (`game`,\n`launcher`) and `install` (`installed`, `missing`) narrow, and `id` names one title, for a\ncaller that needs only that entry. `age` names a rating (`PEGI 12`) and keeps the titles rated\nup to it, as that age limit would; `none` keeps the titles with no rating, and `held`, on the\noperator's lane, the ones the profile's age limit holds back. Lanes see what `GET /library` shows them, `as`\nincluded. `hidden=true` lists only hidden titles: every one on the operator's lane, and to\na device that is the person of the profile `as` names, the titles that profile hides. Any\nother caller gets the page it would get without it. `event_seq` is where\n`GET /library/changes` picks up after this page.",
         "operationId": "getLibraryPage",
         "parameters": [
           {
@@ -5986,6 +6245,15 @@
             }
           },
           {
+            "name": "age",
+            "in": "query",
+            "description": "A rating such as `PEGI 12`: only titles rated up to it. `none`: only titles with no rating. `held`: only titles the profile's age limit holds back, for the operator",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "hidden",
             "in": "query",
             "description": "`true`: only hidden titles, each `hidden: true`. The operator's lane sees every one; a device that is the person of the profile `as` names sees the titles that profile hides. Ignored for any other caller",
@@ -6016,7 +6284,7 @@
             }
           },
           "400": {
-            "description": "The cursor isn't one this host issued",
+            "description": "The cursor isn't one this host issued, or `age` is no rating it knows",
             "content": {
               "application/json": {
                 "schema": {
@@ -12899,6 +13167,60 @@
           }
         }
       },
+      "AgeLimit": {
+        "type": "object",
+        "description": "`library-age-limit.json`, and what the console reads and writes.",
+        "properties": {
+          "allowed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Library ids shown whatever their rating. Kept while there is no limit.",
+            "uniqueItems": true
+          },
+          "limit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The strictest rating shown. Absent: no limit.",
+            "example": "PEGI 12"
+          }
+        }
+      },
+      "AgeLimitInput": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The strictest rating to show, such as `PEGI 12`. `null` lifts the limit; leaving it out\nis refused.",
+            "example": "PEGI 12"
+          }
+        }
+      },
+      "AgeStanding": {
+        "type": "string",
+        "description": "How a profile's age limit treats a title.",
+        "enum": [
+          "held",
+          "allowed"
+        ]
+      },
+      "AllowedToggle": {
+        "type": "object",
+        "required": [
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          }
+        }
+      },
       "ApiActiveGpu": {
         "type": "object",
         "description": "GPU live encode sessions are on now (not the next-session pick).",
@@ -16556,6 +16878,17 @@
         "type": "object",
         "description": "Optional display metadata, `#[serde(flatten)]`-ed into [`GameEntry`].\n\nValues are free-form strings, not enums — emulation sources (RomM, EmuDeck,\nPlaynite) each have their own vocabulary and the host does not normalize it.",
         "properties": {
+          "age_ratings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What age boards gave the title: `PEGI 3`, `7`, `12`, `16`, `18`; `ESRB E`, `E10+`, `T`,\n`M`, `AO`; `USK 0`, `6`, `12`, `16`, `18`. Any other name is dropped. A profile's age\nlimit goes by them.",
+            "example": [
+              "PEGI 12",
+              "ESRB T"
+            ]
+          },
           "description": {
             "type": [
               "string",
@@ -18390,6 +18723,22 @@
           "platforms"
         ],
         "properties": {
+          "age_limit": {
+            "type": "string",
+            "description": "The age limit of the profile in view, on the operator's lane. Absent: none.",
+            "example": "PEGI 12"
+          },
+          "age_limits": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ratings worth narrowing by (`age`) among the titles matching every other filter: each\nboard that rated one, mildest first. Absent when no title has a rating.",
+            "example": [
+              "PEGI 3",
+              "PEGI 7"
+            ]
+          },
           "event_seq": {
             "type": "integer",
             "format": "int64",
@@ -19414,6 +19763,17 @@
           {
             "type": "object",
             "properties": {
+              "age_limit": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AgeStanding",
+                    "description": "With a profile in view that has an age limit: `held` back by it, or `allowed` past it.\nAbsent for a title within the limit."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "hidden": {
                 "type": "boolean",
                 "description": "Set by [`set_entry_hidden`]. Omitted when false so the shape only grows for hidden titles.\nWith a profile in view (`as`), the profile hid it: a title the box hides is not listed."

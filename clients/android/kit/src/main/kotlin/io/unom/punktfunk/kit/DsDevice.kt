@@ -27,9 +27,9 @@ object DsDevice {
     val USB_PIDS = setOf(PID_DUALSENSE, PID_DUALSENSE_EDGE, PID_DUALSHOCK4_V1, PID_DUALSHOCK4_V2)
 
     /**
-     * One captured model: its `GamepadPref` wire byte (the virtual pad the host builds — matching
-     * the physical one), its output-report size (the descriptor-declared size the firmware
-     * expects: DS5 48 = id + 47, Edge 64 = id + 63, DS4 32 = id + 31), its touchpad extent
+     * One captured model: its own kind as the `GamepadPref` wire byte (what the pad declares while
+     * the Controller type is Automatic), its output-report size (the descriptor-declared size the
+     * firmware expects: DS5 48 = id + 47, Edge 64 = id + 63, DS4 32 = id + 31), its touchpad extent
      * (`dualsense_proto::DS_TOUCH_W/H`, `dualshock4_proto::DS4_TOUCH_*`) for normalizing touches
      * onto the wire's 0..65535 space, and the IMU-calibration feature report it answers
      * ([MotionCal]): DS5/Edge `0x05` (id + 40 B), DS4 over USB `0x02` (id + 36 B).
@@ -201,6 +201,13 @@ object DsDevice {
         if (vid == VID_SONY) modelFor(pid)?.takeIf { it != Model.DUALSHOCK4 } else null
 
     /**
+     * Whether a captured [model] that is declared to the host as [declared] gets pad audio. The pad
+     * needs voice coils and a speaker (no DualShock 4), and the host sends audio to a DualSense only.
+     */
+    fun playsPadAudio(model: Model, declared: Int): Boolean = model != Model.DUALSHOCK4 &&
+        (declared == Gamepad.PREF_DUALSENSE || declared == Gamepad.PREF_DUALSENSEEDGE)
+
+    /**
      * The client-consumed fields of one input report. `buttons` is already the WIRE bitmask
      * (`Gamepad.BTN_*`) — the parse maps device bits straight to the wire, the exact inverse of
      * the host's `DsState::from_gamepad` (BTN_A ↔ cross, BTN_B ↔ circle, BTN_X ↔ square,
@@ -219,9 +226,13 @@ object DsDevice {
         val touchActive = BooleanArray(2)
         val touchX = IntArray(2) // raw device coords (0..touchW-1 / 0..touchH-1)
         val touchY = IntArray(2)
+        var headphones = false // plugged into a DualSense's jack; a DualShock 4 never says so here
     }
 
     private const val INPUT_ID = 0x01 // USB input report id, DS5 and DS4 alike
+
+    /** The DS5's plug states: bit 0 headphones, bit 1 microphone. */
+    private const val DS5_PLUGS = 54
 
     /**
      * Where one model's USB input report 0x01 (64 B) keeps each field — the offsets mirror the
@@ -335,6 +346,7 @@ object DsDevice {
             unpackTouch(r, l.touch, out, 0)
             unpackTouch(r, l.touch + 4, out, 1)
         }
+        if (model != Model.DUALSHOCK4 && len > DS5_PLUGS) out.headphones = u8(r, DS5_PLUGS) and 0x01 != 0
         return true
     }
 
@@ -437,6 +449,14 @@ object DsDevice {
         it[8] = 0x20 // output path: speaker, headphone copy kept
         it[38] = 0x02 // speaker preamp gain
     }
+
+    /** Point the speaker pair at the headphone jack, as at power-on. The speaker is silent then. */
+    fun ds5JackRouteReport(model: Model): ByteArray = newDs5(model).also {
+        it[1] = 0x80.toByte() // flag0: audio-control valid (bit7); [8] stays 0x00, the jack
+    }
+
+    /** The [ds5AudioCtlReport] flag for the output path. */
+    const val AUDIO_CTL_PATH = 0x10
 
     /**
      * The game's own speaker volume, output path and preamp: [raw] is bytes 5..=10 of the report it

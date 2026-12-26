@@ -287,6 +287,7 @@ pub(super) fn to_model(games: &[GameEntry]) -> Vec<LibraryGame> {
             developer: None,
             year: None,
             genres: Vec::new(),
+            age_ratings: Vec::new(),
             // Host state, and this client never asks for it — see `ConsoleCmd::RefreshRunning`.
             running: false,
             endable: false,

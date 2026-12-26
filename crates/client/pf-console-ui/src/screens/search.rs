@@ -8,7 +8,7 @@
 use crate::art::Decoded;
 use crate::glyphs::{Hint, HintKey};
 use crate::model::HostRow;
-use crate::screens::library::LibraryScreen;
+use crate::screens::library::{AgeLimit, LibraryScreen};
 use crate::screens::{Ctx, Device, Focus, Outbox, Screen, ScreenState};
 use crate::view::kit::{Typed, Typing};
 use crate::widgets::Entry;
@@ -26,6 +26,8 @@ pub(crate) struct Search {
     host: Box<HostRow>,
     /// Covers the shelf already decoded, handed on so the results show them at once.
     art: Decoded,
+    /// The shelf's age filter, which the results share.
+    pub(crate) age: AgeLimit,
     query: String,
     /// Set while the field is open.
     open: Option<Typing>,
@@ -45,6 +47,7 @@ impl Search {
         Search {
             host: Box::new(host.clone()),
             art: art.clone(),
+            age: AgeLimit::default(),
             query: String::new(),
             open: Some(Typing::new(device)),
         }
@@ -60,6 +63,7 @@ impl Search {
         let mut shelf = LibraryScreen::new(&self.host);
         shelf.set_query(query);
         shelf.adopt_art(self.art.clone());
+        shelf.state_mut().age = self.age.clone();
         fx.replace(Screen::Library(shelf));
         MenuPulse::Confirm
     }

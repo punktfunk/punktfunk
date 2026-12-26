@@ -11,7 +11,8 @@
 //! frame showed nearest across ([`Focus::Nearest`]).
 
 use super::bar::Choice;
-use super::{store_sort, store_view, Customize, Library, LibraryScreen, StateAction, Titles, Was};
+use super::{store_sort, store_view, AgeFilter, Customize, Library, LibraryScreen, StateAction};
+use super::{Titles, Was};
 use crate::glyphs::{Hint, HintKey};
 use crate::grid::{grid_col_hint, grid_step, step_cursor, GridDir, GridShape, StepResult, JUMP};
 use crate::library::{LibraryGame, LibraryPhase, LibraryView, Section, DESKTOP_ID};
@@ -21,6 +22,7 @@ use crate::screens::profiles::{paired_hosts, ProfileBook, ProfilesScreen};
 use crate::screens::search::Search;
 use crate::screens::{ConnectIntent, Ctx, Focus, Outbox, Screen};
 use crate::view::Hosted;
+use pf_client_core::library::age_label;
 use pf_client_core::menu_nav::{MenuDir, MenuPulse};
 use pf_client_core::profiles::{ListedProfile, ProfilePick};
 use std::ops::Range;
@@ -180,7 +182,7 @@ impl Stack {
     /// How many targets `line` has.
     fn len(&self, line: Line) -> usize {
         match line {
-            Line::Bar => Choice::all().len(),
+            Line::Bar => Choice::all(&self.titles).len(),
             Line::Chips => self.chips,
             Line::Band(band) => self.bands[band].items.len(),
             Line::Grid => self.titles.view.len(),
@@ -230,7 +232,8 @@ impl Library {
         let mut lines = Vec::new();
         // A hidden shelf is the field alone: there is nothing to sort a handful by.
         let bar = !self.embedded && self.hidden.is_none();
-        if field && bar && !self.waits(&phase) {
+        // The pills stay over a shelf that the age filter emptied, to lift it there.
+        if (field || titles.age.is_some()) && bar && !self.waits(&phase) {
             lines.push(Line::Bar);
         }
         if self.sectioned() {
@@ -541,6 +544,7 @@ impl Library {
                 let mut shelf = LibraryScreen::new(&self.host);
                 shelf.set_filter(c.key.clone(), c.label.clone());
                 shelf.adopt_art(self.covers.art.clone());
+                shelf.state_mut().age = self.age.clone();
                 fx.push(Screen::Library(shelf));
                 return Some(MenuPulse::Confirm);
             }
@@ -578,16 +582,22 @@ impl Library {
         Some(MenuPulse::Confirm)
     }
 
-    /// Pill `i`'s sort or arrangement, written to the setting that the page goes by. Search opens
-    /// its own screen, with the covers this one already decoded.
+    /// Pill `i`'s sort or arrangement, written to the setting that the page goes by. Search and the
+    /// age filter open their own screens, Search with the covers this one already decoded.
     fn apply_pill(&mut self, i: usize, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         if self.applied(ctx).contains(&i) {
             return Some(MenuPulse::Boundary);
         }
-        match Choice::all()[i] {
+        let titles = self.titles(ctx);
+        match Choice::all(&titles)[i] {
             Choice::Search => {
-                let search = Search::new(&self.host, &self.covers.art, ctx.device);
+                let mut search = Search::new(&self.host, &self.covers.art, ctx.device);
+                search.age = self.age.clone();
                 fx.push(Screen::Search(Hosted::of(search)));
+            }
+            Choice::Age(_) => {
+                let filter = AgeFilter::new(&titles.limits, self.age.clone());
+                fx.push(Screen::AgeFilter(Hosted::of(filter)));
             }
             Choice::Sort(s) => store_sort(s, ctx),
             Choice::View(v) => store_view(v, ctx),
@@ -597,7 +607,7 @@ impl Library {
 
     /// The sort's pill and the arrangement's, in row order.
     pub(super) fn applied(&self, ctx: &Ctx) -> [usize; 2] {
-        let all = Choice::all();
+        let all = Choice::all(&self.titles(ctx));
         let at = |p: Choice| all.iter().position(|&x| x == p).unwrap_or(0);
         let sort = crate::collate::SortKey::parse(&ctx.settings.library_sort);
         [
@@ -608,11 +618,15 @@ impl Library {
 
     /// Pill `i` as a screen reader says it: its group, its label, and whether it is applied.
     pub(super) fn pill_said(&self, i: usize, ctx: &Ctx) -> String {
-        let pill = Choice::all()[i];
+        let pill = Choice::all(&self.titles(ctx))[i];
         let group = match pill {
             Choice::Sort(_) => pf_l10n::client::lib_sort(),
             Choice::View(_) => pf_l10n::client::lib_view(),
             Choice::Search => return pf_l10n::client::lib_search_titles().into(),
+            Choice::Age(limit) => {
+                let filter = pf_l10n::client::lib_age_rating();
+                return format!("{filter}, {}", age_label(limit));
+            }
         };
         let mut said = format!("{group} {}", pill.label());
         if self.applied(ctx).contains(&i) {

@@ -33,12 +33,37 @@ pub(crate) fn hidden_ids() -> HashSet<String> {
     load_settings(&View::default()).ids()
 }
 
-/// The ids the box hides, and those the profile in view hides itself.
-pub(crate) fn hidden_layers(view: &View) -> (HashSet<String>, HashSet<String>) {
-    let own = view
-        .own_file(FILE)
-        .map(|path| read_json_or_default::<HiddenSettings>(&path).ids());
-    (hidden_ids(), own.unwrap_or_default())
+/// What a view's library leaves out of every play surface, read once per list.
+pub(crate) struct Withheld {
+    /// The ids the box hides.
+    pub(crate) by_box: HashSet<String>,
+    /// The ids the profile in view hides itself.
+    pub(crate) by_profile: HashSet<String>,
+    /// The age limit of the profile in view.
+    pub(crate) age: AgeLimit,
+}
+
+impl Withheld {
+    pub(crate) fn load(view: &View) -> Self {
+        let own = view
+            .own_file(FILE)
+            .map(|path| read_json_or_default::<HiddenSettings>(&path).ids());
+        Self {
+            by_box: hidden_ids(),
+            by_profile: own.unwrap_or_default(),
+            age: AgeLimit::load(view),
+        }
+    }
+
+    /// The box or the profile in view hides title `id`.
+    pub(crate) fn hides(&self, id: &str) -> bool {
+        self.by_box.contains(id) || self.by_profile.contains(id)
+    }
+
+    /// `g` is hidden, or the age limit holds it back.
+    pub(crate) fn holds(&self, g: &GameEntry) -> bool {
+        self.hides(&g.id) || self.age.holds(g)
+    }
 }
 
 impl HiddenSettings {

@@ -111,8 +111,7 @@ pub fn resolve_launch(view: &View, id: &str) -> Option<LaunchTarget> {
 /// or its profile's: the rules [`all_games_for`] applies, not what this host can play. A
 /// profile's own title has no source; a hide holds it back.
 pub fn held_back(view: &View, id: &str) -> bool {
-    let (by_box, by_profile) = hidden_layers(view);
-    let hidden = by_box.contains(id) || by_profile.contains(id);
+    let hidden = Withheld::load(view).hides(id);
     if is_own_id(id) {
         return hidden;
     }
@@ -127,8 +126,18 @@ pub fn held_back(view: &View, id: &str) -> bool {
 /// `view` is refused with. A host that reads the box's library tells a title held back in `view`
 /// from one this desktop can't start, and names one that belongs to the owner's own launcher. Any
 /// host does so for a profile's own title, which starts on its seat alone; the box says its
-/// library lacks any other.
+/// library lacks any other. A title the profile's age limit holds back says that first.
 pub fn launch_refusal(view: &View, id: &str) -> (&'static str, &'static str) {
+    let age = AgeLimit::load(view);
+    if sorted_games_for(view)
+        .iter()
+        .any(|g| g.id == id && age.holds(g))
+    {
+        return (
+            "launch_title_age_limit",
+            "Couldn't start that game — it's outside this profile's age limit",
+        );
+    }
     let elsewhere = pf_paths::seat::box_library_dir().is_some() || is_own_id(id);
     if elsewhere && !held_back(view, id) {
         let theirs = |e: &CustomEntry| {

@@ -22,6 +22,8 @@
 /// cbindgen:ignore
 pub mod abr;
 /// cbindgen:ignore
+pub mod age_rating;
+/// cbindgen:ignore
 pub mod au;
 pub mod audio;
 #[cfg(feature = "quic")]

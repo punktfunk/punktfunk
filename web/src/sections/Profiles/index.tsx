@@ -38,6 +38,7 @@ import { apiErrorMessage } from "@/lib/errors";
 import { doorUnavailable, seatCheckText } from "@/lib/host-messages";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages";
+import { AgeLimitChip, AgeLimitPreference } from "./ageLimit";
 import { SignedInDevices } from "./devices";
 import { useProfileLocks } from "./lock";
 import { GameExitPreference } from "./session";
@@ -270,7 +271,15 @@ export const SectionProfiles: FC = () => {
 			{ id: p.id, data: { display_name: name } },
 			{ onSuccess: refresh, onError: failed(m.profiles_rename_failed()) },
 		);
-	// A seat with a host of its own keeps what a game's exit does per profile.
+	// The owner's library is the box's, with no limit. A seat with a host of its own keeps what a
+	// game's exit does per profile.
+	const partsOf = (p: ProfileAdmin) =>
+		p.owner ? undefined : (
+			<>
+				<AgeLimitPreference profile={p} />
+				{exitOf(p)}
+			</>
+		);
 	const exitOf = (p: ProfileAdmin) =>
 		!p.owner && isFullSeat(p, host.data?.os, door) ? (
 			<GameExitPreference
@@ -326,6 +335,7 @@ export const SectionProfiles: FC = () => {
 					setAdding(true);
 				}}
 				onRename={setEditing}
+				ageLimit={(p) => !p.owner && <AgeLimitChip profile={p} />}
 				onPicture={(p, file) => upload(p.id, file)}
 				onRemovePicture={(p) =>
 					clearPicture.mutate(
@@ -367,7 +377,7 @@ export const SectionProfiles: FC = () => {
 				<EditProfileDialog
 					key={editing.id}
 					profile={editing}
-					exit={exitOf(editing)}
+					parts={partsOf(editing)}
 					onRename={(name) => onRename(editing, name)}
 					onClose={() => setEditing(null)}
 				/>

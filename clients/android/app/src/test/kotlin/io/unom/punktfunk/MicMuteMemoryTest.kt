@@ -49,4 +49,17 @@ class MicMuteMemoryTest {
         stream().mute(false)
         assertFalse(stream().micMuted)
     }
+
+    /** A DualSense's mic light follows this: a change nobody hears leaves the light wrong. */
+    @Test
+    fun everyMicChangeIsHeardOnceItStands() {
+        val ui = stream()
+        val heard = mutableListOf<Pair<Boolean, Boolean>>()
+        ui.onMicChange = { heard += ui.micMuted to ui.micRunning }
+        ui.micStarted(true)
+        ui.mute(true)
+        ui.mute(false)
+        ui.micStopped()
+        assertEquals(listOf(false to true, true to true, false to true, false to false), heard)
+    }
 }

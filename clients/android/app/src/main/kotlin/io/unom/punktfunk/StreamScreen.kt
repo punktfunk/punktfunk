@@ -439,7 +439,9 @@ fun StreamScreen(
         onSessionEnded(reason)
     }
 
-    KeepAliveEffects(session, hostRecord, keepAliveSpan, decodedSize, { endAway(it) }, onLeft, onSessionEnded)
+    KeepAliveEffects(
+        session, hostRecord, keepAliveSpan, decodedSize, { endAway(it) }, peripherals::setAway, onLeft, onSessionEnded,
+    )
 
     // "Keep screen awake": asked every few seconds, since with the setting off the answer
     // follows the player's input. With it on the answer never changes.
@@ -620,7 +622,7 @@ fun StreamScreen(
         cycleScreens = ::cycleScreens,
         padType = { activity?.gamepadRouter?.padType ?: Gamepad.PREF_AUTO },
         padTypeAvailable = {
-            activity?.gamepadRouter?.let { it.sendsEnabled() && it.forwardedDevices().isNotEmpty() } == true
+            activity?.gamepadRouter?.let { it.sendsEnabled() && it.takesPadType() } == true
         },
         // This stream only: the next one starts from the Controller type setting.
         cyclePadType = { activity?.gamepadRouter?.let { it.setPadType(nextPadType(it.padType)) } },
@@ -1105,6 +1107,8 @@ internal fun requestUsbCapture(
     requestCode: Int,
     /** What the denial is called in the log — the pad the user just refused. */
     label: String,
+    /** The user refused, or the device left while the dialog was up. */
+    denied: () -> Unit = {},
     start: (UsbDevice) -> Unit,
 ): BroadcastReceiver? {
     val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -1116,7 +1120,12 @@ internal fun requestUsbCapture(
         override fun onReceive(c: Context?, intent: Intent?) {
             if (intent?.action != action) return
             val ok = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            if (ok) start(dev) else Log.i("punktfunk", "$label USB permission denied")
+            if (ok) {
+                start(dev)
+            } else {
+                Log.i("punktfunk", "$label USB permission denied")
+                denied()
+            }
         }
     }
     ContextCompat.registerReceiver(

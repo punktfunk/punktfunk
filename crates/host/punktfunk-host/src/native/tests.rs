@@ -2563,7 +2563,7 @@ async fn raw_session(
     Welcome,
     punktfunk_core::transport::shared::ClientMedia,
 ) {
-    raw_hello(raw_dial(port, identity).await).await
+    raw_hello(raw_dial(port, identity).await, Default::default()).await
 }
 
 /// The QUIC handshake and the control stream, up to the `ClientHello`.
@@ -2584,10 +2584,11 @@ async fn raw_dial(port: u16, identity: (&str, &str)) -> RawDial {
     (conn, send, v2io::FrameReader::new(recv), media)
 }
 
-/// `ClientHello` → `ServerHello` → `Ready`, returning streams so a test can read
+/// `ClientHello` with `features` → `ServerHello` → `Ready`, returning streams so a test can read
 /// `AccessUpdate`s and the exact close code.
 async fn raw_hello(
     (conn, mut send, mut recv, media): RawDial,
+    features: punktfunk_core::quic::v2::features::FeatureSet,
 ) -> (
     quinn::Connection,
     quinn::SendStream,
@@ -2597,7 +2598,7 @@ async fn raw_hello(
 ) {
     use punktfunk_core::quic::v2::hello::{Ready, ServerHello};
     use punktfunk_core::quic::v2::{io as v2io, msg};
-    v2io::send(&mut send, &plain_hello(None, Default::default()))
+    v2io::send(&mut send, &plain_hello(None, features))
         .await
         .expect("ClientHello");
     let welcome = loop {
@@ -2802,7 +2803,7 @@ fn access_expiry_advertises_and_closes_typed() {
             }),
         )
         .unwrap();
-        let (conn, _send, _recv, welcome, _media) = raw_hello(dial).await;
+        let (conn, _send, _recv, welcome, _media) = raw_hello(dial, Default::default()).await;
         assert_eq!(welcome.grants, GRANT_ALL, "the Welcome advertises the mask");
         assert!(
             (1..=4).contains(&welcome.expires_in_secs),
@@ -5186,6 +5187,81 @@ fn a_client_that_stops_reading_its_control_stream_is_closed() {
     host.join().unwrap().unwrap();
 }
 
+/// The host's load reaches a client that announced the feature, and core's client shows it. Any
+/// other session holds no receiver, so it is sent no figure and starts no sampler.
+#[test]
+fn host_load_goes_only_to_a_client_that_announced_it() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    use crate::telemetry::host_load::receivers;
+    use punktfunk_core::client::{ConnectParams, NativeClient};
+    use punktfunk_core::quic::v2::msg::{decode, StreamConfig, V2Message};
+    use punktfunk_core::quic::{endpoint, v2::registry::FEATURE_HOST_LOAD, HostLoad};
+
+    let store = access_store_path("host-load");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let (cert, key) = endpoint::generate_identity().unwrap();
+    let fp_hex = hex::encode(endpoint::fingerprint_of_pem(&cert).unwrap());
+    np.add_with_access("Couch", &fp_hex, None).unwrap();
+    let host = up(19823, spawn_access_host(19823, 3, np));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // The control task holds its receiver, if any, before it sends the first `StreamConfig`.
+    let sessions = [
+        (Default::default(), StreamConfig::TYPE, 0),
+        (
+            punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_HOST_LOAD),
+            HostLoad::TYPE,
+            1,
+        ),
+    ];
+    for (features, until, held) in sessions {
+        rt.block_on(async {
+            let dial = raw_dial(19823, (cert.as_str(), key.as_str())).await;
+            let (conn, _send, mut recv, _welcome, _media) = raw_hello(dial, features).await;
+            let told = async {
+                loop {
+                    let (ty, body) = recv.read_frame().await.expect("a control frame");
+                    if ty == until {
+                        return body;
+                    }
+                }
+            };
+            let body = tokio::time::timeout(HANG, told).await.expect("the frame");
+            assert_eq!(receivers(), held);
+            if until == HostLoad::TYPE {
+                let load = decode::<HostLoad>(until, &body).expect("HostLoad");
+                assert!(
+                    load.cpu_pct.is_some(),
+                    "the box's CPU is measured: {load:?}"
+                );
+            }
+            conn.close(0u32.into(), b"done");
+        });
+    }
+    let mode = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+    let client = NativeClient::connect(ConnectParams {
+        identity: Some((cert, key)),
+        ..ConnectParams::new("127.0.0.1", 19823, mode, HANG)
+    })
+    .expect("core's client connects");
+    assert!(
+        wait_for(|| client.hud_snapshot().host_load.cpu_pct.is_some()),
+        "core's client never showed the box's CPU"
+    );
+    drop(client);
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
 /// What a characterisation row says of the behaviour it pins. A row that pins an accident gets
 /// a variant of its own here until a decision settles it; none is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5300,7 +5376,7 @@ fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
 
         for dial in ["the approval", "the record alone"] {
             let id = (&*friend.0, &*friend.1);
-            let (conn, _send, _recv, welcome, _media) = raw_hello(raw_dial(19818, id).await).await;
+            let (conn, _send, _recv, welcome, _media) = raw_session(19818, id).await;
             assert_eq!(welcome.grants, grant.grants, "{dial}");
             let [rec] = &np.list()[..] else {
                 panic!("one record")

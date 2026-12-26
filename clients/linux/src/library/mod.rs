@@ -18,7 +18,9 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::hide;
-use pf_client_core::library::{self, GameEntry, LibraryError, PlayAct, RunningGame, ShelfStep};
+use pf_client_core::library::{
+    self, AgeRating, GameEntry, LibraryError, PlayAct, RunningGame, ShelfStep,
+};
 use pf_client_core::library_layout as layout;
 use pf_client_core::library_rows::{self as rows, Row};
 use pf_client_core::orchestrate::HostTarget;
@@ -120,6 +122,7 @@ pub enum LibraryMsg {
     Columns(usize),
     Sort(SortKey),
     Group(Option<GroupBy>),
+    Age(Option<AgeRating>),
     Play(String),
     /// A host's desktop: an index into the Desktops row, or `None` for the shelf's own host.
     Desktop(Option<usize>),
@@ -186,6 +189,10 @@ pub struct LibraryPage {
     sort: SortKey,
     /// This window's, not a setting.
     group: Option<GroupBy>,
+    /// This window's too: the strictest rating shown.
+    age: Option<AgeRating>,
+    /// The limits the menu offers, from the shelf's titles.
+    ages: Vec<AgeRating>,
     search: String,
     columns: usize,
     canvas: canvas::Canvas,
@@ -220,6 +227,9 @@ struct Widgets {
     search_bar: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
     sort: gio::SimpleAction,
+    age: gio::SimpleAction,
+    /// Empty, or the Age rating submenu ([`fill_ages`]).
+    ages: gio::Menu,
     /// Shows what the shelf's profile hides; there only where it may hide titles.
     hidden: gtk::ToggleButton,
     /// Says nothing is hidden.
@@ -320,17 +330,9 @@ impl SimpleComponent for LibraryPage {
             reload.connect_clicked(move |_| sender.input(LibraryMsg::Reload));
         }
         header.pack_start(&reload);
-        let (arrange, sort, group) = arrange_menu(&store, &sender);
+        let arrange = arrange_menu(&store, &sender);
         root.insert_action_group("title", Some(&title_actions(&sender)));
-        root.insert_action_group(
-            "library",
-            Some(&{
-                let g = gio::SimpleActionGroup::new();
-                g.add_action(&sort);
-                g.add_action(&group);
-                g
-            }),
-        );
+        root.insert_action_group("library", Some(&arrange.actions));
         let hidden = gtk::ToggleButton::builder()
             .child(&lucide::row_icon("eye-off"))
             .css_classes([lucide::IMAGE_BUTTON])
@@ -379,7 +381,7 @@ impl SimpleComponent for LibraryPage {
         // Packed inward from the right: menu, customize, sort, hidden, search.
         header.pack_end(&crate::widgets::chrome::primary_menu());
         header.pack_end(&customize);
-        header.pack_end(&arrange);
+        header.pack_end(&arrange.button);
         header.pack_end(&hidden);
         header.pack_end(&search_toggle);
 
@@ -429,6 +431,8 @@ impl SimpleComponent for LibraryPage {
             loaded: None,
             sort: sort_key,
             group: None,
+            age: None,
+            ages: Vec::new(),
             search: String::new(),
             columns: 4,
             canvas,
@@ -447,7 +451,9 @@ impl SimpleComponent for LibraryPage {
                 pair,
                 search_bar,
                 search_entry,
-                sort,
+                sort: arrange.sort,
+                age: arrange.age,
+                ages: arrange.ages,
                 hidden,
                 none_hidden,
             },
@@ -508,6 +514,10 @@ impl SimpleComponent for LibraryPage {
             }
             LibraryMsg::Group(by) => {
                 self.group = by;
+                self.relayout();
+            }
+            LibraryMsg::Age(limit) => {
+                self.age = limit;
                 self.relayout();
             }
             LibraryMsg::Play(id) if self.here() => self.play_here(id),
@@ -767,11 +777,43 @@ fn title_actions(sender: &ComponentSender<LibraryPage>) -> gio::SimpleActionGrou
     group
 }
 
-/// Sort and Group. The sort is the shared `library_sort`.
-fn arrange_menu(
-    store: &Store,
-    sender: &ComponentSender<LibraryPage>,
-) -> (gtk::MenuButton, gio::SimpleAction, gio::SimpleAction) {
+/// The header's Sort and group button, and what the page changes about it later.
+struct Arrange {
+    button: gtk::MenuButton,
+    actions: gio::SimpleActionGroup,
+    sort: gio::SimpleAction,
+    age: gio::SimpleAction,
+    ages: gio::Menu,
+}
+
+/// The `library.age` action's value for no limit.
+const ANY_AGE: &str = "any";
+
+/// A menu section whose rows each set `action` to their id.
+fn choices<'a>(action: &str, items: impl IntoIterator<Item = (&'a str, String)>) -> gio::Menu {
+    let m = gio::Menu::new();
+    for (id, label) in items {
+        let item = gio::MenuItem::new(Some(&label), None);
+        item.set_action_and_target_value(Some(action), Some(&id.to_variant()));
+        m.append_item(&item);
+    }
+    m
+}
+
+/// The Age rating submenu over `limits`; none when no title of the shelf has a rating.
+fn fill_ages(ages: &gio::Menu, limits: &[AgeRating]) {
+    ages.remove_all();
+    if limits.is_empty() {
+        return;
+    }
+    let any = (ANY_AGE, library::age_label(None));
+    let rated = (limits.iter()).map(|r| (r.name(), library::age_label(Some(*r))));
+    let menu = choices("library.age", std::iter::once(any).chain(rated));
+    ages.append_submenu(Some(client::lib_age_rating()), &menu);
+}
+
+/// Sort, Group and Age rating. The sort is the shared `library_sort`.
+fn arrange_menu(store: &Store, sender: &ComponentSender<LibraryPage>) -> Arrange {
     let stateful = |name: &str, at: &str, apply: Box<dyn Fn(&str)>| {
         let a =
             gio::SimpleAction::new_stateful(name, Some(glib::VariantTy::STRING), &at.to_variant());
@@ -805,36 +847,42 @@ fn arrange_menu(
             }
         }),
     );
-    let section = |action: &str, items: &[(&str, &str)]| {
-        let m = gio::Menu::new();
-        for (id, label) in items {
-            let item = gio::MenuItem::new(Some(label), None);
-            item.set_action_and_target_value(Some(action), Some(&id.to_variant()));
-            m.append_item(&item);
-        }
-        m
-    };
-    let sorts: Vec<(&str, &str)> = SortKey::ALL.iter().map(|k| (k.id(), k.label())).collect();
-    let menu = gio::Menu::new();
-    menu.append_section(Some(client::lib_sort()), &section("library.sort", &sorts));
-    menu.append_section(
-        Some(client::lib_group()),
-        &section(
-            "library.group",
-            &[
-                ("none", client::lib_group_none()),
-                ("platform", client::lib_group_platform()),
-                ("store", client::lib_group_store()),
-            ],
-        ),
+    let age = stateful(
+        "age",
+        ANY_AGE,
+        Box::new({
+            let sender = sender.clone();
+            move |id| sender.input(LibraryMsg::Age(AgeRating::parse(id)))
+        }),
     );
+    let sorts = SortKey::ALL.iter().map(|k| (k.id(), k.label().into()));
+    let groups = [
+        ("none", client::lib_group_none().into()),
+        ("platform", client::lib_group_platform().into()),
+        ("store", client::lib_group_store().into()),
+    ];
+    let ages = gio::Menu::new();
+    let menu = gio::Menu::new();
+    menu.append_section(Some(client::lib_sort()), &choices("library.sort", sorts));
+    menu.append_section(Some(client::lib_group()), &choices("library.group", groups));
+    menu.append_section(None, &ages);
     let button = gtk::MenuButton::builder()
         .child(&lucide::row_icon("arrow-up-down"))
         .css_classes([lucide::IMAGE_BUTTON])
         .menu_model(&menu)
         .tooltip_text(client::lib_sort_group())
         .build();
-    (button, sort, group)
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action(&sort);
+    actions.add_action(&group);
+    actions.add_action(&age);
+    Arrange {
+        button,
+        actions,
+        sort,
+        age,
+        ages,
+    }
 }
 
 impl LibraryPage {
@@ -1194,12 +1242,28 @@ impl LibraryPage {
         *self.view.running.borrow_mut() = library::by_title(games);
     }
 
+    /// The menu offers the limits the shelf's titles call for. A limit it no longer offers is
+    /// lifted, or the shelf would stay narrowed with nothing to widen it.
+    fn offer_ages(&mut self) {
+        let limits = library::age_limits(&self.view.games.borrow());
+        if limits == self.ages {
+            return;
+        }
+        fill_ages(&self.widgets.ages, &limits);
+        if self.age.is_some_and(|a| !limits.contains(&a)) {
+            self.age = None;
+            self.widgets.age.set_state(&ANY_AGE.to_variant());
+        }
+        self.ages = limits;
+    }
+
     /// The rows for the shelf as it stands. This device's own host leads its grid with no
     /// desktop and no Running row: its titles are played, never resumed.
     fn relayout(&mut self) {
         let started = std::time::Instant::now();
         let sections = layout::sections(&self.store.settings().library_sections);
         self.view.here.set(self.here());
+        self.offer_ages();
         let view = Rc::clone(&self.view);
         let rows = if let Some(hidden) = view.hidden.borrow().as_deref() {
             let name = view.hides.borrow().clone().unwrap_or_default();
@@ -1217,6 +1281,7 @@ impl LibraryPage {
                 },
                 sort: self.sort,
                 group: self.group,
+                age: self.age,
                 search: &self.search,
                 columns: self.columns,
                 desktops: (view.desktops.borrow().iter())

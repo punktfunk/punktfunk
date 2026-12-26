@@ -4,11 +4,11 @@
 //! 8-bit at 3 kHz, and one 10 ms Opus frame for the speaker. [`BtFramer`] turns the host's
 //! packets into reports on their clock; each client writes them.
 
-use super::jitter::{crossfade_drop, JitterPolicy, JitterTuning};
-use super::pad_mix::{PadDecode, QuadMixer, MAX_FRAME_SAMPLES, PAD_CHANNELS};
+use super::jitter::JitterTuning;
+use super::pad_mix::PAD_CHANNELS;
+use super::pad_playout::{Fill, PadPlayout};
 use super::SAMPLE_RATE_HZ;
 use crate::quic::PadAudioFrame;
-use std::collections::VecDeque;
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -201,59 +201,34 @@ impl BtEncoder {
     }
 }
 
-/// The pad's packets in, one report per [`BT_REPORT_PERIOD`] out, through the same
-/// [`JitterPolicy`] and concealment the main audio plays through. The host stops sending once a
-/// sound has ended, so a ring that runs dry on silence rests; one that runs dry on sound is the
-/// link's doing, which concealment bridges and the policy answers with a deeper ring.
+/// The pad's packets in, one report per [`BT_REPORT_PERIOD`] out: a [`PadPlayout`] on the
+/// report clock.
 pub struct BtFramer {
-    stage: PadDecode,
-    mixer: QuadMixer<f32>,
-    pcm: Vec<f32>,
-    pad: u8,
-    mixed: Vec<f32>,
-    ring: VecDeque<f32>,
-    policy: JitterPolicy,
-    /// `policy` as the last packet found it. What the ring learns while it drains after that is
-    /// void once the sound turns out to be over.
-    at_packet: JitterPolicy,
+    playout: PadPlayout,
     due: Option<Instant>,
     out: BtEncoder,
     block: Vec<f32>,
 }
 
 impl BtFramer {
-    /// `haptics` and `speaker` are the player's settings, as [`PadDecode::new`] takes them.
+    /// `haptics` and `speaker` are the player's settings, as [`PadPlayout::new`] takes them.
     pub fn new(haptics: bool, speaker: bool) -> opus::Result<BtFramer> {
-        let policy = JitterPolicy::new_at_rate(TUNING, PAD_CHANNELS as u8, SAMPLE_RATE_HZ);
         Ok(BtFramer {
-            stage: PadDecode::new(haptics, speaker),
-            // The policy trims the ring; this cap only bounds what one stall can deliver at once.
-            mixer: QuadMixer::new((TUNING.hard_cap_ms * SAMPLE_RATE_HZ / 1000) as usize),
-            pcm: vec![0.0; MAX_FRAME_SAMPLES * 2],
-            pad: 0,
-            mixed: Vec::new(),
-            ring: VecDeque::new(),
-            at_packet: policy.clone(),
-            policy,
+            playout: PadPlayout::new(TUNING, haptics, speaker),
             due: None,
             out: BtEncoder::new()?,
             block: vec![0.0; BT_BLOCK_FRAMES * PAD_CHANNELS],
         })
     }
 
-    /// Take one packet. Returns its decoded stereo, as [`PadDecode::decode_frame`] does.
+    /// Take one packet, as [`PadPlayout::push`] does.
     pub fn push(&mut self, frame: &PadAudioFrame, now: Instant) -> Option<&[f32]> {
-        self.pad = frame.pad;
-        self.at_packet = self.policy.clone();
-        let n = self
-            .stage
-            .decode_frame(frame, &mut self.pcm, &mut self.mixer, now)?;
-        Some(&self.pcm[..n * 2])
+        self.playout.push(frame, now)
     }
 
     /// The depth the link has needed so far, and the audio synthesised to bridge it.
     pub fn depth_and_concealed_ms(&self) -> (u32, u64) {
-        (self.policy.target_ms(), self.stage.concealed_ms())
+        self.playout.depth_and_concealed_ms()
     }
 
     /// When the next report is due; `None` while the ring fills.
@@ -273,38 +248,11 @@ impl BtFramer {
             Some(t) if now <= t + BT_REPORT_PERIOD => t,
             _ => now,
         };
-        let queued = self.ring.len() / PAD_CHANNELS;
-        self.stage
-            .conceal(self.pad, queued, &mut self.pcm, &mut self.mixer, now);
-        if self.stage.take_late() {
-            self.policy.note_late_packets();
-        }
-        self.mixed.clear();
-        self.mixer.pop(&mut self.mixed, now);
-        self.ring.extend(self.mixed.iter());
-        let want = self.block.len();
-        let step = self.policy.step(self.ring.len(), want);
-        if step.drop_front > 0 {
-            crossfade_drop(&mut self.ring, step.drop_front, step.crossfade);
-        }
-        if step.silence {
-            self.due = None;
+        let filled = self.playout.fill(&mut self.block, now);
+        self.due = (filled == Fill::Playing).then_some(at + BT_REPORT_PERIOD);
+        if filled == Fill::Filling {
             return Ok(None);
         }
-        let n = self.ring.len().min(want);
-        for (d, s) in self.block.iter_mut().zip(self.ring.drain(..n)) {
-            *d = s;
-        }
-        self.block[n..].fill(0.0);
-        self.due = Some(at + BT_REPORT_PERIOD);
-        if self.stage.sounding() {
-            self.policy.note_read(n < want);
-        } else if n < want {
-            self.policy = self.at_packet.clone();
-            self.policy.rest();
-            self.due = None;
-        }
-
         self.out.report(&self.block, rumble).map(Some)
     }
 }
@@ -348,6 +296,7 @@ pub fn bt_crc(report: &[u8]) -> u32 {
 mod tests {
     use super::*;
     use crate::audio::pad_mix::peak;
+    use crate::audio::pad_playout::source::Source;
     use crate::quic::{PAD_AUDIO_KIND_HAPTICS, PAD_AUDIO_KIND_SPEAKER};
 
     fn quad(f: impl Fn(usize) -> [f32; 4]) -> Vec<f32> {
@@ -433,47 +382,6 @@ mod tests {
         for (j, f) in out.chunks_exact(2).enumerate() {
             assert!((f[0] - j as f32 * 16.0 / 15.0).abs() < 1e-3);
             assert_eq!(f[1], 0.25);
-        }
-    }
-
-    /// A host stream of one kind: `level` on both channels, one packet per call.
-    struct Source {
-        enc: opus::Encoder,
-        kind: u8,
-        frames: usize,
-        seq: u32,
-        pts_ns: u64,
-        phase: f32,
-    }
-
-    impl Source {
-        fn new(kind: u8, frames: usize) -> Source {
-            let (rate, ch) = (SAMPLE_RATE_HZ, opus::Channels::Stereo);
-            Source {
-                enc: opus::Encoder::new(rate, ch, opus::Application::Audio).unwrap(),
-                kind,
-                frames,
-                seq: 0,
-                pts_ns: 0,
-                phase: 0.0,
-            }
-        }
-
-        fn packet(&mut self, level: f32) -> PadAudioFrame {
-            let mut pcm = vec![0f32; self.frames * 2];
-            for fr in pcm.chunks_mut(2) {
-                self.phase += 2.0 * PI * 440.0 / SAMPLE_RATE_HZ as f32;
-                fr.fill(self.phase.sin() * level);
-            }
-            self.seq += 1;
-            self.pts_ns += self.frames as u64 * 1_000_000_000 / u64::from(SAMPLE_RATE_HZ);
-            PadAudioFrame {
-                pad: 0,
-                kind: self.kind,
-                seq: self.seq,
-                pts_ns: self.pts_ns,
-                opus: self.enc.encode_vec_float(&pcm, 400).unwrap(),
-            }
         }
     }
 

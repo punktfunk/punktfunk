@@ -23,7 +23,6 @@ struct StreamScene: View {
     /// composites over the metal layer; SideView opens the window at each session start.
     @Binding var showTouchExit: Bool
     @AppStorage(DefaultsKey.hudPlacement) private var hudPlacement = HUDPlacement.topTrailing.rawValue
-    @AppStorage(DefaultsKey.statsScalePct) private var statsScalePct = 100
     #if os(visionOS)
     @AppStorage(DefaultsKey.screen) private var screen = SettingDefault.screen
     @Environment(\.openWindow) private var openWindow
@@ -173,7 +172,7 @@ struct StreamScene: View {
                     StreamHUDView(
                         model: model, connection: conn, placement: placement,
                         verbosity: statsVerbosity,
-                        scale: Double(min(max(statsScalePct, 75), 200)) / 100)
+                        scale: Double(min(max(model.settings.statsScalePct, 75), 200)) / 100)
                         .transition(
                             .scale(scale: 0.8, anchor: placement.unitPoint)
                                 .combined(with: .opacity))

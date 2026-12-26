@@ -169,6 +169,8 @@ export const ProfilesView: FC<{
 	door?: DoorControl;
 	/** A Linux door: the signed-in devices of a profile on a person's own account. */
 	devices?: (p: ProfileAdmin) => ReactNode;
+	/** A profile's age limit, beside its name. */
+	ageLimit?: (p: ProfileAdmin) => ReactNode;
 	/** Opens the lock dialog of `holder`, the profile whose lock a card shows. */
 	onLock?: (holder: string, locked: boolean) => void;
 	/** A host that can give a controller to a profile, with one plugged in: **Controllers on this host**. */
@@ -184,6 +186,7 @@ export const ProfilesView: FC<{
 	seats,
 	door,
 	devices,
+	ageLimit,
 	onLock,
 	pads,
 }) => {
@@ -237,6 +240,7 @@ export const ProfilesView: FC<{
 												seats={seats}
 												linux={door !== undefined}
 												devices={p.seat?.account ? devices?.(p) : undefined}
+												ageLimit={ageLimit?.(p)}
 												lock={lockOf(p)}
 												busy={busyId === p.id}
 												onRename={() => onRename(p)}
@@ -340,6 +344,7 @@ const ProfileRow: FC<{
 	linux: boolean;
 	/** Below the row: the profile's signed-in devices. */
 	devices?: ReactNode;
+	ageLimit?: ReactNode;
 	lock?: LockCard;
 	busy: boolean;
 	onRename: () => void;
@@ -352,6 +357,7 @@ const ProfileRow: FC<{
 	seats,
 	linux,
 	devices,
+	ageLimit,
 	lock,
 	busy,
 	onRename,
@@ -398,6 +404,7 @@ const ProfileRow: FC<{
 							</Badge>
 						)}
 						{lock && <LockChip lock={lock} />}
+						{ageLimit}
 					</div>
 					<p className="text-sm text-muted-foreground">{facts.join(" · ")}</p>
 					{p.seat?.account && (
@@ -458,7 +465,7 @@ const ProfileRow: FC<{
 				<RowMenu label={m.common_more_actions()} disabled={busy}>
 					<MenuItem onSelect={onRename}>
 						<Pencil />
-						{m.common_rename()}
+						{p.owner ? m.common_rename() : m.common_edit()}
 					</MenuItem>
 					<MenuItem onSelect={() => file.current?.click()}>
 						<ImagePlus />
@@ -952,15 +959,16 @@ export const SeatPasswordDialog: FC<{
 };
 
 /**
- * The pencil: **Rename profile**, or for a profile whose seat has a host of its own **Edit
- * profile**, with `exit` under the name. That part saves on its own and loads and fails alone.
+ * The pencil: **Rename profile** for the owner, else **Edit profile**, with `parts` under the
+ * name: the age limit, and what a game's exit does on a seat with a host of its own. Each part
+ * saves on its own and loads and fails alone.
  */
 export const EditProfileDialog: FC<{
 	profile: ProfileAdmin;
-	exit?: ReactNode;
+	parts?: ReactNode;
 	onRename: (name: string) => void;
 	onClose: () => void;
-}> = ({ profile, exit, onRename, onClose }) => {
+}> = ({ profile, parts, onRename, onClose }) => {
 	const [name, setName] = useState(profile.display_name);
 	const submit = () => {
 		const next = name.trim();
@@ -972,7 +980,7 @@ export const EditProfileDialog: FC<{
 			<DialogContent className="max-w-md">
 				<DialogHeader>
 					<DialogTitle>
-						{exit ? m.profiles_edit_title() : m.profiles_rename_title()}
+						{parts ? m.profiles_edit_title() : m.profiles_rename_title()}
 					</DialogTitle>
 				</DialogHeader>
 				<form
@@ -992,13 +1000,13 @@ export const EditProfileDialog: FC<{
 						onChange={(e) => setName(e.target.value)}
 					/>
 				</form>
-				{exit}
+				{parts && <div className="space-y-4">{parts}</div>}
 				<DialogFooter>
 					<Button type="button" variant="outline" onClick={onClose}>
 						{m.common_cancel()}
 					</Button>
 					<Button type="submit" form="profile-edit">
-						{exit ? m.common_save() : m.common_rename()}
+						{parts ? m.common_save() : m.common_rename()}
 					</Button>
 				</DialogFooter>
 			</DialogContent>

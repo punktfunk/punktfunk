@@ -9,7 +9,7 @@ use punktfunk_core::audio::pad_mix::PAD_CHANNELS;
 /// The rate of a DualSense's USB audio.
 const PAD_RATE: u32 = 48_000;
 
-fn s16(sample: f32) -> i16 {
+pub(crate) fn s16(sample: f32) -> i16 {
     (sample * f32::from(i16::MAX)) as i16
 }
 

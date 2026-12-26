@@ -76,11 +76,11 @@ pub(crate) struct SessionHandle {
     audio: PlaneSlot<crate::audio::AudioPlayback>,
     #[cfg(target_os = "android")]
     mic: PlaneSlot<crate::mic::MicCapture>,
-    /// Tier-A DualSense pad audio (the 0xD1 plane), started by `nativeStartPadAudio` once Kotlin
-    /// has claimed the pad's audio interface and handed its descriptor over. Session-lifetime and
-    /// `Option` because a session may have no wired DualSense at all, which is the common case.
+    /// Tier-A DualSense pad audio (the 0xD1 plane), one renderer per wire pad, started by
+    /// `nativeStartPadAudio` once Kotlin has claimed the pad's audio interface and handed its
+    /// descriptor over. All empty in a session with no DualSense, which is the common case.
     #[cfg(target_os = "android")]
-    pub(crate) pad_audio: PlaneSlot<crate::pad_audio::PadAudio>,
+    pub(crate) pad_audio: [PlaneSlot<crate::pad_audio::PadAudio>; punktfunk_core::input::MAX_PADS],
     /// In-stream mic mute, set via `nativeSetMicMuted` and read per 10 ms frame by the mic's
     /// encode loop ([`crate::mic`]). Session-lifetime rather than per-[`crate::mic::MicCapture`]
     /// for the same reason the stats gate is: the mic stops and restarts across a surface
@@ -333,10 +333,19 @@ impl SessionHandle {
         });
     }
 
-    /// Drop pad audio once and join its renderer before Kotlin closes the USB connection.
+    /// Wire pad `pad`'s place for a pad-audio renderer; `None` outside the wire's pad indices.
+    #[cfg(target_os = "android")]
+    pub(crate) fn pad_audio_slot(
+        &self,
+        pad: jni::sys::jint,
+    ) -> Option<&PlaneSlot<crate::pad_audio::PadAudio>> {
+        self.pad_audio.get(usize::try_from(pad).ok()?)
+    }
+
+    /// Drop every pad's audio and join the renderers before Kotlin closes the USB connections.
     #[cfg(target_os = "android")]
     pub(crate) fn stop_pad_audio(&self) {
-        self.pad_audio.stop();
+        self.pad_audio.iter().for_each(PlaneSlot::stop);
     }
 }
 
