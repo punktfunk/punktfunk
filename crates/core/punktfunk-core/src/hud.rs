@@ -3,7 +3,8 @@
 //! [`Stats`] collects a window of per-frame stamps. The connector
 //! ([`crate::client::NativeClient`]) feeds receipt, host timing and its own counters; a client
 //! adds decode and display stamps. [`Stats::drain`] closes the window into a
-//! [`StatsSnapshot`], and [`format`] renders a snapshot in one of two vocabularies:
+//! [`StatsSnapshot`], and [`format`] renders a snapshot as text lines, [`panel`] as sections with
+//! charts, both in one of two vocabularies:
 //!
 //! - **Standard**: Moonlight's slice as means. Frame rates, host, decode and display time, loss
 //!   and round trip. No end-to-end figure, because Moonlight has none to compare it with.
@@ -11,11 +12,12 @@
 //!
 //! [`Stats::history`] keeps the last minute of windows as numbers, for charts.
 //!
-//! Platforms draw the returned lines and nothing else. `docs-site/content/docs/(guide)/(streaming)/stats.md`
+//! Platforms draw what either returns and nothing else. `docs-site/content/docs/(guide)/(streaming)/stats.md`
 //! explains every number.
 //!
 //! The words come from pf-l10n with the `l10n` feature, which every client turns on. Without
-//! it this module collects and ranks but has no text: [`format`] and the labels are absent.
+//! it this module collects and ranks but has no text: [`format`], [`panel`] and the labels are
+//! absent.
 
 #[cfg(any(test, feature = "l10n"))]
 use pf_l10n::client as m;
@@ -26,6 +28,10 @@ use std::time::{Duration, Instant};
 
 mod history;
 pub use history::{History, Sample};
+#[cfg(any(test, feature = "l10n"))]
+mod panel;
+#[cfg(any(test, feature = "l10n"))]
+pub use panel::{panel, Chart, ChartKind, Chip, Grid, Head, Key, Panel, Row, Section, Series};
 
 /// Overlay depth. Each tier shows everything the tier below it shows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -536,10 +542,14 @@ pub struct StatsSnapshot {
     pub fec: u32,
     pub mic_sent: u32,
     pub mic_dropped: u32,
+    /// The microphone sent something this session, so its figures stay while it is silent.
+    pub mic_used: bool,
     pub rtt_us: Option<u32>,
     pub audio_buffer_ms: u32,
     /// Positive = audio behind the picture.
     pub av_offset_ms: i32,
+    /// An offset was measured this session, so `av_offset_ms` 0 is a figure and not a gap.
+    pub av_measured: bool,
     pub audio_lossless: bool,
     pub audio_rate_hz: u32,
     pub audio_bits: u8,
@@ -831,6 +841,7 @@ struct Window {
     counts_decoded: bool,
     counts_presented: bool,
     counts_skipped: bool,
+    measures_av: bool,
     // Gauges their owner sets. They hold until the next set, across windows.
     battery: Option<Battery>,
     host_load: HostLoad,
@@ -870,6 +881,7 @@ impl Window {
             counts_decoded: false,
             counts_presented: false,
             counts_skipped: false,
+            measures_av: false,
             battery: None,
             host_load: HostLoad::default(),
             history: History::default(),
@@ -1218,6 +1230,7 @@ impl Stats {
         let elapsed = now
             .saturating_duration_since(w.start)
             .max(Duration::from_millis(1));
+        w.measures_av |= c.av_offset_ms != 0;
         let snap = StatsSnapshot {
             window_ms: elapsed.as_millis().min(u128::from(u32::MAX)) as u32,
             received: w.received,
@@ -1257,9 +1270,11 @@ impl Stats {
             fec: delta(c.fec_recovered, &mut w.cursors.fec),
             mic_sent: delta(c.mic_sent, &mut w.cursors.mic_sent),
             mic_dropped: delta(c.mic_dropped, &mut w.cursors.mic_dropped),
+            mic_used: c.mic_sent > 0 || c.mic_dropped > 0,
             rtt_us: (c.rtt_us > 0).then_some(c.rtt_us),
             audio_buffer_ms: c.audio_buffer_ms,
             av_offset_ms: c.av_offset_ms,
+            av_measured: w.measures_av,
             pad_slots: c.pad_slots,
             battery: w.battery,
             host_load: w.host_load,
@@ -2854,6 +2869,24 @@ mod tests {
         st.set_host_load(HostLoad::default());
         let s = st.drain(&Counters::default());
         assert_eq!((s.battery, s.host_load), (None, HostLoad::default()));
+    }
+
+    /// The audio offset and the microphone read 0 both before they start and while they rest.
+    /// What was measured once stays a figure of the session.
+    #[test]
+    fn an_offset_and_a_microphone_stay_measured_at_zero() {
+        let st = stats(0);
+        let known = |av_offset_ms, mic_sent| {
+            let s = st.drain(&Counters {
+                av_offset_ms,
+                mic_sent,
+                ..Counters::default()
+            });
+            ((s.av_measured, s.av_offset_ms), (s.mic_used, s.mic_sent))
+        };
+        assert_eq!(known(0, 0), ((false, 0), (false, 0)));
+        assert_eq!(known(-3, 50), ((true, -3), (true, 50)));
+        assert_eq!(known(0, 50), ((true, 0), (true, 0)));
     }
 
     #[test]
