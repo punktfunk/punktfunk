@@ -72,7 +72,18 @@ final class HostOffersTests: XCTestCase {
     }
 
     func testAPairedHostOffersItsPageLibraryAndDiagnostics() {
-        XCTAssertEqual(offers(host()), [.browse, .speedTest, .sendLogs, .details, .power])
+        XCTAssertEqual(
+            offers(host()), [.browse, .speedTest, .sendLogs, .details, .power, .controller])
+    }
+
+    /// A pad session dials with the pinned identity and wakes nothing. A pinned card is a
+    /// shortcut to a stream, and the demo host has no controllers to take.
+    func testUseAsControllerNeedsAPairedHostThatAnswers() {
+        XCTAssertTrue(offers(host()).contains(.controller))
+        XCTAssertFalse(offers(host(paired: false)).contains(.controller))
+        XCTAssertFalse(offers(host(), online: false, canWake: true).contains(.controller))
+        XCTAssertFalse(offers(host(), isDemo: true).contains(.controller))
+        XCTAssertFalse(offers(host(), pinned: true).contains(.controller))
     }
 
     /// The log upload needs a host that answers, as on every other client.

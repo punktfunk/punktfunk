@@ -614,7 +614,7 @@ struct ContentView: View {
         guard let request = hostRouter.pending else { return }
         let kind: LinkArbiter.Kind =
             switch request {
-            case .connect, .pair: .hostDial
+            case .connect, .pair, .controller: .hostDial
             case .browse, .wake: .hostOther
             }
         let decision = LinkArbiter.decide(
@@ -636,6 +636,8 @@ struct ContentView: View {
             if let host = saved(id) { flow.wakeOnly(host) }
         case .pair(let id):
             if let host = saved(id) { side.pairingTarget = host }
+        case .controller(let id):
+            if let host = saved(id) { flow.connect(host, controller: true) }
         }
     }
     #endif
@@ -823,6 +825,7 @@ struct ContentView: View {
                 showAddHost: $showAddHost, pairingTarget: side.pairingBinding,
                 speedTestTarget: $speedTestTarget, libraryTarget: $libraryTarget,
                 connect: { flow.connect($0, preset: $1) },
+                useAsController: { flow.connect($0, controller: true) },
                 connectDiscovered: flow.connectDiscovered,
                 onPaired: handlePaired, onLaunchTitle: launchTitle,
                 onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) }),
@@ -849,7 +852,9 @@ struct ContentView: View {
             store: store, model: model, discovery: discovery,
             showAddHost: $showAddHost, pairingTarget: side.pairingBinding,
             speedTestTarget: $speedTestTarget, libraryTarget: $libraryTarget,
-            connect: { flow.connect($0, preset: $1) }, connectDiscovered: flow.connectDiscovered,
+            connect: { flow.connect($0, preset: $1) },
+            useAsController: { flow.connect($0, controller: true) },
+            connectDiscovered: flow.connectDiscovered,
             onPaired: handlePaired, onLaunchTitle: launchTitle,
             onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) })
     }

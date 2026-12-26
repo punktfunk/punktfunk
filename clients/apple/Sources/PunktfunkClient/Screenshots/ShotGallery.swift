@@ -206,7 +206,8 @@ extension ShotMock {
             presets: HostPresetMenu(
                 presets: [hdrPreset, couchPreset], boundID: bound ?? host.presetID,
                 pinnedIDs: pinned.map { [$0.id] } ?? [], connectWith: { _ in },
-                setDefault: { _ in }, togglePin: { _ in }))
+                setDefault: { _ in }, togglePin: { _ in }),
+            useAsController: pinned == nil && paired && online ? {} : nil)
     }
 
     /// What a host with the Host-power grant offers: sleep, then the two that ask first.
