@@ -18636,6 +18636,11 @@
           "platforms"
         ],
         "properties": {
+          "age_limit": {
+            "type": "string",
+            "description": "The age limit of the profile in view, on the operator's lane. Absent: none.",
+            "example": "PEGI 12"
+          },
           "age_limits": {
             "type": "array",
             "items": {

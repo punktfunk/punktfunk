@@ -1,5 +1,12 @@
 import { Link } from "@tanstack/react-router";
-import { Eye, EyeOff, Trash2, UserRound } from "lucide-react";
+import {
+	Eye,
+	EyeOff,
+	ShieldCheck,
+	ShieldX,
+	Trash2,
+	UserRound,
+} from "lucide-react";
 import { type FC, memo, useId, useState } from "react";
 import type { Download } from "@/api/gen/model/download";
 import type { OperatorGameEntry } from "@/api/gen/model/operatorGameEntry";
@@ -27,6 +34,9 @@ export interface GameCardProps {
 	onToggleHidden: (game: OperatorGameEntry) => void;
 	/** This card's hide/un-hide is in flight — only this one disables. */
 	hiding: boolean;
+	/** Allow a title past the profile's age limit, or stop; on titles the limit is about. */
+	onToggleAllowed?: (game: OperatorGameEntry) => void;
+	allowing?: boolean;
 	/** A source's display name by id (`useSourceNames`). */
 	nameOf?: (id: string) => string | undefined;
 	/** The title's download, while it has one. */
@@ -51,6 +61,58 @@ export const hideLabel = (hidden: boolean, who: Whose | null): string =>
 		: hidden
 			? m.library_unhide_action()
 			: m.library_hide_action();
+
+/**
+ * What the profile's age limit does to a title: **Held back**, or **Allowed**. Nothing for a title
+ * within the limit.
+ */
+export const AgeBadge: FC<{
+	game: OperatorGameEntry;
+	className?: string;
+}> = ({ game, className }) =>
+	game.age_limit ? (
+		<Badge
+			variant="secondary"
+			className={className}
+			title={game.age_ratings?.join(", ") || m.library_age_none()}
+		>
+			{game.age_limit === "held"
+				? m.library_age_held()
+				: m.library_age_allowed()}
+		</Badge>
+	) : null;
+
+/** **Allow for Anna**, and the way back, on a title her age limit is about. */
+export const AllowButton: FC<{
+	game: OperatorGameEntry;
+	who: string | undefined;
+	onToggle: ((game: OperatorGameEntry) => void) | undefined;
+	busy: boolean | undefined;
+	/** The label beside the icon, as the entry page has it. */
+	labelled?: boolean;
+	variant?: "secondary" | "ghost" | "outline";
+	className?: string;
+}> = ({ game, who, onToggle, busy, labelled, variant, className }) => {
+	if (!game.age_limit || !who || !onToggle) return null;
+	const held = game.age_limit === "held";
+	const label = held
+		? m.library_age_allow({ name: who })
+		: m.library_age_disallow({ name: who });
+	const Icon = held ? ShieldCheck : ShieldX;
+	return (
+		<Button
+			variant={variant ?? "secondary"}
+			size={labelled ? "sm" : "icon"}
+			className={className}
+			{...(labelled ? {} : { "aria-label": label, title: label })}
+			disabled={busy === true}
+			onClick={() => onToggle(game)}
+		>
+			<Icon className={labelled ? "size-4" : "size-3.5"} />
+			{labelled && label}
+		</Button>
+	);
+};
 
 /**
  * A value that is a profile's own: the brand colour and a person. `mark` says whose, to a pointer
@@ -116,6 +178,8 @@ export const GameCard = memo(function GameCard({
 	deleting,
 	onToggleHidden,
 	hiding,
+	onToggleAllowed,
+	allowing,
 	download,
 	selecting,
 	selected = false,
@@ -126,6 +190,8 @@ export const GameCard = memo(function GameCard({
 	// Every store can be hidden: the titles most worth hiding are the ones the operator cannot
 	// edit. The host keys the setting by entry id and never needs to own the entry.
 	const hidden = game.hidden === true;
+	const held = game.age_limit === "held";
+	const dimmed = hidden || held;
 	// Only the operator's own entries delete; the host refuses a provider-synced one (409).
 	const isCustom = isOperatorOwned(game);
 	const [failed, setFailed] = useState<Record<string, boolean>>({});
@@ -152,14 +218,14 @@ export const GameCard = memo(function GameCard({
 							alt={game.title}
 							loading="lazy"
 							decoding="async"
-							className={cn("size-full object-cover", hidden && "opacity-30")}
+							className={cn("size-full object-cover", dimmed && "opacity-30")}
 							onError={() => setFailed((prev) => ({ ...prev, [src]: true }))}
 						/>
 					) : game.icon ? (
 						<div
 							className={cn(
 								"flex size-full items-center justify-center p-6 text-muted-foreground",
-								hidden && "opacity-30",
+								dimmed && "opacity-30",
 							)}
 						>
 							<div className="w-full max-w-16 [&>svg]:size-full">
@@ -170,14 +236,20 @@ export const GameCard = memo(function GameCard({
 						<div
 							className={cn(
 								"flex size-full items-center justify-center p-3 text-center text-sm font-medium text-muted-foreground",
-								hidden && "opacity-30",
+								dimmed && "opacity-30",
 							)}
 						>
 							{game.title}
 						</div>
 					)}
-					{/* Inset on both sides, so a long badge ends in its ellipsis inside the card. */}
-					<div className="absolute top-1.5 right-1.5 left-1.5 flex flex-wrap gap-1">
+					{/* Inset on both sides, so a long badge ends in its ellipsis inside the card. A held
+					    title's two buttons always show: its badges keep clear of them. */}
+					<div
+						className={cn(
+							"absolute top-1.5 right-1.5 left-1.5 flex flex-wrap gap-1",
+							held && "right-18",
+						)}
+					>
 						{own && <OwnBadge label={whose?.own ?? ""} className={small} />}
 						{emulated && (
 							<Badge
@@ -203,6 +275,10 @@ export const GameCard = memo(function GameCard({
 									{m.library_hidden_badge()}
 								</Badge>
 							))}
+						<AgeBadge
+							game={game}
+							className="bg-background/90 px-1.5 text-[10px] backdrop-blur"
+						/>
 						{stream &&
 							(ownStream ? (
 								<OwnBadge
@@ -240,17 +316,24 @@ export const GameCard = memo(function GameCard({
 					)}
 				</div>
 			</Link>
-			{/* Hidden: the controls stay, since un-hide is the way back. Otherwise they appear on
+			{/* Hidden or held back: the controls stay, since they are the way back. Otherwise they appear on
 			    hover or focus, and pointer-events follow opacity so an unseen button takes no click. */}
 			<div
 				className={cn(
 					"absolute top-1.5 right-1.5 z-10 hidden gap-1 transition-opacity sm:flex",
-					hidden
+					dimmed
 						? "opacity-100"
 						: "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
 					selecting && "sm:hidden",
 				)}
 			>
+				<AllowButton
+					game={game}
+					who={who}
+					onToggle={onToggleAllowed}
+					busy={allowing}
+					className="size-7 bg-background/80 backdrop-blur"
+				/>
 				{!own && (
 					<Button
 						variant="secondary"

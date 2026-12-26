@@ -9,10 +9,12 @@ import { LayoutGrid, Rows3, Search, SquareCheck, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { type FC, useCallback, useEffect, useRef, useState } from "react";
 import { useDownloads } from "@/api/downloads";
+import { inSeat } from "@/api/fetcher";
 import {
 	deleteCustomGame,
 	getGetLibraryPageQueryKey,
 	getLibraryPage,
+	setAgeAllowed,
 	useDeleteCustomGame,
 	useGetLibraryPage,
 	useSetGameOverrides,
@@ -94,6 +96,7 @@ export const LibraryGridSection: FC<{
 	const q = useDebounced(query.trim(), 250);
 	const [platform, setPlatform] = useState<string | null>(null);
 	const [install, setInstall] = useState<InstallFilter | null>(null);
+	const [age, setAge] = useState<string | null>(null);
 	const downloads = useDownloads();
 	const [view, setView] = useLocalPref<LibraryView>(
 		"pf-library-view",
@@ -107,6 +110,7 @@ export const LibraryGridSection: FC<{
 		...(q ? { q } : {}),
 		...(platform ? { platform } : {}),
 		...(install ? { install } : {}),
+		...(age ? { age } : {}),
 		...(providerFilter ? { provider: providerFilter } : {}),
 		...as,
 	};
@@ -209,6 +213,25 @@ export const LibraryGridSection: FC<{
 		refresh();
 	};
 
+	// Past the profile's age limit, or back behind it. The limit is the box's: a seat's own host
+	// takes no change to it, so the call goes past the seat this page reads.
+	const [allowing, setAllowing] = useState<string | null>(null);
+	const onToggleAllowed = async (entry: OperatorGameEntry) => {
+		if (!as || !profile) return;
+		setAllowing(entry.id);
+		try {
+			const allowed = entry.age_limit !== "allowed";
+			await inSeat(null, () => setAgeAllowed(entry.id, { allowed }, as));
+			refresh();
+		} catch (e) {
+			toast.error(
+				apiErrorMessage(e) ?? m.library_age_failed({ name: profile.name }),
+			);
+		} finally {
+			setAllowing(null);
+		}
+	};
+
 	// Selection mode: one action, a shared override for every checked title, one call each.
 	const [selecting, setSelecting] = useState(false);
 	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
@@ -272,9 +295,19 @@ export const LibraryGridSection: FC<{
 				install={install}
 				onInstall={setInstall}
 				notInstalled={first?.not_installed ?? 0}
+				age={age}
+				onAge={setAge}
+				ageLimits={first?.age_limits ?? []}
+				{...(first?.age_limit ? { ageLimit: first.age_limit } : {})}
+				onToggleAllowed={onToggleAllowed}
+				allowingId={allowing}
 				downloadOf={(id) => byApp.get(id)}
 				filtered={
-					q !== "" || platform !== null || install !== null || !!providerFilter
+					q !== "" ||
+					platform !== null ||
+					install !== null ||
+					age !== null ||
+					!!providerFilter
 				}
 				source={source}
 				onSources={onSources}
@@ -328,6 +361,10 @@ export const LibraryGridSection: FC<{
 /** On this host, or not yet: the filter appears once any title isn't installed. */
 type InstallFilter = "installed" | "missing";
 
+/** The host's own words for `age`: titles with no rating, and those the profile's limit holds. */
+const AGE_NONE = "none";
+const AGE_HELD = "held";
+
 /** Selection mode: checkboxes on the titles, and one action for all the checked ones. */
 export interface LibrarySelection {
 	active: boolean;
@@ -366,6 +403,16 @@ export interface LibraryGridProps {
 	onInstall?: (f: InstallFilter | null) => void;
 	/** Titles not installed under the other filters; the install filter shows when any are. */
 	notInstalled?: number;
+	/** The age filter's pick: a rating, or one of `AGE_*`. */
+	age?: string | null;
+	onAge?: (age: string | null) => void;
+	/** The ratings worth filtering by; the age filter shows when there are any, or a limit. */
+	ageLimits?: string[];
+	/** The age limit of the profile whose view this is. */
+	ageLimit?: string;
+	onToggleAllowed?: (entry: OperatorGameEntry) => void;
+	/** Entry id of the title whose allow is in flight, or null. */
+	allowingId?: string | null;
 	/** A title's download, while it has one. */
 	downloadOf?: (id: string) => Download | undefined;
 	/** A search or filter is narrowing the list: an empty result is a miss, not a fresh host. */
@@ -448,10 +495,16 @@ const LauncherChip: FC<{ game: OperatorGameEntry }> = ({ game }) => (
 		<Link
 			to="/library/$gameId"
 			params={{ gameId: game.id }}
-			title={game.hidden ? m.library_hidden_badge() : undefined}
+			title={
+				game.hidden
+					? m.library_hidden_badge()
+					: game.age_limit === "held"
+						? m.library_age_held()
+						: undefined
+			}
 			className={cn(
 				"inline-flex h-8 items-center gap-2 rounded-full border bg-card px-3 text-sm font-medium transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-				game.hidden && "opacity-50",
+				(game.hidden || game.age_limit === "held") && "opacity-50",
 			)}
 		>
 			<span className="size-4 shrink-0 text-muted-foreground [&>svg]:size-full">
@@ -505,6 +558,12 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 	install = null,
 	onInstall,
 	notInstalled = 0,
+	age = null,
+	onAge,
+	ageLimits = [],
+	ageLimit,
+	onToggleAllowed,
+	allowingId = null,
 	downloadOf,
 	filtered,
 	source,
@@ -523,14 +582,23 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 	const selecting = selection?.active === true;
 	// The cards are memoised, and a download's poll re-renders this grid every second. Each
 	// handler reaches the latest props through a ref, so its identity never changes.
-	const latest = useRef({ onDelete, onToggleHidden, selection });
-	latest.current = { onDelete, onToggleHidden, selection };
+	const latest = useRef({
+		onDelete,
+		onToggleHidden,
+		onToggleAllowed,
+		selection,
+	});
+	latest.current = { onDelete, onToggleHidden, onToggleAllowed, selection };
 	const deleteGame = useCallback(
 		(game: OperatorGameEntry) => latest.current.onDelete?.(game),
 		[],
 	);
 	const toggleHidden = useCallback(
 		(game: OperatorGameEntry) => latest.current.onToggleHidden(game),
+		[],
+	);
+	const toggleAllowed = useCallback(
+		(game: OperatorGameEntry) => latest.current.onToggleAllowed?.(game),
 		[],
 	);
 	const selectGame = useCallback(
@@ -546,6 +614,8 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 			deleting: deletingId === customId(game),
 			onToggleHidden: toggleHidden,
 			hiding: hidingId === game.id,
+			onToggleAllowed: toggleAllowed,
+			allowing: allowingId === game.id,
 			nameOf,
 			...(download ? { download } : {}),
 			...(selection
@@ -677,6 +747,34 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 							</Select>
 						</div>
 					)}
+					{onAge && (ageLimits.length > 0 || age !== null || ageLimit) && (
+						<div className="min-w-0 flex-1 sm:w-56 sm:flex-none">
+							<Select
+								value={age ?? ALL}
+								onValueChange={(v) => onAge(v === ALL ? null : v)}
+							>
+								<SelectTrigger aria-label={m.lib_age_rating()}>
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value={ALL}>{m.lib_age_any()}</SelectItem>
+									{ageLimit && (
+										<SelectItem value={AGE_HELD}>
+											{m.library_age_held()}
+										</SelectItem>
+									)}
+									{ageLimits.map((rating) => (
+										<SelectItem key={rating} value={rating}>
+											{m.lib_age_up_to({ rating })}
+										</SelectItem>
+									))}
+									<SelectItem value={AGE_NONE}>
+										{m.library_age_none()}
+									</SelectItem>
+								</SelectContent>
+							</Select>
+						</div>
+					)}
 					{source && (
 						<Button
 							size="sm"
@@ -694,6 +792,15 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 							: m.library_count({ count: total })}
 					</p>
 				</motion.div>
+
+				{who && ageLimit && (
+					<motion.p
+						variants={ROW}
+						className="-mt-2 max-w-prose text-sm text-muted-foreground"
+					>
+						{m.library_age_limited({ name: who, rating: ageLimit })}
+					</motion.p>
+				)}
 
 				{/* A launcher is a door, not a game: one chip each, not a poster. */}
 				{launchers.length > 0 && (

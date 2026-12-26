@@ -69,6 +69,7 @@ async fn a_limit_narrows_what_the_profile_lists_and_starts() {
 
     let (_, seen) = as_device(&app, get_req(&page), OTHER).await;
     assert_eq!(titles(&seen), ["Portal"]);
+    assert!(seen.get("age_limit").is_none(), "{seen}");
     let (_, whole) = as_device(
         &app,
         get_req(&format!("/api/v1/library?as={SHARER}")),
@@ -79,6 +80,7 @@ async fn a_limit_narrows_what_the_profile_lists_and_starts() {
 
     // The operator's row says what the limit does to it.
     let (_, rows) = send(&app, get_req(&page)).await;
+    assert_eq!(rows["age_limit"], "PEGI 12");
     let standing = |rows: &Value, title: &str| {
         let row = rows["items"]
             .as_array()

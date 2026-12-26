@@ -1,7 +1,16 @@
 import type { FC } from "react";
+import { Label } from "@/components/ui/label";
+import {
+	Select,
+	SelectContent,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "@/components/ui/select";
+import { AGE_BOARDS } from "@/lib/age-ratings";
 import { m } from "@/paraglide/messages";
 import { useSourceNames } from "../../Sources";
-import { Group, TextField } from "../fields";
+import { Group, ReadRow, TextField } from "../fields";
 import type { FormState } from "../model";
 import type { TabProps } from "./types";
 
@@ -19,7 +28,54 @@ const META: (keyof FormState)[] = [
 
 /** The `GameMeta` field a form key edits, as `filled` names it. */
 const metaField = (key: keyof FormState): string =>
-	key === "releaseYear" ? "release_year" : key;
+	key === "releaseYear"
+		? "release_year"
+		: key === "ageRatings"
+			? "age_ratings"
+			: key;
+
+/** A board's `<Select>` value for no rating; a rating is never named this. */
+const UNRATED = "none";
+
+/** One rating a board, each picked from the board's own. */
+const AgeRatings: FC<{
+	ratings: string[];
+	onChange: (ratings: string[]) => void;
+	help?: string;
+}> = ({ ratings, onChange, help }) => (
+	<div className="space-y-2">
+		<Label>{m.lib_age_rating()}</Label>
+		<div className="grid gap-4 @lg:grid-cols-3">
+			{Object.entries(AGE_BOARDS).map(([board, names]) => (
+				<Select
+					key={board}
+					value={ratings.find((r) => names.includes(r)) ?? UNRATED}
+					onValueChange={(v) =>
+						onChange([
+							...ratings.filter((r) => !names.includes(r)),
+							...(v === UNRATED ? [] : [v]),
+						])
+					}
+				>
+					<SelectTrigger aria-label={`${m.lib_age_rating()}: ${board}`}>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						<SelectItem value={UNRATED}>
+							{board} – {m.library_age_none()}
+						</SelectItem>
+						{names.map((rating) => (
+							<SelectItem key={rating} value={rating}>
+								{rating}
+							</SelectItem>
+						))}
+					</SelectContent>
+				</Select>
+			))}
+		</div>
+		{help && <p className="text-xs text-muted-foreground">{help}</p>}
+	</div>
+);
 
 /** Title and the `GameMeta` fields. A value an Art & Metadata source filled says where it came
  * from; on the operator's own entry it shows as a placeholder until they type their own. */
@@ -55,7 +111,12 @@ export const InformationTab: FC<TabProps> = ({
 			placeholder: !readOnly && from ? from.value : undefined,
 		};
 	};
-	if (readOnly && META.every((k) => draft[k] === "")) {
+	const ages = borrowed("ageRatings");
+	if (
+		readOnly &&
+		META.every((k) => draft[k] === "") &&
+		draft.ageRatings.length === 0
+	) {
 		return (
 			<Group>
 				<p className="text-sm text-muted-foreground">
@@ -120,7 +181,28 @@ export const InformationTab: FC<TabProps> = ({
 						m.library_field_tags_help(),
 					)}
 				/>
+				{readOnly && (
+					<ReadRow
+						label={
+							ages
+								? `${m.lib_age_rating()} · ${m.library_field_from({ source: ages.source })}`
+								: m.lib_age_rating()
+						}
+						value={draft.ageRatings.join(", ")}
+					/>
+				)}
 			</div>
+			{!readOnly && (
+				<AgeRatings
+					ratings={draft.ageRatings}
+					onChange={(v) => set("ageRatings", v)}
+					{...(ages
+						? {
+								help: `${ages.value} · ${m.library_field_from_editable({ source: ages.source })}`,
+							}
+						: {})}
+				/>
+			)}
 		</Group>
 	);
 };

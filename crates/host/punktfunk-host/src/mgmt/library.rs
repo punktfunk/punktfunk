@@ -506,6 +506,10 @@ pub(crate) struct LibraryPage {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(value_type = Vec<String>, required = false, example = json!(["PEGI 3", "PEGI 7"]))]
     age_limits: Vec<AgeRating>,
+    /// The age limit of the profile in view, on the operator's lane. Absent: none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = String, required = false, example = "PEGI 12")]
+    age_limit: Option<AgeRating>,
     /// The newest event seq when this page was built: pass it as `since` to
     /// `GET /library/changes` to hear every later change. Absent from an older host.
     #[schema(required = false)]
@@ -701,6 +705,7 @@ pub(crate) async fn get_library_page(
             platforms,
             not_installed,
             age_limits,
+            age_limit: held.age.limit.filter(|_| lane.is_operator()),
             event_seq,
         })
         .into_response()
