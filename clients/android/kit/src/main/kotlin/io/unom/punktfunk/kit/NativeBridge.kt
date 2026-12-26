@@ -634,7 +634,8 @@ object NativeBridge {
      * 2 Normal, 3 Detailed) in the Advanced vocabulary when [advanced]: one `<role>\t<text>` per
      * line, or `null` when no decode thread runs. [panelHz] is the rate this app may render at and
      * [panelModeHz] the panel's active mode (0 = unknown); [preset] closes the first line. Poll
-     * ~1 Hz; each call closes the window.
+     * ~1 Hz; each call closes the window and keeps it for [nativeVideoStatsPanel] and
+     * [nativeVideoStatsSample].
      */
     external fun nativeVideoStatsLines(
         handle: Long,
@@ -644,6 +645,19 @@ object NativeBridge {
         panelModeHz: Float,
         preset: String?,
     ): String?
+
+    /**
+     * The window [nativeVideoStatsLines] closed last as a structure to lay out, for [tier] and
+     * [advanced] as there: the records `hud::encode_panel` of the core describes. `null` before the
+     * first window and at Off. A copy; it never closes a window.
+     */
+    external fun nativeVideoStatsPanel(handle: Long, tier: Int, advanced: Boolean): String?
+
+    /**
+     * The charge of the device this app runs on, for the overlay: [percent] 0 to 100, negative when
+     * it has no battery, and whether it is [onPower], also when full. Holds until the next call.
+     */
+    external fun nativeSetDeviceBattery(handle: Long, percent: Int, onPower: Boolean)
 
     /**
      * Gate per-frame stats sampling on the HUD being visible: while disabled the decode thread
