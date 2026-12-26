@@ -2,23 +2,29 @@ package io.unom.punktfunk
 
 import android.content.Context
 import android.view.KeyEvent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Say
 import io.unom.punktfunk.kit.Shortcuts
 import io.unom.punktfunk.kit.SlotId
 import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.KnownHostStore
+import io.unom.punktfunk.models.ActiveSession
 
-/** `EXT_DELIVERY_PAD_ONLY`: a pad session. The host takes this device's controllers and streams nothing. */
+/** `EXT_DELIVERY_PAD_ONLY`: a pad session. The host takes this device's controllers and sends no picture. */
 const val DELIVERY_PAD_ONLY = 4
 
 /** Whether this dials a pad session. */
 val DialSpec.padOnly: Boolean get() = deliveryFlags and DELIVERY_PAD_ONLY != 0
 
 /**
- * This dial as a pad session: the device is a controller for the host, with no picture and no
- * sound. Any shell starts one with [HostServices.dial] on this spec and [SessionOwner.open] on
- * the session it returns. [App] then shows [PadSessionScreen] until the session ends.
+ * This dial as a pad session: the device is a controller for the host, with no picture, and with
+ * the host's sound only while [HostSound] asks for it. Any shell starts one with
+ * [HostServices.dial] on this spec and [SessionOwner.open] on the session it returns. [App] then
+ * shows [PadSessionScreen] until the session ends.
  *
  * It starts no game. [Settings.gamepadForwarding] is on whatever the player set: turned off, it
  * keeps out of a stream the controllers that reach the host another way, and a pad session
@@ -30,6 +36,46 @@ fun DialSpec.asPadSession(): DialSpec = copy(
     overrides = null,
     deliveryFlags = DELIVERY_PAD_ONLY,
 )
+
+/**
+ * The host's sound on this device during a pad session: off until the player turns it on, and kept
+ * nowhere. [play] and [silence] start and stop the player a stream uses, on the pad session's
+ * connection. [ask] tells the host to send its sound or to stop; false = no host was asked.
+ */
+internal class HostSound(
+    private val ask: (Boolean) -> Boolean,
+    private val play: () -> Unit,
+    private val silence: () -> Unit,
+) {
+    var on by mutableStateOf(false)
+        private set
+
+    /** Turns the sound on or off. It stays off when the host can't be asked. */
+    fun set(wanted: Boolean) {
+        if (wanted == on) return
+        if (wanted) {
+            if (!ask(true)) return
+            play()
+        } else {
+            silence()
+            ask(false)
+        }
+        on = wanted
+    }
+
+    companion object {
+        /** [session]'s, or null toward a host that sends no sound to a pad session. */
+        fun of(session: ActiveSession, isTv: Boolean): HostSound? {
+            val handle = session.handle
+            if (!NativeBridge.nativeTakesAudioAsks(handle)) return null
+            return HostSound(
+                ask = { NativeBridge.nativeRequestAudio(handle, it) },
+                play = { NativeBridge.nativeStartAudio(handle, session.settings.lowLatencyMode, isTv) },
+                silence = { NativeBridge.nativeStopAudio(handle) },
+            )
+        }
+    }
+}
 
 private val LEAVE = Shortcuts.Action.Slot(SlotId.EndStream)
 

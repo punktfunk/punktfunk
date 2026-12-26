@@ -45,7 +45,7 @@ class PadSessionTest {
         assertEquals(Gamepad.PREF_DUALSENSE, said.gamepadPref)
         assertEquals("ab".repeat(32), said.pinHex)
         assertEquals("android 1.0.0 touch/host-grid", said.dialer)
-        // No game, no picture and no sound, whatever the player streams with.
+        // No game and no picture, whatever the player streams with. Sound is asked for later.
         assertEquals(null, said.launch)
         assertEquals(0, said.bitrateKbps)
         assertEquals(0, said.videoCodecs)
