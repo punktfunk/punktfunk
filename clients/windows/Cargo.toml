@@ -82,6 +82,8 @@ windows = { workspace = true, features = [
     "shlobj_core",
     "synchapi",
     "tlhelp32",
+    # SetThreadExecutionState: the PC stays awake while it is a controller (shell_window.rs).
+    "winbase",
     "winerror",
     # WIC: profile pictures scaled to the pixels their disc covers (app/picture.rs).
     "wincodec",

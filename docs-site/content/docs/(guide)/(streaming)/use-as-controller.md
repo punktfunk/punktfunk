@@ -28,6 +28,9 @@ The device must be [paired](/docs/pairing) with the host, and the host must be o
 - **In the Linux app**: open the menu of the host's card and pick **Use as controller**. The
   card then reads **Connected as controller**, and the bar above the hosts has **Disconnect**.
   The desktop stays awake while it runs.
+- **In the Windows app**: open the menu of the host's card and pick **Use as controller**. The
+  window then reads **Connected as controller** and has **Disconnect**. The PC stays awake while
+  it runs, and closing the app ends it.
 - **In the Android app**: open the menu of the host's card and pick **Use as controller**. The
   screen then names the host and has **Disconnect**.
 - **On iPhone, iPad and Mac**: open the menu of the host's card, or the host's page, and pick
@@ -54,7 +57,7 @@ buttons go to the game, **B** included. Each device has a second way out:
 | | |
 |---|---|
 | Controller interface on Linux, Windows and the Steam Deck | A keyboard's **Esc** |
-| Linux app, Android, iPhone, iPad, Mac | **Disconnect** on the screen |
+| Linux app, Windows app, Android, iPhone, iPad, Mac | **Disconnect** on the screen |
 | Android | Going back twice |
 | Mac | **⌃⌥⇧D** |
 | Command line | **Ctrl+C** |
