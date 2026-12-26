@@ -934,13 +934,8 @@ fn slice_count_row(
     assert_eq!(counts, [enc.slices.len() as u32; 12]);
 }
 
-/// AV1 smoke. Dumps `.obu` (TD + seq-header prefixes ahead of each frame OBU). Its flat pictures
-/// take the lowest quantizer the encoder has, and a software decoder shows each of them.
-#[test]
-#[ignore = "needs a real VK_KHR_video_encode_av1 device and ffmpeg"]
-fn vulkan_smoke_av1() {
-    let aus = run_smoke(Codec::Av1, false);
-    dump_smoke(&aus, "obu");
+/// An AV1 smoke's flat pictures take the lowest quantizer the encoder has, and dav1d shows each.
+fn dav1d_shows_every_picture(aus: &[crate::EncodedFrame]) {
     let path = std::env::temp_dir().join(format!("vkenc-smoke-{}.obu", std::process::id()));
     let stream: Vec<u8> = aus.iter().flat_map(|a| a.data.iter().copied()).collect();
     std::fs::write(&path, stream).expect("write the stream");
@@ -961,6 +956,15 @@ fn vulkan_smoke_av1() {
         "a picture is missing: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// AV1 smoke. Dumps `.obu` (TD + seq-header prefixes ahead of each frame OBU).
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_av1 device and ffmpeg"]
+fn vulkan_smoke_av1() {
+    let aus = run_smoke(Codec::Av1, false);
+    dump_smoke(&aus, "obu");
+    dav1d_shows_every_picture(&aus);
 }
 
 /// RGB-direct (EFC) smoke.
@@ -1279,9 +1283,11 @@ fn vulkan_smoke_10bit() {
 
 /// AV1 at 10 bits.
 #[test]
-#[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile"]
+#[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile, and ffmpeg"]
 fn vulkan_smoke_10bit_av1() {
-    dump_smoke(&run_smoke_10bit(Codec::Av1, false), "10bit.obu");
+    let aus = run_smoke_10bit(Codec::Av1, false);
+    dump_smoke(&aus, "10bit.obu");
+    dav1d_shows_every_picture(&aus);
 }
 
 /// HDR with no host CSC: EFC does BT.2020 conversion.
@@ -1340,9 +1346,11 @@ fn vulkan_smoke_10bit_sdr() {
 
 /// AV1 10-bit SDR. On AMD/Intel only Vulkan Video encodes AV1; the native VAAPI encoder does not.
 #[test]
-#[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile"]
+#[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile, and ffmpeg"]
 fn vulkan_smoke_10bit_sdr_av1() {
-    dump_smoke(&run_smoke_10bit_sdr(Codec::Av1), "10bit.sdr.obu");
+    let aus = run_smoke_10bit_sdr(Codec::Av1);
+    dump_smoke(&aus, "10bit.sdr.obu");
+    dav1d_shows_every_picture(&aus);
 }
 
 /// A cursor-blend session leaves the CSC for EFC once no cursor reaches it and returns on
