@@ -200,5 +200,8 @@
 	"android_link_by_id_only": "This link names {host} by name or address, which another app could fake. Open the host from the list.",
 	"android_overlay_app_capped": "⚠ app capped at {rate} Hz by the system",
 	"android_overlay_panel_rate": "⚠ panel {rate} Hz, not {stream_rate} · check the game frame-rate limit",
-	"android_redial_gave_up": "Lost the connection to {host} — the host may be asleep. Wake it to reconnect."
+	"android_redial_gave_up": "Lost the connection to {host} — the host may be asleep. Wake it to reconnect.",
+	"android_controller_back_again": "Go back once more to disconnect.",
+	"android_controller_keep_open": "Your controllers reach the host only while this screen is open.",
+	"android_controller_no_motion": "Motion controls won't work with this controller type. Set Controller type to DualSense."
 }

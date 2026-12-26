@@ -171,6 +171,11 @@ pub(crate) struct RuntimeStatus {
     active_sessions: u32,
     /// Every live session, one row each — what the per-session routes take an id from.
     sessions: Vec<SessionRow>,
+    /// Every device that is a controller for this host and gets no picture, one row each. Not
+    /// counted in `active_sessions`. Absent when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    controllers: Vec<ControllerRow>,
     /// GameStream launch if present, else the first live native session. `null` when idle.
     /// `session_id` says which row of `sessions` this is.
     session: Option<SessionInfo>,
@@ -551,6 +556,44 @@ pub(crate) struct SessionRow {
     shared_path_with: Vec<u64>,
 }
 
+/// One pad session: a device whose controllers reach this host's games, with no picture, no
+/// encoder and no streaming slot. `DELETE /session/{id}`, `PUT /session/{id}/access`,
+/// `PUT /session/{id}/player` and `GET /session/{id}/pads` take its id as a session's.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ControllerRow {
+    id: u64,
+    plane: crate::events::Plane,
+    /// `streaming` while its controllers are live; `ending` once it is about to go.
+    phase: crate::lifecycle::Phase,
+    /// Fingerprint prefix, or peer IP for an anonymous client.
+    client: String,
+    /// Display name (trust store, else the name the client sent). `null` if nameless.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_name: Option<String>,
+    /// The profile whose desktop gets the controllers. Blank, like `client_name`, for another
+    /// device's row on the cert lane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<crate::events::ProfileRef>,
+    /// On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seat: Option<String>,
+    /// `full` | `controller` | `view` | `custom`, live. A pad session starts as `controller`.
+    access_level: String,
+    /// OS pad slots it holds, lowest first. Slot `n` is player `n + 1` to a local co-op game.
+    pads: Vec<u8>,
+    /// Player slot the operator picked, 0-based. `null` = whichever comes free.
+    // `value_type`: an `Option<u8>` alone generates as `never` in the SDK.
+    #[schema(value_type = u32, required = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preferred_pad_slot: Option<u8>,
+    /// Player slot its pads share with whoever holds it, 0-based.
+    #[schema(value_type = u32, required = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_pad_slot: Option<u8>,
+    /// Seconds since it started.
+    uptime_s: u64,
+}
+
 #[derive(Serialize, ToSchema)]
 pub(crate) struct SessionInfo {
     width: u32,
@@ -790,9 +833,9 @@ pub(crate) async fn get_host_info(
     })
 }
 
-/// `own` as this host answers, or on a door with every seat's sessions, games and downloads
-/// in it: the door streams nothing, so without them a client sees no game to resume and the
-/// console no session. `caller` is the device asking on the cert lane, which sees the others'
+/// `own` as this host answers, or on a door with every seat's sessions, pad sessions, games
+/// and downloads in it: the door streams nothing, so without them a client sees no game to
+/// resume and the console no session. `caller` is the device asking on the cert lane, which sees the others'
 /// rows without their identity, as on one host.
 async fn with_seats(st: &MgmtState, own: RuntimeStatus, caller: Option<String>) -> Response {
     if st.door.is_none() {
@@ -834,7 +877,7 @@ fn merged_status(
         })
     };
     for (profile, seat) in seats {
-        for key in ["sessions", "games"] {
+        for key in ["sessions", "games", "controllers"] {
             let rows = seat
                 .get(key)
                 .and_then(Value::as_array)
@@ -1095,6 +1138,26 @@ pub(crate) async fn get_status(
                     .flatten()
             }),
         sessions,
+        controllers: crate::session_status::pads::snapshot()
+            .into_iter()
+            .map(|s| {
+                let own = shown(&s.client);
+                ControllerRow {
+                    id: s.id,
+                    plane: s.plane,
+                    phase: s.phase,
+                    client: if own { s.client } else { String::new() },
+                    client_name: s.client_name.filter(|_| own),
+                    profile: s.profile.filter(|_| own),
+                    seat: None,
+                    access_level: super::native::access_level(Some(s.grants)).to_string(),
+                    pads: s.pads,
+                    preferred_pad_slot: s.preferred_pad_slot,
+                    shared_pad_slot: s.shared_pad_slot,
+                    uptime_s: s.uptime_s,
+                }
+            })
+            .collect(),
         session,
         stream,
         display: display_health(),
@@ -1259,16 +1322,19 @@ mod tests {
     fn merged_rows_name_their_seat_to_the_operator_alone() {
         let seat = serde_json::json!({
             "sessions": [{"id": 3, "client": "aa11bb22cc33", "client_name": "Kid's Deck"}],
+            "controllers": [{"id": 4, "client": "aa11bb22cc33", "client_name": "Kid's Deck"}],
             "games": [{"session_id": 3, "client": "aa11bb22cc33", "title": "Hades",
                        "endable": true}],
         });
         let seats = [(Some("kid".to_string()), &seat)];
         let admin = merged_status(serde_json::json!({}), &seats, None);
         assert_eq!(admin["sessions"][0]["seat"], "kid");
+        assert_eq!(admin["controllers"][0]["seat"], "kid");
+        assert_eq!(admin["active_sessions"], 1, "a pad session is no session");
         assert_eq!(admin["games"][0]["seat"], "kid");
         assert_eq!(admin["games"][0]["endable"], true);
         let other = merged_status(serde_json::json!({}), &seats, Some("ffffffffffff"));
-        for key in ["sessions", "games"] {
+        for key in ["sessions", "games", "controllers"] {
             let row = &other[key][0];
             assert_eq!(row["client"], "", "{key}");
             for gone in ["seat", "client_name", "endable"] {

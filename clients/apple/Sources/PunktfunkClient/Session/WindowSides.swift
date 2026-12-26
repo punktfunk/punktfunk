@@ -702,6 +702,7 @@ struct SideHome: View {
             store: .shared, model: side.model, discovery: discovery, showAddHost: $showAddHost,
             pairingTarget: side.pairingBinding, speedTestTarget: $speedTestTarget,
             libraryTarget: .constant(nil), connect: { flow.connect($0, preset: $1) },
+            useAsController: { flow.connect($0, controller: true) },
             connectDiscovered: flow.connectDiscovered,
             onPaired: { side.handlePaired($0, $1, store: .shared) },
             onLaunchTitle: { flow.connect($0.host, launchID: $1, preset: $0.preset, profile: .ask()) },

@@ -2,6 +2,7 @@ package io.unom.punktfunk
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
 import io.unom.punktfunk.kit.discovery.WakeLoop
 import io.unom.punktfunk.kit.security.ClientIdentity
@@ -54,6 +55,36 @@ class HostServicesTest {
         assertTrue(first.pinned)
         assertEquals("Sofa", first.record?.name)
         assertFalse(store.getByFp(OTHER)!!.paired)
+    }
+
+    /** A pad session's dial says so, and its session holds nothing a redial or a resume could start. */
+    @Test
+    fun a_pad_session_is_never_dialled_again_as_a_stream() = runBlocking<Unit> {
+        val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true).copy(clipboardSync = true)
+        native.handles += listOf(7L, 8L)
+        val pads = (services.dial(spec(FP).asPadSession(), kh, "Desk") as HostServices.Connected).session
+        assertTrue(native.specs.last().padOnly)
+        assertTrue(pads.padOnly)
+        assertEquals(null, pads.redial)
+        assertFalse(pads.clipboardSync)
+        assertEquals(null, services.wakeRedial(pads))
+        // The same host's stream keeps both.
+        val stream = (services.dial(spec(FP), kh, "Desk") as HostServices.Connected).session
+        assertFalse(stream.padOnly)
+        assertTrue(stream.clipboardSync)
+        assertEquals(native.specs.last(), stream.redial)
+    }
+
+    /** A host that knows no pad sessions refuses, and the player reads that it needs an update. */
+    @Test
+    fun an_older_host_refuses_a_pad_session_in_words() = runBlocking<Unit> {
+        val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true)
+        native.handles += 0L
+        native.tokens += "host-needs-update"
+        val refused = services.dial(spec(FP).asPadSession(), kh, "Desk") as HostServices.Failed
+        assertFalse(refused.unreachable)
+        assertEquals(1, native.connects)
+        assertEquals(R.string.reject_host_needs_update, ConnectErrors.connectMessage(refused.token, false))
     }
 
     /** The rollover as the shell sees it: a pending pin, then a confirmed one, kept on the paired record. */

@@ -1,6 +1,7 @@
 // A saved host's page as sections beside a sidebar: the Mac's host window, the iPad's host
-// sheet and the TV's pushed page. Acts that belong to the grid (connect, browse, wake, pair) go
-// back through `handOff`, which closes the page; edits, power, logs and the speed test stay on it.
+// sheet and the TV's pushed page. Acts that belong to the grid (connect, browse, wake, pair, use
+// as controller) go back through `handOff`, which closes the page; edits, power, logs and the
+// speed test stay on it.
 
 import PunktfunkKit
 import SwiftUI
@@ -11,10 +12,13 @@ enum HostPageRequest: Equatable {
     case browse(StoredHost.ID)
     case wake(StoredHost.ID)
     case pair(StoredHost.ID)
+    /// Make this device a controller for the host.
+    case controller(StoredHost.ID)
 
     var hostID: StoredHost.ID {
         switch self {
-        case .connect(let id, _), .browse(let id), .wake(let id), .pair(let id): id
+        case .connect(let id, _), .browse(let id), .wake(let id), .pair(let id),
+             .controller(let id): id
         }
     }
 }
@@ -195,7 +199,8 @@ struct HostSectionsView: View {
                 screenRefused: {
                     outcome = (String(localized: L10n.appleHostcardActionFailedTitle), $0)
                 },
-                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }
+                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) },
+                useAsController: { handOff(.controller(host.id)) }
             ).startingVr(host, asking: $vrGazeAsk))
     }
 

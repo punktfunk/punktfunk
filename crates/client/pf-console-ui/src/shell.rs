@@ -20,8 +20,9 @@ pub(crate) use crate::core::{Takeover, ToastKind};
 use crate::glyphs::GlyphStyle;
 use crate::library::LibraryShared;
 use crate::model::{
-    BtAdapter, ConsoleBus, ConsoleCmd, ConsoleShared, HideAnswer, HostRow, PadTestState, PairPhase,
-    PairStatus, ProfilesAnswer, SpeedPhase, SpeedStatus, WakeStatus,
+    BtAdapter, ConsoleBus, ConsoleCmd, ConsoleShared, HideAnswer, HostRow, PadSessionPhase,
+    PadSessionStatus, PadTestState, PairPhase, PairStatus, ProfilesAnswer, SpeedPhase, SpeedStatus,
+    WakeStatus,
 };
 use crate::platform::Platform;
 #[cfg(test)]
@@ -362,6 +363,8 @@ pub(crate) struct Shell {
     speed: Option<SpeedStatus>,
     /// The speed chart as drawn, chasing `speed` every frame.
     speed_view: crate::view::shell::speed::SpeedView,
+    /// The pad session's takeover, seeded like `speed`. Dropping it ends the session.
+    pad_session: Option<PadSessionStatus>,
     toast: Option<Toast>,
     /// Notices about controllers that wait for the toast in front to go: text and number.
     pad_toasts: VecDeque<(String, u8)>,
@@ -494,6 +497,7 @@ impl Shell {
             wake: Wake::default(),
             speed: None,
             speed_view: Default::default(),
+            pad_session: None,
             toast: None,
             pad_toasts: VecDeque::new(),
             pair: Pair::default(),
@@ -635,12 +639,13 @@ impl Shell {
     }
 
     /// The takeover that owns input. A service thread can raise the wake or speed card under
-    /// a connect, so those come after it.
+    /// a connect, so those come after it, and the pad session last.
     pub(crate) fn takeover(&self) -> Option<Takeover> {
         self.connect
             .takeover()
             .or(self.wake.card().map(|_| Takeover::Wake))
             .or(self.speed.as_ref().map(|_| Takeover::Speed))
+            .or(self.pad_session.as_ref().map(|_| Takeover::Controller))
     }
 
     /// A field is open on the screen in front and takes the keys and the typing. Under a
@@ -897,6 +902,7 @@ impl Shell {
                     self.cue(cue);
                 }
             }
+            Event::PadSession(pad) => self.pad_session = pad,
             Event::Woken { fp, id, answer } => {
                 self.seat_step(seat::Event::Woken { fp, id, answer });
             }
@@ -1665,7 +1671,8 @@ impl Shell {
     /// lands, A or B on the launch hold shows the stream. A hold on this device dialed
     /// nothing and cancels nothing: B takes its screen down and the launch is still watched;
     /// once it gave up, A or B leaves it. The card over a title playing here has one action,
-    /// End game.
+    /// End game. A on the controller card turns the host's sound on or off, where that is
+    /// offered; no controller sends it, because its buttons go to the host.
     fn takeover_menu(&mut self, t: Takeover, ev: MenuEvent) -> Option<MenuPulse> {
         match (t, ev) {
             (Takeover::Launching, MenuEvent::Confirm | MenuEvent::Back)
@@ -1706,6 +1713,11 @@ impl Shell {
                 let text = self.apply_speed_bitrate(kbps);
                 self.close_speed();
                 self.show_toast(text);
+            }
+            (Takeover::Controller, MenuEvent::Back) => self.close_pad_session(),
+            (Takeover::Controller, MenuEvent::Confirm) => {
+                let on = self.console.flip_pad_session_sound()?;
+                self.pad_session.as_mut()?.sound = Some(on);
             }
             _ => return None,
         }
@@ -2049,8 +2061,9 @@ impl Shell {
     }
 
     /// Send `cmd`, first opening the slot its answer lands in: an answer can come back before
-    /// the next line runs. A `FetchLibrary`, `Wake` or `SpeedTest` must come through here. A
-    /// call for a host's seat names this side's profile there while the screen is split.
+    /// the next line runs. A `FetchLibrary`, `Wake`, `SpeedTest` or `PadSession` must come
+    /// through here. A call for a host's seat names this side's profile there while the screen
+    /// is split.
     pub(crate) fn send_cmd(&mut self, mut cmd: ConsoleCmd) {
         if let ConsoleCmd::EndGame {
             fp_hex, profile, ..
@@ -2087,6 +2100,17 @@ impl Shell {
                 self.console.set_speed(Some(status.clone()));
                 self.speed = Some(status);
             }
+            // The service holds the pad session only while this slot names its request.
+            ConsoleCmd::PadSession { req, host_name, .. } => {
+                let status = PadSessionStatus {
+                    req: req.clone(),
+                    name: host_name.clone(),
+                    phase: PadSessionPhase::Connecting,
+                    sound: None,
+                };
+                self.console.put_pad_session(Some(status.clone()));
+                self.pad_session = Some(status);
+            }
             _ => {}
         }
         self.bus.send(cmd);
@@ -2097,6 +2121,15 @@ impl Shell {
     fn close_speed(&mut self) {
         self.console.set_speed(None);
         self.speed = None;
+    }
+
+    /// Leave the pad session, or cancel its dial: the takeover goes on both sides, and the
+    /// service ends the session on the command, or when it sees the slot empty.
+    pub(crate) fn close_pad_session(&mut self) {
+        self.console.put_pad_session(None);
+        if let Some(left) = self.pad_session.take() {
+            self.bus.send(ConsoleCmd::LeavePadSession { req: left.req });
+        }
     }
 
     /// The bitrate Confirm would write, or `None` when there is nothing to write: no answer

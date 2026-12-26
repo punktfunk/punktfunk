@@ -185,6 +185,8 @@ struct HostActions {
     var pickScreen: (ScreenRow) -> Void = { _ in }
     /// Starts the host in VR; nil unless this Mac has seen a headset and the host offers VR.
     var startVr: (() -> Void)?
+    /// Makes this device a controller for the host; nil unless a paired host answers.
+    var useAsController: (() -> Void)?
 }
 
 /// Where one surface runs the acts that need more than the store: a sheet, a dial, a window.
@@ -207,6 +209,8 @@ struct HostActionSurface {
     var linkCopied: () -> Void = {}
     /// Starts the host in VR (the Mac's `VrLauncher`); surfaces that can't leave it empty.
     var startVr: (PresetSelection) -> Void = { _ in }
+    /// Starts a pad session with the host.
+    var useAsController: () -> Void
 }
 
 extension HostActionSurface {
@@ -229,7 +233,7 @@ extension HostActions {
     /// pick it streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how
     /// many profiles the host listed (`HostProfileStore`). Copy Link tells `surface` once it copied.
     /// Start in VR needs a Mac that has seen a headset (`VrStreamDriver.canStart`) and a host no
-    /// window dials or streams.
+    /// window dials or streams, and waits while this Mac is a controller for one.
     @MainActor init(
         host: StoredHost, pinned: StreamPreset?, online: Bool, store: HostStore,
         presets: [StreamPreset], power: [HostAction], screens: DisplayTargets?,
@@ -239,6 +243,7 @@ extension HostActions {
         let preset = pinned ?? host.presetID.flatMap { id in presets.first { $0.id == id } }
         #if os(macOS)
         let vrReady = VrStreamDriver.shared.canStart && !SessionModel.isStreaming(host.id)
+            && SessionModel.controllerHost == nil
         #else
         let vrReady = false
         #endif
@@ -291,7 +296,8 @@ extension HostActions {
                     if let said { surface.screenRefused(said) }
                 }
             },
-            startVr: offers.contains(.vr) ? { surface.startVr(selection) } : nil)
+            startVr: offers.contains(.vr) ? { surface.startVr(selection) } : nil,
+            useAsController: offers.contains(.controller) ? surface.useAsController : nil)
     }
 }
 
@@ -551,6 +557,11 @@ struct HostCardView: View {
             }
             if let wake = actions.wake {
                 Button(L10n.hostcardWake, systemImage: "power", action: wake)
+            }
+            if let useAsController = actions.useAsController {
+                Button(
+                    L10n.hostcardUseAsController, systemImage: "gamecontroller",
+                    action: useAsController)
             }
             if let switchProfile = actions.switchProfile {
                 Button(

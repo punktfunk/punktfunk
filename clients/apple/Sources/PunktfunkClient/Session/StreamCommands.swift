@@ -20,6 +20,8 @@ import SwiftUI
 /// `.focusedSceneValue` so the Scene-level commands can drive it.
 struct SessionFocus {
     var isStreaming: Bool
+    /// The session is a pad session: Disconnect is the one item that acts on it.
+    var isController: Bool
     /// The connected host advertises `HOST_CAP_CLIPBOARD` (gates the Share Clipboard item).
     var clipboardAvailable: Bool
     /// Clipboard sync is live (host-acked) — drives the item's Stop/Share title.
@@ -114,7 +116,7 @@ struct StreamCommands: Commands {
             Divider()
             Button(L10n.commonDisconnect) { session?.disconnect() }
                 .keyboardShortcut(chord("d"))
-                .disabled(session?.isStreaming != true)
+                .disabled(session?.isStreaming != true && session?.isController != true)
         }
     }
 }

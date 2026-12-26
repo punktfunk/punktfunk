@@ -384,6 +384,8 @@ pub fn wire_now_full(park_defaults: bool) -> WiredPlan {
     // from the earlier snapshot reports "no render endpoints exist at all" about endpoints this
     // same pass just created.
     super::minted::ensure_provisioned();
+    // Read before the show: Windows makes an output it ranks first the default as it appears.
+    let before = park_defaults.then(|| defaults(Direction::Render)).flatten();
     // A capture about to bind the Speakers needs them visible. A show that fails keeps them
     // off the plan, so the ladder still finds a loopback; idle passes plan the hidden sink.
     let sink_planned = !park_defaults || super::minted::show_speakers();
@@ -519,7 +521,7 @@ pub fn wire_now_full(park_defaults: bool) -> WiredPlan {
     if park_defaults {
         if let Some((name, id)) = &wiring.loopback_render {
             let mic_id = wiring.mic_render.as_ref().map(|(_, m)| m.as_str());
-            park_default_playback(name, id, changed, mic_id);
+            park_default_playback(name, id, changed, mic_id, before);
         }
         // Recording park is session-scoped: idle park hands the default mic (and, via
         // eCommunications, in-game voice) to a virtual mic nothing feeds.
@@ -588,6 +590,19 @@ pub fn move_defaults(dir: Direction, to: &Defaults, leave: impl Fn(&str) -> bool
         }
     }
     moved
+}
+
+/// The operator's defaults as a park on `sink` finds them. A role on `sink` already is one that
+/// Windows moved when the sink appeared: its device is the one `before` has for it.
+fn operators_defaults(now: Defaults, before: Option<Defaults>, sink: &str) -> Defaults {
+    let Some(before) = before else {
+        return now;
+    };
+    let own = |now, before| if now == sink { before } else { now };
+    Defaults {
+        console: own(now.console, before.console),
+        comms: own(now.comms, before.comms),
+    }
 }
 
 /// The defaults parked for the capture's life: `(previous, id_we_set)` in memory, mirrored to
@@ -676,11 +691,12 @@ impl DefaultSlot {
         let _ = std::fs::remove_file(self.marker_path());
     }
 
-    /// Remember the operator's defaults before parking on `id`. The first park stores them
-    /// unless they are `never_prev`; a plan change mid-stream keeps them and updates only what
-    /// we set. Nothing changes while `id` already has every role, or while a restore is owed.
-    fn remember(&self, id: &str, never_prev: Option<&str>) {
-        let cur = defaults(self.dir);
+    /// Remember the operator's defaults before parking on `id`; `before` is what they were
+    /// before the sink appeared ([`operators_defaults`]). The first park stores them unless they
+    /// are `never_prev`; a plan change mid-stream keeps them and updates only what we set.
+    /// Nothing changes when `id` had every role already, or while a restore is owed.
+    fn remember(&self, id: &str, never_prev: Option<&str>, before: Option<Defaults>) {
+        let cur = defaults(self.dir).map(|now| operators_defaults(now, before, id));
         if cur == Some(Defaults::both(id)) {
             return;
         }
@@ -786,7 +802,7 @@ impl DefaultSlot {
     }
 
     /// Poll for the absent device, at most [`RESTORE_RETRY_FOR`]. Ticks skip while a capture
-    /// is live: its end runs the restore itself.
+    /// that may have parked the default is live: its end runs the restore itself.
     fn retry_when_back(&'static self) {
         if self.retrying.swap(true, Ordering::SeqCst) {
             return;
@@ -798,7 +814,7 @@ impl DefaultSlot {
                 if wasapi::initialize_mta().ok().is_ok() {
                     while Instant::now() < deadline {
                         std::thread::sleep(RESTORE_RETRY_EVERY);
-                        if super::wasapi_cap::capture_live() {
+                        if super::wasapi_cap::parking_capture_live() {
                             continue;
                         }
                         if self.try_restore() {
@@ -861,11 +877,18 @@ pub fn unpark_default_for_uninstall() -> bool {
     restored
 }
 
-/// Park playback on `id` for the capture's life, remembering the operator default first.
+/// Park playback on `id` for the capture's life, remembering the operator default first:
+/// `before` holds the defaults from before the sink was shown.
 /// The mic target is never stored as `prev` — restoring it would feed the virtual mic.
 /// Guards the race the hygiene pass in [`wire_now`] usually already closed.
-fn park_default_playback(name: &str, id: &str, changed: bool, mic_id: Option<&str>) {
-    PLAYBACK.remember(id, mic_id);
+fn park_default_playback(
+    name: &str,
+    id: &str,
+    changed: bool,
+    mic_id: Option<&str>,
+    before: Option<Defaults>,
+) {
+    PLAYBACK.remember(id, mic_id, before);
     match set_default_endpoint(id) {
         Ok(()) => {
             if changed {
@@ -881,7 +904,7 @@ fn park_default_playback(name: &str, id: &str, changed: bool, mic_id: Option<&st
 /// Park recording on `id` for the capture's life, remembering the operator default first.
 fn park_default_recording(name: &str, id: &str, changed: bool) {
     let cur = default_capture_id();
-    RECORDING.remember(id, None);
+    RECORDING.remember(id, None, None);
     // `set_default_endpoint` is not a no-op on an unchanged default: it fires
     // SetDefaultEndpoint for all three roles. Write only when the plan changed or
     // the default drifted, or the policy store churns on every reopen.
@@ -1273,13 +1296,34 @@ mod tests {
         assert_eq!(parse_marker("prev\ncomms=headset"), None);
     }
 
+    /// A role Windows moved to the sink as it appeared counts with its device from before. An
+    /// operator who had the sink as the default keeps it.
+    #[test]
+    fn a_role_the_sink_took_as_it_appeared_is_still_the_operators() {
+        let split = |console: &str, comms: &str| Defaults {
+            console: console.into(),
+            comms: comms.into(),
+        };
+        let before = || Some(split("speakers", "headset"));
+        let own = |now, before| operators_defaults(now, before, "sink");
+        assert_eq!(own(Defaults::both("sink"), before()), before().unwrap());
+        assert_eq!(own(split("sink", "headset"), before()), before().unwrap());
+        assert_eq!(
+            own(split("tv", "sink"), before()),
+            split("tv", "headset"),
+            "each role by itself"
+        );
+        let sink = || Defaults::both("sink");
+        assert_eq!(own(sink(), Some(sink())), sink());
+        assert_eq!(own(sink(), None), sink());
+    }
+
     /// Speakers for apps and another device for voice apps come back as two devices.
     #[test]
     #[ignore = "needs two outputs beside the minted ones and a stopped host service — run with --ignored"]
     fn live_a_stream_gives_back_a_separate_communications_device() {
         use super::super::wasapi_cap::WasapiLoopbackCapturer;
-        wasapi::initialize_mta().ok().expect("CoInitializeEx (MTA)");
-        super::super::minted::ensure_blocking();
+        super::super::minted::mint_as_the_host_does();
         let minted = super::super::minted::minted_ids();
         let before = defaults(Direction::Render).expect("a default output");
         let mut others = list_endpoints(Direction::Render)

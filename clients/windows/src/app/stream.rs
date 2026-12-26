@@ -1,30 +1,104 @@
 //! The stream status page: streams run in the spawned `punktfunk-session` child's own window,
 //! so the shell shows a status card in the app's card language — host header, the child's live
-//! stats window as a chip row + stage lines, the in-window shortcuts, and a Disconnect.
+//! stats window as a chip row + stage lines, the in-window shortcuts, and a Disconnect. A pad
+//! session opens no window, and its card says how to leave.
 
-use super::style::{edges, hstack, icon_button, text, uniform, vstack};
+use super::style::{card, edges, host_tile, hstack, icon_button, muted, pill, text};
+use super::style::{uniform, vstack, Pill, Tile};
 use pf_client_core::overlay_actions::SlotId;
 use pf_client_core::shortcuts::{Action, Device};
 use pf_fluent::{Palette, Token};
-use pf_l10n::{common, desktop};
+use pf_l10n::{client, common, desktop};
 use std::sync::Arc;
+use std::time::Duration;
 use windows_reactor::*;
 
-/// One HUD refresh: the session child's latest `stats` window, mirrored into root state
-/// by the poll thread (`pf-hud`) and passed down as a prop.
+/// How long a pad session has to tell the host it leaves before it is killed.
+const DISCONNECT_GRACE: Duration = Duration::from_secs(2);
+
+/// What the session child last reported, held in root state and passed down as a prop. Each
+/// spawn starts it empty.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct HudSample {
     /// `None` before the child's first stats window.
     pub(crate) stats: Option<punktfunk_core::hud::StatsSnapshot>,
+    /// Whether the host's sound is off here. `None` unless a pad session's host can send it.
+    pub(crate) muted: Option<bool>,
+}
+
+/// The card's head: the host's tile, then `title` over one line of detail.
+fn header(pal: &Palette, host: &str, title: &str, line: &str) -> View {
+    Grid::new()
+        .children((
+            // No OS mark: the request carries no OS chain, so the tile shows the host's initial.
+            host_tile(pal, host, "", Tile::Lit, 44.0)
+                .grid_column(0)
+                .vertical_alignment(VerticalAlignment::Center),
+            vstack((
+                text(title)
+                    .font_size(18.0)
+                    .font_weight(FontWeight::SEMI_BOLD),
+                muted(pal, line).font_size(12.0),
+            ))
+            .spacing(2.0)
+            .grid_column(1)
+            .vertical_alignment(VerticalAlignment::Center)
+            .margin(edges(12.0, 0.0, 0.0, 0.0)),
+        ))
+        .columns([GridLength::Auto, GridLength::STAR])
+        .into()
+}
+
+/// A pad session's sound switch, drawn as a settings row. A flip asks the child, and `on` is what
+/// the child last reported: the page sets the switch back to it at the next draw.
+fn sound_row(pal: &Palette, ctx: &Arc<super::AppCtx>, on: bool) -> View {
+    let ctx = ctx.clone();
+    let switch = ToggleSwitch::new()
+        .is_on(on)
+        .on_content(common::common_on())
+        .off_content(common::common_off())
+        .automation_name(client::controller_sound())
+        .on_toggled(move |on: bool| ctx.shared.session.lock().unwrap().mute(!on));
+    let hint = client::controller_sound_hint();
+    super::settings::described_labeled(pal, client::controller_sound(), switch, hint)
+}
+
+/// `body` over Disconnect, in one centred card. Disconnect ends the child; its exit event (the
+/// reader thread) navigates to the host list, exactly like the session window closing. The card
+/// is sized like the app's dialogs — Stretch + max_width (the `page` pattern) instead of a fixed
+/// width, so a narrow window shrinks it instead of clipping it.
+fn status_card(ctx: &Arc<super::AppCtx>, mut body: Vec<View>) -> View {
+    let ctx = ctx.clone();
+    let end = move || {
+        let session = ctx.shared.session.lock().unwrap();
+        session.terminate(DISCONNECT_GRACE);
+    };
+    body.push(
+        icon_button("x", common::common_disconnect())
+            .on_click(end)
+            .margin(edges(0.0, 6.0, 0.0, 0.0))
+            .into(),
+    );
+    Border::new()
+        .content(card(vstack(body).spacing(12.0)))
+        .max_width(520.0)
+        .margin(uniform(24.0))
+        .vertical_alignment(VerticalAlignment::Center)
+        .into()
 }
 
 /// The Stream screen: the stream runs in the punktfunk-session child's own
 /// window, so the shell shows a status card in the app's card language — monogram +
 /// host header, the child's live stats window as a chip row + stage lines, the
-/// in-window shortcuts, and a Disconnect that kills the child (its exit event routes
-/// the app back to the host list, same as the child's window closing).
-pub(crate) fn session_page(pal: &Palette, ctx: &Arc<super::AppCtx>, hud: &HudSample) -> View {
-    use super::style::{card, host_tile, pill, Pill, Tile};
+/// in-window shortcuts, and a Disconnect. A pad session's card reads as the host's own does,
+/// says how a controller leaves and has the sound switch where the host can send its sound. This
+/// window is up meanwhile, so `status` shows there too: why a link was turned away.
+pub(crate) fn session_page(
+    pal: &Palette,
+    ctx: &Arc<super::AppCtx>,
+    hud: &HudSample,
+    status: &str,
+) -> View {
     let target = ctx.shared.target.lock().unwrap().clone();
     let host = target.host.name.clone();
     // The settings this launch resolved, so a preset's own shortcuts are the ones named.
@@ -38,6 +112,18 @@ pub(crate) fn session_page(pal: &Palette, ctx: &Arc<super::AppCtx>, hud: &HudSam
     let sc = super::shortcuts::resolved(&launched);
     let key = |slot: SlotId| sc.hint(&Action::Slot(slot), Device::Keyboard);
     let browse = ctx.shared.browse.load(std::sync::atomic::Ordering::SeqCst);
+    // The console leaves the last connect's request in place.
+    if target.controller && !browse {
+        let line = client::hostcard_status_controller();
+        let leave = pf_client_core::pad_session::leave_line(&sc.to_json(), false);
+        let said = Some(status.to_string()).filter(|s| !s.is_empty());
+        let words = leave.into_iter().chain(said);
+        let words = words.map(|s| muted(pal, s).text_wrapping(TextWrapping::Wrap).into());
+        let mut body = vec![header(pal, &host, &host, line)];
+        body.extend(words);
+        body.extend(hud.muted.map(|muted| sound_row(pal, ctx, !muted)));
+        return status_card(ctx, body);
+    }
     let title = match (browse, host.is_empty()) {
         (true, true) => desktop::desktop_stream_console_library().to_string(),
         (true, false) => desktop::desktop_stream_console_library_host(&host),
@@ -46,31 +132,11 @@ pub(crate) fn session_page(pal: &Palette, ctx: &Arc<super::AppCtx>, hud: &HudSam
     };
 
     // Header: monogram + title + the one thing worth knowing (where the video went).
-    let header: View = Grid::new()
-        .children((
-            // No OS mark: the request carries no OS chain, so the tile shows the host's initial.
-            host_tile(pal, &host, "", Tile::Lit, 44.0)
-                .grid_column(0)
-                .vertical_alignment(VerticalAlignment::Center),
-            vstack((
-                text(&title)
-                    .font_size(18.0)
-                    .font_weight(FontWeight::SEMI_BOLD),
-                text(desktop::desktop_stream_own_window())
-                    .font_size(12.0)
-                    .foreground(pal.get(Token::SecondaryText)),
-            ))
-            .spacing(2.0)
-            .grid_column(1)
-            .vertical_alignment(VerticalAlignment::Center)
-            .margin(edges(12.0, 0.0, 0.0, 0.0)),
-        ))
-        .columns([GridLength::Auto, GridLength::STAR])
-        .into();
+    let head = header(pal, &host, &title, desktop::desktop_stream_own_window());
 
     // The child's latest window in the vocabulary the user picked: line one becomes a chip
     // row (the decode path gets the status colour), the rest dim lines.
-    let mut body: Vec<View> = vec![header];
+    let mut body: Vec<View> = vec![head];
     match &hud.stats {
         None => {
             // The child prints stats only while its overlay is on (the Settings tier, or the
@@ -146,25 +212,5 @@ pub(crate) fn session_page(pal: &Palette, ctx: &Arc<super::AppCtx>, hud: &HudSam
         .margin(edges(0.0, 4.0, 0.0, 0.0))
         .into(),
     );
-    body.push({
-        let ctx = ctx.clone();
-        icon_button("x", common::common_disconnect())
-            .on_click(move || {
-                // Kill the child; its exit event (the reader thread) navigates to the
-                // host list, exactly like the session window closing.
-                ctx.shared.session.lock().unwrap().kill();
-            })
-            .margin(edges(0.0, 6.0, 0.0, 0.0))
-            .into()
-    });
-
-    // One centred card, sized like the app's dialogs — Stretch + max_width (the `page`
-    // pattern) instead of a fixed width, so a narrow window shrinks the card instead of
-    // clipping it while a wide one still centres it at 520.
-    Border::new()
-        .content(card(vstack(body).spacing(12.0)))
-        .max_width(520.0)
-        .margin(uniform(24.0))
-        .vertical_alignment(VerticalAlignment::Center)
-        .into()
+    status_card(ctx, body)
 }

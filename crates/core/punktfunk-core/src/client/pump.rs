@@ -120,7 +120,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
     let handshake::HandshakeOut {
         conn,
         ep,
-        session,
+        media,
         ctrl_send,
         ctrl_recv,
         negotiated,
@@ -420,6 +420,17 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         });
     }
 
+    // A pad session has no media to pump. It lasts until either end closes it, and holds the
+    // media side of its socket until then.
+    let session = match media {
+        handshake::Media::Stream(session) => *session,
+        handshake::Media::Pad(socket) => {
+            while !shared.shutdown.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            return close(&conn, &ep, &shared, socket).await;
+        }
+    };
     let pump = data::DataPump {
         session,
         shared: shared.clone(),
@@ -447,7 +458,11 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         held_since: None,
     };
     let _ = tokio::task::spawn_blocking(move || pump.run()).await;
+    close(&conn, &ep, &shared, ()).await;
+}
 
+/// The client's close of a session that ended, `held` kept until the close has left.
+async fn close<T>(conn: &ClientConn, ep: &quinn::Endpoint, shared: &ClientShared, held: T) {
     // Quit code: host skips keep-alive linger. Close 0: host lingers for reconnect.
     let close_code = if shared.quit.load(Ordering::SeqCst) {
         crate::quic::QUIT_CLOSE_CODE
@@ -459,4 +474,5 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
     // or the driver never runs and a quit is silence. Bounded so a gone host
     // does not delay exit.
     let _ = tokio::time::timeout(std::time::Duration::from_millis(300), ep.wait_idle()).await;
+    drop(held);
 }

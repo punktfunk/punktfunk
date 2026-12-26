@@ -6,12 +6,16 @@
 //! OS — the GTK client (`punktfunk-client`) on Linux, the WinUI client on Windows — so pairing
 //! on either side makes the other connect silently. `--pair - --connect host` runs the ceremony
 //! here, with no window and no toolkit, for machines that have only a shell.
+//! `--controller --connect host` opens no window either: this device's controllers play on
+//! the host and no picture is streamed back. `--sound` plays the host's sound here too.
 //!
 //! Stdout is the machine interface (the shell↔session contract): one JSON message a line,
-//! each `{"name":{…}}`. `hello` comes first, `ready` after the first presented frame, `stats`
-//! once a second, one `error` or `ended` on the way out. Logs go to stderr. Exit codes:
+//! each `{"name":{…}}`. `hello` comes first, `ready` after the first presented frame (or once
+//! the host took the controllers), `stats` once a second, one `error` or `ended` on the way
+//! out. Logs go to stderr. Exit codes:
 //! 0 clean end, 2 connect failed, 3 trust rejected / pairing required, 4 presenter init failed.
-//! `--unlock-stdin` reads one profile unlock frame from stdin before the dial, then EOF.
+//! `--unlock-stdin` reads one profile unlock frame from stdin before the dial, then EOF, or
+//! with `--ctl-stdin` its commands.
 //! `--ctl-stdin` reads commands from stdin for the session's whole life
 //! (`pf_client_core::session_control`), and stdin closing ends the session.
 // `deny`, not `forbid`: edition 2024 makes this bin's startup env writes unsafe, and they
@@ -161,7 +165,7 @@ mod session_main {
     use punktfunk_core::client::Joined;
     use punktfunk_core::config::{GamepadPref, Mode};
     use punktfunk_core::error::InviteError;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -402,8 +406,211 @@ mod session_main {
         )
     }
 
-    /// Gamepad-service writes for the controllers on `side` and display probes, then the
-    /// shared params fill.
+    /// The controllers of `side` as `settings` want them, for the session that attaches next.
+    /// Returns the controller type its Hello names: the chosen one, or the active
+    /// controller's under Automatic. The host builds each pad from its arrival, not only
+    /// from this default.
+    ///
+    /// Written on every launch: browse mode reuses one service, so a stream with forwarding
+    /// off must undo the side's previous choice before the attach.
+    fn pad_settings(
+        gamepad: &GamepadService,
+        side: SideId,
+        settings: &trust::Settings,
+    ) -> GamepadPref {
+        gamepad.set_forwarding(side, settings.gamepad_forwarding);
+        gamepad.set_system_buttons(side, settings.system_buttons_forward(gaming_mode()));
+        // The first call binds it, for --connect and for console launches.
+        #[cfg(unix)]
+        crate::ctl_socket::spawn(gamepad.clone());
+        gamepad.set_pad_audio_prefs(
+            side,
+            settings.pad_haptics,
+            pf_client_core::pad_audio::speaker_active(&settings.pad_speaker),
+        );
+        gamepad.set_pad_speaker_volumes(
+            side,
+            settings
+                .pads
+                .iter()
+                .filter_map(|(k, p)| p.speaker_volume.map(|v| (k.clone(), v)))
+                .collect(),
+        );
+        gamepad.set_rumble(side, settings.pad_rumble);
+        let chosen = GamepadPref::from_name(&settings.gamepad).unwrap_or(GamepadPref::Auto);
+        gamepad.set_kind_override(side, chosen);
+        match chosen {
+            GamepadPref::Auto => gamepad.auto_pref(),
+            explicit => explicit,
+        }
+    }
+
+    /// The controllers of `side` for a pad session: [`pad_settings`], then what a pad session
+    /// overrides. It is nothing but forwarding, and keeps only the shortcuts that act with no
+    /// picture. Returns the controller type its hello names, and the line that says how a
+    /// controller leaves.
+    pub(crate) fn pad_session_setup(
+        gamepad: &GamepadService,
+        side: SideId,
+        settings: &trust::Settings,
+    ) -> (GamepadPref, Option<String>) {
+        use pf_client_core::pad_session::{leave_bindings, leave_line};
+        let kind = pad_settings(gamepad, side, settings);
+        gamepad.set_forwarding(side, true);
+        let (shortcuts, game_mode) = (shortcuts_blob(settings), gaming_mode());
+        gamepad.set_shortcuts(side, leave_bindings(&shortcuts, game_mode));
+        (kind, leave_line(&shortcuts, game_mode))
+    }
+
+    /// The host connected: its record's last-used stamp, which sorts the host list, and the
+    /// port it serves its library on, from its own Welcome. `0` is a host that named none,
+    /// and records nothing.
+    pub(crate) fn note_connected(fingerprint: [u8; 32], mgmt_port: u16) {
+        let fp = trust::hex(&fingerprint);
+        trust::touch_last_used(&fp);
+        trust::learn_mgmt_port_by_fp(&fp, mgmt_port);
+    }
+
+    /// How long `--redial` waits before it dials again.
+    const REDIAL_PAUSE: Duration = Duration::from_secs(5);
+
+    /// `--sound`: a controller session also plays the host's sound on this device.
+    const SOUND_ARG: &str = "--sound";
+
+    /// `--controller`: this device's controllers play on the host, with no window and no
+    /// picture. The host's sound plays here with [`SOUND_ARG`], or once a parent sends
+    /// `{"mute":false}`; a redial keeps what was asked last. It runs until the host ends it,
+    /// the leave shortcut is held on a controller, the process is told to end, or stdin closes
+    /// under `--ctl-stdin`. With `redial` only the last three and a host whose identity does
+    /// not match end it: a failed dial, an ended session and a lost connection are each
+    /// followed by another dial. A device with a screen shows the same from its app's host card.
+    fn controller(
+        mut dial: pf_client_core::pad_session::PadDial,
+        settings: &trust::Settings,
+        control: Option<std::sync::mpsc::Receiver<session_control::Received>>,
+        host: &str,
+        redial: bool,
+    ) -> u8 {
+        use pf_client_core::pad_session;
+        use std::time::Instant;
+        // No SDL video here: the service polls the controllers on its own thread.
+        let gamepad = GamepadService::start();
+        let side = SideId::FIRST;
+        let leave;
+        (dial.gamepad, leave) = pad_session_setup(&gamepad, side, settings);
+        let fired = gamepad.shortcut_events();
+        // A parent's SIGTERM and a terminal's Ctrl+C leave as the shortcut does.
+        let ending = pad_session::end_signals();
+        // Commands wait here for the connection, except quit.
+        let mut held: Vec<session_control::Received> = Vec::new();
+        let asked_to_quit = |held: &mut Vec<session_control::Received>| {
+            held.extend(control.iter().flat_map(|c| c.try_iter()));
+            let quit = (held.iter()).any(|r| r.command == session_control::Command::Quit);
+            quit || ending.load(Ordering::SeqCst)
+        };
+        // The pause before a redial: `true` when a quit cut it short.
+        let quit_within = |pause: Duration, held: &mut Vec<_>| {
+            let until = Instant::now() + pause;
+            while Instant::now() < until {
+                if asked_to_quit(held) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            false
+        };
+        let mut wants_sound = arg_flag(SOUND_ARG);
+        loop {
+            let pending = || emit(SessionLine::AwaitingApproval);
+            let client = match pad_session::connect(dial.again(), ending.clone(), pending) {
+                Ok(client) => client,
+                Err(_) if ending.load(Ordering::SeqCst) => return 0,
+                Err(failed) if redial && !failed.trust_rejected => {
+                    tracing::warn!(reason = %failed.msg, "pad session did not start, dialing again");
+                    if quit_within(REDIAL_PAUSE, &mut held) {
+                        return 0;
+                    }
+                    continue;
+                }
+                Err(failed) => {
+                    emit(SessionLine::Error {
+                        msg: &failed.msg,
+                        trust_rejected: Some(failed.trust_rejected),
+                        refused: failed.refused,
+                    });
+                    return match failed.trust_rejected {
+                        true => exit::TRUST_REJECTED,
+                        false => exit::CONNECT_FAILED,
+                    };
+                }
+            };
+            note_connected(client.host_fingerprint, client.mgmt_port());
+            gamepad.attach(side, client.clone());
+            let playing = dial.sound.play(&client);
+            emit(SessionLine::Ready);
+            eprintln!("{}", pf_l10n::client::controller_connected(host));
+            if let Some(leave) = &leave {
+                eprintln!("{leave}");
+            }
+            let takes_asks = client.takes_audio_asks();
+            if wants_sound && !takes_asks {
+                eprintln!("{}", pf_l10n::client::controller_sound_unavailable());
+            }
+            let (mut left, mut told, mut sound) = (false, None, None);
+            while !client.is_session_ended() {
+                let shortcut = std::iter::from_fn(|| fired.try_recv().ok())
+                    .any(|(_, _, action, _)| pad_session::leaves(&action));
+                left = shortcut || asked_to_quit(&mut held);
+                if left {
+                    break;
+                }
+                for r in held.drain(..) {
+                    match pad_session::sound_after(r.command, takes_asks) {
+                        Ok(on) => wants_sound = on,
+                        Err(why) => {
+                            let unavailable = session_control::Reason::Unavailable;
+                            let rejected =
+                                session_control::Rejected::new(&r.line, unavailable, why);
+                            emit(SessionLine::Rejected(&rejected));
+                        }
+                    }
+                }
+                if sound.is_some() != (wants_sound && takes_asks) {
+                    sound = match sound {
+                        None => pad_session::HostSound::start(&client),
+                        Some(_) => None,
+                    };
+                }
+                // No `state` line toward a host that can't: a parent shows its switch on one.
+                let muted = sound.is_none();
+                if control.is_some() && takes_asks && told != Some(muted) {
+                    session_control::emit_mute(muted);
+                    told = Some(muted);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            gamepad.detach(side);
+            drop((playing, sound));
+            if left {
+                client.disconnect_quit();
+            } else if let Some(reason) = pf_client_core::session::end_message(&client) {
+                emit(SessionLine::Ended(&reason));
+            }
+            // The service lets go of the session on its next pass. Dropping the last handle
+            // then waits until the close has gone to the host.
+            let patience = Instant::now() + Duration::from_millis(500);
+            while Arc::strong_count(&client) > 1 && Instant::now() < patience {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(client);
+            if left || !redial || quit_within(REDIAL_PAUSE, &mut held) {
+                return 0;
+            }
+        }
+    }
+
+    /// The settings of the controllers on `side` ([`pad_settings`]) and the display probes,
+    /// then the shared params fill.
     ///
     /// HDR, 4:4:4, and the pad service stay here: the library has no window
     /// and no device. Mode fallback and video caps live in
@@ -423,27 +630,7 @@ mod session_main {
         vulkan: Option<pf_client_core::video::VulkanDecodeDevice>,
     ) -> SessionParams {
         let settings = &spec.settings;
-        // Unconditional on every launch, for this side only. Browse mode reuses one service,
-        // so a stream with forwarding off must undo the side's previous choice before attach.
-        gamepad.set_forwarding(side, settings.gamepad_forwarding);
-        gamepad.set_system_buttons(side, settings.system_buttons_forward(gaming_mode()));
-        // First build binds it, for --connect and for console launches.
-        #[cfg(unix)]
-        crate::ctl_socket::spawn(gamepad.clone());
-        gamepad.set_pad_audio_prefs(
-            side,
-            settings.pad_haptics,
-            pf_client_core::pad_audio::speaker_active(&settings.pad_speaker),
-        );
-        gamepad.set_pad_speaker_volumes(
-            side,
-            settings
-                .pads
-                .iter()
-                .filter_map(|(k, p)| p.speaker_volume.map(|v| (k.clone(), v)))
-                .collect(),
-        );
-        gamepad.set_rumble(side, settings.pad_rumble);
+        let gamepad_pref = pad_settings(gamepad, side, settings);
         // Short-circuit: Full chroma off must not build an HEVC decoder.
         // The probe constructs one to ask about 4:4:4 profiles.
         let hevc_444_hardware = settings.enable_444
@@ -472,14 +659,6 @@ mod session_main {
                 "HDR request declined"
             );
         }
-        // The service hears the chosen kind; the Hello hears Auto resolved.
-        // The host builds each pad from its arrival, not only this default.
-        let chosen = GamepadPref::from_name(&settings.gamepad).unwrap_or(GamepadPref::Auto);
-        gamepad.set_kind_override(side, chosen);
-        let gamepad_pref = match chosen {
-            GamepadPref::Auto => gamepad.auto_pref(),
-            explicit => explicit,
-        };
         let shortcuts = shortcuts_blob(settings);
         let mut params = spec.session_params(
             Dial {
@@ -1005,6 +1184,7 @@ mod session_main {
         } else {
             eprintln!(
                 "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--fullscreen] [--all-screens] [--ctl-stdin]\n\
+                 \x20      punktfunk-session --controller --connect host[:port] [--fp HEX] [--as PROFILE] [--sound] [--redial] [--ctl-stdin]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--all-screens] [--json-status] [--until-no-controller]\n\
                  \x20      punktfunk-session --pair - --connect host[:port] [--name LABEL]\n\
                  \n\
@@ -1017,6 +1197,10 @@ mod session_main {
                  --all-screens asks for a host screen per monitor, as the Screens setting does.\n\
                  --ctl-stdin takes commands as JSON lines on stdin and ends the session when\n\
                  stdin closes; the developer docs list them.\n\
+                 --controller opens no window: this device's controllers play on the host and\n\
+                 no picture is streamed back. It ends when the leave shortcut is held. With\n\
+                 --redial it dials again whenever the host is away or ends the session.\n\
+                 With --sound the host's sound plays on this device too.\n\
                  --connect never dials a host it has no pinned fingerprint for —\n\
                  enrol with --pair (no display needed), in the console, or from the desktop\n\
                  client."
@@ -1027,24 +1211,36 @@ mod session_main {
         let controlled = arg_flag(session_control::STDIN_ARG);
         emit(SessionLine::Hello {
             version: crate::version::get(),
-            commands: match controlled {
-                true => session_control::COMMANDS,
-                false => &[],
+            // A controller session has no picture to set.
+            commands: match (controlled, arg_flag(orchestrate::CONTROLLER_ARG)) {
+                (true, false) => session_control::COMMANDS,
+                (true, true) => &["quit", "mute"],
+                (false, _) => &[],
             },
         });
-        // A secret on stdin ends with the end of stdin, which the control channel reads as quit.
-        let secrets = [orchestrate::INVITE_STDIN_ARG, orchestrate::UNLOCK_STDIN_ARG];
-        let control = match controlled {
-            false => None,
-            true if secrets.into_iter().any(arg_flag) => {
-                tracing::error!("--ctl-stdin given with another flag that reads stdin");
+        // What the shell passed on stdin only, ahead of any control line: a torn part ends here,
+        // so the listener never reads one as a line. A torn or missing part dials nothing.
+        let (from_shell, unlock) = match orchestrate::read_secrets_from_stdin(
+            arg_flag(orchestrate::INVITE_STDIN_ARG),
+            arg_flag(orchestrate::UNLOCK_STDIN_ARG),
+            controlled,
+        ) {
+            Ok(secrets) => secrets,
+            Err(e) => {
+                tracing::error!(error = %e, "reading the dial's secrets");
                 emit(SessionLine::Error {
-                    msg: pf_l10n::client::dial_stream_start_failed(),
+                    msg: match arg_flag(orchestrate::UNLOCK_STDIN_ARG) {
+                        true => pf_l10n::desktop::desktop_session_unlock_failed(),
+                        false => pf_l10n::client::dial_stream_start_failed(),
+                    },
                     trust_rejected: None,
                     refused: None,
                 });
                 return exit::CONNECT_FAILED;
             }
+        };
+        let control = match controlled {
+            false => None,
             true => {
                 let reject =
                     |rejected: session_control::Rejected| emit(SessionLine::Rejected(&rejected));
@@ -1122,25 +1318,6 @@ mod session_main {
         let known = trust::KnownHosts::load();
         let known_host = known.resolve(fp_arg.as_deref(), &addr, port);
 
-        // What the shell passed on stdin only; a torn or missing part dials nothing.
-        let (from_shell, unlock) = match orchestrate::read_secrets_from_stdin(
-            arg_flag(orchestrate::INVITE_STDIN_ARG),
-            arg_flag(orchestrate::UNLOCK_STDIN_ARG),
-        ) {
-            Ok(secrets) => secrets,
-            Err(e) => {
-                tracing::error!(error = %e, "reading the dial's secrets");
-                emit(SessionLine::Error {
-                    msg: match arg_flag(orchestrate::UNLOCK_STDIN_ARG) {
-                        true => pf_l10n::desktop::desktop_session_unlock_failed(),
-                        false => pf_l10n::client::dial_stream_start_failed(),
-                    },
-                    trust_rejected: None,
-                    refused: None,
-                });
-                return exit::CONNECT_FAILED;
-            }
-        };
         // A shell that sent the invite saves what a join leaves. Without one the saved host's
         // invite is used, and this process saves it.
         let join = match from_shell {
@@ -1193,6 +1370,25 @@ mod session_main {
         let host_label = arg_value("--host-label")
             .or_else(|| known_host.map(|h| h.name.clone()))
             .unwrap_or_else(|| addr.clone());
+        if arg_flag(orchestrate::CONTROLLER_ARG) {
+            let profile = arg_value("--as")
+                .map(|wanted| as_profile(&addr, known_host, &identity, pin, wanted));
+            let dial = pf_client_core::pad_session::PadDial {
+                host: addr,
+                port,
+                pin,
+                identity,
+                profile,
+                // `controller` asks the controllers themselves.
+                gamepad: GamepadPref::Auto,
+                sound: pf_client_core::pad_session::PadSound::of(&settings),
+                join,
+                unlock,
+                timeout: connect_timeout(),
+            };
+            let redial = arg_flag("--redial");
+            return controller(dial, &settings, control, &host_label, redial);
+        }
         let launch = arg_value("--launch");
         let as_name = arg_value(orchestrate::PROFILE_NAME_ARG);
 
@@ -1215,17 +1411,7 @@ mod session_main {
             allow_vrr: settings.allow_vrr,
             json_status: true,
             control,
-            on_connected: Some(Box::new(|fingerprint: [u8; 32], mgmt_port: u16| {
-                let fp = trust::hex(&fingerprint);
-                // The host list's "lastConnected" sort reads this stamp.
-                trust::touch_last_used(&fp);
-                // Save where this host serves its library, learned from the session's own
-                // Welcome rather than an mDNS advert — so it keeps working on a network where
-                // discovery never does. `0` = the host advertised none; leave what we have.
-                if mgmt_port != 0 {
-                    trust::learn_mgmt_port_by_fp(&fp, mgmt_port);
-                }
-            })),
+            on_connected: Some(Box::new(note_connected)),
             // The Skia console UI (stats OSD, capture HUD) — compiled out of the
             // power-user build (`--no-default-features` drops the `ui` feature).
             #[cfg(feature = "ui")]

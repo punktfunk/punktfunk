@@ -588,7 +588,11 @@ impl Overlay for SkiaOverlay {
         let Some(at) = self.sides.iter().position(|s| s.side == side) else {
             return;
         };
-        let gone = self.sides.remove(at);
+        let mut gone = self.sides.remove(at);
+        // Nothing else would end the pad session of a console that is gone.
+        if let Some(shell) = gone.shell.as_mut() {
+            shell.close_pad_session();
+        }
         if let (Some(_), Some(more)) = (gone.shell, self.more.as_mut()) {
             (more.register)(side, None);
         }
@@ -713,6 +717,12 @@ impl Overlay for SkiaOverlay {
     fn first_picture(&mut self, side: SideId) {
         if let Some(shell) = self.side_mut(side).and_then(|s| s.shell.as_mut()) {
             shell.first_picture();
+        }
+    }
+
+    fn leave_pad_session(&mut self, side: SideId) {
+        if let Some(shell) = self.side_mut(side).and_then(|s| s.shell.as_mut()) {
+            shell.close_pad_session();
         }
     }
 

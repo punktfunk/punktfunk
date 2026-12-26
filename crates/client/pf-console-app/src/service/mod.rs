@@ -497,6 +497,8 @@ impl Service {
             | ConsoleCmd::FetchHidden { .. }
             | ConsoleCmd::SetKeepAddress { .. }
             | ConsoleCmd::LaunchLocal { .. }
+            | ConsoleCmd::PadSession { .. }
+            | ConsoleCmd::LeavePadSession { .. }
             | ConsoleCmd::AppUpdate(_) => {}
         }
     }

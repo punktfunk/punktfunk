@@ -26,6 +26,8 @@ struct HomeView: View {
     /// Start a session with this host, using the given preset selection — `.inherit` for a plain
     /// card tap (the host's binding), an explicit pick from "Connect with ▸" or a pinned card.
     let connect: (StoredHost, PresetSelection) -> Void
+    /// Make this device a controller for this host.
+    let useAsController: (StoredHost) -> Void
     let connectDiscovered: (DiscoveredHost) -> Void
     /// Pairing succeeded (tvOS PairSheet route) — pin it (ContentView guards staleness).
     let onPaired: (StoredHost, PairedHost) -> Void
@@ -391,7 +393,8 @@ struct HomeView: View {
                 runPower: { hostAction($0, on: host) },
                 switchProfile: { profileSwitch.start(host, store: store) },
                 screenRefused: { hostActionResult = (false, $0) },
-                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }
+                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) },
+                useAsController: { useAsController(host) }
             ).startingVr(host, asking: $vrGazeAsk))
     }
 
@@ -419,6 +422,7 @@ struct HomeView: View {
         case .browse: libraryTarget = LibraryTarget(host: host)
         case .wake: wake(host)
         case .pair: if !model.isBusy { pairingTarget = host }
+        case .controller: useAsController(host)
         }
     }
     #endif

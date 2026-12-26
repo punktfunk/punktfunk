@@ -441,7 +441,7 @@ private struct ShotHome: View {
                 store: store, model: model, discovery: discovery,
                 showAddHost: .constant(false), pairingTarget: .constant(nil),
                 speedTestTarget: .constant(nil), libraryTarget: .constant(nil),
-                connect: { _, _ in }, connectDiscovered: { _ in },
+                connect: { _, _ in }, useAsController: { _ in }, connectDiscovered: { _ in },
                 onPaired: { _, _ in }, onLaunchTitle: { _, _ in }, onConnectShelf: { _ in },
                 wake: { _ in }),
             onLaunch: { _, _ in }, onConnectShelf: { _ in }, onConnectHost: { _ in })
@@ -458,7 +458,7 @@ private struct ShotHome: View {
             store: store, model: model, discovery: discovery,
             showAddHost: .constant(false), pairingTarget: .constant(nil),
             speedTestTarget: .constant(nil), libraryTarget: .constant(nil),
-            connect: { _, _ in }, connectDiscovered: { _ in },
+            connect: { _, _ in }, useAsController: { _ in }, connectDiscovered: { _ in },
             onPaired: { _, _ in }, onLaunchTitle: { _, _ in }, onConnectShelf: { _ in },
             wake: { _ in })
     }

@@ -526,6 +526,7 @@ fn details_holds_everything_else_in_section_tabs() {
     let r = all_rows(&h);
     for a in [
         Action::BindPreset,
+        Action::Controller,
         Action::SpeedTest,
         Action::Clipboard,
         Action::KeepAddress,
@@ -545,6 +546,7 @@ fn details_holds_everything_else_in_section_tabs() {
     });
     assert!(offline.contains(&Action::Wake));
     assert!(!offline.contains(&Action::SpeedTest) && !offline.contains(&Action::SendLogs));
+    assert!(!offline.contains(&Action::Controller));
     let unpaired = all_rows(&HostRow {
         paired: false,
         id: Some("rec-1".into()),
@@ -1271,6 +1273,8 @@ fn each_platform_answers_at_the_menus_gates() {
         format!("home screen: {}", offers(Action::HomeScreen, false)),
         format!("home screen on a TV: {}", offers(Action::HomeScreen, true)),
         format!("network check: {}", check.join(" ")),
+        format!("controller: {}", offers(Action::Controller, false)),
+        format!("controller on a TV: {}", offers(Action::Controller, true)),
     ];
     let want = [
         "clipboard: yes yes yes yes yes yes yes yes yes",
@@ -1280,6 +1284,8 @@ fn each_platform_answers_at_the_menus_gates() {
         "home screen: no yes no no no no no no no",
         "home screen on a TV: no no no no no no no no no",
         "network check: check speed speed speed speed speed speed speed speed",
+        "controller: yes yes no no yes no no no no",
+        "controller on a TV: yes yes no no no no no no no",
     ];
     assert_eq!(got.join("\n"), want.join("\n"));
 }

@@ -116,6 +116,10 @@ pub const PUNKTFUNK_CONSOLE_PUSH_DIAL_END: u8 = 25;
 /// `{"fp_hex": "…", "id": "<profile>", "answer": "Refused" | {"Failed": "<why>"}}` — a profile
 /// wake that did not start its seat.
 pub const PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE: u8 = 26;
+/// `{"req": RequestKey, "phase": "Connecting" | "AwaitingApproval" | {"Live": {"leave": "…" |
+/// null}} | null}` — the pad session of the `PadSession` command moved on, or with `null`
+/// ended. `leave` is the line that says how a controller leaves.
+pub const PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION: u8 = 27;
 
 // cbindgen writes these as literals; each is its kind's code in the shared `bridge::Push`.
 const _: () = {
@@ -146,7 +150,8 @@ const _: () = {
     assert!(PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE == Push::DeviceCode as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_DIAL_END == Push::DialEnd as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE == Push::SeatWake as u8);
-    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE as usize + 1);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION == Push::PadSession as u8);
+    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION as usize + 1);
 };
 
 /// The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
@@ -1341,7 +1346,7 @@ mod tests {
             slots.insert("ended", format!("{:?}", *lock(&c.ended)));
             slots
         };
-        let rows: [(u8, &str, &[&str]); 25] = [
+        let rows: [(u8, &str, &[&str]); 26] = [
             (PUNKTFUNK_CONSOLE_PUSH_HOSTS, "hosts", &["hosts"]),
             (PUNKTFUNK_CONSOLE_PUSH_PAIR, "pair", &["pair"]),
             (PUNKTFUNK_CONSOLE_PUSH_WAKE, "wake", &["wake"]),
@@ -1412,6 +1417,8 @@ mod tests {
                 "seat_wake",
                 &["seat_wake"],
             ),
+            // No shell raised a controller card here, so its push moves nothing.
+            (PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION, "pad_session", &[]),
         ];
         for (kind, name, want) in rows {
             let sample = &doc["pushes"][name];

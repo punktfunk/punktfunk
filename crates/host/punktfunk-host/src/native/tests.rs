@@ -4,6 +4,7 @@ use punktfunk_core::quic::v2::msg::V2Message;
 #[cfg(target_os = "linux")]
 mod invite;
 mod invite_seat;
+mod pad;
 #[cfg(target_os = "linux")]
 mod vr;
 #[cfg(target_os = "linux")]

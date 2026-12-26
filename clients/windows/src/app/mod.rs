@@ -140,12 +140,12 @@ pub(crate) struct Shared {
     /// `browse_hosts`; `None` until then (and if the browse never started, in which case Scan
     /// again is simply inert rather than a second, competing browse).
     pub(crate) rescan: Mutex<Option<discovery::Rescan>>,
-    /// The live session child (spawn mode) — the status page's Disconnect and the
-    /// request-access Cancel kill it. A FRESH handle is installed per spawn, so a stale
+    /// The live session child (spawn mode) — the status page's Disconnect ends it, and the
+    /// request-access Cancel kills it. A FRESH handle is installed per spawn, so a stale
     /// handle never kills a newer session.
     pub(crate) session: Mutex<pf_client_core::orchestrate::CancelHandle>,
-    /// Posts the session child's latest stats window to the session status page. Installed
-    /// by root ([`Shared::show_stats`]).
+    /// Posts what the session child last reported to the session status page. Installed by root
+    /// ([`Shared::show_stats`], [`Shared::show_muted`]).
     pub(crate) set_hud: Mutex<Option<AsyncSetState<stream::HudSample>>>,
     /// Cancel flag for the in-flight "request access" connect. A FRESH flag is installed per
     /// request: the waiting screen's Cancel button reads it back from here and sets it, and that
@@ -864,8 +864,8 @@ impl Component for Shell {
             )
             .into(),
             // The stream runs in the punktfunk-session child's own window; this screen is
-            // its status card.
-            Screen::Stream => stream::session_page(pal, &self.ctx, &self.hud),
+            // its status card. A pad session has no window but this one.
+            Screen::Stream => stream::session_page(pal, &self.ctx, &self.hud, &self.status),
         };
         // The caption carries Back and the pane's toggle, the WinUI pattern: one Back for
         // every drill-in, wherever the page under it scrolls to.
@@ -1173,7 +1173,16 @@ impl Shared {
     /// it. The child reports once a second.
     pub(crate) fn show_stats(&self, stats: Option<punktfunk_core::hud::StatsSnapshot>) {
         if let Some(set) = self.set_hud.lock().unwrap().as_ref() {
-            set.call(stream::HudSample { stats });
+            set.call(stream::HudSample { stats, muted: None });
+        }
+    }
+
+    /// Whether the host's sound is off here, as a pad session reports it: the status page shows
+    /// its switch from the first report on. A pad session sends no stats.
+    pub(crate) fn show_muted(&self, muted: bool) {
+        if let Some(set) = self.set_hud.lock().unwrap().as_ref() {
+            let (stats, muted) = (None, Some(muted));
+            set.call(stream::HudSample { stats, muted });
         }
     }
 }
@@ -1266,8 +1275,8 @@ fn probe_saved_hosts(
         .spawn(move || {
             let (mut last, mut last_here) = (Presence::default(), 0);
             loop {
-                // A session child runs: the shell is hidden and one of these hosts streams, so
-                // probing it is noise. The sweep waits until it ends.
+                // A session child runs: its page or its window covers the host list, so probing
+                // these hosts is noise. The sweep waits until it ends.
                 if shared.session.lock().unwrap().is_running() {
                     std::thread::sleep(trust::PROBE_INTERVAL);
                     continue;

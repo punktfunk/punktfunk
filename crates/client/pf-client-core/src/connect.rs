@@ -278,6 +278,8 @@ pub struct ConnectRequest {
     pub profile: Option<String>,
     /// Opened by a link: a pairing on its way continues into this connect.
     pub from_link: bool,
+    /// A pad session: this device's controllers play on the host, and no picture is asked for.
+    pub controller: bool,
 }
 
 impl ConnectRequest {

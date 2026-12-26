@@ -18,10 +18,13 @@ pub(crate) enum SpawnEvent {
     AwaitingApproval,
     /// What the host waits on before the first picture.
     Start(punktfunk_core::quic::StartStatus),
-    /// The child presented its first frame (its window is up and streaming).
+    /// The child presented its first frame (its window is up and streaming), or the controllers
+    /// of a pad session play on the host.
     Ready,
     /// One stats window for the session status page.
     Stats(Box<punktfunk_core::hud::StatsSnapshot>),
+    /// Whether the host's sound is off on this device in a pad session whose host can send it.
+    Muted(bool),
     /// The child exited (stdout EOF + reap; a kill lands here too), classified.
     Exited(ConnectOutcome),
 }
@@ -34,10 +37,11 @@ pub(crate) fn log_hint() -> String {
 }
 
 /// Spawn the session binary for one dial of a connect and feed its lifecycle to `on_event`
-/// from a reader thread. `slot` is the handle Disconnect/Cancel kill. The plan is
-/// [`ConnectPlan::for_dial`]'s; the dial's unlock and the host's invite go to the child's stdin,
-/// and the unlock is wiped before this returns. `Err` = the spawn itself failed (binary missing?), or the host is this
-/// device's own, which is never streamed — surfaced as a connect error by the caller.
+/// from a reader thread. `slot` is the handle Disconnect and Cancel end the child by. The plan
+/// is [`ConnectPlan::for_dial`]'s; the dial's unlock and the host's invite go to the child's
+/// stdin, and the unlock is wiped before this returns. `Err` = the spawn itself failed (binary
+/// missing?), or the host is this device's own, which is never streamed — surfaced as a connect
+/// error by the caller.
 ///
 /// The argv and the `--resolved-spec` come from [`orchestrate::session_command`], so this
 /// shell's sessions run from the same effective (preset-aware) settings as every other one.
@@ -103,6 +107,7 @@ fn spawn(
             SessionEvent::Start(status) => on_event(SpawnEvent::Start(status)),
             SessionEvent::Ready => on_event(SpawnEvent::Ready),
             SessionEvent::Stats(s) => on_event(SpawnEvent::Stats(s)),
+            SessionEvent::Muted(muted) => on_event(SpawnEvent::Muted(muted)),
             SessionEvent::Error(e) => error = Some(e),
             SessionEvent::Ended(msg) => ended = Some(msg),
             // orchestrate persists the window size and a joined host on the way past.

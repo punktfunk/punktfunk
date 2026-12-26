@@ -167,7 +167,7 @@ fn redial_profile(
 /// child never connects unpinned: an invite's pin, a stored or ceremony pin, else the advertised
 /// fingerprint (TOFU, saved once ready proves the host holds it); no fingerprint routes to the
 /// PIN ceremony. The events run with the connect, and its exit goes to [`exited`]. `dial.unlock`
-/// rides the child's stdin.
+/// rides the child's stdin. A pad session opens no window: this one stays up and shows it.
 fn connect_spawn(
     ctx: &Arc<AppCtx>,
     mut connect: Connect,
@@ -205,12 +205,17 @@ fn connect_spawn(
     // A dial with an unlock waits for its desktop on this screen, with a progress line, as a
     // host still starting Steam does.
     let mut starting = false;
+    let controller = connect.as_ref().is_some_and(|c| c.request().controller);
     let spawned = crate::spawn::spawn_session(spec, child, move |event| {
         use crate::spawn::SpawnEvent;
         // The child is gone: bring the shell back, so a Ready that raced a Cancel and
-        // hid the shell never strands it hidden.
+        // hid the shell never strands it hidden. A pad session never hid it, and leaving one
+        // takes the foreground from nothing else.
         if matches!(event, SpawnEvent::Exited { .. }) {
-            crate::shell_window::restore();
+            match controller {
+                true => crate::shell_window::hold_awake(false),
+                false => crate::shell_window::restore(),
+            }
         }
         let Some(c) = connect.as_mut() else {
             return;
@@ -246,11 +251,15 @@ fn connect_spawn(
                 }
                 // The child presented its first frame — its window is up, so the
                 // shell yields: one visible Punktfunk window at a time. Every exit
-                // path restores it (the `Exited` handling above).
-                crate::shell_window::hide();
+                // path undoes either arm (the `Exited` handling above).
+                match controller {
+                    true => crate::shell_window::hold_awake(true),
+                    false => crate::shell_window::hide(),
+                }
                 ss.call(Screen::Stream);
             }
             SpawnEvent::Stats(s) => shared.show_stats(Some(*s)),
+            SpawnEvent::Muted(muted) => shared.show_muted(muted),
             SpawnEvent::Exited(outcome) => {
                 if std::mem::take(&mut starting) {
                     st.call(String::new());
@@ -356,8 +365,9 @@ pub(crate) fn open_console(
                 ss.call(Screen::Stream);
             }
             SpawnEvent::Stats(s) => shared.show_stats(Some(*s)),
-            // The console's own window shows the approval wait and the host's start stage.
-            SpawnEvent::AwaitingApproval | SpawnEvent::Start(_) => {}
+            // The console's own window shows the approval wait, the host's start stage and the
+            // sound.
+            SpawnEvent::AwaitingApproval | SpawnEvent::Start(_) | SpawnEvent::Muted(_) => {}
             SpawnEvent::Exited(outcome) => {
                 crate::shell_window::restore();
                 // A quit from the library or Disconnect returns silently.

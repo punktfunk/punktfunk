@@ -13,6 +13,8 @@ public enum SessionPhase: Equatable {
     /// be missed) but input and cursor capture wait for the user to confirm the fingerprint.
     case awaitingTrust(fingerprint: Data)
     case streaming
+    /// A pad session: this device is a controller for the host, with no picture or sound.
+    case controlling
 }
 
 extension SessionPhase {
@@ -29,7 +31,8 @@ public struct ScreenOwner: Equatable {
     /// its launch hold. The app's alerts, sheets and connect overlay stand down, or they would be
     /// a second interface over it, and on a TV a focus trap the pad cannot reach.
     public var consoleOwnsScreen: Bool
-    /// Home is mounted: no stream, or one the console's launch hold still covers.
+    /// Home is mounted: no stream and no pad session, or a stream the console's launch hold
+    /// still covers.
     public var showsHome: Bool
     /// The console is on screen as home (a phone holds landscape under it).
     public var showsConsole: Bool
@@ -38,10 +41,10 @@ public struct ScreenOwner: Equatable {
     /// The "Connection failed" alert may show.
     public var showsError: Bool
 
-    /// `console`: the console is the home screen. `live`: a connection is up. `consoleHold`: the
-    /// console reports its launch hold. `launchHold`: the app's own is up. `error`: an error waits
-    /// to be shown. The three fullscreen facts are the Mac window's; every other platform passes
-    /// false.
+    /// `console`: the console is the home screen. `live`: a stream's connection is up; a pad
+    /// session shows by its phase alone. `consoleHold`: the console reports its launch hold.
+    /// `launchHold`: the app's own is up. `error`: an error waits to be shown. The three
+    /// fullscreen facts are the Mac window's; every other platform passes false.
     public static func resolve(
         console: Bool, phase: SessionPhase, live: Bool, consoleHold: Bool, launchHold: Bool,
         error: Bool, fullscreen: Bool, appDrivenFullscreen: Bool, fullscreenAlways: Bool
@@ -51,7 +54,7 @@ public struct ScreenOwner: Equatable {
         let holdsStream = consoleHold && !trustCard
         // Once the stream shows, the app owns the screen again, trust card included.
         let owns = console && (phase == .idle || phase == .connecting || holdsStream)
-        let showsHome = !live || holdsStream
+        let showsHome = !(live || phase == .controlling) || holdsStream
         // A sheet on a fullscreen window makes AppKit drop `-toggleFullScreen:`, so the alert
         // waits while a fullscreen this app drove leaves. Under Always nothing leaves.
         let leaving = appDrivenFullscreen && fullscreen && !fullscreenAlways

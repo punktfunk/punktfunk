@@ -500,6 +500,7 @@ fun ConnectScreen(
             onConnectDiscovered = { dh -> ctl.connect(dh.host, dh.port, dh) },
             onDetails = { kh -> detailId = kh.id },
             onWake = { kh -> ctl.wakeHost(kh) },
+            onUseAsController = { kh -> ctl.useAsController(kh) },
             onSwitchProfile = { kh -> switchProfile(kh) },
             multiProfile = multiProfile,
             screens = screens,

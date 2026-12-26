@@ -35,11 +35,23 @@ public enum DeepLinkRouter {
         public var isIdle: Bool
         public var activeHostID: UUID?
         public var activeHostName: String?
+        /// The host this device is a controller for: what runs is a pad session, not a stream.
+        public var controls: String?
 
-        public init(isIdle: Bool, activeHostID: UUID? = nil, activeHostName: String? = nil) {
+        public init(
+            isIdle: Bool, activeHostID: UUID? = nil, activeHostName: String? = nil,
+            controls: String? = nil
+        ) {
             self.isIdle = isIdle
             self.activeHostID = activeHostID
             self.activeHostName = activeHostName
+            self.controls = controls
+        }
+
+        /// Why a link starts nothing beside this session.
+        var busy: String {
+            controls.map { L10n.controllerConnected(host: $0) }
+                ?? String(localized: L10n.linkSessionRunning)
         }
     }
 
@@ -80,8 +92,8 @@ public enum DeepLinkRouter {
                 return .notice(L10n.linkRouteUnsupported(route: link.route.rawValue))
             }
             guard session.isIdle else {
-                guard session.activeHostID == host.id else {
-                    return .notice(String(localized: L10n.linkSessionRunning))
+                guard session.activeHostID == host.id, session.controls == nil else {
+                    return .notice(session.busy)
                 }
                 return .alreadyHere
             }
@@ -98,7 +110,7 @@ public enum DeepLinkRouter {
             // Never a silent connect: an unsaved host is a trust decision, which the pairing
             // prompt puts to the player.
             guard session.isIdle || browse else {
-                return .notice(String(localized: L10n.linkSessionRunning))
+                return .notice(session.busy)
             }
             if browse {
                 return .notice(L10n.appleLinkUnsavedBrowse(host: name ?? address))
@@ -120,7 +132,7 @@ public enum DeepLinkRouter {
         _ link: DeepLink, _ invite: HostInvite, hosts: [StoredHost], session: SessionState
     ) -> Outcome {
         guard session.isIdle else {
-            return .notice(String(localized: L10n.linkSessionRunning))
+            return .notice(session.busy)
         }
         guard let host = StoredHost.invited(by: link, in: hosts) else {
             return .notice(DeepLinkError.incompleteInvite.message)

@@ -92,7 +92,7 @@ data class ConnectRequest(
     val presetId: String? = null,
     /** That preset's name, for people. */
     val presetName: String? = null,
-    /** `2` dials a network check's probes-only session; `0` streams. */
+    /** `2` dials a network check's probes-only session, `4` a pad session; `0` streams. */
     val deliveryFlags: Int = 0,
     /** The host profile to play as (its id); `null` sends none. Rides the Hello as `profile`. */
     val profile: String? = null,

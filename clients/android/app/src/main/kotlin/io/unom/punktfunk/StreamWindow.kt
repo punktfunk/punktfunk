@@ -239,6 +239,42 @@ internal fun Display.streamPanelFps(
 ): Int = streamModeFor(hz, size, tvPlayer, match)?.refreshRate?.let { kotlin.math.round(it).toInt() } ?: 0
 
 /**
+ * The Wi-Fi locks of a session: BOTH of them, unconditionally. Without an effective lock, Wi-Fi
+ * power save batches downlink delivery into beacon-interval clumps: late rumble, latency mush,
+ * sawtoothing bitrate, and whole-frame loss when the AP's power-save buffer overflows.
+ *  - FULL_LOW_LATENCY (API 29+) turns power save off and, where supported, the radio's
+ *    low-latency mode on. It needs the app in front and the screen on, as in every session.
+ *  - FULL_HIGH_PERF covers API 28 and, through API 33, keeps power save off when the
+ *    low-latency lock lapses (background, screen off). API 34 serves it as FULL_LOW_LATENCY.
+ * Non-reference-counted: one [acquire] and one [release].
+ */
+internal class SessionWifiLocks(context: Context) {
+    private val locks: List<WifiManager.WifiLock> = run {
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            ?: return@run emptyList()
+        buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "punktfunk:stream-ll")
+                    ?.let(::add)
+            }
+            @Suppress("DEPRECATION")
+            wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "punktfunk:stream-hp")
+                ?.let(::add)
+        }.onEach { it.setReferenceCounted(false) }
+    }
+
+    /** Android enforces the WAKE_LOCK permission (manifest) here. A refusal is logged: silent, it
+     *  would leave power save on unnoticed. */
+    fun acquire() = locks.forEach { lock ->
+        runCatching { lock.acquire() }.onFailure { e ->
+            Log.w("punktfunk", "WifiLock acquire failed — power save stays ON: $lock", e)
+        }
+    }
+
+    fun release() = locks.forEach { runCatching { if (it.isHeld) it.release() } }
+}
+
+/**
  * Everything a stream does to the activity's WINDOW, and how to put it back: the wake and Wi-Fi
  * locks, the Wi-Fi link log, the panel's refresh pin, HDMI ALLM, the Game Mode state, the
  * soft-keyboard and cutout modes, unbuffered input dispatch and the render-rate vote.
@@ -268,29 +304,7 @@ internal class StreamWindow(
     private val wifiManager =
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
-    /**
-     * Wi-Fi locks held for the stream's duration — BOTH of them, unconditionally. Without an
-     * effective lock, Wi-Fi power save batches downlink delivery into beacon-interval clumps:
-     * latency mush, sawtoothing bitrate, and whole-frame loss when the AP's power-save buffer
-     * overflows.
-     *  - FULL_LOW_LATENCY (API 29+) turns power save off and, where supported, the radio's
-     *    low-latency mode on. It needs the app foreground + screen on, which a stream always is.
-     *  - FULL_HIGH_PERF covers API 28 and, through API 33, keeps power save off when the
-     *    low-latency lock lapses (background, screen off). API 34 serves it as FULL_LOW_LATENCY.
-     * Non-reference-counted: one explicit acquire/release each.
-     */
-    private val wifiLocks: List<WifiManager.WifiLock> = run {
-        val wm = wifiManager ?: return@run emptyList()
-        buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "punktfunk:stream-ll")
-                    ?.let(::add)
-            }
-            @Suppress("DEPRECATION")
-            wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "punktfunk:stream-hp")
-                ?.let(::add)
-        }.onEach { it.setReferenceCounted(false) }
-    }
+    private val wifiLocks = SessionWifiLocks(context)
 
     private val displayManager =
         context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -367,13 +381,7 @@ internal class StreamWindow(
     /** Window state the stream wants from its first frame, before any peripheral exists. */
     fun attach() {
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // acquire() ENFORCES the WAKE_LOCK permission (manifest), so a failed acquire MUST be
-        // loud: a silent runCatching would leave power save on with nothing in the log.
-        wifiLocks.forEach { lock ->
-            runCatching { lock.acquire() }.onFailure { e ->
-                Log.w("punktfunk", "WifiLock acquire failed — power save stays ON: $lock", e)
-            }
-        }
+        wifiLocks.acquire()
         wifiHandler.post(pollWifiLink)
         // HDMI Auto Low-Latency Mode: ask the display to drop its post-processing (game mode) —
         // the biggest panel-side latency win on the TV boxes. No-op where ALLM isn't supported. API
@@ -479,7 +487,7 @@ internal class StreamWindow(
             context.getSystemService(GameManager::class.java)
                 ?.setGameState(GameState(false, GameState.MODE_NONE))
         }
-        wifiLocks.forEach { runCatching { if (it.isHeld) it.release() } }
+        wifiLocks.release()
         wifiThread.quitSafely()
     }
 }

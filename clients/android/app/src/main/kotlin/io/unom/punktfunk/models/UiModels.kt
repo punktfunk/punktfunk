@@ -70,7 +70,8 @@ data class PendingLinkConnect(
 )
 
 /**
- * A stream session that just opened, and the state the stream screen needs about it.
+ * A session that just opened, and the state its screen needs about it: a stream's, or a pad
+ * session's ([padOnly]).
  *
  * [settings] is the settings the connect ACTUALLY used, resolved once at connect time — not
  * "whatever the settings store says now". Every post-connect read (the stats tier, the touch and
@@ -117,10 +118,15 @@ data class ActiveSession(
      * or a launch from the console shelf, which holds its own.
      */
     val launchHold: LaunchHold? = null,
-    /** The dial that started this session, for a redial after the connection is lost. */
+    /**
+     * The dial that started this session, for a redial after the connection is lost. Null in a pad
+     * session, so nothing dials it again.
+     */
     val redial: io.unom.punktfunk.DialSpec? = null,
     /** A redial of a lost session opened this one: a loss here keeps the chain's redial budget. */
     val redialed: Boolean = false,
+    /** A pad session: this device's controllers go to the host and nothing comes back to show. */
+    val padOnly: Boolean = false,
 )
 
 /**

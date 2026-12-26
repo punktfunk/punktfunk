@@ -268,9 +268,10 @@ fn status_line(m: &CardModel) -> gtk::Box {
 
 /// At most five rows and one submenu (design/linux-client-overhaul.md §2.3), led by Resume while
 /// this device's game runs there. A pinned card is a shortcut: it browses, hands out its link
-/// and unpins itself. This device's own host offers no Connect with and no Wake. A host with an
-/// invite is only ever joined, so no row asks it anything, and once the invite ended none
-/// connects.
+/// and unpins itself. This device's own host offers no Connect with, no Wake and no Use as
+/// controller. A host that answers offers Use as controller in the row a sleeping one gives
+/// Wake. A host with an invite is only ever joined, so no row asks it anything, and once the
+/// invite ended none connects.
 fn menu(
     m: &CardModel,
     host: &HostRef,
@@ -331,6 +332,11 @@ fn menu(
         add("disconnect", Box::new(move || Act::Disconnect(key.clone())));
     }
     {
+        let mut req = m.request.clone();
+        req.controller = true;
+        add("controller", Box::new(move || Act::Connect(req.clone())));
+    }
+    {
         let (mac, addr) = (m.request.host.mac.clone(), m.request.host.addr.clone());
         add(
             "wake",
@@ -387,7 +393,7 @@ fn menu(
         menu.append(Some(client::hostcard_unpin_card()), Some("card.unpin"));
         return (menu, actions);
     }
-    if m.status == Status::Streaming {
+    if matches!(m.status, Status::Streaming | Status::Controller) {
         menu.append(
             Some(pf_l10n::common::common_disconnect()),
             Some("card.disconnect"),
@@ -417,6 +423,13 @@ fn menu(
     }
     if !m.status.live() && !m.request.host.mac.is_empty() && !local {
         menu.append(Some(client::hostcard_wake()), Some("card.wake"));
+    }
+    // A pad session needs the host up and this device free of a session with it.
+    if *paired && !local && matches!(m.status, Status::Online | Status::Playing(_)) {
+        menu.append(
+            Some(client::hostcard_use_as_controller()),
+            Some("card.controller"),
+        );
     }
     if profile.is_some() {
         menu.append(
@@ -596,6 +609,29 @@ mod tests {
             .filter_map(|i| word(i, "action").or_else(|| word(i, "label")))
             .filter_map(|v| v.str().map(str::to_string))
             .collect()
+    }
+
+    /// A paired host that answers offers Use as controller, and one this device already has a
+    /// session with does not.
+    #[test]
+    fn a_host_that_answers_offers_use_as_controller() {
+        let of = |status, paired| {
+            let saved = CardKind::Saved {
+                id: Some("id".into()),
+                paired,
+                pinned: None,
+                is_default: false,
+                profile: None,
+                local: false,
+            };
+            offers(&card(status, saved, None)).contains(&"card.controller".to_string())
+        };
+        assert!(of(Status::Online, true));
+        assert!(of(Status::Playing("Hades".into()), true));
+        assert!(!of(Status::Online, false));
+        for taken in [Status::OfflineWakes, Status::Streaming, Status::Controller] {
+            assert!(!of(taken, true));
+        }
     }
 
     /// A host joined through an invite offers the join and its page, which removes it. Once the

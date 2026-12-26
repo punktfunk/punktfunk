@@ -661,6 +661,8 @@ enum MenuAction {
     Screen(Pick, String),
     Library,
     Wake,
+    /// A pad session: this device's controllers play on the host.
+    Controller,
     Profile,
     CopyLink,
     Details,
@@ -735,9 +737,10 @@ fn resume_row(k: &KnownHost, online: bool) -> MenuRows<MenuAction> {
 }
 
 /// The rows of a host's own card: Resume, what a connect uses, then where else the card leads.
-/// What configures the host is on its page. This device's own host offers no Connect with, Screen
-/// or Wake: nothing streams it. A host with an invite offers the join and its page, and once the
-/// invite ended its page alone.
+/// What configures the host is on its page. This device's own host offers no Connect with, Screen,
+/// Wake or Use as controller: nothing connects to it. A paired host that answers offers Use as
+/// controller in the row a sleeping one gives Wake. A host with an invite offers the join and its
+/// page, and once the invite ended its page alone.
 fn saved_menu_rows(c: &SavedCard, presets: &[CardPreset]) -> MenuRows<MenuAction> {
     use MenuAction as A;
     let (k, online) = (c.host, c.status.live());
@@ -775,6 +778,9 @@ fn saved_menu_rows(c: &SavedCard, presets: &[CardPreset]) -> MenuRows<MenuAction
     }
     if !online && !k.mac.is_empty() && streams {
         rows.push(client::hostcard_wake(), A::Wake);
+    }
+    if online && k.paired && streams {
+        rows.push(client::hostcard_use_as_controller(), A::Controller);
     }
     // Re-pick who plays on this host, only where a pick is saved.
     if k.paired && k.profile.is_some() {
@@ -841,6 +847,13 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
             MenuAction::Screen(pick, name) => set_host_screen(&svc, &target, pick, name),
             MenuAction::Library => open_library(&svc, target.clone()),
             MenuAction::Wake => crate::wol::wake(&target.host.mac, target.host.addr.parse().ok()),
+            MenuAction::Controller => {
+                let target = ConnectRequest {
+                    controller: true,
+                    ..target.clone()
+                };
+                initiate(&svc.ctx, target, false, &svc.set_screen, &svc.set_status)
+            }
             MenuAction::Profile => {
                 let bump = svc.bump_hosts.clone();
                 super::profiles::switch(
@@ -1355,13 +1368,17 @@ mod tests {
             };
             labels(&saved_menu_rows(&c, &presets))
         };
-        // Paired and online with a saved profile: connect with, library, profile, link, details.
-        assert_eq!(card(&host(true, true, true), Status::Online), 5);
-        // Offline with a MAC adds Wake; no screens are asked of a host that is away.
+        // Paired and online with a saved profile: connect with, library, controller, profile,
+        // link, details.
+        assert_eq!(card(&host(true, true, true), Status::Online), 6);
+        // Offline with a MAC, Wake is in the controller's place; no screens are asked of a host
+        // that is away.
         assert_eq!(card(&host(true, true, true), Status::Offline), 6);
-        // Not paired: no library, no profile.
+        // Offline without one has neither row.
+        assert_eq!(card(&host(true, true, false), Status::Offline), 5);
+        // Not paired: no library, no controller, no profile.
         assert_eq!(card(&host(false, false, false), Status::NotPaired), 3);
-        // No presets: no Connect with.
+        // No presets: library, controller, link, details.
         let k = host(true, false, false);
         let c = SavedCard {
             host: &k,
@@ -1370,7 +1387,7 @@ mod tests {
             pinned: None,
             preset: None,
         };
-        assert_eq!(labels(&saved_menu_rows(&c, &[])), 3);
+        assert_eq!(labels(&saved_menu_rows(&c, &[])), 4);
         // A pinned card: library, link, the separator, unpin.
         assert_eq!(
             labels(&pinned_menu_rows(&host(true, false, false), true)),

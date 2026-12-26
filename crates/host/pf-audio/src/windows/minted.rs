@@ -891,6 +891,16 @@ pub fn devtest_mint() -> Result<()> {
     Ok(())
 }
 
+/// For a live test: COM on this thread, and the minted endpoints as the host service has them,
+/// the Speakers hidden while no capture binds them. A stopped service leaves them hidden, and
+/// only a process that manages them shows them to its captures.
+#[cfg(test)]
+pub(super) fn mint_as_the_host_does() {
+    wasapi::initialize_mta().ok().expect("CoInitializeEx (MTA)");
+    provision_at_startup(true);
+    ensure_blocking();
+}
+
 #[cfg(test)]
 mod seat_tests {
     use super::*;

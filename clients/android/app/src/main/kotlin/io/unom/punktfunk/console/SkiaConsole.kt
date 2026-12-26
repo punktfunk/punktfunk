@@ -149,7 +149,8 @@ object SkiaConsole {
     /** Dial, pin, wake and presence: every host fact the console shows comes from here. */
     internal lateinit var services: HostServices
         private set
-    private lateinit var presetStore: PresetStore
+    internal lateinit var presetStore: PresetStore
+        private set
     private lateinit var settingsStore: SettingsStore
     internal lateinit var identities: IdentityHolder
         private set
@@ -332,7 +333,7 @@ object SkiaConsole {
      * [pauseDiscovery], which drops the subscription; the browse itself ends only once nobody has
      * claimed it back.
      */
-    private fun resumeDiscovery() {
+    internal fun resumeDiscovery() {
         discovery?.let {
             it.addListener(onDiscovered)
             it.rescan()
@@ -341,7 +342,7 @@ object SkiaConsole {
     }
 
     /** Let the browse go, so the radio belongs to the stream that is about to start. */
-    private fun pauseDiscovery() {
+    internal fun pauseDiscovery() {
         discovery?.removeListener(onDiscovered)
     }
 
@@ -1113,6 +1114,8 @@ object SkiaConsole {
         "SetKeepAddress" to ::setKeepAddress,
         "PadTest" to ::setPadTest,
         "PadAction" to { c -> state.now { onPadAction }?.invoke(c) },
+        "PadSession" to this::startPadSession,
+        "LeavePadSession" to this::leavePadSession,
     )
 
     /**

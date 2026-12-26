@@ -721,6 +721,20 @@ object NativeBridge {
     external fun nativeStopAudio(handle: Long)
 
     /**
+     * Whether this is a pad session whose host sends its sound when asked ([nativeRequestAudio]).
+     * Settled at the handshake. False in a stream, toward an older host or on a `0` handle.
+     */
+    external fun nativeTakesAudioAsks(handle: Long): Boolean
+
+    /**
+     * Ask a pad session's host to send its sound, or with false to stop. Its own speakers keep
+     * playing. Ask before [nativeStartAudio] and tell it to stop after [nativeStopAudio]: an ask
+     * drops the packets an earlier playback left behind. False = nothing was asked, because the
+     * host takes no ask or the session is over. UI-safe.
+     */
+    external fun nativeRequestAudio(handle: Long, wanted: Boolean): Boolean
+
+    /**
      * Start mic uplink: AAudio input → Opus (48 kHz mono, 10 ms) → host (`send_mic` / 0xCB), all in
      * Rust. [echoCancel] opens the capture under the VoiceCommunication preset (the HAL's own echo
      * canceller / noise suppressor) and allocates an audio session id; the return value is that id
@@ -1416,6 +1430,7 @@ object NativeBridge {
         const val DEVICE_CODE = 24
         const val DIAL_END = 25
         const val SEAT_WAKE = 26
+        const val PAD_SESSION = 27
     }
 
     /**

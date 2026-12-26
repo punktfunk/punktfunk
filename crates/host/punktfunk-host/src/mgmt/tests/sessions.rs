@@ -92,6 +92,50 @@ async fn the_last_session_route_answers_before_and_after_a_session() {
     assert!(mine.get("frames_sent").is_none(), "{mine}");
 }
 
+/// A pad session is listed under `controllers`, never as a session, and the per-session stop
+/// ends it by its id.
+#[tokio::test]
+async fn a_pad_session_is_listed_apart_and_stops_by_its_id() {
+    use crate::session_status::pads;
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let app = test_app(test_state(), None);
+    let life = crate::lifecycle::Lifecycle::new();
+    let controls = crate::session_status::SessionControls::open();
+    let gamepad = punktfunk_core::quic::GRANT_GAMEPAD;
+    controls.grants.store(gamepad, Ordering::Relaxed);
+    let id = crate::session_status::next_id();
+    let _listed = pads::register(pads::PadSession {
+        id,
+        life: life.clone(),
+        controls,
+        client: "aabbccddeeff".into(),
+        client_name: Some("Phone".into()),
+        plane: crate::events::Plane::Native,
+        started: std::time::Instant::now(),
+    });
+
+    let (status, body) = send(&app, get_req("/api/v1/status")).await;
+    assert_eq!(status, StatusCode::OK);
+    let row = body["controllers"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap_or_else(|| panic!("pad session {id} is listed: {body}"));
+    assert_eq!(row["client_name"], "Phone");
+    assert_eq!(row["access_level"], "controller");
+    let sessions = body["sessions"].as_array().expect("a list");
+    assert!(sessions.iter().all(|s| s["id"] != id), "no session: {body}");
+    assert_eq!(body["active_sessions"], sessions.len());
+
+    let del = axum::http::Request::delete(format!("/api/v1/session/{id}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, del).await.0, StatusCode::NO_CONTENT);
+    let stopped = crate::events::SessionEndReason::StoppedByOperator;
+    assert_eq!(life.reason(), Some(stopped));
+}
+
 /// With two clients on one host, stopping one leaves the other streaming, and the id-less
 /// `DELETE /session` takes both.
 #[tokio::test]

@@ -522,7 +522,8 @@ struct ConnectRequest {
     /// Soft codec preference wire byte (0 = Auto).
     #[serde(default)]
     preferred_codec: u8,
-    /// `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`).
+    /// `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`). `4` dials a
+    /// pad session (`EXT_DELIVERY_PAD_ONLY`): controllers only.
     #[serde(default)]
     delivery_flags: u8,
     /// Handshake budget: short for a normal connect, long (≥ the host's approval-park window) for
@@ -908,6 +909,7 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
     let cancel = invite.is_some().then(Arc::default);
     let params = ConnectParams {
         probe_only: delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
+        pad_only: delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PAD_ONLY != 0,
         compositor: CompositorPref::from_u8(compositor_pref),
         gamepad: GamepadPref::from_u8(gamepad_pref),
         bitrate_kbps, // 0 = host default

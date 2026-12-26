@@ -188,5 +188,8 @@
 	"android_link_by_id_only": "Ce lien désigne {host} par son nom ou son adresse, qu’une autre app pourrait usurper. Ouvrez l’hôte depuis la liste.",
 	"android_overlay_app_capped": "⚠ app limitée à {rate} Hz par le système",
 	"android_overlay_panel_rate": "⚠ écran à {rate} Hz, pas {stream_rate} · vérifiez la limite d’images du jeu",
-	"android_redial_gave_up": "Connexion à {host} perdue — l’hôte est peut-être en veille. Réveillez-le pour vous reconnecter."
+	"android_redial_gave_up": "Connexion à {host} perdue — l’hôte est peut-être en veille. Réveillez-le pour vous reconnecter.",
+	"android_controller_back_again": "Revenez en arrière encore une fois pour vous déconnecter.",
+	"android_controller_keep_open": "Vos manettes n’atteignent l’hôte que tant que cet écran reste ouvert.",
+	"android_controller_no_motion": "Les commandes de mouvement ne fonctionnent pas avec ce type de manette. Réglez « Type de manette » sur DualSense."
 }

@@ -193,10 +193,10 @@ fun App(forceGamepadUi: Boolean = false) {
     }
 
     // System bars have ONE owner: this effect, keyed on the resolved intent. The stream and the
-    // console shell hide them (a swipe shows them transiently); the touch shell shows them. A
-    // per-screen `onDispose { show(...) }` would run AFTER the incoming screen's hide, because
-    // `AnimatedContent` below keeps the outgoing screen composed until its fade ends.
-    val immersive = session != null || gamepadUi
+    // console shell hide them (a swipe shows them transiently); the touch shell and a pad session
+    // show them. A per-screen `onDispose { show(...) }` would run AFTER the incoming screen's hide,
+    // because `AnimatedContent` below keeps the outgoing screen composed until its fade ends.
+    val immersive = if (session != null) !session.padOnly else gamepadUi
     DisposableEffect(immersive) {
         val window = activity?.window ?: return@DisposableEffect onDispose {}
         val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -210,15 +210,17 @@ fun App(forceGamepadUi: Boolean = false) {
         onDispose {}
     }
     // Orientation has the same one owner, for the same reason. A hinge across the stream lets
-    // go, so a clamshell half-folded on a table stands upright and takes the tabletop split.
+    // go, so a clamshell half-folded on a table stands upright and takes the tabletop split. A
+    // pad session has no picture to hold a phone sideways for.
     val hinge = rememberFoldHinge()
-    HoldLandscape("shell", if (session != null) hinge == null else gamepadUi)
+    HoldLandscape("shell", if (session != null) hinge == null && !session.padOnly else gamepadUi)
 
     // A link may not preempt a live session. MainActivity.onCreate refuses one that arrives as a
     // second instance; this is the rare in-instance case (a caller that set FLAG_ACTIVITY_SINGLE_TOP,
     // so the link reached `onNewIntent` on the streaming activity itself). Pointing at the host
     // already being streamed is the one exception, and its right answer is to do nothing — the
-    // intent has already brought the app forward, which is exactly what "focus it" means here.
+    // intent has already brought the app forward, which is exactly what "focus it" means here. A
+    // pad session streams no host, so it refuses every link.
     val pendingLink = activity?.pendingDeepLink
     // An invite's join screen is above both shells, so neither sees such a link.
     val invited = remember(pendingLink) {
@@ -241,12 +243,8 @@ fun App(forceGamepadUi: Boolean = false) {
         val parsed = DeepLinks.parse(url) as? DeepLinkResult.Parsed ?: return@LaunchedEffect
         val target = DeepLinks.resolveHost(parsed.link, KnownHostStore(context).all())
         val sameHost = target is HostResolution.Record && target.host.id == live.hostId
-        if (!sameHost) {
-            Toast.makeText(
-                context,
-                context.getString(R.string.link_session_running),
-                Toast.LENGTH_LONG,
-            ).show()
+        if (live.padOnly || !sameHost) {
+            Toast.makeText(context, sessionRunningLine(context, live.hostId, live.padOnly), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -436,6 +434,10 @@ fun App(forceGamepadUi: Boolean = false) {
         label = "StreamTransition"
     ) { active ->
         when {
+            active?.padOnly == true -> PadSessionScreen(active) { end ->
+                if (skiaConsole) SkiaConsole.sessionEnded(endedLine(context, active.handle, end))
+                owner.end(active.handle)
+            }
             active != null -> StreamScreen(
                 active,
                 hinge,
