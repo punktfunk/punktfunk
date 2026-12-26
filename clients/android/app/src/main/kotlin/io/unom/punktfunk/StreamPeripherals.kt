@@ -22,6 +22,7 @@ import io.unom.punktfunk.kit.Sc2Capture
 import io.unom.punktfunk.kit.SessionAccess
 import io.unom.punktfunk.kit.SessionEndClass
 import io.unom.punktfunk.kit.Shortcuts
+import io.unom.punktfunk.kit.VideoFit
 import io.unom.punktfunk.models.ActiveSession
 import io.unom.punktfunk.kit.deviceBodyVibrator
 
@@ -32,20 +33,24 @@ import io.unom.punktfunk.kit.deviceBodyVibrator
  * in [stop], in the order the handle's lifetime needs. Writes its state through [ui]; reads the
  * views it needs through the lambdas, which resolve live (the views attach after this object
  * exists).
+ *
+ * In a pad session ([ActiveSession.padOnly]) the controllers are all there is: no quick-action
+ * ring, no pointer and no keyboard for the host. The parameters with a default are the picture's,
+ * and such a session leaves them out.
  */
 internal class StreamPeripherals(
     private val context: Context,
     private val activity: MainActivity?,
     private val session: ActiveSession,
     private val ui: StreamUi,
-    private val ring: RingState,
-    private val haptics: ConsoleHaptics,
-    private val isTv: Boolean,
-    private val stopMic: () -> Unit,
+    private val ring: RingState? = null,
+    private val haptics: ConsoleHaptics? = null,
+    private val isTv: Boolean = false,
+    private val stopMic: () -> Unit = {},
     private val keyCapture: () -> KeyCaptureView?,
-    private val videoView: () -> SurfaceView?,
-    private val containerSize: () -> IntSize,
-    private val video: () -> VideoFrame,
+    private val videoView: () -> SurfaceView? = { null },
+    private val containerSize: () -> IntSize = { IntSize.Zero },
+    private val video: () -> VideoFrame = { VideoFrame(VideoFit.FIT, 0, 0) },
     private val onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     private val handle = session.handle
@@ -74,6 +79,7 @@ internal class StreamPeripherals(
     val keyLatch = KeyLatch { vk, down, flags -> NativeBridge.nativeSendKey(handle, vk, down, flags) }
 
     fun start() {
+        activity?.padSession = session.padOnly
         activity?.streamHandle = handle // route hardware keys to this session
         activity?.keyLatch = keyLatch
         // A menu cue may still hold a pad's coils, which a capture below claims.
@@ -82,8 +88,12 @@ internal class StreamPeripherals(
         // state, Arrival/Remove on hot-plug, and feedback routed back by pad index. Forwards every
         // controller (Automatic). Built here, released on dispose.
         // The session's shortcuts, less what Android cannot do: one engine per pad, one for keys.
-        val ringCfg = OverlayConfig.parse(settings.overlayActions)
-        val shortcuts = settings.shortcutBindings().bindings.filter { it.actsHere(ringCfg) }
+        val shortcuts = if (session.padOnly) {
+            settings.padSessionShortcuts()
+        } else {
+            val ringCfg = OverlayConfig.parse(settings.overlayActions)
+            settings.shortcutBindings().bindings.filter { it.actsHere(ringCfg) }
+        }
         router = GamepadRouter(
             context, handle, settings.gamepad, settings.gamepadForwarding,
             settings.systemButtonsForward(), shortcuts,
@@ -107,19 +117,21 @@ internal class StreamPeripherals(
         }
         // Quick actions from a pad (Select + A by default) opens the ring at the screen centre;
         // while it is up the pad belongs to it.
-        router.onRingChord = { pad ->
-            haptics.confirm()
-            ring.openAt(Offset(containerSize().width / 2f, containerSize().height / 2f))
-            ring.opener = pad
+        if (ring != null) {
+            router.onRingChord = { pad ->
+                haptics?.confirm()
+                ring.openAt(Offset(containerSize().width / 2f, containerSize().height / 2f))
+                ring.opener = pad
+            }
+            router.onRingNav = { ring.nav(it) }
         }
-        router.onRingNav = { ring.nav(it) }
         router.onShortcut = { a, p -> onShortcut?.invoke(a, p) }
         activity?.keyShortcuts = Shortcuts.Engine(shortcuts, Shortcuts.Device.KEYBOARD)
         activity?.fireShortcut = { a, p -> onShortcut?.invoke(a, p) }
         // Both of the ring's claims on its input, taken and dropped on the same edge: the pad
         // through the router, everything key-shaped through the activity. A TV remote is neither a
         // finger nor a pad, so without the second one the ring opens and cannot be driven.
-        ring.onOpenChange = { open ->
+        ring?.onOpenChange = { open ->
             router.setRingOpen(open)
             activity?.ringKeys = if (open) ({ nav -> ring.nav(nav) }) else null
             // A mouse drives the ring like a finger (StreamPointer shows its pointer), and no
@@ -132,7 +144,8 @@ internal class StreamPeripherals(
         val viewConfig = android.view.ViewConfiguration.get(context)
         mouse = MouseForwarder(
             handle,
-            captureWanted = settings.mouseMode == MouseMode.CAPTURE,
+            // A pad session grabs the pointer for a controller's touchpad alone.
+            captureWanted = settings.mouseMode == MouseMode.CAPTURE && !session.padOnly,
             // A touchpad's ACTION_SCROLL axes price distance through the OS scroll factors;
             // the display density turns those pixels into the wire's DIP.
             scrollFactorV = viewConfig.scaledVerticalScrollFactor,
@@ -503,7 +516,7 @@ internal class StreamPeripherals(
         router.onShortcut = null // same: no action fired by a held key combination coming up
         router.onRingChord = null
         router.onRingNav = null
-        ring.onOpenChange = null
+        ring?.onOpenChange = null
         activity?.ringKeys = null // a session torn down with the ring up must not keep the keys
         activity?.keyShortcuts = null
         activity?.fireShortcut = null
@@ -518,6 +531,7 @@ internal class StreamPeripherals(
         remote?.release()
         activity?.remotePointer = null
         activity?.streamHandle = 0L
+        activity?.padSession = false
         activity?.streamAccess = SessionAccess.ALL // grants are per session, like the handle
         activity?.requestStreamExit = null
         // Back in the menus: the SC2 (if present) resumes driving the console UI.

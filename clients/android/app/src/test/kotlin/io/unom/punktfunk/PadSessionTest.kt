@@ -1,13 +1,21 @@
 package io.unom.punktfunk
 
+import android.view.InputDevice
+import android.view.KeyEvent
 import io.unom.punktfunk.kit.ConnectRequest
 import io.unom.punktfunk.kit.Gamepad
+import io.unom.punktfunk.kit.R
+import io.unom.punktfunk.kit.SessionAccess
+import io.unom.punktfunk.kit.Shortcuts
+import io.unom.punktfunk.kit.SlotId
+import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.ClientIdentity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -45,5 +53,56 @@ class PadSessionTest {
     fun a_controllers_own_sound_and_haptics_follow_the_settings() {
         assertTrue(request(spec(Settings(padHaptics = true, padSpeaker = false)).asPadSession()).padAudioOk)
         assertFalse(request(spec(Settings(padHaptics = false, padSpeaker = false)).asPadSession()).padAudioOk)
+    }
+
+    private fun shortcuts(vararg bindings: Shortcuts.Binding) =
+        Settings(shortcuts = Shortcuts(bindings.toList()).toJson()).padSessionShortcuts()
+
+    private fun pad(action: Shortcuts.Action, vararg buttons: Int, hold: Boolean = false) =
+        Shortcuts.Binding(Shortcuts.Trigger.Pad(buttons.toList(), hold), action)
+
+    @Test
+    fun a_controller_keeps_the_shortcuts_that_need_no_picture() {
+        val end = Shortcuts.Action.Slot(SlotId.EndStream)
+        val kept = Settings().padSessionShortcuts()
+        assertEquals(listOf(end), kept.map { it.action })
+        assertTrue(kept.leaving()!!.hold)
+        val own = pad(end, Gamepad.BTN_START, Gamepad.BTN_BACK)
+        val guide = pad(Shortcuts.Action.Slot(SlotId.Guide), Gamepad.BTN_BACK, hold = true)
+        val stats = pad(Shortcuts.Action.Slot(SlotId.Stats), Gamepad.BTN_BACK, Gamepad.BTN_X)
+        assertEquals(listOf(own, guide), shortcuts(own, guide, stats))
+        // A player whose own shortcuts leave from no controller gets the default way out.
+        assertEquals(kept, shortcuts(guide, stats))
+        assertEquals(kept, shortcuts())
+    }
+
+    @Test
+    fun the_status_says_why_nothing_arrives_before_how_to_leave() {
+        fun status(allowed: Boolean = true, connected: Boolean = true, arming: Boolean = false, hold: Boolean = true) =
+            padSessionStatus(allowed, connected, arming, Shortcuts.Trigger.Pad(listOf(Gamepad.BTN_START, Gamepad.BTN_BACK), hold))
+        val keys = "Start + Select"
+        assertEquals(say(R.string.close_pad_not_allowed), status(allowed = false, connected = false, arming = true))
+        assertEquals(say(R.string.ring_no_controller), status(connected = false))
+        assertEquals(say(R.string.notice_exit_arming), status(arming = true))
+        assertEquals(say(R.string.notice_exit_hold, keys), status())
+        assertEquals(say(R.string.notice_exit_keys, keys), status(hold = false))
+        assertEquals(null, padSessionStatus(allowed = true, connected = true, arming = false, leave = null))
+    }
+
+    /** A controller presses nothing on the pad session's screen; a remote or a keyboard does. */
+    @Test
+    fun only_a_controllers_keys_are_kept_from_the_screen() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).get()
+        fun taken(keyCode: Int, source: Int) =
+            activity.streamKey(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, keyCode, 0, 0, 0, 0, 0, source))
+        activity.streamAccess = SessionAccess.GAMEPAD
+        activity.padSession = true
+        activity.streamHandle = 1L
+        assertTrue(taken(KeyEvent.KEYCODE_BUTTON_A, InputDevice.SOURCE_GAMEPAD))
+        assertFalse(taken(KeyEvent.KEYCODE_DPAD_CENTER, InputDevice.SOURCE_DPAD))
+        assertFalse(taken(KeyEvent.KEYCODE_BACK, InputDevice.SOURCE_KEYBOARD))
+        // A stream without the keyboard grant keeps the same key from the app's navigation.
+        activity.padSession = false
+        assertTrue(taken(KeyEvent.KEYCODE_DPAD_CENTER, InputDevice.SOURCE_DPAD))
     }
 }

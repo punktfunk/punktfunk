@@ -119,6 +119,12 @@ class MainActivity : FragmentActivity() {
             syncKeyCapture()
         }
 
+    /**
+     * The session on [streamHandle] is a pad session: [PadSessionScreen] is up, not a picture. The
+     * host gets the controllers. Every other key, click and touch is the screen's own.
+     */
+    var padSession = false
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         syncKeyCapture()
@@ -887,6 +893,8 @@ class MainActivity : FragmentActivity() {
      * step below sees an ordinary Esc. A Back press whose first DOWN is ours stays ours until its
      * UP ([takenBack]): on Android 16 the ring's BackHandler sees the system Back that key raises
      * first, and skips it. From Android 17 only [KeyCaptureService] brings a Back key here.
+     *
+     * In a [padSession] only the controllers' keys are ours: sent, or swallowed ([strayPadKey]).
      */
     fun streamKey(raw: KeyEvent): Boolean {
         val handle = streamHandle
@@ -898,7 +906,9 @@ class MainActivity : FragmentActivity() {
             raw.downTime, raw.eventTime, raw.action, KeyEvent.KEYCODE_ESCAPE, raw.repeatCount,
             raw.metaState, raw.deviceId, raw.scanCode, raw.flags, raw.source,
         )
-        val taken = run {
+        val taken = if (padSession) {
+            padKey(event) || strayPadKey(event.keyCode, isSteamPad(event.device))
+        } else run {
             // A mouse's side buttons, when they arrive key-shaped, are X1/X2 — not the ring.
             // Resolved before the gamepad and remote-pointer hooks so neither can claim them as
             // its own BACK; [mouseSideButton] answers null for a pad's and a TV remote's.
@@ -910,24 +920,33 @@ class MainActivity : FragmentActivity() {
                 }
                 return@run true
             }
-            // Gamepad buttons (incl. DPAD only when truly from a gamepad — else KEYCODE_DPAD_* are
-            // keyboard arrows and belong to the VK path below — and BACK, which is how a pad with
-            // no BUTTON_SELECT scancode delivers its Select: see [Gamepad.padButtonBit], which is
-            // why this asks it rather than `buttonBit`).
-            if (fromPad(event)) {
-                val key = Gamepad.padKeyCode(event)
-                val bit = Gamepad.padButtonBit(key, event.flags)
-                // A pad with no trigger axis sends its triggers as L2/R2 keys.
-                if (bit == 0 && gamepadRouter?.onTriggerKey(event, key) == true) return@run true
-                // The router forwards the bit on this device's own wire pad index, or declines a
-                // device that is no pad yet (a remote's D-pad), which then goes on as a key.
-                if (bit != 0 && gamepadRouter?.onButton(event, bit) == true) return@run true
-            }
-            shortcutKey(event, handle)
+            padKey(event) || shortcutKey(event, handle)
         }
         if (raw.keyCode != KeyEvent.KEYCODE_BACK) return taken
         return takenBack.key(raw.action == KeyEvent.ACTION_DOWN, raw.repeatCount, taken)
     }
+
+    /**
+     * A controller's button, sent on that device's own wire pad: true when it went there. D-pad
+     * keys count only from a real gamepad, else they are a keyboard's arrows, and a pad with no
+     * Select scancode sends Select as BACK ([Gamepad.padButtonBit]). A pad with no trigger axis
+     * sends its triggers as L2/R2 keys. The router declines a device that is no pad yet (a
+     * remote's D-pad), which then goes on as a key.
+     */
+    private fun padKey(event: KeyEvent): Boolean {
+        if (!fromPad(event)) return false
+        val key = Gamepad.padKeyCode(event)
+        val bit = Gamepad.padButtonBit(key, event.flags)
+        return if (bit == 0) gamepadRouter?.onTriggerKey(event, key) == true
+        else gamepadRouter?.onButton(event, bit) == true
+    }
+
+    /** Whether [dev] is a Steam Controller 2, which types and points until a capture claims it. */
+    private fun isSteamPad(dev: InputDevice?): Boolean = dev != null && Gamepad.isSc2VidPid(dev.vendorId, dev.productId)
+
+    /** A pad session's mouse events are its screen's, but a controller's touchpad presses nothing there. */
+    private fun strayPadPointer(event: MotionEvent): Boolean =
+        event.device?.let(Gamepad::hasTouchpad) == true || isSteamPad(event.device)
 
     /**
      * The keyboard's shortcuts read [event] first, the ring's claim included: what they forward
@@ -1168,6 +1187,7 @@ class MainActivity : FragmentActivity() {
             if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
                 (event.actionMasked == MotionEvent.ACTION_SCROLL && event.isFromSource(InputDevice.SOURCE_TOUCHPAD))
             ) {
+                if (padSession) return strayPadPointer(event) || super.dispatchGenericMotionEvent(event)
                 mouseForwarder?.let { if (it.onGenericMotion(event)) return true }
             }
             return super.dispatchGenericMotionEvent(event)
@@ -1202,13 +1222,15 @@ class MainActivity : FragmentActivity() {
      * touchpad's two-finger scroll. While streaming they belong to the mouse forwarder, never to
      * the Compose touch-gesture layer — a physical mouse click must be a real click at the cursor,
      * not a synthesized trackpad tap. A mouse tool counts whatever source the platform stamps.
-     * Below API 30 a stream's gesture leaves the vsync batch here ([unbufferGesture]).
+     * Below API 30 a stream's gesture leaves the vsync batch here ([unbufferGesture]). A
+     * [padSession] has no such layer: its screen takes the mouse, and no controller's touchpad.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (streamHandle != 0L) window.decorView.unbufferGesture(ev)
         if (streamHandle != 0L &&
             (ev.isFromSource(InputDevice.SOURCE_MOUSE) || ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
         ) {
+            if (padSession) return strayPadPointer(ev) || super.dispatchTouchEvent(ev)
             mouseForwarder?.let { if (it.onTouchEvent(ev)) return true }
         }
         return super.dispatchTouchEvent(ev)
