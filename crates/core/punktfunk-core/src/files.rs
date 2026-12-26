@@ -172,6 +172,10 @@ type Picked = (Vec<PathBuf>, Vec<(std::fs::File, String)>);
 /// A count that rises when the session's video loses packets, for [`Pace`].
 pub type VideoLoss = Arc<dyn Fn() -> u64 + Send + Sync>;
 
+/// Bytes a second the video leaves spare on the device's link, for a [`Pace`] toward the
+/// device. `None` until the device has measured its link.
+pub type Room = Arc<dyn Fn() -> Option<f64> + Send + Sync>;
+
 /// Per-session file task. Runs until the command sender is dropped. `ep` is the endpoint
 /// that dialed `conn`, the session's connection.
 pub async fn run(
@@ -670,8 +674,11 @@ pub(crate) fn read_file(
 /// The rate a send starts at, bytes a second.
 const START_RATE: f64 = 256.0 * 1024.0;
 /// The rate a crowded path holds a send down to, and the rate of a quiet judgement: too
-/// little to crowd a link, enough packets to time its round trip.
+/// little to crowd an uplink, enough packets to time its round trip.
 const MIN_RATE: f64 = 64.0 * 1024.0;
+/// The rate a crowded path holds a send toward the device down to: three packets a second.
+/// A slow link the video fills has less than `MIN_RATE` spare.
+const LOWEST: f64 = 4.0 * 1024.0;
 /// How often the rate is judged.
 const JUDGE_EVERY: Duration = Duration::from_millis(100);
 /// Judgements in one round. The first `QUIET` of them run at `MIN_RATE`.
@@ -706,6 +713,19 @@ const AGREE: f64 = 0.15;
 /// forgotten.
 const NEAR: f64 = 0.75;
 const FADE: f64 = 0.999;
+/// A send toward the device runs beside the video. Its packets fall between a frame's
+/// packets and delay the frame's last one, and its first climb ends in a queue the video
+/// meets. Such a send starts at `MIN_RATE`, as the video may fill a slow link, climbs by
+/// `GROW_BESIDE` and keeps at most `MOST_BESIDE` of a limit, which leaves the video as
+/// much room as the send takes.
+const GROW_BESIDE: f64 = 1.1;
+const MOST_BESIDE: f64 = 0.5;
+
+/// `rate` held to `MOST_BESIDE` of what the video leaves `spare`. The rule finds a limit by
+/// its queue, and on a link the video fills that queue costs the video a frame.
+fn beside(rate: f64, spare: Option<f64>) -> f64 {
+    spare.map_or(rate, |spare| rate.min((MOST_BESIDE * spare).max(LOWEST)))
+}
 
 /// The part of `limit` a send takes once it knows the link carries `limit` bytes a second.
 /// A packet's time on the link is `PACKET / limit`. On a link filled to the share `s`, a
@@ -783,6 +803,11 @@ struct Rate {
     /// The limit the last hold started at, and how long that hold was.
     found: f64,
     span: u32,
+    /// The step up before the first crowded judgement, and the most of a limit to keep.
+    grow: f64,
+    most: f64,
+    /// The rate a crowded judgement never eases under.
+    floor: f64,
 }
 
 impl Rate {
@@ -801,6 +826,20 @@ impl Rate {
             keep: 0.0,
             found: 0.0,
             span: 0,
+            grow: GROW,
+            most: EASE,
+            floor: MIN_RATE,
+        }
+    }
+
+    /// The rule for a send toward the device.
+    fn beside_video() -> Rate {
+        Rate {
+            busy: MIN_RATE,
+            grow: GROW_BESIDE,
+            most: MOST_BESIDE,
+            floor: LOWEST,
+            ..Rate::new()
         }
     }
 
@@ -808,10 +847,11 @@ impl Rate {
         self.turn % ROUND < QUIET
     }
 
-    /// Bytes a second for the judgement now running.
+    /// Bytes a second for the judgement now running. A quiet one never writes faster than
+    /// a busy one, or it would fill a link that has less than `MIN_RATE` spare.
     fn now(&self) -> f64 {
         if self.quiet() {
-            MIN_RATE
+            MIN_RATE.min(self.busy)
         } else {
             self.busy
         }
@@ -864,11 +904,11 @@ impl Rate {
                     HOLD
                 };
                 self.found = self.clear;
-                self.keep = share(self.clear) * self.clear;
+                self.keep = share(self.clear).min(self.most) * self.clear;
                 self.hold = self.span;
                 eased = eased.min(self.keep);
             }
-            self.busy = eased.max(MIN_RATE);
+            self.busy = eased.max(self.floor);
             self.calm = Some(0.0);
             return;
         }
@@ -880,8 +920,8 @@ impl Rate {
             return;
         }
         self.limit = (self.limit * FADE).max(self.busy);
-        let step = self.calm.map_or(GROW, |calm| {
-            GROW.min(1.0 + GROW_NEAR * (1.0 + calm / WIDEN))
+        let step = self.calm.map_or(self.grow, |calm| {
+            self.grow.min(1.0 + GROW_NEAR * (1.0 + calm / WIDEN))
         });
         // A rate the writer did not reach is no base to grow from. It is no reason to
         // fall either: a late timer or a busy disk leaves the writer short for a moment.
@@ -909,6 +949,8 @@ pub struct Pace {
     /// Readings left for the round trip to settle in, and the last of them.
     settling: u32,
     read: f64,
+    /// What the video leaves spare, for a send toward the device.
+    room: Option<Room>,
 }
 
 impl Pace {
@@ -923,9 +965,25 @@ impl Pace {
             due: Instant::now(),
             settling: SETTLE,
             read: f64::MAX,
+            room: None,
         };
         pace.counted = pace.counts().1;
         pace
+    }
+
+    /// The pace of what a host sends a device. A host counts no loss of the video, so the
+    /// round trip shows it a queue, and `room` holds it under one where the video fills
+    /// the link.
+    pub fn beside_video(conn: quinn::Connection, room: Room) -> Pace {
+        let mut pace = Pace::new(conn, Arc::new(|| 0));
+        pace.rate = Rate::beside_video();
+        pace.room = Some(room);
+        pace
+    }
+
+    /// Bytes a second for the judgement now running.
+    fn rate(&self) -> f64 {
+        beside(self.rate.now(), self.room.as_ref().and_then(|room| room()))
     }
 
     /// The connection's round trip in seconds, and the counts as `counted` holds them.
@@ -937,14 +995,14 @@ impl Pace {
 
     /// How many bytes to write at once at the rate.
     pub fn piece(&self) -> usize {
-        ((self.rate.now() * PIECE.as_secs_f64()) as usize).clamp(PIECE_MIN, SEND_CHUNK)
+        ((self.rate() * PIECE.as_secs_f64()) as usize).clamp(PIECE_MIN, SEND_CHUNK)
     }
 
     /// Accounts for `bytes` just written, and waits until the next write is due.
     pub async fn wrote(&mut self, bytes: usize) {
         self.written += bytes as f64;
         let now = Instant::now();
-        self.due = due_after(self.due, now, bytes, self.rate.now());
+        self.due = due_after(self.due, now, bytes, self.rate());
         if now.duration_since(self.judged) >= JUDGE_EVERY {
             self.judge();
         }
@@ -1047,6 +1105,8 @@ mod tests {
         /// The share of packets the link loses whatever the send does.
         loses: f64,
         queued: f64,
+        /// The longest queue of the run so far, in seconds.
+        worst: f64,
         dice: u64,
     }
 
@@ -1058,6 +1118,7 @@ mod tests {
                 moves,
                 loses,
                 queued: 0.0,
+                worst: 0.0,
                 dice: 7,
             }
         }
@@ -1078,6 +1139,7 @@ mod tests {
             self.queued = (self.queued + (rate - self.carries) * secs).max(0.0);
             let over = (self.queued - self.carries * 0.2).max(0.0);
             self.queued -= over;
+            self.worst = self.worst.max(self.queued / self.carries);
             let sent = rate * secs / 1200.0;
             let own = (sent * self.loses + self.roll()) as u64;
             Seen {
@@ -1092,7 +1154,11 @@ mod tests {
         /// Runs the rule for `secs`. Gives the mean rate of the second half, in bytes a
         /// second, and the longest queue of that half, in seconds.
         fn run(&mut self, secs: u32) -> (f64, f64) {
-            let (mut rule, mut sum, mut worst) = (Rate::new(), 0.0, 0.0f64);
+            self.run_rule(Rate::new(), secs)
+        }
+
+        fn run_rule(&mut self, mut rule: Rate, secs: u32) -> (f64, f64) {
+            let (mut sum, mut worst) = (0.0, 0.0f64);
             for turn in 0..secs * 10 {
                 let rate = rule.now();
                 let seen = self.carry(rate);
@@ -1123,6 +1189,40 @@ mod tests {
         let (rate, queue) = Link::open(1.5e6, 0.016, 0.007).run(120);
         assert!(rate > 0.2 * 1.5e6, "noisy uplink: {rate} B/s");
         assert!(queue < 0.05, "noisy uplink: {queue} s queued");
+    }
+
+    #[test]
+    fn a_send_beside_the_video_leaves_it_half_the_room() {
+        // The first climb ends in the longest queue of a run. Where a climb's steps fall
+        // around the limit decides how long, so the longest over several limits counts.
+        let (mut short, mut long) = (0.0f64, 0.0f64);
+        for spare in (20..40).map(|mb| f64::from(mb) * 1e6) {
+            let (mut plain, mut beside) =
+                (Link::open(spare, 0.0, 0.0), Link::open(spare, 0.0, 0.0));
+            let (rate, _) = plain.run(60);
+            assert!(rate > 0.7 * spare, "plain: {rate} of {spare} B/s");
+            let (rate, _) = beside.run_rule(Rate::beside_video(), 60);
+            assert!(
+                (0.4..0.55).contains(&(rate / spare)),
+                "beside: {rate} of {spare} B/s"
+            );
+            (short, long) = (short.max(beside.worst), long.max(plain.worst));
+        }
+        assert!(short < 0.6 * long, "{short} s beside, {long} s plain");
+    }
+
+    #[test]
+    fn a_send_stays_under_the_floor_where_a_link_has_less_spare() {
+        // 0.3 Mbit/s spare beside the video: less than a quiet judgement writes at on a
+        // faster link.
+        let (rate, queue) = Link::open(40e3, 0.0, 0.0).run_rule(Rate::beside_video(), 120);
+        assert!(rate < 0.5 * 40e3, "{rate} B/s of 40 kB/s spare");
+        // A packet is 0.03 s of this link. The queue stays far from the 0.2 s that drop.
+        assert!(queue < 0.1, "{queue} s queued");
+        // What the host knows of the link holds the send before any queue shows.
+        assert_eq!(beside(1e6, None), 1e6);
+        assert_eq!(beside(1e6, Some(40e3)), 20e3);
+        assert_eq!(beside(1e6, Some(0.0)), LOWEST);
     }
 
     /// A new folder under the temp folder, removed when dropped.

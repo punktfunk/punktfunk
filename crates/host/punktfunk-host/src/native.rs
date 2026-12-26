@@ -2070,6 +2070,7 @@ async fn wire_session(
         controls.grants.clone(),
         clip_enabled.clone(),
         clip_target(n.terms.compositor, &gamescope_xwayland),
+        video_room(&shared),
     )
     .await;
     let to_control = ToControl {
@@ -3288,18 +3289,37 @@ fn spawn_end_watch(scope: &SessionScope) {
     });
 }
 
+/// What the session's video leaves spare on the device's link, in bytes a second: the link
+/// rate the device measured, less the encoder's rate with its FEC. `None` until the device
+/// has measured one.
+fn video_room(shared: &wiring::SessionShared) -> punktfunk_core::files::Room {
+    let (link, video, fec) = (
+        shared.link_kbps.clone(),
+        shared.live_bitrate.clone(),
+        shared.fec_target.clone(),
+    );
+    Arc::new(move || {
+        let link = u64::from(link.load(Ordering::Relaxed));
+        let fec = u64::from(fec.load(Ordering::Relaxed));
+        let video = u64::from(video.load(Ordering::Relaxed)) * (100 + fec) / 100;
+        (link != 0).then(|| link.saturating_sub(video) as f64 * 125.0)
+    })
+}
+
 /// The clipboard coordinator. Without CLIPBOARD at the start it never starts (a watcher that
 /// doesn't exist can't leak): an inert handle keeps the control task's arms uniform, and the
 /// decline loop answers stray fetches instead of leaving them open. A running coordinator reads
 /// the live `grants` at each use and owns every fetch. The files the device sends arrive on
 /// connections of their own, on the live grant, for as long as this session's connection
 /// lives. Transfers are quinn streams, so a browser takes the inert arm until the control
-/// plane is carrier-agnostic.
+/// plane is carrier-agnostic. `room` holds what the host sends of its own files under what
+/// the video leaves spare.
 async fn start_clipboard(
     conn: &link::SessionLink,
     grants: Arc<AtomicU32>,
     enabled: Arc<AtomicBool>,
     target: pf_clipboard::ClipTarget,
+    room: punktfunk_core::files::Room,
 ) -> pf_clipboard::ClipCoord {
     #[cfg(test)]
     if let Some(clip) = tests::scripted_clipboard() {
@@ -3312,6 +3332,7 @@ async fn start_clipboard(
             grants.clone(),
             enabled.clone(),
             takes_files,
+            room,
         );
         let copied = files.plane();
         files.attend(quic);

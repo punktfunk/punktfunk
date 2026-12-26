@@ -651,7 +651,7 @@ mod tests {
             let (mut send, mut recv) = device.open_bi().await.unwrap();
             send.write_all(b"ask").await.unwrap();
             let (mut told, _asked) = host.accept_bi().await.unwrap();
-            let pace = Pace::new(host.clone(), Arc::new(|| 0));
+            let pace = Pace::beside_video(host.clone(), Arc::new(|| None));
             let pace = Arc::new(tokio::sync::Mutex::new(pace));
             self.files.tell(&mut told, &ask, &pace).await;
             let tell = tokio::time::timeout(HANG, copied::told(&mut recv)).await;

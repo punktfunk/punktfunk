@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use punktfunk_core::copied::{self, SharedPace};
-use punktfunk_core::files::Pace;
+use punktfunk_core::files::{Pace, Room};
 use punktfunk_core::quic::v2::io as v2io;
 use punktfunk_core::quic::v2::msg::{self, V2Message};
 use punktfunk_core::quic::{
@@ -71,8 +71,7 @@ pub async fn serve(conn: quinn::Connection, first: (quinn::SendStream, quinn::Re
         return;
     };
     // What the host answers about its own copied files goes out at this connection's pace.
-    // The host counts no loss of the video: the round trip alone shows a queue.
-    let pace = Pace::new(conn.clone(), Arc::new(|| 0));
+    let pace = Pace::beside_video(conn.clone(), files.room.clone());
     let pace: SharedPace = Arc::new(tokio::sync::Mutex::new(pace));
     tokio::spawn(take_stream(first, files.clone(), pace.clone(), true));
     loop {
@@ -144,6 +143,8 @@ pub struct Receiver {
     sends: Arc<Mutex<Sends>>,
     /// The session's copied files.
     plane: Arc<Plane>,
+    /// What the session's video leaves spare on the device's link.
+    room: Room,
 }
 
 impl Receiver {
@@ -153,6 +154,7 @@ impl Receiver {
         grants: Arc<AtomicU32>,
         enabled: Arc<std::sync::atomic::AtomicBool>,
         takes_files: bool,
+        room: Room,
     ) -> Receiver {
         Receiver {
             desk,
@@ -160,6 +162,7 @@ impl Receiver {
             grants,
             takes_files,
             sends: Arc::default(),
+            room,
         }
     }
 
@@ -515,7 +518,8 @@ mod tests {
         });
         let grants = Arc::new(AtomicU32::new(GRANT_ALL));
         let enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let files = Receiver::new(desk, grants.clone(), enabled.clone(), takes_files);
+        let room: Room = Arc::new(|| None);
+        let files = Receiver::new(desk, grants.clone(), enabled.clone(), takes_files, room);
         let plane = files.plane();
         plane.set_wanted(true);
         files.attend(&host_conn);
