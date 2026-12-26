@@ -1,0 +1,425 @@
+// The Sense controllers of a VR stream on a Vision Pro, with fakes for GameController and ARKit: which
+// controller is which hand, controllers that come, leave and are refused, what a state holds, and
+// where a pulse goes.
+
+#if os(macOS)
+import os
+import PunktfunkCore
+import simd
+import XCTest
+@testable import PunktfunkKit
+
+final class SpatialControllersTests: XCTestCase {
+    private let ms: Int64 = 1_000_000
+    private let clock = OSAllocatedUnfairLock<Int64>(initialState: 1_000_000_000_000)
+    private let told = OSAllocatedUnfairLock(initialState: 0)
+    private var system: FakeSpatialSystem!
+    private var spatial: SpatialControllers!
+
+    override func setUp() {
+        system = FakeSpatialSystem()
+        let clock = clock
+        spatial = SpatialControllers(
+            system: system, retryWaitsS: [0.01, 0.01], now: { clock.withLock { $0 } })
+        open()
+    }
+
+    override func tearDown() {
+        close()
+        spatial = nil
+    }
+
+    private func open() {
+        let told = told
+        spatial.open(onReport: { told.withLock { $0 += 1 } })
+    }
+
+    private func close() {
+        let released = DispatchGroup()
+        spatial.close(in: released)
+        XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+    }
+
+    private func pass(_ time: Int64) { clock.withLock { $0 += time } }
+
+    private func wait(line: UInt = #line, _ condition: () -> Bool) {
+        let end = Date().addingTimeInterval(60)
+        while !condition(), Date() < end { usleep(500) }
+        XCTAssertTrue(condition(), line: line)
+    }
+
+    private func connect(_ hand: SenseHand?, refusals: Int = 0) -> FakeSpatialDevice {
+        let device = FakeSpatialDevice(hand, refusals: refusals)
+        system.connect(device)
+        return device
+    }
+
+    /// Connected and taken.
+    private func taken(_ hand: SenseHand, line: UInt = #line) -> FakeSpatialDevice {
+        let device = connect(hand)
+        wait(line: line) { device.isOpen }
+        return device
+    }
+
+    private func state(at ns: Int64 = 0, toHostNs: Int64 = 0, complete: Bool = true) -> PunktfunkVrState {
+        var s = PunktfunkVrState.empty
+        if complete { s.present = UInt8(PUNKTFUNK_VR_STATE_COMPLETE) }
+        spatial.add(to: &s, at: ns, toHostNs: toHostNs)
+        return s
+    }
+
+    private func has(_ s: PunktfunkVrState, _ bit: Int32) -> Bool { s.present & UInt8(bit) != 0 }
+
+    private func pulse(_ number: UInt8, _ hand: SenseHand, amplitude: Float = 0.5) -> PunktfunkVrOutput {
+        var o = PunktfunkVrOutput.silence(hand)
+        (o.pulse, o.amplitude, o.frequency_hz, o.remaining_us) = (number, amplitude, 120, 200_000)
+        return o
+    }
+
+    private func vibration(_ seconds: Double) -> SpatialPulses.Step {
+        .start(SpatialVibration(intensity: 0.5, sharpness: 0.5, seconds: seconds))
+    }
+
+    // MARK: A state
+
+    func testNothingIsAddedWithoutAController() {
+        XCTAssertEqual(state().present, UInt8(PUNKTFUNK_VR_STATE_COMPLETE))
+    }
+
+    func testInputsGoOutBeforeAnythingPlacesTheController() {
+        let left = taken(.left)
+        XCTAssertFalse(has(state(), PUNKTFUNK_VR_STATE_LEFT), "no input came yet")
+        left.send(SpatialInputs(pressed: .trigger, trigger: 1))
+        var s = state(toHostNs: 5)
+        XCTAssertTrue(has(s, PUNKTFUNK_VR_STATE_LEFT))
+        XCTAssertFalse(has(s, PUNKTFUNK_VR_STATE_LEFT_HAND))
+        XCTAssertFalse(has(s, PUNKTFUNK_VR_STATE_RIGHT))
+        XCTAssertEqual(s.left.trigger, 1)
+        XCTAssertEqual(s.left.edges.0, 1)
+        XCTAssertEqual(s.left.reported_ns, UInt64(clock.withLock { $0 } + 5))
+        XCTAssertEqual(told.withLock { $0 }, 1)
+
+        system.place(left, x: 1)
+        s = state(at: 42)
+        XCTAssertTrue(has(s, PUNKTFUNK_VR_STATE_LEFT_HAND))
+        XCTAssertEqual(s.left_hand.position.0, 1)
+        XCTAssertEqual(system.asked.last, 42, "the place at the state's moment")
+    }
+
+    func testEachControllerIsInItsOwnHand() {
+        let right = taken(.right), left = taken(.left)
+        right.send(SpatialInputs(trigger: 0.25))
+        left.send(SpatialInputs(trigger: 0.75))
+        system.place(right, x: 2)
+        system.place(left, x: -2)
+        let s = state()
+        XCTAssertEqual([s.left.trigger, s.right.trigger], [0.75, 0.25])
+        XCTAssertEqual([s.left_hand.position.0, s.right_hand.position.0], [-2, 2])
+        XCTAssertEqual(s.present, 64 | 16 | 32 | 2 | 4)
+    }
+
+    func testAStateOfControllersAloneCarriesNoPose() {
+        let left = taken(.left)
+        left.send(SpatialInputs())
+        system.place(left, x: 1)
+        XCTAssertEqual(state(complete: false).present, UInt8(PUNKTFUNK_VR_STATE_LEFT))
+        XCTAssertEqual(system.asked, [])
+    }
+
+    /// The host lets go of what a controller holds when its report is half a second old.
+    func testAFingerThatHoldsStillGoesOnReporting() {
+        let right = taken(.right)
+        right.send(SpatialInputs(pressed: .grip))
+        pass(3000 * ms)
+        let s = state(toHostNs: 9)
+        XCTAssertEqual(s.right.reported_ns, UInt64(clock.withLock { $0 } + 9))
+        XCTAssertEqual(s.right.edges.1, 1)
+    }
+
+    func testATapBetweenTwoStatesShows() {
+        let right = taken(.right)
+        right.send(SpatialInputs(pressed: .lower))
+        right.send(SpatialInputs())
+        XCTAssertEqual(state().right.edges.5, 2)
+        XCTAssertEqual(told.withLock { $0 }, 2)
+    }
+
+    func testTheLeftMenuButtonHeldOpensTheDashboardAndTheRightOneDoesNot() {
+        let left = taken(.left), right = taken(.right)
+        for device in [left, right] { device.send(SpatialInputs(pressed: .menu)) }
+        pass(1000 * ms)
+        let s = state()
+        XCTAssertEqual([s.left.edges.3, s.left.edges.4], [1, 1])
+        XCTAssertEqual([s.right.edges.3, s.right.edges.4], [0, 1])
+    }
+
+    func testTheRightStickMakesTheHoldTheDPadAndTheLeftOneDoesNot() {
+        let left = taken(.left), right = taken(.right)
+        left.send(SpatialInputs(pressed: .menu, stick: SIMD2(1, 0)))
+        pass(1000 * ms)
+        XCTAssertEqual(state().left.edges.3, 1, "the left stick is not asked")
+        left.send(SpatialInputs())
+        right.send(SpatialInputs(stick: SIMD2(1, 0)))
+        left.send(SpatialInputs(pressed: .menu))
+        pass(1000 * ms)
+        XCTAssertEqual(state().left.edges.3, 2)
+        left.send(SpatialInputs())
+        right.send(SpatialInputs(pressed: .stick))
+        left.send(SpatialInputs(pressed: .menu))
+        pass(1000 * ms)
+        XCTAssertEqual(state().left.edges.3, 2, "nor with the right stick pressed in")
+        // A controller that leaves with its stick out or pressed takes that with it.
+        left.send(SpatialInputs())
+        right.send(SpatialInputs(pressed: .stick, stick: SIMD2(1, 0)))
+        system.disconnect(right)
+        wait { !right.isOpen }
+        left.send(SpatialInputs(pressed: .menu))
+        pass(1000 * ms)
+        XCTAssertEqual(state().left.edges.3, 3)
+    }
+
+    // MARK: Controllers that come and leave
+
+    func testAControllerThatLeavesIsGoneAndHoldsNothing() {
+        let first = taken(.right)
+        first.send(SpatialInputs(pressed: .trigger))
+        system.disconnect(first)
+        wait { !first.isOpen }
+        XCTAssertEqual(state().present, UInt8(PUNKTFUNK_VR_STATE_COMPLETE))
+        first.send(SpatialInputs(pressed: .grip))
+        XCTAssertEqual(state().present, UInt8(PUNKTFUNK_VR_STATE_COMPLETE), "a late report of the one that left")
+        let second = taken(.right)
+        second.send(SpatialInputs())
+        XCTAssertEqual(state().right.edges.0, 2, "the count goes on, and the trigger is up")
+        XCTAssertEqual(state().right.edges.1, 0)
+    }
+
+    func testTheFirstControllerKeepsTheHandUntilItLeaves() {
+        let first = taken(.left), second = connect(.left)
+        let marker = taken(.right)
+        first.send(SpatialInputs(trigger: 0.5))
+        XCTAssertFalse(second.isOpen)
+        XCTAssertEqual(state().left.trigger, 0.5)
+        system.disconnect(first)
+        wait { second.isOpen }
+        XCTAssertTrue(marker.isOpen, "the other hand is not touched")
+        XCTAssertEqual(marker.closes, 0)
+    }
+
+    func testAControllerNamedTwiceIsTakenOnce() {
+        let left = taken(.left)
+        system.connect(left)
+        _ = taken(.right)
+        XCTAssertEqual([left.opens, left.closes, left.handAsks], [1, 0, 1])
+    }
+
+    func testAControllerForNeitherHandIsLeftOut() {
+        let stylus = connect(nil)
+        wait { stylus.handAsks == 1 }
+        _ = taken(.left)
+        XCTAssertFalse(stylus.isOpen)
+    }
+
+    func testAControllerTheSystemDoesNotKnowYetIsAskedAgain() {
+        let slow = connect(.left, refusals: 2)
+        wait { slow.isOpen }
+        XCTAssertEqual(slow.handAsks, 3)
+        let lost = connect(.right, refusals: 100)
+        wait { lost.handAsks == 3 }
+        usleep(50_000)
+        XCTAssertEqual(lost.handAsks, 3, "given up")
+    }
+
+    // MARK: The place in the room
+
+    func testEachNewControllerIsPlacedWithTheOther() {
+        let left = taken(.left)
+        wait { self.system.follows == [[left.id]] }
+        let right = taken(.right)
+        wait { self.system.follows.count == 2 }
+        XCTAssertEqual(system.follows.last, [left.id, right.id])
+        system.disconnect(left)
+        wait { !left.isOpen }
+        let again = taken(.left)
+        wait { self.system.follows.count == 3 }
+        XCTAssertEqual(system.follows.last, [again.id, right.id], "and not when one left")
+    }
+
+    func testWhatComesDuringAStartIsPlacedAfterIt() {
+        system.holds = true
+        let left = taken(.left)
+        wait { self.system.follows.count == 1 }
+        let right = taken(.right)
+        XCTAssertEqual(system.follows.count, 1)
+        system.holds = false
+        wait { self.system.follows.count == 2 }
+        XCTAssertEqual(system.follows, [[left.id], [left.id, right.id]])
+        XCTAssertFalse(system.overlapped)
+    }
+
+    func testAStartThatFailsIsTriedAgainAndThenAtTheNextController() {
+        system.refusals = 100
+        let left = taken(.left)
+        wait { self.system.follows.count == 3 }
+        usleep(50_000)
+        XCTAssertEqual(system.follows.count, 3, "given up")
+        left.send(SpatialInputs())
+        XCTAssertTrue(has(state(), PUNKTFUNK_VR_STATE_LEFT), "its inputs do not need a place")
+        system.refusals = 0
+        let right = taken(.right)
+        wait { self.system.follows.count == 4 }
+        XCTAssertEqual(system.follows.last, [left.id, right.id])
+    }
+
+    // MARK: Pulses
+
+    func testAPulseGoesToItsHandAndSilenceStopsIt() {
+        let left = taken(.left), right = taken(.right)
+        spatial.play(pulse(1, .right))
+        spatial.play(pulse(1, .right))
+        wait { !right.steps.isEmpty }
+        spatial.play(pulse(1, .right, amplitude: 0))
+        wait { right.steps.count == 2 }
+        XCTAssertEqual(right.steps, [vibration(0.2), .stop])
+        XCTAssertEqual(left.steps, [])
+    }
+
+    func testAControllerThatComesDuringAPulsePlaysTheRest() {
+        spatial.play(pulse(1, .left))
+        pass(150 * ms)
+        let left = taken(.left)
+        wait { left.steps == [vibration(0.05)] }
+    }
+
+    // MARK: Open and close
+
+    func testCloseGivesBothBackAndAnOpenTakesThemAgain() {
+        let left = taken(.left), right = taken(.right)
+        open()
+        left.send(SpatialInputs(pressed: .grip))
+        close()
+        XCTAssertEqual([left.isOpen, right.isOpen], [false, false])
+        XCTAssertEqual([left.opens, left.closes, system.starts, system.stops], [1, 1, 1, 1], "opened once")
+        XCTAssertEqual(state().present, UInt8(PUNKTFUNK_VR_STATE_COMPLETE))
+        close()
+        XCTAssertEqual(system.stops, 1, "safe when not open")
+        let asks = system.follows.count
+        open()
+        let next = taken(.left)
+        next.send(SpatialInputs())
+        XCTAssertEqual(state().left.edges.1, 2)
+        wait { self.system.follows.count > asks }
+        XCTAssertEqual(system.follows.last, [next.id], "a new start places them anew")
+    }
+}
+
+private struct Refused: Error {}
+
+private final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
+    let id = UUID()
+    private let made: SenseHand?
+    private let lock = NSLock()
+    private var refusals: Int
+    private var onInputs: ((SpatialInputs) -> Void)?
+    private var counts = (asks: 0, opens: 0, closes: 0)
+    private var played: [SpatialPulses.Step] = []
+
+    init(_ hand: SenseHand?, refusals: Int) { (made, self.refusals) = (hand, refusals) }
+
+    func hand() async throws -> SenseHand? {
+        try lock.withLock {
+            counts.asks += 1
+            guard refusals == 0 else {
+                refusals -= 1
+                throw Refused()
+            }
+            return made
+        }
+    }
+
+    func open(onInputs: @escaping @Sendable (SpatialInputs) -> Void) {
+        lock.withLock { (self.onInputs, counts.opens) = (onInputs, counts.opens + 1) }
+    }
+
+    func play(_ step: SpatialPulses.Step) { lock.withLock { played.append(step) } }
+    func close() { lock.withLock { counts.closes += 1 } }
+
+    /// Also after a close: a report can be under way.
+    func send(_ inputs: SpatialInputs) { lock.withLock { onInputs }?(inputs) }
+
+    var isOpen: Bool { lock.withLock { counts.opens > counts.closes } }
+    var handAsks: Int { lock.withLock { counts.asks } }
+    var opens: Int { lock.withLock { counts.opens } }
+    var closes: Int { lock.withLock { counts.closes } }
+    var steps: [SpatialPulses.Step] { lock.withLock { played } }
+}
+
+private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
+    private struct State {
+        var found: ((SpatialDevice) -> Void)?
+        var left: ((SpatialDevice) -> Void)?
+        var starts = 0, stops = 0
+        var follows: [[UUID]] = []
+        var running = 0, overlapped = false
+        var holds = false, refusals = 0
+        var places: [UUID: Float] = [:]
+        var asked: [Int64] = []
+    }
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    func start(found: @escaping @Sendable (SpatialDevice) -> Void, left: @escaping @Sendable (SpatialDevice) -> Void) {
+        state.withLockUnchecked { ($0.found, $0.left, $0.starts) = (found, left, $0.starts + 1) }
+    }
+
+    func stop() { state.withLockUnchecked { $0.stops += 1 } }
+
+    /// Waits until the class has opened the bus.
+    func connect(_ device: FakeSpatialDevice) {
+        while starts == stops { usleep(500) }
+        state.withLockUnchecked { $0.found }?(device)
+    }
+
+    func disconnect(_ device: FakeSpatialDevice) { state.withLockUnchecked { $0.left }?(device) }
+    func place(_ device: FakeSpatialDevice, x: Float) { state.withLockUnchecked { $0.places[device.id] = x } }
+
+    func follow(_ devices: [SpatialDevice]) async throws {
+        let refused = state.withLockUnchecked { s -> Bool in
+            s.follows.append(devices.compactMap { ($0 as? FakeSpatialDevice)?.id })
+            s.running += 1
+            s.overlapped = s.overlapped || s.running > 1
+            defer { s.refusals = max(0, s.refusals - 1) }
+            return s.refusals > 0
+        }
+        while holds { try await Task.sleep(nanoseconds: 1_000_000) }
+        state.withLockUnchecked { $0.running -= 1 }
+        if refused { throw Refused() }
+    }
+
+    func anchor(of device: SpatialDevice, at ns: Int64) -> SpatialAnchor? {
+        state.withLockUnchecked { s in
+            s.asked.append(ns)
+            guard let device = device as? FakeSpatialDevice, let x = s.places[device.id] else { return nil }
+            var place = matrix_identity_float4x4
+            place.columns.3.x = x
+            return SpatialAnchor(
+                originFromController: place, controllerFromGrip: matrix_identity_float4x4,
+                velocity: .zero, angularVelocity: .zero, tracking: .positionOrientationTracked)
+        }
+    }
+
+    var starts: Int { state.withLockUnchecked { $0.starts } }
+    var stops: Int { state.withLockUnchecked { $0.stops } }
+    var follows: [[UUID]] { state.withLockUnchecked { $0.follows } }
+    var asked: [Int64] { state.withLockUnchecked { $0.asked } }
+    var overlapped: Bool { state.withLockUnchecked { $0.overlapped } }
+    var holds: Bool {
+        get { state.withLockUnchecked { $0.holds } }
+        set { state.withLockUnchecked { $0.holds = newValue } }
+    }
+    var refusals: Int {
+        get { state.withLockUnchecked { $0.refusals } }
+        set { state.withLockUnchecked { $0.refusals = newValue } }
+    }
+}
+#endif
