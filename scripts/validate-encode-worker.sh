@@ -441,7 +441,7 @@ assert_inline_arm() {
 # --- the perf instrument ----------------------------------------------------------------------------
 #
 # `PUNKTFUNK_PERF` makes the PyroWave encoder emit one summary line every ~2 s over >=30 frames:
-#   frames=30 mean_us=… p50_us=… p99_us=… max_us=… depth=… pyrowave encode, submit->AU (…)
+#   frames=30 mean_us=… p50_us=… p99_us=… max_us=… pyrowave encode, submit->AU (…)
 # The measured quantity is submit→AU: CSC + encode + fence wait + packetize. Per PW1 the FIRST
 # window is warm-up and is dropped, and `encode_fps` is a VACUOUS metric here (a starved capture
 # makes both arms report the capture rate) — latency is the whole point.
