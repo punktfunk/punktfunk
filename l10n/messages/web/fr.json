@@ -1502,6 +1502,8 @@
 	"setting_dualsense_usbip_hint": "Donne à chaque DualSense sa propre carte son. Certains jeux en ont besoin pour le haut-parleur de la manette.",
 	"setting_gamescope_hdr": "HDR en mode Jeu",
 	"setting_gamescope_hdr_hint": "Désactivé, le mode Jeu diffuse toujours en SDR.",
+	"setting_vr_game_on_screen": "Jeu VR sur l’écran de l’hôte",
+	"setting_vr_game_on_screen_hint": "Pendant la diffusion d’un jeu VR, le mode Jeu l’affiche aussi sur le téléviseur ou le moniteur branché à l’hôte.",
 	"setting_gamescope_managed": "Forcer le mode géré",
 	"setting_gamescope_managed_hint": "Prend toujours la main sur le mode Jeu de l’hôte et le redémarre à la résolution de l’appareil.",
 	"setting_gamescope_vrr": "Synchronisation adaptative",

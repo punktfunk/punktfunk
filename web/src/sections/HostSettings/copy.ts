@@ -229,6 +229,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 		label: m.setting_gamescope_hdr,
 		hint: m.setting_gamescope_hdr_hint,
 	},
+	vr_game_on_screen: {
+		label: m.setting_vr_game_on_screen,
+		hint: m.setting_vr_game_on_screen_hint,
+	},
 	gamescope_managed: {
 		label: m.setting_gamescope_managed,
 		hint: m.setting_gamescope_managed_hint,

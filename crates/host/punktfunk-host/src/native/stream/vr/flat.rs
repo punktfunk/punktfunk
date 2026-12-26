@@ -35,7 +35,7 @@ pub(super) struct Shared {
     /// A game that has not drawn in VR ran at the last look.
     flat_runs: AtomicBool,
     /// The process that draws in VR, as the last frame names it; 0 for none.
-    vr_pid: AtomicU32,
+    pub(super) vr_pid: AtomicU32,
 }
 
 /// What a session knows of the games beside its headset. The stream's frames judge it: a SteamVR
