@@ -11,8 +11,8 @@ use crate::seats::hosts::{Answer as HostAnswer, Forwarded, Target};
 use crate::seats::Caller;
 use crate::vdisplay::policy::{ClientOverlay, DisplayPolicy, ModeConflict, Topology};
 use anyhow::Context;
-use pf_invite::seal::{Answer, Denial, Keys};
-use pf_invite::Addrs;
+use pf_invite::seal::{Answer, Denial};
+use pf_invite::{Addrs, InviteId};
 use punktfunk_core::provenance::{is_cgnat, is_public_v4};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -236,14 +236,14 @@ impl Invites {
     pub(super) fn knocked(
         &self,
         state: &mut State,
-        (invite_id, knock_id): ([u8; 16], [u8; 16]),
+        (invite_id, knock_id): (InviteId, [u8; 16]),
         addrs: Addrs,
         sealed: &[u8],
         now: Instant,
     ) {
         let found = state.invites.iter().position(|i| i.wire_id() == invite_id);
         let Some(at) = found else { return };
-        let keys = Keys::new(&state.invites[at].secret);
+        let keys = state.invites[at].keys();
         let Some(knock) = keys.open_knock(&knock_id, sealed) else {
             tracing::debug!("invite knock does not open");
             return;
@@ -338,7 +338,7 @@ impl Invites {
         known: Option<usize>,
     ) -> Result<Standing, Denial> {
         let invite = &state.invites[at];
-        let keys = Keys::new(&invite.secret);
+        let keys = invite.keys();
         let fp_hex = hex::encode(knock.fingerprint);
         if invite.denied.contains(&fp_hex) {
             return Err(Denial::Declined);
@@ -654,7 +654,7 @@ impl Invites {
 }
 
 impl State {
-    fn owe(&mut self, at: Instant, knock: ([u8; 16], [u8; 16]), answer: Answer) {
+    fn owe(&mut self, at: Instant, knock: (InviteId, [u8; 16]), answer: Answer) {
         self.replies.push(Reply { at, knock, answer });
     }
 }

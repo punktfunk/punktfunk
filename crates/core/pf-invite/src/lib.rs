@@ -1,4 +1,4 @@
-//! The packets of friend invites, version 1: one UDP datagram per message.
+//! The packets of friend invites, version 2: one UDP datagram per message.
 //!
 //! A host behind a home router and an invited device learn each other's public address from the
 //! invite server, then send to each other directly. [`Message`] is every datagram the three
@@ -6,8 +6,12 @@
 //! with `0x00..=0x0F` and QUIC with `0x40..=0xFF`, so [`is_invite`] tells them apart.
 //!
 //! What the host and the device tell each other travels as `sealed` bytes that the server can't
-//! read. Feature `seal` adds the keys and plaintexts (`seal`), feature `relay` the server's rules
-//! as a state machine without I/O (`relay`). The bare crate has no dependency.
+//! read. The host opens an invite with a random token that only the server is sent, and the
+//! invite's id is that token's hash (`invite_id`). The server knows the host by the token, so
+//! whoever has only the link, which carries the id, can't open the invite.
+//!
+//! Feature `seal` adds the keys and plaintexts (`seal`), feature `relay` the server's rules as a
+//! state machine without I/O (`relay`). The bare crate has no dependency.
 //!
 //! Decoding takes bytes from anyone: it never panics, borrows instead of allocating, and accepts
 //! exactly the bytes a message defines.
@@ -20,13 +24,15 @@ pub mod relay;
 pub mod seal;
 
 /// The protocol version this crate speaks.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
+/// What the server matches the host and the device by.
+pub type InviteId = [u8; 10];
 /// A Hello is padded to this length, so the Cookie that answers it is never larger.
 pub const HELLO_LEN: usize = 64;
 /// A Knock is padded to this length, so the KnockFwd it causes is never larger.
 pub const KNOCK_LEN: usize = 512;
 /// The most `sealed` bytes a message carries: a KnockFwd with two addresses then fits [`KNOCK_LEN`].
-pub const MAX_SEALED: usize = KNOCK_LEN - (HEADER_LEN + 16 + 16 + ADDRS_MAX_LEN + 2);
+pub const MAX_SEALED: usize = KNOCK_LEN - (HEADER_LEN + 10 + 16 + ADDRS_MAX_LEN + 2);
 
 /// `0x10`, then "PFIV".
 const MAGIC: [u8; 5] = *b"\x10PFIV";
@@ -86,30 +92,30 @@ pub enum Message<'a> {
     /// Host to server: opens an invite or keeps it open.
     Register {
         cookie: [u8; 16],
-        invite_id: [u8; 16],
+        invite_id: InviteId,
         token: [u8; 16],
     },
     /// Server to host: the address the server saw the host at.
     Registered {
-        invite_id: [u8; 16],
+        invite_id: InviteId,
         addr: SocketAddr,
     },
     /// Host to server: forget the invite now.
     Unregister {
         cookie: [u8; 16],
-        invite_id: [u8; 16],
+        invite_id: InviteId,
         token: [u8; 16],
     },
     /// Device to server: a sealed request for the host.
     Knock {
         cookie: [u8; 16],
-        invite_id: [u8; 16],
+        invite_id: InviteId,
         knock_id: [u8; 16],
         sealed: &'a [u8],
     },
     /// Server to host: a Knock, and the addresses the server saw the device at.
     KnockFwd {
-        invite_id: [u8; 16],
+        invite_id: InviteId,
         knock_id: [u8; 16],
         addrs: Addrs,
         sealed: &'a [u8],
@@ -117,7 +123,7 @@ pub enum Message<'a> {
     /// Host to server: where one knock stands, sealed for the device.
     Answer {
         cookie: [u8; 16],
-        invite_id: [u8; 16],
+        invite_id: InviteId,
         token: [u8; 16],
         knock_id: [u8; 16],
         sealed: &'a [u8],
@@ -128,7 +134,7 @@ pub enum Message<'a> {
         sealed: &'a [u8],
     },
     /// Server to device: no host is registered for this invite.
-    Gone { invite_id: [u8; 16] },
+    Gone { invite_id: InviteId },
     /// Server to sender: the versions the server speaks.
     Unsupported { lowest: u8, highest: u8 },
     /// Host and device, directly to each other. `answers` marks the reply to a punch.
@@ -144,6 +150,31 @@ pub enum DecodeError {
     Version(u8),
     /// Of our version, but not the bytes of any message.
     Malformed,
+}
+
+/// Which side of an exchange with the invite server speaks the older protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outdated {
+    /// The host or the device that reads the answer.
+    Sender,
+    Server,
+}
+
+impl Outdated {
+    /// What an answer of the invite server says about it. `None`: it speaks our version.
+    pub fn of(answer: &Result<Message, DecodeError>) -> Option<Self> {
+        let (lowest, highest) = match *answer {
+            Ok(Message::Unsupported { lowest, highest }) => (lowest, highest),
+            // A server of another version writes its own version in front of its Unsupported.
+            Err(DecodeError::Version(v)) => (v, v),
+            _ => return None,
+        };
+        match VERSION {
+            v if v < lowest => Some(Outdated::Sender),
+            v if v > highest => Some(Outdated::Server),
+            _ => None,
+        }
+    }
 }
 
 impl<'a> Message<'a> {
@@ -171,7 +202,7 @@ impl<'a> Message<'a> {
                 token,
             } => {
                 out.push(REGISTER);
-                out.extend([cookie, invite_id, token].into_iter().flatten());
+                out.extend([&cookie[..], invite_id, token].concat());
             }
             Message::Registered { invite_id, addr } => {
                 out.push(REGISTERED);
@@ -184,7 +215,7 @@ impl<'a> Message<'a> {
                 token,
             } => {
                 out.push(UNREGISTER);
-                out.extend([cookie, invite_id, token].into_iter().flatten());
+                out.extend([&cookie[..], invite_id, token].concat());
             }
             Message::Knock {
                 cookie,
@@ -193,7 +224,7 @@ impl<'a> Message<'a> {
                 sealed,
             } => {
                 out.push(KNOCK);
-                out.extend([cookie, invite_id, knock_id].into_iter().flatten());
+                out.extend([&cookie[..], invite_id, knock_id].concat());
                 put_sealed(&mut out, sealed);
                 out.resize(KNOCK_LEN, 0);
             }
@@ -204,7 +235,7 @@ impl<'a> Message<'a> {
                 sealed,
             } => {
                 out.push(KNOCK_FWD);
-                out.extend([invite_id, knock_id].into_iter().flatten());
+                out.extend([&invite_id[..], knock_id].concat());
                 put_addrs(&mut out, addrs);
                 put_sealed(&mut out, sealed);
             }
@@ -216,7 +247,7 @@ impl<'a> Message<'a> {
                 sealed,
             } => {
                 out.push(ANSWER);
-                out.extend([cookie, invite_id, token, knock_id].into_iter().flatten());
+                out.extend([&cookie[..], invite_id, token, knock_id].concat());
                 put_sealed(&mut out, sealed);
             }
             Message::AnswerFwd { knock_id, sealed } => {
@@ -402,33 +433,47 @@ impl<'a> Reader<'a> {
 /// Crockford's base32 digits: no I, L, O or U.
 const DIGITS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/// An invite's secret as the 16 characters its link shows.
-pub fn link_code(secret: &[u8; 10]) -> String {
-    let mut bits = [0; 16];
-    bits[6..].copy_from_slice(secret);
-    let bits = u128::from_be_bytes(bits);
-    (0..16)
-        .rev()
-        .map(|i| char::from(DIGITS[(bits >> (5 * i)) as usize & 31]))
-        .collect()
+/// An invite's code (`seal::Keys::code`) as the 32 characters its link shows.
+pub fn link_code(code: &[u8; 20]) -> String {
+    let digits = code.chunks_exact(10).flat_map(|half| {
+        let mut bits = [0; 16];
+        bits[6..].copy_from_slice(half);
+        let bits = u128::from_be_bytes(bits);
+        (0..16)
+            .rev()
+            .map(move |i| DIGITS[(bits >> (5 * i)) as usize & 31])
+    });
+    digits.map(char::from).collect()
 }
 
-/// The secret behind a link's 16 characters. Lower case is the same as upper case, `I` and `L`
+/// The code behind a link's 32 characters. Lower case is the same as upper case, `I` and `L`
 /// read as `1`, `O` reads as `0`.
-pub fn parse_link_code(code: &str) -> Option<[u8; 10]> {
-    if code.len() != 16 {
+pub fn parse_link_code(text: &str) -> Option<[u8; 20]> {
+    if text.len() != 32 {
         return None;
     }
-    let mut bits = 0u128;
-    for c in code.bytes() {
-        let c = match c.to_ascii_uppercase() {
-            b'I' | b'L' => b'1',
-            b'O' => b'0',
-            c => c,
-        };
-        bits = bits << 5 | DIGITS.iter().position(|&d| d == c)? as u128;
+    let mut code = [0; 20];
+    let halves = text.as_bytes().chunks_exact(16);
+    for (half, out) in halves.zip(code.chunks_exact_mut(10)) {
+        let mut bits = 0u128;
+        for c in half {
+            let c = match c.to_ascii_uppercase() {
+                b'I' | b'L' => b'1',
+                b'O' => b'0',
+                c => c,
+            };
+            bits = bits << 5 | DIGITS.iter().position(|&d| d == c)? as u128;
+        }
+        out.copy_from_slice(&bits.to_be_bytes()[6..]);
     }
-    bits.to_be_bytes()[6..].try_into().ok()
+    Some(code)
+}
+
+/// The id of the invite that `token` opens. Only whoever holds the token can name it.
+#[cfg(any(feature = "seal", feature = "relay"))]
+pub fn invite_id(token: &[u8; 16]) -> InviteId {
+    let mac = hmac(b"punktfunk invite id", &[token]);
+    std::array::from_fn(|i| mac[i])
 }
 
 /// HMAC-SHA-256 over the parts in order.
@@ -468,7 +513,7 @@ mod tests {
 
     #[test]
     fn every_message_round_trips() {
-        let (cookie, invite_id, token, knock_id) = ([1; 16], [2; 16], [3; 16], [4; 16]);
+        let (cookie, invite_id, token, knock_id) = ([1; 16], [2; 10], [3; 16], [4; 16]);
         let sealed = &[5; MAX_SEALED][..];
         let messages = [
             Message::Hello,
@@ -550,38 +595,38 @@ mod tests {
     #[test]
     fn exact_bytes() {
         let hello = Message::Hello.encode();
-        assert_eq!(hex(&hello), format!("10504649560101{}", "00".repeat(57)));
+        assert_eq!(hex(&hello), format!("10504649560201{}", "00".repeat(57)));
 
         let register = Message::Register {
             cookie: [0xc0; 16],
-            invite_id: [0x1d; 16],
+            invite_id: [0x1d; 10],
             token: [0x70; 16],
         };
         assert_eq!(
             hex(&register.encode()),
             format!(
-                "10504649560103{}{}{}",
+                "10504649560203{}{}{}",
                 "c0".repeat(16),
-                "1d".repeat(16),
+                "1d".repeat(10),
                 "70".repeat(16)
             )
         );
 
         let knock = Message::Knock {
             cookie: [0xc0; 16],
-            invite_id: [0x1d; 16],
+            invite_id: [0x1d; 10],
             knock_id: [0x4b; 16],
             sealed: &[0x5e; 300],
         };
         assert_eq!(
             hex(&knock.encode()),
             format!(
-                "10504649560106{}{}{}012c{}{}",
+                "10504649560206{}{}{}012c{}{}",
                 "c0".repeat(16),
-                "1d".repeat(16),
+                "1d".repeat(10),
                 "4b".repeat(16),
                 "5e".repeat(300),
-                "00".repeat(155)
+                "00".repeat(161)
             )
         );
 
@@ -589,10 +634,10 @@ mod tests {
             tag: [1, 2, 3, 4, 5, 6, 7, 8],
             answers: true,
         };
-        assert_eq!(hex(&punch.encode()), "1050464956010c010203040506070801");
+        assert_eq!(hex(&punch.encode()), "1050464956020c010203040506070801");
 
         let fwd = Message::KnockFwd {
-            invite_id: [0x1d; 16],
+            invite_id: [0x1d; 10],
             knock_id: [0x4b; 16],
             addrs: both(),
             sealed: &[0x5e; 28],
@@ -600,8 +645,8 @@ mod tests {
         assert_eq!(
             hex(&fwd.encode()),
             format!(
-                "10504649560107{}{}0204cb007107262a0620010db8000000000000000000000009262b001c{}",
-                "1d".repeat(16),
+                "10504649560207{}{}0204cb007107262a0620010db8000000000000000000000009262b001c{}",
+                "1d".repeat(10),
                 "4b".repeat(16),
                 "5e".repeat(28)
             )
@@ -614,12 +659,12 @@ mod tests {
         assert!(!is_invite(b""));
         assert!(!is_invite(b"\x10PFI"));
         assert_eq!(Message::decode(b""), Err(NotInvite));
-        assert_eq!(Message::decode(b"\x40PFIV\x01\x01"), Err(NotInvite));
+        assert_eq!(Message::decode(b"\x40PFIV\x02\x01"), Err(NotInvite));
         assert_eq!(Message::decode(b"\x10PFIV"), Err(Malformed));
-        assert_eq!(Message::decode(b"\x10PFIV\x02\x01"), Err(Version(2)));
+        assert_eq!(Message::decode(b"\x10PFIV\x01\x01"), Err(Version(1)));
         assert_eq!(Message::decode(b"\x10PFIV\x00\x01"), Err(Version(0)));
         for unknown in [0, 13, 255] {
-            let datagram = [b"\x10PFIV\x01", &[unknown][..]].concat();
+            let datagram = [b"\x10PFIV\x02", &[unknown][..]].concat();
             assert_eq!(Message::decode(&datagram), Err(Malformed));
         }
 
@@ -630,13 +675,13 @@ mod tests {
 
         let sealed = &[5; 40][..];
         let fwd = Message::KnockFwd {
-            invite_id: [0; 16],
+            invite_id: [0; 10],
             knock_id: [0; 16],
             addrs: both(),
             sealed,
         }
         .encode();
-        let count = HEADER_LEN + 32;
+        let count = HEADER_LEN + 26;
         let v4 = &fwd[count + 1..count + 8];
         let tail = &fwd[count + ADDRS_MAX_LEN..];
         // Three addresses, two of one family, and a family that is neither.
@@ -661,34 +706,55 @@ mod tests {
             d
         };
         assert!(Message::decode(&answer(40, 40)).is_ok());
-        for (len, bytes) in [(41, 40), (u16::MAX, 40), (27, 27), (445, 445)] {
+        for (len, bytes) in [(41, 40), (u16::MAX, 40), (27, 27), (451, 451)] {
             let datagram = answer(len, bytes);
             assert_eq!(Message::decode(&datagram), Err(Malformed), "{len}");
         }
     }
 
     #[test]
+    fn an_answer_says_which_side_is_outdated() {
+        // The server names its own version in the header or, speaking ours, in the body.
+        let of = |header: u8, lowest, highest| {
+            let mut answer = Message::Unsupported { lowest, highest }.encode();
+            answer[5] = header;
+            Outdated::of(&Message::decode(&answer))
+        };
+        assert_eq!(of(3, 3, 3), Some(Outdated::Sender));
+        assert_eq!(of(2, 3, 4), Some(Outdated::Sender));
+        assert_eq!(of(1, 1, 1), Some(Outdated::Server));
+        assert_eq!(of(2, 1, 1), Some(Outdated::Server));
+        assert_eq!(of(2, 1, 2), None);
+        assert_eq!(Outdated::of(&Ok(Message::Hello)), None);
+        assert_eq!(Outdated::of(&Err(DecodeError::Malformed)), None);
+    }
+
+    #[test]
     fn link_code_round_trips_and_forgives_look_alikes() {
-        let secret = [0x00, 0x44, 0x32, 0x14, 0xc7, 0x42, 0x54, 0xb6, 0x35, 0xcf];
-        assert_eq!(link_code(&secret), "0123456789ABCDEF");
-        assert_eq!(link_code(&[0; 10]), "0000000000000000");
-        assert_eq!(link_code(&[0xff; 10]), "ZZZZZZZZZZZZZZZZ");
-        for secret in [secret, [0; 10], [0xff; 10]] {
-            assert_eq!(parse_link_code(&link_code(&secret)), Some(secret));
+        let half = [0x00, 0x44, 0x32, 0x14, 0xc7, 0x42, 0x54, 0xb6, 0x35, 0xcf];
+        let code: [u8; 20] = [half, [0xff; 10]].concat().try_into().unwrap();
+        assert_eq!(link_code(&code), "0123456789ABCDEFZZZZZZZZZZZZZZZZ");
+        assert_eq!(link_code(&[0; 20]), "0".repeat(32));
+        for code in [code, [0; 20], [0xff; 20]] {
+            assert_eq!(parse_link_code(&link_code(&code)), Some(code));
         }
-        assert_eq!(parse_link_code("oi23456789abcdef"), Some(secret));
-        assert_eq!(parse_link_code("OL23456789ABCDEF"), Some(secret));
+        for alike in ["oi23456789abcdef", "OL23456789ABCDEF"] {
+            let text = format!("{alike}{}", "z".repeat(16));
+            assert_eq!(parse_link_code(&text), Some(code));
+        }
     }
 
     #[test]
     fn link_code_rejects_the_wrong_length_or_character() {
         for code in [
             "",
-            "0123456789ABCDE",
-            "0123456789ABCDEF0",
-            "0123456789ABCDEU",
-            "0123-56789ABCDEF",
-            "0123456789ABCD\u{e9}",
+            "0123456789ABCDEF",
+            "0123456789ABCDEF0123456789ABCDE",
+            "0123456789ABCDEF0123456789ABCDEF0",
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+            "0123456789ABCDEF0123456789ABCDEU",
+            "0123-56789ABCDEF0123456789ABCDEF",
+            "0123456789ABCDEF0123456789ABCD\u{e9}",
         ] {
             assert_eq!(parse_link_code(code), None, "{code}");
         }

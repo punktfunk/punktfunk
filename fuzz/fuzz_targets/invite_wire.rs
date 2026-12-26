@@ -3,8 +3,8 @@
 //!
 //! What decodes must encode to bytes that decode the same, and the server's answer must never be
 //! larger than its request. An input runs through the server as it stands and once more with the
-//! sender's cookie in place, which no fuzzer guesses. Invite id and token of the open invite are
-//! zeros, so inputs reach the knock and the answer.
+//! sender's cookie in place, which no fuzzer guesses. The token of the open invite is zeros, and
+//! the id that follows it is written in too, so inputs reach the knock and the answer.
 #![no_main]
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use libfuzzer_sys::fuzz_target;
 use pf_invite::relay::{Config, Relay};
-use pf_invite::Message;
+use pf_invite::{invite_id, Message};
 
 const NOW: Duration = Duration::from_secs(1000);
 
@@ -38,7 +38,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(Message::Cookie { cookie, .. }) = Message::decode(&hello[0].1) else {
         panic!("a Hello gets a cookie");
     };
-    let (invite_id, token, knock_id) = ([0; 16], [0; 16], [0; 16]);
+    let (token, knock_id) = ([0; 16], [0; 16]);
+    let invite_id = invite_id(&token);
     let sealed = &[0; 28];
     for message in [
         Message::Register {
@@ -56,10 +57,10 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(handle(&mut relay, &message.encode()).len(), 1);
     }
 
-    // The cookie follows the seven bytes of the header.
+    // The cookie follows the seven bytes of the header, and the id follows the cookie.
     let mut data = data.to_vec();
-    if let Some(place) = data.get_mut(7..23) {
-        place.copy_from_slice(&cookie);
+    if let Some(place) = data.get_mut(7..33) {
+        place.copy_from_slice(&[&cookie[..], &invite_id].concat());
     }
     handle(&mut relay, &data);
     relay.tick(NOW + Duration::from_secs(60));

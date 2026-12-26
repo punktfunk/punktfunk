@@ -12,8 +12,8 @@ use crate::mgmt::shared::Code;
 use crate::native_pairing::{Access, NativePairing};
 use crate::seats::hosts::{LiveSeats, Seats};
 use crate::vdisplay::policy::DisplayPolicyStore;
-use pf_invite::seal::Answer;
-use pf_invite::Addrs;
+use pf_invite::seal::{Answer, Keys};
+use pf_invite::{Addrs, InviteId};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -102,9 +102,10 @@ impl Grant {
 pub(crate) struct Invite {
     /// Names the invite in the management API. It says nothing about the secret.
     pub(crate) id: String,
-    /// The link carries it, and every key of the invite derives from it.
+    /// Only the link carries it. The invite server never sees it.
     secret: [u8; 10],
-    /// Proves to the invite server that a packet about this invite comes from its host.
+    /// Proves to the invite server that a packet about this invite comes from its host. The
+    /// invite's name there is this token's hash, so no holder of the link can take the invite.
     token: [u8; 16],
     /// The invite server its links name. The invite never moves to another one.
     server: String,
@@ -122,8 +123,17 @@ pub(crate) struct Invite {
 
 impl Invite {
     /// The name the invite server knows this invite by.
-    fn wire_id(&self) -> [u8; 16] {
-        pf_invite::seal::Keys::new(&self.secret).invite_id
+    fn wire_id(&self) -> InviteId {
+        pf_invite::invite_id(&self.token)
+    }
+
+    /// What the link carries: every key of the invite derives from it.
+    fn code(&self) -> [u8; 20] {
+        Keys::code(&self.token, &self.secret)
+    }
+
+    fn keys(&self) -> Keys {
+        Keys::new(&self.code())
     }
 
     pub(crate) fn state(&self) -> InviteState {
@@ -166,7 +176,7 @@ struct Contact {
 
 /// A closed invite the server is still told about.
 struct Closing {
-    wire_id: [u8; 16],
+    wire_id: InviteId,
     token: [u8; 16],
     /// An Unregister is owed now.
     owed: bool,
@@ -180,7 +190,7 @@ struct Closing {
 struct Reply {
     at: Instant,
     /// The invite's name at the server, and the knock.
-    knock: ([u8; 16], [u8; 16]),
+    knock: (InviteId, [u8; 16]),
     answer: Answer,
 }
 
@@ -449,7 +459,7 @@ impl Invites {
 
     /// The link that opens the app, and the same invite as a web address.
     pub(crate) fn links(&self, invite: &Invite) -> (String, String) {
-        let code = pf_invite::link_code(&invite.secret);
+        let code = pf_invite::link_code(&invite.code());
         let invite = format!("{code}?server={}{}", invite.server, self.link_host);
         (format!("{LINK}{invite}"), format!("{WEB_PAGE}{invite}"))
     }

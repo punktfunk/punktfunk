@@ -244,6 +244,20 @@ class JoinTest {
         assertTrue(store.all().single().inviteEnded)
     }
 
+    /** Saved when a code had 16 characters: the card asks for a new invite, and nothing is dialed. */
+    @Test
+    fun a_saved_code_no_link_carries_reads_as_ended() = runBlocking<Unit> {
+        native.land("Sofa")
+        join(link().invite!!)
+        secrets.text = secrets.text.replace(CODE, CODE.take(16))
+        val dials = native.specs.size
+        val kh = store.all().single()
+        val failed = services.dial(spec(null, kh.fpHex), kh, kh.name) as HostServices.Failed
+        assertEquals("invite-ended", failed.token)
+        assertEquals(dials, native.specs.size)
+        assertTrue(store.all().single().inviteEnded)
+    }
+
     // ---- the dial -----------------------------------------------------------------------------
 
     /** A saved host is joined on its ML-DSA-87 pin, and a lost stream joins it the same way. */
@@ -508,8 +522,8 @@ class JoinTest {
         const val ADDR = "192.168.1.50"
         const val PORT = 9777
         const val SERVER = "invite.example.net"
-        const val CODE = "abcdefghjkmnpqrs"
-        const val OTHER_CODE = "0123456789abcdef"
+        const val CODE = "0123456789abcdefghjkmnpqrstvwxyz"
+        const val OTHER_CODE = "abcdefghjkmnpqrstvwxyz0123456789"
         const val REJOIN = "0f1e2d3c4b5a69780f1e2d3c4b5a6978"
         val FP = "ab".repeat(32)
         val PQ = "cd".repeat(32)

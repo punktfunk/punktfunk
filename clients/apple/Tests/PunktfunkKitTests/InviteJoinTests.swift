@@ -7,7 +7,7 @@ import XCTest
 @testable import PunktfunkKit
 
 final class InviteJoinTests: XCTestCase {
-    private let code = "abcdefghjkmnpqrs"
+    private let code = "0123456789abcdefghjkmnpqrstvwxyz"
     private let fp = String(repeating: "c", count: 64)
     private let pq = String(repeating: "b1", count: 32)
     private var link: HostInvite { HostInvite(server: "invite.example.net", code: code) }
@@ -127,7 +127,7 @@ final class InviteJoinTests: XCTestCase {
     func testAStrangersLinkTouchesNoSavedHost() throws {
         for held in [nil, String(repeating: "e1", count: 32)] {
             let saved = [couch(pq: held)]
-            let own = HostInvite(server: "own.example", code: "0000000000000000")
+            let own = HostInvite(server: "own.example", code: String(repeating: "0", count: 32))
             let host = try invited(name: "Label", hosts: saved)
             XCTAssertEqual(host.displayName, "Label")
             XCTAssertEqual(host.address, "")
@@ -150,7 +150,7 @@ final class InviteJoinTests: XCTestCase {
     func testALinkForASavedHostChangesItOnlyOnceIn() throws {
         for confirmed in [false, true] {
             let saved = [couch(pq: pq, confirmed: confirmed)]
-            let own = HostInvite(server: "own.example", code: "0000000000000000")
+            let own = HostInvite(server: "own.example", code: String(repeating: "0", count: 32))
             let host = try invited(name: "Label", hosts: saved)
             XCTAssertEqual(host.displayName, "Label")
             XCTAssertEqual(host.id, saved[0].id)
@@ -272,6 +272,10 @@ final class InviteJoinTests: XCTestCase {
         // The Keychain item, which holds all of it.
         XCTAssertEqual(
             try JSONDecoder().decode(HostInvite.self, from: JSONEncoder().encode(invite)), invite)
+        // Saved when a code had 16 characters: it reads as no invite, and the card asks for one.
+        let old = HostInvite(server: "invite.example.net", code: String(code.prefix(16)))
+        XCTAssertThrowsError(
+            try JSONDecoder().decode(HostInvite.self, from: JSONEncoder().encode(old)))
     }
 
     /// The shared JSON says only that there is an invite: the widgets read it.
@@ -314,7 +318,7 @@ final class InviteJoinTests: XCTestCase {
             hosts[1].id: HostInvite(server: "b.example", code: code),
         ]
         for other in [
-            HostInvite(server: "invite.example.net", code: "0000000000000000"),
+            HostInvite(server: "invite.example.net", code: String(repeating: "0", count: 32)),
             HostInvite(server: "c.example", code: code),
         ] {
             XCTAssertEqual(hosts.inviteEnded(other) { held[$0] }, [])
@@ -354,9 +358,9 @@ final class InviteJoinTests: XCTestCase {
                 HostInvite(server: "invite.example.net", code: self.code, rejoin: token))
         }
         XCTAssertNil(try dialed(server: "b.example", code: code).rejoin)
-        let other = try dialed(server: "invite.example.net", code: "0000000000000000")
+        let other = try dialed(server: "invite.example.net", code: String(repeating: "0", count: 32))
         XCTAssertNil(other.rejoin)
-        XCTAssertEqual(other.code, "0000000000000000")
+        XCTAssertEqual(other.code, String(repeating: "0", count: 32))
         XCTAssertEqual(
             try dialed(server: "invite.example.net", code: code).rejoin,
             Data(repeating: 1, count: 16))

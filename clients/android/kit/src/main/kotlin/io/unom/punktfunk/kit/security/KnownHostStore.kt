@@ -548,12 +548,13 @@ class KnownHostStore(context: Context, secrets: SecretText = IdentityStore(conte
         runCatching { inviteSecrets.all()[host.id] }.getOrNull()
 
     /**
-     * [host]'s invite with its secrets, for a join. Null for a host without one, and for one
-     * whose secrets stayed on another phone. Throws when they can't be read. Off the main thread.
+     * [host]'s invite with its secrets, for a join. Null for a host without one, for one whose
+     * secrets stayed on another phone, and for one whose code no link carries any more. Throws when they can't be read. Off the main thread.
      */
     fun inviteOf(host: KnownHost): HostInvite? {
         val saved = host.invite ?: return null
-        return inviteSecrets.all()[host.id]?.let { HostInvite(saved.server, it.code, saved.pq, it.rejoin) }
+        return inviteSecrets.all()[host.id]?.takeIf { it.code.length == INVITE_CODE_LEN }
+            ?.let { HostInvite(saved.server, it.code, saved.pq, it.rejoin) }
     }
 
     /**

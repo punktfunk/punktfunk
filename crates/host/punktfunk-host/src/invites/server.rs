@@ -12,8 +12,8 @@
 
 use super::knocks::Knocker;
 use super::{backoff, parse_server, Contact, InviteState, Invites, State};
-use pf_invite::seal::{Answer, Keys};
-use pf_invite::{Addrs, Message};
+use pf_invite::seal::Answer;
+use pf_invite::{Addrs, InviteId, Message};
 use punktfunk_core::transport::shared::InvitePackets;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::{Arc, PoisonError};
@@ -385,7 +385,7 @@ impl Client {
                 invite_id,
                 token: invite.token,
                 knock_id,
-                sealed: &Keys::new(&invite.secret).seal_answer(&knock_id, &reply.answer),
+                sealed: &invite.keys().seal_answer(&knock_id, &reply.answer),
             });
             if let Answer::Go { seen_at, .. } = &reply.answer {
                 if let Some(knocker) = invite.knocks.iter().find(|k| k.id == knock_id) {
@@ -498,7 +498,7 @@ impl Client {
         }
     }
 
-    fn send_unregister(&self, invite_id: [u8; 16], token: [u8; 16]) {
+    fn send_unregister(&self, invite_id: InviteId, token: [u8; 16]) {
         if let Some(cookie) = self.cookie {
             self.send(&Message::Unregister {
                 cookie,

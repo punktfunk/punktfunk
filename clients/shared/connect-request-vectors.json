@@ -87,7 +87,7 @@
         "videoFit": "fit", "dialer": "", "presetId": null, "presetName": null,
         "deliveryFlags": 0, "profile": null, "pyrowaveBppX100": 0, "studioRange": false, "viewWidth": 0, "viewHeight": 0,
         "hostScreen": "", "displayWidthMm": 0, "displayHeightMm": 0, "monitorWidthMm": 0, "monitorHeightMm": 0,
-        "inviteServer": "invite.example.net", "inviteCode": "abcdefghjkmnpqrs",
+        "inviteServer": "invite.example.net", "inviteCode": "0123456789abcdefghjkmnpqrstvwxyz",
         "inviteRejoinHex": "0123456789abcdef0123456789abcdef"
       },
       "json": {
@@ -103,7 +103,7 @@
         "video_fit": "fit", "dialer": "", "preset_id": null, "preset_name": null, "profile": null,
         "studio_range": false, "view_width": 0, "view_height": 0,
         "host_screen": "",
-        "invite_server": "invite.example.net", "invite_code": "abcdefghjkmnpqrs",
+        "invite_server": "invite.example.net", "invite_code": "0123456789abcdefghjkmnpqrstvwxyz",
         "invite_rejoin_hex": "0123456789abcdef0123456789abcdef"
       }
     }

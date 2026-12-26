@@ -139,15 +139,16 @@ fn the_link_names_the_server_the_host_and_its_pins() {
         displays(),
     );
     let mut invite = invites.create(in_an_hour(), GRANT).unwrap();
-    invite.secret = *b"0123456789";
+    (invite.token, invite.secret) = ([0x70; 16], *b"0123456789");
     let (link, web) = invites.links(&invite);
-    let rest = "60RK4CSM6MV3EE1S?server=invite.example.org:9000&pq=cd&name=Anna%27s%20PC";
+    let rest =
+        "GQZNAB3Z3YYDH95360RK4CSM6MV3EE1S?server=invite.example.org:9000&pq=cd&name=Anna%27s%20PC";
     assert_eq!(link, format!("punktfunk://invite/{rest}"));
     assert_eq!(web, format!("https://punktfunk.unom.io/invite#{rest}"));
     let code = link["punktfunk://invite/".len()..].split('?').next();
     assert_eq!(
         pf_invite::parse_link_code(code.unwrap()),
-        Some(invite.secret)
+        Some(invite.code())
     );
 }
 
