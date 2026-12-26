@@ -4,9 +4,9 @@ description: Make a handheld, a phone or a small box a controller for a host —
 ---
 
 A device can be a controller for a host and nothing more. Its controllers play on the host, and
-no picture or sound comes back. Use it when the game is already on a screen in front of you: a
-Steam Deck as the gamepad for the PC under the TV, or a small box that only carries the
-controllers plugged into it.
+no picture comes back. The host's sound comes only if you [turn it on](#sound). Use it when the
+game is already on a screen in front of you: a Steam Deck as the gamepad for the PC under the TV,
+or a small box that only carries the controllers plugged into it.
 
 ```mermaid Input goes to the host, feedback comes back
 graph LR
@@ -75,11 +75,28 @@ If your own shortcuts leave no way out on a controller, this mode uses the defau
 | Rumble, light bar, adaptive triggers | Come back to the controller |
 | [Controller speaker and haptics](/docs/controller-audio) | As in a stream, with the same settings |
 | Keyboard and mouse | Not sent |
+| The host's sound | Stays on the host, and plays on the device too once you [turn it on](#sound) |
 
 The device's controllers join the ones already playing on the host. They stay when another
 device's stream ends.
 
 On a Mac, keep Punktfunk in front: controllers are sent only while it is the active app.
+
+## Sound
+
+The host's sound can also play on the device, for headphones on a Steam Deck or a speaker beside
+the box. It is off each time you connect. Turning it on or off does not reconnect, and the host's
+own speakers keep playing.
+
+- **In the controller interface** on Linux, Windows and the Steam Deck: press the screen that says
+  this device is a controller, with a finger or the mouse. **Enter** on a keyboard does the same.
+  Press again to turn it off.
+- **From a command line**: add `--sound`. In the [unit](#a-box-with-no-screen), add it to the
+  `ExecStart` line.
+
+The host needs this feature too. With an older host the screen offers no sound, and `--sound`
+says **This host can't send its sound to a controller. Update the host, then connect again.**
+The controllers work either way.
 
 ## A box with no screen
 

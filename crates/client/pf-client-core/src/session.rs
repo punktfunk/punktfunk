@@ -2404,8 +2404,9 @@ fn codec_fallback_event(
 /// decodes and still queues, in silence: the device never closes, so a toggle costs
 /// neither a click nor a resync. A format the host moves to mid-stream reopens decoder and
 /// player at its first packet ([`play_audio`]). Best-effort: setup failure logs and the
-/// session streams video-only. Exits on stop or a closed plane.
-fn spawn_audio(
+/// session streams video-only. Exits on stop or a closed plane. A pad session that plays the
+/// host's sound runs it too ([`crate::pad_session::HostSound`]).
+pub(crate) fn spawn_audio(
     connector: Arc<NativeClient>,
     stop: Arc<AtomicBool>,
     name: Option<String>,

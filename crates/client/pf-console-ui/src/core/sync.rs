@@ -608,6 +608,7 @@ mod tests {
                         req: Default::default(),
                         name: "Desk".into(),
                         phase: crate::model::PadSessionPhase::Connecting,
+                        sound: None,
                     }));
                 },
                 &["PadSession"],

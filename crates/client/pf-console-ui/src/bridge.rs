@@ -1268,6 +1268,7 @@ mod tests {
             req,
             name: "Desk".into(),
             phase: PadSessionPhase::Connecting,
+            sound: None,
         }));
         let push = |json: serde_json::Value| {
             apply_push(&h, &store, Push::PadSession, &json.to_string()).expect("it parses");

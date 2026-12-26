@@ -4,10 +4,12 @@
 //! [`GamepadService::attach`](crate::gamepad::GamepadService::attach), which sends the
 //! controllers and plays their rumble as it does for a stream, and drops it to leave.
 //! [`PadSound::play`] plays a DualSense's haptics and speaker for as long as the session
-//! lasts. [`leave_bindings`] are the pad shortcuts that still mean something with no picture.
+//! lasts. [`HostSound::start`] also plays the host's own sound on this device, for a person who
+//! asks. [`leave_bindings`] are the pad shortcuts that still mean something with no picture.
 
 use crate::overlay_actions::SlotId;
-use crate::session::{dial_message, Join};
+use crate::session::{dial_message, spawn_audio, Join};
+use crate::session_control::Command;
 use crate::shortcuts::{self, Action, Binding, Client, Device};
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::config::{GamepadPref, Mode};
@@ -81,8 +83,8 @@ impl PadSound {
     }
 }
 
-/// A pad session's controller sound, playing. Dropping it stops the renderer and waits for
-/// it: the renderer holds the session, which closes once its last holder lets go.
+/// Sound of a pad session, playing. Dropping it stops the thread that plays and waits for it:
+/// the thread holds the session, which closes once its last holder lets go.
 pub struct Playing {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -94,6 +96,49 @@ impl Drop for Playing {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// The host's sound on this device, for as long as this lives. The host's own speakers keep
+/// playing.
+pub struct HostSound {
+    client: Arc<NativeClient>,
+    playing: Option<Playing>,
+}
+
+impl HostSound {
+    /// Asks `client`'s host for its sound and plays it on this device's speakers. `None` toward a
+    /// host that takes no such ask ([`NativeClient::takes_audio_asks`]), or once the session is
+    /// over.
+    pub fn start(client: &Arc<NativeClient>) -> Option<HostSound> {
+        // What came in after an earlier start stopped is old by now.
+        while client.next_audio(Duration::ZERO).is_ok() {}
+        client.request_audio(true).ok()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = spawn_audio(client.clone(), stop.clone(), None, Arc::default());
+        Some(HostSound {
+            client: client.clone(),
+            playing: Some(Playing { stop, thread }),
+        })
+    }
+}
+
+impl Drop for HostSound {
+    fn drop(&mut self) {
+        self.playing = None;
+        let _ = self.client.request_audio(false);
+    }
+}
+
+/// Whether the host's sound plays here after `command`, in a pad session whose host does or does
+/// not take the ask for it. `Err` says why this session can't apply the command.
+/// [`Command::Quit`] is the caller's.
+pub fn sound_after(command: Command, takes_asks: bool) -> Result<bool, &'static str> {
+    match command {
+        Command::Mute(true) => Ok(false),
+        Command::Mute(false) if takes_asks => Ok(true),
+        Command::Mute(false) => Err("this host is too old to send a controller session its sound"),
+        _ => Err("a controller session has no picture to set"),
     }
 }
 
@@ -241,6 +286,16 @@ mod tests {
         assert_eq!(PadSound::default().client_caps(), 0);
         for on in [sound(true, false), sound(false, true), sound(true, true)] {
             assert_eq!(on.client_caps(), punktfunk_core::quic::CLIENT_CAP_PAD_AUDIO);
+        }
+    }
+
+    /// `mute` turns the host's sound off anywhere, and on only toward a host that sends it.
+    #[test]
+    fn a_controller_session_applies_mute_alone() {
+        for takes in [true, false] {
+            assert_eq!(sound_after(Command::Mute(true), takes), Ok(false));
+            assert_eq!(sound_after(Command::Mute(false), takes).is_ok(), takes);
+            assert!(sound_after(Command::Fullscreen(true), takes).is_err());
         }
     }
 

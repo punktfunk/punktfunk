@@ -1423,7 +1423,8 @@ impl ServiceState {
     /// The controllers of `side` play on a host with no picture, until the console drops the
     /// takeover of `req` or the host ends the session. A worker like the speed test's: the
     /// shell raised the takeover, and this advances it and holds the session. A refusal is a
-    /// notice. The dial follows the profile this device remembers for the host.
+    /// notice. The dial follows the profile this device remembers for the host. The card's
+    /// switch for the host's sound shows once the host turns out to send it.
     #[allow(clippy::too_many_arguments)]
     fn pad_session(
         &self,
@@ -1435,7 +1436,7 @@ impl ServiceState {
         fp_hex: String,
         host_name: String,
     ) {
-        use pf_client_core::pad_session::{connect, PadDial};
+        use pf_client_core::pad_session::{connect, HostSound, PadDial};
         let identity = self.identity.clone();
         let (console, gamepad) = (to.console.clone(), self.gamepad.clone());
         let work = move || {
@@ -1506,11 +1507,21 @@ impl ServiceState {
             gamepad.attach(side, client.clone());
             let playing = sound.play(&client);
             console.advance_pad_session(&req, PadSessionPhase::Live { leave });
+            if client.takes_audio_asks() {
+                console.offer_pad_session_sound(&req);
+            }
+            let mut host_sound = None;
             while wanted() && !client.is_session_ended() {
+                if host_sound.is_some() != console.pad_session_sound(&req) {
+                    host_sound = match host_sound {
+                        None => HostSound::start(&client),
+                        Some(_) => None,
+                    };
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
             gamepad.detach(side);
-            drop(playing);
+            drop((playing, host_sound));
             if !wanted() {
                 return client.disconnect_quit();
             }

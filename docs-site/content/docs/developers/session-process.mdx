@@ -117,16 +117,21 @@ behind. Keep the pipe open for as long as the stream should run.
 
 ## Controller only
 
-With `--controller` the player opens no window and streams nothing back: the device's
+With `--controller` the player opens no window and streams no picture back: the device's
 controllers play on the host. See [Use a device as a controller](/docs/use-as-controller).
 
 ```sh
 punktfunk-session --controller --connect 192.168.1.20 --ctl-stdin
 ```
 
-- `ready` comes once the controllers play on the host. `start`, `state` and `stats` never come.
-- `"quit"` is the one command it applies, and the one `hello.commands` lists. Any other is
-  answered with `rejected` and the reason `unavailable`.
+- `ready` comes once the controllers play on the host. `start` and `stats` never come.
+- `"quit"` and `mute` are the commands it applies, and the ones `hello.commands` lists. Any other
+  is answered with `rejected` and the reason `unavailable`.
+- It starts muted. `{"mute":false}` also plays the host's sound on this device, and
+  `{"mute":true}` stops it. The host's own speakers keep playing. A host too old to send its sound
+  gives `rejected` with `unavailable`.
+- `--sound` starts it unmuted, with or without `--ctl-stdin`.
+- `state` holds `mute` alone, as `{"state":{"mute":true}}`.
 - Holding the leave shortcut on a controller ends it like `"quit"`: no last message, exit code `0`.
   On Linux so do `SIGTERM` and `SIGINT`: the session closes its connection first, and the host
   drops the controllers at once.

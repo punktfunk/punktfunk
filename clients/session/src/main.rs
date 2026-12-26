@@ -7,7 +7,7 @@
 //! on either side makes the other connect silently. `--pair - --connect host` runs the ceremony
 //! here, with no window and no toolkit, for machines that have only a shell.
 //! `--controller --connect host` opens no window either: this device's controllers play on
-//! the host and nothing is streamed back.
+//! the host and no picture is streamed back. `--sound` plays the host's sound here too.
 //!
 //! Stdout is the machine interface (the shell↔session contract): one JSON message a line,
 //! each `{"name":{…}}`. `hello` comes first, `ready` after the first presented frame (or once
@@ -474,12 +474,16 @@ mod session_main {
     /// How long `--redial` waits before it dials again.
     const REDIAL_PAUSE: Duration = Duration::from_secs(5);
 
+    /// `--sound`: a controller session also plays the host's sound on this device.
+    const SOUND_ARG: &str = "--sound";
+
     /// `--controller`: this device's controllers play on the host, with no window and no
-    /// picture. It runs until the host ends it, the leave shortcut is held on a controller,
-    /// the process is told to end, or stdin closes under `--ctl-stdin`. With `redial` only
-    /// the last three and a host whose identity does not match end it: a failed dial, an
-    /// ended session and a lost connection are each followed by another dial. A device with
-    /// a screen shows the same from its app's host card.
+    /// picture. The host's sound plays here with [`SOUND_ARG`], or once a parent sends
+    /// `{"mute":false}`; a redial keeps what was asked last. It runs until the host ends it,
+    /// the leave shortcut is held on a controller, the process is told to end, or stdin closes
+    /// under `--ctl-stdin`. With `redial` only the last three and a host whose identity does
+    /// not match end it: a failed dial, an ended session and a lost connection are each
+    /// followed by another dial. A device with a screen shows the same from its app's host card.
     fn controller(
         mut dial: pf_client_core::pad_session::PadDial,
         settings: &trust::Settings,
@@ -497,32 +501,25 @@ mod session_main {
         let fired = gamepad.shortcut_events();
         // A parent's SIGTERM and a terminal's Ctrl+C leave as the shortcut does.
         let ending = pad_session::end_signals();
-        // Only quit means something with no picture: any other command is turned away.
-        let asked_to_quit = || {
-            let lines = control.iter().flat_map(|c| c.try_iter());
-            let quit = lines.fold(false, |quit, r| {
-                if r.command == session_control::Command::Quit {
-                    return true;
-                }
-                let why = "a controller session has no picture or sound to set";
-                let unavailable = session_control::Reason::Unavailable;
-                let rejected = session_control::Rejected::new(&r.line, unavailable, why);
-                emit(SessionLine::Rejected(&rejected));
-                quit
-            });
+        // Commands wait here for the connection, except quit.
+        let mut held: Vec<session_control::Received> = Vec::new();
+        let asked_to_quit = |held: &mut Vec<session_control::Received>| {
+            held.extend(control.iter().flat_map(|c| c.try_iter()));
+            let quit = (held.iter()).any(|r| r.command == session_control::Command::Quit);
             quit || ending.load(Ordering::SeqCst)
         };
         // The pause before a redial: `true` when a quit cut it short.
-        let quit_within = |pause: Duration| {
+        let quit_within = |pause: Duration, held: &mut Vec<_>| {
             let until = Instant::now() + pause;
             while Instant::now() < until {
-                if asked_to_quit() {
+                if asked_to_quit(held) {
                     return true;
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
             false
         };
+        let mut wants_sound = arg_flag(SOUND_ARG);
         loop {
             let pending = || emit(SessionLine::AwaitingApproval);
             let client = match pad_session::connect(dial.again(), ending.clone(), pending) {
@@ -530,7 +527,7 @@ mod session_main {
                 Err(_) if ending.load(Ordering::SeqCst) => return 0,
                 Err(failed) if redial && !failed.trust_rejected => {
                     tracing::warn!(reason = %failed.msg, "pad session did not start, dialing again");
-                    if quit_within(REDIAL_PAUSE) {
+                    if quit_within(REDIAL_PAUSE, &mut held) {
                         return 0;
                     }
                     continue;
@@ -555,16 +552,44 @@ mod session_main {
             if let Some(leave) = &leave {
                 eprintln!("{leave}");
             }
-
-            let mut left = false;
-            while !left && !client.is_session_ended() {
-                let held = std::iter::from_fn(|| fired.try_recv().ok())
+            let takes_asks = client.takes_audio_asks();
+            if wants_sound && !takes_asks {
+                eprintln!("{}", pf_l10n::client::controller_sound_unavailable());
+            }
+            let (mut left, mut told, mut sound) = (false, None, None);
+            while !client.is_session_ended() {
+                let shortcut = std::iter::from_fn(|| fired.try_recv().ok())
                     .any(|(_, _, action, _)| pad_session::leaves(&action));
-                left = held || asked_to_quit();
+                left = shortcut || asked_to_quit(&mut held);
+                if left {
+                    break;
+                }
+                for r in held.drain(..) {
+                    match pad_session::sound_after(r.command, takes_asks) {
+                        Ok(on) => wants_sound = on,
+                        Err(why) => {
+                            let unavailable = session_control::Reason::Unavailable;
+                            let rejected =
+                                session_control::Rejected::new(&r.line, unavailable, why);
+                            emit(SessionLine::Rejected(&rejected));
+                        }
+                    }
+                }
+                if sound.is_some() != (wants_sound && takes_asks) {
+                    sound = match sound {
+                        None => pad_session::HostSound::start(&client),
+                        Some(_) => None,
+                    };
+                }
+                let muted = sound.is_none();
+                if control.is_some() && told != Some(muted) {
+                    session_control::emit_mute(muted);
+                    told = Some(muted);
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
             gamepad.detach(side);
-            drop(playing);
+            drop((playing, sound));
             if left {
                 client.disconnect_quit();
             } else if let Some(reason) = pf_client_core::session::end_message(&client) {
@@ -577,7 +602,7 @@ mod session_main {
                 std::thread::sleep(Duration::from_millis(10));
             }
             drop(client);
-            if left || !redial || quit_within(REDIAL_PAUSE) {
+            if left || !redial || quit_within(REDIAL_PAUSE, &mut held) {
                 return 0;
             }
         }
@@ -1158,7 +1183,7 @@ mod session_main {
         } else {
             eprintln!(
                 "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--fullscreen] [--all-screens] [--ctl-stdin]\n\
-                 \x20      punktfunk-session --controller --connect host[:port] [--fp HEX] [--as PROFILE] [--redial] [--ctl-stdin]\n\
+                 \x20      punktfunk-session --controller --connect host[:port] [--fp HEX] [--as PROFILE] [--sound] [--redial] [--ctl-stdin]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--all-screens] [--json-status] [--until-no-controller]\n\
                  \x20      punktfunk-session --pair - --connect host[:port] [--name LABEL]\n\
                  \n\
@@ -1172,8 +1197,9 @@ mod session_main {
                  --ctl-stdin takes commands as JSON lines on stdin and ends the session when\n\
                  stdin closes; the developer docs list them.\n\
                  --controller opens no window: this device's controllers play on the host and\n\
-                 nothing is streamed back. It ends when the leave shortcut is held. With\n\
+                 no picture is streamed back. It ends when the leave shortcut is held. With\n\
                  --redial it dials again whenever the host is away or ends the session.\n\
+                 With --sound the host's sound plays on this device too.\n\
                  --connect never dials a host it has no pinned fingerprint for —\n\
                  enrol with --pair (no display needed), in the console, or from the desktop\n\
                  client."
@@ -1184,10 +1210,10 @@ mod session_main {
         let controlled = arg_flag(session_control::STDIN_ARG);
         emit(SessionLine::Hello {
             version: crate::version::get(),
-            // A controller session has no picture or sound to set.
+            // A controller session has no picture to set.
             commands: match (controlled, arg_flag(orchestrate::CONTROLLER_ARG)) {
                 (true, false) => session_control::COMMANDS,
-                (true, true) => &["quit"],
+                (true, true) => &["quit", "mute"],
                 (false, _) => &[],
             },
         });

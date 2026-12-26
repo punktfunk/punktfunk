@@ -196,11 +196,12 @@ impl Shell {
 
     /// The pad session's card: the connect card's words while it dials, then that this device
     /// is a controller and how a controller leaves. Live, the pads play on the host, so the
-    /// legend names Back only for keys: a pad's B is the game's.
+    /// legend names keys only for a keyboard or a remote: a pad's buttons are the game's. Where
+    /// the host's sound is offered, a press anywhere on the card turns it on or off.
     fn controller_card(&self, p: &PadSessionStatus) -> Card {
         use pf_l10n::{client, common};
         let back = |label: &str| vec![Hint::new(HintKey::Back, label)];
-        let keys_drive = matches!(self.glyphs, GlyphStyle::Keyboard | GlyphStyle::Remote);
+        let mut tap = None;
         let (spinner, title, body, keys) = match &p.phase {
             PadSessionPhase::Connecting => (
                 true,
@@ -217,15 +218,30 @@ impl Shell {
                 let title = client::pair_waiting_for_approval().into();
                 (true, title, body, back(common::common_cancel()))
             }
-            PadSessionPhase::Live { leave } => (
-                false,
-                client::controller_connected(&p.name),
-                leave.clone().unwrap_or_default(),
-                match keys_drive {
-                    true => back(common::common_disconnect()),
-                    false => Vec::new(),
-                },
-            ),
+            PadSessionPhase::Live { leave } => {
+                let mut keys = back(common::common_disconnect());
+                let mut lines: Vec<String> = leave.iter().cloned().collect();
+                if let Some(on) = p.sound {
+                    let (line, turn) = match on {
+                        true => (
+                            client::controller_sound_on_press(&p.name),
+                            client::controller_sound_turn_off(),
+                        ),
+                        false => (
+                            client::controller_sound_off_press(&p.name),
+                            client::controller_sound_turn_on(),
+                        ),
+                    };
+                    lines.push(line);
+                    keys.insert(0, Hint::new(HintKey::Confirm, turn));
+                    tap = Some(MenuEvent::Confirm);
+                }
+                if !matches!(self.glyphs, GlyphStyle::Keyboard | GlyphStyle::Remote) {
+                    keys.clear();
+                }
+                let title = client::controller_connected(&p.name);
+                (false, title, lines.join("\n"), keys)
+            }
         };
         Card {
             appear: 1.0,
@@ -234,7 +250,7 @@ impl Shell {
             body,
             keys,
             chart: false,
-            tap: None,
+            tap,
         }
     }
 

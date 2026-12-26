@@ -272,6 +272,9 @@ pub struct PadSessionStatus {
     pub req: RequestKey,
     pub name: String,
     pub phase: PadSessionPhase,
+    /// Whether the host's sound also plays on this device. `None` until the service offers it
+    /// ([`ConsoleShared::offer_pad_session_sound`]).
+    pub sound: Option<bool>,
 }
 
 /// Where a pad session is: it dials, the host asks its operator, then the controllers play.
@@ -879,6 +882,31 @@ impl ConsoleShared {
         if let Some(p) = s.pad_session.as_mut().filter(|p| p.req == *req) {
             p.phase = phase;
         }
+    }
+
+    /// The service can play the host's sound here during the pad session of `req`. Its card then
+    /// offers that, off at first.
+    pub fn offer_pad_session_sound(&self, req: &RequestKey) {
+        let mut s = self.own.lock().unwrap();
+        if let Some(p) = s.pad_session.as_mut().filter(|p| p.req == *req) {
+            p.sound = Some(false);
+        }
+    }
+
+    /// Whether the person has the host's sound on in the pad session of `req`. The service that
+    /// offered it polls this and follows.
+    pub fn pad_session_sound(&self, req: &RequestKey) -> bool {
+        let s = self.own.lock().unwrap();
+        let of = s.pad_session.as_ref().filter(|p| p.req == *req);
+        of.and_then(|p| p.sound).unwrap_or(false)
+    }
+
+    /// The person's press on the card: what the sound is after it, `None` while none is offered.
+    pub(crate) fn flip_pad_session_sound(&self) -> Option<bool> {
+        let mut s = self.own.lock().unwrap();
+        let on = s.pad_session.as_mut()?.sound.as_mut()?;
+        *on = !*on;
+        Some(*on)
     }
 
     /// The service's pad session of `req` is over: its takeover goes.

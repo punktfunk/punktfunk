@@ -1671,7 +1671,8 @@ impl Shell {
     /// lands, A or B on the launch hold shows the stream. A hold on this device dialed
     /// nothing and cancels nothing: B takes its screen down and the launch is still watched;
     /// once it gave up, A or B leaves it. The card over a title playing here has one action,
-    /// End game.
+    /// End game. A on the controller card turns the host's sound on or off, where that is
+    /// offered; no controller sends it, because its buttons go to the host.
     fn takeover_menu(&mut self, t: Takeover, ev: MenuEvent) -> Option<MenuPulse> {
         match (t, ev) {
             (Takeover::Launching, MenuEvent::Confirm | MenuEvent::Back)
@@ -1714,6 +1715,10 @@ impl Shell {
                 self.show_toast(text);
             }
             (Takeover::Controller, MenuEvent::Back) => self.close_pad_session(),
+            (Takeover::Controller, MenuEvent::Confirm) => {
+                let on = self.console.flip_pad_session_sound()?;
+                self.pad_session.as_mut()?.sound = Some(on);
+            }
             _ => return None,
         }
         Some(match ev {
@@ -2101,6 +2106,7 @@ impl Shell {
                     req: req.clone(),
                     name: host_name.clone(),
                     phase: PadSessionPhase::Connecting,
+                    sound: None,
                 };
                 self.console.put_pad_session(Some(status.clone()));
                 self.pad_session = Some(status);
