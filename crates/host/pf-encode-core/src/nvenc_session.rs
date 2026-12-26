@@ -2046,7 +2046,9 @@ impl NvSession {
                     // `ts` lies in `[oldest_in_dpb, frame_idx - 1]`, a frame still in the DPB.
                     let st = unsafe { (self.api.invalidate_ref_frames)(self.encoder, ts as u64) };
                     if st.nv_ok().is_err() {
-                        return false;
+                        // H.264 refuses a range that leaves only long-term pictures, as a loss
+                        // right behind an IDR does. It takes a frame forced onto one of them.
+                        return self.force_kept(first).unwrap_or(false);
                     }
                 }
                 self.last_rfi_range = Some((first, last));
@@ -2460,6 +2462,8 @@ mod recovery_tests {
         static BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         /// Invalidations the stub driver took on this test's thread.
         static INVALIDATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The stub driver refuses every invalidation.
+        static REFUSE_INVALIDATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// The one capability the stub GPU lacks; every other cap reads 8192.
         static LACKS: std::cell::Cell<Option<nv::NV_ENC_CAPS>> = const { std::cell::Cell::new(None) };
         /// The one capability query the stub driver fails.
@@ -2487,6 +2491,9 @@ mod recovery_tests {
     }
 
     unsafe extern "C" fn invalidate(_: *mut c_void, _: u64) -> nv::NVENCSTATUS {
+        if REFUSE_INVALIDATION.get() {
+            return nv::NVENCSTATUS::NV_ENC_ERR_UNSUPPORTED_PARAM;
+        }
         INVALIDATED.set(INVALIDATED.get() + 1);
         nv::NVENCSTATUS::NV_ENC_SUCCESS
     }
@@ -3039,6 +3046,25 @@ mod recovery_tests {
         assert!(s.invalidate_ref_frames(11, 11));
         assert!(s.pending_anchor && s.wave.is_none(), "the IDR anchors");
         assert_eq!(INVALIDATED.get(), 1);
+    }
+
+    /// The driver refuses the invalidation of a loss right behind an IDR: the IDR sits in a
+    /// long-term slot and anchors the next frame. Without such slots the caller keyframes.
+    #[test]
+    fn a_refused_invalidation_anchors_on_a_kept_picture() {
+        for ltr_frames in [0, 2] {
+            let mut s = stub_session(Codec::H264, 128);
+            s.ltr_frames = ltr_frames;
+            for _ in 0..3 {
+                encode(&mut s).expect("the stub driver accepts every picture");
+            }
+            REFUSE_INVALIDATION.set(true);
+            let answered = s.invalidate_ref_frames(1, 1);
+            REFUSE_INVALIDATION.set(false);
+            assert_eq!(answered, ltr_frames > 0);
+            assert_eq!(s.live.ltr_force, (ltr_frames > 0).then_some(0), "the IDR");
+            assert_eq!(encode(&mut s).expect("a frame").anchor, ltr_frames > 0);
+        }
     }
 
     /// Confirmations trail by six frames, and a loss is reported past the short-term window:
