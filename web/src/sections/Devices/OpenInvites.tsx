@@ -158,7 +158,7 @@ export const InviteRow: FC<{
 						<AnimatePresence>
 							{invite.knocks.map((k) => (
 								<KnockRow
-									key={k.code}
+									key={k.id}
 									knock={k}
 									busy={answering === k.id}
 									onAnswer={(approve) => onAnswer(k, approve)}

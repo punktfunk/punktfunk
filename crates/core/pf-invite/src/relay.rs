@@ -55,6 +55,8 @@ impl Limit {
 pub struct Config {
     /// Open invites at once. One more is not registered.
     pub max_registrations: usize,
+    /// Open invites at once of one IPv4 address or one IPv6 /48, the most one line is given.
+    pub max_per_network: usize,
     /// What one IPv4 address or one IPv6 /64 may send with a cookie that is valid or renewable.
     pub per_source: Limit,
     /// Answers to senders whose cookie is missing, wrong or too old to renew, all together.
@@ -65,9 +67,12 @@ impl Default for Config {
     /// A host sends one Register in 20 s and a device at most one Knock a second, so 10 a second
     /// leaves room for a household or a carrier's shared address. 20,000 answers a second to
     /// unproven senders bound the server's own outbound traffic, about 11 Mbit/s of Cookies.
+    /// 1,000 invites leave room for the hosts behind a carrier's shared address, and one network
+    /// takes a hundredth of the table.
     fn default() -> Self {
         Config {
             max_registrations: 100_000,
+            max_per_network: 1_000,
             per_source: Limit {
                 burst: 40,
                 every: Duration::from_millis(100),
@@ -84,6 +89,9 @@ pub struct Relay {
     config: Config,
     secret: [u8; 32],
     registrations: HashMap<[u8; 16], Registration>,
+    /// Registrations per [`network`]. Each tick counts them anew, so one that ended frees its
+    /// place within a second.
+    networks: HashMap<IpAddr, usize>,
     /// One bucket per source that has sent a cookie of its own lately, as [`Limit::take`] keeps it.
     sources: HashMap<IpAddr, Duration>,
     unproven: Duration,
@@ -132,6 +140,7 @@ impl Relay {
             config,
             secret,
             registrations: HashMap::new(),
+            networks: HashMap::new(),
             sources: HashMap::new(),
             unproven: Duration::ZERO,
         }
@@ -199,7 +208,9 @@ impl Relay {
             Message::Register {
                 invite_id, token, ..
             } => {
-                let has_room = self.registrations.len() < self.config.max_registrations;
+                let taken = self.networks.get(&network(from)).copied().unwrap_or(0);
+                let has_room = self.registrations.len() < self.config.max_registrations
+                    && taken < self.config.max_per_network;
                 match self.live(&invite_id, now) {
                     Some(r) if same(&r.token, &token) => r.host.update(from, now),
                     None if has_room => {
@@ -209,6 +220,7 @@ impl Relay {
                             knocks: Vec::new(),
                         };
                         self.registrations.insert(invite_id, registration);
+                        *self.networks.entry(network(from)).or_default() += 1;
                     }
                     _ => return,
                 }
@@ -290,6 +302,10 @@ impl Relay {
             r.knocks.retain(|(_, device)| device.is_live(now));
             r.host.is_live(now)
         });
+        self.networks.clear();
+        for r in self.registrations.values() {
+            *self.networks.entry(network(r.host.newest)).or_default() += 1;
+        }
         self.sources.retain(|_, full_at| *full_at > now);
     }
 
@@ -323,8 +339,18 @@ fn period(now: Duration) -> u64 {
 
 /// What one limit covers: an IPv4 address, or the /64 a single IPv6 line has to itself.
 fn source(addr: SocketAddr) -> IpAddr {
+    prefix(addr, 64)
+}
+
+/// What [`Config::max_per_network`] covers.
+fn network(addr: SocketAddr) -> IpAddr {
+    prefix(addr, 48)
+}
+
+/// An IPv4 address, or the first `bits` of an IPv6 one.
+fn prefix(addr: SocketAddr, bits: u32) -> IpAddr {
     match addr.ip() {
-        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX)).into(),
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() & (u128::MAX << (128 - bits))).into(),
         v4 => v4,
     }
 }
@@ -829,6 +855,35 @@ mod tests {
         };
         assert_eq!(net.send(DEVICE, &second.encode()), []);
         assert_eq!(net.register(HOST, TOKEN), registered(HOST));
+    }
+
+    /// One line may hold every /64 of a /48. A closed or lapsed invite frees its place.
+    #[test]
+    fn a_network_has_a_share_of_the_registrations() {
+        let mut net = Net::with(Config {
+            max_per_network: 2,
+            ..Config::default()
+        });
+        let register = |net: &mut Net, from: &str, n: u8| {
+            let cookie = net.cookie(from);
+            let (invite_id, token) = ([n; 16], TOKEN);
+            let register = Message::Register {
+                cookie,
+                invite_id,
+                token,
+            };
+            !net.send(from, &register.encode()).is_empty()
+        };
+        assert!(register(&mut net, "[2001:db8:1:1::1]:9770", 1));
+        assert!(register(&mut net, "[2001:db8:1:2::1]:9770", 2));
+        assert!(!register(&mut net, "[2001:db8:1:3::1]:9770", 3));
+        assert!(register(&mut net, "[2001:db8:1:1::1]:9770", 1), "it is in");
+        assert!(register(&mut net, "[2001:db8:2:1::1]:9770", 3));
+        assert!(register(&mut net, HOST, 4));
+
+        net.now += LAPSE;
+        net.relay.tick(net.now);
+        assert!(register(&mut net, "[2001:db8:1:3::1]:9770", 5));
     }
 
     #[test]

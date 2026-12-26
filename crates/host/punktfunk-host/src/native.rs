@@ -1376,12 +1376,12 @@ async fn serve_session(
     if opts.require_pairing {
         let gate_hello = &first.hello;
         let fp = conn.peer_fingerprint();
-        // `effective`, not `is_paired`: an expired record is listed but not authorized, so it
+        // `admits`, not `is_paired`: an expired record is listed but not authorized, so it
         // knocks like an unpaired device and re-approval is the re-grant.
         let paired = fp
             .as_ref()
             .map(|fp| {
-                np.effective(&hex::encode(fp), crate::clock::unix_secs())
+                np.admits(&hex::encode(fp), crate::clock::unix_secs())
                     .is_some()
             })
             .unwrap_or(false);
@@ -3309,7 +3309,7 @@ async fn admit(
 ) -> Result<Admission> {
     let at_unix = crate::clock::unix_secs();
     let (grants, deadline_unix, watch) = match fp_hex {
-        Some(fp_hex) => match host.np.effective(fp_hex, at_unix) {
+        Some(fp_hex) => match host.np.admits(fp_hex, at_unix) {
             Some(mask) => {
                 // Subscribe before reading the deadline so a racing edit lands in this borrow
                 // or as the first change — never in a gap.

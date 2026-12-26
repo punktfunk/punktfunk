@@ -48,6 +48,10 @@ pub struct PairedClient {
     /// refuses a new session and spares a live one ([`super::NativePairing::effective`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<String>,
+    /// That invite is gone, so its device opens no new session
+    /// ([`super::NativePairing::admits`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invite_over: bool,
     /// Player slot this device's pads take, 0-based, or `None` for the lazy claim.
     /// Not an authorization input: it places controllers, it never widens access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -435,6 +439,7 @@ impl TrustStore {
                     existing.expires_unix = a.expires_unix;
                     existing.until_disconnect = a.until_disconnect;
                     existing.invite = invite.map(str::to_string);
+                    existing.invite_over = false;
                     existing.granted_unix = Some(crate::clock::unix_secs());
                 }
                 existing.fingerprint.clone()
@@ -449,6 +454,7 @@ impl TrustStore {
                     granted_unix: access.map(|_| crate::clock::unix_secs()),
                     until_disconnect: access.is_some_and(|a| a.until_disconnect),
                     invite: invite.map(str::to_string),
+                    invite_over: false,
                     preferred_pad_slot: None,
                     origin: None,
                     last_seen_unix: None,
@@ -478,6 +484,8 @@ impl TrustStore {
         for c in &mut p.clients.clients {
             if c.invite.as_deref() == Some(id) {
                 ended.push(c.fingerprint.clone());
+                changed |= !c.invite_over;
+                c.invite_over = true;
                 if c.expires_unix.is_none_or(|t| now_unix < t) {
                     c.expires_unix = Some(now_unix);
                     changed = true;
@@ -491,6 +499,15 @@ impl TrustStore {
             }
         }
         Ok(ended)
+    }
+
+    #[cfg(test)]
+    pub(super) fn move_invite_end(&self, id: &str, unix: i64) {
+        let mut p = self.lock();
+        let all = p.clients.clients.iter_mut();
+        all.filter(|c| c.invite.as_deref() == Some(id))
+            .for_each(|c| c.expires_unix = Some(unix));
+        save(&p).unwrap();
     }
 
     /// Overwrite access on an existing record and mark it [`GRANTS_REV`]. Unknown fingerprint
@@ -511,6 +528,7 @@ impl TrustStore {
             != (access.expires_unix, access.until_disconnect)
         {
             existing.invite = None;
+            existing.invite_over = false;
         }
         existing.grants = Some(access.grants);
         existing.grants_rev = Some(GRANTS_REV);
@@ -773,6 +791,7 @@ mod tests {
             granted_unix: None,
             until_disconnect: false,
             invite: None,
+            invite_over: false,
             preferred_pad_slot: None,
             origin: None,
             last_seen_unix: None,

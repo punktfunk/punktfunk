@@ -191,7 +191,8 @@ async fn a_device_that_knocks_is_let_in_through_the_route() {
     let (_, b) = send(&app, get_req("/api/v1/invites")).await;
     let knocks = b["invites"][0]["knocks"].as_array().unwrap();
     assert_eq!(knocks.len(), 2);
-    assert_eq!(knocks[0]["id"], "01".repeat(16));
+    let ids = [0, 1].map(|i| knocks[i]["id"].as_str().unwrap().to_string());
+    assert!(ids[0].len() == 32 && ids[0] != ids[1], "{ids:?}");
     assert_eq!(knocks[0]["name"], "Anna's phone");
     assert_eq!(knocks[0]["platform"], "ios");
     assert_eq!(knocks[0]["code"], "0101 0101 0101 0101");
@@ -204,15 +205,14 @@ async fn a_device_that_knocks_is_let_in_through_the_route() {
     let raw = summary.to_string();
     assert!(!raw.contains("Anna") && !raw.contains("0101"), "{raw}");
 
-    let decide = |n: &str, what: &str| {
+    let decide = |friend: usize, what: &str| {
         let path = format!(
             "/api/v1/invites/{}/knocks/{}/{what}",
-            invite.id,
-            n.repeat(16)
+            invite.id, ids[friend]
         );
         axum::http::Request::post(path).body(Body::empty()).unwrap()
     };
-    let (s, _) = send(&app, decide("01", "approve")).await;
+    let (s, _) = send(&app, decide(0, "approve")).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let Some(Answer::Go {
         host_name, seen_at, ..
@@ -226,12 +226,12 @@ async fn a_device_that_knocks_is_let_in_through_the_route() {
     let (_, b) = send(&app, get_req("/api/v1/invites")).await;
     assert_eq!(b["invites"][0]["knocks"][0]["state"], "approved");
 
-    let (s, _) = send(&app, decide("02", "deny")).await;
+    let (s, _) = send(&app, decide(1, "deny")).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let declined = Answer::Denied(Denial::Declined);
     assert_eq!(friends[1].answer(), Some(declined));
     for what in ["approve", "deny"] {
-        let (s, b) = send(&app, decide("02", what)).await;
+        let (s, b) = send(&app, decide(1, what)).await;
         assert_eq!(
             (s, &b["code"]),
             (StatusCode::NOT_FOUND, &"invite_knock_gone".into())

@@ -5348,7 +5348,7 @@ fn an_internet_request_is_listed_and_sent_to_its_pin() {
 /// for the operator as any unpaired device does.
 #[test]
 fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
-    use crate::invites::knock_tests::{ask, asking};
+    use crate::invites::knock_tests::{ask, ask_at, asking};
     use crate::invites::tests::{displays, in_an_hour};
     use crate::invites::{Grant, Invites, LinkHost};
     let _registry = crate::session_status::tests::registry_lock();
@@ -5382,7 +5382,8 @@ fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
     ask(&invites, &invite, friend_fp);
     let knock = asking(&invites, &invite).remove(0);
     assert!(invites.approve(&invite.id, &knock));
-    ask(&invites, &invite, stranger_fp);
+    let later = tokio::time::Instant::now();
+    ask_at(&invites, &invite, (stranger_fp, 2), None, later);
 
     let (profiles, on) = (test_profiles(), Some(invites.clone()));
     let identity = crate::identity::ephemeral().unwrap();
