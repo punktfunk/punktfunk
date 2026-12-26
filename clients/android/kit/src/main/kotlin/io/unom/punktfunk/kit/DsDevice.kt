@@ -388,9 +388,9 @@ object DsDevice {
     // ---- Output reports ----
     //
     // Every write is valid-flag-selective: only the flagged channel applies, the firmware keeps
-    // the rest (the same contract the host's `parse_ds_output` mirrors — an unflagged parse would
-    // turn every rumble into a lightbar-off). The DS4 is the exception: its builder writes the
-    // full composed motors+LED state each time with both flags, SDL's proven-on-hardware shape.
+    // the rest. The coil source is the exception: every report names it ([ds5HoldRumble]). The
+    // DS4's builder writes the full composed motors+LED state each time with both flags, as SDL
+    // does.
 
     // DS5 output report 0x02, report-relative offsets (`dualsense_proto::parse_ds_output`):
     // [1] valid_flag0 (bit0 compat vibration, bit1 haptics select, bit2 R2 block, bit3 L2 block),
@@ -477,17 +477,25 @@ object DsDevice {
      * `(0, 0)` is [ds5AudioHapticsReport], as SDL stops a rumble: it ends the emulation and gives
      * the coils back in one write. A stop that set `HAPTICS_SELECT` would leave them muted.
      */
-    fun ds5RumbleReport(model: Model, low: Int, high: Int): ByteArray =
-        if (low == 0 && high == 0) {
-            ds5AudioHapticsReport(model)
-        } else {
-            newDs5(model).also {
-                it[1] = (DS5_FLAG0_COMPAT_VIBRATION or DS5_FLAG0_HAPTICS_SELECT).toByte()
-                it[39] = DS5_FLAG2_VIBRATION2.toByte()
-                it[3] = wireAmplitudeToByte(high).toByte()
-                it[4] = wireAmplitudeToByte(low).toByte()
-            }
+    fun ds5RumbleReport(model: Model, low: Int, high: Int): ByteArray = ds5HoldRumble(newDs5(model), low, high)
+
+    /**
+     * A copy of [report], a DS5 output report, with the rumble the pad plays written in. A DS5
+     * takes its coil source from every output report: one without the motor levels gives the
+     * coils to audio haptics, and the rumble stops. A report that names the source itself, and
+     * any report while nothing plays, comes back as it is.
+     */
+    fun ds5HoldRumble(report: ByteArray, low: Int, high: Int): ByteArray {
+        val source = DS5_FLAG0_COMPAT_VIBRATION or DS5_FLAG0_HAPTICS_SELECT
+        if (low == 0 && high == 0 || report.size <= 39 || report[0].toInt() != 0x02) return report
+        if (report[1].toInt() and source != 0) return report
+        return report.copyOf().also {
+            it[1] = (it[1].toInt() or source).toByte()
+            it[39] = (it[39].toInt() or DS5_FLAG2_VIBRATION2).toByte()
+            it[3] = wireAmplitudeToByte(high).toByte()
+            it[4] = wireAmplitudeToByte(low).toByte()
         }
+    }
 
     /**
      * DS5/Edge adaptive-trigger effect: [which] 0 = L2, 1 = R2; [effect] is the raw 11-byte

@@ -54,6 +54,22 @@ class OutLaneTest {
         assertEquals(listOf(-1, 2, -3), sent)
     }
 
+    /** A pending report would otherwise carry a state that a later report has since replaced. */
+    @Test
+    fun aReportIsFinishedAsItLeavesNotAsItIsWritten() {
+        var level = 10
+        val lane = OutLane { byteArrayOf(it[0], level.toByte()) }
+        val left = mutableListOf<List<Int>>()
+        val take = { r: ByteArray -> left += r.map(Byte::toInt); true }
+        lane.write(byteArrayOf(1), OutReportQueue.NO_COALESCE, take)
+        lane.open(take)
+        lane.write(byteArrayOf(2), OutReportQueue.NO_COALESCE, take)
+        lane.write(byteArrayOf(3), OutReportQueue.NO_COALESCE, take)
+        level = 0
+        lane.completed()
+        assertEquals(listOf(listOf(1, 10), listOf(2, 10), listOf(3, 0)), left)
+    }
+
     /** A report the request refuses is skipped, and the next pending one goes instead. */
     @Test
     fun aRefusedSubmitTriesTheNextReport() {

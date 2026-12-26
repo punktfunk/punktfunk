@@ -6,7 +6,10 @@ package io.unom.punktfunk.kit
  * orders those two with [seal] and [close], so a report is never submitted twice, never after the
  * request behind it closed, and never after the seal.
  */
-internal class OutLane {
+internal class OutLane(
+    /** Finishes a report as it is submitted, for a field that only that moment knows. */
+    private val leaving: (ByteArray) -> ByteArray = { it },
+) {
     private val pending = OutReportQueue<ByteArray>()
 
     /** Submits one transfer. Null until the reader has set its request up, and once [close]d. */
@@ -25,9 +28,9 @@ internal class OutLane {
      * False when the report is on neither way.
      */
     @Synchronized
-    fun write(data: ByteArray, coalesce: Int, direct: () -> Boolean): Boolean = when {
+    fun write(data: ByteArray, coalesce: Int, direct: (ByteArray) -> Boolean): Boolean = when {
         sealed -> false
-        submit == null -> direct()
+        submit == null -> direct(leaving(data))
         else -> pending.offer(data, coalesce).also { submitNext() }
     }
 
@@ -56,6 +59,6 @@ internal class OutLane {
 
     private fun submitNext() {
         val send = submit ?: return
-        while (!inFlight) inFlight = send(pending.poll() ?: return)
+        while (!inFlight) inFlight = send(leaving(pending.poll() ?: return))
     }
 }

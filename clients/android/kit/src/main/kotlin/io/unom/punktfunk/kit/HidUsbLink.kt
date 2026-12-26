@@ -49,6 +49,7 @@ class HidUsbLink(
      * interface every [keepAliveMs] AND once at claim time; empty = no keep-alive.
      * [releaseFeatures] are written once as the claim goes back, undoing what the keep-alive held
      * (the SC2's lizard mode) so the OS gets the device in the state it expects.
+     * [leaving] finishes each output report as it is submitted ([OutLane]).
      */
     class Config(
         val tag: String,
@@ -58,6 +59,7 @@ class HidUsbLink(
         val keepAliveFeatures: List<ByteArray> = emptyList(),
         val keepAliveMs: Long = 0,
         val releaseFeatures: List<ByteArray> = emptyList(),
+        val leaving: (ByteArray) -> ByteArray = { it },
     )
 
     private val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -68,6 +70,7 @@ class HidUsbLink(
         val iface: UsbInterface,
         val epIn: UsbEndpoint,
         val epOut: UsbEndpoint?,
+        leaving: (ByteArray) -> ByteArray,
     ) {
         // Direct: for a heap buffer, UsbRequest.queue allocates a fresh direct one on every report
         // and dequeue copies it back (API 37).
@@ -81,7 +84,7 @@ class HidUsbLink(
         /** Pending OUT reports. Any thread submits them; only the reader waits for completions
          *  ([UsbDeviceConnection.requestWait] returns ANY completed request; a second waiter would
          *  steal the reader's). */
-        val out = OutLane()
+        val out = OutLane(leaving)
 
         /** From the reader on its way out and from [stop]: whichever comes first closes it. */
         @Synchronized
@@ -264,7 +267,7 @@ class HidUsbLink(
             }
             if (inEp == null) continue
             if (conn.claimInterface(iface, true)) {
-                out.add(Claim(iface, inEp, outEp))
+                out.add(Claim(iface, inEp, outEp, config.leaving))
             } else {
                 Log.w(config.tag, "claimInterface(iface ${iface.id}) failed")
             }
@@ -413,7 +416,7 @@ class HidUsbLink(
         val target = claimFor(iface) ?: return false
         return when (kind) {
             // Direct while the reader has not set the request up yet, or could not.
-            0 -> target.out.write(data, coalesce) { writeBlocking(target, data) }
+            0 -> target.out.write(data, coalesce) { writeBlocking(target, it) }
             1 -> setReport(REPORT_TYPE_FEATURE, data, iface)
             else -> false
         }
