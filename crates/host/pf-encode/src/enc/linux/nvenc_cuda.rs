@@ -900,11 +900,12 @@ impl NvencCudaEncoder {
         }
     }
 
-    /// Bring the Vulkan slot device up. Tried once per encoder: without it the ring is plain
-    /// CUDA and no pointer is drawn, which `caps` says from here on.
+    /// Bring the Vulkan slot device up: the one the pipeline started ahead, else a new one.
+    /// Tried once per encoder: without it the ring is plain CUDA and no pointer is drawn, which
+    /// `caps` says from here on.
     fn bring_up_slots(&mut self) {
         self.vk_blend = cuda::make_current()
-            .and_then(|()| VkSlotBlend::new(self.s.full_range))
+            .and_then(|()| pf_zerocopy::slot_blend(self.s.full_range))
             .inspect_err(|e| {
                 tracing::warn!(
                     error = %format!("{e:#}"),

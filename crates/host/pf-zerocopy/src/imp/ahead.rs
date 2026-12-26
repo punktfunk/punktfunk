@@ -6,15 +6,19 @@
 //! they come up beside the display. The capture and the encoder take one that matches before
 //! they start their own. The worker that answered whether this box converts stays here as well
 //! ([`keep`]): it is the one the first encoder asks for.
+//!
+//! The encoder's Vulkan slot device goes the same way ([`slot_blend`]): one more device to
+//! create, which otherwise waits for the first frame.
 
 use std::sync::{Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::Importer;
+use super::vkslot::VkSlotBlend;
+use super::{cuda, Importer};
 
 /// What a capture or an encoder asks of a worker: the range its converts write, and whether
-/// its convert pipeline is built.
+/// its convert pipeline is built. A slot device has the range alone.
 pub(super) type Kind = (bool, bool);
 
 /// A worker started ahead is taken within this, or ends. Ten seconds covers a slow display. Past
@@ -91,48 +95,76 @@ impl<W: Send + 'static> Pool<W> {
     }
 }
 
-static POOL: Mutex<Pool<Importer>> = Mutex::new(Pool::new());
+static WORKERS: Mutex<Pool<Importer>> = Mutex::new(Pool::new());
+static SLOTS: Mutex<Pool<VkSlotBlend>> = Mutex::new(Pool::new());
 
-fn pool() -> MutexGuard<'static, Pool<Importer>> {
-    POOL.lock().unwrap_or_else(|e| e.into_inner())
+fn lock<W>(pool: &Mutex<Pool<W>>) -> MutexGuard<'_, Pool<W>> {
+    pool.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Starts a worker of each kind the last pipeline took, for the pipeline about to be built. One
-/// that no capture or encoder takes within [`TAKEN_WITHIN`] ends. Process-wide: a second
-/// pipeline built at the same moment may take one, and the first then starts its own.
+/// Starts a worker of each kind the last pipeline took, and its slot device, for the pipeline
+/// about to be built. One that no capture or encoder takes within [`TAKEN_WITHIN`] ends.
+/// Process-wide: a second pipeline built at the same moment may take one, and the first then
+/// starts its own.
 pub fn start_ahead() {
+    if let Some(call) = lock(&SLOTS).start_ahead(start_slots) {
+        reap_after(&SLOTS, call);
+    }
     if super::imports_in_process() {
         return;
     }
-    if let Some(call) = pool().start_ahead(start) {
-        reap_after(call);
+    if let Some(call) = lock(&WORKERS).start_ahead(start) {
+        reap_after(&WORKERS, call);
     }
 }
 
 /// Holds `worker`, which is up, for the next taker of `kind`, [`TAKEN_WITHIN`] at most.
 pub(super) fn keep(kind: Kind, worker: Importer) {
-    if let Some(call) = pool().keep(kind, worker) {
-        reap_after(call);
+    if let Some(call) = lock(&WORKERS).keep(kind, worker) {
+        reap_after(&WORKERS, call);
     }
 }
 
-/// Ends what `call` put in the pool and no one took within [`TAKEN_WITHIN`].
-fn reap_after(call: u64) {
-    // Dropping a start detaches its thread. The worker ends when that thread returns it.
+/// Ends what `call` put in `pool` and no one took within [`TAKEN_WITHIN`].
+fn reap_after<W: Send + 'static>(pool: &'static Mutex<Pool<W>>, call: u64) {
+    // Dropping a start detaches its thread. What it made ends when that thread returns it.
     let reap = move || {
         std::thread::sleep(TAKEN_WITHIN);
-        drop(pool().untaken(call));
+        drop(lock(pool).untaken(call));
     };
     let thread = std::thread::Builder::new().name("pf-worker-reap".into());
     if let Err(e) = thread.spawn(reap) {
         tracing::debug!(error = %e, "worker reap thread did not start");
-        drop(pool().untaken(call));
+        drop(lock(pool).untaken(call));
     }
+}
+
+/// The encoder's slot device for `full_range`: the one started ahead when it came up, else a
+/// new one. The shared CUDA context is current on the calling thread.
+pub fn slot_blend(full_range: bool) -> anyhow::Result<VkSlotBlend> {
+    let kind = (full_range, false);
+    let ahead = lock(&SLOTS).take(kind);
+    if let Some(started) = ahead {
+        match started.join() {
+            Ok(Ok(slots)) => return Ok(slots),
+            Ok(Err(e)) => {
+                tracing::debug!(error = %format!("{e:#}"), "slot device started ahead did not come up")
+            }
+            Err(_) => tracing::debug!("slot device start thread panicked"),
+        }
+    }
+    VkSlotBlend::new(full_range)
+}
+
+/// A new slot device on this thread, which gets the shared CUDA context the device needs.
+fn start_slots((full_range, _): Kind) -> anyhow::Result<VkSlotBlend> {
+    cuda::make_current()?;
+    VkSlotBlend::new(full_range)
 }
 
 /// A worker of `kind`: the one started ahead when it came up, else a new one.
 pub(super) fn take(kind: Kind) -> anyhow::Result<Importer> {
-    let ahead = pool().take(kind);
+    let ahead = lock(&WORKERS).take(kind);
     if let Some(started) = ahead {
         match started.join() {
             Ok(Ok(worker)) if !worker.dead() => return Ok(worker),

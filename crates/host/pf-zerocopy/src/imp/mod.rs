@@ -31,7 +31,7 @@ pub mod vkslot;
 pub mod vulkan;
 pub mod worker;
 
-pub use ahead::start_ahead;
+pub use ahead::{slot_blend, start_ahead};
 pub use cuda::DeviceBuffer;
 pub use direct::{DirectImporter, Mapping, Span};
 pub use egl::{DmabufPlane, EglImporter};
