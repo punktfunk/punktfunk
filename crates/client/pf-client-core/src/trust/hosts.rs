@@ -221,6 +221,18 @@ impl Default for KnownHost {
 }
 
 impl KnownHost {
+    /// Where else this host is asked when its address is silent: the addresses the player gave
+    /// it, then the ones it left. A host with no pin is named by its address, and one that keeps
+    /// its address is pinned to it, so neither is asked anywhere else.
+    pub fn elsewhere(&self) -> Vec<(String, u16)> {
+        if self.keep_addr || self.fp_hex.is_empty() {
+            return Vec::new();
+        }
+        let given = self.added_addrs.iter().map(|a| (a.addr.clone(), a.port));
+        let left = self.prev_addrs.iter().map(|a| (a.clone(), self.port));
+        given.chain(left).collect()
+    }
+
     /// The key this host's card and its probe result go by ([`CardKey::of`]).
     pub fn card_key(&self) -> CardKey {
         CardKey::of(self)

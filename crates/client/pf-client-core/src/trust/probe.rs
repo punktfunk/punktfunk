@@ -10,6 +10,8 @@ use punktfunk_core::client::NativeClient;
 use punktfunk_core::discovery::DiscoveredHost;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(desktop)]
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long each probe of a sweep waits. Presence is that sweep and nothing else: a host
@@ -231,6 +233,90 @@ pub fn ask_known(
     })
 }
 
+/// Run `dial` at `here`, and beside it ask the host pinned to `pin` where it answers, so a saved
+/// address that went dead costs a probe and not the dial's whole budget. The dial ends when
+/// `stop` is set, or when the host answered elsewhere and not at `here`. One that `silent` says
+/// reached nobody then runs once more at that address, and the saved record moves there. Only a
+/// dial of the record's own address looks elsewhere. Hands back where the last dial went.
+#[cfg(desktop)]
+pub(crate) fn dial_where_it_answers<T, E>(
+    pin: Option<[u8; 32]>,
+    here: (String, u16),
+    stop: &Arc<AtomicBool>,
+    silent: impl Fn(&E) -> bool,
+    dial: impl FnMut(&(String, u16), Arc<AtomicBool>) -> Result<T, E>,
+) -> (Result<T, E>, (String, u16)) {
+    let fp_hex = pin.map(|pin| hex(&pin)).unwrap_or_default();
+    let record = (KnownHosts::read().find_by_fp(&fp_hex))
+        .filter(|h| h.invite.is_none() && (h.addr.as_str(), h.port) == (here.0.as_str(), here.1))
+        .cloned();
+    let (dialed, at) = dial_beside_asks(record, here.clone(), stop, silent, dial);
+    if at != here {
+        super::rekey_addr(&fp_hex, &at.0, at.1);
+    }
+    (dialed, at)
+}
+
+/// [`dial_where_it_answers`] for the host saved as `record`. Writes nothing.
+#[cfg(desktop)]
+fn dial_beside_asks<T, E>(
+    record: Option<KnownHost>,
+    here: (String, u16),
+    stop: &Arc<AtomicBool>,
+    silent: impl Fn(&E) -> bool,
+    mut dial: impl FnMut(&(String, u16), Arc<AtomicBool>) -> Result<T, E>,
+) -> (Result<T, E>, (String, u16)) {
+    let Some(record) = record.filter(|h| !h.elsewhere().is_empty()) else {
+        return (dial(&here, stop.clone()), here);
+    };
+    // A dial takes one flag, and two things end this one.
+    let (quit, over) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let watch = std::thread::spawn({
+        let (quit, over, stop, here) = (quit.clone(), over.clone(), stop.clone(), here.clone());
+        move || {
+            // `here` first: a dial whose address answers is not left for another one.
+            let asks: Round = (std::iter::once(here.clone()))
+                .chain(record.elsewhere())
+                .collect();
+            let is_self =
+                move |addr: &str, port: u16| probe_one(addr, port, &record.fp_hex, PROBE_TIMEOUT);
+            let ask = move || first_answering(&asks, &is_self);
+            let mut asked = Some(std::thread::spawn(ask));
+            while asked.is_some() || !over.load(Ordering::SeqCst) {
+                if stop.load(Ordering::SeqCst) {
+                    quit.store(true, Ordering::SeqCst);
+                    return None;
+                }
+                if asked.as_ref().is_some_and(|a| a.is_finished()) {
+                    let at = asked.take()?.join().ok().flatten();
+                    if let Some(at) = at.filter(|at| *at != here) {
+                        quit.store(true, Ordering::SeqCst);
+                        return Some(at);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            None
+        }
+    });
+    let dialed = dial(&here, quit);
+    over.store(true, Ordering::SeqCst);
+    if !dialed.as_ref().is_err_and(silent) {
+        return (dialed, here);
+    }
+    // The asks can outlast a dial that failed at once.
+    match watch.join() {
+        Ok(Some(at)) => {
+            tracing::info!("host silent at its saved address, dialing where it answered");
+            (dial(&at, stop.clone()), at)
+        }
+        _ => (dialed, here),
+    }
+}
+
 /// Where `h`, a pinned host, answers as itself when `asks` says whether it does at an
 /// address: the earliest answer of the first of [`rounds`], else of the second.
 fn where_answers(
@@ -246,9 +332,9 @@ fn where_answers(
 type Round = Vec<(String, u16)>;
 
 /// The two rounds `h` is asked in. First: its adapter address on a Frame
-/// ([`frame_link_addr`]), `advert`, then its address. Second: the addresses the player gave
-/// it, then the ones it left. A host with no pin is named by its address, and one that keeps
-/// its address is pinned to it, so each is asked there alone.
+/// ([`frame_link_addr`]), `advert`, then its address. Second: [`KnownHost::elsewhere`]. A host
+/// with no pin is named by its address, and one that keeps its address is pinned to it, so each
+/// is asked there alone.
 fn rounds(h: &KnownHost, on_frame: bool, advert: Option<(&str, u16)>) -> (Round, Round) {
     let here = (h.addr.as_str(), h.port);
     if h.keep_addr || h.fp_hex.is_empty() {
@@ -261,18 +347,14 @@ fn rounds(h: &KnownHost, on_frame: bool, advert: Option<(&str, u16)>) -> (Round,
             first.push(c);
         }
     }
-    let given = h.added_addrs.iter().map(|a| (a.addr.as_str(), a.port));
-    let left = h.prev_addrs.iter().map(|a| (a.as_str(), h.port));
-    let mut rest: Vec<(&str, u16)> = Vec::new();
-    for c in given.chain(left) {
+    let first: Round = (first.into_iter().map(|(a, p)| (a.to_string(), p))).collect();
+    let mut rest = Round::new();
+    for c in h.elsewhere() {
         if !first.contains(&c) && !rest.contains(&c) {
             rest.push(c);
         }
     }
-    let owned = |round: Vec<(&str, u16)>| -> Round {
-        round.into_iter().map(|(a, p)| (a.to_string(), p)).collect()
-    };
-    (owned(first), owned(rest))
+    (first, rest)
 }
 
 /// The first of `candidates`, in order, that `asks` says answers. All are asked at once.
@@ -307,6 +389,104 @@ fn frame_link_addr(h: &KnownHost, on_frame: bool) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dial is left only when its address is silent and the host answers elsewhere, and only
+    /// one that reached nobody runs again. A stop ends it like any dial.
+    #[cfg(desktop)]
+    #[test]
+    fn a_dial_goes_where_the_host_answers() {
+        use punktfunk_core::quic::{endpoint, v2::registry::ALPN};
+        let (cert, key) = endpoint::generate_identity().unwrap();
+        let fp_hex = hex(&endpoint::fingerprint_of_pem(&cert).unwrap());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let certs = endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap();
+        let (up, _media) = {
+            let _in_runtime = rt.enter();
+            let any = ([127, 0, 0, 1], 0).into();
+            endpoint::server_shared(any, certs, Duration::from_secs(5), &[ALPN]).unwrap()
+        };
+        let answers = ("127.0.0.1".to_string(), up.local_addr().unwrap().port());
+        rt.spawn(async move {
+            while let Some(incoming) = up.accept().await {
+                tokio::spawn(async move { incoming.await.map(|_| ()) });
+            }
+        });
+        // Bound and never read: it takes packets and says nothing.
+        let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let silent = ("127.0.0.1".to_string(), quiet.local_addr().unwrap().port());
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum End {
+            Quiet,
+            Refused,
+        }
+        // A dial that lands nowhere until its flag is set, except where the host answers.
+        let run = |here: &(String, u16), other: &(String, u16), keep_addr, refused, stop: bool| {
+            let record = KnownHost {
+                addr: here.0.clone(),
+                port: here.1,
+                fp_hex: fp_hex.clone(),
+                keep_addr,
+                added_addrs: vec![super::super::AddedAddr {
+                    addr: other.0.clone(),
+                    port: other.1,
+                }],
+                ..Default::default()
+            };
+            let stop = Arc::new(AtomicBool::new(stop));
+            let mut dials = Vec::new();
+            let dial = |at: &(String, u16), cancel: Arc<AtomicBool>| {
+                dials.push(at.1);
+                if refused {
+                    return Err(End::Refused);
+                }
+                let gave_up = std::time::Instant::now() + PROBE_TIMEOUT + Duration::from_secs(2);
+                while !cancel.load(Ordering::SeqCst) && std::time::Instant::now() < gave_up {
+                    if *at == answers {
+                        // Longer than a probe of the host takes.
+                        std::thread::sleep(Duration::from_millis(400));
+                        return match cancel.load(Ordering::SeqCst) {
+                            true => Err(End::Quiet),
+                            false => Ok(()),
+                        };
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(End::Quiet)
+            };
+            let was_quiet = |e: &End| *e == End::Quiet;
+            let (dialed, at) = dial_beside_asks(Some(record), here.clone(), &stop, was_quiet, dial);
+            (dialed, at.1, dials)
+        };
+        let (up, down) = (answers.1, silent.1);
+        // The host again, under another spelling of its address.
+        let also = ("127.1".to_string(), up);
+        let (run, up_at, down_at, also_at) = (&run, &answers, &silent, &also);
+        std::thread::scope(|s| {
+            let cases = [
+                s.spawn(move || run(down_at, up_at, false, false, false)),
+                s.spawn(move || run(up_at, down_at, false, false, false)),
+                s.spawn(move || run(up_at, also_at, false, false, false)),
+                s.spawn(move || run(down_at, up_at, true, false, false)),
+                s.spawn(move || run(down_at, up_at, false, true, false)),
+                s.spawn(move || run(down_at, up_at, false, false, true)),
+            ];
+            let want = [
+                ("the saved address is dead", (Ok(()), up, vec![down, up])),
+                ("the saved address answers", (Ok(()), up, vec![up])),
+                ("both addresses answer", (Ok(()), up, vec![up])),
+                (
+                    "the card keeps its address",
+                    (Err(End::Quiet), down, vec![down]),
+                ),
+                ("the host refused", (Err(End::Refused), down, vec![down])),
+                ("the player left", (Err(End::Quiet), down, vec![down])),
+            ];
+            for (case, (name, want)) in cases.into_iter().zip(want) {
+                assert_eq!(case.join().unwrap(), want, "{name}");
+            }
+        });
+    }
 
     /// An address is not an identity: a stranger on a sleeping host's lease completes the
     /// same handshake. Counting that as the host lights the pip and, since wake reads

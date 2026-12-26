@@ -570,15 +570,15 @@ fn opens_where(req: ConnectRequest, here: impl FnOnce(u16, &str) -> bool) -> Ope
 }
 
 /// Wake `host` and wait for it on this thread ([`wake_and_wait_with`]), with this client's own
-/// browse for its adverts and the hosts file's Keep this address, probing for 900 ms of every
-/// second. `each` sees every tick before its packet goes out and returns `false` to stop.
+/// browse for its adverts and the host's saved record, each probe as long as a presence sweep's.
+/// `each` sees every tick before its packet goes out and returns `false` to stop.
 ///
 /// [`wake_and_wait_with`]: crate::connect::wake_and_wait_with
 pub fn wake_and_wait(host: &HostTarget, each: impl FnMut(&WakeTick) -> bool) -> Woken {
-    use crate::connect::{wake_and_wait_with, WAKE_PROBE};
+    use crate::{connect::wake_and_wait_with, trust::PROBE_TIMEOUT};
     let mut adverts = crate::discovery::AdvertWatch::start();
     let advert = || adverts.poll(host.pin(), &host.addr, host.port);
-    wake_and_wait_with(host, host.keeps_addr(), WAKE_PROBE, advert, each)
+    wake_and_wait_with(host, host.record().as_ref(), PROBE_TIMEOUT, advert, each)
 }
 
 /// Everything a session needs, resolved by the caller — what `--resolved-spec`

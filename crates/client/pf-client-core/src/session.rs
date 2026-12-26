@@ -462,6 +462,9 @@ pub enum SessionEvent {
         connector: Arc<NativeClient>,
         mode: Mode,
         fingerprint: [u8; 32],
+        /// Where the host was dialed: [`SessionParams::host`], or another address it is known by
+        /// when that one was silent. Requests beside the stream and the next dial go there.
+        at: (String, u16),
     },
     /// `trust_rejected` is set on a TLS trust failure (`Crypto`): for a pinned connect
     /// this is the fingerprint-changed signal, so the UI can offer re-pair rather than
@@ -857,13 +860,14 @@ fn client_caps(params: &SessionParams, pad_audio_on: bool) -> u8 {
         | bit(params.audio_output.host_plays(), CLIENT_CAP_KEEP_HOST_AUDIO)
 }
 
-/// Dial the host. `Err` is the terminal event the pump sends instead of `Connected`; a host
+/// Dial the host at `at` until `cancel` is set. `Err` is the terminal event the pump sends instead of `Connected`; a host
 /// that parks the dial for its operator raises [`SessionEvent::AwaitingApproval`] on `ev_tx`.
 /// The params' unlock goes with this dial and no later one. Params with a [`Join`] join the
 /// host, on this device's ML-DSA-87 identity alone.
 fn dial(
     params: &SessionParams,
-    stop: &Arc<AtomicBool>,
+    at: &(String, u16),
+    cancel: Arc<AtomicBool>,
     plan: &ConnectPlan,
     ev_tx: &async_channel::Sender<SessionEvent>,
 ) -> Result<Arc<NativeClient>, SessionEvent> {
@@ -922,7 +926,7 @@ fn dial(
             // Session stop flag, so cancel reaches a dial that has not landed. Without
             // it this parks the pump for the whole budget (`REQUEST_ACCESS_TIMEOUT` on a
             // request-access connect the host holds pending) and cancel waits for the return.
-            cancel: Some(stop.clone()),
+            cancel: Some(cancel),
             screen_wish: params.screen_wish.clone(),
             screens: params.screens.clone(),
             shows_screens: params.shows_screens,
@@ -942,12 +946,7 @@ fn dial(
             display_mm: params.display_mm,
             monitor_mm: params.monitor_mm,
             on_pq_pin: name.map(crate::trust::pq_keep),
-            ..ConnectParams::new(
-                &params.host,
-                params.port,
-                params.mode,
-                params.connect_timeout,
-            )
+            ..ConnectParams::new(&at.0, at.1, params.mode, params.connect_timeout)
         };
         match &params.join {
             Some(join) => join.connect(p),
@@ -1480,7 +1479,25 @@ fn pump(
         end_session(&stop, &mic, None, &ev_tx, SessionEvent::Ended(None));
         return;
     }
-    let connector = match dial(&params, &stop, &plan, &ev_tx) {
+    let silent = |e: &SessionEvent| {
+        matches!(
+            e,
+            SessionEvent::Failed {
+                trust_rejected: false,
+                refused: None,
+                ..
+            }
+        )
+    };
+    // A join finds its host by the invite, whatever address the card shows.
+    let (dialed, at) = crate::trust::dial_where_it_answers(
+        params.pin.filter(|_| params.join.is_none()),
+        (params.host.clone(), params.port),
+        &stop,
+        silent,
+        |at, cancel| dial(&params, at, cancel, &plan, &ev_tx),
+    );
+    let connector = match dialed {
         Ok(c) => c,
         Err(failed) => {
             let _ = ev_tx.send_blocking(failed);
@@ -1491,6 +1508,7 @@ fn pump(
         connector: connector.clone(),
         mode: connector.mode(),
         fingerprint: connector.host_fingerprint,
+        at,
     });
     // Welcome's access advert, straight after Connected so the embedder can gate
     // capture before it engages. Old hosts decode to full-control/permanent.

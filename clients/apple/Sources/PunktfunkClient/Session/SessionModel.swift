@@ -187,6 +187,9 @@ final class SessionModel: ObservableObject {
     /// phase plus host id is not enough, because cancelling a dial and re-dialling the same host
     /// satisfies both and the abandoned attempt can land first.
     private var connectSeq = 0
+    /// The dial now going out replaces one whose address is silent (`leaveForAnswer`). `phase`
+    /// stays `.connecting` across the two, so nothing that hears it ends the connect.
+    private var leavesDial = false
     /// The host this session is for (a value copy; identity = id).
     @Published private(set) var activeHost: StoredHost? {
         didSet {
@@ -528,8 +531,10 @@ final class SessionModel: ObservableObject {
                  /// The host closed with `ProfileLocked` and this sentence. Return true when the
                  /// caller prompts: the error is then not shown.
                  onProfileLocked: (@MainActor (String?) -> Bool)? = nil,
+                 /// Where `host` answers while its address is silent, asked beside the dial.
+                 elsewhere: (@MainActor () async -> StoredHost?)? = nil,
                  onUnreachable: (@MainActor () -> Void)? = nil) {
-        guard phase == .idle else { return }
+        guard phase == .idle || leavesDial else { return }
         if let controls = Self.controllerHost {
             redial = nil
             errorMessage = L10n.controllerConnected(host: controls)
@@ -621,6 +626,15 @@ final class SessionModel: ObservableObject {
         // Main actor: a screen read. HDR is advertised only to a display that presents it.
         let displayHDR = NativeDisplay.presentsHDR
         let unlocking = unlock != nil
+        let moved = leaveForAnswer(attempt, elsewhere) { [weak self] there in
+            guard let self else { return }
+            self.connect(
+                to: there, effective: effective, gamepad: gamepad, overrides: overrides,
+                launchID: launchID, profileID: profileID, shelf: shelf, allowTofu: allowTofu,
+                autoTrust: autoTrust, autoWake: autoWake, budget: budget, hold: self.launchHold,
+                onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked,
+                onUnreachable: onUnreachable)
+        }
         Task.detached(priority: .userInitiated) {
             // PunktfunkConnection.init blocks on the QUIC handshake — keep it off the main
             // actor. The persistent identity is presented on every connect so a paired
@@ -685,6 +699,9 @@ final class SessionModel: ObservableObject {
                         if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host) }
                     }
                 }) }
+            if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
+                return
+            }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 // The user may have abandoned this attempt (window closed, another host
@@ -764,9 +781,10 @@ final class SessionModel: ObservableObject {
         gamepad: PunktfunkConnection.GamepadType, profileID: String?,
         onProfileUnknown: (@MainActor () -> Bool)? = nil,
         unlock: ProfileUnlock? = nil, onUnlockPending: (@MainActor () -> Void)? = nil,
-        onProfileLocked: (@MainActor (String?) -> Bool)? = nil
+        onProfileLocked: (@MainActor (String?) -> Bool)? = nil,
+        elsewhere: (@MainActor () async -> StoredHost?)? = nil
     ) {
-        guard phase == .idle else { return }
+        guard phase == .idle || leavesDial else { return }
         if let controls = Self.controllerHost {
             errorMessage = L10n.controllerConnected(host: controls)
             return
@@ -793,6 +811,11 @@ final class SessionModel: ObservableObject {
         let own = effective.forPadSession
         settings = own
         let unlocking = unlock != nil
+        let moved = leaveForAnswer(attempt, elsewhere) { [weak self] there in
+            self?.connectController(
+                to: there, effective: effective, gamepad: gamepad, profileID: profileID,
+                onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked)
+        }
         // The handshake and the Keychain block, so they run off the main actor.
         Task.detached(priority: .userInitiated) {
             sessionLog.info("controller dial \(host.displayName, privacy: .public)")
@@ -809,6 +832,9 @@ final class SessionModel: ObservableObject {
                             if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host) }
                         }
                     })
+            }
+            if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
+                return
             }
             await MainActor.run { [weak self] in
                 // The player cancelled this attempt meanwhile, or its window closed.
@@ -833,6 +859,29 @@ final class SessionModel: ObservableObject {
                         onUnreachable: nil)
                 }
             }
+        }
+    }
+
+    /// Beside dial `attempt`, wait for `elsewhere` to say where the host answers while the dialed
+    /// address is silent, and `dial` there under the same overlay. `true` once it did. The dial
+    /// left behind reads the next attempt as its cancel and closes what it still lands. An unlock
+    /// goes with the first dial only.
+    private func leaveForAnswer(
+        _ attempt: Int, _ elsewhere: (@MainActor () async -> StoredHost?)?,
+        dial: @escaping @MainActor (StoredHost) -> Void
+    ) -> Task<Bool, Never>? {
+        guard let elsewhere else { return nil }
+        return Task { @MainActor [weak self] in
+            guard let there = await elsewhere(), let self, self.connectSeq == attempt,
+                  self.phase == .connecting else { return false }
+            sessionLog.info("host silent at its saved address — dialing where it answered")
+            self.activeHost = nil
+            self.leavesDial = true
+            defer { self.leavesDial = false }
+            dial(there)
+            // Another window can have taken the host meanwhile: that dial was refused.
+            if self.connectSeq == attempt { self.phase = .idle }
+            return true
         }
     }
 
