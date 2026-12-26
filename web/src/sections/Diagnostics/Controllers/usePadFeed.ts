@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState } from "react";
 import { seatUrl } from "@/api/fetcher";
 import type { PadFrame } from "@/api/gen/model/padFrame";
+import { openStream } from "@/api/stream";
 import {
 	anchorOf,
 	appendLog,
@@ -22,8 +23,9 @@ export interface PadFeedState {
 	/** One frame per pad the host holds, by wire index. */
 	pads: PadFrame[];
 	log: PadLogLine[];
+	/** False while the stream opens, and again after a drop until it is back. */
 	connected: boolean;
-	/** Set when the stream ends badly; the page shows it instead of a frozen drawing. */
+	/** Set when the host refuses the stream before it ever opened. */
 	failed: boolean;
 }
 
@@ -55,6 +57,7 @@ export function usePadFeed(
 		let log: PadLogLine[] = [];
 		let seq = 0;
 		let connected = false;
+		let opened = false;
 		let painting = 0;
 
 		const paint = () => {
@@ -70,45 +73,54 @@ export function usePadFeed(
 			if (!painting) painting = requestAnimationFrame(paint);
 		};
 
-		const es = new EventSource(
+		const listen = (es: EventSource) => {
+			es.addEventListener("open", () => {
+				connected = true;
+				opened = true;
+				schedule();
+			});
+			es.addEventListener("pad.state", (e) => {
+				let frame: PadFrame;
+				try {
+					frame = JSON.parse((e as MessageEvent).data) as PadFrame;
+				} catch {
+					return;
+				}
+				if (!pausedRef.current) {
+					const { texts, anchor } = padEvents(anchors.get(frame.pad), frame);
+					anchors.set(frame.pad, anchor);
+					log = appendLog(log, frame.pad, frame.ts_ms, texts, seq);
+					seq += texts.length;
+				} else if (!anchors.has(frame.pad)) {
+					anchors.set(frame.pad, anchorOf(frame));
+				}
+				if (frame.present) live.set(frame.pad, frame);
+				else {
+					live.delete(frame.pad);
+					anchors.delete(frame.pad);
+				}
+				schedule();
+			});
+			es.addEventListener("error", () => {
+				// A stream the host refused (404, cap) never opened, and the page has to name it.
+				if (!opened) {
+					setState((s) => ({ ...s, connected: false, failed: true }));
+					return;
+				}
+				// A drawing nothing updates shows a state the host may no longer hold. A stream that
+				// opens again starts with every pad the host has.
+				connected = false;
+				live.clear();
+				schedule();
+			});
+		};
+		const stop = openStream(
 			seatUrl(`/api/v1/session/${sessionId}/pads`, seat),
+			listen,
 		);
-		es.addEventListener("open", () => {
-			connected = true;
-			schedule();
-		});
-		es.addEventListener("pad.state", (e) => {
-			let frame: PadFrame;
-			try {
-				frame = JSON.parse((e as MessageEvent).data) as PadFrame;
-			} catch {
-				return;
-			}
-			if (!pausedRef.current) {
-				const { texts, anchor } = padEvents(anchors.get(frame.pad), frame);
-				anchors.set(frame.pad, anchor);
-				log = appendLog(log, frame.pad, frame.ts_ms, texts, seq);
-				seq += texts.length;
-			} else if (!anchors.has(frame.pad)) {
-				anchors.set(frame.pad, anchorOf(frame));
-			}
-			if (frame.present) live.set(frame.pad, frame);
-			else {
-				live.delete(frame.pad);
-				anchors.delete(frame.pad);
-			}
-			schedule();
-		});
-		// EventSource reconnects by itself; a stream the host refused (404, cap) never opens,
-		// and that is the one the page has to name.
-		es.addEventListener("error", () => {
-			if (!connected) {
-				setState((s) => ({ ...s, connected: false, failed: true }));
-			}
-		});
 
 		return () => {
-			es.close();
+			stop();
 			if (painting) cancelAnimationFrame(painting);
 			setState(EMPTY);
 		};
