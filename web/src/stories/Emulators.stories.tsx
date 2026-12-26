@@ -264,3 +264,14 @@ export const RestoreSaves: Story = {
 		await body.findByText(m.emulators_saves_restored());
 	},
 };
+
+/** Remove asks first; the box deletes the emulator's data too, after the console password. */
+export const Remove: Story = {
+	...Card,
+	play: async ({ canvasElement }) => {
+		await pick(canvasElement, "PCSX2", m.emulators_remove());
+		await userEvent.click(
+			await within(document.body).findByLabelText(m.emulators_remove_purge()),
+		);
+	},
+};

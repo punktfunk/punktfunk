@@ -9,7 +9,6 @@ import {
 	useGetEmulatorRegistry,
 	useGetEmulators,
 	useInstallEmulator,
-	useRemoveEmulator,
 } from "@/api/gen/emulators/emulators";
 import type { AdoptRequest } from "@/api/gen/model/adoptRequest";
 import type { EmulatorStatus } from "@/api/gen/model/emulatorStatus";
@@ -29,6 +28,7 @@ import {
 	savePlatforms,
 } from "./EmulatorFacts";
 import { EmulatorFirmware } from "./EmulatorFirmware";
+import { EmulatorRemove } from "./EmulatorRemove";
 import { EmulatorSaves } from "./EmulatorSaves";
 
 /** On this host: managed, or a copy the host found. */
@@ -136,18 +136,13 @@ export const EmulatorsCard: FC = () => {
 			onError: () => toast.error(m.apierr_emulator_not_installed()),
 		},
 	});
-	const remove = useRemoveEmulator({
-		mutation: {
-			onSuccess: refresh,
-			onError: () => toast.error(m.apierr_emulator_not_removed()),
-		},
-	});
-	const busy = install.isPending || remove.isPending;
+	const busy = install.isPending;
 	const [adopting, setAdopting] = useState<string>();
 	const [saves, setSaves] = useState<{
 		of: EmulatorStatus;
 		restore: boolean;
 	}>();
+	const [removing, setRemoving] = useState<EmulatorStatus>();
 	const [showAbsent, setShowAbsent] = useState(false);
 	const list = rows.data ?? [];
 	// What each one needs and keeps, fixed per host version. A person's console may not read it,
@@ -227,12 +222,7 @@ export const EmulatorsCard: FC = () => {
 									{installs && e.managed && (
 										<>
 											<MenuSeparator />
-											<MenuItem
-												destructive
-												onSelect={() =>
-													remove.mutate({ id: e.id, data: { purge: false } })
-												}
-											>
+											<MenuItem destructive onSelect={() => setRemoving(e)}>
 												{m.emulators_remove()}
 											</MenuItem>
 										</>
@@ -290,6 +280,13 @@ export const EmulatorsCard: FC = () => {
 					}))}
 					restore={saves.restore}
 					onClose={() => setSaves(undefined)}
+				/>
+			)}
+			{removing && (
+				<EmulatorRemove
+					emulator={removing}
+					onRemoved={refresh}
+					onClose={() => setRemoving(undefined)}
 				/>
 			)}
 		</SourceGroup>
