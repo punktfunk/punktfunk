@@ -477,7 +477,8 @@ final class VrStreamSessionTests: XCTestCase {
         for asked in ["", "x", "0,8", "0.8,1", "-0.5", "1.01", "nan", "inf"] {
             XCTAssertEqual(strongest(asked, warnings: 1), VrShape.flat, asked)
         }
-        for asked in [nil, "0"] { XCTAssertEqual(strongest(asked, warnings: 0), VrShape.flat, asked ?? "unset") }
+        XCTAssertEqual(strongest(nil, warnings: 0), VrFrameShapes.preferred)
+        XCTAssertEqual(strongest("0", warnings: 0), VrShape.flat)
         XCTAssertEqual(strongest("0.8", warnings: 0), SIMD2(0.8, 0.8))
         XCTAssertEqual(strongest("1", warnings: 0), .one)
     }
