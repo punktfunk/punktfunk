@@ -113,7 +113,7 @@ that must not be lost goes on a stream.
 | Key and mouse-button presses and releases, typed text | Control stream | Resent |
 | Rumble, lights, cursor position, HDR metadata, host timing | QUIC datagram | The next one replaces it |
 | The client's receive reports and repair asks | QUIC datagram | Repeated a few times; the host acts once |
-| Mode change, bitrate, clock sync, clipboard offers | Control stream | Resent |
+| Mode change, bitrate, clock sync, clipboard offers, host load | Control stream | Resent |
 | Clipboard contents and files | One QUIC stream per transfer | Resent |
 | [Management API](/docs/developers/management-api) calls from a paired client | One QUIC stream per request | Resent |
 
@@ -167,6 +167,32 @@ PyroWave skips steps 2 to 4: every frame is a keyframe, so a loss costs one fram
 | Adaptive bitrate | `SetBitrate`, `BitrateChanged` | The controller runs in the client's core, so every client decides alike |
 | Clock sync | `ClockProbe`, `ClockEcho` | The clock offset between the two machines, which the latency figures need. Timestamps run on a per-session clock. |
 | The operator changes a device's grants | `AccessUpdate` | The client learns its new grants. The host enforces them either way. |
+| The host's load changes | `HostLoad` | The client's statistics overlay shows it |
+
+## The statistics overlay
+
+The core measures, the client only draws. About once a second the client closes a window of
+figures; the core keeps the last minute of them and lays the overlay out.
+
+```mermaid From measurements to the overlay
+graph LR
+  HOST[Host load sampler] -->|HostLoad| STATS[Stats]
+  DEV[Device battery] --> STATS
+  STATS --> HIST[History]
+  HIST --> PANEL[Panel] --> UI[Client draws it]
+```
+
+- A client that shows host load offers `FEATURE_HOST_LOAD`; the core's client does in every
+  session. The host then sends `HostLoad` (`cpu_pct`, `gpu_pct`, 0 to 100, each optional) when a
+  figure changes, at most once a second. One sampler serves all sessions, and runs only while a
+  session listens.
+- `Stats::set_host_load` and `Stats::set_battery` hand the core what the frames don't carry.
+- `History` holds the newest 60 windows, one `Sample` each. A `None` figure was not measured.
+- `hud::panel` returns a `Chip` (Compact) or a `Grid`: a head, three columns of sections with
+  rows and charts, and a foot. `hud::format` returns the figures as text lines.
+- `encode_panel` writes the panel for a toolkit outside Rust, one tab-separated record a line.
+  `clients/shared/stats-panel-vectors.json` holds the cases every decoder is tested
+  against.
 
 ## How the wire grows
 
@@ -195,5 +221,7 @@ Paths are under `crates/core/punktfunk-core/src/`.
 | Invites | `crates/core/pf-invite`, `crates/host/punktfunk-host/src/invites/` |
 | Loss recovery | `client/recovery.rs`, `reanchor.rs` |
 | Adaptive bitrate | `abr/` |
+| The statistics overlay | `hud.rs`, `hud/panel.rs`, `hud/history.rs` |
+| Host load sampling | `crates/host/punktfunk-host/src/telemetry/host_load.rs` |
 | The client worker | `client/pump.rs` |
 | A session's phases on the host | `crates/host/punktfunk-host/src/native.rs` |
