@@ -215,12 +215,10 @@ fun App(forceGamepadUi: Boolean = false) {
     val hinge = rememberFoldHinge()
     HoldLandscape("shell", if (session != null) hinge == null && !session.padOnly else gamepadUi)
 
-    // A link may not preempt a live session. MainActivity.onCreate refuses one that arrives as a
-    // second instance; this is the rare in-instance case (a caller that set FLAG_ACTIVITY_SINGLE_TOP,
-    // so the link reached `onNewIntent` on the streaming activity itself). Pointing at the host
-    // already being streamed is the one exception, and its right answer is to do nothing — the
-    // intent has already brought the app forward, which is exactly what "focus it" means here. A
-    // pad session streams no host, so it refuses every link.
+    // A link may not preempt a live session, so one that reaches the streaming activity is refused
+    // here. Pointing at the host already being streamed is the one exception: the intent has
+    // brought the app forward, and there is nothing more to do. A pad session streams no host, so
+    // it refuses every link.
     val pendingLink = activity?.pendingDeepLink
     // An invite's join screen is above both shells, so neither sees such a link.
     val invited = remember(pendingLink) {

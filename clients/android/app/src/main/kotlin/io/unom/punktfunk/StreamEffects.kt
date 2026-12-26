@@ -2,6 +2,7 @@ package io.unom.punktfunk
 
 import android.app.Activity
 import android.content.Context
+import android.os.SystemClock
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
@@ -19,6 +20,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -43,7 +45,9 @@ import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.R as AppR
 import io.unom.punktfunk.models.ActiveSession
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -438,57 +442,63 @@ internal fun rememberStreamedGame(handle: Long, host: KnownHost?, ringOpen: Bool
 }
 
 /**
+ * The stream in one line for the keep-alive's notification: size, rate, codec. The size is
+ * [decoded], [rememberDecodedSize]'s, once a picture arrives: a host that scales sends less than
+ * its mode.
+ */
+@Composable
+internal fun rememberModeLine(handle: Long, decoded: IntArray?): String = remember(handle, decoded) {
+    val mode = NativeBridge.nativeVideoSize(handle)
+    val size = decoded ?: mode
+    val w = size?.getOrNull(0) ?: 0
+    val h = size?.getOrNull(1) ?: 0
+    val hz = mode?.getOrNull(2) ?: 0
+    listOfNotNull(
+        if (w > 0 && h > 0) "$w×$h" else null,
+        if (hz > 0) "$hz Hz" else null,
+        NativeBridge.nativeVideoCodecLabel(handle).takeIf { it.isNotEmpty() },
+    ).joinToString(" · ")
+}
+
+/**
  * The background keep-alive (Settings › General): its ongoing notification, the leave-the-app
  * watch, and the away countdown. A null [keepAliveSpan] means leaving the app ends the session.
- * [decoded] is [rememberDecodedSize]'s. [endAway] ends it from a path that fires while the app
- * is already away. [onLeft] runs before either end that leaving the app causes. [onAway] hears
- * at once that the stream left the screen, ending or not, and that it is back.
+ * [modeLine] is [rememberModeLine]'s. [endAway] ends the session at once, without the
+ * composition's disposal. [onLeft] runs before either end that leaving the app causes. [onAway]
+ * hears at once that the stream left the screen, ending or not, and that it is back.
  */
 @Composable
 internal fun KeepAliveEffects(
     session: ActiveSession,
     host: KnownHost?,
     keepAliveSpan: Long?,
-    decoded: IntArray?,
+    modeLine: String,
     endAway: (deliberate: Boolean) -> Unit,
     onAway: (away: Boolean) -> Unit,
     onLeft: () -> Unit,
-    onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     val handle = session.handle
     val context = LocalContext.current
     val keepAlive = keepAliveSpan != null
-    var away by remember(handle) { mutableStateOf(false) }
+    // Set while the app is away from a session that holds.
+    var countdown by remember(handle) { mutableStateOf<Job?>(null) }
     val startedAt = remember(handle) { System.currentTimeMillis() }
-    // What the notification says. Its size is the decoded picture's once one arrives: a host that
-    // scales sends less than its mode.
     val noteHost = host?.name?.takeIf { it.isNotEmpty() }
         ?: context.getString(AppR.string.app_name)
     val noteTitle = session.launchHold?.game?.title
-    val modeLine = remember(handle, decoded) {
-        val mode = NativeBridge.nativeVideoSize(handle)
-        val size = decoded ?: mode
-        val w = size?.getOrNull(0) ?: 0
-        val h = size?.getOrNull(1) ?: 0
-        val hz = mode?.getOrNull(2) ?: 0
-        listOfNotNull(
-            if (w > 0 && h > 0) "$w×$h" else null,
-            if (hz > 0) "$hz Hz" else null,
-            NativeBridge.nativeVideoCodecLabel(handle).takeIf { it.isNotEmpty() },
-        ).joinToString(" · ")
-    }
+    // Away, the notification counts down to [deadline] and names no size.
     fun note(deadline: Long?) = StreamNote(noteHost, noteTitle, modeLine, startedAt, deadline)
-    // A size that lands after the post. Away, the notification counts down and names none.
-    LaunchedEffect(modeLine) {
-        if (!away) StreamKeepAliveService.update(context, note(null))
-    }
 
     // The notification goes up when the session starts: from Android 12 an app already in the
     // background may not start a foreground service, and without it the OS freezes the process,
     // audio and QUIC traffic with it. Its End action is the ring's, a deliberate quit.
     DisposableEffect(handle, keepAlive) {
         if (keepAlive) {
-            StreamKeepAliveService.onEnd = { endAway(true) }
+            StreamKeepAliveService.onEnd = {
+                countdown?.cancel()
+                countdown = null
+                endAway(true)
+            }
             StreamKeepAliveService.start(context, note(null))
         }
         onDispose {
@@ -497,49 +507,55 @@ internal fun KeepAliveEffects(
         }
     }
 
+    // A return to the app, and a decoded size that lands after the post.
+    LaunchedEffect(modeLine, countdown) {
+        if (countdown == null) StreamKeepAliveService.update(context, note(null))
+    }
+
     // Leaving the app (Home, task switch, screen off). Without the keep-alive this ends the session,
     // or the host holds it for nobody; not a quit, so the host lingers the display. A stop on the
     // way to a recreated activity is not leaving: the new one attaches to the same session.
-    DisposableEffect(handle, keepAlive) {
+    //
+    // A dark screen draws no frame, so nothing recomposes: the end and the countdown both start here,
+    // never from a keyed effect. The countdown is the session's whole remaining life: a host can't
+    // tell a player who walked off from one who is watching.
+    val scope = rememberCoroutineScope()
+    DisposableEffect(handle, keepAliveSpan) {
         val lifecycle = (context as? LifecycleOwner)?.lifecycle
         val obs = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> when {
-                    (context as? Activity)?.isChangingConfigurations == true -> {}
-                    keepAlive -> {
-                        away = true
-                        onAway(true)
-                    }
-                    else -> {
-                        // The composition is paused from here, so its disposal comes too late.
-                        onAway(true)
+                Lifecycle.Event.ON_STOP -> if ((context as? Activity)?.isChangingConfigurations != true) {
+                    onAway(true)
+                    if (keepAliveSpan == null) {
                         onLeft()
-                        onSessionEnded(SessionEndClass.LOCAL)
+                        endAway(false)
+                    } else {
+                        StreamKeepAliveService.update(context, note(System.currentTimeMillis() + keepAliveSpan))
+                        // `delay` stands still while the device sleeps; the deadline does not.
+                        val until = SystemClock.elapsedRealtime() + keepAliveSpan
+                        countdown = scope.launch {
+                            while (true) {
+                                val left = until - SystemClock.elapsedRealtime()
+                                if (left <= 0) break
+                                delay(left.coerceAtMost(1_000))
+                            }
+                            onLeft()
+                            endAway(false)
+                        }
                     }
                 }
-                Lifecycle.Event.ON_START -> if (away) {
-                    away = false
+                Lifecycle.Event.ON_START -> if (countdown != null) {
+                    countdown?.cancel()
+                    countdown = null
                     onAway(false)
                 }
                 else -> {}
             }
         }
         lifecycle?.addObserver(obs)
-        onDispose { lifecycle?.removeObserver(obs) }
-    }
-
-    // While away the notification counts down, and the session gets exactly that long: a host
-    // can't tell a player who walked off from one who is watching. Coming back re-keys this
-    // effect, which cancels the wait. The give-up is not a quit either.
-    LaunchedEffect(handle, keepAliveSpan, away) {
-        val span = keepAliveSpan ?: return@LaunchedEffect
-        if (!away) {
-            StreamKeepAliveService.update(context, note(null))
-            return@LaunchedEffect
+        onDispose {
+            lifecycle?.removeObserver(obs)
+            countdown?.cancel()
         }
-        StreamKeepAliveService.update(context, note(System.currentTimeMillis() + span))
-        delay(span)
-        onLeft()
-        endAway(false)
     }
 }

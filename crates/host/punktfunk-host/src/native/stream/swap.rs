@@ -144,11 +144,7 @@ impl StreamState {
                 }
             }
         }
-        *self
-            .shared
-            .frame_map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = self.live.geometry.reframe();
+        *self.shared.frame_map.framing() = self.live.geometry.reframe();
         self.clock.inflight.clear();
         self.clock.watchdog.on_au();
         if let Some(g) = why.retires(old_gen, self.live.cur_display_gen) {

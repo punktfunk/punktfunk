@@ -182,7 +182,7 @@ class HostServicesTest {
         val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true).copy(mac = listOf(MAC))
         native.answers = { n -> if (n >= 3) FP else null }
         val ticks = mutableListOf<Triple<Int, Boolean, Boolean>>()
-        val up = services.wake(services.wakes.next(), kh.mac, kh.address, isOnline = { services.answers(kh, null, 900) }) { s, t, o ->
+        val up = services.wake(services.wakes.next(), kh.mac, kh.address, isOnline = { services.find(kh) }) { s, t, o ->
             ticks += Triple(s, t, o)
         }
         assertTrue(up)
@@ -195,7 +195,7 @@ class HostServicesTest {
     fun a_wake_that_times_out_gives_up_at_the_budget() {
         val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true).copy(mac = listOf(MAC))
         var last: Triple<Int, Boolean, Boolean>? = null
-        val up = services.wake(services.wakes.next(), kh.mac, kh.address, isOnline = { services.answers(kh, null, 900) }) { s, t, o ->
+        val up = services.wake(services.wakes.next(), kh.mac, kh.address, isOnline = { services.find(kh) }) { s, t, o ->
             last = Triple(s, t, o)
         }
         assertFalse(up)
@@ -208,13 +208,59 @@ class HostServicesTest {
         assertEquals(15, native.packets)
     }
 
+    /** Away from home a woken host answers at an address it left, and the dial goes there. */
+    @Test
+    fun a_wake_finds_the_host_at_another_address_and_moves_the_record() {
+        val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true).copy(prevAddresses = listOf(VPN))
+        store.save(kh)
+        native.up = setOf(VPN)
+        assertTrue(services.find(kh))
+        assertEquals(VPN, store.byId(kh.id)!!.address)
+    }
+
+    /** Away from home with a link: the dial at the silent address ends once another one answers. */
+    @Test
+    fun a_dial_goes_where_the_host_answers_when_its_saved_address_is_silent() = runBlocking<Unit> {
+        val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true).copy(prevAddresses = listOf(VPN))
+        store.save(kh)
+        native.up = setOf(VPN)
+        native.handles += listOf(0L, 7L)
+        native.tokens += "timeout"
+        native.holdNextConnect()
+        val dialed = services.dial(spec(FP), kh, "Desk") as HostServices.Connected
+        assertEquals(listOf(ADDR, VPN), native.specs.map { it.host })
+        assertEquals(1, native.cancels)
+        assertEquals(VPN, dialed.record!!.address)
+        assertEquals(VPN, dialed.session.redial!!.host)
+        assertEquals(listOf(VPN, ADDR), store.byId(kh.id)!!.let { listOf(it.address) + it.prevAddresses })
+    }
+
+    /** A dial is left alone while the saved address answers too, and where that address is kept. */
+    @Test
+    fun a_dial_stays_at_the_saved_address_while_it_answers_or_is_kept() = runBlocking<Unit> {
+        val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true).copy(prevAddresses = listOf(VPN))
+        store.save(kh)
+        native.up = setOf(ADDR, VPN)
+        native.handles += listOf(0L, 0L)
+        native.tokens += listOf("timeout", "timeout")
+        assertTrue(services.dial(spec(FP), kh, "Desk") is HostServices.Failed)
+        val kept = kh.copy(keepAddress = true)
+        store.save(kept)
+        native.up = setOf(VPN)
+        assertTrue(services.dial(spec(FP), kept, "Desk") is HostServices.Failed)
+        assertEquals(listOf(ADDR, ADDR), native.specs.map { it.host })
+        assertEquals(0, native.cancels)
+        assertEquals(ADDR, store.byId(kh.id)!!.address)
+    }
+
     /** A kept address is probed alone and stays saved, whatever the advert says or answers. */
     @Test
     fun a_kept_address_ignores_the_advert_in_a_wake_and_a_sweep() {
         val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true).copy(keepAddress = true)
         store.save(kh)
         val advert = DiscoveredHost(key = "id", name = "Desk", host = "10.0.0.5", port = PORT, fingerprint = FP)
-        assertFalse(services.answers(kh, advert, 900))
+        services.discovered = listOf(advert)
+        assertFalse(services.find(kh))
         assertEquals(listOf("$ADDR:$PORT"), native.probed)
         native.probed.clear()
         native.answers = { FP }
@@ -311,18 +357,29 @@ class HostServicesTest {
         /** The fingerprint the [n]th probe hears, counted from 1. */
         var answers: (Int) -> String? = { null }
         val probed = mutableListOf<String>()
+
+        /** Addresses that answer every probe as [FP]. */
+        var up = emptySet<String>()
         val closed = mutableListOf<Long>()
 
         @Volatile var connects = 0
         var packets = 0
         private var clock = 0L
         private var wire: CountDownLatch? = null
+        @Volatile private var held: CountDownLatch? = null
         private val onWire = CountDownLatch(1)
 
         /** The next connect waits on the returned latch: the dial is out until it counts down. */
-        fun holdNextConnect() = CountDownLatch(1).also { wire = it }
+        fun holdNextConnect() = CountDownLatch(1).also { wire = it; held = it }
 
         fun awaitOnWire() = assertTrue(onWire.await(5, TimeUnit.SECONDS))
+
+        /** The dials ended from outside: one that is held returns at once. */
+        @Volatile var cancels = 0
+        override fun cancelDial() {
+            cancels++
+            held?.countDown()
+        }
 
         /** What each connect carried; a copy of the secret, taken before the dial wipes it. */
         val unlocks = mutableListOf<ByteArray?>()
@@ -350,8 +407,8 @@ class HostServicesTest {
         override fun mgmtPort(handle: Long): Int = mgmtPort
         override fun pqPin(handle: Long): ByteArray? = pq
         override fun probe(address: String, port: Int, timeoutMs: Int): String? {
-            probed += "$address:$port"
-            return answers(probed.size)
+            synchronized(probed) { probed += "$address:$port" }
+            return if (address in up) FP else answers(probed.size)
         }
 
         override fun wakeOnLan(macs: List<String>, lastIp: String) {
@@ -388,6 +445,7 @@ class HostServicesTest {
 
     private companion object {
         const val ADDR = "192.168.1.9"
+        const val VPN = "100.64.0.7"
         const val PORT = 9777
         const val MAC = "aa:bb:cc:dd:ee:ff"
         val FP = "ab".repeat(32)

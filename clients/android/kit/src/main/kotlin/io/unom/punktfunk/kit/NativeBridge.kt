@@ -78,10 +78,10 @@ object NativeBridge {
     external fun nativeDialPending(): Boolean
 
     /**
-     * Ends the join [nativeConnect] is blocked on, which then fails with "timeout": the host's
-     * operator has ten minutes to decide. No effect on any other dial, or with none in flight.
+     * Ends the dial [nativeConnect] is blocked on, which then fails with "timeout". No effect
+     * with none in flight.
      */
-    external fun nativeCancelJoin()
+    external fun nativeCancelDial()
 
     /**
      * What the host on [handle] told this device as it let it in through an invite:

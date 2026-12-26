@@ -754,8 +754,93 @@ const RUMBLE_RENEW_FLOOR_MS: u64 = 60;
 /// Immediate send + this many = 3 zeros total.
 const RUMBLE_STOP_BURST: u8 = 2;
 
-/// The session encoder's framing of the captured picture. Default maps nothing.
-pub(super) type FrameMap = Arc<std::sync::Mutex<punktfunk_core::video_fit::Reframe>>;
+/// What the stream tells the input thread of its picture. Default maps nothing.
+#[derive(Default)]
+pub(super) struct PictureMap {
+    framing: std::sync::Mutex<punktfunk_core::video_fit::Reframe>,
+    /// An app on the host hides the pointer that this session's client draws.
+    pub(super) pointer_hidden: AtomicBool,
+}
+
+pub(super) type FrameMap = Arc<PictureMap>;
+
+impl PictureMap {
+    /// The session encoder's framing of the captured picture.
+    pub(super) fn framing(&self) -> std::sync::MutexGuard<'_, punktfunk_core::video_fit::Reframe> {
+        self.framing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// How long the pointer may stay hidden after the last button went up and still belong to that
+/// press: the app shows it again a few frames later.
+const HELD_LOOK_TAIL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A game that turns its camera while a button is held hides the pointer and puts it back to one
+/// spot every frame, reading the way it went. A client that sends positions, which it does at
+/// least until it hears of the hide a round trip later, is then read as going the whole way from
+/// that spot again each frame. So its positions go in as the motion between them until the
+/// pointer shows. An app that hid the pointer before the press, for a brush or a cursor of its
+/// own, reads positions and keeps getting them.
+#[derive(Default)]
+struct HeldLook {
+    on: bool,
+    /// The pointer was hidden at the event before.
+    hidden: bool,
+    /// The last event with a button down.
+    pressed: Option<std::time::Instant>,
+    /// The client's last position, in pixels of the captured picture. `None` after relative
+    /// motion, which moved on from it.
+    at: Option<(i32, i32)>,
+}
+
+impl HeldLook {
+    /// `ev` as it goes to the injector: a position in the captured picture, or motion while a
+    /// look is on. `None` for a position that moved nothing. `pressing` is whether a button was
+    /// down before `ev`.
+    fn place(
+        &mut self,
+        mut ev: InputEvent,
+        map: &PictureMap,
+        pressing: bool,
+        now: std::time::Instant,
+    ) -> Option<InputEvent> {
+        let hidden = map.pointer_hidden.load(Ordering::Relaxed);
+        if pressing {
+            self.pressed = Some(now);
+        }
+        let of_a_press = (self.pressed).is_some_and(|t| now.duration_since(t) < HELD_LOOK_TAIL);
+        self.on = hidden && of_a_press && (self.on || pressing && !self.hidden);
+        self.hidden = hidden;
+        let framing = map.framing();
+        match ev.kind {
+            InputKind::MouseMove => self.at = None,
+            InputKind::MouseMoveAbs if ev.screen() != 0 => self.at = None,
+            InputKind::MouseMoveAbs => {
+                let extent = (f64::from(ev.flags >> 16), f64::from(ev.flags & 0xffff));
+                let (x, y) = framing.to_source(f64::from(ev.x), f64::from(ev.y), extent);
+                let at = (x.round() as i32, y.round() as i32);
+                let from = self.at.replace(at);
+                if self.on {
+                    let (dx, dy) = from.map_or((0, 0), |f| (at.0 - f.0, at.1 - f.1));
+                    let motion = InputEvent {
+                        kind: InputKind::MouseMove,
+                        x: dx,
+                        y: dy,
+                        flags: 0,
+                        ..ev
+                    };
+                    return ((dx, dy) != (0, 0)).then_some(motion);
+                }
+            }
+            _ => {}
+        }
+        // The framing is the first screen's encoder's; the others are not cropped.
+        if ev.screen() == 0 {
+            reframe_input(&mut ev, &framing);
+        }
+        Some(ev)
+    }
+}
 
 /// Moves absolute pointer and touch input from a cropped picture back to the source. A scale
 /// alone needs nothing: injectors already normalise by the event's own extent.
@@ -1323,6 +1408,7 @@ struct InputLoop {
     rumble: RumbleLeases,
     /// Its route is the injector every pointer and key goes to.
     held: Held,
+    look: HeldLook,
     pen: PenSession,
     touchpad: crate::touchpad_sink::TouchpadSink,
     /// Whether the client may drive the two above, live.
@@ -1616,10 +1702,9 @@ impl InputLoop {
             ClientInput::PadIdentity(id) if mask & GRANT_GAMEPAD != 0 => {
                 self.pads.set_identity(&id)
             }
-            ClientInput::Pen(batch) if mask & GRANT_POINTER != 0 => self.pen.apply(&reframe_pen(
-                &batch,
-                &self.frame_map.lock().unwrap_or_else(|e| e.into_inner()),
-            )),
+            ClientInput::Pen(batch) if mask & GRANT_POINTER != 0 => self
+                .pen
+                .apply(&reframe_pen(&batch, &self.frame_map.framing())),
             ClientInput::Touchpad(frame) if mask & GRANT_POINTER != 0 => {
                 self.touchpad.apply(&frame)
             }
@@ -1744,17 +1829,14 @@ impl InputLoop {
     }
 
     /// Pointer and keyboard, noted in the held set first so a mid-press disconnect is undone,
-    /// and sent under the session's end flag ([`Held::send`]). The framing is the first
-    /// screen's encoder's; the others are not cropped.
-    fn inject(&mut self, mut ev: InputEvent) {
+    /// and sent under the session's end flag ([`Held::send`]), placed by [`HeldLook::place`].
+    fn inject(&mut self, ev: InputEvent) {
+        let pressing = self.held.held.pressing();
         self.held.held.note(&ev);
-        if ev.screen() == 0 {
-            reframe_input(
-                &mut ev,
-                &self.frame_map.lock().unwrap_or_else(|e| e.into_inner()),
-            );
+        let now = std::time::Instant::now();
+        if let Some(ev) = self.look.place(ev, &self.frame_map, pressing, now) {
+            self.held.send(ev);
         }
-        self.held.send(ev);
     }
 
     /// Every wake, after its input: the pen's and touchpad's timeouts and the lead side of
@@ -1939,6 +2021,7 @@ pub(super) fn input_thread(
             route: inj_tx,
             ended: stop.clone(),
         },
+        look: HeldLook::default(),
         // `on_sinks` offers them before the first input.
         pen: PenSession::new(false),
         touchpad: crate::touchpad_sink::TouchpadSink::new(false),
@@ -2105,6 +2188,80 @@ mod tests {
             (out.seq, out.samples()[0].x, out.samples()[0].y),
             (7, 0.5, 0.1)
         );
+    }
+
+    /// A game turns its camera under a held button: at 60 Hz it reads how far the pointer is from
+    /// one spot and puts it back there. The client sends a position every 4 ms for the whole drag.
+    #[test]
+    fn a_drag_that_turns_a_camera_turns_it_once() {
+        let (map, t0) = (PictureMap::default(), std::time::Instant::now());
+        let mut look = HeldLook::default();
+        let spot = 500;
+        let (mut pointer, mut turned) = (spot, 0);
+        let mut place = |ms: u64, kind, x, pressing| {
+            let ev = InputEvent {
+                kind,
+                _pad: [0; 3],
+                code: 3,
+                x,
+                y: 300,
+                flags: (1920 << 16) | 1080,
+            };
+            let now = t0 + std::time::Duration::from_millis(ms);
+            look.place(ev, &map, pressing, now)
+        };
+        place(0, InputKind::MouseMoveAbs, spot, false);
+        place(1, InputKind::MouseButtonDown, 0, false);
+        for n in 1..=100 {
+            match place(n * 4, InputKind::MouseMoveAbs, spot + n as i32 * 3, true) {
+                Some(ev) if ev.kind == InputKind::MouseMove => pointer += ev.x,
+                Some(ev) => pointer = ev.x,
+                None => {}
+            }
+            if n % 4 == 0 {
+                turned += pointer - spot;
+                pointer = spot;
+                map.pointer_hidden.store(true, Ordering::Relaxed);
+            }
+        }
+        assert_eq!(turned, 300);
+
+        // The button is up, and the app has not shown the pointer yet.
+        place(401, InputKind::MouseButtonUp, 0, true);
+        let late = place(420, InputKind::MouseMoveAbs, spot + 304, false).unwrap();
+        assert_eq!((late.kind, late.x, late.y), (InputKind::MouseMove, 4, 0));
+        map.pointer_hidden.store(false, Ordering::Relaxed);
+        let back = place(440, InputKind::MouseMoveAbs, spot + 310, false).unwrap();
+        assert_eq!((back.kind, back.x), (InputKind::MouseMoveAbs, spot + 310));
+    }
+
+    /// Hidden before the press, or long after it, the pointer is one an app draws itself.
+    #[test]
+    fn an_app_that_draws_its_own_pointer_gets_positions() {
+        let (map, t0) = (PictureMap::default(), std::time::Instant::now());
+        let ev = |kind, x| InputEvent {
+            kind,
+            _pad: [0; 3],
+            code: 1,
+            x,
+            y: 40,
+            flags: (1920 << 16) | 1080,
+        };
+        let at = |ms| t0 + std::time::Duration::from_millis(ms);
+        let (go, down) = (InputKind::MouseMoveAbs, InputKind::MouseButtonDown);
+        let mut look = HeldLook::default();
+        map.pointer_hidden.store(true, Ordering::Relaxed);
+        look.place(ev(down, 0), &map, false, at(0));
+        let drag = look.place(ev(go, 70), &map, true, at(10)).unwrap();
+        assert_eq!(drag, ev(go, 70), "a brush stroke");
+
+        let mut look = HeldLook::default();
+        map.pointer_hidden.store(false, Ordering::Relaxed);
+        look.place(ev(down, 0), &map, false, at(0));
+        map.pointer_hidden.store(true, Ordering::Relaxed);
+        look.place(ev(InputKind::MouseButtonUp, 0), &map, true, at(50));
+        let later = look.place(ev(go, 90), &map, false, at(1_000)).unwrap();
+        assert_eq!(later, ev(go, 90), "a click that opened a game");
     }
 
     /// A key held across a compositor switch is let go on the injector it went down on, and a
@@ -2669,9 +2826,7 @@ mod tests {
                     false,
                     Arc::default(),
                     Arc::new(AtomicU32::new(0)),
-                    Arc::new(std::sync::Mutex::new(
-                        punktfunk_core::video_fit::Reframe::default(),
-                    )),
+                    FrameMap::default(),
                     Arc::new(crate::pad_feed::PadFeed::new()),
                     stop,
                     Arc::new(crate::session_status::SessionCounters::default()),

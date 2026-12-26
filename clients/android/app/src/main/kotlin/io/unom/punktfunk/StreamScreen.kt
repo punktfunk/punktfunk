@@ -429,11 +429,11 @@ fun StreamScreen(
     // appear there, so a held session would be one nothing outside the app could stop.
     val keepAliveSpan = keepAliveSpanMs(initialSettings, isTv)
 
-    // Ending from a path that fires while the app is already away — minutes after the recomposer
-    // paused, so the disposal that `onSessionEnded` schedules will not run until the user comes
-    // back, leaving the host streaming to an empty room. Repeating is free: a stale handle makes
-    // every native call here a no-op, and the disposal runs the same ones. `reason` decides where
-    // the app lands: `GAME_EXITED` returns a library launch to its own shelf.
+    // Ends the session at once. A stopped activity runs no animation, so this screen's fade-out and
+    // the disposal after it wait until the player is back, and the host streams until then.
+    // Repeating is free: a stale handle makes every native call here a no-op, and the disposal runs
+    // the same ones. `reason` decides where the app lands: `GAME_EXITED` returns a library launch
+    // to its own shelf.
     fun endAway(deliberate: Boolean, reason: SessionEndClass = SessionEndClass.LOCAL) {
         if (deliberate) NativeBridge.nativeDisconnectQuit(handle) else NativeBridge.nativeClose(handle)
         StreamKeepAliveService.stop(context)
@@ -441,7 +441,8 @@ fun StreamScreen(
     }
 
     KeepAliveEffects(
-        session, hostRecord, keepAliveSpan, decodedSize, { endAway(it) }, peripherals::setAway, onLeft, onSessionEnded,
+        session, hostRecord, keepAliveSpan, rememberModeLine(handle, decodedSize), { endAway(it) },
+        peripherals::setAway, onLeft,
     )
 
     // "Keep screen awake": asked every few seconds, since with the setting off the answer

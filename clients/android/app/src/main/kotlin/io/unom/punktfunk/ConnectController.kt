@@ -113,7 +113,10 @@ internal class ConnectController(
 
     // One value, because subscribing IS what runs the browse: a pause drops this exact subscriber
     // and the resume hands back the same one.
-    private val subscriber: (List<DiscoveredHost>) -> Unit = { discovered = it }
+    private val subscriber: (List<DiscoveredHost>) -> Unit = {
+        discovered = it
+        services.discovered = it
+    }
 
     var savedHosts by mutableStateOf(knownHostStore.all())
         private set
@@ -377,38 +380,26 @@ internal class ConnectController(
         // Latched here, not per dial attempt: a wake-and-redial must stream with the same preset,
         // and the "applies from the next session" footers stay truthful.
         val preset = presetStore.resolveFor(kh, oneOffPreset, launch)
-        val macs = kh?.mac ?: emptyList()
-        // "Up" = a live advert that is THIS host — matched by fingerprint first (so it survives a DHCP
-        // address change on a cold boot), else by address:port. Returns the CURRENT advert so we can
-        // dial its live address rather than the stale saved one. A record that keeps its address has
-        // none: the wake probes and redials the saved address alone.
-        fun liveAdvert(): DiscoveredHost? =
-            if (kh != null) discovered.firstOrNull { !kh.keepAddress && kh.matches(it) }
-            else discovered.firstOrNull { it.host == targetHost && it.port == targetPort }
-        val down = kh == null || !kh.isOnline(reachable)
-        if (settings.autoWakeEnabled && macs.isNotEmpty() && down) {
+        if (settings.autoWakeEnabled && kh != null && kh.mac.isNotEmpty() && !kh.isOnline(reachable)) {
             // Fire-and-forget first packet (harmless if it's awake), then dial-first.
-            scope.launch(Dispatchers.IO) { services.sendWake(macs, targetHost) }
+            scope.launch(Dispatchers.IO) { services.sendWake(kh.mac, targetHost) }
             doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch, padOnly = padOnly, onFailure = {
                 waker.start(
                     hostName = name,
                     connectsAfter = true,
-                    macs = macs,
+                    macs = kh.mac,
                     lastIp = targetHost,
                     // A live advert would answer in milliseconds and lie (see [isOnline]); this
-                    // asks the host itself, at the address it advertises if it moved lease.
-                    isOnline = { services.answers(pinHex ?: "", targetHost, targetPort, liveAdvert(), 3_000) },
+                    // asks the host itself, at every address it is known by.
+                    isOnline = { services.find(kh) },
                     onOnline = {
-                        val live = liveAdvert()
-                        // Woke back on a new address? Re-point the saved record at it, keeping
-                        // the one it left, then dial there (no fallback on this redial — a
-                        // second failure surfaces as the plain error).
-                        if (live != null && kh != null && knownHostStore.learnAddress(kh.fpHex, live.host, live.port)) {
-                            refreshHosts()
-                        }
+                        // Where it answered is where the record points now. No fallback on this
+                        // redial: a second failure surfaces as the plain error.
+                        refreshHosts()
+                        val up = knownHostStore.byId(kh.id) ?: kh
                         doConnectDirect(
-                            live?.host ?: targetHost, live?.port ?: targetPort, name, pinHex,
-                            preset, launch, onMismatch = onMismatch, padOnly = padOnly,
+                            up.address, up.port, name, pinHex, preset, launch, onMismatch = onMismatch,
+                            padOnly = padOnly,
                         )
                     },
                 )
@@ -703,8 +694,8 @@ internal class ConnectController(
             connectsAfter = false,
             macs = kh.mac,
             lastIp = kh.address,
-            isOnline = { services.answers(kh, discovered.firstOrNull { kh.matches(it) }, 3_000) },
-            onOnline = {},
+            isOnline = { services.find(kh) },
+            onOnline = ::refreshHosts,
         )
     }
 }

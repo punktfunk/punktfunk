@@ -298,12 +298,14 @@ class MainActivity : FragmentActivity() {
      * A `punktfunk://` URL waiting to be routed — set from the VIEW intent that started (or
      * re-entered) this activity, cleared by whoever handles it. Compose observes it.
      *
-     * Read in BOTH [onCreate] and [onNewIntent] on purpose: `launchMode` is `standard`, so a second
-     * link usually arrives as a fresh activity instance (onCreate) and only sometimes as a new
-     * intent on this one (a caller that set `FLAG_ACTIVITY_SINGLE_TOP`). A link arriving while an
-     * earlier one is still unhandled replaces it — the user's latest intent is the live one.
+     * Read in both [onCreate] and [onNewIntent]: `launchMode` is `singleTop`, so a link to the
+     * running app arrives as a new intent on this instance. A link arriving while an earlier one
+     * is still unhandled replaces it — the user's latest intent is the live one.
      */
     var pendingDeepLink by mutableStateOf<String?>(null)
+
+    /** The last link this instance received, handled or not: [onSaveInstanceState] keeps it. */
+    private var lastLink: String? = null
 
     /** The panel's highest-refresh display mode (0 = unknown/unsupported), resolved once at startup. */
     private var highRefreshModeId = 0
@@ -358,12 +360,10 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashLog.install(applicationContext)
         super.onCreate(savedInstanceState)
-        // A URL may never preempt a live session (design/client-deep-links.md §3.2). With
-        // `launchMode = standard` a link normally arrives as a NEW activity instance in a new task
-        // — the streaming one gets backgrounded, and backgrounding ends a session — so the refusal
-        // has to happen HERE, before this instance is resumed, not inside the composition (which
-        // only ever sees the rare `onNewIntent` case). Finishing now leaves the streaming task in
-        // front, untouched. A recreated activity already handled its intent: it carries no link.
+        // A URL may never preempt a live session (design/client-deep-links.md §3.2). App refuses
+        // one that reaches the streaming activity. A caller that starts this activity inside its
+        // own task gets a second instance instead, refused here before it resumes: finishing now
+        // leaves the streaming task untouched. A recreated activity already handled its intent.
         val link = if (savedInstanceState == null) deepLinkFrom(intent) else null
         val live = SessionGate.live
         if (live != null && link != null) {
@@ -380,10 +380,10 @@ class MainActivity : FragmentActivity() {
         readVendorKeysAtStart()
         pendingDeepLink = link
         // The friend was sending the device's code when the system ended the app: wait again.
-        if (savedInstanceState?.getBoolean(JOINING_LINK) == true) {
-            deepLinkFrom(intent)?.let(DeepLinks::parse)?.let { it as? DeepLinkResult.Parsed }
-                ?.let { JoinFlow.shared(this).resume(it.link) }
-        }
+        val joining = savedInstanceState?.getString(JOINING_LINK)
+        (joining?.let(DeepLinks::parse) as? DeepLinkResult.Parsed)
+            ?.let { JoinFlow.shared(this).resume(it.link) }
+        lastLink = joining ?: link
         resolveHighRefreshMode()
         setConsoleHighRefreshRate(true) // the console UI wants max refresh; streaming manages its own
         // Dark, transparent system bars regardless of the system theme — our UI is always dark, so
@@ -449,17 +449,24 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    /** Whether a link's join is under way. The link itself, a secret, stays in the intent alone. */
+    /**
+     * The link of a join under way. The system restores an activity with the intent that started
+     * it, never one [onNewIntent] took. The link is a secret, and saved state lives where the
+     * intent does: in the system server's memory.
+     */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean(JOINING_LINK, JoinFlow.shared(this).dialingLink)
+        if (JoinFlow.shared(this).dialingLink) outState.putString(JOINING_LINK, lastLink)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // `getIntent()` stays the intent this instance last received.
         setIntent(intent)
-        deepLinkFrom(intent)?.let { pendingDeepLink = it }
+        deepLinkFrom(intent)?.let {
+            pendingDeepLink = it
+            lastLink = it
+        }
     }
 
     /**

@@ -330,9 +330,30 @@ pub(crate) struct Prepared {
     pub waiting: Option<crate::session_status::WaitingRow>,
 }
 
+/// The copy of title `id` that `owner`'s client, or another device of its profile, left running
+/// is this session's again: it is not ended after all, and the claim adopts it. While another
+/// device streams as the profile, this session gets a screen of its own and takes nothing over.
+fn reclaim(owner: &LaunchOwner, id: Option<&str>) {
+    let fp = owner.fingerprint.as_deref();
+    crate::gamelease::readopt(fp, id);
+    let alone =
+        |p: &&crate::events::ProfileRef| !crate::session_status::other_device_plays_as(&p.id, fp);
+    if let Some(profile) = owner.profile.as_ref().filter(alone) {
+        #[cfg(target_os = "linux")]
+        let in_game_mode = crate::compositor_route::game_mode_takes_steam_titles(true)
+            && id.is_some_and(crate::library::launch_is_steam_title);
+        #[cfg(not(target_os = "linux"))]
+        let in_game_mode = false;
+        let from = crate::launchreg::take_over(fp, id, &profile.id, owner.plane, in_game_mode);
+        if let Some(from) = from {
+            crate::gamelease::readopt(Some(&from), id);
+        }
+    }
+}
+
 /// Before the display opens, so a nested gamescope that starts the game with it already
-/// knows whether this session spawns: reprieve this client's copy left from a dropped
-/// session, claim and name the launch record, wait for a title that isn't installed to
+/// knows whether this session spawns: [`reclaim`] the copy a dropped session left, claim and
+/// name the launch record, wait for a title that isn't installed to
 /// download, run the prep steps (HDR toggle, sink switch), then hold `game.launching` when
 /// this session will spawn, a seat's saves crossing to the owner's plugins and back around it,
 /// and prepare an emulator for `owner`'s pads. `gone` reports the session ending during the
@@ -350,9 +371,11 @@ pub(in crate::game) fn prepare(
     let fresh_stamp = crate::gamelease::launch_clock();
     let fp = owner.fingerprint.as_deref();
     let mut claim = target.map(|t| {
-        crate::gamelease::readopt(fp, t.game.id.as_deref());
-        let claim = crate::launchreg::claim(fp, t.game.id.as_deref(), t.launcher, fresh_stamp);
-        claim.describe(&t.game, owner.plane);
+        let id = t.game.id.as_deref();
+        reclaim(owner, id);
+        let claim = crate::launchreg::claim(fp, id, t.launcher, fresh_stamp);
+        let profile = owner.profile.as_ref().map(|p| p.id.as_str());
+        claim.describe(&t.game, owner.plane, profile);
         claim
     });
     let stamp = claim.as_ref().map_or(fresh_stamp, |c| c.stamp());
@@ -1158,6 +1181,98 @@ mod tests {
         claim.abandon();
         let _ = fresh.kill();
         let _ = fresh.wait();
+    }
+
+    /// A device opens the title another one left running. It gets that copy, whose pending end is
+    /// called off, exactly when it gets the screen the copy runs on: one its own profile left,
+    /// with nobody on it. Any other launch starts the title.
+    #[test]
+    fn a_title_left_by_another_device_of_the_profile_is_adopted() {
+        let _registry = crate::session_status::tests::registry_lock();
+        let _config = crate::identity::CONFIG_DIR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let play_as = |fp: &str, profile: &str, plane| LaunchOwner {
+            plane,
+            profile: Some(crate::events::ProfileRef {
+                id: profile.into(),
+                display_name: profile.into(),
+            }),
+            ..owner(fp)
+        };
+        let (native, web) = (Plane::Native, Plane::Web);
+        #[derive(Clone, Copy, PartialEq)]
+        enum Left {
+            OnItsScreen,
+            OnTheDesktop,
+            StillStreamed,
+            BesideAStream,
+        }
+        use Left::*;
+        for (id, profile, plane, left, adopts) in [
+            ("custom:left-same", "ann", native, OnItsScreen, true),
+            ("custom:left-browser", "ann", web, OnItsScreen, true),
+            ("custom:left-other", "ben", native, OnItsScreen, false),
+            (
+                "custom:left-moonlight",
+                "ann",
+                Plane::Gamestream,
+                OnItsScreen,
+                false,
+            ),
+            ("custom:left-desktop", "ann", native, OnTheDesktop, false),
+            ("custom:left-held", "ann", native, StillStreamed, false),
+            ("custom:left-beside", "ann", native, BesideAStream, false),
+        ] {
+            let mut game = std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .expect("spawn the fake game");
+            let up = crate::procscan::resolve(game.id()).expect("the fake game is up");
+            let (title, first) = (target(id), play_as("fp-handheld-1", "ann", native));
+            let start = |owner| prepare(Some(&title), owner, &[], &[], &|| false).claim;
+            let claim = start(&first).expect("a claim");
+            assert!(claim.must_spawn(), "{id}: started once");
+            if left != OnTheDesktop {
+                claim.nested_in(up, true);
+            }
+            claim.launched();
+            claim.procs().expect("a record").lock().unwrap().push(up);
+            let spawned = Spawned {
+                now: true,
+                pid: Some(game.id()),
+                ..Spawned::default()
+            };
+            let watch = LeaseWatch::default();
+            let end = Box::new(|| {});
+            let lease = lease(&title, &first, None, Some(&claim), spawned, watch, end);
+            crate::gamelease::arm_grace(
+                lease.shared(),
+                first.fingerprint.clone(),
+                Duration::from_secs(600),
+            );
+            let held = (left == StillStreamed).then_some(claim);
+            let _beside = (left == BesideAStream).then(|| {
+                let mut row = crate::session_status::Registration::fake("fp-handheld-3");
+                row.controls.fingerprint = Some("fp-handheld-3".into());
+                row.controls.profile = first.profile.clone();
+                crate::session_status::register(row)
+            });
+
+            let next = start(&play_as("fp-handheld-2", profile, plane)).expect("a claim");
+            assert_eq!(!next.must_spawn(), adopts, "{id}");
+            let ends = (crate::gamelease::pending_snapshot().iter())
+                .any(|(l, _)| l.game.id.as_deref() == Some(id));
+            assert_eq!(ends, !adopts, "{id}: the game's pending end");
+
+            // The registries are process-wide: leave them as they were.
+            crate::gamelease::readopt(Some("fp-handheld-1"), Some(id));
+            next.abandon();
+            drop(held);
+            crate::launchreg::claim(Some("fp-handheld-1"), Some(id), false, None).abandon();
+            let _ = game.kill();
+            let _ = game.wait();
+        }
     }
 
     /// A client starts another title while its game A runs in the kept gamescope. Set to end A,

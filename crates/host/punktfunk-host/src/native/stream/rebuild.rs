@@ -2210,7 +2210,7 @@ pub(crate) mod tests {
             });
             assert!(matches!(built, Ok(Rebuilt::Built)), "{name}");
             assert_eq!(opened.into_inner().unwrap(), r.opened, "{name}: opens");
-            let encoded = f.st.shared.frame_map.lock().unwrap().out;
+            let encoded = f.st.shared.frame_map.framing().out;
             assert_eq!(encoded, r.encoded, "{name}: framing");
             assert_eq!(f.st.live.bitrate_kbps, r.rate_kbps, "{name}: rate");
             let told = heard(&mut f).last().map(|&(m, e, _)| (m, e));
@@ -2293,7 +2293,7 @@ pub(crate) mod tests {
             });
             assert!(matches!(built, Ok(Rebuilt::Built)), "{name}");
             assert_eq!(
-                *f.st.shared.frame_map.lock().unwrap(),
+                *f.st.shared.frame_map.framing(),
                 framing(),
                 "{name}: frame map"
             );
@@ -3544,7 +3544,7 @@ pub(crate) mod tests {
             f.st.swap_pipeline(built.next, plan.reason);
             let name = format!("{:?} ({verdict:?})", plan.reason);
             assert_eq!(f.st.live.geometry, installs, "{name}");
-            let map = *f.st.shared.frame_map.lock().unwrap();
+            let map = *f.st.shared.frame_map.framing();
             assert_eq!((map, installs.reframe()), (framing(), framing()), "{name}");
         }
     }

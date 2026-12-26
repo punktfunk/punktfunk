@@ -1443,7 +1443,7 @@ fn first_live(
         #[cfg(target_os = "linux")]
         lease,
     } = pipe;
-    *shared.frame_map.lock().unwrap_or_else(|e| e.into_inner()) = geometry.reframe();
+    *shared.frame_map.framing() = geometry.reframe();
     #[cfg(target_os = "linux")]
     {
         publish_gamescope_xwayland(&shared.gamescope_xwayland, lease.as_ref());
