@@ -5,7 +5,7 @@
 //! builds on the host workspace too.
 
 use punktfunk_core::config::Mode;
-use punktfunk_core::hud::Stats;
+use punktfunk_core::hud::{self, Stats, StatsSnapshot, StatsVerbosity};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -55,6 +55,8 @@ pub struct VideoStats {
     /// The last window as numbers (`nativeVideoStatsSample`), kept beside the lines each
     /// `nativeVideoStatsLines` call formats, so the two views read one window. Empty until then.
     sample: Mutex<Vec<f32>>,
+    /// The window `sample` was read from, for [`VideoStats::panel`]. `None` until the first.
+    window: Mutex<Option<StatsSnapshot>>,
     /// When the decode thread entered a codec call that has not returned; `None` between calls.
     codec_call: Mutex<Option<Instant>>,
     /// For [`VideoStats::no_picture`]: the MediaCodec lane's record at the stream's current mode.
@@ -100,6 +102,7 @@ impl VideoStats {
             judder_permille: AtomicU32::new(0),
             coalesced: AtomicU64::new(0),
             sample: Mutex::new(Vec::new()),
+            window: Mutex::new(None),
             codec_call: Mutex::new(None),
             picture: Mutex::new(PictureWatch::default()),
         }
@@ -172,6 +175,23 @@ impl VideoStats {
     /// The last window's numbers; empty before the first formatted window.
     pub fn sample(&self) -> Vec<f32> {
         crate::session::lock_recover(&self.sample).clone()
+    }
+
+    pub fn keep_window(&self, window: StatsSnapshot) {
+        *crate::session::lock_recover(&self.window) = Some(window);
+    }
+
+    /// The last kept window as [`hud::encode_panel`] writes it, with the minute before it in its
+    /// charts. `None` at Off and before the first window.
+    pub fn panel(&self, tier: StatsVerbosity, advanced: bool) -> Option<String> {
+        let window = crate::session::lock_recover(&self.window);
+        let panel = hud::panel(window.as_ref()?, &self.hud.history(), tier, advanced)?;
+        Some(hud::encode_panel(&panel))
+    }
+
+    /// The charge of the device this app runs on. `None` = it has no battery.
+    pub fn set_battery(&self, battery: Option<hud::Battery>) {
+        self.hud.set_battery(battery);
     }
 
     /// Whether the overlay wants samples. The decode paths skip their clock reads while not.
@@ -286,6 +306,25 @@ mod tests {
         assert_eq!(publish_e2e(&e2e, 1_000, 0, 2_000), None);
         assert_eq!(publish_e2e(&e2e, SANE_NS, 0, 0), None);
         assert_eq!(e2e.load(Ordering::Relaxed), 4_000_000);
+    }
+
+    #[test]
+    fn the_panel_is_the_kept_window() {
+        let hud = Arc::new(Stats::new(Arc::default()));
+        let stats = VideoStats::new(hud.clone());
+        assert_eq!(stats.panel(StatsVerbosity::Normal, false), None);
+        stats.set_battery(Some(hud::Battery {
+            percent: 18,
+            charging: false,
+        }));
+        stats.keep_window(hud.drain(&hud::Counters::default()));
+        let panel = |tier| stats.panel(tier, false);
+        assert!(panel(StatsVerbosity::Compact).is_some_and(|p| p.starts_with("chip\n")));
+        let detailed = panel(StatsVerbosity::Detailed).unwrap();
+        assert!(detailed.contains("\nbattery\t18\t1\n"), "{detailed}");
+        // The kept window is the one point of the chart.
+        assert!(detailed.contains("\nseries\treceived\t0\n"), "{detailed}");
+        assert_eq!(panel(StatsVerbosity::Off), None);
     }
 
     #[test]
