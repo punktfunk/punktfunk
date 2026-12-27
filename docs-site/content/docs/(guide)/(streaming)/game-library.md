@@ -163,6 +163,7 @@ key). Add them under **Library** → **Sources** → **Art & Metadata**.
 
 - Each fills only what a game is missing, and the first in the list wins. **Use for every game** lets
   its art replace a game's own covers too.
+- They also fill the games that only another profile's desktop has.
 - **Wrong picture?** Open the game → **Media** and pick another. If the plugin took the game for a
   different one, use **Wrong game?** under **Game match**. Your picks stay.
 

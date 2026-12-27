@@ -44,14 +44,16 @@ const LIBRARY_METADATA: &str = "library-metadata";
 /// A profile's own layer of the library: one folder per profile, named by its id.
 const LIBRARY_PROFILES: &str = "library-profiles";
 /// What a profile's folder holds. Nothing in them runs: `own-titles.json` names the titles its
-/// seat keeps, and how each starts stays on the seat.
-const PROFILE_FILES: [&str; 8] = [
+/// seat keeps, `own-metadata.json` what the box's sources have for them, and how each starts stays
+/// on the seat.
+const PROFILE_FILES: [&str; 9] = [
     crate::account_choice::FILE,
     "library-age-limit.json",
     "library-hidden.json",
     "library-overrides.json",
     "library-picks.json",
     "library-scanners.json",
+    "own-metadata.json",
     "own-titles.json",
     "session-settings.json",
 ];
@@ -689,6 +691,7 @@ pub(super) mod tests {
         std::fs::write(layer.join(ANNA).join("library-hidden.json"), "[1]").unwrap();
         std::fs::write(layer.join(ANNA).join("session-settings.json"), "{}").unwrap();
         std::fs::write(layer.join(ANNA).join("own-titles.json"), "{}").unwrap();
+        std::fs::write(layer.join(ANNA).join("own-metadata.json"), "{}").unwrap();
         std::fs::write(layer.join(ANNA).join("notes.txt"), "not a store").unwrap();
         std::fs::write(layer.join(BEN).join("library-picks.json"), "{}").unwrap();
         profiles_on(&box_dir, id().as_str(), OTHER_SEAT);
@@ -702,6 +705,7 @@ pub(super) mod tests {
             listing(&copy.join(ANNA)),
             [
                 "library-hidden.json",
+                "own-metadata.json",
                 "own-titles.json",
                 "session-settings.json"
             ],

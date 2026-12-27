@@ -611,7 +611,10 @@ pub(crate) async fn get_library_page(
         // page.
         let event_seq = crate::events::bus().newest();
         // Rows borrow the kept list: only the titles of this page are copied out of it.
-        let library = crate::library::sorted_games_for(view);
+        let library = match lane {
+            AuthLane::Plugin => crate::library::sorted_games_for_plugins(view),
+            _ => crate::library::sorted_games_for(view),
+        };
         let held = crate::library::Withheld::load(view);
         let sees_all = lane.is_operator() || lane == AuthLane::Plugin;
         let needle = punktfunk_core::search::fold(q.q.as_deref().map(str::trim).unwrap_or(""));
