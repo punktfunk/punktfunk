@@ -62,7 +62,8 @@ The remote's other buttons are on [Shortcuts](/docs/shortcuts#with-a-tv-remote).
 **For 120 Hz**, set **Refresh rate** to 120 in the app's settings. The app starts at 60 Hz, on a
 120 Hz TV too. HEVC is the best codec for 120 Hz.
 
-**Bitrate** adjusts to your network on **Automatic**. You can also set a fixed rate, up to 200 Mbit/s.
+**Bitrate** adjusts to your network on **Automatic**. You can also set a fixed rate, up to 400 Mbit/s.
+If that is more than the TV can decode, the app tells you during the stream.
 
 ## Calibrate HDR
 

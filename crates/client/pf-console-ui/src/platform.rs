@@ -319,8 +319,8 @@ const WEBOS: PlatformFacts = PlatformFacts {
     captures_pointer: false,
     has_window: ByFlag::both(false),
     safe_area: false,
-    // The TV client bounds its own slider at 200 Mbps and clamps the document to it.
-    bitrate_ceiling_kbps: 200_000,
+    // The client tells the player when a fixed rate is more than the set decodes.
+    bitrate_ceiling_kbps: 400_000,
     codecs: CODECS_WEBOS,
     pad_types: &PAD_TYPES_KEPT,
     stats_corner: HudCorner::TopRight,

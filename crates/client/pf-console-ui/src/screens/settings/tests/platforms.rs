@@ -364,7 +364,7 @@ fn every_platform_answers_as_pinned() {
         "keys: Keyboard Remote Remote Keyboard Remote Remote Remote Remote Remote".into(),
         "stats corner: TopLeft TopLeft TopRight TopRight TopRight TopRight TopLeft TopLeft TopLeft"
             .into(),
-        "bitrate ceiling: 2000000 2000000 200000 2000000 2000000 2000000 2000000 2000000 2000000"
+        "bitrate ceiling: 2000000 2000000 400000 2000000 2000000 2000000 2000000 2000000 2000000"
             .into(),
         format!(
             "codecs: {all5} {all5} auto/hevc/h264/av1 {all5} {all5} auto/hevc/h264 \

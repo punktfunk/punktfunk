@@ -1916,12 +1916,11 @@ fn console_off_switch_needs_a_fallback_ui() {
     );
 }
 
-/// webOS bounds its own slider at 200 Mbps and clamps the document to it, so the shell
-/// must not offer more there — and must not take anything away from the others.
+/// A TV offers a fixed rate up to 400 Mbps. The other platforms keep the whole ladder.
 #[test]
 fn the_bitrate_ceiling_is_webos_only() {
     use crate::platform::Platform;
-    assert_eq!(bitrate_ceiling_kbps(Platform::WebOS), 200_000);
+    assert_eq!(bitrate_ceiling_kbps(Platform::WebOS), 400_000);
     assert_eq!(
         bitrate_ceiling_kbps(Platform::Desktop),
         *BITRATES.last().expect("rungs"),
@@ -1944,24 +1943,24 @@ fn the_bitrate_ceiling_is_webos_only() {
             device: &webos,
             ..Ctx::test(&mut settings, &library)
         };
-        ctx.settings.bitrate_kbps = 150_000;
+        ctx.settings.bitrate_kbps = 300_000;
         assert!(adjust(RowId::Bitrate, 1, false, ctx));
-        assert_eq!(ctx.settings.bitrate_kbps, 200_000);
+        assert_eq!(ctx.settings.bitrate_kbps, 400_000);
         assert!(
             !adjust(RowId::Bitrate, 1, false, ctx),
-            "200 Mbps is the last rung a TV may reach"
+            "400 Mbps is the last rung a TV may reach"
         );
-        assert_eq!(ctx.settings.bitrate_kbps, 200_000);
+        assert_eq!(ctx.settings.bitrate_kbps, 400_000);
         // Down still works, so the cap is a ceiling and not a trap.
         assert!(adjust(RowId::Bitrate, -1, false, ctx));
-        assert_eq!(ctx.settings.bitrate_kbps, 150_000);
+        assert_eq!(ctx.settings.bitrate_kbps, 300_000);
     }
 
     // The same step on a desktop keeps climbing.
     with_ctx(|ctx| {
-        ctx.settings.bitrate_kbps = 200_000;
+        ctx.settings.bitrate_kbps = 400_000;
         assert!(adjust(RowId::Bitrate, 1, false, ctx));
-        assert_eq!(ctx.settings.bitrate_kbps, 250_000);
+        assert_eq!(ctx.settings.bitrate_kbps, 500_000);
     });
 }
 
