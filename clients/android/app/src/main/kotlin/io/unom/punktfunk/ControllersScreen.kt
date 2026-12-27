@@ -367,8 +367,6 @@ private fun rememberInputTest(
     // in the key probe, so that release never reaches the menu.
     DisposableEffect(testing) {
         if (!testing) return@DisposableEffect onDispose {}
-        val window = activity?.window?.decorView
-        window?.grabForPadTest(true)
         var bSince = 0L
         activity?.sc2TestSink = { r ->
             applySc2Reading(test, r)
@@ -387,7 +385,6 @@ private fun rememberInputTest(
             }
         }
         onDispose {
-            window?.grabForPadTest(false)
             activity?.sc2TestSink = null
         }
     }

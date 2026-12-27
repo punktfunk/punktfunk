@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.input.InputManager
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
@@ -115,9 +116,27 @@ class MainActivity : FragmentActivity() {
      */
     var streamHandle: Long = 0L
         set(value) {
+            // The stream takes a grab of its own, and hears of it only as a change.
+            if (value != 0L && field == 0L) window.decorView.releasePointerCapture()
             field = value
             syncKeyCapture()
+            menuPointer.sync()
         }
+
+    /** The pointer grab while no stream runs. */
+    private val menuPointer by lazy { MenuPointer(window.decorView) { streamHandle == 0L && hasWindowFocus() } }
+
+    /** A controller with a touchpad came or left. */
+    private val padDevices = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = changed()
+        override fun onInputDeviceRemoved(deviceId: Int) = changed()
+        override fun onInputDeviceChanged(deviceId: Int) = changed()
+
+        private fun changed() {
+            menuPointer.sync()
+            mouseForwarder?.padsChanged()
+        }
+    }
 
     /**
      * The session on [streamHandle] is a pad session: [PadSessionScreen] is up, not a picture. The
@@ -129,6 +148,7 @@ class MainActivity : FragmentActivity() {
         super.onWindowFocusChanged(hasFocus)
         syncKeyCapture()
         if (hasFocus) mouseForwarder?.regrabForPad()
+        menuPointer.sync()
     }
 
     /** The key-filtering service forwards to this window only while a stream has focus. Losing the
@@ -397,6 +417,7 @@ class MainActivity : FragmentActivity() {
         // io.unom.punktfunk/.MainActivity --ez pf_force_gamepad_ui true`. Never set in normal use;
         // real activation is a connected pad / TV.
         val forceGamepadUi = intent?.getBooleanExtra("pf_force_gamepad_ui", false) ?: false
+        getSystemService(InputManager::class.java)?.registerInputDeviceListener(padDevices, null)
         // SC2 hot-plug + the menu-time USB-permission grant both (re)start the menu capture.
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
@@ -581,6 +602,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(padDevices)
         sc2Receiver?.let { runCatching { unregisterReceiver(it) } }
         sc2Receiver = null
         stopSc2MenuNav()
@@ -1195,11 +1217,13 @@ class MainActivity : FragmentActivity() {
             }
             return super.dispatchGenericMotionEvent(event)
         }
+        if (menuPointer.takes(event)) return true
         // The pad driving the console, as its keys note it. The probe below takes the event.
         val dir = stickDir(event)
         if (dir != 0) lastPadDeviceId = event.deviceId
         // The Controllers debug screen sees pad motion before the stick→D-pad synthesis below.
         padMotionProbe?.let { if (it(event)) return true }
+        if (isPadTouch(event)) return true
         // Not streaming: turn the gamepad HAT / left stick into discrete D-pad focus moves, so a
         // controller navigates the menus even when its D-pad reports as axes (not key events) and
         // for stick-based navigation. Edge-detected so a held direction moves focus exactly once.
@@ -1237,13 +1261,19 @@ class MainActivity : FragmentActivity() {
             if (padSession) return strayPadPointer(ev) || super.dispatchTouchEvent(ev)
             mouseForwarder?.let { if (it.onTouchEvent(ev)) return true }
         }
+        if (menuPointer.takes(ev)) return true
         return super.dispatchTouchEvent(ev)
     }
+
+    /** A grabbed mouse's motion that no view took. In a stream the capture view takes it. */
+    override fun dispatchTrackballEvent(ev: MotionEvent): Boolean =
+        menuPointer.takes(ev) || super.dispatchTrackballEvent(ev)
 
     /** The OS is the source of truth for pointer capture (it releases on focus loss). */
     override fun onPointerCaptureChanged(hasCapture: Boolean) {
         super.onPointerCaptureChanged(hasCapture)
         mouseForwarder?.onCaptureChanged(hasCapture)
+        menuPointer.sync()
     }
 
     /** Keys that drive the console UI — D-pad + face buttons; used to classify the last input source. */

@@ -440,7 +440,6 @@ object SkiaConsole {
         onSettingsChange: (Settings) -> Unit,
         onQuit: () -> Unit,
         onPadAction: (JSONObject) -> Unit,
-        onPadTest: (Boolean) -> Unit,
         onFeel: (Feel) -> Unit,
         onAnnounce: (String) -> Unit,
         onSaveLauncherFile: (String, String) -> Unit,
@@ -451,7 +450,6 @@ object SkiaConsole {
             this.onSettingsChange = onSettingsChange
             this.onQuit = onQuit
             this.onPadAction = onPadAction
-            this.onPadTest = onPadTest
             this.onFeel = onFeel
             this.onAnnounce = onAnnounce
             this.onSaveLauncherFile = onSaveLauncherFile
@@ -476,7 +474,6 @@ object SkiaConsole {
             onSettingsChange = null
             onQuit = null
             onPadAction = null
-            onPadTest = null
             onFeel = null
             onAnnounce = null
             onSaveLauncherFile = null
@@ -684,8 +681,7 @@ object SkiaConsole {
             // No name, or the empty one of a pad with no card, tests every controller.
             val pad = if (c.isNull("pad")) null else c.getString("pad").ifEmpty { null }
             padTest = if (on) PadTestReading(pad) else null
-            onPadTest
-        }?.invoke(on)
+        }
     }
 
     // ---- model pushers -----------------------------------------------------------------------

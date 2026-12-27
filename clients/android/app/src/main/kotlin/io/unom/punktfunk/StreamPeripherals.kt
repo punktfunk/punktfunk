@@ -283,7 +283,7 @@ internal class StreamPeripherals(
             padSensors?.onSlotClosed(deviceId)
             dsBluetooth?.onSlotClosed(deviceId)
             // A capture link's pad closes on the link's thread.
-            decor?.post { mouse.grabForPad(router.forwardedDevices().any(router::takesTouch)) }
+            decor?.post { mouse.padsChanged() }
         }
         // The other edge: a controller that arrives (or first speaks) mid-session gets its sensors
         // read too. The pads already connected were swept by PadSensors.start() above — both run
@@ -291,7 +291,7 @@ internal class StreamPeripherals(
         router.onSlotOpened = { deviceId ->
             padSensors?.onSlotOpened(deviceId)
             dsBluetooth?.onSlotOpened(deviceId)
-            if (router.takesTouch(deviceId)) mouse.grabForPad(true)
+            mouse.padsChanged()
             // A pad that wakes up a second into the stream still deserves the chord banner — the
             // desktop rebuilds its banner text every frame for exactly this case.
             ui.padPresent = true
