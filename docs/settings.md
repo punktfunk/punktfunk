@@ -110,7 +110,6 @@ today's state and change with the screen.
 | `hud_placement` | default top left on desktop, Android and PS5, top right elsewhere |
 | `mouse_mode` | default `desktop` on Android, `capture` elsewhere |
 | `vsync` | default off on Apple, on elsewhere |
-| `pad_speaker` | default off on Android, on elsewhere |
 | `reduce_ui_resolution` | default on for TVs, off elsewhere |
 | `library_view` | unset reads as grid in the console, as shelf on Apple's own screen |
 | `follow_os_theme` | only the desktop session publishes a theme; Windows has no row, the console offers it everywhere |

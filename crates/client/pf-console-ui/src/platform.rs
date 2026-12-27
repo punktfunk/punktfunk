@@ -278,10 +278,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
-    fresh: |s| {
-        s.pad_speaker = "off".into();
-        s.mouse_mode = "desktop".into();
-    },
+    fresh: |s| s.mouse_mode = "desktop".into(),
     steam_keyboard: false,
     back_button: ByFlag::both(true),
     pad_test: true,

@@ -44,7 +44,7 @@ class SettingsFieldsTest {
         backgroundKeepAlive = true, backgroundTimeoutMinutes = 30, padRumble = false,
         keepAwake = false,
         rumbleOnPhone = true, gyroOnPhone = true, dsCapture = false,
-        padHaptics = false, padSpeaker = true, mouseMode = MouseMode.CAPTURE, invertScroll = true,
+        padHaptics = false, padSpeaker = false, mouseMode = MouseMode.CAPTURE, invertScroll = true,
         overlayActions = "{\"ring\":[]}", shortcuts = "{\"bindings\":[]}", backOpensRing = false,
         startIn = "library", defaultHost = "desk",
     )

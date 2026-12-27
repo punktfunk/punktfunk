@@ -1551,8 +1551,6 @@ private fun ControllerSettings(s: Settings, update: (String, Settings) -> Unit, 
                 enabled = s.gamepadForwarding,
                 onCheckedChange = { on -> update("pad_haptics", s.copy(padHaptics = on)) },
             )
-            // Off by default (see Settings.padSpeaker), and a silent pad speaker looks exactly like
-            // broken hardware, so the subtitle says the default out loud.
             ToggleRow(
                 title = stringResource(R.string.player_pad_speaker),
                 subtitle = stringResource(R.string.player_pad_speaker_hint),

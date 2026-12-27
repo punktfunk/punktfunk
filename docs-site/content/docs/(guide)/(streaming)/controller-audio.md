@@ -31,8 +31,7 @@ what this page lists, start a stream and play.
 |---|---|---|
 | Web console, **Host → Audio** | **Controller speaker**, for the haptics too | On |
 | [App](/docs/client-settings#input) on Linux, Windows, Android | **Controller haptics** | On |
-| App on Linux and Windows | **Controller speaker** | On |
-| App on Android | **Controller speaker** | Off |
+| App on Linux, Windows, Android | **Controller speaker** | On |
 | App on Android, for a controller on USB | **DualSense over USB** | On |
 
 On a Mac there is no separate setting. Turning off **Controller rumble** stops the haptics too.
