@@ -125,6 +125,7 @@ internal fun PictureSurface(handle: Long, modifier: Modifier = Modifier) {
 /**
  * Every display as one `pf.display` line for the bundle: what a dual-screen device reports, and
  * the refresh rates its mode table offers at the current resolution, exactly: 59.94 is not 60.
+ * `sink=` names the TV or receiver at the other end of the cable (maker's PNP ID, name, year).
  */
 internal fun describeDisplays(context: Context, dm: DisplayManager): String {
     val presentation = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).map { it.displayId }
@@ -135,8 +136,16 @@ internal fun describeDisplays(context: Context, dm: DisplayManager): String {
         "id=${d.displayId} \"${d.name}\" ${m.widthPixels}x${m.heightPixels} dpi=${m.densityDpi} " +
             "xdpi=${m.xdpi.roundToInt()} in=${String.format(Locale.ROOT, "%.1f", d.diagonalInches(context))} " +
             "sizeless=${d.sizeless(context)} flags=0x${Integer.toHexString(d.flags)} " +
-            "presentation=${d.displayId in presentation} hz=$hz"
+            "presentation=${d.displayId in presentation} hz=$hz${d.sinkName()}"
     }
+}
+
+/** ` sink=…` from the display's EDID; empty below API 31 and where the display reports none. */
+private fun Display.sinkName(): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return ""
+    val sink = deviceProductInfo ?: return ""
+    val year = sink.modelYear.takeIf { it > 0 } ?: sink.manufactureYear
+    return " sink=${sink.manufacturerPnpId} \"${sink.name}\" $year"
 }
 
 /** The companion display while one is attached; follows displays arriving and leaving. */

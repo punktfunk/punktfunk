@@ -26,7 +26,7 @@ use punktfunk_core::audio::AudioPlayout;
 use punktfunk_core::client::{AudioPacket, NativeClient};
 use punktfunk_core::error::PunktfunkError;
 use std::collections::VecDeque;
-use std::ffi::c_void;
+use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, OnceLock};
@@ -216,17 +216,39 @@ type SetChannelMaskFn = unsafe extern "C" fn(*mut c_void, u32);
 fn set_channel_mask_fn() -> Option<SetChannelMaskFn> {
     static SET_MASK: OnceLock<Option<SetChannelMaskFn>> = OnceLock::new();
     *SET_MASK.get_or_init(|| {
-        // SAFETY: the `ndk` audio wrapper links `libaaudio.so`, so `dlopen` only bumps its
-        // refcount (process-lifetime handle; null is checked). The type is the NDK header's.
-        unsafe {
-            let lib = libc::dlopen(c"libaaudio.so".as_ptr(), libc::RTLD_NOW);
-            if lib.is_null() {
-                None
-            } else {
-                crate::sym::<SetChannelMaskFn>(lib, c"AAudioStreamBuilder_setChannelMask")
-            }
-        }
+        // SAFETY: the type is the NDK header's.
+        unsafe { aaudio_sym::<SetChannelMaskFn>(c"AAudioStreamBuilder_setChannelMask") }
     })
+}
+
+/// A symbol of `libaaudio.so`; `None` where the device's library lacks it.
+///
+/// # Safety
+/// `F` must be the C signature of `name`.
+unsafe fn aaudio_sym<F: Copy>(name: &CStr) -> Option<F> {
+    // SAFETY: the `ndk` audio wrapper links `libaaudio.so`, so `dlopen` only bumps its refcount
+    // (process-lifetime handle; null is checked). The caller vouches for `F`.
+    unsafe {
+        let lib = libc::dlopen(c"libaaudio.so".as_ptr(), libc::RTLD_NOW);
+        if lib.is_null() {
+            None
+        } else {
+            crate::sym::<F>(lib, name)
+        }
+    }
+}
+
+// bool AAudioStream_isMMapUsed(AAudioStream*)  (AAudioTesting.h; exported, in no NDK header)
+type IsMmapUsedFn = unsafe extern "C" fn(*mut c_void) -> bool;
+
+/// Whether `stream` plays through AAudio's MMAP path, past AudioFlinger's mixer. `None` where the
+/// library does not say.
+fn uses_mmap(stream: &AudioStream) -> Option<bool> {
+    // SAFETY: the type is the platform header's, and `stream` is open for the whole call.
+    unsafe {
+        let is_mmap = aaudio_sym::<IsMmapUsedFn>(c"AAudioStream_isMMapUsed")?;
+        Some(is_mmap(stream.as_ptr().cast()))
+    }
 }
 
 /// `builder` set to the wire layout: the channel count, plus AAudio's speaker mask above stereo.
@@ -345,7 +367,8 @@ enum ArmError {
 /// The GRANTED modes, which need not be the ones asked for: AAudio may resolve an Exclusive
 /// request to Shared and LowLatency to None, and `perf != LowLatency` means it fell to a legacy
 /// path with different burst behaviour. Printing both sides is what lets a field log distinguish
-/// that from plain jitter.
+/// that from plain jitter. `mmap` tells the two LowLatency paths apart: a Shared stream runs on
+/// either, and the two leave the device through different HAL code.
 ///
 /// [`arm`] refuses any rung whose granted rate is not the one the session negotiated, because
 /// playing a 96 kHz wire through a 48 kHz stream is the wrong audio (`design/hi-res-audio.md`
@@ -370,12 +393,13 @@ fn log_started(live: &LiveStream, proven: bool) {
         }
     };
     log::info!(
-        "audio: AAudio started rate={} ch={} fmt={:?} perf={:?} share={:?} burst={} buf={}/{} (asked {:?}{})",
+        "audio: AAudio started rate={} ch={} fmt={:?} perf={:?} share={:?} mmap={} burst={} buf={}/{} (asked {:?}{})",
         s.sample_rate(),
         s.channel_count(),
         s.format(),
         s.performance_mode(),
         s.sharing_mode(),
+        uses_mmap(s).map_or("?", |m| if m { "yes" } else { "no" }),
         s.frames_per_burst(),
         s.buffer_size_in_frames(),
         s.buffer_capacity_in_frames(),
