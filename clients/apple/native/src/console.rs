@@ -10,6 +10,7 @@
 use crate::sides::{side_id, PunktfunkSides};
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, SessionPhase};
+use pf_client_core::haptics::{self, Feel};
 use pf_client_core::sides::board::Board;
 use pf_client_core::sides::{MapAction, Who};
 use pf_console_ui::bridge::{self, CreateOptions, Event, MenuCode, Pads, Published, Push, Routed};
@@ -115,6 +116,10 @@ pub const PUNKTFUNK_CONSOLE_PUSH_DIAL_END: u8 = 25;
 /// `{"fp_hex": "…", "id": "<profile>", "answer": "Refused" | {"Failed": "<why>"}}` — a profile
 /// wake that did not start its seat.
 pub const PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE: u8 = 26;
+/// `{"req": RequestKey, "phase": "Connecting" | "AwaitingApproval" | {"Live": {"leave": "…" |
+/// null}} | null}` — the pad session of the `PadSession` command moved on, or with `null`
+/// ended. `leave` is the line that says how a controller leaves.
+pub const PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION: u8 = 27;
 
 // cbindgen writes these as literals; each is its kind's code in the shared `bridge::Push`.
 const _: () = {
@@ -145,7 +150,8 @@ const _: () = {
     assert!(PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE == Push::DeviceCode as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_DIAL_END == Push::DialEnd as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE == Push::SeatWake as u8);
-    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE as usize + 1);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION == Push::PadSession as u8);
+    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION as usize + 1);
 };
 
 /// The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
@@ -562,7 +568,7 @@ pub unsafe extern "C" fn punktfunk_console_menu(
             MenuCode::Menu(ev) => shell.console.menu(ev, source),
         };
         if let Some(p) = pulse {
-            lock(&c.events).push_back(Event::Pulse(p));
+            lock(&c.events).push_back(Event::Feel(p));
         }
         !c.publish(&mut shell)
     })
@@ -1038,8 +1044,9 @@ pub unsafe extern "C" fn punktfunk_console_avatar(
 }
 
 /// The next event the shell raised, or NULL when there is none: `{"action": OverlayAction}`,
-/// `{"pulse": "move"|"confirm"|"boundary"}`, `{"editing": bool}`, `{"announce": "…"}` or
-/// `{"settings": Settings}` (persist it). Free with `punktfunk_console_string_free`.
+/// `{"feel": …}` (a haptic cue, as `bridge::Event::to_json` writes it), `{"editing": bool}`,
+/// `{"edit_text": EditField}`, `{"announce": "…"}` or `{"settings": Settings}` (persist it).
+/// Free with `punktfunk_console_string_free`.
 ///
 /// # Safety
 /// `c` is live.
@@ -1084,6 +1091,66 @@ pub extern "C" fn punktfunk_console_palettes() -> *mut c_char {
             .map(|p| serde_json::json!({ "id": p.id, "name": (p.name)() }))
             .collect();
         out_string(serde_json::Value::from(list).to_string())
+    })
+}
+
+/// A cue as PCM for a pad's two voice coils (`pf_client_core::haptics::coils`), interleaved left
+/// and right at `rate` Hz. `key` is the `key` of the cue's `feel` event. The answer is the cue's
+/// length in samples, 0 for an unknown key. A cue longer than `cap` samples leaves `out` as it
+/// was. No cue lasts a second. Needs no console; safe from any thread.
+///
+/// # Safety
+/// `key` is NULL or a NUL-terminated string; `out` is room for `cap` samples, or NULL with a
+/// `cap` of 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_feel_coils(
+    key: *const c_char,
+    rate: u32,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
+    // SAFETY: the same contract.
+    unsafe { feel_pcm(haptics::coils, key, rate, out, cap) }
+}
+
+/// The same for the pad's speaker (`pf_client_core::haptics::speaker`), interleaved stereo.
+///
+/// # Safety
+/// As for `punktfunk_feel_coils`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_feel_speaker(
+    key: *const c_char,
+    rate: u32,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
+    // SAFETY: the same contract.
+    unsafe { feel_pcm(haptics::speaker, key, rate, out, cap) }
+}
+
+/// `render`'s samples for the cue `key` names, into `out`.
+///
+/// # Safety
+/// As for [`punktfunk_feel_coils`].
+unsafe fn feel_pcm(
+    render: fn(&Feel, u32) -> Vec<f32>,
+    key: *const c_char,
+    rate: u32,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
+    guard(0, || {
+        // SAFETY: NULL or NUL-terminated per this function's contract.
+        let Some(feel) = (unsafe { str_arg(key) }).and_then(Feel::from_key) else {
+            return 0;
+        };
+        let pcm = render(&feel, rate);
+        if pcm.len() <= cap && !out.is_null() {
+            // SAFETY: `out` has room for `cap` samples per this function's contract, `pcm` is no
+            // longer, and a buffer of the caller's never overlaps one allocated here.
+            unsafe { std::ptr::copy_nonoverlapping(pcm.as_ptr(), out, pcm.len()) };
+        }
+        pcm.len()
     })
 }
 
@@ -1210,6 +1277,37 @@ mod tests {
         assert!(board(std::ptr::null())["controllers"].is_array());
     }
 
+    /// The caller gets the shared renderer's samples whole, or their count alone.
+    #[test]
+    fn a_cues_coils_fill_the_callers_buffer() {
+        let feel = Feel {
+            pan: -1.0,
+            gain: 0.6,
+            ..Feel::pad(pf_client_core::menu_nav::MenuPulse::Launch)
+        };
+        let want = haptics::coils(&feel, 48_000);
+        let key = CString::new(feel.key()).unwrap();
+        let mut out = vec![9.0f32; 96_000];
+        // SAFETY: a NUL-terminated string and a buffer of the length given, or NULL and 0.
+        unsafe {
+            let short = punktfunk_feel_coils(key.as_ptr(), 48_000, out.as_mut_ptr(), 10);
+            assert_eq!((short, out[0]), (want.len(), 9.0));
+            let len = punktfunk_feel_coils(key.as_ptr(), 48_000, out.as_mut_ptr(), out.len());
+            assert_eq!(out[..len], want);
+            assert_eq!(out[len], 9.0);
+            let none = std::ptr::null_mut();
+            assert_eq!(punktfunk_feel_coils(key.as_ptr(), 48_000, none, 0), len);
+            assert_eq!(punktfunk_feel_coils(std::ptr::null(), 48_000, none, 0), 0);
+            let heard = haptics::speaker(&feel, 48_000);
+            let len = punktfunk_feel_speaker(key.as_ptr(), 48_000, out.as_mut_ptr(), out.len());
+            assert_eq!(out[..len], heard);
+            assert_eq!(
+                punktfunk_feel_coils(c"wobble 0 0 1".as_ptr(), 48_000, none, 0),
+                0
+            );
+        }
+    }
+
     /// Bad input leaves the language alone; a list it ships is taken.
     #[test]
     fn set_languages_takes_a_list_and_ignores_the_rest() {
@@ -1281,7 +1379,7 @@ mod tests {
             slots.insert("ended", format!("{:?}", *lock(&c.ended)));
             slots
         };
-        let rows: [(u8, &str, &[&str]); 25] = [
+        let rows: [(u8, &str, &[&str]); 26] = [
             (PUNKTFUNK_CONSOLE_PUSH_HOSTS, "hosts", &["hosts"]),
             (PUNKTFUNK_CONSOLE_PUSH_PAIR, "pair", &["pair"]),
             (PUNKTFUNK_CONSOLE_PUSH_WAKE, "wake", &["wake"]),
@@ -1352,6 +1450,8 @@ mod tests {
                 "seat_wake",
                 &["seat_wake"],
             ),
+            // No shell raised a controller card here, so its push moves nothing.
+            (PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION, "pad_session", &[]),
         ];
         for (kind, name, want) in rows {
             let sample = &doc["pushes"][name];

@@ -41,8 +41,8 @@ const SOURCE_BOUND: Duration = Duration::from_secs(5);
 /// An encoder open or reset: the capture worker's own `OPEN_BOUND` on the backend, plus a
 /// thread stop.
 const OPEN_BOUND: Duration = Duration::from_secs(8);
-/// Every other op: a close waits out at most the worker's `EncodeThread::STOP_BOUND`, the
-/// rest are queued and answered at once.
+/// Every other op: a close waits out at most the worker's `EncodeThread::STOP_BOUND` and
+/// `CLOSE_BOUND`, 1.75 s together; the rest are queued and answered at once.
 const CTL_BOUND: Duration = Duration::from_secs(2);
 /// How long a worker gets to exit once its pipe closed, before it is ended.
 const EXIT_BOUND: Duration = Duration::from_millis(500);

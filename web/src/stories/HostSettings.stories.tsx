@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { HostSettingsState, SettingState } from "@/api/gen/model";
 import { labelOf } from "@/sections/HostSettings/controls";
 import { RestartBanner } from "@/sections/HostSettings/RestartBanner";
-import { HostSettingsView } from "@/sections/HostSettings/view";
+import { HostSettingsView, resettable } from "@/sections/HostSettings/view";
 import { Routed } from "./lib/routed";
 
 /**
@@ -136,6 +136,9 @@ function Live({ initial }: { initial: HostSettingsState }) {
 			state={{ data: state, isLoading: false, error: null }}
 			pending={new Set()}
 			onSet={onSet}
+			onResetAll={() => {
+				for (const r of state.settings.filter(resettable)) onSet(r.id, null);
+			}}
 			playingApps={["discord", "firefox", "spotify"]}
 			banner={
 				<RestartBanner
@@ -179,6 +182,7 @@ export const Loading: Story = {
 				state={{ data: undefined, isLoading: true, error: null }}
 				pending={new Set()}
 				onSet={() => {}}
+				onResetAll={() => {}}
 			/>
 		</Routed>
 	),

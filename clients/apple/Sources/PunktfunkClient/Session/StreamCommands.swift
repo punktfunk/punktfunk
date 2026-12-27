@@ -20,11 +20,18 @@ import SwiftUI
 /// `.focusedSceneValue` so the Scene-level commands can drive it.
 struct SessionFocus {
     var isStreaming: Bool
+    /// The session is a pad session: Disconnect is the one item that acts on it.
+    var isController: Bool
     /// The connected host advertises `HOST_CAP_CLIPBOARD` (gates the Share Clipboard item).
     var clipboardAvailable: Bool
     /// Clipboard sync is live (host-acked) — drives the item's Stop/Share title.
     var clipboardOn: Bool
     var toggleClipboard: () -> Void
+    /// A file send or a copy from the host runs (gates the Stop Sending Files item), and
+    /// only copies do (the item names a copy).
+    var sending: Bool
+    var copying: Bool
+    var stopSending: () -> Void
     /// The session has a mic uplink at all (its resolved `micEnabled`) — gates the mute item, so
     /// it is never an enabled control over a session that sends no microphone.
     var micAvailable: Bool
@@ -91,14 +98,18 @@ struct StreamCommands: Commands {
             }
             .keyboardShortcut(chord("c"))
             .disabled(session?.isStreaming != true || session?.clipboardAvailable != true)
-            #if os(macOS)
-            // The quick-action ring (design/touch-client-overlay.md §2). A Mac has no two-finger
-            // twist, so this menu item and its ⌃⌥⇧O — the desktop clients' own chord for the ring
-            // — are how it opens; a pad opens it with Select+A. InputCapture's monitor catches the
-            // combo first and toggles the same ring.
+            Button(session?.copying == true ? L10n.appleMenuStopCopyingFiles
+                : L10n.appleMenuStopSendingFiles) {
+                session?.stopSending()
+            }
+            .disabled(session?.sending != true)
+            // The quick-action ring (design/touch-client-overlay.md §2). With no touch screen this
+            // item and its ⌃⌥⇧O open it; InputCapture catches the chord first and toggles the
+            // same ring.
             Button(L10n.appleMenuQuickActions) { session?.toggleQuickActions() }
             .keyboardShortcut(chord("o"))
             .disabled(session?.isStreaming != true)
+            #if os(macOS)
             // Toggle the window's fullscreen. ⌃⌘F is the macOS-standard fullscreen combo; here it's
             // explicit so it's discoverable. A captured stream view swallows keys, so with Capture
             // system shortcuts off InputCapture's monitor posts the same notification; with it on,
@@ -115,7 +126,7 @@ struct StreamCommands: Commands {
             Divider()
             Button(L10n.commonDisconnect) { session?.disconnect() }
                 .keyboardShortcut(chord("d"))
-                .disabled(session?.isStreaming != true)
+                .disabled(session?.isStreaming != true && session?.isController != true)
         }
     }
 }

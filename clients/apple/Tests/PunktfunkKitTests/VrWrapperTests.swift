@@ -33,9 +33,7 @@ final class VrWrapperTests: XCTestCase {
         let c = VrState(
             poseNs: 123_456_789_012, photonLatencyUs: 14_500, lensDistanceM: 0.0635,
             head: body(100, .tracked),
-            eyes: VrEyes(
-                leftGaze: SIMD3(0.1, 0.2, -0.97), rightGaze: SIMD3(-0.15, 0.25, -0.96),
-                leftOpenness: 0.8, rightOpenness: 0.9)
+            eyes: VrEyes(measuredNs: 9)
         ).c
         XCTAssertEqual(c.struct_size, UInt32(MemoryLayout<PunktfunkVrState>.size))
         XCTAssertEqual(
@@ -45,16 +43,80 @@ final class VrWrapperTests: XCTestCase {
         XCTAssertEqual(c.photon_latency_us, 14_500)
         XCTAssertEqual(c.lens_distance_m, 0.0635)
         assertBody(c.head, 100, PUNKTFUNK_VR_TRACKING_TRACKED)
+        XCTAssertEqual(PunktfunkVrState.empty.present, 0)
+    }
+
+    /// Each eye's values and their time land in the C fields of their names; a value that is not
+    /// there has no bit.
+    func testAStateCarriesTheEyesAndTheirTime() {
+        let c = VrState(
+            poseNs: 1,
+            eyes: VrEyes(
+                measuredNs: 987_654_321_098,
+                leftGaze: SIMD3(0.1, 0.2, -0.97), rightGaze: SIMD3(-0.15, 0.25, -0.96),
+                leftOpenness: 0.8, rightOpenness: 0.9)
+        ).c
         let (lg, rg) = c.eyes.gaze
         XCTAssertEqual([lg.0, lg.1, lg.2], [0.1, 0.2, -0.97])
         XCTAssertEqual([rg.0, rg.1, rg.2], [-0.15, 0.25, -0.96])
         XCTAssertEqual([c.eyes.openness.0, c.eyes.openness.1], [0.8, 0.9])
         XCTAssertEqual(Int32(c.eyes.valid), 0x0F)
+        XCTAssertEqual(c.eyes_ns, 987_654_321_098)
 
-        let some = VrState(poseNs: 1, eyes: VrEyes(rightOpenness: 0.5)).c
+        let some = VrState(poseNs: 1, eyes: VrEyes(measuredNs: 2, rightOpenness: 0.5)).c
         XCTAssertEqual(Int32(some.present), PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_EYES)
         XCTAssertEqual(Int32(some.eyes.valid), PUNKTFUNK_VR_EYE_RIGHT_OPENNESS)
-        XCTAssertEqual(PunktfunkVrState.empty.present, 0)
+    }
+
+    /// All that `print`, `String(reflecting:)` and `dump` say of `value`.
+    private func printed(_ value: Any) -> String {
+        var said = String(reflecting: value)
+        print(value, to: &said)
+        dump(value, to: &said)
+        return said
+    }
+
+    /// However one prints what holds a gaze, no value of it shows, nor whether an eye is closed.
+    /// The values are made up.
+    func testAPrintedGazeHoldsNoNumber() {
+        let eyes = VrEyes(
+            measuredNs: 7, leftGaze: SIMD3(0.123456, -0.234567, 0.345678),
+            rightGaze: SIMD3(0.567891, 0.678912, -0.789123), leftOpenness: 0.456789)
+        let state = VrState(poseNs: 1, eyes: eyes)
+        let cEye = PunktfunkPsvr2Eye(
+            direction: (0.123456, -0.234567, 0.345678), origin_mm: (31.456789, 2.567891, -9.678912),
+            pupil_diameter_mm: 3.789123, valid: 0x0F, blink: 1, reserved: (0, 0))
+        let eye = Psvr2Eye(cEye)
+        let gaze = Psvr2Gaze(
+            left: eye, right: eye, combinedDirection: SIMD3(0.891234, 0.912345, -0.135791),
+            valid: true, timestampUs: 7)
+        let cGaze = PunktfunkPsvr2Gaze(
+            left: cEye, right: cEye, combined_direction: (0.891234, 0.912345, -0.135791),
+            timestamp_us: 7, combined_valid: 1, valid: 1, reserved: (0, 0))
+        let holders: [Any] = [eyes, state, eye, gaze, state.c, state.c.eyes, cEye, cGaze]
+        let hidden = [
+            "123456", "234567", "345678", "456789", "567891", "678912", "789123", "891234",
+            "912345", "135791",
+        ]
+        for holder in holders {
+            let said = printed(holder)
+            for digits in hidden {
+                XCTAssertFalse(said.contains(digits), "\(type(of: holder)): \(digits)")
+            }
+        }
+        var (cOpen, cOpenGaze, openGaze) = (cEye, cGaze, gaze)
+        cOpen.blink = 0
+        cOpenGaze.left.blink = 0
+        openGaze.left = Psvr2Eye(cOpen)
+        XCTAssertEqual(openGaze.left.blink, false)
+        let closedAndOpen: [(Any, Any)] = [
+            (cEye, cOpen), (eye, openGaze.left), (cGaze, cOpenGaze), (gaze, openGaze),
+        ]
+        for (closed, open) in closedAndOpen {
+            XCTAssertEqual(printed(closed), printed(open), "\(type(of: closed))")
+        }
+        XCTAssertEqual("\(eyes)", "VrEyes(valid: 7, measuredNs: 7)")
+        XCTAssertTrue("\(gaze)".contains(#"has: ["direction", "originMM", "pupilDiameterMM", "blink"]"#))
     }
 
     /// The render pose reads each C field into the Swift field of its name.
@@ -64,13 +126,16 @@ final class VrWrapperTests: XCTestCase {
         t.position = (1, 2, 3)
         t.orientation = (4, 5, 6, 7)
         t.range = UInt8(PUNKTFUNK_VR_RANGE_PQ)
+        t.gaze_wanted = 1
         let r = VrRenderPose(t)
         XCTAssertEqual(r.predictedNs, 987_654_321)
         XCTAssertEqual(r.position, SIMD3(1, 2, 3))
         XCTAssertEqual(r.orientation, simd_quatf(ix: 5, iy: 6, iz: 7, r: 4))
-        XCTAssertTrue(r.pq)
+        XCTAssertTrue(r.pq && r.gazeWanted)
         t.range = UInt8(PUNKTFUNK_VR_RANGE_SDR)
         XCTAssertFalse(VrRenderPose(t).pq)
+        t.gaze_wanted = 0
+        XCTAssertFalse(VrRenderPose(t).gazeWanted)
     }
 
     func testSilenceNamesItsHandAndNothingElse() {
@@ -109,9 +174,11 @@ final class VrWrapperTests: XCTestCase {
         let headset = VrHeadset(
             leftProjection: SIMD4(-1.2, 1, -1.1, 1.1), rightProjection: SIMD4(-1, 1.2, -1.1, 1.1),
             leftEyeOffset: SIMD3(-0.032, 0, 0), rightEyeOffset: SIMD3(0.032, 0, 0),
-            refreshMilliHz: [90_000, 120_000], peakOverSdrWhite: 4, gaze: true)
+            refreshMilliHz: [90_000, 120_000], peakOverSdrWhite: 4, gaze: true, strongestShape: SIMD2(0.8, 1))
         var o = PunktfunkConnectOpts()
         headset.apply(to: &o)
+        XCTAssertEqual(o.vr_strongest_shape.0, 0.8)
+        XCTAssertEqual(o.vr_strongest_shape.1, 1)
         XCTAssertEqual(o.vr_headset, 1)
         XCTAssertEqual(Int32(o.vr_devices), PUNKTFUNK_VR_GAZE)
         XCTAssertEqual(o.vr_projection.4, -1)
@@ -124,14 +191,22 @@ final class VrWrapperTests: XCTestCase {
     #if os(macOS)
     /// `crates/client/pf-psvr2/tests/fixtures/still-desk.hallrec`: stream, arrival, bytes.
     static func still() throws -> [(stream: UInt8, ns: Int64, data: Data)] {
+        records(try fixture("still-desk.hallrec"))
+    }
+
+    static func fixture(_ name: String) throws -> Data {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // PunktfunkKitTests
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // apple
             .deletingLastPathComponent() // clients
             .deletingLastPathComponent() // repo
-            .appendingPathComponent("crates/client/pf-psvr2/tests/fixtures/still-desk.hallrec")
-        let file = try Data(contentsOf: url)
+            .appendingPathComponent("crates/client/pf-psvr2/tests/fixtures/\(name)")
+        return try Data(contentsOf: url)
+    }
+
+    /// The records of a file in the format of `pf_psvr2::recording`.
+    static func records(_ file: Data) -> [(stream: UInt8, ns: Int64, data: Data)] {
         XCTAssertEqual(file.prefix(8), Data("HALLREC\0".utf8))
         func int<T: FixedWidthInteger>(_ at: Int, _: T.Type) -> T {
             file.subdata(in: at..<at + MemoryLayout<T>.size)

@@ -462,6 +462,68 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(presenter.submitted.count, 4, "no frame after the end")
     }
 
+    // MARK: The shape
+
+    /// A value that names no shape gets one line in the client's log, any other none.
+    func testTheSwitchNamesOneShapeForBothAxes() {
+        func strongest(_ asked: String?, warnings: Int) -> SIMD2<Float> {
+            let marker = "switch \(UUID().uuidString)"
+            ClientLogRing.note(marker)
+            let shape = VrFrameShapes.strongest(asked: asked)
+            let said = ClientLogRing.render(header: "").components(separatedBy: marker).last!
+            XCTAssertEqual(said.components(separatedBy: "PUNKTFUNK_VR_SHAPE=\(asked ?? "")").count - 1, warnings, asked ?? "unset")
+            return shape
+        }
+        for asked in ["", "x", "0,8", "0.8,1", "-0.5", "1.01", "nan", "inf"] {
+            XCTAssertEqual(strongest(asked, warnings: 1), VrShape.flat, asked)
+        }
+        XCTAssertEqual(strongest(nil, warnings: 0), VrFrameShapes.preferred)
+        XCTAssertEqual(strongest("0", warnings: 0), VrShape.flat)
+        XCTAssertEqual(strongest("0.8", warnings: 0), SIMD2(0.8, 0.8))
+        XCTAssertEqual(strongest("1", warnings: 0), .one)
+    }
+
+    /// A shape that is none, or over the strongest on one axis alone, reads as flat. A frame without a
+    /// trailer has the shape of the frame before it, and flat before any.
+    func testAFramesShapeIsReadUpToTheStrongest() {
+        let k = SIMD2<Float>(0.4, 0.5), flat = VrShape.flat
+        var shapes = VrFrameShapes(strongest: SIMD2(0.8, 0.9))
+        let frames: [(named: SIMD2<Float>?, drawn: SIMD2<Float>)] = [
+            (nil, flat), (k, k), (nil, k), (nil, k), (SIMD2(0.8, 0.9), SIMD2(0.8, 0.9)), (SIMD2(0.81, 0.5), flat),
+            (nil, flat), (k, k), (SIMD2(0.4, 0.91), flat), (SIMD2(-0.1, 0.5), flat), (SIMD2(0.4, -0.1), flat),
+            (SIMD2(.nan, 0.5), flat), (SIMD2(0.4, .infinity), flat), (SIMD2(0, 0.5), SIMD2(0, 0.5)), (flat, flat), (nil, flat)]
+        for (i, frame) in frames.enumerated() { XCTAssertEqual(shapes.next(frame.named), frame.drawn, "frame \(i)") }
+        XCTAssertEqual(shapes.line, "strongest=0.800,0.900 shaped=6 refused=6 last=0.000,0.000")
+        var none = VrFrameShapes(strongest: flat)
+        for named in [flat, SIMD2(1e-6, 0), .one, nil] { XCTAssertEqual(none.next(named), flat) }
+    }
+
+    /// Each connect names the strongest shape, the redial too, each frame reaches the presenter with the
+    /// shape to draw it with, and the client's log says at the end how it went.
+    func testTheShapeIsAskedForAndReachesThePresenter() throws {
+        for strongest in [VrShape.flat, SIMD2<Float>(repeating: 0.8)] {
+            let marker = "shape \(UUID().uuidString)", k = SIMD2<Float>(0.4, 0.5)
+            ClientLogRing.note(marker)
+            let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero], strongestShape: strongest)
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            for named in [k, .one] { rig.link(0).frame(renderPose: .predicted(forUptimeNs: 0, shape: named)) }
+            rig.link(0).frame(renderPose: .predicted(forUptimeNs: 0, shape: k))
+            rig.link(0).onEnd?(.connectionLost)
+            try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
+            rig.link(1).frame(renderPose: nil)
+            XCTAssertEqual(rig.asked.map(\.strongestShape), [strongest, strongest])
+            let shaped = strongest == VrShape.flat ? VrShape.flat : k
+            XCTAssertEqual(rig.presenter?.submitted.map(\.shape), [shaped, VrShape.flat, shaped, shaped])
+            rig.session.stop()
+            try rig.waitForEnd()
+            let said = ClientLogRing.render(header: "").components(separatedBy: marker).last!
+            XCTAssertTrue(said.contains(strongest == VrShape.flat
+                ? "vr shape frames=4 strongest=0.000,0.000 shaped=0 refused=3 last=0.000,0.000"
+                : "vr shape frames=4 strongest=0.800,0.800 shaped=3 refused=1 last=0.400,0.500"), said)
+        }
+    }
+
     /// Refreshes, frames and the end each arrive on a thread of their own, as in a real stream.
     func testNoFrameReachesThePresenterAfterItsStop() throws {
         for _ in 0..<5 {
@@ -922,6 +984,31 @@ final class VrStreamSessionTests: XCTestCase {
         try rig.waitForEnd()
     }
 
+    /// Controller rumble off plays every output with no vibration and its own trigger effect, silence
+    /// too. Switched off in the middle of a pulse, it stops the motor with no output from the host.
+    func testControllerRumbleOffStopsTheMotorsAndKeepsTheTriggers() throws {
+        setControllerRumble(true)
+        let rig = VrRig([.success(FakeVrLink())])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let link = rig.link(0)
+        link.outputs = [output(.left, 0.25, trigger: 0x21)]
+        try rig.waitFor { rig.controllers.played.count == 1 }
+        setControllerRumble(false)
+        try rig.waitFor { rig.controllers.played.count == 2 }
+        link.outputs = [output(.right, 1, trigger: 0x26), output(.right, 0)]
+        try rig.waitFor { rig.controllers.played.count == 4 }
+        setControllerRumble(true)
+        link.outputs = [output(.right, 0.5)]
+        try rig.waitFor { rig.controllers.played.count == 5 }
+        let played = rig.controllers.played
+        XCTAssertEqual(played.map(\.hand), [0, 0, 1, 1, 1])
+        XCTAssertEqual(played.map(\.amplitude), [0.25, 0, 0, 0, 0.5])
+        XCTAssertEqual(played.map(\.trigger_effect.0), [0x21, 0x21, 0x26, 0, 0])
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
     /// The controllers stay taken through a redial, and go back before the last link closes.
     func testTheControllersAreHeldFromTheFirstLinkToTheEnd() throws {
         let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero])
@@ -1002,9 +1089,10 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertTrue(rig.events.all.contains("controllers.close"))
     }
 
-    private func output(_ hand: SenseHand, _ amplitude: Float) -> PunktfunkVrOutput {
+    private func output(_ hand: SenseHand, _ amplitude: Float, trigger mode: UInt8 = 0) -> PunktfunkVrOutput {
         var o = PunktfunkVrOutput.silence(hand)
         o.amplitude = amplitude
+        o.trigger_effect.0 = mode
         return o
     }
 
@@ -1157,6 +1245,164 @@ final class VrStreamSessionTests: XCTestCase {
         try rig.waitForEnd()
         rig.session.say(VrWords(headline: "late"))
         XCTAssertEqual(presenter.said.count, 2)
+    }
+
+    // MARK: The gaze
+
+    private func agreed() throws -> UserDefaults {
+        let defaults = try VrGazeTests.emptyDefaults()
+        VrGazeConsent.answer(true, defaults)
+        return defaults
+    }
+
+    private let asking = VrRenderPose.predicted(forUptimeNs: 0, gazeWanted: true)
+
+    /// Runs `rig` until its headset reports gaze, each report 5 ms old when it is read. The times read.
+    private func gazing(_ rig: VrRig) throws -> OSAllocatedUnfairLock<Set<Int64>> {
+        let read = OSAllocatedUnfairLock(initialState: Set<Int64>())
+        rig.headset.gazeReport = {
+            let ns = Int64(Psvr2Device.now()) - 5 * Self.ms
+            read.withLock { _ = $0.insert(ns) }
+            return VrGazeReading(gaze: .made(), ns: ns)
+        }
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        try rig.waitFor {
+            rig.link(0).frame(renderPose: self.asking)
+            return rig.events.all.contains("gaze on")
+        }
+        return read
+    }
+
+    /// A refresh and the frame before it, until the newest state has a gaze.
+    private func waitForEyes(_ rig: VrRig, _ link: FakeVrLink) throws {
+        let presenter = try XCTUnwrap(rig.presenter)
+        try rig.waitFor {
+            link.frame(renderPose: self.asking)
+            presenter.refresh(generation: 1, at: Int64(Psvr2Device.now()) + 10 * Self.ms)
+            return link.sent.last.map { $0.present & UInt8(PUNKTFUNK_VR_STATE_EYES) != 0 } ?? false
+        }
+    }
+
+    /// The recording is written where the controllers are added, so the eyes come after them. Their
+    /// time is their report's, on the host's clock.
+    func testTheEyesComeAfterTheControllersAndCarryTheirOwnTime() throws {
+        let link = FakeVrLink(offsetNs: 3_600_000_000_000)
+        let rig = VrRig([.success(link)], gazeDefaults: try agreed())
+        rig.controllers.trigger = (0.5, nil)
+        let read = try gazing(rig)
+        try waitForEyes(rig, link)
+        rig.session.stop()
+        try rig.waitForEnd()
+        let i = try XCTUnwrap(link.sent.lastIndex { $0.present & UInt8(PUNKTFUNK_VR_STATE_EYES) != 0 })
+        let state = link.sent[i]
+        XCTAssertEqual(
+            Int32(state.present), PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD
+                | PUNKTFUNK_VR_STATE_LEFT | PUNKTFUNK_VR_STATE_EYES)
+        XCTAssertFalse(rig.controllers.sawEyes)
+        XCTAssertEqual(vec3(state.eyes.gaze.0), Psvr2Gaze.made().left.direction)
+        XCTAssertEqual(vec3(state.eyes.gaze.1), Psvr2Gaze.made().right.direction)
+        let measured = Int64(state.eyes_ns) - rig.controllers.asked[i].toHostNs
+        XCTAssertTrue(read.withLock { $0.contains(measured) })
+        XCTAssertNotEqual(state.eyes_ns, state.pose_ns)
+    }
+
+    /// Such a state is not complete: the host keeps the head it has, and the gaze with it.
+    func testAStateForTheControllersAloneHasNoEyes() throws {
+        let link = FakeVrLink()
+        let rig = VrRig([.success(link)], gazeDefaults: try agreed())
+        rig.controllers.trigger = (nil, 0.5)
+        _ = try gazing(rig)
+        try waitForEyes(rig, link)
+        let report = try XCTUnwrap(rig.controllers.onReport)
+        try rig.waitFor {
+            link.frame(renderPose: self.asking)
+            report()
+            return link.sent.last.map { Int32($0.present) } == PUNKTFUNK_VR_STATE_RIGHT
+        }
+        XCTAssertEqual(link.sent.last?.eyes_ns, 0)
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    /// The headset is told while nothing is dialed yet, and what the old link's last frames asked for
+    /// is nothing to the new one.
+    func testALostLinkTurnsTheGazeOff() throws {
+        let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero],
+                        gazeDefaults: try agreed())
+        _ = try gazing(rig)
+        let older = rig.link(0), gate = DispatchSemaphore(value: 0)
+        rig.dialGate = gate
+        older.onEnd?(.connectionLost)
+        try rig.waitFor(10) { rig.events.all.contains("gaze off") }
+        gate.signal()
+        try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
+        older.frame(renderPose: asking)
+        try rig.waitFor { rig.link(1).looks >= 3 }
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") }, ["gaze on", "gaze off"])
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") }.count, 2, "it was off already")
+    }
+
+    /// No gaze is read while the player reads why the stream ended. The headset takes its time for the
+    /// request, so an end that does not wait for it is held first.
+    func testTheTeardownTurnsTheGazeOffBeforeTheEndIsHeld() throws {
+        let rig = VrRig([.success(FakeVrLink())], holdS: 600, gazeDefaults: try agreed())
+        rig.headset.sensor = true
+        _ = try gazing(rig)
+        rig.headset.gazeTakes = 0.1
+        var atTheHold: [String] = []
+        rig.onState = { [events = rig.events] in if $0 == .ending(.hostEnded) { atTheHold = events.all } }
+        rig.link(0).onEnd?(.hostEnded)
+        try rig.waitFor { rig.states.last == .ending(.hostEnded) }
+        XCTAssertEqual(atTheHold.filter { $0.hasPrefix("gaze") }, ["gaze on", "gaze off"])
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") }.count, 2)
+    }
+
+    /// It gets one more, and may refuse that too. The end is told, held and over as with a headset that
+    /// took the first.
+    func testARefusedOffDoesNotHoldUpTheEnd() throws {
+        let mark = "begin \(UUID().uuidString)"
+        ClientLogRing.note(mark)
+        let rig = VrRig([.success(FakeVrLink())], holdS: 600, gazeDefaults: try agreed())
+        rig.headset.sensor = true
+        _ = try gazing(rig)
+        try rig.waitFor { rig.headset.gaze != nil } // it took the "on"
+        rig.headset.gazeRefusals = 2
+        rig.link(0).onEnd?(.hostEnded)
+        try rig.waitFor { rig.states.last == .ending(.hostEnded) }
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") || $0 == "headset.close" },
+                       ["gaze on", "gaze off", "gaze off", "headset.close"])
+        let log = ClientLogRing.render(header: "").components(separatedBy: mark).last ?? ""
+        XCTAssertTrue(log.contains("switch vr gaze off: refused"), log)
+        XCTAssertTrue(log.contains("vr gaze on_s="), log)
+    }
+
+    /// Nothing asks the headset again while a lost link is dialed. Without a new link the end does,
+    /// before the player reads why.
+    func testARefusedOffGoesAgainWhenTheRedialsRunOut() throws {
+        let rig = VrRig([.success(FakeVrLink()), .failure(PunktfunkClientError.connectFailed)], waits: [.zero],
+                        holdS: 600, gazeDefaults: try agreed())
+        rig.headset.sensor = true
+        _ = try gazing(rig)
+        try rig.waitFor { rig.headset.gaze != nil } // it took the "on"
+        rig.headset.gazeRefusals = 1
+        let gate = DispatchSemaphore(value: 0)
+        rig.dialGate = gate
+        rig.link(0).onEnd?(.connectionLost)
+        try rig.waitFor { rig.events.all.contains("gaze off") }
+        XCTAssertNotNil(rig.headset.gaze, "it goes on reporting")
+        gate.signal()
+        try rig.waitFor { rig.states.last == .ending(.connectionLost) }
+        XCTAssertNil(rig.headset.gaze)
+        rig.session.stop()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("gaze") }, ["gaze on", "gaze off", "gaze off"])
     }
 
     // MARK: An end held in the headset
@@ -1395,11 +1641,21 @@ final class VrStreamSessionTests: XCTestCase {
 // MARK: - Fakes
 
 /// What the fakes did, in order.
+extension XCTestCase {
+    /// Sets the player's switch for controller rumble. The test's end puts the old value back.
+    func setControllerRumble(_ on: Bool) {
+        let saved = UserDefaults.standard.object(forKey: DefaultsKey.padRumble)
+        addTeardownBlock { UserDefaults.standard.set(saved, forKey: DefaultsKey.padRumble) }
+        UserDefaults.standard.set(on, forKey: DefaultsKey.padRumble)
+    }
+}
+
 final class VrEvents: @unchecked Sendable {
     private let lock = NSLock()
     private var list: [String] = []
     func add(_ e: String) { lock.withLock { list.append(e) } }
     var all: [String] { lock.withLock { list } }
+    func clear() { lock.withLock { list = [] } }
 }
 
 /// One session over the fakes, with every state it reported. It holds the presenter and the
@@ -1431,7 +1687,8 @@ final class VrRig: @unchecked Sendable {
     /// in place of the fake controllers, if given.
     init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90, lowerHz: [Int]? = nil,
          releaseWaitS: Double = 60, holdS: Double = 60, hdr: VrHdr = .psvr2, events: VrEvents = VrEvents(),
-         real: VrControllersPort? = nil) {
+         real: VrControllersPort? = nil, gazeDefaults: UserDefaults = .standard,
+         strongestShape: SIMD2<Float> = VrShape.flat) {
         self.events = events
         headset = FakeVrHeadset(events: events)
         controllers = FakeVrControllers(events: events)
@@ -1448,7 +1705,7 @@ final class VrRig: @unchecked Sendable {
                 return made
             },
             dial: { [unowned self] ask in try self.dial(ask) }, redial: redial, releaseWaitS: releaseWaitS,
-            holdS: holdS, hdr: hdr,
+            holdS: holdS, hdr: hdr, gazeDefaults: gazeDefaults, strongestShape: strongestShape,
             onState: { [unowned self] state in
                 self.lock.withLock { self.heard.append(state) }
                 self.onState?(state)
@@ -1566,6 +1823,36 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
         }
     }
 
+    /// What it reports while it was told to report gaze; nothing without this.
+    var gazeReport: (@Sendable () -> VrGazeReading?)?
+    /// How long it takes for a gaze request, seconds, and how many of the next ones it refuses.
+    var gazeTakes = 0.0
+    var gazeRefusals = 0
+    /// Signals `asked` for each gaze request, and holds it until `answer` or for a minute.
+    var gazeGate: (asked: DispatchSemaphore, answer: DispatchSemaphore)?
+    /// The USB session is over, so that no request goes out.
+    var gazeOver = false
+    private let gazeState = OSAllocatedUnfairLock(initialState: (reports: false, lost: false))
+    var gaze: VrGazeReading? { gazeState.withLock { $0.reports } ? gazeReport?() : nil }
+    var gazeLost: Bool {
+        get { gazeState.withLock { $0.lost } }
+        set { gazeState.withLock { $0.lost = newValue } }
+    }
+
+    @discardableResult
+    func setGaze(_ on: Bool) throws -> Bool {
+        Thread.sleep(forTimeInterval: gazeTakes)
+        gazeGate?.asked.signal()
+        _ = gazeGate?.answer.wait(timeout: .now() + 60)
+        events.add("gaze \(on ? "on" : "off")")
+        if gazeRefusals > 0 {
+            gazeRefusals -= 1
+            throw Psvr2Error.io("refused")
+        }
+        gazeState.withLock { $0.reports = on }
+        return !gazeOver
+    }
+
     func close() {
         cameras = nil
         events.add("headset.close")
@@ -1606,6 +1893,7 @@ final class FakeVrControllers: VrControllersPort, @unchecked Sendable {
     private let lock = NSLock()
     private var isOpen = false
     private var asks: [(ns: Int64, toHostNs: Int64)] = []
+    private var eyesCame = false
     private var outputs: [PunktfunkVrOutput] = []
 
     init(events: VrEvents) { self.events = events }
@@ -1634,7 +1922,10 @@ final class FakeVrControllers: VrControllersPort, @unchecked Sendable {
     }
 
     func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64) {
-        lock.withLock { asks.append((ns, toHostNs)) }
+        lock.withLock {
+            asks.append((ns, toHostNs))
+            if state.present & UInt8(PUNKTFUNK_VR_STATE_EYES) != 0 { eyesCame = true }
+        }
         if let left = trigger.left {
             state.left.trigger = left
             state.present |= UInt8(PUNKTFUNK_VR_STATE_LEFT)
@@ -1648,6 +1939,8 @@ final class FakeVrControllers: VrControllersPort, @unchecked Sendable {
     func play(_ output: PunktfunkVrOutput) { lock.withLock { outputs.append(output) } }
 
     var asked: [(ns: Int64, toHostNs: Int64)] { lock.withLock { asks } }
+    /// Whether a state it was handed held eyes already.
+    var sawEyes: Bool { lock.withLock { eyesCame } }
     var played: [PunktfunkVrOutput] { lock.withLock { outputs } }
 }
 
@@ -1656,6 +1949,7 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     struct Submit {
         let renderPose: VrRenderPose?
         let generation: UInt64?
+        let shape: SIMD2<Float>
     }
 
     let events: VrEvents
@@ -1700,9 +1994,9 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     private(set) var saidBeforeStart: [VrWords?] = []
     @MainActor func say(_ words: VrWords?) { said.append(words) }
 
-    func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
+    func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?, shape: SIMD2<Float>) {
         if submitDelay > 0 { Thread.sleep(forTimeInterval: submitDelay) }
-        lock.withLock { submits.append(Submit(renderPose: renderPose, generation: trackingGeneration)) }
+        lock.withLock { submits.append(Submit(renderPose: renderPose, generation: trackingGeneration, shape: shape)) }
         events.add("presenter.submit")
     }
 
@@ -1887,8 +2181,11 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
 
 extension VrRenderPose {
     /// A render pose predicted for `ns` on this Mac's clock, by a host clock `offsetNs` ahead.
-    static func predicted(forUptimeNs ns: Int64, offsetNs: Int64 = 0) -> VrRenderPose {
+    static func predicted(forUptimeNs ns: Int64, offsetNs: Int64 = 0, gazeWanted: Bool = false,
+                          shape: SIMD2<Float> = VrShape.flat) -> VrRenderPose {
         var c = PunktfunkVrRenderPose()
+        c.shape = (shape.x, shape.y)
+        c.gaze_wanted = gazeWanted ? 1 : 0
         c.predicted_ns = UInt64(bitPattern: VrClock.hostNs(uptimeNs: ns, offsetNs: offsetNs))
         c.orientation = (1, 0, 0, 0)
         return VrRenderPose(c)

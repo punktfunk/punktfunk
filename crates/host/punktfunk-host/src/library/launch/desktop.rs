@@ -9,15 +9,12 @@
 
 use std::path::PathBuf;
 
-/// A desktop entry's id: the basename, with or without the `.desktop` suffix. No separators, so
-/// an id can never walk out of the directories below.
+/// A desktop entry's id: the basename, with or without the `.desktop` suffix. Any name a file can
+/// have, spaces included, because menus show those entries too. No `/`, so an id can never walk
+/// out of the directories below. The id only finds the file; it is never part of a command.
 pub fn valid_desktop_id(value: &str) -> bool {
     let id = value.strip_suffix(".desktop").unwrap_or(value);
-    !id.is_empty()
-        && id.len() <= 255
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+    !id.is_empty() && id.len() <= 255 && !id.chars().any(|c| c == '/' || c.is_control())
 }
 
 /// `Exec=` of the entry `id` names, with the field codes removed, plus its `Path=` as cwd.
@@ -165,10 +162,25 @@ mod desktop_tests {
         assert!(valid_desktop_id("steam.desktop"));
         assert!(!valid_desktop_id("../../etc/passwd"));
         assert!(!valid_desktop_id("sub/dir"));
+        assert!(!valid_desktop_id("Bloons TD 6/../x"));
+        assert!(!valid_desktop_id("a\0b"));
+        assert!(!valid_desktop_id("a\nb"));
         assert!(!valid_desktop_id(""));
+        assert!(!valid_desktop_id(".desktop"));
         // `..-passwd` would be `../passwd.desktop` if a segment were not checked.
         let files = id_files("..-passwd");
         assert_eq!(files, vec![PathBuf::from("..-passwd.desktop")]);
+    }
+
+    #[test]
+    fn an_id_is_any_file_name() {
+        for id in ["Bloons TD 6.desktop", "Pokémon", "Baldur's Gate (GOG)"] {
+            assert!(valid_desktop_id(id), "{id}");
+        }
+        assert_eq!(
+            id_files("Bloons TD 6"),
+            vec![PathBuf::from("Bloons TD 6.desktop")]
+        );
     }
 
     #[test]

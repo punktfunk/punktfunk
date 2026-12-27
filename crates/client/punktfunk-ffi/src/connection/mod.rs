@@ -19,6 +19,8 @@ mod host;
 
 mod clipboard;
 
+mod files;
+
 mod control;
 
 mod au_memory;
@@ -31,6 +33,7 @@ pub use au_memory::*;
 pub use clipboard::*;
 pub use connect::*;
 pub use control::*;
+pub use files::*;
 #[cfg(feature = "quic")]
 pub use host::*;
 #[cfg(feature = "quic")]
@@ -66,6 +69,12 @@ pub struct PunktfunkConnection {
     pad_pcm: std::sync::Mutex<PadPcmState>,
     /// Last clipboard payload. Pointer valid until the next `next_clipboard`.
     last_clip: std::sync::Mutex<Option<Vec<u8>>>,
+    /// The words of the last `Ended` file event. Pointers valid until the next
+    /// `next_file_event`.
+    last_file: std::sync::Mutex<files::FileWords>,
+    /// The records of the last list of the host's copied files. Valid until the next
+    /// `clipboard_files_list`.
+    last_list: std::sync::Mutex<Option<Vec<u8>>>,
     /// Last cursor RGBA. Pointer valid until the next cursor-shape call.
     last_cursor_shape: std::sync::Mutex<Option<punktfunk_core::quic::CursorShape>>,
     /// Stats overlay window as last drained; `hud_text` formats it at any tier.
@@ -718,8 +727,9 @@ mod kind_constants {
         }
     }
 
-    /// Each `PUNKTFUNK_RICH_*` kind is the wire byte of the `RichInput` variant it names. The
-    /// `match` has no wildcard, so a variant without a constant stops the build.
+    /// Each `PUNKTFUNK_RICH_*` kind is the wire byte of the `RichInput` variant it names. A pad's
+    /// status has none: no C call sends it. The `match` has no wildcard, so a variant without an
+    /// answer here stops the build.
     #[test]
     fn rich_constants_cover_every_rich_input() {
         let every = [
@@ -757,6 +767,7 @@ mod kind_constants {
                 RichInput::Motion { .. } => PUNKTFUNK_RICH_MOTION,
                 RichInput::TouchpadEx { .. } => PUNKTFUNK_RICH_TOUCHPAD_EX,
                 RichInput::HidReport { .. } => PUNKTFUNK_RICH_HID_REPORT,
+                RichInput::PadStatus { .. } => continue,
             };
             assert_eq!(rich.encode()[1], constant, "{rich:?}");
         }

@@ -5,17 +5,45 @@
 
 use super::*;
 use crate::env_knobs::Knobs;
+use ::windows::Win32::Foundation::LUID;
+use anyhow::Context;
+use pf_driver_proto::encode::VULKAN_LAYER_SWITCHES;
+use pf_driver_proto::worker;
+use std::io::Read;
 
 /// What resolution found on Windows. Each cell is filled the first time an answer needs it.
 #[derive(Debug, Default)]
 pub(crate) struct Probes {
-    /// [`Resolved::backend`].
-    pub(crate) backend: OnceLock<WindowsBackend>,
+    /// [`Resolved::backend`], kept only once an encoder is found.
+    pub(crate) backend: Probed<WindowsBackend>,
+    /// Set when no encoder was found, so the miss warns once.
+    pub(crate) backend_missed: OnceLock<()>,
     /// The resolved backend's codec probe ([`probe_codec_support`]), kept only once it finds a
     /// codec.
     pub(crate) codecs: Probed<CodecSupport>,
     /// Set when the `codecs` probe found nothing, so the miss warns once.
     pub(crate) codecs_missed: OnceLock<()>,
+    /// HEVC 4:4:4, which NVENC alone probes.
+    #[cfg(feature = "nvenc")]
+    pub(crate) hevc_444: Probed<bool>,
+    /// 10-bit, HEVC then AV1.
+    pub(crate) ten_bit: [Probed<bool>; 2],
+    /// The largest picture as `(width, height)`: H.264, HEVC, AV1.
+    pub(crate) max_size: [Probed<(u32, u32)>; 3],
+    /// Whether a loss gets an anchor: H.264, HEVC, AV1.
+    pub(crate) anchors: [Probed<bool>; 3],
+    /// Whether the adapter opens PyroWave ([`probe_pyrowave`]).
+    pub(crate) pyrowave: Probed<bool>,
+}
+
+/// `codec`'s cell of a three-codec probe; `None` for PyroWave, which none holds.
+fn gpu_codec_slot(codec: Codec) -> Option<usize> {
+    match codec {
+        Codec::H264 => Some(0),
+        Codec::H265 => Some(1),
+        Codec::Av1 => Some(2),
+        Codec::PyroWave => None,
+    }
 }
 
 /// A Windows encoder runs in another process, the pf-vdisplay driver's WUDFHost (IDD-push) or a
@@ -41,17 +69,18 @@ const GPU_SUPERSET: u8 = punktfunk_core::quic::CODEC_H264
 /// [`Resolved::wire_caps`] on Windows, over one resolution of the backend.
 pub(crate) fn wire_caps(r: &Resolved) -> u8 {
     let backend = r.backend();
-    // PyroWave: its own Vulkan device by render-GPU id; the H.26x backend is irrelevant, and
-    // software keeps the bit off. Encoder open confirms the plane and fence imports
-    // (`pf-encode-win` `refused_import`); a refusal ends the session.
-    let pyro = if r.inputs.features.pyrowave && backend != WindowsBackend::Software {
+    // No GPU here encodes, and Windows has no software encoder.
+    if backend == WindowsBackend::Software {
+        return 0;
+    }
+    // PyroWave opens its own Vulkan device on the adapter, whatever the H.26x backend is. A
+    // refusal at the session's open ends the session, so the adapter is asked first.
+    let pyro = if r.inputs.features.pyrowave && r.opens_pyrowave() {
         punktfunk_core::quic::CODEC_PYROWAVE
     } else {
         0
     };
-    let base = if backend == WindowsBackend::Software {
-        punktfunk_core::quic::CODEC_H264
-    } else if r.is_probed() {
+    let base = if r.is_probed() {
         r.codecs()
             .and_then(codec_support_wire_mask)
             .unwrap_or(GPU_SUPERSET)
@@ -67,36 +96,64 @@ pub(crate) fn advertised(r: &Resolved) -> Option<CodecSupport> {
 }
 
 /// HEVC 4:4:4 on the resolved backend. Only NVENC probes: VCN has no 4:4:4 encode
-/// (`design/native-amf-encoder.md`), VPL has no 4:4:4 query wired, and no MFT encodes it. A
-/// probe that could not run reads `false`, same as a refusal, so every answer is kept.
+/// (`design/native-amf-encoder.md`), VPL has no 4:4:4 query wired, and no MFT encodes it. `None`
+/// while no encoder is found or the probe could not ask.
 pub(crate) fn hevc_444(r: &Resolved) -> Option<bool> {
-    Some(match r.backend() {
+    match r.backend() {
         #[cfg(feature = "nvenc")]
-        WindowsBackend::Nvenc => {
-            nvenc::probe_can_encode_444(Codec::H265, pf_gpu::resolve_render_adapter_luid())
-        }
-        _ => false,
-    })
+        WindowsBackend::Nvenc => (r.probes.hevc_444)
+            .ask(|| nvenc::probe_can_encode_444(Codec::H265, r.inputs.adapter_luid())),
+        WindowsBackend::Software => None,
+        _ => Some(false),
+    }
 }
 
 /// 10-bit `codec` on the resolved backend. A backend compiled out of this build answers
-/// `false`, and Media Foundation is 8-bit 4:2:0 only: it rejects P010 at open. A probe that
-/// could not run reads `false`, same as a refusal, so every answer is kept.
+/// `false`, and Media Foundation is 8-bit 4:2:0 only: it rejects P010 at open. `None` while no
+/// encoder is found or the probe could not ask.
 pub(crate) fn ten_bit(r: &Resolved, codec: Codec) -> Option<bool> {
-    Some(match r.backend() {
+    let cell = &r.probes.ten_bit[codec_slot(codec)?];
+    let on = r.inputs.adapter_luid();
+    match r.backend() {
         #[cfg(feature = "nvenc")]
-        WindowsBackend::Nvenc => {
-            nvenc::probe_can_encode_10bit(codec, pf_gpu::resolve_render_adapter_luid())
-        }
-        WindowsBackend::Amf => {
-            amf::probe_can_encode_10bit(codec, pf_gpu::resolve_render_adapter_luid())
-        }
+        WindowsBackend::Nvenc => cell.ask(|| nvenc::probe_can_encode_10bit(codec, on)),
+        WindowsBackend::Amf => cell.ask(|| amf::probe_can_encode_10bit(codec, on)),
         #[cfg(feature = "qsv")]
-        WindowsBackend::Qsv => {
-            qsv::probe_can_encode_10bit(codec, pf_gpu::resolve_render_adapter_luid())
-        }
-        _ => false,
+        WindowsBackend::Qsv => cell.ask(|| qsv::probe_can_encode_10bit(codec, on)),
+        WindowsBackend::Software => None,
+        _ => Some(false),
+    }
+}
+
+/// The largest `codec` picture the GPU names, as `(width, height)`. NVENC and AMF name one;
+/// `None` on every other backend, and while the probe could not ask.
+pub(crate) fn max_size(r: &Resolved, codec: Codec) -> Option<(u32, u32)> {
+    let on = r.inputs.adapter_luid();
+    r.probes.max_size[gpu_codec_slot(codec)?].ask(|| match r.backend() {
+        #[cfg(feature = "nvenc")]
+        WindowsBackend::Nvenc => nvenc::probe_max_size(codec, on),
+        WindowsBackend::Amf => amf::probe_max_size(codec, on),
+        _ => None,
     })
+}
+
+/// [`Resolved::anchors_a_loss`] on Windows: NVENC invalidates references, AMF and QSV force a
+/// long-term one, each by what its driver takes. Media Foundation does neither.
+pub(crate) fn anchors_a_loss(r: &Resolved, codec: Codec) -> bool {
+    let Some(slot) = gpu_codec_slot(codec) else {
+        return false;
+    };
+    let cell = &r.probes.anchors[slot];
+    let on = r.inputs.adapter_luid();
+    let answer = match r.backend() {
+        #[cfg(feature = "nvenc")]
+        WindowsBackend::Nvenc => cell.ask(|| nvenc::probe_can_anchor(codec, on)),
+        WindowsBackend::Amf => cell.ask(|| amf::probe_can_anchor(codec, on)),
+        #[cfg(feature = "qsv")]
+        WindowsBackend::Qsv => cell.ask(|| qsv::probe_can_anchor(codec, on)),
+        _ => None,
+    };
+    answer.unwrap_or(false)
 }
 
 /// [`Resolved::is_gpu`] on Windows.
@@ -132,10 +189,12 @@ pub(crate) fn rgb_full_range(r: &Resolved, _codec: Codec) -> RgbFullRange {
     if r.backend() != WindowsBackend::Amf {
         return RgbFullRange::BOTH;
     }
-    // AMF converts the 8-bit desktop only: an HDR session's P010 comes converted.
     let sdr = Knobs::from_env().amf_full_range.unwrap_or_else(|| {
-        pf_encode_win::amf_range::rgb_writes_full_range(pf_gpu::resolve_render_adapter_luid())
+        pf_encode_win::amf_range::rgb_writes_full_range(r.inputs.adapter_luid())
     });
+    // AMF converts an HDR session's FP16 desktop too. `hdr` is not measured here because the
+    // encoder keeps to the range asked: its open takes FP16 at studio range only where it
+    // measured the GPU writing it, and our converter's P010 everywhere else.
     RgbFullRange { sdr, hdr: true }
 }
 
@@ -145,14 +204,36 @@ pub(crate) fn vcn_firmware(_: &Resolved) -> Option<VcnFirmware> {
 }
 
 impl Resolved {
-    /// The Windows backend: `auto` → the selected adapter's vendor; a contradicting pin is
-    /// overridden ([`resolve_windows_backend`]). Resolved once per inputs; the session plan and
-    /// the driver encoder read it.
+    /// The Windows backend: `auto` → the adapter's vendor; a contradicting pin is overridden
+    /// ([`resolve_windows_backend`]). Resolved once per inputs; the session plan and the driver
+    /// encoder read it. [`WindowsBackend::Software`] means no encoder was found and nothing
+    /// opens: a driver may still be starting, so it is asked again after [`RETRY_AFTER`].
     pub fn backend(&self) -> WindowsBackend {
-        *self
-            .probes
-            .backend
-            .get_or_init(|| windows_resolved_backend(&self.inputs.pref))
+        let found = self.probes.backend.ask(|| {
+            let pinned = windows_pinned_backend(&self.inputs.pref);
+            let vendor = self.inputs.adapter.map(|a| a.vendor_id);
+            let has_mft = || mf::probe_has_hardware_encoder(self.inputs.adapter_luid());
+            let backend = resolve_windows_backend(pinned, vendor, has_mft);
+            if backend == WindowsBackend::Software {
+                self.probes.backend_missed.get_or_init(|| {
+                    tracing::warn!(
+                        gpu = self.inputs.gpu,
+                        "no hardware video encoder: this host offers no codec"
+                    );
+                });
+                return None;
+            }
+            if pinned.is_some_and(|pin| pin != backend) {
+                tracing::warn!(
+                    pinned = self.inputs.pref,
+                    gpu = self.inputs.gpu,
+                    ?backend,
+                    "the pinned encoder is another vendor's: the GPU's own encoder runs instead"
+                );
+            }
+            Some(backend)
+        });
+        found.unwrap_or(WindowsBackend::Software)
     }
 
     /// True if the codec advertisement comes from a real GPU probe ([`Self::codecs`]) rather
@@ -169,23 +250,125 @@ impl Resolved {
         }
     }
 
+    /// Whether the adapter opens PyroWave. The answer is kept ([`kept_pyrowave`]): an adapter
+    /// whose driver restarts has another LUID, and so another resolution.
+    fn opens_pyrowave(&self) -> bool {
+        let probe = || {
+            let verdict = probe_pyrowave(self.inputs.adapter?.luid);
+            kept_pyrowave(verdict, super::WARMING.get())
+        };
+        self.probes.pyrowave.ask(probe).unwrap_or(true)
+    }
+
     /// The resolved backend's codec probe. Ask only when [`Self::is_probed`]. AV1 and HEVC must
     /// be probed, not assumed. `None` while the probe finds nothing; it runs again after
     /// [`RETRY_AFTER`].
     fn codecs(&self) -> Option<CodecSupport> {
         self.probes.codecs.ask(|| {
             codec_found(&self.probes.codecs_missed, "Windows", || {
-                probe_codec_support(self.backend())
+                probe_codec_support(self.backend(), self.inputs.adapter_luid())
             })
         })
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GpuVendor {
-    Nvidia,
-    Amd,
-    Intel,
+impl ResolveInputs {
+    /// The adapter as the probes take it.
+    fn adapter_luid(&self) -> Option<LUID> {
+        self.adapter.map(|a| LUID {
+            LowPart: a.luid as u32,
+            HighPart: (a.luid >> 32) as i32,
+        })
+    }
+}
+
+/// How long a PyroWave probe may take. Opening the device takes well under a second.
+const PYROWAVE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What a PyroWave probe's `verdict` leaves as the kept answer. A probe that could not ask is
+/// kept as a yes: the session's own open then decides. A warm-up keeps only a yes: it may ask
+/// before a host that has just started can open the device, and the next session asks again.
+fn kept_pyrowave(verdict: Option<bool>, warming: bool) -> Option<bool> {
+    match verdict {
+        Some(true) => Some(true),
+        _ if warming => None,
+        verdict => Some(verdict.unwrap_or(true)),
+    }
+}
+
+/// Whether the adapter with `luid` opens PyroWave, asked in a process of its own
+/// ([`worker::PROBE_PYROWAVE`]) under the display driver's Vulkan environment. `None` when the
+/// probe could not ask.
+fn probe_pyrowave(luid: i64) -> Option<bool> {
+    let (verdict, said) = match run_pyrowave_probe(luid) {
+        Ok((ended, said)) => (pyrowave_verdict(ended, &said), said),
+        Err(e) => (None, format!("{e:#}")),
+    };
+    let detail = said.trim_start_matches(worker::PROBE_ASKED).trim();
+    match verdict {
+        Some(true) => tracing::info!("PyroWave probed: the GPU opens it"),
+        Some(false) => tracing::warn!(
+            detail,
+            "the GPU doesn't open PyroWave: this host doesn't offer it"
+        ),
+        None => tracing::warn!(
+            detail,
+            "the PyroWave probe did not answer: it stays offered"
+        ),
+    }
+    verdict
+}
+
+/// What a probe's end says. `ended` is whether it exited with success, `None` past the time
+/// limit. A refusal, or a crash inside the open, is a no; an end before the open, or none at all,
+/// says nothing about the GPU.
+fn pyrowave_verdict(ended: Option<bool>, said: &str) -> Option<bool> {
+    match ended {
+        Some(true) => Some(true),
+        Some(false) if said.starts_with(worker::PROBE_ASKED) => Some(false),
+        _ => None,
+    }
+}
+
+/// Run the probe; whether it exited with success (`None` if it was ended at
+/// [`PYROWAVE_PROBE_TIMEOUT`]) and what it wrote.
+fn run_pyrowave_probe(luid: i64) -> Result<(Option<bool>, String)> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let exe = std::env::current_exe()
+        .context("locate the host executable")?
+        .with_file_name(worker::WORKER_EXE);
+    let mut child = Command::new(&exe)
+        .args([worker::PROBE_PYROWAVE, &luid.to_string()])
+        .envs(VULKAN_LAYER_SWITCHES.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .with_context(|| format!("start {}", exe.display()))?;
+    let started = Instant::now();
+    let ended = loop {
+        if let Some(status) = child.try_wait().context("wait for the PyroWave probe")? {
+            break Some(status.success());
+        }
+        if started.elapsed() >= PYROWAVE_PROBE_TIMEOUT {
+            child.kill().context("end the PyroWave probe")?;
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // Two short lines at most, which the pipe holds until here.
+    let mut said = String::new();
+    if ended.is_some()
+        && let Some(mut out) = child.stdout.take()
+    {
+        out.read_to_string(&mut said)
+            .context("read the PyroWave probe")?;
+    }
+    Ok((ended, said))
 }
 
 /// Explicit `PUNKTFUNK_ENCODER` pin. `None` for `auto`, unset, and unknown.
@@ -200,79 +383,26 @@ fn windows_pinned_backend(pref: &str) -> Option<WindowsBackend> {
     }
 }
 
-/// The backend for `pref` on the selected adapter. The vendor query runs only to reconcile a
-/// pin, so `auto` stays one inventory walk; the MFT walk runs only with no known vendor.
-fn windows_resolved_backend(pref: &str) -> WindowsBackend {
-    let pinned = windows_pinned_backend(pref);
-    let selected = if pinned.is_some() {
-        pf_gpu::selected_gpu().map(|s| s.info.vendor_id)
-    } else {
-        None
-    };
-    resolve_windows_backend(pinned, selected, || match windows_gpu_vendor() {
-        Some(GpuVendor::Nvidia) => WindowsBackend::Nvenc,
-        Some(GpuVendor::Amd) => WindowsBackend::Amf,
-        Some(GpuVendor::Intel) => WindowsBackend::Qsv,
-        // No vendor with a native SDK. An adapter that still has a hardware MFT (Adreno)
-        // is a GPU backend, and must resolve to one: `Software` here would also flip the
-        // capturer to CPU staging, so the D3D11 input MF needs would never materialise.
-        None if mf::probe_has_hardware_encoder(pf_gpu::resolve_render_adapter_luid()) => {
-            WindowsBackend::MediaFoundation
-        }
-        None => WindowsBackend::Software,
-    })
-}
-
-/// Encode-GPU vendor from the **selected** render adapter — the same one
-/// capture and the IddCx pin sit on. Do not scan DXGI adapter 0: on hybrid
-/// boxes that is often the iGPU while textures live on the dGPU. Unknown vendor → first known.
-fn windows_gpu_vendor() -> Option<GpuVendor> {
-    fn by_id(vendor_id: u32) -> Option<GpuVendor> {
-        match vendor_id {
-            pf_gpu::VENDOR_NVIDIA => Some(GpuVendor::Nvidia),
-            pf_gpu::VENDOR_AMD => Some(GpuVendor::Amd),
-            pf_gpu::VENDOR_INTEL => Some(GpuVendor::Intel),
-            _ => None,
-        }
-    }
-    let sel = pf_gpu::selected_gpu()?;
-    by_id(sel.info.vendor_id)
-        .or_else(|| pf_gpu::enumerate().iter().find_map(|g| by_id(g.vendor_id)))
-}
-
 /// The probe behind [`Resolved::codecs`], for the backend it resolved.
 ///
 /// AMD: native factory probe (the path the session opens). QSV: native VPL
 /// Query. NVIDIA: the driver's GUID list.
-fn probe_codec_support(backend: WindowsBackend) -> CodecSupport {
+fn probe_codec_support(backend: WindowsBackend, on: Option<LUID>) -> CodecSupport {
     let probe_one = |codec: Codec| -> bool {
         match backend {
-            WindowsBackend::Amf => {
-                amf::probe_can_encode(codec, pf_gpu::resolve_render_adapter_luid())
-            }
-            WindowsBackend::Qsv => {
-                #[cfg(feature = "qsv")]
-                {
-                    qsv::probe_can_encode(codec, pf_gpu::resolve_render_adapter_luid())
-                }
-                #[cfg(not(feature = "qsv"))]
-                {
-                    false
-                }
-            }
-            WindowsBackend::MediaFoundation => {
-                mf::probe_can_encode(codec, pf_gpu::resolve_render_adapter_luid())
-            }
-            // NVENC answers from one GUID-list session below. Software is never
-            // probed. Defensive `false` → static-superset fallback.
-            WindowsBackend::Nvenc | WindowsBackend::Software => false,
+            WindowsBackend::Amf => amf::probe_can_encode(codec, on),
+            #[cfg(feature = "qsv")]
+            WindowsBackend::Qsv => qsv::probe_can_encode(codec, on),
+            WindowsBackend::MediaFoundation => mf::probe_can_encode(codec, on),
+            // NVENC answers from one GUID-list session below; the rest are never probed.
+            _ => false,
         }
     };
     let caps = match backend {
         // One throwaway session lists every GUID. Featureless builds fall
         // through to `probe_one`'s all-false (= static superset).
         #[cfg(feature = "nvenc")]
-        WindowsBackend::Nvenc => nvenc::probe_codec_support(pf_gpu::resolve_render_adapter_luid()),
+        WindowsBackend::Nvenc => nvenc::probe_codec_support(on),
         _ => CodecSupport {
             h264: probe_one(Codec::H264),
             h265: probe_one(Codec::H265),
@@ -303,47 +433,135 @@ mod tests {
         qsv: true,
     };
 
-    fn resolved(backend: WindowsBackend, features: Features) -> Resolved {
-        let r = Resolved::new(ResolveInputs {
+    /// A resolution on an adapter of `vendor` that no box has, so a probe of it finds nothing.
+    fn on(vendor: Option<u32>, features: Features) -> Resolved {
+        Resolved::new(ResolveInputs {
             pref: String::new(),
             gpu: String::new(),
+            adapter: vendor.map(|vendor_id| Adapter {
+                luid: -1,
+                vendor_id,
+            }),
             node: std::path::PathBuf::new(),
             vulkan_row: false,
             nvidia: false,
             intel: false,
             features,
-        });
-        r.probes
-            .backend
-            .set(backend)
-            .expect("a row fills each cell once");
-        r
+        })
     }
 
-    /// `wire_caps` reads one resolution: software is H.264 without PyroWave, a probed set is
-    /// its mask, and a backend this build has no probe for is the superset.
+    /// `wire_caps` reads one resolution: no encoder is no codec, PyroWave included, a probed set
+    /// is its mask, and a backend this build has no probe for is the superset.
     #[test]
     fn wire_caps_reads_one_resolution() {
-        assert_eq!(
-            resolved(WindowsBackend::Software, FULL).wire_caps(),
-            CODEC_H264
-        );
-        let amf = resolved(WindowsBackend::Amf, FULL);
+        let none = on(None, FULL);
+        assert_eq!((none.wire_caps(), none.is_gpu()), (0, false));
+        assert!(none.advertised().is_none());
+        let amf = on(Some(pf_gpu::VENDOR_AMD), FULL);
         amf.probes.codecs.fill(CodecSupport {
             h264: true,
             h265: true,
             av1: false,
         });
+        amf.probes.pyrowave.fill(true);
         assert_eq!(amf.wire_caps(), CODEC_H264 | CODEC_HEVC | CODEC_PYROWAVE);
-        let qsv = resolved(
-            WindowsBackend::Qsv,
-            Features {
-                qsv: false,
-                pyrowave: false,
-                ..FULL
-            },
-        );
+        let bare = Features {
+            qsv: false,
+            pyrowave: false,
+            ..FULL
+        };
+        let qsv = on(Some(pf_gpu::VENDOR_INTEL), bare);
         assert_eq!(qsv.wire_caps(), CODEC_H264 | CODEC_HEVC | CODEC_AV1);
         assert!(qsv.advertised().is_none());
+    }
+
+    /// An adapter that refuses PyroWave keeps its other codecs.
+    #[test]
+    fn a_refused_pyrowave_is_not_offered() {
+        let r = on(Some(pf_gpu::VENDOR_INTEL), Features { qsv: false, ..FULL });
+        r.probes.pyrowave.fill(false);
+        assert_eq!(r.wire_caps(), CODEC_H264 | CODEC_HEVC | CODEC_AV1);
+    }
+
+    /// Only a probe that got as far as the open can say no. One that never started, had no such
+    /// adapter or ran out of time leaves PyroWave offered.
+    #[test]
+    fn only_a_probe_that_asked_refuses_pyrowave() {
+        assert_eq!(pyrowave_verdict(Some(true), "asked\r\n"), Some(true));
+        assert_eq!(
+            pyrowave_verdict(Some(false), "asked\r\nno device"),
+            Some(false)
+        );
+        assert_eq!(
+            pyrowave_verdict(Some(false), "asked\r\n"),
+            Some(false),
+            "a crash"
+        );
+        assert_eq!(pyrowave_verdict(Some(false), ""), None);
+        assert_eq!(pyrowave_verdict(None, ""), None);
+        // This test binary has no worker beside it.
+        assert!(run_pyrowave_probe(-1).is_err() && probe_pyrowave(-1).is_none());
+    }
+
+    /// A warm-up keeps only a yes. Any other ask also keeps a no, and no answer as a yes.
+    #[test]
+    fn a_warm_up_keeps_only_a_pyrowave_yes() {
+        assert_eq!(kept_pyrowave(Some(true), true), Some(true));
+        assert_eq!(kept_pyrowave(Some(false), true), None);
+        assert_eq!(kept_pyrowave(None, true), None);
+        assert_eq!(kept_pyrowave(Some(true), false), Some(true));
+        assert_eq!(kept_pyrowave(Some(false), false), Some(false));
+        assert_eq!(kept_pyrowave(None, false), Some(true));
+    }
+
+    /// An adapter whose encoder is not found is asked again: the miss is not kept as an answer.
+    #[test]
+    fn a_missing_encoder_is_not_kept() {
+        let r = on(Some(pf_gpu::VENDOR_QUALCOMM), FULL);
+        r.probes.backend.miss();
+        assert_eq!(r.backend(), WindowsBackend::Software);
+        assert!(!r.can_encode_10bit(Codec::H265) && !r.can_encode_444(Codec::H265));
+        assert!(r.probes.backend.get().is_none());
+        assert!(r.ten_bit[0].get().is_none() && r.hevc_444.get().is_none());
+    }
+
+    /// A 10-bit probe that could not ask is `false` for the call and keeps no verdict; one that
+    /// answered is kept.
+    #[test]
+    fn an_unanswered_10bit_probe_keeps_no_verdict() {
+        let r = on(Some(pf_gpu::VENDOR_AMD), FULL);
+        r.probes.ten_bit[0].miss();
+        r.probes.ten_bit[1].fill(false);
+        assert!(!r.can_encode_10bit(Codec::H265) && !r.can_encode_10bit(Codec::Av1));
+        assert_eq!(
+            (r.ten_bit[0].get(), r.ten_bit[1].get()),
+            (None, Some(&false))
+        );
+    }
+
+    /// A loss gets an anchor where the GPU's own probe says so, codec by codec. A probe that could
+    /// not ask, PyroWave and a box with no encoder say no.
+    #[test]
+    fn a_loss_is_anchored_by_the_gpus_own_probe() {
+        let r = on(Some(pf_gpu::VENDOR_AMD), FULL);
+        r.probes.anchors[0].fill(true);
+        r.probes.anchors[1].fill(false);
+        r.probes.anchors[2].miss();
+        assert!(r.anchors_a_loss(Codec::H264) && !r.anchors_a_loss(Codec::H265));
+        assert!(!r.anchors_a_loss(Codec::Av1) && !r.anchors_a_loss(Codec::PyroWave));
+        assert!(!on(None, FULL).anchors_a_loss(Codec::H264));
+    }
+
+    /// The GPU's own limit narrows the codec's, on either axis; a GPU that names none leaves it.
+    #[test]
+    fn a_picture_past_the_gpus_own_limit_is_refused() {
+        let r = on(Some(pf_gpu::VENDOR_AMD), FULL);
+        r.probes.max_size[1].fill((4096, 2304));
+        r.probes.max_size[2].miss();
+        assert!(r.validate_dimensions(Codec::H265, 4096, 2304).is_ok());
+        assert!(r.validate_dimensions(Codec::H265, 5120, 1440).is_err());
+        assert!(r.validate_dimensions(Codec::H265, 3840, 2400).is_err());
+        assert!(r.validate_dimensions(Codec::Av1, 7680, 4320).is_ok());
+        assert!(r.validate_dimensions(Codec::Av1, 8194, 4320).is_err());
     }
 }

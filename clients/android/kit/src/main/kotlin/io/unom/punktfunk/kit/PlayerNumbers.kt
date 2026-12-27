@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyCharacterMap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
@@ -22,8 +23,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  * this object feeds them what Android sees and hands their [Board] to the console and the
  * stream's [GamepadRouter], whose wire index for a controller is its number minus one.
  *
- * A controller is named by its `InputDevice` id, or a capture link's synthetic id. Its serial is
- * `InputDevice.getDescriptor()`, which goes into the table and never comes back out or into a log.
+ * A controller is named by its `InputDevice` id, a capture link's synthetic id, or
+ * [MENU_STEAM_PAD]. Its serial is `InputDevice.getDescriptor()`, which goes into the table and
+ * never comes back out or into a log.
  *
  * While the app is on screen with no stream, each numbered controller shows its number: the
  * number's colour on its light bar and the number on its player lights (API 33+, where
@@ -179,12 +181,18 @@ object PlayerNumbers {
         )
     }
 
-    /** A capture link's or the on-screen pad's synthetic id joins the rules, in use at once. */
+    /**
+     * A capture link's or the on-screen pad's synthetic id joins the rules, in use at once, or
+     * with [atStart] at rest until its first press. The remembered order knows it by its kind
+     * [pref], so a Steam Controller has one place in the menu and in a stream. Before [start] it
+     * does not join: a table with a controller in it no longer reads the order kept on disk.
+     */
     @Synchronized
-    fun connectedExternal(pad: Int, key: String): Board {
-        if (board.card(pad) != null) return board
+    fun connectedExternal(pad: Int, pref: Int, atStart: Boolean = false): Board {
+        if (!started || board.card(pad) != null) return board
         return send(
-            JSONObject().put("event", "connected").put("pad", pad).put("key", key).put("name", ""),
+            JSONObject().put("event", "connected").put("pad", pad).put("key", "external:$pref")
+                .put("name", "").put("at_start", atStart),
         )
     }
 
@@ -318,6 +326,10 @@ object PlayerNumbers {
             }
         }, FLASHES * FLASH_MS)
     }
+
+    /** The Steam Controller that [Sc2Capture] reads for the menu: the device id its key events
+     *  carry, since it has no `InputDevice`. In a stream it has a capture link's synthetic id. */
+    const val MENU_STEAM_PAD = KeyCharacterMap.VIRTUAL_KEYBOARD
 
     /** Identify's light changes this often, this many times: on, off, on… */
     private const val FLASH_MS = 150L

@@ -19,9 +19,19 @@ import {
 } from "@/components/ui/select";
 import { apiErrorMessage } from "@/lib/errors";
 import { m } from "@/paraglide/messages";
+import { found } from "@/sections/HostSettings/search";
 
 /** The automatic pick's value; a GPU id is never this. */
 const AUTO = "-auto-";
+
+/** Whether the row shows under the search `q`: this host lists a GPU, and the search finds the
+ * row's label or hint. */
+export const gpuRowShown = (state: GpuState | undefined, q: string): boolean =>
+	!!state?.gpus.length && found([m.host_gpus(), m.host_gpus_help()], q);
+
+/** `gpuRowShown` on what this host answers. */
+export const useGpuRowShown = (q: string): boolean =>
+	gpuRowShown(useListGpus().data, q);
 
 /**
  * GPU preference as a row of Host → Video. A preference applies to the NEXT session. The host's

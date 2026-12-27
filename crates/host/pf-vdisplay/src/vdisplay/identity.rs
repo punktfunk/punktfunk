@@ -356,8 +356,8 @@ pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8], what: &str) {
     }
 }
 
-/// Process-wide map, loaded once. Seat processes bypass it; the one console
-/// owner is the only process that writes `display-identity.json`.
+/// Process-wide map, loaded once. Windows seat processes bypass it; on Linux each seat writes
+/// `display-identity.json` in its own config directory.
 pub(crate) fn global() -> &'static Mutex<DisplayIdentityMap> {
     static MAP: OnceLock<Mutex<DisplayIdentityMap>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(DisplayIdentityMap::load()))
@@ -369,13 +369,12 @@ pub(crate) fn global() -> &'static Mutex<DisplayIdentityMap> {
 pub(crate) fn resolve_slot_bounded(
     fp: Option<[u8; 32]>,
     mode: (u32, u32),
-    default: crate::policy::Identity,
     max_id: u32,
 ) -> Option<u32> {
     use crate::policy::Identity;
     // Per device: "remember display settings" is a property of the device whose
     // settings are being remembered (§6.1).
-    let id_policy = identity_policy_for(fp, default);
+    let id_policy = identity_policy_for(fp);
     let per_client_mode = match id_policy {
         Identity::Shared => return None,
         Identity::PerClient => false,
@@ -488,13 +487,9 @@ pub(crate) fn may_reuse(slot: Option<u32>, fp: Option<[u8; 32]>) -> bool {
 
 /// The slot [`resolve_slot_bounded`] answers for `fp` now, without allocating one or touching
 /// the LRU order. `None` for a shared or anonymous client, or one with no slot yet.
-pub(crate) fn peek_slot(
-    fp: Option<[u8; 32]>,
-    mode: (u32, u32),
-    default: crate::policy::Identity,
-) -> Option<u32> {
+pub(crate) fn peek_slot(fp: Option<[u8; 32]>, mode: (u32, u32)) -> Option<u32> {
     use crate::policy::Identity;
-    let per_client_mode = match identity_policy_for(fp, default) {
+    let per_client_mode = match identity_policy_for(fp) {
         Identity::Shared => return None,
         Identity::PerClient => false,
         Identity::PerClientMode => true,
@@ -509,12 +504,8 @@ pub(crate) fn peek_slot(
 }
 
 /// Resolves against the full identity range used by non-Windows backends.
-pub(crate) fn resolve_slot(
-    fp: Option<[u8; 32]>,
-    mode: (u32, u32),
-    default: crate::policy::Identity,
-) -> Option<u32> {
-    resolve_slot_bounded(fp, mode, default, MAX_ID)
+pub(crate) fn resolve_slot(fp: Option<[u8; 32]>, mode: (u32, u32)) -> Option<u32> {
+    resolve_slot_bounded(fp, mode, MAX_ID)
 }
 
 /// Ids driving a real display, including KEPT (lingering) ones: the reconnect
@@ -539,15 +530,12 @@ fn live_slot_ids() -> BTreeSet<u32> {
 }
 
 /// The identity axis for `fp`: its device's own overlay (a further screen's device), else the
-/// host's, else `default`. The slot and the scale key both resolve through here, so they
+/// host's, else per device. The slot and the scale key both resolve through here, so they
 /// cannot disagree.
-pub(crate) fn identity_policy_for(
-    fp: Option<[u8; 32]>,
-    default: crate::policy::Identity,
-) -> crate::policy::Identity {
+pub(crate) fn identity_policy_for(fp: Option<[u8; 32]>) -> crate::policy::Identity {
     crate::policy::prefs()
         .identity_for(device_of(crate::policy::fp_hex(fp)).as_deref())
-        .unwrap_or(default)
+        .unwrap_or_default()
 }
 
 const ARRANGED_FILE: &str = "display-arrangement.json";
@@ -738,12 +726,10 @@ mod tests {
     fn a_peek_reads_a_slot_without_allocating_one() {
         let name = "a_peek_reads_a_slot_without_allocating_one";
         crate::fake::in_child(module_path!(), name, &[], || {
-            use crate::policy::Identity::{PerClient, Shared};
-            assert_eq!(peek_slot(Some(fp(1)), (1920, 1080), PerClient), None);
-            assert_eq!(resolve_slot(Some(fp(2)), (1920, 1080), PerClient), Some(1));
-            assert_eq!(peek_slot(Some(fp(2)), (1280, 720), PerClient), Some(1));
-            assert_eq!(peek_slot(Some(fp(2)), (1920, 1080), Shared), None);
-            assert_eq!(peek_slot(None, (1920, 1080), PerClient), None);
+            assert_eq!(peek_slot(Some(fp(1)), (1920, 1080)), None);
+            assert_eq!(resolve_slot(Some(fp(2)), (1920, 1080)), Some(1));
+            assert_eq!(peek_slot(Some(fp(2)), (1280, 720)), Some(1));
+            assert_eq!(peek_slot(None, (1920, 1080)), None);
         });
     }
 
@@ -752,11 +738,7 @@ mod tests {
     fn a_kept_display_is_its_owners_or_anyones() {
         let name = "a_kept_display_is_its_owners_or_anyones";
         crate::fake::in_child(module_path!(), name, &[], || {
-            let slot = resolve_slot(
-                Some(fp(1)),
-                (1920, 1080),
-                crate::policy::Identity::PerClient,
-            );
+            let slot = resolve_slot(Some(fp(1)), (1920, 1080));
             assert!(slot.is_some());
             let answers = [Some(fp(1)), Some(fp(2)), None].map(|fp| may_reuse(slot, fp));
             assert_eq!(answers, [true, false, false]);
@@ -1055,9 +1037,8 @@ mod tests {
                 std::fs::write(pf_paths::config_dir().join("display-settings.json"), doc).unwrap();
                 remember_screen_of(fp(9), fp(7), 1);
                 remember_screen_of(fp(5), fp(4), 2);
-                let shared = crate::policy::Identity::Shared;
                 let mode = (1920, 1080);
-                let slot = resolve_slot(Some(fp(9)), mode, shared);
+                let slot = resolve_slot(Some(fp(9)), mode);
                 assert!(slot.is_some());
                 assert!(belongs_to(slot, Some(hex.as_str())));
                 assert!(!belongs_to(
@@ -1065,8 +1046,46 @@ mod tests {
                     crate::policy::fp_hex(Some(fp(4))).as_deref()
                 ));
                 assert!(!belongs_to(None, None));
-                assert_eq!(resolve_slot(Some(fp(5)), mode, shared), None);
+                assert_eq!(resolve_slot(Some(fp(5)), mode), None);
             },
         );
+    }
+
+    /// A seat gives each device a slot of its own, whatever the box's host-wide identity says.
+    /// A device's own Shared follows it from the box.
+    #[test]
+    fn a_seat_s_slot_follows_a_device_s_identity() {
+        let trust = std::env::temp_dir().join(format!("pf-seat-slot-trust-{}", std::process::id()));
+        let own_trust = std::env::var_os("PUNKTFUNK_TRUST_DIR").is_none();
+        if own_trust {
+            let _ = std::fs::remove_dir_all(&trust);
+            std::fs::create_dir_all(&trust).unwrap();
+        }
+        let trust_s = trust.to_string_lossy().into_owned();
+        crate::fake::in_child(
+            module_path!(),
+            "a_seat_s_slot_follows_a_device_s_identity",
+            &[
+                ("PUNKTFUNK_SEAT_SESSION", "1"),
+                ("PUNKTFUNK_TRUST_DIR", &trust_s),
+            ],
+            || {
+                let trust = pf_paths::seat::trust_dir().expect("seat trust dir");
+                let mode = (1920, 1080);
+                assert!(resolve_slot(Some(fp(7)), mode).is_some(), "no box file");
+                let hex = crate::policy::fp_hex(Some(fp(7))).unwrap();
+                let doc = format!(
+                    r#"{{"identity":"shared","clients":{{"{hex}":{{"identity":"shared"}}}}}}"#
+                );
+                std::fs::write(trust.join("display-settings.json"), doc).unwrap();
+                let other = resolve_slot(Some(fp(8)), mode);
+                assert!(other.is_some(), "the box's own Shared stays off seats");
+                let slot = resolve_slot(Some(fp(7)), mode);
+                assert_eq!(slot.is_none(), crate::policy::IDENTITY_FOLLOWS_A_SEAT);
+            },
+        );
+        if own_trust {
+            let _ = std::fs::remove_dir_all(&trust);
+        }
     }
 }

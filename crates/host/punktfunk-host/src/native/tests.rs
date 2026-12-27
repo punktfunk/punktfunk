@@ -2,12 +2,37 @@ use super::*;
 use punktfunk_core::quic::v2::msg::V2Message;
 
 #[cfg(target_os = "linux")]
+mod invite;
+mod invite_seat;
+mod pad;
+#[cfg(target_os = "linux")]
 mod vr;
 #[cfg(target_os = "linux")]
 pub(in crate::native) use vr::CHILD as VR_CHILD;
 
 /// Where these tests dial: the family a client endpoint binds follows it.
 const LOOPBACK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+/// The room for a paste reads the sender's bytes over half a second, never over one frame.
+#[test]
+fn a_wire_rate_is_read_over_half_a_second() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut wire = WireRate::new(start, 1_000);
+    assert_eq!(wire.read(start + Duration::from_millis(100), 9_000), 0.0);
+    assert_eq!(
+        wire.read(start + Duration::from_secs(1), 501_000),
+        500_000.0
+    );
+    assert_eq!(
+        wire.read(start + Duration::from_millis(1200), 900_000),
+        500_000.0
+    );
+    assert_eq!(
+        wire.read(start + Duration::from_secs(2), 901_000),
+        400_000.0
+    );
+}
 
 /// A dial holds on the seat its unlock started until that seat runs with its host's pin, and
 /// lets go once a seat it saw starting is down again.
@@ -337,13 +362,30 @@ fn a_buried_pin_miss_still_reaches_the_client_in_words() {
     assert_eq!(setup_failed_sentence(&other), None);
 
     // A GPU with no encoder is named, under whatever the retry loop wrapped it in.
-    #[cfg(target_os = "linux")]
-    {
-        let bare = anyhow::anyhow!("open the VAAPI encoder")
-            .context(crate::session_gpu::NoEncoder)
-            .context("pipeline build failed (out of retries) after 4 attempt(s)");
-        let said = setup_failed_sentence(&bare).expect("a GPU with no encoder has words");
-        assert_eq!(said.id, "close_gpu_no_encoder");
+    let bare = anyhow::anyhow!("open the VAAPI encoder")
+        .context(NoEncoder)
+        .context("pipeline build failed (out of retries) after 4 attempt(s)");
+    let said = setup_failed_sentence(&bare).expect("a GPU with no encoder has words");
+    assert_eq!(said.id, "close_gpu_no_encoder");
+    assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+}
+
+/// COSMIC sends the player to the library while gamescope can stream it, and names gamescope
+/// where it is missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_desktop_that_cannot_stream_reaches_the_client_in_words() {
+    for (gamescope, id) in [
+        (true, "close_desktop_unsupported"),
+        (false, "close_desktop_unsupported_no_gamescope"),
+    ] {
+        let desktop = pf_vdisplay::UnsupportedDesktop::COSMIC;
+        let refused = crate::compositor_route::DesktopCantStream { desktop, gamescope };
+        let said = setup_failed_sentence(&anyhow::Error::new(refused).context("resolve"))
+            .expect("the desktop has words for the user");
+        assert_eq!(said.id, id);
+        let message = pf_l10n::get(id).expect("the message exists");
+        assert_eq!(said.text, message.format(&[("desktop", &"COSMIC")]));
         assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
     }
 }
@@ -417,6 +459,17 @@ fn a_shared_capture_in_another_format_reaches_the_client_in_words() {
         .text;
     assert!(said.contains("same video codec"), "{said}");
     assert!(said.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+}
+
+/// A joiner of a stream that was opened for one device alone is told what to wait for, at once.
+#[test]
+fn a_stream_that_is_not_shared_reaches_the_client_in_words() {
+    let buried = anyhow::Error::new(pf_capture::NotShared).context("capture virtual output");
+    let chain = format!("{buried:#}");
+    assert!(crate::encode_recovery::is_permanent_build_error(&chain));
+    let said = setup_failed_sentence(&buried).expect("it has words for the user");
+    assert_eq!(said.id, "close_join_not_shared");
+    assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
 }
 
 /// A node-less output that direct capture refused reaches the client in words.
@@ -837,6 +890,11 @@ const CLIPBOARD_CHILD: &str = "PF_CLIPBOARD_TEST_CHILD";
 /// and passes on its verdict. True in that child, which runs the body. The operator policy is
 /// process config, and no thread of this process may write the environment while others read it.
 fn in_clipboard_child(name: &str) -> bool {
+    in_child_with_clipboard(name, "1")
+}
+
+/// As [`in_clipboard_child`], with the host's clipboard setting at `setting`.
+fn in_child_with_clipboard(name: &str, setting: &str) -> bool {
     if std::env::var_os(CLIPBOARD_CHILD).is_some() {
         return true;
     }
@@ -851,7 +909,7 @@ fn in_clipboard_child(name: &str) -> bool {
     }
     let out = child
         .env(CLIPBOARD_CHILD, "1")
-        .env("PUNKTFUNK_CLIPBOARD", "1")
+        .env("PUNKTFUNK_CLIPBOARD", setting)
         .output()
         .expect("run the child");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1239,6 +1297,117 @@ fn a_client_that_does_not_follow_hears_nothing() {
     host.join().unwrap().unwrap();
 }
 
+/// A device asks what is dragged on the host. With covers up and a drag over one, it hears
+/// the number that names the files, and the end it names reaches the covers. A button
+/// released with no end named takes the covers down, and a desktop with no covers answers
+/// with no files. The covers are a test's: it reads the ends and says what they see.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_drag_ask_names_the_files_and_ends_as_the_device_says() {
+    if !in_child_with_clipboard(
+        "a_drag_ask_names_the_files_and_ends_as_the_device_says",
+        "files",
+    ) {
+        return;
+    }
+    use pf_clipboard::dragout::{Covers, Seen};
+    use punktfunk_core::files::FileEvent;
+    use punktfunk_core::quic::{DRAG_BACK, DRAG_SEQ, DRAG_TAKEN};
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    static COVERS: std::sync::Mutex<Option<Covers>> = std::sync::Mutex::new(None);
+    fn map() -> std::io::Result<Covers> {
+        let covers = COVERS.lock().unwrap().take();
+        covers.ok_or_else(|| std::io::ErrorKind::Unsupported.into())
+    }
+    // New covers for the next ask: the socket their ends arrive on, and what they see.
+    let covers = || {
+        let (end, ends) = UnixStream::pair().unwrap();
+        ends.set_read_timeout(Some(HANG)).unwrap();
+        let (tell, seen) = tokio::sync::mpsc::unbounded_channel();
+        *COVERS.lock().unwrap() = Some(Covers::scripted(end, seen));
+        (ends, tell)
+    };
+    let end_of = |mut ends: &UnixStream| {
+        let mut end = [0xFFu8];
+        ends.read_exact(&mut end).expect("the covers hear an end");
+        end[0]
+    };
+
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    DESK_CLIPBOARD.store(true, Ordering::Relaxed);
+    let grants = Arc::new(AtomicU32::new(GRANT_ALL));
+    let plane = pf_clipboard::copies::Plane::new(grants, Arc::new(AtomicBool::new(false)), true);
+    *CLIPBOARD.lock().unwrap() = Some(pf_clipboard::ClipCoord {
+        drags: Some(pf_clipboard::Drags { plane, map }),
+        ..pf_clipboard::ClipCoord::inert()
+    });
+    let (client, host) = synthetic_session(19799, Punktfunk1Source::Synthetic, |p| p);
+    let answer = |ask: u32| loop {
+        match client.next_file_event(HANG).expect("an answer") {
+            FileEvent::Dragged { ask: a, seq, count } if a == ask => break (seq, count),
+            _ => {}
+        }
+    };
+    let release = punktfunk_core::input::InputEvent {
+        kind: punktfunk_core::input::InputKind::MouseButtonUp,
+        _pad: [0; 3],
+        code: 1,
+        x: 0,
+        y: 0,
+        flags: 0,
+    };
+
+    // A drag of one file. The button goes up with no end named: the drag goes back.
+    let file = std::env::temp_dir().join(format!("pf-drag-{}.txt", std::process::id()));
+    std::fs::write(&file, b"dragged").unwrap();
+    let list = || format!("file://{}\r\n", file.display()).into_bytes();
+    let (ends, tell) = covers();
+    let ask = client.drag_ask(0, 1279, 360, 1280, 720).unwrap();
+    tell.send(Seen::Mapped).unwrap();
+    tell.send(Seen::Files(list())).unwrap();
+    let (seq, count) = answer(ask);
+    assert_ne!(seq & DRAG_SEQ, 0, "a drag's number is marked as one");
+    assert_eq!(count, 1);
+    client.send_input(&release).unwrap();
+    assert_eq!(
+        end_of(&ends),
+        DRAG_BACK,
+        "the host's drag gets its release back"
+    );
+    drop(tell);
+
+    // The same drag asked about again keeps its number, and the device takes it. A release
+    // travels behind an ask sent after it, so nothing below depends on where it lands.
+    let (ends, tell) = covers();
+    let ask = client.drag_ask(0, 1279, 360, 1280, 720).unwrap();
+    tell.send(Seen::Mapped).unwrap();
+    tell.send(Seen::Files(list())).unwrap();
+    assert_eq!(answer(ask), (seq, 1));
+    client.drag_end(ask, DRAG_TAKEN).unwrap();
+    assert_eq!(end_of(&ends), DRAG_TAKEN);
+    tell.send(Seen::Settled).unwrap();
+    client.send_input(&release).unwrap();
+    drop(tell);
+
+    // A desktop that maps no covers.
+    let ask = client.drag_ask(0, 1279, 360, 1280, 720).unwrap();
+    assert_eq!(answer(ask), (0, 0));
+
+    // A held button that drags nothing: no word from the covers, so no files.
+    let (ends, tell) = covers();
+    let ask = client.drag_ask(0, 1279, 360, 1280, 720).unwrap();
+    tell.send(Seen::Mapped).unwrap();
+    assert_eq!(answer(ask), (0, 0));
+    assert_eq!(end_of(&ends), DRAG_BACK);
+    drop(tell);
+
+    let _ = std::fs::remove_file(&file);
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
 /// A clipboard that goes and comes while the client wants sync on: each time the client hears
 /// what its ask resolves to, without asking again. Once it asked for off, it hears nothing.
 #[test]
@@ -1258,6 +1427,7 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
         available: available_rx,
         cmd_tx,
         offer_rx,
+        drags: None,
     });
     let (client, host) = synthetic_session(19798, Punktfunk1Source::Synthetic, |p| p);
     let answer = |within| {
@@ -1278,6 +1448,11 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
     assert_eq!(answer(HANG), none);
     available.send_replace(true);
     assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
+    // What the device said of files goes first: the toggle shares the newest copy.
+    assert!(matches!(
+        cmds.try_recv(),
+        Ok(ClipCoordCmd::WantsFiles(false))
+    ));
     assert!(matches!(
         cmds.try_recv(),
         Ok(ClipCoordCmd::SetEnabled(true))
@@ -1291,7 +1466,8 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
     available.send_replace(true);
     assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
     let moved = |c: &ClipCoordCmd| matches!(c, ClipCoordCmd::Retarget(ClipTarget::Gamescope(_)));
-    assert!(wait_for(|| cmds.len() == 2));
+    // The move, what the device said of files, and the toggle.
+    assert!(wait_for(|| cmds.len() == 3));
     let cmds_now: Vec<_> = std::iter::from_fn(|| cmds.try_recv().ok()).collect();
     assert!(
         cmds_now.iter().any(moved),
@@ -1498,12 +1674,16 @@ fn decided_session(port: u16, fill_pct: u32, link: &Arc<Link>) -> DecidedSession
     }
 }
 
-/// Between half of what the rule leaves the video, which is seven tenths of the link, and
-/// `most_pct` of the link.
+/// More than half of what the rule leaves the video, which is seven tenths of the link, and at most
+/// `share_pct` of the link. A frame may arrive later by the longest pause inside it before the rule
+/// takes the link for full, so that part of an interval comes on top.
 #[track_caller]
-fn fills_the_link(kbps: u32, most_pct: u32) {
-    println!("settled at {kbps} of {LINK_KBPS} kbps");
-    assert!(kbps * 100 <= LINK_KBPS * most_pct, "{kbps}");
+fn fills_the_link(s: &DecidedSession, kbps: u32, share_pct: u32) {
+    let mut pauses_us = s.decided.pauses_us.lock().unwrap().clone();
+    pauses_us.sort_unstable();
+    let pause_pct = pauses_us[pauses_us.len() / 2] * 60 / 10_000;
+    println!("settled at {kbps} of {LINK_KBPS} kbps, pauses are {pause_pct} % of an interval");
+    assert!(kbps * 100 <= LINK_KBPS * (share_pct + pause_pct), "{kbps}");
     assert!(kbps * 20 > LINK_KBPS * 7, "{kbps}");
 }
 
@@ -1519,7 +1699,7 @@ fn an_encoder_that_overshoots_leaves_the_link_its_share() {
     let (ask, line) = (s.decided.ask_kbps(), s.decided.line().unwrap());
     println!("asked {ask:?}, line {line:?}");
     // An ask stands while it is within a tenth, which is up to 77 % of the link.
-    fills_the_link(wire, 80);
+    fills_the_link(&s, wire, 77);
     assert!(ask.unwrap() * 11 < line.bitrate_kbps * 10);
     s.end();
 }
@@ -1543,8 +1723,7 @@ fn the_host_decides_the_rate_of_a_whole_session() {
     };
     s.run(3, || ());
     let settled = rates(3);
-    // A twentieth more, for how evenly this machine lets packets through.
-    fills_the_link(settled[settled.len() / 2], 75);
+    fills_the_link(&s, settled[settled.len() / 2], 70);
     assert_eq!(RATE_ASKS.load(Ordering::Relaxed), 0);
     // The client shows the rule's rate, which may just have moved. The encoder can be asked for less.
     assert!(wait_for(|| {
@@ -1568,12 +1747,14 @@ fn the_host_decides_the_rate_of_a_whole_session() {
 }
 
 /// What a link two sessions share carries.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const SHARED_KBPS: u32 = 20_000;
 
 /// Two sessions to one address on one link, once they had three seconds to settle. Together they
 /// use 0.5 to 0.9 of the link and each gets a fifth of it, and neither says that its encoder sets
 /// the rate. The rule shares out 0.7; an encoder's ask stands within a tenth of it and a frame is
 /// whole packets, so the sum reads up to 0.8. How they split is for the rule's own scenarios.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn two_automatic_sessions_share_a_link() {
     use punktfunk_core::quic::RateReason as R;
@@ -1933,6 +2114,7 @@ fn delegated_approval_admits_after_knock() {
             ),
             crate::identity::ephemeral().unwrap(),
             None,
+            None,
         ))
     });
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -2081,6 +2263,7 @@ fn access_request_pairs_without_a_session() {
                 std::env::temp_dir().join(format!("pf-access-stats-{}", std::process::id())),
             ),
             identity,
+            None,
             None,
         ))
     });
@@ -2428,16 +2611,20 @@ fn spawn_profile_host(
     np: Arc<NativePairing>,
     profiles: Arc<crate::profiles::Profiles>,
 ) -> std::thread::JoinHandle<Result<()>> {
-    spawn_logged_host(port, max_sessions, np, profiles, None)
+    let identity = crate::identity::ephemeral().unwrap();
+    spawn_logged_host(port, max_sessions, np, profiles, None, None, identity)
 }
 
-/// [`spawn_profile_host`] whose every thread logs to `logs`, when given.
+/// [`spawn_profile_host`] with the keys of `identity`, whose every thread logs to `logs`, when
+/// given, and which lets in the devices approved through `invites`.
 fn spawn_logged_host(
     port: u16,
     max_sessions: u32,
     np: Arc<NativePairing>,
     profiles: Arc<crate::profiles::Profiles>,
     logs: Option<tracing::Dispatch>,
+    invites: Option<Arc<crate::invites::Invites>>,
+    identity: crate::identity::NativeIdentity,
 ) -> std::thread::JoinHandle<Result<()>> {
     std::thread::spawn(move || {
         let on_each = logs.clone();
@@ -2476,10 +2663,43 @@ fn spawn_logged_host(
             StatsRecorder::new(
                 std::env::temp_dir().join(format!("pf-access-stats-{port}-{}", std::process::id())),
             ),
-            crate::identity::ephemeral().unwrap(),
+            identity,
             None,
+            invites,
         ))
     })
+}
+
+/// What the threads of a [`spawn_logged_host`] log, as text.
+#[derive(Clone, Default)]
+struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Lines {
+    /// The logger that writes here what is at `level` or above.
+    fn logger(&self, level: tracing::Level) -> tracing::Dispatch {
+        let writer = self.clone();
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_max_level(level)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
 }
 
 /// Paired-store temp path; the shared-`np` hosts persist through it.
@@ -2507,7 +2727,7 @@ async fn raw_session(
     Welcome,
     punktfunk_core::transport::shared::ClientMedia,
 ) {
-    raw_hello(raw_dial(port, identity).await).await
+    raw_hello(raw_dial(port, identity).await, Default::default()).await
 }
 
 /// The QUIC handshake and the control stream, up to the `ClientHello`.
@@ -2528,10 +2748,11 @@ async fn raw_dial(port: u16, identity: (&str, &str)) -> RawDial {
     (conn, send, v2io::FrameReader::new(recv), media)
 }
 
-/// `ClientHello` → `ServerHello` → `Ready`, returning streams so a test can read
+/// `ClientHello` with `features` → `ServerHello` → `Ready`, returning streams so a test can read
 /// `AccessUpdate`s and the exact close code.
 async fn raw_hello(
     (conn, mut send, mut recv, media): RawDial,
+    features: punktfunk_core::quic::v2::features::FeatureSet,
 ) -> (
     quinn::Connection,
     quinn::SendStream,
@@ -2541,7 +2762,7 @@ async fn raw_hello(
 ) {
     use punktfunk_core::quic::v2::hello::{Ready, ServerHello};
     use punktfunk_core::quic::v2::{io as v2io, msg};
-    v2io::send(&mut send, &plain_hello(None, Default::default()))
+    v2io::send(&mut send, &plain_hello(None, features))
         .await
         .expect("ClientHello");
     let welcome = loop {
@@ -2746,7 +2967,7 @@ fn access_expiry_advertises_and_closes_typed() {
             }),
         )
         .unwrap();
-        let (conn, _send, _recv, welcome, _media) = raw_hello(dial).await;
+        let (conn, _send, _recv, welcome, _media) = raw_hello(dial, Default::default()).await;
         assert_eq!(welcome.grants, GRANT_ALL, "the Welcome advertises the mask");
         assert!(
             (1..=4).contains(&welcome.expires_in_secs),
@@ -3122,6 +3343,54 @@ fn an_approved_knock_leaves_the_device_on_ml_dsa_87() {
     drop(client);
     let _ = std::fs::remove_file(&store);
     host.join().unwrap().unwrap();
+}
+
+/// An approval that comes after the device left still holds the pin its knock offered, so the
+/// host knows the device by its ML-DSA-87 certificate before any stream. An offer its key did not
+/// sign is not held.
+#[test]
+fn an_approval_after_the_device_left_holds_the_offered_pin() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    use punktfunk_core::quic::endpoint;
+    use punktfunk_core::quic::v2::hello::RolloverOffer;
+    use punktfunk_core::quic::v2::{io as v2io, registry::MSG_PENDING};
+
+    let store = access_store_path("late-approval");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let host = up(19878, spawn_access_host(19878, 2, np.clone()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for signed in [true, false] {
+        let p256 = endpoint::generate_identity().unwrap();
+        let pq = endpoint::generate_identity_mldsa87().unwrap();
+        let name = endpoint::fingerprint_of_pem(&p256.0).unwrap();
+        let pin = endpoint::fingerprint_of_pem(&pq.0).unwrap();
+        let (cert, sig) = punktfunk_core::tls::sign_device_rollover((&pq.0, &pq.1), &name).unwrap();
+        let sig = if signed { sig } else { Vec::new() };
+        rt.block_on(async {
+            let (conn, mut send, mut recv, _media) =
+                raw_dial(19878, (p256.0.as_str(), p256.1.as_str())).await;
+            let mut hello = plain_hello(None, Default::default());
+            hello.rollover = Some(RolloverOffer { pin, cert, sig });
+            v2io::send(&mut send, &hello).await.expect("ClientHello");
+            let heard = tokio::time::timeout(HANG, recv.read_frame()).await;
+            assert_eq!(heard.unwrap().unwrap().0, MSG_PENDING);
+            conn.close(0u32.into(), b"gave up");
+        });
+        let (name, pin) = (hex::encode(name), hex::encode(pin));
+        let knock = np.pending().into_iter().find(|p| p.fingerprint == name);
+        let approved = np.approve_pending(knock.expect("the knock stays listed").id, None, None);
+        let record = approved.unwrap().paired().expect("the knock approves");
+        assert_eq!(record.next_pin, signed.then(|| pin.clone()));
+        let known_as = np.device_hex(&pin, None).unwrap();
+        assert_eq!(known_as, if signed { name } else { pin });
+    }
+    host.join().unwrap().unwrap();
+    let _ = std::fs::remove_file(&store);
 }
 
 /// A PIN pairing leaves the device on its ML-DSA-87 certificate: the ceremony offers the
@@ -4019,7 +4288,11 @@ enum Sends {
 /// a `Pending`.
 #[derive(Debug, PartialEq)]
 enum Heard {
-    Redirect { port: u16, pin: String },
+    Redirect {
+        addr: String,
+        port: u16,
+        pin: String,
+    },
     Played,
     Closed(punktfunk_core::reject::RejectReason, String, Option<String>),
     Held,
@@ -4119,8 +4392,8 @@ async fn dial_until(
         );
         let to = msg::decode::<msg::Redirect>(ty, &body).unwrap();
         left(conn, ep).await;
-        let (port, pin) = (to.port, to.pin);
-        return (pendings, Heard::Redirect { port, pin });
+        let (addr, port, pin) = (to.addr, to.port, to.pin);
+        return (pendings, Heard::Redirect { addr, port, pin });
     }
     let ac = match conn.closed().await {
         quinn::ConnectionError::ApplicationClosed(ac) => ac,
@@ -4239,6 +4512,7 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
         })
     };
     let to = |port| Heard::Redirect {
+        addr: String::new(),
         port,
         pin: "5eed".repeat(16),
     };
@@ -4479,26 +4753,8 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
     use punktfunk_core::quic::v2::features::FeatureSet;
     use punktfunk_core::quic::v2::registry::{FEATURE_PROFILES, FEATURE_PROFILE_UNLOCK};
 
-    #[derive(Clone, Default)]
-    struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let lines = Lines::default();
-    let writer = lines.clone();
-    let logs = tracing::Dispatch::new(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
+    let logs = lines.logger(tracing::Level::TRACE);
     let secret = "Pf-n0t-H1s-pa55word";
     let store = access_store_path("person-logs");
     let _ = std::fs::remove_file(&store);
@@ -4510,7 +4766,9 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
         Err(refused("credential_wrong", "That isn't jdoe's password."))
     }));
     let _armed = fake::arm(&fp, sup.clone());
-    let host = spawn_logged_host(19798, 1, np, person_profiles("logs"), Some(logs));
+    let (profiles, logs) = (person_profiles("logs"), Some(logs));
+    let identity = crate::identity::ephemeral().unwrap();
+    let host = spawn_logged_host(19798, 1, np, profiles, logs, None, identity);
     std::thread::sleep(std::time::Duration::from_millis(500));
     let features = FeatureSet::default()
         .with(FEATURE_PROFILES)
@@ -4525,7 +4783,7 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
     host.join().unwrap().unwrap();
     let _ = std::fs::remove_file(&store);
 
-    let said = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    let said = lines.text();
     assert!(
         said.contains("profile unlock answered"),
         "the log was captured: {said}"
@@ -4640,6 +4898,7 @@ fn dial_host(
 /// The kid's seat as a redirect from `port` names it.
 fn kid_seat(port: u16) -> Heard {
     Heard::Redirect {
+        addr: String::new(),
         port: port + 1000,
         pin: "5eed".repeat(16),
     }
@@ -5092,6 +5351,81 @@ fn a_client_that_stops_reading_its_control_stream_is_closed() {
     host.join().unwrap().unwrap();
 }
 
+/// The host's load reaches a client that announced the feature, and core's client shows it. Any
+/// other session holds no receiver, so it is sent no figure and starts no sampler.
+#[test]
+fn host_load_goes_only_to_a_client_that_announced_it() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    use crate::telemetry::host_load::receivers;
+    use punktfunk_core::client::{ConnectParams, NativeClient};
+    use punktfunk_core::quic::v2::msg::{decode, StreamConfig, V2Message};
+    use punktfunk_core::quic::{endpoint, v2::registry::FEATURE_HOST_LOAD, HostLoad};
+
+    let store = access_store_path("host-load");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let (cert, key) = endpoint::generate_identity().unwrap();
+    let fp_hex = hex::encode(endpoint::fingerprint_of_pem(&cert).unwrap());
+    np.add_with_access("Couch", &fp_hex, None).unwrap();
+    let host = up(19823, spawn_access_host(19823, 3, np));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // The control task holds its receiver, if any, before it sends the first `StreamConfig`.
+    let sessions = [
+        (Default::default(), StreamConfig::TYPE, 0),
+        (
+            punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_HOST_LOAD),
+            HostLoad::TYPE,
+            1,
+        ),
+    ];
+    for (features, until, held) in sessions {
+        rt.block_on(async {
+            let dial = raw_dial(19823, (cert.as_str(), key.as_str())).await;
+            let (conn, _send, mut recv, _welcome, _media) = raw_hello(dial, features).await;
+            let told = async {
+                loop {
+                    let (ty, body) = recv.read_frame().await.expect("a control frame");
+                    if ty == until {
+                        return body;
+                    }
+                }
+            };
+            let body = tokio::time::timeout(HANG, told).await.expect("the frame");
+            assert_eq!(receivers(), held);
+            if until == HostLoad::TYPE {
+                let load = decode::<HostLoad>(until, &body).expect("HostLoad");
+                assert!(
+                    load.cpu_pct.is_some(),
+                    "the box's CPU is measured: {load:?}"
+                );
+            }
+            conn.close(0u32.into(), b"done");
+        });
+    }
+    let mode = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+    let client = NativeClient::connect(ConnectParams {
+        identity: Some((cert, key)),
+        ..ConnectParams::new("127.0.0.1", 19823, mode, HANG)
+    })
+    .expect("core's client connects");
+    assert!(
+        wait_for(|| client.hud_snapshot().host_load.cpu_pct.is_some()),
+        "core's client never showed the box's CPU"
+    );
+    drop(client);
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
 /// What a characterisation row says of the behaviour it pins. A row that pins an accident gets
 /// a variant of its own here until a decision settles it; none is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5145,4 +5479,84 @@ fn an_internet_request_is_listed_and_sent_to_its_pin() {
     let attempt = |fp| np.pin_for_attempt(fp, KnockSource::Wan);
     assert!(matches!(attempt("bb22"), PinAttempt::Pin(_)));
     assert!(matches!(attempt("cc33"), PinAttempt::BoundToOther));
+}
+
+/// The device the operator approved through a friend invite gets its pairing record from the
+/// ML-DSA-87 handshake, and comes back on that record alone. A device that only knocked waits
+/// for the operator as any unpaired device does.
+#[test]
+fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
+    use crate::invites::knock_tests::{ask, ask_at, asking};
+    use crate::invites::tests::{displays, in_an_hour};
+    use crate::invites::{Grant, Invites, LinkHost};
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+    let store = access_store_path("invite-knock");
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    np.refuse_p256();
+    let label = LinkHost { pq: "", name: "PC" };
+    let file = store.with_file_name("invites.json");
+    // Nothing answers there: the test hands in the knocks itself.
+    let server = || "127.0.0.1:9".to_string();
+    let shown = displays();
+    let invites = Invites::open(file, server, || None, label, np.clone(), shown);
+    let invites = Arc::new(invites);
+    let grant = Grant {
+        grants: punktfunk_core::quic::GRANT_PRESET_VIEW_ONLY,
+        secs: Some(3600),
+        until_disconnect: false,
+        with_invite: false,
+        shares_screen: true,
+    };
+    let invite = invites.create(in_an_hour(), grant).unwrap();
+    let identity = || {
+        let id = endpoint::generate_identity_mldsa87().unwrap();
+        let fp = endpoint::fingerprint_of_pem(&id.0).unwrap();
+        (id, fp)
+    };
+    let ((friend, friend_fp), (stranger, stranger_fp)) = (identity(), identity());
+    // Both knock through the invite, and the operator approves one.
+    ask(&invites, &invite, friend_fp);
+    let knock = asking(&invites, &invite).remove(0);
+    assert!(invites.approve(&invite.id, &knock));
+    let later = tokio::time::Instant::now();
+    ask_at(&invites, &invite, (stranger_fp, 2), None, later);
+
+    let (profiles, on) = (test_profiles(), Some(invites.clone()));
+    let identity = crate::identity::ephemeral().unwrap();
+    let host = spawn_logged_host(19818, 3, np.clone(), profiles, None, on, identity);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let (conn, mut send, _recv, _media) = raw_dial(19818, (&stranger.0, &stranger.1)).await;
+        let hello = plain_hello(None, Default::default());
+        punktfunk_core::quic::v2::io::send(&mut send, &hello)
+            .await
+            .unwrap();
+        let waits = || np.pending_contains(&hex::encode(stranger_fp));
+        crate::invites::tests::eventually("the stranger knocks here too", waits).await;
+        assert!(np.list().is_empty());
+        conn.close(0u32.into(), b"");
+
+        for dial in ["the approval", "the record alone"] {
+            let id = (&*friend.0, &*friend.1);
+            let (conn, _send, _recv, welcome, _media) = raw_session(19818, id).await;
+            assert_eq!(welcome.grants, grant.grants, "{dial}");
+            let [rec] = &np.list()[..] else {
+                panic!("one record")
+            };
+            assert_eq!(rec.fingerprint, hex::encode(friend_fp));
+            assert_eq!(rec.name, "Anna's phone");
+            assert_eq!(rec.grants, Some(grant.grants));
+            assert!(rec.expires_unix.is_some());
+            assert_eq!(rec.pin, None);
+            assert_eq!(rec.key_algorithm.as_deref(), Some("mldsa87"));
+            // Kept under the name the session looks its display settings up by.
+            assert!(shown.get().overlay_for(Some(&rec.fingerprint)).is_some());
+            conn.close(0u32.into(), b"");
+            invites.close(&invite.id).unwrap();
+        }
+    });
+    host.join().unwrap().unwrap();
 }

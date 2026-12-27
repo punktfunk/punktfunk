@@ -191,8 +191,33 @@ pub(super) fn general_section(cx: &Cx) -> Vec<View> {
         )],
         None,
     ));
-    // Device-wide rows: a preset never carries them.
-    if !preset_mode {
+    let pct = (stats_scale(s.stats_scale_pct) * 100.0).round() as u16;
+    let size_combo = setting_combo(
+        cx,
+        scope,
+        "stats_scale_pct",
+        STATS_SCALE_PCTS
+            .iter()
+            .map(common::common_percent)
+            .collect(),
+        STATS_SCALE_PCTS.iter().position(|p| *p == pct).unwrap_or(1),
+        |s, i| s.stats_scale_pct = STATS_SCALE_PCTS[i],
+    );
+    let size_row = described_overridable(
+        cx,
+        &rows::STATS_SIZE,
+        size_combo,
+        client::player_stats_scale_pct_hint(),
+    );
+    // Preset scope holds one advanced row here; the rest are device-wide.
+    if preset_mode {
+        out.extend(advanced_group(
+            cx,
+            vec![size_row],
+            0,
+            cx.overrides(rows::STATS_SIZE.key),
+        ));
+    } else {
         let corner = s.hud_corner(HudCorner::TopLeft);
         let corner_combo = setting_combo(
             cx,
@@ -207,18 +232,6 @@ pub(super) fn general_section(cx: &Cx) -> Vec<View> {
                 .position(|c| *c == corner)
                 .unwrap_or(0),
             |s, i| s.hud_placement = HudCorner::ALL[i].as_name().into(),
-        );
-        let pct = (stats_scale(s.stats_scale_pct) * 100.0).round() as u16;
-        let size_combo = setting_combo(
-            cx,
-            scope,
-            "stats_scale_pct",
-            STATS_SCALE_PCTS
-                .iter()
-                .map(common::common_percent)
-                .collect(),
-            STATS_SCALE_PCTS.iter().position(|p| *p == pct).unwrap_or(1),
-            |s, i| s.stats_scale_pct = STATS_SCALE_PCTS[i],
         );
         let ui_pct = (ui_scale(s.ui_scale_pct) * 100.0).round() as u16;
         let ui_at = (0..UI_SCALE_PCTS.len()).min_by_key(|i| UI_SCALE_PCTS[*i].abs_diff(ui_pct));
@@ -264,12 +277,7 @@ pub(super) fn general_section(cx: &Cx) -> Vec<View> {
                     corner_combo,
                     client::player_hud_placement_hint(),
                 ),
-                described_labeled(
-                    cx.pal,
-                    rows::STATS_SIZE.label(),
-                    size_combo,
-                    client::player_stats_scale_pct_hint(),
-                ),
+                size_row,
                 described_labeled(
                     cx.pal,
                     rows::EXIT_HINT.label(),

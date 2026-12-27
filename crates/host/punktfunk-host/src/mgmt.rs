@@ -44,6 +44,7 @@ mod events;
 mod gpu;
 mod hooks;
 mod host;
+mod invites;
 mod library;
 mod library_changes;
 mod locks;
@@ -482,6 +483,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         // two calls that name the same path collide.
         .routes(routes!(diagnostics::get_diagnostics))
         .routes(routes!(diagnostics::refresh_diagnostics))
+        .routes(routes!(diagnostics::export_diagnostics))
         // GET and DELETE share `/clients` — one `routes!` (same-path merge).
         .routes(routes!(
             clients::list_paired_clients,
@@ -522,6 +524,11 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(native::list_pending_devices))
         .routes(routes!(native::approve_pending_device))
         .routes(routes!(native::deny_pending_device))
+        .routes(routes!(invites::list_invites, invites::create_invite))
+        .routes(routes!(invites::close_invite))
+        .routes(routes!(invites::approve_knock))
+        .routes(routes!(invites::deny_knock))
+        .routes(routes!(invites::open_invite_path))
         .routes(routes!(session::stop_session))
         .routes(routes!(session::request_idr))
         // Per-session forms of stop and IDR; the id-less ones above stay host-wide.
@@ -550,6 +557,10 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(library::list_library_scanners))
         .routes(routes!(library::set_library_scanner))
         .routes(routes!(library::set_library_entry_hidden))
+        .routes(routes!(library::get_age_limit, library::set_age_limit))
+        .routes(routes!(library::set_age_allowed))
+        .routes(routes!(library::get_library_accounts))
+        .routes(routes!(library::choose_library_accounts))
         .routes(routes!(library::create_custom_game))
         .routes(routes!(
             library::get_custom_game,
@@ -585,6 +596,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(library::set_game_overrides))
         .routes(routes!(library::set_source_overrides))
         .routes(routes!(library::report_provider_running))
+        .routes(routes!(library::report_provider_accounts))
         .routes(routes!(downloads::report_provider_downloads))
         .routes(routes!(downloads::get_downloads))
         .routes(routes!(downloads::install_library_entry))
@@ -758,6 +770,7 @@ pub fn openapi_json() -> String {
         (name = "clients", description = "Paired Moonlight client management"),
         (name = "pairing", description = "Pairing PIN delivery (the out-of-band half of the GameStream pairing handshake)"),
         (name = "native", description = "Native pairing: arm a window, display the host PIN, manage paired devices"),
+        (name = "invites", description = "Friend invites: links that let a friend's device ask to be let in from anywhere, held at the invite server the operator chose"),
         (name = "session", description = "Active streaming session control"),
         (name = "library", description = "Game library: the titles each installed library plugin syncs, plus user-curated custom entries"),
         (name = "profiles", description = "The people on this box: the list a client's picker shows, their pictures, and the console's edits"),

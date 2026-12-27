@@ -65,8 +65,7 @@ enum VrPictures {
 @MainActor
 public final class VrStreamDriver: ObservableObject {
     public static let shared = VrStreamDriver(
-        access: VrUsbAccess.current, watches: true, askForDesktop: VrDisplay.askForDesktop,
-        takeOffDesktop: VrDisplay.takeOffDesktop)
+        watches: true, askForDesktop: VrDisplay.askForDesktop, takeOffDesktop: VrDisplay.takeOffDesktop)
 
     /// How long a quit waits for a live stream to end, as `SessionModel.quitAll` waits for its
     /// connections to close.
@@ -88,10 +87,9 @@ public final class VrStreamDriver: ObservableObject {
     @Published private var seen: Bool
     private var headset = VrHeadsetWait()
 
-    /// This build may read the headset, this Mac has seen one, and no VR stream runs or waits.
-    public var canStart: Bool { access && seen && live == nil }
+    /// This Mac has seen a headset, and no VR stream runs or waits.
+    public var canStart: Bool { seen && live == nil }
 
-    private let access: Bool
     private let windows: Bool
     private let defaults: UserDefaults
     private let askForDesktop: @MainActor () -> VrDisplay.Asked
@@ -146,17 +144,15 @@ public final class VrStreamDriver: ObservableObject {
     private var quitReplies: [(Bool) -> Void] = []
     private var sleepObserver: NSObjectProtocol?
 
-    /// `access`: this build may read the headset (`VrUsbAccess`); without it nothing watches and
-    /// nothing starts. `watches` starts the headset watch; `windows` opens the stream's window.
+    /// `watches` starts the headset watch; `windows` opens the stream's window.
     /// `askForDesktop` and `takeOffDesktop` change this Mac's displays, so only the app's own driver
     /// passes the real ones. `now` is a clock in seconds.
-    init(access: Bool, watches: Bool, windows: Bool = true, defaults: UserDefaults = .standard,
+    init(watches: Bool, windows: Bool = true, defaults: UserDefaults = .standard,
          center: NotificationCenter = NSWorkspace.shared.notificationCenter,
          askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable },
          takeOffDesktop: @escaping @MainActor () -> Void = {},
          quitWaitS: Double = VrStreamDriver.quitWaitS,
          now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.access = access
         self.windows = windows
         self.defaults = defaults
         self.askForDesktop = askForDesktop
@@ -173,7 +169,7 @@ public final class VrStreamDriver: ObservableObject {
                 self?.session?.waitForControllers()
             }
         }
-        guard access, watches else { return }
+        guard watches else { return }
         // Its first report comes a turn later, so no view sees a change while it draws.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -325,7 +321,7 @@ public final class VrStreamDriver: ObservableObject {
             pads.stop(then: {})
             if let connection {
                 input.start(connection: connection)
-                startPads(connection)
+                pads.startGamepads(on: connection, side: side) { [weak self] in self?.stop() }
             } else {
                 input.stop()
             }
@@ -336,25 +332,6 @@ public final class VrStreamDriver: ObservableObject {
         if let connection, AccessWarning.releasesCapture(captured: input.captured, grants: connection.accessGrants) {
             NotificationCenter.default.post(name: .punktfunkReleaseCapture, object: connection)
         }
-    }
-
-    /// Every gamepad on the connection, with the player's settings, and the host's rumble, lights and
-    /// triggers back on it. A Steam Controller 2 goes as an ordinary gamepad, whatever its passthrough
-    /// setting says. The pad's End stream shortcut ends the stream; its shortcut for the dial
-    /// stays with the game. The VR controllers have no gamepad profile and go another way.
-    private func startPads(_ connection: PunktfunkConnection) {
-        let settings = connection.settings
-        let feedback = GamepadFeedback(connection: connection, manager: .shared, side: side)
-        feedback.start()
-        pads.add(feedback, join: { feedback.stop() })
-        let capture = GamepadCapture(
-            connection: connection, manager: .shared, side: side,
-            padType: PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
-            forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
-        capture.onDisconnectRequest = { [weak self] in self?.stop() }
-        capture.start()
-        capture.onOwnershipChange = { [weak feedback] owned in feedback?.setSilenced(!owned) }
-        pads.add(capture, stop: capture.stop)
     }
 
     /// A shortcut of the player's in the stream's window. The others act on a flat stream's picture

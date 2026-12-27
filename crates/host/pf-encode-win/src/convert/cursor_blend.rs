@@ -12,7 +12,6 @@
 use super::{compile_shader, HDR_VS};
 use anyhow::{bail, Context, Result};
 use pf_frame::d3d11_map::MappedSubresource;
-use windows::core::s;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11BlendState, ID3D11Buffer, ID3D11PixelShader, ID3D11SamplerState, ID3D11VertexShader,
@@ -32,12 +31,27 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 /// Straight-alpha sample of the cursor bitmap. `linear_scale` = 0 is SDR passthrough;
 /// non-zero decodes sRGB (the piecewise curve DWM uses for SDR content) to scRGB and
 /// multiplies by the target's SDR-white scale, so cursor white matches desktop white.
+///
+/// An inverting pixel XORs the desktop's sRGB value, whatever the target: on an HDR desktop,
+/// SDR content ends at `linear_scale`, and brighter content counts as white. With no `xor`
+/// bound the read is 0 and nothing inverts.
 const CURSOR_PS: &str = r"
 Texture2D<float4> tx : register(t0);
+Texture2D<float4> xor_tx : register(t1);
+Texture2D<float4> under : register(t2);
 SamplerState sm : register(s0);
-cbuffer C : register(b0) { float linear_scale; float3 pad; };
+cbuffer C : register(b0) { float linear_scale; float2 under_at; float pad; };
 float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target {
     float4 c = tx.Sample(sm, uv);
+    float4 x = xor_tx.Sample(sm, uv);
+    if (x.a > 0.5) {
+        float3 was = under.Load(int3(pos.xy - under_at, 0)).rgb;
+        if (linear_scale != 0.0) {
+            was = saturate(was / linear_scale);
+            was = lerp(1.055 * pow(was, 1.0 / 2.4) - 0.055, was * 12.92, step(was, 0.0031308));
+        }
+        c = float4(lerp(x.rgb, 1.0 - x.rgb, was), 1.0);
+    }
     if (linear_scale != 0.0) {
         float3 v = saturate(c.rgb);
         float3 lin = lerp(pow((v + 0.055) / 1.055, 2.4), v / 12.92, step(v, 0.04045));
@@ -55,19 +69,38 @@ pub struct CursorBlendPass {
     sampler: ID3D11SamplerState,
     blend: ID3D11BlendState,
     cbuf: ID3D11Buffer,
-    cbuf_scale: Option<f32>,
-    /// Uploaded shape, keyed by overlay serial; dims are host pixels.
-    shape: Option<(u64, ID3D11ShaderResourceView, u32, u32)>,
+    /// What `cbuf` holds.
+    constants: Option<[u8; 16]>,
+    shape: Option<Shape>,
+}
+
+/// What the shape's inverting pixels need.
+pub struct Inversion<'a> {
+    /// The colour each XORs the desktop with (`pf-driver-proto`'s `ShapeRgba::invert`); empty
+    /// for a shape that inverts nothing.
+    pub xor: &'a [u8],
+    /// The desktop under the pointer, copied from the target before the draw.
+    pub under: &'a ID3D11ShaderResourceView,
+    /// The target pixel `under` starts at.
+    pub at: (u32, u32),
+}
+
+/// The uploaded pointer shape; dims are host pixels.
+struct Shape {
+    serial: u64,
+    image: ID3D11ShaderResourceView,
+    xor: Option<ID3D11ShaderResourceView>,
+    w: u32,
+    h: u32,
 }
 
 impl CursorBlendPass {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         // SAFETY: `?`-checked D3D11 creation on the live `device` borrow, over
-        // fully-initialized stack descriptors. `compile_shader` receives `s!()` literals
-        // (its contract).
+        // fully-initialized stack descriptors.
         unsafe {
-            let vsb = compile_shader(HDR_VS, s!("main"), s!("vs_5_0"))?;
-            let psb = compile_shader(CURSOR_PS, s!("main"), s!("ps_5_0"))?;
+            let vsb = compile_shader(HDR_VS, c"vs_5_0")?;
+            let psb = compile_shader(CURSOR_PS, c"ps_5_0")?;
             let mut vs = None;
             device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
             let mut ps = None;
@@ -100,7 +133,7 @@ impl CursorBlendPass {
             let mut blend = None;
             device.CreateBlendState(&bd, Some(&mut blend))?;
             let cbd = D3D11_BUFFER_DESC {
-                ByteWidth: 16, // `float linear_scale` + float3 pad
+                ByteWidth: 16, // `linear_scale`, `under_at`, pad
                 Usage: D3D11_USAGE_DYNAMIC,
                 BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
                 CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
@@ -114,43 +147,44 @@ impl CursorBlendPass {
                 sampler: sampler.context("cursor blend sampler")?,
                 blend: blend.context("cursor blend state")?,
                 cbuf: cbuf.context("cursor blend cbuf")?,
-                cbuf_scale: None,
+                constants: None,
                 shape: None,
             })
         }
     }
 
-    fn ensure_shape(&mut self, device: &ID3D11Device, ov: &pf_frame::CursorOverlay) -> Result<()> {
-        // SAFETY: `CreateTexture2D`/`CreateShaderResourceView` are `?`-checked on the live
-        // `device` borrow. `init.pSysMem` points into `ov.rgba`; the length check in this
-        // block proves it holds `ov.w * ov.h * 4` bytes for `SysMemPitch = ov.w * 4`, and
-        // the overlay outlives the upload.
+    /// One `w`×`h` RGBA image as a texture the shader reads.
+    fn upload(
+        device: &ID3D11Device,
+        rgba: &[u8],
+        (w, h): (u32, u32),
+    ) -> Result<ID3D11ShaderResourceView> {
+        if rgba.len() < (w as usize) * (h as usize) * 4 || w == 0 || h == 0 {
+            bail!("malformed cursor overlay ({w}x{h})");
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: rgba.as_ptr().cast(),
+            SysMemPitch: w * 4,
+            SysMemSlicePitch: 0,
+        };
+        // SAFETY: `?`-checked creation on the live `device` borrow. `init.pSysMem` points into
+        // `rgba`, which the length check proves holds `w * h * 4` bytes and which outlives the
+        // upload.
         unsafe {
-            if self.shape.as_ref().is_some_and(|(s, ..)| *s == ov.serial) {
-                return Ok(());
-            }
-            if ov.rgba.len() < (ov.w as usize) * (ov.h as usize) * 4 || ov.w == 0 || ov.h == 0 {
-                bail!("malformed cursor overlay ({}x{})", ov.w, ov.h);
-            }
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: ov.w,
-                Height: ov.h,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                ..Default::default()
-            };
-            let init = D3D11_SUBRESOURCE_DATA {
-                pSysMem: ov.rgba.as_ptr().cast(),
-                SysMemPitch: ov.w * 4,
-                SysMemSlicePitch: 0,
-            };
             let mut tex: Option<ID3D11Texture2D> = None;
             device
                 .CreateTexture2D(&desc, Some(&init), Some(&mut tex))
@@ -160,53 +194,75 @@ impl CursorBlendPass {
             device
                 .CreateShaderResourceView(&tex, None, Some(&mut srv))
                 .context("CreateShaderResourceView(cursor shape)")?;
-            self.shape = Some((ov.serial, srv.context("null cursor shape srv")?, ov.w, ov.h));
-            Ok(())
+            srv.context("null cursor shape srv")
         }
     }
 
-    /// Alpha-blend `ov` onto `dst` (frame-sized, `RENDER_TARGET`). `linear_scale` 0 = SDR
+    /// Upload the shape unless it is the one already there.
+    fn ensure_shape(
+        &mut self,
+        device: &ID3D11Device,
+        ov: &pf_frame::CursorOverlay,
+        xor: &[u8],
+    ) -> Result<()> {
+        if self.shape.as_ref().is_some_and(|s| s.serial == ov.serial) {
+            return Ok(());
+        }
+        let size = (ov.w, ov.h);
+        self.shape = Some(Shape {
+            serial: ov.serial,
+            image: Self::upload(device, &ov.rgba, size)?,
+            xor: (!xor.is_empty())
+                .then(|| Self::upload(device, xor, size))
+                .transpose()?,
+            w: ov.w,
+            h: ov.h,
+        });
+        Ok(())
+    }
+
+    /// Alpha-blend `ov` onto `dst`, a frame-sized target. `linear_scale` 0 = SDR
     /// passthrough; non-zero = FP16 scRGB — linearize and scale to the target's SDR white.
     /// The quad is placed via the viewport (the fullscreen-triangle VS fills it); the OS
-    /// clips to the target.
+    /// clips to the target. Where `invert` has a colour, it is drawn in place of `ov`'s.
     pub fn blend(
         &mut self,
         device: &ID3D11Device,
         ctx: &ID3D11DeviceContext,
-        dst: &ID3D11Texture2D,
+        dst: &ID3D11RenderTargetView,
         ov: &pf_frame::CursorOverlay,
+        invert: &Inversion,
         linear_scale: f32,
     ) -> Result<()> {
-        // SAFETY: D3D11 work on the caller's live `device`/`ctx` borrows. `ensure_shape`
-        // forwards this `device` borrow.
+        self.ensure_shape(device, ov, invert.xor)?;
+        let shape = self.shape.as_ref().expect("shape just ensured");
+        // SAFETY: D3D11 work on the caller's live `device`/`ctx` borrows.
         unsafe {
-            self.ensure_shape(device, ov)?;
-            let (_, srv, w, h) = self.shape.as_ref().expect("shape just ensured");
-            if self.cbuf_scale != Some(linear_scale) {
-                // `linear_scale`, then the shader's three pad floats.
-                let mut cb = [0u8; 16];
-                cb[..4].copy_from_slice(&linear_scale.to_ne_bytes());
+            let (x, y) = invert.at;
+            let mut cb = [0u8; 16];
+            for (at, v) in [linear_scale, x as f32, y as f32].into_iter().enumerate() {
+                cb[at * 4..at * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+            }
+            if self.constants != Some(cb) {
                 if let Ok(mut mapped) =
                     MappedSubresource::buffer(ctx, &self.cbuf, D3D11_MAP_WRITE_DISCARD)
                 {
                     mapped.bytes_mut()[..16].copy_from_slice(&cb);
-                    // Cache only after a successful map. A failed upload must not mark
-                    // the new scale as current: the buffer still holds the old value, and
-                    // no later call would retry.
-                    self.cbuf_scale = Some(linear_scale);
+                    // Only after a successful map: a failed one leaves the old values in the
+                    // buffer, and the next call tries again.
+                    self.constants = Some(cb);
                 }
             }
-            let mut rtv: Option<ID3D11RenderTargetView> = None;
-            device
-                .CreateRenderTargetView(dst, None, Some(&mut rtv))
-                .context("CreateRenderTargetView(cursor blend scratch)")?;
-            let rtv = rtv.context("null cursor blend rtv")?;
-
-            ctx.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+            ctx.OMSetRenderTargets(Some(&[Some(dst.clone())]), None);
             ctx.OMSetBlendState(&self.blend, None, 0xffff_ffff);
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(&self.ps, None);
-            ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+            let read = [
+                Some(shape.image.clone()),
+                shape.xor.clone(),
+                Some(invert.under.clone()),
+            ];
+            ctx.PSSetShaderResources(0, Some(&read));
             ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.cbuf.clone())]));
             ctx.IASetInputLayout(None);
@@ -215,17 +271,17 @@ impl CursorBlendPass {
             let vp = D3D11_VIEWPORT {
                 TopLeftX: ov.x as f32,
                 TopLeftY: ov.y as f32,
-                Width: *w as f32,
-                Height: *h as f32,
+                Width: shape.w as f32,
+                Height: shape.h as f32,
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             };
             ctx.RSSetViewports(Some(&[vp]));
             ctx.Draw(3, 0);
-            // Unbind so the scratch can be a conversion input without a hazard warning.
+            // Unbind so the scratch can be a conversion input, and `under` the next copy's
+            // target, without a hazard warning.
             ctx.OMSetRenderTargets(None, None);
-            let none_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
-            ctx.PSSetShaderResources(0, Some(&none_srv));
+            ctx.PSSetShaderResources(0, Some(&[const { None::<ID3D11ShaderResourceView> }; 3]));
             Ok(())
         }
     }

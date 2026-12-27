@@ -1,76 +1,170 @@
 ---
-title: Pairing & Trust
-description: Admit a new device once — approve it from the web console or type a PIN — and it reconnects on its own from then on.
+title: Pair a device
+description: Let a new phone, TV or computer in once, by approving it in the web console or by typing a PIN. After that it connects on its own.
 ---
 
-Let a new device in once, from the host's [web console](/docs/web-console), and it reconnects on
-its own after that. There are no accounts and nothing leaves your network.
+A new device needs your permission once. After that it connects to your host on its own. You don't
+need an account, and pairing on your own network sends nothing outside it.
 
-## Approve it from the console (no PIN)
+## Approve the device, no PIN [#approve-it-from-the-console-no-pin]
 
-1. On the new device, pick the host and choose **Request access**.
-2. In the console, open **Devices**. The device is listed under **Waiting for approval**.
-3. Click **Approve**. If the device shows a **Device code** while it waits, check that
-   **Approve this device** shows the same code.
-4. Set its [access](#choosing-access-when-you-admit-a-device), enter your **Console password** and
-   click **Approve**. The device is now paired, even while another device is streaming. Pick the
-   host on it to start streaming.
+1. On the new device, open Punktfunk, pick your host and choose **Request access**. The device
+   waits about three minutes for your answer.
+2. Open the host's [web console](/docs/web-console) in a browser and go to **Devices**. The device
+   is listed under **Waiting for approval**.
+3. Click **Approve**. If the device shows a **Device code** while it waits, check that you see the
+   same code here.
+4. Type your **Console password** and click **Approve**. The device can then do everything on the
+   host. To allow less, [choose its access](#choosing-access-when-you-admit-a-device) first.
+5. On the device, pick the host again to start streaming.
 
-**Deny** only dismisses the request; the device can ask again. Requests expire after 10 minutes.
+The **✕** beside **Approve** turns the request down. The device can ask again. A request nobody
+answers leaves the list after 10 minutes.
 
-**Request access** is offered for a host the device found on your network or opened from a
-[link](/docs/presets-and-links). A host added by its address pairs with a PIN.
+Your host isn't in the app's list? [Add it by its address](#add-a-host-by-its-address). The app
+offers **Request access** only for a host it found on your network or opened from a QR code or a
+[link](/docs/punktfunk-links). For a host you added by its address, use a PIN.
 
 ## Pair with a PIN
 
-1. In the console, open **Devices**, click **Pair a device**, enter your console password and
-   click **Show PIN**. It shows a 4-digit PIN for two minutes.
-2. On the device, pick the host, choose **Pair with PIN…** (**Or pair with a PIN** in the
-   controller interface, **Use a PIN instead…** on a Steam Deck), and type the PIN.
+1. In the web console, open **Devices** and click **Pair a device**. Type your **Console password**
+   and click **Show PIN**. The console shows a 4-digit PIN for two minutes.
+2. On the device, pick the host and type the PIN. If the app doesn't ask for the PIN right away,
+   choose **Pair with PIN…** first (**Use a PIN instead…** in the Steam Deck's Punktfunk panel).
 3. The host now shows as paired. Pick it again to start streaming.
 
-If the PIN runs out, click **Pair a device** again. A `punktfunk://` link can't pair a device.
+If the PIN runs out or was typed wrong, click **Pair a device** again to get a new one.
 
-**Moonlight** works the other way round: Moonlight shows the PIN and you type it into the console.
+**Moonlight** works the other way round: Moonlight shows the PIN, and you type it into the console.
 See [Connect with Moonlight → Pair](/docs/moonlight#3-pair).
+
+## Add a host by its address
+
+Apps find hosts on your own network by themselves. If yours doesn't show up, choose **Scan again**
+first. A host on another network or behind a VPN never shows up on its own, so add it yourself.
+
+**On a phone or tablet**, scan a code: in the web console, open **Host**, click **Show QR code**
+beside **Deep link**, and point the device's camera at it. Punktfunk opens with your host, and you
+can choose **Request access**.
+
+**On any device**, type the address. The web console shows it under **Host** as **Host address**.
+
+| App | Where to add a host |
+|---|---|
+| Windows | **Add host** at the top of **Hosts** |
+| Linux | The **+** button in the header bar |
+| Mac, iPhone, iPad, Vision Pro | The **+** button at the top of **Hosts** |
+| Apple TV | **Add host**, below your hosts |
+| Android | **Add host**, at the bottom right |
+| Controller interface | The **Add host** tile, after your hosts |
+| Command line | `punktfunk hosts add <address>` |
+
+**Name** is optional. **Address** takes an IP address or a host name. Leave **Port** at 9777 unless
+you changed it on the host. Then pick the new host and [pair with a PIN](#pair-with-a-pin).
+
+## Join a friend's host
+
+When a friend sends you an invite link, you need no PIN, and their host can be on any network. Use
+the Windows, Linux, Mac, iPhone, iPad or Android app, version 1.0.0 or newer.
+
+1. Open the link. On an iPhone, iPad, Mac or Android device it opens the app directly. If it
+   shows a web page, choose **Open in Punktfunk**. If you don't have the app, choose **Install
+   Punktfunk** on that page, then open the link again.
+2. Check the host's name on the join screen and choose **Join**. The person who invited you and the
+   invite server on that screen then learn this device's internet address.
+3. The app shows a code of 16 digits and letters. Send it to the person who invited you, in the
+   chat the link came from. **Copy code** or **Share code** does that. The code isn't a password.
+   Your friend compares it with the code in their console, to know which device is yours.
+4. The stream starts by itself once they approve. If they don't answer within ten minutes, open the
+   link again.
+
+The app keeps the host as a card marked **By invite**. Select the card to join again. You need no
+new approval while your access lasts. When the card says **This invite has ended. Ask for a new
+one.**, ask your friend for a new link. The app can't show the library of a host you joined this
+way, and it can't wake that host.
+
+If you see **Couldn't connect directly from this network**, try another network, such as Wi-Fi
+instead of mobile data. To invite someone yourself, see
+[Friends over the internet](/docs/friends-over-the-internet).
 
 ## Choosing access when you admit a device
 
+You choose what a device may do, and for how long, when you approve it. **Pair a device** has the
+same two settings, and they apply to whichever device uses the PIN.
+
 ![Approve this device: the device code, its name, access level, expiry, the console password, and Approve as guest](/img/console-approve-device.png)
 
-- **Access level**: **Full control**, **Controller only** or **View only**. **Advanced** opens the
+- **Access level** is **Full control**, **Controller only** or **View only**. **Advanced** opens the
   individual permissions ([Access levels](/docs/access-levels)).
-- **Access expires**: **Never**, **Until they disconnect**, 1, 4 or 8 hours, or **Custom…**.
-- **Approve as guest**: Controller only, for 4 hours. Use it for a friend's device.
+- **Access expires** is **Never**, **In 1 hour**, **In 4 hours**, **In 8 hours**, **Until they
+  disconnect** or **Custom…**. **Until they disconnect** removes the device a minute after its last
+  stream ends. To come back, it has to pair again.
+- **Approve as guest** gives a friend's device **Controller only** for 4 hours, in one click. Type
+  your console password first.
 
-**Pair a device** has the same two controls; they apply to whichever device uses the PIN.
+## Requests without an Approve button
 
-**Until they disconnect** removes the device a minute after its last session ends. To come back, it
-pairs again.
+Some requests offer **Pair with PIN** instead of **Approve**. They came from outside your network or
+through a website your host doesn't know, so the name on the row could be anybody's.
 
-A request marked **From the internet**, **Through the web client** or **From an unknown website**
-can't be approved, because its name proves nothing. Click **Pair with PIN** on its row to make a
-PIN only that device can use, and pass the PIN on. See
-[Friends over the internet](/docs/friends-over-the-internet).
+| The row says | The device |
+|---|---|
+| **From the internet** | Reached the host from outside your network |
+| **Through the web client** | Runs the [browser client](/docs/browser-client), and its connection goes through the machine that serves the page |
+| **From an unknown website** | Runs the browser client from a public website that isn't in the host's **Browser origins** list. Once one device has paired from that website, you can approve the next one. |
 
-An unknown website is a public website that isn't in the host's **Browser origins** and that no
-paired device has come from yet. Once one device pairs from it, the next one can be approved.
+If you know whose device it is, click **Pair with PIN**. Only that device can use the PIN. Its
+access starts at **Controller only** and **Until they disconnect**, so raise it first if the device
+is yours. For a friend, an [invite](/docs/friends-over-the-internet) is easier.
 
 ## Managing paired devices
 
-**Devices** lists every paired device with its access and any expiry countdown. **Edit access**
-in its row changes its access or expiry; **Unpair** cuts it off at once, even mid-stream. On a
-phone they sit in the row's **⋯**.
+**Devices** lists every paired device, with what it may do and how long its access lasts.
 
-Moonlight clients all report the same name. Name one as you enter its PIN, or later with
-**Rename** in its row.
+- **Change its access**: click the access shown in its row, such as **Full control**. That opens
+  **Edit access**.
+- **Remove it**: click **Unpair**, the icon at the end of its row. The device is cut off at once,
+  even in the middle of a stream. **Unpair all** is in the **⋯** at the top of the page.
+- **Name a Moonlight device**: click its name. Moonlight reports the same name on every device.
 
 Can't pair at all? See [Troubleshooting → Pairing is rejected](/docs/troubleshooting-connect#pairing-is-rejected--the-client-cant-connect).
 
+## Move a device to the new key
+
+A paired device proves who it is with a key. **A host on Punktfunk 1.0.0 no longer accepts the old
+kind of key.** Move each device before you update the host to 1.0.0:
+
+1. Update the host and the app on the device to 0.49.0 or newer.
+2. Start a stream from the device once. It moves to the new key by itself, without a PIN.
+3. Check **Devices** in the web console. The device's row now says **ML-DSA-87 key**.
+
+A device that is still on the old key says **P-256 key**, and an amber line below it reminds you:
+"P-256 keys stop working in Punktfunk 1.0. Connect it with an updated app before then, or it must
+pair again." A device you pair on 0.49.0 or newer gets the new key right away. A browser can also
+show **P-384 key**, which keeps working. Moonlight devices aren't affected.
+
+**If the host is already on 1.0.0**, a device on the old key can't connect:
+
+| The app says | What to do |
+|---|---|
+| "This device and the host no longer recognize each other. Pair again with the PIN the host shows." | [Pair with a PIN](#pair-with-a-pin). |
+| "This host no longer accepts this browser's key. Pair this browser with the host again." | [Pair with a PIN](#pair-with-a-pin). |
+| "This host no longer accepts this version of the app", or that the versions of the app and the host don't match | Update the app, then pair with a PIN. |
+
+After your devices moved, don't go back to a host older than 0.49.0. The devices connect only with
+their new key, so you would have to pair each one again.
+
 ## How it works
 
-The host has a stable certificate, and each side pins the other's fingerprint. Someone without the
-PIN gets one guess, online, and nothing to attack offline. If a host's fingerprint changes, the
-client refuses it and asks you to pair again. To run without pairing on a fully trusted network,
-see [Security → Pairing policy](/docs/security#pairing-policy-open-hosts-and-trust-on-first-use).
-To pair from a script, use [`punktfunk pair`](/docs/clients#scripting-the-punktfunk-cli).
+When you pair, the host and the device each save the other's identity. They check it every time you
+connect. If something else answers at the host's address, the app refuses to connect.
+
+A reinstalled host has a new identity, so the app asks you to pair again with a PIN. On a computer
+with two operating systems, each system is a host of its own. Pair with each one once, and the app
+keeps both.
+
+A PIN is good for one try. Nobody can go through all the PINs until one works.
+
+To run a host without pairing on a network you fully trust, see
+[Security → Pairing policy](/docs/security#pairing-policy-open-hosts-and-trust-on-first-use). To
+pair from a script, use [`punktfunk pair`](/docs/clients#scripting-the-punktfunk-cli).

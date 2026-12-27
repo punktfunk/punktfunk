@@ -4,9 +4,9 @@ description: What crosses the network in a punktfunk/2 session — pairing, the 
 ---
 
 Learn what a client and a host say to each other, from the first pairing to a lost packet, so you
-can change the protocol or debug a session. All of it is `punktfunk/2`, the native protocol, and
-all of it lives in `crates/core/punktfunk-core`. Moonlight's GameStream is a separate plane in
-the host.
+can change the protocol or debug a session. This page covers `punktfunk/2`, Punktfunk's own
+protocol, which lives in `crates/core/punktfunk-core`. Moonlight's protocol, GameStream, is separate
+code in the host.
 
 ## Trust comes first
 
@@ -29,14 +29,16 @@ sequenceDiagram
 
 The exchange is SPAKE2 with both fingerprints as its identities. The two sides agree only when
 they share the PIN and saw the same two certificates, so someone in the middle gets one guess
-and nothing to crack offline. Afterwards the host stores the client's fingerprint, the client
-pins the host's, and every later connection is mutual TLS between those two. A browser has no
-client certificate: it pairs a device key instead and signs a challenge from the host once per
-session.
+and nothing to crack offline.
+
+Afterwards each side keeps the other's fingerprint. Every later connection is TLS with both
+certificates, and each side accepts only the fingerprint it kept. The code calls a kept fingerprint
+a **pin**. A browser has no client certificate: it pairs a device key instead and signs a challenge
+from the host once per session.
 
 Each side also holds a second certificate, signed with ML-DSA-87 for post-quantum
-authentication. Once a client has pinned the host's ML-DSA-87 certificate, both sides
-authenticate with those instead.
+authentication. Once the client has pinned the host's ML-DSA-87 certificate, both sides use that
+second pair instead.
 
 A client can also skip the PIN: it connects with its certificate, and the operator approves it in
 the console. What each proves is on [Security](/docs/security#what-protects-you).
@@ -49,16 +51,21 @@ an async runtime.
 
 ```mermaid How the shared socket tells packets apart
 graph TD
-  SOCK[UDP socket] --> DEMUX[First byte: top two bits]
-  DEMUX -->|both clear| MEDIA[Media packet]
-  DEMUX -->|either set| QUIC[QUIC packet]
+  SOCK[UDP socket] --> DEMUX[First byte]
+  DEMUX -->|0x00 to 0x0F| MEDIA[Media packet]
+  DEMUX -->|0x10| INV[Invite packet]
+  DEMUX -->|0x40 to 0xFF| QUIC[QUIC packet]
   MEDIA --> SESSION[Session: open, repair, reassemble]
   QUIC --> CTRL[Streams]
   QUIC --> DG[Datagrams]
 ```
 
-A carrier with no raw UDP path, the browser's WebTransport, sends media as QUIC datagrams
-instead.
+Invite packets let a [friend outside your network](/docs/how-it-works#a-friend-outside-your-network)
+in before there is a connection. They are the exchange with the invite server, and the packets that
+open both routers. They use the session's own socket, because a router lets packets in only for the
+socket that sent some out.
+
+A browser has no raw UDP. It connects over WebTransport, and its video comes as QUIC datagrams.
 
 ## The handshake
 
@@ -76,12 +83,16 @@ sequenceDiagram
 
 | Frame | Says |
 |---|---|
-| `ClientHello` | What the client is and wants: display mode, the codecs and colour formats it decodes, audio layout, gamepad type, a bitrate, a game to launch |
-| `ServerHello` | What the host chose: mode, codec, bit depth and colour, FEC settings, packet size, media cipher, audio format, the device's grants |
+| `ClientHello` | What the client is and wants: display mode, the codecs and color formats it decodes, audio layout, controller type, a bitrate, a game to launch |
+| `ServerHello` | What the host chose: mode, codec, bit depth and color, error-correction settings, packet size, media cipher, audio format, and what the device may do (its grants) |
 | `Ready` | The client's decoder and reassembler exist; send the first frame |
 
 Build the decoder from what the host chose, never from what the client asked for. A capability
 is in force only once one side offered it and the other agreed.
+
+A [controller-only session](/docs/developers/session-process#controller-only) opens with `PadHello`
+in place of `ClientHello`. It has the same fields, and the host then makes no display and sends no
+video.
 
 Both sides then derive the media keys from the TLS exporter of this connection. No key crosses
 the wire.
@@ -97,8 +108,8 @@ The host can answer a `ClientHello` four other ways:
 
 ## What travels where
 
-State goes into datagrams, where the newest one wins and a lost one is never resent. An event
-that must not be lost goes on a stream.
+State, such as where the pointer is, goes into datagrams: the newest one wins, and a lost one is
+never resent. An event that must not be lost, such as a key press, goes on a stream.
 
 | Traffic | Carrier | When a packet is lost |
 |---|---|---|
@@ -108,7 +119,7 @@ that must not be lost goes on a stream.
 | Key and mouse-button presses and releases, typed text | Control stream | Resent |
 | Rumble, lights, cursor position, HDR metadata, host timing | QUIC datagram | The next one replaces it |
 | The client's receive reports and repair asks | QUIC datagram | Repeated a few times; the host acts once |
-| Mode change, bitrate, clock sync, clipboard offers | Control stream | Resent |
+| Mode change, bitrate, clock sync, cursor images, clipboard offers, host load | Control stream | Resent |
 | Clipboard contents and files | One QUIC stream per transfer | Resent |
 | [Management API](/docs/developers/management-api) calls from a paired client | One QUIC stream per request | Resent |
 
@@ -149,19 +160,82 @@ graph TD
    sweeps the picture clean over a few frames, or a keyframe.
 4. **The client lifts the freeze** only on proof: a keyframe, an anchor that decoded, or the end
    of a wave that began after the loss.
-5. **Loss that persists** is congestion. The adaptive bitrate controller asks the host for a
-   lower rate.
+5. **Loss from a link that is too full** lowers the bitrate:
+   [the client reports, the host decides](#the-client-reports-the-host-decides).
 
 PyroWave skips steps 2 to 4: every frame is a keyframe, so a loss costs one frame.
+
+## The client reports, the host decides
+
+The client says what it saw of every frame and judges nothing. The host knows when each frame left
+and how long it took to encode, so it can tell which stage is the narrowest: the link, the encoder,
+the decoder or the mode itself. That stage sets how many bytes a frame may have, and the host adjusts
+the encoder and the pace of its packets to it.
+
+```mermaid Who says what about the bitrate
+sequenceDiagram
+  participant C as Client
+  participant H as Host
+  H->>C: opening train
+  C->>H: report: how it arrived
+  H->>C: video frame
+  C->>H: report: arrival, decode
+  H->>C: next frame, resized
+  H-->>C: RateLine
+```
+
+| Message | Carrier | Says |
+|---|---|---|
+| Opening train | Raw UDP | 32 packets before the first frame, so the host learns the link's speed. The host waits at most 250 ms for their report. |
+| Frame report, `DGRAM_FRAME_REPORT` | QUIC datagram, client to host | When a frame's packets arrived, when the frame went into the decoder, when its picture came out. Each datagram repeats the newest three of each. |
+| `RateLine` | Control stream, host to client | The rate in force and what sets it, each time either changes. The overlay shows it. |
+| `SetBitrate` with `by_user` | Control stream, client to host | The user's own choice: a fixed rate, or 0 for Automatic. |
+
+Both sides must have two feature bits: `FEATURE_FRAME_REPORT` (53) and `FEATURE_HOST_DECIDES` (54).
+The host offers the second while **New Automatic bitrate** (`PUNKTFUNK_HOST_ABR`) is on. Otherwise the
+controller in the client's core decides: it measures the link, asks for a rate with `SetBitrate`, and
+the host answers `BitrateChanged` with the rate in force. That is the previous Automatic of
+[Bitrate](/docs/configuration#bitrate).
+
+The host writes a record of every session, whoever decides.
+[`abr-record`](/docs/host-cli#abr-record) prints one, and `--replay` runs the host's rule over the
+same facts.
 
 ## While it streams
 
 | Change | Frames | Result |
 |---|---|---|
 | A new resolution or refresh rate | `Reconfigure`, `Reconfigured` | The host rebuilds the display and the encoder; the first frame in the new mode is a keyframe |
-| Adaptive bitrate | `SetBitrate`, `BitrateChanged` | The controller runs in the client's core, so every client decides alike |
+| Bitrate | `RateLine`, or `SetBitrate` and `BitrateChanged` | [The host decides](#the-client-reports-the-host-decides), or the client does. |
 | Clock sync | `ClockProbe`, `ClockEcho` | The clock offset between the two machines, which the latency figures need. Timestamps run on a per-session clock. |
 | The operator changes a device's grants | `AccessUpdate` | The client learns its new grants. The host enforces them either way. |
+| The host's load changes | `HostLoad` | The client's statistics overlay shows it |
+
+## The statistics overlay
+
+The core does the measuring and the layout, and the client only draws. About once a second the
+client closes a window: it asks the core to sum up what it measured since the last one. The core
+keeps the last minute of these windows for the charts.
+
+```mermaid From measurements to the overlay
+graph TD
+  HOST[Host load sampler] -->|HostLoad| STATS[Stats]
+  DEV[Device battery] --> STATS
+  STATS --> HIST[History]
+  HIST --> PANEL[Panel] --> UI[Client draws it]
+```
+
+- A client that shows host load offers `FEATURE_HOST_LOAD`; the core's client does in every
+  session. The host then sends `HostLoad` (`cpu_pct`, `gpu_pct`, 0 to 100, each optional) when a
+  figure changes, at most once a second. One sampler serves all sessions, and runs only while a
+  session listens.
+- `Stats::set_battery` hands the core this device's battery, which only the client can read.
+- `History` holds the newest 60 windows, one `Sample` each. A `None` figure was not measured.
+- `hud::panel` returns a `Chip` (Compact) or a `Grid`: a head, three columns of sections with
+  rows and charts, and a foot. `hud::format` returns the figures as text lines.
+- `encode_panel` writes the panel for a toolkit outside Rust, one tab-separated record a line.
+  `clients/shared/stats-panel-vectors.json` holds the cases every decoder is tested
+  against.
 
 ## How the wire grows
 
@@ -187,7 +261,11 @@ Paths are under `crates/core/punktfunk-core/src/`.
 | Sealing and replay protection | `crypto.rs`, `session/replay.rs` |
 | The two data-plane state machines | `session.rs` |
 | The shared socket | `transport/shared.rs` |
+| Invites | `crates/core/pf-invite`, `crates/host/punktfunk-host/src/invites/` |
 | Loss recovery | `client/recovery.rs`, `reanchor.rs` |
-| Adaptive bitrate | `abr/` |
+| The host's bitrate rule | `abr/frame_rule.rs`, run by `crates/host/punktfunk-host/src/native/abr.rs` |
+| The client's bitrate controller | `abr/controller.rs` |
+| The statistics overlay | `hud.rs`, `hud/panel.rs`, `hud/history.rs` |
+| Host load sampling | `crates/host/punktfunk-host/src/telemetry/host_load.rs` |
 | The client worker | `client/pump.rs` |
 | A session's phases on the host | `crates/host/punktfunk-host/src/native.rs` |

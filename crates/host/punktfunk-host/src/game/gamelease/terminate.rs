@@ -23,40 +23,31 @@ pub fn terminate(shared: Arc<LeaseShared>, why: &'static str) {
         return;
     }
     tracing::info!(title = %shared.game.title, reason = why, "ending the launched game");
+    // Read here: the client may leave before the thread runs.
+    let streamed = !shared.cancel.load(Ordering::SeqCst);
     let name = "pf1-gameterm".to_string();
     let _ = std::thread::Builder::new().name(name).spawn(move || {
-        terminate_blocking(&shared);
-        // Live watcher reports the exit. Grace expiry / `POST /game/end`
-        // already cancelled it, so this is the only reporter left.
+        if !terminate_blocking(&shared, streamed, why) {
+            tracing::info!(title = %shared.game.title, "game not ended: its display is still up");
+            shared.terminating.store(false, Ordering::SeqCst);
+            return;
+        }
+        // A live session's watcher reports the exit. Once the session has left, this does. It
+        // reports nothing for a nested game that [`end_nested`] has reported already.
         if shared.cancel.load(Ordering::Relaxed) {
             report_exit(&shared);
         }
     });
 }
 
-/// Blocking ladder, so a test can drive it synchronously.
-pub(super) fn terminate_blocking(shared: &LeaseShared) {
+/// Blocking ladder, so a test can drive it synchronously. `streamed`: a session had the game
+/// when its end was asked for. Returns `false` when the game runs on.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+pub(super) fn terminate_blocking(shared: &LeaseShared, streamed: bool, why: &str) -> bool {
     match shared.kind {
-        // Releasing the display ends gamescope and the nested game together.
         LeaseKind::Nested => {
-            // Force-release is not per-display. Another live session: skip;
-            // the cost of being wrong is disturbing an unrelated client.
-            let others = crate::session_status::count();
-            if others > 0 {
-                tracing::info!(
-                    live_sessions = others,
-                    title = %shared.game.title,
-                    "not releasing kept displays to end this game — another session is streaming and \
-                     the release is not per-display"
-                );
-                return;
-            }
-            let released = crate::vdisplay::registry::release(None);
-            tracing::info!(
-                released,
-                title = %shared.game.title,
-                "released the nested session's kept display to end its game"
-            );
+            #[cfg(target_os = "linux")]
+            return end_nested(shared, streamed, why);
         }
         LeaseKind::Child | LeaseKind::Matched | LeaseKind::Reported | LeaseKind::Adopted => {
             // A claim that lands while the ladder runs starts the title afresh; the
@@ -74,6 +65,60 @@ pub(super) fn terminate_blocking(shared: &LeaseShared) {
         }
         LeaseKind::Untracked => {}
     }
+    true
+}
+
+/// A nested game goes down with its gamescope, so nothing ends while a session streams it. A
+/// client asks and then leaves: the host waits [`TERM_GRACE`] for that and ends the game as one
+/// left running ([`super::end_left`]). When the end was asked for after the session had left
+/// (`streamed` is `false`), a game the host knows the processes of is asked to close, and any
+/// other goes down with its gamescope at once.
+#[cfg(target_os = "linux")]
+fn end_nested(shared: &LeaseShared, streamed: bool, why: &str) -> bool {
+    if !streamed {
+        let known = (shared.procs.as_ref())
+            .filter(|p| !p.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+        let left = known.and_then(crate::launchreg::take_left);
+        // `None` with a record on its way out: another request already ends the game.
+        if left.is_none() && !known.is_some_and(crate::launchreg::is_ending) {
+            return (shared.gamescope).is_some_and(close_screen);
+        }
+        // Whoever ends the launch sends `game.exited`.
+        shared.set_state(super::GameState::Exited);
+        if let Some(left) = left {
+            super::end_left(left, super::game_event_ref(shared), why);
+        }
+        return true;
+    }
+    let gone = |screen| crate::procscan::alive(&[screen]).is_empty();
+    let mut left = None;
+    let over = closed_within(TERM_GRACE, || {
+        if !shared.cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        left = (shared.procs.as_ref()).and_then(crate::launchreg::take_left);
+        left.is_some() || shared.gamescope.is_some_and(gone)
+    });
+    if let Some(left) = left {
+        // `Exited` first: `end_left` sends `game.exited`, so `report_exit` must not, and a
+        // reconnect window of this game no longer keeps the gamescope open.
+        shared.set_state(super::GameState::Exited);
+        super::end_left(left, super::game_event_ref(shared), why);
+    }
+    over
+}
+
+/// Close the gamescope `screen` and say whether it is gone or going. It stays while a session uses
+/// it, or while a game in it waits for its device to reconnect: the last window to run out closes
+/// it. A lease's gamescope comes from the pool, so one the pool no longer has is being closed.
+#[cfg(target_os = "linux")]
+pub(super) fn close_screen(screen: crate::procscan::ProcRef) -> bool {
+    let gone = || crate::procscan::alive(&[screen]).is_empty();
+    if !gone() && !super::awaited_in(screen) {
+        let why = "closed (the game in it was ended)";
+        crate::vdisplay::registry::retire_kept_compositor(why, |pid| pid == screen.pid);
+    }
+    gone() || !crate::launchreg::pooled(screen.pid)
 }
 
 /// Whether the host-spawned child is gone, reaping it when it has exited.
@@ -234,9 +279,7 @@ fn windows_term_ladder(shared: &LeaseShared) {
 /// [`crate::launchreg`] and what descends from it ([`crate::procscan::tree`]), nothing
 /// else. A shell the host started is in the set; the game is its child. For
 /// [`crate::session_settings::GameOnNewLaunch::End`] and [`super::end_detached`].
-/// No lease reports this exit. The emulator bindings go back in the caller:
-/// a new launch's prepare reverts them itself, after which a revert here
-/// would undo that launch's own.
+/// The caller reports the exit and puts the emulator bindings back.
 ///
 /// Blocking, bounded by [`TERM_GRACE`].
 pub fn end_previous_launch(title: &str, procs: &[crate::procscan::ProcRef], why: &str) -> usize {
@@ -347,11 +390,14 @@ pub fn others_a_launch_ends(
 /// the new one starts; it has its own display, so the contention is moot.
 pub fn end_others_for_new_launch(fingerprint: Option<&str>, game_id: Option<&str>) {
     for other in others_a_launch_ends(fingerprint, game_id) {
-        end_previous_launch(
-            &other.game_id,
-            &other.procs,
-            "the player launched a different title",
-        );
+        let why = "the player launched a different title";
+        match crate::launchreg::take_detached(fingerprint, Some(&other.game_id)).pop() {
+            Some(left) => super::end_detached_blocking(left, why),
+            // A session still holds it, and its watcher reports the exit.
+            None => {
+                end_previous_launch(&other.game_id, &other.procs, why);
+            }
+        }
     }
 }
 

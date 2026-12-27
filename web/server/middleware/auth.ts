@@ -27,7 +27,7 @@ import {
 	sessionConfig,
 	sessionEpoch,
 } from "../util/auth";
-import { isPublicPath, safeNextPath } from "../util/paths";
+import { isPublicPath, normalizePath, safeNextPath } from "../util/paths";
 import {
 	forgetSession,
 	isLoopbackPeer,
@@ -160,10 +160,11 @@ export default defineEventHandler(async (event) => {
 		setResponseStatus(event, 401);
 		return { error: "unauthorized" };
 	}
-	// Page navigation → bounce to the login screen, remembering where they were headed.
+	// Page navigation → bounce to the login screen, remembering where they were headed. The query
+	// goes along: `/devices?invite` opens the invite sheet once they signed in.
 	return sendRedirect(
 		event,
-		`/login?next=${encodeURIComponent(pathname)}`,
+		`/login?next=${encodeURIComponent(pathname + url.search)}`,
 		302,
 	);
 });
@@ -183,7 +184,9 @@ async function personGate(
 ): Promise<unknown | typeof PASS> {
 	const person = personCookie(event);
 	if (!person) return undefined;
-	const api = pathname === "/api" || pathname.startsWith("/api/");
+	// The router matches the decoded path: `/%61pi/v1/x` runs a route file too.
+	const path = normalizePath(pathname);
+	const api = path === "/api" || path.startsWith("/api/");
 	if (person.session && isLoopbackPeer(peerAddress(event))) {
 		event.context.person = person.session;
 		if (api) return personApi(event, person.session);

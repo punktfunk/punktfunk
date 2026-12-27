@@ -1,16 +1,22 @@
 {
-  "title": "Clients",
+  "title": "Your devices",
   "pages": [
     "install-client",
     "pairing",
-    "play-on-this-device",
     "clients",
-    "browser-client",
-    "samsung-tv",
-    "kodi",
-    "moonlight",
+    "update-client",
+    "---By device---",
     "steam-deck",
+    "lg-tv",
+    "samsung-tv",
+    "ps5",
+    "nintendo-switch",
+    "kodi",
+    "browser-client",
+    "moonlight",
     "linux-arm",
-    "presets-and-links"
+    "---Make it yours---",
+    "presets-and-links",
+    "play-on-this-device"
   ]
 }

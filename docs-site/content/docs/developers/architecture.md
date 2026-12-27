@@ -4,16 +4,18 @@ description: How a frame reaches the screen and an input event comes back, what 
 ---
 
 Follow a frame from the host's GPU to a client's screen and an input event back, see which
-processes do the work, and learn the rules a change must keep. What crosses the network is on
-[How a session works](/docs/developers/sessions); which directory holds what is on the
-[Code map](/docs/developers/code-map). The user-level version is [How it works](/docs/how-it-works).
+processes do the work, and learn the rules a change must keep. If you have never streamed with
+Punktfunk, read [How it works](/docs/how-it-works) first.
+
+Two pages go deeper. [How a session works](/docs/developers/sessions) covers what crosses the
+network, and the [Code map](/docs/developers/code-map) says which directory holds what.
 
 ## A frame, host to glass
 
 By default every session gets its own virtual display at the client's resolution and refresh
-rate; the host can also [stream one of its real monitors](/docs/stream-a-monitor) instead. On the
-hardware path a frame stays on the GPU from capture to encoder, and it never enters an async
-runtime on its way to the wire.
+rate. The host can also [stream one of its real monitors](/docs/stream-a-monitor) instead. With a
+hardware encoder a frame stays on the GPU from capture to encode. From capture to the network,
+native threads handle it, never an async runtime.
 
 ```mermaid The host half: a virtual display to packets
 graph LR
@@ -29,11 +31,11 @@ graph LR
 |---|---|---|
 | Virtual display | The client's hello names `WxH@Hz`. The host creates an output at that mode and removes it when the client leaves, unless the operator [keeps it](/docs/virtual-displays#keep-alive). | `pf-vdisplay` |
 | Capture | The frame arrives as a GPU buffer, not as pixels in memory. | `pf-capture`, `pf-zerocopy` |
-| Encode | One backend turns it into an access unit: one encoded frame. | `pf-encode`, `pf-encode-win`, `pf-encode-core` |
+| Encode | One encoder backend turns the picture into an access unit, which is one encoded frame. | `pf-encode`, `pf-encode-win`, `pf-encode-core` |
 | Send | The access unit is split into packets, given error correction, encrypted and paced onto UDP. | `punktfunk-core` |
 | Receive | Packets are decrypted, reordered and repaired back into the access unit. | `punktfunk-core`, `pf-client-core` |
-| Decode | A ladder tries the platform's hardware decoder first, then a CPU decoder. | `pf-client-video`, `pf-vkdecode`, `pf-vaapi`, `pf-v4l2dec`, `pf-dxvadec`, `pf-bitstream` |
-| Present | The picture is drawn at the display's own cadence, with the overlay on top. | `pf-presenter`, `pf-console-ui` |
+| Decode | The client tries the platform's hardware decoders in order, then a CPU decoder. The code calls this order the ladder. | `pf-client-video`, `pf-vkdecode`, `pf-vaapi`, `pf-v4l2dec`, `pf-dxvadec`, `pf-bitstream` |
+| Present | The picture is drawn in step with the display's refresh, with the overlay on top. | `pf-presenter`, `pf-console-ui` |
 
 Audio rides the same session: desktop audio goes to the client as Opus, or as uncompressed PCM
 when the client asks for lossless audio, and the client's microphone comes back.
@@ -45,15 +47,23 @@ when the client asks for lossless audio, and the client's microphone comes back.
 | Virtual display | The compositor's own: KWin, Mutter, Hyprland, niri, Umbriel, mango, wlroots, gamescope | The `pf-vdisplay` IddCx driver | `CGVirtualDisplay` where macOS has it, else a mirror of the main display |
 | Capture | dmabufs over `ext-image-copy-capture-v1`, else PipeWire | The driver pushes frames; Windows Graphics Capture for a mirrored or shared screen | ScreenCaptureKit |
 | Encode | NVENC, Vulkan Video, VAAPI, PyroWave, software openh264 | NVENC, AMF, QSV, Media Foundation, PyroWave, inside the driver's process (the capture worker's for a mirrored screen) | VideoToolbox |
-| Input | A uinput mouse, plus libei, KWin fake input, or the wlroots virtual pointer and keyboard; pads over uinput, uhid or USB/IP | A UMDF HID mouse and keyboard, `SendInput` for text; UMDF gamepads | CoreGraphics events; pads as `IOHIDUserDevice` |
+| Input | A uinput mouse, plus libei, KWin fake input, or the wlroots virtual pointer and keyboard; controllers over uinput, uhid or USB/IP | A UMDF HID mouse and keyboard, `SendInput` for text; UMDF controllers | CoreGraphics events; controllers as `IOHIDUserDevice` |
 | Audio | A PipeWire sink the host owns | WASAPI loopback | A Core Audio process tap |
 
-Each compositor keeps its own backend behind the `VirtualDisplay` trait, and each encoder sits
-behind `Encoder`. `PUNKTFUNK_ENCODER` pins a backend.
+Four traits keep these platform differences out of the session code. To support another
+compositor, capture source, encoder or input method, you implement one of them:
 
-On Windows the driver encodes inside WUDFHost and hands access units to the host through a
-shared section. `crates/host/pf-driver-proto` defines that contract, and the host refuses a
-driver older than `MIN_DRIVER_PROTOCOL_VERSION`, so the installer ships both together.
+| Trait | Crate |
+|---|---|
+| `VirtualDisplay` | `pf-vdisplay` |
+| `Capturer` | `pf-capture` |
+| `Encoder` | `pf-encode-core` |
+| `InputInjector` | `pf-inject` |
+
+On Windows the virtual display driver does the encoding, inside WUDFHost, the process Windows runs
+user-mode drivers in. It hands access units to the host through shared memory.
+`crates/host/pf-driver-proto` defines that contract. The host refuses a driver older than
+`MIN_DRIVER_PROTOCOL_VERSION` or newer than itself, so one installer ships both.
 
 ### The same pipeline on each client
 
@@ -64,7 +74,8 @@ driver older than `MIN_DRIVER_PROTOCOL_VERSION`, so the installer ships both tog
 | Android | `AMediaCodec`. PyroWave decodes in Vulkan compute. | A `SurfaceView` |
 
 The Linux and Windows apps are thin shells: each starts `punktfunk-session`, which owns the
-stream window. Apple and Android link `punktfunk-core` into their own apps.
+stream window. The Apple and Android apps link `punktfunk-core` themselves. The browser, TV and
+games-console clients live in [their own repositories](/docs/developers#what-gets-built-on-it).
 
 ## An input event, glass to host
 
@@ -73,9 +84,10 @@ graph LR
   CAP[Capture<br/>client] --> SEND[Send<br/>punktfunk-core] -->|QUIC| INJ[Inject<br/>pf-inject] --> APP[Game or desktop]
 ```
 
-1. The client captures keyboard, mouse, touch, pen and gamepads.
-2. `punktfunk-core` sends them over the QUIC connection: motion and stick positions as datagrams
-   where the newest wins, key and button presses on the reliable control stream.
+1. The client captures keyboard, mouse, touch, pen and controllers.
+2. `punktfunk-core` sends them over the QUIC connection. Pointer motion and controller state go as
+   datagrams, where the newest one wins. Key and mouse-button presses go on the control stream,
+   which resends what gets lost.
 3. The host hands them to `pf-inject`, which makes them real input for the session's desktop.
 4. Rumble, lights and other controller feedback go back to the client on the same connection.
 
@@ -88,7 +100,7 @@ graph LR
     MOON[Moonlight]
     CON[Web console]
     RUN[Plugin runner]
-    CTL[CLI and tray]
+    CTL[CLI and status icon]
   end
   subgraph PROC[punktfunk-host serve]
     PF2[punktfunk/2 plane]
@@ -107,8 +119,8 @@ graph LR
 | `punktfunk-host serve` | Every session, both protocols, the management API, the game library |
 | `punktfunk-encode-worker` | Linux: PyroWave encoding, and the GPU import and color conversion that NVENC needs, at raised GPU priority |
 | `punktfunk-capture-worker` | Windows: capture and encode of a mirrored or shared screen, as the signed-in user |
-| The UMDF drivers | Windows: the virtual display, which also encodes, plus gamepads, mouse and touchpad |
-| The web console (`web/`) | The admin UI, on Bun. Its server holds the admin token and proxies `/api/**`, so the token never reaches the browser |
+| The UMDF drivers | Windows: the virtual display, which also encodes, plus controllers, mouse and touchpad |
+| The web console (`web/`) | The admin pages, served on Bun. The console's server holds the admin token and passes `/api/**` on to the host, so the token never reaches the browser |
 | The plugin runner (`sdk/`) | Each plugin in a sandbox of its own, on Bun |
 | `punktfunk-tray` | The status icon |
 | `punktfunk-seats` | Linux: a root daemon that starts one host per seat ([Multi-seat](/docs/developers/multi-seat-contract)) |
@@ -122,7 +134,8 @@ Both run in one `punktfunk-host serve` process.
 | Clients | The native clients | Moonlight |
 | On | Always | `serve --gamestream` or the **GameStream** setting, trusted LAN only |
 | Control | QUIC: pairing, mode changes, clock sync, adaptive bitrate, clipboard | HTTPS pairing, RTSP, ENet |
-| Video | Raw UDP on the QUIC port, GF(2¹⁶) Leopard FEC, up to 65535 shards a block | UDP, GF(2⁸) Reed–Solomon FEC, at most 255 shards a block |
+| Video | Raw UDP on the QUIC port | UDP on a port of its own |
+| Error correction (FEC) | Leopard Reed–Solomon over GF(2¹⁶), up to 65535 packets a block | Reed–Solomon over GF(2⁸), at most 255 packets a block |
 | Discovery | mDNS `_punktfunk._udp` | mDNS `_nvstream._tcp` |
 | Code | `punktfunk-core`, `punktfunk-host/src/native*` | `punktfunk-host/src/gamestream` |
 

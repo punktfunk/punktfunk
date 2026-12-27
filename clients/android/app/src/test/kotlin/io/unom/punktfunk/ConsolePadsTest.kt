@@ -1,6 +1,8 @@
 package io.unom.punktfunk
 
+import android.view.KeyEvent
 import io.unom.punktfunk.console.ConsoleJson
+import io.unom.punktfunk.console.PadTestReading
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.Sc2Device
@@ -96,12 +98,52 @@ class ConsolePadsTest {
         assertFalse(ConsoleJson.numbered(JSONObject(), board, null, "7").getBoolean("left_out"))
     }
 
+    /** The menu's Steam Controller shows its own card's number, and none until it has a card. */
+    @Test
+    fun `a captured steam controller's row reads its card`() {
+        val steam = ConsoleJson.ExtraPad(
+            name = "Steam Controller 2", key = "sc2:10462:4866", pref = Gamepad.PREF_STEAMCONTROLLER2,
+            detail = "", forwarded = true, rumble = true,
+        )
+        val row = { cards: String ->
+            val board = PlayerNumbers.Board.parse("""{"controllers": [$cards], "removed": [], "waits_on": 2}""")
+            JSONObject(ConsoleJson.pads(emptyList(), null, listOf(steam), board = board))
+                .getJSONArray("pads").getJSONObject(0)
+        }
+        val counted = row("""{"pad": ${PlayerNumbers.MENU_STEAM_PAD}, "id": "-1", "name": "", "number": 1, "placed": true}""")
+        assertEquals("sc2:10462:4866", counted.getString("id"))
+        assertEquals(1, counted.getInt("number"))
+        assertTrue(counted.getBoolean("placed"))
+        assertEquals(2, counted.getInt("waits_on"))
+        assertTrue(row("""{"pad": 4, "id": "4", "name": "A", "number": 1}""").isNull("number"))
+    }
+
     @Test
     fun noExtrasLeavesTheChipEmpty() {
         val j = JSONObject(ConsoleJson.pads(emptyList(), null))
         assertTrue(j.isNull("label"))
         assertTrue(j.isNull("pref"))
         assertEquals(0, j.getJSONArray("pads").length())
+    }
+
+    /** The test shows what a stream would send for the pad it names: Select as BACK, the touchpad's
+     *  click and finger. Another pad's B only ends it. */
+    @Test
+    fun theInputTestReadsTheNamedPad() {
+        val test = PadTestReading("7")
+        test.key("7", KeyEvent.KEYCODE_BACK, 0, down = true)
+        test.key("7", KeyEvent.KEYCODE_BUTTON_L2, 0, down = true)
+        test.touch("7", listOf(PadFinger(0, 65535 to 0)), click = true)
+        test.key("9", KeyEvent.KEYCODE_BUTTON_A, 0, down = true)
+        assertEquals(listOf("Back", "Touchpad", "LT"), test.reading().held)
+        assertEquals(1f, test.reading().axes.toMap()["TouchpadX"]!!, 1e-4f)
+        assertEquals(-1f, test.reading().axes.toMap()["TouchpadY"]!!, 1e-4f)
+        assertFalse(test.reading().leave)
+        test.key("9", KeyEvent.KEYCODE_BUTTON_B, 0, down = true)
+        assertTrue(test.reading().leave)
+        test.touch("7", listOf(PadFinger(0, null)), click = false)
+        assertEquals(listOf("Back", "LT"), test.reading().held)
+        assertFalse("TouchpadX" in test.reading().axes.toMap())
     }
 
     /** The input test reads a captured SC2 whole: grips, ⋯, both pads, a finger only where one

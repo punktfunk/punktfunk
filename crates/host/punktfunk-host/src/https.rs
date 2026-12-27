@@ -204,6 +204,9 @@ async fn serve_listener(
                 continue;
             }
         };
+        // Nagle holds a new connection's first response behind the small writes before it
+        // until the peer's delayed ACK arrives: 40 ms on Linux.
+        let _ = tcp.set_nodelay(true);
         // Drop rather than queue when a ceiling is hit: a well-behaved client retries,
         // and queuing is the unbounded buildup the ceiling exists to prevent.
         // Both guards travel into the task so every exit path releases them.

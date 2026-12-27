@@ -17,16 +17,21 @@
 //! `worker` owns SDL and the forwarded slots; `numbers` keeps the player numbers, and a slot's
 //! wire index is its number minus one; `route` decides where pad input goes, through each
 //! slot's [`crate::shortcuts::Engine`]; `feedback` decides what rumble and HID output a pad is
-//! told; [`crate::ds5`] builds the DualSense effects packets.
+//! told; `cue` decides how a menu pad plays a haptic cue and `cue_player` plays it;
+//! [`crate::ds5`] builds the DualSense effects packets.
 
+mod cue;
+mod cue_player;
 mod feedback;
 mod numbers;
 mod route;
 mod worker;
 
+use crate::haptics::Feel;
 pub use crate::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo};
 use crate::shortcuts::{Action, Binding, Phase};
 use crate::sides::{SideId, Sides};
+pub(crate) use cue::PortState;
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::gamepad as wire;
@@ -154,7 +159,7 @@ enum Ctl {
     MenuMode(SideId, bool),
     /// The window's sides, and who is on each.
     Sides(Sides),
-    MenuRumble(SideId, MenuPulse),
+    Feel(SideId, Feel),
     Mask(SideId, bool),
     /// The ring or a console launch hold is up on a side: its forwarded pads → menu events, or
     /// its menu pads before a stream attaches. It does not mask: without [`Ctl::Mask`] the
@@ -292,10 +297,10 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::MenuMode(side, on));
     }
 
-    /// A detent on the pad of `side` that acted last. No-op while a stream is attached there or
-    /// no pad of that side is open.
-    pub fn menu_rumble(&self, side: SideId, pulse: MenuPulse) {
-        let _ = self.ctl.send(Ctl::MenuRumble(side, pulse));
+    /// A menu cue on the pad of `side` that acted last. No-op while a stream is attached there
+    /// or no pad of that side is open.
+    pub fn feel(&self, side: SideId, feel: Feel) {
+        let _ = self.ctl.send(Ctl::Feel(side, feel));
     }
 
     pub fn pads(&self) -> Vec<PadInfo> {
@@ -553,6 +558,7 @@ impl PadThread {
             w.menu_poll();
             w.battery_poll();
             w.players_poll();
+            w.feel_poll();
             w.render_feedback();
             if w.take_posted() {
                 wake();
@@ -612,10 +618,9 @@ impl GamepadPump {
         }
     }
 
-    /// Per-wakeup work: ctl drain, shortcut holds, menu repeat, the player numbers' clock,
-    /// rumble/HID. ≲30 ms keeps
-    /// shortcut holds and haptics inside the threaded worker's tolerances. Nothing while
-    /// the pad thread holds the worker: it does this work itself.
+    /// Per-wakeup work: ctl drain, shortcut holds, menu repeat, the player numbers' clock, menu
+    /// cues, rumble/HID. ≲30 ms keeps shortcut holds and haptics inside the threaded worker's
+    /// tolerances. Nothing while the pad thread holds the worker: it does this work itself.
     pub fn tick(&mut self) {
         let (Some(w), Some(ctl)) = (&mut self.worker, &self.ctl_rx) else {
             return;
@@ -625,6 +630,7 @@ impl GamepadPump {
         w.menu_poll();
         w.battery_poll();
         w.players_poll();
+        w.feel_poll();
         w.render_feedback();
     }
 

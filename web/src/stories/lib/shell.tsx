@@ -8,6 +8,9 @@ import {
 import { type ReactNode, useMemo } from "react";
 import { AppShell } from "@/components/app-shell";
 
+// Storybook has no host. Without `EventSource` the shell opens no stream, so no story says it is away.
+Object.assign(window, { EventSource: undefined });
+
 /**
  * The real shell around `children`, on a throwaway router opened at `path`: the sidebar's links
  * resolve and the entry for `path` is the active one. Memoised like `Routed`, so a re-render

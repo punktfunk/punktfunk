@@ -3,6 +3,7 @@ package io.unom.punktfunk
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.unom.punktfunk.kit.NativeBridge
@@ -95,6 +96,9 @@ internal class StreamUi(
     var micRunning by mutableStateOf(false)
         private set
 
+    /** Fires after every change of [micMuted] or [micRunning], on the thread that made it. */
+    var onMicChange: (() -> Unit)? = null
+
     /** Whether this session has told the player its saved mute; a surface recreate reopens the mic. */
     private var toldSavedMute = false
 
@@ -108,11 +112,13 @@ internal class StreamUi(
             toldSavedMute = true
             micHint = R.string.notice_mic_muted
         }
+        onMicChange?.invoke()
     }
 
     /** The capture stopped; the mute stays on the native handle. */
     fun micStopped() {
         micRunning = false
+        onMicChange?.invoke()
     }
 
     /** Transient confirmation of a mic toggle, whichever control made it: a string resource, or null for nothing. */
@@ -120,6 +126,15 @@ internal class StreamUi(
 
     /** A fired shortcut's line: why its action is dimmed, or "press again". Shown briefly. */
     var shortcutHint by mutableStateOf<String?>(null)
+
+    /** What a file send says: how far it is, then how it ended. The end is shown briefly. */
+    var fileLine by mutableStateOf<String?>(null)
+
+    /** The ids of the file sends that run. */
+    val sends = mutableStateListOf<Int>()
+
+    /** The system's file picker is up, over the stream. Read as the activity stops. */
+    @Volatile var picking = false
 
     /** A captured pad has a gyro this session's virtual controller cannot carry. Shown briefly. */
     var motionHint by mutableStateOf(false)
@@ -156,14 +171,16 @@ internal class StreamUi(
     var audioMute by mutableIntStateOf(0)
 
     /**
-     * The one place mute is toggled: Compose state, the native flag, the saved mute and the hint
-     * that says so, always together. The chord and the dial both come through here.
+     * The one place mute is toggled: Compose state, the native flag, the saved mute, the hint
+     * that says so and [onMicChange], always together. The chord and the dial both come through
+     * here.
      */
     fun mute(muted: Boolean) {
         micMuted = muted
         applyMicMuted(muted)
         keepMicMuted(muted)
         micHint = if (muted) R.string.notice_mic_muted else R.string.notice_mic_live
+        onMicChange?.invoke()
     }
 
     /** Same, for this device's speakers. Never reaches the host — see [NativeBridge.nativeSetStreamMuted]. */

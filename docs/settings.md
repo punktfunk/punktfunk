@@ -110,11 +110,11 @@ today's state and change with the screen.
 | `hud_placement` | default top left on desktop, Android and PS5, top right elsewhere |
 | `mouse_mode` | default `desktop` on Android, `capture` elsewhere |
 | `vsync` | default off on Apple, on elsewhere |
-| `pad_speaker` | default off on Android, on elsewhere |
 | `reduce_ui_resolution` | default on for TVs, off elsewhere |
 | `library_view` | unset reads as grid in the console, as shelf on Apple's own screen |
 | `follow_os_theme` | only the desktop session publishes a theme; Windows has no row, the console offers it everywhere |
 | `wifi_lock` | Linux only, where NetworkManager runs the Wi-Fi: the scan it stops is NetworkManager's; Windows has no row |
+| `vr_share_gaze` | Mac only, as only the Mac drives a VR headset; the console has no row, since it is a consent |
 | `gamepad_ui_enabled`, `gamepad_ui_mode` | General on Android, Controllers on Apple, absent from the desktop console |
 | `ui_palette` | Apple TV edits it under Controllers |
 | `ui_palette`, `reduce_motion`, `library_view`, `library_sections`, `host_sort`, `host_grouping`, `reduce_ui_resolution` | the console draws them; the Linux and Windows dialogs have none of the first six, Android's screen none of the seven, Apple's none of `library_sections`, `host_sort`, `host_grouping` |

@@ -162,9 +162,9 @@ fn probe_ssm(keep: bool) -> Result<()> {
     println!("audio-probe ssm: created devnode {inst}");
     da::bind_driver(&hwid, &inf)?;
 
-    let render_ep = pe::wait_for_endpoint(&inst, Direction::Render, ENDPOINT_WAIT)?;
-    let capture_ep = match pe::wait_for_endpoint(&inst, Direction::Capture, ENDPOINT_WAIT) {
-        Ok(ep) => ep,
+    let [render_ep] = pe::wait_for_endpoints(&inst, [Direction::Render], ENDPOINT_WAIT)?;
+    let capture_ep = match pe::wait_for_endpoints(&inst, [Direction::Capture], ENDPOINT_WAIT) {
+        Ok([ep]) => ep,
         Err(e) => {
             println!("audio-probe ssm: render endpoint {render_ep} appeared, but:");
             println!("  {e:#}");
@@ -219,7 +219,7 @@ fn probe_sink(keep: bool) -> Result<()> {
     let inst = da::create_media_devnode(PROBE_DESC, &hwid, write_probe_marker)?;
     println!("audio-probe sink: created devnode {inst}");
     da::bind_driver(&hwid, &inf)?;
-    let ep = pe::wait_for_endpoint(&inst, Direction::Render, ENDPOINT_WAIT)?;
+    let [ep] = pe::wait_for_endpoints(&inst, [Direction::Render], ENDPOINT_WAIT)?;
     println!("audio-probe sink: endpoint={ep}");
     report_mix_format("sink", &ep);
 

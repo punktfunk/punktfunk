@@ -241,6 +241,8 @@ public enum PunktfunkClientError: Error {
     /// can show the stated reason instead of blaming the network. `said` is the host's own
     /// sentence when it sent one, which outranks the typed reason's wording.
     case rejected(HostRejection, said: String? = nil)
+    /// A join through an invite led to no host.
+    case invite(InviteFailure)
 }
 
 /// Why a host turned a connect/pair attempt away — decoded from the
@@ -387,6 +389,21 @@ private func withOptionalBytes<R>(_ data: Data?, _ body: (UnsafePointer<UInt8>?)
     return data.withUnsafeBytes { body($0.bindMemory(to: UInt8.self).baseAddress) }
 }
 
+/// An invite's server, code and rejoin token; nil maps to three NULL pointers. A token that isn't
+/// 16 bytes long is left out, and the operator is asked again.
+private func withInvite<R>(
+    _ invite: HostInvite?,
+    _ body: (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<UInt8>?) -> R
+) -> R {
+    withOptionalCString(invite?.server) { server in
+        withOptionalCString(invite?.code) { code in
+            withOptionalBytes(invite?.rejoin.flatMap { $0.count == 16 ? $0 : nil }) { rejoin in
+                body(server, code, rejoin)
+            }
+        }
+    }
+}
+
 /// A connect's `onPending`, carried through the C callback's context pointer.
 private final class PendingCallback {
     let call: @Sendable () -> Void
@@ -492,6 +509,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Same role for the shared-clipboard drain thread (`nextClipboard` — its own plane in the
     /// core). The clip *sends* take `abiLock` instead: this one is held across a 200 ms poll.
     private let clipboardLock = NSLock()
+    /// Same role for the file-send drain thread (`nextFileEvent`). The send calls take
+    /// `abiLock` instead: this one is held across a poll.
+    private let fileLock = NSLock()
+    /// Held across `draggedItems`, which waits for the host's answer: under `abiLock` the wait
+    /// would stall every send.
+    private let listLock = NSLock()
+    /// The handlers of the asks and pulls this connection began (`FileAnswers`).
+    private let answersLock = NSLock()
+    private var answers = FileAnswers()
     /// Serializes the (single) cursor pull thread against close() — both cursor planes are
     /// drained by ONE thread, so one lock covers them.
     private let cursorLock = NSLock()
@@ -535,6 +561,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// one stands. Pending: the host holds this device's offer, and the next connect dials it.
     /// Confirmed: this connect ran on it. Keep it beside the saved host.
     public private(set) var pqPin: PQPin?
+
+    /// What a join leaves to save: the invite with the token for the next join, and the host's
+    /// own name, which may be empty. nil for a connect without an invite.
+    public private(set) var joined: (invite: HostInvite, hostName: String)?
 
     /// Compositor preference for the host's per-session virtual output (the
     /// `PUNKTFUNK_COMPOSITOR_*` ABI values). `.auto` lets the host auto-detect from its
@@ -1108,7 +1138,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// not say.
     public private(set) var screenRoleReason = ScreenRoleReason.asAsked
 
-    /// The size the host renders each eye at, as it answered `vrHeadset`; nil in a session
+    /// The size of an eye in the stream, as the host answered `vrHeadset`; nil in a session
     /// without VR. As it started.
     public private(set) var vrEyeSize: (width: UInt32, height: UInt32)?
 
@@ -1279,6 +1309,29 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// This is a pad session whose host sends its sound when asked (`requestAudio`). Never in a
+    /// stream, whose sound needs no ask.
+    public var takesAudioAsks: Bool {
+        withLiveHandle(or: false) { h in
+            var takes = false
+            return punktfunk_connection_takes_audio_asks(h, &takes) == statusOK && takes
+        }
+    }
+
+    /// Ask a pad session's host to send its sound, or to stop. `withNextAudioPcm` has it a moment
+    /// later. False when the ask didn't go out: no `takesAudioAsks`, or the session is gone.
+    func requestAudio(_ wanted: Bool) -> Bool {
+        withLiveHandle(or: false) { h in
+            punktfunk_connection_request_audio(h, wanted) == statusOK
+        }
+    }
+
+    /// Throw away the sound that waits unplayed. It is decoded all the same, so the decoder sees
+    /// no gap before the next packet. The core's queue holds 64 packets.
+    func dropQueuedAudio() {
+        for _ in 0..<64 { _ = try? withNextAudioPcm(timeoutMs: 0) { _ in } }
+    }
+
     /// Whether this stream holds the screen awake right now: always with `keepAwake` (the
     /// "Keep screen awake" setting) on, else only while the player's input is recent. The core
     /// answers, since every input leaves through it. True once closed.
@@ -1388,7 +1441,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     ///
     /// `pq` is this device's ML-DSA-87 identity and the host's ML-DSA-87 pin, if saved: the
     /// connect dials that pin first and reads the one it learned back as `pqPin`. A host whose
-    /// pin is confirmed refuses a connect without it.
+    /// pin is confirmed refuses a connect without it. An `invite` is joined on `pq` alone, and
+    /// `host` isn't dialed.
     ///
     /// `compositor`, `gamepad` and `bitrateKbps` default to the host's choice; read the
     /// `resolved…` values after. `audioRateHz`/`audioBits` ask for a format: 48 000/16 is the
@@ -1397,7 +1451,6 @@ public final class PunktfunkConnection: @unchecked Sendable {
     ///
     /// `unlock` opens a profile on a person's own account and goes to a pinned host only
     /// (`invalidPin` without a pin). It is wiped when this returns, so it dials once.
-    ///
     /// `view` is the size the picture is shown at when smaller than the mode
     /// (`EffectiveSettings.streamView`): a host that reads it encodes that size instead.
     /// `displayMM` is the picture's size on the glass in mm and `monitorMM` its whole monitor's,
@@ -1412,6 +1465,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         pinSHA256: Data? = nil,
         identity: ClientIdentity? = nil,
         pq: PQTrust? = nil,
+        invite: HostInvite? = nil,
         compositor: Compositor = .auto,
         gamepad: GamepadType = .auto,
         bitrateKbps: UInt32 = 0,
@@ -1427,7 +1481,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         profileID: String? = nil, // the host profile to play as; nil lets the host choose
         deviceName: String? = nil, // nil = this device's OS name (`DeviceName.current`)
         timeoutMs: UInt32 = 10_000,
-        // `deliveryProbeOnly` dials a network check's probes-only session; 0 streams.
+        // `deliveryProbeOnly` dials a network check's probes-only session, `deliveryPadOnly` a
+        // pad session; 0 streams.
         deliveryFlags: UInt8 = 0,
         settings: EffectiveSettings = EffectiveSettings(defaults: .standard),
         // Every display the stream shows, screen 0 first at this mode; none for one. With
@@ -1519,6 +1574,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
             opts.on_pending_ctx = Unmanaged.passUnretained(pending).toOpaque()
         }
         let dialed = withExtendedLifetime(pending) { host.withCString { cs in
+            withInvite(invite) { inviteServer, inviteCode, rejoin in
             withPEMs(identity) { cert, key in
                 withPEMs(pq?.identity) { pqCert, pqKey in
                     withOptionalCString(launchID) { launch in
@@ -1535,6 +1591,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
                                             opts.pq_cert_pem = pqCert
                                             opts.pq_key_pem = pqKey
                                             opts.pq_pin_confirmed = pq?.hostPin?.confirmed == true ? 1 : 0
+                                            opts.invite_server = inviteServer
+                                            opts.invite_code = inviteCode
+                                            opts.invite_rejoin = rejoin
                                             opts.launch_id = launch
                                             opts.device_name = name
                                             // This dial's preset; nil names none.
@@ -1585,8 +1644,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
                     }
                 }
             }
+            }
         } }
         guard let opened = dialed else {
+            if let why = InviteFailure(status: connectStatus) {
+                throw PunktfunkClientError.invite(why)
+            }
             if let rejection = HostRejection(status: connectStatus) {
                 throw PunktfunkClientError.rejected(rejection, said: hostRefusalText())
             }
@@ -1601,10 +1664,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
         var learned: UInt8 = UInt8(PUNKTFUNK_PQ_PIN_NONE)
         var learnedPin = [UInt8](repeating: 0, count: 32)
         _ = punktfunk_connection_pq_pin(opened, &learned, &learnedPin)
-        if learned != UInt8(PUNKTFUNK_PQ_PIN_NONE) {
+        // A join confirmed the pin it dialed, and takes no other from the host.
+        if invite == nil, learned != UInt8(PUNKTFUNK_PQ_PIN_NONE) {
             pqPin = PQPin(
                 sha256: Data(learnedPin), confirmed: learned == UInt8(PUNKTFUNK_PQ_PIN_CONFIRMED))
         }
+        joined = invite.flatMap { Self.readJoined(opened, through: $0) }
         var w: UInt32 = 0, h: UInt32 = 0, hz: UInt32 = 0
         _ = punktfunk_connection_mode(opened, &w, &h, &hz)
         self.width = w
@@ -1657,6 +1722,19 @@ public final class PunktfunkConnection: @unchecked Sendable {
             if path.status == .satisfied { self?.pathChanged() }
         }
         pathMonitor.start(queue: DispatchQueue(label: "punktfunk.path", qos: .userInitiated))
+    }
+
+    private static func readJoined(
+        _ handle: OpaquePointer, through invite: HostInvite
+    ) -> (invite: HostInvite, hostName: String)? {
+        var joined = false
+        var rejoin = [UInt8](repeating: 0, count: 16)
+        var name = [CChar](repeating: 0, count: 65)
+        let rc = punktfunk_connection_joined(
+            handle, &joined, &rejoin, &name, UInt(name.count))
+        guard rc == statusOK, joined else { return nil }
+        let next = HostInvite(server: invite.server, code: invite.code, rejoin: Data(rejoin))
+        return (next, String(cString: name))
     }
 
     /// The device's network path changed. The core re-picks the socket's source address and
@@ -1728,6 +1806,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
 
     /// `EXT_DELIVERY_PROBE_ONLY`: a diagnostic session that builds no pipeline.
     public static let deliveryProbeOnly: UInt8 = 2
+
+    /// A pad session: this device's controllers and their feedback, with no picture. The
+    /// host's sound comes only when asked for (`requestAudio`).
+    public static let deliveryPadOnly = UInt8(PUNKTFUNK_EXT_DELIVERY_PAD_ONLY)
 
     /// One round at a rate the link holds: the loss figure a speed test shows.
     public struct CleanRound: Sendable, Equatable {
@@ -1975,33 +2057,6 @@ public final class PunktfunkConnection: @unchecked Sendable {
                 return HudLine(role: role, text: String(line[line.index(after: tab)...]))
             }
         }
-
-        /// `lines` led by the size the picture decodes at when the host scaled `mode` down to it:
-        /// `1920×1080@60 · host renders 3840×2160`. A decoder's padded output is no such picture.
-        /// Only a line opening with the mode changes, so Compact, which names no size, stays as it is.
-        /// `milliHz` is the mode's exact rate, which the core's line names: `@59.94`. Zero is
-        /// the whole rate.
-        public static func naming(
-            picture: (width: UInt32, height: UInt32)?,
-            mode: (width: UInt32, height: UInt32, refreshHz: UInt32), milliHz: UInt32 = 0,
-            in lines: [HudLine]
-        ) -> [HudLine] {
-            guard let p = picture, p.width <= mode.width, p.height <= mode.height,
-                (p.width, p.height) != (mode.width, mode.height)
-            else { return lines }
-            let rate = RefreshRate.statsLabel(
-                milliHz: milliHz == 0 ? mode.refreshHz &* 1000 : milliHz)
-            let lead = "\(mode.width)×\(mode.height)@\(rate)"
-            return lines.map { line in
-                guard line.text == lead || line.text.hasPrefix(lead + " · ") else { return line }
-                let host = L10n.overlayHostRenders(
-                    width: String(mode.width), height: String(mode.height))
-                return HudLine(
-                    role: line.role,
-                    text: "\(p.width)×\(p.height)@\(rate) · \(host)"
-                        + line.text.dropFirst(lead.count))
-            }
-        }
     }
 
     /// What only the app knows about the window being drawn: the floor policy, its own audio
@@ -2013,6 +2068,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         public var avOffsetMs: Int32 = 0
         public var preset: String?
         public var extras: [HudLine] = []
+        /// The decoded picture's size. The core names it beside a larger host mode.
+        public var picture: (width: UInt32, height: UInt32)?
         public init() {}
     }
 
@@ -2051,7 +2108,16 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
-    /// Close the overlay's window, once a second; `hudLines` formats what it kept.
+    /// The charge of the device this app runs on, for every window drained from now on; nil = no
+    /// battery. The core decides when the figure shows.
+    public func hudBattery(_ charge: DeviceBattery.Charge?) {
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_hud_battery(
+                h, Int32(charge?.percent ?? -1), charge?.onPower ?? false)
+        }
+    }
+
+    /// Close the overlay's window, once a second; `hudPanel` and `hudLines` read what it kept.
     public func hudDrain() {
         withLiveHandle(or: ()) { h in
             _ = punktfunk_connection_hud_drain(h)
@@ -2061,7 +2127,25 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// The last drained window as overlay lines at `tier`, in the Advanced vocabulary when
     /// `advanced`. Empty after close.
     public func hudLines(tier: StatsVerbosity, advanced: Bool, facts: HudFacts) -> [HudLine] {
-        return withLiveHandle(or: []) { h in
+        hudText(punktfunk_connection_hud_text, tier, advanced, facts).map(HudLine.decode) ?? []
+    }
+
+    /// The last drained window as the panel the overlay draws. nil at Off, before the first drain
+    /// and after close.
+    public func hudPanel(tier: StatsVerbosity, advanced: Bool, facts: HudFacts) -> StatsPanel? {
+        hudText(punktfunk_connection_hud_panel, tier, advanced, facts).flatMap(StatsPanel.decode)
+    }
+
+    /// `punktfunk_connection_hud_text`, or its twin with the same arguments.
+    private typealias HudCall = (
+        OpaquePointer?, UInt32, Bool, UnsafePointer<PunktfunkHudFacts>?,
+        UnsafeMutablePointer<CChar>?, UInt, UnsafeMutablePointer<UInt>?
+    ) -> Int32
+
+    private func hudText(
+        _ call: HudCall, _ tier: StatsVerbosity, _ advanced: Bool, _ facts: HudFacts
+    ) -> String? {
+        return withLiveHandle(or: nil) { h in
             // The C ABI's tier numbers, 0 off to 3 detailed.
             let index: UInt32 = switch tier {
             case .off: 0
@@ -2080,15 +2164,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
                     f.av_offset_ms = facts.avOffsetMs
                     f.preset = facts.preset == nil ? nil : preset
                     f.extras = extrasPtr
-                    var cap = 4096
+                    (f.picture_width, f.picture_height) = facts.picture ?? (0, 0)
+                    var cap = 8192
                     while true {
                         var buf = [CChar](repeating: 0, count: cap)
                         var needed: UInt = 0
-                        let rc = punktfunk_connection_hud_text(
-                            h, index, advanced, &f, &buf, UInt(buf.count), &needed)
-                        if rc == statusOK { return HudLine.decode(String(cString: buf)) }
-                        // A line longer than the buffer: grow once to the size the core asked for.
-                        guard Int(needed) > cap else { return [] }
+                        let rc = call(h, index, advanced, &f, &buf, UInt(buf.count), &needed)
+                        if rc == statusOK { return String(cString: buf) }
+                        // Longer than the buffer: grow once to the size the core asked for.
+                        guard Int(needed) > cap else { return nil }
                         cap = Int(needed)
                     }
                 }
@@ -2503,6 +2587,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     static let clientCapPadAudio = UInt8(PUNKTFUNK_CLIENT_CAP_PAD_AUDIO)
     /// `clientCaps` bit: this client draws the host cursor locally.
     public static let clientCapCursor = UInt8(PUNKTFUNK_CLIENT_CAP_CURSOR)
+    /// A 4:4:4 ask that only PyroWave can decode.
+    public static let clientCapPyroWaveOnly444 = UInt8(PUNKTFUNK_CLIENT_CAP_PYROWAVE_ONLY_444)
 
     /// The `codec` SETTING (a `DefaultsKey.codec` / preset-overlay string) as a soft-preference
     /// byte; `0` = Automatic, i.e. the host decides. Lives here beside the bits so the settings
@@ -2729,12 +2815,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
         abiLock.lock()
         closeRequested = true
         abiLock.unlock()
+        loseAnswers()
         pumpLock.lock() // pullers exit at their next poll boundary, releasing these
         audioLock.lock()
         feedbackLock.lock()
         hdrLock.lock()
         statsLock.lock()
         clipboardLock.lock()
+        fileLock.lock()
+        listLock.lock()
         cursorLock.lock()
         checkLock.lock()
         screenLocks.forEach { $0.lock() }
@@ -2755,6 +2844,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         screenLocks.reversed().forEach { $0.unlock() }
         checkLock.unlock()
         cursorLock.unlock()
+        listLock.unlock()
+        fileLock.unlock()
         clipboardLock.unlock()
         statsLock.unlock()
         hdrLock.unlock()
@@ -3042,11 +3133,33 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Enable/disable the shared clipboard for this session. Opt-in: nothing is announced or
     /// served until enabled. The host answers with a `.state` event carrying the resolved
     /// outcome (its operator policy is authoritative). Best-effort — a dropped call on a
-    /// closing session is fine.
-    public func clipControl(enabled: Bool, flags: UInt8 = 0) {
+    /// closing session is fine. Copied files cross only with `files`.
+    public func clipControl(enabled: Bool, files: Bool = false) {
         withLiveHandle(or: ()) { h in
-            _ = punktfunk_connection_clipboard_control(h, enabled, flags)
+            _ = punktfunk_connection_clipboard_control(
+                h, enabled, files ? UInt8(PUNKTFUNK_CLIP_FLAG_FILES) : 0)
         }
+    }
+
+    /// Name the files and folders behind the offer `seq`, before `clipOffer` announces it with
+    /// the kind `ClipboardFormats.files`. The core reads them when the host pastes, so each must
+    /// stay readable while the copy is on the clipboard. False when the core takes none, as for
+    /// more than 10 000 of them.
+    public func clipFiles(seq: UInt32, paths: [String]) -> Bool {
+        withLiveHandle(or: false) { h in
+            Self.withCPaths(paths) {
+                punktfunk_connection_clipboard_files(h, seq, $0, UInt(paths.count)) == statusOK
+            }
+        }
+    }
+
+    /// `paths` as the C array of NUL-terminated strings a call borrows while `body` runs.
+    private static func withCPaths<T>(
+        _ paths: [String], _ body: (UnsafePointer<UnsafePointer<CChar>?>?) -> T
+    ) -> T {
+        let cStrings = paths.map { strdup($0) }
+        defer { cStrings.forEach { free($0) } }
+        return cStrings.map { UnsafePointer<CChar>($0) }.withUnsafeBufferPointer { body($0.baseAddress) }
     }
 
     /// Announce that the local pasteboard changed — the lazy format-list offer (`seq` monotonic,
@@ -3148,6 +3261,273 @@ public final class PunktfunkConnection: @unchecked Sendable {
         default:
             return nil
         }
+    }
+
+    // MARK: Sending files
+
+    /// Why the host takes no file, or took none: the `PUNKTFUNK_FILE_*` statuses.
+    public enum FileRefusal: Sendable, Equatable {
+        case notPermitted, hostOff, hostOld, nobodySignedIn, noRoom, badName, tooMany, hostFailed
+
+        /// A status this build has no case for reads as the host's failure.
+        init(status: UInt8) {
+            switch Int32(status) {
+            case PUNKTFUNK_FILE_NOT_PERMITTED: self = .notPermitted
+            case PUNKTFUNK_FILE_OFF: self = .hostOff
+            case PUNKTFUNK_FILE_HOST_OLD: self = .hostOld
+            case PUNKTFUNK_FILE_NOBODY: self = .nobodySignedIn
+            case PUNKTFUNK_FILE_NO_ROOM: self = .noRoom
+            case PUNKTFUNK_FILE_BAD_NAME: self = .badName
+            case PUNKTFUNK_FILE_TOO_MANY: self = .tooMany
+            default: self = .hostFailed
+            }
+        }
+    }
+
+    /// How a send ended.
+    public enum FileSendEnd: Sendable, Equatable {
+        /// Every file is on the host: `items` sent items, the first as `first`, in `folder`.
+        case done(items: UInt32, first: String, folder: String)
+        case cancelled
+        case refused(FileRefusal)
+        /// A file or folder couldn't be read on this device.
+        case unreadable
+        /// The connection or the host stopped answering.
+        case lost
+    }
+
+    /// An event of this session's sends and pulls, from `nextFileEvent`.
+    public enum FileEvent: Sendable, Equatable {
+        case progress(send: UInt32, sent: UInt64, total: UInt64)
+        /// The send is over. No further event names it.
+        case ended(send: UInt32, end: FileSendEnd)
+        /// A pull of the host's files wrote `got` of `total` bytes here.
+        case pulling(pull: UInt32, got: UInt64, total: UInt64)
+        /// The pull is over. No further event names it.
+        case pulled(pull: UInt32, end: FileSendEnd)
+    }
+
+    /// Why this session can't send files now, or nil when it can. Read live: ask before each
+    /// send, and to grey out a control.
+    public var fileRefusal: FileRefusal? {
+        withLiveHandle(or: .hostFailed) { h in
+            let gate = punktfunk_connection_file_gate(h)
+            return Int32(gate) == PUNKTFUNK_FILE_OK ? nil : FileRefusal(status: gate)
+        }
+    }
+
+    /// Send the files and folders at `paths`; a folder goes with what is in it. The core reads
+    /// them, so each must stay readable until the send's `.ended` event. Returns the send's
+    /// id, or nil when the session can't send (`fileRefusal`) or is closing.
+    public func sendFiles(_ paths: [String]) -> UInt32? {
+        guard !paths.isEmpty else { return nil }
+        return withLiveHandle(or: nil) { h in
+            var send: UInt32 = 0
+            let rc = Self.withCPaths(paths) {
+                punktfunk_connection_send_files(h, $0, UInt(paths.count), &send)
+            }
+            return rc == statusOK ? send : nil
+        }
+    }
+
+    /// Stop the send `send`. Its `.ended` event follows; files that landed stay on the host.
+    public func cancelSend(_ send: UInt32) {
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_cancel_send(h, send)
+        }
+    }
+
+    /// Pull the next event of this session's sends; nil on timeout, throws `.closed` once the
+    /// session ended. Drain from one thread (`FileSends`).
+    public func nextFileEvent(timeoutMs: UInt32) throws -> FileEvent? {
+        var ev = PunktfunkFileEvent()
+        return try poll(fileLock) { h in
+            punktfunk_connection_next_file_event(h, &ev, timeoutMs)
+        } decode: {
+            answer(ev)
+            return Self.decodeFileEvent(ev)
+        }
+    }
+
+    /// Copy a raw C file event, whose strings borrow a per-connection slot, into an owned Swift
+    /// value. The drain skips nil: an answer to a drag ask, which goes to the code that asked
+    /// (`answer`), and a kind this build does not know.
+    static func decodeFileEvent(_ ev: PunktfunkFileEvent) -> FileEvent? {
+        switch Int32(ev.kind) {
+        case PUNKTFUNK_FILE_PROGRESS:
+            return .progress(send: ev.send, sent: ev.sent, total: ev.total)
+        case PUNKTFUNK_FILE_ENDED:
+            let end: FileSendEnd
+            switch Int32(ev.end) {
+            case PUNKTFUNK_FILE_END_DONE:
+                end = .done(
+                    items: ev.items,
+                    first: ev.name.map { String(cString: $0) } ?? "",
+                    folder: ev.folder.map { String(cString: $0) } ?? "")
+            case PUNKTFUNK_FILE_END_CANCELLED: end = .cancelled
+            case PUNKTFUNK_FILE_END_REFUSED: end = .refused(FileRefusal(status: ev.status))
+            case PUNKTFUNK_FILE_END_UNREADABLE: end = .unreadable
+            default: end = .lost
+            }
+            return .ended(send: ev.send, end: end)
+        case PUNKTFUNK_FILE_PULLING:
+            return .pulling(pull: ev.send, got: ev.sent, total: ev.total)
+        case PUNKTFUNK_FILE_PULLED:
+            return .pulled(pull: ev.send, end: pullEnd(ev))
+        default:
+            return nil
+        }
+    }
+
+    // MARK: Files dragged out of the host
+
+    /// One item of a drag on the host, by the name it has there.
+    public struct DraggedItem: Sendable, Equatable {
+        public let name: String
+        public let folder: Bool
+        public let size: UInt64
+    }
+
+    /// How this device's drag of the host's files ended: `PUNKTFUNK_DRAG_*`.
+    public enum DragEnd: UInt8, Sendable {
+        /// The pointer is back on the stream, or no drag began here.
+        case back = 0
+        /// Something on this device took the files.
+        case taken = 1
+        /// The drag ended and nothing took them.
+        case dropped = 2
+    }
+
+    /// What the drain hands to the code that began an ask or a pull, each keyed by its id.
+    private struct FileAnswers {
+        var drags: [UInt32: @Sendable (_ ask: UInt32, _ seq: UInt32) -> Void] = [:]
+        var pulls: [UInt32: Pull] = [:]
+    }
+
+    private struct Pull {
+        let progress: @Sendable (_ got: UInt64, _ total: UInt64) -> Void
+        let done: @Sendable (FileSendEnd) -> Void
+    }
+
+    /// The pointer left the picture of `screen` with a button held, at `x`, `y` of a surface
+    /// `width` by `height`. The host looks whether files are dragged there. `answer` gets, on the
+    /// drain thread, the ask's id and the number that names the files, 0 for none. Returns
+    /// the ask's id for `dragEnd`, or nil when the host shows no drag or the session is closing.
+    public func dragAsk(
+        screen: UInt8, x: UInt32, y: UInt32, width: UInt32, height: UInt32,
+        answer: @escaping @Sendable (_ ask: UInt32, _ seq: UInt32) -> Void
+    ) -> UInt32? {
+        // The table is held across the call: the answer can't pass its handler.
+        answersLock.lock()
+        defer { answersLock.unlock() }
+        var ask: UInt32 = 0
+        let ok = withLiveHandle(or: false) { h in
+            punktfunk_connection_drag_ask(h, screen, x, y, width, height, &ask) == statusOK
+        }
+        guard ok else { return nil }
+        answers.drags[ask] = answer
+        return ask
+    }
+
+    /// Tell the host how the drag of `ask` ended. Send the button's release after it.
+    public func dragEnd(ask: UInt32, _ end: DragEnd) {
+        answersLock.lock()
+        answers.drags[ask] = nil
+        answersLock.unlock()
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_drag_end(h, ask, end.rawValue)
+        }
+    }
+
+    /// The items of the host's drag `seq`. Waits up to `timeoutMs` for the host, so call it
+    /// off the main thread. nil when the host does not answer or no longer keeps them.
+    public func draggedItems(seq: UInt32, timeoutMs: UInt32 = 2000) -> [DraggedItem]? {
+        withLiveHandle(holding: listLock, or: nil) { h in
+            var data: UnsafePointer<UInt8>?
+            var len: UInt = 0
+            guard punktfunk_connection_clipboard_files_list(h, seq, nil, timeoutMs, &data, &len)
+                    == statusOK, let data
+            else { return nil }
+            return Self.draggedItems(records: Data(bytes: data, count: Int(len)))
+        }
+    }
+
+    /// The records of a list call as items: for each a kind letter, the size in decimal, a
+    /// tab, the name and a NUL. A record that reads otherwise is skipped, and so is a name
+    /// that is a path: this device writes a file under it.
+    static func draggedItems(records: Data) -> [DraggedItem] {
+        records.split(separator: 0).compactMap { record in
+            let text = String(decoding: record, as: UTF8.self)
+            guard let kind = text.first, kind == "f" || kind == "d",
+                  let tab = text.firstIndex(of: "\t"),
+                  let size = UInt64(text[text.index(after: text.startIndex)..<tab])
+            else { return nil }
+            let name = String(text[text.index(after: tab)...])
+            return DragOut.plain(name) ? DraggedItem(name: name, folder: kind == "d", size: size) : nil
+        }
+    }
+
+    /// Copy the host's item `path` of the drag `seq` to `dest`, which must not exist: a file,
+    /// or a folder with what is in it. `progress` gets the bytes written here and the bytes of
+    /// the whole pull, `done` how it ended, both on the drain thread. Nothing is at `dest`
+    /// unless it ended as `.done`. Returns the pull's id for `cancelSend`, or nil when the
+    /// session is closing.
+    public func pull(
+        seq: UInt32, path: String, to dest: URL,
+        progress: @escaping @Sendable (_ got: UInt64, _ total: UInt64) -> Void,
+        done: @escaping @Sendable (FileSendEnd) -> Void
+    ) -> UInt32? {
+        answersLock.lock()
+        defer { answersLock.unlock() }
+        var pull: UInt32 = 0
+        let ok = withLiveHandle(or: false) { h in
+            punktfunk_connection_clipboard_files_pull(h, seq, path, dest.path, &pull) == statusOK
+        }
+        guard ok else { return nil }
+        answers.pulls[pull] = Pull(progress: progress, done: done)
+        return pull
+    }
+
+    /// Hand a drag's answer or a pull's event to the code that began it.
+    private func answer(_ ev: PunktfunkFileEvent) {
+        answersLock.lock()
+        var call: (() -> Void)?
+        switch Int32(ev.kind) {
+        case PUNKTFUNK_FILE_DRAGGED:
+            if let answer = answers.drags.removeValue(forKey: ev.send) {
+                call = { answer(ev.send, ev.seq) }
+            }
+        case PUNKTFUNK_FILE_PULLING:
+            if let pull = answers.pulls[ev.send] { call = { pull.progress(ev.sent, ev.total) } }
+        case PUNKTFUNK_FILE_PULLED:
+            if let pull = answers.pulls.removeValue(forKey: ev.send) {
+                let end = Self.pullEnd(ev)
+                call = { pull.done(end) }
+            }
+        default: break
+        }
+        answersLock.unlock()
+        call?()
+    }
+
+    /// How a pull ended. `.done` carries no names: the caller chose where the item went.
+    static func pullEnd(_ ev: PunktfunkFileEvent) -> FileSendEnd {
+        switch Int32(ev.end) {
+        case PUNKTFUNK_FILE_END_DONE: return .done(items: 1, first: "", folder: "")
+        case PUNKTFUNK_FILE_END_CANCELLED: return .cancelled
+        case PUNKTFUNK_FILE_END_REFUSED: return .refused(FileRefusal(status: ev.status))
+        case PUNKTFUNK_FILE_END_UNREADABLE: return .unreadable
+        default: return .lost
+        }
+    }
+
+    /// The session is closing: every pull still open ends as lost, and no ask is answered.
+    private func loseAnswers() {
+        answersLock.lock()
+        let pulls = answers.pulls.values
+        answers = FileAnswers()
+        answersLock.unlock()
+        pulls.forEach { $0.done(.lost) }
     }
 
     /// Why a stream session ended — the Swift mirror of `PunktfunkEndReason`.

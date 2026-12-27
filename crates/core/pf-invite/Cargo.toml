@@ -1,0 +1,24 @@
+# The packets of friend invites, which the host, a device and the invite server exchange over UDP.
+# The bare crate is the wire and has no dependency. The invite server is another repository's binary.
+[package]
+name = "pf-invite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "punktfunk friend invites: the wire, the sealing and the invite server's logic."
+publish = false
+
+[features]
+# Key derivation and sealing, for the host and the device.
+seal = ["dep:chacha20poly1305", "dep:hmac", "dep:sha2"]
+# The invite server's logic, without I/O.
+relay = ["dep:hmac", "dep:sha2"]
+
+[dependencies]
+chacha20poly1305 = { version = "0.11", optional = true }
+hmac = { version = "0.13", optional = true }
+sha2 = { version = "0.11", optional = true }
+
+[lints]
+workspace = true

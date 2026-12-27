@@ -23,14 +23,14 @@ tls = ["dep:rustls", "dep:webpki"]
 # The SPAKE2 pairing ceremony on its own, so a client that pairs over a transport quinn does
 # not speak (the browser, over WebTransport) can have it without the QUIC runtime.
 pake = ["dep:spake2"]
-quic = ["tls", "pake", "dep:quinn", "dep:quinn-udp", "dep:tokio", "dep:rcgen", "dep:opus"]
+quic = ["tls", "pake", "dep:quinn", "dep:quinn-udp", "dep:tokio", "dep:rcgen", "dep:opus", "dep:pf-invite"]
 # Blocking-HTTP clients that must speak the SAME pinned TLS as the QUIC plane: `tls::ureq_agent`
 # hands ureq a caller-built `rustls::ClientConfig` (which is how `PinVerify` gets installed —
 # ureq's own `TlsConfig` has no hook for a custom verifier). With `quic` it adds
 # `client::mgmt::https`, the management port for shells whose own TLS has no ML-DSA-87.
 # Separate from `tls`: the browser client has no use for an HTTP stack.
 ureq-tls = ["tls", "dep:ureq"]
-# Serde derives on the stats-overlay snapshot (`hud`), for the desktop's `stats-json:` line.
+# Serde derives on the stats-overlay snapshot (`hud`), for the desktop's `stats` line.
 serde = ["dep:serde"]
 # The words a client shows from this crate: the stats overlay (`hud::format`, its labels)
 # and the mute notices (`audio::audio_mute_label`). Clients turn it on; the host never
@@ -91,6 +91,9 @@ serde = { version = "1", features = ["derive"], optional = true }
 pf-l10n = { path = "../../../l10n", features = ["client"], optional = true }
 # The `Codec` type, re-exported from `quic`, shared with the encoder and the Windows driver.
 pf-video-codec = { path = "../pf-video-codec" }
+# The packets a client joins an invite's host with (`client::join`), and `is_invite`: the host
+# socket takes invite packets out of what quinn reads.
+pf-invite = { path = "../pf-invite", features = ["seal"], optional = true }
 hmac = "0.13"
 spake2 = { version = "0.4", optional = true }
 # `io-util` for the `AsyncRead`/`AsyncWrite` extension traits the control framing is generic
@@ -143,9 +146,13 @@ windows-sys = { workspace = true, features = [
 if-addrs = { version = "0.15", features = ["link-local"] }
 
 [dev-dependencies]
+# The invite server the join's tests run on loopback.
+pf-invite = { path = "../pf-invite", features = ["relay"] }
 proptest = "1"
 # `hud`'s own tests read the overlay's words without the `l10n` feature.
 pf-l10n = { path = "../../../l10n", features = ["client"] }
+# `abr`'s device profiles derive it without the `serde` feature.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Paused time: the input task's tests step its timers without waiting on the clock.
 tokio = { version = "1", features = ["test-util"] }

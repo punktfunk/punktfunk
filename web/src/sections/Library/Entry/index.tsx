@@ -14,6 +14,7 @@ import {
 	deleteCustomGame,
 	getCustomGame,
 	getGetCustomGameQueryKey,
+	setAgeAllowed,
 	updateCustomGame,
 	useCreateCustomGame,
 	useDeleteCustomGame,
@@ -351,6 +352,24 @@ const EntryEditor: FC<{
 		refresh();
 	};
 
+	// The limit is the box's: the call goes past the seat this page reads, as the grid's does.
+	const [allowing, setAllowing] = useState(false);
+	const onToggleAllowed = async () => {
+		if (!entry || !as || !view) return;
+		setAllowing(true);
+		try {
+			const allowed = entry.age_limit !== "allowed";
+			await inSeat(null, () => setAgeAllowed(entry.id, { allowed }, as));
+			refresh();
+		} catch (e) {
+			toast.error(
+				apiErrorMessage(e) ?? m.library_age_failed({ name: view.name }),
+			);
+		} finally {
+			setAllowing(false);
+		}
+	};
+
 	const source = entry?.provider ?? entry?.store;
 	const tried = create.error ?? update.error;
 	// A cancelled wait for the desktop is no failure.
@@ -406,6 +425,8 @@ const EntryEditor: FC<{
 				// Hiding a game only the profile has makes no sense: delete is the way.
 				onToggleHidden: entry && !own ? onToggleHidden : undefined,
 				hiding: setHidden.isPending,
+				onToggleAllowed,
+				allowing,
 				error: failure ? null : apiErrorMessage(saveError),
 			}}
 		/>

@@ -24,8 +24,8 @@ const MAX_CAPTURE_GAIN: f32 = 8.0;
 
 /// Operator capture gain (`PUNKTFUNK_AUDIO_GAIN`, default 1.0), shared by both audio planes.
 ///
-/// WASAPI loopback is tapped upstream of the endpoint master volume, so the speaker
-/// slider never reaches the client; this is the host-side knob. Applied through
+/// The one lift above full scale: a Windows streaming sink starts each capture at full volume
+/// (`audio_control::level_capture`) and its slider only lowers it. Applied through
 /// [`punktfunk_core::audio::apply_gain`] (soft knee). Headroom, not loudness: it
 /// cannot close a peak-to-loudness gap in already-limited content.
 pub fn capture_gain() -> f32 {

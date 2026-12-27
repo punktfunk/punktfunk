@@ -18,6 +18,7 @@ mod hosts;
 // the QUIC layer in a browser, so quinn never builds for that target.
 #[cfg(not(target_family = "wasm"))]
 mod identity;
+mod invite;
 #[cfg(fetch)]
 pub mod local;
 mod messages;
@@ -40,13 +41,18 @@ pub use hosts::{
 pub use identity::{
     answered_as, device_code, device_name, keep_pq_pin, listed_at, load_or_create_identity,
     load_or_create_identity_in, load_or_create_pq_identity, load_or_create_pq_identity_in,
-    mgmt_certs, mgmt_certs_of, pair_and_save, pq_trust, pq_trust_of, request_access_and_save,
-    REQUEST_ACCESS_TIMEOUT,
+    mgmt_certs, mgmt_certs_of, pair_and_save, pq_keep, pq_trust, pq_trust_of,
+    request_access_and_save, REQUEST_ACCESS_TIMEOUT,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use invite::{approval_code, end_join, invite_device_code};
+pub use invite::{HostInvite, JoinWords, PRIVACY_POLICY_URL, PUNKTFUNK_INVITE_SERVER};
 pub use messages::{
-    access_error_message, connect_reject_message, pair_error_message, reject_message,
-    request_needs_pin,
+    access_error_message, connect_reject_message, invite_error_message, pair_error_message,
+    reject_message, request_needs_pin,
 };
+#[cfg(desktop)]
+pub(crate) use probe::dial_where_it_answers;
 #[cfg(fetch)]
 pub use probe::sweep;
 #[cfg(not(target_family = "wasm"))]

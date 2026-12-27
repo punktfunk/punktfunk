@@ -52,9 +52,9 @@ mod cursor;
 mod plan;
 mod white;
 
-/// The surfaces the stream draws into: the mailbox's, the encoder's, the loop's repeat, and one
-/// to draw the next frame in. A surface still held when the pool runs dry costs a frame.
-const QUEUE_DEPTH: isize = 4;
+/// The surfaces the stream draws into: the mailbox's, two in the encoder, the loop's repeat, and
+/// one to draw the next frame in. A surface still held when the pool runs dry costs a frame.
+const QUEUE_DEPTH: isize = 5;
 /// [`FirstFrame::Default`]. A started stream delivers its first complete frame at once.
 const FIRST_FRAME: Duration = Duration::from_secs(5);
 /// Each ScreenCaptureKit call that answers through a completion handler.

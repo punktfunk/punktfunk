@@ -1,146 +1,200 @@
 ---
-title: Clients
-description: The Punktfunk apps for Apple devices, Linux, Windows, Android and LG TVs, the browser client, the Samsung TV app, Moonlight, and the punktfunk command — what each does and which to pick.
+title: What each app does
+description: What every Punktfunk app can do, what is special on your device, and the punktfunk command for scripts.
 ---
 
-Pick the app for the device you stream *to*. Install steps for each are on
-[Install a Client](/docs/install-client).
+See what you can do with the Punktfunk app on your device. To get it, start with
+[install the app](/docs/install-client).
 
-## Which should I use?
+A few pages say **client** instead of app. A client is the app on the device you play on, and the
+host is the computer your games run on.
 
-| You're streaming to… | Use |
+## In every app
+
+- [Pair](/docs/pairing) with a host once. After that the app connects on its own.
+- Browse the host's [game library](/docs/game-library), and choose which
+  [profile](/docs/profiles#how-players-pick) plays.
+- Use the [controller interface](#the-controller-interface) from the couch.
+- Find the hosts on your network without typing an address. Only the Samsung TV app needs one.
+- Change the [settings](/docs/client-settings), and use the [shortcuts](/docs/shortcuts) during a
+  stream.
+
+The Apple, Android, Linux and Windows apps also have:
+
+- **[Presets](/docs/presets-and-links)**, which keep a set of stream settings under a name.
+- **[Links](/docs/punktfunk-links)** that start a stream from a bookmark, a script or another app.
+- **A page for each host.** Choose **Host details…** in the menu of the host's card. It holds the
+  host's preset, [screen](/docs/client-settings#screen), addresses, pairing and power, and a network
+  speed test.
+
+The Linux and Windows apps can also [play the games of a host on the same
+PC](/docs/play-on-this-device), without a stream.
+
+## The controller interface
+
+The controller interface is a full-screen version of the app for a TV and a controller. How you open
+it depends on the device:
+
+| Device | How it opens |
 |---|---|
-| A Mac, iPhone, iPad, Apple TV or Apple Vision Pro | The [Apple app](#apple-app-mac-iphone-ipad-apple-tv-vision-pro) |
-| A Linux desktop or laptop | The [Linux app](#linux-desktop-client-gtk4) |
-| A Steam Deck | The [Decky plugin](/docs/steam-deck) in Gaming Mode, the Linux app in Desktop Mode |
-| A Windows PC | The [Windows app](#windows-desktop-client) |
-| An Android phone, tablet or TV | The [Android app](#android-app-phone--android-tv) |
-| An LG webOS TV | The [webOS app](#webos-app-lg-tv) |
-| A Samsung TV | The [Samsung TV app](/docs/samsung-tv) (preview) |
-| A TV box with Kodi on CoreELEC | The [Kodi add-on](/docs/kodi) |
-| A browser tab, with nothing to install | The [browser client](/docs/browser-client) (preview) |
-| Any other device | [Moonlight](#moonlight-anything-else) |
-| Scripts and home automation | The [`punktfunk` command](#scripting-the-punktfunk-cli) |
+| Linux, Windows | **Punktfunk Console** in the app menu or Start menu, or **Controller interface** in the app |
+| Linux, Windows, Mac, iPhone, iPad, Apple TV, Android phone or tablet | By itself when you connect a controller |
+| Android TV, LG TV, Samsung TV, PlayStation 5, Nintendo Switch | Always on |
 
-Every Punktfunk app [pairs](/docs/pairing) once and reconnects on its own, browses the host's
-[game library](/docs/game-library), lets you pick which [profile](/docs/profiles#how-players-pick)
-plays, and has a controller interface for the couch. All but the Samsung TV app find hosts on your
-network by themselves. Their settings are on [Client settings](/docs/client-settings), and the
-keys that get your input back during a stream are on
-[Shortcuts](/docs/shortcuts#getting-your-input-back).
+To change when it opens by itself, use **Controller interface** and **Show it** in the app's
+[settings](/docs/client-settings).
 
-The Apple, Android, Linux and Windows apps also have [presets](/docs/presets-and-links) and open
-[`punktfunk://` links](/docs/presets-and-links#punktfunk-links), and each host card has a host page
-behind its ⓘ: presets, the [host screen](/docs/client-settings#screen), the address and Wake-on-LAN
-MAC, pairing, power and a network speed test. On the PC that runs a host, the Linux and Windows
-apps play its games there, with no stream: [Play on this device](/docs/play-on-this-device).
+## A host with more than one address
 
-## Apple app (Mac, iPhone, iPad, Apple TV, Vision Pro)
+A host can have several addresses: one at home, one in your VPN, and perhaps one on a direct cable or
+a second network card. They all belong to one card in the app. The app uses the address where the
+host answers, and tries the one on your home network first.
 
-One app for macOS, iOS, iPadOS, tvOS and visionOS. It adds:
+Open **Host details…** in the menu of the host's card. **Addresses** lists each address as **In use**,
+**Added by you** or **Found automatically**.
 
-- A **Library** tab (a sidebar row on the Mac) with a chip for each paired host and pinned preset.
-- On Apple TV, the host page opens when you hold a card or press Play/Pause on it.
-- Widgets for hosts and the game library, a Live Activity while you stream, and Shortcuts actions
-  for Siri.
-- DualSense rumble, adaptive triggers, lightbar, motion and touchpad.
-- On a foldable iPhone, a stream that follows the fold: the cover screen, the inner screen, and the
-  upright half when it sits half open like a laptop
-  ([foldable iPhone](/docs/input#foldable-iphone)).
+- **Add an address**: type it under **Add address**. The address in use stays as it is. You can also
+  use **Add host** on the main screen. When the address belongs to a host you already paired, the app
+  adds it to that card.
+- **Remove an address**: choose **Remove address** beside it. This works for an address you added
+  that isn't in use.
+- **Stay on one address**: turn on **Keep this address**. The app then never switches, even when that
+  address doesn't answer. To move to another one, choose **Use this address** beside it.
 
-## Linux desktop client (GTK4)
+These settings are in the Linux, Windows, Apple and Android apps. In the controller interface of the
+same apps, **Keep this address** is in the host's options.
 
-`punktfunk-client` is a GTK4 app with hardware decode (Vulkan Video or VAAPI, or V4L2
-[on ARM](/docs/linux-arm)), PipeWire audio and SDL3 controllers. It adds:
+To reach your host over a VPN, follow [Play away from home](/docs/away-from-home).
 
-- **Hosts** and **Library** tabs, which move to the bottom when the window is narrow. The Library
-  has a chip for each paired host and pinned preset, and sections you arrange with **Customize**.
-- Streams from several hosts at once, each in its own window: connect to the next host from the
-  same app. A controller follows the window you're in.
-- A banner while you stream, with **Disconnect**. With several streams it offers **Disconnect
-  all**, and a host card's menu ends that host's stream.
-- A list of the app's keys under **Keyboard shortcuts** in the menu.
+## Mac, iPhone, iPad, Apple TV and Vision Pro [#apple-app-mac-iphone-ipad-apple-tv-vision-pro]
 
-For the couch, open **Punktfunk Console** from your app menu, click the gamepad button in the
-header bar, or run `punktfunk-client --browse --fullscreen`. The **Controller interface** setting
-opens it by itself when a controller connects.
+- **Library** shows the games of every paired host. It's a tab, and a sidebar row on the Mac.
+- A DualSense gets rumble, adaptive triggers, the light bar, motion and the touchpad.
+- On a [foldable iPhone](/docs/input#foldable-iphone), the stream follows the fold: the cover screen,
+  the inner screen, or the upper half when it stands half open.
+- On Apple TV, hold a host's card to open its menu. Play/Pause opens the host's page directly.
 
-## Windows desktop client
+### Widgets, Siri and Shortcuts
 
-A WinUI 3 app for x64 and Arm64 with hardware decode (Vulkan Video or D3D11VA), HDR, WASAPI audio
-and SDL3 controllers. It adds:
+On an iPhone or iPad you can start a stream without opening the app first:
 
-- **Hosts** and **Library** in a pane on the left, which narrows to icons in a small window. The
-  Library has a chip for each paired host and pinned preset, a search box in the title bar, and
-  sections you arrange with **Customize**.
-- A list of the app's keys under **Keyboard shortcuts** in the pane.
+- **Punktfunk hosts** is a widget for the Home Screen and the Lock Screen. It shows your recent
+  hosts, and one tap starts a stream.
+- **Game library** is a widget that opens one host's games. Choose the host in the widget, or leave it
+  empty for the most recent one.
+- **Siri** understands "Connect to *host* in Punktfunk", "Open *host* library in Punktfunk", "Wake
+  *host* with Punktfunk" and "End the Punktfunk stream".
+- **The Lock Screen** shows a running stream. When the app is in the background, you see how long the
+  stream still lasts, and a button ends it.
 
-For a TV or HTPC, open **Punktfunk Console** from the Start menu or **Controller interface** in the
-pane. The **Controller interface** setting opens it by itself when a controller connects.
+The Shortcuts app has these actions, for your own automations. All but the last are on the Mac too:
 
-## Android app (phone + Android TV)
+| Action | What it does |
+|---|---|
+| **Connect to Host** | Starts a stream. You can add a game's id, such as `steam:570`, and a preset. |
+| **Open Game Library** | Opens a host's games without a stream |
+| **Wake Host** | Wakes a sleeping host that this device has connected to before |
+| **End Punktfunk Stream** | Ends the running stream |
 
-One app for phones, tablets and Android TV, with hardware decode, [HDR10](/docs/hdr#per-client), a
-microphone uplink and D-pad navigation.
+## Linux [#linux-desktop-client-gtk4]
 
-Plug a DualSense, DualSense Edge or DualShock 4 in by USB and allow the USB prompt, and the game's
-rumble, adaptive triggers, lightbar and gyro work on it. **Settings → Controllers → DualSense over
-USB** turns this off.
+- **Hosts** and **Library** are tabs. In the library, **Customize** arranges the sections.
+- You can stream from several hosts at once, each in its own window: connect to the next host while
+  the first one streams. Your controller follows the window you're in. One host can also stream
+  [several profiles](/docs/profiles#two-profiles-of-one-host-at-once).
+- While you stream, a banner in the app offers **Disconnect**, or **Disconnect all** for several
+  streams.
+- **Keyboard shortcuts** in the main menu lists the app's keys.
+- To open the controller interface from a script, run `punktfunk-client --browse --fullscreen`.
 
-A DualSense or DualSense Edge paired over Bluetooth does the same on Android 12 to 14, Android 16
-QPR2 and Android 17 or newer, once you allow the Bluetooth prompt. On other Android versions, and
-for a DualShock 4, Bluetooth carries buttons, sticks, touchpad, gyro and rumble.
+On an ARM device, see [Linux on ARM](/docs/linux-arm).
 
-On a handheld with a second, smaller screen below the first (an Ayn Thor, a Retroid Pocket with the
-Dual Screen add-on) or a foldable half-opened like a laptop, the stream takes the top screen and
-the lower one shows a panel of controls
-([dual-screen handhelds](/docs/input#dual-screen-handhelds)). **Settings → Display → Second
-screen** turns it off. If the lower screen stays dark while you stream, end the stream and
+## Windows [#windows-desktop-client]
+
+- **Hosts** and **Library** are in the bar on the left. In the library, **Customize** arranges the
+  sections, and the search box is in the title bar.
+- **Keyboard shortcuts** in the same bar lists the app's keys.
+- HDR works when Windows shows HDR on the screen you play on ([HDR](/docs/hdr#per-client)).
+
+## Android phones, tablets and TVs [#android-app-phone--android-tv]
+
+**DualSense and DualShock 4.** Connected by USB, a DualSense, DualSense Edge or DualShock 4 gets the
+game's rumble, light bar and motion, and a DualSense its adaptive triggers. Allow the USB prompt when
+you plug it in. Over Bluetooth it depends on the controller and the Android version:
+
+| Over Bluetooth | What works |
+|---|---|
+| DualSense on Android 12 to 14, Android 16 QPR2, or Android 17 and newer | The same as by USB. Allow the Bluetooth prompt. |
+| DualSense on another version, DualShock 4 | Buttons, sticks, touchpad, motion and rumble |
+
+**Two screens.** On a handheld with a second screen, such as the Ayn Thor, the stream takes the upper
+screen and the lower one shows [controls](/docs/input#dual-screen-handhelds). A foldable that stands
+half open works the same way. To turn this off, use **Settings → Display → Dual screen**. If the
+lower screen stays dark while you stream, end the stream and
 [send your logs](/docs/report-an-issue).
 
-## webOS app (LG TV)
+## TVs, consoles and the browser [#webos-app-lg-tv]
 
-[client-webos](https://github.com/punktfunk/client-webos) is the Punktfunk app for LG TVs on webOS 5
-or newer. On webOS 3.5 to 4.x it streams H.264 only, without HDR. It uses the TV's hardware decoder
-and works with the Magic Remote. It isn't in the LG Content Store:
-[install it from the Homebrew Channel](/docs/install-client#lg-webos-tv-community).
+Each of these has its own page, with what it can show and which buttons it uses:
 
-## Moonlight (anything else)
+- [LG TV](/docs/lg-tv)
+- [Samsung TV](/docs/samsung-tv)
+- [PlayStation 5](/docs/ps5)
+- [Nintendo Switch](/docs/nintendo-switch)
+- [Kodi](/docs/kodi)
+- [Browser client](/docs/browser-client)
 
-Any [Moonlight](https://moonlight-stream.org/) client can stream once you turn on GameStream on the
-host: see [Connect with Moonlight](/docs/moonlight). The host adapts the stream to a lossy link.
-The speed test and jumbo frames need a Punktfunk app.
+On Xbox Series X and S, there is [Duett](https://duett.tinyoverflow.me), a community app by
+tinyoverflow. It isn't made by us.
 
-## Scripting: the `punktfunk` CLI
+## Moonlight [#moonlight-anything-else]
 
-`punktfunk` is the command-line client. It ships with every Linux package and the Windows
-installer. Under the Flatpak, run it as `flatpak run --command=punktfunk io.unom.punktfunk`.
+On any other device, use a [Moonlight](https://moonlight-stream.org/) app. Turn on GameStream on the
+host first: [Connect with Moonlight](/docs/moonlight). On a poor connection the host lowers the
+bitrate for Moonlight too, but the speed test needs a Punktfunk app.
+
+## The `punktfunk` command [#scripting-the-punktfunk-cli]
+
+`punktfunk` starts streams from a script or a home automation. It comes with every Linux package and
+the Windows installer. With the Flatpak, run it as
+`flatpak run --command=punktfunk io.unom.punktfunk`.
 
 ```sh
-punktfunk discover                            # hosts advertising on this network
-punktfunk pair <host>[:port] --pin -          # pair this device; PIN on stdin
-punktfunk hosts list --probe                  # saved hosts, each checked live
+punktfunk discover                            # hosts on this network
+punktfunk pair <host>[:port] --pin -          # pair this device; the PIN comes from stdin
+punktfunk join -                              # join a friend's host; the invite link comes from stdin
+punktfunk hosts list --probe                  # saved hosts, and whether each one answers
 punktfunk library <host-ref> --json           # the host's games
 punktfunk launch <host-ref> --game <id>       # stream a game, waking the host first
 punktfunk profiles <host-ref>                 # who plays on the host; --pick saves one
 punktfunk launch <host-ref> --as <profile>    # stream as that profile, this time only
 punktfunk end-game <host-ref> --game <id>     # close a game this device launched
 punktfunk open 'punktfunk://connect/<host-ref>'
-punktfunk speed-test <host-ref>               # throughput, loss and a recommended bitrate
-punktfunk network-check <host-ref>            # the speed test, then what slows the link
+punktfunk speed-test <host-ref>               # speed, loss and a recommended bitrate
+punktfunk network-check <host-ref>            # the speed test, then what slows the network down
 ```
 
-A `<host-ref>` is a saved host's id, its name or its address. Also: `hosts add`, `hosts forget`,
-`default-host`, [`wake`](/docs/wake-on-lan#from-the-command-line), `reachable`, `actions` (sleep,
-restart or shut down the host), `screen` (this device's [host screen](/docs/client-settings#screen)),
-`presets list`, `device-code` and `reset`. `punktfunk help <command>` lists a command's flags.
+`<host-ref>` is a saved host's name, address or id. There are more commands: `hosts add`,
+`hosts forget`, `default-host`, [`wake`](/docs/wake-on-lan#from-the-command-line), `reachable`,
+`actions` (put the host to sleep, restart it or shut it down), `screen` (this device's
+[host screen](/docs/client-settings#screen)), `presets list`, `device-code` and `reset`.
+`punktfunk help <command>` lists what a command takes.
 
-- `pair` reads the PIN from stdin with `--pin -`, or asks for it on a terminal. A PIN on the command
-  line is refused.
-- `open` asks before connecting unless the link names the host by its id. `--yes` answers for you;
-  with no terminal and no `--yes` it exits 6.
-- Exit codes: **0** ok, **2** connect failed, **3** trust rejected (pair again), **4** the renderer
-  didn't start, **5** nothing matched, **6** needs a person (pairing or an unknown host).
+- `pair` takes the PIN from stdin with `--pin -`, or asks for it. It refuses a PIN on the command line.
+- `join` takes the invite link from stdin with `-`, or from a file with `--link-file`. It prints this
+  device's code, waits for the approval and saves the host. After that, use `launch`.
+- `open` asks before it connects, unless the link names the host by its id. `--yes` answers for you.
 
-Older scripts that run `punktfunk-client --connect <host>:9777` still work, and on Windows so do
-`--discover` and `--headless --speed-test`. These don't wake a sleeping host.
+A script can read the exit code:
+
+| Code | Meaning |
+|---|---|
+| 0 | It worked |
+| 2 | It couldn't connect |
+| 3 | The host no longer trusts this device. Pair again. |
+| 4 | The stream's window didn't start |
+| 5 | Nothing matched the host or game you named |
+| 6 | Somebody has to answer: the device isn't paired, or the host is unknown |
+
+Older scripts that run `punktfunk-client --connect <host>:9777` still work, but they don't wake a
+sleeping host.

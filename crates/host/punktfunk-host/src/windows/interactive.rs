@@ -229,6 +229,25 @@ pub(crate) fn session_user_var(name: &str) -> Option<String> {
         })
 }
 
+/// The Downloads folder of the session user, where they keep it. A SYSTEM host asks with their
+/// token: asked as itself, the answer is a folder of SYSTEM's. `None` with nobody signed in.
+pub(crate) fn session_user_downloads() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let token = match crate::hooks::running_as_system() {
+        true => Some(session_user_token().ok()?),
+        false => None,
+    };
+    let token = token.as_ref().map(|t| **t);
+    // SAFETY: the id is a constant and `token` a live token for the call, which keeps neither.
+    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, token) }.ok()?;
+    // SAFETY: `path` is the NUL-terminated string the call returned, read before it is freed.
+    let dir = unsafe { path.to_string() }.ok().map(PathBuf::from);
+    // SAFETY: `path` is the call's own allocation, freed once and not read again.
+    unsafe { CoTaskMemFree(Some(path.as_ptr().cast())) };
+    dir
+}
+
 /// Runs `f` on this thread as the session user: a file it opens is checked against their rights,
 /// never this host's. A process `f` starts is still this host's.
 pub fn as_session_user<R>(f: impl FnOnce() -> R) -> Result<R> {
@@ -420,6 +439,18 @@ pub(super) fn session_user_token() -> Result<Owned<HANDLE>> {
     .context("DuplicateTokenEx(TokenPrimary)")?;
     // SAFETY: the duplicate succeeded, so `primary` is a second token this frame alone owns.
     Ok(unsafe { Owned::new(primary) })
+}
+
+/// Whether this session's user is an administrator, so Windows' own prompt asks them yes or no.
+pub fn session_user_is_administrator() -> bool {
+    admin_session_user_token().is_ok()
+}
+
+/// The Win32 error behind `error`, if a Windows call with one caused it.
+pub fn win32_error(error: &anyhow::Error) -> Option<u32> {
+    let code = error.downcast_ref::<windows::core::Error>()?.code().0 as u32;
+    // FACILITY_WIN32: the low word is the Win32 error.
+    (code >> 16 == 0x8007).then_some(code & 0xffff)
 }
 
 /// The session user's full administrator token, with no UAC prompt: the session token when it

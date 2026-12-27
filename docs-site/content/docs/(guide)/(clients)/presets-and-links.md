@@ -1,177 +1,85 @@
 ---
-title: Presets and links
-description: How settings presets override your client defaults per host, per game or per connect, and how punktfunk:// links start a stream from a shortcut, a script or a browser.
+title: Presets
+description: Save a set of stream settings in the Punktfunk app under a name, and use it for one host, one game or one stream.
 ---
 
-A settings preset is a named set of stream settings that you use for a host, a game or a single
-connect. A `punktfunk://` link starts a stream with a host you have already set up, from a
-shortcut, a script or a browser. Both belong to the Punktfunk apps, not to the host's web console.
+A preset is a set of stream settings you save under a name in the Punktfunk app. Use one when you
+don't want the same settings everywhere: 4K for one game, a low bitrate on hotel Wi-Fi, or stereo
+sound for your headphones.
 
-## What a preset is
+A preset holds only the settings you change in it. Everything else follows your **Default settings**.
 
-A preset stores only the settings you change in it. Every other setting follows your **Default
-settings**, including changes you make there later. Once you change a setting in a preset, the
-preset keeps its own value, even if that value matches the default. The setting's **Reset** makes it
-follow the default again.
+This page is about presets in the app. The presets on the web console's **Displays** page are something
+else: they choose [what the host does with its screens](/docs/virtual-displays#pick-a-preset).
 
-Presets stay on the device where you made them; nothing syncs them. The Linux app keeps them in
-`~/.config/punktfunk/client-presets.json` (the Flatpak in
-`~/.var/app/io.unom.punktfunk/config/punktfunk/`), the Windows app in
-`%APPDATA%\punktfunk\client-presets.json`, and the Apple and Android apps in their own storage.
+## Make a preset [#creating-and-editing-one]
 
-## Creating and editing one
+1. Open the app's **Settings** and choose **New preset…**. The table below says where it is.
+2. Start from **Empty**. The other choice, **Second screen**, makes this device
+   [one more screen beside the host's monitors](/docs/client-settings#host-screen-in-a-preset). The
+   Apple TV app doesn't ask.
+3. Give it a name and a color. The color marks it on host cards.
+4. Change the settings you want. Each one you change shows a marker and **Reset**, which makes it
+   follow **Default settings** again.
 
-1. Open **Settings** and choose **New preset…** from the preset switcher at the top. On Windows,
-   Mac, iPhone, iPad and Vision Pro, choose **New preset** → **Empty**.
-2. Name it and pick a colour. The colour marks the preset on host cards and in the stream overlay.
-3. Change the settings you want. A changed setting shows a marker and **Reset**.
-
-| App | Switcher | Rename, duplicate, delete |
+| App | Where presets are | Rename, duplicate or delete |
 |---|---|---|
-| Linux | **Editing** row | Buttons on the row below the switcher |
-| Windows | **Editing** row | **Edit** followed by the preset's name, in the switcher |
-| iPhone, iPad, Vision Pro, Apple TV | **Editing** row | In the switcher's menu, or under the preset in the **Editing** pane on Apple TV |
-| Mac | Menu at the top of the settings window | The same menu |
-| Android | Row of chips | Tap the selected chip again |
-| Controller interface | **Settings** → **Presets** → **New preset…** | Pick a preset: **Edit settings…**, **Rename…**, **Delete preset** |
+| Windows | **Editing** row. A new one is under **New preset** there. | **Edit** and the preset's name, in the same menu |
+| Mac | Menu at the top of the settings window. A new one is under **New preset** there. | The same menu |
+| iPhone, iPad, Vision Pro | **Editing** row. A new one is under **New preset** there. | The same menu |
+| Apple TV | **Editing** row | Below the preset in the **Editing** pane |
+| Android | Row of chips at the top | Tap the selected chip again |
+| Linux | **Editing** row | Buttons below that row |
+| [Controller interface](/docs/how-it-works#words-used-here) | **Settings** → **Presets** | Choose the preset. A dot marks each setting it changes, and **X** resets it. |
 
-Next to **Empty**, every app but the Apple TV one offers **Second screen**. It makes a preset that
-sets only the [host screen](/docs/client-settings#host-screen-in-a-preset).
+While a preset is chosen in **Settings**, your changes go into that preset. Choose **Default settings**
+to change the defaults again.
 
-On Windows, **Empty** creates *Preset 1* and opens it so you can rename it. Two presets can't share a
-name, whatever the case. In the controller interface, a changed setting shows a dot, and **X** puts
-it back to the default.
+Settings about the device itself, such as its speaker or its GPU, are the same for every preset. They
+don't show while you edit one:
+[the full list](/docs/client-settings#settings-that-are-facts-about-your-device).
 
-## What a preset can't change
+## Use a preset [#using-a-preset]
 
-Settings that describe this device rather than the stream don't show in a preset. The list is on
-[Client settings](/docs/client-settings#settings-that-are-facts-about-your-device).
+**For one host.** Every stream from that host's card then uses the preset.
 
-## Using a preset
-
-- **Bind it to a host.** Set **Connect with** on the host page (Linux, Windows, Apple) or
-  **Preset** on the host page (Android). In the controller interface, use **Default preset…** in
-  **Host details…**. A plain click on the host's card then uses that preset.
-- **Bind it to a game.** Set **Always stream with** in the game's details (Linux, Windows). In the
-  controller interface, press **Y** on a game, then choose **Details…** → **Settings preset…**.
-  Launching that game uses this preset instead of the host's.
-- **Use it once.** In the host card's menu, choose **Connect with** (on Android, **Connect with:
-  …**). **Default settings** there streams without the host's preset.
-- **Pin it as a card.** A pinned preset gets its own card next to the host. Pin it on the host page
-  (Linux, Windows, Apple, Android), or with **Pin to hosts…** under **Settings → Presets** in the
-  controller interface. Unpinning changes neither the preset nor the host.
-
-The active preset's name shows in the [stats overlay](/docs/stats).
-
-A host can set a game's resolution, refresh rate, HDR and controller for every device
-([Stream settings for a game](/docs/game-library#stream-settings-for-a-game)). When you launch that
-game, the host's values win over your preset, as far as this device's screen allows, and your
-preset fills in everything the host leaves alone. The game's launch screen or details then show
-what the host set, such as **Host: 1080p60 DualSense**. The stats overlay adds **set by the host
-for this game**, and in the controller interface a setting the host decides shows a note such as
-**Set by Couch PC for Hades: 1080p**.
-
-When you delete a preset, the app tells you how many hosts and pinned cards use it. Those hosts go
-back to your **Default settings**, and those pinned cards disappear. Nothing fails to connect.
-
-## `punktfunk://` links
-
-A link starts a stream on a host this device already trusts:
-
-```text
-punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>][&launch=<id>][&preset=<ref>][&as=<profile>][&name=<label>]
-```
-
-`<host-ref>` is a saved host's record id, its name (ignoring case), or `addr[:port]`, tried in that
-order. A name that matches two hosts is refused.
-
-| Parameter | Means |
+| App | Where |
 |---|---|
-| `fp` | The host certificate fingerprint the link expects, 64 hex characters |
-| `pq` | The host's post-quantum certificate fingerprint the link expects, 64 hex characters |
-| `host` | `addr[:port]` to use when `<host-ref>` no longer matches; the port defaults to `9777` |
-| `launch` | A [library](/docs/game-library) id such as `steam:570`, launched when the stream starts |
-| `preset` | A preset by id or unique name, for this connect only. `profile` is another name for it. |
-| `as` | A host profile, by id or name, to play as for this connect only. Your saved choice stays. |
-| `name` | A label shown in the confirmation. It is never trusted. |
+| Linux, Windows, Apple | **Connect with** on the host's page |
+| Android | **Preset** on the host's page |
+| Controller interface | **Default preset…** in the host's **Host details…** |
 
-Scheme and route ignore case, unknown parameters are ignored, and when a parameter repeats, its
-first value wins. Limits: 2048 characters for the URL, 128 for `<host-ref>` and `launch`, 64 for
-`preset`, `as` and `name`. `launch` must be printable ASCII without spaces, quotes, `\`, `$` or
-backticks, and must not start with `-`.
+**For one game.** First choose where the setting should count:
 
-`browse` takes the same form and opens the host's game library instead. The Apple, Linux and Windows
-apps handle it, and Apple's library widget and **Open Game Library** shortcut use it. The Android
-app shows a notice.
+- **On this device only:** open the game's details in the Linux, Windows, Mac, iPhone, iPad or Vision
+  Pro app and set **Always stream with**. In the controller interface, press **Y** on the game, then
+  choose **Details…** → **Settings preset…**.
+- **On every device:** open the game in the web console's **Library**, then **Launch** → **Stream**
+  ([Stream settings for a game](/docs/game-library#stream-settings-for-a-game)).
 
-```text
-punktfunk://connect/Living%20Room%20PC
-punktfunk://connect/Living%20Room%20PC?launch=steam:570
-punktfunk://connect/Living%20Room%20PC?preset=Work
-```
+A preset for a game wins over the host's preset. If you also set the game in the web console, the
+host's values win, and your preset decides the rest.
 
-These name the host by its label, so each one asks first. **Copy link** writes the record id
-instead, which opens in one click.
+**For one stream.** In the menu of the host's card, choose **Connect with** and the preset. On
+Android the row reads **Connect with:** and the preset's name. Choose **Default settings** there to
+stream without the host's preset.
 
-## What a link can and can't do
+**As a card of its own.** Pin the preset, and it gets a card next to the host that always streams with
+it. Pin it on the host's page, or in the controller interface with **Settings** → **Presets** → the
+preset → **Pin to hosts…**.
 
-A link can do what clicking a card you already have does, and no more.
+The [stats overlay](/docs/stats) shows the name of the preset a stream uses.
 
-- It carries references, never values: no resolution, bitrate or codec parameters.
-- It can't pair. `punktfunk://pair/…` is refused; [pairing](/docs/pairing) stays manual.
-- Only the record id connects without asking. A name or an address, including `host=`, shows **Open
-  this link?** first, naming the host and the game.
-- It never connects to a host you haven't paired. With an address, the app opens its pairing prompt,
-  filled in with the address and any `fp`. Without an address, the link is refused.
-- An `fp` or `pq` that doesn't match the fingerprint pinned for the host is refused.
-- A `preset` that matches no preset, or two, is refused before anything connects. Without
-  `preset`, the host's own preset applies.
-- A link never ends a running session; the app asks you to end it first. On Apple and Android, a
-  link to the host you're already streaming brings the app to the front.
+## Good to know
 
-## Getting a link, and making a shortcut
-
-**Copy link** is in the host card's menu on Linux, Windows, Mac, iPhone, iPad, Vision Pro and
-Android. In the controller interface, press **Y** on a host; TVs don't offer it. A game in the
-library has **Copy link** too, which adds its `launch=`, and a pinned card's link carries its
-preset. A copied link carries the record id, `host=` and, once the host is pinned, `fp=`, so it
-still finds the host after an address change or a reinstall.
-
-**Create shortcut…** (Linux, Windows) and **Add to home screen** (Android) make a launcher:
-
-- **Linux**: a desktop entry in `~/.local/share/applications/`, from the host page or a game's
-  details. Under Flatpak, the app shows the URL for you to place yourself.
-- **Windows**: a shortcut on your Desktop that starts the Punktfunk app with the link, from the host
-  page or a game's menu.
-- **Android**: a home-screen shortcut with the game's cover, from a game's **Details…** (long-press
-  the game in the library, or open its card in the controller interface). Android TV launchers
-  don't take shortcuts.
-
-## Starting a game from a frontend
-
-On Android, a game frontend that lists a folder of files can start a game through a `.punktfunk`
-launcher file.
-
-1. Save the files into the folder the frontend scans:
-   - **Every game of a host:** choose **Save launcher files…** from the library's **⋮** menu, or
-     from the host's **Details → Connection** in the controller interface, then pick the folder.
-     Run it again after the host gains games: it replaces the files it saved before.
-   - **One game:** open its **Details…** (long-press it in the library, or open its card in the
-     controller interface) and choose **Save launcher file…**.
-2. Have the frontend open `.punktfunk` files with this activity and the file's URI:
-
-   ```text
-   am start -n io.unom.punktfunk/io.unom.punktfunk.MainActivity -a android.intent.action.VIEW -d <file URI>
-   ```
-
-A launcher file is the game's link on one line, as **Copy link** gives it, so you can also write one
-in a text editor. The rules above apply: a link to a host you haven't paired asks you to pair first.
-
-From a script, use the [`punktfunk` command](/docs/clients#scripting-the-punktfunk-cli):
-
-```bash
-punktfunk presets list
-punktfunk open --yes 'punktfunk://connect/Desk?preset=Work'
-```
-
-`--yes` answers the confirmation that a name or an address brings up.
+- **Presets don't sync.** Make them again on each device.
+- **When you delete a preset**, the app says how many hosts, pinned cards and games use it. Those hosts
+  go back to **Default settings**, those cards disappear, and those games use their host's
+  settings again. The controller interface shows no numbers and only asks you to press again.
+- **Two presets can't have the same name**, not even with other capital letters.
+- **To open a stream with a preset from a shortcut or a script**, see
+  [Punktfunk links](/docs/punktfunk-links).
+- **To copy presets by hand:** the Linux app keeps them in
+  `~/.config/punktfunk/client-presets.json` (the Flatpak in
+  `~/.var/app/io.unom.punktfunk/config/punktfunk/`), the Windows app in
+  `%APPDATA%\punktfunk\client-presets.json`.

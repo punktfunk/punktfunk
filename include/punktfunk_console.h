@@ -104,6 +104,11 @@
 // wake that did not start its seat.
 #define PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE 26
 
+// `{"req": RequestKey, "phase": "Connecting" | "AwaitingApproval" | {"Live": {"leave": "…" |
+// null}} | null}` — the pad session of the `PadSession` command moved on, or with `null`
+// ended. `leave` is the line that says how a controller leaves.
+#define PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION 27
+
 // The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
 #define PUNKTFUNK_CONSOLE_UNLOCK_MAX 512
 
@@ -327,8 +332,9 @@ void punktfunk_console_avatar(const PunktfunkConsole *c,
                               uintptr_t len);
 
 // The next event the shell raised, or NULL when there is none: `{"action": OverlayAction}`,
-// `{"pulse": "move"|"confirm"|"boundary"}`, `{"editing": bool}`, `{"announce": "…"}` or
-// `{"settings": Settings}` (persist it). Free with `punktfunk_console_string_free`.
+// `{"feel": …}` (a haptic cue, as `bridge::Event::to_json` writes it), `{"editing": bool}`,
+// `{"edit_text": EditField}`, `{"announce": "…"}` or `{"settings": Settings}` (persist it).
+// Free with `punktfunk_console_string_free`.
 //
 // # Safety
 // `c` is live.
@@ -344,6 +350,22 @@ char *punktfunk_console_drain_cmds(const PunktfunkConsole *c);
 // The console's background palettes in cycle order, as `[{"id", "name"}]`: what a native
 // picker offers for `ui_palette`. Free with `punktfunk_console_string_free`.
 char *punktfunk_console_palettes(void);
+
+// A cue as PCM for a pad's two voice coils (`pf_client_core::haptics::coils`), interleaved left
+// and right at `rate` Hz. `key` is the `key` of the cue's `feel` event. The answer is the cue's
+// length in samples, 0 for an unknown key. A cue longer than `cap` samples leaves `out` as it
+// was. No cue lasts a second. Needs no console; safe from any thread.
+//
+// # Safety
+// `key` is NULL or a NUL-terminated string; `out` is room for `cap` samples, or NULL with a
+// `cap` of 0.
+uintptr_t punktfunk_feel_coils(const char *key, uint32_t rate, float *out, uintptr_t cap);
+
+// The same for the pad's speaker (`pf_client_core::haptics::speaker`), interleaved stereo.
+//
+// # Safety
+// As for `punktfunk_feel_coils`.
+uintptr_t punktfunk_feel_speaker(const char *key, uint32_t rate, float *out, uintptr_t cap);
 
 // One event into the process's player-number table, as a JSON object; the board back, as
 // JSON (`pf_client_core::players::table` names both). Needs no console. NULL or text that is

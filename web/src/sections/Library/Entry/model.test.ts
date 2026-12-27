@@ -32,6 +32,7 @@ const entry: GameEntry = {
 	region: "EU",
 	genres: ["Platformer", "Indie"],
 	tags: ["hard"],
+	age_ratings: ["PEGI 7", "ESRB E10+"],
 };
 
 const stored: CustomEntry = {
@@ -59,6 +60,7 @@ describe("entry model", () => {
 		expect(input.release_year).toBe(2018);
 		expect(input.players).toBe(1);
 		expect(input.region).toBe("EU");
+		expect(input.age_ratings).toEqual(["PEGI 7", "ESRB E10+"]);
 	});
 
 	test("a typed command replaces the stored launch, a cleared one clears it", () => {

@@ -161,6 +161,9 @@ struct Pads {
     /// What a captured Steam Controller told us it is, by wire pad. Kept across a re-plug: a
     /// new pad on the index sends its own before it arrives.
     identities: [Option<std::sync::Arc<crate::inject::triton_proto::Sc2Identity>>; MAX_WIRE_PADS],
+    /// Each pad's last [`RichInput::PadStatus`](punktfunk_core::quic::RichInput), for the device
+    /// built next ([`Pads::apply_rich`]).
+    status: [Option<punktfunk_core::quic::RichInput>; MAX_WIRE_PADS],
     /// When each pad declared a kind that [`takes_identity`] ([`Pads::waits_for_identity`]).
     identity_since: [Option<std::time::Instant>; MAX_WIRE_PADS],
     /// When each pad's first frame came with no kind declared ([`Pads::waits_for_arrival`]).
@@ -196,6 +199,7 @@ impl Pads {
             slots_exhausted_warned: false,
             declared: [None; MAX_WIRE_PADS],
             identities: Default::default(),
+            status: [None; MAX_WIRE_PADS],
             identity_since: [None; MAX_WIRE_PADS],
             undeclared_since: [None; MAX_WIRE_PADS],
             placed: [false; MAX_WIRE_PADS],
@@ -306,13 +310,14 @@ impl Pads {
         true
     }
 
-    /// A removal ends what wire pad `idx` declared: its kind, its placed mark, both waits, and
-    /// its raw reports' right to build it. Its Steam identity stays: a re-plugged pad sends its
-    /// own before it arrives.
+    /// A removal ends what wire pad `idx` said: its kind, its placed mark, its battery and plugs,
+    /// both waits, and its raw reports' right to build it. Its Steam identity stays: a re-plugged
+    /// pad sends its own before it arrives.
     fn forget_declaration(&mut self, idx: usize) {
         if idx < MAX_WIRE_PADS {
             self.declared[idx] = None;
             self.placed[idx] = false;
+            self.status[idx] = None;
             self.identity_since[idx] = None;
             self.undeclared_since[idx] = None;
             self.raw_armed[idx] = false;
@@ -363,7 +368,8 @@ impl Pads {
     }
 
     /// One event onto its device ([`PadRouter::place`]), once a present pad has what it waits
-    /// for. A Steam Controller's first device is built as the pad its client named.
+    /// for. A Steam Controller's first device is built as the pad its client named, and any
+    /// first device hears the status that came before it.
     fn handle(&mut self, ev: &punktfunk_core::input::GamepadEvent) {
         let Some((idx, present)) = subject(ev) else {
             return;
@@ -385,15 +391,30 @@ impl Pads {
             }
             return;
         };
-        if present && !had_device && takes_identity(placed.kind) {
+        let first = present && !had_device;
+        if first && takes_identity(placed.kind) {
             let identity = self.identities[idx].clone();
             crate::inject::triton_proto::stage_identity(placed.slot, identity);
         }
         self.router.deliver(&placed);
+        if let Some(status) = self.status[idx].filter(|_| first) {
+            self.router.apply_rich(status);
+        }
         // A pad with no device has nothing to wait for.
         if !present && !had_device {
             self.router.slots.release(idx);
         }
+    }
+
+    /// Rich input for its pad's device ([`PadRouter::apply_rich`]). A status is kept as well: a
+    /// client sends one with the pad's first report, before the frame that builds the device.
+    fn apply_rich(&mut self, rich: punktfunk_core::quic::RichInput) {
+        if matches!(rich, punktfunk_core::quic::RichInput::PadStatus { .. }) {
+            if let Some(last) = self.status.get_mut(usize::from(rich.pad())) {
+                *last = Some(rich);
+            }
+        }
+        self.router.apply_rich(rich);
     }
 
     /// Unplug every device and slot this session holds: its pads now play another's slot.
@@ -733,8 +754,93 @@ const RUMBLE_RENEW_FLOOR_MS: u64 = 60;
 /// Immediate send + this many = 3 zeros total.
 const RUMBLE_STOP_BURST: u8 = 2;
 
-/// The session encoder's framing of the captured picture. Default maps nothing.
-pub(super) type FrameMap = Arc<std::sync::Mutex<punktfunk_core::video_fit::Reframe>>;
+/// What the stream tells the input thread of its picture. Default maps nothing.
+#[derive(Default)]
+pub(super) struct PictureMap {
+    framing: std::sync::Mutex<punktfunk_core::video_fit::Reframe>,
+    /// An app on the host hides the pointer that this session's client draws.
+    pub(super) pointer_hidden: AtomicBool,
+}
+
+pub(super) type FrameMap = Arc<PictureMap>;
+
+impl PictureMap {
+    /// The session encoder's framing of the captured picture.
+    pub(super) fn framing(&self) -> std::sync::MutexGuard<'_, punktfunk_core::video_fit::Reframe> {
+        self.framing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// How long the pointer may stay hidden after the last button went up and still belong to that
+/// press: the app shows it again a few frames later.
+const HELD_LOOK_TAIL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A game that turns its camera while a button is held hides the pointer and puts it back to one
+/// spot every frame, reading the way it went. A client that sends positions, which it does at
+/// least until it hears of the hide a round trip later, is then read as going the whole way from
+/// that spot again each frame. So its positions go in as the motion between them until the
+/// pointer shows. An app that hid the pointer before the press, for a brush or a cursor of its
+/// own, reads positions and keeps getting them.
+#[derive(Default)]
+struct HeldLook {
+    on: bool,
+    /// The pointer was hidden at the event before.
+    hidden: bool,
+    /// The last event with a button down.
+    pressed: Option<std::time::Instant>,
+    /// The client's last position, in pixels of the captured picture. `None` after relative
+    /// motion, which moved on from it.
+    at: Option<(i32, i32)>,
+}
+
+impl HeldLook {
+    /// `ev` as it goes to the injector: a position in the captured picture, or motion while a
+    /// look is on. `None` for a position that moved nothing. `pressing` is whether a button was
+    /// down before `ev`.
+    fn place(
+        &mut self,
+        mut ev: InputEvent,
+        map: &PictureMap,
+        pressing: bool,
+        now: std::time::Instant,
+    ) -> Option<InputEvent> {
+        let hidden = map.pointer_hidden.load(Ordering::Relaxed);
+        if pressing {
+            self.pressed = Some(now);
+        }
+        let of_a_press = (self.pressed).is_some_and(|t| now.duration_since(t) < HELD_LOOK_TAIL);
+        self.on = hidden && of_a_press && (self.on || pressing && !self.hidden);
+        self.hidden = hidden;
+        let framing = map.framing();
+        match ev.kind {
+            InputKind::MouseMove => self.at = None,
+            InputKind::MouseMoveAbs if ev.screen() != 0 => self.at = None,
+            InputKind::MouseMoveAbs => {
+                let extent = (f64::from(ev.flags >> 16), f64::from(ev.flags & 0xffff));
+                let (x, y) = framing.to_source(f64::from(ev.x), f64::from(ev.y), extent);
+                let at = (x.round() as i32, y.round() as i32);
+                let from = self.at.replace(at);
+                if self.on {
+                    let (dx, dy) = from.map_or((0, 0), |f| (at.0 - f.0, at.1 - f.1));
+                    let motion = InputEvent {
+                        kind: InputKind::MouseMove,
+                        x: dx,
+                        y: dy,
+                        flags: 0,
+                        ..ev
+                    };
+                    return ((dx, dy) != (0, 0)).then_some(motion);
+                }
+            }
+            _ => {}
+        }
+        // The framing is the first screen's encoder's; the others are not cropped.
+        if ev.screen() == 0 {
+            reframe_input(&mut ev, &framing);
+        }
+        Some(ev)
+    }
+}
 
 /// Moves absolute pointer and touch input from a cropped picture back to the source. A scale
 /// alone needs nothing: injectors already normalise by the event's own extent.
@@ -788,6 +894,31 @@ fn rumble_silent(lv: RumbleLevels) -> bool {
 fn rumble_datagram(pad: u16, lv: RumbleLevels, seq: u8, ttl_ms: u16) -> Vec<u8> {
     let (low, high, lt, rt) = lv;
     punktfunk_core::quic::encode_rumble_datagram_v3(pad, low, high, seq, ttl_ms, lt, rt).to_vec()
+}
+
+/// Rumble on wire pad `pad`: into both hands when that pad is the VR controllers' (`vr`), else to
+/// the client.
+fn send_rumble(
+    conn: &super::link::SessionLink,
+    rumble: &mut RumbleLeases,
+    vr: Option<&super::stream::vr::VrPadFeel>,
+    pad: u16,
+    lv: RumbleLevels,
+) {
+    if !vr.is_some_and(|vr| vr.rumble(pad, lv.0, lv.1)) {
+        conn.send_datagram(rumble.on_level(pad, lv));
+    }
+}
+
+/// What a game wrote to a pad beside rumble. It goes where [`send_rumble`] sends the pad's rumble.
+fn send_output(
+    conn: &super::link::SessionLink,
+    vr: Option<&super::stream::vr::VrPadFeel>,
+    h: punktfunk_core::quic::HidOutput,
+) {
+    if !vr.is_some_and(|vr| vr.output(&h)) {
+        conn.send_datagram(h.encode());
+    }
 }
 
 /// Per-pad 0xCA rumble leases. Rumble is v3 (`[level][seq][ttl_ms][trigger levels]`):
@@ -1091,9 +1222,10 @@ fn declare_pad(
 /// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
 /// is offered, and a full queue drops rather than block the mic and this reader. The client's
 /// feedback goes to the control task, and its frame report to `record`. A VR session's state
-/// goes into the pose plane here, its hands and controllers only under the gamepad grant; any
-/// other session drops it. A 0xCC datagram no decoder takes warns once with its bytes and is
-/// counted at the end. Ends with the connection.
+/// goes into the pose plane here, its hands and controllers only under the gamepad grant, and
+/// what the controllers do as a gamepad goes into the input queue; any other session drops it. A
+/// 0xCC datagram no decoder takes warns once with its bytes and is counted at the end. Ends with
+/// the connection.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_datagram_reader(
     conn: super::link::SessionLink,
@@ -1143,7 +1275,12 @@ pub(super) fn spawn_datagram_reader(
                         let hands = state.has_hands()
                             && denied
                                 .permitted(grants.load(Ordering::Relaxed), GrantClass::Gamepad);
-                        poses.take(seq, if hands { *state } else { state.without_hands() });
+                        let pad =
+                            poses.take(seq, if hands { *state } else { state.without_hands() });
+                        let mut pad = pad.into_iter().map(ClientInput::Event);
+                        if !pad.all(|ev| offer(&input_tx, ev)) {
+                            break;
+                        }
                     }
                     continue;
                 }
@@ -1194,6 +1331,12 @@ pub(super) fn spawn_datagram_reader(
                     continue;
                 }
                 n.input_events.fetch_add(1, Ordering::Relaxed);
+                if let Some(poses) = poses
+                    .as_mut()
+                    .filter(|_| classify(ev.kind) == GrantClass::Gamepad)
+                {
+                    poses.heard(&ev);
+                }
                 if matches!(ev.kind, InputKind::MouseMove | InputKind::MouseMoveAbs) {
                     n.pointer_moves.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1265,6 +1408,7 @@ struct InputLoop {
     rumble: RumbleLeases,
     /// Its route is the injector every pointer and key goes to.
     held: Held,
+    look: HeldLook,
     pen: PenSession,
     touchpad: crate::touchpad_sink::TouchpadSink,
     /// Whether the client may drive the two above, live.
@@ -1281,6 +1425,8 @@ struct InputLoop {
     out_seen: Option<u32>,
     /// Whether the pads play: false on macOS while another login session holds the console.
     desk: bool,
+    /// Both hands of a VR session, for the gamepad its controllers are. `None` outside VR.
+    vr_feel: Option<super::stream::vr::VrPadFeel>,
     #[cfg(target_os = "linux")]
     pad_wake: PadWakeup,
 }
@@ -1307,12 +1453,15 @@ impl InputLoop {
         }
         tracing::info!("gamepad: pads at rest while another login session holds the console");
         self.rest_pads();
-        for &idx in &attached {
-            let stop = self.rumble.on_level(idx as u16, (0, 0, 0, 0));
-            self.conn.send_datagram(stop);
-            for h in crate::inject::pad_buddy::BuddyHub::release_triggers() {
-                self.conn.send_datagram(h.with_pad(idx as u16).encode());
-            }
+        attached.iter().for_each(|&idx| self.let_go(idx));
+    }
+
+    /// Stops wire pad `idx`'s rumble and releases its trigger effects.
+    fn let_go(&mut self, idx: usize) {
+        let (vr, pad) = (self.vr_feel.as_ref(), idx as u16);
+        send_rumble(&self.conn, &mut self.rumble, vr, pad, (0, 0, 0, 0));
+        for h in crate::inject::pad_buddy::BuddyHub::release_triggers() {
+            send_output(&self.conn, vr, h.with_pad(pad));
         }
     }
 
@@ -1350,13 +1499,7 @@ impl InputLoop {
                 .buddy
                 .hub()
                 .withdraw(self.pads.router.buddy.id, None);
-            for &idx in &attached {
-                let stop = self.rumble.on_level(idx as u16, (0, 0, 0, 0));
-                self.conn.send_datagram(stop);
-                for h in crate::inject::pad_buddy::BuddyHub::release_triggers() {
-                    self.conn.send_datagram(h.with_pad(idx as u16).encode());
-                }
-            }
+            attached.iter().for_each(|&idx| self.let_go(idx));
             self.rumble_seen = None;
             self.out_seen = None;
         }
@@ -1434,8 +1577,8 @@ impl InputLoop {
             return;
         };
         for idx in self.wire.attached() {
-            self.conn
-                .send_datagram(self.rumble.on_level(idx as u16, lv));
+            let vr = self.vr_feel.as_ref();
+            send_rumble(&self.conn, &mut self.rumble, vr, idx as u16, lv);
         }
     }
 
@@ -1452,8 +1595,8 @@ impl InputLoop {
         };
         for idx in self.wire.attached() {
             for h in &out {
-                self.conn
-                    .send_datagram(h.clone().with_pad(idx as u16).encode());
+                let h = h.clone().with_pad(idx as u16);
+                send_output(&self.conn, self.vr_feel.as_ref(), h);
             }
         }
     }
@@ -1559,10 +1702,9 @@ impl InputLoop {
             ClientInput::PadIdentity(id) if mask & GRANT_GAMEPAD != 0 => {
                 self.pads.set_identity(&id)
             }
-            ClientInput::Pen(batch) if mask & GRANT_POINTER != 0 => self.pen.apply(&reframe_pen(
-                &batch,
-                &self.frame_map.lock().unwrap_or_else(|e| e.into_inner()),
-            )),
+            ClientInput::Pen(batch) if mask & GRANT_POINTER != 0 => self
+                .pen
+                .apply(&reframe_pen(&batch, &self.frame_map.framing())),
             ClientInput::Touchpad(frame) if mask & GRANT_POINTER != 0 => {
                 self.touchpad.apply(&frame)
             }
@@ -1574,8 +1716,8 @@ impl InputLoop {
     }
 
     /// A raw report builds its Steam Controller ([`Pads::raw_builds`]) through [`Self::apply`]
-    /// before it lands; any other rich input only reaches a device that exists. A buddy's goes
-    /// nowhere.
+    /// before it lands; any other rich input only reaches a device that exists, a pad's status
+    /// also the one built next. A buddy's goes nowhere.
     fn on_rich(&mut self, rich: punktfunk_core::quic::RichInput) {
         use punktfunk_core::quic::RichInput;
         match rich {
@@ -1592,7 +1734,7 @@ impl InputLoop {
             }
             _ => {}
         }
-        self.pads.router.apply_rich(rich);
+        self.pads.apply_rich(rich);
     }
 
     /// A button or axis move drops while the pads rest off the console. Arrivals and removals
@@ -1687,17 +1829,14 @@ impl InputLoop {
     }
 
     /// Pointer and keyboard, noted in the held set first so a mid-press disconnect is undone,
-    /// and sent under the session's end flag ([`Held::send`]). The framing is the first
-    /// screen's encoder's; the others are not cropped.
-    fn inject(&mut self, mut ev: InputEvent) {
+    /// and sent under the session's end flag ([`Held::send`]), placed by [`HeldLook::place`].
+    fn inject(&mut self, ev: InputEvent) {
+        let pressing = self.held.held.pressing();
         self.held.held.note(&ev);
-        if ev.screen() == 0 {
-            reframe_input(
-                &mut ev,
-                &self.frame_map.lock().unwrap_or_else(|e| e.into_inner()),
-            );
+        let now = std::time::Instant::now();
+        if let Some(ev) = self.look.place(ev, &self.frame_map, pressing, now) {
+            self.held.send(ev);
         }
-        self.held.send(ev);
     }
 
     /// Every wake, after its input: the pen's and touchpad's timeouts and the lead side of
@@ -1724,27 +1863,31 @@ impl InputLoop {
 
     /// Every tick (≤1 ms Steam Controller, ≤4 ms else, at once on a pad's wake, after every item
     /// off Linux): games block on EVIOCSFF and HID GET_REPORT. Rumble is 0xCA; rich HID-out is 0xCD, and a feature
-    /// report goes to the control task for a client that reads them there.
+    /// report goes to the control task for a client that reads them there. Both hands play what is
+    /// for the VR controllers' pad ([`send_rumble`]).
     /// While the pads rest off the console the backends pump and nothing goes out.
     fn pump_feedback(&mut self) {
-        let (conn, rumble) = (&self.conn, &mut self.rumble);
+        let (conn, rumble, vr) = (&self.conn, &mut self.rumble, self.vr_feel.as_ref());
         let (pad_tx, pad_writes) = (&self.pad_tx, self.pad_writes);
         self.pads.router.pump(
             self.desk,
-            |pad, low, high, lt, rt| {
-                conn.send_datagram(rumble.on_level(pad, (low, high, lt, rt)));
-            },
-            |h| match (h, pad_tx) {
-                (punktfunk_core::quic::HidOutput::HidRaw { pad, kind, data }, Some(tx))
-                    if pad_writes && kind == punktfunk_core::quic::HID_RAW_FEATURE =>
-                {
-                    let _ = tx.send(PadToClient::Feature(punktfunk_core::quic::PadFeature {
-                        pad,
-                        data,
-                    }));
+            |pad, low, high, lt, rt| send_rumble(conn, rumble, vr, pad, (low, high, lt, rt)),
+            |h| {
+                if vr.is_some_and(|vr| vr.output(&h)) {
+                    return;
                 }
-                (h, _) => {
-                    conn.send_datagram(h.encode());
+                match (h, pad_tx) {
+                    (punktfunk_core::quic::HidOutput::HidRaw { pad, kind, data }, Some(tx))
+                        if pad_writes && kind == punktfunk_core::quic::HID_RAW_FEATURE =>
+                    {
+                        let _ = tx.send(PadToClient::Feature(punktfunk_core::quic::PadFeature {
+                            pad,
+                            data,
+                        }));
+                    }
+                    (h, _) => {
+                        conn.send_datagram(h.encode());
+                    }
                 }
             },
         );
@@ -1862,6 +2005,8 @@ pub(super) fn input_thread(
     // per-pad `MotionCadence` histogram cannot be what the summary reads.
     counters: Arc<crate::session_status::SessionCounters>,
     knobs: super::SessionKnobs,
+    // Both hands of a VR session, for the pad its controllers are.
+    vr_feel: Option<super::stream::vr::VrPadFeel>,
 ) {
     crate::inject::raise_input_thread();
     let mut lp = InputLoop {
@@ -1876,6 +2021,7 @@ pub(super) fn input_thread(
             route: inj_tx,
             ended: stop.clone(),
         },
+        look: HeldLook::default(),
         // `on_sinks` offers them before the first input.
         pen: PenSession::new(false),
         touchpad: crate::touchpad_sink::TouchpadSink::new(false),
@@ -1896,6 +2042,7 @@ pub(super) fn input_thread(
         rumble_seen: None,
         out_seen: None,
         desk: true,
+        vr_feel,
         #[cfg(target_os = "linux")]
         pad_wake: PadWakeup::default(),
     };
@@ -2041,6 +2188,80 @@ mod tests {
             (out.seq, out.samples()[0].x, out.samples()[0].y),
             (7, 0.5, 0.1)
         );
+    }
+
+    /// A game turns its camera under a held button: at 60 Hz it reads how far the pointer is from
+    /// one spot and puts it back there. The client sends a position every 4 ms for the whole drag.
+    #[test]
+    fn a_drag_that_turns_a_camera_turns_it_once() {
+        let (map, t0) = (PictureMap::default(), std::time::Instant::now());
+        let mut look = HeldLook::default();
+        let spot = 500;
+        let (mut pointer, mut turned) = (spot, 0);
+        let mut place = |ms: u64, kind, x, pressing| {
+            let ev = InputEvent {
+                kind,
+                _pad: [0; 3],
+                code: 3,
+                x,
+                y: 300,
+                flags: (1920 << 16) | 1080,
+            };
+            let now = t0 + std::time::Duration::from_millis(ms);
+            look.place(ev, &map, pressing, now)
+        };
+        place(0, InputKind::MouseMoveAbs, spot, false);
+        place(1, InputKind::MouseButtonDown, 0, false);
+        for n in 1..=100 {
+            match place(n * 4, InputKind::MouseMoveAbs, spot + n as i32 * 3, true) {
+                Some(ev) if ev.kind == InputKind::MouseMove => pointer += ev.x,
+                Some(ev) => pointer = ev.x,
+                None => {}
+            }
+            if n % 4 == 0 {
+                turned += pointer - spot;
+                pointer = spot;
+                map.pointer_hidden.store(true, Ordering::Relaxed);
+            }
+        }
+        assert_eq!(turned, 300);
+
+        // The button is up, and the app has not shown the pointer yet.
+        place(401, InputKind::MouseButtonUp, 0, true);
+        let late = place(420, InputKind::MouseMoveAbs, spot + 304, false).unwrap();
+        assert_eq!((late.kind, late.x, late.y), (InputKind::MouseMove, 4, 0));
+        map.pointer_hidden.store(false, Ordering::Relaxed);
+        let back = place(440, InputKind::MouseMoveAbs, spot + 310, false).unwrap();
+        assert_eq!((back.kind, back.x), (InputKind::MouseMoveAbs, spot + 310));
+    }
+
+    /// Hidden before the press, or long after it, the pointer is one an app draws itself.
+    #[test]
+    fn an_app_that_draws_its_own_pointer_gets_positions() {
+        let (map, t0) = (PictureMap::default(), std::time::Instant::now());
+        let ev = |kind, x| InputEvent {
+            kind,
+            _pad: [0; 3],
+            code: 1,
+            x,
+            y: 40,
+            flags: (1920 << 16) | 1080,
+        };
+        let at = |ms| t0 + std::time::Duration::from_millis(ms);
+        let (go, down) = (InputKind::MouseMoveAbs, InputKind::MouseButtonDown);
+        let mut look = HeldLook::default();
+        map.pointer_hidden.store(true, Ordering::Relaxed);
+        look.place(ev(down, 0), &map, false, at(0));
+        let drag = look.place(ev(go, 70), &map, true, at(10)).unwrap();
+        assert_eq!(drag, ev(go, 70), "a brush stroke");
+
+        let mut look = HeldLook::default();
+        map.pointer_hidden.store(false, Ordering::Relaxed);
+        look.place(ev(down, 0), &map, false, at(0));
+        map.pointer_hidden.store(true, Ordering::Relaxed);
+        look.place(ev(InputKind::MouseButtonUp, 0), &map, true, at(50));
+        let later = look.place(ev(go, 90), &map, false, at(1_000)).unwrap();
+        assert_eq!(later, ev(go, 90), "a click that opened a game");
     }
 
     /// A key held across a compositor switch is let go on the injector it went down on, and a
@@ -2605,13 +2826,12 @@ mod tests {
                     false,
                     Arc::default(),
                     Arc::new(AtomicU32::new(0)),
-                    Arc::new(std::sync::Mutex::new(
-                        punktfunk_core::video_fit::Reframe::default(),
-                    )),
+                    FrameMap::default(),
                     Arc::new(crate::pad_feed::PadFeed::new()),
                     stop,
                     Arc::new(crate::session_status::SessionCounters::default()),
                     crate::native::SessionKnobs::read(),
+                    None,
                 )
             })
         };
@@ -2851,6 +3071,38 @@ mod tests {
         assert_eq!(sent(&mut pads, true), (vec![rumble], vec![led]));
         assert_eq!(sent(&mut pads, true), (vec![], vec![]), "held, sent once");
         assert_eq!(sent(&mut buzzing(), false), (vec![], vec![]), "at rest");
+    }
+
+    /// A pad's battery and plugs reach the device built after them, and end with the pad.
+    #[test]
+    fn a_status_waits_for_its_pads_device() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        use punktfunk_core::quic::{PadStatus, RichInput};
+        static POOL: PadSlotPool = PadSlotPool::new();
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        pads.router.slots = PadSlotMap::with_pool(&POOL);
+        pads.router.kinds[3] = GamepadPref::DualSense;
+        pads.declared[3] = Some(GamepadPref::DualSense);
+        let written = crate::inject::fake_pads::Recording::default();
+        pads.router
+            .backends
+            .fake(GamepadPref::DualSense, written.clone());
+
+        let status = PadStatus {
+            battery: 40,
+            flags: PadStatus::WIRED | PadStatus::CHARGING,
+        };
+        pads.apply_rich(RichInput::PadStatus { pad: 3, status });
+        assert!(written.take().is_empty(), "no device yet");
+        pads.handle(&attached(3));
+        assert_eq!(written.take().last().map(|st| st.status), Some(status));
+        pads.handle(&attached(3));
+        assert_eq!(written.take().len(), 1, "handed over once");
+
+        pads.forget_declaration(3);
+        assert_eq!(pads.status[3], None);
+        // An index past the last pad is dropped.
+        pads.apply_rich(RichInput::PadStatus { pad: 255, status });
     }
 
     /// Incremental events fold in, a newer snapshot replaces the pad, and a removal

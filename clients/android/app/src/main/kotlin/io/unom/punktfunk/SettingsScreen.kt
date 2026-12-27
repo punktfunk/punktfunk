@@ -474,6 +474,7 @@ private fun PresetDialogs(
             preset = preset,
             boundHosts = hosts.count { it.presetId == preset.id },
             pinnedCards = hosts.count { preset.id in it.pinnedPresetIds },
+            boundGames = hosts.sumOf { host -> host.gamePresets.values.count { it == preset.id } },
             onConfirm = {
                 presetStore.delete(preset.id)
                 // Bindings and pins are left dangling on purpose: they resolve to "no preset" and
@@ -823,18 +824,20 @@ private fun GeneralSettings(s: Settings, update: (String, Settings) -> Unit, onR
             onCheckedChange = scope.onShowAdvanced,
         )
     }
-    // The overlay's vocabulary, corner and size and the exit hint: this device's screen (tier G).
-    DeviceScopeOnly {
-        val d = Settings()
-        val corner = s.hudPlacement.ifEmpty { "topLeading" }
-        AdvancedGroup(
-            changed = changedCount(
-                s.advancedStats != d.advancedStats,
-                corner != "topLeading",
-                s.statsScalePct != d.statsScalePct,
-                s.exitHint != d.exitHint,
-            ),
-        ) {
+    // The overlay's vocabulary and corner and the exit hint are this device's screen. Its size a
+    // preset may override.
+    val d = Settings()
+    val corner = s.hudPlacement.ifEmpty { "topLeading" }
+    AdvancedGroup(
+        changed = changedCount(
+            s.advancedStats != d.advancedStats,
+            corner != "topLeading",
+            s.statsScalePct != d.statsScalePct,
+            s.exitHint != d.exitHint,
+        ),
+        fields = setOf("stats_scale_pct"),
+    ) {
+        DeviceScopeOnly {
             ToggleRow(
                 title = stringResource(R.string.player_advanced_stats),
                 subtitle = stringResource(R.string.player_advanced_stats_hint),
@@ -847,12 +850,15 @@ private fun GeneralSettings(s: Settings, update: (String, Settings) -> Unit, onR
                 selected = corner,
                 caption = stringResource(R.string.player_hud_placement_hint),
             ) { v -> update("hud_placement", s.copy(hudPlacement = v)) }
-            SettingDropdown(
-                label = stringResource(R.string.player_stats_scale_pct),
-                options = STATS_SCALE_OPTIONS.map { it to stringResource(R.string.common_percent, it) },
-                selected = s.statsScalePct.coerceIn(75, 200),
-                caption = stringResource(R.string.android_stats_scale_pct_hint),
-            ) { v -> update("stats_scale_pct", s.copy(statsScalePct = v)) }
+        }
+        SettingDropdown(
+            label = stringResource(R.string.player_stats_scale_pct),
+            options = STATS_SCALE_OPTIONS.map { it to stringResource(R.string.common_percent, it) },
+            selected = s.statsScalePct.coerceIn(75, 200),
+            field = "stats_scale_pct",
+            caption = stringResource(R.string.android_stats_scale_pct_hint),
+        ) { v -> update("stats_scale_pct", s.copy(statsScalePct = v)) }
+        DeviceScopeOnly {
             ToggleRow(
                 title = stringResource(R.string.player_exit_hint),
                 subtitle = stringResource(R.string.player_exit_hint_hint),
@@ -860,9 +866,9 @@ private fun GeneralSettings(s: Settings, update: (String, Settings) -> Unit, onR
                 onCheckedChange = { on -> update("exit_hint", s.copy(exitHint = on)) },
             )
         }
-        // The page's last row. A preset resets row by row, so only the defaults have it.
-        ResetAllGroup(onResetAll)
     }
+    // The page's last row. A preset resets row by row, so only the defaults have it.
+    DeviceScopeOnly { ResetAllGroup(onResetAll) }
 }
 
 /** Every setting back to a fresh install's, asked first. */
@@ -1275,7 +1281,7 @@ private fun HostScreenGroup(s: Settings, update: (String, Settings) -> Unit) {
     val context = LocalContext.current
     var known by remember { mutableStateOf<List<Pair<String, DisplayTargets.Targets>>>(emptyList()) }
     LaunchedEffect(Unit) {
-        val hosts = KnownHostStore(context).all().filter { it.paired && it.fpHex.isNotEmpty() }
+        val hosts = KnownHostStore(context).all().filter { it.answers }
         if (hosts.isEmpty()) return@LaunchedEffect
         known = withContext(Dispatchers.IO) {
             val id = IdentityHolder.shared(context).await() ?: return@withContext emptyList()
@@ -1545,8 +1551,6 @@ private fun ControllerSettings(s: Settings, update: (String, Settings) -> Unit, 
                 enabled = s.gamepadForwarding,
                 onCheckedChange = { on -> update("pad_haptics", s.copy(padHaptics = on)) },
             )
-            // Off by default (see Settings.padSpeaker), and a silent pad speaker looks exactly like
-            // broken hardware, so the subtitle says the default out loud.
             ToggleRow(
                 title = stringResource(R.string.player_pad_speaker),
                 subtitle = stringResource(R.string.player_pad_speaker_hint),

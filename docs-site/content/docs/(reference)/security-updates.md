@@ -1,9 +1,10 @@
 ---
-title: Security Updates & Support
+title: Security updates & support
 description: How long Punktfunk gets security fixes, how they reach each install, where fixed flaws are listed, and who makes it.
 ---
 
-How long Punktfunk gets security fixes, how they reach you, and who stands behind them.
+Each Punktfunk release gets security fixes for at least five years. This page says how they reach you
+and who stands behind them.
 
 ## Support period
 
@@ -22,9 +23,9 @@ security fix ships as a patch release instead of waiting for the next feature re
 
 | Install | Update |
 |---|---|
-| Host | The web console shows a newer release, and on most installs **Update now** installs it. See [Updating the Host](/docs/updating), which also shows how to [turn the check off](/docs/updating#turn-the-check-off). |
+| Host | The web console shows a newer release, and on most installs **Update now** installs it. See [Update the host](/docs/updating), which also shows how to [turn the check off](/docs/updating#turn-the-check-off). |
 | App from the App Store, Google Play or the Amazon Appstore | The store updates it. |
-| Every other app | [Keeping a client up to date](/docs/install-client#keeping-a-client-up-to-date) |
+| Every other app | [Update the app](/docs/update-client) has the steps for each device. |
 
 Every download is signed or ships with a checksum:
 [Verifying what you downloaded](https://git.unom.io/unom/punktfunk/src/branch/main/SECURITY.md#verifying-what-you-downloaded).
@@ -49,16 +50,16 @@ Found one yourself? [Report it privately](/docs/security#reporting-a-vulnerabili
 ## What Punktfunk is built for
 
 Punktfunk streams a computer's desktop and games to your own devices over a network you trust:
-your home network, or a VPN. It isn't built to face the internet directly.
-[Security & Safe Use](/docs/security) covers what protects a host, what a paired device can do,
-and how to harden it.
+your home network, or [a VPN](/docs/away-from-home). It isn't built to face the internet directly.
+[Security & safe use](/docs/security) covers what protects a host, what a paired device can do,
+and what never to do.
 
 ## Remove Punktfunk and its data
 
 | What | How |
 |---|---|
-| A host, with its identity, paired devices and console password | [Uninstalling](/docs/uninstall) |
-| An app, and what it leaves behind | [Uninstalling a Client](/docs/uninstall-client) |
+| A host, with its identity, paired devices and console password | [Uninstall](/docs/uninstall) |
+| An app, and what it leaves behind | [Uninstall the app](/docs/uninstall-client) |
 | One paired device | **Devices** in the [web console](/docs/web-console) |
 
 ## Component list

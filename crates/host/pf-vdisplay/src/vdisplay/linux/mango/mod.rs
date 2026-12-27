@@ -364,8 +364,7 @@ impl VirtualDisplay for MangoDisplay {
     /// Called before every `create`; peeks the slot `create` will resolve, as on Umbriel.
     fn set_client_identity(&mut self, fingerprint: Option<[u8; 32]>) {
         self.client_fp = fingerprint;
-        let default = crate::policy::Identity::Shared;
-        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0));
     }
 
     fn client_identity(&self) -> Option<[u8; 32]> {
@@ -400,11 +399,7 @@ impl VirtualDisplay for MangoDisplay {
     fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
         let mode = screen.mode();
         probe()?;
-        self.last_slot = crate::identity::resolve_slot(
-            self.client_fp,
-            (mode.width, mode.height),
-            crate::policy::Identity::Shared,
-        );
+        self.last_slot = crate::identity::resolve_slot(self.client_fp, (mode.width, mode.height));
         let mhz = mode.millihz().max(1000);
         let (output, reused, made) = {
             let mut live = live();

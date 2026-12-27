@@ -224,13 +224,15 @@ public final class GamepadCapture {
     /// A shortcut this capture does not run itself fired on the pad with this wire index:
     /// opening the dial, a key combination, a host action, anything the dial does. Main actor.
     public var onShortcut: ((Shortcuts.Action, Shortcuts.Phase, UInt32) -> Void)?
-    /// A pad press while the ring owns the pad (`ringOpen`), with the pad's wire index.
+    /// A pad press while the ring or the launch hold owns the pad (`ringOpen`), with the pad's
+    /// wire index.
     public var onRingNav: ((RingNav, UInt32) -> Void)?
-    /// The ring is up: everything held is released on the host NOW (a held sprint must not
-    /// survive a menu), and until it closes the hardware state is adopted silently while its
-    /// edges drive the ring. Touchpad fingers and motion stay off the wire as well, the phone's
-    /// mirrored gyro included. On close nothing is replayed: what is still held is already the
-    /// slot's state, so the next diff sends only real changes.
+    /// The ring is up, or the console's launch hold covers the stream: everything held is
+    /// released on the host NOW (a held sprint must not survive a menu), and until it closes the
+    /// hardware state is adopted silently while its edges go to `onRingNav`. Touchpad fingers and
+    /// motion stay off the wire as well, the phone's mirrored gyro included. On close nothing is
+    /// replayed: what is still held is already the slot's state, so the next diff sends only real
+    /// changes.
     public var ringOpen = false {
         didSet {
             guard ringOpen != oldValue else { return }
@@ -299,6 +301,8 @@ public final class GamepadCapture {
     }
 
     public func start() {
+        // No controller reports while the app is not active: a button that reads as held may be up again.
+        suspended = !manager.appActive
         manager.streamStarted(side: side)
         follow()
         movedSub = manager.sidesMoved.sink { [weak self] move in
@@ -344,7 +348,7 @@ public final class GamepadCapture {
                 self.suspended = false
                 // Re-send every open pad's current state (GC delivered nothing while inactive).
                 for slot in self.slots {
-                    if let ext = slot.controller.extendedGamepad { self.sync(slot, ext) }
+                    if let ext = slot.controller.extendedGamepad { self.adopt(slot, ext) }
                 }
                 self.updateDeviceGyro()
             }
@@ -393,7 +397,7 @@ public final class GamepadCapture {
         parked = false
         for slot in slots {
             attach(slot)
-            if let ext = slot.controller.extendedGamepad { sync(slot, ext) }
+            if let ext = slot.controller.extendedGamepad { adopt(slot, ext) }
         }
         watchResting(mine(manager.forwarded))
         updateDeviceGyro()
@@ -502,8 +506,8 @@ public final class GamepadCapture {
     /// close any slot no longer wanted (flushing its held wire state, then a remove, or a hold
     /// for a controller that left), and with `opening`, open each numbered controller on its
     /// number's index. A controller that keeps its number keeps its slot untouched, so a second
-    /// pad connecting never disturbs the first. A resting one is only listened to. Mirrors
-    /// pf-client-core's `reconcile_slots`.
+    /// pad connecting never disturbs the first. A resting one is only listened to, and one that
+    /// `waitsForSc2` opens with the next `forwarded`. Mirrors pf-client-core's `reconcile_slots`.
     ///
     /// A slot whose index moved is closed and opened on the new one: the host's rumble and HID
     /// output are routed by index. A controller that moved to another side is no leaver, so it
@@ -521,7 +525,8 @@ public final class GamepadCapture {
             closeSlot(slot, leaves: !present.contains(ObjectIdentifier(slot.controller)))
         }
         if opening {
-            for dc in mine where !slots.contains(where: { $0.controller === dc.controller }) {
+            for dc in mine where !slots.contains(where: { $0.controller === dc.controller })
+                && !manager.waitsForSc2(dc) {
                 openSlot(dc)
             }
             for index in held.settle(manager.board, sides: manager.sides, side: side) {
@@ -539,12 +544,13 @@ public final class GamepadCapture {
         return forwarded.filter { manager.handle(for: $0).map { sides.on($0, side) } ?? false }
     }
 
-    /// Listen for the first press of each controller of `mine` with no slot: it rests, and the
-    /// press gives it a number, then a slot. Only a capture in the front window listens, and
+    /// Listen for the first press of each controller of `mine` with no number and no slot: it
+    /// rests, and the press gives it both. Only a capture in the front window listens, and
     /// without `adding` it only stops listening.
     private func watchResting(_ mine: [GamepadManager.DiscoveredController], adding: Bool = true) {
         let resting = parked ? [] : mine.filter { dc in
-            !slots.contains { $0.controller === dc.controller } && dc.controller.extendedGamepad != nil
+            manager.padIndex(for: dc) == nil && dc.controller.extendedGamepad != nil
+                && !slots.contains { $0.controller === dc.controller }
         }
         let keep = Set(resting.map { ObjectIdentifier($0.controller) })
         for (key, c) in watched where !keep.contains(key) {
@@ -594,7 +600,20 @@ public final class GamepadCapture {
         }
         guard !parked else { return }
         attach(slot)
-        sync(slot, ext)
+        // The press that woke a resting controller acts at once.
+        if watched[ObjectIdentifier(dc.controller)] != nil { sync(slot, ext) } else { adopt(slot, ext) }
+    }
+
+    /// Read a controller this capture takes up. A button the ring reads that is already down is
+    /// no press while the ring or the launch hold owns the pad: the A that launched the game may
+    /// still be held, and must not close the hold.
+    private func adopt(_ slot: Slot, _ g: GCExtendedGamepad) {
+        guard live else { return }
+        if ringOpen {
+            let nav = Self.ringNav.keys.reduce(0, |)
+            slot.physical |= Self.buttonMask(g, named: slot.named) & nav
+        }
+        sync(slot, g)
     }
 
     /// Attach a slot's GameController handlers and claim its system gestures and motion sensors.
@@ -914,7 +933,7 @@ public final class GamepadCapture {
     /// `GCDualShockGamepad` (DualShock 4), which don't share a common touchpad type, so we
     /// downcast either and project the identical `touchpad*` properties. `nil` for any other
     /// controller (Xbox, MFi).
-    private static func touchpad(
+    static func touchpad(
         _ g: GCExtendedGamepad
     ) -> (primary: GCControllerDirectionPad, secondary: GCControllerDirectionPad,
           button: GCControllerButtonInput)? {

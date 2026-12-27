@@ -161,6 +161,7 @@ export const HookForm: FC<{
 		// would read as "filter on nothing" to anyone reading the config file later.
 		const out: HookEntry = {
 			on: draft.on.trim(),
+			...(draft.disabled ? { disabled: true } : {}),
 			...(kind === "run"
 				? { run: action.trim(), webhook: null }
 				: { webhook: action.trim(), run: null }),

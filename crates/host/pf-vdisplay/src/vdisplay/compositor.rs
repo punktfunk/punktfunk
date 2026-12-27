@@ -984,11 +984,82 @@ pub fn detect() -> Result<Compositor> {
             apply_session_env(&active);
             return Ok(c);
         }
+        if let Some(desktop) = unsupported_desktop() {
+            return Err(desktop.into());
+        }
         let desktop = pf_host_config::session::current_desktop()
             .unwrap_or_default()
             .to_ascii_uppercase();
         compositor_from_xdg(&desktop)
     }
+}
+
+/// A desktop whose compositor can't create a virtual display. Its library games still stream,
+/// each in a gamescope the host starts.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedDesktop {
+    /// The desktop's own name, as a person reads it.
+    pub name: &'static str,
+    /// Its compositor's process name.
+    comm: &'static str,
+    /// Its name in `XDG_CURRENT_DESKTOP`, in upper case.
+    xdg: &'static str,
+    /// What works on it.
+    docs: &'static str,
+}
+
+#[cfg(target_os = "linux")]
+impl UnsupportedDesktop {
+    pub const COSMIC: Self = UnsupportedDesktop {
+        name: "COSMIC",
+        comm: "cosmic-comp",
+        xdg: "COSMIC",
+        docs: "https://docs.punktfunk.unom.io/docs/cosmic",
+    };
+    const CINNAMON: Self = UnsupportedDesktop {
+        name: "Cinnamon",
+        comm: "cinnamon",
+        xdg: "CINNAMON",
+        docs: "https://docs.punktfunk.unom.io/docs/debian#cinnamon-linux-mint-and-lmde",
+    };
+
+    /// The one that `is` says yes to.
+    fn find(is: impl Fn(&Self) -> bool) -> Option<Self> {
+        [Self::COSMIC, Self::CINNAMON].into_iter().find(is)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for UnsupportedDesktop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} can't create a virtual display, so its desktop can't be streamed. Library games \
+             can, through gamescope. See {}",
+            self.name, self.docs
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::error::Error for UnsupportedDesktop {}
+
+/// The [`UnsupportedDesktop`] this user runs. It says nothing of a desktop that streams, so ask
+/// [`detect_active_session`] first.
+#[cfg(target_os = "linux")]
+pub fn unsupported_desktop() -> Option<UnsupportedDesktop> {
+    crate::proc::own_pids()
+        .filter_map(|(_, path)| crate::proc::match_name(&path))
+        .find_map(|comm| UnsupportedDesktop::find(|d| d.comm == comm))
+}
+
+/// The live session's compositor, where one is found. Windows has one and detects nothing.
+pub fn live_compositor() -> Option<Compositor> {
+    #[cfg(windows)]
+    return Some(Compositor::Windows);
+    #[cfg(not(windows))]
+    detect().ok()
 }
 
 /// The backend `probe-compositor` checks: [`detect`]'s answer, except on Windows. Windows has one
@@ -1047,16 +1118,10 @@ fn unknown_pin_error(v: &str) -> anyhow::Error {
 /// the pin and the live session.
 #[cfg(target_os = "linux")]
 fn compositor_from_xdg(desktop: &str) -> Result<Compositor> {
-    // CINNAMON before GNOME is load-bearing: a session advertising both would
-    // match GNOME, get Mutter, and fail inside `org.gnome.Mutter.ScreenCast`.
-    // The more specific desktop wins.
-    if desktop.contains("CINNAMON") {
-        anyhow::bail!(
-            "Cinnamon (XDG_CURRENT_DESKTOP='{desktop}') has no virtual-output API — its \
-             compositor Muffin serves no `RecordVirtual`. Set PUNKTFUNK_COMPOSITOR=gamescope in \
-             host.env for a headless gamescope per connect. See \
-             https://docs.punktfunk.unom.io/docs/debian#cinnamon-linux-mint-and-lmde"
-        )
+    // Before the sniff: a Cinnamon session can advertise GNOME too, would match it, get Mutter,
+    // and fail inside `org.gnome.Mutter.ScreenCast`.
+    if let Some(d) = UnsupportedDesktop::find(|d| desktop.contains(d.xdg)) {
+        return Err(d.into());
     }
     SNIFF_ORDER
         .into_iter()
@@ -1120,19 +1185,40 @@ mod tests {
         assert!(DisplayKind::Own(Compositor::Mango).runs_fractional_rates());
     }
 
-    /// Muffin has no virtual-output API: there is no `PUNKTFUNK_COMPOSITOR`
-    /// that makes Cinnamon host a virtual display. The error must name gamescope.
+    /// No `PUNKTFUNK_COMPOSITOR` makes these desktops host a virtual display. The error must
+    /// name the desktop and gamescope, by its desktop name and by its running compositor.
     #[cfg(target_os = "linux")]
     #[test]
-    fn cinnamon_is_told_to_use_gamescope_not_to_pick_a_backend() {
+    fn a_desktop_without_virtual_displays_is_told_to_use_gamescope() {
         // Mint/LMDE set `X-Cinnamon`; the GNOME-compatibility token must not win.
-        for v in ["X-CINNAMON", "CINNAMON", "X-CINNAMON:GNOME-FLASHBACK"] {
-            let err = compositor_from_xdg(v)
-                .expect_err("Cinnamon cannot host a virtual display")
-                .to_string();
-            assert!(err.contains("gamescope"), "no gamescope route named: {err}");
-            assert!(err.contains("Muffin"), "does not say why: {err}");
+        for (xdg, name) in [
+            ("X-CINNAMON", "Cinnamon"),
+            ("CINNAMON", "Cinnamon"),
+            ("X-CINNAMON:GNOME-FLASHBACK", "Cinnamon"),
+            ("COSMIC", "COSMIC"),
+            ("POP:COSMIC", "COSMIC"),
+        ] {
+            let err = compositor_from_xdg(xdg).expect_err("it has no backend");
+            let found = err.downcast_ref::<UnsupportedDesktop>().expect("typed");
+            assert_eq!(found.name, name, "{xdg}");
+            assert!(err.to_string().contains("gamescope"), "{err}");
         }
+    }
+
+    /// A script's process carries the script's name, so this one runs as `cosmic-comp`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_running_cosmic_is_found_by_its_compositor() {
+        let (dir, _) = crate::fake::fake_tool("cosmic", "cosmic-comp", "read _\n");
+        let mut child = std::process::Command::new(dir.join("cosmic-comp"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the fake compositor");
+        let found = unsupported_desktop();
+        drop(child.stdin.take());
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.map(|d| d.name), Some("COSMIC"));
     }
 
     /// An explicit `cinnamon`/`muffin` pin must not list `mutter` (Muffin is a

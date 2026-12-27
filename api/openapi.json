@@ -19,7 +19,7 @@
           "actions"
         ],
         "summary": "List host actions",
-        "description": "Per-caller view: platform availability plus whether this caller may invoke each one.\nAdmin: everything permitted. Paired cert: power per the device's live Host-power grant,\n`host.update` per its Manage-host grant, `display.next` while the device streams a session\nof its own and may choose its screen. `host.update` is listed only while a newer release is\nout and this install updates in one click. Unknown ids still render with the\nserver-supplied title.",
+        "description": "Per-caller view: platform availability plus whether this caller may invoke each one.\nAdmin: everything permitted. Paired cert: power per the device's live Host-power grant,\n`host.update` per its Manage-host grant, `display.next` while the device streams a session\nof its own and may choose its screen, `display.release` per its Manage-host grant.\n`host.update` is listed only while a newer release is out and this install updates in one\nclick, `display.release` only while a screen is kept after its stream. Unknown ids still\nrender with the server-supplied title.",
         "operationId": "listActions",
         "responses": {
           "200": {
@@ -52,13 +52,13 @@
           "actions"
         ],
         "summary": "Invoke a host action",
-        "description": "Id-only, empty body: nothing in the request reaches the privileged path. Power actions\nanswer `202`, end every session (typed HostPower close), wait ~1 s so this response\nflushes, then act; paired-cert callers need Host power and are `409` while another\ndevice's session is live or a seat host doesn't answer, the admin console never is. One\npower action at a time.\n`host.update` answers `202` and starts the update the host's own check offers, which ends\nevery stream when the host restarts; a paired cert needs Manage host and is `409` while\nanother device's session is live. Progress and outcome are on `GET /update/status`.\n`display.next` answers `200` with the monitor now streamed and ends nothing; a paired\ncert needs a live session of its own and the Choose-its-screen grant.",
+        "description": "Id-only, empty body: nothing in the request reaches the privileged path. Power actions\nanswer `202`, end every session (typed HostPower close), wait ~1 s so this response\nflushes, then act; paired-cert callers need Host power and are `409` while another\ndevice's session is live or a seat host doesn't answer, the admin console never is. One\npower action at a time.\n`host.update` answers `202` and starts the update the host's own check offers, which ends\nevery stream when the host restarts; a paired cert needs Manage host and is `409` while\nanother device's session is live. Progress and outcome are on `GET /update/status`.\n`display.next` answers `200` with the monitor now streamed and ends nothing; a paired\ncert needs a live session of its own and the Choose-its-screen grant.\n`display.release` answers `200` once every screen kept after its stream is gone and the\nmonitors it turned off are back; no stream ends. A paired cert needs Manage host and is\n`409` while that would close a game another device left running.",
         "operationId": "invokeAction",
         "parameters": [
           {
             "name": "id",
             "in": "path",
-            "description": "Action id (`power.sleep`, `power.reboot`, `power.shutdown`, `host.restart`, `host.update`, `display.next`)",
+            "description": "Action id (`power.sleep`, `power.reboot`, `power.shutdown`, `host.restart`, `host.update`, `display.next`, `display.release`)",
             "required": true,
             "schema": {
               "type": "string"
@@ -67,7 +67,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Done (`display.next`): the monitor streamed from now on",
+            "description": "Done: the monitor streamed from now on (`display.next`), or the kept screens are released (`display.release`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -90,7 +90,7 @@
             }
           },
           "403": {
-            "description": "This caller's access does not include this action (no Host power grant; for `host.update`, no Manage host grant; for `display.next`, no live session of its own or no Choose-its-screen grant)",
+            "description": "This caller's access does not include this action (no Host power grant; for `host.update` and `display.release`, no Manage host grant; for `display.next`, no live session of its own or no Choose-its-screen grant)",
             "content": {
               "application/json": {
                 "schema": {
@@ -110,7 +110,7 @@
             }
           },
           "409": {
-            "description": "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, a Mac host asked to restart or shut down, …), or `host.update` has nothing to install or no one-click update on this install",
+            "description": "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, a Mac host asked to restart or shut down, …), `host.update` has nothing to install or no one-click update on this install, or `display.release` would close another device's game (cert lane)",
             "content": {
               "application/json": {
                 "schema": {
@@ -945,6 +945,68 @@
         "x-scope": "host"
       }
     },
+    "/api/v1/diagnostics/export": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Export a session's diagnostics",
+        "description": "One zip to attach to a bug report, under 10 MB: the host's debug log, its log files and the\nsystem's, gamescope's, the logs the device sent since the session began, the session's\nbitrate record and performance recording, the checks and the settings. `about.txt` in it says\nwhat was cut or unreadable. The file names devices, addresses and games.\n\n`session` is an `id` from `GET /session/last`. Without one the zip is about the host.",
+        "operationId": "exportDiagnostics",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "A finished session's id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The zip",
+            "content": {
+              "application/zip": {}
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No finished session with that id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't put the export together",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "host"
+      }
+    },
     "/api/v1/diagnostics/refresh": {
       "post": {
         "tags": [
@@ -1632,7 +1694,7 @@
           "display"
         ],
         "summary": "Live virtual displays",
-        "description": "Active (streaming), lingering (countdown to teardown), or pinned.\nSee `design/display-management.md`.",
+        "description": "Active (streaming), lingering (countdown to teardown), or pinned. `shared_screen` is what a\ndevice invited to share the screen gets if it connects now.\nSee `design/display-management.md`.",
         "operationId": "getDisplayState",
         "responses": {
           "200": {
@@ -2829,7 +2891,7 @@
           "session"
         ],
         "summary": "End a launched game",
-        "description": "Ends games nobody is streaming: those waiting out the reconnect window and launches left\nrunning after their session ended (`detached` in `GET /status`). With `streaming`, also ends\ngames still on a live session; the session itself stays up (`DELETE /session` plus\n`game_on_session_end`). `app_id` narrows it to one title. A game this host started on its\nown screen (`local`) ends only when `app_id` names it. A paired device ends only games it\nlaunched, and a `local` game when it holds the launch grant and calls from this device.",
+        "description": "Ends games nobody is streaming: those waiting out the reconnect window and launches left\nrunning after their session ended (`detached` in `GET /status`). With `streaming`, also ends\ngames still on a live session; the session itself stays up (`DELETE /session` plus\n`game_on_session_end`). A game still streaming in a gamescope of its own ends only if its\nsession leaves within 10 seconds. `app_id` narrows it to one title. A game this host started\non its own screen (`local`) ends only when `app_id` names it. A paired device ends only games\nit launched, and a `local` game when it holds the launch grant and calls from this device.",
         "operationId": "endGame",
         "requestBody": {
           "content": {
@@ -3564,6 +3626,432 @@
         "x-scope": "host"
       }
     },
+    "/api/v1/invites": {
+      "get": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "List the friend invites",
+        "description": "The chosen invite server, whether this host makes invites, and every open one with its links.",
+        "operationId": "listInvites",
+        "responses": {
+          "200": {
+            "description": "The open invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      },
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Make a friend invite",
+        "description": "The host registers it at the invite server at once. Refused while no server is chosen, while\nthe host lets devices in without pairing, and on a seat's host.",
+        "operationId": "createInvite",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInvite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The invite, with its links",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A lifetime or an access the host does not take",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This host makes no invite now; `code` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The invites file could not be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/path": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Open the path of an invited device to this seat",
+        "description": "The box's host asks it of a seat's host before it sends the device there. The seat's host\npunches to the device for five seconds and answers with its own public address.",
+        "operationId": "openInvitePath",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenInvitePath"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Where the device reaches this seat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitePath"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An address that is no IPv4 address with a port, or a tag that is not 16 hex characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This host is no seat's host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The invite server didn't answer within two seconds, or eight other devices are punched to already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/{id}": {
+      "delete": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Close a friend invite",
+        "description": "Its link stops working at once, the invite server forgets it, and no device comes back through\nit. A session goes on. Access that lasts as long as the invite ends with that session.",
+        "operationId": "closeInvite",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The invite's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Closed"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No open invite has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The invites file could not be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/{id}/knocks/{knock}/approve": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Let a device in through its invite",
+        "description": "The device gets the access the invite gives, once it proves the certificate its code names.\nIt has ten minutes to connect.",
+        "operationId": "approveInviteKnock",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The invite's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "knock",
+            "in": "path",
+            "description": "The knock's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Approved"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device asks any more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This host takes no part in invites now; `code` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/invites/{id}/knocks/{knock}/deny": {
+      "post": {
+        "tags": [
+          "invites"
+        ],
+        "summary": "Turn a device away from its invite",
+        "description": "It can't ask again through this invite.",
+        "operationId": "denyInviteKnock",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The invite's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "knock",
+            "in": "path",
+            "description": "The knock's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Turned away"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device asks any more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The invites file could not be written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This host keeps no invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
     "/api/v1/library": {
       "get": {
         "tags": [
@@ -3637,6 +4125,418 @@
           }
         },
         "x-scope": "profile-data"
+      }
+    },
+    "/api/v1/library/accounts": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Launcher accounts, and the ones a profile plays as",
+        "description": "Each source whose plugin reported accounts, with the ones `as` chose; no `as` is the owner's.\nEmpty for a profile with a desktop of its own, whose own sign-in is its account. The\noperator's alone.",
+        "operationId": "getLibraryAccounts",
+        "parameters": [
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id; absent for the owner",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sources with accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SourceAccounts"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/library/accounts/{source}": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Choose the accounts a profile plays as",
+        "description": "The profile's library then lists and starts the titles of `chosen`, and those every account\nhas. The owner's choice also says which non-Steam games a seat gets. It never narrows another\nprofile's library. The operator's alone. Emits `library.changed` on a real change.",
+        "operationId": "chooseLibraryAccounts",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "The source, as `GET /library/accounts` names it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id; absent for the owner",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored: every source, as `GET /library/accounts` answers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SourceAccounts"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile, or the source no such account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The profile has a desktop of its own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't save the choice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/library/age-limit": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "A profile's age limit",
+        "description": "The strictest rating the profile's library shows, and the titles the operator allows past it.\nThe operator's alone.",
+        "operationId": "getAgeLimit",
+        "parameters": [
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The limit; without `limit`, none is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgeLimit"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No profile named, or the owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      },
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Set a profile's age limit",
+        "description": "The profile's library then lists and starts only titles rated up to `limit`. The limit's own\nboard decides where it rated a title, else the strictest age another board gave. A title with\nno known rating, a launcher and a title of the profile's own are held back until allowed\n(`PUT /library/allowed/{id}`). It limits the library, not what the profile's desktop reaches.\nThe operator's alone. Emits `library.changed` on a real change.",
+        "operationId": "setAgeLimit",
+        "parameters": [
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgeLimitInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgeLimit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A rating this host doesn't know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No profile named, or the owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't save the limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
+    "/api/v1/library/allowed/{id}": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Allow one title past a profile's age limit",
+        "description": "The profile's library shows and starts it whatever its rating. Kept while the profile has no\nlimit. The id is not required to exist now. The operator's alone. Emits `library.changed` on a\nreal change.",
+        "operationId": "setAgeAllowed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The library entry id (e.g. `steam:70`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as",
+            "in": "query",
+            "description": "Profile id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllowedToggle"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgeLimit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty entry id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`as` names no profile on this host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No profile named, or the owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't save the limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
       }
     },
     "/api/v1/library/art/{id}/{kind}": {
@@ -3803,7 +4703,7 @@
           "library"
         ],
         "summary": "Create a custom title",
-        "description": "A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is\nthat host's own title, under an `own:` id, kept in its own config folder and run as its\naccount; the box lists its name and picture for the seat's profile. On a profile that uses an\nexisting account only that person adds one, from their own session.",
+        "description": "A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is\nthat host's own title, under an `own:` id, kept in its own config folder and run as its\naccount; the box lists its name, details and picture for the seat's profile. On a profile that\nuses an existing account only that person adds one, from their own session.",
         "operationId": "createCustomGame",
         "requestBody": {
           "content": {
@@ -5286,7 +6186,7 @@
           "library"
         ],
         "summary": "A seat host's own titles, as the box may see them",
-        "description": "The custom entries this seat host keeps in its own config folder, each by its `own:` id,\ntitle, platform and art: never how it starts. A cover on its disk goes as this host's art path\nfor it, never the file's. The box asks when the seat's library changes and when the seat comes\nup, and lists them for the seat's profile. A host that keeps none answers an empty list.",
+        "description": "The custom entries this seat host keeps in its own config folder, each by its `own:` id,\ntitle, art and details such as its publisher and age ratings: never how it starts. A cover on\nits disk goes as this host's art path for it, never the file's. An answer over 2 MiB leaves the\ndescriptions out. The box asks when the seat's library changes and when the seat comes\nup, and lists them for the seat's profile. A host that keeps none answers an empty list.",
         "operationId": "listOwnTitles",
         "responses": {
           "200": {
@@ -5320,7 +6220,7 @@
           "library"
         ],
         "summary": "Store a seat's own titles for its profile",
-        "description": "What a seat host's `GET /library/own` answered, for the profile `as` names, on the host that\nwrites the library: the door hands it here, and a Windows box stores its seats' itself. Rows\nare checked as an Art & Metadata source's are: a row with a bad id or title, a cover that is\nneither `http(s)` nor the seat's art path for that slot, and a bad platform are dropped. An\nanswer that isn't a list, lists more than 500 or names an id twice is refused, and the stored\ntitles stay. Emits `library.changed` on a change.",
+        "description": "What a seat host's `GET /library/own` answered, for the profile `as` names, on the host that\nwrites the library: the door hands it here, and a Windows box stores its seats' itself. Rows\nare checked as an Art & Metadata source's are: a row with a bad id or title, a cover that is\nneither `http(s)` nor the seat's art path for that slot, and a bad detail are dropped. An\nanswer that isn't a list, lists more than 500 or names an id twice is refused, and the stored\ntitles stay. Emits `library.changed` on a change.",
         "operationId": "storeOwnTitles",
         "parameters": [
           {
@@ -5420,7 +6320,7 @@
           "library"
         ],
         "summary": "One page of the library.",
-        "description": "Title order, `limit` titles a page (60 when absent, 200 at most). `next_cursor` names the\nlast title sent; pass it back as `cursor` for the next page. It is a place in the order, not\nan offset: a title added or removed between two pages neither repeats nor skips one.\n`q` matches inside the title, any case. `provider`, `platform`, `role` (`game`,\n`launcher`) and `install` (`installed`, `missing`) narrow, and `id` names one title, for a\ncaller that needs only that entry. Lanes see what `GET /library` shows them, `as`\nincluded. `hidden=true` lists only hidden titles: every one on the operator's lane, and to\na device that is the person of the profile `as` names, the titles that profile hides. Any\nother caller gets the page it would get without it. `event_seq` is where\n`GET /library/changes` picks up after this page.",
+        "description": "Title order, `limit` titles a page (60 when absent, 200 at most). `next_cursor` names the\nlast title sent; pass it back as `cursor` for the next page. It is a place in the order, not\nan offset: a title added or removed between two pages neither repeats nor skips one.\n`q` matches inside the title, any case. `provider`, `platform`, `role` (`game`,\n`launcher`) and `install` (`installed`, `missing`) narrow, and `id` names one title, for a\ncaller that needs only that entry. `age` names a rating (`PEGI 12`) and keeps the titles rated\nup to it, as that age limit would; `none` keeps the titles with no rating, and `held`, on the\noperator's lane, the ones the profile's age limit holds back. Lanes see what `GET /library` shows them, `as`\nincluded. `hidden=true` lists only hidden titles: every one on the operator's lane, and to\na device that is the person of the profile `as` names, the titles that profile hides. Any\nother caller gets the page it would get without it. `event_seq` is where\n`GET /library/changes` picks up after this page.",
         "operationId": "getLibraryPage",
         "parameters": [
           {
@@ -5498,6 +6398,15 @@
             }
           },
           {
+            "name": "age",
+            "in": "query",
+            "description": "A rating such as `PEGI 12`: only titles rated up to it. `none`: only titles with no rating. `held`: only titles the profile's age limit holds back, for the operator",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "hidden",
             "in": "query",
             "description": "`true`: only hidden titles, each `hidden: true`. The operator's lane sees every one; a device that is the person of the profile `as` names sees the titles that profile hides. Ignored for any other caller",
@@ -5528,7 +6437,7 @@
             }
           },
           "400": {
-            "description": "The cursor isn't one this host issued",
+            "description": "The cursor isn't one this host issued, or `age` is no rating it knows",
             "content": {
               "application/json": {
                 "schema": {
@@ -5793,6 +6702,83 @@
           },
           "401": {
             "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Couldn't save the catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "profile-exec"
+      }
+    },
+    "/api/v1/library/provider/{provider}/accounts": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Report a launcher's accounts",
+        "description": "The whole list, not a delta. The console offers them per profile, and an entry of `PUT\n/library/provider/{provider}` names the ones it belongs to in `accounts` and the ones that\nhide it in `hidden_by`. Send it before the entries. Emits `library.changed` on a change.",
+        "operationId": "reportProviderAccounts",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The provider id ([a-z0-9._-], `manual` reserved)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderAccountsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Stored"
+          },
+          "400": {
+            "description": "Invalid provider id or payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A plugin reported another plugin's accounts",
             "content": {
               "application/json": {
                 "schema": {
@@ -8053,7 +9039,7 @@
             }
           },
           "409": {
-            "description": "Another profile has that name or account, seats are off (Windows), the door is off (Linux), or an account a seat can't use (an administrator, a system account, the box owner)",
+            "description": "Another profile has that name or account, seats are off (Windows), the door is off (Linux), or an account a seat can't use (the only administrator, a system account, the box owner)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10181,7 +11167,7 @@
           "session"
         ],
         "summary": "Recently finished sessions",
-        "description": "What each session came to — mode, codec, bitrate, frames, bring-up, and why it ended\n— newest first, at most the last eight. This is the whole of what the host knows, so\nthe answer is what a bug report should carry.\n\nA host that has not streamed since it started answers with an empty list.",
+        "description": "What each session came to — mode, codec, bitrate, frames, bring-up, and why it ended\n— newest first, at most the last eight. `GET /diagnostics/export` with a session's `id`\nanswers with its logs and its bitrate record.\n\nA host that has not streamed since it started answers with an empty list.",
         "operationId": "getRecentSessions",
         "responses": {
           "200": {
@@ -12234,6 +13220,30 @@
           }
         }
       },
+      "AccountChoice": {
+        "type": "object",
+        "required": [
+          "chosen"
+        ],
+        "properties": {
+          "chosen": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The account ids to play as; empty shows every account's titles.",
+            "uniqueItems": true
+          }
+        }
+      },
+      "AccountStanding": {
+        "type": "string",
+        "description": "Why the accounts of the profile in view leave a title out.",
+        "enum": [
+          "other",
+          "hidden"
+        ]
+      },
       "ActionInfo": {
         "type": "object",
         "description": "One action as the caller sees it (`GET /actions`).",
@@ -12252,7 +13262,7 @@
           },
           "danger": {
             "type": "boolean",
-            "description": "Double-confirm hint: reboot/shutdown lose state."
+            "description": "Double-confirm hint: reboot/shutdown lose state, and so does `display.release` while a\nkept screen is a gamescope, whose programs close with it."
           },
           "group": {
             "type": "string"
@@ -12264,7 +13274,7 @@
           },
           "permitted": {
             "type": "boolean",
-            "description": "Whether THIS caller may invoke it. Admin: always. Cert: the live `GRANT_POWER` bit for\npower, the manage grant for `host.update`, its own live session for `display.next`."
+            "description": "Whether THIS caller may invoke it. Admin: always. Cert: the live `GRANT_POWER` bit for\npower, the manage grant for `host.update` and `display.release`, its own live session for\n`display.next`."
           },
           "title": {
             "type": "string",
@@ -12301,14 +13311,14 @@
       },
       "ActionOutcome": {
         "type": "object",
-        "description": "What `display.next` did (`200`). Power actions answer `202` with no body.",
-        "required": [
-          "monitor"
-        ],
+        "description": "What `display.next` or `display.release` did (`200`). Power actions answer `202` with no body.",
         "properties": {
           "monitor": {
-            "type": "string",
-            "description": "Connector streamed from now on.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`display.next`: the connector streamed from now on.",
             "example": "HDMI-A-1"
           }
         }
@@ -12408,6 +13418,60 @@
           "forget": {
             "type": "boolean",
             "description": "Forget the copy instead."
+          }
+        }
+      },
+      "AgeLimit": {
+        "type": "object",
+        "description": "`library-age-limit.json`, and what the console reads and writes.",
+        "properties": {
+          "allowed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Library ids shown whatever their rating. Kept while there is no limit.",
+            "uniqueItems": true
+          },
+          "limit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The strictest rating shown. Absent: no limit.",
+            "example": "PEGI 12"
+          }
+        }
+      },
+      "AgeLimitInput": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The strictest rating to show, such as `PEGI 12`. `null` lifts the limit; leaving it out\nis refused.",
+            "example": "PEGI 12"
+          }
+        }
+      },
+      "AgeStanding": {
+        "type": "string",
+        "description": "How a profile's age limit treats a title.",
+        "enum": [
+          "held",
+          "allowed"
+        ]
+      },
+      "AllowedToggle": {
+        "type": "object",
+        "required": [
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
           }
         }
       },
@@ -13580,6 +14644,13 @@
               }
             ]
           },
+          "joins_desk": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "This device joins the desk: with no stream to join and no screen named for it, it streams\nthe host's monitor that is on, and it joins a stream of a monitor on that monitor. An\ninvite that shares the host's screen sets it."
+          },
           "keep_alive": {
             "oneOf": [
               {
@@ -13717,8 +14788,154 @@
           }
         }
       },
+      "ControllerRow": {
+        "type": "object",
+        "description": "One pad session: a device whose controllers reach this host's games, with no picture, no\nencoder and no streaming slot. `DELETE /session/{id}`, `PUT /session/{id}/access`,\n`PUT /session/{id}/player` and `GET /session/{id}/pads` take its id as a session's.",
+        "required": [
+          "id",
+          "plane",
+          "phase",
+          "client",
+          "access_level",
+          "pads",
+          "uptime_s"
+        ],
+        "properties": {
+          "access_level": {
+            "type": "string",
+            "description": "`full` | `controller` | `view` | `custom`, live. A pad session starts as `controller`."
+          },
+          "client": {
+            "type": "string",
+            "description": "Fingerprint prefix, or peer IP for an anonymous client."
+          },
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Display name (trust store, else the name the client sent). `null` if nameless."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pads": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "OS pad slots it holds, lowest first. Slot `n` is player `n + 1` to a local co-op game."
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase",
+            "description": "`streaming` while its controllers are live; `ending` once it is about to go."
+          },
+          "plane": {
+            "$ref": "#/components/schemas/Plane"
+          },
+          "preferred_pad_slot": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Player slot the operator picked, 0-based. `null` = whichever comes free.",
+            "minimum": 0
+          },
+          "profile": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProfileRef",
+                "description": "The profile whose desktop gets the controllers. Blank, like `client_name`, for another\ndevice's row on the cert lane."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "On a door, to the operator: the profile whose seat host runs it, whose proxy reaches it."
+          },
+          "shared_pad_slot": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Player slot its pads share with whoever holds it, 0-based.",
+            "minimum": 0
+          },
+          "uptime_s": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since it started.",
+            "minimum": 0
+          }
+        }
+      },
+      "CreateInvite": {
+        "type": "object",
+        "description": "How long the invite is open and what it gives. An empty body gives a controller only, for as\nlong as the invite, and shares the operator's stream.",
+        "properties": {
+          "expires_in_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds a device keeps its access, counted from when it is let in.",
+            "minimum": 0
+          },
+          "grants": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Grant mask for each device let in. Default: a controller only. Reserved bits are refused\n(400).",
+            "minimum": 0
+          },
+          "lifetime_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds until the invite ends. Default 86400, a day; 604800, seven days, at most.",
+            "example": 86400,
+            "maximum": 604800,
+            "minimum": 1
+          },
+          "shares_screen": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A device let in joins the stream that is live. While none is, it gets a screen of its own,\nand the host's monitors stay on. Default: true. Saved as the device's display settings when\nit is let in, unless it has some. `false` saves none: the host's own settings apply."
+          },
+          "until_disconnect": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "End a device's access once it disconnects. Needs `grants` or `expires_in_secs`."
+          },
+          "until_invite_ends": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "End a device's access with the invite. Default: true, unless `expires_in_secs` or\n`until_disconnect` ends it, and refused (400) beside those. `false` with neither is access\nwithout an end."
+          }
+        }
+      },
       "CustomEntry": {
         "allOf": [
+          {
+            "$ref": "#/components/schemas/TitleAccounts"
+          },
           {
             "$ref": "#/components/schemas/GameMeta"
           },
@@ -14461,7 +15678,8 @@
       "DisplayStateResponse": {
         "type": "object",
         "required": [
-          "displays"
+          "displays",
+          "shared_screen"
         ],
         "properties": {
           "displays": {
@@ -14469,6 +15687,9 @@
             "items": {
               "$ref": "#/components/schemas/ApiDisplayInfo"
             }
+          },
+          "shared_screen": {
+            "$ref": "#/components/schemas/SharedScreen"
           }
         }
       },
@@ -15306,6 +16527,44 @@
           },
           {
             "type": "object",
+            "description": "A device asks to be let in through a friend invite, once per device and invite. Its name,\nits platform and its fingerprint are its own claims until a handshake proves them.",
+            "required": [
+              "device",
+              "code",
+              "platform",
+              "invite",
+              "knock",
+              "kind"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The code the device shows its user, to compare before approving."
+              },
+              "device": {
+                "$ref": "#/components/schemas/DeviceRef"
+              },
+              "invite": {
+                "type": "string",
+                "description": "The invite's id."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "invite.knock"
+                ]
+              },
+              "knock": {
+                "type": "string",
+                "description": "The knock's id, which the approve and deny routes take."
+              },
+              "platform": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": [
               "backend",
               "mode",
@@ -15876,6 +17135,17 @@
         "type": "object",
         "description": "Optional display metadata, `#[serde(flatten)]`-ed into [`GameEntry`].\n\nValues are free-form strings, not enums — emulation sources (RomM, EmuDeck,\nPlaynite) each have their own vocabulary and the host does not normalize it.",
         "properties": {
+          "age_ratings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What age boards gave the title: `PEGI 3`, `7`, `12`, `16`, `18`; `ESRB E`, `E10+`, `T`,\n`M`, `AO`; `USK 0`, `6`, `12`, `16`, `18`. Any other name is dropped. A profile's age\nlimit goes by them.",
+            "example": [
+              "PEGI 12",
+              "ESRB T"
+            ]
+          },
           "description": {
             "type": [
               "string",
@@ -16465,6 +17735,10 @@
             "format": "int64",
             "description": "Minimum interval between firings, in milliseconds. 0 = fire every time. A `hold` ignores it.",
             "minimum": 0
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Switched off: the hook stays in the list and never runs."
           },
           "elevated": {
             "type": "boolean",
@@ -17167,6 +18441,233 @@
           }
         }
       },
+      "InviteDevice": {
+        "type": "object",
+        "description": "A device an invite let in.",
+        "required": [
+          "name",
+          "fingerprint",
+          "code",
+          "admitted_unix",
+          "connected"
+        ],
+        "properties": {
+          "admitted_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was let in, in host unix seconds."
+          },
+          "code": {
+            "type": "string",
+            "description": "The code of the certificate the device proved."
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "It is in a session now, on this host or on a seat of its box."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "The device's name in the native clients list."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "InviteInfo": {
+        "type": "object",
+        "description": "One open invite. Its links are as good as a key: whoever has one can ask to be let in.",
+        "required": [
+          "id",
+          "link",
+          "web_link",
+          "created_unix",
+          "expires_unix",
+          "state",
+          "grants",
+          "access_level",
+          "until_disconnect",
+          "until_invite_ends",
+          "shares_screen",
+          "knocks",
+          "devices"
+        ],
+        "properties": {
+          "access_level": {
+            "type": "string",
+            "description": "The mask's name: `full`, `controller`, `view` or `custom`."
+          },
+          "access_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long that device keeps its access, in seconds from when it is let in. `null`: no\nsuch limit.",
+            "minimum": 0
+          },
+          "created_unix": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteDevice"
+            },
+            "description": "The devices that came through this invite and still have access."
+          },
+          "expires_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The end, in host wall-clock unix seconds."
+          },
+          "grants": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The `GRANT_*` mask a device let in through it gets.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "example": "5f0c9a1e"
+          },
+          "knocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteKnock"
+            },
+            "description": "The devices that ask to be let in, oldest first."
+          },
+          "link": {
+            "type": "string",
+            "description": "Opens the Punktfunk app."
+          },
+          "shares_screen": {
+            "type": "boolean",
+            "description": "The device joins the stream that is live. While none is, it gets a screen of its own, and\nthe host's monitors stay on."
+          },
+          "state": {
+            "$ref": "#/components/schemas/InviteState",
+            "description": "How the invite stands with the invite server."
+          },
+          "until_disconnect": {
+            "type": "boolean",
+            "description": "The device's access also ends once it disconnects."
+          },
+          "until_invite_ends": {
+            "type": "boolean",
+            "description": "The device's access lasts as long as the invite."
+          },
+          "web_link": {
+            "type": "string",
+            "description": "The same invite as a web page, for a friend without the app."
+          }
+        }
+      },
+      "InviteKnock": {
+        "type": "object",
+        "description": "A device that asks to be let in through an invite. Its name and platform are its own claims.",
+        "required": [
+          "id",
+          "name",
+          "platform",
+          "code",
+          "state",
+          "first_unix"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code the device shows its user. Approve only after your friend reads out the same.",
+            "example": "4F2A 91C3 07BE D512"
+          },
+          "first_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it first knocked, in host unix seconds."
+          },
+          "id": {
+            "type": "string",
+            "description": "The host's name for this request. It stays while the device keeps knocking.",
+            "example": "9b2c4d5e6f708192a3b4c5d6e7f80910"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string",
+            "example": "ios"
+          },
+          "state": {
+            "$ref": "#/components/schemas/KnockState"
+          }
+        }
+      },
+      "InviteList": {
+        "type": "object",
+        "required": [
+          "punktfunk_server",
+          "invites"
+        ],
+        "properties": {
+          "invites": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteInfo"
+            },
+            "description": "Every open invite, oldest first."
+          },
+          "punktfunk_server": {
+            "type": "string",
+            "description": "Punktfunk's own invite server, to offer while none is chosen.",
+            "example": "invite.punktfunk.unom.io"
+          },
+          "server": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The invite server the operator chose, as `host` or `host:port`. `null`: none, and the\nhost contacts no server."
+          },
+          "unavailable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApiError",
+                "description": "Why this host makes no invite now. `null`: it does."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "InvitePath": {
+        "type": "object",
+        "description": "The path a seat's host opened for an invited device.",
+        "required": [
+          "addr"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string",
+            "description": "The IPv4 address and port the invite server sees this host's stream socket at. The device\nconnects there.",
+            "example": "192.0.2.14:9779"
+          }
+        }
+      },
+      "InviteState": {
+        "type": "string",
+        "description": "Whether a friend who opens the link now can reach this host.",
+        "enum": [
+          "connecting",
+          "registered",
+          "no_answer",
+          "host_outdated",
+          "server_outdated"
+        ]
+      },
       "Job": {
         "type": "object",
         "description": "One install or uninstall. Snake_case matches the management API; index/sources/manifest files\nuse npm camelCase.\n\n`phase` is an id clients key on: `queued` (waits for the jobs before it), `verifying`,\n`installing`, `removing`, `checking`, `rolling back`, `recording`, `refreshing credentials`,\n`restarting runner`, `starting runner`, `starting` (installed, waiting up to 30 s for the\nplugin to register) and `done`. A failed job keeps the phase it failed in.",
@@ -17335,6 +18836,13 @@
         ],
         "description": "Linger after the last client detaches. Tagged on `mode` so the web form\nand OpenAPI stay `{\"mode\":\"off\"}` / `{\"mode\":\"duration\",\"seconds\":N}` /\n`{\"mode\":\"forever\"}`. On gamescope's bare spawn this also keeps the\nnested session and its game."
       },
+      "KnockState": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "approved"
+        ]
+      },
       "LaunchArg": {
         "type": "object",
         "description": "One named value: an `exec` template's `{param}`, or an `emulator` argument.",
@@ -17417,6 +18925,25 @@
           "steam"
         ]
       },
+      "LauncherAccount": {
+        "type": "object",
+        "description": "One account a plugin's launcher knows on this host.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The launcher's own stable id for it.",
+            "example": "76561"
+          },
+          "name": {
+            "type": "string",
+            "description": "What the console calls it."
+          }
+        }
+      },
       "Layer": {
         "type": "string",
         "description": "Whose file a value came from.",
@@ -17475,6 +19002,22 @@
           "platforms"
         ],
         "properties": {
+          "age_limit": {
+            "type": "string",
+            "description": "The age limit of the profile in view, on the operator's lane. Absent: none.",
+            "example": "PEGI 12"
+          },
+          "age_limits": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ratings worth narrowing by (`age`) among the titles matching every other filter: each\nboard that rated one, mildest first. Absent when no title has a rating.",
+            "example": [
+              "PEGI 3",
+              "PEGI 7"
+            ]
+          },
           "event_seq": {
             "type": "integer",
             "format": "int64",
@@ -17730,6 +19273,7 @@
           "native_paired_clients",
           "pin_pending",
           "pending_approvals",
+          "invite_knocks",
           "kept_displays"
         ],
         "properties": {
@@ -17757,6 +19301,12 @@
               "type": "string"
             },
             "description": "Compact labels (`Hades`, `Hades (closing in 4:12)`). Countdown means the client is gone and the host will end the game when the window closes."
+          },
+          "invite_knocks": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Devices that ask to join through an invite and are not in yet (count only).",
+            "minimum": 0
           },
           "kept_displays": {
             "type": "integer",
@@ -18458,6 +20008,32 @@
           }
         }
       },
+      "OpenInvitePath": {
+        "type": "object",
+        "description": "The invited device the box's host is about to send to this seat, and the invite server to ask.",
+        "required": [
+          "server",
+          "device",
+          "tag"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The IPv4 address and port the device's connection to the box's host comes from.",
+            "example": "198.51.100.20:40112"
+          },
+          "server": {
+            "type": "string",
+            "description": "The invite server's IPv4 address and port.",
+            "example": "203.0.113.9:9770"
+          },
+          "tag": {
+            "type": "string",
+            "description": "The punch tag of the device's knock: 16 hex characters.",
+            "example": "0011223344556677"
+          }
+        }
+      },
       "OperatorGameEntry": {
         "allOf": [
           {
@@ -18466,6 +20042,35 @@
           {
             "type": "object",
             "properties": {
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The names of the launcher accounts the title belongs to. Absent when every account on this\nhost has it."
+              },
+              "age_limit": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AgeStanding",
+                    "description": "With a profile in view that has an age limit: `held` back by it, or `allowed` past it.\nAbsent for a title within the limit."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "by_account": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AccountStanding",
+                    "description": "Why the accounts the profile in view plays as leave the title out. Absent when it shows."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "hidden": {
                 "type": "boolean",
                 "description": "Set by [`set_entry_hidden`]. Omitted when false so the shape only grows for hidden titles.\nWith a profile in view (`as`), the profile hid it: a title the box hides is not listed."
@@ -18689,33 +20294,53 @@
         }
       },
       "OwnTitle": {
-        "type": "object",
-        "description": "One of a profile's own titles as its seat host publishes it to the box: what a shelf shows,\nnever what starts it. Built field by field, so a field added to [`CustomEntry`] stays on the\nseat until it is added here.",
-        "required": [
-          "id",
-          "title"
-        ],
-        "properties": {
-          "art": {
-            "$ref": "#/components/schemas/Artwork",
-            "description": "An `http(s)` URL, or for a cover on the seat's disk the seat's own art path: the box asks\nthe seat's host for that one."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GameMeta"
           },
-          "id": {
-            "type": "string",
-            "description": "`own:` and 12 lowercase hex, minted by the seat host.",
-            "example": "own:3f9a0c1b2d4e"
-          },
-          "platform": {
-            "type": [
-              "string",
-              "null"
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "title"
             ],
-            "example": "PC"
-          },
-          "title": {
-            "type": "string"
+            "properties": {
+              "art": {
+                "$ref": "#/components/schemas/Artwork",
+                "description": "An `http(s)` URL, or for a cover on the seat's disk the seat's own art path: the box asks\nthe seat's host for that one."
+              },
+              "id": {
+                "type": "string",
+                "description": "`own:` and 12 lowercase hex, minted by the seat host.",
+                "example": "own:3f9a0c1b2d4e"
+              },
+              "ids": {
+                "type": "object",
+                "description": "Its ids in the stores (`steam`, `gog`, `epic`), by which an Art & Metadata source on the box\nfinds the game.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "role": {
+                "$ref": "#/components/schemas/GameRole"
+              },
+              "start": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "A hash of the plugin that found the title and how it starts. The box leaves the title out\nbeside one of its own with the same hash. Absent for a title added by hand."
+              },
+              "title": {
+                "type": "string"
+              }
+            }
           }
-        }
+        ],
+        "description": "One of a profile's own titles as its seat host publishes it to the box: what a shelf shows,\nnever what starts it. A field added to [`CustomEntry`] stays on the seat until it is added\nhere; one added to [`GameMeta`] leaves it."
       },
       "PadFrame": {
         "type": "object",
@@ -20026,8 +21651,26 @@
           }
         }
       },
+      "ProviderAccountsInput": {
+        "type": "object",
+        "required": [
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LauncherAccount"
+            },
+            "description": "Every account the launcher knows on this host. At most 32; a row with a bad or repeated id\nis dropped."
+          }
+        }
+      },
       "ProviderEntryInput": {
         "allOf": [
+          {
+            "$ref": "#/components/schemas/TitleAccounts"
+          },
           {
             "$ref": "#/components/schemas/GameMeta"
           },
@@ -20355,6 +21998,13 @@
           },
           "audio_streaming": {
             "type": "boolean"
+          },
+          "controllers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ControllerRow"
+            },
+            "description": "Every device that is a controller for this host and gets no picture, one row each. Not\ncounted in `active_sessions`. Absent when there is none."
           },
           "display": {
             "oneOf": [
@@ -21193,6 +22843,13 @@
             "description": "`WxH@Hz`.",
             "example": "3840x2160@120"
           },
+          "monitor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The monitor it streams, by its description: its own pick or one it joined. `null` for a\nvirtual display."
+          },
           "muted": {
             "type": "boolean",
             "description": "Audio is held back for this session alone (`PUT /session/{id}/audio`)."
@@ -21324,7 +22981,7 @@
       },
       "SessionSummary": {
         "type": "object",
-        "description": "Everything the host knows about one finished session.\n\nThe `session.ended` payload AND the body of `GET /api/v1/session/last`: one struct,\nso a screenshot of the console card is the API answer a bug report would have carried.\nA number the host does not accumulate per session is absent rather than zero.",
+        "description": "Everything the host knows about one finished session.\n\nThe `session.ended` payload, a row of `GET /api/v1/session/last` and the `session.json` of\na diagnostics export.\nA number the host does not accumulate per session is absent rather than zero.",
         "required": [
           "id",
           "client",
@@ -21656,6 +23313,34 @@
           "critical"
         ]
       },
+      "SharedScreen": {
+        "type": "object",
+        "description": "What a device invited to share the host's screen gets if it connects now.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SharedScreenKind"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`stream`: the name of the device whose stream it joins, `null` if nameless. `monitor`:\nthe monitor's description. `new`: `null`.",
+            "example": "Dell U2723QE"
+          }
+        }
+      },
+      "SharedScreenKind": {
+        "type": "string",
+        "enum": [
+          "stream",
+          "monitor",
+          "new"
+        ]
+      },
       "SignedInDevice": {
         "type": "object",
         "description": "A device signed in to a profile on a person's own Linux account, or on a locked profile's\nlist.",
@@ -21704,6 +23389,39 @@
           "added",
           "key"
         ]
+      },
+      "SourceAccounts": {
+        "type": "object",
+        "description": "One source's accounts and the ones the profile in view plays as.",
+        "required": [
+          "source",
+          "label",
+          "accounts",
+          "chosen"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LauncherAccount"
+            }
+          },
+          "chosen": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The chosen account ids. Empty: every account's titles show."
+          },
+          "label": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "The plugin that reported them.",
+            "example": "steam"
+          }
+        }
       },
       "SourceInput": {
         "type": "object",
@@ -22241,6 +23959,28 @@
           },
           "uniqueid": {
             "type": "string"
+          }
+        }
+      },
+      "TitleAccounts": {
+        "type": "object",
+        "description": "Whose a title is, in the ids its plugin reports. Empty on both: every account's. Only a\nprovider sets them, and a bad id is dropped.",
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The accounts the title belongs to. Absent: all of them.",
+            "uniqueItems": true
+          },
+          "hidden_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The accounts that hide the title in the launcher.",
+            "uniqueItems": true
           }
         }
       },
@@ -22827,6 +24567,10 @@
     {
       "name": "native",
       "description": "Native pairing: arm a window, display the host PIN, manage paired devices"
+    },
+    {
+      "name": "invites",
+      "description": "Friend invites: links that let a friend's device ask to be let in from anywhere, held at the invite server the operator chose"
     },
     {
       "name": "session",

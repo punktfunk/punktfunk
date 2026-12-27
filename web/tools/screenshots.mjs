@@ -11,7 +11,7 @@
 // Env knobs: OUT (output dir), STORYBOOK_STATIC (input dir), SETTLE (ms after the
 // page looks ready, default 600), WIDTH/HEIGHT/SCALE (viewport, default 1440x900@2x),
 // ONLY (comma-separated story-id substring filter), GLOBALS (Storybook globals,
-// `density:flush`; also suffixes the file name), FULL=1 (the whole page, not the viewport).
+// `theme:light`; also suffixes the file name), FULL=1 (the whole page, not the viewport).
 //
 // `capture()` is the same run with its knobs as arguments: tools/docs-screenshots.mjs calls it.
 

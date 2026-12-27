@@ -61,6 +61,7 @@ export {
 	statePath,
 } from "./paths.js";
 export {
+	AgeRating,
 	ART_KINDS,
 	ArtKind,
 	Artwork,

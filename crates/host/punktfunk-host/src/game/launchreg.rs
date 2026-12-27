@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 pub(crate) const IN_FLIGHT_WINDOW: Duration = Duration::from_secs(90);
 
 /// Bound so the registry cannot grow across a long host uptime. Idle
-/// this long, a still-running game is started again.
+/// this long, a still-running game is started again, except in a compositor of its own.
 const MAX_RECORD_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Processes this launch's watcher adopted. Survives the session so the
@@ -108,9 +108,13 @@ struct Record {
     /// on the session: a reconnect focuses the game's workspace rather than
     /// claiming a second one. `None` until a placed launch reports it.
     workspace: Option<i64>,
+    /// Newest watcher of this launch's game ([`take_watch`]).
+    watch: u64,
     /// How [`detached`] names this launch once no session holds it. Set by
     /// [`Claim::describe`]; the game id stands in until then.
     about: Option<(crate::gamelease::GameRef, crate::events::Plane)>,
+    /// Id of the profile the launch plays as, for [`take_over`]. Set by [`Claim::describe`].
+    profile: Option<String>,
     /// A session of this launch has seen its game up ([`up`]).
     up: bool,
     /// The emulator bindings this launch's prepare wrote ([`Claim::bind`]).
@@ -118,6 +122,8 @@ struct Record {
     /// The compositor the session spawned for this launch ([`Claim::nested_in`]). The game
     /// goes down with it.
     compositor: Option<crate::procscan::ProcRef>,
+    /// `compositor` was started around this launch and ends with it.
+    ends_compositor: bool,
 }
 
 impl Record {
@@ -134,10 +140,13 @@ impl Record {
             claim,
             ending: false,
             workspace: None,
+            watch: 0,
             about: None,
+            profile: None,
             up: false,
             bindings: None,
             compositor: None,
+            ends_compositor: false,
         }
     }
 }
@@ -166,18 +175,64 @@ fn covers(rec: &Record, live: Liveness, now: Instant, window: Duration) -> bool 
 }
 
 /// [`liveness`] as a claim reads it: a launch whose compositor is gone is [`Liveness::Gone`],
-/// whatever its processes say, because a new gamescope runs the launch command itself. Exit
-/// detection and the end paths never read the compositor.
+/// whatever its processes say, because a new gamescope runs the launch command itself. One with
+/// no process to go by runs for as long as the compositor started around it. The end paths read
+/// the compositor only as [`own_screen`].
 fn claim_liveness(rec: &Record) -> Liveness {
     if compositor_gone(rec) {
-        Liveness::Gone
-    } else {
-        liveness(rec)
+        return Liveness::Gone;
+    }
+    match liveness(rec) {
+        Liveness::Unknown if rec.ends_compositor => Liveness::Running,
+        live => live,
     }
 }
 
 fn compositor_gone(rec: &Record) -> bool {
     (rec.compositor).is_some_and(|c| alive_count(&[c]) == Some(0))
+}
+
+/// The compositor to close to end `rec`, a launch with no process to go by: the one started
+/// around it, while that is up and nothing else needs it. A session that streams it does, and so
+/// does every other launch there not known to be gone, one the host is ending included.
+fn own_screen(recs: &[Record], rec: &Record) -> Option<crate::procscan::ProcRef> {
+    let own = (rec.compositor).filter(|_| rec.ends_compositor)?;
+    if liveness(rec) != Liveness::Unknown || compositor_gone(rec) || streams(own.pid) {
+        return None;
+    }
+    let other = |r: &&Record| r.launched && !Arc::ptr_eq(&r.procs, &rec.procs);
+    let mut there = (recs.iter().filter(other)).filter(|r| r.compositor == Some(own));
+    there
+        .all(|r| claim_liveness(r) == Liveness::Gone)
+        .then_some(own)
+}
+
+/// A session uses the display of the compositor process `pid`.
+fn streams(pid: u32) -> bool {
+    display_state(pid).is_some_and(|s| s == "active")
+}
+
+/// The pool still has the display of the compositor process `pid`, in use or kept.
+#[cfg(target_os = "linux")]
+pub fn pooled(pid: u32) -> bool {
+    display_state(pid).is_some()
+}
+
+/// The state of the pooled display of the compositor process `pid`
+/// ([`crate::vdisplay::registry::DisplayInfo::state`]). `None` once the pool has let it go.
+fn display_state(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::vdisplay::registry::{compositor_pid_for, snapshot};
+        (snapshot().displays.into_iter())
+            .find(|d| compositor_pid_for(d.slot) == Some(pid))
+            .map(|d| d.state)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
 }
 
 /// A game that comes up now is this launch's: nobody has ended or replaced the launch, the
@@ -189,6 +244,41 @@ pub fn can_start(procs: &LiveProcs) -> bool {
     };
     let later = |o: &Record| o.launched && o.claim > r.claim && o.key.game_id == r.key.game_id;
     r.launched && !r.ending && !compositor_gone(r) && !recs.iter().any(later)
+}
+
+/// The compositor the session spawned for this launch is gone, and the game with it.
+pub fn lost_compositor(procs: &LiveProcs) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter()).any(|r| Arc::ptr_eq(&r.procs, procs) && compositor_gone(r))
+}
+
+/// Make the caller this launch's watcher, in place of an earlier session's. `None` with no
+/// record: nobody can take that launch over.
+pub fn take_watch(procs: &LiveProcs) -> Option<u64> {
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    let r = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, procs))?;
+    r.watch += 1;
+    Some(r.watch)
+}
+
+/// Watcher `watch` still speaks for this launch: no later session watches it, the title was not
+/// started afresh, and the host is not ending the game, which reports that exit itself. A record
+/// [`sweep`] dropped after [`MAX_RECORD_AGE`] has no watcher either.
+pub fn keeps_watch(procs: &LiveProcs, watch: u64) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    recs.iter()
+        .any(|r| Arc::ptr_eq(&r.procs, procs) && r.watch == watch && !r.ending)
+}
+
+/// Id of the newest claim any device has on this title, 0 with none. A launch claims its title
+/// before `game.launching`, so a higher id than before means one has begun.
+pub fn newest_claim(game_id: Option<&str>) -> u64 {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    recs.iter()
+        .filter(|r| Some(r.key.game_id.as_str()) == game_id)
+        .map(|r| r.claim)
+        .max()
+        .unwrap_or(0)
 }
 
 /// Re-verify the processes this launch adopted. Never a fresh scan — see the module docs.
@@ -219,8 +309,9 @@ fn alive_count(procs: &[crate::procscan::ProcRef]) -> Option<usize> {
 }
 
 /// Drop unheld never-launched records and unheld ones idle past
-/// [`MAX_RECORD_AGE`]. No process scan: runs under the registry lock on
-/// the only path that touches it (a session deciding its launch).
+/// [`MAX_RECORD_AGE`], but not one still running in a compositor of its own: the display pool
+/// closes that compositor once no record plays in it ([`plays_in`]). Runs under the registry lock
+/// on the only path that touches it (a session deciding its launch).
 fn sweep(recs: &mut Vec<Record>, now: Instant) {
     recs.retain(|r| {
         if r.holders > 0 {
@@ -229,7 +320,8 @@ fn sweep(recs: &mut Vec<Record>, now: Instant) {
         let idle = r
             .released_at
             .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
-        r.launched && idle < MAX_RECORD_AGE
+        let plays = || r.compositor.is_some() && claim_liveness(r) == Liveness::Running;
+        r.launched && (idle < MAX_RECORD_AGE || plays())
     });
 }
 
@@ -318,6 +410,31 @@ pub fn runs_in(pid: Option<u32>, ends: &[StillRunning]) -> bool {
         .any(|r| covers(r, claim_liveness(r), now, IN_FLIGHT_WINDOW))
 }
 
+/// A launch of any client is known to run in the compositor process `pid`. Unlike [`runs_in`],
+/// one the host has not seen start does not count.
+#[cfg(target_os = "linux")]
+pub fn plays_in(pid: u32) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter())
+        .filter(|r| r.launched && !r.ending && r.compositor.is_some_and(|c| c.pid == pid))
+        .any(|r| matches!(claim_liveness(r), Liveness::Running))
+}
+
+/// The host is ending the game that the compositor process `pid` goes down with.
+#[cfg(target_os = "linux")]
+pub fn ends_in(pid: u32) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter())
+        .any(|r| r.ending && r.ends_compositor && r.compositor.is_some_and(|c| c.pid == pid))
+}
+
+/// The host is ending this launch's game ([`ending`]).
+#[cfg(target_os = "linux")]
+pub fn is_ending(procs: &LiveProcs) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter()).any(|r| r.ending && Arc::ptr_eq(&r.procs, procs))
+}
+
 /// Whether a [`claim`] of the same title by this client would adopt its running copy.
 #[cfg(target_os = "linux")]
 pub fn adopts(fingerprint: Option<&str>, game_id: Option<&str>, launcher: bool) -> bool {
@@ -360,6 +477,16 @@ pub fn ending(procs: &LiveProcs) {
     let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, procs)) {
         r.ending = true;
+    }
+}
+
+/// The host could not end this launch's game after [`take_detached`] or [`take_left`]: the game
+/// runs on, and a claim adopts it again.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux nests"))]
+pub fn not_ended(procs: &LiveProcs) {
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, procs)) {
+        r.ending = false;
     }
 }
 
@@ -417,12 +544,15 @@ pub struct Detached {
     pub fingerprint: String,
     pub game: crate::gamelease::GameRef,
     pub plane: crate::events::Plane,
-    /// No session saw the game up. Nothing has watched it since the last one ended.
+    /// No session saw the game up.
     pub starting: bool,
     /// The record's slot, for [`ended`] once the game is gone.
     pub procs: LiveProcs,
     /// The emulator bindings this launch's prepare wrote, the only ones its end reverts.
     pub bindings: Option<u64>,
+    /// The compositor to close, for a launch the host knows no process of.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux nests"))]
+    pub screen: Option<crate::procscan::ProcRef>,
 }
 
 impl Detached {
@@ -432,8 +562,7 @@ impl Detached {
     }
 }
 
-/// Launched, unheld, not already ending, and a process we adopted is still
-/// the same live process. `Unknown` never qualifies: it verifies no pid.
+/// Launched, unheld, not already ending, and live. `Unknown` never qualifies: it verifies no pid.
 fn is_detached(rec: &Record, live: Liveness) -> bool {
     rec.launched && !rec.ending && rec.holders == 0 && live == Liveness::Running
 }
@@ -444,7 +573,14 @@ fn in_scope(rec: &Record, owner: Option<&str>, app: Option<&str>) -> bool {
         && app.is_none_or(|a| rec.key.game_id == a)
 }
 
-fn detached_view(rec: &Record) -> Detached {
+/// `rec` as a [`Detached`], where [`is_detached`]. A launch with a screen of its own
+/// ([`own_screen`]) is live.
+fn detached_view(recs: &[Record], rec: &Record) -> Option<Detached> {
+    let screen = own_screen(recs, rec);
+    let live = screen.map_or_else(|| liveness(rec), |_| Liveness::Running);
+    if !is_detached(rec, live) {
+        return None;
+    }
     let (game, plane) = rec.about.clone().unwrap_or_else(|| {
         let game = crate::gamelease::GameRef {
             id: Some(rec.key.game_id.clone()),
@@ -453,22 +589,22 @@ fn detached_view(rec: &Record) -> Detached {
         };
         (game, crate::events::Plane::Native)
     });
-    Detached {
+    Some(Detached {
         fingerprint: rec.key.fingerprint.clone(),
         game,
         plane,
         starting: !rec.up,
         procs: rec.procs.clone(),
         bindings: rec.bindings,
-    }
+        screen,
+    })
 }
 
 /// Every launch [`is_detached`], for the status surface.
 pub fn detached() -> Vec<Detached> {
     let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
     recs.iter()
-        .filter(|r| is_detached(r, liveness(r)))
-        .map(detached_view)
+        .filter_map(|r| detached_view(&recs, r))
         .collect()
 }
 
@@ -478,13 +614,84 @@ pub fn detached() -> Vec<Detached> {
 pub fn take_detached(owner: Option<&str>, app: Option<&str>) -> Vec<Detached> {
     let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
     let mut taken = Vec::new();
-    for r in recs.iter_mut() {
-        if in_scope(r, owner, app) && is_detached(r, liveness(r)) {
-            r.ending = true;
-            taken.push(detached_view(r));
+    for i in 0..recs.len() {
+        if !in_scope(&recs[i], owner, app) {
+            continue;
+        }
+        if let Some(d) = detached_view(&recs, &recs[i]) {
+            recs[i].ending = true;
+            taken.push(d);
         }
     }
     taken
+}
+
+/// [`take_detached`] for the one launch of `procs`, once its session has left and the pool keeps
+/// its display. `None` while the pool is closing that display: the game goes with it.
+#[cfg(target_os = "linux")]
+pub fn take_left(procs: &LiveProcs) -> Option<Detached> {
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    let i = recs.iter().position(|r| Arc::ptr_eq(&r.procs, procs))?;
+    let kept = |pid| display_state(pid).is_some_and(|s| s != "active");
+    if recs[i].compositor.is_some_and(|c| !kept(c.pid)) {
+        return None;
+    }
+    let left = detached_view(&recs, &recs[i])?;
+    recs[i].ending = true;
+    Some(left)
+}
+
+/// Whether a screen left on plane `a` goes to a session of the same profile on `b`. Moonlight's
+/// screens are its own, and the desk leaves none.
+fn shares_kept_screens(a: crate::events::Plane, b: crate::events::Plane) -> bool {
+    use crate::events::Plane::{Gamestream, Native, Web};
+    matches!(
+        (a, b),
+        (Native | Web, Native | Web) | (Gamestream, Gamestream)
+    )
+}
+
+/// Make the launch another device left running this device's own, so its [`claim`] adopts it.
+/// A kept gamescope goes to the next session of its profile, whichever device that is, and Steam
+/// refuses to start a game that still runs there. A launch with no gamescope of its own runs in
+/// the box's session, the desktop or Game Mode, which any device streams unless its session
+/// `nests` in a gamescope of its own. `None` when this device has a launch of the title
+/// itself, or when no such launch is both up and unheld. Otherwise the device that started it,
+/// whose pending end ([`crate::gamelease::readopt`]) the caller has to call off. The caller has
+/// checked that no other session has the profile's screen.
+pub fn take_over(
+    fingerprint: Option<&str>,
+    game_id: Option<&str>,
+    profile: &str,
+    plane: crate::events::Plane,
+    nests: bool,
+) -> Option<String> {
+    let key = key_for(fingerprint, game_id)?;
+    let now = Instant::now();
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    let up = |r: &Record| covers(r, claim_liveness(r), now, IN_FLIGHT_WINDOW);
+    if (recs.iter()).any(|r| r.key == key && (r.holders > 0 || up(r))) {
+        return None;
+    }
+    let left = (recs.iter())
+        .filter(|r| r.key.game_id == key.game_id && r.holders == 0)
+        .filter(|r| r.compositor.is_some() || !nests)
+        .filter(|r| r.profile.as_deref() == Some(profile))
+        .filter(|r| (r.about.as_ref()).is_some_and(|(_, p)| shares_kept_screens(*p, plane)))
+        .filter(|r| up(r))
+        .max_by_key(|r| r.claim)
+        .map(|r| r.procs.clone())?;
+    // This device's own launch of the title is over. One record per key.
+    recs.retain(|r| r.key != key);
+    let rec = recs.iter_mut().find(|r| Arc::ptr_eq(&r.procs, &left))?;
+    let from = std::mem::replace(&mut rec.key, key).fingerprint;
+    tracing::info!(
+        app = %rec.key.game_id,
+        from = from.get(..12).unwrap_or(&from),
+        client = %rec.key.short_client(),
+        "another device of this profile left this title running — it goes to this one"
+    );
+    Some(from)
 }
 
 /// Decide this session's launch plan and claim the record.
@@ -560,6 +767,7 @@ pub fn claim(
         rec.workspace = None;
         rec.bindings = None;
         rec.compositor = None;
+        rec.ends_compositor = false;
         rec.holders += 1;
         rec.released_at = None;
         rec.claim = id;
@@ -665,11 +873,18 @@ impl Claim {
         });
     }
 
-    /// Name the launch for [`detached`]. Same claim check as [`Claim::launched`].
-    pub fn describe(&self, game: &crate::gamelease::GameRef, plane: crate::events::Plane) {
+    /// Name the launch for [`detached`], and the profile it plays as for [`take_over`]. Same
+    /// claim check as [`Claim::launched`].
+    pub fn describe(
+        &self,
+        game: &crate::gamelease::GameRef,
+        plane: crate::events::Plane,
+        profile: Option<&str>,
+    ) {
         self.with_record(|r| {
             if r.claim == self.id {
                 r.about = Some((game.clone(), plane));
+                r.profile = profile.map(str::to_owned);
             }
         });
     }
@@ -695,12 +910,17 @@ impl Claim {
         });
     }
 
-    /// Record the compositor this launch runs in. Same claim check as [`Claim::launched`].
+    /// Record the compositor this launch runs in, and whether that one was started around the
+    /// launch and `ends` with it. Same claim check as [`Claim::launched`].
     #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux nests"))]
-    pub fn nested_in(&self, compositor: crate::procscan::ProcRef) {
+    pub fn nested_in(&self, compositor: crate::procscan::ProcRef, ends: bool) {
         self.with_record(|r| {
             if r.claim == self.id {
-                r.compositor = Some(compositor);
+                // The processes found so far went down with the compositor they ran in.
+                if compositor_gone(r) {
+                    r.procs.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                }
+                (r.compositor, r.ends_compositor) = (Some(compositor), ends);
             }
         });
     }
@@ -770,10 +990,13 @@ mod tests {
             claim: 1,
             ending: false,
             workspace: None,
+            watch: 0,
             about: None,
+            profile: None,
             up: false,
             bindings: None,
             compositor: None,
+            ends_compositor: false,
         }
     }
 
@@ -807,7 +1030,10 @@ mod tests {
     /// A record nobody described still names itself: the game id, never an empty title.
     #[test]
     fn an_undescribed_launch_is_named_by_its_game_id() {
-        let d = detached_view(&rec(true, 0, None));
+        let mut r = rec(true, 0, None);
+        r.compositor = crate::procscan::resolve(std::process::id());
+        r.ends_compositor = true;
+        let d = detached_view(&[], &r).expect("its compositor is up");
         assert_eq!(d.game.title, "steam:1");
         assert_eq!(d.game.id.as_deref(), Some("steam:1"));
         assert_eq!(d.client(), "fp");
@@ -979,13 +1205,38 @@ mod tests {
             (Some("custom:nested-gone"), gone, true),
         ] {
             let first = claim(fp, app, false, Some(100.0));
-            first.nested_in(compositor);
+            first.nested_in(compositor, false);
             first.launched();
             drop(first);
             let back = claim(fp, app, false, Some(900.0));
             assert_eq!(back.must_spawn(), spawns, "{app:?}");
             back.abandon();
         }
+    }
+
+    /// The desktop and the host's Game Mode session record no compositor, so a title left there
+    /// goes to the profile's next device unless that one's session has a gamescope of its own.
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    #[test]
+    fn a_title_left_in_the_box_session_goes_to_the_device_that_streams_it() {
+        let me = crate::procscan::resolve(std::process::id())
+            .expect("this process must be resolvable by the scanner");
+        let (id, plane) = ("custom:left-box-session", crate::events::Plane::Native);
+        let game = crate::gamelease::GameRef {
+            id: Some(id.into()),
+            ..Default::default()
+        };
+        let first = claim(Some("fp-gm-1"), Some(id), false, Some(100.0));
+        first.describe(&game, plane, Some("ann"));
+        first.launched();
+        first.procs().expect("a record").lock().unwrap().push(me);
+        drop(first);
+        let take = |nests| take_over(Some("fp-gm-2"), Some(id), "ann", plane, nests);
+        assert_eq!(take(true), None);
+        assert_eq!(take(false).as_deref(), Some("fp-gm-1"));
+        let next = claim(Some("fp-gm-2"), Some(id), false, Some(900.0));
+        assert!(!next.must_spawn(), "it adopts the copy that runs");
+        next.abandon();
     }
 
     /// A process found after its session left belongs to the launch only while that launch can
@@ -1007,11 +1258,11 @@ mod tests {
             (c, procs)
         };
         let (first, procs) = launch("fp-can-start");
-        first.nested_in(me);
+        first.nested_in(me, false);
         assert!(can_start(&procs));
-        first.nested_in(gone);
+        first.nested_in(gone, false);
         assert!(!can_start(&procs), "its compositor exited");
-        first.nested_in(me);
+        first.nested_in(me, false);
         let (other, others) = launch("fp-can-start-other");
         assert!(
             !can_start(&procs),
@@ -1038,7 +1289,7 @@ mod tests {
         let pid = Some(host.pid);
         assert!(!runs_in(pid, &[]), "nothing launched there");
         let c = claim(Some("fp-runs-in"), Some("custom:runs-in"), false, None);
-        c.nested_in(host);
+        c.nested_in(host, false);
         assert!(!runs_in(pid, &[]), "not launched yet");
         c.launched();
         assert!(runs_in(pid, &[]));
@@ -1053,14 +1304,132 @@ mod tests {
         assert!(!runs_in(pid, &[]), "the host is ending it");
         let c = claim(Some("fp-runs-in"), Some("custom:runs-in"), false, None);
         c.launched();
-        c.nested_in(crate::procscan::ProcRef {
-            start: host.start + 1,
-            ..host
-        });
+        c.nested_in(
+            crate::procscan::ProcRef {
+                start: host.start + 1,
+                ..host
+            },
+            true,
+        );
         assert!(!runs_in(pid, &[]), "the pid is another process's now");
+        assert!(!plays_in(host.pid), "the pid is another process's now");
         c.abandon();
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// A launch plays in its compositor while its processes run. With none found it plays there
+    /// only as the app the compositor was started around, and a relaunch then adopts it however
+    /// late it comes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_plays_where_the_host_can_follow_it() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a process of its own");
+        let host = crate::procscan::resolve(child.id()).expect("the child is resolvable");
+        let me = crate::procscan::resolve(std::process::id()).expect("so is this process");
+        let gone = crate::procscan::ProcRef {
+            start: me.start + 1,
+            ..me
+        };
+        let late = Instant::now() + IN_FLIGHT_WINDOW * 2;
+        for (ends, found, plays, kept) in [
+            (false, None, false, false),
+            (true, None, true, true),
+            (false, Some(me), true, true),
+            (true, Some(me), true, true),
+            (true, Some(gone), false, false),
+        ] {
+            let c = claim(Some("fp-plays"), Some("custom:plays"), false, None);
+            c.nested_in(host, ends);
+            assert!(!plays_in(host.pid), "not launched yet");
+            c.launched();
+            c.procs().expect("a record").lock().unwrap().extend(found);
+            assert_eq!(plays_in(host.pid), plays, "{ends} {found:?}");
+            assert!(!plays_in(me.pid), "another compositor");
+            let mut r = rec(true, 0, Some(Instant::now()));
+            (r.compositor, r.ends_compositor) = (Some(host), ends);
+            r.procs.lock().unwrap().extend(found);
+            let adopts = covers(&r, claim_liveness(&r), late, IN_FLIGHT_WINDOW);
+            assert_eq!(adopts, kept, "{ends} {found:?}");
+            c.abandon();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// With no process found, a launch is left running for as long as the compositor started
+    /// around it. Closing that ends whatever runs in it, so another launch there hides this one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_with_no_known_process_is_detached_by_its_compositor() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a process of its own");
+        let host = crate::procscan::resolve(child.id()).expect("the child is resolvable");
+        let me = crate::procscan::resolve(std::process::id()).expect("so is this process");
+        let fp = Some("fp-own-screen");
+        let launch = |app, compositor, ends| {
+            let c = claim(fp, app, false, None);
+            c.nested_in(compositor, ends);
+            c.launched();
+            c
+        };
+        let screen = |app: Option<&str>| {
+            let mut all = detached().into_iter();
+            all.find(|d| d.fingerprint == "fp-own-screen" && d.game.id.as_deref() == app)
+                .map(|d| d.screen)
+        };
+        let (app, other) = (Some("custom:own-screen"), Some("custom:in-it"));
+        drop(launch(other, host, false));
+        assert_eq!(screen(other), None, "its compositor outlives it");
+        claim(fp, other, false, None).abandon();
+        let c = launch(app, host, true);
+        assert_eq!(screen(app), None, "its session holds it");
+        let own = c.procs().expect("a record");
+        drop(c);
+        assert_eq!(screen(app), Some(Some(host)));
+        assert!(
+            others_still_running(fp, None).is_empty(),
+            "no pid to signal"
+        );
+
+        let c = launch(other, host, false);
+        unlaunched(&c.procs().expect("a record"));
+        drop(c);
+        assert_eq!(screen(app), Some(Some(host)), "the other one never came up");
+        claim(fp, other, false, None).abandon();
+
+        let c = launch(other, host, false);
+        assert_eq!(screen(app), None, "another launch runs there");
+        let procs = c.procs().expect("a record");
+        drop(c);
+        reg().records.lock().unwrap().iter_mut().for_each(|r| {
+            if Arc::ptr_eq(&r.procs, &procs) {
+                r.released_at = Instant::now().checked_sub(IN_FLIGHT_WINDOW * 2);
+            }
+        });
+        assert_eq!(screen(app), None, "nothing says that it is gone");
+        assert_eq!(screen(other), None, "it is not the one to close");
+        procs.lock().unwrap().push(me);
+        assert_eq!(take_detached(fp, None).len(), 1, "only the other one");
+        assert_eq!(screen(app), None, "the other one is still closing");
+        ended(&procs);
+
+        assert_eq!(take_detached(fp, app).len(), 1);
+        assert_eq!(screen(app), None, "on its way out");
+        not_ended(&own);
+        assert_eq!(screen(app), Some(Some(host)), "it runs on");
+        own.lock().unwrap().push(me);
+        assert_eq!(screen(app), Some(None), "a known process is asked to quit");
+        own.lock().unwrap().clear();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(screen(app), None, "its compositor is gone");
+        claim(fp, app, false, None).abandon();
     }
 
     #[test]
@@ -1076,6 +1445,15 @@ mod tests {
         let mut recs = vec![rec(true, 0, Some(t0))];
         sweep(&mut recs, t0 + MAX_RECORD_AGE + Duration::from_secs(1));
         assert!(recs.is_empty());
+        #[cfg(target_os = "linux")]
+        for (ends, kept) in [(true, 1), (false, 0)] {
+            let mut left = rec(true, 0, Some(t0));
+            left.compositor = crate::procscan::resolve(std::process::id());
+            left.ends_compositor = ends;
+            let mut recs = vec![left];
+            sweep(&mut recs, t0 + MAX_RECORD_AGE + Duration::from_secs(1));
+            assert_eq!(recs.len(), kept, "it still runs there: {ends}");
+        }
     }
 
     /// A reconnect inside the window adopts the running launch: no second

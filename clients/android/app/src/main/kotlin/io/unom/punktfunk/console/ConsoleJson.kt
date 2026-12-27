@@ -16,6 +16,7 @@ import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.Sc2Device
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
+import io.unom.punktfunk.kit.library.AgeRating
 import io.unom.punktfunk.kit.library.DEFAULT_MGMT_PORT
 import io.unom.punktfunk.kit.library.Download
 import io.unom.punktfunk.kit.library.GameEntry
@@ -119,7 +120,9 @@ internal object ConsoleJson {
             // suspending host sends no mDNS goodbye, so its record lingers for up to 75 minutes —
             // long enough to keep the pip green and, since `can_wake` reads `!online`, the Wake
             // row hidden.
-            val online = h.id in reachable
+            val online = h.invite == null && h.id in reachable
+            // What an address answered goes with it: a host with an invite is asked nothing.
+            val asked = h.fpHex.takeIf { h.invite == null }.orEmpty()
             val base = JSONObject()
                 .put("key", key)
                 .put("id", h.id)
@@ -131,27 +134,28 @@ internal object ConsoleJson {
                 .put("saved", true)
                 .put("online", online)
                 .put("mgmt_port", advert?.mgmtPort ?: h.mgmtPort ?: DEFAULT_MGMT_PORT)
-                .put("can_wake", !online && h.mac.isNotEmpty())
+                .put("can_wake", !online && h.invite == null && h.mac.isNotEmpty())
                 .put("auto_wake_off", !autoWake)
                 .put("clipboard_sync", h.clipboardSync)
                 .put("keep_addr", h.keepAddress)
                 .put("addrs", addressRows(h))
                 .put("last_used", h.lastUsed ?: JSONObject.NULL)
                 .put("os", advert?.os?.takeIf { it.isNotEmpty() } ?: h.os)
-                .put("actions", actionRows(hostActions[h.fpHex], res))
+                .put("actions", actionRows(hostActions[asked], res))
                 .put("pin", JSONObject.NULL)
                 .put(
                     "bound_preset",
                     h.presetId?.let { id -> presets.firstOrNull { it.id == id } }
                         ?.let(::presetChip) ?: JSONObject.NULL,
                 )
-                .put("running", running[h.fpHex]?.nowPlaying().orEmpty())
-                .put("resume", resumeJson(running[h.fpHex]?.toResume()))
+                .put("running", running[asked]?.nowPlaying().orEmpty())
+                .put("resume", resumeJson(running[asked]?.toResume()))
                 // Ids, not chips: the bind screen only compares them. Pinned copies below
                 // inherit the map — a card is the same host's shelf.
                 .put("game_presets", JSONObject(h.gamePresets))
                 .put("profile", profileJson(h))
-                .put("screens", screens[h.fpHex]?.json() ?: JSONObject.NULL)
+                .apply { h.invite?.let { put("invite_ended", it.ended) } }
+                .put("screens", screens[asked]?.json() ?: JSONObject.NULL)
             out.put(base)
             // A pinned card shares the primary tile's live state under its own key.
             for (pid in h.pinnedPresetIds.distinct()) {
@@ -233,6 +237,7 @@ internal object ConsoleJson {
             )
             .put("game_presets", JSONObject(h.gamePresets))
             .put("profile", profileJson(h))
+            .apply { h.invite?.let { put("invite_ended", it.ended) } }
     }
 
     /**
@@ -329,6 +334,14 @@ internal object ConsoleJson {
     private fun pair(req: JSONObject, phase: Any): String =
         JSONObject().put("req", req).put("phase", phase).toString()
 
+    /** The `pad_session` push under the command's [req]: a `PadSessionPhase`, null once it is over. */
+    fun padSession(req: JSONObject, phase: Any?): String =
+        JSONObject().put("req", req).put("phase", phase ?: JSONObject.NULL).toString()
+
+    /** `PadSessionPhase::Live`, with the line that says how a controller leaves. */
+    fun padLive(leave: String?): JSONObject =
+        JSONObject().put("Live", JSONObject().put("leave", leave ?: JSONObject.NULL))
+
     // ---- speed test / profiles ----------------------------------------------------------------
 
     /** `SpeedPhase`: unit variants are bare strings. */
@@ -386,7 +399,7 @@ internal object ConsoleJson {
     fun libraryGames(req: JSONObject, games: List<GameEntry>): String =
         JSONObject().put("req", req).put("games", JSONArray(games.map(::libraryGame))).toString()
 
-    /** One `LibraryGame`, as [libraryGames] writes each. */
+    /** One `LibraryGame`, as [libraryGames] writes each. `age_ratings` is written only when the title has some. */
     private fun libraryGame(g: GameEntry): JSONObject = JSONObject()
         .put("id", g.id)
         .put("title", g.title)
@@ -400,7 +413,10 @@ internal object ConsoleJson {
         .put("stats", g.stats?.toJson() ?: JSONObject.NULL)
         .put("running", false)
         .put("install", g.install?.let(::installJson) ?: JSONObject.NULL)
-        .apply { g.overrides?.let { put("overrides", it.toJson()) } }
+        .apply {
+            if (g.ageRatings.isNotEmpty()) put("age_ratings", AgeRating.toJson(g.ageRatings))
+            g.overrides?.let { put("overrides", it.toJson()) }
+        }
 
     /** The answer to `ConsoleCmd::FetchHidden`, as the console's `HiddenAnswer`: the titles, or [why] it failed. */
     fun hiddenAnswer(games: List<GameEntry>?, why: String = ""): String =
@@ -482,14 +498,20 @@ internal object ConsoleJson {
         val rumble: Boolean,
     )
 
-    /** One input-test reading in `PadTestState`'s names, and the pad it is drawn as. */
-    class PadTest(val held: List<String>, val axes: List<Pair<String, Float>>, val pref: Int) {
+    /** One input-test reading in `PadTestState`'s names. [pref] is the pad it is drawn as, null for
+     *  the pad the test was opened on; [leave] is the B hold of a controller that is not tested. */
+    class PadTest(
+        val held: List<String>,
+        val axes: List<Pair<String, Float>>,
+        val pref: Int?,
+        val leave: Boolean = false,
+    ) {
         fun json(): String {
             val h = JSONArray()
             held.forEach { h.put(it) }
             val a = JSONArray()
             axes.forEach { (name, v) -> a.put(JSONArray().put(name).put(v.toDouble())) }
-            return JSONObject().put("held", h).put("axes", a).put("pref", pref).toString()
+            return JSONObject().put("held", h).put("axes", a).put("pref", pref).put("leave", leave).toString()
         }
     }
 
@@ -545,8 +567,8 @@ internal object ConsoleJson {
      * Controllers screen renders from: the support answer a user gets must not depend on which
      * interface asked, and two readers of `InputDevice` would be two answers waiting to drift.
      *
-     * [board] adds each pad's player number, its marks and the held numbers' cards. An extra pad
-     * the rules do not count takes the lowest free number, in list order.
+     * [board] adds each pad's player number, its marks and the held numbers' cards. A captured
+     * extra pad is the menu's Steam Controller, whose card waits until it reports.
      */
     fun pads(
         pads: List<InputDevice>,
@@ -570,7 +592,9 @@ internal object ConsoleJson {
                 .put("rumble", info.canRumble)
             val battery = if (android.os.Build.VERSION.SDK_INT >= 31) {
                 val b = d.batteryState
-                if (b.isPresent && b.capacity >= 0f) {
+                // The kernel's PlayStation driver always says present, and writes 0 for a status
+                // with no usable reading. A DualSense at its emptiest reads 5 %.
+                if (b.isPresent && b.capacity > 0f) {
                     JSONObject()
                         .put("percent", (b.capacity * 100f).toInt().coerceIn(0, 100))
                         .put(
@@ -594,7 +618,6 @@ internal object ConsoleJson {
                 .put("held", c.held ?: 0)
             arr.put(numbered(held, board!!, c, c.id))
         }
-        val taken = board?.cards.orEmpty().mapNotNullTo(mutableSetOf()) { it.number }
         for (e in extras) {
             val entry = JSONObject()
                 .put("name", e.name)
@@ -606,9 +629,7 @@ internal object ConsoleJson {
                 .put("rumble", e.rumble)
                 .put("battery", JSONObject.NULL)
             if (board != null && e.forwarded) {
-                val n = (1..16).firstOrNull { it !in taken }
-                n?.let { taken += it }
-                entry.put("id", e.key).put("number", n ?: JSONObject.NULL)
+                numbered(entry, board, board.card(PlayerNumbers.MENU_STEAM_PAD), e.key)
             }
             arr.put(entry)
         }

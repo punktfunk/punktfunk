@@ -57,6 +57,27 @@ struct PendingDevice: Decodable, Equatable, Sendable, Identifiable {
     var unfamiliarOrigin: Bool
 }
 
+/// Each open friend invite with the devices that ask to join through it.
+struct InviteList: Decodable, Equatable, Sendable {
+    struct Invite: Decodable, Equatable, Sendable {
+        var knocks: [Knock]
+    }
+
+    /// The name is the device's own claim; the code is its fingerprint's.
+    struct Knock: Decodable, Equatable, Sendable {
+        var name: String, code: String
+        /// `waiting` for the operator, or `approved` and connecting.
+        var state: String
+
+        /// The name is cut so that the code after it stays in view.
+        var text: String {
+            L10n.trayToastKnock(name: name.count > 32 ? String(name.prefix(32)) + "…" : name, code: code)
+        }
+    }
+
+    var invites: [Invite]
+}
+
 struct UpdateStatus: Decodable, Equatable, Sendable {
     struct Manifest: Decodable, Equatable, Sendable {
         var version: String
@@ -153,6 +174,7 @@ struct HostAPI: Sendable {
     func status() async throws -> RuntimeStatus { try await call("GET", "/api/v1/status") }
     func pairing() async throws -> NativePairStatus { try await call("GET", "/api/v1/native/pair") }
     func pending() async throws -> [PendingDevice] { try await call("GET", "/api/v1/native/pending") }
+    func invites() async throws -> InviteList { try await call("GET", "/api/v1/invites") }
     func update() async throws -> UpdateStatus { try await call("GET", "/api/v1/update/status") }
     func diagnostics() async throws -> DiagnosticsReport { try await call("GET", "/api/v1/diagnostics") }
 

@@ -10,8 +10,13 @@
 import Foundation
 
 enum ClipboardFormats {
-    /// Wire MIME ↔ uniform type identifier, in announce order. Files
-    /// (`application/x-punktfunk-files`) ride Phase 2 and are absent here.
+    /// A copy of files. No fetch carries it, so it is absent from `table`: a Mac announces it
+    /// beside `clipFiles`, and a host offer's is skipped.
+    static let files = "application/x-punktfunk-files"
+    /// The uniform type of a copied file or folder.
+    static let fileURL = "public.file-url"
+
+    /// Wire MIME ↔ uniform type identifier, in announce order.
     ///
     /// Original image formats sit beside the mandatory `image/png` floor rather than replacing it:
     /// a copied JPEG never balloons into PNG and a GIF keeps its animation, while a peer that can

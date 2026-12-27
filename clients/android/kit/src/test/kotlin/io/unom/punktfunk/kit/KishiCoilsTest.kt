@@ -57,4 +57,15 @@ class KishiCoilsTest {
         assertTrue(tones.silent)
         assertEquals(0, right.last().toInt())
     }
+
+    @Test
+    fun `a cue plays left first at half scale and ends in silence`() {
+        val cue = CoilCue(shortArrayOf(Short.MAX_VALUE, 200, 100, Short.MIN_VALUE))
+        val left = ShortArray(3)
+        val right = ShortArray(3)
+        cue.render(left, right)
+        assertArrayEquals(shortArrayOf(16383, 50, 0), left)
+        assertArrayEquals(shortArrayOf(100, -16384, 0), right)
+        assertTrue(cue.done)
+    }
 }

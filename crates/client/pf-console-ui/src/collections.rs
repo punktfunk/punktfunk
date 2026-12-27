@@ -7,6 +7,7 @@
 use crate::collate::{regroup, GroupBy, GroupKey};
 use crate::library::LibraryGame;
 use crate::widgets::cover::FAN;
+use std::collections::HashSet;
 
 /// One tile: the filter its drill-in applies and the titles its deck fans.
 pub(crate) struct Collection {
@@ -17,13 +18,16 @@ pub(crate) struct Collection {
     pub fan: Vec<usize>,
 }
 
-/// The row's tiles, each group in the order of `sorted`, the whole shelf as sorted
-/// ([`regroup`]); none with fewer than two, as [`crate::collate::worth_browsing`] says.
+/// The row's tiles, each group in the order of `sorted` ([`regroup`]) and with no title that
+/// `sorted` lacks; none with fewer than two, as [`crate::collate::worth_browsing`] says.
 /// Launchers keep their own row.
 pub(crate) fn collections(games: &[LibraryGame], sorted: &[usize]) -> Vec<Collection> {
-    let groups: Vec<_> = (regroup(games, sorted, GroupBy::Platform).into_iter())
-        .filter(|g| g.key != GroupKey::Launchers)
-        .collect();
+    let mut groups = regroup(games, sorted, GroupBy::Platform);
+    let listed: HashSet<usize> = sorted.iter().copied().collect();
+    for g in &mut groups {
+        g.games.retain(|i| listed.contains(i));
+    }
+    groups.retain(|g| g.key != GroupKey::Launchers && !g.games.is_empty());
     if groups.len() < 2 {
         return Vec::new();
     }

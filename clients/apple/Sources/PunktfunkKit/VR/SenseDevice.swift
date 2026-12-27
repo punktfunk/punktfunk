@@ -14,9 +14,10 @@ import Foundation
 protocol SenseDevice: AnyObject {
     var hand: SenseHand { get }
     /// Opens it, from other apps too when macOS allows, and hands on each input report, report id
-    /// first, with its arrival on `CLOCK_UPTIME_RAW`. False when macOS refuses; ask again later.
-    /// `onReport` runs on another queue, and for one report under way even after `close`.
-    func open(onReport: @escaping (UnsafeRawBufferPointer, Int64) -> Void) -> Bool
+    /// first, with its arrival on `CLOCK_UPTIME_RAW` and how long before that macOS had it, in
+    /// nanoseconds. False when macOS refuses; ask again later. `onReport` runs on another queue, and
+    /// for one report under way even after `close`.
+    func open(onReport: @escaping (UnsafeRawBufferPointer, Int64, Int64) -> Void) -> Bool
     /// False when macOS did not take it.
     func send(_ report: [UInt8]) -> Bool
     /// Reads one feature report, report id first. Blocks for the radio.

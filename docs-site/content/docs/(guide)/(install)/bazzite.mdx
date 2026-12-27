@@ -1,60 +1,59 @@
 ---
 title: Bazzite
-description: Install the Punktfunk host on Bazzite (or any Fedora Atomic spin) as a sysext — no layering, no reboot — and stream both Gaming Mode and the desktop.
+description: Install the Punktfunk host on Bazzite or another Fedora Atomic desktop, and stream Game Mode and the desktop.
 ---
 
-Install the host on **Bazzite** or another Fedora Atomic spin. Bazzite already ships the GPU driver,
-gamescope and KDE Plasma. One host streams both **Gaming Mode** and the **KDE desktop**, and
-follows the box when you switch between them.
+Install the host on **Bazzite**, or on another Fedora Atomic desktop such as Silverblue or Kinoite,
+version 43 or newer. The host streams both Steam's **Game Mode** and the desktop, and the stream follows
+when you switch between them.
 
-**One command instead?** The [guided installer](/docs/install#guided-install)
-does steps 1 to 4, except the KDE desktop setup in step 3:
+Bazzite brings the graphics driver. On other Fedora Atomic desktops you add the video codecs yourself.
+The host needs the packages that [Fedora](/docs/fedora#1-gpu-driver) lists, and
+[RPM Fusion's guide](https://rpmfusion.org/Howto/OSTree) shows how to install them with `rpm-ostree`.
+
+**One command instead?** The [guided installer](/docs/install#guided-install) does steps 1 to 4:
 
 <Installer />
 
 ## 1. Install the host
 
-The host installs as a signed **systemd system extension**: no `rpm-ostree` layering, no reboot,
-and it survives OS updates.
+The host installs beside the system instead of changing it. You don't have to restart for it, and it
+stays installed when Bazzite updates.
 
 <Install platform="bazzite" />
 
-This installs the host, the console, the status icon, the plugin runner and the HDR
-`punktfunk-gamescope` build. `sudo punktfunk-sysext update` updates it and restarts the services, or use the
-[console](/docs/updating); `sudo punktfunk-sysext status` shows the installed build.
+This also installs the web console, the status icon, the plugin runner, and `punktfunk-gamescope`, which
+Game Mode needs for HDR. To update all of it, run `sudo punktfunk-sysext update`, or
+[update from the web console](/docs/updating).
 
 ## 2. Let it use your controllers
 
-Bazzite manages the `input` group with its own `ujust` command, so use that instead of `usermod`
-for it. Then **restart the computer**:
+Add yourself to two groups, then **restart the computer**. For the first one, Bazzite has its own
+command, because `usermod` doesn't last there:
 
 ```sh
-ujust add-user-to-input-group add    # virtual gamepads
+ujust add-user-to-input-group add    # virtual controllers
 sudo usermod -aG punktfunk "$USER"   # virtual Steam Deck controller
 ```
 
 ## 3. Start it
 
-From a terminal in the desktop session, enable the services and turn on linger. Linger starts the
-host at boot, before anyone logs in:
+From a terminal in Desktop Mode:
 
 ```sh
 systemctl --user enable --now punktfunk-host punktfunk-web
 sudo loginctl enable-linger "$USER"
 ```
 
-To stream the **KDE desktop**, log out and back into the Desktop session once, then run this
-script. It allows the host's remote input ahead of time, so KDE doesn't wait on a permission dialog
-that nobody can answer. Gaming Mode needs neither step:
+The second line starts the host with the computer, before anyone logs in.
 
-```sh
-bash /usr/share/punktfunk/bazzite/kde-desktop-setup.sh
-```
+If you haven't restarted since step 1, log out of the KDE desktop and back in once. KDE allows the host
+to stream the desktop only after that. Game Mode doesn't need it.
 
 ## 4. Open the firewall
 
-Bazzite runs **firewalld**, and no client reaches the host until you open its ports. Open them for
-the host, and for the console if you want to reach it from other devices:
+Bazzite's firewall, **firewalld**, blocks other devices until you open the ports. These commands open
+them for the host, and for the web console so that you can use it from other devices:
 
 ```sh
 sudo firewall-cmd --reload   # load the service definitions the image installed
@@ -64,17 +63,17 @@ sudo firewall-cmd --reload
 
 For [Moonlight](/docs/moonlight), also add `punktfunk-gamestream` ([Ports & firewall](/docs/ports)).
 
-**Next:** [Quick Start, step 3](/docs/quickstart#3-open-the-web-console): open the console and pair
-a device.
+**Next:** open the web console and pair a device:
+[Quick Start, step 3](/docs/quickstart#3-open-the-web-console).
 
 ## More
 
-- How Gaming Mode reaches the client, and how to mirror the box's own screen instead:
-  [Steam / gamescope](/docs/gamescope#how-the-host-gets-a-gamescope). The desktop: [KDE](/docs/kde).
-- **Stream lags, then freezes, with a DualSense pad:**
+- What works in Game Mode, and how to stream what the TV shows: [Game Mode](/docs/gamescope). The
+  desktop: [KDE Plasma](/docs/kde).
+- **The stream lags, then freezes, with a DualSense controller:**
   [Troubleshooting](/docs/troubleshooting-input#stream-lags-then-freezes-with-a-dualsense-pad-bazzite-selinux).
-- Channels, rollback and major rebases:
-  [Updating](/docs/updating#bazzite-sysext-channels-rollback-and-rebases). Remove:
-  [Uninstall](/docs/uninstall#bazzite--fedora-atomic-systemd-sysext).
-- Already layered with `rpm-ostree`? Install the sysext, which takes over at once, then
+- Go back to an older version, or move to a new Fedora release:
+  [Updating](/docs/updating#bazzite-sysext-channels-rollback-and-rebases).
+- Remove the host: [Uninstall](/docs/uninstall#bazzite--fedora-atomic-systemd-sysext).
+- If you installed the host with `rpm-ostree` before, follow the steps on this page, then run
   `sudo rpm-ostree uninstall punktfunk punktfunk-web && systemctl reboot`.

@@ -470,20 +470,22 @@ impl Capture {
     }
 
     /// One datagram per loop. Only one store is populated; the run loop routes
-    /// by [`desktop`](Self::desktop). Relative motion goes out in whole counts, marked as the
-    /// mouse's own: the client stamps the send, and the host's pointer settings apply.
+    /// by [`desktop`](Self::desktop). Relative motion goes out in whole counts. A locked
+    /// pointer's are marked as the mouse's own: the client stamps the send, and the host's
+    /// pointer settings apply. The desktop model's are distances the local pointer went.
     pub fn flush_motion(&mut self) {
         let (dx, dy) = (self.pending_rel.0.trunc(), self.pending_rel.1.trunc());
         self.pending_rel.0 -= dx;
         self.pending_rel.1 -= dy;
         if dx != 0.0 || dy != 0.0 {
+            let flags = if self.desktop() { 0 } else { MOUSE_MOVE_COUNTS };
             send(
                 &self.connector,
                 InputKind::MouseMove,
                 0,
                 dx as i32,
                 dy as i32,
-                MOUSE_MOVE_COUNTS,
+                flags,
             );
         }
         if let Some((screen, a)) = self.pending_abs.take() {
@@ -499,8 +501,8 @@ impl Capture {
         }
     }
 
-    /// Relative motion: capture's, or desktop's while the cursor model
-    /// [takes deltas](crate::cursor_model::CursorModel::takes_deltas).
+    /// Relative motion: capture's in the mouse's own counts, or desktop's in frame pixels while
+    /// the cursor model [takes deltas](crate::cursor_model::CursorModel::takes_deltas).
     pub fn on_motion(&mut self, xrel: f32, yrel: f32, deltas: bool) {
         if self.captured && (!self.desktop() || deltas) {
             self.pending_rel.0 += xrel;

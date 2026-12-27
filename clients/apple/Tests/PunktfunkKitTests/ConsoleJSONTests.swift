@@ -1,3 +1,4 @@
+import GameController
 import XCTest
 
 @testable import PunktfunkKit
@@ -186,6 +187,78 @@ final class ConsoleJSONTests: XCTestCase {
         XCTAssertEqual(pads.first?["key"] as? String, "DualSense|Gamepad")
         XCTAssertEqual((pads.first?["battery"] as? [String: Any])?["percent"] as? Int, 42)
         XCTAssertTrue(pads.last?["battery"] is NSNull)
+    }
+
+    /// A GameController pad's input test: the bits a stream would send, by the drawing's names.
+    /// No pad under test still carries the B hold that ends it.
+    @MainActor func testAPadTestReadsWhatAStreamSends() throws {
+        let read = { (g: GCExtendedGamepad?, leave: Bool) -> [String: Any] in
+            let data = try XCTUnwrap(ConsoleJSON.padTest(g, leave: leave).data(using: .utf8))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        let g = try XCTUnwrap(GCController.withExtendedGamepad().extendedGamepad)
+        g.buttonA.setValue(1)
+        g.leftShoulder.setValue(1)
+        g.rightTrigger.setValue(1)
+        g.leftThumbstick.setValueForXAxis(0, yAxis: 1)
+        let doc = try read(g, false)
+        XCTAssertEqual(doc["held"] as? [String], ["A", "LB", "RT"])
+        XCTAssertEqual(doc["leave"] as? Bool, false)
+        let axes = try XCTUnwrap(doc["axes"] as? [[Any]])
+        XCTAssertEqual(axes[1][1] as? Double, -1, "GameController's +y is up, the test's down")
+        XCTAssertEqual(axes.count, 6, "no touchpad, no finger")
+        XCTAssertEqual(try read(nil, true)["leave"] as? Bool, true)
+    }
+
+    /// The launch hold over a stream that captured a Steam Controller 2 names that controller,
+    /// whatever else is connected, until the stream lets go of it. Another side's console keeps
+    /// its own.
+    func testTheLegendNamesTheCapturedSteamController() throws {
+        let ds = ConsoleJSON.Pad(
+            name: "DualSense", key: "DualSense|Gamepad", pref: 2, detail: "Gamepad",
+            forwarded: true, rumble: true, battery: nil, charging: false)
+        let (here, beside) = (UUID(), UUID())
+        func pref(_ hold: GamepadManager.Sc2Hold?, active: ConsoleJSON.Pad?, on side: UUID) throws -> Int? {
+            let json = ConsoleJSON.pads([], active: active, captured: hold?.kind(on: side))
+            let doc = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            return doc?["pref"] as? Int
+        }
+        let steam = Int(PunktfunkConnection.GamepadType.steamController2.rawValue)
+        var hold = GamepadManager.Sc2Hold(side: here, kind: .steamController2)
+        XCTAssertEqual(try pref(hold, active: nil, on: here), steam)
+        XCTAssertEqual(try pref(hold, active: ds, on: here), steam)
+        XCTAssertNil(try pref(hold, active: nil, on: beside))
+        XCTAssertEqual(try pref(hold, active: ds, on: beside), 2)
+        hold.kind = nil // it powered off
+        XCTAssertNil(try pref(hold, active: nil, on: here))
+        XCTAssertEqual(try pref(hold, active: ds, on: here), 2)
+        XCTAssertEqual(try pref(nil, active: ds, on: here), 2, "the stream ended")
+    }
+
+    /// The manager keeps the capture's pad for its own side, from the claim to the power-off or
+    /// the stream's end. A hold that ends unclaimed still tells the console to push its legend.
+    @MainActor
+    func testTheManagerNamesTheCaptureOnItsSideOnly() {
+        let manager = GamepadManager.shared
+        let (here, beside) = (UUID(), UUID())
+        defer { manager.claimSc2(0, kind: nil); manager.holdSc2Hardware(for: nil) }
+        manager.holdSc2Hardware(for: here)
+        var pushes = 0
+        let watching = manager.objectWillChange.sink { pushes += 1 }
+        manager.holdSc2Hardware(for: nil)
+        XCTAssertGreaterThan(pushes, 0, "it ended unclaimed")
+        watching.cancel()
+
+        manager.holdSc2Hardware(for: here)
+        manager.claimSc2(1, kind: .steamController2)
+        XCTAssertEqual(manager.steamController2Claims, 1)
+        XCTAssertEqual(manager.capturedSc2Kind(on: here), .steamController2)
+        XCTAssertNil(manager.capturedSc2Kind(on: beside))
+        manager.claimSc2(0, kind: nil)
+        XCTAssertNil(manager.capturedSc2Kind(on: here), "it powered off")
+        manager.claimSc2(1, kind: .steamController)
+        manager.holdSc2Hardware(for: nil)
+        XCTAssertNil(manager.capturedSc2Kind(on: here), "the stream ended")
     }
 
     /// The iOS SC2 menu pad's input test: the GameController path's names and signs.
@@ -421,6 +494,7 @@ final class ConsoleJSONTests: XCTestCase {
         try check("GamesPush", 0, ConsoleJSON.libraryGames(fetch, [dota]))
         let cyberpunk = try JSONDecoder().decode(GameEntry.self, from: Data(#"""
             {"id": "steam:1091500", "store": "steam", "title": "Cyberpunk 2077", "art": {},
+             "age_ratings": ["PEGI 18", "ESRB M"],
              "overrides": {"name": "1080p60 DualSense", "lines": 1080, "hz": 60,
                            "gamepad": "dualsense"}}
             """#.utf8))
@@ -489,6 +563,32 @@ final class ConsoleJSONTests: XCTestCase {
             XCTAssertEqual(
                 phase.map { "\($0)" }, name == "retired" ? nil : camel(name), "phase \(code)")
         }
+    }
+
+    /// A pad session is answered under its command's `req`: live as the shared sample, `null` once
+    /// it is over. A leave under another `req` is not its own.
+    func testAPadSessionAnswersUnderItsOwnRequest() throws {
+        let doc = try sharedVectors("console-bridge-vectors.json")
+        let commands = try XCTUnwrap(doc["commands"] as? [Any])
+        func req(_ command: String) throws -> Any {
+            let body = commands.lazy.compactMap { ($0 as? [String: Any])?[command] }.first
+            return try XCTUnwrap((body as? [String: Any])?["req"], "\(command) carries a req")
+        }
+        func phase(_ written: String) throws -> AnyObject? {
+            let got = try JSONSerialization.jsonObject(with: Data(written.utf8)) as? [String: Any]
+            return got?["phase"] as AnyObject?
+        }
+        let pad = ConsolePadSession(req: try req("PadSession"))
+        let live = pad.push(.controlling, leave: "Hold Start and Select to leave.")
+        let sample = try XCTUnwrap((doc["pushes"] as? [String: Any])?["pad_session"])
+        let got = try JSONSerialization.jsonObject(with: Data(live.utf8))
+        XCTAssertTrue((got as AnyObject).isEqual(sample), "pad_session wrote \(live)")
+        XCTAssertEqual(try phase(pad.push(.connecting)) as? String, "Connecting")
+        XCTAssertEqual(try phase(pad.push(.connecting, approval: true)) as? String, "AwaitingApproval")
+        XCTAssertTrue(try phase(pad.push(.idle)) is NSNull)
+
+        XCTAssertTrue(pad.owns(try req("LeavePadSession")))
+        XCTAssertFalse(pad.owns(["host": "ab12", "epoch": 7] as [String: Any]))
     }
 
     /// The answers to `FetchHidden` and `SetHidden` match the bridge's `HiddenAnswer` and

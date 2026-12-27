@@ -7,14 +7,18 @@
 //! a door, which streams nothing itself. A device the box redirects holds its seat until the seat
 //! lists it, at most [`LANDING`], so a second device racing in finds the seat taken before the
 //! first lands. A device whose overlay says **A second device connects → Shares the screen** is redirected to
-//! an occupied seat too; the seat host's admission joins it.
+//! an occupied seat too; the seat host's admission joins it. A pad session takes nobody's
+//! screen: it is redirected to an occupied seat, and holds none.
 
+use super::hosts::Forwarded;
 use super::Occupant;
+use crate::invites::knocks::PathAsk;
 use pf_paths::seat::HostRole;
 use pf_seats::{RuntimeState, Seat};
 use punktfunk_core::quic::v2::msg::Redirect;
 use punktfunk_core::reject::RejectReason;
 use std::collections::BTreeMap;
+use std::net::SocketAddrV4;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -44,6 +48,11 @@ pub(crate) struct Asker<'a> {
     pub browser: bool,
     /// It dialed the box's ML-DSA-87 certificate, so it gets the seat host's ML-DSA-87 pin.
     pub pq: bool,
+    /// It came through a friend invite, from behind another router: it reaches the seat's host
+    /// only at the address that host has on the internet.
+    pub by_invite: bool,
+    /// It asks for a pad session, which shows no picture.
+    pub pad: bool,
 }
 
 /// Whether a connect for `account` plays on the host that was asked, the box's own session,
@@ -52,8 +61,10 @@ pub(crate) fn here(account: &crate::profiles::OsAccount) -> bool {
     plays_here(pf_paths::seat::role(), ledger_seat(account).is_some())
 }
 
-/// Where `profile` plays for `asker`, one that isn't [`here`], by the ledger `snap`. Blocking
-/// (the seat's loopback API): call it off the async workers.
+/// Where `profile` plays for `asker`, one that isn't [`here`], by the ledger `snap`. `plane` is
+/// what [`browser_plane`] answered for a browser's running seat, and `path` what [`path`] answered
+/// for a device that came through an invite: either without its own is refused. Blocking (the
+/// seat's loopback API): call it off the async workers.
 ///
 /// A door streams nothing itself, so it places every profile: the owner and a profile that
 /// shares the owner's desktop on the owner's row, a full seat on its own. A profile no row
@@ -64,6 +75,8 @@ pub(crate) fn place(
     profile: &crate::profiles::Resolved,
     asker: &Asker,
     snap: &super::Snapshot,
+    plane: Option<serde_json::Value>,
+    path: Option<SocketAddrV4>,
 ) -> Placement {
     let Some(seat_id) = snap.row_of(&profile.os_account) else {
         return Placement::Refuse(RejectReason::SeatUnavailable);
@@ -74,9 +87,6 @@ pub(crate) fn place(
     let occupants = running
         .and_then(|(seat, _)| super::occupants(seat))
         .unwrap_or_default();
-    let plane = running
-        .filter(|_| asker.browser)
-        .and_then(|(seat, _)| browser_plane(seat));
     let mut held = RESERVED.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
     let held_by = live_holder(&mut held, seat_id, now).map(str::to_owned);
@@ -90,9 +100,11 @@ pub(crate) fn place(
     );
     let placed = match placed {
         Placement::Redirect(to) if asker.browser => with_browser_plane(to, plane),
+        Placement::Redirect(to) if asker.by_invite => with_path(to, path),
         placed => placed,
     };
-    if matches!(placed, Placement::Redirect(_)) {
+    // A pad session is nobody's presence: it starts no idle clock and holds no seat.
+    if matches!(placed, Placement::Redirect(_)) && !asker.pad {
         PLACED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -167,12 +179,98 @@ fn watch_landing(seat: Seat) {
 
 /// `seat`'s browser plane as its host's `/webtransport` answers, `None` when it doesn't within
 /// [`super::STATUS_TIMEOUT`]: the dial holds a session permit while it asks. Blocking.
-fn browser_plane(seat: &Seat) -> Option<serde_json::Value> {
-    let call = super::hosts::Forwarded::get("webtransport".into());
-    match super::forward_within(seat, call, super::STATUS_TIMEOUT) {
+pub(crate) fn browser_plane(seat: &Seat) -> Option<serde_json::Value> {
+    let call = Forwarded::get("webtransport".into());
+    ask(seat, call, super::STATUS_TIMEOUT)
+}
+
+/// How long `seat`'s host may take to open a path: it waits 2 s for the invite server's answer.
+const PATH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The address the invite server saw `seat`'s host at, which from then on lets the device `of`
+/// names through its router. `None` when the seat's host doesn't answer or found no such address.
+/// Blocking.
+pub(crate) fn path(seat: &Seat, of: &PathAsk) -> Option<SocketAddrV4> {
+    let call = Forwarded {
+        method: "POST".into(),
+        content_type: Some("application/json".into()),
+        body: serde_json::to_vec(of).ok()?,
+        ..Forwarded::get("invites/path".into())
+    };
+    ask(seat, call, PATH_TIMEOUT)?["addr"]
+        .as_str()?
+        .parse()
+        .ok()
+}
+
+/// The JSON of `seat`'s host's `200` to `call`, `None` for any other answer. Blocking.
+fn ask(seat: &Seat, call: Forwarded, timeout: Duration) -> Option<serde_json::Value> {
+    #[cfg(test)]
+    if let Some(answer) = plane_fake::answer(seat, &call) {
+        return answer;
+    }
+    match super::forward_within(seat, call, timeout) {
         Some(super::hosts::Answer::Reply(200, _, body)) => serde_json::from_slice(&body).ok(),
         _ => None,
     }
+}
+
+#[cfg(test)]
+pub(crate) mod plane_fake {
+    use super::*;
+    use std::sync::Arc;
+    type PlaneFn = Arc<dyn Fn(&Seat, &Forwarded) -> Option<serde_json::Value> + Send + Sync>;
+    static ARMED: Mutex<Vec<(String, PlaneFn)>> = Mutex::new(Vec::new());
+
+    pub(super) fn answer(seat: &Seat, call: &Forwarded) -> Option<Option<serde_json::Value>> {
+        let f = ARMED
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(id, _)| id == seat.id.as_str())
+            .map(|(_, f)| Arc::clone(f))?;
+        Some(f(seat, call))
+    }
+
+    pub(crate) struct ArmedPlane(String);
+
+    impl Drop for ArmedPlane {
+        fn drop(&mut self) {
+            let mut list = ARMED.lock().unwrap();
+            if let Some(pos) = list.iter().rposition(|(id, _)| id == &self.0) {
+                list.remove(pos);
+            }
+        }
+    }
+
+    /// Arms a fake `/api/v1/webtransport` responder for `seat_id` while the guard lives.
+    pub(crate) fn arm(
+        seat_id: &str,
+        f: impl Fn(&Seat) -> Option<serde_json::Value> + Send + Sync + 'static,
+    ) -> ArmedPlane {
+        arm_call(seat_id, move |seat, _| f(seat))
+    }
+
+    /// [`arm`] for a responder that reads the call it answers.
+    pub(crate) fn arm_call(
+        seat_id: &str,
+        f: impl Fn(&Seat, &Forwarded) -> Option<serde_json::Value> + Send + Sync + 'static,
+    ) -> ArmedPlane {
+        ARMED
+            .lock()
+            .unwrap()
+            .push((seat_id.to_owned(), Arc::new(f)));
+        ArmedPlane(seat_id.to_owned())
+    }
+}
+
+/// Whether `plane` advertises a certificate hash on `seat`'s browser port.
+pub(crate) fn browser_plane_matches(plane: &serde_json::Value, seat: &Seat) -> bool {
+    let Some(port) = seat.browser_port() else {
+        return false;
+    };
+    plane["port"].as_u64() == Some(u64::from(port)) && plane["cert_hash_sha256"].as_str().is_some()
 }
 
 /// `to` with the certificate hash its seat's browser `plane` serves under, which the browser
@@ -189,6 +287,17 @@ fn with_browser_plane(mut to: Redirect, plane: Option<serde_json::Value>) -> Pla
         }
         None => Placement::Refuse(RejectReason::SeatUnavailable),
     }
+}
+
+/// `to` at the address `path` its seat's host has on the internet. A seat whose host opened no
+/// path is unavailable to a device that needs one.
+fn with_path(mut to: Redirect, path: Option<SocketAddrV4>) -> Placement {
+    let Some(path) = path else {
+        return Placement::Refuse(RejectReason::SeatUnavailable);
+    };
+    to.addr = path.ip().to_string();
+    to.port = path.port();
+    Placement::Redirect(to)
 }
 
 /// Seat id → when a device was last redirected to it.
@@ -260,7 +369,7 @@ fn decide(
         |client: &str| !client.is_empty() && asker.fp.is_some_and(|fp| fp.starts_with(client));
     let other = occupants.iter().find(|o| !mine(&o.client));
     let held_by_other = held_by.is_some_and(|fp| asker.fp != Some(fp));
-    if (other.is_some() || held_by_other) && !asker.joins {
+    if (other.is_some() || held_by_other) && !asker.joins && !asker.pad {
         return Placement::Refuse(RejectReason::SeatOccupied);
     }
     let port = if asker.browser {
@@ -384,7 +493,61 @@ mod tests {
             joins,
             browser: false,
             pq: false,
+            by_invite: false,
+            pad: false,
         }
+    }
+
+    /// A device that came through an invite lands at the address its seat's host has on the
+    /// internet. Without one it is refused, which leaves the seat free. A path changes nothing for
+    /// any other device.
+    #[test]
+    fn a_device_by_invite_goes_to_its_seat_s_address_on_the_internet() {
+        let mut row = seat(RuntimeState::Running);
+        row.id = "1417e0a71417e0a71417e0a71417e0a7".parse().unwrap();
+        let mut kid = crate::native::test_profiles().resolve(None, None).unwrap();
+        kid.os_account = crate::profiles::OsAccount::Seat {
+            seat: Some(row.id.as_str().into()),
+        };
+        let snap = crate::seats::Snapshot {
+            on: true,
+            seats: vec![row],
+            ..Default::default()
+        };
+        let path = Some("31.0.0.2:9779".parse().unwrap());
+        let friend = Asker {
+            by_invite: true,
+            ..asker(true, true)
+        };
+        let unavailable = Placement::Refuse(RejectReason::SeatUnavailable);
+        assert_eq!(place(&kid, &friend, &snap, None, None), unavailable);
+
+        let other = Asker {
+            fp: Some(THEM),
+            ..asker(true, false)
+        };
+        let local = Redirect {
+            rollover: String::new(),
+            addr: String::new(),
+            port: 9778,
+            profile: kid.id.to_string(),
+            seat_no: 1,
+            seat_name: "Kid".into(),
+            occupant: String::new(),
+            pin: PIN.into(),
+            cert_hash: String::new(),
+        };
+        for path in [None, path] {
+            let placed = place(&kid, &other, &snap, None, path);
+            assert_eq!(placed, Placement::Redirect(local.clone()));
+        }
+        let outside = Redirect {
+            addr: "31.0.0.2".into(),
+            port: 9779,
+            ..local
+        };
+        let placed = place(&kid, &friend, &snap, None, path);
+        assert_eq!(placed, Placement::Redirect(outside));
     }
 
     /// A device that dialed the box on ML-DSA-87 is sent to the seat host's ML-DSA-87
@@ -450,6 +613,13 @@ mod tests {
         let refused = Placement::Refuse(RejectReason::SeatUnavailable);
         assert_eq!(with_browser_plane(to.clone(), plane(9784)), refused);
         assert_eq!(with_browser_plane(to, None), refused);
+
+        // `browser_plane_matches` compares against `seat.browser_port()`, not `seat.native_port`.
+        let mut with_browser = seat(RuntimeState::Running);
+        with_browser.native_port = 9780;
+        assert_eq!(with_browser.browser_port(), Some(9784));
+        assert!(browser_plane_matches(&plane(9784).unwrap(), &with_browser));
+        assert!(!browser_plane_matches(&plane(9780).unwrap(), &with_browser));
     }
 
     fn on(seat: &Seat) -> Option<(&Seat, u8)> {
@@ -520,6 +690,29 @@ mod tests {
             panic!("a joiner is redirected");
         };
         assert_eq!(r.occupant, "Ben's Apple TV");
+    }
+
+    /// A pad session lands beside whoever streams the seat, and beside a device still on its way.
+    #[test]
+    fn a_pad_session_goes_to_an_occupied_seat() {
+        let s = seat(RuntimeState::Running);
+        let there = [Occupant {
+            client: THEM[..16].to_string(),
+            name: Some("Ben's Apple TV".into()),
+        }];
+        let pad = Asker {
+            pad: true,
+            ..asker(true, false)
+        };
+        let streamed = decide("kid", &pad, true, on(&s), &there, None);
+        assert_eq!(port(&streamed), Some(9778));
+        let held = decide("kid", &pad, true, on(&s), &[], Some(THEM));
+        assert_eq!(port(&held), Some(9778));
+        let stopped = seat(RuntimeState::Stopped);
+        assert_eq!(
+            decide("kid", &pad, true, on(&stopped), &[], None),
+            Placement::Refuse(RejectReason::SeatUnavailable)
+        );
     }
 
     /// A redirect holds its seat through a cold seat's start, until its device is listed there or

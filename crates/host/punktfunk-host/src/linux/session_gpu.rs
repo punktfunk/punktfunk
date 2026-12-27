@@ -2,6 +2,7 @@
 //! renders, open a session's encoder there, and check a capture's producer against that encoder
 //! before frames cross GPUs.
 
+use crate::native::NoEncoder;
 use pf_gpu::session::CpuCopy;
 use std::path::Path;
 use std::sync::Arc;
@@ -85,17 +86,6 @@ pub(crate) fn encoder_for(
         "session GPU"
     );
     crate::encode::resolve_on(&gpu)
-}
-
-/// A pipeline that did not build on a GPU whose probe found no encoder. A client reads
-/// `close_gpu_no_encoder` for it.
-#[derive(Debug)]
-pub(crate) struct NoEncoder;
-
-impl std::fmt::Display for NoEncoder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the session GPU has no video encoder")
-    }
 }
 
 /// `e`, a build that failed for good, under [`NoEncoder`] when the probe of the GPU `encoder`

@@ -54,6 +54,7 @@ use hosts::HostRef;
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::discovery::{self, Adverts};
 use pf_client_core::gamepad::GamepadService;
+use pf_client_core::library::AgeRating;
 use pf_client_core::orchestrate::{self, Connect, ConnectRequest, HostTarget, LinkStep, Opens};
 use pf_client_core::presets::PresetsFile;
 use pf_client_core::settings::GamepadUi;
@@ -81,6 +82,11 @@ pub(crate) enum Screen {
     Waking,
     /// The wake ran out of budget: Retry replays it for the same target, Cancel goes home.
     WakeParked,
+    /// A join did not get in, and `msg` says why. `again` offers the same join once more.
+    NotJoined {
+        msg: String,
+        again: bool,
+    },
     Stream,
     Settings,
     /// Open-source / third-party license notices (reached from Settings).
@@ -134,12 +140,12 @@ pub(crate) struct Shared {
     /// `browse_hosts`; `None` until then (and if the browse never started, in which case Scan
     /// again is simply inert rather than a second, competing browse).
     pub(crate) rescan: Mutex<Option<discovery::Rescan>>,
-    /// The live session child (spawn mode) — the status page's Disconnect and the
-    /// request-access Cancel kill it. A FRESH handle is installed per spawn, so a stale
+    /// The live session child (spawn mode) — the status page's Disconnect ends it, and the
+    /// request-access Cancel kills it. A FRESH handle is installed per spawn, so a stale
     /// handle never kills a newer session.
     pub(crate) session: Mutex<pf_client_core::orchestrate::CancelHandle>,
-    /// Posts the session child's latest stats window to the session status page. Installed
-    /// by root ([`Shared::show_stats`]).
+    /// Posts what the session child last reported to the session status page. Installed by root
+    /// ([`Shared::show_stats`], [`Shared::show_muted`]).
     pub(crate) set_hud: Mutex<Option<AsyncSetState<stream::HudSample>>>,
     /// Cancel flag for the in-flight "request access" connect. A FRESH flag is installed per
     /// request: the waiting screen's Cancel button reads it back from here and sets it, and that
@@ -283,6 +289,7 @@ pub(crate) enum Msg {
     Hide(library::HideEdit),
     LibrarySort(SortKey),
     LibraryGroup(Option<GroupBy>),
+    LibraryAge(Option<AgeRating>),
     LibrarySearch(String),
     /// A pick among the shelf chips.
     Shelf(String),
@@ -404,6 +411,8 @@ pub(crate) struct Shell {
     library_search: String,
     /// The grid's grouping, this run's.
     library_group: Option<GroupBy>,
+    /// The strictest rating the shelf shows, this run's.
+    library_age: Option<AgeRating>,
     details: Option<String>,
     /// The Library's search box, for the shortcut that focuses it.
     search: ElementRef<AutoSuggestBox>,
@@ -505,6 +514,7 @@ impl Component for Shell {
             library_shelf: String::new(),
             library_search: String::new(),
             library_group: None,
+            library_age: None,
             details: None,
             search: ElementRef::new(),
             focus_search: None,
@@ -604,7 +614,7 @@ impl Component for Shell {
                 // A worker's answer for a shelf that is no longer the one shown is dropped. A new
                 // list from the host already holds the hides made since the last one, and the
                 // details of a title it no longer lists close.
-                if l.shelf == self.library.shelf {
+                if (&l.shelf, &l.profile) == (&self.library.shelf, &self.library.profile) {
                     if !Arc::ptr_eq(&l.games, &self.library.games) {
                         self.hide.list_landed();
                     }
@@ -634,6 +644,7 @@ impl Component for Shell {
             }
             Msg::LibrarySort(k) => self.library_sort = k,
             Msg::LibraryGroup(g) => self.library_group = g,
+            Msg::LibraryAge(a) => self.library_age = a,
             Msg::LibrarySearch(s) => self.library_search = s,
             Msg::Shelf(key) => {
                 // The pick is this device's, kept under the key the GTK shell keeps it under.
@@ -752,7 +763,9 @@ impl Component for Shell {
                     let prev = std::mem::replace(&mut self.pads, n);
                     let busy = rules::console_waits(
                         &self.screen,
-                        self.picker.is_some() || self.unlock.is_some(),
+                        self.picker.is_some()
+                            || self.unlock.is_some()
+                            || self.link_confirm.is_some(),
                         self.seat.is_some(),
                     );
                     open_console_on_pad(&self.svc(), busy, prev, n);
@@ -824,12 +837,17 @@ impl Component for Shell {
         let sheet = self.sheet_enter.eased();
         let body: View = match &self.screen {
             Screen::Home => home::home(self, cx),
-            Screen::Connecting => connect::connecting_page(pal, &self.ctx, &self.status),
-            Screen::RequestAccess => connect::request_access_page(pal, &self.ctx, &svc.set_screen),
+            Screen::Connecting => {
+                connect::connecting_page(pal, &self.ctx, &svc.set_screen, &self.status)
+            }
+            Screen::RequestAccess => {
+                component::<connect::WaitingPage>("waiting", svc.clone()).into()
+            }
             Screen::Waking => connect::waking_page(pal, &self.ctx, &svc.set_screen),
             Screen::WakeParked => {
                 connect::wake_parked_page(pal, &self.ctx, &svc.set_screen, &svc.set_status)
             }
+            Screen::NotJoined { msg, again } => connect::not_joined_page(pal, &svc, msg, *again),
             Screen::Settings => settings::settings_page(self),
             Screen::Licenses => licenses::licenses_page(pal),
             Screen::Help => {
@@ -846,8 +864,8 @@ impl Component for Shell {
             )
             .into(),
             // The stream runs in the punktfunk-session child's own window; this screen is
-            // its status card.
-            Screen::Stream => stream::session_page(pal, &self.ctx, &self.hud),
+            // its status card. A pad session has no window but this one.
+            Screen::Stream => stream::session_page(pal, &self.ctx, &self.hud, &self.status),
         };
         // The caption carries Back and the pane's toggle, the WinUI pattern: one Back for
         // every drill-in, wherever the page under it scrolls to.
@@ -1031,9 +1049,9 @@ impl Shell {
             self.shelf_games = Arc::default();
             return;
         };
-        let other = self.library.shelf != shelf.key;
+        let other = (&self.library.shelf, &self.library.profile) != (&shelf.key, &shelf.profile);
         if other {
-            // Another shelf: what was hidden, asked or open belongs to the one before.
+            // Another shelf or profile: what was hidden, asked or open belongs to the one before.
             self.hide = library::HideUi::default();
             self.end_game = library::EndGameUi::default();
             self.details = None;
@@ -1056,16 +1074,38 @@ impl Shell {
         self.width - pane
     }
 
-    /// The "Open this link?" confirmation for a link that named its host by something guessable:
-    /// Connect starts the connect a record id's link would have, Cancel (and Escape) does nothing.
+    /// The question a link asks before anything is sent: "Open this link?" for one that named
+    /// its host by something guessable, and the join screen for an invite, where Enter joins.
+    /// The first button starts the connect, and Cancel (and Escape) does nothing.
     fn link_confirmation(&self) -> ContentDialog {
         let pending = self.link_confirm.clone();
-        let content = match pending.as_deref() {
+        let (title, content, go): (_, View, _) = match pending.as_deref() {
+            Some(LinkStep::Join(ConnectRequest {
+                host:
+                    HostTarget {
+                        name,
+                        invite: Some(invite),
+                        ..
+                    },
+                ..
+            })) => {
+                let words = invite.join_words(name);
+                let content = connect::join_body(&words);
+                (words.title, content, words.join)
+            }
             Some(LinkStep::Connect {
                 confirm: Some(body),
                 ..
-            }) => body.clone(),
-            _ => String::new(),
+            }) => (
+                client::link_confirm_title().into(),
+                body.clone().into(),
+                common::common_connect(),
+            ),
+            _ => (
+                String::new(),
+                String::new().into(),
+                common::common_connect(),
+            ),
         };
         let (svc, sc, reload) = (
             self.svc(),
@@ -1073,17 +1113,29 @@ impl Shell {
             self.set(|()| Msg::Reload),
         );
         ContentDialog::new()
-            .title(client::link_confirm_title())
+            .title(title)
             .content(content)
-            .primary_button_text(common::common_connect())
+            .primary_button_text(go)
+            .default_button(match pending.as_deref() {
+                Some(LinkStep::Join(_)) => ContentDialogButton::Primary,
+                _ => ContentDialogButton::None,
+            })
             .close_button_text(common::common_cancel())
             .is_open(pending.is_some())
             .on_closed(move |r: ContentDialogResult| {
                 sc.call(None);
-                if r == ContentDialogResult::Primary
-                    && let Some(LinkStep::Connect { req, wake, .. }) = pending.as_deref()
-                {
-                    dial_link(&svc, req.clone(), *wake, &reload);
+                if r != ContentDialogResult::Primary {
+                    return;
+                }
+                match pending.as_deref() {
+                    Some(LinkStep::Connect { req, wake, .. }) => {
+                        dial_link(&svc, req.clone(), *wake, &reload)
+                    }
+                    Some(LinkStep::Join(req)) => {
+                        let (ss, st) = (&svc.set_screen, &svc.set_status);
+                        connect::initiate(&svc.ctx, req.clone(), false, ss, st)
+                    }
+                    _ => {}
                 }
             })
     }
@@ -1121,7 +1173,16 @@ impl Shared {
     /// it. The child reports once a second.
     pub(crate) fn show_stats(&self, stats: Option<punktfunk_core::hud::StatsSnapshot>) {
         if let Some(set) = self.set_hud.lock().unwrap().as_ref() {
-            set.call(stream::HudSample { stats });
+            set.call(stream::HudSample { stats, muted: None });
+        }
+    }
+
+    /// Whether the host's sound is off here, as a pad session reports it: the status page shows
+    /// its switch from the first report on. A pad session sends no stats.
+    pub(crate) fn show_muted(&self, muted: bool) {
+        if let Some(set) = self.set_hud.lock().unwrap().as_ref() {
+            let (stats, muted) = (None, Some(muted));
+            set.call(stream::HudSample { stats, muted });
         }
     }
 }
@@ -1214,8 +1275,8 @@ fn probe_saved_hosts(
         .spawn(move || {
             let (mut last, mut last_here) = (Presence::default(), 0);
             loop {
-                // A session child runs: the shell is hidden and one of these hosts streams, so
-                // probing it is noise. The sweep waits until it ends.
+                // A session child runs: its page or its window covers the host list, so probing
+                // these hosts is noise. The sweep waits until it ends.
                 if shared.session.lock().unwrap().is_running() {
                     std::thread::sleep(trust::PROBE_INTERVAL);
                     continue;
@@ -1276,16 +1337,18 @@ fn route_link(
         Ok(LinkStep::Connect { req, wake, confirm }) if confirm.is_none() => {
             dial_link(svc, req, wake, reload)
         }
-        Ok(step @ LinkStep::Connect { .. }) => set_link_confirm.call(Some(Box::new(step))),
+        Ok(step @ (LinkStep::Connect { .. } | LinkStep::Join(_))) => {
+            set_link_confirm.call(Some(Box::new(step)))
+        }
         Ok(LinkStep::Pair(req)) => {
             set_status.call(client::link_unpaired_host(&req.host.name));
             let request = pair::route_offers(&req);
             let connect = Connect::start(req.clone(), false, false);
             pair::open(ctx, req, Some(connect), request, set_screen);
         }
-        // Only a paired host has a shelf.
+        // Only a host that lists its games has a shelf.
         Ok(LinkStep::Browse(host)) => match known.resolve(host.asked(), &host.addr, host.port) {
-            Some(h) if h.paired => svc.open_shelf.call(library::shelf_key(&host, None)),
+            Some(h) if h.answers() => svc.open_shelf.call(library::shelf_key(&host, None)),
             _ => hold(desktop::desktop_lib_pair_to_browse(&host.name)),
         },
         Ok(LinkStep::Unsupported(route)) => refuse(client::link_route_unsupported(route.as_str())),

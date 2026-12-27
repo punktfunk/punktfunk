@@ -378,6 +378,20 @@ pub fn wait_mode_settled(key: CcdTargetKey, mode: Mode, ceiling: std::time::Dura
     }
 }
 
+/// [`wait_mode_settled`] for a new rate at the running size: the size already matches, so the
+/// rate has to match too. Same locking rule.
+pub fn wait_rate_settled(key: CcdTargetKey, mode: Mode, ceiling: std::time::Duration) -> bool {
+    let want = (mode.width, mode.height, gdi_hz(mode));
+    let deadline = std::time::Instant::now() + ceiling;
+    while active_mode(key) != Some(want) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    true
+}
+
 /// Re-commit with `SDC_FORCE_MODE_ENUMERATION` so the OS re-queries IddCx
 /// modes after `IddCxMonitorUpdateModes2`. Call under the manager `state` lock.
 pub fn force_mode_reenumeration() -> bool {

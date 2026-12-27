@@ -165,6 +165,12 @@ impl PadBackends {
         let Some((slot, build)) = self.manager_for(kind) else {
             return false;
         };
+        #[cfg(test)]
+        if slot.is_none() && super::fake_pads::BUZZING.load(std::sync::atomic::Ordering::Relaxed) {
+            *slot = boxed(UhidManager::with_backend(
+                super::fake_pads::Buzzing::default(),
+            ));
+        }
         if slot.is_none() {
             *slot = build(gamepad_only);
         }

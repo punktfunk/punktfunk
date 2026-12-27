@@ -28,6 +28,8 @@ pf-update-check = { path = "../../core/pf-update-check" }
 pf-paths = { path = "../pf-paths" }
 # The seat supervisor's ledger and pipe frames: the service runs it, placement reads it.
 pf-seats = { path = "../pf-seats" }
+# Friend invites: the packets for the invite server, and the keys an invite's secret derives.
+pf-invite = { path = "../../core/pf-invite", features = ["seal"] }
 # `host`: the English an API error carries beside its code is the message `apierr_<code>`.
 pf-l10n = { path = "../../../l10n", features = ["host"] }
 # Windows owner/DACL checks (planted secrets, admin-only staging dirs).
@@ -82,6 +84,8 @@ tracing-log = "0.2"
 # `log::LevelFilter` for the bridge's max-level in `log_capture::install_global` (which inits the
 # tracing-log bridge with `ignore_crate("wasapi")`). Already in the tree transitively.
 log = "0.4"
+# The diagnostics export (telemetry/export.rs). Already in the tree through hermir.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 axum = "0.8"
 mdns-sd = "0.22"
 # Wake-on-LAN: report the host's wake-capable NIC MAC(s) to clients via the mDNS `mac` TXT record.
@@ -200,8 +204,12 @@ tempfile = "3"
 punktfunk-ffi = { path = "../../client/punktfunk-ffi", features = ["quic"] }
 # The scripted `FakeCapturer` the stream-loop tests drive.
 pf-capture = { path = "../pf-capture", features = ["test-support"] }
+# The invite server's logic, which the registration tests run against.
+pf-invite = { path = "../../core/pf-invite", features = ["relay"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# The apps' link parser, for the test of a friend's join (`native/tests/invite.rs`).
+pf-client-core = { path = "../../client/pf-client-core", default-features = false }
 # A bus-less connection pair for the seat's session switch test (`seats/session_switch.rs`).
 zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
 # The stand-in SteamVR driver the VR session tests run against the host (`native/tests/vr.rs`).
@@ -299,6 +307,8 @@ windows = { version = "0.62", features = [
     # declares its own in pf-audio.
     "Win32_System_Com",
     "Win32_UI_Shell_PropertiesSystem",
+    # The session user's Downloads folder, where sent files land (src/windows/interactive.rs).
+    "Win32_UI_Shell",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     # The plugin runner task's state (src/windows/sched_task.rs).
@@ -309,6 +319,8 @@ windows = { version = "0.62", features = [
     # logger is punktfunk-core's (`crash_windows.rs`).
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
+    # The "GPU Engine" counters (telemetry/host_load/windows.rs).
+    "Win32_System_Performance",
     # CreateToolhelp32Snapshot/Process32*W — the process scan in src/game/procscan/windows.rs;
     # the conflicting-host check (src/detect/windows.rs) reads it.
     "Win32_System_Diagnostics_ToolHelp",
@@ -364,7 +376,7 @@ nvenc = ["pf-encode/nvenc"]
 # (design/native-qsv-encoder.md). ⚠ Like `nvenc`: hand builds for Intel boxes need
 # `--features qsv` or the box has no QSV path.
 qsv = ["pf-encode/qsv"]
-# Raw Vulkan Video HEVC/AV1 encode on Linux (AMD/Intel) — real reference-frame-invalidation loss
+# Raw Vulkan Video H.264/HEVC/AV1 encode on Linux — real reference-frame-invalidation loss
 # recovery via explicit DPB reference slots (design/linux-vulkan-video-encode.md). OFF by default;
 # reuses pf-encode's `ash` bindings (no new dep). Runtime-gated further by PUNKTFUNK_VULKAN_ENCODE.
 vulkan-encode = ["pf-encode/vulkan-encode"]

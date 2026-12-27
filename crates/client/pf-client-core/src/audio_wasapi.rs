@@ -17,7 +17,7 @@ use punktfunk_core::client::NativeClient;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use wasapi::{
     AudioClientProperties, DeviceEnumerator, Direction, SampleType, StreamCategory, StreamMode,
@@ -114,27 +114,58 @@ fn pick_device(
     direction: Direction,
     var: &str,
 ) -> Result<wasapi::Device> {
-    if let Some(id) = std::env::var(var).ok().filter(|v| !v.is_empty()) {
-        match device_by_id(enumerator, direction, &id) {
-            Ok(d) => {
-                tracing::info!(
-                    var,
-                    endpoint = %d.get_friendlyname().unwrap_or_else(|_| id.clone()),
-                    "using the picked audio endpoint"
-                );
-                return Ok(d);
-            }
-            Err(e) => tracing::warn!(
+    let Some(id) = picked_id(var) else {
+        return enumerator
+            .get_default_device(direction)
+            .context("default endpoint");
+    };
+    match device_by_id(enumerator, direction, &id) {
+        Ok(d) => {
+            tracing::info!(
+                var,
+                endpoint = %d.get_friendlyname().unwrap_or_else(|_| id.clone()),
+                "using the picked audio endpoint"
+            );
+            Ok(d)
+        }
+        Err(e) => {
+            let default = enumerator
+                .get_default_device(direction)
+                .context("default endpoint")?;
+            tracing::warn!(
                 var,
                 endpoint_id = %id,
                 error = %e,
                 "picked audio endpoint not found — using the default"
-            ),
+            );
+            Ok(default)
         }
     }
-    enumerator
-        .get_default_device(direction)
-        .context("default endpoint")
+}
+
+/// The endpoint id Settings picked, or `None` for the default.
+fn picked_id(var: &str) -> Option<String> {
+    std::env::var(var).ok().filter(|v| !v.is_empty())
+}
+
+/// Whether [`pick_device`] would now choose another endpoint than `open`: the default moved, or
+/// the pick is back after a fall to the default. A stream on its pick has nothing to follow, so
+/// it enumerates nothing here.
+fn endpoint_moved(
+    enumerator: &DeviceEnumerator,
+    direction: Direction,
+    var: &str,
+    open: Option<&str>,
+) -> bool {
+    let pick = picked_id(var);
+    if open.is_none() || pick.as_deref() == open {
+        return false;
+    }
+    let now = pick
+        .and_then(|id| device_by_id(enumerator, direction, &id).ok())
+        .or_else(|| enumerator.get_default_device(direction).ok())
+        .and_then(|d| d.get_id().ok());
+    now.is_some() && now.as_deref() != open
 }
 
 /// Format the session resolved on `Welcome` — never what the client asked. One value, not
@@ -312,12 +343,13 @@ impl Drop for AudioPlayer {
 /// A running shared-mode stream signals every engine period (~10 ms); this many silent 100 ms
 /// waits in a row mean the endpoint is gone without an error (unplug, exclusive grab).
 pub(crate) const EVENT_SILENT_WAITS: u32 = 10;
-/// How often a stream on the default endpoint checks that the default is still it.
-const DEFAULT_CHECK_EVERY: Duration = Duration::from_secs(1);
+/// How often a stream checks that its endpoint is still the one to use ([`endpoint_moved`]).
+const ENDPOINT_CHECK_EVERY: Duration = Duration::from_secs(1);
 /// Settle between losing an endpoint and reopening: a route change is not instantaneous.
 const REOPEN_SETTLE: Duration = Duration::from_millis(250);
-/// Reopens that may fail back to back before playback gives up (~2 s).
-const REOPEN_ATTEMPTS: u32 = 8;
+/// Longest wait between reopens that fail. They go on until the session ends: nothing else
+/// brings the sound back once a sleeping TV, the box's only output, wakes.
+const REOPEN_WAIT_MAX: Duration = Duration::from_secs(2);
 
 /// One opened render endpoint. COM objects: they stay on the render thread.
 struct Endpoint {
@@ -326,22 +358,21 @@ struct Endpoint {
     event: wasapi::Handle,
     engine_hz: Option<u32>,
     name: String,
-    /// Endpoint id, for noticing that the default moved to another device.
+    /// Endpoint id, for [`endpoint_moved`].
     id: Option<String>,
-    /// No picked endpoint: this stream follows the default when it changes.
-    follows_default: bool,
 }
 
-/// Why [`play`] returned.
-enum Played {
+/// Why [`play`] or [`record`] returned.
+enum Ended {
     Stopped,
     Reopen(&'static str),
 }
 
 /// Own the render endpoint for the session: open it, play into it, and open it again when it
 /// goes away (a Bluetooth disconnect, a USB DAC pulled, an exclusive-mode grab) or when the
-/// default output moves. The ring and its policy carry over. Only the first open answers
-/// [`AudioPlayer::spawn`]; a failure there means the session streams video-only.
+/// endpoint to use moves. The ring and its policy carry over a reopen that succeeds at once.
+/// Only the first open answers [`AudioPlayer::spawn`]; a failure there means the session streams
+/// video-only.
 #[allow(clippy::too_many_arguments)] // one call site, `AudioPlayer::spawn`
 fn render_thread(
     pcm_rx: Receiver<Vec<f32>>,
@@ -374,11 +405,15 @@ fn render_thread(
                     let _ = r.send(Err(anyhow!("{e:#}")));
                     return Ok(());
                 }
-                failures += 1;
-                if failures > REOPEN_ATTEMPTS {
-                    return Err(e.context("reopen the render endpoint"));
+                if failures == 0 {
+                    tracing::warn!(error = %format!("{e:#}"),
+                        "WASAPI render not reopened — retrying until an endpoint opens");
                 }
-                sleep_unless_stopped(&stop, REOPEN_SETTLE);
+                failures += 1;
+                sleep_unless_stopped(&stop, reopen_wait(failures));
+                // Sound from before the wait would play late.
+                ring.clear();
+                while pcm_rx.try_recv().is_ok() {}
                 continue;
             }
         };
@@ -402,8 +437,8 @@ fn render_thread(
         );
         ep.client.stop_stream().ok();
         match played {
-            Ok(Played::Stopped) => break,
-            Ok(Played::Reopen(why)) => {
+            Ok(Ended::Stopped) => break,
+            Ok(Ended::Reopen(why)) => {
                 tracing::info!(endpoint = %ep.name, why, "WASAPI render reopening")
             }
             Err(e) => tracing::warn!(endpoint = %ep.name, error = %format!("{e:#}"),
@@ -412,6 +447,11 @@ fn render_thread(
         sleep_unless_stopped(&stop, REOPEN_SETTLE);
     }
     Ok(())
+}
+
+/// The wait after `failures` reopens in a row have failed.
+fn reopen_wait(failures: u32) -> Duration {
+    (REOPEN_SETTLE * failures).min(REOPEN_WAIT_MAX)
 }
 
 fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
@@ -424,7 +464,6 @@ fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
 /// Open and start a shared-mode render stream at the session's format.
 fn open_render(fmt: PlaybackFormat, channels: u8) -> Result<Endpoint> {
     let enumerator = DeviceEnumerator::new().context("DeviceEnumerator")?;
-    let follows_default = std::env::var("PUNKTFUNK_AUDIO_SINK").map_or(true, |v| v.is_empty());
     let device = pick_device(&enumerator, Direction::Render, "PUNKTFUNK_AUDIO_SINK")
         .context("render endpoint")?;
     let name = device.get_friendlyname().unwrap_or_default();
@@ -487,7 +526,6 @@ fn open_render(fmt: PlaybackFormat, channels: u8) -> Result<Endpoint> {
         engine_hz,
         name,
         id: device.get_id().ok(),
-        follows_default,
     })
 }
 
@@ -503,7 +541,7 @@ fn play(
     ring: &mut VecDeque<f32>,
     policy: &mut punktfunk_core::audio::JitterPolicy,
     fmt: PlaybackFormat,
-) -> Result<Played> {
+) -> Result<Ended> {
     let channels = fmt.channels.clamp(1, 8) as usize;
     // f32 interleaved at every rate. Core already decoded 16/24-bit to f32; a 24-bit
     // WASAPI integer format would rewrite the ring, crossfade, and policy arithmetic.
@@ -511,12 +549,12 @@ fn play(
     let enumerator = DeviceEnumerator::new().context("DeviceEnumerator")?;
     let mut out = Vec::new();
     let mut silent_waits: u32 = 0;
-    let mut default_checked = std::time::Instant::now();
+    let mut endpoint_checked = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if ep.event.wait_for_event(100).is_err() {
             silent_waits += 1;
             if silent_waits >= EVENT_SILENT_WAITS {
-                return Ok(Played::Reopen("the render event stopped"));
+                return Ok(Ended::Reopen("the render event stopped"));
             }
             continue;
         }
@@ -584,25 +622,26 @@ fn play(
         ep.render
             .write_to_device(&out, None)
             .context("write_to_device")?;
-        // After the write, so the default-device query never delays this period's buffer.
-        if ep.follows_default && default_checked.elapsed() >= DEFAULT_CHECK_EVERY {
-            default_checked = std::time::Instant::now();
-            let now = enumerator
-                .get_default_device(Direction::Render)
-                .ok()
-                .and_then(|d| d.get_id().ok());
-            if now.is_some() && now != ep.id {
-                return Ok(Played::Reopen("the default output changed"));
+        // After the write, so the device query never delays this period's buffer.
+        if endpoint_checked.elapsed() >= ENDPOINT_CHECK_EVERY {
+            endpoint_checked = std::time::Instant::now();
+            if endpoint_moved(
+                &enumerator,
+                Direction::Render,
+                "PUNKTFUNK_AUDIO_SINK",
+                ep.id.as_deref(),
+            ) {
+                return Ok(Ended::Reopen("another output is the one to use"));
             }
         }
     }
-    Ok(Played::Stopped)
+    Ok(Ended::Stopped)
 }
 
 /// Capture → Opus 10 ms mono → 0xCB into the host's virtual mic.
 pub struct MicStreamer {
     stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    running: Arc<AtomicBool>,
 }
 
 impl MicStreamer {
@@ -610,45 +649,42 @@ impl MicStreamer {
     /// the `IAudioClient` — stop/start re-primes buffers and re-runs category negotiation.
     /// `echo_cancel` is the Settings toggle; `PUNKTFUNK_NO_AEC=1` overrides it off.
     ///
-    /// `Err` when capture does not start within [`OPEN_TIMEOUT`]: no uplink runs.
+    /// Returns at once: the caller decodes video, and an open can take seconds.
+    /// [`Self::running`] tells when capture is up. The thread is never waited for, so it holds
+    /// `connector` weakly: a late one does not keep the connection open.
     pub fn spawn(
-        connector: Arc<NativeClient>,
+        connector: Weak<NativeClient>,
         muted: Arc<AtomicBool>,
         echo_cancel: bool,
     ) -> Result<MicStreamer> {
         let stop = Arc::new(AtomicBool::new(false));
-        let stop_t = stop.clone();
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
-        let thread = std::thread::Builder::new()
+        let running = Arc::new(AtomicBool::new(false));
+        let (stop_t, up) = (stop.clone(), running.clone());
+        std::thread::Builder::new()
             .name("punktfunk-mic".into())
             .spawn(move || {
-                if let Err(e) = mic_thread(&connector, stop_t, &ready_tx, muted, echo_cancel) {
+                let send = |seq, pts, packet: &[u8]| {
+                    if let Some(c) = connector.upgrade() {
+                        let _ = c.send_mic(seq, pts, packet.to_vec());
+                    }
+                };
+                if let Err(e) = mic_thread(send, stop_t, &up, muted, echo_cancel) {
                     tracing::warn!(error = %format!("{e:#}"), "mic uplink thread ended");
-                    let _ = ready_tx.try_send(Err(e));
                 }
             })
             .context("spawn mic thread")?;
-        match ready_rx.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(())) => Ok(MicStreamer {
-                stop,
-                thread: Some(thread),
-            }),
-            Ok(Err(e)) => Err(e),
-            Err(_) => {
-                // A late start sees the flag and ends.
-                stop.store(true, Ordering::SeqCst);
-                Err(anyhow!("wasapi capture init timed out (no microphone?)"))
-            }
-        }
+        Ok(MicStreamer { stop, running })
+    }
+
+    /// Capture has started.
+    pub fn running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
     }
 }
 
 impl Drop for MicStreamer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -659,11 +695,25 @@ fn aec_enabled(echo_cancel: bool) -> bool {
     echo_cancel && crate::env_on("PUNKTFUNK_NO_AEC") != Some(true)
 }
 
-/// Sends `ready` once capture runs. An `Err` before that is [`MicStreamer::spawn`]'s answer.
+/// One opened capture endpoint. COM objects: they stay on the mic thread.
+struct Microphone {
+    client: wasapi::AudioClient,
+    capture: wasapi::AudioCaptureClient,
+    event: wasapi::Handle,
+    name: String,
+    /// Endpoint id, for [`endpoint_moved`].
+    id: Option<String>,
+}
+
+/// Own the capture endpoint for the session, as [`render_thread`] owns the render one: open it,
+/// or wait for one to open, and open it again when it goes away (a headset pulled, a format
+/// change) or when the endpoint to use moves. The encoder outlives a reopen, so the host sees
+/// one stream: `send` gets each packet with its sequence number and capture time. The first
+/// capture that starts raises `running`.
 fn mic_thread(
-    connector: &Arc<NativeClient>,
+    mut send: impl FnMut(u32, u64, &[u8]),
     stop: Arc<AtomicBool>,
-    ready: &SyncSender<Result<()>>,
+    running: &AtomicBool,
     muted: Arc<AtomicBool>,
     echo_cancel: bool,
 ) -> Result<()> {
@@ -673,73 +723,208 @@ fn mic_thread(
     crate::audio_rt::boost_and_log("wasapi-mic");
 
     // Each event drains the bounded endpoint buffer, so no backlog builds to self-heal.
-    let mut mic = punktfunk_core::audio::mic::MicEncoder::new(false)
+    let mut encoder = punktfunk_core::audio::mic::MicEncoder::new(false)
         .map_err(|e| anyhow!("opus encoder: {e}"))?;
-
     let enumerator = DeviceEnumerator::new().context("DeviceEnumerator")?;
-    let device = pick_device(&enumerator, Direction::Capture, "PUNKTFUNK_AUDIO_SOURCE")
+    let mut failures: u32 = 0;
+    while !stop.load(Ordering::Relaxed) {
+        let mic = match open_capture(&enumerator, echo_cancel) {
+            Ok(mic) => mic,
+            Err(e) => {
+                if failures == 0 {
+                    tracing::warn!(error = %format!("{e:#}"),
+                        "mic capture not opened — retrying until an endpoint opens");
+                }
+                failures += 1;
+                sleep_unless_stopped(&stop, reopen_wait(failures));
+                continue;
+            }
+        };
+        failures = 0;
+        running.store(true, Ordering::Relaxed);
+        tracing::info!(endpoint = %mic.name, "mic capture running");
+        let ended = record(&mic, &enumerator, &stop, |samples| {
+            encoder.push(samples);
+            // Muted, the client stays started and frames drop unencoded.
+            encoder.drain(muted.load(Ordering::Relaxed), &mut send);
+        });
+        mic.client.stop_stream().ok();
+        match ended {
+            Ok(Ended::Stopped) => break,
+            Ok(Ended::Reopen(why)) => {
+                tracing::info!(endpoint = %mic.name, why, "mic capture reopening")
+            }
+            Err(e) => tracing::warn!(endpoint = %mic.name, error = %format!("{e:#}"),
+                "mic capture failed — reopening"),
+        }
+        sleep_unless_stopped(&stop, REOPEN_SETTLE);
+    }
+    Ok(())
+}
+
+/// Open and start a shared-mode capture stream, 48 kHz stereo.
+fn open_capture(enumerator: &DeviceEnumerator, echo_cancel: bool) -> Result<Microphone> {
+    let device = pick_device(enumerator, Direction::Capture, "PUNKTFUNK_AUDIO_SOURCE")
         .context("capture endpoint (no microphone?)")?;
-    let mut audio_client = device.get_iaudioclient().context("IAudioClient")?;
+    let mut client = device.get_iaudioclient().context("IAudioClient")?;
     // Communications category: the mode a driver/APO echo canceller usually runs in.
     // Must precede Initialize (`SetClientProperties` is pre-init). Best-effort without
     // IAudioClient2. Opt-out is `aec_enabled`.
     if aec_enabled(echo_cancel) {
-        if let Err(e) = audio_client.set_properties(
+        if let Err(e) = client.set_properties(
             AudioClientProperties::new().set_category(StreamCategory::Communications),
         ) {
             tracing::debug!(error = %e, "mic capture: Communications category not set");
         }
     }
     let desired = WaveFormat::new(32, 32, SampleType::Float, SAMPLE_RATE, CAPT_CHANNELS, None);
-    let (default_period, _min_period) =
-        audio_client.get_device_period().context("device period")?;
+    let (default_period, _min_period) = client.get_device_period().context("device period")?;
     let mode = StreamMode::EventsShared {
         autoconvert: true,
         buffer_duration_hns: default_period,
     };
-    audio_client
+    client
         .initialize_client(&desired, Direction::Capture, mode, None)
         .context("initialize capture client")?;
-    let h_event = audio_client.set_get_eventhandle().context("event handle")?;
-    let capture_client = audio_client
+    let event = client.set_get_eventhandle().context("event handle")?;
+    let capture = client
         .get_audiocaptureclient()
         .context("IAudioCaptureClient")?;
-    audio_client
-        .start_stream()
-        .context("start capture stream")?;
-    let _ = ready.send(Ok(()));
+    client.start_stream().context("start capture stream")?;
+    Ok(Microphone {
+        client,
+        capture,
+        event,
+        name: device.get_friendlyname().unwrap_or_default(),
+        id: device.get_id().ok(),
+    })
+}
 
+/// Hand `mic`'s samples, as mono, to `heard` until stop, a capture error, or the endpoint going
+/// away.
+fn record(
+    mic: &Microphone,
+    enumerator: &DeviceEnumerator,
+    stop: &AtomicBool,
+    mut heard: impl FnMut(Vec<f32>),
+) -> Result<Ended> {
     let mut bytes: VecDeque<u8> = VecDeque::new();
-
+    // `None` until the first event: a Bluetooth headset may take seconds to switch to its
+    // headset profile, and a reopen would start that over.
+    let mut silent_waits: Option<u32> = None;
+    let mut endpoint_checked = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if h_event.wait_for_event(100).is_err() {
-            continue;
-        }
-        loop {
-            match capture_client.get_next_packet_size() {
-                Ok(Some(0)) | Ok(None) => break,
-                Ok(Some(_n)) => {
-                    capture_client
-                        .read_from_device_to_deque(&mut bytes)
-                        .context("read capture")?;
-                }
-                Err(e) => return Err(anyhow!("get_next_packet_size: {e}")),
+        if mic.event.wait_for_event(100).is_ok() {
+            silent_waits = Some(0);
+        } else if let Some(waits) = silent_waits.as_mut() {
+            *waits += 1;
+            if *waits >= EVENT_SILENT_WAITS {
+                return Ok(Ended::Reopen("the capture event stopped"));
             }
+        }
+        while mic
+            .capture
+            .get_next_packet_size()
+            .context("next packet size")?
+            .is_some_and(|frames| frames > 0)
+        {
+            mic.capture
+                .read_from_device_to_deque(&mut bytes)
+                .context("read capture")?;
         }
         // Autoconvert already matrixed the endpoint layout to stereo; average L/R to mono.
         let stereo_frame = 4 * CAPT_CHANNELS;
         let whole = (bytes.len() / stereo_frame) * stereo_frame;
         let stereo: Vec<u8> = bytes.drain(..whole).collect();
-        mic.push(stereo.chunks_exact(stereo_frame).map(|c| {
-            let l = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-            let r = f32::from_le_bytes([c[4], c[5], c[6], c[7]]);
-            (l + r) * 0.5
-        }));
-        // Muted, the client stays started and frames drop unencoded.
-        mic.drain(muted.load(Ordering::Relaxed), |seq, pts, packet| {
-            let _ = connector.send_mic(seq, pts, packet.to_vec());
-        });
+        heard(
+            stereo
+                .chunks_exact(stereo_frame)
+                .map(|c| {
+                    let l = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                    let r = f32::from_le_bytes([c[4], c[5], c[6], c[7]]);
+                    (l + r) * 0.5
+                })
+                .collect(),
+        );
+        if endpoint_checked.elapsed() >= ENDPOINT_CHECK_EVERY {
+            endpoint_checked = std::time::Instant::now();
+            if endpoint_moved(
+                enumerator,
+                Direction::Capture,
+                "PUNKTFUNK_AUDIO_SOURCE",
+                mic.id.as_deref(),
+            ) {
+                return Ok(Ended::Reopen("another microphone is the one to use"));
+            }
+        }
     }
-    audio_client.stop_stream().ok();
-    Ok(())
+    Ok(Ended::Stopped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use punktfunk_core::audio::plane::PlaneFormat;
+    use punktfunk_core::quic::AUDIO_CODEC_OPUS;
+    use std::sync::atomic::AtomicU64;
+
+    /// The session loop starts the mic between two frames: `spawn` must not wait for the open.
+    #[test]
+    fn the_mic_opens_off_the_callers_thread() {
+        let mic = MicStreamer::spawn(Weak::new(), Arc::default(), true).unwrap();
+        assert!(!mic.running());
+    }
+
+    /// An outage longer than any run of quick reopens ends neither the sound nor the mic.
+    #[test]
+    #[ignore = "stops Windows' audio service for six seconds; elevated, with an output and a mic"]
+    fn live_sound_and_mic_come_back_after_a_long_outage() {
+        let service = |command: &str| {
+            let run = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", command])
+                .status();
+            assert!(run.unwrap().success(), "{command}");
+        };
+        let fmt = PlaybackFormat {
+            channels: 2,
+            rate_hz: 48_000,
+            frame_us: 5_000,
+        };
+        let playout = punktfunk_core::audio::AudioPlayout {
+            tuning: TUNING,
+            format: PlaneFormat::from_welcome(AUDIO_CODEC_OPUS, fmt.rate_hz, 16, 2, 0, 0),
+        };
+        let player = AudioPlayer::spawn(fmt, playout.jitter(), None).expect("open the output");
+        let packets = Arc::new(AtomicU64::new(0));
+        let (stop, running) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        let (sent, mic_stop, up) = (packets.clone(), stop.clone(), running.clone());
+        let mic = std::thread::spawn(move || {
+            let send = |_, _, _: &[u8]| {
+                sent.fetch_add(1, Ordering::Relaxed);
+            };
+            mic_thread(send, mic_stop, &up, Arc::default(), true)
+        });
+        let progress = || {
+            (
+                player.vitals().snapshot().callbacks,
+                packets.load(Ordering::Relaxed),
+            )
+        };
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert!(running.load(Ordering::Relaxed), "open the mic");
+        let before = progress();
+        service("Stop-Service Audiosrv -Force");
+        std::thread::sleep(Duration::from_secs(6));
+        let out = progress();
+        service("Start-Service Audiosrv");
+        // The longest wait between reopens, then time to play.
+        std::thread::sleep(REOPEN_WAIT_MAX + Duration::from_secs(2));
+        let after = progress();
+        stop.store(true, Ordering::SeqCst);
+        mic.join().unwrap().unwrap();
+        println!("(render periods, mic packets): {before:?}, outage {out:?}, after {after:?}");
+        assert!(before.0 > 0 && before.1 > 0);
+        assert!(after.0 > out.0 + 50, "the sound came back");
+        assert!(after.1 > out.1 + 50, "the mic came back");
+    }
 }

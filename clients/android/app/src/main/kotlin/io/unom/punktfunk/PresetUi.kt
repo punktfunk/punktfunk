@@ -416,14 +416,15 @@ private val SWATCH_GAP = 10.dp
 
 /**
  * Deleting a preset is not destructive to anything but the preset — a host bound to it falls
- * back to the default settings and a card pinned to it disappears, neither of which is an error.
- * The warning counts both so the consequence is stated rather than discovered.
+ * back to the default settings, a card pinned to it disappears and a game bound to it falls back
+ * to its host's settings. None of these is an error; the warning counts each.
  */
 @Composable
 internal fun DeletePresetDialog(
     preset: StreamPreset,
     boundHosts: Int,
     pinnedCards: Int,
+    boundGames: Int,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -438,6 +439,9 @@ internal fun DeletePresetDialog(
                     }
                     if (pinnedCards > 0) {
                         add(pluralStringResource(R.plurals.preset_delete_cards, pinnedCards, pinnedCards))
+                    }
+                    if (boundGames > 0) {
+                        add(pluralStringResource(R.plurals.preset_delete_games, boundGames, boundGames))
                     }
                 }
                 Text(

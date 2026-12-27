@@ -11,6 +11,7 @@
 #
 #   Skia console   folds the path with Skia    -> crates/client/pf-client-core/src/lucide.rs
 #   GTK shell      folds the path with gsk     -> the same table
+#                  names an icon to libadwaita -> clients/linux/data/icons/ (pf-ui-*)
 #   WinUI shell    draws Lucide's icon FONT    -> the same table's codepoints
 #                                              +  clients/windows/packaging/assets/lucide.ttf
 #
@@ -29,11 +30,13 @@ TABLE=crates/client/pf-client-core/src/lucide.rs
 # and the portable zip are packed from that same layout, so one copy reaches all three. The
 # dev-build copy is the Windows client's build.rs, which stages it next to the exe.
 WIN_FONT=clients/windows/packaging/assets/lucide.ttf
+# The marks the GTK shell embeds as symbolic icons; the list is in gen-lucide-icons.py.
+GTK_ICONS=clients/linux/data/icons/scalable/actions
 
 log() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 
-log "Shared table: path data + font codepoints"
-python3 scripts/gen-lucide-icons.py "$MASTERS" "$TABLE"
+log "Shared table: path data + font codepoints, and the GTK symbolic icons"
+python3 scripts/gen-lucide-icons.py "$MASTERS" "$TABLE" "$GTK_ICONS"
 
 log "Icon font for the WinUI shell"
 cp "$MASTERS/font/lucide.ttf" "$WIN_FONT"

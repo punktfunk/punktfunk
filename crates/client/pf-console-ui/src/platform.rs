@@ -29,9 +29,9 @@ pub enum Platform {
     /// so it takes the desktop's glyphs and ring. The page binds core's [`Client::Web`]
     /// shortcuts, key chords included.
     Web,
-    /// The Apple clients' Metal host (`design/console-ui-element-layer.md` WP4): iPhone, iPad,
-    /// Mac and Apple TV behind one shell. Touch and pads like Android, but the OS answers for
-    /// motion and text, so those rows are not the shell's to offer.
+    /// The Apple clients' Metal host: iPhone, iPad, Mac and Apple TV behind one shell. Touch and
+    /// pads like Android, but the OS answers for motion and text, so those rows are not the shell's
+    /// to offer.
     Apple,
     /// The browser client packaged as a Samsung TV app (`design/tizen-client-implementation-plan.md`).
     /// The same page and the same rows as [`Platform::Web`], but held by a remote, so it takes
@@ -182,6 +182,9 @@ pub(crate) struct PlatformFacts {
     pub keep_address: bool,
     /// The card menu runs the whole network check, not the speed test alone.
     pub network_check: bool,
+    /// A host card offers Use as controller: the shell can run a pad session. By
+    /// [`crate::screens::Device::tv`].
+    pub pad_session: ByFlag,
     /// The host keeps player numbers by the player rules, and a controller can rest without
     /// one. Elsewhere every forwarded controller is numbered in list order.
     pub player_rules: bool,
@@ -201,6 +204,13 @@ const MAC: bool = cfg!(target_os = "macos");
 
 /// A session off a TV shares the clipboard; on a TV, only Android TV's does.
 const CLIPBOARD_OFF_TV: ByFlag = ByFlag {
+    off: true,
+    on: false,
+};
+
+/// An Apple TV's remote and a controller's B both leave the app's connected screen, so a TV
+/// offers no pad session.
+const PAD_SESSION_OFF_TV: ByFlag = ByFlag {
     off: true,
     on: false,
 };
@@ -236,6 +246,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
     network_check: true,
+    pad_session: ByFlag::both(true),
     player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -267,10 +278,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: false,
-    fresh: |s| {
-        s.pad_speaker = "off".into();
-        s.mouse_mode = "desktop".into();
-    },
+    fresh: |s| s.mouse_mode = "desktop".into(),
     steam_keyboard: false,
     back_button: ByFlag::both(true),
     pad_test: true,
@@ -289,6 +297,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
     clipboard: ByFlag::both(true),
     keep_address: true,
     network_check: false,
+    pad_session: ByFlag::both(true),
     player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: true,
@@ -307,8 +316,8 @@ const WEBOS: PlatformFacts = PlatformFacts {
     captures_pointer: false,
     has_window: ByFlag::both(false),
     safe_area: false,
-    // The TV client bounds its own slider at 200 Mbps and clamps the document to it.
-    bitrate_ceiling_kbps: 200_000,
+    // The client tells the player when a fixed rate is more than the set decodes.
+    bitrate_ceiling_kbps: 400_000,
     codecs: CODECS_WEBOS,
     pad_types: &PAD_TYPES_KEPT,
     stats_corner: HudCorner::TopRight,
@@ -330,6 +339,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -367,6 +377,7 @@ const WEB: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -418,6 +429,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
     network_check: false,
+    pad_session: PAD_SESSION_OFF_TV,
     player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -458,6 +470,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
@@ -494,6 +507,7 @@ const PS5: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_controllers,
     pair_opens_settings: false,
@@ -531,6 +545,7 @@ const SWITCH: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_controllers,
     pair_opens_settings: false,
@@ -568,6 +583,7 @@ const KODI: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    pad_session: ByFlag::both(false),
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,

@@ -338,7 +338,8 @@ object LibraryShelf {
     }
 
     /**
-     * The tab's rows over the titles [search] leaves. Each row is filtered before it is sorted,
+     * The tab's rows over the titles [search] finds within the age limit [upTo]; a limit leaves
+     * out a title with no rating, and so every launcher. Each row is filtered before it is sorted,
      * so a sort runs over its row and not the shelf. [resumable] holds the ids of the running
      * games this device started.
      */
@@ -351,12 +352,12 @@ object LibraryShelf {
         search: String,
         storeLabel: (GameEntry) -> String,
         resumable: Set<String> = emptySet(),
+        upTo: AgeRating? = null,
     ): ShelfRows {
         val needle = LibraryCollation.searchFold(search)
-        val shelf = if (search.isEmpty()) {
-            games
-        } else {
-            games.filter { LibraryCollation.searchFold(it.title).contains(needle) }
+        val shelf = games.filter {
+            (search.isEmpty() || LibraryCollation.searchFold(it.title).contains(needle)) &&
+                (upTo == null || upTo.admits(it.ageRatings) == true)
         }
         val titles = shelf.filter { !it.isLauncher }
         val played = titles.filter { (it.stats?.lastPlayedUnixMs ?: 0) > 0 }

@@ -188,8 +188,6 @@ export interface DeviceBundle {
 	meta: ClientLogMeta;
 	state: "idle" | "loading" | "loaded" | "error";
 	rows: Row[];
-	/** The bundle verbatim — what the combined export embeds and what a raw view would show. */
-	text?: string;
 }
 
 /**
@@ -202,7 +200,7 @@ export interface DeviceBundle {
 export const useDeviceLogs = () => {
 	const list = useClientLogsList();
 	const [fetched, setFetched] = useState<
-		Record<string, { state: DeviceBundle["state"]; rows: Row[]; text?: string }>
+		Record<string, { state: DeviceBundle["state"]; rows: Row[] }>
 	>({});
 
 	const metas = useMemo(() => list.data ?? [], [list.data]);
@@ -217,33 +215,15 @@ export const useDeviceLogs = () => {
 			const text = await clientLogsGet(meta.id);
 			setFetched((prev) => ({
 				...prev,
-				[meta.id]: { state: "loaded", rows: bundleRows(text, meta), text },
+				[meta.id]: { state: "loaded", rows: bundleRows(text, meta) },
 			}));
-			return text;
 		} catch {
 			setFetched((prev) => ({
 				...prev,
 				[meta.id]: { state: "error", rows: [] },
 			}));
-			return null;
 		}
 	}, []);
-
-	/**
-	 * Every bundle's text, fetching whatever is not in hand yet — what the combined export needs.
-	 * Sequential rather than parallel: bundles are capped at 1 MiB each and this runs behind an
-	 * explicit click, so being polite to the host beats shaving a second off a rare action.
-	 */
-	const loadAll = useCallback(async (): Promise<
-		{ meta: ClientLogMeta; text: string }[]
-	> => {
-		const out: { meta: ClientLogMeta; text: string }[] = [];
-		for (const meta of metas) {
-			const text = await load(meta);
-			if (text !== null) out.push({ meta, text });
-		}
-		return out;
-	}, [metas, load]);
 
 	const bundles = useMemo<DeviceBundle[]>(
 		() =>
@@ -251,7 +231,6 @@ export const useDeviceLogs = () => {
 				meta,
 				state: fetched[meta.id]?.state ?? "idle",
 				rows: fetched[meta.id]?.rows ?? [],
-				text: fetched[meta.id]?.text,
 			})),
 		[metas, fetched],
 	);
@@ -269,7 +248,6 @@ export const useDeviceLogs = () => {
 	return {
 		bundles,
 		load,
-		loadAll,
 		forget,
 		list: list as Loadable<ClientLogMeta[]>,
 	};

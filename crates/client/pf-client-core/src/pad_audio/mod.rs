@@ -9,13 +9,17 @@
 //!
 //! `pad_haptics` and `pad_speaker` gate capability advertisement. Speaker `"mix"`
 //! is not implemented and behaves as `"off"`.
+//!
+//! The menu's cues play on the same actuators through a [`CuePort`] of their own.
 
 mod bluetooth;
+mod menu;
 // The wired pad's USB audio device. One cfg picks the backend; both expose the same `PadOut`.
 #[cfg_attr(target_os = "linux", path = "pipewire.rs")]
 #[cfg_attr(windows, path = "wasapi.rs")]
 mod usb;
 
+pub(crate) use menu::CuePort;
 use punktfunk_core::audio::pad_mix::{
     is_haptics_evidence, HapticsLiveness, PadDecode, QuadMixer, MAX_FRAME_SAMPLES,
 };
@@ -93,6 +97,15 @@ pub(crate) fn clear_haptics_liveness(pad: u8) {
 /// on arrival: a title that renders no haptics audio keeps its rumble.
 pub(crate) fn haptics_live(pad: u8) -> bool {
     HAPTICS.live(pad)
+}
+
+/// The rumble `pad`'s coils play as `(left, right)`: none while haptics audio owns them. Every
+/// write to a DualSense names the coil source, so each one carries this.
+pub(crate) fn held_rumble(pad: u8) -> Option<(u8, u8)> {
+    if haptics_live(pad) {
+        return None;
+    }
+    punktfunk_core::audio::pad_bt::rumble_now(pad)
 }
 
 /// Weaker DualSense identity: name/description when the proplist has no USB ids.
@@ -445,7 +458,7 @@ enum Sink {
 }
 
 impl Sink {
-    /// `pad` is the latched wire pad; its Bluetooth registration picks the HID link.
+    /// `pad` is the latched wire pad; its registration picks the HID link or the USB device.
     fn open(pad: u8, haptics: bool, speaker: bool) -> anyhow::Result<Sink> {
         let bt_path = TIER_A_PADS
             .lock()
@@ -455,7 +468,7 @@ impl Sink {
             .and_then(|p| p.hid_path.clone());
         match bt_path {
             Some(path) => bluetooth::BtOut::open(&path, pad, haptics, speaker).map(Sink::Bluetooth),
-            None => PadOut::open().map(Sink::Usb),
+            None => PadOut::open(pad).map(Sink::Usb),
         }
     }
 

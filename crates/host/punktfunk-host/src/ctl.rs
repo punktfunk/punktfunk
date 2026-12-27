@@ -141,10 +141,19 @@ fn run(args: &[&str], json: bool) -> Result<()> {
         // See `console_stub` — the point is that reading the 0600 token IS the proof.
         #[cfg(unix)]
         "console-url" => {
-            let url = console_stub();
+            let url = console_stub(console_page(rest));
             #[cfg(target_os = "linux")]
             if url.as_ref().is_err_and(|f| f.code == client::EXIT_PIN) {
-                notify_unverified();
+                notify(pf_l10n::tools::tray_console_unverified);
+            }
+            #[cfg(target_os = "linux")]
+            if rest.contains(&"--open") {
+                let up = url.is_ok() || client::console_listens(CONSOLE);
+                match page_to_open(&url, up) {
+                    Some(page) => open_in_browser(page)?,
+                    None if !up => notify(pf_l10n::tools::tray_console_not_running),
+                    None => {}
+                }
             }
             let url = url?;
             #[cfg(target_os = "macos")]
@@ -813,8 +822,9 @@ fn render_stats(v: &Value) {
 /// ticket is signed.
 ///
 /// TTL and single-use are the redeemer's to enforce: a stub left from an earlier launch is spent.
+/// `page` is where the operator's browser lands ([`console_page`]).
 #[cfg(unix)]
-fn console_stub() -> Result<String> {
+fn console_stub(page: Option<&str>) -> Result<String> {
     let dir = pf_paths::config_dir();
     // macOS sets no XDG_RUNTIME_DIR; the config dir is the user's own private folder.
     #[cfg(target_os = "macos")]
@@ -829,7 +839,31 @@ fn console_stub() -> Result<String> {
                     .to_string(),
             )
         })?;
-    console_stub_in(&dir, &runtime, CONSOLE)
+    console_stub_in(&dir, &runtime, CONSOLE, page)
+}
+
+/// The console page the flags of `console-url` name, encoded for a query: the invite sheet, the
+/// Devices page, or `None` for Home. Only the operator's console has the two.
+#[cfg(any(unix, test))]
+fn console_page(flags: &[&str]) -> Option<&'static str> {
+    let named = |flag| flags.contains(&flag);
+    match () {
+        _ if named("--invite") => Some("/devices%3Finvite"),
+        _ if named("--devices") => Some("/devices"),
+        _ => None,
+    }
+}
+
+/// The address at `console` that redeems the operator's `ticket` and lands on `page`.
+#[cfg(any(unix, test))]
+fn handoff_url(console: std::net::SocketAddr, page: Option<&str>, ticket: &str) -> String {
+    let next = page.map(|p| format!("next={p}&")).unwrap_or_default();
+    format!("https://{console}/_auth/handoff?{next}t={ticket}")
+}
+
+/// The address at `console` that redeems a person's `ticket` and lands on Home.
+fn person_url(console: std::net::SocketAddr, ticket: &str) -> String {
+    format!("https://{console}/_auth/person?ticket={ticket}")
 }
 
 /// [`console_stub`] with the host's files in `dir`, the page in `runtime`, and the console at
@@ -839,6 +873,7 @@ fn console_stub_in(
     dir: &std::path::Path,
     runtime: &std::path::Path,
     console: std::net::SocketAddr,
+    page: Option<&str>,
 ) -> Result<String> {
     #[allow(unused_mut)]
     let mut pins = client::host_pins(dir);
@@ -853,8 +888,7 @@ fn console_stub_in(
     rand::Rng::fill_bytes(&mut rand::rng(), &mut raw);
     let nonce = hex::encode(raw);
     let target = if crate::person_token::mints(pf_paths::seat::role()) {
-        let ticket = person_ticket(dir, ts, &nonce)?;
-        format!("https://{console}/_auth/person?ticket={ticket}")
+        person_url(console, &person_ticket(dir, ts, &nonce)?)
     } else {
         let token = crate::mgmt_token::read_persisted(dir).ok_or_else(|| {
             Failure::unreachable(format!(
@@ -863,8 +897,7 @@ fn console_stub_in(
                 dir.join("mgmt-token").display()
             ))
         })?;
-        let ticket = handoff_ticket(&token, ts, &nonce)?;
-        format!("https://{console}/_auth/handoff?t={ticket}")
+        handoff_url(console, page, &handoff_ticket(&token, ts, &nonce)?)
     };
     write_stub(runtime, &target)
 }
@@ -899,13 +932,35 @@ fn door_pins(path: &std::path::Path, owner: u32) -> Vec<[u8; 32]> {
         .collect()
 }
 
-/// Tells the person at this desktop that the console button opened nothing: a desktop
-/// notification on the session bus, in their language. Every Linux wrapper of `console-url`
-/// opens nothing on exit 4, so this is the one place that says so.
+/// The page `console-url --open` opens on Linux: the stub, else the console's refused page
+/// when the console is up but no ticket came. `None` opens nothing: no console answers, or
+/// the one that does didn't prove it is this host's.
+#[cfg(any(target_os = "linux", test))]
+fn page_to_open(url: &Result<String>, console_up: bool) -> Option<&str> {
+    match url {
+        Ok(url) => Some(url),
+        Err(f) if f.code == client::EXIT_UNREACHABLE && console_up => Some(PERSON_REFUSED),
+        Err(_) => None,
+    }
+}
+
+/// Hands `page` to the desktop's browser.
 #[cfg(target_os = "linux")]
-fn notify_unverified() {
+fn open_in_browser(page: &str) -> Result<()> {
+    match std::process::Command::new("xdg-open").arg(page).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(Failure::api(format!("open the browser: {s}"))),
+        Err(e) => Err(Failure::api(format!("open the browser: {e}"))),
+    }
+}
+
+/// Tells the person at this desktop why the console button opened nothing: `message` as a
+/// desktop notification on the session bus, in their language. A launch from the app menu
+/// has no terminal, so this is the one place that says so.
+#[cfg(target_os = "linux")]
+fn notify(message: fn() -> &'static str) {
     pf_l10n::set_languages(&pf_l10n::os_languages());
-    let body = pf_l10n::tools::tray_console_unverified();
+    let body = message();
     let shown = pf_portal::portal_runtime().and_then(|rt| {
         rt.block_on(async {
             let call = async {
@@ -942,7 +997,7 @@ fn notify_unverified() {
 }
 
 /// Where the browser lands when no ticket came: the console's sentence for a refused one.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", test))]
 const PERSON_REFUSED: &str = "https://127.0.0.1:47992/closed?why=refused";
 
 /// Inside a Windows seat: the person's own Punktfunk, with a ticket this session's seat host
@@ -960,7 +1015,7 @@ fn person_console_url() -> Result<String> {
         ));
     }
     client::console_presents(CONSOLE, &pins)?;
-    Ok(format!("https://{CONSOLE}/_auth/person?ticket={ticket}"))
+    Ok(person_url(CONSOLE, &ticket))
 }
 
 /// Inside a seat: a ticket for the seat's own profile, signed with the person token its host
@@ -1312,7 +1367,10 @@ CONSOLE
                                  where every local user can read it.
                                  Inside a seat it opens that person's own Punktfunk instead.
                                  Windows: inside a seat only; prints the URL.
-                                 --open also opens it (Windows, macOS).
+                                 In the operator's console --devices lands on the Devices
+                                 page, and --invite there with the invite sheet open.
+                                 --open also opens it. On Linux, with no console running it
+                                 opens nothing and shows a desktop notification.
                                  The console must first present this host's certificate and
                                  name this connection; when it doesn't, nothing is written or
                                  opened and the exit is 4 (Linux also shows a notification).
@@ -1413,9 +1471,41 @@ mod tests {
             let _ = conn.complete_io(&mut sock);
         });
         let runtime = tmp.path().join("run");
-        let err = console_stub_in(tmp.path(), &runtime, at).unwrap_err();
+        let err = console_stub_in(tmp.path(), &runtime, at, None).unwrap_err();
         assert_eq!(err.code, client::EXIT_PIN, "{}", err.message);
         assert!(!runtime.join("console-open.html").exists());
+    }
+
+    /// Each flag reaches the operator's address as one query value.
+    #[test]
+    fn a_console_link_lands_on_the_page_its_flag_names() {
+        for (flags, next) in [
+            (&["--open"][..], ""),
+            (&["--devices", "--open"], "next=/devices&"),
+            (&["--open", "--invite"], "next=/devices%3Finvite&"),
+            (&["--devices", "--invite"], "next=/devices%3Finvite&"),
+        ] {
+            assert_eq!(
+                handoff_url(CONSOLE, console_page(flags), "1.a.b"),
+                format!("https://127.0.0.1:47992/_auth/handoff?{next}t=1.a.b")
+            );
+        }
+        assert_eq!(
+            person_url(CONSOLE, "1.a.b"),
+            "https://127.0.0.1:47992/_auth/person?ticket=1.a.b"
+        );
+    }
+
+    /// `--open` on Linux opens the refused page only where a console is up to serve it.
+    #[test]
+    fn open_lands_on_a_page_only_a_running_console_can_serve() {
+        let stub = Ok("file:///run/user/1000/punktfunk/console-open.html".to_string());
+        assert_eq!(page_to_open(&stub, true), stub.as_deref().ok());
+        let no_ticket = Err(Failure::unreachable("no person token"));
+        assert_eq!(page_to_open(&no_ticket, true), Some(PERSON_REFUSED));
+        assert_eq!(page_to_open(&no_ticket, false), None);
+        let unverified = Err(Failure::new(client::EXIT_PIN, "not this host's"));
+        assert_eq!(page_to_open(&unverified, true), None);
     }
 
     /// The door's pins count only from a file its owner alone writes, in a folder likewise.

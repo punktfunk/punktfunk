@@ -8,9 +8,6 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
-import android.net.ConnectivityManager
-import android.net.LinkProperties
-import android.net.Network
 import android.os.Build
 import android.text.InputType
 import android.util.Log
@@ -25,6 +22,8 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import io.unom.punktfunk.R as AppR
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.GamepadRouter
 import io.unom.punktfunk.kit.NativeBridge
@@ -116,6 +116,8 @@ fun StreamScreen(
     hinge: IntRect?,
     /** The session ended as a woken host not yet ready: dial it again; true when that is on its way. */
     wakeRedial: () -> Boolean = { false },
+    /** Leaving the app is about to end the session; [onSessionEnded] follows. */
+    onLeft: () -> Unit = {},
     onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     val handle = session.handle
@@ -273,18 +275,7 @@ fun StreamScreen(
     val hasTouch = remember {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
-    // A roam: the default network or its addresses changed. The socket already follows it; the
-    // nudge tells the host now instead of at the next datagram.
-    DisposableEffect(handle) {
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val watch = object : ConnectivityManager.NetworkCallback() {
-            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
-                NativeBridge.nativePathChanged(handle)
-            }
-        }
-        runCatching { cm?.registerDefaultNetworkCallback(watch) }
-        onDispose { runCatching { cm?.unregisterNetworkCallback(watch) } }
-    }
+    PathChangeEffect(handle)
     // The companion panel (design/android-dual-screen.md): a second screen below the picture —
     // the lower half of a hinge with room for it, else a small second display — carries pages the
     // player flips between. Only while streaming; showing the pad brings its page forward.
@@ -330,7 +321,18 @@ fun StreamScreen(
     )
     var companionPick by remember { mutableStateOf(CompanionMemory.page(context)) }
     val companionPage = companionPick.takeIf { it in companionPages } ?: CompanionPage.STATS
-    LaunchedEffect(padShown) { if (padShown) companionPick = CompanionPage.PAD }
+    // Black until touched: an OLED under a game then uses no power and can't burn in.
+    var companionDark by remember { mutableStateOf(CompanionMemory.dark(context)) }
+    fun darkenCompanion(dark: Boolean) {
+        companionDark = dark
+        CompanionMemory.keepDark(context, dark)
+    }
+    LaunchedEffect(padShown) {
+        if (padShown) {
+            companionPick = CompanionPage.PAD
+            companionDark = false
+        }
+    }
 
     // The tier the HUD is polled at. `statsOn` gates the whole native pipeline: the per-frame
     // sampling (a hidden HUD costs one atomic load per frame) and the 1 s poll. With a companion
@@ -345,7 +347,8 @@ fun StreamScreen(
     val statsOn = hudTier != StatsVerbosity.OFF
     // The panel's graphs read the same windows as the lines; the view is remembered.
     val statsHistory = remember(handle) { StatsHistory() }
-    val statsLines by rememberStatsLines(session, statsOn, hudTier, statsHistory)
+    BatteryEffect(handle, statsOn)
+    val stats by rememberStats(session, statsOn, hudTier, statsHistory)
     var statsView by remember { mutableStateOf(CompanionMemory.statsView(context)) }
 
     // Host-gone watchdog and the live access level.
@@ -429,18 +432,55 @@ fun StreamScreen(
     // appear there, so a held session would be one nothing outside the app could stop.
     val keepAliveSpan = keepAliveSpanMs(initialSettings, isTv)
 
-    // Ending from a path that fires while the app is already away — minutes after the recomposer
-    // paused, so the disposal that `onSessionEnded` schedules will not run until the user comes
-    // back, leaving the host streaming to an empty room. Repeating is free: a stale handle makes
-    // every native call here a no-op, and the disposal runs the same ones. `reason` decides where
-    // the app lands: `GAME_EXITED` returns a library launch to its own shelf.
+    // Ends the session at once. A stopped activity runs no animation, so this screen's fade-out and
+    // the disposal after it wait until the player is back, and the host streams until then.
+    // Repeating is free: a stale handle makes every native call here a no-op, and the disposal runs
+    // the same ones. `reason` decides where the app lands: `GAME_EXITED` returns a library launch
+    // to its own shelf.
     fun endAway(deliberate: Boolean, reason: SessionEndClass = SessionEndClass.LOCAL) {
         if (deliberate) NativeBridge.nativeDisconnectQuit(handle) else NativeBridge.nativeClose(handle)
         StreamKeepAliveService.stop(context)
         onSessionEnded(reason)
     }
 
-    KeepAliveEffects(session, hostRecord, keepAliveSpan, decodedSize, { endAway(it) }, onSessionEnded)
+    KeepAliveEffects(
+        session, hostRecord, keepAliveSpan, rememberModeLine(handle, decodedSize), { ui.picking },
+        { endAway(it) }, peripherals::setAway, onLeft,
+    )
+
+    // File sends, from the dial's Send files. Android's picker hands out content addresses, so
+    // the app opens each file and the core reads the open descriptor.
+    val sendHost = hostRecord?.name?.takeIf { it.isNotEmpty() } ?: stringResource(AppR.string.app_name)
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { picked ->
+        ui.picking = false
+        if (picked.isNotEmpty()) {
+            scope.launch {
+                val opened = withContext(Dispatchers.IO) { FileSends.open(context.contentResolver, picked) }
+                val send = opened?.let { NativeBridge.nativeSendFiles(handle, it) } ?: -1
+                if (send >= 0) ui.sends += send
+                // A session that ended under the picker says so itself.
+                val said = if (opened == null) say(R.string.files_unreadable) else FileSends.progress(0, 1, sendHost)
+                if (opened == null || send >= 0) ui.fileLine = said.words(context.resources)
+            }
+        }
+    }
+    LaunchedEffect(handle) {
+        while (true) {
+            delay(200)
+            while (true) {
+                val line = NativeBridge.nativeNextFile(handle) ?: break
+                val event = FileSends.event(line, sendHost) ?: continue
+                if (event.over) ui.sends -= event.send
+                ui.fileLine = event.say.words(context.resources)
+            }
+        }
+    }
+    LaunchedEffect(ui.fileLine, ui.sends.isEmpty()) {
+        if (ui.fileLine != null && ui.sends.isEmpty()) {
+            delay(5000)
+            ui.fileLine = null
+        }
+    }
 
     // "Keep screen awake": asked every few seconds, since with the setting off the answer
     // follows the player's input. With it on the answer never changes.
@@ -583,6 +623,18 @@ fun StreamScreen(
         audioMute = { ui.audioMute },
         audioMuteLabel = { ui.audioMuteLabel },
         toggleStreamMute = { ui.muteStream(!ui.streamMuted) },
+        // A TV has no file picker to open.
+        pickFiles = if (isTv) null else ({
+            val gate = NativeBridge.nativeFileGate(handle)
+            if (gate != FileSends.OK) {
+                ui.fileLine = FileSends.refused(gate, sendHost).words(context.resources)
+            } else {
+                ui.picking = true
+                runCatching { filePicker.launch(arrayOf("*/*")) }.onFailure { ui.picking = false }
+            }
+        }),
+        sending = { ui.sends.isNotEmpty() },
+        stopSending = { ui.sends.toList().forEach { NativeBridge.nativeCancelFiles(handle, it) } },
         scrollInverted = { ui.invertScroll },
         toggleScrollInversion = { ui.setScrollInverted(!ui.invertScroll) },
         streamedGame = { streamedGame },
@@ -621,7 +673,7 @@ fun StreamScreen(
         cycleScreens = ::cycleScreens,
         padType = { activity?.gamepadRouter?.padType ?: Gamepad.PREF_AUTO },
         padTypeAvailable = {
-            activity?.gamepadRouter?.let { it.sendsEnabled() && it.forwardedDevices().isNotEmpty() } == true
+            activity?.gamepadRouter?.let { it.sendsEnabled() && it.takesPadType() } == true
         },
         // This stream only: the next one starts from the Controller type setting.
         cyclePadType = { activity?.gamepadRouter?.let { it.setPadType(nextPadType(it.padType)) } },
@@ -647,6 +699,8 @@ fun StreamScreen(
             pages = companionPages,
             page = companionPage,
             onPage = { companionPick = it; CompanionMemory.keep(context, it) },
+            dark = companionDark,
+            onDark = ::darkenCompanion,
             header = PanelHeader(
                 title = listOfNotNull(hostRecord?.name, streamedGame?.title ?: session.launchHold?.game?.title)
                     .joinToString(" · ").ifEmpty { "Punktfunk" },
@@ -658,7 +712,7 @@ fun StreamScreen(
                     }.orEmpty(),
             ),
             history = statsHistory,
-            stats = statsLines,
+            stats = stats.lines,
             statsView = statsView,
             onStatsView = { statsView = it; CompanionMemory.keepStatsView(context, it) },
             tier = hudTier,
@@ -791,11 +845,11 @@ fun StreamScreen(
                     // Live stats HUD (FPS / throughput / capture→client latency), drawn over the video
                     // but BEFORE the transparent gesture layer below, so it shows through and never
                     // eats touches. A companion panel carries it instead.
-                    val statsShown = !companionUp && statsOn && statsLines.isNotEmpty()
+                    val statsPanel = stats.panel.takeIf { !companionUp && statsOn }
                     val statsCorner = hudAlignment(initialSettings.hudPlacement)
-                    if (statsShown) {
+                    if (statsPanel != null) {
                         val placement = Modifier.align(statsCorner).padding(12.dp)
-                        OsdScaled { StatsOverlay(statsLines, placement, initialSettings.statsScalePct / 100f) }
+                        OsdScaled { StatsOverlay(statsPanel, statsCorner, placement, initialSettings.statsScalePct / 100f) }
                     }
                     // The Access chip — what this session is allowed to do, said in the preset
                     // vocabulary ("Controller only · 1 h 58 m left"), shown while the stats HUD is on.
@@ -823,7 +877,7 @@ fun StreamScreen(
                     // stats tier, because a player who cannot hear, or whose controller dropped, is
                     // owed the reason. Top left while the stats panel holds the top right.
                     if (accessChip != null || ui.audioMuteLabel != null || heldCards.isNotEmpty()) {
-                        val left = statsShown && statsCorner == Alignment.TopEnd
+                        val left = statsPanel != null && statsCorner == Alignment.TopEnd
                         OsdScaled {
                             Column(
                                 Modifier.align(if (left) Alignment.TopStart else Alignment.TopEnd).padding(12.dp),
@@ -943,6 +997,10 @@ fun StreamScreen(
                     // A shortcut's dimmed action says why; a danger one asks for its second press.
                     ui.shortcutHint?.let {
                         OsdScaled { MicChordHint(it, Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) }
+                    }
+                    // Under the mic and shortcut lines, which come and go above it.
+                    ui.fileLine?.let {
+                        OsdScaled { MicChordHint(it, Modifier.align(Alignment.TopCenter).padding(top = 60.dp)) }
                     }
                     // Bottom, not top: this can coincide with a mic-chord confirmation or the exit cue,
                     // and a notice landing on top of one of those would cost the user both.
@@ -1104,6 +1162,8 @@ internal fun requestUsbCapture(
     requestCode: Int,
     /** What the denial is called in the log — the pad the user just refused. */
     label: String,
+    /** The user refused, or the device left while the dialog was up. */
+    denied: () -> Unit = {},
     start: (UsbDevice) -> Unit,
 ): BroadcastReceiver? {
     val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -1115,7 +1175,12 @@ internal fun requestUsbCapture(
         override fun onReceive(c: Context?, intent: Intent?) {
             if (intent?.action != action) return
             val ok = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            if (ok) start(dev) else Log.i("punktfunk", "$label USB permission denied")
+            if (ok) {
+                start(dev)
+            } else {
+                Log.i("punktfunk", "$label USB permission denied")
+                denied()
+            }
         }
     }
     ContextCompat.registerReceiver(
@@ -1293,7 +1358,7 @@ private fun RemotePointerHint(modifier: Modifier = Modifier) {
 /**
  * The start-of-stream banner: the shortcuts this session actually has, in the same pill as every
  * other in-stream cue, shown once and then gone. The desktop console draws the identical thing
- * bottom-centre (`pf-console-ui/src/skia_overlay.rs` — six seconds with a 0.6 s fade), because a
+ * bottom-centre (`pf-console-ui/src/stream/` — six seconds with a 0.6 s fade), because a
  * stream owns the whole screen and answers to none of the device's usual gestures: without a line
  * saying how to get back out, the only discoverable exit is force-quitting the app.
  *

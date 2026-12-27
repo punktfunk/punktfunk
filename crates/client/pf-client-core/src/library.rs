@@ -11,6 +11,7 @@
 //! the disk caches (the shelf's open and watch, the poster pool) or launches on this device's
 //! own host needs `desktop`.
 
+pub use punktfunk_core::age_rating::AgeRating;
 pub use punktfunk_core::game_overrides::GameOverrides;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -87,6 +88,13 @@ pub struct GameEntry {
     pub release_year: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<String>,
+    /// What age boards gave the title, which the shelf's age filter goes by.
+    #[serde(
+        default,
+        deserialize_with = "punktfunk_core::age_rating::known",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub age_ratings: Vec<AgeRating>,
     /// `"game"` (default; older hosts omit) or `"launcher"`. A plain string: the
     /// host owns the vocabulary; an unknown value must not fail the catalog decode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,6 +114,25 @@ pub struct GameEntry {
     /// from a host that sets nothing, or predates game overrides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<GameOverrides>,
+}
+
+/// The limits a shelf of `games` offers in its age filter: none when no title has a rating.
+pub fn age_limits(games: &[GameEntry]) -> Vec<AgeRating> {
+    AgeRating::limits(games.iter().flat_map(|g| g.age_ratings.iter().copied()))
+}
+
+/// A choice of the age filter as a player reads it: `Any rating`, or `Up to PEGI 12`.
+pub fn age_label(limit: Option<AgeRating>) -> String {
+    match limit {
+        None => pf_l10n::client::lib_age_any().into(),
+        Some(r) => pf_l10n::client::lib_age_up_to(r.name()),
+    }
+}
+
+/// `PEGI 12, ESRB T` for a details sheet. `None` when no board rated the title.
+pub fn age_line(ratings: &[AgeRating]) -> Option<String> {
+    let names: Vec<&str> = ratings.iter().map(|r| r.name()).collect();
+    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// One host-set field as a player reads it: `1080p`, `60 Hz`, `HDR off`, `DualSense`. `field`
@@ -1406,8 +1433,9 @@ impl GameEnd {
 }
 
 /// `POST /api/v1/game/end` for one title, live session included. The host ends
-/// it only if this device launched it. `profile` names the side's profile on a split screen
-/// ([`crate::sides::seat_profile`]), so a box's door ends it on that profile's seat. Blocking.
+/// it only if this device launched it. `profile` names the profile this device streams as, so a
+/// box's door ends it on that profile's seat; on a split screen, [`crate::sides::seat_profile`]
+/// picks it. Blocking.
 #[cfg(fetch)]
 pub fn end_game(
     addr: &str,
@@ -1806,9 +1834,8 @@ impl<T: Clone + Send + 'static> FpCache<T> {
     }
 }
 
-/// 20 s. What a host has up changes minute to minute, unlike the grants
-/// [`crate::host_actions::TTL`] governs — but a home carousel ticks far faster
-/// than that, so this is the rate limit, not the display cadence.
+/// 20 s. What a host has up changes minute to minute — but a home carousel ticks
+/// far faster than that, so this is the rate limit, not the display cadence.
 #[cfg(fetch)]
 pub const RUNNING_TTL: Duration = Duration::from_secs(20);
 

@@ -54,6 +54,10 @@ const MAX_PULSE_US: u32 = 10_000_000;
 /// to leave in separate reports.
 const SHORTEST_PULSE_NS: i64 = 20_000_000;
 
+/// The log takes a controller's charge line this often at most: a loose charging contact changes the
+/// power state with each report.
+const CHARGE_NEWS_NS: i64 = 10_000_000_000;
+
 /// Trigger modes a report may carry: every one Monado lists. Modes 0xFC to 0xFE are not among
 /// them: they corrupt the trigger until the reset button is pressed.
 const TRIGGER_MODES: [u8; 12] = [
@@ -186,6 +190,8 @@ struct Hand {
     touched: u8,
     charge: Option<u8>,
     power: Power,
+    /// What [`Hand::charge_news`] gave the log last, and when.
+    logged: Option<(Option<u8>, Power, i64)>,
     /// When the newest report arrived.
     heard_ns: Option<i64>,
     /// The newest report came over Bluetooth, not on a cable.
@@ -226,6 +232,7 @@ impl Hand {
             touched: 0,
             charge: None,
             power: Power::Unknown,
+            logged: None,
             heard_ns: None,
             bluetooth: false,
             heading_due: true,
@@ -280,6 +287,22 @@ impl Hand {
         };
         self.charge = (battery & 0x0F <= 10).then_some(newest.battery_percent);
         Ok(before != (self.edges, self.touched))
+    }
+
+    /// The charge in percent and the power state after a report, when the log is to have them: with
+    /// a controller's first report, at each new lowest charge, and when the power state changed, the
+    /// last two [`CHARGE_NEWS_NS`] after the line before at the earliest. The lowest charge counts
+    /// from that line.
+    fn charge_news(&mut self) -> Option<(Option<u8>, Power)> {
+        let heard_ns = self.heard_ns?;
+        if let Some((charge, power, at_ns)) = self.logged {
+            let lower = (self.charge).is_some_and(|now| charge.is_none_or(|before| now < before));
+            if heard_ns - at_ns < CHARGE_NEWS_NS || (!lower && power == self.power) {
+                return None;
+            }
+        }
+        self.logged = Some((self.charge, self.power, heard_ns));
+        Some((self.charge, self.power))
     }
 
     fn reports_at(&self, ns: i64) -> bool {
@@ -537,7 +560,15 @@ impl Controllers {
     /// Takes one input report, report id first, that arrived at `arrival_ns`. Whether it changed
     /// a button or a touch.
     pub fn feed(&self, side: Side, report: &[u8], arrival_ns: i64) -> Result<bool, ReportError> {
-        let changed = self.hands()[side as usize].feed(report, arrival_ns)?;
+        let (changed, news) = {
+            let hand = &mut self.hands()[side as usize];
+            (hand.feed(report, arrival_ns)?, hand.charge_news())
+        };
+        // Written without the lock, which each pose waits for.
+        if let Some((percent, power)) = news {
+            let hand = format!("{side:?}").to_lowercase();
+            tracing::info!(%hand, percent, ?power, "vr controller charge");
+        }
         #[cfg(feature = "hands")]
         if let Some(t) = self.tracking() {
             t.motion(side, report, arrival_ns);
@@ -1290,6 +1321,55 @@ mod tests {
             let i = rig.inputs();
             assert_eq!((i.charge, i.power), (charge, power), "{battery:#x}");
         }
+    }
+
+    /// The log has the charge with the first report of a controller, at each new lowest one and when
+    /// the power state changed, at most once in 10 s, not when it goes back up or a silent controller
+    /// returns.
+    #[test]
+    fn the_log_takes_the_charge_when_it_says_something_new() {
+        let mut rig = Rig::new(Side::Right);
+        let news = |rig: &mut Rig, reports: u32, batteries: &[u8]| -> Vec<_> {
+            let one = |n: u32| {
+                rig.battery = batteries[n as usize % batteries.len()];
+                rig.press([0; 3]);
+                rig.hand.charge_news()
+            };
+            (0..reports).filter_map(one).collect()
+        };
+        let wait = |rig: &mut Rig| rig.ns += 10_000 * MS;
+        let on_battery = |percent| (Some(percent), Power::Battery);
+        assert_eq!(news(&mut rig, 100, &[0x02]), [on_battery(25)]);
+        assert_eq!(news(&mut rig, 100, &[0x01]), [], "within 10 s of a line");
+        wait(&mut rig);
+        assert_eq!(news(&mut rig, 100, &[0x01]), [on_battery(15)]);
+        wait(&mut rig);
+        assert_eq!(
+            news(&mut rig, 100, &[0x02, 0x01]),
+            [],
+            "no lower than before"
+        );
+        wait(&mut rig);
+        assert_eq!(
+            news(&mut rig, 1, &[0x01]),
+            [],
+            "silent, and still connected"
+        );
+        assert_eq!(
+            news(&mut rig, 100, &[0x11, 0x12]),
+            [(Some(15), Power::Charging)]
+        );
+        // Off the charger, the lowest charge counts from there.
+        wait(&mut rig);
+        assert_eq!(news(&mut rig, 100, &[0x09]), [on_battery(95)]);
+        // 30 s of a loose contact, a report on the charger and one off it.
+        let loose = news(&mut rig, 2_000, &[0x18, 0x08]);
+        assert!((2..=3).contains(&loose.len()), "{loose:?}");
+        // An unknown charge is no lower one, and a known one after it is.
+        rig.hand = rig.hand.emptied();
+        assert_eq!(news(&mut rig, 5, &[0x0F]), [(None, Power::Battery)], "new");
+        wait(&mut rig);
+        assert_eq!(news(&mut rig, 5, &[0x08]), [on_battery(85)]);
     }
 
     #[test]

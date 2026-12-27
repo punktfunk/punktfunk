@@ -36,8 +36,7 @@ impl AppModel {
         if !switch {
             let key = req.card_key();
             self.flights.hold(&key);
-            self.hosts
-                .emit(HostsMsg::SetSession(key, Some(Phase::Connecting)));
+            self.show_card(&key);
         }
         self.fetch_profiles(req, fp_hex, sender, move |req, fp_hex, listed| {
             AppMsg::ProfileAsked {
@@ -80,8 +79,10 @@ impl AppModel {
             })
     }
 
-    /// The list came back, or a connect's host isn't asked: "Switch profile…" opens the picker
-    /// over it, a connect asks [`profiles::ask`] who plays and saves the pick it settles on first.
+    /// The list came back, or a connect's host isn't asked. "Switch profile…" opens the picker
+    /// over it. A connect to an idle host asks [`profiles::ask`] who plays and saves that pick
+    /// first. One to a host this device streams from does what [`next_step`] says and saves
+    /// nothing.
     pub(super) fn profile_asked(
         &mut self,
         req: ConnectRequest,
@@ -98,31 +99,47 @@ impl AppModel {
         }
         let key = req.card_key();
         self.flights.release(&key);
-        self.hosts.emit(HostsMsg::SetSession(key, None));
+        self.show_card(&key);
+        let streaming = self.flights.streaming_as(&key);
+        let in_use: Vec<Option<&str>> = streaming.iter().map(Option::as_deref).collect();
+        let beside = !in_use.is_empty();
+        let loaded = listed.is_some() || !profiles::asks(record.as_ref());
+        let rows = listed.clone().flatten().unwrap_or_default();
         let (ask, remember) = profiles::ask(record.as_ref(), req.profile.as_deref(), || listed);
-        if remember != saved {
+        if remember != saved && saves_pick(true, beside) {
             self.save_profile(&req.host.dialing(&fp_hex), remember.clone());
         }
-        match ask {
-            Ask::Pick { listed, gone } => {
-                let rows = Some(listed);
-                self.profile_dialog(req, fp_hex, rows, remember, gone, true, sender)
+        match next_step(ask, loaded, &rows, &in_use, req.profile.is_some()) {
+            Next::Pick { gone } => {
+                self.profile_dialog(req, fp_hex, Some(rows), remember, gone, true, sender)
             }
-            Ask::Dial { send, row } => {
-                self.dial_profile(req, fp_hex, send, row.as_ref(), false, sender)
+            Next::Dial { send, row } => {
+                self.dial_profile(req, fp_hex, send, row.as_deref(), false, sender)
+            }
+            Next::Running => {
+                self.flights.of(&key).connect = None;
+                self.toast(client::link_session_running());
+            }
+            Next::NotLoaded => {
+                self.flights.of(&key).connect = None;
+                self.toast(client::profile_load_failed());
             }
         }
     }
 
+    /// A circle in the picker was chosen. `saves`: it becomes the host's pick ([`saves_pick`]).
     pub(super) fn profile_picked(
         &mut self,
         req: ConnectRequest,
         fp_hex: String,
         row: ProfileRow,
         connect: bool,
+        saves: bool,
         sender: &ComponentSender<Self>,
     ) {
-        self.save_profile(&req.host.dialing(&fp_hex), Some(row.pick()));
+        if saves {
+            self.save_profile(&req.host.dialing(&fp_hex), Some(row.pick()));
+        }
         if connect {
             let id = Some(row.id.clone());
             self.dial_profile(req, fp_hex, id, Some(&row), false, sender);
@@ -148,7 +165,10 @@ impl AppModel {
             Some((row, SeatGate::Wait { .. })) => {
                 self.wait_for_seat(req, fp_hex, row, false, redial, sender)
             }
-            Some((_, SeatGate::Refuse(line))) => self.hosts.emit(HostsMsg::ShowError(line)),
+            Some((_, SeatGate::Refuse(line))) => {
+                self.flights.of(&req.card_key()).connect = None;
+                self.hosts.emit(HostsMsg::ShowError(line));
+            }
             Some((_, SeatGate::Dial)) | None => {
                 self.dial_unlocked(req, fp_hex, id, row, redial, sender)
             }
@@ -166,9 +186,10 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         let key = req.card_key();
-        self.flights.hold(&key);
-        self.hosts
-            .emit(HostsMsg::SetSession(key, Some(Phase::Connecting)));
+        if !self.flights.hold(&key) {
+            return self.hosts.emit(HostsMsg::ShowError(msg));
+        }
+        self.show_card(&key);
         self.fetch_profiles(req, fp_hex, sender, move |req, fp_hex, listed| {
             AppMsg::ProfileReasked {
                 req,
@@ -193,17 +214,21 @@ impl AppModel {
     ) {
         let key = req.card_key();
         self.flights.release(&key);
-        self.hosts.emit(HostsMsg::SetSession(key, None));
+        self.show_card(&key);
         match profiles::relist(&id, || listed) {
             Relisted::Listed(row) => {
                 let id = Some(row.id.clone());
                 self.dial_profile(req, fp_hex, id, Some(&*row), true, sender);
             }
             Relisted::Gone => {
-                self.forget_profile(&req);
+                self.flights.of(&key).connect = None;
+                self.forget_profile(&req, Some(&id));
                 self.hosts.emit(HostsMsg::ShowError(msg));
             }
-            Relisted::Unknown => self.hosts.emit(HostsMsg::ShowError(msg)),
+            Relisted::Unknown => {
+                self.flights.of(&key).connect = None;
+                self.hosts.emit(HostsMsg::ShowError(msg));
+            }
         }
     }
 
@@ -237,8 +262,6 @@ impl AppModel {
             let _ = out.send(AppMsg::SeatCancelled(flag.clone()));
         });
         dialog.present(Some(&self.window));
-        self.hosts
-            .emit(HostsMsg::SetSession(key.clone(), Some(Phase::Connecting)));
 
         let mgmt = self.mgmt_port(&fp_hex);
         let (identity, pin) = (self.identity.clone(), trust::parse_hex32(&fp_hex));
@@ -258,6 +281,7 @@ impl AppModel {
             id: row.id.clone(),
             redial,
         }));
+        self.show_card(&key);
     }
 
     /// The wait `stop` belongs to, while it holds its host's slot.
@@ -293,7 +317,9 @@ impl AppModel {
                 }
             }
             SeatGate::Refuse(line) => {
-                self.end_seat_wait(&stop);
+                if let Some(w) = self.end_seat_wait(&stop) {
+                    self.flights.of(&w.req.card_key()).connect = None;
+                }
                 self.hosts.emit(HostsMsg::ShowError(line));
             }
         }
@@ -301,7 +327,9 @@ impl AppModel {
 
     /// The dialog closed by Cancel or Escape.
     pub(super) fn seat_cancelled(&mut self, stop: &Arc<AtomicBool>) {
-        self.end_seat_wait(stop);
+        if let Some(w) = self.end_seat_wait(stop) {
+            self.flights.of(&w.req.card_key()).connect = None;
+        }
     }
 
     /// Stops `stop`'s poll, closes its dialog and frees its host's slot and card. `None`: the
@@ -313,14 +341,18 @@ impl AppModel {
         };
         wait.stop.store(true, Ordering::Relaxed);
         wait.dialog.close();
-        self.hosts.emit(HostsMsg::SetSession(key, None));
+        self.show_card(&key);
         Some(*wait)
     }
 
-    /// The host refused the saved profile: drop the pick of a pinned request's host, so the
-    /// next connect asks again.
-    pub(super) fn forget_profile(&self, req: &ConnectRequest) {
-        if req.host.pin().is_some() {
+    /// The host refused profile `refused` (`None`: the dial named none): its saved pick goes
+    /// when [`forgets_pick`] says so. A request with no pin names no record, so nothing goes.
+    pub(super) fn forget_profile(&self, req: &ConnectRequest, refused: Option<&str>) {
+        let Some(pin) = req.host.pin() else {
+            return;
+        };
+        let saved = (self.store.hosts().find_by_fp(pin)).and_then(|h| h.profile.clone());
+        if forgets_pick(saved.as_ref(), refused) {
             self.save_profile(&req.host, None);
         }
     }
@@ -334,7 +366,9 @@ impl AppModel {
     }
 
     /// The picker. `rows` is `None` when the list couldn't load. The saved pick comes first
-    /// and stands out; a circle saves its profile and, for a connect, dials with it.
+    /// and stands out. For a connect a circle dials as its profile, and one that can't start
+    /// beside the streams running now ([`profiles::seat_taken`]) takes no click. A circle saves
+    /// its profile too, unless the picker opened beside a stream ([`saves_pick`]).
     #[allow(clippy::too_many_arguments)]
     fn profile_dialog(
         &self,
@@ -372,10 +406,31 @@ impl AppModel {
         {
             rows[..=i].rotate_right(1);
         }
+        let streaming = match connect {
+            true => self.flights.streaming_as(&req.card_key()),
+            false => Vec::new(),
+        };
+        let in_use: Vec<Option<&str>> = streaming.iter().map(Option::as_deref).collect();
+        // Read once, here: a stream that ends under the open picker changes nothing about it.
+        let saves = saves_pick(connect, !in_use.is_empty());
+        let picked = std::rc::Rc::new(std::cell::Cell::new(false));
+        if connect {
+            let (out, key, picked) = (
+                sender.input_sender().clone(),
+                req.card_key(),
+                picked.clone(),
+            );
+            dialog.connect_response(Some("cancel"), move |_, _| {
+                if !picked.get() {
+                    let _ = out.send(AppMsg::ConnectCancelled(key.clone()));
+                }
+            });
+        }
         let flow = gtk::FlowBox::new();
         flow.set_selection_mode(gtk::SelectionMode::None);
         flow.set_max_children_per_line(4);
         flow.set_halign(gtk::Align::Center);
+        let all_rows = rows.clone();
         for p in rows {
             let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
             let avatar = adw::Avatar::new(64, Some(&p.display_name), true);
@@ -390,7 +445,8 @@ impl AppModel {
                     .max_width_chars(12)
                     .build(),
             );
-            if let Some(note) = p.note() {
+            let taken = profiles::seat_taken(&p, &all_rows, &in_use);
+            if let Some(note) = card_note(&p, taken, &in_use) {
                 card.append(
                     &gtk::Label::builder()
                         .label(note)
@@ -404,20 +460,28 @@ impl AppModel {
             let is_saved = saved.as_ref().is_some_and(|s| s.id == p.id);
             let button = gtk::Button::builder()
                 .child(&card)
-                .css_classes([if is_saved { "suggested-action" } else { "flat" }])
+                .css_classes([if is_saved && !taken {
+                    "suggested-action"
+                } else {
+                    "flat"
+                }])
+                .sensitive(!taken)
                 .build();
-            let (out, req, fp_hex, dialog) = (
+            let (out, req, fp_hex, dialog, picked) = (
                 sender.input_sender().clone(),
                 req.clone(),
                 fp_hex.clone(),
                 dialog.clone(),
+                picked.clone(),
             );
             button.connect_clicked(move |_| {
+                picked.set(true);
                 let _ = out.send(AppMsg::ProfilePicked {
                     req: req.clone(),
                     fp_hex: fp_hex.clone(),
                     row: p.clone(),
                     connect,
+                    saves,
                 });
                 dialog.close();
             });
@@ -425,5 +489,241 @@ impl AppModel {
         }
         dialog.set_extra_child(Some(&flow));
         dialog.present(Some(&self.window));
+    }
+}
+
+/// Whether a pick becomes the host's saved one: always from "Switch profile…", and from a
+/// connect to an idle host. A second profile `beside` a stream is a one-off.
+fn saves_pick(connect: bool, beside: bool) -> bool {
+    !connect || !beside
+}
+
+/// Whether the host refusing profile `refused` drops the `saved` pick: when it is that profile,
+/// or when the dial named none.
+fn forgets_pick(saved: Option<&ProfilePick>, refused: Option<&str>) -> bool {
+    refused.is_none_or(|id| saved.is_some_and(|s| s.id == id))
+}
+
+/// The line under a profile in the picker. `taken`: it can't start beside the streams `in_use`,
+/// because it is one of them or because one of them holds the desktop it shares.
+fn card_note(row: &ProfileRow, taken: bool, in_use: &[Option<&str>]) -> Option<String> {
+    match taken {
+        true if in_use.contains(&Some(row.id.as_str())) => {
+            Some(client::profile_streaming_here().into())
+        }
+        true => Some(client::profile_in_use().into()),
+        false => row.note(),
+    }
+}
+
+/// What a connect does once its host's list is in.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    /// Dial as `send`, whose row in the list is `row`.
+    Dial {
+        send: Option<String>,
+        row: Option<Box<ProfileRow>>,
+    },
+    /// Open the picker. `gone` names a saved pick the host no longer lists.
+    Pick { gone: Option<String> },
+    /// The host has no place for what was asked.
+    Running,
+    /// The host's list didn't load, so nobody can tell which profile is free.
+    NotLoaded,
+}
+
+/// What a connect does beside this device's streams from the same host, `in_use`. With none it
+/// follows `ask`. Beside one, only a free profile a link named (`named`) dials, and a click
+/// always picks. `loaded`: `listed` is the host's answer, not a failed read.
+fn next_step(
+    ask: Ask,
+    loaded: bool,
+    listed: &[ProfileRow],
+    in_use: &[Option<&str>],
+    named: bool,
+) -> Next {
+    let beside = !in_use.is_empty();
+    if beside && !loaded {
+        return Next::NotLoaded;
+    }
+    if beside && !profiles::second_seat(Some(listed), in_use) {
+        return Next::Running;
+    }
+    match ask {
+        Ask::Pick { gone, .. } => Next::Pick { gone },
+        Ask::Dial { .. } if beside && !named => Next::Pick { gone: None },
+        Ask::Dial { row: Some(row), .. } if profiles::seat_taken(&row, listed, in_use) => {
+            Next::Running
+        }
+        Ask::Dial { send, row } => Next::Dial {
+            send,
+            row: row.map(Box::new),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pf_client_core::profiles::{Seat, SeatKind};
+
+    /// A profile with no seat, which plays on the box's own session.
+    fn plain(id: &str) -> ProfileRow {
+        ProfileRow {
+            id: id.into(),
+            display_name: id.into(),
+            ..ProfileRow::default()
+        }
+    }
+
+    fn seated(id: &str, kind: SeatKind, take_turns: bool) -> ProfileRow {
+        ProfileRow {
+            seat: Some(Seat {
+                kind,
+                take_turns,
+                ..Seat::default()
+            }),
+            ..plain(id)
+        }
+    }
+
+    fn named(row: &ProfileRow) -> Ask {
+        Ask::Dial {
+            send: Some(row.id.clone()),
+            row: Some(row.clone()),
+        }
+    }
+
+    /// Host × the streams on it → which profiles the picker keeps open, and the line under each
+    /// closed one. Shared and take-turns seats are the box's one session, as no seat is.
+    #[test]
+    fn the_picker_closes_what_cannot_start_beside_the_streams() {
+        let (own, shared) = (SeatKind::Desktop, SeatKind::Shared);
+        let here = client::profile_streaming_here();
+        let held = client::profile_in_use();
+        let box_host = [plain("owner"), plain("guest"), seated("kid", own, false)];
+        let door = [
+            seated("owner", shared, false),
+            seated("guest", shared, false),
+            seated("kid", own, false),
+        ];
+        let turns = [plain("owner"), seated("kid", own, true)];
+        type Row<'a> = (
+            &'a [ProfileRow],
+            &'a [Option<&'a str>],
+            &'a [Option<&'a str>],
+        );
+        let rows: &[Row] = &[
+            (&box_host, &[], &[None, None, None]),
+            (&box_host, &[Some("owner")], &[Some(here), Some(held), None]),
+            (&box_host, &[Some("kid")], &[None, None, Some(here)]),
+            (&box_host, &[None], &[Some(held), Some(held), None]),
+            (&door, &[Some("owner")], &[Some(here), Some(held), None]),
+            (&door, &[Some("kid")], &[None, None, Some(here)]),
+            (&turns, &[Some("kid")], &[Some(held), Some(here)]),
+            (&turns, &[Some("owner")], &[Some(here), Some(held)]),
+        ];
+        for &(listed, in_use, want) in rows {
+            let notes: Vec<_> = (listed.iter())
+                .map(|p| {
+                    let taken = profiles::seat_taken(p, listed, in_use);
+                    let note = card_note(p, taken, in_use);
+                    assert_eq!(taken, note.is_some(), "{} beside {in_use:?}", p.id);
+                    note
+                })
+                .collect();
+            let notes: Vec<_> = notes.iter().map(Option::as_deref).collect();
+            assert_eq!(notes, want, "{in_use:?}");
+        }
+    }
+
+    /// An idle host dials the saved pick. On a streaming one a click picks, a link dials the
+    /// free profile it names, and a host with no place left, or no list, says so.
+    #[test]
+    fn a_connect_picks_dials_or_says_why_not() {
+        let shared = |id| seated(id, SeatKind::Shared, false);
+        let kid = seated("kid", SeatKind::Desktop, false);
+        let door = [shared("owner"), shared("guest"), kid.clone()];
+        let owner: &[Option<&str>] = &[Some("owner")];
+        let dial = |row: &ProfileRow| Next::Dial {
+            send: Some(row.id.clone()),
+            row: Some(Box::new(row.clone())),
+        };
+        let gone = Some("Ada".to_string());
+        let pick = Ask::Pick {
+            listed: door.to_vec(),
+            gone: gone.clone(),
+        };
+        let blind = Ask::Dial {
+            send: Some("kid".into()),
+            row: None,
+        };
+        let pick_any = || Next::Pick { gone: None };
+        type Row<'a> = (
+            Ask,
+            bool,
+            &'a [ProfileRow],
+            &'a [Option<&'a str>],
+            bool,
+            Next,
+        );
+        let rows: Vec<Row> = vec![
+            // Idle: the saved pick or the picker, and a dial by id where no list came.
+            (named(&door[0]), true, &door, &[], false, dial(&door[0])),
+            (
+                blind.clone(),
+                false,
+                &[],
+                &[],
+                false,
+                Next::Dial {
+                    send: Some("kid".into()),
+                    row: None,
+                },
+            ),
+            // A click picks, whatever the saved pick is.
+            (named(&door[0]), true, &door, owner, false, pick_any()),
+            (named(&kid), true, &door, owner, false, pick_any()),
+            (pick.clone(), true, &door, owner, false, Next::Pick { gone }),
+            // A link names its profile: free, streaming here, on the held desktop.
+            (named(&kid), true, &door, owner, true, dial(&kid)),
+            (named(&door[0]), true, &door, owner, true, Next::Running),
+            (named(&door[1]), true, &door, owner, true, Next::Running),
+            // Everyone shares the held desktop, or the host lists nobody.
+            (pick, true, &door[..2], owner, false, Next::Running),
+            (blind.clone(), true, &[], owner, true, Next::Running),
+            // The read failed or ran late.
+            (blind.clone(), false, &[], owner, false, Next::NotLoaded),
+            (blind, false, &[], owner, true, Next::NotLoaded),
+        ];
+        for (ask, loaded, listed, in_use, by_link, want) in rows {
+            let said = format!("{ask:?}, loaded {loaded}, beside {in_use:?}, link {by_link}");
+            let got = next_step(ask, loaded, listed, in_use, by_link);
+            assert_eq!(got, want, "{said}");
+        }
+    }
+
+    /// The saved pick is the first stream's: a second profile neither replaces it nor takes it
+    /// down when the host refuses that second one.
+    #[test]
+    fn a_second_profile_leaves_the_saved_pick() {
+        // (connect, beside a stream) → saved.
+        for (connect, beside, want) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, true),
+            (false, true, true),
+        ] {
+            assert_eq!(saves_pick(connect, beside), want, "{connect}, {beside}");
+        }
+        let anna = plain("anna").pick();
+        for (saved, refused, want) in [
+            (Some(&anna), Some("anna"), true),
+            (Some(&anna), Some("ben"), false),
+            (None, Some("ben"), false),
+            (Some(&anna), None, true),
+        ] {
+            assert_eq!(forgets_pick(saved, refused), want, "{refused:?}");
+        }
     }
 }

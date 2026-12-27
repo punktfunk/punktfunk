@@ -138,6 +138,8 @@ pub struct GameLifetime {
     pub fingerprint: Option<String>,
     /// The profile the session plays as ([`super::nvhttp::owner_profile`]).
     pub profile: Option<crate::events::ProfileRef>,
+    /// The client may still play here ([`super::nvhttp::owner_access`]).
+    pub access: crate::vdisplay::Access,
     /// Launching peer's source IP ([`super::LaunchSession::peer_ip`]). Bound when the video
     /// thread learns its UDP endpoint so an off-path LAN peer cannot win the race. `None` = open.
     pub owner_ip: Option<std::net::IpAddr>,
@@ -240,6 +242,8 @@ pub fn start(
             // instead of only the host-wide one. `stop` is read by the loop below.
             let lifecycle = crate::lifecycle::Lifecycle::with_quit(life.quit.clone());
             lifecycle.enter(crate::lifecycle::Phase::Streaming);
+            // Only `/cancel` raises this plane's quit, on a person's word: it counts from here.
+            lifecycle.first_frame();
             let stop = lifecycle.stop_flag().clone();
             let live = LiveTelemetry {
                 bitrate_kbps: Arc::new(std::sync::atomic::AtomicU32::new(cfg.bitrate_kbps)),
@@ -405,6 +409,8 @@ fn run(
     // Decided once: every plan of this stream, and the pooled capturer's key, read this pick.
     let screen = crate::vdisplay::resolve_screen(device.fp, None);
     cfg.mirrored = crate::vdisplay::mirrors(&screen.target);
+    let monitor = (cfg.mirrored.then(|| screen.target.clone()))
+        .and_then(crate::vdisplay::policy::DisplayTarget::into_monitor);
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.
     if pf_host_config::config().video_source.as_deref() == Some("virtual") {
@@ -440,6 +446,7 @@ fn run(
                     hdr: cfg.display_hdr(),
                     format: crate::vdisplay::admission::shares_capture(Some(compositor))
                         .then(|| sample_format(&cfg)),
+                    monitor: monitor.clone(),
                 },
             ),
         };
@@ -477,20 +484,21 @@ fn run(
                     let (c, route, lease) = attached.borrow().clone();
                     let lease = lease.context("no output to re-attach to")?;
                     let output = lease.into_output(keepalive);
-                    return match gs_capture_output(output, &cfg, c, route.as_ref()).and_then(
-                        |mut capturer| {
-                            let frame = capturer
-                                .next_frame(pf_capture::FirstFrame::Default)
-                                .context("first frame")?;
-                            Ok((capturer, frame))
-                        },
-                    ) {
+                    let painted = device.pointer_painted.get();
+                    let opened = gs_capture_output(output, &cfg, c, route.as_ref(), painted);
+                    return match opened.and_then(|mut capturer| {
+                        let frame = capturer
+                            .next_frame(pf_capture::FirstFrame::Default)
+                            .context("first frame")?;
+                        Ok((capturer, frame))
+                    }) {
                         Ok((capturer, frame)) => {
                             tracing::info!(
                                 "gamestream: capture loss — re-attached to the live output, no \
                                  new display"
                             );
-                            Ok((capturer, gs_cursor_blend(c, route.as_ref(), &cfg), frame))
+                            let blend = gs_cursor_blend(c, route.as_ref(), &cfg, painted);
+                            Ok((capturer, blend, frame))
                         }
                         Err(e) => {
                             tracing::warn!(error = %format!("{e:#}"),
@@ -521,19 +529,41 @@ fn run(
                 s.route.clone(),
                 cfg.display_hdr(),
                 sample_format(&cfg),
+                monitor.clone(),
             );
-            let blend = gs_cursor_blend(s.compositor, s.route.as_ref(), &cfg);
+            let painted = device.pointer_painted.get();
+            let blend = gs_cursor_blend(s.compositor, s.route.as_ref(), &cfg, painted);
             #[cfg(target_os = "linux")]
             {
                 *attached.borrow_mut() = (s.compositor, s.route, s.lease);
             }
             Ok((s.capturer, blend, s.frame))
         };
+        // The new display comes up beside the one that streams, which goes once it is replaced.
+        // A compositor that sends no pointer beside the picture has none to paint in.
+        #[cfg(target_os = "linux")]
+        let repaint = || {
+            let sends_it = attached.borrow().0.pointer().carries_metadata();
+            if !sends_it || device.pointer_painted.replace(true) {
+                return Ok(None);
+            }
+            let old = device.shown.get();
+            device.replaces.set(old);
+            let source = rebuild(None);
+            device.replaces.set(None);
+            let retired = old.filter(|g| device.shown.get() != Some(*g));
+            Ok(Some((source?, retired)))
+        };
+        #[cfg(target_os = "linux")]
+        let repaint: Option<GsRepaint<'_>> = Some(&repaint);
+        #[cfg(not(target_os = "linux"))]
+        let repaint: Option<GsRepaint<'_>> = None;
         return stream_body(
             &mut capturer,
             frame,
             Some(&rebuild),
-            gs_cursor_blend(compositor, gamescope_route.as_ref(), &cfg),
+            repaint,
+            gs_cursor_blend(compositor, gamescope_route.as_ref(), &cfg, false),
             &sock,
             cfg.clone(),
             running,
@@ -558,7 +588,7 @@ fn run(
     #[cfg(target_os = "linux")]
     let metadata_cursor =
         match crate::vdisplay::compositor_for_kind(crate::vdisplay::detect_active_session().kind) {
-            Some(c) => host_composites_metadata_cursor(c, &cfg),
+            Some(c) => host_composites_metadata_cursor(c, &cfg, false),
             None => blend_capable_metadata_cursor(&cfg),
         };
     #[cfg(not(target_os = "linux"))]
@@ -600,39 +630,56 @@ fn run(
         }
         None => None,
     };
-    let mut capturer: Box<dyn Capturer> = match pooled {
-        Some(c) => {
-            tracing::info!("video source: reusing capturer");
-            c
+    let portal = pf_host_config::config().video_source.as_deref() == Some("portal");
+    let open = |metadata_cursor: bool| -> Result<Box<dyn Capturer>> {
+        if !portal {
+            tracing::info!("video source: synthetic test pattern");
+            return Ok(Box::new(FastSyntheticCapturer::new(cfg.width, cfg.height)));
         }
         #[cfg(target_os = "linux")]
-        None if pf_host_config::config().video_source.as_deref() == Some("portal")
-            && pinned.is_some() =>
-        {
-            let connector = pinned.as_deref().expect("guarded by the match arm");
+        if let Some(connector) = pinned.as_deref() {
             tracing::info!(
                 hdr = cfg.hdr,
                 metadata_cursor,
                 monitor = connector,
                 "video source: mirroring the pinned monitor (portal source, host pin)"
             );
-            open_gs_mirror_source(connector, &cfg, metadata_cursor)
-                .with_context(|| format!("mirror the pinned monitor {connector:?}"))?
+            return open_gs_mirror_source(connector, &cfg, metadata_cursor)
+                .with_context(|| format!("mirror the pinned monitor {connector:?}"));
         }
-        None if pf_host_config::config().video_source.as_deref() == Some("portal") => {
-            tracing::info!(
-                hdr = cfg.hdr,
-                metadata_cursor,
-                "video source: portal desktop capture"
-            );
-            capture::open_portal_monitor(cfg.hdr, metadata_cursor, full_range, &cfg.encoder)
-                .context("open portal capturer")?
-        }
-        None => {
-            tracing::info!("video source: synthetic test pattern");
-            Box::new(FastSyntheticCapturer::new(cfg.width, cfg.height))
-        }
+        tracing::info!(
+            hdr = cfg.hdr,
+            metadata_cursor,
+            "video source: portal desktop capture"
+        );
+        capture::open_portal_monitor(cfg.hdr, metadata_cursor, full_range, &cfg.encoder)
+            .context("open portal capturer")
     };
+    let mut capturer: Box<dyn Capturer> = match pooled {
+        Some(c) => {
+            tracing::info!("video source: reusing capturer");
+            c
+        }
+        None => open(metadata_cursor)?,
+    };
+    // Whether the capture that streams sends the pointer beside the picture, for the pool's key.
+    let sends_pointer = std::cell::Cell::new(metadata_cursor);
+    let asked = std::cell::Cell::new(false);
+    let repaint = || {
+        if asked.replace(true) {
+            return Ok(None);
+        }
+        let mut painted = open(false)?;
+        if let Some(feed) = painted.feed() {
+            feed.set_active(true);
+        }
+        let frame = painted
+            .next_frame(pf_capture::FirstFrame::Default)
+            .context("first frame")?;
+        sends_pointer.set(false);
+        Ok(Some(((painted, false, frame), None)))
+    };
+    let repaint: Option<GsRepaint<'_>> = if portal { Some(&repaint) } else { None };
     if let Some(feed) = capturer.feed() {
         feed.set_active(true);
     }
@@ -643,6 +690,7 @@ fn run(
             &mut capturer,
             frame,
             None,
+            repaint,
             metadata_cursor,
             &sock,
             cfg.clone(),
@@ -667,7 +715,7 @@ fn run(
     // capturer wedges the next connect; drop it and pay one fresh screencast session.
     if result.is_ok() && capturer.is_alive() {
         *video_cap.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((capturer, cfg.hdr, metadata_cursor, full_range, pinned));
+            Some((capturer, cfg.hdr, sends_pointer.get(), full_range, pinned));
     } else {
         tracing::info!(
             stream_failed = result.is_err(),
@@ -735,6 +783,8 @@ fn prepare_gs_launch(
     prep_env.extend(crate::hooks::prep_mode_env(
         cfg.width, cfg.height, cfg.fps, cfg.hdr,
     ));
+    let launches = (target.as_ref()).is_some_and(|t| t.command.is_some());
+    let nests = gs_nests(app.and_then(|a| a.compositor), launches);
     let ask = crate::session_launch::LaunchAsk {
         target,
         client: client_label.to_owned(),
@@ -747,6 +797,7 @@ fn prepare_gs_launch(
             width: cfg.width,
             height: cfg.height,
         },
+        nests,
         prep,
         prep_env,
     };
@@ -776,9 +827,9 @@ fn prepare_gs_launch(
 /// Once capture is live: [`crate::session_launch::SessionLaunch::start`], with no head of its
 /// own and no control channel: Linux finds the game's window and leaves it where it opened, and
 /// the lease's findings stay in the log. As on native, Windows raises that window, and a Steam
-/// title in this session's own gamescope ends on gamescope's atoms. Then the row of `session`
-/// names the game. The pair drops in order: the row first, so the console never shows it beside
-/// the reconnect row.
+/// title in this session's own gamescope ends on gamescope's atoms where gamescope sets them.
+/// Then the row of `session` names the game. The pair drops in order: the row first, so the
+/// console never shows it beside the reconnect row.
 fn start_gs_launch(
     launch: crate::session_launch::SessionLaunch,
     at: &crate::session_launch::Landed,
@@ -840,6 +891,7 @@ fn open_gs_mirror_source(
         cfg.fps,
         0,
         None,
+        crate::capture::reframes(gs_framing(cfg), &vout, shown),
     );
     crate::capture::capture_virtual_output(vout, request)
         .context("attach a capturer to the mirrored monitor")
@@ -886,30 +938,35 @@ pub(super) fn resolve_gs_app(
 
 /// Cursor-as-metadata where the encoder draws the pointer and the compositor's capture carries
 /// the pointer as metadata (gamescope's carries none). Shared by `set_hw_cursor` and the pooled
-/// mirror.
+/// mirror. `painted` as in [`gs_cursor_blend`].
 fn host_composites_metadata_cursor(
     compositor: crate::vdisplay::Compositor,
     cfg: &StreamConfig,
+    painted: bool,
 ) -> bool {
-    compositor.pointer().carries_metadata() && gs_cursor_blend(compositor, None, cfg)
+    compositor.pointer().carries_metadata() && gs_cursor_blend(compositor, None, cfg, painted)
 }
 
 /// [`cursor_blend_for`](crate::session_plan::cursor_blend_for) at this plane's shape: no
-/// cursor channel, the depth [`StreamConfig::bit_depth`].
+/// cursor channel, the depth [`StreamConfig::bit_depth`]. `painted`
+/// ([`GsDevice::pointer_painted`]) leaves the pointer to a compositor that would else send it
+/// beside the picture.
 fn gs_cursor_blend(
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
     cfg: &StreamConfig,
+    painted: bool,
 ) -> bool {
-    crate::session_plan::cursor_blend_for(
-        false,
-        compositor,
-        cfg.codec,
-        cfg.bit_depth(),
-        cfg.hdr,
-        route,
-        &cfg.encoder,
-    )
+    !(painted && compositor.pointer().carries_metadata())
+        && crate::session_plan::cursor_blend_for(
+            false,
+            compositor,
+            cfg.codec,
+            cfg.bit_depth(),
+            cfg.hdr,
+            route,
+            &cfg.encoder,
+        )
 }
 
 /// Cursor-as-metadata where this session's encode backend composites `frame.cursor`: the
@@ -918,7 +975,7 @@ fn blend_capable_metadata_cursor(cfg: &StreamConfig) -> bool {
     crate::session_plan::encoder_blends_cursor(cfg.codec, cfg.bit_depth(), cfg.hdr, &cfg.encoder)
 }
 
-/// The paired device a stream opens its display for.
+/// The paired device a stream opens its display for, and what its displays keep across opens.
 #[derive(Default)]
 struct GsDevice {
     /// SHA-256 of its certificate. `None` when the launch named no device.
@@ -926,6 +983,13 @@ struct GsDevice {
     /// [`GsDevice::topology`]'s answer at the first open. A rebuild keeps it, so a device that
     /// connected since does not change what the monitors do.
     topology: std::cell::OnceCell<Option<crate::vdisplay::policy::Topology>>,
+    /// An encoder of this stream drew no pointer: every display after it paints the pointer into
+    /// the picture, on a compositor that would else send it beside the picture.
+    pointer_painted: std::cell::Cell<bool>,
+    /// The registry's generation of the display opened last.
+    shown: std::cell::Cell<Option<u64>>,
+    /// The generation the next open replaces while it still streams.
+    replaces: std::cell::Cell<Option<u64>>,
 }
 
 impl GsDevice {
@@ -971,6 +1035,12 @@ struct GsSource {
     lease: Option<crate::capture::OutputLease>,
 }
 
+/// Whether a session asks for a gamescope of its own: an unpinned entry that launches, by host
+/// policy only, as a Moonlight cert is not a console device.
+fn gs_nests(pin: Option<crate::vdisplay::Compositor>, has_launch: bool) -> bool {
+    pin.is_none() && crate::vdisplay::wants_dedicated_game_session(has_launch, None, false)
+}
+
 /// The compositor and gamescope route of a session on its own display, as
 /// [`crate::compositor_route::resolve_compositor`] picks them for both planes. It also sends
 /// input there and keeps a pending Game Mode hand-back from ending the stream. An entry's `pin`
@@ -985,9 +1055,7 @@ fn gs_route(
     Option<crate::vdisplay::GamescopeRoute>,
 )> {
     use punktfunk_core::config::CompositorPref;
-    // Host policy only: a Moonlight cert is not a console device, same as admission.
-    let dedicated =
-        pin.is_none() && crate::vdisplay::wants_dedicated_game_session(has_launch, None, false);
+    let dedicated = gs_nests(pin, has_launch);
     // No per-session injector on this plane: input always takes the shared backend.
     crate::compositor_route::resolve_compositor(
         pin.map_or(CompositorPref::Auto, |c| c.as_pref()),
@@ -1050,10 +1118,19 @@ fn open_gs_virtual_source(
     let vd =
         crate::vdisplay::open_for(compositor, device.fp, None).context("open virtual display")?;
     let launch = command.filter(|_| revive);
+    let game_kept = cfg.kept_hdr.is_some();
+    // With a launch only this look counts. Since the ANNOUNCE another session can have let go of
+    // its gamescope, or the game can have quit.
+    #[cfg(target_os = "linux")]
+    let game_kept = match launch {
+        Some(_) => super::rtsp::kept_range(cfg, app, device.fp).is_some(),
+        None => game_kept,
+    };
     open_gs_source_on(
         vd,
         cfg,
         launch,
+        game_kept,
         life,
         device,
         joined,
@@ -1069,8 +1146,9 @@ fn open_gs_virtual_source(
 /// acquires it. Does not launch the app — a rebuild must not re-spawn it — but hands `command`
 /// to a display that starts the launch with itself, and says where a launch lands. Each attempt
 /// acquires an output and waits for its first frame ([`build_with_retry`]), with an IDD-push
-/// capture's lease held across them ([`idd_retry_hold`]); a `connect` gets a native bring-up's
-/// attempts. The capturer owns the output keepalive; the factory is dropped here.
+/// capture's lease held across them ([`idd_retry_hold`]). A `connect` gets a native bring-up's
+/// attempts, and so does an open that replaces a display that still streams. The capturer owns
+/// the output keepalive; the factory is dropped here.
 ///
 /// [`build_with_retry`]: crate::encode_recovery::build_with_retry
 /// [`idd_retry_hold`]: crate::encode_recovery::idd_retry_hold
@@ -1079,6 +1157,7 @@ fn open_gs_source_on(
     mut vd: Box<dyn crate::vdisplay::VirtualDisplay>,
     cfg: &StreamConfig,
     command: Option<&str>,
+    game_kept: bool,
     life: &GameLifetime,
     device: &GsDevice,
     joined: Option<super::GsJoin>,
@@ -1100,11 +1179,12 @@ fn open_gs_source_on(
         // PQ only, so without it an SDR gamescope streams SDR inside a PQ container. A joiner
         // asks for the display as its owner lit it, which may stream SDR.
         hdr: (joined.as_ref()).map_or_else(|| cfg.display_hdr(), |(_, d)| d.hdr),
-        hw_cursor: host_composites_metadata_cursor(compositor, cfg),
+        hw_cursor: host_composites_metadata_cursor(compositor, cfg, device.pointer_painted.get()),
         join_live: cfg.joined.is_some(),
         // Quit App / management stop / game exit skip linger; only a real drop lingers.
-        quit: life.quit.clone(),
+        quit: crate::vdisplay::QuitFlag::from(life.quit.clone()).with_access(life.access.clone()),
         launch: command.map(str::to_owned),
+        game_kept,
         route: gamescope_route.clone(),
         isolation: None,
         start_report: None,
@@ -1131,9 +1211,13 @@ fn open_gs_source_on(
     let (who, glass, quit) = (params.client_fp, params.glass(), params.quit.clone());
     let _retry_hold =
         crate::encode_recovery::idd_retry_hold(&mut vd, capture, mode, who, glass, quit)?;
-    // A connect tries as a native session's bring-up does. A rebuild tries once at the
-    // capturer's full wait: the capture-loss budget retries it.
-    let attempts = if connect { 1..=8 } else { 2..=2 };
+    // A rebuild after a loss tries once at the capturer's full wait: its budget retries it.
+    let replaces = device.replaces.get();
+    let attempts = if connect || replaces.is_some() {
+        1..=8
+    } else {
+        2..=2
+    };
     crate::encode_recovery::build_with_retry(&mut vd, ending, attempts, &|e| e, |vd, budget| {
         let vout = crate::vdisplay::registry::acquire(
             vd,
@@ -1141,9 +1225,10 @@ fn open_gs_source_on(
             params.client_fp,
             params.glass(),
             params.quit.clone(),
-            None,
+            replaces,
         )
         .context("create virtual output at client resolution")?;
+        let generation = vout.pool_gen;
         let landed = crate::session_launch::Landed::of(
             &**vd,
             compositor,
@@ -1155,8 +1240,11 @@ fn open_gs_source_on(
         let (lease, reused) = (crate::capture::OutputLease::of(&vout), vout.reused_gen);
         #[cfg(not(target_os = "linux"))]
         let reused = None;
-        let mut capturer = gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref())?;
+        let painted = device.pointer_painted.get();
+        let mut capturer =
+            gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref(), painted)?;
         let frame = crate::encode_recovery::first_frame(&**vd, &mut *capturer, budget, reused)?;
+        device.shown.set(generation);
         Ok(GsSource {
             capturer,
             frame,
@@ -1172,22 +1260,32 @@ fn open_gs_source_on(
 
 /// An active capturer on `vout` at this session's plan, at the client's rate, unframed. On
 /// gamescope the plan reads the pointer from the nested Xwayland and blends it when the node
-/// carries none.
+/// carries none. `painted` as in [`gs_cursor_blend`].
 fn gs_capture_output(
     vout: crate::vdisplay::VirtualOutput,
     cfg: &StreamConfig,
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
+    painted: bool,
 ) -> Result<Box<dyn Capturer>> {
     let captured = crate::vdisplay::GamescopeRoute::captured(route, cfg.mirrored);
     let route = captured.as_ref();
-    let mut plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
+    let mut plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg, painted));
     plan.gamescope_cursor =
         crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
     plan.sdr10_native = crate::session_plan::sdr10_native_for(&plan, compositor, route);
     let shown = compositor.into();
-    let request =
-        capture::VirtualCaptureRequest::for_session(&plan, &cfg.encoder, shown, cfg.fps, 0, None);
+    let request = capture::VirtualCaptureRequest::for_session(
+        &plan,
+        &cfg.encoder,
+        shown,
+        cfg.fps,
+        0,
+        None,
+        capture::reframes(gs_framing(cfg), &vout, shown),
+    );
+    #[cfg(target_os = "linux")]
+    let request = request.joining(cfg.joined.is_some());
     let mut capturer =
         capture::capture_virtual_output(vout, request).context("capture virtual output")?;
     if let Some(feed) = capturer.feed() {
@@ -1302,13 +1400,14 @@ type SendScratch = Vec<u8>;
 
 /// Send `pkts` with as few syscalls as possible (`sendmmsg`, up to 64 per call). The socket is
 /// connected, so no per-message address. The headers are built in `scratch`; stale pointers in
-/// it are cleared before each chunk. Returns an error on the first send failure.
+/// it are cleared before each chunk. Returns how many packets the socket took, or an error on
+/// the first send failure.
 #[cfg(target_os = "linux")]
 fn sendmmsg_all(
     sock: &UdpSocket,
     pkts: &[Vec<u8>],
     (iovs, hdrs): &mut SendScratch,
-) -> std::io::Result<()> {
+) -> std::io::Result<usize> {
     use std::os::fd::AsRawFd;
     const CHUNK: usize = 64;
     let fd = sock.as_raw_fd();
@@ -1347,43 +1446,44 @@ fn sendmmsg_all(
             off += n as usize;
         }
     }
-    Ok(())
+    Ok(pkts.len())
 }
 
 /// Windows USO: equal-size packets of a paced burst go in one `WSASendMsg`, coalesced in
 /// `scratch`. Remainder (USO off, mixed sizes, or what a full buffer cut off) is a per-packet
-/// `send`. A packet the full buffer refuses is lost, and the session goes on.
+/// `send`. A packet the full buffer refuses is lost, and the session goes on. Returns how many
+/// packets the socket took.
 #[cfg(target_os = "windows")]
 fn sendmmsg_all(
     sock: &UdpSocket,
     pkts: &[Vec<u8>],
     scratch: &mut SendScratch,
-) -> std::io::Result<()> {
-    let n = super::uso::send_uso_all(sock, pkts, scratch)?;
-    for p in &pkts[n..] {
-        if let Err(e) = sock.send(p)
-            && !super::is_buffer_full(&e)
-        {
-            return Err(e);
+) -> std::io::Result<usize> {
+    let mut taken = super::uso::send_uso_all(sock, pkts, scratch)?;
+    for p in &pkts[taken..] {
+        match sock.send(p) {
+            Ok(_) => taken += 1,
+            Err(e) if super::is_buffer_full(&e) => {}
+            Err(e) => return Err(e),
         }
     }
-    Ok(())
+    Ok(taken)
 }
 
 /// One syscall per packet (non-Linux, non-Windows; GameStream hosting does not ship there).
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>], _: &mut SendScratch) -> std::io::Result<()> {
+fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>], _: &mut SendScratch) -> std::io::Result<usize> {
     for p in pkts {
         sock.send(p)?;
     }
-    Ok(())
+    Ok(pkts.len())
 }
 
 /// One encoded frame handed to the packetizer: AUs plus the 90 kHz RTP timestamp.
 /// FEC runs on that thread so it never serializes behind encode.
 struct RawFrame {
-    /// The stream loop owns numbering (`au_seq`) so RFI stays 1:1 with Moonlight across
-    /// mid-stream encoder rebuilds.
+    /// Each unit with its wire frameIndex: the encoder's own where it numbers its units, else
+    /// the stream loop's count ([`GsWire::au_seq`]).
     aus: AuBatch,
     ts: u32,
 }
@@ -1487,9 +1587,9 @@ fn spawn_sender(
                 pacer.update(stream_kbps, 0, None, sp::Shape::Auto, frame_interval * 2);
                 pacer.begin(wire_bytes);
                 let r = pacer.send(&batch, |chunk| {
-                    sendmmsg_all(&sock, chunk, &mut scratch)?;
-                    sent += chunk.len() as u64;
-                    Ok::<_, std::io::Error>(chunk.len())
+                    let taken = sendmmsg_all(&sock, chunk, &mut scratch)?;
+                    sent += taken as u64;
+                    Ok::<_, std::io::Error>(taken)
                 });
                 let (stat, _) = pacer.finish();
                 match r {
@@ -1527,17 +1627,35 @@ fn instant_of(pts_ns: u64) -> Option<Instant> {
     Instant::now().checked_sub(Duration::from_nanos(age))
 }
 
-/// The access units' side of the Moonlight wire: frame numbering, units in flight and the IDR
-/// gate. Apart from the encoder, so a reset hook can borrow it while the encoder is borrowed.
+/// Frames an encoder may have under way when a repair is asked of it: the Windows driver holds
+/// two and has units the host has not read. The repair goes out at most this many frames later.
+const REPAIR_LAG: i64 = 4;
+
+/// The last frame that repairs a loss: an IDR, or the anchor of a reference invalidation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Repair {
+    /// The first lost frame it repairs: 0 for an IDR, which repairs every loss before it.
+    from: i64,
+    /// Its wire frameIndex. Until it goes out, the latest index it can take.
+    at: i64,
+    idr: bool,
+}
+
+/// The access units' side of the Moonlight wire: frame numbering, units in flight, the IDR
+/// gate and the last repair. Apart from the encoder, so a reset hook can borrow it while the
+/// encoder is borrowed.
 struct GsWire {
-    /// Wire frameIndex of the next batch. The loop owns it, so RFI stays 1:1 with Moonlight
-    /// across encoder rebuilds.
+    /// Wire frameIndex after the last unit's, which the next one takes unless its encoder
+    /// numbers its own and skipped some. Kept across encoder rebuilds, so RFI stays 1:1 with
+    /// Moonlight.
     au_seq: u32,
     /// Submitted, not yet polled; the next submit is numbered `au_seq + inflight`.
     inflight: u32,
     /// Without RFI each request is a full IDR. One IDR resolves pending loss; a reference
     /// invalidate is never rate-limited.
     keyframes: KeyframeGate,
+    /// `None` before the opening IDR.
+    repair: Option<Repair>,
 }
 
 impl GsWire {
@@ -1545,6 +1663,38 @@ impl GsWire {
     fn after_reset(&mut self) {
         self.inflight = 0;
         self.keyframes.emitted(Instant::now());
+        self.asked_repair(0, true);
+    }
+
+    /// The encoder was asked for the repair of every loss from `from` on.
+    fn asked_repair(&mut self, from: i64, idr: bool) {
+        let next = self.au_seq.wrapping_add(self.inflight);
+        let at = i64::from(next) + REPAIR_LAG;
+        self.repair = Some(Repair { from, at, idr });
+    }
+
+    /// An IDR or an anchor went out as `index`. An anchor sent while an IDR is the last repair
+    /// asked for changes nothing.
+    fn sent_repair(&mut self, index: u32, idr: bool) {
+        let at = i64::from(index);
+        if idr {
+            self.repair = Some(Repair { from: 0, at, idr });
+        } else if let Some(anchor) = self.repair.as_mut().filter(|r| !r.idr) {
+            anchor.at = at;
+        }
+    }
+
+    /// Whether the last repair, sent or still to come, covers the lost `first..=last`. Moonlight
+    /// names its first lost frame again with each frame it gets until the repair arrives.
+    fn repairs(&self, first: i64, last: i64) -> bool {
+        self.repair.is_some_and(|r| r.from <= first && last < r.at)
+    }
+
+    /// Whether the last IDR is among the lost `first..=last`. It flushed every older picture, so
+    /// nothing is left to anchor on.
+    fn lost_idr(&self, first: i64, last: i64) -> bool {
+        self.repair
+            .is_some_and(|r| r.idr && (first..=last).contains(&r.at))
     }
 }
 
@@ -1554,8 +1704,6 @@ struct GsEncoder {
     /// Format and size it runs at. The source can change under the loop with nothing
     /// negotiating it.
     src: (capture::PixelFormat, u32, u32),
-    /// Fixed per encoder; one without RFI skips the always-false invalidate.
-    supports_rfi: bool,
     wire: GsWire,
     /// Submit/poll failure, a stall or a ladder rung rebuilds in place.
     watchdog: EncoderWatchdog,
@@ -1576,12 +1724,12 @@ impl GsEncoder {
         let enc = gs_open_encoder(plan, capturer, frame, cfg, enc_bps, au_seq)?;
         Ok(GsEncoder {
             src: (frame.format, frame.width, frame.height),
-            supports_rfi: enc.caps().supports_rfi,
             enc,
             wire: GsWire {
                 au_seq,
                 inflight: 0,
                 keyframes,
+                repair: None,
             },
             watchdog: EncoderWatchdog::new(),
         })
@@ -1599,7 +1747,6 @@ impl GsEncoder {
     ) -> Result<()> {
         self.enc = gs_open_encoder(plan, capturer, frame, cfg, enc_bps, self.wire.au_seq)?;
         self.src = (frame.format, frame.width, frame.height);
-        self.supports_rfi = self.enc.caps().supports_rfi;
         self.enc.request_keyframe();
         self.wire.after_reset();
         self.watchdog.on_au();
@@ -1614,6 +1761,11 @@ type GsRebuilt = (Box<dyn Capturer>, bool, capture::CapturedFrame);
 /// Re-opens the virtual source on capture loss. With the old capturer's keepalive it only
 /// re-attaches to the output the loss left up.
 type GsRebuild<'a> = &'a dyn Fn(Option<Box<dyn Send>>) -> Result<GsRebuilt>;
+
+/// Opens the source again with the pointer painted into the picture, and names the display to
+/// retire once the old capturer is gone. `None` where that was asked before, or where the
+/// compositor has no pointer to paint.
+type GsRepaint<'a> = &'a dyn Fn() -> Result<Option<(GsRebuilt, Option<u64>)>>;
 
 /// GameStream's side of [`rebuild_after_capture_loss`]: the loop's re-open closure, judged on
 /// the compositor live at the loss.
@@ -1657,6 +1809,8 @@ fn stream_body(
     frame: capture::CapturedFrame,
     // Virtual-display: re-open on capture loss. `None` for portal/synthetic — propagate.
     rebuild: Option<GsRebuild<'_>>,
+    // `None` for a source whose pointer nobody can paint in.
+    repaint: Option<GsRepaint<'_>>,
     // Encoder composites cursor bitmaps. `false` = pointer is embedded (or absent).
     cursor_blend: bool,
     sock: &UdpSocket,
@@ -1758,6 +1912,7 @@ fn stream_body(
     GsLoop {
         capturer,
         rebuild,
+        repaint,
         cfg,
         running,
         stop,
@@ -1776,6 +1931,7 @@ fn stream_body(
         next_frame: now,
         cap_credit: crate::send_pacing::CaptureCredit::new(now),
         rebuilds: 0,
+        delivered: false,
         published_hdr: None,
         asks: SourceAsks::default(),
         health_published_at: now,
@@ -1827,6 +1983,7 @@ enum GsFlow {
 struct GsLoop<'a> {
     capturer: &'a mut Box<dyn Capturer>,
     rebuild: Option<GsRebuild<'a>>,
+    repaint: Option<GsRepaint<'a>>,
     cfg: StreamConfig,
     running: &'a Arc<AtomicBool>,
     stop: &'a AtomicBool,
@@ -1847,8 +2004,11 @@ struct GsLoop<'a> {
     next_frame: Instant,
     /// Loop-local so a mid-stream rebuild cannot reopen the overshoot.
     cap_credit: crate::send_pacing::CaptureCredit,
-    /// A delivered frame clears this; a permanently dead source ends the stream after the cap.
+    /// Capture losses since a source frame was last delivered and encoded. A source that stays
+    /// dead, or whose encoder stays silent, ends the stream after the cap.
     rebuilds: u32,
+    /// The live source has delivered a frame past the one its pipeline was built on.
+    delivered: bool,
     published_hdr: Option<pf_frame::HdrMeta>,
     /// What the source raised: the parked rung after the grab, the torn reference at the
     /// keyframe fold.
@@ -1962,6 +2122,7 @@ impl GsLoop<'_> {
                 (self.on_lost)();
                 break;
             }
+            self.on_undrawn_pointer();
             let Some(tick) = self.capture_tick()? else {
                 continue;
             };
@@ -2027,9 +2188,9 @@ impl GsLoop<'_> {
         );
         let fresh = match cap_result {
             Ok(Some(f)) => {
+                self.delivered |= f.provenance.origin == pf_frame::FrameOrigin::Source;
                 self.frame = f;
                 self.win.uniq += 1;
-                self.rebuilds = 0;
                 true
             }
             Ok(None) => false,
@@ -2084,20 +2245,66 @@ impl GsLoop<'_> {
                 crate::vdisplay::detect_active_session().kind,
             ),
         };
-        let (new_cap, blend, frame) = rebuild_after_capture_loss(&mut loss, keepalive, &budget)?;
+        let source = rebuild_after_capture_loss(&mut loss, keepalive, &budget)?;
+        self.adopt_source(source);
+        self.reopen_encoder()
+            .context("reopen encoder after rebuild")?;
+        self.next_frame = Instant::now();
+        tracing::info!("gamestream: source rebuilt — stream continues");
+        Ok(())
+    }
+
+    /// Stream `source` from its first frame on, in place of the one that ran. The caller reopens
+    /// the encoder.
+    fn adopt_source(&mut self, (capturer, blend, frame): GsRebuilt) {
         self.plan = gs_session_plan(&self.cfg, blend);
-        *self.capturer = new_cap;
+        *self.capturer = capturer;
+        self.delivered = false;
         self.asks = SourceAsks::default();
         if let Some(feed) = self.capturer.feed() {
             feed.set_active(true);
         }
         capture::publish_poke(&mut **self.capturer, &self.live.poke);
         self.frame = frame;
-        self.reopen_encoder()
-            .context("reopen encoder after rebuild")?;
+    }
+
+    /// Have the source paint the pointer into the picture ([`GsRepaint`]) once the encoder that
+    /// was to draw it says it draws none. Read every tick: an encoder can lose its blend with its
+    /// first frame or later. A source that does not come up leaves the stream on the one it runs.
+    fn on_undrawn_pointer(&mut self) {
+        if !self.plan.cursor_blend || self.video.enc.caps().blends_cursor {
+            return;
+        }
+        let Some(repaint) = self.repaint else {
+            return;
+        };
+        let (source, retired) = match repaint() {
+            Ok(Some(painted)) => painted,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "gamestream: the pointer stays out of the picture — the source that paints it \
+                     did not come up"
+                );
+                return;
+            }
+        };
+        self.adopt_source(source);
+        // The running encoder takes the new source's frames too: `follow_source_mode` reopens it
+        // where their format moved.
+        if let Err(e) = self.reopen_encoder() {
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "gamestream: the encoder did not reopen on the new source — keeping the running one"
+            );
+        }
+        // Dropped above, the old display would else linger as after a disconnect.
+        if let Some(generation) = retired {
+            crate::vdisplay::registry::retire(generation);
+        }
         self.next_frame = Instant::now();
-        tracing::info!("gamestream: source rebuilt — stream continues");
-        Ok(())
+        tracing::info!("gamestream: the compositor paints the pointer into the picture");
     }
 
     /// [`GsEncoder::reopen`] at the current frame, plan and rate.
@@ -2149,10 +2356,16 @@ impl GsLoop<'_> {
     }
 
     /// Submit this tick's frame, hand the ready access units to the packetizer and rebuild a
-    /// stalled encoder in place.
+    /// stalled encoder in place. A full encoder is polled first; one still full gets no frame.
     fn encode_and_send(&mut self, tick: &GsTick) -> Result<GsFlow> {
         self.request_keyframes();
         self.apply_hdr_meta();
+        if !self.video.enc.can_submit() {
+            let (polled, _) = self.poll_and_recover(tick.start, false)?;
+            if !matches!(polled, GsFlow::Next) || !self.video.enc.can_submit() {
+                return Ok(polled);
+            }
+        }
         // A pixel-less frame's encoder (the Windows driver) already holds the access units it
         // owes — waited for after a fresh frame, never on a repeat; every other backend takes
         // this tick's frame.
@@ -2188,21 +2401,32 @@ impl GsLoop<'_> {
             .inflight
             .wrapping_add(owed.map_or(1, |n| n as u32));
         let t_enc = tick.start.elapsed();
-
-        // 90 kHz RTP from wall-clock so a variable capture rate stays correct.
-        let ts = (self.stream_start.elapsed().as_secs_f64() * 90_000.0) as u32;
-        let (aus, poll_err) = self.poll_aus(tick.start, owed.is_some());
-        let t_pkt = tick.start.elapsed();
-        if !self.enqueue(aus, ts) {
-            return Ok(GsFlow::End);
-        }
-        if self.recover_stall(poll_err)? {
-            return Ok(GsFlow::Retry);
-        }
-        if tick.measure {
+        let (polled, t_pkt) = self.poll_and_recover(tick.start, owed.is_some())?;
+        if matches!(polled, GsFlow::Next) && tick.measure {
             self.note_stages(tick, t_enc, t_pkt, owed.is_some());
         }
-        Ok(GsFlow::Next)
+        Ok(polled)
+    }
+
+    /// Hand every ready access unit to the packetizer, then run the stall rule. With the flow
+    /// comes the time from the tick's start to the end of the poll.
+    fn poll_and_recover(
+        &mut self,
+        tick_start: Instant,
+        driver: bool,
+    ) -> Result<(GsFlow, Duration)> {
+        // 90 kHz RTP from wall-clock so a variable capture rate stays correct.
+        let ts = (self.stream_start.elapsed().as_secs_f64() * 90_000.0) as u32;
+        let (aus, poll_err) = self.poll_aus(tick_start, driver);
+        let t_pkt = tick_start.elapsed();
+        let flow = if !self.enqueue(aus, ts) {
+            GsFlow::End
+        } else if self.recover_stall(poll_err)? {
+            GsFlow::Retry
+        } else {
+            GsFlow::Next
+        };
+        Ok((flow, t_pkt))
     }
 
     /// One tick's stage timings into the window, and the driver's own stages when it encodes.
@@ -2217,8 +2441,11 @@ impl GsLoop<'_> {
         }
     }
 
-    /// Fold this tick's keyframe asks — a client RFI range, a forced IDR, a torn reference —
-    /// through the gate.
+    /// Answer the client's lost range with an anchor, and fold this tick's keyframe asks — a range
+    /// no anchor covers, a forced IDR, a torn reference — through the gate. A range the last
+    /// repair covers asks for nothing: a second answer would cost a second keyframe. Whether the
+    /// encoder takes a range is asked at each loss: NVENC on Linux knows it only once its first
+    /// frame has opened the session.
     fn request_keyframes(&mut self) {
         let mut want_keyframe = false;
         if let Some((first, last)) = self
@@ -2229,9 +2456,20 @@ impl GsLoop<'_> {
         {
             // Wider than RFI_MAX_RANGE is a phantom range — keyframe, never a force-reference.
             let width = (last as u32).wrapping_sub(first as u32);
-            if width > punktfunk_core::packet::RFI_MAX_RANGE
-                || !(self.video.supports_rfi && self.video.enc.invalidate_ref_frames(first, last))
+            // The client gets no mark for the end of a refresh wave, so no wave ends its freeze:
+            // a loss with no anchor is a keyframe. Said at each loss, because a reset encoder
+            // starts waves again.
+            self.video.enc.set_wave_heals(false);
+            if self.video.wire.repairs(first, last) {
+                tracing::debug!(first, last, "video: lost range already repaired");
+            } else if width <= punktfunk_core::packet::RFI_MAX_RANGE
+                && !self.video.wire.lost_idr(first, last)
+                && self.video.enc.caps().supports_rfi
+                && self.video.enc.invalidate_ref_frames(first, last)
             {
+                self.video.wire.asked_repair(first, false);
+                tracing::debug!(first, last, "video: lost range answered with an anchor");
+            } else {
                 want_keyframe = true;
             }
         }
@@ -2244,6 +2482,7 @@ impl GsLoop<'_> {
         }
         if self.video.wire.keyframes.due(want_keyframe, Instant::now()) {
             self.video.enc.request_keyframe();
+            self.video.wire.asked_repair(0, true);
         } else if want_keyframe {
             tracing::debug!("video: keyframe request held (IDR still in flight)");
         }
@@ -2265,24 +2504,31 @@ impl GsLoop<'_> {
         }
     }
 
-    /// Drain every access unit the encoder has ready, numbered on from `au_seq`. A poll error
-    /// comes back beside the units drained before it, for the stall recovery. A unit's
-    /// processing clock starts at `tick_start`, or at its OS present when the `driver`
-    /// encoded it, since that encode ran before the tick began.
+    /// Drain every access unit the encoder has ready. A unit goes out under the index its
+    /// encoder pinned to it, or numbered on from `au_seq` where the encoder numbers none. A poll
+    /// error comes back beside the units drained before it, for the stall recovery. A frame the
+    /// encoder dropped is no longer owed. A unit's processing clock starts at `tick_start`, or
+    /// at its OS present when the `driver` encoded it, since that encode ran before the tick
+    /// began.
     fn poll_aus(&mut self, tick_start: Instant, driver: bool) -> (AuBatch, Option<anyhow::Error>) {
         let mut aus = Vec::new();
         loop {
             let au = match self.video.enc.poll() {
                 Ok(Some(au)) => au,
                 Ok(None) => return (aus, None),
+                Err(e) if e.is::<encode::FrameDropped>() => {
+                    self.video.wire.inflight = self.video.wire.inflight.saturating_sub(1);
+                    continue;
+                }
                 Err(e) => return (aus, Some(e)),
             };
-            let ft = if au.keyframe {
-                FrameType::Idr
-            } else {
-                FrameType::P
+            let counted = self.video.wire.au_seq.wrapping_add(aus.len() as u32);
+            let idx = self.video.enc.wire_index().unwrap_or(counted);
+            let ft = match (au.keyframe, au.recovery_anchor) {
+                (true, _) => FrameType::Idr,
+                (false, true) => FrameType::Recovery,
+                (false, false) => FrameType::P,
             };
-            let idx = self.video.wire.au_seq.wrapping_add(aus.len() as u32);
             let from = match driver.then(|| instant_of(au.pts_ns)).flatten() {
                 Some(present) => present.min(tick_start),
                 None => tick_start,
@@ -2290,33 +2536,45 @@ impl GsLoop<'_> {
             aus.push((au.data, ft, idx, from));
             self.video.wire.inflight = self.video.wire.inflight.saturating_sub(1);
             self.video.watchdog.on_au();
+            if self.delivered {
+                self.rebuilds = 0;
+            }
         }
     }
 
     /// Hand one tick's access units to the packetizer. Never blocks: a full queue drops the
     /// batch and owes an IDR, so encode is never capped. An IDR that goes out starts the
-    /// keyframe window, asked for or made by the encoder itself. `false` once the packetizer
-    /// is gone.
+    /// keyframe window, asked for or made by the encoder itself. It or an anchor is the last
+    /// repair ([`GsWire::repairs`]). `false` once the packetizer is gone.
     fn enqueue(&mut self, aus: AuBatch, ts: u32) -> bool {
-        if aus.is_empty() {
+        let Some(&(_, _, last, _)) = aus.last() else {
             return true;
-        }
-        let batch_len = aus.len() as u32;
-        let has_idr = aus.iter().any(|(_, ft, ..)| *ft == FrameType::Idr);
+        };
+        let next = last.wrapping_add(1);
+        let repairs: Vec<(FrameType, u32)> = aus
+            .iter()
+            .filter(|(_, ft, ..)| *ft != FrameType::P)
+            .map(|&(_, ft, index, _)| (ft, index))
+            .collect();
         match self.raw_tx.try_send(RawFrame { aus, ts }) {
             Ok(()) => {
                 self.sent_batches += 1;
-                if has_idr {
-                    self.video.wire.keyframes.emitted(Instant::now());
+                for (ft, index) in repairs {
+                    let idr = ft == FrameType::Idr;
+                    if idr {
+                        self.video.wire.keyframes.emitted(Instant::now());
+                    }
+                    self.video.wire.sent_repair(index, idr);
+                    tracing::debug!(index, ?ft, "video: repair frame queued");
                 }
-                self.video.wire.au_seq = self.video.wire.au_seq.wrapping_add(batch_len);
+                self.video.wire.au_seq = next;
             }
             Err(std::sync::mpsc::TrySendError::Full(_)) => {
                 self.dropped_batches += 1;
                 self.video.wire.keyframes.owe();
                 // Spend the indexes: the encoder numbered these frames, and the gap is how
                 // Moonlight learns they are lost instead of decoding past a missing reference.
-                self.video.wire.au_seq = self.video.wire.au_seq.wrapping_add(batch_len);
+                self.video.wire.au_seq = next;
                 if self.dropped_batches.is_power_of_two() {
                     tracing::warn!(
                         dropped_batches = self.dropped_batches,
@@ -2472,7 +2730,7 @@ impl GsLoop<'_> {
         let Some(want_bps) = self.parity_waits else {
             return;
         };
-        let Some(fits) = settled_within(&*self.video.enc, want_bps) else {
+        let Some(fits) = settled_within(&*self.video.enc, self.cfg.codec, want_bps) else {
             return;
         };
         if fits {
@@ -2852,7 +3110,7 @@ mod tests {
         };
         let plan = gs_session_plan(&sdr10, false);
         assert_eq!((plan.bit_depth, plan.hdr), (10, false));
-        assert!(plan.output_format(&sdr10.encoder).ten_bit_sdr);
+        assert!(plan.output_format(&sdr10.encoder, false).ten_bit_sdr);
         assert_eq!(gs_open_depth(&plan, Bgrx), 10);
         assert_eq!(
             gs_open_depth(&gs_session_plan(&cfg(1, true), false), Bgrx),
@@ -3070,6 +3328,7 @@ mod tests {
                 GsLoop {
                     capturer: &mut self.capturer,
                     rebuild: None,
+                    repaint: None,
                     plan: gs_session_plan(&cfg, false),
                     cfg,
                     running: &self.running,
@@ -3089,11 +3348,11 @@ mod tests {
                             asked: self.asked.clone(),
                         }),
                         src: (capture::PixelFormat::Bgrx, 4, 4),
-                        supports_rfi: false,
                         wire: GsWire {
                             au_seq: 1,
                             inflight: owed,
                             keyframes,
+                            repair: None,
                         },
                         watchdog: EncoderWatchdog::new(),
                     },
@@ -3101,6 +3360,7 @@ mod tests {
                     next_frame: now,
                     cap_credit: crate::send_pacing::CaptureCredit::new(now),
                     rebuilds: 0,
+                    delivered: false,
                     published_hdr: None,
                     asks: SourceAsks::default(),
                     health_published_at: now,
@@ -3127,6 +3387,102 @@ mod tests {
                     last_dropped_batches: 0,
                 }
             }
+        }
+
+        /// An encoder that draws the pointer while the flag says so.
+        struct Draws(Arc<AtomicBool>);
+
+        impl encode::Encoder for Draws {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    blends_cursor: self.0.load(Ordering::SeqCst),
+                    ..Default::default()
+                }
+            }
+        }
+
+        /// A source that paints the pointer in: an 8x8 picture and no blend.
+        fn painting() -> GsRebuilt {
+            let frame = capture::CapturedFrame {
+                width: 8,
+                height: 8,
+                pts_ns: 0,
+                format: capture::PixelFormat::Bgrx,
+                payload: pf_frame::FramePayload::Cpu(vec![0; 256]),
+                cursor: None,
+                provenance: Default::default(),
+            };
+            (Box::new(pf_capture::FakeCapturer::default()), false, frame)
+        }
+
+        /// The encoder was to draw the pointer. Once it says it draws none, at its open or later,
+        /// the source is opened again with the pointer in the picture, and nothing asks twice.
+        #[test]
+        fn a_pointer_the_encoder_cannot_draw_opens_the_source_again() {
+            let (draws, asks) = (Arc::new(AtomicBool::new(true)), std::cell::Cell::new(0));
+            let repaint = || {
+                asks.set(asks.get() + 1);
+                Ok(Some((painting(), None)))
+            };
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.repaint = Some(&repaint);
+            lp.video.enc = Box::new(Draws(draws.clone()));
+            lp.plan = gs_session_plan(&lp.cfg, true);
+            lp.delivered = true;
+
+            lp.on_undrawn_pointer();
+            assert_eq!((asks.get(), lp.frame.width), (0, 4), "the encoder draws it");
+            draws.store(false, Ordering::SeqCst);
+            lp.on_undrawn_pointer();
+            assert_eq!((asks.get(), lp.frame.width), (1, 8), "its first frame runs");
+            assert!(!lp.plan.cursor_blend && !lp.delivered);
+            lp.on_undrawn_pointer();
+            assert_eq!(asks.get(), 1);
+        }
+
+        /// A source that does not come up leaves the stream on the one it runs.
+        #[test]
+        fn a_source_that_cannot_paint_the_pointer_leaves_the_stream_as_it_runs() {
+            let repaint = || anyhow::bail!("no display");
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.repaint = Some(&repaint);
+            lp.video.enc = Box::new(Draws(Default::default()));
+            lp.plan = gs_session_plan(&lp.cfg, true);
+            lp.delivered = true;
+            lp.on_undrawn_pointer();
+            assert_eq!(lp.frame.width, 4);
+            assert!(lp.plan.cursor_blend && lp.delivered);
+        }
+
+        /// The loop asks on its own, before it takes a frame.
+        #[test]
+        fn the_loop_has_an_undrawn_pointer_painted() {
+            let asks = std::cell::Cell::new(0);
+            let running = std::cell::OnceCell::<Arc<AtomicBool>>::new();
+            let repaint = || {
+                asks.set(asks.get() + 1);
+                running.get().unwrap().store(false, Ordering::SeqCst);
+                Ok(None)
+            };
+            let mut rig = Rig::new();
+            running.set(rig.running.clone()).unwrap();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.repaint = Some(&repaint);
+            lp.video.enc = Box::new(Draws(Default::default()));
+            lp.plan = gs_session_plan(&lp.cfg, true);
+            lp.run().expect("the stream ends as asked");
+            assert_eq!(asks.get(), 1);
         }
 
         /// An encoder that takes a rate after it was asked: the rate it runs at once settled.
@@ -3160,12 +3516,19 @@ mod tests {
         }
 
         /// Parity a lossy window raised goes out once the encoder runs the lower rate that makes
-        /// room for it. An encoder that stayed above that rate leaves parity where it was.
+        /// room for it. An encoder that stayed above that rate leaves parity where it was, unless
+        /// it is PyroWave at its smallest frame.
         #[test]
         fn parity_waits_for_an_encoder_that_lowers_its_rate_late() {
-            for (applied_bps, parity) in [(None, 30), (Some(20_000_000), 20)] {
+            use encode::Codec::{PyroWave, H265};
+            for (codec, applied_bps, parity) in [
+                (H265, None, 30),
+                (H265, Some(20_000_000), 20),
+                (PyroWave, Some(31_457_000), 30),
+            ] {
                 let mut rig = Rig::new();
                 let mut lp = rig.gs_loop(true, 0);
+                lp.cfg.codec = codec;
                 let settled = Arc::new(AtomicBool::new(false));
                 lp.video.enc = Box::new(Late {
                     settled: settled.clone(),
@@ -3178,7 +3541,11 @@ mod tests {
                 assert_eq!(wire.load(Ordering::Relaxed), 20, "before it settled");
                 settled.store(true, Ordering::SeqCst);
                 lp.settle_parity();
-                assert_eq!(wire.load(Ordering::Relaxed), parity, "{applied_bps:?}");
+                assert_eq!(
+                    wire.load(Ordering::Relaxed),
+                    parity,
+                    "{codec:?} {applied_bps:?}"
+                );
                 assert_eq!(lp.adapt.fec_pct, parity, "the next step starts there");
             }
         }
@@ -3293,6 +3660,446 @@ mod tests {
                 let keyframes = asked.lock().unwrap().keyframes;
                 assert_eq!(keyframes, forced, "queue full: {queue_full}");
                 assert_eq!(lp.video.wire.keyframes.owed, !queue_full, "held, not lost");
+            }
+        }
+
+        /// An encoder that learns with its first frame whether it can invalidate references, as
+        /// NVENC on Linux does. It logs each range it is given.
+        struct LearnsRfi {
+            can: Option<bool>,
+            supports_rfi: bool,
+            ranges: Arc<Mutex<Vec<(i64, i64)>>>,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl encode::Encoder for LearnsRfi {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                self.can = Some(self.supports_rfi);
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    supports_rfi: self.can == Some(true),
+                    ..Default::default()
+                }
+            }
+            fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
+                self.ranges.lock().unwrap().push((first, last));
+                true
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn request_keyframe(&mut self) {
+                self.asked.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// A lost range goes to an encoder that found out it takes one after it was opened. One
+        /// that takes none is asked for a keyframe.
+        #[test]
+        fn a_lost_range_goes_by_what_the_encoder_can_do_now() {
+            for (supports_rfi, taken, keyframes) in
+                [(true, vec![(5, 6)], 0), (false, Vec::new(), 1)]
+            {
+                let mut rig = Rig::new();
+                let asked = rig.asked.clone();
+                let ranges = Arc::<Mutex<Vec<_>>>::default();
+                let mut lp = rig.gs_loop(true, 0);
+                lp.video.wire.keyframes = KeyframeGate::new(Duration::from_millis(100));
+                lp.video.enc = Box::new(LearnsRfi {
+                    can: None,
+                    supports_rfi,
+                    ranges: ranges.clone(),
+                    asked: asked.clone(),
+                });
+                let tick = GsTick {
+                    start: Instant::now(),
+                    fresh: true,
+                    t_cap: Duration::ZERO,
+                    measure: false,
+                };
+                assert!(matches!(lp.encode_and_send(&tick), Ok(GsFlow::Next)));
+                *lp.rfi_range.lock().unwrap() = Some((5, 6));
+                lp.request_keyframes();
+                assert_eq!(*ranges.lock().unwrap(), taken, "supports: {supports_rfi}");
+                assert_eq!(asked.lock().unwrap().keyframes, keyframes);
+            }
+        }
+
+        /// An encoder with no anchor for any loss. It answers with a refresh wave until it is
+        /// told that none heals, and again after a reset, as the Windows driver's encoder does.
+        struct Waves(bool, Arc<Mutex<Asked>>);
+
+        impl encode::Encoder for Waves {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    supports_rfi: true,
+                    ..Default::default()
+                }
+            }
+            fn set_wave_heals(&mut self, heals: bool) {
+                self.0 = heals;
+            }
+            fn invalidate_ref_frames(&mut self, _first: i64, _last: i64) -> bool {
+                self.0
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn reset(&mut self) -> bool {
+                self.0 = true;
+                true
+            }
+            fn request_keyframe(&mut self) {
+                self.1.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// A Moonlight client gets a keyframe for a loss no anchor covers, never a wave it can't
+        /// see the end of, on an encoder just opened and on one just reset.
+        #[test]
+        fn a_loss_with_no_anchor_is_a_keyframe() {
+            let mut rig = Rig::new();
+            let asked = rig.asked.clone();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.video.enc = Box::new(Waves(true, asked.clone()));
+            for keyframes in 1..=2 {
+                lp.video.wire.keyframes = KeyframeGate::new(Duration::from_millis(100));
+                *lp.rfi_range.lock().unwrap() = Some((5, 6));
+                lp.request_keyframes();
+                assert_eq!(asked.lock().unwrap().keyframes, keyframes);
+                assert!(lp.video.enc.reset());
+            }
+        }
+
+        /// An encoder that answers a loss with an anchor, or with none. It holds `lag` units
+        /// back, and logs each range it is given.
+        struct Repairs {
+            anchors: bool,
+            lag: usize,
+            keyframe: bool,
+            anchor: bool,
+            out: std::collections::VecDeque<encode::EncodedFrame>,
+            ranges: Arc<Mutex<Vec<(i64, i64)>>>,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl encode::Encoder for Repairs {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                self.out.push_back(encode::EncodedFrame {
+                    data: vec![0; 4],
+                    pts_ns: 0,
+                    keyframe: std::mem::take(&mut self.keyframe),
+                    recovery_anchor: std::mem::take(&mut self.anchor),
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                });
+                Ok(())
+            }
+            fn caps(&self) -> encode::EncoderCaps {
+                encode::EncoderCaps {
+                    supports_rfi: true,
+                    ..Default::default()
+                }
+            }
+            fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
+                self.ranges.lock().unwrap().push((first, last));
+                self.anchor = self.anchors;
+                self.anchors
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok((self.out.len() > self.lag)
+                    .then(|| self.out.pop_front())
+                    .flatten())
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn request_keyframe(&mut self) {
+                self.keyframe = true;
+                self.asked.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// A stream on [`Repairs`] whose first frame, index 0, is an IDR. Each entry of `script`
+        /// is a tick with what the client reported before it, [`IDR`] for an IDR request. The
+        /// keyframe window has passed at each tick in `past_window`. Returns each frame's type
+        /// in wire order, the ranges the encoder got and the keyframes it was asked for.
+        fn repaired(
+            (anchors, lag): (bool, usize),
+            script: &[Option<(i64, i64)>],
+            past_window: &[usize],
+        ) -> (Vec<FrameType>, Vec<(i64, i64)>, u32) {
+            let mut rig = Rig::new();
+            let (asked, ranges) = (rig.asked.clone(), Arc::<Mutex<Vec<_>>>::default());
+            let mut lp = rig.gs_loop(true, 0);
+            // A window no test run outlasts.
+            lp.video.wire.keyframes = KeyframeGate::new(Duration::from_secs(600));
+            lp.video.wire.au_seq = 0;
+            lp.video.enc = Box::new(Repairs {
+                anchors,
+                lag,
+                keyframe: true,
+                anchor: false,
+                out: Default::default(),
+                ranges: ranges.clone(),
+                asked: asked.clone(),
+            });
+            let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel(64);
+            lp.raw_tx = raw_tx;
+            for (tick, lost) in script.iter().enumerate() {
+                if past_window.contains(&tick) {
+                    lp.video.wire.keyframes.last = None;
+                }
+                if *lost == IDR {
+                    lp.force_idr.store(true, Ordering::SeqCst);
+                } else {
+                    *lp.rfi_range.lock().unwrap() = *lost;
+                }
+                let tick = GsTick {
+                    start: Instant::now(),
+                    fresh: true,
+                    t_cap: Duration::ZERO,
+                    measure: false,
+                };
+                assert!(matches!(lp.encode_and_send(&tick), Ok(GsFlow::Next)));
+            }
+            let sent = (raw_rx.try_iter())
+                .flat_map(|raw| raw.aus.into_iter().map(|(_, ft, ..)| ft))
+                .collect();
+            let ranges = ranges.lock().unwrap().clone();
+            let keyframes = asked.lock().unwrap().keyframes;
+            (sent, ranges, keyframes)
+        }
+
+        /// An IDR request in a [`repaired`] script.
+        const IDR: Option<(i64, i64)> = Some((-1, -1));
+
+        /// Frame 1 is lost and the client names it again with each frame until the anchor comes.
+        /// The encoder is asked once, the anchor goes out marked, and no keyframe follows.
+        #[test]
+        fn a_lost_range_the_client_repeats_gets_one_anchor() {
+            use FrameType::{Idr, Recovery, P};
+            let script = [None, None, None, Some((1, 2)), None, None, None];
+            let (sent, ranges, keyframes) = repaired((true, 0), &script, &[]);
+            assert_eq!(sent, [Idr, P, P, Recovery, P, P, P]);
+            assert_eq!((ranges, keyframes), (vec![(1, 2)], 0));
+
+            // Two frames were under way when the loss was reported, so the anchor is frame 5.
+            let mut script = [None; 10];
+            for (tick, last) in [(5, 2), (6, 3), (7, 4), (8, 4)] {
+                script[tick] = Some((1, last));
+            }
+            let (sent, ranges, keyframes) = repaired((true, 2), &script, &[5, 6, 7, 8]);
+            assert_eq!(sent, [Idr, P, P, P, P, Recovery, P, P]);
+            assert_eq!((ranges, keyframes), (vec![(1, 2)], 0));
+        }
+
+        /// The anchor is lost too: the range that names it gets a new one.
+        #[test]
+        fn a_lost_anchor_is_repaired_again() {
+            use FrameType::{Idr, Recovery, P};
+            let script = [None, None, Some((1, 1)), None, Some((1, 3)), None];
+            let (sent, ranges, keyframes) = repaired((true, 0), &script, &[]);
+            assert_eq!(sent, [Idr, P, Recovery, P, Recovery, P]);
+            assert_eq!((ranges, keyframes), (vec![(1, 1), (1, 3)], 0));
+        }
+
+        /// A loss the encoder has no anchor for gets one keyframe, however often the client names
+        /// the range, inside the keyframe window and after it.
+        #[test]
+        fn a_range_no_anchor_covers_gets_one_keyframe() {
+            use FrameType::{Idr, P};
+            let mut script = [None; 10];
+            for (tick, last) in [(5, 2), (6, 3), (7, 4), (8, 4)] {
+                script[tick] = Some((1, last));
+            }
+            for past_window in [&[5][..], &[5, 6, 7, 8]] {
+                let (sent, ranges, keyframes) = repaired((false, 2), &script, past_window);
+                assert_eq!(sent, [Idr, P, P, P, P, Idr, P, P]);
+                assert_eq!((ranges, keyframes), (vec![(1, 2)], 1));
+            }
+        }
+
+        /// The IDR itself is lost. Nothing is left to anchor on, so the encoder is asked for a
+        /// keyframe and never for an anchor.
+        #[test]
+        fn a_lost_idr_is_repaired_by_a_keyframe() {
+            use FrameType::{Idr, P};
+            let script = [None, None, Some((0, 1)), None];
+            let (sent, ranges, keyframes) = repaired((true, 0), &script, &[2]);
+            assert_eq!(sent, [Idr, P, Idr, P]);
+            assert_eq!((ranges, keyframes), (vec![], 1));
+        }
+
+        /// A client that asks for IDRs gets one per window and never sees a recovery frame.
+        #[test]
+        fn a_client_that_asks_for_idrs_gets_no_recovery_frame() {
+            use FrameType::{Idr, P};
+            let script = [None, None, IDR, IDR, None, IDR];
+            let (sent, ranges, keyframes) = repaired((true, 0), &script, &[2, 5]);
+            assert_eq!(sent, [Idr, P, Idr, P, P, Idr]);
+            assert_eq!((ranges, keyframes), (vec![], 2));
+        }
+
+        /// An IDR the encoder also calls an anchor is an IDR on the wire.
+        #[test]
+        fn an_idr_that_is_an_anchor_stays_an_idr() {
+            use FrameType::{Idr, P};
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 0);
+            let unit = |keyframe, recovery_anchor| encode::EncodedFrame {
+                data: vec![0; 4],
+                pts_ns: 0,
+                keyframe,
+                recovery_anchor,
+                recovery_point: false,
+                recovery_close: false,
+                chunk_aligned: false,
+            };
+            lp.video.enc = Box::new(Repairs {
+                anchors: true,
+                lag: 0,
+                keyframe: false,
+                anchor: false,
+                out: [unit(true, true), unit(false, true), unit(false, false)].into(),
+                ranges: Default::default(),
+                asked: Default::default(),
+            });
+            let (aus, _) = lp.poll_aus(Instant::now(), false);
+            let types: Vec<_> = aus.iter().map(|(_, ft, ..)| *ft).collect();
+            assert_eq!(types, [Idr, FrameType::Recovery, P]);
+        }
+
+        /// A full encoder is polled before it gets a frame and gets none while it stays full. A
+        /// frame it dropped is forgotten, with no reset and no keyframe.
+        #[test]
+        fn a_full_encoder_is_polled_before_it_gets_a_frame() {
+            use crate::encode_recovery::tests::{TwoSlots, FULL_THEN_DROPPED};
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 0);
+            lp.video.wire = GsWire {
+                au_seq: 0,
+                inflight: 0,
+                keyframes: KeyframeGate::new(Duration::from_millis(100)),
+                repair: None,
+            };
+            let (enc, asks) = TwoSlots::new(&FULL_THEN_DROPPED, Default::default());
+            lp.video.enc = Box::new(enc);
+            let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel(2);
+            lp.raw_tx = raw_tx;
+            let mut owed = Vec::new();
+            for _ in 0..6 {
+                let tick = GsTick {
+                    start: Instant::now(),
+                    fresh: true,
+                    t_cap: Duration::ZERO,
+                    measure: false,
+                };
+                assert!(matches!(lp.encode_and_send(&tick), Ok(GsFlow::Next)));
+                owed.push(lp.video.wire.inflight);
+            }
+            assert_eq!(owed, [1, 2, 2, 2, 2, 2]);
+            assert_eq!(raw_rx.try_iter().count(), 2, "units sent");
+            let asks = asks.lock().unwrap();
+            assert_eq!(asks.submits, [0, 1, 1, 2, 3]);
+            assert_eq!((asks.resets, asks.keyframes), (0, 0));
+        }
+
+        /// An encoder that numbers its own units left out the indexes of frames it dropped. Its
+        /// units are queued under its indexes, and a full queue spends them the same way, so
+        /// Moonlight sees every gap.
+        #[test]
+        fn a_unit_keeps_the_index_its_encoder_gave_it() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 3);
+            lp.video.enc = Box::new(Numbered([3, 6].into(), 0));
+            let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel(1);
+            lp.raw_tx = raw_tx;
+            let (aus, err) = lp.poll_aus(Instant::now(), true);
+            assert!(err.is_none());
+            assert!(lp.enqueue(aus, 0));
+            assert_eq!(lp.video.wire.au_seq, 7, "one past the last");
+
+            lp.video.enc = Box::new(Numbered([9].into(), 0));
+            let (aus, _) = lp.poll_aus(Instant::now(), true);
+            assert!(lp.enqueue(aus, 0));
+            assert_eq!(lp.dropped_batches, 1, "the queue was full");
+            assert_eq!(lp.video.wire.au_seq, 10, "a dropped batch spends its own");
+
+            let queued: Vec<u32> = (raw_rx.try_iter())
+                .flat_map(|raw| raw.aus.into_iter().map(|(_, _, idx, _)| idx))
+                .collect();
+            assert_eq!(queued, [3, 6]);
+        }
+
+        /// A delivered frame and an access unit together refill the rebuild budget; either one
+        /// alone does not.
+        #[test]
+        fn a_frame_that_was_encoded_refills_the_rebuild_budget() {
+            for (delivered, encoded, rebuilds) in
+                [(true, false, 3), (false, true, 3), (true, true, 0)]
+            {
+                let mut rig = Rig::new();
+                let mut lp = rig.gs_loop(true, 1);
+                if delivered {
+                    let frame = Rig::new().gs_loop(true, 0).frame;
+                    *lp.capturer = Box::new(pf_capture::FakeCapturer {
+                        frames: [Ok(Some(frame))].into(),
+                        ..Default::default()
+                    });
+                }
+                lp.rebuilds = 3;
+                assert!(lp.capture_tick().unwrap().is_some());
+                let units = if encoded { [1].into() } else { [].into() };
+                lp.video.enc = Box::new(Numbered(units, 0));
+                lp.poll_aus(Instant::now(), false);
+                assert_eq!(
+                    lp.rebuilds, rebuilds,
+                    "delivered: {delivered}, encoded: {encoded}"
+                );
+            }
+        }
+
+        /// An encoder that numbers its own units: the indexes to come, then the last one it
+        /// handed out.
+        struct Numbered(std::collections::VecDeque<u32>, u32);
+
+        impl encode::Encoder for Numbered {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> anyhow::Result<Option<encode::EncodedFrame>> {
+                let Some(index) = self.0.pop_front() else {
+                    return Ok(None);
+                };
+                self.1 = index;
+                Ok(Some(encode::EncodedFrame {
+                    data: vec![0; 8],
+                    pts_ns: 0,
+                    keyframe: false,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                }))
+            }
+            fn wire_index(&self) -> Option<u32> {
+                Some(self.1)
+            }
+            fn flush(&mut self) -> anyhow::Result<()> {
+                Ok(())
             }
         }
 
@@ -3437,6 +4244,7 @@ mod tests {
                     hold: Default::default(),
                     fingerprint: Some(FP.into()),
                     profile: Some(profile()),
+                    access: Default::default(),
                     owner_ip: launch_rows::PEER.parse().ok(),
                     av_ping: [0; crate::gamestream::AV_PING_LEN],
                     pads: SessionKind::of_game(GamepadPref::Auto),
@@ -3922,6 +4730,7 @@ mod tests {
             hw_cursor: bool,
             join_live: bool,
             launch: Option<String>,
+            game_kept: bool,
             route: Option<GamescopeRoute>,
             client_fp: Option<[u8; 32]>,
             topology: Option<crate::vdisplay::policy::Topology>,
@@ -3930,8 +4739,8 @@ mod tests {
             start_report: bool,
         }
 
-        /// What a display was handed, and the address of the quit flag it was handed.
-        type Held = Arc<Mutex<(Handed, Option<usize>)>>;
+        /// What a display was handed, and the quit flag it was handed.
+        type Held = Arc<Mutex<(Handed, Option<crate::vdisplay::QuitFlag>)>>;
 
         /// A display that holds what it is handed and never comes up. Its backend name is its
         /// own, so the registry keeps nothing of it for another test.
@@ -3954,6 +4763,9 @@ mod tests {
             fn set_launch_command(&mut self, cmd: Option<String>) {
                 self.1.lock().unwrap().0.launch = cmd;
             }
+            fn set_game_kept(&mut self, on: bool) {
+                self.1.lock().unwrap().0.game_kept = on;
+            }
             fn set_gamescope_route(&mut self, route: Option<GamescopeRoute>) {
                 self.1.lock().unwrap().0.route = route;
             }
@@ -3972,8 +4784,8 @@ mod tests {
             fn set_join_live(&mut self, on: bool) {
                 self.1.lock().unwrap().0.join_live = on;
             }
-            fn set_quit_flag(&mut self, quit: Arc<AtomicBool>) {
-                self.1.lock().unwrap().1 = Some(Arc::as_ptr(&quit) as usize);
+            fn set_quit_flag(&mut self, quit: crate::vdisplay::QuitFlag) {
+                self.1.lock().unwrap().1 = Some(quit);
             }
             fn set_client_hdr(&mut self, hdr: Option<pf_frame::HdrMeta>) {
                 self.1.lock().unwrap().0.client_hdr = hdr;
@@ -3994,6 +4806,7 @@ mod tests {
                 hold: Default::default(),
                 fingerprint: Some(hex::encode(DEVICE)),
                 profile: None,
+                access: Default::default(),
                 owner_ip: None,
                 av_ping: [0; crate::gamestream::AV_PING_LEN],
                 pads: SessionKind::of_game(Default::default()),
@@ -4031,9 +4844,19 @@ mod tests {
             command: Option<&str>,
             route: Option<GamescopeRoute>,
         ) -> (Handed, bool) {
+            opened_for(GsDevice::of(&lifetime()), compositor, cfg, command, route)
+        }
+
+        /// [`opened`] for `device`.
+        fn opened_for(
+            device: GsDevice,
+            compositor: Compositor,
+            cfg: &StreamConfig,
+            command: Option<&str>,
+            route: Option<GamescopeRoute>,
+        ) -> (Handed, bool) {
             let held = Held::default();
             let life = lifetime();
-            let device = GsDevice::of(&life);
             let vd = Box::new(Recorder(DisplayKind::Own(compositor), held.clone()));
             let joined = cfg.joined.clone();
             let connect = false;
@@ -4041,6 +4864,7 @@ mod tests {
                 vd,
                 cfg,
                 command,
+                cfg.kept_hdr.is_some(),
                 &life,
                 &device,
                 joined,
@@ -4051,10 +4875,11 @@ mod tests {
             );
             assert!(opened.is_err(), "the recorder never comes up");
             let (handed, quit) = std::mem::take(&mut *held.lock().unwrap());
-            let session = Arc::as_ptr(&life.quit) as usize;
+            // The handed flag follows the session's, for a display the session took over too.
+            life.quit.store(true, Ordering::SeqCst);
             (
                 handed,
-                quit.map_or(cfg!(target_os = "linux"), |q| q == session),
+                quit.map_or(cfg!(target_os = "linux"), |q| q.stops(true)),
             )
         }
 
@@ -4087,6 +4912,7 @@ mod tests {
                 width: 2560,
                 height: 1440,
                 fps: 120,
+                kept_hdr: Some(true),
                 ..cfg(1, true)
             };
             let route = Some(GamescopeRoute::Spawn);
@@ -4100,6 +4926,7 @@ mod tests {
                     hw_cursor: false,
                     join_live: false,
                     launch: Some(GAME.into()),
+                    game_kept: true,
                     route,
                     client_fp: Some(DEVICE),
                     topology: None,
@@ -4133,6 +4960,7 @@ mod tests {
                     hw_cursor: false,
                     join_live: true,
                     launch: None,
+                    game_kept: false,
                     route: None,
                     client_fp: Some(DEVICE),
                     topology: None,
@@ -4234,31 +5062,57 @@ mod tests {
         }
 
         /// A Moonlight connect whose display misses an attempt tries it again, as a native
-        /// session's bring-up does, until an error that a retry cannot help.
+        /// session's bring-up does, until an error that a retry cannot help. So does a display
+        /// that replaces one that streams. A rebuild after a loss tries once.
         #[test]
         fn a_moonlight_connect_tries_its_display_again() {
-            let creates = Arc::default();
-            let vd = Box::new(Flaky(Arc::clone(&creates)));
-            let cfg = cfg(1, false);
-            let (compositor, connect) = (Compositor::Kwin, true);
-            let opened = open_gs_source_on(
-                vd,
-                &cfg,
-                None,
-                &lifetime(),
-                &GsDevice::default(),
-                None,
-                compositor,
-                None,
-                connect,
-                &|| false,
-            );
-            assert!(opened.is_err());
-            assert_eq!(
-                creates.load(Ordering::SeqCst),
-                2,
-                "one retry, then for good"
-            );
+            for (connect, replaces, tries) in
+                [(true, None, 2), (false, Some(7), 2), (false, None, 1)]
+            {
+                let creates = Arc::default();
+                let vd = Box::new(Flaky(Arc::clone(&creates)));
+                let device = GsDevice::default();
+                device.replaces.set(replaces);
+                let opened = open_gs_source_on(
+                    vd,
+                    &cfg(1, false),
+                    None,
+                    false,
+                    &lifetime(),
+                    &device,
+                    None,
+                    Compositor::Kwin,
+                    None,
+                    connect,
+                    &|| false,
+                );
+                assert!(opened.is_err());
+                let tried = creates.load(Ordering::SeqCst);
+                assert_eq!(tried, tries, "connect {connect}, replaces {replaces:?}");
+            }
+        }
+
+        /// Once an encoder drew no pointer, Mutter's display is asked to paint it in and nothing
+        /// plans a blend. gamescope's own rule stands: it sends none beside the picture.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_painted_pointer_is_asked_of_the_display_and_the_capture() {
+            // PyroWave blends a pointer on every box.
+            let cfg = StreamConfig {
+                codec: Codec::PyroWave,
+                ..cfg(1, false)
+            };
+            for painted in [false, true] {
+                let device = GsDevice::of(&lifetime());
+                device.pointer_painted.set(painted);
+                let (handed, _) = opened_for(device, Compositor::Mutter, &cfg, None, None);
+                assert_eq!(handed.hw_cursor, !painted, "painted: {painted}");
+                let blend = gs_cursor_blend(Compositor::Mutter, None, &cfg, painted);
+                assert_eq!(blend, !painted, "painted: {painted}");
+            }
+            let route = GamescopeRoute::Spawn;
+            let game = |p| gs_cursor_blend(Compositor::Gamescope, Some(&route), &cfg, p);
+            assert_eq!(game(true), game(false));
         }
 
         /// What [`gs_capture_output`] asks of the capture on a `compositor` output.
@@ -4270,7 +5124,7 @@ mod tests {
             let mode = Some((cfg.width, cfg.height, cfg.fps));
             let vout = crate::vdisplay::VirtualOutput::owned(7, mode, Box::new(()));
             asked::keep();
-            let opened = gs_capture_output(vout, cfg, compositor, route);
+            let opened = gs_capture_output(vout, cfg, compositor, route, false);
             assert!(opened.is_err(), "the capture keeps its request");
             asked::take().expect("the capture was asked")
         }
@@ -4286,7 +5140,7 @@ mod tests {
             let output = |blend| {
                 format!(
                     "{:?}",
-                    gs_session_plan(&cfg, blend).output_format(&cfg.encoder)
+                    gs_session_plan(&cfg, blend).output_format(&cfg.encoder, false)
                 )
             };
             assert_eq!(
@@ -4307,7 +5161,7 @@ mod tests {
                 }
             );
             let route = GamescopeRoute::Spawn;
-            let blend = gs_cursor_blend(Compositor::Gamescope, Some(&route), &cfg);
+            let blend = gs_cursor_blend(Compositor::Gamescope, Some(&route), &cfg, false);
             assert_eq!(
                 capture_asked(&cfg, Compositor::Gamescope, Some(&route)),
                 Asked {

@@ -131,8 +131,14 @@ impl WinChoices {
         }
     }
 
+    /// Whether the firewall is open on Public networks after this run. Passing nothing keeps
+    /// what the box has.
+    pub fn opens_public(&self, facts: &WinFacts) -> bool {
+        self.allow_public_fw.unwrap_or(facts.public_fw_open)
+    }
+
     pub fn needs_network_step(&self, facts: &WinFacts) -> bool {
-        self.allow_public_fw != Some(true)
+        !self.opens_public(facts)
             && self.network == NetworkAnswer::Skip
             && facts
                 .networks

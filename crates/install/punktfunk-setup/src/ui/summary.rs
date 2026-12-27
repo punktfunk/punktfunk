@@ -130,6 +130,15 @@ impl Screen {
         self.facts.fully_installed()
     }
 
+    /// A run without a channel switch brings an installed host up to its channel's newest
+    /// build. A host with no channel came from elsewhere and stays as it is (`plan.rs`).
+    pub fn updates(&self) -> bool {
+        self.manage_mode()
+            && self.choices.components.host
+            && self.choices.switch_from.is_none()
+            && self.facts.current_channel.is_some()
+    }
+
     pub fn title(&self) -> String {
         if self.manage_mode() {
             let version = self
@@ -493,6 +502,17 @@ mod tests {
         assert!(s.manage_mode());
         assert_eq!(s.title(), "punktfunk-host 0.34.0 · canary");
         assert!(s.items.contains(&Item::Uninstall));
+        assert!(s.updates());
+    }
+
+    #[test]
+    fn a_host_from_no_channel_is_not_offered_an_update() {
+        let mut f = facts("arch", Family::Pacman);
+        f.missing = vec![];
+        f.current_channel = None;
+        let c = Choices::derive(&f, &Pins::default());
+        let s = Screen::new(f, c);
+        assert!(s.manage_mode() && !s.updates());
     }
 
     #[test]

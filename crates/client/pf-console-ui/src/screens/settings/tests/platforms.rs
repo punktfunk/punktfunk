@@ -4,7 +4,7 @@
 use super::*;
 use crate::platform::Platform;
 use crate::screens::players::{can_rumble, can_test, targets, Target};
-use crate::screens::{Device, Pairs};
+use crate::screens::{Device, Pairs, TextEntry};
 use pf_client_core::settings::Label;
 use pf_l10n::client as m;
 
@@ -143,7 +143,7 @@ fn every_platform_answers_as_pinned() {
                 ..Ctx::test(&mut stored, &library)
             };
             let mut s = SettingsScreen::with_presets(Vec::new());
-            s.typing = Some((Typing::Height(800), "602".into()));
+            s.typing = Some((Field::Height(800), "602".into()));
             s.commit_field(&mut ctx);
             yes(!extra_bool(
                 ctx.settings,
@@ -364,7 +364,7 @@ fn every_platform_answers_as_pinned() {
         "keys: Keyboard Remote Remote Keyboard Remote Remote Remote Remote Remote".into(),
         "stats corner: TopLeft TopLeft TopRight TopRight TopRight TopRight TopLeft TopLeft TopLeft"
             .into(),
-        "bitrate ceiling: 2000000 2000000 200000 2000000 2000000 2000000 2000000 2000000 2000000"
+        "bitrate ceiling: 2000000 2000000 400000 2000000 2000000 2000000 2000000 2000000 2000000"
             .into(),
         format!(
             "codecs: {all5} {all5} auto/hevc/h264/av1 {all5} {all5} auto/hevc/h264 \
@@ -378,7 +378,7 @@ fn every_platform_answers_as_pinned() {
         "reduce with a fallback: no no yes no no yes no no yes".into(),
         "safe area: no yes no no no no no no no".into(),
         "typed size clears safe area: no yes no no no no no no no".into(),
-        "fresh pad speaker: pad off pad pad pad pad pad pad pad".into(),
+        "fresh pad speaker: pad pad pad pad pad pad pad pad pad".into(),
         "fresh mouse mode: capture desktop capture capture capture capture capture capture capture"
             .into(),
         "fresh vsync: yes yes yes yes no yes yes yes yes".into(),

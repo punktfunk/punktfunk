@@ -1,16 +1,20 @@
 //! The Bluetooth sink. A Bluetooth pad has no audio device: [`BtFramer`] turns the packets into
-//! output reports, and Kotlin's `DsBluetooth.Link` writes them through [`send`], the one call
-//! Android's public Bluetooth API lacks.
+//! output reports, and Kotlin's `DsBtPad` writes them through [`send`], the one call Android's
+//! public Bluetooth API lacks. [`play_cues`] plays the menu's cues the same way.
 
 use super::{haptics_owns_coils, Render, Tally};
+use crate::feel;
 use jni::objects::{JByteArray, JObject, JString, JValue};
 use jni::refs::Global;
 use jni::signature::{Primitive, ReturnType};
 use jni::vm::JavaVM;
 use jni::{jni_sig, jni_str, Env};
-use punktfunk_core::audio::pad_bt::{rumble_now, BtFramer, MEDIA_REPORT_LEN};
+use punktfunk_core::audio::pad_bt::{
+    rumble_now, BtEncoder, BtFramer, BT_REPORT_PERIOD, MEDIA_REPORT_LEN,
+};
 use std::error::Error;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -19,7 +23,7 @@ const IDLE_WAIT: Duration = Duration::from_millis(10);
 /// Consecutive refused writes, about half a second, that mean the pad is gone.
 const MAX_REFUSED: u32 = 48;
 
-/// Render on `link`, a Kotlin `DsBluetooth.Link`, until the session stops or the pad goes away.
+/// Render on `link`, a Kotlin `DsBtPad`, until the session stops or the pad goes away.
 pub(super) fn render(r: &Render, link: &Global<JObject<'static>>) {
     let ended = JavaVM::singleton()
         .map_err(Into::into)
@@ -32,7 +36,7 @@ pub(super) fn render(r: &Render, link: &Global<JObject<'static>>) {
 /// Hand arriving packets to the framer, and write each report as it falls due.
 fn pump(r: &Render, env: &mut Env, link: &JObject) -> Result<(), Box<dyn Error>> {
     let mut framer = BtFramer::new(r.haptics, r.speaker)?;
-    let mut tally = Tally::new();
+    let mut tally = Tally::new(r.pad);
     let array = env.new_byte_array(MEDIA_REPORT_LEN)?;
     let (mut sent, mut refused) = (0u64, 0u32);
     log::info!("pad audio: pad={} over bluetooth", r.pad);
@@ -46,15 +50,14 @@ fn pump(r: &Render, env: &mut Env, link: &JObject) -> Result<(), Box<dyn Error>>
         let wait = framer.due().map_or(IDLE_WAIT, |t| {
             t.saturating_duration_since(Instant::now()).min(IDLE_WAIT)
         });
-        match r.client.next_pad_audio(wait) {
-            Some(frame) => r.absorb(frame, |frame| {
-                tally.frames_in += 1;
-                if let Some(stereo) = framer.push(frame, Instant::now()) {
-                    tally.decoded(stereo);
-                }
-            }),
-            None if r.client.is_session_ended() => break,
-            None => {}
+        let more = r.absorb(wait, |frame| {
+            tally.frames_in += 1;
+            if let Some(stereo) = framer.push(frame, Instant::now()) {
+                tally.decoded(stereo);
+            }
+        });
+        if !more {
+            break;
         }
 
         let rumble = if haptics_owns_coils(r.pad) {
@@ -79,7 +82,55 @@ fn pump(r: &Render, env: &mut Env, link: &JObject) -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
-/// `DsBluetooth.Link.write(byte[])`.
+/// Play the menu's cues on `pad`, a Kotlin `DsBtPad`, the newest one only, until the lane closes
+/// or the pad refuses them.
+pub(super) fn play_cues(pad: &Global<JObject<'static>>, cues: &Receiver<Vec<i16>>) {
+    let ended = JavaVM::singleton()
+        .map_err(Into::into)
+        .and_then(|vm| vm.attach_current_thread(|env| cue_pump(env, pad, cues)));
+    if let Err(e) = ended {
+        log::warn!("pad cues: they play on the motors, bluetooth ended: {e}");
+    }
+}
+
+/// Write a report each period from the first cue on, silent between cues, as [`pump`] does in a
+/// stream: the pad plays from a buffer, which the two or three reports of one cue may not fill.
+/// Each report mutes the pad's motors, so none goes out while they may still play the cue before
+/// the first.
+fn cue_pump(env: &mut Env, pad: &JObject, cues: &Receiver<Vec<i16>>) -> Result<(), Box<dyn Error>> {
+    let mut reports = BtEncoder::new()?;
+    let array = env.new_byte_array(MEDIA_REPORT_LEN)?;
+    let Ok(first) = cues.recv() else {
+        return Ok(());
+    };
+    let rest = feel::blocks(&[]);
+    let (mut playing, mut at) = (feel::blocks(&first), 0);
+    let (mut due, mut refused) = (Instant::now(), 0);
+    loop {
+        let block = playing.get(at..at + feel::BLOCK).unwrap_or(&rest);
+        at += feel::BLOCK;
+        if write(env, pad, &array, &reports.report(block, None)?)? {
+            refused = 0;
+        } else {
+            refused += 1;
+            if refused >= MAX_REFUSED {
+                return Err(format!("the pad refused {refused} reports").into());
+            }
+        }
+        // A late write moves the clock; none is made up for.
+        due = (due + BT_REPORT_PERIOD).max(Instant::now());
+        loop {
+            // An empty cue is silence: it ends the one before it.
+            match cues.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(newer) => (playing, at) = (feel::blocks(&newer), 0),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        }
+    }
+}
+
+/// `DsBtPad.write(byte[])`.
 fn write(
     env: &mut Env,
     link: &JObject,

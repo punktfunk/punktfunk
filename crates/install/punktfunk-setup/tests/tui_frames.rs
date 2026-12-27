@@ -85,7 +85,7 @@ fn an_installed_box_shows_the_manage_screen() {
     let (frame, _, _) = drive("arch-canary-installed", &[Key::Enter]);
     golden("tui-manage", &frame);
     assert!(frame.contains("Uninstall"));
-    assert!(frame.contains("Apply these changes"));
+    assert!(frame.contains("Update now with these settings"));
 }
 
 #[test]

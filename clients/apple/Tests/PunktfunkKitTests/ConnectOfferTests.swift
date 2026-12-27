@@ -102,8 +102,8 @@ final class ConnectOfferTests: XCTestCase {
     }
 
     /// PyroWave is an opt-in behind the Metal probe: past it the codec is offered and preferred,
-    /// carries the stored rate as Fixed (the host ignores its number) and takes 4:4:4 without the
-    /// VideoToolbox probes. A device that fails it keeps the user's rate on H.26x.
+    /// carries the stored rate as Fixed (the host ignores its number). Full chroma still works
+    /// without HEVC hardware, but only on PyroWave.
     func testPyroWaveIsAnOptInBehindItsProbe() {
         var s = EffectiveSettings()
         s.bitrateKbps = 500_000
@@ -123,11 +123,22 @@ final class ConnectOfferTests: XCTestCase {
         XCTAssertEqual(
             passed.videoCodecs & PunktfunkConnection.codecPyroWave, PunktfunkConnection.codecPyroWave)
         XCTAssertEqual(passed.videoCaps, slices | PunktfunkConnection.videoCap444)
+        XCTAssertEqual(passed.clientCaps, PunktfunkConnection.clientCapPyroWaveOnly444)
+        XCTAssertEqual(offer(s, pyroWave: true, hw444: (true, false)).clientCaps, 0)
+        s.tenBitSdr = true
+        XCTAssertEqual(offer(s, pyroWave: true, hw444: (true, false)).clientCaps,
+                       PunktfunkConnection.clientCapPyroWaveOnly444)
+        XCTAssertEqual(offer(s, pyroWave: true, hw444: (true, true)).clientCaps, 0)
+        s.tenBitSdr = false
+        s.enable444 = false
+        XCTAssertEqual(offer(s, pyroWave: true).clientCaps, 0)
+        s.enable444 = true
 
         let failed = offer(s, pyroWave: false)
         XCTAssertEqual(failed.bitrateKbps, 500_000)
         XCTAssertEqual(failed.videoCodecs & PunktfunkConnection.codecPyroWave, 0)
         XCTAssertEqual(failed.videoCaps, slices)
+        XCTAssertEqual(failed.clientCaps, 0)
     }
 
     /// Only the Mac draws the host cursor, and only in the desktop mouse model. Only the Mac plays

@@ -150,6 +150,16 @@ public extension StoredHost {
         }
         return (first, rest)
     }
+
+    /// Where a host is asked beside a dial of its address: there first, as a dial whose address
+    /// answers is not left for another one, then at every other of `probeOrder`. Empty for one
+    /// asked nowhere else.
+    func asksBesideDial(advert: HostEndpoint?) -> [HostEndpoint] {
+        let here = HostEndpoint(address: address, port: port)
+        let order = probeOrder(advert: advert)
+        let others = (order.first + order.rest).filter { $0 != here }
+        return others.isEmpty ? [] : [here] + others
+    }
 }
 
 public extension Array where Element == StoredHost {
@@ -163,9 +173,9 @@ public extension Array where Element == StoredHost {
     @discardableResult
     mutating func foldUnpinned(into pin: Data, address: String, port: UInt16) -> Bool {
         guard holder(of: pin) != nil else { return false }
-        let retired = filter { $0.pinnedSHA256 == nil && $0.address == address && $0.port == port }
+        let retired = filter { $0.pinnedSHA256 == nil && $0.isAt(address, port) }
         guard !retired.isEmpty else { return false }
-        removeAll { $0.pinnedSHA256 == nil && $0.address == address && $0.port == port }
+        removeAll { $0.pinnedSHA256 == nil && $0.isAt(address, port) }
         if let kept = holder(of: pin) {
             for old in retired { self[kept].absorb(old) }
         }

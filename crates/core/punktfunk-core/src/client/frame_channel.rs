@@ -633,9 +633,9 @@ impl FrameChannel {
         self.ready.notify_all();
     }
 
-    /// Oldest AU, waiting up to `timeout`. All-intra ([`Self::set_all_intra`])
-    /// drains a multi-deep queue to the newest — skipped AUs are superseded and
-    /// decode independently.
+    /// Oldest AU, waiting up to `timeout`; only [`Self::kick`] gives `Timeout`
+    /// sooner. All-intra ([`Self::set_all_intra`]) drains a multi-deep queue to
+    /// the newest — skipped AUs are superseded and decode independently.
     ///
     /// The drain counts queue *entries* and assumes one entry == one AU, which
     /// holds because PyroWave refuses slice-progressive delivery
@@ -652,7 +652,12 @@ impl FrameChannel {
         let mut st = self.inner.lock().unwrap();
         if st.q.is_empty() && !st.closed && !std::mem::take(&mut st.kicked) {
             self.waiting.store(true, Ordering::Relaxed);
-            st = self.ready.wait_timeout(st, timeout).unwrap().0;
+            // Senders notify after they unlock, so a wake can find its frame already taken.
+            st = self
+                .ready
+                .wait_timeout_while(st, timeout, |s| s.q.is_empty() && !s.closed && !s.kicked)
+                .unwrap()
+                .0;
             self.waiting.store(false, Ordering::Relaxed);
             st.kicked = false;
         }
@@ -677,7 +682,52 @@ impl FrameChannel {
 mod frame_channel_tests {
     use super::{FrameChannel, FramePop, FRAME_QUEUE_HARD_CAP, PREROLL_AUS};
     use crate::session::Frame;
-    use std::time::Duration;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    /// What a `pop(timeout)` that waits on an empty channel gives once `wake` ran, and after
+    /// how long.
+    fn woken_by(timeout: Duration, wake: impl FnOnce(&FrameChannel)) -> (FramePop, Duration) {
+        let ch = FrameChannel::new();
+        std::thread::scope(|s| {
+            let pop = s.spawn(|| {
+                let t0 = Instant::now();
+                (ch.pop(timeout), t0.elapsed())
+            });
+            while !ch.waiting.load(Ordering::Relaxed) && !pop.is_finished() {
+                std::thread::yield_now();
+            }
+            // `pop` sets `waiting` under this lock, so taking it proves that `pop` sleeps.
+            drop(ch.inner.lock().unwrap());
+            wake(&ch);
+            pop.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn a_wake_that_finds_no_frame_does_not_end_a_pop() {
+        let timeout = Duration::from_secs(2);
+        let (got, after) = woken_by(timeout, |ch| ch.ready.notify_all());
+        assert!(matches!(got, FramePop::Timeout));
+        assert!(
+            after >= timeout,
+            "Timeout after {after:?} of a {timeout:?} pop"
+        );
+    }
+
+    #[test]
+    fn a_frame_a_kick_or_a_close_ends_a_waiting_pop_at_once() {
+        let long = Duration::from_secs(60);
+        let (got, frame_after) = woken_by(long, |ch| ch.push(frame(1)));
+        assert!(matches!(got, FramePop::Frame(_)));
+        let (got, kick_after) = woken_by(long, FrameChannel::kick);
+        assert!(matches!(got, FramePop::Timeout));
+        let (got, close_after) = woken_by(long, FrameChannel::close);
+        assert!(matches!(got, FramePop::Closed));
+        for after in [frame_after, kick_after, close_after] {
+            assert!(after < Duration::from_secs(5), "ended after {after:?}");
+        }
+    }
 
     #[test]
     fn a_kick_returns_the_next_pop_at_once_and_wakes_a_waiting_one() {
@@ -805,10 +855,14 @@ mod frame_channel_tests {
     #[test]
     fn empty_pop_times_out_not_closed() {
         let ch = FrameChannel::new();
-        assert!(matches!(
-            ch.pop(Duration::from_millis(1)),
-            FramePop::Timeout
-        ));
+        let timeout = Duration::from_millis(50);
+        let t0 = Instant::now();
+        assert!(matches!(ch.pop(timeout), FramePop::Timeout));
+        let after = t0.elapsed();
+        assert!(
+            after >= timeout && after < Duration::from_secs(5),
+            "{after:?}"
+        );
     }
 
     #[test]

@@ -29,6 +29,32 @@ import {
 } from "./updateView";
 
 /**
+ * Asks the host to look for an update now. A check that changes nothing on screen still answers,
+ * or the click looks dead.
+ */
+export function useUpdateCheck() {
+	const qc = useQueryClient();
+	const check = useForceUpdateCheck();
+	const run = () =>
+		check.mutate(undefined, {
+			onSuccess: (fresh) => {
+				qc.setQueryData(getGetUpdateStatusQueryKey(), fresh);
+				if (fresh.manifest && !fresh.available && !fresh.last_error) {
+					toast.success(m.update_up_to_date());
+				}
+			},
+			// The host's own words for a throttled check; a bare 429 gets the generic line.
+			onError: (e) =>
+				toast.error(
+					!apiErrorCode(e) && e instanceof ApiError && e.status === 429
+						? m.update_apply_throttled()
+						: (apiErrorMessage(e) ?? m.update_error()),
+				),
+		});
+	return { run, busy: check.isPending };
+}
+
+/**
  * The host update: check everywhere, one-click apply where the host reports `apply` as `full`
  * or `staged`. The apply flow survives the console's own backends dying: once an
  * apply is accepted, the card renders from the LAST status snapshot (React Query keeps data
@@ -37,7 +63,6 @@ import {
  * from the moment the page first sees it.
  */
 export function useUpdate() {
-	const qc = useQueryClient();
 	const [applying, setApplying] = useState<Applying>(null);
 	const [wait, setWait] = useState<JobWait>(null);
 
@@ -45,7 +70,7 @@ export function useUpdate() {
 		// Poll fast while an apply is in flight so the post-restart status lands promptly.
 		query: { refetchInterval: applying ? 3_000 : 60_000 },
 	});
-	const check = useForceUpdateCheck();
+	const check = useUpdateCheck();
 
 	const s = status.data;
 	// The apply resolved: either the host answers with the target version (reconcile wrote
@@ -65,28 +90,10 @@ export function useUpdate() {
 	const nextWait = nextJobWait(Boolean(s?.job), applying, wait, Date.now());
 	if (nextWait !== wait) setWait(nextWait);
 
-	// A check that changes nothing on screen still answers, or the click looks dead.
-	const checkNow = () =>
-		check.mutate(undefined, {
-			onSuccess: (fresh) => {
-				qc.setQueryData(getGetUpdateStatusQueryKey(), fresh);
-				if (fresh.manifest && !fresh.available && !fresh.last_error) {
-					toast.success(m.update_up_to_date());
-				}
-			},
-			// The host's own words for a throttled check; a bare 429 gets the generic line.
-			onError: (e) =>
-				toast.error(
-					!apiErrorCode(e) && e instanceof ApiError && e.status === 429
-						? m.update_apply_throttled()
-						: (apiErrorMessage(e) ?? m.update_error()),
-				),
-		});
-
 	return {
 		state: status,
-		onCheck: checkNow,
-		checkBusy: check.isPending,
+		onCheck: check.run,
+		checkBusy: check.busy,
 		applying,
 		wait,
 		onApplied: (target: string) =>

@@ -146,6 +146,29 @@ export const DetectHint = Schema.Struct({
 });
 export type DetectHint = typeof DetectHint.Type;
 
+/**
+ * A rating an age board gave a title, by the name the host knows it under. A host that knows no
+ * ratings ignores the field, and one that doesn't know a name drops it.
+ */
+export const AgeRating = Schema.Literals([
+	"PEGI 3",
+	"PEGI 7",
+	"PEGI 12",
+	"PEGI 16",
+	"PEGI 18",
+	"ESRB E",
+	"ESRB E10+",
+	"ESRB T",
+	"ESRB M",
+	"ESRB AO",
+	"USK 0",
+	"USK 6",
+	"USK 12",
+	"USK 16",
+	"USK 18",
+]);
+export type AgeRating = typeof AgeRating.Type;
+
 /** Descriptive metadata, flat on the wire beside `title` (mirrors the host's flattened
  * `GameMeta`). All fields optional; values are free-form display strings — the host does not
  * normalize platform/genre vocabularies. */
@@ -166,6 +189,8 @@ export const GameMeta = Schema.Struct({
 	region: Schema.optionalKey(Schema.NullOr(Schema.String)),
 	/** Maximum simultaneous (local) players. */
 	players: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+	/** What age boards gave the title. A profile's age limit goes by them. */
+	age_ratings: Schema.optionalKey(Schema.Array(AgeRating)),
 });
 export type GameMeta = typeof GameMeta.Type;
 
@@ -222,6 +247,13 @@ export const Install = Schema.Struct({
 });
 export type Install = typeof Install.Type;
 
+/** One account a launcher knows on this host: its own stable id, and the name the console shows. */
+export const LauncherAccount = Schema.Struct({
+	id: Schema.String,
+	name: Schema.String,
+});
+export type LauncherAccount = typeof LauncherAccount.Type;
+
 export const ProviderEntry = Schema.Struct({
 	external_id: Schema.String,
 	title: Schema.String,
@@ -257,6 +289,13 @@ export const ProviderEntry = Schema.Struct({
 	on_window: Schema.optionalKey(OnWindow),
 	audio: Schema.optionalKey(Schema.NullOr(AudioPolicy)),
 	install: Schema.optionalKey(Install),
+	/**
+	 * The ids of the {@link LauncherAccount}s the title belongs to. Leave it off when every account
+	 * has it. A profile that plays as some of the accounts lists their titles alone.
+	 */
+	accounts: Schema.optionalKey(Schema.Array(Schema.String)),
+	/** The ids of the accounts that hide the title in the launcher. */
+	hidden_by: Schema.optionalKey(Schema.Array(Schema.String)),
 	...GameMeta.fields,
 });
 export type ProviderEntry = typeof ProviderEntry.Type;

@@ -246,10 +246,9 @@ pub(crate) fn display_settings_state() -> DisplaySettingsState {
         client_enforced.push("screen".into());
     }
     // A contract seat has nothing to set: the contract fixes its desktop, and only a device's
-    // cap, scale and second-device rule follow the device here.
+    // cap, scale, second-device rule and (where seats pick a slot) identity follow the device.
     if store.follows_contract() {
-        enforced.clear();
-        client_enforced.retain(|f| matches!(f.as_str(), "max_mode" | "scale" | "mode_conflict"));
+        apply_seat_contract(&mut enforced, &mut client_enforced);
     }
     // Overlays ride their own field, never `settings`. The console PUTs `settings`
     // back whole, and the PUT refuses a body carrying `clients` — so leaving them
@@ -357,6 +356,16 @@ async fn arrange_live(fresh: bool) {
     if let Err(e) = done.await {
         tracing::warn!(error = %e, "display layout not applied to live screens");
     }
+}
+
+/// Narrow `GET /display/settings` enforcement lists to the seat contract: nothing host-wide,
+/// and per device only the fields that carry over from the box.
+pub(super) fn apply_seat_contract(enforced: &mut Vec<String>, client_enforced: &mut Vec<String>) {
+    enforced.clear();
+    client_enforced.retain(|f| {
+        matches!(f.as_str(), "max_mode" | "scale" | "mode_conflict")
+            || (crate::vdisplay::policy::IDENTITY_FOLLOWS_A_SEAT && f == "identity")
+    });
 }
 
 /// A contract seat has no display settings of its own: every write is the box's to make.
@@ -723,6 +732,40 @@ pub(crate) struct ApiDisplayInfo {
 #[derive(Serialize, ToSchema)]
 pub(crate) struct DisplayStateResponse {
     displays: Vec<ApiDisplayInfo>,
+    shared_screen: SharedScreen,
+}
+
+/// What a device invited to share the host's screen gets if it connects now.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SharedScreen {
+    kind: SharedScreenKind,
+    /// `stream`: the name of the device whose stream it joins, `null` if nameless. `monitor`:
+    /// the monitor's description. `new`: `null`.
+    #[schema(example = "Dell U2723QE")]
+    label: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum SharedScreenKind {
+    /// The stream that is live.
+    Stream,
+    /// The host's monitor that is on, while nobody streams.
+    Monitor,
+    /// A new screen of its own.
+    New,
+}
+
+impl From<crate::vdisplay::SharedScreen> for SharedScreen {
+    fn from(shared: crate::vdisplay::SharedScreen) -> Self {
+        use crate::vdisplay::SharedScreen as Now;
+        let (kind, label) = match shared {
+            Now::Stream(device) => (SharedScreenKind::Stream, device),
+            Now::Monitor(description) => (SharedScreenKind::Monitor, Some(description)),
+            Now::New => (SharedScreenKind::New, None),
+        };
+        SharedScreen { kind, label }
+    }
 }
 
 /// Physical monitor as the compositor reports it.
@@ -1012,10 +1055,7 @@ pub(crate) async fn get_display_targets(
         .map(|fp| crate::vdisplay::screen_target(Some(fp), may_choose).0);
     // Shells out / D-Bus / Wayland, or walks CCD on Windows: off the async worker.
     let (compositor, heads) = blocking("monitor_list", || {
-        #[cfg(windows)]
-        let compositor = Some(Compositor::Windows);
-        #[cfg(not(windows))]
-        let compositor = crate::vdisplay::detect().ok();
+        let compositor = crate::vdisplay::live_compositor();
         (compositor, crate::vdisplay::heads(compositor))
     })
     .await?;
@@ -1079,7 +1119,8 @@ pub(crate) struct ReleaseDisplayResult {
 
 /// Live virtual displays
 ///
-/// Active (streaming), lingering (countdown to teardown), or pinned.
+/// Active (streaming), lingering (countdown to teardown), or pinned. `shared_screen` is what a
+/// device invited to share the screen gets if it connects now.
 /// See `design/display-management.md`.
 #[utoipa::path(
     get,
@@ -1091,7 +1132,17 @@ pub(crate) struct ReleaseDisplayResult {
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
     )
 )]
-pub(crate) async fn get_display_state() -> Json<DisplayStateResponse> {
+pub(crate) async fn get_display_state() -> Result<Json<DisplayStateResponse>, Response> {
+    // Asks the compositor for its monitors while nobody streams: off the async worker.
+    let shared = blocking("monitor_list", crate::vdisplay::shared_screen).await?;
+    Ok(Json(DisplayStateResponse {
+        displays: displays(),
+        shared_screen: shared.into(),
+    }))
+}
+
+/// Every virtual display, streamed or kept, with the box's own Game Mode while a takeover holds it.
+fn displays() -> Vec<ApiDisplayInfo> {
     let snap = crate::vdisplay::registry::snapshot();
     let displays = snap.displays.into_iter().map(|d| ApiDisplayInfo {
         slot: d.slot,
@@ -1111,9 +1162,34 @@ pub(crate) async fn get_display_state() -> Json<DisplayStateResponse> {
     });
     #[cfg(target_os = "linux")]
     let displays = displays.chain(held_game_mode());
-    Json(DisplayStateResponse {
-        displays: displays.collect(),
-    })
+    displays.collect()
+}
+
+/// What releasing every kept display would close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kept {
+    /// No display is kept.
+    Nothing,
+    /// Screens alone: a desktop's windows move to its other monitors.
+    Screens,
+    /// A gamescope among them, and with it every program that runs in it.
+    Programs,
+}
+
+/// [`Kept`] on this host now.
+pub(super) fn kept() -> Kept {
+    kept_among(displays().iter().map(|d| (&*d.backend, &*d.state)))
+}
+
+/// [`Kept`] over each display's backend and state.
+fn kept_among<'a>(displays: impl Iterator<Item = (&'a str, &'a str)>) -> Kept {
+    displays
+        .filter(|(_, state)| *state != "active")
+        .fold(Kept::Nothing, |kept, (backend, _)| match backend {
+            "gamescope" => Kept::Programs,
+            _ if kept == Kept::Programs => kept,
+            _ => Kept::Screens,
+        })
 }
 
 /// The `slot` of a held gamescope takeover. Not a pool generation, and safe as a JS number.
@@ -1169,25 +1245,27 @@ fn held_game_mode() -> Option<ApiDisplayInfo> {
 pub(crate) async fn release_display(
     ApiJson(req): ApiJson<ReleaseDisplayRequest>,
 ) -> Json<ReleaseDisplayResult> {
-    // Teardown restores the topology: CCD commits, a driver IOCTL and, on the slow paths, a
-    // PowerShell shell-out — seconds of blocking work. Off the async worker, as the listing
-    // above already does.
     let slot = req.slot;
-    let released = tokio::task::spawn_blocking(move || {
-        let released = crate::vdisplay::registry::release(slot);
-        #[cfg(target_os = "linux")]
-        if slot.is_none_or(|s| s == GAME_MODE_SLOT)
-            && !crate::compositor_route::gamescope_sessions_live()
-            && crate::vdisplay::release_managed_session()
-        {
-            return released + 1;
-        }
-        released
-    })
-    .await
-    .unwrap_or(0);
+    let released = tokio::task::spawn_blocking(move || release_kept(slot))
+        .await
+        .unwrap_or(0);
     tracing::info!(slot = ?req.slot, released, "management API: display release");
     Json(ReleaseDisplayResult { released })
+}
+
+/// Release the kept display `slot`, or every one for `None`; returns how many went. Seconds of
+/// blocking work: the teardown restores the monitors through CCD commits, a driver IOCTL and,
+/// on the slow paths, a PowerShell process. Call it off the async worker.
+pub(super) fn release_kept(slot: Option<u64>) -> usize {
+    let released = crate::vdisplay::registry::release(slot);
+    #[cfg(target_os = "linux")]
+    if slot.is_none_or(|s| s == GAME_MODE_SLOT)
+        && !crate::compositor_route::gamescope_sessions_live()
+        && crate::vdisplay::release_managed_session()
+    {
+        return released + 1;
+    }
+    released
 }
 
 /// Manual layout: identity-slot id as string (same id `/display/state` reports) → desktop offset.

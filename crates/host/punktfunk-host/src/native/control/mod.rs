@@ -3,7 +3,7 @@
 //! After handshake the control stream stays open. This task is its sole writer:
 //! inbound client requests share a `select!` with outbound probe results, mode
 //! corrections, bitrate retargets, pipeline gaps, shard-payload changes, cursor
-//! shapes, clipboard offers, and access updates. Validated changes go to the
+//! shapes, clipboard offers, dragged files, host load, and access updates. Validated changes go to the
 //! data-plane thread over the session's mpsc bridges.
 //!
 //! `run` is the `select!` over a `ControlTask`: one method per arm here, one per inbound
@@ -18,6 +18,7 @@
 //! Evidence: `design/shard-payload-reneg.md`, `design/per-client-access.md`,
 //! `design/clipboard-and-file-transfer.md`.
 
+mod drag;
 mod inbound;
 mod rate;
 
@@ -30,7 +31,7 @@ use punktfunk_core::abr::governor::{ShareWindow, NO_SHARE_KBPS};
 use punktfunk_core::abr::record::AskedBy;
 use punktfunk_core::abr::{Shape, ShapeState};
 use punktfunk_core::quic::v2::{dgram::Feedback, io as v2io, msg as v2msg};
-use punktfunk_core::quic::{AckReason, ClipControl, ClipOffer, ClipState, RateLine};
+use punktfunk_core::quic::{AckReason, ClipControl, ClipOffer, ClipState, HostLoad, RateLine};
 
 /// The ack this client can read. The reason byte goes only to a client that
 /// asked for it (`EXT_ABR_ACK_REASON`); every other client gets the rate alone,
@@ -45,16 +46,16 @@ fn bitrate_ack(kbps: u32, why: AckReason, client_reads_reason: bool) -> BitrateC
 /// Least time between two `RateLine`s. What sets the rate may change with every frame.
 const LINE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// The next line the host's rule has for the client, no sooner than `at`. Never, for a session
-/// with no `lines`.
-async fn next_line(
-    lines: &mut Option<tokio::sync::watch::Receiver<Option<RateLine>>>,
+/// The next value `told` has for the client, no sooner than `at`. Never, for a session with no
+/// `told`.
+async fn next_told<T: Copy>(
+    told: &mut Option<tokio::sync::watch::Receiver<Option<T>>>,
     at: tokio::time::Instant,
-) -> Option<RateLine> {
-    if let Some(lines) = lines {
+) -> Option<T> {
+    if let Some(told) = told {
         tokio::time::sleep_until(at).await;
-        if lines.changed().await.is_ok() {
-            return *lines.borrow_and_update();
+        if told.changed().await.is_ok() {
+            return *told.borrow_and_update();
         }
     }
     std::future::pending().await
@@ -338,6 +339,9 @@ pub(super) struct Task {
     /// from the lease when the game dies on the spot.
     pub(super) launch_outcome_rx:
         tokio::sync::mpsc::UnboundedReceiver<punktfunk_core::quic::LaunchOutcome>,
+    /// The host's load, for a client that shows it (`FEATURE_HOST_LOAD`). Holding a receiver is
+    /// what keeps the host measuring.
+    pub(super) load: Option<tokio::sync::watch::Receiver<Option<HostLoad>>>,
     /// Named on the per-minute `link health` line, so a journal sorts by client.
     pub(super) peer: std::net::IpAddr,
     /// Which plane carries this session; named on grant-drop warnings.
@@ -515,10 +519,14 @@ struct ControlTask {
     /// What the host's rule has to say to the client, and when the next of it may leave.
     lines: Option<tokio::sync::watch::Receiver<Option<RateLine>>>,
     line_at: tokio::time::Instant,
+    /// When the next `HostLoad` may leave.
+    load_at: tokio::time::Instant,
     /// Feedback numbers acted on so far; a repeat or a reordered older copy is skipped.
     last_window: u32,
     last_ask: u32,
     retired: punktfunk_core::quic::v2::dgram::RetiredFeedback,
+    /// The device's open ask about a drag, with the covers over the screens.
+    drag: Option<drag::Drag>,
 }
 
 impl Task {
@@ -590,9 +598,11 @@ pub(super) async fn run(task: Task) {
                 c.on_clip_available(moved.is_ok()).await
             }
             caps = c.task.ends.caps_rx.recv(), if !c.closed.caps => c.on_caps(caps).await,
+            next = drag::next(&mut c.drag) => c.on_drag_next(next).await,
             retarget = c.task.ends.retarget_rx.recv() => c.on_retarget(retarget).await,
             gap = c.task.ends.gap_rx.recv() => c.on_gap(gap).await,
-            line = next_line(&mut c.lines, c.line_at) => c.on_line(line).await,
+            line = next_told(&mut c.lines, c.line_at) => c.on_line(line).await,
+            load = next_told(&mut c.task.load, c.load_at) => c.on_load(load).await,
             _ = c.link_tick.tick() => {
                 c.emit_link();
                 Ok(())
@@ -661,9 +671,11 @@ impl ControlTask {
             link_tick,
             lines: task.shared.decided.as_ref().map(|d| d.lines()),
             line_at: tokio::time::Instant::now(),
+            load_at: tokio::time::Instant::now(),
             last_window: 0,
             last_ask: 0,
             retired: Default::default(),
+            drag: None,
             task,
         }
     }
@@ -1093,6 +1105,15 @@ impl ControlTask {
         self.send(&line).await
     }
 
+    /// How busy the host is now. `None` before the sampler's first reading.
+    async fn on_load(&mut self, load: Option<HostLoad>) -> Step {
+        let Some(load) = load else {
+            return Ok(());
+        };
+        self.load_at = tokio::time::Instant::now() + crate::telemetry::host_load::EVERY;
+        self.send(&load).await
+    }
+
     /// A rebuild's measured gap, after the fact: the client's bitrate controller drops the
     /// straddling report window rather than read the stall as congestion.
     async fn on_gap(&mut self, gap: Option<u32>) -> Step {
@@ -1110,16 +1131,17 @@ impl ControlTask {
     /// silent minute ran at rather than a zero it never measured.
     fn emit_link(&mut self) {
         let task = &self.task;
-        let m = self.link.close(
-            &task.counters.link,
+        let line = task.shared.decided.as_ref().and_then(|d| d.line());
+        emit_link_window(
+            &mut self.link,
+            &task.counters,
             fec_pct(task.shared.fec_target.load(Ordering::Relaxed)),
             task.shared.live_bitrate.load(Ordering::Relaxed),
+            task.peer,
+            line,
+            task.codec,
+            &task.stats,
         );
-        let line = task.shared.decided.as_ref().and_then(|d| d.line());
-        crate::link_health::emit(&m, task.peer, line);
-        if task.stats.is_armed() {
-            task.stats.push_link(m);
-        }
     }
 
     /// The stream thread's answer to a codec or HDR ask, acked with the ask it answers. A yes
@@ -1198,6 +1220,30 @@ fn resolve_clip_control(
             };
             (ctl.enabled, p, reason)
         }
+    }
+}
+
+/// Close the minute's `link health` window, emit the `encoder qp` line beside it when the
+/// encoder reported quantizers, and append to an armed capture.
+#[allow(clippy::too_many_arguments)]
+fn emit_link_window(
+    link: &mut crate::link_health::LinkWindow,
+    counters: &crate::session_status::SessionCounters,
+    fec_percent: u8,
+    bitrate_kbps: u32,
+    peer: std::net::IpAddr,
+    line: Option<RateLine>,
+    fallback_codec: crate::encode::Codec,
+    stats: &crate::stats_recorder::StatsRecorder,
+) {
+    let m = link.close(&counters.link, fec_percent, bitrate_kbps);
+    crate::link_health::emit(&m, peer, line);
+    if let Some((codec_bit, q)) = counters.encoder_qp.take() {
+        let codec = crate::encode::Codec::from_bit(codec_bit).unwrap_or(fallback_codec);
+        crate::telemetry::encoder_qp::emit(m.session_id, codec, &q);
+    }
+    if stats.is_armed() {
+        stats.push_link(m);
     }
 }
 
@@ -2172,5 +2218,64 @@ pub(crate) mod tests {
         assert_eq!(second, (InputKind::TextInput, hangul));
         assert_eq!(counters.input_events.load(Ordering::Relaxed), 2);
         assert_eq!(counters.input_dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// Closing a minute drains `counters.encoder_qp` and emits an `encoder qp` line beside
+    /// `link health`; an empty minute emits only `link health`.
+    #[test]
+    fn emit_link_drains_and_logs_encoder_qp() {
+        let counters = crate::session_status::SessionCounters::default();
+        counters.link.set_session_id(42);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stats = crate::stats_recorder::StatsRecorder::new(dir.path().to_path_buf());
+        let peer = std::net::IpAddr::from([127, 0, 0, 1]);
+        let mut link = crate::link_health::LinkWindow::new(&counters.link);
+
+        let empty_log = crate::encode_recovery::tests::logged(|| {
+            emit_link_window(
+                &mut link,
+                &counters,
+                10,
+                20_000,
+                peer,
+                None,
+                crate::encode::Codec::H265,
+                &stats,
+            );
+        });
+        assert!(empty_log.contains("link health"), "{empty_log}");
+        assert!(
+            !empty_log.contains("encoder qp"),
+            "no quantizer samples, no encoder qp line: {empty_log}"
+        );
+
+        for qp in [18, 22, 26, 30] {
+            counters.encoder_qp.add(crate::encode::Codec::Av1.bit(), qp);
+        }
+        let populated_log = crate::encode_recovery::tests::logged(|| {
+            emit_link_window(
+                &mut link,
+                &counters,
+                10,
+                20_000,
+                peer,
+                None,
+                crate::encode::Codec::H265,
+                &stats,
+            );
+        });
+        assert!(populated_log.contains("link health"), "{populated_log}");
+        assert!(populated_log.contains("encoder qp"), "{populated_log}");
+        assert!(populated_log.contains("session=42"), "{populated_log}");
+        assert!(populated_log.contains("codec=Av1"), "{populated_log}");
+        assert!(populated_log.contains("frames=4"), "{populated_log}");
+        assert!(populated_log.contains("qp_mean=24"), "{populated_log}");
+        assert!(populated_log.contains("qp_p90=30"), "{populated_log}");
+        assert!(populated_log.contains("qp_max=30"), "{populated_log}");
+        assert_eq!(
+            counters.encoder_qp.take(),
+            None,
+            "emit_link drained the window"
+        );
     }
 }

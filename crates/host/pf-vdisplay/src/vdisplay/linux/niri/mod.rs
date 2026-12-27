@@ -322,8 +322,7 @@ impl VirtualDisplay for NiriDisplay {
     /// finds none there.
     fn set_client_identity(&mut self, fingerprint: Option<[u8; 32]>) {
         self.client_fp = fingerprint;
-        let default = crate::policy::Identity::Shared;
-        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0));
     }
 
     fn client_identity(&self) -> Option<[u8; 32]> {
@@ -400,11 +399,7 @@ impl VirtualDisplay for NiriDisplay {
         let mode = screen.mode();
         probe()?;
         reclaim_leftovers_once();
-        self.last_slot = crate::identity::resolve_slot(
-            self.client_fp,
-            (mode.width, mode.height),
-            crate::policy::Identity::Shared,
-        );
+        self.last_slot = crate::identity::resolve_slot(self.client_fp, (mode.width, mode.height));
         events::ensure_running();
         // A create whose handoff never completed still owns its cast.
         self.pending_cast = None;
@@ -529,11 +524,7 @@ mod tests {
                 )
                 .unwrap();
                 let fp = Some([9u8; 32]);
-                let slot = crate::identity::resolve_slot(
-                    fp,
-                    (1920, 1080),
-                    crate::policy::Identity::Shared,
-                );
+                let slot = crate::identity::resolve_slot(fp, (1920, 1080));
                 assert!(slot.is_some(), "a per-client device has a slot");
                 let mut d = super::NiriDisplay::new().unwrap();
                 d.set_client_identity(fp);

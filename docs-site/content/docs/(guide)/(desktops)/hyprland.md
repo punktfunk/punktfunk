@@ -1,25 +1,45 @@
 ---
 title: Hyprland
-description: Stream a Hyprland session through xdg-desktop-portal-hyprland, and fix portal routing, permissions and black streams.
+description: Stream a Hyprland desktop, what it needs, HDR, and how to fix it when it doesn't work.
 ---
 
-Stream a Hyprland session. Install the host first: [Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or
-[Fedora](/docs/fedora); on Omarchy, follow [Omarchy](/docs/omarchy).
+The host can stream a Hyprland desktop. Any Hyprland version works, as long as the package
+`xdg-desktop-portal-hyprland` is installed. HDR needs [Hyprland 0.57](#hdr-on-hyprland). On Omarchy,
+follow [Omarchy](/docs/omarchy) instead of this page.
 
 ## What works
 
-- Each client gets its own headless output at its exact mode. The host captures it straight from
-  Hyprland on the GPU, or through **xdg-desktop-portal-hyprland** (xdph) when it can't. No share
-  dialog appears.
-- Keyboard and mouse go in through the virtual pointer and keyboard protocols.
-- Library launches open on their own workspace on the streamed output.
-- When the streamed output goes, its windows move to a remaining monitor.
-- A `hyprctl reload` mid-stream keeps the client's mode.
-- HDR, with Punktfunk's capture plugin: see [HDR on Hyprland](#hdr-on-hyprland).
+- Each device gets a virtual display of its own, at that device's resolution and refresh rate. No
+  dialog asks you which screen to share.
+- Keyboard and mouse work.
+- A game that you start from the app's library opens on a workspace of its own on the virtual
+  display.
+- When the stream ends, windows on the virtual display move to one of your monitors.
+- You can reload your Hyprland settings while you stream. The stream keeps its resolution.
+- HDR works with a plugin: [HDR on Hyprland](#hdr-on-hyprland).
 
-It needs a running Hyprland session and xdph. If another portal backend (gtk, wlr) is installed
-too, route ScreenCast to xdph in `~/.config/xdg-desktop-portal/hyprland-portals.conf`, then run
-`systemctl --user restart xdg-desktop-portal`:
+## Set it up [#start-the-host]
+
+1. Install the host: [Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or [Fedora](/docs/fedora).
+2. Install `xdg-desktop-portal-hyprland` from your system's packages, if it isn't there yet. The host
+   uses it when it can't capture Hyprland directly.
+3. Start the host from a terminal inside your Hyprland session:
+
+   ```sh
+   systemctl --user enable --now punktfunk-host
+   ```
+
+4. Open the [web console](/docs/web-console) and [pair a device](/docs/pairing).
+
+You don't have to change `host.env`, the host's settings file. Leave `PUNKTFUNK_COMPOSITOR` out of it.
+With a desktop set there, the host no longer finds your desktop by itself, and a stream ends when you
+switch to another desktop or to Game Mode.
+
+### More than one desktop portal
+
+A desktop portal is the program that lets apps capture the screen. If you installed another one too,
+such as the one for GTK or wlroots, choose Hyprland's for screen capture. Put this in
+`~/.config/xdg-desktop-portal/hyprland-portals.conf`:
 
 ```ini
 [preferred]
@@ -27,39 +47,29 @@ default=gtk
 org.freedesktop.impl.portal.ScreenCast=hyprland
 ```
 
-## host.env
+Then run `systemctl --user restart xdg-desktop-portal`.
 
-Nothing is required: the host finds Hyprland on every connect.
+While the host captures through the portal, it adds its own entry to `~/.config/hypr/xdph.conf`. A
+screen picker that you set there keeps working for other apps.
 
-Don't set `PUNKTFUNK_COMPOSITOR`: a pin turns off detection and session following. Every other
-option is in [Configuration](/docs/configuration).
+## Known limits
 
-The host leaves `~/.config/hypr/xdph.conf` alone while it captures Hyprland directly. When it
-falls back to xdph (a software encoder, or a Hyprland it can't capture directly), it adds its
-picker there and restarts xdph. A picker you configured there still runs for every share the
-host didn't ask for, and comes back when the host stops.
-
-## Start the host
-
-From inside your Hyprland session:
-
-```sh
-systemctl --user enable --now punktfunk-host
-journalctl --user -u punktfunk-host -f    # watch it start and print its fingerprint
-```
-
-Open [the web console](/docs/web-console) to pair a [client](/docs/clients). To serve Moonlight
-too, see [What the unit starts](/docs/running-as-a-service#what-the-unit-starts).
+- **Touch:** [Touch passthrough](/docs/input#touch-modes) doesn't work here. The app uses **Trackpad**
+  instead and says so.
+- **Display scale:** the virtual display starts at the scale that fits your device's screen. The host
+  doesn't remember a scale you set yourself: [Persistent scaling](/docs/virtual-displays#persistent-scaling).
+- **Turning your monitors off while you stream:** the host turns them back on with `hyprctl reload`.
+  That also drops changes you made with `hyprctl keyword`, and it runs the `exec =` lines of your
+  settings again. See [Your monitors while streaming](/docs/virtual-displays#topology).
 
 ## HDR on Hyprland [#hdr-on-hyprland]
 
-Hyprland hands screen capture an SDR copy of every display, HDR or not. Punktfunk's capture
-plugin for Hyprland gives the host the display's own picture, so a stream can be HDR. Without it
-every session streams SDR.
+Hyprland gives screen capture an SDR copy of every display. Punktfunk's plugin for Hyprland gives the
+host the original picture, so the stream can be in HDR. Without the plugin, every stream is SDR.
 
-The plugin installs through `hyprpm`, Hyprland's plugin manager, which builds it on your PC for
-the Hyprland you run. It needs Hyprland 0.57 on an x86-64 PC. On Arch and Omarchy, `hyprpm` is a
-package of its own, and it brings the tools it builds with: `sudo pacman -S hyprpm`.
+You need Hyprland 0.57 on a PC with an Intel or AMD processor (x86-64). The plugin installs with
+`hyprpm`, Hyprland's plugin manager. On Arch and Omarchy, install that first:
+`sudo pacman -S hyprpm`. Then run:
 
 ```sh
 hyprpm update
@@ -67,12 +77,13 @@ hyprpm add https://github.com/punktfunk/hyprland-plugin
 hyprpm enable punktfunk-capture
 ```
 
-`hyprpm update` asks for your password, and `hyprpm add` asks you to confirm the repository.
-`hyprctl punktfunk-capture` answers `punktfunk-capture 1 0 0` once the plugin is loaded. The next
-session from a device with HDR on is HDR. Nothing changes in `host.env`, and no Hyprland option
-has to change.
+`hyprpm update` asks for your password, and `hyprpm add` asks you to confirm the repository. To check
+that the plugin is loaded, run `hyprctl punktfunk-capture`. It answers `punktfunk-capture 1 0 0`.
 
-**Load it at every start.** Run `hyprpm reload` from `hyprland.lua`:
+The next stream to a device that has HDR turned on is in HDR. You don't have to change `host.env` or
+any other Hyprland option.
+
+**Load it at every start.** Add this to `hyprland.lua`:
 
 ```lua
 hl.on("hyprland.start", function()
@@ -80,76 +91,68 @@ hl.on("hyprland.start", function()
 end)
 ```
 
-**After a Hyprland update**, run `hyprpm update`. It builds the plugin again for the new
-Hyprland. Until then Hyprland doesn't load it, and sessions stream SDR.
+**After a Hyprland update**, run `hyprpm update` again. Until you do, Hyprland doesn't load the
+plugin, and streams are SDR.
 
 **To remove it**, run `hyprpm remove punktfunk`.
 
-What the plugin changes:
+With the plugin:
 
-- HDR apps arrive in HDR, full screen or in a window. SDR windows beside them show at SDR
+- HDR apps arrive in HDR, full screen or in a window. SDR windows beside them keep a normal
   brightness.
-- Games see the peak brightness of the device you stream to. The host turns Hyprland's own
-  tone mapping off for the windows on the streamed display, so a game's picture arrives as the
-  game drew it.
-- Other screen capture, such as a recording, a screenshot or a screen share, stays as Hyprland
-  makes it.
+- Games see the peak brightness of the device you stream to, so their picture arrives as the game drew
+  it.
+- Recordings, screenshots and screen shares by other programs stay as they are.
 
-The rest of the HDR chain, and what to check when a stream comes out SDR, is on
-[HDR](/docs/hdr#linux--hyprland).
+If a stream still comes out in SDR, see [HDR on Hyprland](/docs/hdr#linux--hyprland).
 
 ## Headless session
 
-There is no packaged headless Hyprland session. Log in on the box, or let your display manager log
-you in automatically, and enable lingering so the host starts at boot:
-`sudo loginctl enable-linger "$USER"`.
-
-## Known limits
-
-- The streamed output starts at the scale that fits your device's screen. The host doesn't
-  remember a scale you set for a device: see
-  [Persistent scaling](/docs/virtual-displays#persistent-scaling).
-- Under **Turn off** in [Your monitors while streaming](/docs/virtual-displays#topology), the host
-  brings your monitors back with `hyprctl reload` when the display is released. That reload also
-  drops changes you made with `hyprctl keyword` and runs your `exec =` lines again. A reload during
-  the stream lights your monitors, and the host switches them off again.
+Punktfunk has no Hyprland session of its own for a PC without a monitor. Let your login manager log
+you in to Hyprland when the PC starts, and let the host start with the PC:
+`sudo loginctl enable-linger "$USER"`. The rest of the setup is under
+[A headless, always-on host](/docs/running-as-a-service#a-headless-always-on-host).
 
 ## Troubleshooting
 
 ### "hyprctl not reachable"
 
-The host can't find the Hyprland instance. Start it from inside the session, as above.
+The host can't find a running Hyprland. Start the host from a terminal inside your Hyprland session,
+as in [Set it up](#start-the-host).
 
 ### Black stream, and the host says the output "stayed 0x0"
 
-Hyprland couldn't allocate a buffer for the headless output; its log shows
-`GBM: Failed to allocate a GBM buffer`. This is a GPU driver or nested-session problem. Run
-Hyprland as a real session and check your driver's GBM support.
+Hyprland couldn't create the picture for the virtual display. Its log then shows
+`GBM: Failed to allocate a GBM buffer`. Log in to Hyprland directly instead of running it in a window,
+and check that your graphics driver is installed: [Requirements](/docs/requirements#gpu-and-driver).
 
 ### Black frames with `enforce_permissions` on [#permission-system]
 
-Hyprland 0.49 and newer has a permission system, off by default. When it is on, it denies screen
-capture without an error, and the stream shows black frames; the host logs a warning at its first
-stream. Grant `screencopy` to the host and to xdph, which the host falls back to, with the paths
-your packages installed. In `hyprland.lua`:
+Hyprland 0.49 and newer can block screen capture. The option is off by default. When it is on, the
+stream is black, and Hyprland shows no error. Allow the host to capture the screen in `hyprland.lua`:
 
 ```lua
 hl.permission("/usr/bin/punktfunk-host", "screencopy", "allow")
 hl.permission("/usr/(lib|libexec|lib64)/xdg-desktop-portal-hyprland", "screencopy", "allow")
 ```
 
-or in `hyprland.conf`:
+or, if you use it, in `hyprland.conf`:
 
 ```ini
 permission = /usr/bin/punktfunk-host, screencopy, allow
 permission = /usr/(lib|libexec|lib64)/xdg-desktop-portal-hyprland, screencopy, allow
 ```
 
-With the [capture plugin](#hdr-on-hyprland), also let `hyprpm` load plugins, or Hyprland asks each
-time: `hl.permission("/usr/(bin|local/bin)/hyprpm", "plugin", "allow")`.
+If you use the [plugin for HDR](#hdr-on-hyprland), allow `hyprpm` to load it too, or Hyprland asks
+each time:
 
-Restart Hyprland afterwards: it reads permissions only at startup. The virtual pointer needs no
-grant. Keyboards are allowed by default, but a `keyboard` rule that denies new keyboards also
-blocks the host's.
+```lua
+hl.permission("/usr/(bin|local/bin)/hyprpm", "plugin", "allow")
+```
 
-More fixes in [Troubleshooting](/docs/troubleshooting).
+Restart Hyprland afterwards, because it reads these lines only when it starts.
+
+If you block new keyboards with a `keyboard` rule, the keyboard of your stream is blocked too. Allow
+it as well.
+
+More causes are in [Troubleshooting](/docs/troubleshooting).

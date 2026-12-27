@@ -223,9 +223,31 @@ final class PadAudio: @unchecked Sendable {
         }
     }
 
+    /// Start `engine` on the DualSense whose audio device is `uid`, playing `ring`. False, with the
+    /// reason logged, when the device does not start.
+    static func start(
+        _ engine: AVAudioEngine, on uid: String, playing ring: some PadSamples
+    ) -> Bool {
+        guard let device = AudioDevices.deviceID(forUID: uid),
+            let unit = engine.outputNode.audioUnit, SessionAudio.setDevice(device, on: unit),
+            connect(ring, to: engine)
+        else {
+            log.warning("pad audio: the DualSense's audio device can't be selected")
+            return false
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            log.warning("pad audio: the DualSense's audio device did not start: \(error)")
+            return false
+        }
+        return true
+    }
+
     /// Play `ring` on the engine's output, channel for channel. The main mixer is left out: it does
     /// not pass four channels without a speaker layout through.
-    static func connect(_ ring: PadRing, to engine: AVAudioEngine) -> Bool {
+    static func connect(_ ring: some PadSamples, to engine: AVAudioEngine) -> Bool {
         let tag = kAudioChannelLayoutTag_DiscreteInOrder | UInt32(PadRing.channels)
         guard let layout = AVAudioChannelLayout(layoutTag: tag) else { return false }
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channelLayout: layout)
@@ -268,20 +290,7 @@ private final class PadPlayer {
         self.engine = engine
         self.renderer = renderer
         let ring = PadRing()
-        guard let device = AudioDevices.deviceID(forUID: route.uid),
-            let unit = engine.outputNode.audioUnit, SessionAudio.setDevice(device, on: unit),
-            PadAudio.connect(ring, to: engine)
-        else {
-            log.warning("pad audio: the DualSense's audio device can't be selected")
-            return nil
-        }
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            log.warning("pad audio: the DualSense's audio device did not start: \(error)")
-            return nil
-        }
+        guard PadAudio.start(engine, on: route.uid, playing: ring) else { return nil }
         log.info("pad audio: playing on the DualSense of pad \(route.pad)")
         renderer.setPadAudio(true)
         let pad = route.pad
@@ -316,12 +325,18 @@ private final class PadPlayer {
     func abandon() { stopFlag.stop() }
 }
 
+/// What a DualSense's audio device plays, in whole frames of `PadRing.channels`.
+protocol PadSamples: AnyObject {
+    /// Fill `out` with the next `want` samples. Runs in the device's IO callback.
+    func read(into out: UnsafeMutablePointer<Float>, count want: Int)
+}
+
 /// The buffer between the pull thread and the device's IO callback, in whole four-channel frames.
 ///
 /// Its depth is fixed at three of the device's periods, between 5 and 50 ms, as on the desktop.
 /// The host stops sending between two sounds, so running dry is how every sound ends here;
 /// `AudioRing` would read each end as a late link and grow.
-final class PadRing: @unchecked Sendable {
+final class PadRing: PadSamples, @unchecked Sendable {
     static let channels = 4
     private static let shallowest = 240 * channels // 5 ms
     private static let deepest = 2_400 * channels // 50 ms

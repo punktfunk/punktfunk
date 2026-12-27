@@ -40,7 +40,7 @@ pub(super) fn network_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
         content,
         vec![
             back_button(cx, WizStep::Network),
-            continue_button(cx, WizStep::Network, tools::wizard_install()),
+            continue_button(cx, WizStep::Network, w.install_label()),
         ],
     )
 }

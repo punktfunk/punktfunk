@@ -7,7 +7,7 @@ import XCTest
 
 final class ScreenOwnerTests: XCTestCase {
     private static let phases: [SessionPhase] = [
-        .idle, .connecting, .awaitingTrust(fingerprint: Data([1])), .streaming,
+        .idle, .connecting, .awaitingTrust(fingerprint: Data([1])), .streaming, .controlling,
     ]
 
     private func owner(
@@ -17,7 +17,8 @@ final class ScreenOwnerTests: XCTestCase {
     ) -> ScreenOwner {
         let connected: Bool
         switch phase {
-        case .idle, .connecting: connected = false
+        // `live` is a stream's connection, which a pad session has none of.
+        case .idle, .connecting, .controlling: connected = false
         case .awaitingTrust, .streaming: connected = true
         }
         return ScreenOwner.resolve(
@@ -63,6 +64,15 @@ final class ScreenOwnerTests: XCTestCase {
         XCTAssertFalse(streaming.showsConsole)
         XCTAssertTrue(streaming.streamTakesInput)
         XCTAssertTrue(streaming.showsError)
+    }
+
+    /// A pad session has its own screen: no home, no console, and the app says its errors.
+    func testAPadSessionTakesTheScreenFromBothHomes() {
+        for console in [false, true] {
+            let o = owner(console: console, .controlling, error: true)
+            XCTAssertFalse(o.showsHome || o.showsConsole || o.consoleOwnsScreen)
+            XCTAssertTrue(o.showsError)
+        }
     }
 
     /// The launch hold keeps the console over the stream, which takes no input.
@@ -136,7 +146,7 @@ final class ScreenOwnerTests: XCTestCase {
             XCTAssertFalse(o.showsConsole, label)
         }
         if o.showsError { XCTAssertTrue(error && !o.consoleOwnsScreen, label) }
-        XCTAssertTrue(live || o.showsHome, "nothing mounted: \(label)")
+        XCTAssertTrue(live || phase == .controlling || o.showsHome, "nothing mounted: \(label)")
         XCTAssertEqual(o.showsConsole, console && o.showsHome, label)
         if trust { XCTAssertFalse(o.streamTakesInput || o.consoleOwnsScreen, label) }
         if hold { XCTAssertFalse(o.streamTakesInput, label) }

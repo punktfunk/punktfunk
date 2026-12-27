@@ -3,8 +3,8 @@ title: Code map
 description: Which crate, client or package holds what, how the crate groups depend on each other, and where to start for a given change.
 ---
 
-Find the directory a change belongs in. Rust crates sit in `crates/<group>/`, the apps people
-install in `clients/`, and everything written in TypeScript at the top level.
+Find the directory a change belongs in. Rust crates sit in `crates/<group>/`, and the client apps
+in `clients/`. The web console, the SDK and the plugin kit have a directory each at the top level.
 
 ```mermaid The crate groups and what each may depend on
 graph TD
@@ -29,15 +29,16 @@ CI if a crate breaks these rules.
 | A message or number on the wire | `crates/core/punktfunk-core/src/quic/`; every number is in `quic/v2/registry.rs` |
 | Packets, error correction or encryption | `crates/core/punktfunk-core/src/{packet,fec,crypto.rs}` |
 | What a session does on the host | `crates/host/punktfunk-host/src/native.rs` and `native/` |
-| Support for another compositor | `crates/host/pf-vdisplay`, one backend per compositor behind `VirtualDisplay` |
-| An encoder backend | `crates/host/pf-encode`; the `Encoder` trait is in `pf-encode-core` |
+| Support for another compositor | `crates/host/pf-vdisplay`, one backend per compositor behind the `VirtualDisplay` trait |
+| An encoder backend | `crates/host/pf-encode`, or `pf-encode-win` for Windows; the `Encoder` trait is in `pf-encode-core` |
 | A capture source | `crates/host/pf-capture`; the contract is `docs/adr/0001` |
 | How input reaches the desktop | `crates/host/pf-inject` |
 | A management API route | `crates/host/punktfunk-host/src/mgmt/`, then the [checklist](/docs/developers/management-api#changing-the-api) |
 | A host setting | `crates/host/pf-host-config`, the settings registry |
 | The web console | `web/` |
-| The desktop clients' stream window | `crates/client/pf-presenter`; the overlay and gamepad UI are `pf-console-ui` |
-| The decode ladder | `crates/client/pf-client-video` |
+| The desktop clients' stream window | `crates/client/pf-presenter` |
+| The controller interface and what lies over a stream | `crates/client/pf-console-ui` ([Build a screen](/docs/developers/console-ui)) |
+| Which decoder a client tries, and in what order | `crates/client/pf-client-video` |
 | Text a person reads | `l10n/messages`, never a literal in code ([docs/l10n.md](https://git.unom.io/unom/punktfunk/src/branch/main/docs/l10n.md)) |
 
 ## Shared by host and clients
@@ -50,6 +51,7 @@ CI if a crate breaks these rules.
 | `crates/core/pf-installer-fetch` | Installer download, hash and Authenticode check for the Windows update (Windows only) |
 | `crates/core/pf-fluent` | WinUI theme colors and motion for the Windows client and installer |
 | `crates/core/pf-video-codec` | The video codec type: each codec's wire bit, name, label and size limit |
+| `crates/core/pf-invite` | Friend invites: the packets, their sealing (`seal` feature) and the invite server's logic (`relay` feature) |
 | `crates/core/vendor`, `crates/host/vendor` | Patched copies of `mdns-sd` and `rusty_enet` |
 | `crates/codec/pf-bitstream` | Access-unit parsing and decode plans for H.264, HEVC and AV1 |
 | `crates/codec/pf-vkdecode`, `pf-vaapi`, `pf-dxvadec` | Native decoders: Vulkan Video, VAAPI, D3D11VA |
@@ -70,8 +72,8 @@ CI if a crate breaks these rules.
 | `crates/host/pf-encode`, `pf-encode-win` | Encoder backends: Linux and macOS, Windows |
 | `crates/host/pf-encode-session` | Windows: pool slot to encoder to access-unit section, shared by the driver and the capture worker |
 | `crates/host/pf-zerocopy` | CUDA, EGL and Vulkan dmabuf import (Linux) |
-| `crates/host/pf-inject` | Keyboard, mouse, pen and virtual-gamepad injection |
-| `crates/host/pf-audio` | Desktop audio capture, the virtual microphone, pad audio |
+| `crates/host/pf-inject` | Keyboard, mouse, pen and virtual-controller injection |
+| `crates/host/pf-audio` | Desktop audio capture, the virtual microphone, controller audio |
 | `crates/host/pf-clipboard` | Shared clipboard backends |
 | `crates/host/pf-portal` | The one tokio runtime every portal call runs on (Linux) |
 | `crates/host/pf-frame`, `pf-gpu`, `pf-win-display` | Frame vocabulary; GPU selection; Windows display topology |
@@ -86,11 +88,12 @@ CI if a crate breaks these rules.
 | Path | What |
 |---|---|
 | `crates/client/punktfunk-ffi` | The C ABI over the core |
-| `crates/client/pf-client-core` | Client plumbing: session pump, audio, gamepads, trust, discovery |
-| `crates/client/pf-client-video` | Decode ladder, Vulkan device handoff, color math, PyroWave decode |
+| `crates/client/pf-client-core` | Client plumbing: session pump, audio, controllers, trust, discovery |
+| `crates/client/pf-client-video` | The decoders in the order a client tries them, Vulkan device handoff, color math, PyroWave decode |
 | `crates/client/pf-presenter` | SDL3 window, Vulkan swapchain, input capture |
-| `crates/client/pf-console-ui` | The Skia UI: stats overlay, gamepad home, library, settings |
+| `crates/client/pf-console-ui` | The controller interface, drawn with Skia: hosts, library, settings, and the statistics overlay |
 | `crates/client/pf-console-app` | The program the Switch, PS5, webOS and Kodi clients share around `pf-console-ui` |
+| `crates/client/pf-bluetooth` | Finds, pairs and forgets Bluetooth controllers, for the controller interface on Linux and Windows |
 | `clients/session` | `punktfunk-session`, the stream window every desktop front-end starts |
 | `clients/linux`, `clients/windows` | The GTK4 and WinUI 3 apps (`punktfunk-client`) |
 | `clients/cli` | `punktfunk`, the headless CLI |
@@ -98,20 +101,21 @@ CI if a crate breaks these rules.
 | `clients/apple` | The Swift app for macOS, iOS, iPadOS, tvOS and visionOS; `native/` is its static library |
 | `clients/android` | The Kotlin app for phone and TV; `native/` is its JNI core |
 | `clients/decky` | The Steam Deck plugin, which starts the Linux client from Steam |
-| `clients/kodi` | `punktfunk-kodi`, the client for CoreELEC boxes: the console UI in the framebuffer, video through `pf-amcodec`; its add-on is `packaging/kodi` |
+| `clients/kodi` | `punktfunk-kodi`, the client for CoreELEC boxes: the controller interface in the framebuffer, video through `pf-amcodec`; its add-on is `packaging/kodi` |
 | `clients/shared` | Test vectors every client checks against |
 
-The browser, LG webOS, Nintendo Switch and PlayStation 5 clients live in their own repositories
-and pin these crates as git dependencies.
+The browser, LG TV, Nintendo Switch and PlayStation 5 clients live in
+[their own repositories](/docs/developers#what-gets-built-on-it) and pin these crates as git
+dependencies. The Samsung TV client packages the browser client.
 
 ## Install and update
 
 | Path | What |
 |---|---|
 | `crates/install/punktfunk-setup`, `punktfunk-setup-win` | The guided Linux installer that `install.sh` fetches; the Windows installer wizard |
-| `crates/install/punktfunk-tray` | The tray status icon |
+| `crates/install/punktfunk-tray` | The status icon |
 | `crates/install/pf-update` | The root helper for updates started from the console |
-| `packaging/` | apt, rpm, Arch, Flatpak, Bazzite, bootc, Nix, the Kodi add-on, the macOS app, the Windows installer and drivers, winget |
+| `packaging/` | apt, rpm, Arch, Flatpak, Bazzite, bootc, Nix, the Kodi add-on, the macOS app, the Windows installer and drivers, winget, and the patches for gamescope |
 
 ## Web, SDK and plugins
 
@@ -130,8 +134,8 @@ and pin these crates as git dependencies.
 | Crate | Role |
 |---|---|
 | `pf-vdisplay` | IddCx virtual display. Encodes in WUDFHost and publishes access units to the host. |
-| `pf-gamepad` | HID minidriver that presents the pad the host names: PlayStation, Xbox, Steam, Switch, 8BitDo and Hori models |
-| `pf-xusb` | An Xbox 360 pad visible to XInput, with no kernel bus driver |
+| `pf-gamepad` | HID minidriver that presents the controller the host names: PlayStation, Xbox, Steam, Switch, 8BitDo and Hori models |
+| `pf-xusb` | An Xbox 360 controller visible to XInput, with no kernel bus driver |
 | `pf-mouse` | Resident virtual HID mouse and keyboard, so Windows draws a cursor on a headless host |
 | `pf-touchpad` | A virtual Precision Touchpad per session |
 | `wdk-iddcx`, `pf-umdf-util` | IddCx bindings and the safe UMDF layer the drivers share |
@@ -145,5 +149,6 @@ virtual display.
 |---|---|
 | `api/openapi.json`, `include/punktfunk_core.h` | The generated API spec and C header, checked in ([Generated files](/docs/developers/contributing#generated-files)) |
 | `tools/` | `gen-headers`, and probes such as `loss-harness`, `scroll-probe`, `cursor-probe`, `wl-scanout-probe`, `wgc-probe` and `display-disturb` |
+| `fuzz/` | libFuzzer targets for the code that reads untrusted bytes, in a workspace of its own |
 | `ci/`, `scripts/` | CI builder images; install, packaging and CI scripts |
 | `docs/` | House rules for people who change the code: writing, localization, identifiers, settings, and the decision records in `docs/adr/` |

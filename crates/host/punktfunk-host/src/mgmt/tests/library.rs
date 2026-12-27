@@ -214,8 +214,11 @@ async fn a_seat_plays_the_boxs_library_and_changes_none_of_it() {
             {"id": "s1", "title": "Portal", "provider": "steam", "store": "steam",
              "external_id": "400", "launch": {"kind": "steam_appid", "value": "400"}},
             {"id": "p1", "title": "The owner's", "provider": "playnite", "external_id": "x1"},
+            {"id": "h1", "title": "The owner's too", "provider": "heroic", "store": "heroic",
+             "external_id": "legendary:Quail",
+             "launch": {"kind": "heroic", "value": "legendary:Quail"}},
         ],
-        "claims": {"steam": "steam"},
+        "claims": {"steam": "steam", "heroic": "heroic"},
     });
     std::fs::write(boxdir.path().join("library.json"), catalog.to_string()).unwrap();
     let seat = ConfigDirOverride::seat(boxdir.path());
@@ -635,6 +638,8 @@ fn a_recorded_launch_credits_its_run_to_the_library_stats() {
             spec: crate::library::DetectSpec::dir(tmp.path()),
             nested: false,
             scope_pid: None,
+            #[cfg(target_os = "linux")]
+            gamescope: None,
             launcher: false,
             child: Some((child, true)),
             spawned: None,

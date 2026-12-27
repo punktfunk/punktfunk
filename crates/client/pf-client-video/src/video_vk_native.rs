@@ -22,6 +22,8 @@ use crate::video::{
     ColorDesc, DecodeHealth, NativeReleaseGuard, NativeReleaseToken, NativeVkFrame, NativeVkLayout,
     VulkanDecodeDevice,
 };
+use crate::video_caps::multi_slice_decodable_on;
+use crate::video_ladder::Os;
 use crate::video_types::trim_deliverable;
 use anyhow::{anyhow, bail, Result};
 use pf_bitstream::BitstreamCodec;
@@ -564,6 +566,12 @@ const _: () = assert!(
     "the deliverable queue must be able to carry at least one frame between AUs"
 );
 
+/// Whether the rung must refuse a second slice of `codec` on this GPU: HEVC alone, the
+/// codec [`multi_slice_decodable_on`]'s driver faults on.
+fn one_slice_only(os: Os, vendor_id: u32, codec: BitstreamCodec) -> bool {
+    codec == BitstreamCodec::H265 && !multi_slice_decodable_on(os, Some(vendor_id))
+}
+
 pub(crate) struct NativeVulkanDecoder {
     /// Wakes the pump as each shipped decode completes. Before `dec`: its drop joins the
     /// wait before the device goes.
@@ -579,6 +587,8 @@ pub(crate) struct NativeVulkanDecoder {
     outstanding: Vec<Shipped>,
     next_seq: u64,
     health: DecodeHealth,
+    /// This decoder refuses a second slice ([`one_slice_only`]).
+    one_slice: bool,
     /// Stream damage; host should re-anchor. Drained into the shared `want_keyframe`.
     want_recovery: bool,
     /// `PUNKTFUNK_AU_FAULT`. Armed here so a faulted AU is byte-identical to a lossy
@@ -635,6 +645,7 @@ impl NativeVulkanDecoder {
         let boost: Option<()> = None;
         // The native Wayland lane copies pictures out; only a presenter that can export asks.
         let copy_out = crate::video::native_scanout_wanted() && vk.dmabuf_import;
+        let one_slice = one_slice_only(Os::HOST, vk.vendor_id, codec);
         let dec = match codec {
             BitstreamCodec::H264 => {
                 // SAFETY: the handle contract stated directly above.
@@ -655,7 +666,7 @@ impl NativeVulkanDecoder {
                 let mut d = unsafe { VkH265Decoder::new(&handles, lock) }
                     .map_err(|e| anyhow!("VkH265Decoder init: {e}"))?;
                 // A host may cut a second slice whatever the caps asked for.
-                if !crate::video::multi_slice_decodable(Some(vk.vendor_id)) {
+                if one_slice {
                     d.refuse_multi_slice();
                 }
                 if boost.is_some() {
@@ -758,6 +769,7 @@ impl NativeVulkanDecoder {
                 status_queries,
                 ..DecodeHealth::default()
             },
+            one_slice,
             want_recovery: false,
             fault,
             #[cfg(target_os = "linux")]
@@ -767,6 +779,12 @@ impl NativeVulkanDecoder {
 
     pub(crate) fn health(&self) -> DecodeHealth {
         self.health
+    }
+
+    /// Whether an intra-refresh wave heals this decoder. NVENC cuts a wave's pictures into
+    /// two or three slices, whatever the client asked for.
+    pub(crate) fn wave_heals(&self) -> bool {
+        !self.one_slice
     }
 
     /// Newest planned picture's decode-order ordinal ([`NativeVkFrame::decode_order`]).
@@ -1206,6 +1224,27 @@ impl Drop for NativeVulkanDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Intel's Windows driver takes one slice of HEVC a picture; every other pair takes a
+    /// wave's slices.
+    #[test]
+    fn only_hevc_on_intel_under_windows_takes_one_slice() {
+        use BitstreamCodec::{Av1, H264, H265};
+        const NVIDIA: u32 = 0x10DE;
+        const INTEL: u32 = 0x8086;
+        assert!(one_slice_only(Os::Windows, INTEL, H265));
+        for (os, vendor, codec) in [
+            (Os::Windows, INTEL, H264),
+            (Os::Windows, INTEL, Av1),
+            (Os::Windows, NVIDIA, H265),
+            (Os::Linux, INTEL, H265),
+        ] {
+            assert!(
+                !one_slice_only(os, vendor, codec),
+                "{os:?} {vendor:#x} {codec:?}"
+            );
+        }
+    }
 
     /// Fixture whose every field is a distinct non-zero. [`project_frame`] bugs are
     /// field swaps and drops; zeros hide them.

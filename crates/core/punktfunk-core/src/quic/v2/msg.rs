@@ -366,6 +366,8 @@ v2_message!(Reconfigured = reg::MSG_RECONFIGURED,
     check |m| m.mode.in_reach());
 v2_message!(SetBitrate = reg::MSG_SET_BITRATE, { 1 => bitrate_kbps, 2 => by_user });
 v2_message!(RateLine = reg::MSG_RATE_LINE, { 1 => code, 2 => bitrate_kbps, 3 => loss_ppm });
+v2_message!(HostLoad = reg::MSG_HOST_LOAD, { 1 => cpu_pct, 2 => gpu_pct },
+    check |m| [m.cpu_pct, m.gpu_pct].into_iter().flatten().all(|p| p <= 100));
 v2_message!(PipelineGap = reg::MSG_PIPELINE_GAP, { 1 => gap_ms });
 v2_message!(ProbeShaped = reg::MSG_PROBE_REQUEST,
     { 1 => target_kbps, 2 => duration_ms, 3 => burst_hz, 4 => group_bytes, 5 => group_rate_kbps });
@@ -679,6 +681,22 @@ v2_message!(ClipState = reg::MSG_CLIP_STATE, { 1 => enabled, 2 => policy, 3 => r
 v2_message!(ClipFetch = reg::MSG_CLIP_FETCH, { 1 => seq, 2 => file_index, 3 => mime },
     check |m| m.mime.len() <= CLIP_MAX_MIME);
 v2_message!(ClipFetchHdr = reg::MSG_CLIP_FETCH_HDR, { 1 => status, 2 => total_size });
+v2_message!(FilePut = reg::MSG_FILE_PUT,
+    { 1 => send, 2 => count, 3 => size, 4 => rest, 5 => name },
+    check |m| m.name.len() <= FILE_NAME_MAX);
+v2_message!(FileAnswer = reg::MSG_FILE_ANSWER, { 1 => status, 2 => name, 3 => folder },
+    check |m| m.name.len() <= 2 * FILE_NAME_MAX && m.folder.len() <= FILE_NAME_MAX);
+v2_message!(FileAsk = reg::MSG_FILE_ASK,
+    { 1 => ask, 2 => seq, 3 => what, 4 => path, 5 => offset },
+    check |m| m.path.len() <= FILE_NAME_MAX);
+v2_message!(FileTell = reg::MSG_FILE_TELL, { 1 => ask, 2 => status, 3 => size });
+v2_message!(FileEntry = reg::MSG_FILE_ENTRY, { 1 => name, 2 => kind, 3 => size, 4 => modified },
+    check |m| m.name.len() <= FILE_NAME_MAX);
+v2_message!(DragAsk = reg::MSG_DRAG_ASK,
+    { 1 => ask, 2 => x, 3 => y, 4 => width, 5 => height, 6 => screen },
+    check |m| m.width <= 0xFFFF && m.height <= 0xFFFF && m.x <= m.width && m.y <= m.height);
+v2_message!(DragFiles = reg::MSG_DRAG_FILES, { 1 => ask, 2 => seq, 3 => count });
+v2_message!(DragEnd = reg::MSG_DRAG_END, { 1 => ask, 2 => end });
 
 /// The rate in force (1) and, when short of the ask, why (2). A reason this build does not
 /// know reads as none: the ack still stands.
@@ -1069,6 +1087,15 @@ v2_message!(AudioConfig = reg::MSG_AUDIO_CONFIG,
     { 1 => stream, 2 => epoch, 3 => codec, 4 => rate_hz, 5 => bits, 6 => channels, 7 => layout,
       8 => frame_us, 9 => redundant, 10 => first_seq });
 
+/// `client → host`, in a pad session: `true` asks for the host's sound, `false` stops it. The
+/// newest one counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioWanted {
+    pub wanted: bool,
+}
+
+v2_message!(AudioWanted = reg::MSG_AUDIO_WANTED, { 1 => wanted });
+
 impl FieldValue for [u8; 4] {
     fn put(&self, f: Fields, tag: u64) -> Fields {
         f.bytes(tag, self)
@@ -1115,6 +1142,7 @@ macro_rules! typed_v2_messages {
             $crate::quic::Refused,
             $crate::quic::v2::msg::ProfileUnlock,
             $crate::quic::v2::msg::Rollover,
+            $crate::quic::v2::hello::PadHello,
             $crate::quic::PairRequest,
             $crate::quic::PairChallenge,
             $crate::quic::PairProof,
@@ -1137,6 +1165,8 @@ macro_rules! typed_v2_messages {
             $crate::quic::AccessUpdate,
             $crate::quic::SessionCaps,
             $crate::quic::RateLine,
+            $crate::quic::HostLoad,
+            $crate::quic::v2::msg::AudioWanted,
             $crate::quic::AudioState,
             $crate::quic::LaunchOutcome,
             $crate::quic::PadSlots,
@@ -1150,6 +1180,14 @@ macro_rules! typed_v2_messages {
             $crate::quic::ClipOffer,
             $crate::quic::ClipFetch,
             $crate::quic::ClipFetchHdr,
+            $crate::quic::FilePut,
+            $crate::quic::FileAnswer,
+            $crate::quic::FileAsk,
+            $crate::quic::FileTell,
+            $crate::quic::FileEntry,
+            $crate::quic::DragAsk,
+            $crate::quic::DragFiles,
+            $crate::quic::DragEnd,
             $crate::quic::PadIdentity,
             $crate::quic::PadFeature,
         );
@@ -1258,6 +1296,45 @@ mod tests {
         }
         let longer = line.fields().bytes(9, &[7; 12]).into_body();
         assert_eq!(RateLine::from_body(&longer).unwrap(), line);
+    }
+
+    /// An unmeasured figure writes no tag, a field from a newer host is skipped, and a share past
+    /// whole is refused as [`StartStatus`]'s is.
+    #[test]
+    fn a_host_load_carries_only_what_the_host_measured() {
+        for (cpu_pct, gpu_pct) in [
+            (Some(43), Some(97)),
+            (Some(0), None),
+            (None, Some(100)),
+            (None, None),
+        ] {
+            round_trip(HostLoad { cpu_pct, gpu_pct });
+        }
+        let cpu = HostLoad {
+            cpu_pct: Some(43),
+            gpu_pct: None,
+        };
+        assert_eq!(cpu.encode_v2(), [0x2A, 0x03, 0x01, 0x01, 43]);
+        let newer = cpu.fields().bytes(9, &[7; 12]).into_body();
+        assert_eq!(HostLoad::from_body(&newer).unwrap(), cpu);
+        let past = HostLoad {
+            cpu_pct: Some(43),
+            gpu_pct: Some(101),
+        };
+        assert!(HostLoad::from_body(&past.fields().into_body()).is_err());
+    }
+
+    /// A field from a newer client is skipped, and a body that names no answer asks for none.
+    #[test]
+    fn an_audio_ask_says_yes_or_no() {
+        for wanted in [true, false] {
+            round_trip(AudioWanted { wanted });
+        }
+        let on = AudioWanted { wanted: true };
+        assert_eq!(on.encode_v2(), [0x3F, 0x03, 0x01, 0x01, 1]);
+        let newer = on.fields().bytes(9, &[7; 12]).into_body();
+        assert_eq!(AudioWanted::from_body(&newer).unwrap(), on);
+        assert!(!AudioWanted::from_body(&[]).unwrap().wanted);
     }
 
     #[test]
@@ -1476,6 +1553,61 @@ mod tests {
         round_trip(ClipFetchHdr {
             status: CLIP_FETCH_OK,
             total_size: 1 << 40,
+        });
+        round_trip(FilePut {
+            send: 3,
+            count: 2,
+            size: 5 << 30,
+            rest: 6 << 30,
+            name: "Photos/2026/ü.jpg".into(),
+        });
+        round_trip(FileAnswer {
+            status: FILE_OK,
+            name: "Photos (1)/2026/ü.jpg".into(),
+            folder: "Downloads".into(),
+        });
+        round_trip(FileAsk {
+            ask: 9,
+            seq: 4,
+            what: FILE_ASK_READ,
+            path: "Photos/2026/ü.jpg".into(),
+            offset: 5 << 30,
+        });
+        round_trip(FileTell {
+            ask: 9,
+            status: CLIP_FETCH_OK,
+            size: 6 << 30,
+        });
+        round_trip(FileEntry {
+            name: "ü.jpg".into(),
+            kind: FILE_KIND_FILE,
+            size: 5 << 30,
+            modified: 1_798_000_000,
+        });
+        let long = FilePut {
+            name: "x".repeat(FILE_NAME_MAX + 1),
+            ..FilePut::default()
+        };
+        assert!(FilePut::from_body(&long.fields().into_body()).is_err());
+        let left = DragAsk {
+            ask: 3,
+            screen: 1,
+            x: 1919,
+            y: 540,
+            width: 1920,
+            height: 1080,
+        };
+        round_trip(left);
+        let outside = DragAsk { x: 1921, ..left };
+        assert!(DragAsk::from_body(&outside.fields().into_body()).is_err());
+        round_trip(DragFiles {
+            ask: 3,
+            seq: DRAG_SEQ | 7,
+            count: 2,
+        });
+        round_trip(DragEnd {
+            ask: 3,
+            end: DRAG_TAKEN,
         });
         round_trip(StreamConfig {
             stream: 0,

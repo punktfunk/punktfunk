@@ -259,7 +259,7 @@ internal fun EditHostDialog(
 /**
  * "Restart host?" / "Shut down host?" — the confirmation a destructive host action takes before
  * it runs (`design/host-actions.md` §7). Sleep is reversible from the same menu ("Wake host"),
- * so it never reaches here; restart and shut down lose whatever is on that machine, so they do.
+ * so it never reaches here; an action that loses something running on that machine does.
  */
 @Composable
 internal fun HostActionConfirmDialog(
@@ -268,11 +268,12 @@ internal fun HostActionConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val label = action.text(LocalContext.current.resources)
+    val res = LocalContext.current.resources
+    val label = action.text(res)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.host_power_confirm_title, label)) },
-        text = { Text(stringResource(R.string.hostcard_action_confirm_body, hostName)) },
+        text = { Text(action.confirmBody(res, hostName)) },
         confirmButton = {
             TextButton(onClick = onConfirm) { Text(label) }
         },

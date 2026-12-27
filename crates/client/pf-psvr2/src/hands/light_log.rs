@@ -40,6 +40,17 @@ pub(super) struct Line {
     way_moved_us: Option<i64>,
     seen: u64,
     of: u64,
+    /// Exposures with the controller flashing at its delay: not searched for, and not dark for the
+    /// other one's search.
+    lit: u32,
+    /// [`HandLight::looks`].
+    looks: [u32; 2],
+    /// [`HandLight::moved_ns`].
+    flash_moved_us: Option<i64>,
+    /// [`HandLight::link_ns`].
+    link_off_us: Option<i64>,
+    /// [`HandLight::clock_ppm`].
+    clock_ppm: f64,
 }
 
 impl LightLog {
@@ -84,6 +95,11 @@ impl LightLog {
                 way_moved_us: since(last.light.way_ns),
                 seen: seen - last.seen,
                 of: of - last.of,
+                lit: exposures,
+                looks: [0, 1].map(|n| light.looks[n] - last.light.looks[n]),
+                flash_moved_us: light.moved_ns.map(|ns| ns / 1000),
+                link_off_us: light.link_ns.map(|ns| ns / 1000),
+                clock_ppm: light.clock_ppm,
             });
             *last = Last {
                 at_ns: now_ns,
@@ -97,18 +113,23 @@ impl LightLog {
     }
 }
 
+/// A hand in a log line.
+pub(super) fn name(side: Side) -> &'static str {
+    match side {
+        Side::Left => "left",
+        Side::Right => "right",
+    }
+}
+
 impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let us = |v: Option<i64>| v.map_or("none".into(), |v| v.to_string());
-        let side = match self.side {
-            Side::Left => "left",
-            Side::Right => "right",
-        };
         let lights = self.lights.map_or("none".into(), |l| format!("{l:.1}"));
         write!(
             f,
-            "hand={side} delay_us={} found={} steps_back={} lights={lights} dark={:.1} way_us={} \
+            "hand={} delay_us={} found={} steps_back={} lights={lights} dark={:.1} way_us={} \
              way_moved_us={} seen={} of={}",
+            name(self.side),
             us(self.delay_us),
             u8::from(self.found),
             self.steps_back,
@@ -117,6 +138,16 @@ impl fmt::Display for Line {
             us(self.way_moved_us),
             self.seen,
             self.of
+        )?;
+        write!(
+            f,
+            " lit={} flash_moved_us={} link_off_us={} clock_ppm={:.1} looks={} looks_placed={}",
+            self.lit,
+            us(self.flash_moved_us),
+            us(self.link_off_us),
+            self.clock_ppm,
+            self.looks[0],
+            self.looks[1]
         )
     }
 }
@@ -147,7 +178,7 @@ mod tests {
         };
         assert_eq!(
             texts(&mut log, 5 * S, l, 40, 400),
-            ["hand=right delay_us=-1706 found=1 steps_back=0 lights=none dark=3.1 way_us=0 way_moved_us=none seen=40 of=300"]
+            ["hand=right delay_us=-1706 found=1 steps_back=0 lights=none dark=3.1 way_us=0 way_moved_us=none seen=40 of=300 lit=0 flash_moved_us=none link_off_us=none clock_ppm=0.0 looks=0 looks_placed=0"]
         );
         l = HandLight {
             delay_ns: Some(-650_333),
@@ -155,16 +186,20 @@ mod tests {
             exposures: 10,
             steps_back: 2,
             way_ns: Some(-6_998_940_000),
+            moved_ns: Some(-758_334),
+            link_ns: Some(1_204_000),
+            clock_ppm: -9.46,
+            looks: [29, 2],
             ..l
         };
         assert!(texts(&mut log, 64 * S, l, 1_800, 3_900).is_empty());
         assert_eq!(
             texts(&mut log, 65 * S, l, 1_844, 3_996),
-            ["hand=right delay_us=-650 found=1 steps_back=2 lights=41.2 dark=3.1 way_us=1060 way_moved_us=1060 seen=1804 of=3596"]
+            ["hand=right delay_us=-650 found=1 steps_back=2 lights=41.2 dark=3.1 way_us=1060 way_moved_us=1060 seen=1804 of=3596 lit=10 flash_moved_us=-758 link_off_us=1204 clock_ppm=-9.5 looks=29 looks_placed=2"]
         );
         assert_eq!(
             texts(&mut log, 125 * S, l, 1_844, 7_592),
-            ["hand=right delay_us=-650 found=1 steps_back=0 lights=none dark=3.1 way_us=1060 way_moved_us=0 seen=0 of=3596"]
+            ["hand=right delay_us=-650 found=1 steps_back=0 lights=none dark=3.1 way_us=1060 way_moved_us=0 seen=0 of=3596 lit=0 flash_moved_us=-758 link_off_us=1204 clock_ppm=-9.5 looks=0 looks_placed=0"]
         );
     }
 

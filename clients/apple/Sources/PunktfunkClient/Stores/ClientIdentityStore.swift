@@ -112,7 +112,7 @@ final class ClientIdentityStore: @unchecked Sendable {
     /// is why an ad-hoc-signed app asked every launch). An ad-hoc / unsigned build (e.g.
     /// `swift run`) has no such entitlement — `SecItem*` returns `errSecMissingEntitlement`
     /// there, and we fall back to the legacy file keychain (still works, with the old prompt).
-    private func query(dataProtection: Bool) -> [String: Any] {
+    static func query(account: String, dataProtection: Bool) -> [String: Any] {
         var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "io.unom.punktfunk",
@@ -120,6 +120,10 @@ final class ClientIdentityStore: @unchecked Sendable {
         ]
         if dataProtection { q[kSecUseDataProtectionKeychain as String] = true }
         return q
+    }
+
+    private func query(dataProtection: Bool) -> [String: Any] {
+        Self.query(account: account, dataProtection: dataProtection)
     }
 
     private func copyStored() -> ReadResult {
@@ -204,6 +208,20 @@ extension ClientIdentityStore {
     static func pqIdentity() -> ClientIdentity? {
         guard let kept = try? postQuantum.load(), kept.persisted else { return nil }
         return kept.identity
+    }
+
+    /// What a join to `host` runs on: this device's ML-DSA-87 identity and the pin `host` holds,
+    /// its link's or its record's. Without both there is no join.
+    static func pqTrust(joining host: StoredHost) throws -> PQTrust {
+        guard let identity = pqIdentity() else { throw PunktfunkClientError.invite(.keychain) }
+        return PQTrust(identity: identity, hostPin: host.pqPin)
+    }
+
+    /// The code to show while a host's operator decides (`ClientIdentity.waitingCode`). Both
+    /// identities are loaded by then, so this reads their cached copies.
+    static func waitingCode(byInvite: Bool) -> String? {
+        ClientIdentity.waitingCode(
+            byInvite: byInvite, p256: (try? shared.load())?.identity, mlDsa87: pqIdentity())
     }
 }
 

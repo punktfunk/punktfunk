@@ -51,6 +51,8 @@ enum HostTileState {
         case .offline, .offlineWakes: self = .asleep
         case .notPaired: self = .outline
         case .connecting, .playing, .online: self = paired ? .lit : .outline
+        // Whether the host answers is known only once this device joins it.
+        case .invited(let mark): self = mark == .active ? .outline : .asleep
         }
     }
 }
@@ -181,8 +183,11 @@ struct HostActions {
     var screenPreset: BoundPreset?
     /// Writes the row's pick on the host; a row without one does nothing.
     var pickScreen: (ScreenRow) -> Void = { _ in }
-    /// Starts the host in VR; nil unless this Mac has seen a headset and the host offers VR.
+    /// Starts the host in VR; nil unless the host offers VR and this Mac has seen a headset, or this device
+    /// is a Vision Pro.
     var startVr: (() -> Void)?
+    /// Makes this device a controller for the host; nil unless a paired host answers.
+    var useAsController: (() -> Void)?
 }
 
 /// Where one surface runs the acts that need more than the store: a sheet, a dial, a window.
@@ -203,16 +208,23 @@ struct HostActionSurface {
     var screenRefused: (String) -> Void = { _ in }
     /// The link is on the clipboard: the surface says so, where it has a place to.
     var linkCopied: () -> Void = {}
-    /// Starts the host in VR (the Mac's `VrLauncher`); surfaces that can't leave it empty.
+    /// Starts the host in VR (`VrLauncher`, `VisionVrLauncher`); surfaces that can't leave it empty.
     var startVr: (PresetSelection) -> Void = { _ in }
+    /// Starts a pad session with the host.
+    var useAsController: () -> Void
 }
 
 extension HostActionSurface {
-    /// This surface with Start in VR on the Mac, and as it is elsewhere.
-    @MainActor func startingVr(_ host: StoredHost) -> HostActionSurface {
+    /// This surface with Start in VR on the Mac and a Vision Pro, and as it is elsewhere. `asking` is shown
+    /// by the surface's `VrGazeQuestion`, on the Mac alone: visionOS tells no app where the wearer looks.
+    @MainActor func startingVr(_ host: StoredHost, asking: Binding<VrGazeAsk?>) -> HostActionSurface {
         #if os(macOS)
         var surface = self
-        surface.startVr = { VrLauncher.start(host, preset: $0) }
+        surface.startVr = { VrLauncher.start(host, preset: $0, asking: asking) }
+        return surface
+        #elseif os(visionOS)
+        var surface = self
+        surface.startVr = { VisionVrLauncher.shared.start(host, preset: $0) }
         return surface
         #else
         self
@@ -226,7 +238,8 @@ extension HostActions {
     /// pick it streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how
     /// many profiles the host listed (`HostProfileStore`). Copy Link tells `surface` once it copied.
     /// Start in VR needs a Mac that has seen a headset (`VrStreamDriver.canStart`) and a host no
-    /// window dials or streams.
+    /// window dials or streams, and waits while this Mac is a controller for one. On a Vision Pro
+    /// `VisionVrLauncher.canStart` decides.
     @MainActor init(
         host: StoredHost, pinned: StreamPreset?, online: Bool, store: HostStore,
         presets: [StreamPreset], power: [HostAction], screens: DisplayTargets?,
@@ -236,6 +249,9 @@ extension HostActions {
         let preset = pinned ?? host.presetID.flatMap { id in presets.first { $0.id == id } }
         #if os(macOS)
         let vrReady = VrStreamDriver.shared.canStart && !SessionModel.isStreaming(host.id)
+            && SessionModel.controllerHost == nil
+        #elseif os(visionOS)
+        let vrReady = VisionVrLauncher.shared.canStart
         #else
         let vrReady = false
         #endif
@@ -258,7 +274,7 @@ extension HostActions {
             sendLogs: offers.contains(.sendLogs) ? surface.sendLogs : nil,
             wake: offers.contains(.wake) ? surface.wake : nil,
             switchProfile: offers.contains(.switchProfile) ? surface.switchProfile : nil,
-            copyLink: LinkClipboard.isAvailable
+            copyLink: LinkClipboard.isAvailable && host.invite == nil
                 ? {
                     LinkClipboard.copy(DeepLink.forHost(host, preset: pinned?.id).urlString)
                     surface.linkCopied()
@@ -277,7 +293,7 @@ extension HostActions {
                     let pinned = (host.pinnedPresetIDs ?? []).contains(id)
                     store.setPinned(host.id, presetID: id, pinned: !pinned)
                 }),
-            screens: screens,
+            screens: host.invite == nil ? screens : nil,
             screenPreset: preset.flatMap { p in
                 p.overrides.hostScreen.map { BoundPreset(name: p.name, hostScreen: $0) }
             },
@@ -288,7 +304,8 @@ extension HostActions {
                     if let said { surface.screenRefused(said) }
                 }
             },
-            startVr: offers.contains(.vr) ? { surface.startVr(selection) } : nil)
+            startVr: offers.contains(.vr) ? { surface.startVr(selection) } : nil,
+            useAsController: offers.contains(.controller) ? surface.useAsController : nil)
     }
 }
 
@@ -301,12 +318,16 @@ enum HostStatus: Equatable {
     /// Offline, and a tap sends a Wake-on-LAN packet before it dials.
     case offlineWakes
     case offline
+    /// Joined through an invite, which has ended or not.
+    case invited(InviteMark)
 
     init(
         host: StoredHost, isOnline: Bool, isConnecting: Bool, nowPlaying: String?, autoWake: Bool
     ) {
         if isConnecting {
             self = .connecting
+        } else if let invite = host.invite {
+            self = .invited(invite)
         } else if isOnline {
             if host.pinnedSHA256 == nil {
                 self = .notPaired
@@ -330,6 +351,7 @@ enum HostStatus: Equatable {
         case .notPaired: return String(localized: L10n.hostcardStatusNotPaired)
         case .offlineWakes: return String(localized: L10n.hostcardStatusOfflineWakes)
         case .offline: return String(localized: L10n.hostcardStatusOffline)
+        case .invited(let mark): return mark.cardLine
         }
     }
 
@@ -351,7 +373,8 @@ struct HostStatusLine: View {
         Text(detail.map { "\(status.text) \u{b7} \($0)" } ?? status.text)
             .font(.geist(size, .medium, relativeTo: .footnote))
             .foregroundStyle(status.isPlaying ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
-            .lineLimit(1)
+            // An ended invite says what to do next: a second line, rather than half a sentence.
+            .lineLimit(status == .invited(.ended) ? 2 : 1)
     }
 }
 
@@ -450,7 +473,7 @@ struct HostCardView: View {
             #else
             .buttonStyle(.plain)
             #endif
-            .disabled(isBusy)
+            .disabled(isBusy || !host.canConnect)
             #if !os(macOS)
             // The lifted preview is the card's rounded rect, not its square bounds.
             .contentShape(
@@ -486,7 +509,7 @@ struct HostCardView: View {
             #endif
         }
         #if os(macOS)
-        .help("\(host.address):\(String(host.port))")
+        .help(host.invite == nil ? "\(host.address):\(String(host.port))" : status.text)
         #endif
     }
 
@@ -531,7 +554,7 @@ struct HostCardView: View {
                 }
             }
         } else {
-            if let presets = actions.presets {
+            if let presets = actions.presets, host.canConnect {
                 connectWithMenu(presets)
             }
             if let screens = actions.screens {
@@ -542,6 +565,11 @@ struct HostCardView: View {
             }
             if let wake = actions.wake {
                 Button(L10n.hostcardWake, systemImage: "power", action: wake)
+            }
+            if let useAsController = actions.useAsController {
+                Button(
+                    L10n.hostcardUseAsController, systemImage: "gamecontroller",
+                    action: useAsController)
             }
             if let switchProfile = actions.switchProfile {
                 Button(

@@ -49,7 +49,7 @@ pub struct Title {
     pub shell: pf_console_ui::Platform,
     /// The shortcut set this client's pads run.
     pub shortcuts: pf_client_core::shortcuts::Client,
-    /// The console's name in About.
+    /// The console's name in About and in a host's list of requests.
     pub name: &'static str,
     /// What the host's device list calls this console, before its firmware. Empty sends none.
     pub label: &'static str,
@@ -284,6 +284,17 @@ pub trait AudioOut: Send + Sync {
     /// A 48 kHz stereo port on the coils of the pad in `slot`: left and right actuator.
     fn open_haptics(&self, _slot: u8) -> Result<Box<dyn AudioPort>> {
         anyhow::bail!("no pad here has voice coils")
+    }
+
+    /// Pads here have a speaker a port can play on. The menu's cues use it, and a session asks
+    /// the host for the sound a game plays there.
+    fn speaker(&self) -> bool {
+        false
+    }
+
+    /// A 48 kHz stereo port on the speaker of the pad in `slot`.
+    fn open_speaker(&self, _slot: u8) -> Result<Box<dyn AudioPort>> {
+        anyhow::bail!("no pad here has a speaker")
     }
 }
 

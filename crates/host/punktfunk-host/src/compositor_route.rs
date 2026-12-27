@@ -64,29 +64,83 @@ fn pinned_at_a_dead_session(
     overridden && chosen.needs_live_session() && live == crate::vdisplay::ActiveKind::None
 }
 
+/// Why a connect found no compositor: the desktop that runs here can't be streamed.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(crate) struct DesktopCantStream {
+    pub(crate) desktop: crate::vdisplay::UnsupportedDesktop,
+    /// Whether gamescope is installed, so that the desktop's games stream.
+    pub(crate) gamescope: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for DesktopCantStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let missing = match self.gamescope {
+            true => "",
+            false => " (gamescope isn't installed)",
+        };
+        write!(f, "{}{missing}", self.desktop)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::error::Error for DesktopCantStream {}
+
+#[cfg(target_os = "linux")]
+impl DesktopCantStream {
+    /// The close's words.
+    pub(crate) fn words(&self) -> crate::native::Said {
+        use crate::native::Said;
+        let desktop = self.desktop.name;
+        let said = if self.gamescope {
+            Said::new(
+                "close_desktop_unsupported",
+                &format!(
+                    "Couldn't stream the host's desktop — it runs {desktop}, which can't be \
+                     streamed. Start a game from the host's library instead."
+                ),
+            )
+        } else {
+            Said::new(
+                "close_desktop_unsupported_no_gamescope",
+                &format!(
+                    "Couldn't stream from this host — it runs {desktop}, which can't be streamed. \
+                     The host's owner can install gamescope to stream its games."
+                ),
+            )
+        };
+        said.param("desktop", desktop)
+    }
+}
+
 /// With `recover`, fires the operator recovery hook (debounced) when configured,
 /// so a retry a few seconds later can land in a recovered desktop. `pinned` is
 /// the `PUNKTFUNK_COMPOSITOR` value when the pin is what got us here, so the
-/// message names the knob to change.
+/// message names the knob to change. `gamescope` says whether that is installed.
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn no_live_session(pinned: Option<&str>, recover: bool) -> anyhow::Error {
+fn no_live_session(pinned: Option<&str>, recover: bool, gamescope: bool) -> anyhow::Error {
     if recover && crate::vdisplay::try_recover_session() {
         return anyhow::anyhow!(
             "no live graphical session for this uid — host session recovery launched \
              (PUNKTFUNK_RECOVER_SESSION_CMD); retry in a few seconds"
         );
     }
-    match pinned {
-        Some(pin) => anyhow::anyhow!(
+    if let Some(pin) = pinned {
+        return anyhow::anyhow!(
             "PUNKTFUNK_COMPOSITOR={pin} pins this host to a backend that can only attach to an \
              already-running compositor, and no graphical session is live for this uid — start a \
              session, pin `gamescope` (it stands its own up), or set PUNKTFUNK_RECOVER_SESSION_CMD"
-        ),
-        None => anyhow::anyhow!(
-            "no usable compositor (no live graphical session for this uid; set \
-             PUNKTFUNK_COMPOSITOR or start a desktop/gaming session)"
-        ),
+        );
     }
+    #[cfg(target_os = "linux")]
+    if let Some(desktop) = crate::vdisplay::unsupported_desktop() {
+        return DesktopCantStream { desktop, gamescope }.into();
+    }
+    anyhow::anyhow!(
+        "no usable compositor (no live graphical session for this uid; set \
+         PUNKTFUNK_COMPOSITOR or start a desktop/gaming session)"
+    )
 }
 
 /// Isolated planes: own pinned injector, env-routed audio, per-session mic
@@ -341,6 +395,7 @@ pub(crate) fn resolve_compositor(
             }
         }
         let available = crate::vdisplay::available();
+        let gamescope = available.iter().any(|c| !c.needs_live_session());
         let chosen = match pick_compositor(pref, &available, detected) {
             Some(c) => c,
             // No live session, but managed gamescope infra exists: its path
@@ -353,12 +408,13 @@ pub(crate) fn resolve_compositor(
                 );
                 Compositor::Gamescope
             }
-            None => return Err(no_live_session(None, revive)),
+            None => return Err(no_live_session(None, revive, gamescope)),
         };
         if pinned_at_a_dead_session(overridden, chosen, active.kind) {
             return Err(no_live_session(
                 pf_host_config::config().compositor.as_deref(),
                 revive,
+                gamescope,
             ));
         }
         // Resolve the gamescope route on both paths, before input publish: a
@@ -400,6 +456,15 @@ static LIVE_GAMESCOPE: AtomicUsize = AtomicUsize::new(0);
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux only"))]
 pub(crate) fn gamescope_sessions_live() -> bool {
     LIVE_GAMESCOPE.load(Ordering::SeqCst) > 0
+}
+
+/// Whether a Steam title starts through the Steam of the host's managed Game Mode session.
+/// Steam runs once per account: a gamescope spawned for the title closes that Steam and starts
+/// another. Not beside another session, which may show the Game Mode session: the title would
+/// start in its picture. `holds` says the asking session already has its [`GamescopeHold`].
+#[cfg(target_os = "linux")]
+pub(crate) fn game_mode_takes_steam_titles(holds: bool) -> bool {
+    LIVE_GAMESCOPE.load(Ordering::SeqCst) <= usize::from(holds) && steam_in_managed_session()
 }
 
 /// One count in [`LIVE_GAMESCOPE`], taken before [`follow_live_session`] cancels a pending Game

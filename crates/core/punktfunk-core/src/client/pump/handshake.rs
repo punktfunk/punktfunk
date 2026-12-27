@@ -6,20 +6,25 @@
 //! A profile unlock rides the first dial only, right after its `ClientHello`. A client that
 //! holds a host's ML-DSA-87 pin dials it on ML-DSA-87; until then its P-256 dials to the box
 //! offer one with proof, and a dial of its own shows the host the ML-DSA-87 certificate as soon
-//! as the host answers. Only a dial that offered takes an answer.
+//! as the host answers. Only a dial that offered takes an answer. A connect with an invite
+//! joins first, once. Its dials, a redirect's too, run on the ML-DSA-87 certificates and the
+//! socket that joined.
 
 use super::*;
+use crate::client::worker::cancelled;
 use crate::client::PqPin;
 use crate::crypto::MediaSuite;
 use crate::quic::v2::msg::{ProfileUnlock, Redirect, Rollover};
 use crate::reject::RejectReason;
+use crate::transport::shared::ClientMedia;
+use std::net::{Ipv4Addr, SocketAddr};
 
 pub(super) struct HandshakeOut {
     pub(super) conn: ClientConn,
     /// Kept alive so [`super::run_pump`] can flush `CONNECTION_CLOSE` before the runtime
     /// drops. Without the driver, a deliberate quit is silence and the host lingers.
     pub(super) ep: quinn::Endpoint,
-    pub(super) session: Session,
+    pub(super) media: Media,
     pub(super) ctrl_send: CtlSend,
     pub(super) ctrl_recv: CtlRecv,
     pub(super) negotiated: Negotiated,
@@ -37,10 +42,33 @@ enum Dialed {
     Moved([u8; 32], tokio::task::JoinHandle<()>),
 }
 
-/// The handshake's end: a session, the host's `Redirect`, or its `Rollover`.
+/// What a session receives media through. A pad session receives none: it holds the media
+/// side of its socket, whose reader serves the connection too, and never reads from it.
+pub(super) enum Media {
+    Stream(Box<Session>),
+    Pad(Box<ClientMedia>),
+}
+
+/// What a refused dial reports. A host that can't read a pad hello fails the frame, which
+/// closes as a failed setup with no words before any answer. That host needs an update, and
+/// is not dialed again as a host that is waking up is.
+fn refusal(
+    pad_unanswered: bool,
+    reason: RejectReason,
+    said: crate::quic::Refused,
+) -> PunktfunkError {
+    let wordless = said.reason.is_empty() && said.reason_id.is_empty();
+    if pad_unanswered && wordless && reason == RejectReason::SetupFailed {
+        return PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, said);
+    }
+    PunktfunkError::Rejected(reason, said)
+}
+
+/// The handshake's end: a session, the host's `Redirect` with the media side of the dial's
+/// socket, or its `Rollover`.
 enum Step {
-    Session(Box<(Session, CtlSend, CtlRecv, Negotiated)>),
-    Redirected(Redirect),
+    Session(Box<(Media, CtlSend, CtlRecv, Negotiated)>),
+    Redirected(Redirect, Box<ClientMedia>),
     Moved([u8; 32]),
 }
 
@@ -54,16 +82,18 @@ struct Certs {
 
 /// What a connect's dials share: the unlock the first one the host answers sends, whether the
 /// last one finished its TLS handshake, the dial that shows the box this device's ML-DSA-87
-/// certificate once the host answered the offer, and the first P-256 certificate seen.
+/// certificate once the host answered the offer, the first P-256 certificate seen, and the path
+/// a join opened, for the dial a redirect sends.
 struct Carried {
     unlock: Option<ProfileUnlock>,
     reached: bool,
     confirming: Option<tokio::task::JoinHandle<PqPin>>,
     named: Option<[u8; 32]>,
+    path: Option<join::Path>,
 }
 
-/// The host's name a connect reports: the pin it was given, else the first P-256 certificate
-/// it saw, else the one it landed on. The first is the box's; after a redirect the connect
+/// The host's name a connect reports: `pin`, the certificate the caller named the host by, else
+/// the first P-256 certificate it saw, else the one it landed on. The first is the box's; after a redirect the connect
 /// lands on a seat's, which is no name to save for the box.
 fn host_name(pin: Option<[u8; 32]>, first: Option<[u8; 32]>, landed: [u8; 32]) -> [u8; 32] {
     pin.or(first).unwrap_or(landed)
@@ -141,30 +171,64 @@ async fn after_p256_turned_away(
 /// on. The box is dialed on the other certificates at most once each way: on P-256 when the
 /// ML-DSA-87 dial [`falls_back`], on ML-DSA-87 when the host says it holds the offered pin.
 /// A redirected session reports management port 0: its record is the box's, not the seat's.
+/// A connect with an invite dials on the ML-DSA-87 certificates alone: the host's operator
+/// approved that one of this device's. A pin learned before the connect failed goes to
+/// [`ConnectParams::on_pq_pin`].
 pub(super) async fn connect_and_handshake(
     args: &WorkerArgs,
     unlock: Option<ProfileUnlock>,
 ) -> Result<HandshakeOut> {
+    let mut news = None;
+    let out = dial_through(args, unlock, &mut news).await;
+    keep_lost_pin(&out, news, args.params.on_pq_pin.as_ref());
+    out
+}
+
+/// Hands the pin a failed connect learned to the embedder. A connect that landed carries its
+/// pin in the session.
+fn keep_lost_pin<T>(out: &Result<T>, news: Option<PqPin>, keep: Option<&crate::client::PqKeep>) {
+    if let (Err(_), Some(pin), Some(keep)) = (out, news, keep) {
+        keep(pin);
+    }
+}
+
+/// [`connect_and_handshake`]'s dials. `news` is what they learned of the host's ML-DSA-87
+/// pin, set as soon as it is known.
+async fn dial_through(
+    args: &WorkerArgs,
+    unlock: Option<ProfileUnlock>,
+    news: &mut Option<PqPin>,
+) -> Result<HandshakeOut> {
     let p = &args.params;
-    // One connect budget covers a redirect's second dial.
-    let deadline = tokio::time::Instant::now() + p.timeout;
+    // One connect budget covers a redirect's second dial, unless an operator's answer spent it.
+    let mut deadline = tokio::time::Instant::now() + p.timeout;
     let held =
         p.pq.as_ref()
             .and_then(|t| t.host_pin)
-            .filter(|_| p.pin.is_some());
-    let (mut host, mut port) = (p.host.clone(), p.port);
+            .filter(|_| p.pin.is_some() || p.invite.is_some());
     let pq_pin = held.map(PqPin::fingerprint);
+    // A join proves the host's ML-DSA-87 key alone, so that pin names the host: here, where
+    // there is no address, and in what the connect reports. `p.pin` is not read.
+    let (mut host, mut port, name) = match (&p.invite, pq_pin) {
+        (None, _) => (p.host.clone(), p.port, p.pin),
+        (Some(_), Some(pin)) => (crate::fp::hex(&pin), 0, Some(pin)),
+        (Some(_), None) => {
+            let why = "an invite needs the host's ML-DSA-87 pin";
+            return Err(PunktfunkError::InvalidArg(why));
+        }
+    };
     let mut certs = Certs {
-        pin: pq_pin.or(p.pin),
+        pin: pq_pin.or(name),
         pq: pq_pin.is_some(),
     };
-    let (mut redirected, mut news) = (false, None);
+    let mut redirected = false;
     let (mut fell_back, mut moved) = (false, false);
     let mut carried = Carried {
         unlock,
         reached: false,
         confirming: None,
         named: None,
+        path: None,
     };
     loop {
         let on_box_pq = certs.pq && !redirected;
@@ -174,6 +238,7 @@ pub(super) async fn connect_and_handshake(
         let dialed = match dial(args, at, certs, redirected, deadline, &mut carried).await {
             Err(e)
                 if on_box_pq
+                    && p.invite.is_none()
                     && !fell_back
                     && !moved
                     && falls_back(&e, unconfirmed && !carried.reached) =>
@@ -192,12 +257,15 @@ pub(super) async fn connect_and_handshake(
             r => r?,
         };
         if on_box_pq && unconfirmed {
-            news = certs.pin.map(PqPin::Confirmed);
+            *news = certs.pin.map(PqPin::Confirmed);
+        }
+        if args.shared.pending.load(Ordering::Relaxed) {
+            deadline = deadline.max(tokio::time::Instant::now() + p.timeout);
         }
         match dialed {
             Dialed::Session(mut out) => {
                 let n = &mut out.negotiated;
-                n.host_fingerprint = host_name(p.pin, carried.named, n.host_fingerprint);
+                n.host_fingerprint = host_name(name, carried.named, n.host_fingerprint);
                 n.welcome.mgmt_port = mgmt_port(redirected, n.welcome.mgmt_port);
                 n.pq_pin = news.or(n.pq_pin);
                 // A redirect's answer is shown only now: a seat reads the box's records, and
@@ -216,12 +284,20 @@ pub(super) async fn connect_and_handshake(
             // A redirect refused at once ends the connect before any await: wait out the
             // drain, or the runtime's drop takes the close with it.
             Dialed::Redirected(to, drain) => {
-                news = news.or(crate::fp::parse_hex32(&to.rollover).map(PqPin::Pending));
+                *news = news.or(crate::fp::parse_hex32(&to.rollover).map(PqPin::Pending));
                 let at = (&mut host, &mut port, &mut certs.pin);
-                if let Err(e) = follow(&mut redirected, at, &to) {
+                let followed = follow(&mut redirected, at, &to).and_then(|()| {
+                    if let Some(path) = &mut carried.path {
+                        path.host = seat_addr(path.host, &to)?;
+                    }
+                    Ok(())
+                });
+                // Behind an invite the next dial runs on the same socket. Two endpoints reading
+                // one socket take each other's packets, so the first one stops reading here.
+                if followed.is_err() || p.invite.is_some() {
                     let _ = drain.await;
-                    return Err(e);
                 }
+                followed?;
             }
             // The host holds this device's pin: the same dial again, on ML-DSA-87.
             Dialed::Moved(host_pq, drain) => {
@@ -247,7 +323,10 @@ pub(super) async fn connect_and_handshake(
 /// need no promise: the datagram task joins them before any embedder sees a packet. The VR
 /// offer needs none either: the client only reads it back. Nor does the frame report: what no
 /// embedder tells core goes out as not measured, or not at all. Nor does leaving the rate to the
-/// host: core's own controller is what stands down.
+/// host: core's own controller is what stands down. Nor does the host's load: core's overlay
+/// shows it. Nor does a pad session's sound: none comes until the embedder asks for it. Nor do
+/// file sends: core reads the files. Nor does a drag out of the host: the host looks only
+/// when the embedder asks.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     use crate::quic::v2::registry;
     let mut set = crate::quic::v2::features::FeatureSet::default()
@@ -259,7 +338,11 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
         .with(registry::FEATURE_PCM_PARTS)
         .with(registry::FEATURE_VR_OFFER)
         .with(registry::FEATURE_FRAME_REPORT)
-        .with(registry::FEATURE_HOST_DECIDES);
+        .with(registry::FEATURE_HOST_DECIDES)
+        .with(registry::FEATURE_HOST_LOAD)
+        .with(registry::FEATURE_FILES)
+        .with(registry::FEATURE_FILES_OPEN)
+        .with(registry::FEATURE_FILE_DRAG);
     // Triage switch: `PUNKTFUNK_TOUCHPAD=0` keeps the whole touchpad plane off.
     if crate::env_on("PUNKTFUNK_TOUCHPAD") != Some(false) {
         set = set
@@ -291,6 +374,9 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     }
     if p.vr.is_some() {
         set = set.with(registry::FEATURE_VR);
+    }
+    if p.pad_only {
+        set = set.with(registry::FEATURE_PAD_SESSION_AUDIO);
     }
     set
 }
@@ -348,13 +434,27 @@ fn follow(
     Ok(())
 }
 
-/// One connection's handshake. The unlock is taken once the host answers, follows the
-/// `ClientHello`, which announces it, and is wiped when the dial ends; a dial the host sends
-/// to ML-DSA-87 hands it on. An unlock without a pin is `InvalidArg` before anything is
-/// dialed. A P-256 dial to the box offers the ML-DSA-87 identity; a `redirected` one
-/// reaches a seat, which holds nothing, so it neither offers nor takes an answer. A
-/// `ServerHello` outside this client's offer (`ServerHello::within_offer`) ends the dial as a
-/// wire-version refusal.
+/// Where a `Redirect` behind an invite leads: the IPv4 address it names, else the one the join
+/// `reached`. A name ends the connect: what it resolves to here need not be the address the seat
+/// host opened its router from.
+fn seat_addr(reached: SocketAddr, to: &Redirect) -> Result<SocketAddr> {
+    if to.addr.is_empty() {
+        return Ok((reached.ip(), to.port).into());
+    }
+    let why = "a redirect behind an invite names no IPv4 address";
+    let ip = to.addr.parse::<Ipv4Addr>();
+    ip.map(|ip| (ip, to.port).into())
+        .map_err(|_| PunktfunkError::InvalidArg(why))
+}
+
+/// One connection's handshake. With an invite the first dial joins, and a `redirected` one runs
+/// on the path that join opened: `host` and `port` then only name the host, and each dial has a
+/// full budget of its own. The unlock is taken once the host answers, follows the
+/// `ClientHello`, which announces it, and is wiped when the dial ends; a dial the host sends to
+/// ML-DSA-87 hands it on. An unlock without a pin is `InvalidArg` before anything is dialed. A
+/// P-256 dial to the box offers the ML-DSA-87 identity; a `redirected` one reaches a seat,
+/// which holds nothing, so it neither offers nor takes an answer. A `ServerHello` outside this
+/// client's offer (`ServerHello::within_offer`) ends the dial as a wire-version refusal.
 async fn dial(
     args: &WorkerArgs,
     (host, port): (&str, u16),
@@ -372,7 +472,26 @@ async fn dial(
     }
     let p = &args.params;
     let shutdown = &args.shared.shutdown;
-    let remote = dial_addr(host, port).await?;
+    let (remote, socket, joined, deadline) = match &p.invite {
+        None => (dial_addr(host, port).await?, None, None, deadline),
+        Some(invite) => {
+            let on_waiting = || {
+                args.shared
+                    .pending
+                    .store(true, std::sync::atomic::Ordering::Relaxed)
+            };
+            let path = match carried.path.take() {
+                Some(path) => path,
+                None => {
+                    let path = join::join(p, invite, deadline, shutdown, on_waiting).await?;
+                    carried.path = Some(path.try_clone()?);
+                    path
+                }
+            };
+            let deadline = tokio::time::Instant::now() + p.timeout;
+            (path.host, Some(path.socket), Some(path.joined), deadline)
+        }
+    };
     let pq = p.pq.as_ref().filter(|_| certs.pq).map(|t| &t.identity);
     let identity = pq
         .or(p.identity.as_ref())
@@ -389,13 +508,11 @@ async fn dial(
     let io_err = |e: endpoint::anyhow_result::Error| {
         PunktfunkError::Io(std::io::Error::other(e.to_string()))
     };
-    let (r, observed) = endpoint::client_shared(
-        pin,
-        identity,
-        &[crate::quic::v2::registry::ALPN],
-        remote.ip(),
-        true,
-    );
+    let alpns = [crate::quic::v2::registry::ALPN];
+    let (r, observed) = match socket {
+        None => endpoint::client_shared(pin, identity, &alpns, remote.ip(), true),
+        Some(s) => endpoint::client_shared_on(Ok(s), pin, identity, &alpns, remote.ip(), true),
+    };
     let (ep, media) = r.map_err(io_err)?;
     // Retry silence across the connect budget. One quinn dial dies after the ~8 s idle
     // window, shorter than a suspend-to-RAM resume, and per-attempt retransmits back
@@ -461,8 +578,14 @@ async fn dial(
     tracing::info!(pq = certs.pq, "connected");
     carried.reached = true;
     let unlock = carried.unlock.take();
-    let resume = crate::client::resume::peek(host, port);
+    // A pad session resumes nothing, and leaves a lost stream's entry for the stream's dial.
+    let resume = match p.pad_only {
+        true => None,
+        false => crate::client::resume::peek(host, port),
+    };
     let confirming = &mut carried.confirming;
+    // Whether the host answered the hello. Read after the handshake, by `refusal`.
+    let greeted = std::sync::atomic::AtomicBool::new(false);
     // The host streams as soon as it has `Start`, so its address is whitelisted for media
     // before the handshake. Later is the opening IDR.
     media.set_host(conn.remote_address());
@@ -489,7 +612,7 @@ async fn dial(
             .local_ip()
             .map(crate::transport::ifinfo::link_facts)
             .unwrap_or_default();
-        use crate::quic::v2::hello::{ClientHello, Ready, ServerHello};
+        use crate::quic::v2::hello::{ClientHello, PadHello, Ready, ServerHello};
         use crate::quic::v2::{io as v2io, msg::V2Message, registry};
         v2io::write_stream_type(&mut send, registry::STREAM_CONTROL).await?;
         let wants_chacha = p.video_caps & crate::quic::VIDEO_CAP_CHACHA20 != 0;
@@ -571,14 +694,21 @@ async fn dial(
             monitor_mm: p.monitor_mm,
         }
         .within_cap();
-        v2io::send(&mut send, &hello).await?;
+        // The frame type is the ask: a host that predates pad sessions can't read this one,
+        // so it never answers with a stream.
+        match p.pad_only {
+            true => v2io::send(&mut send, &PadHello(hello)).await?,
+            false => v2io::send(&mut send, &hello).await?,
+        }
         if let Some(unlock) = &unlock {
             // quinn's send buffer holds an unwiped copy until the host acks it; wiping that
             // one needs a hook in quinn.
             v2io::write_frame(&mut send, &unlock.encode()).await?;
         }
         // The hello carried the resume id, so the entry is spent now, not by a dial that died.
-        crate::client::resume::take(host, port);
+        if resume.is_some() {
+            crate::client::resume::take(host, port);
+        }
         // `Pending` repeats while the host asks its console about this device.
         let mut waiting = false;
         let server = loop {
@@ -590,7 +720,7 @@ async fn dial(
                     if offer.is_none() {
                         to.rollover.clear();
                     }
-                    return Ok(Step::Redirected(to));
+                    return Ok(Step::Redirected(to, Box::new(media)));
                 }
                 // Only a hello that offered a pin is answered with the host's.
                 Rollover::TYPE if offer.is_some() => {
@@ -605,9 +735,21 @@ async fn dial(
                 _ => {}
             }
         };
+        greeted.store(true, std::sync::atomic::Ordering::Relaxed);
+        // The host says which kind of session it answered with. The other kind ends the dial.
+        if server.features.has(registry::FEATURE_PAD_SESSION) != p.pad_only {
+            tracing::warn!(
+                pad = p.pad_only,
+                "host answered with the other kind of session"
+            );
+            return Err(PunktfunkError::Rejected(
+                RejectReason::WireVersionMismatch,
+                Default::default(),
+            ));
+        }
         // Every embedder sizes its decoder from this answer, so one outside the offer ends the
-        // dial before any pin is confirmed.
-        if !server.within_offer(p.video_codecs) {
+        // dial before any pin is confirmed. A pad session's answer names no picture.
+        if !p.pad_only && !server.within_offer(p.video_codecs) {
             let w = &server.welcome;
             tracing::warn!(
                 mode = ?w.mode,
@@ -659,6 +801,29 @@ async fn dial(
                 None => (0, None),
             };
 
+        let negotiated = |frame_parts, vr| Negotiated {
+            welcome,
+            host_fingerprint: fingerprint,
+            pq_pin: answered.map(PqPin::Pending),
+            joined: joined.clone(),
+            clock_offset_ns,
+            clock_rtt_ns,
+            profile: server.profile.clone(),
+            screen: server.screen.clone(),
+            role: server.role,
+            scroll_axis_units: server.features.has(registry::FEATURE_SCROLL_AXIS_UNITS),
+            features: server.features,
+            picture: server.picture,
+            vr,
+            frame_parts,
+        };
+        if p.pad_only {
+            *args.shared.local_ip.lock().unwrap() = conn.local_ip();
+            *args.shared.client_link.lock().unwrap() = link;
+            let media = Media::Pad(Box::new(media));
+            let landed = (media, send, recv, negotiated(false, None));
+            return Ok(Step::Session(Box::new(landed)));
+        }
         let suite = server
             .suite
             .ok_or(PunktfunkError::Unsupported("unsealed native media"))?;
@@ -724,37 +889,17 @@ async fn dial(
         session.set_screens(screens);
         session.set_note_arrivals(server.features.has(registry::FEATURE_FRAME_REPORT));
         session.set_measure_train(server.features.host_decides());
-        Ok::<_, PunktfunkError>(Step::Session(Box::new((
-            session,
-            send,
-            recv,
-            Negotiated {
-                welcome,
-                host_fingerprint: fingerprint,
-                pq_pin: answered.map(PqPin::Pending),
-                clock_offset_ns,
-                clock_rtt_ns,
-                profile: server.profile.clone(),
-                screen: server.screen.clone(),
-                role: server.role,
-                scroll_axis_units: server.features.has(registry::FEATURE_SCROLL_AXIS_UNITS),
-                features: server.features,
-                picture: server.picture,
-                vr,
-                frame_parts,
-            },
-        ))))
+        let terms = negotiated(frame_parts, vr);
+        let media = Media::Stream(Box::new(session));
+        Ok::<_, PunktfunkError>(Step::Session(Box::new((media, send, recv, terms))))
     };
     // Cancel and the connect deadline (both `shutdown`) reach a parked handshake too: the host
-    // withdraws a request-access knock only when the connection closes.
-    let cancelled = async {
-        while !shutdown.load(std::sync::atomic::Ordering::SeqCst) {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    };
+    // withdraws a request-access knock only when the connection closes. The connect deadline
+    // leaves an invite room for the operator's decision, which is behind this dial.
     let outcome = tokio::select! {
         r = handshake => Some(r),
-        () = cancelled => None,
+        () = cancelled(shutdown) => None,
+        () = tokio::time::sleep_until(deadline), if p.invite.is_some() => None,
     };
     let Some(outcome) = outcome else {
         conn.close(crate::quic::QUIT_CLOSE_CODE.into(), b"client cancelled");
@@ -763,11 +908,11 @@ async fn dial(
     };
     match outcome {
         Ok(Step::Session(landed)) => {
-            let (session, send, recv, negotiated) = *landed;
+            let (media, send, recv, negotiated) = *landed;
             Ok(Dialed::Session(Box::new(HandshakeOut {
                 conn: ClientConn::new(conn),
                 ep,
-                session,
+                media,
                 ctrl_send: send,
                 ctrl_recv: recv,
                 negotiated,
@@ -776,9 +921,11 @@ async fn dial(
         }
         // Nothing of this connection carries over; the next dial is a fresh handshake. A task
         // holds the old endpoint while its close drains, so the next dial does not wait on it.
-        Ok(Step::Redirected(to)) => {
+        Ok(Step::Redirected(to, media)) => {
             conn.close(crate::quic::QUIT_CLOSE_CODE.into(), b"redirected");
-            Ok(Dialed::Redirected(to, drained(ep)))
+            // Only a join's socket carries the next dial too.
+            let media = p.invite.as_ref().map(|_| media);
+            Ok(Dialed::Redirected(to, drained(ep, media)))
         }
         // The host read only the hello: the next dial sends the unlock and the resume id again.
         Ok(Step::Moved(host_pq)) => {
@@ -787,7 +934,7 @@ async fn dial(
             if let Some(id) = resume {
                 crate::client::resume::note_lost(host, port, id);
             }
-            Ok(Dialed::Moved(host_pq, drained(ep)))
+            Ok(Dialed::Moved(host_pq, drained(ep, None)))
         }
         Err(e) => {
             // Typed close can land after the stream error (reset/FIN vs CONNECTION_CLOSE).
@@ -796,8 +943,9 @@ async fn dial(
                 let _ = tokio::time::timeout(std::time::Duration::from_millis(300), conn.closed())
                     .await;
             }
+            let pad_unanswered = p.pad_only && !greeted.load(std::sync::atomic::Ordering::Relaxed);
             Err(match reject_from_close(&conn).await {
-                Some((r, said)) => PunktfunkError::Rejected(r, said),
+                Some((r, said)) => refusal(pad_unanswered, r, said),
                 None => e,
             })
         }
@@ -805,17 +953,64 @@ async fn dial(
 }
 
 /// Holds an answered connection's endpoint while its close drains, so the next dial does not
-/// wait on it.
-fn drained(ep: quinn::Endpoint) -> tokio::task::JoinHandle<()> {
+/// wait on it. A next dial on the same socket does wait: given the endpoint's `media`, the task
+/// ends once the socket is free ([`ClientMedia::release`]). The drain alone is no proof of
+/// that, since quinn holds the endpoint past the 300 ms on a slow path.
+fn drained(ep: quinn::Endpoint, media: Option<Box<ClientMedia>>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let _ = tokio::time::timeout(std::time::Duration::from_millis(300), ep.wait_idle()).await;
+        if let Some(media) = media {
+            let _ = tokio::task::spawn_blocking(move || media.release()).await;
+        }
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::join::fake;
     use crate::quic::v2::{field::Fields, hello::ServerHello};
+
+    /// A host from before pad sessions is told apart by one answer: a pad hello that fails as
+    /// a setup with no words before the host said anything.
+    #[test]
+    fn only_a_wordless_failed_setup_of_a_pad_hello_is_an_old_host() {
+        use crate::quic::Refused;
+        let read = |pad_unanswered, reason, said| match refusal(pad_unanswered, reason, said) {
+            PunktfunkError::Rejected(r, _) => r,
+            other => panic!("a refusal is a rejection, got {other:?}"),
+        };
+        let (failed, busy) = (RejectReason::SetupFailed, RejectReason::Busy);
+        let silent = Refused::default;
+        assert_eq!(read(true, failed, silent()), RejectReason::HostNeedsUpdate);
+        assert_eq!(read(false, failed, silent()), failed, "a stream's dial");
+        assert_eq!(read(true, busy, silent()), busy, "another code");
+        let worded = Refused {
+            reason: "The host can't start its controller service.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            read(true, failed, worded),
+            failed,
+            "this host's own failure"
+        );
+    }
+
+    /// A failed connect hands over the pin it learned; one that landed keeps it in the session.
+    #[test]
+    fn only_a_failed_connect_hands_its_pin_to_the_keep_hook() {
+        use std::sync::{Arc, Mutex};
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let sink = kept.clone();
+        let keep: crate::client::PqKeep = Arc::new(move |pin| sink.lock().unwrap().push(pin));
+        let pin = PqPin::Confirmed([7; 32]);
+        keep_lost_pin(&Ok(()), Some(pin), Some(&keep));
+        keep_lost_pin::<()>(&Err(PunktfunkError::Timeout), None, Some(&keep));
+        keep_lost_pin::<()>(&Err(PunktfunkError::Timeout), Some(pin), None);
+        assert!(kept.lock().unwrap().is_empty());
+        keep_lost_pin::<()>(&Err(PunktfunkError::Timeout), Some(pin), Some(&keep));
+        assert_eq!(*kept.lock().unwrap(), [pin]);
+    }
 
     /// Only the host's "not armed" sends a confirmed pin's dial back to P-256; a pin that
     /// never finished a handshake goes back on a transport or certificate failure too.
@@ -964,6 +1159,87 @@ mod tests {
         assert!(offered.has(FEATURE_HDR_ASK) && offered.has(FEATURE_FORMAT_EPOCH));
     }
 
+    /// The host's sound on request is a pad session's, so a stream never offers it.
+    #[test]
+    fn a_pad_session_alone_offers_to_ask_for_sound() {
+        use crate::quic::v2::registry::FEATURE_PAD_SESSION_AUDIO;
+        let mut p = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        assert!(!client_features(&p).has(FEATURE_PAD_SESSION_AUDIO));
+        p.pad_only = true;
+        assert!(client_features(&p).has(FEATURE_PAD_SESSION_AUDIO));
+    }
+
+    /// A pad session's ask reaches a host that answered the bit, and its sound arrives as a
+    /// stream's does. Toward a host that did not, the ask is refused here and nothing is sent.
+    #[test]
+    fn a_pad_session_asks_for_the_hosts_sound() {
+        use crate::quic::v2::{
+            dgram,
+            msg::{decode, AudioWanted},
+            registry::{FEATURE_PAD_SESSION, FEATURE_PAD_SESSION_AUDIO},
+        };
+        use crate::quic::{ClockEcho, ClockProbe};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        for answered in [false, true] {
+            let (door, _media, pin) = media_box();
+            let port = door.local_addr().unwrap().port();
+            let mut hello_out = vr_hello(None);
+            hello_out.suite = None;
+            hello_out.features =
+                crate::quic::v2::features::FeatureSet::default().with(FEATURE_PAD_SESSION);
+            if answered {
+                hello_out.features = hello_out.features.with(FEATURE_PAD_SESSION_AUDIO);
+            }
+            let (heard, asks) = std::sync::mpsc::channel();
+            rt.spawn(async move {
+                use crate::quic::v2::io;
+                let conn = door.accept().await.unwrap().await.unwrap();
+                let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+                io::read_stream_type(&mut rx).await.unwrap();
+                let mut r = io::FrameReader::new(rx);
+                let (ty, _) = r.read_frame().await.unwrap();
+                assert_eq!(ty, crate::quic::v2::registry::MSG_PAD_HELLO);
+                io::send(&mut tx, &hello_out).await.unwrap();
+                while let Ok((ty, body)) = r.read_frame().await {
+                    if let Ok(p) = decode::<ClockProbe>(ty, &body) {
+                        let t = crate::quic::wall_clock_ns();
+                        let echo = ClockEcho {
+                            t1_ns: p.t1_ns,
+                            t2_ns: t,
+                            t3_ns: t,
+                        };
+                        io::send(&mut tx, &echo).await.unwrap();
+                    } else if let Ok(ask) = decode::<AudioWanted>(ty, &body) {
+                        let packet = crate::quic::encode_audio_datagram(7, 99, &[1, 2, 3]);
+                        let packet = dgram::wrap(&packet).expect("audio has a kind");
+                        conn.send_datagram(packet.into()).unwrap();
+                        heard.send(ask.wanted).unwrap();
+                    }
+                }
+            });
+            let client = crate::client::NativeClient::connect(ConnectParams {
+                pin: Some(pin),
+                pad_only: true,
+                ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+            })
+            .unwrap();
+            assert_eq!(client.takes_audio_asks(), answered);
+            let asked = client.request_audio(true);
+            if !answered {
+                assert!(matches!(asked, Err(PunktfunkError::Unsupported(_))));
+                continue;
+            }
+            asked.unwrap();
+            let five = Duration::from_secs(5);
+            assert!(asks.recv_timeout(five).unwrap());
+            let packet = client.next_audio(five).unwrap();
+            assert_eq!((packet.seq, packet.data), (7, vec![1, 2, 3]));
+            client.request_audio(false).unwrap();
+            assert!(!asks.recv_timeout(five).unwrap());
+        }
+    }
+
     /// The unlock feature is offered on the embedder's promise to prompt, never by default.
     #[test]
     fn an_unlock_is_offered_on_the_promise() {
@@ -1101,6 +1377,47 @@ mod tests {
                 assert_eq!(said.reason, "Wrong password. Try again.");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// An operator who takes longer than the connect budget leaves the dial to the seat a whole
+    /// budget of its own.
+    #[test]
+    fn a_redirect_after_a_long_approval_still_reaches_the_seat() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let ([door, seat], pin) = one_box();
+        let door_port = door.local_addr().unwrap().port();
+        let seat_port = seat.local_addr().unwrap().port();
+        let budget = Duration::from_secs(1);
+        rt.spawn(async move {
+            let (conn, mut tx, _r, _) = hello(&door).await;
+            let pending = crate::quic::v2::msg::Pending {};
+            crate::quic::v2::io::send(&mut tx, &pending).await.unwrap();
+            tokio::time::sleep(budget + Duration::from_millis(500)).await;
+            let to = Redirect {
+                port: seat_port,
+                ..Redirect::default()
+            };
+            crate::quic::v2::io::send(&mut tx, &to).await.unwrap();
+            conn.closed().await;
+        });
+        rt.spawn(async move {
+            let (conn, _tx, _r, _) = hello(&seat).await;
+            let locked = crate::reject::PROFILE_LOCKED_CLOSE_CODE;
+            conn.close(locked.into(), b"locked");
+            let _ = tokio::time::timeout(Duration::from_secs(1), seat.wait_idle()).await;
+        });
+        let params = ConnectParams {
+            pin: Some(pin),
+            on_pending: Some(Arc::new(|| {})),
+            ..ConnectParams::new("127.0.0.1", door_port, mode(), budget)
+        };
+        match crate::client::NativeClient::connect(params).map(|_| ()) {
+            Err(PunktfunkError::Rejected(r, _)) => {
+                assert_eq!(r, crate::reject::RejectReason::ProfileLocked)
+            }
+            other => panic!("the seat never answered: {other:?}"),
         }
     }
 
@@ -1266,6 +1583,7 @@ mod tests {
             refresh_mhz: vec![90_000, 120_000],
             peak_over_sdr_white: 1.0,
             gaze: true,
+            strongest_shape: [1.0, 0.8],
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in_rt = rt.enter();
@@ -1295,6 +1613,7 @@ mod tests {
             refresh_mhz: vec![90_000],
             peak_over_sdr_white: 1.0,
             gaze: false,
+            strongest_shape: crate::quic::v2::vr::FLAT,
         }
     }
 
@@ -1390,26 +1709,34 @@ mod tests {
 
     /// One box's door with its media socket, and its pin.
     fn media_box() -> (quinn::Endpoint, std::net::UdpSocket, [u8; 32]) {
+        let (door, media, pin, _) = media_box_pins();
+        (door, media, pin)
+    }
+
+    /// [`media_box`], with the host's ML-DSA-87 pin beside the P-256 one.
+    fn media_box_pins() -> (quinn::Endpoint, std::net::UdpSocket, [u8; 32], [u8; 32]) {
         let (cert, key) = endpoint::generate_identity().unwrap();
-        let certs = endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap();
+        let (pq, pq_key) = endpoint::generate_identity_mldsa87().unwrap();
+        let certs = crate::tls::HostCerts::from_pem((&cert, &key), (&pq, &pq_key)).unwrap();
         let addr = (std::net::Ipv4Addr::LOCALHOST, 0).into();
         let alpns = [crate::quic::v2::registry::ALPN];
-        let (door, media) =
-            endpoint::server_shared(addr, certs, Duration::from_secs(10), &alpns).unwrap();
-        (door, media, endpoint::fingerprint_of_pem(&cert).unwrap())
+        let ten = Duration::from_secs(10);
+        let (door, media) = endpoint::server_shared(addr, Arc::new(certs), ten, &alpns).unwrap();
+        let fp = |cert: &str| endpoint::fingerprint_of_pem(cert).unwrap();
+        (door, media, fp(&cert), fp(&pq))
     }
 
     /// Answers one dial at `door` with `hello_out` and echoes its clock probes.
     async fn answer(door: &quinn::Endpoint, hello_out: &ServerHello) -> quinn::Connection {
-        let (_, no_caps) = tokio::sync::mpsc::unbounded_channel();
-        answer_then(door, hello_out, no_caps).await
+        let (_, nothing) = tokio::sync::mpsc::unbounded_channel::<crate::quic::SessionCaps>();
+        answer_then(door, hello_out, nothing).await
     }
 
-    /// [`answer`], then sends each of `caps` on the control stream as it comes.
-    async fn answer_then(
+    /// [`answer`], then sends each of `told` on the control stream as it comes.
+    async fn answer_then<M: crate::quic::v2::msg::V2Message + Send + Sync + 'static>(
         door: &quinn::Endpoint,
         hello_out: &ServerHello,
-        mut caps: tokio::sync::mpsc::UnboundedReceiver<crate::quic::SessionCaps>,
+        mut told: tokio::sync::mpsc::UnboundedReceiver<M>,
     ) -> quinn::Connection {
         use crate::quic::v2::{io, msg::decode};
         use crate::quic::{ClockEcho, ClockProbe};
@@ -1418,8 +1745,8 @@ mod tests {
         tokio::spawn(async move {
             loop {
                 let (ty, body) = tokio::select! {
-                    Some(c) = caps.recv() => {
-                        let _ = io::send(&mut tx, &c).await;
+                    Some(m) = told.recv() => {
+                        let _ = io::send(&mut tx, &m).await;
                         continue;
                     }
                     frame = r.read_frame() => match frame {
@@ -1447,20 +1774,22 @@ mod tests {
 
     /// A host that answers every dial with `hello`, echoes the clock probes, then seals `units`
     /// onto the media path. A unit marked short leaves without its first 16 data shards, past
-    /// its parity; `nacked` gets whether the client asked for them. It returns at the close.
+    /// its parity; `nacked` gets whether the client asked for them. It returns at the close, with
+    /// the client's address.
     async fn host_session(
         door: quinn::Endpoint,
         media: std::net::UdpSocket,
         hello_out: ServerHello,
         units: Vec<(Vec<u8>, bool)>,
         nacked: std::sync::mpsc::Sender<bool>,
-    ) {
+    ) -> SocketAddr {
         use crate::quic::v2::dgram;
         let conn = answer(&door, &hello_out).await;
+        let from = conn.remote_address();
         let suite = MediaSuite::Aes128Gcm;
         let Some(keys) = endpoint::media_keys(&conn, &hello_out.session_id, suite) else {
             conn.closed().await;
-            return;
+            return from;
         };
         let media_v2 = crate::session::MediaV2 {
             clock_origin_ns: hello_out.clock_origin_ns,
@@ -1503,6 +1832,7 @@ mod tests {
             let _ = nacked.send(asked.unwrap_or(false));
         }
         conn.closed().await;
+        from
     }
 
     /// A unit of 32 KiB: `body` then a trailer holding `pose`.
@@ -1519,6 +1849,8 @@ mod tests {
             orientation: [0.92, 0.0, 0.38, 0.0],
             predicted_ns: 1_234_567,
             range: crate::quic::v2::vr::DynamicRange::Sdr,
+            gaze_wanted: true,
+            shape: [0.487, 0.565],
         }
     }
 
@@ -1588,6 +1920,289 @@ mod tests {
         rt.block_on(tokio::time::timeout(five, host))
             .unwrap()
             .unwrap();
+    }
+
+    /// `p` as a connect through the invite of [`fake`], held from an earlier join, to a host
+    /// whose ML-DSA-87 pin is `pq_pin`.
+    fn by_invite(
+        server: std::net::SocketAddr,
+        pq_pin: Option<PqPin>,
+        p: ConnectParams,
+    ) -> ConnectParams {
+        ConnectParams {
+            invite: Some(crate::client::Invite {
+                server: server.to_string(),
+                code: fake::code(),
+                rejoin: Some([1; 16]),
+            }),
+            identity: Some(endpoint::generate_identity().unwrap()),
+            pq: Some(crate::client::PqTrust {
+                identity: endpoint::generate_identity_mldsa87().unwrap(),
+                host_pin: pq_pin,
+            }),
+            ..p
+        }
+    }
+
+    /// A connect with an invite tells its caller that the operator decides, streams on the
+    /// socket that joined, and returns the host's new token. The host punches on through the
+    /// session: its packets are neither media nor foreign. `host` and `port` are not dialed.
+    #[test]
+    fn a_connect_with_an_invite_streams_on_the_joined_socket() {
+        use pf_invite::seal::Answer;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, media, _, pq_pin) = media_box_pins();
+        let mut run = fake::Running::default();
+        let server = fake::server(&mut run);
+        let quic = Some(door.local_addr().unwrap());
+        fake::host(&mut run, server, quic, |_, me| {
+            vec![Answer::Waiting, fake::go(me, [8; 16])]
+        });
+        let (_, unit) = vr_unit(&pose());
+        let (nack_tx, _nack_rx) = std::sync::mpsc::channel();
+        let mut hello_out = vr_hello(None);
+        hello_out.features = Default::default();
+        let units = vec![(unit.clone(), false); 10];
+        let host = rt.spawn(host_session(door, media, hello_out, units, nack_tx));
+        let decoy = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let decoy_port = decoy.local_addr().unwrap().port();
+        let asked = Arc::new(AtomicU32::new(0));
+        let count = asked.clone();
+        let five = Duration::from_secs(5);
+        let client = crate::client::NativeClient::connect(by_invite(
+            server,
+            Some(PqPin::Confirmed(pq_pin)),
+            ConnectParams {
+                on_pending: Some(Arc::new(move || {
+                    count.fetch_add(1, Ordering::Relaxed);
+                })),
+                ..ConnectParams::new("127.0.0.1", decoy_port, mode(), five)
+            },
+        ))
+        .unwrap();
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        let joined = client.joined.clone().unwrap();
+        assert_eq!(joined.rejoin, [8; 16]);
+        assert_eq!(joined.host_name, "Tom's PC");
+        for _ in 0..10 {
+            assert!(client.next_frame(five).unwrap().data[..] == unit[..]);
+        }
+        let stats = client.shared.demux.lock().unwrap().clone().unwrap();
+        assert_eq!(stats.foreign.load(Ordering::Relaxed), 0);
+        decoy.set_nonblocking(true).unwrap();
+        assert!(decoy.recv_from(&mut [0; 1500]).is_err(), "a dial elsewhere");
+        drop(client);
+        rt.block_on(tokio::time::timeout(five, host))
+            .unwrap()
+            .unwrap();
+    }
+
+    /// The connection runs on the certificate whose fingerprint the knock names, so an approval
+    /// of the knock admits no other. A pending host pin is confirmed by it and names the host,
+    /// whatever P-256 pin the caller gave: nothing in a join proves that one.
+    #[test]
+    fn an_invite_connect_presents_the_certificate_it_knocked_with() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, _media, _, pq_pin) = media_box_pins();
+        let mut run = fake::Running::default();
+        let server = fake::server(&mut run);
+        let quic = Some(door.local_addr().unwrap());
+        let (knocked, named) = std::sync::mpsc::channel();
+        fake::host(&mut run, server, quic, move |knock, me| {
+            knocked.send(knock.fingerprint).unwrap();
+            vec![fake::go(me, [8; 16])]
+        });
+        let mut hello_out = vr_hello(None);
+        hello_out.features = Default::default();
+        let host = rt.spawn(async move {
+            let conn = answer(&door, &hello_out).await;
+            let proven = endpoint::peer_fingerprint(&conn);
+            conn.closed().await;
+            proven
+        });
+        let five = Duration::from_secs(5);
+        let mut p = ConnectParams::new("", 0, mode(), five);
+        p.pin = Some([0xaa; 32]);
+        let p = by_invite(server, Some(PqPin::Pending(pq_pin)), p);
+        let client = crate::client::NativeClient::connect(p).unwrap();
+        assert_eq!(client.host_fingerprint, pq_pin, "the proven pin");
+        assert_eq!(client.pq_pin, Some(PqPin::Confirmed(pq_pin)));
+        drop(client);
+        let proven = rt.block_on(tokio::time::timeout(five, host));
+        assert_eq!(proven.unwrap().unwrap(), Some(named.recv().unwrap()));
+    }
+
+    /// A host that does not prove its pending ML-DSA-87 pin ends an invite connect: one join,
+    /// no dial on P-256, nothing to `host` and `port`.
+    #[test]
+    fn an_invite_connect_never_falls_back() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, _media, pin, _) = media_box_pins();
+        let mut run = fake::Running::default();
+        let server = fake::server(&mut run);
+        let quic = Some(door.local_addr().unwrap());
+        let knocks = Arc::new(AtomicU32::new(0));
+        let count = knocks.clone();
+        fake::host(&mut run, server, quic, move |_, me| {
+            count.fetch_add(1, Ordering::Relaxed);
+            vec![fake::go(me, [8; 16])]
+        });
+        let host = rt.spawn(async move {
+            assert!(door.accept().await.unwrap().await.is_err());
+            door.accept().await.is_some()
+        });
+        let decoy = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = decoy.local_addr().unwrap().port();
+        let mut p = ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5));
+        p.pin = Some(pin);
+        let p = by_invite(server, Some(PqPin::Pending([7; 32])), p);
+        let got = crate::client::NativeClient::connect(p).map(|_| ());
+        assert!(matches!(got, Err(PunktfunkError::Crypto)), "{got:?}");
+        assert_eq!(knocks.load(Ordering::Relaxed), 1);
+        assert!(!host.is_finished(), "one dial");
+        decoy.set_nonblocking(true).unwrap();
+        assert!(decoy.recv_from(&mut [0; 1500]).is_err(), "a dial elsewhere");
+        host.abort();
+    }
+
+    /// Sends the next dial at `host` to `to`.
+    async fn redirect(host: quinn::Endpoint, to: Redirect) {
+        let (conn, mut tx, _r, _) = hello(&host).await;
+        crate::quic::v2::io::send(&mut tx, &to).await.unwrap();
+        conn.closed().await;
+    }
+
+    /// The box host sends a joined device to a seat host with a certificate of its own, at an
+    /// address or at the one the join reached. The session streams there from the port the
+    /// invite server saw, after one knock, and reports the join and the box's pin.
+    #[test]
+    fn an_invite_connect_follows_a_redirect_on_the_joined_socket() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        for addr in ["127.0.0.1", ""] {
+            let (door, _media, _, box_pin) = media_box_pins();
+            let (seat, media, _, seat_pin) = media_box_pins();
+            let to = Redirect {
+                addr: addr.into(),
+                port: seat.local_addr().unwrap().port(),
+                pin: crate::fp::hex(&seat_pin),
+                ..Redirect::default()
+            };
+            let mut run = fake::Running::default();
+            let server = fake::server(&mut run);
+            let quic = Some(door.local_addr().unwrap());
+            let (knocked, seen) = std::sync::mpsc::channel();
+            fake::host(&mut run, server, quic, move |knock, me| {
+                knocked.send(knock.seen_at.v4.unwrap().port()).unwrap();
+                vec![fake::go(me, [8; 16])]
+            });
+            rt.spawn(redirect(door, to));
+            let (_, unit) = vr_unit(&pose());
+            let (nack_tx, _nack_rx) = std::sync::mpsc::channel();
+            let mut hello_out = vr_hello(None);
+            hello_out.features = Default::default();
+            let units = vec![(unit.clone(), false); 10];
+            let landed = rt.spawn(host_session(seat, media, hello_out, units, nack_tx));
+            let five = Duration::from_secs(5);
+            let p = ConnectParams::new("", 0, mode(), five);
+            let p = by_invite(server, Some(PqPin::Pending(box_pin)), p);
+            let client = crate::client::NativeClient::connect(p).unwrap();
+            let joined = client.joined.clone().unwrap();
+            assert_eq!((joined.rejoin, &*joined.host_name), ([8; 16], "Tom's PC"));
+            assert_eq!(client.host_fingerprint, box_pin);
+            assert_eq!(client.pq_pin, Some(PqPin::Confirmed(box_pin)));
+            for _ in 0..10 {
+                assert!(client.next_frame(five).unwrap().data[..] == unit[..]);
+            }
+            let stats = client.shared.demux.lock().unwrap().clone().unwrap();
+            assert_eq!(stats.foreign.load(Ordering::Relaxed), 0);
+            drop(client);
+            let from = rt.block_on(tokio::time::timeout(five, landed));
+            let ports: Vec<u16> = seen.try_iter().collect();
+            assert_eq!(
+                ports,
+                [from.unwrap().unwrap().port()],
+                "one knock, one port"
+            );
+        }
+    }
+
+    /// A name behind an invite is not looked up: the connect ends and the seat host is not
+    /// dialed. A second redirect ends an invite connect as it ends any other.
+    #[test]
+    fn an_invite_connect_refuses_a_name_and_a_second_redirect() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let connect = |to_seat: &str| {
+            let (door, _media, _, box_pin) = media_box_pins();
+            let (seat, _seat_media, _, seat_pin) = media_box_pins();
+            let to = Redirect {
+                addr: to_seat.into(),
+                port: seat.local_addr().unwrap().port(),
+                pin: crate::fp::hex(&seat_pin),
+                ..Redirect::default()
+            };
+            let mut run = fake::Running::default();
+            let server = fake::server(&mut run);
+            let quic = Some(door.local_addr().unwrap());
+            fake::host(&mut run, server, quic, |_, me| vec![fake::go(me, [8; 16])]);
+            rt.spawn(redirect(door, to.clone()));
+            let dialed = rt.spawn(redirect(seat, to));
+            let p = ConnectParams::new("", 0, mode(), Duration::from_secs(5));
+            let p = by_invite(server, Some(PqPin::Confirmed(box_pin)), p);
+            let got = crate::client::NativeClient::connect(p).map(|_| ());
+            let second = Duration::from_secs(1);
+            let dialed = rt.block_on(tokio::time::timeout(second, dialed));
+            (got, dialed.is_ok())
+        };
+        let (named, dialed) = connect("localhost");
+        let why = "a redirect behind an invite names no IPv4 address";
+        assert!(matches!(named, Err(PunktfunkError::InvalidArg(w)) if w == why));
+        assert!(!dialed, "a name was dialed");
+        let (twice, dialed) = connect("127.0.0.1");
+        let why = "redirected twice on one connect";
+        assert!(matches!(twice, Err(PunktfunkError::InvalidArg(w)) if w == why));
+        assert!(dialed);
+    }
+
+    /// The address of a `Redirect` behind an invite wins over the one the join reached, and
+    /// only an IPv4 literal is one.
+    #[test]
+    fn a_redirect_behind_an_invite_names_an_ipv4_address_or_none() {
+        let reached: SocketAddr = "9.9.9.9:1000".parse().unwrap();
+        let at = |addr: &str| {
+            let to = Redirect {
+                addr: addr.into(),
+                port: 9779,
+                ..Redirect::default()
+            };
+            seat_addr(reached, &to).ok().map(|a| a.to_string())
+        };
+        assert_eq!(at("").as_deref(), Some("9.9.9.9:9779"));
+        assert_eq!(at("8.8.8.8").as_deref(), Some("8.8.8.8:9779"));
+        for other in ["couch-pc", "8.8.8.8:9779", "::1", "::ffff:8.8.8.8", " "] {
+            assert_eq!(at(other), None, "{other:?}");
+        }
+    }
+
+    /// An invite without the host's ML-DSA-87 pin is refused before a packet leaves, with a
+    /// P-256 pin beside it or not.
+    #[test]
+    fn an_invite_needs_the_hosts_mldsa87_pin() {
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        for pin in [Some([1; 32]), None] {
+            let mut p = ConnectParams::new("", 0, mode(), Duration::from_secs(5));
+            p.pin = pin;
+            let p = by_invite(at, None, p);
+            let got = crate::client::NativeClient::connect(p).map(|_| ());
+            assert!(matches!(got, Err(PunktfunkError::InvalidArg(_))), "{got:?}");
+        }
+        server.set_nonblocking(true).unwrap();
+        assert!(server.recv_from(&mut [0; 1500]).is_err());
     }
 
     /// A dial that offered a headset fails on a host that sets the VR bit with no answer.
@@ -1966,6 +2581,40 @@ mod tests {
                 assert_ne!(shown, 94_000);
                 assert_eq!(trains.count(), 0);
                 assert!(matches!(chosen, Err(PunktfunkError::Unsupported(_))));
+            }
+        }
+    }
+
+    /// The overlay shows the host's newest report and nothing of the one before it. Until a report
+    /// comes it has no figure, and every client offers to take one.
+    #[test]
+    fn the_overlay_shows_the_hosts_newest_load() {
+        use crate::quic::{v2::registry::FEATURE_HOST_LOAD, HostLoad};
+        let plain = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        assert!(client_features(&plain).has(FEATURE_HOST_LOAD));
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, _media, pin) = media_box();
+        let port = door.local_addr().unwrap().port();
+        let (host, told) = tokio::sync::mpsc::unbounded_channel();
+        rt.spawn(async move {
+            let conn = answer_then(&door, &vr_hello(None), told).await;
+            conn.closed().await;
+        });
+        let client = crate::client::NativeClient::connect(ConnectParams {
+            pin: Some(pin),
+            ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+        })
+        .unwrap();
+        assert_eq!(client.hud_snapshot().host_load, HostLoad::default());
+        for (cpu_pct, gpu_pct) in [(Some(43), Some(97)), (Some(44), None), (None, None)] {
+            let load = HostLoad { cpu_pct, gpu_pct };
+            host.send(load).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while client.hud_snapshot().host_load != load {
+                assert!(Instant::now() < until, "{load:?} never showed");
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }

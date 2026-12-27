@@ -127,6 +127,25 @@ fn reexec(env: Vec<(OsString, OsString)>) -> std::io::Error {
     cmd.args(args).env_clear().envs(env).exec()
 }
 
+/// Ask the kernel to kill this process with the host. The host asks for that at the fork, but
+/// Linux forgets it at every exec that grants this file its capability, so the worker asks again
+/// after its last one. The socket's end stops an idle worker, not one hung in a driver call.
+#[cfg(target_os = "linux")]
+fn die_with_host() {
+    use rustix::process::{set_parent_process_death_signal, Signal};
+    if let Err(e) = set_parent_process_death_signal(Some(Signal::KILL)) {
+        tracing::warn!(error = %e, "worker would outlive a crashed host");
+    }
+}
+
+/// False when the host that passed its pid as `--parent` died before [`die_with_host`]: another
+/// process is the parent by then. A starter that passes no pid is not checked.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn host_lives(args: &[String], parent: u32) -> bool {
+    let host = args.iter().skip_while(|a| *a != "--parent").nth(1);
+    host.is_none_or(|pid| pid.parse().ok() == Some(parent))
+}
+
 fn main() -> std::process::ExitCode {
     // Stderr is inherited from the host, so these lines land in the same journal, coloured
     // only on a terminal.
@@ -151,6 +170,11 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
         let args: Vec<String> = std::env::args().skip(1).collect();
+        die_with_host();
+        if !host_lives(&args, std::os::unix::process::parent_id()) {
+            tracing::warn!("worker's host is gone");
+            return std::process::ExitCode::FAILURE;
+        }
         let run = match args.first().map(String::as_str) {
             Some("zerocopy-worker") => {
                 pf_frame::thread_qos::boost_thread_priority(true);
@@ -184,6 +208,29 @@ mod tests {
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+    }
+
+    /// Read back from the kernel, then taken off this test's thread again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_worker_dies_with_its_host() {
+        use rustix::process::{
+            parent_process_death_signal, set_parent_process_death_signal, Signal,
+        };
+        die_with_host();
+        assert_eq!(parent_process_death_signal(), Ok(Some(Signal::KILL)));
+        set_parent_process_death_signal(None).unwrap();
+    }
+
+    #[test]
+    fn a_worker_whose_host_is_gone_does_not_run() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let from_host = args(&["--fd", "3", "--parent", "4711"]);
+        assert!(host_lives(&from_host, 4711));
+        assert!(!host_lives(&from_host, 1));
+        let convert = args(&["zerocopy-worker", "--fd", "3", "--parent", "4711"]);
+        assert!(host_lives(&convert, 4711) && !host_lives(&convert, 1));
+        assert!(host_lives(&args(&["zerocopy-worker", "--fd", "3"]), 1));
     }
 
     #[test]

@@ -126,6 +126,28 @@ pub(super) fn owner_opens(st: &GsState, fp: Option<&str>) -> bool {
     profiles.opens(&owner, fp) == crate::profiles::Opens::Yes
 }
 
+/// Whether the client of certificate `fp` may still play here, asked for as long as a game it left
+/// runs: paired, its time not up, and the owner's profile open to it. An access record it had at
+/// launch has to stand. A client with no certificate read always may.
+pub(super) fn owner_access(st: &Arc<GsState>, fp: Option<[u8; 32]>) -> crate::vdisplay::Access {
+    let Some(fp) = fp else {
+        return Default::default();
+    };
+    let (st, hex) = (Arc::clone(st), hex::encode(fp));
+    let now = crate::clock::unix_secs();
+    let governed = (st.access.get()).is_some_and(|np| np.effective(&hex, now).is_some());
+    crate::vdisplay::Access::new(move || {
+        let paired = st.paired.lock().unwrap_or_else(|e| e.into_inner());
+        let listed = paired.iter().any(|der| crate::https::sha256(der) == fp);
+        drop(paired);
+        let in_time = st.access.get().is_none_or(|np| {
+            let now = crate::clock::unix_secs();
+            np.moonlight_effective(&hex, now).is_some() && (!governed || np.still_admits(&hex))
+        });
+        listed && in_time && owner_opens(&st, Some(&hex))
+    })
+}
+
 /// The owner's profile as events and play time name it. `None` with no profile store or no owner
 /// in it.
 pub(super) fn owner_profile(st: &GsState) -> Option<crate::events::ProfileRef> {
@@ -243,13 +265,20 @@ async fn h_serverinfo(
     } else {
         0
     };
-    xml(serverinfo::serverinfo_xml(
-        &st.host,
-        https,
-        paired,
-        current_game,
-        local.map(|Extension(LocalAddr(a))| a.ip()),
-    ))
+    let reached = local.map(|Extension(LocalAddr(a))| a.ip());
+    xml_off_runtime(move || {
+        serverinfo::serverinfo_xml(&st.host, https, paired, current_game, reached)
+    })
+    .await
+}
+
+/// The document `build` writes, on a blocking thread: it names what the GPU encodes, and the
+/// first such question opens the driver.
+async fn xml_off_runtime(build: impl FnOnce() -> String + Send + 'static) -> impl IntoResponse {
+    let built = tokio::task::spawn_blocking(build).await;
+    built
+        .map(xml)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// `currentgame` for this caller: the live appid only when both fingerprints are known and
@@ -263,7 +292,8 @@ fn owner_current_game(launch: &Option<LaunchSession>, caller: Option<[u8; 32]>) 
 }
 
 async fn h_applist(peer: Option<Extension<PeerCertFingerprint>>) -> impl IntoResponse {
-    xml(super::apps::applist_xml(peer_fp(&peer)))
+    let device = peer_fp(&peer);
+    xml_off_runtime(move || super::apps::applist_xml(device)).await
 }
 
 /// Cover or mark tile for `appid`. Fetch is disk+network, so `spawn_blocking`. 404 (no art, no
@@ -330,7 +360,10 @@ async fn launch_under(
         }
     }
 
-    match launch(&q, req_fp) {
+    let hdr = hdr_asked(&q);
+    // Off the runtime: checking the mode asks what the GPU encodes, which may open the driver.
+    let made = tokio::task::spawn_blocking(move || launch(&q, req_fp)).await;
+    match made.context("launch task").and_then(|made| made) {
         Ok(mut session) => {
             let mode = (session.width, session.height, session.fps);
             // Before admission ends anybody's session. Held across the steal below, so a native
@@ -339,8 +372,7 @@ async fn launch_under(
                 tracing::warn!("GameStream launch rejected — every session slot is taken");
                 return (StatusCode::SERVICE_UNAVAILABLE, xml(error_xml(BUSY))).into_response();
             };
-            let (reservation, joined) = match admit_native(&st, conflict, mode, hdr_asked(&q)).await
-            {
+            let (reservation, joined) = match admit_native(&st, conflict, mode, hdr).await {
                 Ok(admitted) => admitted,
                 Err(busy) => return busy,
             };
@@ -715,7 +747,8 @@ fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<Launc
             "game override applied"
         );
     }
-    makeable((width, height, fps)).context("client-requested mode")?;
+    makeable((width, height, fps), &super::encoder_for(fp.as_deref()))
+        .context("client-requested mode")?;
     Ok(LaunchSession {
         gcm_key,
         rikeyid,
@@ -730,11 +763,15 @@ fn launch(q: &HashMap<String, String>, device: Option<[u8; 32]>) -> Result<Launc
     })
 }
 
-/// The host's checks of a client's mode, asked before admission ends anybody's session. The
-/// size passes if any codec the host offers takes it: the client names its codec at ANNOUNCE.
-fn makeable((width, height, fps): (u32, u32, u32)) -> Result<()> {
+/// The host's checks of a client's mode on `encoder`, the launch's resolution, asked before
+/// admission ends anybody's session. The size passes if any codec the host offers takes it: the
+/// client names its codec at ANNOUNCE.
+fn makeable(
+    (width, height, fps): (u32, u32, u32),
+    encoder: &crate::encode::Resolved,
+) -> Result<()> {
     use super::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC, SCM_PYROWAVE};
-    use crate::encode::{validate_dimensions, validate_refresh, Codec};
+    use crate::encode::{validate_refresh, Codec};
     validate_refresh(fps)?;
     let offered = serverinfo::codec_mode_support();
     let taken = [
@@ -744,7 +781,9 @@ fn makeable((width, height, fps): (u32, u32, u32)) -> Result<()> {
         (SCM_PYROWAVE, Codec::PyroWave),
     ]
     .iter()
-    .any(|&(bit, codec)| offered & bit != 0 && validate_dimensions(codec, width, height).is_ok());
+    .any(|&(bit, codec)| {
+        offered & bit != 0 && encoder.validate_dimensions(codec, width, height).is_ok()
+    });
     anyhow::ensure!(taken, "no codec of this host takes {width}x{height}");
     Ok(())
 }
@@ -1092,6 +1131,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&body), error_xml(LOCKED));
+    }
+
+    /// A Moonlight device's game may outlive none of what ends its live session: its pairing, an
+    /// access record it had at launch, the owner's profile.
+    #[test]
+    fn a_left_game_asks_for_its_moonlight_devices_access() {
+        use crate::native_pairing::Access;
+        let st = test_state();
+        let der = b"left-game-client".to_vec();
+        let (hex, fp) = (fp_of(&der), crate::https::sha256(&der));
+        st.paired.lock().unwrap().push(der);
+        let (np, _) = test_registry("left-game");
+        assert!(st.access.set(np.clone()).is_ok());
+        let profiles = crate::profiles::Profiles::load_with(
+            Some(crate::test_support::scratch().join("profiles.json")),
+            None,
+        );
+        profiles.ensure_owner("box").unwrap();
+        let owner = profiles.owner_id().unwrap();
+        let profiles = Arc::new(profiles);
+        assert!(st.profiles.set(profiles.clone()).is_ok());
+
+        let ungoverned = owner_access(&st, Some(fp));
+        assert!(ungoverned.open(), "its certificate is all it needs");
+        let until = |expires_unix| Access {
+            grants: 0,
+            expires_unix,
+            until_disconnect: false,
+        };
+        let now = crate::clock::unix_secs();
+        let limited = Some(until(Some(now + 3600)));
+        np.add_with_access("Guest", &hex, limited).unwrap();
+        let governed = owner_access(&st, Some(fp));
+        assert!(governed.open());
+        np.set_access(&hex, until(Some(now - 1))).unwrap();
+        assert!(!governed.open() && !ungoverned.open(), "its time is up");
+        np.remove(&hex).unwrap();
+        assert!(!governed.open() && ungoverned.open(), "its record is gone");
+
+        let locked = profiles.locks().edit(&owner, |lock, _| lock.locked = true);
+        locked.unwrap();
+        assert!(!ungoverned.open(), "the owner's profile is locked to it");
+        let locked = profiles.locks().edit(&owner, |lock, _| lock.locked = false);
+        locked.unwrap();
+        assert!(ungoverned.open());
+        st.paired.lock().unwrap().clear();
+        assert!(!ungoverned.open(), "unpaired");
+        assert!(owner_access(&st, None).open(), "no certificate to ask for");
     }
 
     #[test]

@@ -95,6 +95,7 @@ fn connect_for_probe(
             identity: Some(identity),
             pq: pq.flatten(),
             probe_only,
+            on_pq_pin: pin.map(crate::trust::pq_keep),
             ..ConnectParams::new(addr, port, mode, Duration::from_secs(15))
         })
     })

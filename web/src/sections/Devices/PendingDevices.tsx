@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "@unom/ui/toast";
 import { Globe, KeyRound, X } from "lucide-react";
 import { motion } from "motion/react";
 import { type FC, type ReactNode, useState } from "react";
@@ -19,6 +20,7 @@ import { deviceCode } from "@/lib/format";
 import { fmtAge } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
 import { ApproveDialog } from "./ApproveDialog";
+import { refusalText } from "./invites";
 
 /**
  * Devices awaiting delegated approval: polled so a knock appears while looking (the
@@ -41,6 +43,8 @@ export function usePendingDevices() {
 		refusal.reset();
 		setApproving(device);
 	};
+	const failed = (e: unknown) =>
+		toast.error(refusalText(e, m.invite_answer_failed()));
 	const onApprove = (id: number, body: ApprovePending, password: string) => {
 		refusal.reset();
 		approve.mutate(
@@ -50,14 +54,18 @@ export function usePendingDevices() {
 					open(null);
 					refresh();
 				},
-				onError: refusal.classify,
+				// The dialog shows a password refusal on its field, and no other error.
+				onError: (e) => {
+					if (!refusal.classify(e)) failed(e);
+				},
 			},
 		);
 	};
 	return {
 		pending,
 		onApprove: open,
-		onDeny: (id: number) => deny.mutate({ id }, { onSuccess: refresh }),
+		onDeny: (id: number) =>
+			deny.mutate({ id }, { onSuccess: refresh, onError: failed }),
 		/** The row whose approve/deny is in flight — only its buttons disable. */
 		pendingId:
 			(approve.isPending ? approve.variables?.id : undefined) ??

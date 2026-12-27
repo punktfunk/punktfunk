@@ -124,7 +124,8 @@ impl AudioOutput {
 
 /// How a physical mouse drives the host (design/remote-desktop-sweep.md). Stored
 /// stringly in [`Settings::mouse_mode`]; parsed with [`MouseMode::from_name`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MouseMode {
     /// Pointer lock (relative deltas, hidden cursor). Default: the only cursor is the host's.
     Capture,
@@ -195,11 +196,11 @@ impl PresentPriority {
 /// What a client's stream fills. [`Settings::stream_mode`] reads the player's size and rate by it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StreamSurface {
-    /// A window on a desktop, fullscreen or not. Each axis of the size can be native alone,
-    /// render scale applies, and a native rate under 30 Hz reads 30.
+    /// A window on a desktop, fullscreen or not. Each axis of the size can be native alone, and
+    /// a native rate under 30 Hz reads 30.
     Window,
     /// The device's whole output, as on a console. The size is the output's or the one picked,
-    /// never scaled, and a native rate is the output's own, 24 Hz included.
+    /// and a native rate is the output's own, 24 Hz included.
     Output,
 }
 
@@ -360,7 +361,7 @@ pub struct Settings {
     #[serde(default)]
     pub hud_placement: String,
     /// Stats overlay size in percent, on top of the display scale; resolve with
-    /// [`punktfunk_core::hud::stats_scale`]. The stats panel only. Device-wide.
+    /// [`punktfunk_core::hud::stats_scale`]. The stats panel only. A preset may override it.
     #[serde(default = "hundred_pct")]
     pub stats_scale_pct: u16,
     /// The whole interface's size in percent of the automatic size, the console and the stream
@@ -513,6 +514,11 @@ pub const LIBRARY_SHELF_KEY: &str = "library_shelf";
 pub const FAVORITES_PREFIX: &str = "favorites.";
 pub const MIC_MUTED_KEY: &str = "mic_muted";
 
+/// [`Settings::extra`] keys of the one question about [`Settings::wifi_lock`]: a Wi-Fi scan
+/// stalled a stream on this device, and an interface asked.
+const WIFI_SCAN_STALLED_KEY: &str = "desktop.wifi_scan_stalled";
+const WIFI_LOCK_ASKED_KEY: &str = "desktop.wifi_lock_asked";
+
 /// The rate Fixed stores under PyroWave, kbps. The host pins the session at the quality, so
 /// only "not zero" counts. If the host picks another codec the session is Automatic
 /// ([`punktfunk_core::quic::session_bitrate_kbps`]).
@@ -579,22 +585,17 @@ fn default_pyrowave_bpp() -> f64 {
 }
 
 impl Settings {
-    /// The mode a connect asks for on `surface`, where `0` means `native`'s size or refresh. A
-    /// `0` refresh takes the display's exact rate, 59.94 Hz say; a picked one is whole hertz.
+    /// The mode a connect asks for on `surface`, where `0` means `native`'s size or refresh, at
+    /// the render scale. A `0` refresh takes the display's exact rate, 59.94 Hz say; a picked one
+    /// is whole hertz.
     pub fn stream_mode(
         &self,
         native: punktfunk_core::Mode,
         surface: StreamSurface,
     ) -> punktfunk_core::Mode {
-        let (width, height) = match surface {
-            StreamSurface::Window => {
-                let (w, h) = self.stream_base(native);
-                let max = punktfunk_core::render_scale::max_dimension(&self.codec);
-                punktfunk_core::render_scale::apply(w, h, self.render_scale, max)
-            }
-            StreamSurface::Output if self.follows_output() => (native.width, native.height),
-            StreamSurface::Output => (self.width, self.height),
-        };
+        let (w, h) = self.stream_base(native, surface);
+        let max = punktfunk_core::render_scale::max_dimension(&self.codec);
+        let (width, height) = punktfunk_core::render_scale::apply(w, h, self.render_scale, max);
         let native_hz = match surface {
             StreamSurface::Window => native.refresh_hz.max(30),
             StreamSurface::Output => native.refresh_hz,
@@ -620,8 +621,12 @@ impl Settings {
 
     /// The size [`Self::stream_mode`] shows the picture at, when render scale makes the mode
     /// larger ([`punktfunk_core::render_scale::view`]).
-    pub fn stream_view(&self, native: punktfunk_core::Mode) -> Option<(u32, u32)> {
-        let (w, h) = self.stream_base(native);
+    pub fn stream_view(
+        &self,
+        native: punktfunk_core::Mode,
+        surface: StreamSurface,
+    ) -> Option<(u32, u32)> {
+        let (w, h) = self.stream_base(native, surface);
         punktfunk_core::render_scale::view(
             w,
             h,
@@ -630,8 +635,31 @@ impl Settings {
         )
     }
 
-    /// The chosen size before render scale; a `0` axis takes `native`'s.
-    fn stream_base(&self, native: punktfunk_core::Mode) -> (u32, u32) {
+    /// What a connect asks for: [`Self::stream_mode`] with a launched game's `overrides` fitted
+    /// to `native`, and the [`Self::stream_view`] beside it while that mode is larger.
+    pub fn stream_ask(
+        &self,
+        native: punktfunk_core::Mode,
+        surface: StreamSurface,
+        overrides: Option<&punktfunk_core::game_overrides::GameOverrides>,
+    ) -> (punktfunk_core::Mode, Option<(u32, u32)>) {
+        let mut mode = self.stream_mode(native, surface);
+        if let Some(o) = overrides {
+            let max = punktfunk_core::render_scale::max_dimension(&self.codec);
+            mode = punktfunk_core::game_overrides::fit(mode, native, o, max);
+        }
+        let view = self.stream_view(native, surface).filter(|&(w, h)| {
+            mode.width >= w && mode.height >= h && (mode.width, mode.height) != (w, h)
+        });
+        (mode, view)
+    }
+
+    /// The chosen size before render scale. A `0` axis takes `native`'s, and an output's size is
+    /// `native`'s whole.
+    fn stream_base(&self, native: punktfunk_core::Mode, surface: StreamSurface) -> (u32, u32) {
+        if surface == StreamSurface::Output && self.follows_output() {
+            return (native.width, native.height);
+        }
         (
             pick(self.width, native.width),
             pick(self.height, native.height),
@@ -656,7 +684,7 @@ impl Settings {
     ) -> (String, Option<String>) {
         let mode = self.stream_mode(native, StreamSurface::Window);
         let (width, height) = self
-            .stream_view(native)
+            .stream_view(native, StreamSurface::Window)
             .unwrap_or((mode.width, mode.height));
         let picture = punktfunk_core::Mode {
             width,
@@ -818,6 +846,29 @@ impl Settings {
     pub fn set_mic_muted(&mut self, muted: bool) {
         self.extra
             .insert(MIC_MUTED_KEY.into(), serde_json::Value::Bool(muted));
+    }
+
+    /// Note that a Wi-Fi scan stalled a stream. `false`: it is noted already. The session
+    /// writes it, because a stream started by Steam or a command line has no interface to tell.
+    pub fn note_wifi_scan_stall(&mut self) -> bool {
+        let new = !self.extra_bool(WIFI_SCAN_STALLED_KEY, false);
+        self.extra.insert(WIFI_SCAN_STALLED_KEY.into(), true.into());
+        new
+    }
+
+    /// An interface should offer [`wifi_lock`](Self::wifi_lock): a scan stalled a stream, the
+    /// lock is off and none has asked. Whether the device can lock is the caller's check.
+    pub fn wifi_lock_asks(&self) -> bool {
+        !self.wifi_lock
+            && self.extra_bool(WIFI_SCAN_STALLED_KEY, false)
+            && !self.extra_bool(WIFI_LOCK_ASKED_KEY, false)
+    }
+
+    /// The player's answer. Any answer ends the asking, in every interface of this device; the
+    /// settings row stays for a change of mind.
+    pub fn answer_wifi_lock(&mut self, yes: bool) {
+        self.extra.insert(WIFI_LOCK_ASKED_KEY.into(), true.into());
+        self.wifi_lock |= yes;
     }
 
     pub fn set_gamepad_ui_enabled(&mut self, on: bool) {
@@ -1496,6 +1547,25 @@ mod tests {
         s.set_gamepad_ui_enabled(true);
         s.extra.insert(GAMEPAD_UI_MODE_KEY.into(), "later".into());
         assert_eq!(s.gamepad_ui(), GamepadUi::WithController);
+    }
+
+    /// The Wi-Fi question comes once, after a scan stalled a stream, and never with the lock on.
+    #[test]
+    fn the_wifi_lock_is_offered_once_after_a_stall() {
+        let mut s = Settings::default();
+        assert!(!s.wifi_lock_asks(), "no scan stalled a stream");
+        assert!(s.note_wifi_scan_stall());
+        assert!(!s.note_wifi_scan_stall(), "noted already");
+        assert!(s.wifi_lock_asks());
+
+        let mut on = s.clone();
+        on.wifi_lock = true;
+        assert!(!on.wifi_lock_asks(), "the lock is on");
+        on.answer_wifi_lock(false);
+        assert!(on.wifi_lock, "a no turns nothing off");
+
+        s.answer_wifi_lock(false);
+        assert!(!s.wifi_lock && !s.wifi_lock_asks(), "asked before");
     }
 
     /// A reset reads back as a fresh install, `extra` settings included, and keeps the default

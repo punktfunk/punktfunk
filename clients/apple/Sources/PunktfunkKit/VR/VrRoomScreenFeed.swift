@@ -3,16 +3,23 @@
 // screen layout is the only signal: while it names screen 1, that stream is decoded and the room
 // screen shows it; when the layout drops it, the room screen goes.
 
-#if os(macOS)
+#if os(macOS) || os(visionOS)
 import Foundation
 
 private let feedLog = ClientLog(category: "vr")
 
+/// A VR presenter, as `VrRoomScreenFeed` uses it.
+protocol VrRoomScreenShowing: AnyObject {
+    /// Takes the room screen's next picture. One thread at a time, beside the frames' if need be.
+    func submitRoomScreen(_ image: ReadyImage)
+    /// Any thread. Stop the room screen's pictures before it is `hidden`: one that comes later is taken for
+    /// the next game's.
+    func setRoomScreen(_ state: VrRoomScreenState)
+}
+
 /// The room screen's decoder and state over all links of one VR stream. Until a layout names screen 1 it
 /// makes nothing. Its calls come on the session's control queue, pictures on a decoder's callback thread.
 final class VrRoomScreenFeed: @unchecked Sendable {
-    /// The session's screen that carries the desk's picture.
-    static let screen: UInt8 = 1
     /// Between two looks at the host's layout: for so long a VR game's first pictures may stay behind the
     /// screen.
     static let lookS = 0.1
@@ -28,7 +35,7 @@ final class VrRoomScreenFeed: @unchecked Sendable {
     /// `Stage2Pipeline` gives a hardware-only decoder that fails every picture the same 3 s.
     static let pictureS = 3.0
 
-    private let presenter: () -> VrPresenting?
+    private let presenter: () -> VrRoomScreenShowing?
     private let control: DispatchQueue
     private let now: () -> TimeInterval
     /// Held while a picture is handed on: whoever takes it knows that none is under way.
@@ -47,7 +54,7 @@ final class VrRoomScreenFeed: @unchecked Sendable {
     private var ends = 0, endedAt = TimeInterval(0)
 
     init(control: DispatchQueue, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         presenter: @escaping () -> VrPresenting?) {
+         presenter: @escaping () -> VrRoomScreenShowing?) {
         (self.control, self.now, self.presenter) = (control, now, presenter)
     }
 
@@ -106,7 +113,7 @@ final class VrRoomScreenFeed: @unchecked Sendable {
     /// with the stream it had there: the newer one's comes at once and has every retry. The link says
     /// which layout is the newest: a decoder's end can come before the next look at it.
     ///
-    /// With no retry left the Mac asks the host to drop the stream: the eyes give up part of their bitrate
+    /// With no retry left it asks the host to drop the stream: the eyes give up part of their bitrate
     /// for it. A host asked for the eyes alone no longer looks for flat games, so no later layout says when
     /// to ask again.
     private func ended(_ decoder: Int, of link: VrStreamLink) {

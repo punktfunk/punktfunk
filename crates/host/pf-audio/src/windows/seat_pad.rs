@@ -403,7 +403,8 @@ mod tests {
 
     /// A slot is present while a source of this process holds it, and a restarted streamer shares
     /// that. A reader holding the section open, as another session's user may, keeps it absent
-    /// once the last source goes, and the next claim takes the section back.
+    /// once the last source goes, and the next claim takes the section back: SYSTEM's alone, as
+    /// the section's DACL gives nobody else write access.
     #[test]
     fn a_slot_is_present_only_while_a_source_holds_it() {
         use windows::Win32::System::Memory::OpenFileMappingW;
@@ -426,10 +427,15 @@ mod tests {
         assert_eq!(magic(), proto::PRESENT_MAGIC);
         drop((first, again));
         assert_eq!(magic(), 0, "a reader's handle keeps nothing present");
-        let back = claim(session, slot).unwrap();
-        assert_eq!(magic(), proto::PRESENT_MAGIC);
-        drop(back);
-        assert_eq!(magic(), 0);
+        let user = std::process::Command::new("whoami").arg("/user").output();
+        if String::from_utf8_lossy(&user.unwrap().stdout).contains("S-1-5-18") {
+            let back = claim(session, slot).unwrap();
+            assert_eq!(magic(), proto::PRESENT_MAGIC);
+            drop(back);
+            assert_eq!(magic(), 0);
+        } else {
+            eprintln!("skipped the claim over a reader: not SYSTEM");
+        }
         // SAFETY: the view and the handle were opened above and are released once.
         unsafe {
             let _ = UnmapViewOfFile(view);

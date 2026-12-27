@@ -9,8 +9,14 @@
 //!
 //! The session asks for speed: no frame reordering, no periodic keyframe (one comes only on
 //! request), and `RealTime` off, which on the media engine encodes each frame as fast as it can
-//! instead of pacing it, and drops none. Low-latency rate control, and the long-term references
-//! that come only with it, encode two to three times slower and drop frames under load, so loss
+//! instead of pacing it.
+//!
+//! HEVC runs under low-latency rate control, the one mode with long-term references: a loss is
+//! repaired from a picture the client confirmed (`vt_ltr`). It is about half a millisecond slower
+//! a frame than the ordinary mode, encodes one frame at a time, and drops a frame when even its
+//! coarsest picture overspends the rate. So a session past [`LOW_LATENCY_PIXELS`], one the host
+//! queues frames for, and one that drops two frames within a second each run in the ordinary
+//! mode. So does H.264: a decoder shows wrong pictures after its long-term repair. There loss
 //! recovery is a keyframe.
 //!
 //! Output arrives on VideoToolbox's own thread in submit order. The callback only queues the
@@ -19,10 +25,13 @@
 use crate::cpu_ingest::{CpuIngest, Target};
 use crate::stall::poll_budget_ms;
 use crate::vt_au::{annex_b, no_reorder_unit};
+use crate::vt_ltr::Confirmations;
 use crate::{
-    AuWake, ChromaFormat, Codec, CodecSupport, EncodedFrame, Encoder, EncoderCaps, OpenParams,
+    Acked, AuWake, ChromaFormat, Codec, CodecSupport, EncodedFrame, Encoder, EncoderCaps,
+    FrameDropped, OpenParams,
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use cros_codecs::codec::h265::parser as h265;
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, Type,
 };
@@ -33,27 +42,35 @@ use objc2_core_media::{
     CMVideoFormatDescriptionGetHEVCParameterSetAtIndex,
 };
 use objc2_core_video::{
-    kCVImageBufferColorPrimaries_ITU_R_2020, kCVImageBufferColorPrimaries_ITU_R_709_2,
+    kCVImageBufferCGColorSpaceKey, kCVImageBufferColorPrimaries_ITU_R_2020,
+    kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunctionKey,
     kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
     kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelFormatType_32BGRA,
+    kCVPixelBufferExtendedPixelsBottomKey, kCVPixelBufferIOSurfacePropertiesKey,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_32BGRA,
     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, CVPixelBuffer, CVPixelBufferCreate,
-    CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
-    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange, CVAttachmentMode, CVPixelBuffer,
+    CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
+    CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
 use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
     kVTCompressionPropertyKey_ColorPrimaries, kVTCompressionPropertyKey_DataRateLimits,
-    kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
+    kVTCompressionPropertyKey_EnableLTR, kVTCompressionPropertyKey_ExpectedFrameRate,
+    kVTCompressionPropertyKey_MaxKeyFrameInterval,
     kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
     kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
     kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
     kVTCompressionPropertyKey_TransferFunction, kVTCompressionPropertyKey_YCbCrMatrix,
-    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
-    kVTProfileLevel_HEVC_Main10_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
-    kVTVideoEncoderList_CodecType, kVTVideoEncoderList_IsHardwareAccelerated,
+    kVTEncodeFrameOptionKey_AcknowledgedLTRTokens, kVTEncodeFrameOptionKey_ForceKeyFrame,
+    kVTEncodeFrameOptionKey_ForceLTRRefresh, kVTInvalidSessionErr,
+    kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main10_AutoLevel,
+    kVTProfileLevel_HEVC_Main_AutoLevel, kVTSampleAttachmentKey_RequireLTRAcknowledgementToken,
+    kVTSessionMalfunctionErr, kVTVideoEncoderList_CodecType,
+    kVTVideoEncoderList_IsHardwareAccelerated, kVTVideoEncoderMalfunctionErr,
+    kVTVideoEncoderNotAvailableNowErr, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, VTCompressionSession,
     VTCopyVideoEncoderList, VTEncodeInfoFlags, VTSessionSetProperty,
 };
@@ -64,12 +81,24 @@ use std::collections::VecDeque;
 use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The 4:4:4 HEVC profiles have no VideoToolbox constant; these are the values its encoder
 /// list reports.
 const HEVC_MAIN_444: &str = "HEVC_Main444_AutoLevel";
 const HEVC_MAIN_444_10: &str = "HEVC_Main44410_AutoLevel";
+
+/// The most pixels a second a low-latency session is opened for, 1440p at 144 Hz. An M4 encodes
+/// a fifth more in that mode, and 4K at 120 Hz not even in the ordinary one.
+const LOW_LATENCY_PIXELS: u64 = 2560 * 1440 * 144;
+
+/// The property and value of VideoToolbox's fastest mode, which has no constant. Low-latency rate
+/// control takes 1.7 times as long per frame without it.
+const THROUGHPUT_MODE: &str = "ThroughputMode";
+const TURBO: i64 = 5;
+/// The attachment of a frame that answers `ForceLTRRefresh` from a long-term reference. It has no
+/// constant.
+const REFERENCE_WAS_REFRESHED: &str = "ReferenceWasRefreshed";
 
 /// The session's `AllowFrameReordering`. The H.264 SPS states reorder 0 only while it is false.
 const ALLOW_FRAME_REORDERING: bool = false;
@@ -124,6 +153,14 @@ struct Config {
     chroma: ChromaFormat,
     /// The range a CPU NV12 frame is copied at; a pixel buffer carries its own.
     full_range: bool,
+    /// Low-latency rate control, until the session has to leave it.
+    low_latency: bool,
+}
+
+/// Whether a session opens under low-latency rate control.
+fn low_latency(codec: Codec, width: u32, height: u32, fps: u32) -> bool {
+    let pixels = u64::from(width) * u64::from(height) * u64::from(fps);
+    codec == Codec::H265 && pixels <= LOW_LATENCY_PIXELS
 }
 
 impl Config {
@@ -138,6 +175,7 @@ impl Config {
             hdr: p.hdr,
             chroma: p.chroma,
             full_range: p.full_range,
+            low_latency: low_latency(p.codec, p.width, p.height, p.fps),
         }
     }
 }
@@ -157,20 +195,27 @@ struct Sample(CFRetained<CMSampleBuffer>);
 // after VideoToolbox has handed it over complete; nothing writes it after the callback.
 unsafe impl Send for Sample {}
 
+/// The outputs `poll` has not taken yet, and how many the session has returned in all.
+#[derive(Default)]
+struct Outputs {
+    waiting: VecDeque<Output>,
+    returned: u64,
+}
+
 /// The queue the output callback fills and `poll` drains, and the wake it rings.
 #[derive(Default)]
 struct Shared {
-    q: Mutex<VecDeque<Output>>,
+    q: Mutex<Outputs>,
     ready: Condvar,
     wake: AuWake,
 }
 
 impl Shared {
     fn push(&self, out: Output) {
-        self.q
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(out);
+        let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        q.waiting.push_back(out);
+        q.returned += 1;
+        drop(q);
         self.ready.notify_one();
         self.wake.ring();
     }
@@ -180,9 +225,19 @@ impl Shared {
         let q = self.q.lock().unwrap_or_else(|e| e.into_inner());
         let (mut q, _) = self
             .ready
-            .wait_timeout_while(q, budget, |q| q.is_empty())
+            .wait_timeout_while(q, budget, |q| q.waiting.is_empty())
             .unwrap_or_else(|e| e.into_inner());
-        q.pop_front()
+        q.waiting.pop_front()
+    }
+
+    /// Whether all `sent` frames have come back, waiting up to `budget` for them.
+    fn settled(&self, sent: u64, budget: Duration) -> bool {
+        let q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        let (q, _) = self
+            .ready
+            .wait_timeout_while(q, budget, |q| q.returned < sent)
+            .unwrap_or_else(|e| e.into_inner());
+        q.returned >= sent
     }
 }
 
@@ -195,8 +250,8 @@ unsafe extern "C-unwind" fn on_output(
     flags: VTEncodeInfoFlags,
     sample: *mut CMSampleBuffer,
 ) {
-    // SAFETY: `refcon` is the `Arc<Shared>` pointer `Session::open` leaked; `Session::drop`
-    // reclaims it only after `invalidate` returns, past the last callback.
+    // SAFETY: `refcon` is the `Arc<Shared>` pointer `Session::open` leaked. `Session::drop`
+    // reclaims it only after every frame has come back and `invalidate` has returned.
     let shared = unsafe { &*(refcon as *const Shared) };
     // SAFETY: a non-null `sample` is a live sample buffer for the duration of the callback; the
     // retain keeps it past it.
@@ -209,6 +264,33 @@ unsafe extern "C-unwind" fn on_output(
     });
 }
 
+/// The encoder service is busy or restarting, so a refused session says nothing about what the
+/// media engine can do. Rides on the error as its context.
+#[derive(Debug)]
+struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the encoder service is busy or restarting")
+    }
+}
+
+/// `what` ended with `status`, marked [`Unavailable`] when the status says so.
+fn os_error(what: impl std::fmt::Display, status: i32) -> anyhow::Error {
+    const BUSY: [i32; 4] = [
+        kVTVideoEncoderNotAvailableNowErr,
+        kVTVideoEncoderMalfunctionErr,
+        kVTSessionMalfunctionErr,
+        kVTInvalidSessionErr,
+    ];
+    let e = anyhow!("{what}: OSStatus {status}");
+    if BUSY.contains(&status) {
+        e.context(Unavailable)
+    } else {
+        e
+    }
+}
+
 fn set(session: &VTCompressionSession, key: &CFString, value: &CFType) -> i32 {
     // SAFETY: a live session, a property key VideoToolbox exports and a CF value of the type that
     // key documents.
@@ -219,33 +301,73 @@ fn number(v: i64) -> CFRetained<CFNumber> {
     CFNumber::new_i64(v)
 }
 
+/// How long a session may take to return the frames it owes before it counts as hung. Two 8K
+/// keyframes take 0.2 s on an M4.
+const SETTLE: Duration = Duration::from_millis(500);
+
 /// A live compression session and the queue its callback fills.
 struct Session {
     vt: CFRetained<VTCompressionSession>,
     shared: Arc<Shared>,
+    /// Frames VideoToolbox accepted. Each comes back once, encoded, dropped or failed.
+    sent: u64,
+    /// It runs under low-latency rate control with long-term references.
+    low_latency: bool,
     /// The `Arc<Shared>` the callback holds as its refcon, reclaimed on drop.
     refcon: *const Shared,
 }
 
 impl Session {
-    /// Create a hardware session for `cfg` whose outputs ring `wake`, and configure it; the
-    /// profile, colour and rate must all take, or the open fails.
+    /// A session for `cfg` whose outputs ring `wake`. Where the Mac refuses the low-latency one
+    /// `cfg` asks for, it is an ordinary one.
     fn open(cfg: &Config, wake: &AuWake) -> Result<Session> {
+        if cfg.low_latency {
+            match Session::open_as(cfg, wake, true) {
+                Err(e) if !e.is::<Unavailable>() => {
+                    tracing::info!(error = %format!("{e:#}"), "no low-latency HEVC session, a loss is a keyframe");
+                }
+                opened => return opened,
+            }
+        }
+        Session::open_as(cfg, wake, false)
+    }
+
+    /// Create a hardware session and configure it; the profile, colour, mode and rate must all
+    /// take, or the open fails.
+    fn open_as(cfg: &Config, wake: &AuWake, low_latency: bool) -> Result<Session> {
         let codec = codec_type(cfg.codec)?;
         let profile = profile(cfg.codec, cfg.ten_bit, cfg.chroma)?;
-        // SAFETY: an immutable key VideoToolbox exports.
+        // SAFETY: immutable keys VideoToolbox exports.
+        let asked = unsafe {
+            [
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+                kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+            ]
+        };
+        let asked = &asked[..1 + usize::from(low_latency)];
         let spec = CFDictionary::<CFString, CFBoolean>::from_slices(
-            &[unsafe { kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder }],
-            &[CFBoolean::new(true)],
+            asked,
+            &vec![CFBoolean::new(true); asked.len()],
         );
+        // Capture hands 8-bit 4:4:4 over as BGRA. A low-latency session takes its chroma from the
+        // layout its source names, and encodes BGRA as 4:2:0 under a 4:4:4 profile.
+        let source = (low_latency && cfg.chroma.is_444() && !cfg.ten_bit).then(|| {
+            CFDictionary::<CFString, CFNumber>::from_slices(
+                // SAFETY: an immutable key CoreVideo exports.
+                &[unsafe { kCVPixelBufferPixelFormatTypeKey }],
+                &[&number(i64::from(
+                    kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
+                ))],
+            )
+        });
         let shared = Arc::new(Shared {
             wake: wake.clone(),
             ..Shared::default()
         });
         let refcon = Arc::into_raw(shared.clone());
         let mut out: *mut VTCompressionSession = ptr::null_mut();
-        // SAFETY: plain create with a specification dictionary of CFBoolean values, no source
-        // attributes, and a callback whose refcon outlives the session (reclaimed in `Drop`, or
+        // SAFETY: plain create with a specification dictionary of CFBoolean values, source
+        // attributes of the documented type or none, and a callback whose refcon outlives the session (reclaimed in `Drop`, or
         // below when the create fails and no callback can come).
         let status = unsafe {
             VTCompressionSession::create(
@@ -254,7 +376,7 @@ impl Session {
                 cfg.height as i32,
                 codec,
                 Some(spec.as_opaque()),
-                None,
+                source.as_deref().map(|d| d.as_opaque()),
                 None,
                 Some(on_output),
                 refcon as *mut c_void,
@@ -264,12 +386,14 @@ impl Session {
         let Some(vt) = NonNull::new(out).filter(|_| status == 0) else {
             // SAFETY: the create failed, so VideoToolbox holds no copy of the refcon.
             drop(unsafe { Arc::from_raw(refcon) });
-            bail!("VTCompressionSessionCreate: OSStatus {status}");
+            return Err(os_error("VTCompressionSessionCreate", status));
         };
         let session = Session {
             // SAFETY: a successful create hands over one retain.
             vt: unsafe { CFRetained::from_raw(vt) },
             shared,
+            sent: 0,
+            low_latency,
             refcon,
         };
         session.configure(cfg, &profile)?;
@@ -277,8 +401,9 @@ impl Session {
     }
 
     fn configure(&self, cfg: &Config, profile: &CFString) -> Result<()> {
+        let turbo = CFString::from_static_str(THROUGHPUT_MODE);
         // SAFETY: immutable CFString constants VideoToolbox and CoreVideo export.
-        let props: Vec<(&CFString, CFRetained<CFType>)> = unsafe {
+        let mut props: Vec<(&CFString, CFRetained<CFType>)> = unsafe {
             let colour = if cfg.hdr {
                 [
                     kCVImageBufferColorPrimaries_ITU_R_2020,
@@ -292,7 +417,6 @@ impl Session {
                     kCVImageBufferYCbCrMatrix_ITU_R_709_2,
                 ]
             };
-            let yes: CFRetained<CFType> = CFBoolean::new(true).into();
             let no: CFRetained<CFType> = CFBoolean::new(false).into();
             let reorder: CFRetained<CFType> = CFBoolean::new(ALLOW_FRAME_REORDERING).into();
             vec![
@@ -301,10 +425,6 @@ impl Session {
                     profile.retain().into(),
                 ),
                 (kVTCompressionPropertyKey_RealTime, no),
-                (
-                    kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
-                    yes,
-                ),
                 (kVTCompressionPropertyKey_AllowFrameReordering, reorder),
                 // The longest interval VideoToolbox takes: zero would let it pick its own.
                 (
@@ -333,23 +453,41 @@ impl Session {
                 ),
             ]
         };
+        let yes: CFRetained<CFType> = CFBoolean::new(true).into();
+        // SAFETY: as above.
+        let (speed, ltr) = unsafe {
+            (
+                kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+                kVTCompressionPropertyKey_EnableLTR,
+            )
+        };
+        if self.low_latency {
+            props.extend([(&*turbo, number(TURBO).into()), (ltr, yes)]);
+        } else {
+            props.push((speed, yes));
+        }
         for (key, value) in &props {
             let status = set(&self.vt, key, value);
-            ensure!(status == 0, "set {key}: OSStatus {status}");
+            if status != 0 {
+                return Err(os_error(format_args!("set {key}"), status));
+            }
         }
         ensure!(self.set_bitrate(cfg, cfg.bitrate_bps), "set the bitrate");
         // SAFETY: a configured live session.
         let status = unsafe { self.vt.prepare_to_encode_frames() };
-        ensure!(
-            status == 0,
-            "VTCompressionSessionPrepareToEncodeFrames: OSStatus {status}"
-        );
+        if status != 0 {
+            return Err(os_error(
+                "VTCompressionSessionPrepareToEncodeFrames",
+                status,
+            ));
+        }
         Ok(())
     }
 
     /// The average at `bps`, and a hard limit of the same rate over a window. H.264's window is
     /// the VBV window ([`crate::vbv_frames_env`] frame intervals): under a one-second window its
     /// hardware encoder hangs on noise at 100 Mbit/s. HEVC's is [`HEVC_LIMIT_WINDOW_S`] or more.
+    /// Low-latency rate control takes the limit and ignores it: it drops a frame instead.
     fn set_bitrate(&self, cfg: &Config, bps: u64) -> bool {
         let vbv = crate::vbv_frames_env() / f64::from(cfg.fps.max(1));
         let window = match cfg.codec {
@@ -378,14 +516,38 @@ impl Session {
 }
 
 impl Drop for Session {
+    /// Close the session once every frame is back. A hung one stays open for the life of the
+    /// process: completing it waits for the frame that never comes, and macOS panicked seconds
+    /// after a hung session was freed.
     fn drop(&mut self) {
-        // SAFETY: a live session. Completing first emits every pending frame, so the callback has
-        // run its last before `invalidate` returns and the refcon can be reclaimed.
-        unsafe {
-            let _ = self.vt.complete_frames(kCMTimeInvalid);
-            self.vt.invalidate();
-            drop(Arc::from_raw(self.refcon));
+        if !self.shared.settled(self.sent, SETTLE) {
+            tracing::error!("VideoToolbox session hung with a frame inside, left open");
+            std::mem::forget(self.vt.clone());
+            return;
         }
+        // SAFETY: a live session that owes nothing. The refcon is reclaimed only when completing
+        // succeeded: the callback has then run its last. Otherwise it leaks.
+        unsafe {
+            let status = self.vt.complete_frames(kCMTimeInvalid);
+            self.vt.invalidate();
+            if status == 0 {
+                drop(Arc::from_raw(self.refcon));
+            }
+        }
+    }
+}
+
+/// The time VideoToolbox gets for a frame stamped `pts_ns`; `last` is the time the previous
+/// frame got and how long ago. The rate control reads it as its clock. A repeat carries its
+/// source's stamp again, and the wall clock behind the stamps can step back: both get the time
+/// that has really passed.
+fn encode_time(pts_ns: u64, last: Option<(i64, Duration)>) -> i64 {
+    let pts = pts_ns.min(i64::MAX as u64) as i64;
+    match last {
+        Some((last, ago)) if pts <= last => {
+            last.saturating_add(i64::try_from(ago.as_nanos()).unwrap_or(i64::MAX).max(1))
+        }
+        _ => pts,
     }
 }
 
@@ -394,12 +556,12 @@ impl Drop for Session {
 struct Pending {
     seq: u64,
     pts_ns: u64,
-}
-
-/// A CPU frame's pixel buffer, kept while its layout stays the same.
-struct Staging {
-    format: u32,
-    buffer: CFRetained<CVPixelBuffer>,
+    /// The index its access unit carries on the wire.
+    wire: i64,
+    /// It was submitted as a keyframe.
+    forced: bool,
+    /// It was asked to refer to a confirmed picture only.
+    refresh: bool,
 }
 
 pub(crate) struct VtEncoder {
@@ -407,15 +569,22 @@ pub(crate) struct VtEncoder {
     session: Session,
     pending: VecDeque<Pending>,
     seq: u64,
-    /// The last presentation time handed to VideoToolbox, which refuses one that does not grow.
-    last_pts: Option<i64>,
+    /// The last [`encode_time`], and when it was handed over.
+    last_time: Option<(i64, Instant)>,
     force_kf: bool,
+    /// The last frame this session dropped.
+    dropped: Option<u64>,
     hdr_meta: Option<HdrMeta>,
     /// Leaves out each HEVC reference the decoder no longer holds. A keyframe starts a new
     /// one; `None` before the first keyframe and after a unit it could not parse.
     hevc_refs: Option<PocWidener>,
+    /// What the client confirmed last ([`Encoder::note_confirmed`]).
+    acked: Option<Acked>,
+    /// Stays empty in the ordinary mode, whose pictures carry no token.
+    confirmed: Confirmations,
+    /// How many frames back the encoder still holds a picture, from the last keyframe's SPS.
+    reach: i64,
     cpu: CpuIngest,
-    staging: Option<Staging>,
     /// A fragmented sample's bytes, gathered for the AU being assembled; kept across frames.
     scratch: Vec<u8>,
     /// The loop's AU wake ([`Encoder::set_au_wake`]), handed to every session a reset opens.
@@ -463,6 +632,7 @@ impl VtEncoder {
             fps = cfg.fps,
             ten_bit = cfg.ten_bit,
             chroma_444 = cfg.chroma.is_444(),
+            low_latency = session.low_latency,
             "VideoToolbox encoder open"
         );
         Ok(VtEncoder {
@@ -470,12 +640,15 @@ impl VtEncoder {
             session,
             pending: VecDeque::new(),
             seq: 0,
-            last_pts: None,
+            last_time: None,
             force_kf: true,
+            dropped: None,
             hdr_meta: None,
             hevc_refs: None,
+            acked: None,
+            confirmed: Confirmations::default(),
+            reach: 0,
             cpu: CpuIngest::default(),
-            staging: None,
             scratch: Vec::new(),
             au_wake,
             wake_set: false,
@@ -484,8 +657,8 @@ impl VtEncoder {
         })
     }
 
-    /// `frame`'s CPU pixels in a pixel buffer VideoToolbox takes: packed RGB as BGRA, NV12 at the
-    /// session's range.
+    /// `frame`'s CPU pixels in a new pixel buffer VideoToolbox takes: packed RGB as BGRA, NV12 at
+    /// the session's range. The encoder may still read the last frame's buffer.
     fn stage_cpu(&mut self, frame: &CapturedFrame) -> Result<CFRetained<CVPixelBuffer>> {
         let (w, h) = (frame.width as usize, frame.height as usize);
         let nv12 = frame.format == PixelFormat::Nv12;
@@ -494,13 +667,7 @@ impl VtEncoder {
             (true, false) => kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             (false, _) => kCVPixelFormatType_32BGRA,
         };
-        if self.staging.as_ref().is_none_or(|s| s.format != format) {
-            self.staging = Some(Staging {
-                format,
-                buffer: new_pixel_buffer(w, h, format)?,
-            });
-        }
-        let buffer = self.staging.as_ref().expect("staged above").buffer.clone();
+        let buffer = new_pixel_buffer(w, h, format)?;
         if nv12 {
             let FramePayload::Cpu(bytes) = &frame.payload else {
                 bail!("stage a CPU frame: the payload holds no CPU pixels");
@@ -528,7 +695,10 @@ impl VtEncoder {
     }
 
     /// Assemble the wire AU. H.264 states a zero reorder bound. HEVC leaves out each
-    /// reference the decoder no longer holds ([`PocWidener::repairing_missing`]).
+    /// reference the decoder no longer holds ([`PocWidener::repairing_missing`]). A frame that
+    /// refers to a confirmed picture only is a `recovery_anchor`; one that was asked to and does
+    /// not is followed by a keyframe. A dropped frame is [`FrameDropped`]. A second one
+    /// within a second ends low latency; in the ordinary mode it is a failure.
     fn assemble(&mut self, meta: Pending, out: Output) -> Result<EncodedFrame> {
         ensure!(
             out.seq == meta.seq,
@@ -542,19 +712,46 @@ impl VtEncoder {
             out.status
         );
         let Some(Sample(sample)) = out.sample.filter(|_| !out.dropped) else {
-            bail!("VideoToolbox dropped frame {}", meta.seq);
+            let what = format!("VideoToolbox dropped frame {}", meta.seq);
+            // The frames behind it go out one index lower.
+            self.pending.iter_mut().for_each(|p| p.wire -= 1);
+            let last = self.dropped.replace(meta.seq);
+            if last.is_some_and(|last| meta.seq - last <= u64::from(self.cfg.fps)) {
+                ensure!(
+                    self.session.low_latency,
+                    "{what}, the second within a second"
+                );
+                self.cfg.low_latency = false;
+            }
+            return Err(anyhow::Error::new(FrameDropped).context(what));
         };
         // SAFETY: a complete sample buffer VideoToolbox handed over; each getter returns a
         // retained object or `None`.
-        let (data, keyframe, format) = unsafe {
+        let (data, attached, format) = unsafe {
             let data = sample
                 .data_buffer()
                 .ok_or_else(|| anyhow!("sample has no data"))?;
             let format = sample
                 .format_description()
                 .ok_or_else(|| anyhow!("sample has no format description"))?;
-            (data, is_sync(&sample), format)
+            (data, attachments(&sample), format)
         };
+        // SAFETY: immutable keys CoreMedia and VideoToolbox export.
+        let (not_sync, token_key) = unsafe {
+            (
+                kCMSampleAttachmentKey_NotSync,
+                kVTSampleAttachmentKey_RequireLTRAcknowledgementToken,
+            )
+        };
+        let keyframe = !flag(attached.as_deref(), not_sync);
+        let token = attached
+            .as_ref()
+            .and_then(|a| a.get(token_key))
+            .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64));
+        self.confirmed.encoded(meta.wire, token, keyframe);
+        let refreshed = CFString::from_static_str(REFERENCE_WAS_REFRESHED);
+        let recovery_anchor = meta.refresh && !keyframe && flag(attached.as_deref(), &refreshed);
+        self.force_kf |= meta.refresh && !keyframe && !recovery_anchor;
         // A contiguous block buffer is read in place. A fragmented one is gathered into
         // `scratch` first.
         let (mut at, mut base) = (0usize, ptr::null_mut::<c_char>());
@@ -596,6 +793,9 @@ impl VtEncoder {
             // The helper writes an Annex-B unit; `annex_b` adds the start code itself.
             head.push(pf_frame::hdr::hevc_hdr_sei_nal(&meta)[4..].to_vec());
         }
+        if let Some(reach) = head.iter().find_map(|nal| hevc_reach(nal)) {
+            self.reach = reach;
+        }
         let head: Vec<&[u8]> = head.iter().map(Vec::as_slice).collect();
         let mut data = annex_b(&head, sample_bytes, len_size)?;
         if self.cfg.codec == Codec::H265 {
@@ -605,7 +805,7 @@ impl VtEncoder {
             data,
             pts_ns: meta.pts_ns,
             keyframe,
-            recovery_anchor: false,
+            recovery_anchor,
             recovery_point: false,
             recovery_close: false,
             chunk_aligned: false,
@@ -634,26 +834,44 @@ fn repair_hevc_refs(refs: &mut Option<PocWidener>, au: &mut Vec<u8>, keyframe: b
     }
 }
 
-/// Whether the sample is a sync sample: no attachment, or one without `NotSync`.
+/// The pictures an HEVC SPS lets the encoder hold besides the current one: how many frames back
+/// it can still refer. `None` for any other unit.
+fn hevc_reach(nal: &[u8]) -> Option<i64> {
+    if nal.first().map(|h| h >> 1 & 0x3f) != Some(33) {
+        return None;
+    }
+    let unit = [&[0, 0, 0, 1], nal].concat();
+    let nalu = h265::Nalu::next(&mut std::io::Cursor::new(&unit[..])).ok()?;
+    let mut parser = h265::Parser::default();
+    let sps = parser.parse_sps(&nalu).ok()?;
+    let top = usize::from(sps.max_sub_layers_minus1);
+    Some(i64::from(*sps.max_dec_pic_buffering_minus1.get(top)?))
+}
+
+/// What VideoToolbox attached to the one frame `sample` holds.
 ///
 /// # Safety
 /// `sample` is a complete sample buffer.
-unsafe fn is_sync(sample: &CMSampleBuffer) -> bool {
-    // SAFETY: the caller's sample; the attachments array holds one dictionary per sample.
-    let Some(attachments) = (unsafe { sample.sample_attachments_array(false) }) else {
-        return true;
-    };
+unsafe fn attachments(
+    sample: &CMSampleBuffer,
+) -> Option<CFRetained<CFDictionary<CFString, CFType>>> {
+    // SAFETY: the caller's sample; the array holds one dictionary per frame.
+    let all = unsafe { sample.sample_attachments_array(false) }?;
     // SAFETY: CMSampleBuffer documents each element as a CFDictionary of CFString keys.
-    let attachments: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
-        unsafe { CFRetained::cast_unchecked(attachments) };
-    let Some(first) = attachments.get(0) else {
-        return true;
+    let all: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
+        unsafe { CFRetained::cast_unchecked(all) };
+    all.get(0)
+}
+
+/// Whether `key` is attached and true, as a boolean or as a number.
+fn flag(attached: Option<&CFDictionary<CFString, CFType>>, key: &CFString) -> bool {
+    let Some(value) = attached.and_then(|a| a.get(key)) else {
+        return false;
     };
-    // SAFETY: an immutable key CoreMedia exports.
-    let not_sync = first.get(unsafe { kCMSampleAttachmentKey_NotSync });
-    !not_sync
-        .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
-        .unwrap_or(false)
+    let number = || value.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64);
+    value
+        .downcast_ref::<CFBoolean>()
+        .map_or_else(|| number().is_some_and(|n| n != 0), CFBoolean::as_bool)
 }
 
 /// Hand each parameter set of `format` to `each`, and return the NAL length field size. Only
@@ -712,14 +930,36 @@ unsafe fn parameter_sets(
     Ok(len_size as usize)
 }
 
-/// An IOSurface-backed pixel buffer, so VideoToolbox reads it without a copy of its own.
+/// Tag an RGB buffer with the curve an SDR session signals. VideoToolbox converts between the
+/// two when they differ: an sRGB tag darkens mid grey by 10 codes. Every host sends the desktop's
+/// own codes.
+fn tag_bt709_curve(buffer: &CVPixelBuffer) {
+    // SAFETY: a live buffer the encoder has not been given yet; static keys and values.
+    unsafe {
+        buffer.remove_attachment(kCVImageBufferCGColorSpaceKey);
+        buffer.set_attachment(
+            kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_ITU_R_709_2,
+            CVAttachmentMode::ShouldPropagate,
+        );
+    }
+}
+
+/// An IOSurface-backed pixel buffer with rows up to the next whole macroblock, so VideoToolbox
+/// reads it without a copy of its own.
 fn new_pixel_buffer(w: usize, h: usize, format: u32) -> Result<CFRetained<CVPixelBuffer>> {
     // An empty dictionary asks for default IOSurface properties.
     let surface = CFDictionary::<CFString, CFType>::empty();
-    let attrs = CFDictionary::<CFString, CFDictionary>::from_slices(
-        // SAFETY: an immutable key CoreVideo exports.
-        &[unsafe { kCVPixelBufferIOSurfacePropertiesKey }],
-        &[surface.as_opaque()],
+    let spare_rows = number((h.next_multiple_of(16) - h) as i64);
+    let attrs = CFDictionary::<CFString, CFType>::from_slices(
+        // SAFETY: immutable keys CoreVideo exports.
+        &unsafe {
+            [
+                kCVPixelBufferIOSurfacePropertiesKey,
+                kCVPixelBufferExtendedPixelsBottomKey,
+            ]
+        },
+        &[surface.as_opaque(), &spare_rows],
     );
     let mut out: *mut CVPixelBuffer = ptr::null_mut();
     // SAFETY: plain create with an attributes dictionary of the documented types.
@@ -775,8 +1015,60 @@ fn copy_into(buffer: &CVPixelBuffer, planes: &[(&[u8], usize, usize)]) -> Result
     }
 }
 
+impl VtEncoder {
+    /// The session is still a low-latency one and has to become an ordinary one.
+    fn leaves_low_latency(&self) -> bool {
+        self.session.low_latency && !self.cfg.low_latency
+    }
+
+    /// What the next frame is asked, `None` when nothing: to be a keyframe, or else to take the
+    /// pictures the client confirmed, and to refer to one of those only after a loss.
+    fn frame_options(
+        &mut self,
+        wire: i64,
+    ) -> (Option<CFRetained<CFDictionary<CFString, CFType>>>, bool) {
+        let yes = || CFBoolean::new(true).into();
+        let (mut keys, mut values) = (Vec::<&CFString>::new(), Vec::<CFRetained<CFType>>::new());
+        // SAFETY: immutable keys VideoToolbox exports.
+        let (keyframe, acknowledged, refer) = unsafe {
+            (
+                kVTEncodeFrameOptionKey_ForceKeyFrame,
+                kVTEncodeFrameOptionKey_AcknowledgedLTRTokens,
+                kVTEncodeFrameOptionKey_ForceLTRRefresh,
+            )
+        };
+        if self.force_kf {
+            // No picture before a keyframe is referred to after it.
+            self.confirmed.restart();
+            keys.push(keyframe);
+            values.push(yes());
+        } else if let Some(acked) = self.acked {
+            let tokens = self.confirmed.hand_back(acked, wire, self.reach);
+            if !tokens.is_empty() {
+                let tokens: Vec<_> = tokens.into_iter().map(|t| number(t).into()).collect();
+                let tokens: &CFType = &CFArray::<CFType>::from_retained_objects(&tokens);
+                keys.push(acknowledged);
+                values.push(tokens.retain());
+            }
+        }
+        let refresh = self.confirmed.take_refresh();
+        if refresh {
+            keys.push(refer);
+            values.push(yes());
+        }
+        let values: Vec<&CFType> = values.iter().map(|v| &**v).collect();
+        let options = (!keys.is_empty()).then(|| CFDictionary::from_slices(&keys, &values));
+        (options, refresh)
+    }
+}
+
 impl Encoder for VtEncoder {
+    /// Numbers the frame on from the last one, for a caller that has no wire index.
     fn submit(&mut self, frame: &CapturedFrame) -> Result<()> {
+        self.submit_indexed(frame, self.seq as u32)
+    }
+
+    fn submit_indexed(&mut self, frame: &CapturedFrame, wire_index: u32) -> Result<()> {
         ensure!(
             frame.width >= self.cfg.width && frame.height >= self.cfg.height,
             "captured frame {}x{} is smaller than the encoder's {}x{}",
@@ -785,53 +1077,65 @@ impl Encoder for VtEncoder {
             self.cfg.width,
             self.cfg.height
         );
+        if self.leaves_low_latency() && self.pending.is_empty() {
+            tracing::info!("HEVC leaves low-latency rate control, a loss is a keyframe from here");
+            ensure!(self.reset(), "reopen the session in the ordinary mode");
+        }
         let staged;
         let buffer: &CVPixelBuffer = match &frame.payload {
-            FramePayload::PixelBuffer(b) => &b.0,
+            FramePayload::PixelBuffer(b) => {
+                if CVPixelBufferGetPixelFormatType(&b.0) == kCVPixelFormatType_32BGRA {
+                    tag_bt709_curve(&b.0);
+                }
+                &b.0
+            }
             FramePayload::Cpu(_) => {
                 staged = self.stage_cpu(frame)?;
                 &staged
             }
             FramePayload::Pixelless => bail!("VideoToolbox got a pixel-less frame"),
         };
-        // A repeated frame keeps its own time on the AU; VideoToolbox gets one that grows.
-        let pts =
-            (frame.pts_ns.min(i64::MAX as u64) as i64).max(self.last_pts.map_or(0, |t| t + 1));
-        self.last_pts = Some(pts);
-        let props = std::mem::take(&mut self.force_kf).then(|| {
-            CFDictionary::<CFString, CFBoolean>::from_slices(
-                // SAFETY: an immutable key VideoToolbox exports.
-                &[unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame }],
-                &[CFBoolean::new(true)],
-            )
-        });
+        // The AU keeps the frame's own stamp; VideoToolbox refuses a time that does not grow.
+        let now = Instant::now();
+        let last = self.last_time.map(|(time, at)| (time, now - at));
+        let time = encode_time(frame.pts_ns, last);
+        self.last_time = Some((time, now));
+        let wire = i64::from(wire_index);
+        let (options, refresh) = self.frame_options(wire);
+        let forced = std::mem::take(&mut self.force_kf);
         let seq = self.seq;
         // SAFETY: a live session and pixel buffer; VideoToolbox retains the buffer until it is
         // encoded. The refcon is a plain number, never dereferenced.
         let status = unsafe {
             self.session.vt.encode_frame(
                 buffer,
-                CMTime::new(pts, 1_000_000_000),
+                CMTime::new(time, 1_000_000_000),
                 CMTime::new(1, self.cfg.fps as i32),
-                props.as_deref().map(|d| d.as_opaque()),
+                options.as_deref().map(|d| d.as_opaque()),
                 seq as usize as *mut c_void,
                 ptr::null_mut(),
             )
         };
         if status != 0 {
-            self.force_kf |= props.is_some();
+            // What the frame was asked is lost with it; a keyframe makes up for any of it.
+            self.force_kf |= options.is_some();
             bail!("VTCompressionSessionEncodeFrame: OSStatus {status}");
         }
         self.seq += 1;
+        self.session.sent += 1;
         self.pending.push_back(Pending {
             seq,
             pts_ns: frame.pts_ns,
+            wire,
+            forced,
+            refresh,
         });
         Ok(())
     }
 
     fn caps(&self) -> EncoderCaps {
         EncoderCaps {
+            supports_rfi: self.session.low_latency,
             chroma_444: self.cfg.chroma.is_444(),
             // VideoToolbox scales a buffer larger than the session to the session's size.
             downscales_input: true,
@@ -843,13 +1147,28 @@ impl Encoder for VtEncoder {
         self.force_kf = true;
     }
 
+    fn note_confirmed(&mut self, acked: Option<Acked>) {
+        self.acked = acked;
+    }
+
+    /// The next frame refers to the newest picture the client confirmed, and to no other. The
+    /// client confirms only what it decoded clean, so that picture predates the loss.
+    fn invalidate_ref_frames(&mut self, _first_frame: i64, _last_frame: i64) -> bool {
+        self.confirmed.ask_refresh()
+    }
+
+    fn distrust_references(&mut self) {
+        self.confirmed.distrust();
+    }
+
     /// Written in-band ahead of each HEVC keyframe's slices while the session is HDR.
     fn set_hdr_meta(&mut self, meta: Option<HdrMeta>) {
         self.hdr_meta = meta;
     }
 
     /// The oldest frame's output, waited for as long as [`retrieve_bounds`] allows. Expiry
-    /// is `Ok(None)`.
+    /// is `Ok(None)`. A failure makes the next frame a keyframe; a drop does only when the
+    /// dropped frame was to be one. The next frame repairs the loss a dropped one was to repair.
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
         let Some(&meta) = self.pending.front() else {
             return Ok(None);
@@ -865,7 +1184,12 @@ impl Encoder for VtEncoder {
         };
         self.pending.pop_front();
         self.assemble(meta, out)
-            .inspect_err(|_| self.force_kf = true)
+            .inspect_err(|e| {
+                self.force_kf |= meta.forced || !e.is::<FrameDropped>();
+                if meta.refresh {
+                    self.confirmed.ask_refresh();
+                }
+            })
             .map(Some)
     }
 
@@ -876,7 +1200,9 @@ impl Encoder for VtEncoder {
             Ok(session) => {
                 self.session = session;
                 self.pending.clear();
+                self.dropped = None;
                 self.hevc_refs = None;
+                self.confirmed.restart();
                 self.force_kf = true;
                 true
             }
@@ -899,12 +1225,14 @@ impl Encoder for VtEncoder {
     }
 
     /// Takes effect at once, both ways; on only while a wake is set. Off also ends a hold to
-    /// one frame.
+    /// one frame. Low latency gains nothing from a queue, so on ends it for good: the next frame
+    /// is a keyframe in the ordinary mode.
     fn set_pipelined(&mut self, on: bool) -> bool {
         self.pipelined = on && self.wake_set;
         if !self.pipelined {
             self.held_to_one = false;
         }
+        self.cfg.low_latency &= !self.pipelined;
         self.pipelined
     }
 
@@ -914,8 +1242,12 @@ impl Encoder for VtEncoder {
         self.held_to_one = on;
     }
 
-    /// Room for another frame by [`retrieve_bounds`].
+    /// Room for another frame by [`retrieve_bounds`]. None while a session that leaves low latency
+    /// still owes one.
     fn can_submit(&self) -> bool {
+        if self.leaves_low_latency() {
+            return self.pending.is_empty();
+        }
         let (limit, _) = retrieve_bounds(
             self.pipelined,
             self.held_to_one,
@@ -939,7 +1271,12 @@ impl Encoder for VtEncoder {
     }
 
     fn flush(&mut self) -> Result<()> {
-        // SAFETY: a live session; completes every pending frame before it returns.
+        let session = &self.session;
+        ensure!(
+            session.shared.settled(session.sent, SETTLE),
+            "VideoToolbox did not return every frame within {SETTLE:?}"
+        );
+        // SAFETY: a live session that owes nothing, so completing it returns at once.
         let status = unsafe { self.session.vt.complete_frames(kCMTimeInvalid) };
         ensure!(
             status == 0,
@@ -991,8 +1328,8 @@ pub(crate) fn hardware_codecs() -> CodecSupport {
 }
 
 /// Whether VideoToolbox opens a hardware `codec` session at this depth and chroma, as an open
-/// would, at a small size.
-pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> bool {
+/// would, at a small size. `None` when the encoder service could not answer.
+pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> Option<bool> {
     let cfg = Config {
         codec,
         width: 1280,
@@ -1003,12 +1340,17 @@ pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> bool {
         hdr: ten_bit,
         chroma,
         full_range: false,
+        low_latency: codec == Codec::H265,
     };
     match Session::open(&cfg, &AuWake::default()) {
-        Ok(_) => true,
+        Ok(_) => Some(true),
+        Err(e) if e.is::<Unavailable>() => {
+            tracing::warn!(?codec, ten_bit, ?chroma, error = %format!("{e:#}"), "VideoToolbox profile not probed");
+            None
+        }
         Err(e) => {
             tracing::debug!(?codec, ten_bit, ?chroma, error = %format!("{e:#}"), "VideoToolbox refused a profile");
-            false
+            Some(false)
         }
     }
 }
@@ -1016,11 +1358,3 @@ pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> bool {
 #[cfg(test)]
 #[path = "videotoolbox_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "videotoolbox_exp.rs"]
-mod exp;
-
-#[cfg(test)]
-#[path = "videotoolbox_real.rs"]
-mod real;

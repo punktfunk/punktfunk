@@ -1,8 +1,9 @@
 //! The profile check before a dial (`profiles-and-seats.md` §10.1), through the shell.
 
 use super::*;
+use crate::core::connect::{ASKING_CARD_AFTER, PROFILES_WAIT};
+use crate::core::seat::SEAT_POLL;
 use crate::model::ProfilesAnswer;
-use crate::shell::connect::{ASKING_CARD_AFTER, PROFILES_WAIT, SEAT_POLL};
 use pf_client_core::profiles::{ListedProfile, ProfilePick, Seat, SeatState};
 
 pub(super) fn listed(ids: &[(&str, &str)]) -> ProfilesAnswer {
@@ -93,12 +94,6 @@ fn a_connect_asks_for_the_list_before_it_dials() {
     // Back drops it; nothing was dialed, so nothing is cancelled.
     s.handle_menu(MenuEvent::Back);
     assert!(s.connect.asking().is_none() && s.take_action().is_none());
-}
-
-fn draw(s: &mut Shell) {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
-    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
 }
 
 /// Two profiles and no saved pick: the picker, whose pick dials as it and is not saved.
@@ -427,7 +422,7 @@ fn cancel_leaves_the_wait_without_a_dial() {
             let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
             s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
             let (_, rect) = *s
-                .hint_rects
+                .hint_rects()
                 .iter()
                 .find(|(key, _)| *key == crate::glyphs::HintKey::Back)
                 .expect("the wait draws a Cancel");
@@ -506,7 +501,7 @@ fn a_picked_stopped_seat_is_woken() {
 fn the_switch_screen_takes_its_hosts_answer() {
     let (mut s, console, _bus, row) = asking(pick("kid", "Kid"));
     let screen = crate::screens::profiles::ProfilesScreen::switch(&row, &s.profiles).unwrap();
-    s.push_screen(Screen::Profiles(screen));
+    s.push_screen(Screen::Profiles(crate::view::Hosted::of(screen)));
     console.set_profiles("bb22", listed(&[("x", "Other")]));
     s.sync();
     assert!(matches!(s.stack.last(), Some(Screen::Profiles(p)) if p.waiting()));
@@ -563,7 +558,7 @@ fn a_picture_is_asked_for_once_until_the_host_lists_again() {
     };
     rows[0].avatar = Some("/own?v=1".into());
     rows[1].avatar = Some("/kid?v=1".into());
-    s.profiles.learn("aa11", &ProfilesAnswer::Listed(rows));
+    console.set_profiles("aa11", ProfilesAnswer::Listed(rows));
     s.sync();
     let mut asked = pictures_asked(&bus);
     asked.sort();
@@ -571,7 +566,8 @@ fn a_picture_is_asked_for_once_until_the_host_lists_again() {
 
     console.set_avatar("/kid?v=1", vec![1, 2, 3]);
     s.sync();
-    s.profiles.learn("aa11", &listed(&[("own", "Ben")]));
+    s.profiles.ask("aa11");
+    console.set_profiles("aa11", listed(&[("own", "Ben")]));
     s.sync();
     assert!(pictures_asked(&bus).is_empty());
 }
@@ -621,6 +617,36 @@ fn a_games_root_follows_the_remembered_pick_after_the_stream() {
     assert!(matches!(s.stack.as_slice(), [Screen::Library(l)] if l.shelf_of(&rows[0])));
     s.sync();
     assert_eq!(library_fetches(&s.bus), 0, "asked once");
+}
+
+/// A connect that ends over a Games root whose card remembers another profile by now leaves no
+/// frame with the shelf of the last one.
+#[test]
+fn a_games_root_follows_the_remembered_pick_in_the_call_that_ends_the_connect() {
+    let row = hosts().remove(0);
+    let (mut s, console, _library) = shell(vec![Screen::Library(LibraryScreen::new(&row))]);
+    s.fake_clock = Some((10.0, 0.0));
+    s.sync();
+    s.connect_step(crate::core::connect::Event::Press {
+        intent: Box::new(ConnectIntent::to_host(&row, None)),
+        ask: crate::screens::ProfileAsk::of(&row),
+        relist: Some("No such profile.".into()),
+    });
+    s.bus.drain();
+    let mut rows = hosts();
+    rows[0].profile = pick("kid", "Kid");
+    console.set_hosts(rows.clone());
+    s.sync();
+    assert_eq!(
+        library_fetches(&s.bus),
+        0,
+        "the shelf under a connect stays"
+    );
+    console.set_profiles("aa11", ProfilesAnswer::Failed("busy".into()));
+    s.sync();
+    assert!(!s.dialing(), "the refusal stands");
+    assert!(matches!(s.stack.as_slice(), [Screen::Library(l)] if l.shelf_of(&rows[0])));
+    assert_eq!(library_fetches(&s.bus), 1);
 }
 
 /// Under a field already up, the ask's card is up at once, and the dial's card keeps it.

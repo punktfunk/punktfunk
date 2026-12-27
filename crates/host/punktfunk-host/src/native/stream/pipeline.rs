@@ -11,6 +11,14 @@ use crate::native::bitrate::EncDerive;
 use crate::native::geometry::{Geometry, Intent};
 use crate::session_plan::open_session_encoder_with;
 
+/// Opens a pipeline's encoder in this process. A test on Linux can put the fake desk's in its
+/// place.
+#[cfg(not(all(test, target_os = "linux")))]
+pub(super) use crate::encode::open_video;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use super::fake_desk::open_video;
+
 /// One built pipeline. `bitrate_kbps` is the rate the encoder actually opened at.
 pub(in crate::native) struct Pipeline {
     pub(super) capturer: Box<dyn crate::capture::Capturer>,
@@ -158,7 +166,7 @@ pub(super) fn plan_off_display(
 /// use. Windows-only by policy (`handshake.rs` never spawns it elsewhere), not by construction.
 pub(in crate::native) fn prepare_display(
     prep: DisplayPrep,
-    quit: &Arc<AtomicBool>,
+    quit: &crate::vdisplay::QuitFlag,
     stop: &Arc<AtomicBool>,
     trace: &crate::bringup::Trace,
 ) -> Result<PreparedDisplay> {
@@ -177,6 +185,7 @@ pub(in crate::native) fn prepare_display(
         !compositor.pointer().carries_metadata(),
     );
     let mut vd = crate::vdisplay::open_for(compositor, client_identity, terms.wanted.clone())?;
+    trace.mark("display_opened");
     let params = crate::vdisplay::SessionParams {
         screen: terms.wanted.clone(),
         topology: terms.topology,
@@ -191,6 +200,7 @@ pub(in crate::native) fn prepare_display(
         quit: quit.clone(),
         // Only Linux nests a launch in `create`, and Linux never preps.
         launch: None,
+        game_kept: false,
         route: None,
         isolation: None,
         start_report: None,
@@ -203,6 +213,7 @@ pub(in crate::native) fn prepare_display(
         (mode.width, mode.height),
         stop,
     )?;
+    trace.mark("slot_reserved");
     let req = BuildRequest {
         intent: terms.intent,
         bitrate_kbps: terms.bitrate_kbps,
@@ -230,7 +241,7 @@ pub(in crate::native) fn prepare_display(
 /// spawn: bring-up then builds inline. Compiled on every host; only Windows calls it.
 pub(in crate::native) fn spawn_display_prep(
     prep: DisplayPrep,
-    quit: Arc<AtomicBool>,
+    quit: crate::vdisplay::QuitFlag,
     stop: Arc<AtomicBool>,
     trace: Arc<crate::bringup::Trace>,
     scope_done: std::sync::mpsc::SyncSender<()>,
@@ -282,7 +293,7 @@ pub(in crate::native) fn spawn_display_prep(
 pub(super) fn build_pipeline_with_retry(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
     req: &BuildRequest,
-    quit: &Arc<AtomicBool>,
+    quit: &crate::vdisplay::QuitFlag,
     stop: &Arc<AtomicBool>,
     supersedes: Option<u64>,
     attempts: std::ops::RangeInclusive<u32>,
@@ -290,6 +301,9 @@ pub(super) fn build_pipeline_with_retry(
 ) -> Result<Pipeline> {
     let mode = display_mode_for(req.intent.mode(), vd.kind());
     let _retry_hold = idd_retry_hold(vd, req.plan.capture, mode, req.who, req.glass, quit.clone())?;
+    if let Some(t) = trace {
+        t.mark("display_made");
+    }
     #[cfg(target_os = "linux")]
     let for_good =
         |e| crate::session_gpu::name_missing_encoder(&req.terms.encoder, req.plan.codec, e);
@@ -416,18 +430,22 @@ fn report_achieved_hz(
 }
 
 /// Acquire a display at `req`'s mode and attach capture and an encoder to it. On Linux the
-/// capture's fused-convert probe starts beside the acquire (`prewarm_fused_convert`).
+/// capture's fused-convert probe starts beside the acquire (`prewarm_fused_convert`), and so do
+/// the import workers the last pipeline took.
 pub(super) fn build_pipeline(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
     req: &BuildRequest,
-    quit: &Arc<AtomicBool>,
+    quit: &crate::vdisplay::QuitFlag,
     supersedes: Option<u64>,
     first_frame_budget: Option<std::time::Duration>,
     trace: Option<&crate::bringup::Trace>,
 ) -> Result<Pipeline> {
     let display_mode = display_mode_for(req.intent.mode(), vd.kind());
     #[cfg(target_os = "linux")]
-    crate::capture::prewarm_fused_convert(&req.terms.encoder);
+    {
+        crate::capture::prewarm_fused_convert(&req.terms.encoder);
+        pf_zerocopy::start_ahead();
+    }
     let vout = crate::vdisplay::registry::acquire(
         vd,
         display_mode,
@@ -445,7 +463,8 @@ pub(super) fn build_pipeline(
 
 /// A capture-only rebuild: the output the session already holds, a new capture and encoder
 /// on it. `keepalive` is what the old capturer handed back; it moves into the new one, or
-/// drops with the error and releases the output like any failed build.
+/// drops with the error and releases the output like any failed build. The import workers
+/// the last pipeline took start first.
 #[cfg(target_os = "linux")]
 pub(super) fn reattach_pipeline(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
@@ -454,6 +473,7 @@ pub(super) fn reattach_pipeline(
     req: &BuildRequest,
 ) -> Result<Pipeline> {
     let display_mode = display_mode_for(req.intent.mode(), vd.kind());
+    pf_zerocopy::start_ahead();
     attach_pipeline(
         vd,
         lease.into_output(keepalive),
@@ -524,9 +544,10 @@ fn attach_pipeline(
         built.hz(),
         screen,
         intent.framing(),
+        crate::capture::reframes(intent.framing(), &vout, vd.kind()),
     );
     #[cfg(target_os = "linux")]
-    let request = request.giving_way(vd.gives_way());
+    let request = request.giving_way(vd.gives_way()).joining(vd.join_live());
     let mut capturer =
         crate::capture::capture_virtual_output(vout, request).context("capture virtual output")?;
     if let Some(t) = trace {
@@ -540,10 +561,6 @@ fn attach_pipeline(
         t.mark("first_frame");
     }
     let price = |g: &Geometry| g.rate_kbps(bitrate_kbps, bitrate_auto, &plan, pyrowave_max_kbps);
-    #[cfg(all(test, target_os = "linux"))]
-    let open_video = super::fake_desk::open_video;
-    #[cfg(not(all(test, target_os = "linux")))]
-    let open_video = crate::encode::open_video;
     let (enc, reframe) = open_session_encoder_with(
         encoder,
         &plan,
@@ -574,14 +591,7 @@ fn attach_pipeline(
     if let Some(t) = trace {
         t.mark("encoder_open");
     }
-    let opened_444 = enc.caps().chroma_444;
-    if opened_444 != plan.chroma.is_444() {
-        tracing::warn!(
-            negotiated_444 = plan.chroma.is_444(),
-            opened_444,
-            "encoder chroma disagrees with the negotiated Welcome — the client was told the other value"
-        );
-    }
+    check_chroma(&*enc, &plan);
     Ok(Pipeline {
         capturer,
         enc,
@@ -593,6 +603,23 @@ fn attach_pipeline(
         #[cfg(target_os = "linux")]
         lease,
     })
+}
+
+/// Logs an encoder that runs another chroma than the client was told. It is asked at the open, and
+/// again with the session's first access unit: NVENC on Linux settles its chroma with its first
+/// frame.
+pub(super) fn check_chroma(
+    enc: &dyn crate::encode::Encoder,
+    plan: &crate::session_plan::SessionPlan,
+) {
+    let opened_444 = enc.caps().chroma_444;
+    if opened_444 != plan.chroma.is_444() {
+        tracing::warn!(
+            negotiated_444 = plan.chroma.is_444(),
+            opened_444,
+            "encoder chroma disagrees with the negotiated Welcome — the client was told the other value"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1003,7 +1030,7 @@ mod tests {
             asked::keep();
             let built = attach_pipeline(&mut vd, vout, &req, intent.mode(), None, None);
             assert!(built.is_err(), "the capture keeps its request");
-            let output = format!("{:?}", plan.output_format(&terms.encoder));
+            let output = format!("{:?}", plan.output_format(&terms.encoder, false));
             (asked::take().expect("the capture was asked"), output)
         };
         let encoder = Arc::as_ptr(&terms.encoder) as usize;

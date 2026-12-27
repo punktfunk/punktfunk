@@ -32,12 +32,14 @@ pub const BUTTONS: [(&str, u32); 22] = [
     ("paddle4", wire::BTN_PADDLE4),
 ];
 
-/// The wire bit of a stored button name, any case; `back` is `select`, and the pad art's
-/// grip names (`r4`, `l4`, `r5`, `l5`) are the paddles, so a recorded Deck grip resolves.
+/// The wire bit of a stored button name, any case. The input test's own names resolve too, as
+/// the recorder reads them: `back`, `misc`, `c`, and the grips `r4`, `l4`, `r5` and `l5`.
 pub fn button_bit(name: &str) -> Option<u32> {
     let n = name.trim().to_ascii_lowercase();
     let n = match n.as_str() {
         "back" => "select",
+        "misc" => "misc1",
+        "c" => "misc2",
         "r4" => "paddle1",
         "l4" => "paddle2",
         "r5" => "paddle3",

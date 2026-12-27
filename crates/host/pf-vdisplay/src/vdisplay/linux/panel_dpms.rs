@@ -18,8 +18,8 @@
 //! blanked panel on input; sway, Hyprland, Umbriel and mango do not, so their heads are journaled
 //! as `EnableHeads` before they go dark, and the next host wakes them when this one dies.
 //!
-//! [`wake_head`] is the reverse for a mirror stream: it lights the one head the stream
-//! captures, which a dark panel never paints.
+//! [`wake_head`] is the reverse for a mirror stream and the room screen: it lights the one head
+//! the stream captures, which a dark panel never paints.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -721,9 +721,9 @@ fn relight(d: Darkened) {
     }
 }
 
-/// Light `connector` for a mirror stream when its compositor reports it powered off: a dark
-/// head paints nothing to capture, and a pad wakes no panel. `Ok(true)` when this call lit
-/// it; `Err` when it stays dark.
+/// Light `connector` for a stream that captures it when its compositor reports it powered off:
+/// a dark head paints nothing to capture, and a pad wakes no panel. `Ok(true)` when this call
+/// lit it; `Err` when it stays dark.
 ///
 /// Never darkened again here. The desktop's idle daemon takes the panel back after its own
 /// timeout; a darken at session end would leave a user back at the desk on a sway or

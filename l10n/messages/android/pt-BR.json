@@ -94,6 +94,8 @@
 	"android_companion_keyboard": "Teclado",
 	"android_companion_trackpad": "Trackpad",
 	"android_companion_controller": "Controle",
+	"android_companion_dark": "Tela preta",
+	"android_companion_wake_a11y": "Mostrar o painel",
 	"android_companion_layout_panel": "Painel embaixo",
 	"android_companion_layout_swapped": "Imagem embaixo",
 	"android_companion_layout_spanned": "Nas duas telas",
@@ -186,5 +188,8 @@
 	"android_link_by_id_only": "Este link identifica {host} pelo nome ou endereço, que outro app poderia falsificar. Abra o host pela lista.",
 	"android_overlay_app_capped": "⚠ app limitado a {rate} Hz pelo sistema",
 	"android_overlay_panel_rate": "⚠ painel a {rate} Hz, não {stream_rate} · verifique o limite de taxa de quadros do jogo",
-	"android_redial_gave_up": "A conexão com {host} foi perdida — o host pode estar suspenso. Ative o host para reconectar."
+	"android_redial_gave_up": "A conexão com {host} foi perdida — o host pode estar suspenso. Ative o host para reconectar.",
+	"android_controller_back_again": "Volte mais uma vez para desconectar.",
+	"android_controller_keep_open": "Seus controles só chegam ao host enquanto esta tela está aberta.",
+	"android_controller_no_motion": "Os controles de movimento não funcionam com este tipo de controle. Defina Tipo de controle como DualSense."
 }

@@ -1,7 +1,7 @@
 // Is Steam's app store ready to say a shortcut is gone? The plugin mounts while Steam is still
 // starting, before appStore has registered its overviews, so a live shortcut can look up as
 // null. A null overview is believed only once the store is demonstrably hydrated.
-import type { AppGlobal, AppStoreGlobal } from "./client";
+import type { AppGlobal, AppStoreGlobal, SteamAppOverviewLike } from "./client";
 
 declare const App: AppGlobal;
 declare const appStore: AppStoreGlobal;
@@ -38,7 +38,20 @@ function appStoreHydrated(): boolean | null {
   }
 }
 
-/** One overview lookup: true = live, false = absent, null = can't tell. */
+/** Is this app on this device? Steam also lists the shortcuts of the account's other devices,
+ *  as entries to stream from: such an overview has client rows and none of them is local.
+ *  True where Steam does not say. */
+export function onThisDevice(app: SteamAppOverviewLike): boolean {
+  const clients = app.per_client_data;
+  if (!Array.isArray(clients) || clients.length === 0 || !app.BIsPerClientDataLocal) {
+    return true;
+  }
+  // A method call on the overview: Steam's implementation reads `this`.
+  return clients.some((client) => !!app.BIsPerClientDataLocal?.(client));
+}
+
+/** One overview lookup: true = live on this device, false = absent or only on another device,
+ *  null = can't tell. */
 export function queryShortcutAlive(appId: number): boolean | null {
   try {
     // A method call on appStore, never an extracted function: a lost `this` throws, and the
@@ -47,7 +60,8 @@ export function queryShortcutAlive(appId: number): boolean | null {
     if (typeof appStore === "undefined" || !appStore?.GetAppOverviewByAppID) {
       return null;
     }
-    return appStore.GetAppOverviewByAppID(appId) != null;
+    const app = appStore.GetAppOverviewByAppID(appId);
+    return app != null && onThisDevice(app);
   } catch {
     return null;
   }

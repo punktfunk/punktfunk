@@ -1,6 +1,7 @@
 // A saved host's page as sections beside a sidebar: the Mac's host window, the iPad's host
-// sheet and the TV's pushed page. Acts that belong to the grid (connect, browse, wake, pair) go
-// back through `handOff`, which closes the page; edits, power, logs and the speed test stay on it.
+// sheet and the TV's pushed page. Acts that belong to the grid (connect, browse, wake, pair, use
+// as controller) go back through `handOff`, which closes the page; edits, power, logs and the
+// speed test stay on it.
 
 import PunktfunkKit
 import SwiftUI
@@ -11,10 +12,13 @@ enum HostPageRequest: Equatable {
     case browse(StoredHost.ID)
     case wake(StoredHost.ID)
     case pair(StoredHost.ID)
+    /// Make this device a controller for the host.
+    case controller(StoredHost.ID)
 
     var hostID: StoredHost.ID {
         switch self {
-        case .connect(let id, _), .browse(let id), .wake(let id), .pair(let id): id
+        case .connect(let id, _), .browse(let id), .wake(let id), .pair(let id),
+             .controller(let id): id
         }
     }
 }
@@ -30,6 +34,9 @@ struct HostSectionsView: View {
     #if os(macOS)
     /// The first headset this Mac sees, and a VR stream's start and end, change the page.
     @ObservedObject private var vr = VrStreamDriver.shared
+    #elseif os(visionOS)
+    /// A VR stream's start and end change the page.
+    @ObservedObject private var vr = VisionVrLauncher.shared
     #endif
     @Environment(\.dismiss) private var dismiss
     @State private var section: HostSection
@@ -38,6 +45,8 @@ struct HostSectionsView: View {
     @State private var outcome: (title: String, message: String)?
     /// "Link copied", a moment over the page's foot (`DoneLine`).
     @State private var linkCopied: String?
+    /// A VR start that waits for the answer about gaze (`VrGazeQuestion`).
+    @State private var vrGazeAsk: VrGazeAsk?
     #if os(tvOS)
     @FocusState private var focusedSection: HostSection?
     #endif
@@ -94,7 +103,7 @@ struct HostSectionsView: View {
         } message: {
             Text(
                 confirmPower.map {
-                    L10n.hostcardActionConfirmBody(host: $0.host.displayName)
+                    SlotId.hostConfirmBody($0.action.id, host: $0.host.displayName)
                 } ?? "")
         }
         .alert(
@@ -106,6 +115,7 @@ struct HostSectionsView: View {
             Text(outcome?.message ?? "")
         }
         .modifier(DoneLine(line: $linkCopied))
+        .modifier(VrGazeQuestion(ask: $vrGazeAsk))
         .onAppear {
             if let host = store.hosts.first(where: { $0.id == hostID }) {
                 hostPower.refresh(host)
@@ -148,12 +158,13 @@ struct HostSectionsView: View {
     }
 
     /// The sidebar's rows. The demo host has no speed test to run; a host that offers this
-    /// device no screens has no Screen row.
+    /// device no screens has no Screen row, and one joined through an invite has two rows.
     private var sections: [HostSection] {
-        let offersScreens = store.hosts.first { $0.id == hostID }
-            .flatMap(hostScreens.targets(for:))?.hasSection == true
+        let host = store.hosts.first { $0.id == hostID }
+        let offersScreens = host.flatMap(hostScreens.targets(for:))?.hasSection == true
         return HostSection.allCases.filter {
             ($0 != .speedTest || hostID != DemoMode.hostID) && ($0 != .screen || offersScreens)
+                && host.map($0.applies) != false
         }
     }
 
@@ -191,8 +202,9 @@ struct HostSectionsView: View {
                 screenRefused: {
                     outcome = (String(localized: L10n.appleHostcardActionFailedTitle), $0)
                 },
-                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }
-            ).startingVr(host))
+                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) },
+                useAsController: { handOff(.controller(host.id)) }
+            ).startingVr(host, asking: $vrGazeAsk))
     }
 
     /// A power action on its `HostOffers.route`, as the grid runs it.

@@ -1,5 +1,5 @@
 // What the UI asks of macOS beyond the privacy grants: the login agent, the app's place on
-// disk, reopening after an exit, and the connect notification.
+// disk, reopening after an exit, and the notifications.
 import AppKit
 import Security
 import ServiceManagement
@@ -127,7 +127,7 @@ enum Reopen {
     }
 }
 
-/// The connect notification. Only an app bundle has a notification identity.
+/// The notifications. Only an app bundle has a notification identity.
 enum Notify {
     static var available: Bool { Bundle.main.bundleURL.pathExtension == "app" }
 
@@ -145,6 +145,19 @@ enum Notify {
             L10n.trayToastStreamingMode(width: "\($0.width)", height: "\($0.height)", fps: "\($0.fps)")
         } ?? String(localized: L10n.trayToastStreaming)
         let request = UNNotificationRequest(identifier: "connected", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    static let knockPrefix = "knock "
+
+    /// A device asks to join. `HostUIApp` opens the console's Devices page when it is activated.
+    static func knock(_ knock: InviteList.Knock) {
+        guard available else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Punktfunk"
+        content.body = knock.text
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: knockPrefix + knock.code, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
 }

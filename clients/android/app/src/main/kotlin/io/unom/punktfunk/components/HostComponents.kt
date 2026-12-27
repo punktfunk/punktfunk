@@ -101,13 +101,17 @@ sealed interface HostLine {
     data object OfflineWakes : HostLine
     data object Offline : HostLine
 
+    /** Joined through an invite: whether it is on shows only in the join. */
+    data object ByInvite : HostLine
+    data object InviteEnded : HostLine
+
     /**
      * What the host's tile says. [paired]: the record holds the host's fingerprint. Same rule as
      * `pf_client_core::host_status::Status::tile`.
      */
     fun tile(paired: Boolean): HostTileState = when {
-        this == Offline || this == OfflineWakes -> HostTileState.Asleep
-        this == NotPaired || !paired -> HostTileState.Outline
+        this == Offline || this == OfflineWakes || this == InviteEnded -> HostTileState.Asleep
+        this == NotPaired || this == ByInvite || !paired -> HostTileState.Outline
         else -> HostTileState.Lit
     }
 
@@ -119,16 +123,27 @@ sealed interface HostLine {
         NotPaired -> stringResource(R.string.hostcard_status_not_paired)
         OfflineWakes -> stringResource(R.string.hostcard_status_offline_wakes)
         Offline -> stringResource(R.string.hostcard_status_offline)
+        ByInvite -> stringResource(R.string.hostcard_by_invite)
+        InviteEnded -> stringResource(R.string.join_ended)
     }
 
     companion object {
         /**
          * A saved host's sentence. [pinned]: the record holds the host's fingerprint. [wakes]:
-         * auto-wake is on and a MAC is known.
+         * auto-wake is on and a MAC is known. [inviteEnded]: whether the invite it is joined
+         * through is over, null for a host without one.
          */
-        fun of(pinned: Boolean, online: Boolean, connecting: Boolean, playing: String?, wakes: Boolean): HostLine =
+        fun of(
+            pinned: Boolean,
+            online: Boolean,
+            connecting: Boolean,
+            playing: String?,
+            wakes: Boolean,
+            inviteEnded: Boolean? = null,
+        ): HostLine =
             when {
                 connecting -> Connecting
+                inviteEnded != null -> if (inviteEnded) InviteEnded else ByInvite
                 online && !pinned -> NotPaired
                 online && playing != null -> Playing(playing)
                 online -> Online

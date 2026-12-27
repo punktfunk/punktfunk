@@ -13,11 +13,13 @@ pub const PROBE: Duration = Duration::from_secs(3);
 /// gamescope host does that behind any other client's session. The other clients wait 15 s too.
 pub const CONNECT: Duration = Duration::from_secs(15);
 
-/// A host that answered but isn't ready to stream yet: an unpinned connection waiting on the
-/// host's operator to approve this client, and a PIN handshake waiting on someone to walk to
-/// their PC. A shorter budget sent the user
-/// back to the menu with "couldn't connect" against a host that was merely still starting.
+/// An access request the host's operator has yet to decide. The host waits 180 s for its
+/// operator, and this outlasts it, so the console hears the host's own answer.
 pub const HOST_WAIT: Duration = Duration::from_secs(185);
+
+/// A PIN ceremony. The host refuses at once when pairing is not armed and gives each step
+/// 60 s, so only an address nothing answers at spends this.
+pub const PAIR: Duration = Duration::from_secs(90);
 
 /// The exit action's whole budget — connect, mTLS handshake and POST together.
 ///

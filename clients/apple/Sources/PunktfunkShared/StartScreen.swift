@@ -50,7 +50,8 @@ public enum StartScreen: Equatable, Sendable {
 
     /// The host a bare launch opens on, and how it was chosen. The explicit id wins when it
     /// names a paired record; else the sole paired record; else nothing. Paired-only, because
-    /// a launch cannot pair — an unpaired host would be a dead landing. A dangling id falls
+    /// a launch cannot pair — an unpaired host would be a dead landing. So would one joined
+    /// through an invite, which has no library here. A dangling id falls
     /// through to the derived rule, which is why forgetting a host needs no write hook.
     ///
     /// The id is compared case-insensitively: `UUID.uuidString` is uppercase here and the Rust
@@ -58,7 +59,7 @@ public enum StartScreen: Equatable, Sendable {
     public static func defaultHost(
         id: String?, hosts: [StoredHost]
     ) -> (host: StoredHost?, source: Source) {
-        let paired = hosts.filter { $0.pinnedSHA256 != nil }
+        let paired = hosts.filter(\.hasLibrary)
         if let want = id?.lowercased(), !want.isEmpty,
             let match = paired.first(where: { $0.id.uuidString.lowercased() == want })
         {

@@ -12,6 +12,7 @@
 //! trays: `linux.rs`, `win.rs`.
 
 use pf_l10n::tools;
+use std::collections::HashSet;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,10 @@ pub struct Summary {
     pub native_paired_clients: u32,
     pub pin_pending: bool,
     pub pending_approvals: u32,
+    /// Devices that ask to join through an invite; 0 from an older host. The Windows tray's
+    /// only word of them.
+    #[serde(default)]
+    pub invite_knocks: u32,
     /// Lingering/pinned virtual displays; 0 when omitted.
     #[serde(default)]
     pub kept_displays: u32,
@@ -53,6 +58,62 @@ pub struct SessionInfo {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+}
+
+/// `GET /api/v1/invites`: each open invite with the devices that ask to join through it.
+#[derive(serde::Deserialize)]
+struct InviteList {
+    invites: Vec<Invite>,
+}
+
+#[derive(serde::Deserialize)]
+struct Invite {
+    knocks: Vec<Knock>,
+}
+
+/// A device that asks to join. The name is the device's own claim; the code is its fingerprint's.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct Knock {
+    name: String,
+    code: String,
+    /// `waiting` for the operator, or `approved` and connecting.
+    state: String,
+}
+
+impl Knock {
+    /// Longest name a notification shows, so the code after it stays in view.
+    const NAME_MAX: usize = 32;
+
+    /// The notification's text. `markup` escapes the name for a service that renders markup.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn text(&self, markup: bool) -> String {
+        let mut name: String = self.name.chars().take(Self::NAME_MAX).collect();
+        if name.len() < self.name.len() {
+            name.push('…');
+        }
+        if markup {
+            name = name.replace('&', "&amp;").replace('<', "&lt;");
+            name = name.replace('>', "&gt;");
+        }
+        tools::tray_toast_knock(&name, &self.code)
+    }
+}
+
+/// The devices the last poll listed, by code: each asks once for as long as it stays listed.
+#[derive(Default)]
+struct Asked(HashSet<String>);
+
+impl Asked {
+    /// The devices to notify of.
+    fn fresh(&mut self, list: InviteList) -> Vec<Knock> {
+        let before = std::mem::take(&mut self.0);
+        let mut knocks: Vec<Knock> = list.invites.into_iter().flat_map(|i| i.knocks).collect();
+        knocks.retain(|k| {
+            let first = self.0.insert(k.code.clone()) && !before.contains(&k.code);
+            first && k.state == "waiting"
+        });
+        knocks
+    }
 }
 
 /// Whether systemd starts the host at log-in, and whose unit folder decides it.
@@ -158,6 +219,12 @@ impl TrayStatus {
 /// The console page whose Updates card applies an update.
 pub const UPDATE_PAGE: &str = "host";
 
+/// The console page that lists the devices that ask to join.
+pub const DEVICES_PAGE: &str = "devices";
+
+/// The console page that opens the friend invite dialog.
+pub const INVITE_PAGE: &str = "devices?invite";
+
 /// Always shown: a dead console changes the label, never hides the row.
 pub fn console_label(responding: bool) -> &'static str {
     if responding {
@@ -206,11 +273,14 @@ impl Poller {
     /// `console_up` is a loopback probe of `web_port`; it annotates "Open web console" rather
     /// than hiding the entry. `companions` follow the host in `UNITS` order. Windows has no
     /// companions and passes `AtLogin::Off`: its service starts at boot.
+    /// `on_knock` hears of each device that asks to join through an invite. The list takes the
+    /// admin token, which only the host's own account can read: Windows passes `None`.
     pub fn spawn(
         mgmt_addr: String,
         mgmt_port: Option<u16>,
         web_port: u16,
         on_change: Box<dyn Fn(TrayStatus, bool, Vec<TrayStatus>, AtLogin) + Send>,
+        on_knock: Option<Box<dyn Fn(Knock) + Send>>,
     ) -> Poller {
         let shared = Arc::new(Shared {
             poked: Mutex::new(false),
@@ -219,7 +289,17 @@ impl Poller {
         let thread_shared = shared.clone();
         std::thread::Builder::new()
             .name("status-poll".into())
-            .spawn(move || poll_loop(&thread_shared, &mgmt_addr, mgmt_port, web_port, on_change))
+            .spawn(move || {
+                let addr = &mgmt_addr;
+                poll_loop(
+                    &thread_shared,
+                    addr,
+                    mgmt_port,
+                    web_port,
+                    on_change,
+                    on_knock,
+                )
+            })
             .expect("spawn status-poll thread");
         Poller { shared }
     }
@@ -237,18 +317,19 @@ fn poll_loop(
     mgmt_port: Option<u16>,
     web_port: u16,
     on_change: Box<dyn Fn(TrayStatus, bool, Vec<TrayStatus>, AtLogin) + Send>,
+    on_knock: Option<Box<dyn Fn(Knock) + Send>>,
 ) {
     // Per tick, not once: a captured port misses a republished
     // `PUNKTFUNK_MGMT_BIND` after restart.
-    let summary_url = || {
+    let url = |route: &str| {
         let port = mgmt_port
             .or_else(pf_paths::published_mgmt_port)
             .unwrap_or(47990);
         // IPv6 literals must be bracketed.
         if mgmt_addr.contains(':') {
-            format!("https://[{mgmt_addr}]:{port}/api/v1/local/summary")
+            format!("https://[{mgmt_addr}]:{port}/api/v1/{route}")
         } else {
-            format!("https://{mgmt_addr}:{port}/api/v1/local/summary")
+            format!("https://{mgmt_addr}:{port}/api/v1/{route}")
         }
     };
     // A static public file: any answer proves the console is up, and it costs no server render.
@@ -263,6 +344,7 @@ fn poll_loop(
     let mut unreachable_since: Option<Instant> = None;
     // One miss is not down: a cold SSR can outrun the 2 s timeout.
     let mut console_misses = 0u32;
+    let mut asked = Asked::default();
     loop {
         // The host can switch certificates under a running tray: a legacy-cert migration, an
         // identity reset. A stale pin would fail every fetch until the next login.
@@ -273,7 +355,7 @@ fn poll_loop(
         }
         let (svc, companions, at_login) = probe_services();
         let summary = if svc == ServiceState::Running {
-            let s = fetch_summary(&mgmt_agent, &summary_url(), tray_token().as_deref());
+            let s = fetch(&mgmt_agent, &url("local/summary"), tray_token().as_deref());
             match s {
                 Some(_) => unreachable_since = None,
                 None if unreachable_since.is_none() => unreachable_since = Some(Instant::now()),
@@ -284,6 +366,14 @@ fn poll_loop(
             unreachable_since = None;
             None
         };
+        // The admin token goes to a server that proved the host's certificate, and to no other.
+        if let (Some(on_knock), Some(_), Some(_)) = (&on_knock, &summary, pin) {
+            let token = token("mgmt-token", "PUNKTFUNK_MGMT_TOKEN").ok().flatten();
+            let list = token.and_then(|t| fetch(&mgmt_agent, &url("invites"), Some(&t)));
+            for knock in list.map(|l| asked.fresh(l)).unwrap_or_default() {
+                on_knock(knock);
+            }
+        }
         let grace_expired = unreachable_since.is_some_and(|t| t.elapsed() >= START_GRACE);
         let status = map_status(&svc, summary, grace_expired);
         let console_up = if probe_console(&console_agent, &console_url) {
@@ -329,15 +419,23 @@ fn probe_console(agent: &ureq::Agent, url: &str) -> bool {
 /// that has not written one yet, or one older than the token; the request then goes bare.
 /// A denied read is another account's host, so the tray has nothing to show and exits.
 fn tray_token() -> Option<String> {
-    let path = pf_paths::config_dir().join("tray-token");
-    match std::fs::read_to_string(&path) {
-        Ok(text) => pf_paths::env_file::get(&text, "PUNKTFUNK_TRAY_TOKEN").map(str::to_owned),
+    match token("tray-token", "PUNKTFUNK_TRAY_TOKEN") {
+        Ok(token) => token,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => std::process::exit(0),
         Err(_) => None,
     }
 }
 
-fn fetch_summary(agent: &ureq::Agent, url: &str, token: Option<&str>) -> Option<Summary> {
+/// The bearer the host left as `key` in `file`.
+fn token(file: &str, key: &str) -> std::io::Result<Option<String>> {
+    let text = std::fs::read_to_string(pf_paths::config_dir().join(file))?;
+    Ok(pf_paths::env_file::get(&text, key).map(str::to_owned))
+}
+
+fn fetch<T>(agent: &ureq::Agent, url: &str, token: Option<&str>) -> Option<T>
+where
+    T: serde::de::DeserializeOwned,
+{
     let mut req = agent.get(url);
     if let Some(token) = token {
         req = req.header("Authorization", format!("Bearer {token}"));
@@ -468,6 +566,14 @@ impl Unit {
     }
 }
 
+/// "Host service — <state>" as systemd reports the host unit now. No summary is read, so a
+/// running unit reads as running.
+#[cfg(target_os = "linux")]
+pub fn host_unit_label() -> &'static str {
+    let (host, ..) = probe_services();
+    Unit::Host.label(&map_status(&host, None, true))
+}
+
 /// Systemd user units the Linux packages install (`scripts/punktfunk-*.service`): the host,
 /// then its companions.
 #[cfg(target_os = "linux")]
@@ -477,24 +583,57 @@ pub const UNITS: [(&str, Unit); 3] = [
     ("punktfunk-scripting.service", Unit::Runner),
 ];
 
-/// The host's state, its companions' and its log-in start, from one `systemctl show` over
-/// [`UNITS`] and the system unit folders.
+/// The web console of a host reachable without login: a system unit that serves the port
+/// while the user's own console stands down.
 #[cfg(target_os = "linux")]
-fn probe_services() -> (ServiceState, Vec<ServiceState>, AtLogin) {
-    let out = std::process::Command::new("systemctl")
+pub const WEB_DOOR: &str = "punktfunk-web-door.service";
+
+/// `systemctl show` over `units`, in the user manager with `--user` in `scope`. Empty without
+/// systemctl: nothing to watch.
+#[cfg(target_os = "linux")]
+fn show(scope: &[&str], units: &[&str]) -> String {
+    std::process::Command::new("systemctl")
+        .args(scope)
         .args([
-            "--user",
             "show",
             "--property=LoadState,ActiveState,SubState,UnitFileState",
         ])
-        .args(UNITS.map(|(unit, _)| unit))
-        .output();
-    // No systemctl → nothing to watch.
-    let text = out
+        .args(units)
+        .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// [`WEB_DOOR`]'s state while it stands in for the user's own console, else `None`.
+#[cfg(target_os = "linux")]
+pub fn web_door() -> Option<ServiceState> {
+    // The seat supervisor writes this file for the owner, and `punktfunk-web.service` refuses
+    // to start while it exists. A stopped door still holds the user's own console back then.
+    let held = std::env::var("USER").is_ok_and(|user| {
+        std::path::Path::new("/run/punktfunk/seats")
+            .join(user + ".env")
+            .exists()
+    });
+    door_in_charge(parse_show(&show(&[], &[WEB_DOOR])).swap_remove(0), held)
+}
+
+#[cfg(target_os = "linux")]
+fn door_in_charge(door: ServiceState, held: bool) -> Option<ServiceState> {
+    let serves = matches!(door, ServiceState::Running | ServiceState::StartPending);
+    (serves || (held && door != ServiceState::NotInstalled)).then_some(door)
+}
+
+/// The host's state, its companions' and its log-in start, from one `systemctl show` over
+/// [`UNITS`] and the system unit folders. [`WEB_DOOR`]'s state replaces the user's own console's
+/// while it is in charge.
+#[cfg(target_os = "linux")]
+fn probe_services() -> (ServiceState, Vec<ServiceState>, AtLogin) {
+    let text = show(&["--user"], &UNITS.map(|(unit, _)| unit));
     let mut states = parse_show(&text);
     let host = states.remove(0);
+    if let Some(door) = web_door() {
+        states[0] = door;
+    }
     let at_login = if wanted_system_wide(&SYSTEM_UNIT_DIRS.map(std::path::Path::new)) {
         AtLogin::System
     } else if starts_at_login(&text) {
@@ -587,6 +726,7 @@ mod tests {
             native_paired_clients: 2,
             pin_pending: false,
             pending_approvals: 0,
+            invite_knocks: 0,
             kept_displays: 0,
             update_version: None,
         }
@@ -638,6 +778,43 @@ mod tests {
             TrayStatus::Running(s).headline(),
             "Punktfunk host 0.5.1 — idle"
         );
+    }
+
+    #[test]
+    fn a_knock_names_the_device_and_its_code() {
+        let text = |name: &str, markup| {
+            let (name, code) = (name.into(), "4F2A 91C3".into());
+            let state = "waiting".into();
+            Knock { name, code, state }.text(markup)
+        };
+        assert_eq!(
+            text("Tom & <b>Jo</b>", true),
+            "Tom &amp; &lt;b&gt;Jo&lt;/b&gt; asks to join. Device code: 4F2A 91C3"
+        );
+        assert!(text("Tom & <b>Jo</b>", false).starts_with("Tom & <b>Jo</b> asks"));
+        assert!(text(&"é".repeat(32), true).starts_with(&format!("{} asks", "é".repeat(32))));
+        assert!(text(&"&".repeat(33), true).starts_with(&format!("{}… asks", "&amp;".repeat(32))));
+    }
+
+    #[test]
+    fn a_device_asks_once_while_it_stays_listed() {
+        let mut asked = Asked::default();
+        let mut fresh = |invites: &[&[(&str, &str)]]| {
+            let knock = |(code, state): &(&str, &str)| serde_json::json!({ "id": "01", "name": "deck", "code": code, "state": state });
+            let knocks = |k: &&[(&str, &str)]| k.iter().map(knock).collect::<Vec<_>>();
+            let invite = |k| serde_json::json!({ "id": "5f0c9a1e", "knocks": knocks(k) });
+            let list =
+                serde_json::json!({ "invites": invites.iter().map(invite).collect::<Vec<_>>() });
+            let fresh = asked.fresh(serde_json::from_value(list).unwrap());
+            fresh.into_iter().map(|k| k.code).collect::<Vec<_>>()
+        };
+        let (a, b) = (("a", "waiting"), ("b", "waiting"));
+        assert_eq!(fresh(&[&[a], &[a]]), ["a"], "one device at two invites");
+        assert_eq!(fresh(&[&[a, b]]), ["b"]);
+        assert!(fresh(&[&[b, a]]).is_empty());
+        assert!(fresh(&[&[("a", "approved"), ("c", "approved")]]).is_empty());
+        assert!(fresh(&[&[a]]).is_empty(), "nobody used the approval");
+        assert_eq!(fresh(&[&[b]]), ["b"], "it left and asks again");
     }
 
     #[test]
@@ -701,6 +878,23 @@ mod tests {
             parse_show("LoadState=loaded\nActiveState=activating\n"),
             [S::StartPending, S::NotInstalled, S::NotInstalled]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_door_console_is_in_charge_while_it_serves_or_holds_the_users_own_back() {
+        use ServiceState as S;
+        for (door, held, in_charge) in [
+            (S::Running, false, true),
+            (S::StartPending, false, true),
+            // Packages install the unit on every host: stopped, it means nothing by itself.
+            (S::Stopped, false, false),
+            (S::Stopped, true, true),
+            (S::NotInstalled, true, false),
+        ] {
+            let got = door_in_charge(door.clone(), held);
+            assert_eq!(got, in_charge.then_some(door.clone()), "{door:?} {held}");
+        }
     }
 
     #[cfg(target_os = "linux")]

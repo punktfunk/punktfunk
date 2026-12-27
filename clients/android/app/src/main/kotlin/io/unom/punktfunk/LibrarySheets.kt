@@ -68,11 +68,14 @@ internal fun TitleDetailSheet(
     val context = LocalContext.current
     val res = context.resources
     val canPin = remember { canPinShortcuts(context) }
-    // Store · platform, the credits, the genres, then what the host sets: a line only with something.
+    // Store · platform, the credits, the genres, the age ratings, then what the host sets: a line
+    // only with something.
     val facts = listOf(
         listOfNotNull(game.storeLabel.asString(), game.platform).filter { it.isNotEmpty() }.joinToString(" · "),
         listOfNotNull(game.developer, game.releaseYear?.toString()).filter { it.isNotEmpty() }.joinToString(" · "),
         game.genres.joinToString(", "),
+        if (game.ageRatings.isEmpty()) ""
+        else stringResource(R.string.lib_age_rating) + " · " + game.ageRatings.joinToString(", ") { it.label },
         game.overrides?.summaryWords(res)?.let { stringResource(R.string.lib_host_override, it) }.orEmpty(),
     ).filter { it.isNotEmpty() }
     ModalBottomSheet(onDismissRequest = onDismiss) {

@@ -18,9 +18,13 @@ final class SenseHardwareTests: XCTestCase {
         var first: Int64 = 0
         var last: Int64 = 0
         var maxGap: Int64 = 0
+        /// How long after IOKit's time stamp a report was read.
+        var leastLate = Int64.max
+        var mostLate = Int64.min
         var newest: [UInt8] = []
 
-        mutating func take(_ bytes: [UInt8], _ ns: Int64) {
+        mutating func take(_ bytes: [UInt8], _ ns: Int64, _ lateNs: Int64) {
+            (leastLate, mostLate) = (min(leastLate, lateNs), max(mostLate, lateNs))
             if count == 0 { first = ns } else { maxGap = max(maxGap, ns - last) }
             (count, last, newest) = (count + 1, ns, bytes)
         }
@@ -31,8 +35,10 @@ final class SenseHardwareTests: XCTestCase {
             guard count > 1, let id = newest.first else { return "\(count) reports" }
             let rate = Double(count - 1) / (Double(last - first) / 1e9)
             let head = String(
-                format: "%d reports of %d bytes, id 0x%02x, %.1f a second, longest gap %.0f ms",
-                count, newest.count, id, rate, Double(maxGap) / 1e6)
+                format: "%d reports of %d bytes, id 0x%02x, %.1f a second, longest gap %.0f ms, "
+                    + "read %.3f to %.3f ms late",
+                count, newest.count, id, rate, Double(maxGap) / 1e6, Double(leastLate) / 1e6,
+                Double(mostLate) / 1e6)
             guard newest.count == (id == 0x31 ? 78 : 64) else { return head }
             let at = id == 0x31 ? 2 : 1
             let hex = newest[(at + 7)...(at + 9)].map { String(format: "%02x", $0) }.joined(separator: " ")
@@ -57,9 +63,9 @@ final class SenseHardwareTests: XCTestCase {
                       !open.contains(where: { $0.hand == device.hand })
                 else { return }
                 let hand = device.hand
-                let opened = device.open { bytes, ns in
+                let opened = device.open { bytes, ns, lateNs in
                     let bytes = [UInt8](bytes)
-                    tallies.withLock { $0[hand, default: Tally()].take(bytes, ns) }
+                    tallies.withLock { $0[hand, default: Tally()].take(bytes, ns, lateNs) }
                 }
                 print("sense: \(hand) \(device.transport), opened \(opened), exclusive \(device.exclusive)")
                 if opened { open.append(device) }
@@ -89,6 +95,10 @@ final class SenseHardwareTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertEqual(tallies.withLock { $0.mapValues(\.count) }, closed)
         XCTAssertEqual(Set(closed.keys), [.left, .right], "both controllers reported")
+        for (hand, tally) in tallies.withLock({ $0 }) {
+            XCTAssertGreaterThanOrEqual(tally.leastLate, 0, "\(hand)")
+            XCTAssertLessThanOrEqual(tally.mostLate, 1_000_000_000, "\(hand)")
+        }
     }
 }
 #endif

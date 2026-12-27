@@ -398,6 +398,9 @@ pub(super) fn gbm_display() -> Result<(Egl, egl::Display, GbmDevice, std::path::
     Ok((egl, display, gbm, node))
 }
 
+/// What an import says in a worker that only converts.
+const CONVERT_ONLY: &str = "import asked of a worker that only converts";
+
 /// Headless GBM EGLDisplay plus a surfaceless desktop-GL context. Lives on the capture thread;
 /// the GL context is made current there once and never released.
 pub struct EglImporter {
@@ -414,9 +417,15 @@ pub struct EglImporter {
     linear_pool: Option<cuda::BufferPool>,
     /// NV12 twin of [`linear_pool`](Self::linear_pool). Separate because a session may fall back to RGB mid-stream.
     linear_nv12_pool: Option<cuda::BufferPool>,
-    /// `EglImporter` has no `Drop`, so fields drop in declaration order. The EGL handles below
-    /// drop after the converts / CUDA / Vulkan above: `egl` owns the libEGL mapping their `Drop`s
-    /// call through.
+    /// What every import runs on. `None` in a worker that only converts. Last: `EglImporter`
+    /// has no `Drop`, so fields drop in declaration order, and the converts, CUDA and Vulkan
+    /// above release through these handles.
+    gl: Option<Gl>,
+}
+
+/// The EGL display of an [`EglImporter`] and the GL context current on its thread. Fields drop
+/// in declaration order: `egl` owns the libEGL mapping the handles above it call through.
+struct Gl {
     egl_image_target: EglImageTargetFn,
     no_ctx: egl::Context,
     _gl_ctx: egl::Context,
@@ -512,13 +521,29 @@ impl EglImporter {
             vk_faulted: false,
             linear_pool: None,
             linear_nv12_pool: None,
-            egl_image_target,
-            no_ctx,
-            _gl_ctx: gl_ctx,
-            display,
-            egl,
-            _gbm: gbm,
+            gl: Some(Gl {
+                egl_image_target,
+                no_ctx,
+                _gl_ctx: gl_ctx,
+                display,
+                egl,
+                _gbm: gbm,
+            }),
         })
+    }
+
+    /// An importer that only runs the fused convert, for the encoder's worker: no EGL display,
+    /// no GL context, no CUDA context. Its Vulkan bridge comes up on the first convert call.
+    pub fn convert_only(full_range: bool) -> EglImporter {
+        EglImporter {
+            full_range,
+            converts: [None, None, None],
+            vk: None,
+            vk_faulted: false,
+            linear_pool: None,
+            linear_nv12_pool: None,
+            gl: None,
+        }
     }
 
     /// The Vulkan bridge at this importer's range, brought up on first use.
@@ -641,14 +666,17 @@ impl EglImporter {
             external_only: *mut u32,
             num_modifiers: *mut i32,
         ) -> u32;
-        let Some(sym) = self.egl.get_proc_address("eglQueryDmaBufModifiersEXT") else {
+        let Some(gl) = &self.gl else {
+            return Vec::new();
+        };
+        let Some(sym) = gl.egl.get_proc_address("eglQueryDmaBufModifiersEXT") else {
             return Vec::new();
         };
         // SAFETY: `sym` is the non-null `eglQueryDmaBufModifiersEXT` proc. `QueryFn` matches that
         // ABI (`EGLDisplay, EGLint, EGLint, EGLuint64*, EGLBoolean*, EGLint* -> EGLBoolean`)
         // `extern "system"`; the transmute retypes a same-size thin fn pointer.
         let query: QueryFn = unsafe { std::mem::transmute(sym) };
-        let dpy = self.display.as_ptr();
+        let dpy = gl.display.as_ptr();
         // SAFETY: `dpy` is this importer's live `EGLDisplay`. First call: null out-arrays,
         // `max_modifiers == 0` → write only `&mut count`. Second: `mods`/`ext` are `Vec`s of
         // `count` elements, `max_modifiers == count`, so writes stay in bounds; `&mut n` is a
@@ -699,6 +727,8 @@ impl EglImporter {
         fourcc: u32,
         modifier: Option<u64>,
     ) -> Result<DeviceBuffer> {
+        // The LINEAR lane copies through CUDA, which such a worker never brought up either.
+        ensure!(self.gl.is_some(), CONVERT_ONLY);
         if kind.is_tiled() {
             self.import_tiled(plane, width, height, fourcc, modifier, kind.layout())
         } else {
@@ -741,21 +771,19 @@ impl EglImporter {
         // SAFETY: `eglCreateImage(EGL_LINUX_DMA_BUF_EXT, ...)` requires a NULL `EGLClientBuffer`
         // (the source is the attribute list). `from_ptr` only stores the pointer.
         let client = unsafe { egl::ClientBuffer::from_ptr(std::ptr::null_mut()) };
-        let image = self
+        let gl = self.gl.as_ref().context(CONVERT_ONLY)?;
+        let display = gl.display;
+        let image = gl
             .egl
-            .create_image(
-                self.display,
-                self.no_ctx,
-                EGL_LINUX_DMA_BUF_EXT,
-                client,
-                &attrs,
-            )
+            .create_image(display, gl.no_ctx, EGL_LINUX_DMA_BUF_EXT, client, &attrs)
             .context("eglCreateImage(EGL_LINUX_DMA_BUF_EXT) — modifier mismatch?")?;
 
         // Blit into a CUDA-registrable render target: `cuGraphicsGLRegisterImage` rejects the
         // EGLImage-bound texture itself.
         let result = self.blit_and_copy(layout, image.as_ptr(), width, height);
-        let _ = self.egl.destroy_image(self.display, image);
+        if let Some(gl) = &self.gl {
+            let _ = gl.egl.destroy_image(display, image);
+        }
         result
     }
 
@@ -786,7 +814,7 @@ impl EglImporter {
         width: u32,
         height: u32,
     ) -> Result<DeviceBuffer> {
-        let egl_image_target = self.egl_image_target;
+        let egl_image_target = self.gl.as_ref().context(CONVERT_ONLY)?.egl_image_target;
         let convert = self.convert_for(layout, width, height)?;
         // SAFETY: `GlConvert::run` needs GL current and a valid `EGLImage`. GL is current on this
         // capture thread (never released); `image` is the live `eglCreateImage` handle
@@ -867,6 +895,25 @@ mod tests {
             }
         }
         (tmp, dri, sys)
+    }
+
+    /// The encoder's worker opens no EGL display: it offers no modifier and refuses an import
+    /// of either lane before any GPU call.
+    #[test]
+    fn a_convert_only_importer_imports_nothing() {
+        let xr24 = super::super::drm::XR24;
+        let mut importer = EglImporter::convert_only(true);
+        assert!(importer.supported_modifiers(xr24).is_empty());
+        let plane = DmabufPlane {
+            fd: -1,
+            offset: 0,
+            stride: 0,
+        };
+        for kind in [ImportKind::Tiled, ImportKind::Linear] {
+            let refused = importer.import(kind, &plane, 16, 16, xr24, None);
+            let said = format!("{:#}", refused.err().expect("no import"));
+            assert_eq!(said, CONVERT_ONLY);
+        }
     }
 
     /// Hybrid host: iGPU owns `renderD128`; NVIDIA is a later node.

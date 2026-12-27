@@ -41,11 +41,14 @@ fn the_published_port_is_the_one_a_reader_dials() {
     assert_eq!(super::published_port(dir.path()), super::DEFAULT_PORT);
 }
 
+mod accounts;
+mod age_limit;
 mod auth_lanes;
 mod clients;
 mod display;
 mod door;
 mod events;
+mod invites;
 mod library;
 mod native_pairing;
 mod own_account;
@@ -266,7 +269,12 @@ fn test_app_native(state: Arc<AppState>, np: Arc<crate::native_pairing::NativePa
     ))
 }
 
-async fn send(app: &Router, mut req: axum::http::Request<Body>) -> (StatusCode, serde_json::Value) {
+async fn send(app: &Router, req: axum::http::Request<Body>) -> (StatusCode, serde_json::Value) {
+    let (status, bytes) = send_raw(app, req).await;
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+async fn send_raw(app: &Router, mut req: axum::http::Request<Body>) -> (StatusCode, Vec<u8>) {
     // Attach the default bearer unless the test set Authorization (mismatch cases).
     if !req
         .headers()
@@ -280,12 +288,7 @@ async fn send(app: &Router, mut req: axum::http::Request<Body>) -> (StatusCode, 
     let resp = app.clone().oneshot(req).await.expect("infallible");
     let status = resp.status();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    let json = if bytes.is_empty() {
-        serde_json::Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
-    };
-    (status, json)
+    (status, bytes.to_vec())
 }
 
 fn get_req(path: &str) -> axum::http::Request<Body> {

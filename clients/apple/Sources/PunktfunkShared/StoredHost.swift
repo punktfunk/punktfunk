@@ -91,6 +91,9 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
     /// The host offers VR, as its advert or a connect last said (`heardVrOffer`). nil = it never
     /// said so, or a connect said no; nil keeps the key out of the JSON.
     public var offersVr: Bool?
+    /// The host is joined through an invite, and `address` may be empty. The invite itself is in
+    /// the Keychain: this JSON is shared with the widgets. nil for a host dialed at its address.
+    public var invite: InviteMark?
 
     /// Keeps a connect's answer about VR, yes or no; nil (no answer) changes nothing. Returns
     /// whether the stored value changed.
@@ -154,6 +157,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         case pqPin
         case addedAddresses
         case offersVr
+        case invite
         /// Pre-rename keys (design/preset-rename.md): read when the new key is absent, and
         /// written beside it so an older build keeps the bindings.
         case profileID, pinnedProfileIDs
@@ -184,6 +188,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         pqPin = try c.decodeIfPresent(PQPin.self, forKey: .pqPin)
         addedAddresses = try c.decodeIfPresent([HostEndpoint].self, forKey: .addedAddresses)
         offersVr = try c.decodeIfPresent(Bool.self, forKey: .offersVr)
+        invite = try c.decodeIfPresent(InviteMark.self, forKey: .invite)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -211,6 +216,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         try c.encodeIfPresent(pqPin, forKey: .pqPin)
         try c.encodeIfPresent(addedAddresses, forKey: .addedAddresses)
         try c.encodeIfPresent(offersVr, forKey: .offersVr)
+        try c.encodeIfPresent(invite, forKey: .invite)
     }
 
     public var displayName: String { name.isEmpty ? address : name }
@@ -235,6 +241,14 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         if let last = advertName, !last.isEmpty, name == last { name = advertised }
         advertName = advertised
         return true
+    }
+
+    /// Bind title `game` to a preset, or with nil clear its binding. The last one cleared leaves
+    /// no key in the JSON. Mirrors the Rust `KnownHost::bind_game_preset`.
+    public mutating func bindGamePreset(_ game: String, presetID: String?) {
+        var bound = gamePresets ?? [:]
+        bound[game] = presetID
+        gamePresets = bound.isEmpty ? nil : bound
     }
 
     /// Re-point at `address`:`port`, remembering the address it leaves. One the player gave
@@ -284,5 +298,13 @@ private struct FailableHost: Decodable {
     let host: StoredHost?
     init(from decoder: Decoder) throws {
         host = try? StoredHost(from: decoder)
+    }
+}
+
+extension [StoredHost] {
+    /// How many titles always stream with `presetID`. A title on two hosts counts twice: each host
+    /// holds its own choice.
+    public func gameCount(presetID: String) -> Int {
+        reduce(0) { $0 + ($1.gamePresets ?? [:]).values.filter { $0 == presetID }.count }
     }
 }

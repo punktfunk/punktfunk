@@ -43,13 +43,17 @@ connection past that is closed unanswered.
 - **A refusal from the platform backend** also carries its own code, such as `credential_wrong`,
   as `error.refusal`, and `message` starts with `<refusal>: `. A reader that finds no `refusal`
   field takes the code from the start of `message`.
+- **An error a person should read** names a translated message in `error.said`, with the values for
+  its placeholders in `error.params`. The box's host shows that message, and `message` is for the
+  log.
 
 The types are `Request`, `Command` and `Response` in `crates/host/pf-seats/src/ipc.rs`.
 
-A request carries no credential of its own. `adopt`, `adopt_user`, `credential` and `unlock`
-carry an account's password. The supervisor seals that password (Windows) or checks it once
-(Linux), then forgets it. On Linux, a peer or a command the socket refuses is closed
-unanswered.
+A request carries nothing that proves who sent it: the endpoint decides that by who may connect. On
+Linux, a peer that isn't allowed, or a command that this peer may not send, is closed unanswered.
+
+`adopt`, `adopt_user`, `credential` and `unlock` carry an account's password. On Windows the
+supervisor stores it encrypted. On Linux it checks the password once and forgets it.
 
 ## Commands
 
@@ -60,7 +64,7 @@ unanswered.
 | `adopt_owner`, `install_flatpak`, `remove_flatpak`, `install_emulator`, `remove_emulator` | Linux: [the owner's row](/docs/developers/multi-seat-contract/door), box-wide Flatpaks and emulators |
 | `sync_library` | Linux: [copy the owner's library now](/docs/developers/multi-seat-contract/linux#the-boxs-library). Elsewhere it answers `synced` with `changed: false`. |
 | `pads`, `lend`, `take_back` | Lent controllers, on [Linux](/docs/developers/multi-seat-contract/linux#lent-controllers) and on [Windows](/docs/developers/multi-seat-contract/windows#lent-controllers). Each answers `pads`. |
-| `adopt_user`, `unlock`, `unlock_state`, `challenge`, `left`, `sign_out`, `devices` | Linux: [a seat on a person's own account](/docs/developers/multi-seat-contract/own-account) |
+| `adopt_user`, `unlock`, `unlock_state`, `challenge`, `left`, `sign_out`, `devices` | Linux: [A seat on a person's own account](/docs/developers/multi-seat-contract/own-account) |
 
 ## The environment a seat host is started with
 
@@ -71,18 +75,19 @@ set but ignored.
 | Variable | Value | Rule |
 |---|---|---|
 | `PUNKTFUNK_SEAT_SESSION` | `1` | Marks a seat host. Unset or any other value means the console host. A seat host is never the door: `--door` is ignored on it. |
-| `PUNKTFUNK_SEAT_ID` | 32 lowercase hexadecimal characters | Required with `PUNKTFUNK_SEAT_SESSION=1`. If it is missing or malformed, a seat host with `PUNKTFUNK_TRUST_DIR` doesn't start, and no seat host mints audio devices. Ignored without `PUNKTFUNK_SEAT_SESSION=1`. |
+| `PUNKTFUNK_SEAT_ID` | 32 lowercase hexadecimal characters | Required with `PUNKTFUNK_SEAT_SESSION=1`. If it is missing or malformed, a seat host with `PUNKTFUNK_TRUST_DIR` doesn't start, and any other seat host creates no audio devices. Ignored without `PUNKTFUNK_SEAT_SESSION=1`. |
 | `PUNKTFUNK_SEAT_DISPLAY_SLOT` | Windows: `8`–`15` | The seat's display connector. If it is not a number, is out of range, or the [reservation marker](/docs/developers/multi-seat-contract/windows#the-reservation-marker) is absent, the host refuses every virtual-display session. |
 | `PUNKTFUNK_TRUST_DIR` | Windows: the box's config directory. Linux: the seat's [trust copy](/docs/developers/multi-seat-contract/linux#the-trust-copy). | The seat reads the box's pairing store, `profiles.json`, per-device display overlays and `seat-defaults.json` from here, read only, and follows their changes. A relative path is ignored. |
-| `PUNKTFUNK_PAIRING` | `refused` | Devices pair with the box. A knock is refused and no PIN window opens. A seat host refuses pairing whether or not this is set. |
+| `PUNKTFUNK_PAIRING` | `refused` | Devices pair with the box. A device that asks the seat host for access is refused, and no PIN window opens. A seat host refuses pairing whether or not this is set. |
 | `PUNKTFUNK_LIBRARY_DIR` | Windows: the box's config directory. Linux: the seat's trust copy, on every seat except the owner's row. | The seat reads the box's library from here, read only: `library*.json`, `library-metadata/`, the plugin grants and the firmware that plugins staged. On Windows it also reads the plugin manifests its entries launch through, and the managed emulators. Play stats stay in the seat's own directory. A relative path is ignored. |
 | `PUNKTFUNK_SEAT_OWN_ACCOUNT` | `1` on a seat on a person's own account, on Windows and Linux | The host's only sign that it runs as a real person. Unset on a made seat and on the Linux owner's row. |
 | `PUNKTFUNK_SEAT_OWNER` | Linux: `1` on the owner's row | This seat host is the owner's own, and also serves the owner and the profiles that share the owner's desktop. |
-| `PUNKTFUNK_SEAT_HEADLESS` | Linux: `1` on the owner's row, set by the runner (`seat-session`) and not by the environment file | The host runs in the row's headless session, not at the desk. |
+| `PUNKTFUNK_SEAT_HEADLESS` | Linux: `1`, set by the script `seat-session`, which starts the seat's desktop, and not by the environment file | Changes only the owner's row: it tells that row's host apart from the owner's own host at the desk, so Game Mode belongs to the host in the headless session. |
 | `PUNKTFUNK_SEAT_STEAM` | Windows: the seat's own `steam.exe`, when the box has Steam | Steam runs only once per IPC name on a machine, so a seat starts Steam only from here, always with `-master_ipc_name_override pfseat<seat id>`. The supervisor copies the box's Steam client into the seat account's profile at the seat's first start. Until that file exists, the seat's Steam titles don't start. Unset or relative: no Steam on the seat. |
 
 The supervisor also sets these ordinary [host settings](/docs/configuration), so that seats
-don't collide. A seat presents its own certificate and honours the box's pairings and grants.
+don't collide. A seat host presents a certificate of its own, and accepts the devices that paired
+with the box, each with the access level it has there.
 
 | Variable | The supervisor's value |
 |---|---|
@@ -115,5 +120,5 @@ punktfunk-host spike --source virtual --seconds 5
 ```
 
 It creates a virtual display, captures it, and encodes in the display driver. It exits non-zero
-on any gap: no driver, no captured frame, no GPU encoder (a software encoder counts as a
-failure), or no encoded output. Add `--hdr` to also require the 10-bit path.
+when anything is missing: no driver, no captured frame, no GPU encoder (a software encoder counts
+as a failure), or no encoded output. Add `--hdr` to also require the 10-bit path.

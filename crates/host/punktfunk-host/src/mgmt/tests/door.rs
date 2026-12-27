@@ -22,10 +22,10 @@ fn seat(id: &str, owner: bool, mgmt_port: u16) -> pf_seats::Seat {
 }
 
 /// Seats that answer what they were told to and remember what was asked.
-struct FakeSeats {
+pub(super) struct FakeSeats {
     snapshot: Arc<Snapshot>,
     /// Target path → status and JSON body.
-    answers: BTreeMap<String, (u16, String)>,
+    answers: BTreeMap<String, (u16, Vec<u8>)>,
     calls: Mutex<Vec<(Target, Forwarded)>>,
     /// The supervisor lists no owner row.
     no_owner: bool,
@@ -40,7 +40,7 @@ struct FakeSeats {
 }
 
 impl FakeSeats {
-    fn new(snapshot: Snapshot) -> Arc<Self> {
+    pub(super) fn new(snapshot: Snapshot) -> Arc<Self> {
         Arc::new(FakeSeats {
             snapshot: Arc::new(snapshot),
             answers: BTreeMap::new(),
@@ -95,16 +95,15 @@ impl FakeSeats {
         self
     }
 
-    fn answering(
-        mut self: Arc<Self>,
-        target: &str,
-        status: u16,
-        body: serde_json::Value,
-    ) -> Arc<Self> {
+    fn answering(self: Arc<Self>, target: &str, status: u16, body: serde_json::Value) -> Arc<Self> {
+        self.answering_bytes(target, status, body.to_string().into_bytes())
+    }
+
+    fn answering_bytes(mut self: Arc<Self>, target: &str, status: u16, body: Vec<u8>) -> Arc<Self> {
         Arc::get_mut(&mut self)
             .unwrap()
             .answers
-            .insert(target.into(), (status, body.to_string()));
+            .insert(target.into(), (status, body));
         self
     }
 
@@ -163,11 +162,9 @@ impl Seats for FakeSeats {
             );
         }
         match self.answers.get(&path) {
-            Some((status, body)) => Answer::Reply(
-                *status,
-                Some("application/json".into()),
-                body.clone().into_bytes(),
-            ),
+            Some((status, body)) => {
+                Answer::Reply(*status, Some("application/json".into()), body.clone())
+            }
             None => Answer::Reply(404, None, Vec::new()),
         }
     }
@@ -197,7 +194,7 @@ fn relay(host: &Router, call: Forwarded) -> Answer {
 }
 
 /// A box with the owner's row running and one seat of its own, `device` playing on the kid's.
-fn box_snapshot(device: Option<&str>) -> Snapshot {
+pub(super) fn box_snapshot(device: Option<&str>) -> Snapshot {
     let mut occupants = BTreeMap::new();
     let mut statuses = BTreeMap::new();
     if let Some(fp) = device {
@@ -287,6 +284,19 @@ async fn without_an_owner_row_the_owner_s_calls_are_refused() {
     );
     let (status, _) = send(&app, patch).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "an owner's row");
+}
+
+/// The door runs no seat, and passes the ask for an invited device's path to nobody.
+#[tokio::test]
+async fn the_door_opens_no_invite_path() {
+    use super::invites::{open_path, path_body, state_with};
+    let seats = FakeSeats::new(box_snapshot(None));
+    let state = state_with("invite.example.org", None);
+    let app = test_app_door(state, None, seats.clone());
+    let (status, body) = open_path(&app, path_body("192.0.2.9:9770", "192.0.2.7:40112")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "invite_path_not_seat");
+    assert!(seats.calls().is_empty());
 }
 
 #[tokio::test]
@@ -768,6 +778,26 @@ async fn diagnostics_merge_the_owner_s_report() {
         .expect("the owner's check");
     assert_eq!(sandbox["status"], "fail");
     assert!(!seats.calls()[0].1.start, "a health check wakes nobody");
+}
+
+/// The owner's host streamed the session; the door adds what only it holds.
+#[tokio::test]
+async fn an_export_adds_the_door_s_log_to_the_owner_s_zip() {
+    let mut owner_s = crate::telemetry::export::Export::new();
+    owner_s.add("host-debug.log", b"the owner's lines").unwrap();
+    let seats = FakeSeats::new(box_snapshot(None)).answering_bytes(
+        "diagnostics/export?session=4",
+        200,
+        owner_s.finish().unwrap(),
+    );
+    let app = admin_door(seats.clone());
+    let (status, zip) = send_raw(&app, get_req("/api/v1/diagnostics/export?session=4")).await;
+    assert_eq!(status, StatusCode::OK);
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+    let mut names: Vec<_> = zip.file_names().map(Result::unwrap).collect();
+    names.sort();
+    assert_eq!(names, ["door-debug.log", "host-debug.log"]);
+    assert!(!seats.calls()[0].1.start, "an export wakes nobody");
 }
 
 #[tokio::test]

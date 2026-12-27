@@ -236,8 +236,7 @@ impl VirtualDisplay for WlrootsDisplay {
     /// finds none there.
     fn set_client_identity(&mut self, fingerprint: Option<[u8; 32]>) {
         self.client_fp = fingerprint;
-        let default = crate::policy::Identity::Shared;
-        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+        self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0));
     }
 
     fn client_identity(&self) -> Option<[u8; 32]> {
@@ -374,11 +373,7 @@ impl VirtualDisplay for WlrootsDisplay {
         let mode = screen.mode();
         watch_reloads();
         // Sway names the output itself, so the slot never reaches the compositor.
-        self.last_slot = crate::identity::resolve_slot(
-            self.client_fp,
-            (mode.width, mode.height),
-            crate::policy::Identity::Shared,
-        );
+        self.last_slot = crate::identity::resolve_slot(self.client_fp, (mode.width, mode.height));
         // Snapshot → create → identify under CREATE_LOCK. Sway names the output
         // (`HEADLESS-N`); two concurrent creates would each adopt the other's head
         // (silent mis-capture). The lock also serializes unplug on the failure paths.
@@ -1208,11 +1203,7 @@ mod tests {
                 )
                 .unwrap();
                 let fp = Some([9u8; 32]);
-                let slot = crate::identity::resolve_slot(
-                    fp,
-                    (1920, 1080),
-                    crate::policy::Identity::Shared,
-                );
+                let slot = crate::identity::resolve_slot(fp, (1920, 1080));
                 assert!(slot.is_some(), "a per-client device has a slot");
                 let mut d = super::WlrootsDisplay::new().unwrap();
                 d.set_client_identity(fp);

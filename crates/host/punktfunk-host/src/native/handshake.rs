@@ -553,8 +553,9 @@ pub(super) struct Negotiation<'a> {
     /// `welcome` / `start` stamps; Welcome-time display prep threads this into pipeline-build.
     pub(super) bringup: &'a Arc<crate::bringup::Trace>,
     /// The session's flags, so Welcome-time display prep sees a vanished client: `stop` aborts
-    /// a build retry, `quit` rides into the display lease.
+    /// a build retry, `lease_quit` rides into the display lease.
     pub(super) quit: &'a Arc<AtomicBool>,
+    pub(super) lease_quit: crate::vdisplay::QuitFlag,
     pub(super) stop: &'a Arc<AtomicBool>,
     /// The scope's [`SessionScope::prep_done`]: teardown waits for a prep started here.
     pub(super) prep_done: std::sync::mpsc::SyncSender<()>,
@@ -679,6 +680,16 @@ impl SessionTerms {
     }
 }
 
+/// `encoder` once it knows its codecs and whether it draws a pointer. The first question opens
+/// the driver, so a blocking thread calls this. The answers are kept, and every later read of
+/// them is quick.
+fn probed(encoder: Arc<crate::encode::Resolved>) -> Arc<crate::encode::Resolved> {
+    encoder.wire_caps();
+    #[cfg(target_os = "linux")]
+    encoder.warm_cursor_blend();
+    encoder
+}
+
 /// `ClientHello` → `ServerHello` → `Ready`. Borrows the control streams; the caller keeps them
 /// for mid-stream renegotiation. A joiner that can't stream the owner's HDR display, or the
 /// format of a capture it shares, is refused before `ServerHello`.
@@ -693,19 +704,31 @@ pub(super) async fn negotiate(
     #[cfg(target_os = "linux")]
     let mut encoder = {
         let routed = matches!(n.source, Punktfunk1Source::Virtual) && !super::plays_seat_mode();
-        let spawns = routed && dedicated_launch(&n, &hello);
+        let spawns = routed && dedicated_launch(&n, &hello, launch_game_mode_pref(&n, &hello));
         tokio::task::spawn_blocking(move || {
             use crate::session_gpu::{encoder_on, observe_live, takes_over_game_mode};
             observe_live();
-            encoder_on(spawns || (routed && takes_over_game_mode()))
+            probed(encoder_on(spawns || (routed && takes_over_game_mode())))
         })
         .await
         .context("session GPU task")?
     };
-    #[cfg(not(target_os = "linux"))]
-    let encoder = crate::encode::resolve();
+    #[cfg(target_os = "windows")]
+    let mut encoder = wanted_encoder(&n).await?;
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let encoder = tokio::task::spawn_blocking(|| probed(crate::encode::resolve()))
+        .await
+        .context("GPU task")?;
+    // A test source or a network check encodes nothing on a GPU, so a box with no encoder serves
+    // it, as H.264.
+    let encodes = matches!(n.source, Punktfunk1Source::Virtual) && !n.first.probe_only;
+    let offered = |on: &crate::encode::Resolved| match on.wire_caps() {
+        0 if !encodes => punktfunk_core::quic::CODEC_H264,
+        caps => caps,
+    };
     // Pairing ran before this future: a client here is paired, or the host is `--open`.
-    let codec = pick_codec(&hello, encoder.wire_caps(), encoder.pinned_codec())?;
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut codec = pick_codec(&hello, offered(&encoder), encoder.pinned_codec())?;
     settle_bitrate(&mut hello, codec);
     cap_mode(&n, &mut hello, codec);
     // The client's own intent, at the mode it gets before a join hands it the owner's.
@@ -713,17 +736,19 @@ pub(super) async fn negotiate(
     let asked_launch = hello.launch.is_some();
     preempt_own(&n).await;
     // A VR session takes no display: no admission, no compositor, no screen.
-    let vr = open_vr(&n, &mut hello, codec).await?;
+    let vr = open_vr(&n, &mut hello, codec, &encoder).await?;
     let (joined, reservation) = match vr {
         Some(_) => (None, None),
         None => {
-            let (joined, reservation) = admit_mode(&n, &mut hello, codec, asked.view()).await?;
+            let (joined, reservation) =
+                admit_mode(&n, &mut hello, codec, asked.view(), &encoder).await?;
             (joined, Some(reservation))
         }
     };
     let launch_dropped = asked_launch && hello.launch.is_none();
 
-    crate::encode::validate_dimensions(codec, hello.mode.width, hello.mode.height)
+    encoder
+        .validate_dimensions(codec, hello.mode.width, hello.mode.height)
         .context("client-requested mode")?;
     crate::encode::validate_refresh(hello.mode.refresh_hz).context("client-requested mode")?;
 
@@ -749,7 +774,12 @@ pub(super) async fn negotiate(
     // The route's GPU encodes when it can encode the codec picked; else the guard copies.
     #[cfg(target_os = "linux")]
     if compositor.is_some() {
-        let routed = crate::session_gpu::encoder_for(compositor, gamescope_route.as_ref());
+        let route = gamescope_route.clone();
+        let routed = tokio::task::spawn_blocking(move || {
+            probed(crate::session_gpu::encoder_for(compositor, route.as_ref()))
+        })
+        .await
+        .context("session GPU task")?;
         if routed.wire_caps() & codec.bit() != 0 {
             encoder = routed;
         } else {
@@ -759,6 +789,8 @@ pub(super) async fn negotiate(
             );
         }
     }
+    // A joiner of a monitor streams that monitor beside the owner, not the owner's display.
+    let shares_display = joined.as_ref().is_some_and(|(d, _)| d.monitor.is_none());
     let SessionScreen {
         wanted,
         echo: screen,
@@ -766,11 +798,28 @@ pub(super) async fn negotiate(
         role,
     } = match vr {
         Some(_) => SessionScreen::default(),
-        None => session_screen(&n, joined.is_some(), compositor).await?,
+        None => {
+            let owner = joined.as_ref().map(|(display, _)| display.clone());
+            session_screen(&n, owner, compositor).await?
+        }
     };
+    // The settled screen's GPU encodes. It is not the one that offered when a monitor couldn't be
+    // mirrored or the session joined a display, so the codec is picked again where it lacks it.
+    #[cfg(target_os = "windows")]
+    if joined.is_some() || screen.is_some() {
+        encoder = screen_encoder(&n, shares_display, hello.mode, screen.as_ref()).await?;
+        if offered(&encoder) & codec.bit() == 0 {
+            codec = pick_codec(&hello, offered(&encoder), encoder.pinned_codec())?;
+            settle_bitrate(&mut hello, codec);
+        }
+        encoder
+            .validate_dimensions(codec, hello.mode.width, hello.mode.height)
+            .context("session mode on the screen's GPU")?;
+    }
     let fit = punktfunk_core::video_fit::VideoFit::from_wire(hello.video_fit);
+    let sharing = joined.as_ref().filter(|_| shares_display);
     let tenure = Tenure::of(
-        joined.as_ref().map(|(_, view)| (fit, *view)),
+        sharing.map(|(_, view)| (fit, *view)),
         matches!(screen, Some(ScreenEcho::Monitor(_))),
     );
     let joined = joined.map(|(display, _)| display);
@@ -839,7 +888,7 @@ pub(super) async fn negotiate(
     let kept_hdr = facts.kept_hdr;
     let studio_asked = facts.studio_asked;
     // The range a joiner must stream: a shared capture's own, on a display lit either way.
-    let owner_stream = joined.as_ref().map(|d| d.stream_hdr());
+    let owner_stream = (joined.as_ref().filter(|_| shares_display)).map(|d| d.stream_hdr());
     let verdict = negotiate_video_format(facts.clone(), codec, encoder.clone(), hello.mode).await?;
     let Verdict {
         bit_depth,
@@ -1004,12 +1053,12 @@ struct SessionScreen {
 }
 
 /// The screen this session wants, the one the Welcome states, the topology of its own screen
-/// ([`crate::vdisplay::session_topology`]) and its role, decided once and logged. A joiner
-/// streams the owner's display and states neither; a synthetic source has no screen, so a wish
-/// there reads as no monitors. Blocks on a compositor read.
+/// ([`crate::vdisplay::session_topology`]) and its role, decided once and logged. A joiner of
+/// the display `joined` states no role, and a screen only where that is a monitor; a synthetic
+/// source has no screen, so a wish there reads as no monitors. Blocks on a compositor read.
 async fn session_screen(
     n: &Negotiation<'_>,
-    joined: bool,
+    joined: Option<crate::vdisplay::admission::LiveDisplay>,
     compositor: Option<crate::vdisplay::Compositor>,
 ) -> Result<SessionScreen> {
     let may_choose = n.grants & punktfunk_core::quic::GRANT_DISPLAY != 0;
@@ -1019,7 +1068,7 @@ async fn session_screen(
         let wish = wish.clone();
         tokio::task::spawn_blocking(move || {
             // Only a wish pays for the monitor read: every connect would wait on it otherwise.
-            let desk = !joined && crate::vdisplay::desk(compositor, wish.is_some());
+            let desk = joined.is_none() && crate::vdisplay::desk(compositor, wish.is_some());
             settle_screen(client, may_choose, wish, joined, compositor, desk)
         })
         .await
@@ -1041,23 +1090,81 @@ async fn session_screen(
     Ok(settled)
 }
 
+/// The resolution that offers codecs before the session's screen is settled: on the GPU of the
+/// monitor this session would mirror, else the selected GPU. A VR session has no screen.
+/// Lights and releases nothing. Blocks on a monitor read when the Hello carries a wish, and for
+/// a device that joins the desk.
+#[cfg(target_os = "windows")]
+async fn wanted_encoder(n: &Negotiation<'_>) -> Result<Arc<crate::encode::Resolved>> {
+    let vr = n.vr.is_some() && n.first.vr.is_some();
+    let no_screen = vr || !matches!(n.source, Punktfunk1Source::Virtual);
+    let client = n.conn.peer_fingerprint();
+    let may_choose = n.grants & punktfunk_core::quic::GRANT_DISPLAY != 0;
+    let wish = n.first.screen_wish.clone();
+    tokio::task::spawn_blocking(move || {
+        if no_screen {
+            return probed(crate::encode::resolve());
+        }
+        let fp = crate::vdisplay::policy::fp_hex(client);
+        let desk = crate::vdisplay::desk(None, wish.is_some());
+        let (row, pinned) = crate::vdisplay::set_screen(None, fp.as_deref(), may_choose);
+        let wished = asked(wish.as_ref(), may_choose, desk, pinned, true);
+        let screen = wished.map_or(row, |(screen, _)| screen);
+        probed(crate::windows::idd::encoder_on(&screen))
+    })
+    .await
+    .context("screen GPU task")
+}
+
+/// The resolution of the GPU that encodes a settled session: the shared display's for a joiner
+/// at the owner's `mode`, the monitor's for a mirror, else the selected GPU.
+#[cfg(target_os = "windows")]
+async fn screen_encoder(
+    n: &Negotiation<'_>,
+    joined: bool,
+    mode: punktfunk_core::Mode,
+    screen: Option<&ScreenEcho>,
+) -> Result<Arc<crate::encode::Resolved>> {
+    use crate::windows::idd::{encoder_on, encoder_on_joined};
+    let client = n.conn.peer_fingerprint();
+    let monitor = match screen {
+        Some(ScreenEcho::Monitor(c)) => Some(DisplayTarget::Monitor(c.clone())),
+        _ => None,
+    };
+    tokio::task::spawn_blocking(move || {
+        probed(match monitor {
+            _ if joined => encoder_on_joined(client, mode),
+            Some(monitor) => encoder_on(&monitor),
+            None => crate::encode::resolve(),
+        })
+    })
+    .await
+    .context("screen GPU task")
+}
+
 /// [`session_screen`] for a virtual display. The Hello's `wish` comes first while it counts
 /// ([`asked`]), then the device's pick with the grant (`may_choose`), then the operator's. A
-/// monitor that cannot be mirrored now is stated as the session's own screen.
+/// device that shares a monitor wants the screen of the stream it joins (`joined`) before all of
+/// them. A monitor that cannot be mirrored now is stated as the session's own screen.
 fn settle_screen(
     client: Option<[u8; 32]>,
     may_choose: bool,
     wish: Option<ScreenWish>,
-    joined: bool,
+    joined: Option<crate::vdisplay::admission::LiveDisplay>,
     compositor: Option<crate::vdisplay::Compositor>,
     desk: bool,
 ) -> SessionScreen {
     let fp = crate::vdisplay::policy::fp_hex(client);
-    let (row, pinned) = crate::vdisplay::screen_target(fp.as_deref(), may_choose);
+    let policy = crate::vdisplay::policy::prefs().get();
+    let (row, pinned) = match &joined {
+        Some(owner) if policy.shares_monitor(fp.as_deref()) => (owner.screen(), false),
+        Some(_) => crate::vdisplay::screen_target(fp.as_deref(), may_choose),
+        None => crate::vdisplay::set_screen(compositor, fp.as_deref(), may_choose),
+    };
     let primary = compositor.is_some_and(crate::vdisplay::Compositor::has_primary);
     let asked = asked(wish.as_ref(), may_choose, desk, pinned, primary);
     let wanted = asked.as_ref().map_or(row, |(screen, _)| screen.clone());
-    if joined {
+    if joined.as_ref().is_some_and(|owner| owner.monitor.is_none()) {
         return SessionScreen {
             wanted: Some(wanted),
             ..SessionScreen::default()
@@ -1086,9 +1193,10 @@ fn settle_screen(
         got = Some(crate::vdisplay::role_of(applied, primary));
     }
     let allowed = may_choose && !pinned;
+    let role = || role_echo(wish.is_some(), allowed, desk, got, unavailable, held);
     SessionScreen {
         wanted: Some(wanted),
-        role: role_echo(wish.is_some(), allowed, desk, got, unavailable, held),
+        role: joined.is_none().then(role).flatten(),
         echo: Some(echo),
         topology,
     }
@@ -1280,6 +1388,7 @@ fn server_hello(
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE_HDR)
         .with(punktfunk_core::quic::v2::registry::FEATURE_LIVE_CAPS)
         .with(punktfunk_core::quic::v2::registry::FEATURE_FRAME_REPORT)
+        .with(punktfunk_core::quic::v2::registry::FEATURE_HOST_LOAD)
         .union(t.caps.features());
     // Further screens only where this session builds displays of its own. gamescope has one
     // output: there the screen set holds them back until the session moves to a desktop, so a
@@ -1298,6 +1407,18 @@ fn server_hello(
     // The bit the audio plane resolved on ([`pcm_parts`]): the sender reads it back.
     if !n.conn.is_web() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS);
+    }
+    // A sent file rides a quinn stream, which a browser has none of. The second bit is the
+    // setting: without it the device says why and opens no stream.
+    if n.conn.as_quic().is_some() {
+        offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILES);
+        if pf_clipboard::takes_files() {
+            offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILES_OPEN);
+        }
+        let target = super::clip_target(t.compositor, &Default::default());
+        if super::shows_drags(&target) {
+            offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILE_DRAG);
+        }
     }
     // A client remembers it per host and offers its headset only where it was set. It waits for
     // the disk, for a bounded time: off the runtime's workers.
@@ -1360,7 +1481,7 @@ fn prepare_at_welcome(
     };
     super::stream::spawn_display_prep(
         prep,
-        n.quit.clone(),
+        n.lease_quit.clone(),
         n.stop.clone(),
         n.bringup.clone(),
         n.prep_done.clone(),
@@ -1389,8 +1510,12 @@ async fn wait_released_within(
 
 /// `host_codecs` ∩ client advertised, honoring preference. A client with no preference takes the
 /// Encoder row's `pinned` codec. A software host is H.264-only — refuse rather than send a
-/// stream an HEVC-only client cannot decode.
+/// stream an HEVC-only client cannot decode. A host that offers no codec has no encoder at all
+/// ([`NoEncoder`](super::NoEncoder)).
 fn pick_codec(hello: &Hello, host_codecs: u8, pinned: u8) -> Result<crate::encode::Codec> {
+    if host_codecs == 0 {
+        return Err(anyhow::Error::msg(super::NoEncoder));
+    }
     let wish = match hello.preferred_codec {
         CodecPreference::None => CodecPreference::from_byte(pinned),
         asked => asked,
@@ -1599,6 +1724,7 @@ async fn open_vr(
     n: &Negotiation<'_>,
     hello: &mut Hello,
     codec: crate::encode::Codec,
+    encoder: &crate::encode::Resolved,
 ) -> Result<
     Option<(
         punktfunk_core::quic::v2::vr::VrAnswer,
@@ -1618,7 +1744,8 @@ async fn open_vr(
     }
     let asked_hz = n.first.hello.mode.refresh_hz;
     let mode = even_vr_rate(hello.mode, asked_hz, &headset.refresh_mhz);
-    crate::encode::validate_dimensions(codec, mode.width, mode.height)
+    encoder
+        .validate_dimensions(codec, mode.width, mode.height)
         .context("client-requested vr mode")?;
     crate::encode::validate_refresh(mode.refresh_hz).context("client-requested vr mode")?;
     if let Some(refusal) = tokio::task::block_in_place(|| host.refusal()) {
@@ -1693,7 +1820,8 @@ async fn refuse_vr_busy(n: &Negotiation<'_>) -> anyhow::Error {
 /// Mode-conflict before Welcome, once [`preempt_own`] ran: join, steal or refuse a live session;
 /// a join inside another connect's bring-up waits for it
 /// ([`JOIN_WAIT`](crate::vdisplay::admission::JOIN_WAIT)). `Some` = joined: the owner's display
-/// and the size this client shows it at, its kept `view` or else the mode it asked for.
+/// and the size this client shows it at, its kept `view` or else the mode it asked for. That
+/// display names a monitor only where this client streams the monitor itself, at its own mode.
 /// Same-client reconnect never conflicts. The reservation is this connect's place in the live
 /// set from here on: a later client conflicts with it, and a steal raises this session's `stop`.
 async fn admit_mode(
@@ -1701,6 +1829,7 @@ async fn admit_mode(
     hello: &mut Hello,
     codec: crate::encode::Codec,
     view: Option<(u32, u32)>,
+    encoder: &crate::encode::Resolved,
 ) -> Result<(
     Option<(crate::vdisplay::admission::LiveDisplay, (u32, u32))>,
     crate::vdisplay::admission::Reservation,
@@ -1715,17 +1844,26 @@ async fn admit_mode(
         .context("admission task")?;
     let joined = match decision {
         Admission::Separate => None,
-        Admission::Join(m, display) => {
+        Admission::Join(m, mut display) => {
+            let fp = crate::vdisplay::policy::fp_hex(peer_fp);
+            let policy = crate::vdisplay::policy::prefs().get();
+            // One capture feeds every session on a gamescope: a joiner takes that picture.
+            let casts = display.format.is_none() && policy.shares_monitor(fp.as_deref());
+            let monitor = display.monitor.take().filter(|_| casts);
             tracing::info!(
                 requested =
                     %format_args!("{}x{}@{}", hello.mode.width, hello.mode.height, hello.mode.refresh_hz),
                 live = %format_args!("{}x{}@{}", m.0, m.1, m.2),
-                "mode-conflict: JOIN — admitting at the live display's mode"
+                ?monitor,
+                "mode-conflict: JOIN — sharing the live display"
             );
             let view = view.unwrap_or((hello.mode.width, hello.mode.height));
-            hello.mode.width = m.0;
-            hello.mode.height = m.1;
-            hello.mode.refresh_hz = m.2;
+            if monitor.is_none() {
+                hello.mode.width = m.0;
+                hello.mode.height = m.1;
+                hello.mode.refresh_hz = m.2;
+            }
+            display.monitor = monitor;
             // On gamescope the owner's game is the shared screen; this client's own title
             // would land in it.
             if display.compositor.is_some_and(|c| c.output().is_the_game())
@@ -1740,7 +1878,8 @@ async fn admit_mode(
         Admission::Steal(victims) => {
             // A mode this session cannot encode fails below anyway: check it before the
             // victims lose their stream for nothing. A steal keeps the requested mode.
-            crate::encode::validate_dimensions(codec, hello.mode.width, hello.mode.height)
+            encoder
+                .validate_dimensions(codec, hello.mode.width, hello.mode.height)
                 .context("client-requested mode")?;
             crate::encode::validate_refresh(hello.mode.refresh_hz)
                 .context("client-requested mode")?;
@@ -1909,15 +2048,16 @@ async fn negotiate_compositor(
             Some(crate::seats::session_switch::connect_route())
         }
         Punktfunk1Source::Virtual => {
-            let game_mode = game_mode_pref(hello.launch.as_deref());
+            let game_mode = launch_game_mode_pref(n, hello);
             if game_mode.is_some() {
                 tracing::info!(
                     asked = hello.compositor.as_str(),
-                    "gamescope compositor for the Game Mode tile"
+                    launch = hello.launch.as_deref().unwrap_or("-"),
+                    "gamescope compositor for a launch into Game Mode"
                 );
             }
             let pref = game_mode.unwrap_or(hello.compositor);
-            let dedicated = dedicated_launch(n, hello);
+            let dedicated = dedicated_launch(n, hello, game_mode);
             Some(
                 tokio::task::spawn_blocking(move || {
                     resolve_compositor(pref, dedicated, true, true)
@@ -1933,12 +2073,16 @@ async fn negotiate_compositor(
     // Split the pair: compositor for Welcome/cursor; gamescope route as a value, not process env.
     let gamescope_route = compositor.as_ref().and_then(|(_, r)| r.clone());
     let compositor = compositor.map(|(c, _)| c);
-    // The Welcome's pen and touchpad offers read the answer. A desktop gives it in about
-    // 100 ms; a headless one never does, and the connect does not wait out its two seconds.
+    // The Welcome's pen and touchpad offers read the answer. The connect waits only for a
+    // compositor that has never answered: a desktop says yes in about 100 ms, a headless one
+    // takes two seconds to say no. One that answered before is asked again behind the connect.
     #[cfg(target_os = "linux")]
     if compositor.is_some_and(|c| pen_reaches(Some(c))) {
+        let heard = crate::inject::uinput_reach_heard();
         let asked = tokio::task::spawn_blocking(crate::inject::uinput_reaches);
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), asked).await;
+        if !heard {
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), asked).await;
+        }
     }
     Ok((compositor, gamescope_route))
 }
@@ -1946,9 +2090,9 @@ async fn negotiate_compositor(
 /// Whether a virtual-display connect gets a dedicated gamescope. Only a launch id that resolves
 /// to a command does: an unknown id must not spawn a blank "sleep infinity" gamescope.
 /// `launch_is_resolvable`, not `resolve_launch`: a plugin command is loopback I/O and this is
-/// the async path. A seat profile's bare connect opens its home, which is a launch too. Game
-/// Mode is the box's own session, never a dedicated spawn.
-fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello) -> bool {
+/// the async path. A seat profile's bare connect opens its home, which is a launch too. A
+/// launch into Game Mode (`game_mode`, [`launch_game_mode_pref`]) is never a dedicated spawn.
+fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello, game_mode: Option<CompositorPref>) -> bool {
     let profile = &n.resolved;
     let has_resolvable_launch = hello
         .launch
@@ -1956,7 +2100,7 @@ fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello) -> bool {
         .is_some_and(crate::library::launch_is_resolvable)
         || (hello.launch.is_none() && super::opens_big_picture(profile));
     let seat_profile = matches!(profile.os_account, crate::profiles::OsAccount::Seat { .. });
-    game_mode_pref(hello.launch.as_deref()).is_none()
+    game_mode.is_none()
         && crate::vdisplay::wants_dedicated_game_session(
             has_resolvable_launch,
             n.conn.peer_fingerprint(),
@@ -1964,11 +2108,36 @@ fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello) -> bool {
         )
 }
 
-/// What a Game Mode tile connect ([`crate::library::GAME_MODE_ID`]) asks for: gamescope, which
-/// the routing ladder takes over where the box's own session allows, else spawns with Big
-/// Picture. `None` for any other launch.
-fn game_mode_pref(launch: Option<&str>) -> Option<CompositorPref> {
-    (launch == Some(crate::library::GAME_MODE_ID)).then_some(CompositorPref::Gamescope)
+/// What a launch into Game Mode asks for: gamescope, which the routing ladder takes over where
+/// the box's own session allows, else spawns with Big Picture. The Game Mode tile
+/// ([`crate::library::GAME_MODE_ID`]) is such a launch, and so is a title that `steam_starts`
+/// says the Steam of the host's Game Mode session starts. `None` for any other launch.
+fn game_mode_pref(
+    launch: Option<&str>,
+    steam_starts: impl FnOnce(&str) -> bool,
+) -> Option<CompositorPref> {
+    let id = launch?;
+    (id == crate::library::GAME_MODE_ID || steam_starts(id)).then_some(CompositorPref::Gamescope)
+}
+
+/// [`game_mode_pref`] for this connect. Steam starts a Steam title there while it runs in the
+/// host's Game Mode session and no other session is live. A seat profile's title never goes
+/// there: a second person never takes the box's own session.
+fn launch_game_mode_pref(n: &Negotiation<'_>, hello: &Hello) -> Option<CompositorPref> {
+    #[cfg(target_os = "linux")]
+    let steam_starts = |id: &str| {
+        !matches!(
+            n.resolved.os_account,
+            crate::profiles::OsAccount::Seat { .. }
+        ) && crate::compositor_route::game_mode_takes_steam_titles(true)
+            && crate::library::launch_is_steam_title(id)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let steam_starts = |_: &str| {
+        let _ = n;
+        false
+    };
+    game_mode_pref(hello.launch.as_deref(), steam_starts)
 }
 
 /// The connector a `screen` echo names: the monitor the session mirrors.
@@ -1984,6 +2153,7 @@ fn mirrored(screen: Option<&ScreenEcho>) -> Option<&str> {
 #[derive(Clone)]
 pub(super) struct FormatFacts {
     pub(super) video_caps: u8,
+    pub(super) client_caps: u8,
     pub(super) compositor: Option<crate::vdisplay::Compositor>,
     pub(super) gamescope_route: Option<crate::vdisplay::GamescopeRoute>,
     /// The session's `PUNKTFUNK_10BIT_SDR_WIDEN` row.
@@ -2022,7 +2192,8 @@ pub(super) struct Verdict {
 }
 
 impl FormatFacts {
-    /// `owner` is the display a joiner was admitted onto. `follows` is [`follows_source`].
+    /// `owner` is the display a joiner was admitted onto. A joiner that streams the owner's
+    /// monitor itself takes no format from it. `follows` is [`follows_source`].
     /// `mirrored` is the connector of the monitor the session mirrors.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn of(
@@ -2035,9 +2206,16 @@ impl FormatFacts {
         follows: bool,
         mirrored: Option<&str>,
     ) -> FormatFacts {
+        let owner = owner.filter(|d| d.monitor.is_none());
         let owner_format = owner.and_then(|d| d.format);
+        // A mirrored monitor is encoded by the capture worker, which ships with this host.
+        let studio_asked = match mirrored {
+            Some(_) => studio_asked,
+            None => studio_asked.on_own_display(),
+        };
         FormatFacts {
             video_caps: hello.video_caps,
+            client_caps: hello.client_caps,
             compositor,
             gamescope_route: gamescope_route.cloned(),
             sdr10_widen: knobs.sdr10_widen,
@@ -2100,39 +2278,38 @@ impl FormatFacts {
         Some(joined.map(|_| ()))
     }
 
-    /// Bit depth, HDR verdict, and chroma for `codec` at `mode`, each gated by host, client,
-    /// codec, source, and `encoder`, the session's resolution. [`crate::session_plan::colour`]
-    /// decides all three. A joiner asks HDR only of an HDR display, streams the range of a
-    /// capture it shares, and lights nothing: its display is lit as its owner lit it. So does a
-    /// session back on a kept display a game runs on, whose capture takes either range off a
-    /// display lit in HDR. A source showing SDR content streams SDR and keeps its display lit in
-    /// HDR. `mode` is the one the pipeline opens at: the Hello's at the handshake, the live one
-    /// later. Blocks on its probes.
-    pub(super) fn resolve(
+    /// The colour of this session from the client's Hello and the host's probe answers.
+    fn colour_for(
         &self,
         codec: crate::encode::Codec,
-        encoder: &crate::encode::Resolved,
         mode: punktfunk_core::Mode,
-    ) -> Verdict {
-        use crate::session_plan::No444;
-        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_444, VIDEO_CAP_HDR};
-        // Resolved before the Welcome, so its colour matches the stream.
-        let route = self.gamescope_route.as_ref();
-        let shared = self.owner_format;
+        probes: &impl crate::session_plan::ColourProbes,
+    ) -> (
+        crate::session_plan::ColourFacts,
+        crate::session_plan::Colour,
+    ) {
+        use punktfunk_core::quic::{
+            CLIENT_CAP_PYROWAVE_ONLY_444, VIDEO_CAP_10BIT, VIDEO_CAP_444, VIDEO_CAP_HDR,
+        };
+        let asks_444 = self.video_caps & VIDEO_CAP_444 != 0;
+        let hevc_420 = asks_444
+            && codec == crate::encode::Codec::H265
+            && self.client_caps & CLIENT_CAP_PYROWAVE_ONLY_444 != 0;
+        if hevc_420 {
+            tracing::info!("client decodes 4:4:4 only with PyroWave — HEVC negotiates 4:2:0");
+        }
         let facts = crate::session_plan::ColourFacts {
             hdr_asked: self.video_caps & VIDEO_CAP_HDR != 0,
             ten_bit_client: self.video_caps & VIDEO_CAP_10BIT != 0,
-            // The handshake takes HDR off the caps of a game with HDR off.
             game_hdr_off: false,
             sdr10_widen: Some(self.sdr10_widen),
             lit: self.owner_hdr.or(self.kept_hdr),
             joins: self.owner_hdr.is_some(),
-            shared,
+            shared: self.owner_format,
             content_hdr: self.content_hdr,
-            // The Welcome names HDR and the codec together, on the session's own GPU.
             advertised: false,
             gpu_picked: true,
-            asks_444: self.video_caps & VIDEO_CAP_444 != 0,
+            asks_444: asks_444 && !hevc_420,
             size: Some((mode.width, mode.height)),
         };
         let source = || crate::session_plan::ColourSource {
@@ -2143,12 +2320,26 @@ impl FormatFacts {
             },
             compositor: self.compositor,
             gamescope_route: crate::vdisplay::GamescopeRoute::captured(
-                route,
+                self.gamescope_route.as_ref(),
                 self.mirrored.is_some(),
             ),
             mirrored: self.mirrored.clone(),
         };
-        let colour = crate::session_plan::colour(&facts, source, Some(codec), encoder);
+        let colour = crate::session_plan::colour_with(&facts, source, Some(codec), probes);
+        (facts, colour)
+    }
+
+    /// The stream's depth, HDR and chroma, at the mode it opens or rebuilds at.
+    /// A shared or kept display keeps its range. A source followed for content can stream
+    /// SDR from a display lit in HDR. Runs before Welcome and upon a format change.
+    pub(super) fn resolve(
+        &self,
+        codec: crate::encode::Codec,
+        encoder: &crate::encode::Resolved,
+        mode: punktfunk_core::Mode,
+    ) -> Verdict {
+        use crate::session_plan::No444;
+        let (facts, colour) = self.colour_for(codec, mode, &crate::session_plan::Live(encoder));
         let (bit_depth, session_hdr) = (colour.bit_depth(), colour.hdr);
         tracing::info!(
             bit_depth,
@@ -2731,6 +2922,7 @@ pub(crate) mod tests {
             audio_sink: Arc::default(),
             hdr: false,
             format: None,
+            monitor: None,
         }
     }
 
@@ -3084,6 +3276,87 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_pyrowave_only_444_hello_negotiates_safe_chroma() {
+        use crate::encode::Codec::{PyroWave, H265};
+        use crate::session_plan::{tests::FakeHost, Sdr10};
+        use punktfunk_core::quic::{
+            CLIENT_CAP_PYROWAVE_ONLY_444, CODEC_HEVC, CODEC_PYROWAVE, VIDEO_CAP_10BIT,
+            VIDEO_CAP_444, VIDEO_CAP_HDR,
+        };
+        let host = FakeHost {
+            ten_bit: true,
+            display_hdr: true,
+            sdr10: Sdr10 {
+                source: false,
+                chain_ok: false,
+            },
+            backs_advert: true,
+            encodes_10bit: (true, true),
+            monitor: None,
+            chroma_444: true,
+            ingests_444: true,
+            encodes_444: (true, true),
+            pyrowave_fits_444: true,
+        };
+        let knobs = SessionKnobs::read();
+        for hdr in [false, true] {
+            for (client_caps, asks_444) in [
+                (0, true),
+                (0x42, true),
+                (CLIENT_CAP_PYROWAVE_ONLY_444, true),
+                (CLIENT_CAP_PYROWAVE_ONLY_444, false),
+            ] {
+                let hello = Hello {
+                    video_codecs: CODEC_HEVC | CODEC_PYROWAVE,
+                    preferred_codec: CodecPreference::Known(PyroWave),
+                    video_caps: (if hdr {
+                        VIDEO_CAP_10BIT | VIDEO_CAP_HDR
+                    } else {
+                        0
+                    }) | if asks_444 { VIDEO_CAP_444 } else { 0 },
+                    client_caps,
+                    ..hello_at(mode(1920, 1080, 60))
+                };
+                let facts = FormatFacts::of(
+                    &hello,
+                    Default::default(),
+                    None,
+                    None,
+                    &knobs,
+                    None,
+                    false,
+                    None,
+                );
+                for (host_codecs, expected_codec) in
+                    [(CODEC_HEVC | CODEC_PYROWAVE, PyroWave), (CODEC_HEVC, H265)]
+                {
+                    let codec = pick_codec(&hello, host_codecs, 0).unwrap();
+                    assert_eq!(codec, expected_codec);
+                    let (_, colour) = facts.colour_for(codec, hello.mode, &host);
+                    let want_444 = asks_444
+                        && (codec == PyroWave || client_caps & CLIENT_CAP_PYROWAVE_ONLY_444 == 0);
+                    assert_eq!(
+                        colour.chroma.is_444(),
+                        want_444,
+                        "{hdr} {client_caps:#x} {codec:?}"
+                    );
+                    assert_eq!(colour.hdr, hdr);
+                    assert_eq!(colour.bit_depth(), if hdr { 10 } else { 8 });
+                }
+            }
+        }
+    }
+
+    /// A host that offers no codec names its missing encoder to the client.
+    #[test]
+    fn a_host_with_no_codec_names_the_missing_encoder() {
+        let hello = hello_at(mode(1920, 1080, 60));
+        let refused = pick_codec(&hello, 0, 0).expect_err("no codec to pick");
+        let said = crate::native::setup_failed_sentence(&refused).expect("it has words");
+        assert_eq!(said.id, "close_gpu_no_encoder");
+    }
+
     /// The chroma and depth of a 4:4:4 client's SDR stream on this host, for each thing that closes
     /// 4:4:4. HEVC follows the encoder's probe, PyroWave its size.
     #[test]
@@ -3361,13 +3634,17 @@ pub(crate) mod tests {
         assert_eq!(cfg.layout, AudioLayout::Standard.wire());
     }
 
-    /// The Game Mode tile asks for gamescope whatever the device prefers; no other launch does.
+    /// The Game Mode tile asks for gamescope whatever the device prefers. A title does only
+    /// while the Game Mode session's Steam takes it, and a connect with no launch never does.
     #[test]
-    fn the_game_mode_tile_asks_for_gamescope() {
+    fn a_launch_into_game_mode_asks_for_gamescope() {
+        let (elsewhere, in_game_mode) = (|_: &str| false, |_: &str| true);
         let tile = Some(crate::library::GAME_MODE_ID);
-        assert_eq!(game_mode_pref(tile), Some(CompositorPref::Gamescope));
-        assert_eq!(game_mode_pref(Some("steam:570")), None);
-        assert_eq!(game_mode_pref(None), None);
+        let gamescope = Some(CompositorPref::Gamescope);
+        assert_eq!(game_mode_pref(tile, elsewhere), gamescope);
+        assert_eq!(game_mode_pref(Some("steam:570"), elsewhere), None);
+        assert_eq!(game_mode_pref(Some("steam:570"), in_game_mode), gamescope);
+        assert_eq!(game_mode_pref(None, in_game_mode), None);
     }
 
     /// The negotiation line names the preference, and a preference that lost says which
@@ -3934,6 +4211,7 @@ pub(crate) mod tests {
             frames: 0,
             bringup: &crate::bringup::Trace::start("test", Default::default()),
             quit: &flags.0,
+            lease_quit: flags.0.clone().into(),
             stop: &flags.1,
             prep_done: std::sync::mpsc::sync_channel(1).0,
             grants: 0,
@@ -4181,6 +4459,53 @@ pub(crate) mod tests {
             "the env pin"
         );
         assert_eq!(asked(None, true, true, false, true), None, "no wish");
+    }
+
+    /// An invited device that joins a stream takes that stream's screen, a monitor or a virtual
+    /// display, before the monitor set for every device. One that only joins streams keeps that.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_invited_joiner_takes_the_screen_of_the_stream() {
+        use crate::vdisplay::{admission::LiveDisplay, policy};
+        const TEST: &str = "an_invited_joiner_takes_the_screen_of_the_stream";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        // No compositor answers a Linux test; macOS lists the monitors it has.
+        #[cfg(target_os = "linux")]
+        let on = "DP-1".to_string();
+        #[cfg(target_os = "macos")]
+        let on = crate::vdisplay::monitors::main_display();
+        let monitor = |connector: &str| Some(DisplayTarget::Monitor(connector.into()));
+        let (friend, second) = ([7; 32], [8; 32]);
+        let stored = policy::prefs().update(|p| {
+            p.screen = monitor("HDMI-A-9");
+            for device in [friend, second] {
+                let row = p.clients.entry(hex::encode(device)).or_default();
+                row.mode_conflict = Some(policy::ModeConflict::Join);
+                row.joins_desk = (device == friend).then_some(true);
+            }
+            true
+        });
+        assert!(stored.unwrap());
+        let settled = |device, monitor: Option<&str>| {
+            let owner = LiveDisplay {
+                monitor: monitor.map(str::to_owned),
+                ..live_display()
+            };
+            settle_screen(Some(device), false, None, Some(owner), None, false)
+        };
+        let beside = settled(friend, Some(&on));
+        assert_eq!(beside.wanted, monitor(&on));
+        assert_eq!(beside.echo, Some(ScreenEcho::Monitor(on)));
+        assert!(beside.role.is_none() && beside.topology.is_none());
+        for (device, wanted) in [
+            (friend, Some(DisplayTarget::Own)),
+            (second, monitor("HDMI-A-9")),
+        ] {
+            let shared = settled(device, None);
+            assert_eq!((shared.wanted, shared.echo), (wanted, None));
+        }
     }
 
     /// Each reason, and the precedence 1, 4, 3, 2. Off the desk only a wish is answered, with

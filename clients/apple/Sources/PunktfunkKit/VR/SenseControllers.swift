@@ -8,32 +8,6 @@ import Foundation
 import os
 import PunktfunkCore
 
-/// The controllers, as `VrStreamSession` uses them. No call waits for a controller: a read or a
-/// write under way on one that just died has no time limit.
-protocol VrControllersPort: AnyObject, Sendable {
-    /// Has the headset's cameras place the hands from here to `close`, when the core has the hand
-    /// library: by this Mac's hand calibration, and without one by what the core learns of the cameras
-    /// during play. The headset then gives its light reports and camera calibration to the answer.
-    /// Nil: the hands stay at their assumed place beside the head.
-    /// `setCameras` sends the headset one camera mode request and may block. Call it before `open`.
-    func startHands(setCameras: @escaping @Sendable (Psvr2CameraMode) throws -> Void) -> SenseCameras?
-    /// Takes the controllers: those connected now, and each one that connects until `close`. A
-    /// second open changes nothing. `onReport` runs at each report the core took, on the thread
-    /// that read it: it must not wait.
-    func open(onReport: @escaping @Sendable () -> Void)
-    /// Stops their motors, frees their triggers and gives them back to macOS and to other apps,
-    /// after any read or write under way. With `startHands` their lights go off before that, which
-    /// takes about a second. `released` ends once they are back and the cameras are off too. Safe
-    /// when not open.
-    func close(in released: DispatchGroup)
-    /// Adds both to `state` as they are at `ns` on `CLOCK_UPTIME_RAW`, with the poses of their
-    /// hands. One that is off or silent is left out. `toHostNs` turns a time on that clock into
-    /// host time.
-    func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64)
-    /// Plays what the host wants from now, also on a controller that connects later.
-    func play(_ output: PunktfunkVrOutput)
-}
-
 private let senseLog = ClientLog(category: "vr")
 
 /// The controllers of one VR stream. Which device holds each hand is `SenseHands`'s to say: the
@@ -68,7 +42,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
         /// Fires on `queue` when the next output report is due.
         let timer: DispatchSourceTimer
         /// Holding this lock keeps a report under way out of the next device's state.
-        let reports = OSAllocatedUnfairLock(initialState: Reports(heardNs: SenseControllers.now()))
+        let reports = OSAllocatedUnfairLock(initialState: Reports())
         /// The same for the core calls of `queue`. A lock of its own: a calibration can wait for the
         /// core's solve of a light report, and no input report waits for that.
         let calls = OSAllocatedUnfairLock(initialState: Calls())
@@ -85,11 +59,17 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     private struct Reports {
         /// False once the device is released.
         var live = true
+        let openedNs = SenseControllers.now()
         /// When the newest report came, or the device was opened.
-        var heardNs: Int64
+        var heardNs = SenseControllers.now()
         /// Reports the core took, and those it refused.
         var taken = 0
         var refused = 0
+        /// When the newest report the core took arrived, and the longest time between two of them.
+        var takenNs: Int64?
+        var longestGapNs: Int64 = 0
+        /// The longest that a report lay with macOS before the app read it.
+        var lateNs: Int64 = 0
     }
 
     private struct Calls {
@@ -289,24 +269,40 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
 
     // MARK: The controller of each hand, on `queue`; `SenseHands` says which
 
-    /// False when macOS refuses it.
+    /// False when macOS refuses it. The log has each silence of `silentS` or more that ends while the
+    /// device stays connected. Its `late_ms` tells why: about as long as the silence when the app was
+    /// held up, near 0 when macOS had no report.
     private func take(_ device: SenseDevice) -> Bool {
-        let source = Int32(device.hand.rawValue), onReport = onReport
+        let source = Int32(device.hand.rawValue), onReport = onReport, silentNs = Int64(silentS * 1e9)
         let held = Held(device)
         held.timer.setEventHandler { [weak self, weak held] in
             if let held { self?.sendDue(held) }
         }
         held.timer.activate()
-        let opened = device.open { [weak self, weak held] bytes, ns in
+        let opened = device.open { [weak self, weak held] bytes, ns, lateNs in
             guard let self, let held else { return }
-            let (took, first) = held.reports.withLockUnchecked { r -> (Bool, Bool) in
-                guard r.live else { return (false, false) }
+            let (took, first, gapNs) = held.reports.withLockUnchecked { r -> (Bool?, Bool, Int64) in
+                guard r.live else { return (nil, false, 0) }
                 r.heardNs = Self.now()
-                let took = self.core.feed(source, bytes, at: ns)
-                if took { r.taken += 1 } else { r.refused += 1 }
-                return (took, took && r.taken == 1)
+                r.lateNs = max(r.lateNs, lateNs)
+                guard self.core.feed(source, bytes, at: ns) else {
+                    r.refused += 1
+                    return (false, false, 0)
+                }
+                r.taken += 1
+                let gapNs = r.takenNs.map { ns - $0 } ?? 0
+                r.takenNs = ns
+                r.longestGapNs = max(r.longestGapNs, gapNs)
+                return (true, r.taken == 1, gapNs)
             }
-            if took { onReport() }
+            if took == true { onReport() }
+            if let took { self.core.recording?.input(held.device.hand, bytes, took: took, at: ns) }
+            if gapNs >= silentNs {
+                senseLog.info("""
+                    sense controller reports again hand=\(held.device.hand) \
+                    silent_ms=\(gapNs / 1_000_000) late_ms=\(lateNs / 1_000_000)
+                    """)
+            }
             // It says which form of report the controller takes, so what its hand plays goes out.
             if first { held.queue.async { [weak self] in self?.sendDue(held) } }
         }
@@ -325,20 +321,32 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
             r.live = false
             return r
         }
+        let now = Self.now()
+        let livedS = Double(now - counts.openedNs) / 1e9
+        let silentMs = max(0, now - (counts.takenNs ?? counts.openedNs)) / 1_000_000
         old.calls.withLock { $0.live = false }
         old.timer.cancel()
         held[hand] = nil
         // From here only this queue makes reports for the hand.
         let last = connected ? core.nextOutput(hand, at: Self.now()).report : nil
         core.detach(hand)
-        old.queue.async(group: released) {
+        // The block holds the recording and not the core: a write to a dead controller can wait forever.
+        old.queue.async(group: released) { [recording = core.recording] in
             if connected, let last = last ?? old.refused?.report {
                 var waits = Self.resendWaitsS.prefix(3)
-                while !device.send(last), let wait = waits.popFirst() { Thread.sleep(forTimeInterval: wait) }
+                var sent = device.send(last)
+                while !sent, let wait = waits.popFirst() {
+                    Thread.sleep(forTimeInterval: wait)
+                    sent = device.send(last)
+                }
+                if sent { recording?.sent(last, to: hand) }
             }
             device.close()
-            senseLog.info(
-                "sense controller released hand=\(hand) reports=\(counts.taken) refused=\(counts.refused)")
+            senseLog.info("""
+                sense controller released hand=\(hand) reports=\(counts.taken) refused=\(counts.refused) \
+                lived_s=\(livedS, format: .fixed(precision: 1)) silent_ms=\(silentMs) \
+                longest_gap_ms=\(counts.longestGapNs / 1_000_000) late_ms=\(counts.lateNs / 1_000_000)
+                """)
         }
     }
 
@@ -390,6 +398,7 @@ final class SenseControllers: VrControllersPort, @unchecked Sendable {
     private func send(_ report: [UInt8], to held: Held, waits: ArraySlice<Double>) {
         if held.device.send(report) {
             held.refused = nil
+            core.recording?.sent(report, to: held.device.hand)
         } else {
             held.refused = (report, waits.dropFirst(), waits.first.map { Self.now() + Int64($0 * 1e9) } ?? .max)
         }

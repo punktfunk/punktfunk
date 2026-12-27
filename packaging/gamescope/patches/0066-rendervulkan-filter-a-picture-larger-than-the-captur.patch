@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Fri, 25 Dec 2026 02:27:20 +0100
+Subject: [PATCH] rendervulkan: filter a picture larger than the capture
+
+The capture paints every layer with one blit, and the blit takes one tap
+per output pixel, at offsetPixelCenter(). At half size that is a texel's
+centre: one texel of four is shown and three are dropped. At other ratios
+the tap mixes at most four texels. A game that renders above the output
+size, through a per-game resolution or -w/-h, gets jagged lines and text.
+
+Layer 0 now goes through two compute passes first, x and then y, when it
+is shown smaller than its texture: Lanczos-3 widened by the ratio. The
+passes filter on a curve close to sRGB's for HDR games too: linear light
+rings hard and PQ darkens thin bright lines. Nearest and Pixel keep hard
+texels.
+
+NIS and FSR do not run here: they are upscalers, and only
+vulkan_composite calls them.
+---
+ src/meson.build               |  1 +
+ src/rendervulkan.cpp          | 82 ++++++++++++++++++++++++++++++++++
+ src/rendervulkan.hpp          |  5 +++
+ src/shaders/cs_downscale.comp | 83 +++++++++++++++++++++++++++++++++++
+ 4 files changed, 171 insertions(+)
+ create mode 100644 src/shaders/cs_downscale.comp
+
+diff --git a/src/meson.build b/src/meson.build
+index 001c544b..bf04a59d 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -83,6 +83,7 @@ shader_src = [
+   'shaders/cs_nis_hdr_linear_fp16.comp',
+   'shaders/cs_rgb_to_nv12.comp',
+   'shaders/cs_sgsr.comp',
++  'shaders/cs_downscale.comp',
+   'shaders/cs_rgb_to_p010.comp',
+   'shaders/cs_rgb_to_nv12_buf.comp',
+   'shaders/cs_rgb_to_p010_buf.comp',
+diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
+index 60c41a47..9f38e894 100644
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -52,6 +52,7 @@
+ #include "cs_nis_hdr_linear_fp16.h"
+ #include "cs_rgb_to_nv12.h"
+ #include "cs_sgsr.h"
++#include "cs_downscale.h"
+ #include "cs_rgb_to_p010.h"
+ #include "cs_rgb_to_nv12_buf.h"
+ #include "cs_rgb_to_p010_buf.h"
+@@ -1077,6 +1078,7 @@ bool CVulkanDevice::createShaders()
+ 	}
+ 	SHADER(RGB_TO_NV12, cs_rgb_to_nv12);
+ 	SHADER(SGSR, cs_sgsr);
++	SHADER(DOWNSCALE, cs_downscale);
+ 	SHADER(RGB_TO_P010, cs_rgb_to_p010);
+ 	SHADER(RGB_TO_NV12_BUF, cs_rgb_to_nv12_buf);
+ 	SHADER(RGB_TO_P010_BUF, cs_rgb_to_p010_buf);
+@@ -1315,6 +1317,7 @@ void CVulkanDevice::compileAllPipelines(std::stop_token st)
+ 	SHADER(RGB_TO_P010, 1, 1, 1);
+ 	SHADER(RGB_TO_NV12_BUF, 1, 1, 1);
+ 	SHADER(RGB_TO_P010_BUF, 1, 1, 1);
++	SHADER(DOWNSCALE, 1, 1, 1);
+ #undef SHADER
+ 
+ 	for (auto& info : pipelineInfos) {
+@@ -4645,6 +4648,81 @@ void bind_all_layers(CVulkanCmdBuffer* cmdBuffer, const struct FrameInfo_t *fram
+ 	}
+ }
+ 
++struct DownscalePushData_t
++{
++	float flStep;
++	uint32_t uAxis;
++
++	DownscalePushData_t( float flStep, uint32_t uAxis )
++		: flStep( flStep ), uAxis( uAxis )
++	{
++	}
++};
++
++static bool ensure_downscale_image( gamescope::OwningRc<CVulkanTexture> &pImage, uint32_t uWidth, uint32_t uHeight, uint32_t uFormat )
++{
++	if ( pImage != nullptr && pImage->width() == uWidth && pImage->height() == uHeight && pImage->drmFormat() == uFormat )
++		return true;
++
++	CVulkanTexture::createFlags createFlags;
++	createFlags.bSampled = true;
++	createFlags.bStorage = true;
++
++	pImage = new CVulkanTexture();
++	if ( pImage->BInit( uWidth, uHeight, 1u, uFormat, createFlags, nullptr ) )
++		return true;
++
++	vk_log.errorf( "failed to create a %ux%u downscale image", uWidth, uHeight );
++	pImage = nullptr;
++	return false;
++}
++
++// Swaps layer 0 for a filtered copy at the size it is shown at, when that is smaller than its
++// texture. The blit takes one tap per pixel, at half size on a texel's centre: three of four
++// texels never reach the picture.
++// Nearest and Pixel ask for hard texels and keep them.
++static void downscale_base_layer( CVulkanCmdBuffer *pCmdBuffer, FrameInfo_t *pFrameInfo )
++{
++	if ( !pFrameInfo->layers.count() )
++		return;
++
++	FrameInfo_t::Layer_t &layer = pFrameInfo->layers.get( 0 );
++	if ( !layer.tex || layer.isYcbcr() || layer.filter == GamescopeUpscaleFilter::NEAREST || layer.filter == GamescopeUpscaleFilter::PIXEL )
++		return;
++
++	const uint32_t uInX = layer.tex->width(), uInY = layer.tex->height();
++	const uint32_t uOutX = layer.integerWidth(), uOutY = layer.integerHeight();
++	if ( !uOutX || !uOutY || uOutX > uInX || uOutY > uInY || ( uOutX == uInX && uOutY == uInY ) )
++		return;
++
++	// LINEAR is an 8-bit texture read through its sRGB view. Every other colorspace can carry more.
++	const uint32_t uFormat = layer.colorspace == GAMESCOPE_APP_TEXTURE_COLORSPACE_LINEAR ? DRM_FORMAT_ARGB8888 : DRM_FORMAT_ABGR16161616F;
++	if ( !ensure_downscale_image( g_output.downscaleX, uOutX, uInY, DRM_FORMAT_ABGR16161616F ) ||
++	     !ensure_downscale_image( g_output.downscaleXY, uOutX, uOutY, uFormat ) )
++		return;
++
++	const int pixelsPerGroup = 8;
++	pCmdBuffer->bindPipeline( g_device.pipeline( SHADER_TYPE_DOWNSCALE, 1, 0, 0, layer.colorspace ) );
++	pCmdBuffer->setTextureSrgb( 0, true );
++	pCmdBuffer->setSamplerUnnormalized( 0, false );
++	pCmdBuffer->setSamplerNearest( 0, true );
++
++	pCmdBuffer->bindTexture( 0, layer.tex );
++	pCmdBuffer->bindTarget( g_output.downscaleX );
++	pCmdBuffer->uploadConstants<DownscalePushData_t>( uInX / float( uOutX ), 0u );
++	pCmdBuffer->dispatch( div_roundup( uOutX, pixelsPerGroup ), div_roundup( uInY, pixelsPerGroup ) );
++
++	pCmdBuffer->bindTexture( 0, g_output.downscaleX );
++	pCmdBuffer->bindTarget( g_output.downscaleXY );
++	pCmdBuffer->uploadConstants<DownscalePushData_t>( uInY / float( uOutY ), 1u );
++	pCmdBuffer->dispatch( div_roundup( uOutX, pixelsPerGroup ), div_roundup( uOutY, pixelsPerGroup ) );
++
++	// On whole pixels, so the blit copies it.
++	layer.tex = g_output.downscaleXY;
++	layer.scale = { 1.0f, 1.0f };
++	layer.offset = { std::round( layer.offset.x ), std::round( layer.offset.y ) };
++}
++
+ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo, gamescope::Rc<CVulkanTexture> pScreenshotTexture, gamescope::Rc<CVulkanTexture> pYUVOutTexture )
+ {
+ 	EOTF outputTF = frameInfo->outputEncodingEOTF;
+@@ -4656,6 +4734,10 @@ std::optional<uint64_t> vulkan_screenshot( const struct FrameInfo_t *frameInfo,
+ 	for (uint32_t i = 0; i < EOTF_Count; i++)
+ 		cmdBuffer->bindColorMgmtLuts(i, frameInfo->shaperLut[i], frameInfo->lut3D[i]);
+ 
++	FrameInfo_t scaledInfo = *frameInfo;
++	downscale_base_layer( cmdBuffer.get(), &scaledInfo );
++	frameInfo = &scaledInfo;
++
+ 	cmdBuffer->bindPipeline( g_device.pipeline(SHADER_TYPE_BLIT, frameInfo->layers.count(), frameInfo->ycbcrMask(), 0u, frameInfo->colorspaceMask(), outputTF ));
+ 	bind_all_layers(cmdBuffer.get(), frameInfo);
+ 	cmdBuffer->bindTarget(pScreenshotTexture);
+diff --git a/src/rendervulkan.hpp b/src/rendervulkan.hpp
+index af4a5e1e..5955eee6 100644
+--- a/src/rendervulkan.hpp
++++ b/src/rendervulkan.hpp
+@@ -664,6 +664,10 @@ struct VulkanOutput_t
+ 	// NIS
+ 	gamescope::OwningRc<CVulkanTexture> nisScalerImage;
+ 	gamescope::OwningRc<CVulkanTexture> nisUsmImage;
++
++	// Capture downscale: after the x pass, and after both
++	gamescope::OwningRc<CVulkanTexture> downscaleX;
++	gamescope::OwningRc<CVulkanTexture> downscaleXY;
+ };
+ 
+ 
+@@ -681,6 +685,7 @@ enum ShaderType {
+ 	SHADER_TYPE_RGB_TO_P010,
+ 	SHADER_TYPE_RGB_TO_NV12_BUF,
+ 	SHADER_TYPE_RGB_TO_P010_BUF,
++	SHADER_TYPE_DOWNSCALE,
+ 
+ 	SHADER_TYPE_COUNT
+ };
+diff --git a/src/shaders/cs_downscale.comp b/src/shaders/cs_downscale.comp
+new file mode 100644
+index 00000000..0d636edf
+--- /dev/null
++++ b/src/shaders/cs_downscale.comp
+@@ -0,0 +1,83 @@
++#version 460
++
++#extension GL_GOOGLE_include_directive : require
++#extension GL_EXT_scalar_block_layout : require
++
++#include "descriptor_set.h"
++
++// One axis of a downscale: x from the layer into an intermediate, then y from that into the
++// size it is shown at. Lanczos-3 widened by the ratio, so every texel counts.
++
++layout(
++  local_size_x = 8,
++  local_size_y = 8,
++  local_size_z = 1) in;
++
++layout(binding = 0, scalar)
++uniform layers_t {
++    float u_step; // source texels per output pixel on the filtered axis
++    uint u_axis;  // 0 = filter x, 1 = filter y
++};
++
++// A 10x downscale still fits the loop.
++const float max_stretch = 10.0f;
++
++float lanczos3(float x) {
++    x = abs(x);
++    if (x < 1e-5f)
++        return 1.0f;
++    if (x >= 3.0f)
++        return 0.0f;
++    float px = 3.14159265358979f * x;
++    return 3.0f * sin(px) * sin(px / 3.0f) / (px * px);
++}
++
++// Every colorspace is filtered on a curve close to sRGB's: linear light rings hard around a
++// highlight, and PQ darkens a thin bright line. The square root of linear and the square of PQ
++// come near it. The sign holds scRGB's colours outside BT.709.
++vec3 to_filter(vec3 color, uint colorspace) {
++    if (colorspace == colorspace_scRGB)
++        return sign(color) * sqrt(abs(color));
++    return colorspace == colorspace_pq ? color * color : color;
++}
++
++vec3 from_filter(vec3 color, uint colorspace) {
++    if (colorspace == colorspace_scRGB)
++        return color * abs(color);
++    color = clamp(color, 0.0f, 1.0f);
++    return colorspace == colorspace_pq ? sqrt(color) : color;
++}
++
++void main() {
++    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
++    ivec2 size = imageSize(dst);
++    if (pos.x >= size.x || pos.y >= size.y)
++        return;
++
++    uint colorspace = get_layer_colorspace(0);
++    int axis = int(u_axis);
++    int last = textureSize(s_samplers[0], 0)[axis] - 1;
++    float center = (float(pos[axis]) + 0.5f) * u_step;
++    float stretch = clamp(u_step, 1.0f, max_stretch);
++    float support = 3.0f * stretch;
++
++    vec4 sum = vec4(0.0f);
++    float total = 0.0f;
++    ivec2 texel = pos;
++    for (int i = int(ceil(center - support - 0.5f)); float(i) + 0.5f < center + support; i++) {
++        float weight = lanczos3((float(i) + 0.5f - center) / stretch);
++        texel[axis] = clamp(i, 0, last);
++        vec4 color = texelFetch(s_samplers[0], texel, 0);
++        if (axis == 0)
++            color.rgb = to_filter(color.rgb, colorspace);
++        sum += weight * color;
++        total += weight;
++    }
++    sum /= total;
++
++    if (axis == 1) {
++        sum.a = clamp(sum.a, 0.0f, 1.0f);
++        sum.rgb = from_filter(sum.rgb, colorspace);
++    }
++    imageStore(dst, pos, sum);
++}
+-- 
+2.54.0 (Apple Git-157)
+

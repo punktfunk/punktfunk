@@ -84,6 +84,8 @@ const open = (method: Method, pattern: string, reason: string): Route => ({
 	open: reason,
 });
 
+const INVITED =
+	"gives only what the invite gives: making the invite asked for the password";
 const NARROWS = "only narrows what the host trusts or runs";
 const STEERS = "steers a session, seat or display that already exists";
 const WITHIN =
@@ -112,6 +114,8 @@ const ADMITS_NONE =
 const PERSON_TICKET =
 	"redeems a ticket only the person's own account signs; a seat host takes it with the box's admin token alone";
 const ASKS = "asks a seat host whose a session is: grants nothing";
+const BOX_ASKS =
+	"the box's host asks a seat's host; the host the console calls refuses it: grants nothing";
 const OWN_LANE =
 	"the person's own seat host takes it on their session, and runs it as their account";
 const RESEALS =
@@ -156,6 +160,14 @@ export const GATES: readonly Route[] = [
 	open("PUT", "gpus/preference", SETTING),
 	ownLane(gated("PUT", "hooks", hooksPut)),
 	onlyWhen(touchesPlane, gated("PATCH", "host/settings", settingsPatch)),
+	gated("POST", "invites"),
+	open("DELETE", "invites/{id}", NARROWS),
+	open("POST", "invites/path", BOX_ASKS),
+	open("POST", "invites/{id}/knocks/{knock}/approve", INVITED),
+	open("POST", "invites/{id}/knocks/{knock}/deny", NARROWS),
+	open("PUT", "library/accounts/{source}", SETTING),
+	open("PUT", "library/age-limit", SETTING),
+	open("PUT", "library/allowed/{id}", SETTING),
 	ownLane(gated("POST", "library/custom", customPost)),
 	ownLane(gated("PUT", "library/custom/{id}", customPut)),
 	open("DELETE", "library/custom/{id}", NARROWS),
@@ -176,6 +188,7 @@ export const GATES: readonly Route[] = [
 	open("PUT", "library/picks/{id}", SETTING),
 	gated("PUT", "library/provider/{provider}", providerPut),
 	open("DELETE", "library/provider/{provider}", NARROWS),
+	open("PUT", "library/provider/{provider}/accounts", REPORT),
 	open("PUT", "library/provider/{provider}/downloads", REPORT),
 	open("PUT", "library/provider/{provider}/running", REPORT),
 	open("PUT", "library/scanners/{id}", SETTING),

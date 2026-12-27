@@ -92,6 +92,18 @@ class LibraryClientTest {
         return 200 to """{"items":[$items],"total":4,"platforms":[]$cursor}"""
     }
 
+    /** An `age_ratings` this build can't read costs the title its ratings, never the catalog. */
+    @Test
+    fun a_bad_age_rating_never_fails_the_catalog() {
+        val items = listOf("""["PEGI 12","CERO B",null]""", """"PEGI 12"""", "null").joinToString(",") {
+            """{"id":"a","store":"custom","title":"a","art":{},"age_ratings":$it}"""
+        }
+        val walked = LibraryClient.walkPages("https://h:47990") {
+            200 to """{"items":[$items],"total":3,"platforms":[]}"""
+        } as LibraryClient.Walk.Done
+        assertEquals(listOf(listOf(AgeRating.PEGI_12), emptyList(), emptyList()), walked.games.map { it.ageRatings })
+    }
+
     @Test
     fun a_walk_follows_the_cursor_to_the_last_page() {
         val asked = ArrayList<String?>()

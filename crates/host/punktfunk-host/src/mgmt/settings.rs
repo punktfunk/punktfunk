@@ -268,12 +268,15 @@ pub(crate) async fn get_host_settings(State(st): State<Arc<MgmtState>>) -> Respo
     answer(&st).await
 }
 
-/// What the door acts on itself: its name and discovery, the seats and every row their Seat
-/// defaults carry, and the updates. Every other row is the owner's host's.
+/// What the door acts on itself: its name and discovery, its invites, the seats and every row
+/// their Seat defaults carry, and the updates. Every other row is the owner's host's.
 fn door_row(id: &str) -> bool {
     pf_host_config::registry::find(id).is_some_and(|s| s.group == Group::Seats)
         || pf_host_config::seat_defaults::ROWS.contains(&id)
-        || matches!(id, "host_name" | "mdns" | "update_check" | "update_apply")
+        || matches!(
+            id,
+            "host_name" | "mdns" | "invite_server" | "update_check" | "update_apply"
+        )
 }
 
 /// Before the door switches off, the rows it kept go to the owner's host, which serves the box
@@ -426,6 +429,13 @@ fn refused(patch: &serde_json::Map<String, Value>) -> Option<Response> {
             &format!("{id} does not apply on this host"),
         ));
     }
+    let server = patch.get("invite_server").and_then(Value::as_str);
+    if server.is_some_and(|s| !s.trim().is_empty() && crate::invites::parse_server(s).is_none()) {
+        return Some(api_error_coded(
+            StatusCode::BAD_REQUEST,
+            "invite_server_invalid",
+        ));
+    }
     let (id, reason) = patch.iter().find_map(|(id, v)| {
         let reason = find(id)?.validate(v).err().filter(|_| !v.is_null())?;
         Some((id.clone(), reason))
@@ -449,6 +459,11 @@ async fn save(st: &MgmtState, patch: serde_json::Map<String, Value>) -> Response
     }
     if patch.contains_key("tray_autostart") {
         crate::tray_autostart::apply();
+    }
+    if let Some(invites) = st.app.invites.get() {
+        if patch.contains_key("invite_server") {
+            invites.server_changed();
+        }
     }
     let ids: Vec<String> = patch.keys().cloned().collect();
     tracing::info!(settings = ?ids, "management API: host settings updated");

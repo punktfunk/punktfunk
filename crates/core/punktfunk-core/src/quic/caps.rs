@@ -23,10 +23,9 @@ pub const VIDEO_CAP_10BIT: u8 = 0x01;
 /// [`Hello::video_caps`]: client can present BT.2020 PQ HDR10. Implies 10-bit; set with
 /// [`VIDEO_CAP_10BIT`].
 pub const VIDEO_CAP_HDR: u8 = 0x02;
-/// [`Hello::video_caps`]: client can decode HEVC 4:4:4 and asked for it. The host emits
-/// 4:4:4 only when this bit is set, HEVC or PyroWave won, the operator allows it, and the GPU can
-/// encode 4:4:4; otherwise the session stays 4:2:0 and [`Welcome::chroma_format`] is the
-/// real value. Independent of 10-bit / HDR.
+/// [`Hello::video_caps`]: client asks for 4:4:4. With [`CLIENT_CAP_PYROWAVE_ONLY_444`],
+/// only PyroWave can meet the ask; otherwise HEVC can too. The host and GPU must allow
+/// it. [`Welcome::chroma_format`] names what it sends.
 pub const VIDEO_CAP_444: u8 = 0x04;
 /// [`Hello::video_caps`]: client consumes per-AU host-timing datagrams (`HOST_TIMING_MAGIC`,
 /// 0xCF). The host emits them only when this bit is set. Observability only.
@@ -126,6 +125,10 @@ pub const CLIENT_CAP_AUDIO_HIRES: u8 = 0x10;
 /// `HOST_CAP` echo; an older host ignores it and still re-routes. Concurrent sessions share
 /// host-global wiring, so any live session that asked wins until it ends.
 pub const CLIENT_CAP_KEEP_HOST_AUDIO: u8 = 0x20;
+
+/// [`Hello::client_caps`]: the client's [`VIDEO_CAP_444`] ask is backed only by PyroWave.
+/// If HEVC wins, stream 4:2:0. Without this bit, the ask can apply to either codec.
+pub const CLIENT_CAP_PYROWAVE_ONLY_444: u8 = 0x80;
 
 /// [`Welcome::host_caps`]: the session is on the lossless audio plane
 /// ([`AUDIO_PCM_MAGIC`](super::datagram::AUDIO_PCM_MAGIC), `0xD3`). A wire statement, not
@@ -540,8 +543,9 @@ mod tests {
                 ("CLIENT_CAP_PAD_AUDIO", CLIENT_CAP_PAD_AUDIO),
                 ("CLIENT_CAP_AUDIO_HIRES", CLIENT_CAP_AUDIO_HIRES),
                 ("CLIENT_CAP_KEEP_HOST_AUDIO", CLIENT_CAP_KEEP_HOST_AUDIO),
-                // Retired: older clients still set it, so the bit stays spent. 0x80 is free.
+                // Retired: older clients still set it, so the bit stays spent.
                 ("retired CLIENT_CAP_EXT", 0x40),
+                ("CLIENT_CAP_PYROWAVE_ONLY_444", CLIENT_CAP_PYROWAVE_ONLY_444),
             ],
         ),
         (

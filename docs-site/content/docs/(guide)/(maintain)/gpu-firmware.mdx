@@ -1,36 +1,37 @@
 ---
-title: Graphics Card Firmware
-description: Update the video firmware of an AMD Radeon RX 9000 card on Linux, so SDR streams go back to full range.
+title: Graphics card firmware
+description: What the Graphics card firmware warning means on an AMD Radeon RX 9000 card, and how to make it go away.
 ---
 
-Update the firmware your AMD graphics card loads, so the **Graphics card firmware** health check
-turns green and SDR streams go back to full range.
+The health check **Graphics card firmware** warns when an AMD Radeon RX 9000 card has video firmware
+older than 9.13.38. Firmware is the software that runs inside the card. This is about Linux hosts only.
 
-The check warns on a Radeon RX 9000 card whose video firmware is older than 9.13.38. That
-firmware converts SDR correctly at limited range only, so Punktfunk streams SDR at limited range
-on the card. The picture still looks right, and HDR isn't affected.
+**You can keep streaming.** The older firmware gets the colors of SDR video wrong in full range, so
+Punktfunk streams SDR in limited range on this card, which has a few steps less between black and white.
+The picture still looks right, and HDR isn't affected.
 
 <Callout type="warn">
-The fixed firmware is not in a `linux-firmware` release yet. Until it is, an update changes
-nothing here and the check keeps warning.
+Linux systems don't have the fixed firmware yet. Until they do, updating changes nothing, and the check
+keeps warning.
 </Callout>
 
 ## Check the version
 
-**Health checks** on the [web console](/docs/web-console)'s **Troubleshooting** page shows the
-version in the **Graphics card firmware** row. In a terminal:
+In the [web console](/docs/web-console), open **Troubleshooting**. The version is under **Health checks**,
+in the **Graphics card firmware** row.
+
+You can also ask in a terminal:
 
 ```sh
 sudo dmesg | grep "VCN firmware"
 ```
 
-`ENC: 1.13 DEC: 9 … Revision: 33` is firmware 9.13.33: the `DEC` number, the second `ENC` number,
-then `Revision`.
+The answer has three numbers that belong together. `ENC: 1.13 DEC: 9 … Revision: 33` means 9.13.33: first
+the number after `DEC`, then the second number after `ENC`, then the one after `Revision`.
 
 ## Update
 
-The firmware ships with your system, in its firmware package. Update the system, then restart the
-computer: the card loads its firmware at boot.
+The firmware comes with your system's updates. Update the system, then restart the computer:
 
 | System | Update |
 |---|---|
@@ -41,5 +42,4 @@ computer: the card loads its firmware at boot.
 | SteamOS | **Settings** → **System** → **Check For Updates** |
 | NixOS | `nix flake update nixpkgs` in your flake directory, then rebuild |
 
-After the restart the check reads the new version. From 9.13.38 on it turns green and the next
-SDR stream is full range again.
+With 9.13.38 or newer, the check turns green, and SDR streams use the full range again.

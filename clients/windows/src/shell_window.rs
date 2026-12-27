@@ -3,7 +3,8 @@
 //! while it runs (hidden = no taskbar entry, no Alt-Tab ghost), and the shell reappears
 //! the moment the child exits — every exit path funnels through the spawn reader's
 //! `Exited` event (clean end, error, crash, Disconnect kill), so the shell can never stay
-//! hidden with no child.
+//! hidden with no child. A pad session opens no window: the shell stays, and holds the PC
+//! awake ([`hold_awake`]).
 //!
 //! The root component hands the window to [`adopt`] once reactor has created it.
 
@@ -82,7 +83,7 @@ fn set_icon(hwnd: HWND) {
 }
 
 /// Hide the shell while a spawned session window is up. Called on the child's
-/// `{"ready":true}` (its window has presented — never earlier, so a failed connect keeps
+/// `ready` line (its window has presented — never earlier, so a failed connect keeps
 /// the shell in view with its error banner).
 pub(crate) fn hide() {
     if let Some(h) = shell_hwnd() {
@@ -104,6 +105,23 @@ pub(crate) fn restore() {
             let _ = ShowWindow(h, SW_SHOW);
             let _ = SetForegroundWindow(h);
         }
+    }
+}
+
+/// Keep this PC and its display awake while it is a controller for a host, or let them sleep
+/// again. A stream's window holds them itself. A pad session has no window, and Windows takes a
+/// controller's input for no activity. The hold belongs to the calling thread, so the thread
+/// that takes it lets it go.
+pub(crate) fn hold_awake(on: bool) {
+    use windows::Win32::winbase::SetThreadExecutionState;
+    use windows::Win32::winnt::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+    let held = match on {
+        true => ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED,
+        false => 0,
+    };
+    // SAFETY: the call takes a plain flag word and touches no memory of this process.
+    if unsafe { SetThreadExecutionState(ES_CONTINUOUS | held) } == 0 {
+        tracing::warn!(on, "keep-awake hold not changed");
     }
 }
 

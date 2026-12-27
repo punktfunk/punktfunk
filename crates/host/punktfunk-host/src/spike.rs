@@ -714,6 +714,7 @@ mod plat {
         )
         .mirroring(mirrored);
         capture::open_driver_encoder(
+            resolved,
             &plan,
             capturer,
             punktfunk_core::video_fit::Reframe::full(size),

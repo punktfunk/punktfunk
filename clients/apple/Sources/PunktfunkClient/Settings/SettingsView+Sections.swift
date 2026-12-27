@@ -80,7 +80,7 @@ extension SettingsView {
             Text(L10n.playerResolutionAspect)
                 .font(.geist(15, relativeTo: .subheadline))
                 .foregroundStyle(.secondary)
-            WrapLayout(spacing: 8) {
+            WrapLayout(spacing: 8, lineSpacing: 8) {
                 ForEach(Array(SettingsOptions.families().enumerated()), id: \.offset) { i, family in
                     aspectChip(family.label, index: i)
                 }
@@ -878,6 +878,14 @@ extension SettingsView {
                         Toggle(L10n.playerAutoWake, isOn: $autoWakeEnabled)
                     }
                 }
+                #if os(macOS)
+                // Only a Mac drives a headset, so only one that has seen a headset shows it.
+                if !inPresetScope, vrHeadsetSeen {
+                    described(L10n.playerVrShareGazeHint) {
+                        Toggle(L10n.playerVrShareGaze, isOn: $vrShareGaze)
+                    }
+                }
+                #endif
                 #if os(iOS) || os(visionOS) || os(tvOS)
                 if !inPresetScope {
                     described(L10n.playerBackgroundKeepAliveHint) {
@@ -952,11 +960,11 @@ extension SettingsView {
         }
     }
 
-    /// The overlay's vocabulary, corner and size, and the exit hint: this device's screen,
-    /// never a preset's (tier G), so the section sits out preset scope.
+    /// The overlay's vocabulary and corner and the exit hint are this device's screen. Its size
+    /// a preset may override.
     @ViewBuilder var generalAdvancedSection: some View {
-        if !inPresetScope {
-            advancedSection(changed: generalChanged) {
+        advancedSection(changed: generalChanged, fields: ["stats_scale_pct"]) {
+            if !inPresetScope {
                 described(Self.advancedStatisticsDescription) {
                     Toggle(L10n.playerAdvancedStats, isOn: $advancedStats)
                 }
@@ -966,11 +974,13 @@ extension SettingsView {
                         selection: $hudPlacement)
                 }
                 .disabled(effective.statsVerbosity == StatsVerbosity.off.rawValue)
-                described(L10n.appleStatsScalePctHint) {
-                    settingPicker(
-                        L10n.playerStatsScalePct, options: SettingsOptions.statsScales,
-                        selection: $statsScalePct)
-                }
+            }
+            described(L10n.appleStatsScalePctHint, field: "stats_scale_pct") {
+                settingPicker(
+                    L10n.playerStatsScalePct, options: SettingsOptions.statsScales,
+                    selection: scoped(SettingsFields.statsScalePct))
+            }
+            if !inPresetScope {
                 described(L10n.playerExitHintHint) {
                     Toggle(L10n.playerExitHint, isOn: $exitHint)
                 }
@@ -1626,40 +1636,3 @@ extension SettingsView {
     }
     #endif
 }
-
-#if os(iOS) || os(visionOS)
-/// Its children left to right at their own size, starting a new line where the next one would
-/// pass the proposed width.
-private struct WrapLayout: Layout {
-    var spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let frames = frames(subviews, width: proposal.width ?? .infinity)
-        return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, frame) in zip(subviews, frames(subviews, width: bounds.width)) {
-            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                       proposal: ProposedViewSize(frame.size))
-        }
-    }
-
-    private func frames(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
-        var frames: [CGRect] = []
-        var origin = CGPoint.zero
-        var lineHeight: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if origin.x > 0, origin.x + size.width > width {
-                origin = CGPoint(x: 0, y: origin.y + lineHeight + spacing)
-                lineHeight = 0
-            }
-            frames.append(CGRect(origin: origin, size: size))
-            origin.x += size.width + spacing
-            lineHeight = max(lineHeight, size.height)
-        }
-        return frames
-    }
-}
-#endif

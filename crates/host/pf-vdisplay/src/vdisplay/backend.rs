@@ -331,9 +331,11 @@ pub struct SessionParams {
     /// [`VirtualDisplay::set_join_live`].
     pub join_live: bool,
     /// [`VirtualDisplay::set_quit_flag`].
-    pub quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub quit: crate::QuitFlag,
     /// [`VirtualDisplay::set_launch_command`]. `None` on a rebuild: it must not start the game again.
     pub launch: Option<String>,
+    /// [`VirtualDisplay::set_game_kept`].
+    pub game_kept: bool,
     /// [`VirtualDisplay::set_gamescope_route`].
     pub route: Option<crate::GamescopeRoute>,
     /// [`VirtualDisplay::set_session_isolation`].
@@ -367,6 +369,7 @@ impl SessionParams {
         vd.set_hw_cursor(self.hw_cursor);
         vd.set_quit_flag(self.quit.clone());
         vd.set_launch_command(self.launch.clone());
+        vd.set_game_kept(self.game_kept);
         vd.set_gamescope_route(self.route.clone());
         vd.set_session_isolation(self.isolation.clone());
         vd.set_start_report(self.start_report.clone());
@@ -497,11 +500,11 @@ pub trait VirtualDisplay: Send {
     fn join_live(&self) -> bool {
         false
     }
-    /// Deliberate-quit flag (QUIT application code, not a network drop). Last lease drop tears
-    /// down immediately (`Linger::Immediate` on Linux). Default no-op: only Windows pf-vdisplay
-    /// needs it — its leases live in `VirtualDisplayManager`, which `registry::acquire` does not
-    /// reach. Linux gets this through the registry.
-    fn set_quit_flag(&mut self, _quit: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    /// The session's quit flag. The last lease drop tears the display down at once where the
+    /// quit stops it ([`QuitFlag::stops`](crate::QuitFlag::stops)), and applies the keep-alive
+    /// otherwise. Default no-op: only Windows pf-vdisplay needs it, whose leases live in
+    /// `VirtualDisplayManager`. Linux takes the flag through `registry::acquire`.
+    fn set_quit_flag(&mut self, _quit: crate::QuitFlag) {}
     /// Client panel HDR volume (`Hello::display_hdr`) for the virtual output's EDID (CTA-861.3).
     /// Host apps then tone-map to the panel the stream lands on. `None` = unknown/SDR → default
     /// EDID. Default no-op: Windows pf-vdisplay mints per-monitor EDIDs from it and Hyprland
@@ -581,6 +584,15 @@ pub trait VirtualDisplay: Send {
     fn take_topology_restore(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         None
     }
+    /// This session takes back a display that was left to its game, whose own
+    /// [restore](Self::take_topology_restore) is `held`, or is spent because the monitors came back
+    /// on. Put the monitors under this session's topology and return the restore that now holds.
+    fn retopology(
+        &mut self,
+        held: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        held
+    }
     /// Journal seqs of the [`Undo`](crate::topology_journal::Undo)s this [`create`](Self::create)
     /// pushed for the desk it changed. The registry keeps them with the display group and runs
     /// them, newest first, when the group empties. Taken once; default none.
@@ -656,8 +668,28 @@ pub trait VirtualDisplay: Send {
     fn ends_with_app(&self) -> bool {
         false
     }
-    /// Whether the managed session this request reuses at `mode` is lit in HDR. `None` (the
-    /// default) where the host manages no session, or `mode` starts it again.
+    /// A game runs in the compositor kept for this session: the acquire takes that one over, with
+    /// or without gamescope's `--steam`. Default no-op.
+    fn set_game_kept(&mut self, _on: bool) {}
+    /// Whether this request's launch needs a Steam gamescope with `--steam` or one without. The
+    /// registry retires a kept one of any other kind instead of reusing it. `None`, the default,
+    /// takes every kind.
+    fn needs_steam_mode(&self) -> Option<bool> {
+        None
+    }
+    /// Whether the gamescope the last [`create`](Self::create) started around Steam runs with
+    /// `--steam`. `None`, the default, for one started around no Steam and any other compositor.
+    fn steam_mode(&self) -> Option<bool> {
+        None
+    }
+    /// A guard the pool holds from before the first teardown of an acquire until its create is
+    /// over. On gamescope it keeps the desktop's Steam from starting in between. Default none.
+    fn hold_through_create(&self) -> Option<std::sync::Arc<dyn Send + Sync>> {
+        None
+    }
+    /// Whether the managed session this request reuses at `mode` is lit in HDR: one that runs at
+    /// `mode`, or that its compositor can move there. `None` (the default) where the host
+    /// manages no session, or `mode` starts it again.
     fn managed_range(&self, _mode: Mode) -> Option<bool> {
         None
     }
@@ -743,8 +775,9 @@ mod tests {
             hdr: false,
             hw_cursor: false,
             join_live: true,
-            quit: Arc::new(AtomicBool::new(false)),
+            quit: Arc::new(AtomicBool::new(false)).into(),
             launch: None,
+            game_kept: false,
             route: None,
             isolation: None,
             start_report: None,

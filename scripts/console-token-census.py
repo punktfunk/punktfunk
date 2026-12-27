@@ -4,10 +4,10 @@ Console token census: the look literals a contributor types in pf-console-ui.
 
 Usage:  python3 scripts/console-token-census.py <repo-root> [--check | --update]
 
-Counts, per directory of crates/client/pf-console-ui/src (screens, shell, widgets, el; every
+Counts, per directory of crates/client/pf-console-ui/src (screens, shell, widgets; every
 other file and directory is `root`), these literals in production code:
 
-  text    in screens, shell, widgets and el: a text call that takes a weight and a size,
+  text    in screens, shell and widgets: a text call that takes a weight and a size,
           `W::Bold, TITLE * k`, where a style would do: `fonts.at(Type::TITLE, k)`.
           Elsewhere, a bare number as the size of a text call: `W::Bold, 15.0 * k`
   fg      an ink strength typed at the call: `ui.fg(0.62)`
@@ -33,7 +33,7 @@ import sys
 
 SRC = "crates/client/pf-console-ui/src"
 BASELINE = "scripts/ci/console-token-census.txt"
-DIRS = ("screens", "shell", "widgets", "el")
+DIRS = ("screens", "shell", "widgets")
 KINDS = ("text", "fg", "accent", "plain", "fade", "color")
 EXEMPT = {"theme/tokens.rs"}
 

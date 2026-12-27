@@ -159,9 +159,9 @@ const REFUSE_P256: bool = false;
 /// land between "still live?" and "remove the record".
 struct Live {
     counts: HashMap<String, u32>,
-    /// Bumped when a fingerprint's count hits zero. A grace waiter drops the
-    /// record only if this still matches the generation it started with.
-    last_out: HashMap<String, u64>,
+    /// Bumped when a fingerprint's count hits zero, with the moment that was. A grace waiter
+    /// drops the record only if this still matches the generation it started with.
+    last_out: HashMap<String, (u64, tokio::time::Instant)>,
 }
 
 pub struct NativePairingStatus {
@@ -370,17 +370,59 @@ impl NativePairing {
     }
 
     /// Grant mask authorized at `now_unix` (host wall clock, unix seconds): `None` if unpaired
-    /// or expired. Absent grants mean full control; reserved bits are already masked.
+    /// or expired. Absent grants mean full control; reserved bits are already masked. Access that
+    /// lasts as long as a friend invite outlives the invite's end while its device is in a
+    /// session ([`Self::in_session`]). A new session asks [`Self::admits`].
     pub fn effective(&self, fp_hex: &str, now_unix: i64) -> Option<u32> {
-        self.store.effective(fp_hex, now_unix)
+        let record = self.store.get(fp_hex)?;
+        let expired = record.expires_unix.is_some_and(|t| now_unix >= t);
+        let spared = record.invite.is_some()
+            && match record.invite_over {
+                true => self.plays(&record.fingerprint),
+                false => self.in_session(&record.fingerprint),
+            };
+        (!expired || spared).then(|| stored_grants(&record))
     }
 
-    /// Whether `fp_hex` is authorized here within `wait`. A seat host's store is a copy of the
-    /// box's file, so a device the box paired a moment ago arrives with the next copy.
+    /// [`Self::effective`] for a device that opens a session. Once its friend invite is over, the
+    /// session that is live goes on and no other starts, or each would keep the access for the
+    /// next one.
+    pub fn admits(&self, fp_hex: &str, now_unix: i64) -> Option<u32> {
+        let over = self.store.get(fp_hex)?.invite_over;
+        self.effective(fp_hex, now_unix).filter(|_| !over)
+    }
+
+    /// Whether `fp_hex` may still play here ([`Self::effective`]), for a game it left running. A
+    /// store that can't be read now says nothing.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "Linux keeps games")
+    )]
+    pub fn still_admits(&self, fp_hex: &str) -> bool {
+        self.effective(fp_hex, crate::clock::unix_secs()).is_some() || !self.store.readable()
+    }
+
+    /// Whether `fp_hex` holds a live session.
+    fn plays(&self, fp_hex: &str) -> bool {
+        let live = self.live.lock().unwrap();
+        live.counts.contains_key(&fp_hex.to_ascii_lowercase())
+    }
+
+    /// Whether `fp_hex` holds a live session, or left its last one less than
+    /// [`RECONNECT_GRACE`] ago.
+    pub fn in_session(&self, fp_hex: &str) -> bool {
+        let live = self.live.lock().unwrap();
+        let key = fp_hex.to_ascii_lowercase();
+        let left = live.last_out.get(&key);
+        live.counts.contains_key(&key) || left.is_some_and(|(_, at)| at.elapsed() < RECONNECT_GRACE)
+    }
+
+    /// Whether `fp_hex` may open a session here within `wait`. A seat host's store is a copy of
+    /// the box's file, so a device the box paired a moment ago arrives with the next copy.
     pub async fn admits_within(&self, fp_hex: &str, wait: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
-            if self.effective(fp_hex, crate::clock::unix_secs()).is_some() {
+            if self.admits(fp_hex, crate::clock::unix_secs()).is_some() {
                 return true;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -454,6 +496,37 @@ impl NativePairing {
         let record = self.store.add_with_access(name, fp_hex, access)?;
         self.paired(name, &record, access.is_some());
         Ok(())
+    }
+
+    /// Writes the record of a device that came through a friend invite and proved its key. With
+    /// `invite`, its access lasts as long as that invite, whose end is `access.expires_unix`.
+    pub fn admit_invited(
+        &self,
+        name: &str,
+        fp_hex: &str,
+        access: Access,
+        invite: Option<&str>,
+    ) -> Result<()> {
+        self.store.approve(name, fp_hex, Some(access), invite)?;
+        self.paired(name, fp_hex, true);
+        Ok(())
+    }
+
+    /// The friend invite `id` is gone, so the access that lasts as long as it ends: at once, or
+    /// with the session its device is in, which it can't come back to. Returns the names of those
+    /// records.
+    pub fn end_invite_access(&self, id: &str) -> Vec<String> {
+        let now = crate::clock::unix_secs();
+        self.store.end_invite(id, now).unwrap_or_else(|e| {
+            tracing::warn!(error = %format!("{e:#}"), "access of a friend invite not ended");
+            Vec::new()
+        })
+    }
+
+    /// The friend invite `id` ends at `unix`, and is still there.
+    #[cfg(test)]
+    pub(crate) fn move_invite_end(&self, id: &str, unix: i64) {
+        self.store.move_invite_end(id, unix);
     }
 
     /// The name of the record a pairing with the credential `hex` pairs again
@@ -540,7 +613,8 @@ impl NativePairing {
         match self.store.get(fp_hex) {
             Some(c) => AccessState {
                 grants: stored_grants(&c),
-                deadline_unix: c.expires_unix,
+                // A friend invite's end cuts no live session, so the session hears of none.
+                deadline_unix: c.expires_unix.filter(|_| c.invite.is_none()),
                 revoked: false,
             },
             None => AccessState {
@@ -663,9 +737,10 @@ impl NativePairing {
             return None;
         }
         live.counts.remove(&key);
-        let last_out = live.last_out.entry(key).or_insert(0);
-        *last_out += 1;
-        Some(*last_out)
+        let now = tokio::time::Instant::now();
+        let last_out = live.last_out.entry(key).or_insert((0, now));
+        *last_out = (last_out.0 + 1, now);
+        Some(last_out.0)
     }
 
     /// Wait [`RECONNECT_GRACE`], then drop a "this session" record if this last-out
@@ -685,7 +760,7 @@ impl NativePairing {
             if live.counts.contains_key(&key) {
                 return;
             }
-            if live.last_out.get(&key).copied() != Some(last_out) {
+            if live.last_out.get(&key).map(|(n, _)| *n) != Some(last_out) {
                 return;
             }
             match self.store.get(fp_hex) {
@@ -767,6 +842,12 @@ impl NativePairing {
         seq
     }
 
+    /// Keep the ML-DSA-87 pin a knock offered, for [`Self::approve_pending`] to hold. The caller
+    /// holds proof that the device owns `pin`'s key.
+    pub fn note_offer(&self, fp_hex: &str, knock_seq: u32, pin: [u8; 32]) {
+        self.approval.note_offer(fp_hex, knock_seq, pin);
+    }
+
     pub fn pending(&self) -> Vec<PendingRequest> {
         self.approval.pending()
     }
@@ -781,7 +862,8 @@ impl NativePairing {
     /// the queue entry. `access` is the dialog choice; `None` keeps existing access or the
     /// full/permanent default. `NotFound` = unknown or expired id. Reads the entry (does not
     /// pre-remove), then writes the record and clears the knock — waiters rely on that order.
-    /// A record that moved to a pin keeps it.
+    /// A record that moved to a pin keeps it. The pin the knock offered is held as the next one,
+    /// so a device that left before the approval is known by both its certificates.
     pub fn approve_pending(
         &self,
         id: u32,
@@ -802,13 +884,16 @@ impl NativePairing {
             }
             Some((KnockSource::Lan, via)) => via,
         };
-        let (knock_name, fp_hex) = match self.approval.read_entry(id) {
+        let (knock_name, fp_hex, offered) = match self.approval.read_entry(id) {
             Some(x) => x,
             None => return Ok(ApproveOutcome::NotFound),
         };
         let name = name_override.unwrap_or(&knock_name).to_string();
         // The knock names a record, not the credential shown: a moved device keeps its pin.
-        self.store.approve(&name, &fp_hex, access)?;
+        self.store.approve(&name, &fp_hex, access, None)?;
+        if let (Some(pin), Some(device)) = (offered, punktfunk_core::fp::parse_hex32(&fp_hex)) {
+            self.hold_pin(&device, &pin);
+        }
         self.paired(&name, &fp_hex, access.is_some());
         if let Some(origin) = &via.origin {
             self.remember_origin(&fp_hex, origin);
@@ -898,7 +983,7 @@ impl NativePairing {
         let entry = self.approval.read_entry(id);
         let denied = self.approval.deny_pending(id);
         if denied {
-            if let Some((name, fp_hex)) = entry {
+            if let Some((name, fp_hex, _)) = entry {
                 crate::events::emit(crate::events::EventKind::PairingDenied {
                     device: crate::events::DeviceRef {
                         name: sanitize_device_name(&name, &fp_hex),
@@ -916,7 +1001,7 @@ impl NativePairing {
     /// the paired-check closure resolves [`PairingDecision::Approved`] the instant the
     /// fingerprint is authorized. See [`approval::ApprovalQueue::wait_for_decision`].
     ///
-    /// The closure uses [`Self::effective`], not [`Self::is_paired`]: an expired guest is still
+    /// The closure uses [`Self::admits`], not [`Self::is_paired`]: an expired guest is still
     /// listed, and resolving on listing would admit the knock before re-grant, then fail
     /// admission with a typed expiry close. A bare PIN re-pair preserves expired access and
     /// does not admit a parked knock either.
@@ -928,9 +1013,7 @@ impl NativePairing {
     ) -> PairingDecision {
         self.approval
             .wait_for_decision(fp_hex, knock_seq, timeout, |fp| {
-                self.store
-                    .effective(fp, crate::clock::unix_secs())
-                    .is_some()
+                self.admits(fp, crate::clock::unix_secs()).is_some()
             })
             .await
     }

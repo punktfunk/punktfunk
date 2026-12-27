@@ -15,7 +15,10 @@ use crate::library::GameOverrides;
 use crate::presets::{PresetsFile, Resolution, StreamPreset};
 use crate::session::{Dial, Probes, SessionParams};
 use crate::settings::GamepadUi;
-use crate::trust::{KnownHost, KnownHosts, Settings};
+use crate::trust::{HostInvite, KnownHost, KnownHosts, Settings};
+use punktfunk_core::client::Joined;
+use punktfunk_core::error::InviteError;
+use punktfunk_core::quic::v2::msg::{ProfileUnlock, Zeroizing};
 use serde::{Deserialize, Serialize};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -49,7 +52,7 @@ pub struct ConnectPlan {
     /// HDR and pad into `settings`; the session fits the mode to the panel.
     pub overrides: Option<GameOverrides>,
     /// Magic packet first; wake-and-wait if the dial fails. Off with no MAC, and when
-    /// auto-wake is off — VPN hosts look offline when they aren't.
+    /// auto-wake is off — VPN hosts look offline when they aren't. Off for a host with an invite.
     pub wake: bool,
     /// Handshake budget override. Request-access passes one that outlasts the host's approval
     /// wait (`trust::REQUEST_ACCESS_TIMEOUT`): the host PARKS until an operator approves.
@@ -63,6 +66,8 @@ pub struct ConnectPlan {
     /// This shell asks for a profile's password and spawns again with it after a
     /// `profile-locked` refusal ([`PROMPTS_UNLOCK_ARG`]).
     pub prompts_unlock: bool,
+    /// A pad session: the session opens no window and asks for no picture ([`CONTROLLER_ARG`]).
+    pub controller: bool,
 }
 
 /// Handshake budget when the plan and `--connect-timeout` both omit one.
@@ -130,8 +135,11 @@ impl ConnectPlan {
             &Settings::load(),
         );
         // Caller's target wins: its fingerprint may be TOFU (not yet stored), and `wake`
-        // must follow this MAC, not the record's.
-        plan.wake = plan.settings.auto_wake && !host.mac.is_empty();
+        // must follow this MAC, not the record's. A typed address of a host with an invite
+        // still joins it.
+        let mut host = host;
+        host.invite = host.invite.or_else(|| stored.invite.clone());
+        plan.wake = plan.settings.auto_wake && !host.mac.is_empty() && host.invite.is_none();
         plan.host = host;
         plan.overrides = plan.cached_overrides();
         plan
@@ -158,6 +166,7 @@ impl ConnectPlan {
         plan.wake = false;
         plan.tofu = dial.tofu;
         plan.prompts_unlock = true;
+        plan.controller = req.controller;
         if let Some(profile) = &dial.who.profile {
             plan.play_as(profile.clone());
         }
@@ -192,13 +201,14 @@ impl ConnectPlan {
             profile: host.profile.as_ref().map(|p| p.id.clone()),
             preset,
             preset_override: one_off_preset.map(str::to_string),
-            wake: settings.auto_wake && !host.mac.is_empty(),
+            wake: settings.auto_wake && !host.mac.is_empty() && host.invite.is_none(),
             settings,
             overrides: None,
             connect_timeout_secs: None,
             tofu: false,
             clipboard: host.clipboard_sync,
             prompts_unlock: false,
+            controller: false,
         }
     }
 
@@ -215,11 +225,16 @@ impl ConnectPlan {
 
     /// Session argv for this plan, assembled once so shells cannot spawn different sessions.
     /// Every value rides in its flag's element (`--flag=value`), so no value reads as a flag.
+    /// A host with an invite is named by its pin and its label: the session reads the invite
+    /// from its stdin ([`Secrets`]) or from the saved host, and any process can read an argv.
     pub fn session_args(&self) -> Vec<String> {
-        let mut args = vec![format!(
-            "--connect={}",
-            punktfunk_core::client::join_host_port(&self.host.addr, self.host.port)
-        )];
+        let mut args = vec![match self.host.invite {
+            Some(_) => format!("--host-label={}", self.host.name),
+            None => format!(
+                "--connect={}",
+                punktfunk_core::client::join_host_port(&self.host.addr, self.host.port)
+            ),
+        }];
         if let Some(fp) = self.host.pin() {
             args.push(format!("--fp={fp}"));
         }
@@ -242,6 +257,9 @@ impl ConnectPlan {
         }
         if self.prompts_unlock {
             args.push(PROMPTS_UNLOCK_ARG.into());
+        }
+        if self.controller {
+            args.push(CONTROLLER_ARG.into());
         }
         // No `--window-pos`: Wayland compositors own placement, so the flag is a silent
         // no-op from GTK/CLI. Windows appends its own. An X11-only special case is drift.
@@ -440,19 +458,35 @@ pub enum LinkStep {
     Pair(ConnectRequest),
     /// This saved host's shelf. A shelf dials nothing, so a guessable name needs no prompt.
     Browse(HostTarget),
+    /// An invite, for a host that need not be saved: the join screen names the host and the
+    /// invite's server, and `req` connects once the person agrees.
+    Join(ConnectRequest),
     Unsupported(Route),
 }
 
-/// The step a shell takes for `link`: [`plan_from_link`] as a request, and the browse route.
-/// A link's `preset=` is a one-off: it shapes this connect and rebinds nothing.
+/// The step a shell takes for `link`: [`plan_from_link`] as a request, and the invite and browse
+/// routes. A link's `preset=` is a one-off: it shapes this connect and rebinds nothing. A host
+/// joined through an invite has no shelf to browse.
 pub fn link_step(
     link: &DeepLink,
     known: &KnownHosts,
     catalog: &PresetsFile,
     base: &Settings,
 ) -> Result<LinkStep, PlanError> {
+    if let Some(host) = HostTarget::invited(link, known) {
+        return Ok(LinkStep::Join(ConnectRequest {
+            host,
+            from_link: true,
+            ..ConnectRequest::default()
+        }));
+    }
     if link.route == Route::Browse {
         return match crate::deeplink::resolve_host(link, known) {
+            HostResolution::Known(i) | HostResolution::Confirm(i)
+                if known.hosts[i].invite.is_some() =>
+            {
+                Ok(LinkStep::Unsupported(Route::Browse))
+            }
             HostResolution::Known(i) | HostResolution::Confirm(i) => {
                 Ok(LinkStep::Browse(HostTarget::from(&known.hosts[i])))
             }
@@ -536,15 +570,15 @@ fn opens_where(req: ConnectRequest, here: impl FnOnce(u16, &str) -> bool) -> Ope
 }
 
 /// Wake `host` and wait for it on this thread ([`wake_and_wait_with`]), with this client's own
-/// browse for its adverts and the hosts file's Keep this address, probing for 900 ms of every
-/// second. `each` sees every tick before its packet goes out and returns `false` to stop.
+/// browse for its adverts and the host's saved record, each probe as long as a presence sweep's.
+/// `each` sees every tick before its packet goes out and returns `false` to stop.
 ///
 /// [`wake_and_wait_with`]: crate::connect::wake_and_wait_with
 pub fn wake_and_wait(host: &HostTarget, each: impl FnMut(&WakeTick) -> bool) -> Woken {
-    use crate::connect::{wake_and_wait_with, WAKE_PROBE};
+    use crate::{connect::wake_and_wait_with, trust::PROBE_TIMEOUT};
     let mut adverts = crate::discovery::AdvertWatch::start();
     let advert = || adverts.poll(host.pin(), &host.addr, host.port);
-    wake_and_wait_with(host, host.keeps_addr(), WAKE_PROBE, advert, each)
+    wake_and_wait_with(host, host.record().as_ref(), PROBE_TIMEOUT, advert, each)
 }
 
 /// Everything a session needs, resolved by the caller — what `--resolved-spec`
@@ -647,22 +681,28 @@ impl ResolvedSpec {
     }
 }
 
-/// One event from the session child's stdout contract (`{"ready":true}`, `stats-json:`,
-/// `{"error":…}`, `{"ended":…}`, then EOF and an exit code). Parsed once so
-/// shells cannot disagree about what "ready" or "trust rejected" means.
+/// One event from the session child's stdout contract ([`SessionLine`]), then EOF and an
+/// exit code. Parsed once so shells cannot disagree about what "ready" or "trust rejected"
+/// means.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
     /// First frame presented — the stream is up.
     Ready,
-    /// `{"awaiting_approval":true}`: the host parked the dial for its operator.
+    /// `{"awaiting_approval":{}}`: the host parked the dial for its operator.
     AwaitingApproval,
     /// `{"start":{"stage":…,"percent":…}}`: what the host waits on before the first picture
     /// ([`crate::connect::start_line`]).
     Start(punktfunk_core::quic::StartStatus),
-    /// One `stats-json:` window, once a second.
+    /// One `stats` window, once a second.
     Stats(Box<punktfunk_core::hud::StatsSnapshot>),
+    /// `{"state":{"mute":…}}`: whether the host's sound is off on this device. A pad session
+    /// sends it only toward a host that can send its sound, so a shell shows its switch on one.
+    Muted(bool),
     Error(SessionError),
     Ended(String),
+    /// The host's invite let this device in: the token for the next join, and the host's name.
+    /// The SPAWNER saves the host, as it saves the window.
+    Joined(Joined),
     /// Session window logical size under match-window. The SPAWNER persists it:
     /// a renderer that load-modify-saves settings would be a concurrent writer for a
     /// value only the parent needs.
@@ -674,52 +714,62 @@ pub enum SessionEvent {
     Exited(i32),
 }
 
-/// Parse one stdout line of the session contract. `None` for the text `stats:` line, which
-/// is for a person reading a log, and for stray output.
+/// Parse one stdout line of the session contract: `{"name":{…}}`, whose one key names the
+/// event. `None` for a name this build does not read, a body without what its event needs,
+/// and stray output.
 pub fn parse_session_line(line: &str) -> Option<SessionEvent> {
-    if let Some(json) = line.strip_prefix("stats-json: ") {
-        return serde_json::from_str(json)
-            .ok()
-            .map(|s| SessionEvent::Stats(Box::new(s)));
+    fn text<'a>(body: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+        body.get(key).and_then(|v| v.as_str())
     }
-    let v: serde_json::Value = serde_json::from_str(line).ok()?;
-    if v.get("ready").and_then(|r| r.as_bool()) == Some(true) {
-        return Some(SessionEvent::Ready);
+    fn number(body: &serde_json::Value, key: &str) -> Option<u64> {
+        body.get(key).and_then(|v| v.as_u64())
     }
-    if v.get("awaiting_approval").and_then(|r| r.as_bool()) == Some(true) {
-        return Some(SessionEvent::AwaitingApproval);
+    let serde_json::Value::Object(message) = serde_json::from_str(line).ok()? else {
+        return None;
+    };
+    if message.len() != 1 {
+        return None;
     }
-    if let Some(start) = v.get("start") {
-        use punktfunk_core::quic::{StartStage, StartStatus};
-        let number = |k: &str| start.get(k).and_then(|n| n.as_u64());
-        let stage = number("stage").and_then(|s| u8::try_from(s).ok());
-        return Some(SessionEvent::Start(StartStatus {
-            stage: StartStage::from_u8(stage?),
-            percent: number("percent")
-                .and_then(|p| u8::try_from(p).ok())
-                .filter(|p| *p <= 100),
-        }));
-    }
-    if let Some(msg) = v.get("error").and_then(|m| m.as_str()) {
-        return Some(SessionEvent::Error(SessionError {
-            msg: msg.to_string(),
-            trust_rejected: v.get("trust_rejected").and_then(|t| t.as_bool()) == Some(true),
-            refused: v
-                .get("refused")
-                .and_then(|r| r.as_str())
-                .and_then(punktfunk_core::reject::RejectReason::from_token),
-        }));
-    }
-    if let Some(msg) = v.get("ended").and_then(|m| m.as_str()) {
-        return Some(SessionEvent::Ended(msg.to_string()));
-    }
-    if let Some(win) = v.get("window") {
-        let dim = |k: &str| win.get(k).and_then(|n| n.as_u64()).map(|n| n as u32);
-        if let (Some(w), Some(h)) = (dim("w"), dim("h")) {
-            return Some(SessionEvent::Window { w, h });
+    let (name, body) = message.into_iter().next()?;
+    match name.as_str() {
+        "ready" => Some(SessionEvent::Ready),
+        "awaiting_approval" => Some(SessionEvent::AwaitingApproval),
+        "start" => {
+            use punktfunk_core::quic::{StartStage, StartStatus};
+            let stage = number(&body, "stage").and_then(|s| u8::try_from(s).ok());
+            Some(SessionEvent::Start(StartStatus {
+                stage: StartStage::from_u8(stage?),
+                percent: number(&body, "percent")
+                    .and_then(|p| u8::try_from(p).ok())
+                    .filter(|p| *p <= 100),
+            }))
         }
+        "stats" => serde_json::from_value(body)
+            .ok()
+            .map(|s| SessionEvent::Stats(Box::new(s))),
+        "state" => Some(SessionEvent::Muted(body.get("mute")?.as_bool()?)),
+        "error" => Some(SessionEvent::Error(SessionError {
+            msg: text(&body, "message")?.to_string(),
+            trust_rejected: body.get("trust_rejected").and_then(|t| t.as_bool()) == Some(true),
+            refused: text(&body, "refused")
+                .and_then(punktfunk_core::reject::RejectReason::from_token),
+            invite: text(&body, "invite").and_then(InviteError::from_token),
+        })),
+        "joined" => Some(SessionEvent::Joined(Joined {
+            rejoin: serde_json::from_value(body.get("rejoin")?.clone()).ok()?,
+            host_name: text(&body, "host_name")?.to_string(),
+        })),
+        "ended" => Some(SessionEvent::Ended(text(&body, "message")?.to_string())),
+        // Half a size is no event: persisting it is worse than ignoring it.
+        "window" => {
+            let dim = |key| number(&body, key).map(|n| n as u32);
+            Some(SessionEvent::Window {
+                w: dim("w")?,
+                h: dim("h")?,
+            })
+        }
+        _ => None,
     }
-    None
 }
 
 /// The session's exit codes, beside its stdout lines. 0 is a clean end.
@@ -733,17 +783,119 @@ pub mod exit {
 
 /// Session flag: read one profile unlock from stdin before dialing ([`read_unlock`]).
 pub const UNLOCK_STDIN_ARG: &str = "--unlock-stdin";
+/// Session flag: read the host's invite from stdin before dialing, ahead of an unlock.
+pub const INVITE_STDIN_ARG: &str = "--invite-stdin";
 /// Session flag: the spawning shell asks for a profile's password, so the dial offers it.
 pub const PROMPTS_UNLOCK_ARG: &str = "--prompts-unlock";
+/// Session flag: the display name of the profile `--as` names, for the window title.
+pub const PROFILE_NAME_ARG: &str = "--as-name";
+/// Session flag: a pad session, with no window and no picture.
+pub const CONTROLLER_ARG: &str = "--controller";
 /// Longest unlock frame on the session's stdin.
 pub const UNLOCK_STDIN_MAX: usize = 4096;
+/// Longest invite on the session's stdin. Its server name is the one part without a fixed size.
+const INVITE_STDIN_MAX: usize = 2048;
 
-/// Write `unlock` to a session's stdin as `len u32 LE ‖ ProfileUnlock frame`, then close it by
-/// dropping `to`. Every copy made here wipes.
-pub fn write_unlock(
-    mut to: impl std::io::Write,
-    unlock: punktfunk_core::quic::v2::msg::ProfileUnlock,
-) -> std::io::Result<()> {
+/// What a session reads from its stdin before it dials. Neither secret ever goes on its command
+/// line or in its environment, which other processes can read.
+#[derive(Default)]
+pub struct Secrets {
+    unlock: Option<ProfileUnlock>,
+    /// The host the session joins, with its invite.
+    join: Option<HostTarget>,
+    /// The pipe stays open behind the secrets for the lines of [`crate::session_control`].
+    control: bool,
+}
+
+impl Secrets {
+    /// `plan`'s invite, if its host has one, and the dial's unlock. A pad session has no window
+    /// to close, so its pipe stays open for control lines, and closing the pipe ends it.
+    pub fn of(plan: &ConnectPlan, unlock: Option<ProfileUnlock>) -> Secrets {
+        let join = plan.host.invite.is_some().then(|| plan.host.clone());
+        Secrets {
+            unlock,
+            join,
+            control: plan.controller,
+        }
+    }
+
+    /// The flags that tell the session what to read, empty when its stdin holds nothing.
+    fn args(&self) -> impl Iterator<Item = &'static str> {
+        let invite = self.join.as_ref().map(|_| INVITE_STDIN_ARG);
+        let unlock = self.unlock.as_ref().map(|_| UNLOCK_STDIN_ARG);
+        let control = self.control.then_some(crate::session_control::STDIN_ARG);
+        [invite, unlock, control].into_iter().flatten()
+    }
+
+    /// Write the secrets in the order [`read_secrets`] takes them.
+    fn write(self, to: &mut impl std::io::Write) -> std::io::Result<()> {
+        if let Some(invite) = self.join.and_then(|h| h.invite) {
+            let json = serde_json::to_vec(&invite)?;
+            to.write_all(&(json.len() as u32).to_le_bytes())?;
+            to.write_all(&json)?;
+        }
+        match self.unlock {
+            Some(unlock) => write_unlock(to, unlock),
+            None => to.flush(),
+        }
+    }
+}
+
+/// The secrets [`Secrets`] sent, as the flags name them, then EOF. With `control` the pipe goes
+/// on behind them, and what follows stays unread: each secret is read by its length. Anything
+/// else is an error, which carries no byte of either.
+pub fn read_secrets(
+    mut from: impl std::io::Read,
+    invite: bool,
+    unlock: bool,
+    control: bool,
+) -> std::io::Result<(Option<HostInvite>, Option<ProfileUnlock>)> {
+    let bad = |what| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
+    let invite = match invite {
+        false => None,
+        true => {
+            let mut len = [0u8; 4];
+            from.read_exact(&mut len)?;
+            let len = u32::from_le_bytes(len) as usize;
+            if len > INVITE_STDIN_MAX {
+                return Err(bad("invite over its bound"));
+            }
+            let mut json = Zeroizing::new(vec![0u8; len]);
+            from.read_exact(&mut json)?;
+            Some(serde_json::from_slice(&json).map_err(|_| bad("bad invite"))?)
+        }
+    };
+    let unlock = match unlock {
+        true => Some(read_unlock(&mut from)?),
+        false => None,
+    };
+    if !control && from.read(&mut [0u8; 1])? != 0 {
+        return Err(bad("more on stdin than the flags name"));
+    }
+    Ok((invite, unlock))
+}
+
+/// [`read_secrets`] on this process's stdin, past std's buffer, which is never wiped. Reads
+/// nothing when it has no secret to read. Call it before anything reads `std::io::stdin()`,
+/// whose buffer would take the secrets.
+pub fn read_secrets_from_stdin(
+    invite: bool,
+    unlock: bool,
+    control: bool,
+) -> std::io::Result<(Option<HostInvite>, Option<ProfileUnlock>)> {
+    if !invite && !unlock {
+        return Ok((None, None));
+    }
+    #[cfg(unix)]
+    let raw = std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned()?;
+    #[cfg(windows)]
+    let raw = std::os::windows::io::AsHandle::as_handle(&std::io::stdin()).try_clone_to_owned()?;
+    read_secrets(std::fs::File::from(raw), invite, unlock, control)
+}
+
+/// Write `unlock` to a session's stdin as `len u32 LE ‖ ProfileUnlock frame`. Every copy made
+/// here wipes.
+fn write_unlock(to: &mut impl std::io::Write, unlock: ProfileUnlock) -> std::io::Result<()> {
     let frame = unlock.encode();
     drop(unlock);
     to.write_all(&(frame.len() as u32).to_le_bytes())?;
@@ -751,12 +903,10 @@ pub fn write_unlock(
     to.flush()
 }
 
-/// The one unlock [`write_unlock`] sent: a length of at most [`UNLOCK_STDIN_MAX`], one whole
-/// `ProfileUnlock` frame inside the wire's bounds, then EOF. Anything else is `InvalidData`,
-/// and no error carries a byte of the frame.
-pub fn read_unlock(
-    mut from: impl std::io::Read,
-) -> std::io::Result<punktfunk_core::quic::v2::msg::ProfileUnlock> {
+/// The one unlock [`write_unlock`] sent: a length of at most [`UNLOCK_STDIN_MAX`], then one
+/// whole `ProfileUnlock` frame inside the wire's bounds. Anything else is `InvalidData`, and no
+/// error carries a byte of the frame.
+fn read_unlock(from: &mut impl std::io::Read) -> std::io::Result<ProfileUnlock> {
     use punktfunk_core::quic::v2::{field, msg, registry};
     let bad = |what| std::io::Error::new(std::io::ErrorKind::InvalidData, what);
     let mut len = [0u8; 4];
@@ -767,9 +917,6 @@ pub fn read_unlock(
     }
     let mut frame = msg::Zeroizing::new(vec![0u8; len]);
     from.read_exact(&mut frame)?;
-    if from.read(&mut [0u8; 1])? != 0 {
-        return Err(bad("more than one unlock frame"));
-    }
     match field::split_frame(&frame, registry::max_body) {
         Ok(Some((ty, body, n))) if n == frame.len() => {
             msg::decode::<msg::ProfileUnlock>(ty, body).map_err(|_| bad("bad unlock frame"))
@@ -778,17 +925,16 @@ pub fn read_unlock(
     }
 }
 
-/// [`read_unlock`] on this process's stdin, past std's buffer, which is never wiped.
-pub fn read_unlock_from_stdin() -> std::io::Result<punktfunk_core::quic::v2::msg::ProfileUnlock> {
-    #[cfg(unix)]
-    let raw = std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned()?;
-    #[cfg(windows)]
-    let raw = std::os::windows::io::AsHandle::as_handle(&std::io::stdin()).try_clone_to_owned()?;
-    read_unlock(std::fs::File::from(raw))
-}
-
-/// One line the session writes on stdout; [`parse_session_line`] reads each back.
+/// One line the session writes on stdout, each `{"name":{…}}`: the one key names the event
+/// and its body is an object, so a body can gain fields. [`parse_session_line`] reads each
+/// back. A reader skips a name or a field it does not know.
 pub enum SessionLine<'a> {
+    /// The first line: this build's version and the commands it reads on stdin
+    /// ([`crate::session_control::COMMANDS`]), none while the channel is off.
+    Hello {
+        version: &'a str,
+        commands: &'a [&'a str],
+    },
     Ready,
     AwaitingApproval,
     Start(punktfunk_core::quic::StartStatus),
@@ -798,51 +944,87 @@ pub enum SessionLine<'a> {
         trust_rejected: Option<bool>,
         refused: Option<punktfunk_core::reject::RejectReason>,
     },
+    /// An [`SessionLine::Error`] of a join. `why` is its own field, for the store and a program.
+    JoinFailed {
+        msg: &'a str,
+        why: InviteError,
+    },
+    Joined(&'a Joined),
     Ended(&'a str),
     Window {
         w: u32,
         h: u32,
     },
-    /// `stats:` for a person reading a log, then `stats-json:` for a program. The text is
-    /// written as one line.
-    Stats {
-        text: &'a str,
-        snap: &'a punktfunk_core::hud::StatsSnapshot,
-    },
+    /// One window's figures, once a second.
+    Stats(&'a punktfunk_core::hud::StatsSnapshot),
+    /// What the stdin commands set, as it is now.
+    State(&'a crate::session_control::State),
+    /// The answer to a stdin line the session did not apply.
+    Rejected(&'a crate::session_control::Rejected),
 }
 
 impl SessionLine<'_> {
     fn render(&self) -> String {
         use serde_json::json;
-        match self {
-            SessionLine::Ready => json!({ "ready": true }).to_string(),
-            SessionLine::AwaitingApproval => json!({ "awaiting_approval": true }).to_string(),
+        // A body written by its type keeps its fields in their order; `json!` sorts them.
+        fn line(name: &str, body: &impl Serialize) -> String {
+            let body = serde_json::to_string(body).unwrap_or_else(|_| "{}".into());
+            format!(r#"{{"{name}":{body}}}"#)
+        }
+        #[derive(Serialize)]
+        struct Hello<'a> {
+            version: &'a str,
+            commands: &'a [&'a str],
+        }
+        #[derive(Serialize)]
+        struct Failure<'a> {
+            message: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            trust_rejected: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            refused: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            invite: Option<&'a str>,
+        }
+        match *self {
+            SessionLine::Hello { version, commands } => line("hello", &Hello { version, commands }),
+            SessionLine::Ready => line("ready", &json!({})),
+            SessionLine::AwaitingApproval => line("awaiting_approval", &json!({})),
             SessionLine::Start(s) => {
-                json!({ "start": { "stage": s.stage as u8, "percent": s.percent } }).to_string()
+                let body = json!({ "stage": s.stage as u8, "percent": s.percent });
+                line("start", &body)
             }
             SessionLine::Error {
                 msg,
                 trust_rejected,
                 refused,
             } => {
-                let mut line = json!({ "error": msg });
-                if let Some(t) = trust_rejected {
-                    line["trust_rejected"] = json!(t);
-                }
-                if let Some(r) = refused {
-                    line["refused"] = json!(r.as_str());
-                }
-                line.to_string()
+                let body = Failure {
+                    message: msg,
+                    trust_rejected,
+                    refused: refused.map(|r| r.as_str()),
+                    invite: None,
+                };
+                line("error", &body)
             }
-            SessionLine::Ended(msg) => json!({ "ended": msg }).to_string(),
-            // Not `json!`: its map sorts keys, and this line is written `w` first.
-            SessionLine::Window { w, h } => format!(r#"{{"window":{{"w":{w},"h":{h}}}}}"#),
-            // Always exactly two lines: a line break in the text would start a contract line.
-            SessionLine::Stats { text, snap } => format!(
-                "stats: {}\nstats-json: {}",
-                text.replace(['\r', '\n'], " "),
-                serde_json::to_string(snap).unwrap_or_default()
+            SessionLine::JoinFailed { msg, why } => {
+                let body = Failure {
+                    message: msg,
+                    trust_rejected: None,
+                    refused: None,
+                    invite: Some(why.as_str()),
+                };
+                line("error", &body)
+            }
+            SessionLine::Joined(j) => line(
+                "joined",
+                &json!({ "rejoin": j.rejoin, "host_name": j.host_name }),
             ),
+            SessionLine::Ended(msg) => line("ended", &json!({ "message": msg })),
+            SessionLine::Window { w, h } => format!(r#"{{"window":{{"w":{w},"h":{h}}}}}"#),
+            SessionLine::Stats(snap) => line("stats", snap),
+            SessionLine::State(state) => line("state", state),
+            SessionLine::Rejected(rejected) => line("rejected", rejected),
         }
     }
 }
@@ -934,8 +1116,9 @@ const SESSION_BIN: &str = "punktfunk-session.exe";
 #[cfg(not(windows))]
 const SESSION_BIN: &str = "punktfunk-session";
 
-/// Records cancellation and kills the spawned session child. Cancellation remains
-/// visible when it arrives before the child is armed or after an event is queued.
+/// Records cancellation, and ends or steers the spawned session child. Cancellation remains
+/// visible when it arrives before the child is armed or after an event is queued. A pad
+/// session's control pipe is the child's `stdin`, so it closes with this process too.
 #[derive(Clone, Debug, Default)]
 pub struct CancelHandle {
     child: Arc<Mutex<Option<Child>>>,
@@ -950,31 +1133,54 @@ impl CancelHandle {
         }
     }
 
-    /// End the session the way its own window does: SIGTERM, which the session's SDL turns
-    /// into a quit event and so a quit-close of the host. A child still up after `grace` is
-    /// killed. Windows has no SIGTERM, so it kills at once.
+    /// End the session the way its own window does, with a quit-close of the host: SIGTERM, or
+    /// on Windows, which has none, the end of the control pipe. A child still up after `grace`
+    /// is killed. Windows kills a child without a control pipe at once.
     pub fn terminate(&self, grace: std::time::Duration) {
-        self.cancelled.store(true, Ordering::SeqCst);
+        let again = self.cancelled.swap(true, Ordering::SeqCst);
+        let mut slot = self.child.lock().unwrap();
+        let Some(child) = slot.as_mut() else { return };
         #[cfg(unix)]
-        {
-            let slot = self.child.lock().unwrap();
-            let Some(child) = slot.as_ref() else { return };
+        let asked = {
             // SAFETY: the lock is held, and the reaper takes the child out under it before
             // `wait`, so this pid is still our unreaped child and names no other process.
             unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-            drop(slot);
-            let me = self.clone();
-            let _ = std::thread::Builder::new()
-                .name("pf-session-term".into())
-                .spawn(move || {
-                    std::thread::sleep(grace);
-                    me.kill();
-                });
-        }
+            true
+        };
         #[cfg(not(unix))]
-        {
-            let _ = grace;
-            self.kill();
+        let asked = child.stdin.take().is_some();
+        drop(slot);
+        match (asked, again) {
+            (true, _) => {
+                let me = self.clone();
+                let _ = std::thread::Builder::new()
+                    .name("pf-session-term".into())
+                    .spawn(move || {
+                        std::thread::sleep(grace);
+                        me.kill();
+                    });
+            }
+            // The pipe went with an earlier call, whose grace still runs.
+            (false, true) => {}
+            (false, false) => self.kill(),
+        }
+    }
+
+    /// Write one line of [`crate::session_control`] to the session, as `{"mute":false}`. An
+    /// error when no child runs, or it was started without a control pipe.
+    pub fn control(&self, line: &str) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut slot = self.child.lock().unwrap();
+        let pipe = slot.as_mut().and_then(|child| child.stdin.as_mut());
+        let pipe = pipe.ok_or(std::io::ErrorKind::NotConnected)?;
+        pipe.write_all(format!("{line}\n").as_bytes())
+    }
+
+    /// Turn the host's sound on this device off or on in a pad session, which answers with
+    /// [`SessionEvent::Muted`]. A session that is gone answers with its exit alone.
+    pub fn mute(&self, muted: bool) {
+        if let Err(e) = self.control(&format!(r#"{{"mute":{muted}}}"#)) {
+            tracing::warn!(error = %e, muted, "sound switch did not reach the session");
         }
     }
 
@@ -1037,7 +1243,9 @@ pub fn spawn_session(
     on_event: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<CancelHandle, String> {
     let (cmd, spec_path) = session_command(plan);
-    let slot = spawn_child(cmd, spec_path, cancel, std::io::stderr(), on_event)?;
+    let secrets = Secrets::of(plan, None);
+    let stderr = std::io::stderr();
+    let slot = spawn_child_with(cmd, spec_path, cancel, stderr, secrets, on_event)?;
     tracing::info!(
         host = %plan.host.addr, port = plan.host.port,
         preset = plan.preset.as_ref().map(|p| p.name.as_str()).unwrap_or("-"),
@@ -1057,25 +1265,28 @@ pub fn spawn_child(
     stderr_sink: impl std::io::Write + Send + 'static,
     on_event: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<CancelHandle, String> {
-    spawn_child_with_unlock(cmd, spec_path, cancel, stderr_sink, None, on_event)
+    let secrets = Secrets::default();
+    spawn_child_with(cmd, spec_path, cancel, stderr_sink, secrets, on_event)
 }
 
-/// [`spawn_child`] for a dial that carries `unlock`: the child gets [`UNLOCK_STDIN_ARG`] and
-/// reads the frame from its stdin, never argv or the environment. The frame is written, stdin
-/// closed and this copy wiped before this returns.
-pub fn spawn_child_with_unlock(
+/// [`spawn_child`] for a dial that carries `secrets`: the child gets the flags that name them
+/// and reads them from its stdin. They are written and the unlock wiped before this returns, and
+/// stdin is closed unless the session takes control lines on it. What the session's joins leave
+/// of its host is saved here, before `on_event`.
+pub fn spawn_child_with(
     mut cmd: Command,
     spec_path: Option<std::path::PathBuf>,
     cancel: Option<CancelHandle>,
     stderr_sink: impl std::io::Write + Send + 'static,
-    unlock: Option<punktfunk_core::quic::v2::msg::ProfileUnlock>,
+    secrets: Secrets,
     on_event: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<CancelHandle, String> {
-    if unlock.is_some() {
-        cmd.arg(UNLOCK_STDIN_ARG).stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
+    let join = secrets.join.clone();
+    let piped = secrets.args().next().is_some();
+    cmd.args(secrets.args()).stdin(match piped {
+        true => Stdio::piped(),
+        false => Stdio::null(),
+    });
     cmd.stdout(Stdio::piped())
         // Piped through the ring forwarder, not inherited: a GUI-only log export
         // otherwise holds everything except the stream it was exported about.
@@ -1089,10 +1300,15 @@ pub fn spawn_child_with_unlock(
             return Err(format!("couldn't start {}: {e}", SESSION_BIN));
         }
     };
-    if let (Some(unlock), Some(stdin)) = (unlock, child.stdin.take()) {
-        // A child that gets a torn frame refuses to dial, so a failed write fails closed.
-        if let Err(e) = write_unlock(stdin, unlock) {
-            tracing::warn!(error = %e, "the profile unlock did not reach the session");
+    if let Some(mut stdin) = child.stdin.take() {
+        let control = secrets.control;
+        match secrets.write(&mut stdin) {
+            Ok(()) if control => child.stdin = Some(stdin),
+            Ok(()) => {}
+            // The pipe closes here, and a child that gets a torn frame refuses to dial.
+            Err(e) => {
+                tracing::warn!(error = %e, "the dial's secrets did not reach the session");
+            }
         }
     }
     if let Some(stderr) = child.stderr.take() {
@@ -1120,8 +1336,17 @@ pub fn spawn_child_with_unlock(
                     Err(_) => break,
                 };
                 if let Some(ev) = parse_session_line(&line) {
-                    if let SessionEvent::Window { w, h } = ev {
-                        persist_window_size(w, h);
+                    match (&ev, &join) {
+                        (SessionEvent::Window { w, h }, _) => persist_window_size(*w, *h),
+                        (SessionEvent::Joined(joined), Some(host)) => {
+                            crate::trust::end_join(host, Ok(joined));
+                        }
+                        (SessionEvent::Error(e), Some(host)) => {
+                            if let Some(why) = e.invite {
+                                crate::trust::end_join(host, Err(why));
+                            }
+                        }
+                        _ => {}
                     }
                     on_event(ev);
                 }
@@ -1147,8 +1372,8 @@ pub fn spawn_child_with_unlock(
 }
 
 /// Become the session process (`--exec`): gamescope-wrapper needs the streaming
-/// identity — a supervising parent would break focus and lifecycle. Never
-/// returns on success. Windows has no `exec`, so this runs the child to
+/// identity — a supervising parent would break focus and lifecycle. A host with an invite
+/// must be saved: the session reads the invite from the store. Never returns on success. Windows has no `exec`, so this runs the child to
 /// completion and exits with its code.
 pub fn exec_session(plan: &ConnectPlan) -> std::io::Error {
     let mut cmd = session_process();
@@ -1176,6 +1401,83 @@ mod tests {
     use punktfunk_core::config::{GamepadPref, Mode};
     use punktfunk_core::quic::HdrMeta;
 
+    /// An invite and an unlock cross the session's stdin whole, alone and together. A stream
+    /// that is cut, longer than the flags say or over the bound is refused.
+    #[test]
+    fn an_invite_crosses_the_session_stdin() {
+        use punktfunk_core::quic::v2::msg::{ENROLL_NONE, UNLOCK_PASSWORD};
+        let invite = HostInvite {
+            server: "a.example:9771".into(),
+            code: [7; 20],
+            pq: [8; 32],
+            rejoin: Some([9; 16]),
+            ended: false,
+        };
+        let sent = |with_unlock: bool| {
+            let secret = Zeroizing::new(b"pw".to_vec());
+            let unlock = ProfileUnlock::new(UNLOCK_PASSWORD, secret, true, ENROLL_NONE, vec![]);
+            let mut join = HostTarget::default();
+            join.invite = Some(Box::new(invite.clone()));
+            let secrets = Secrets {
+                unlock: with_unlock.then(|| unlock.unwrap()),
+                join: Some(join),
+                control: false,
+            };
+            let flags: Vec<_> = secrets.args().collect();
+            let mut wire = Vec::new();
+            secrets.write(&mut wire).unwrap();
+            (wire, flags)
+        };
+        let (alone, flags) = sent(false);
+        assert_eq!(flags, [INVITE_STDIN_ARG]);
+        let (got, unlock) = read_secrets(&alone[..], true, false, false).unwrap();
+        assert!(got.as_ref() == Some(&invite) && unlock.is_none());
+        let (both, flags) = sent(true);
+        assert_eq!(flags, [INVITE_STDIN_ARG, UNLOCK_STDIN_ARG]);
+        let (got, unlock) = read_secrets(&both[..], true, true, false).unwrap();
+        assert!(got == Some(invite));
+        assert_eq!(unlock.unwrap().secret.as_slice(), b"pw");
+
+        let mut long = alone.clone();
+        long[..4].copy_from_slice(&(INVITE_STDIN_MAX as u32 + 1).to_le_bytes());
+        for bad in [&alone[..alone.len() - 1], &both[..], &long[..], &[][..]] {
+            assert!(read_secrets(bad, true, false, false).is_err());
+        }
+
+        // With control lines behind them, the secrets are read to their last byte and no further.
+        let line = &b"{\"mute\":true}\n"[..];
+        for (mut wire, unlock) in [(alone, false), (both, true)] {
+            wire.extend_from_slice(line);
+            let mut pipe = &wire[..];
+            read_secrets(&mut pipe, true, unlock, true).unwrap();
+            assert_eq!(pipe, line);
+        }
+    }
+
+    /// The command line of a host with an invite names it by pin and label: no address, no
+    /// secret, no server.
+    #[test]
+    fn an_invites_secret_is_no_argument() {
+        let mut h = host("Desk", "10.0.0.2", "id-1", &"c".repeat(64));
+        h.invite = Some(Box::new(HostInvite {
+            server: "a.example".into(),
+            code: pf_invite::parse_link_code("0123456789abcdefghjkmnpqrstvwxyz").unwrap(),
+            pq: [8; 32],
+            rejoin: Some([0xa5; 16]),
+            ended: false,
+        }));
+        let (catalog, base) = (PresetsFile::default(), Settings::default());
+        let plan = ConnectPlan::resolve(&h, None, None, &catalog, &base);
+        let args = plan.session_args();
+        assert_eq!(args[0], "--host-label=Desk");
+        assert_eq!(args[1], format!("--fp={}", "c".repeat(64)));
+        let line = format!("{} {plan:?}", args.join(" ")).to_lowercase();
+        for hidden in ["0123456789abcdefghjkmnpqrstvwxyz", "165, 165", "a5a5"] {
+            assert!(!line.contains(hidden), "{line}");
+        }
+        assert!(!args.join(" ").contains("10.0.0.2"));
+    }
+
     /// One unlock crosses the session's stdin whole. Past its bound, torn, followed by more
     /// bytes, empty or of another type, the frame is refused.
     #[test]
@@ -1187,7 +1489,8 @@ mod tests {
         let unlock = ProfileUnlock::new(UNLOCK_PASSWORD, secret, true, ENROLL_NONE, vec![]);
         let mut wire = Vec::new();
         write_unlock(&mut wire, unlock.unwrap()).unwrap();
-        let back = read_unlock(&wire[..]).unwrap();
+        let read = |from: &[u8]| read_secrets(from, false, true, false);
+        let back = read(&wire).unwrap().1.unwrap();
         assert_eq!(back.secret.as_slice(), b" tr0ub4dor &3 ");
         assert!(back.stay_signed_in);
 
@@ -1209,8 +1512,75 @@ mod tests {
             &wrong[..],
             &[][..],
         ] {
-            assert!(read_unlock(bad).is_err());
+            assert!(read(bad).is_err());
         }
+    }
+
+    /// Control lines follow the secrets on one stdin, and each reader gets its own bytes: the
+    /// child, which is this test again, reads the secrets past std's buffer and then listens on
+    /// `std::io::stdin()`. The end of the pipe is its quit, well inside the grace.
+    #[test]
+    fn control_lines_follow_the_secrets_on_the_session_stdin() {
+        use punktfunk_core::quic::v2::msg::{ENROLL_NONE, UNLOCK_PASSWORD};
+        const TEST: &str = "control_lines_follow_the_secrets_on_the_session_stdin";
+        const CHILD: &str = "PF_CONTROL_PIPE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // The harness left its own words on this line.
+            println!();
+            let (invite, unlock) = read_secrets_from_stdin(true, true, true).unwrap();
+            let secret = unlock.unwrap().secret.to_vec();
+            let secret = String::from_utf8(secret).unwrap();
+            emit(SessionLine::Ended(&format!(
+                "{} {secret}",
+                invite.unwrap().server
+            )));
+            let lines = crate::session_control::listen(std::io::stdin(), |r| {
+                emit(SessionLine::Rejected(&r));
+            });
+            for r in lines.unwrap() {
+                emit(SessionLine::Ended(&format!("{:?}", r.command)));
+            }
+            return;
+        }
+        let secret = Zeroizing::new(b"pw".to_vec());
+        let unlock = ProfileUnlock::new(UNLOCK_PASSWORD, secret, true, ENROLL_NONE, vec![]);
+        let mut join = HostTarget::default();
+        join.invite = Some(Box::new(HostInvite {
+            server: "a.example".into(),
+            code: [7; 20],
+            pq: [8; 32],
+            rejoin: None,
+            ended: false,
+        }));
+        let secrets = Secrets {
+            unlock: Some(unlock.unwrap()),
+            join: Some(join),
+            control: true,
+        };
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        // The session flags `spawn_child_with` appends are more test names behind `--`.
+        let path = format!("orchestrate::tests::{TEST}");
+        cmd.env(CHILD, "1")
+            .args(["--exact", "--nocapture", "--", &path]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let heard = move |ev| drop(tx.send(ev));
+        let child = spawn_child_with(cmd, None, None, std::io::sink(), secrets, heard).unwrap();
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        // The line waits in the pipe before the child reads a byte.
+        child.mute(false);
+        assert_eq!(next(), SessionEvent::Ended("a.example pw".into()));
+        assert_eq!(next(), SessionEvent::Ended("Mute(false)".into()));
+        if cfg!(windows) {
+            child.terminate(std::time::Duration::from_secs(60));
+            // A second Disconnect leaves the first one its grace.
+            child.terminate(std::time::Duration::ZERO);
+        } else {
+            // SIGTERM ends this child without a word, so the pipe closes by hand.
+            drop(child.child.lock().unwrap().as_mut().unwrap().stdin.take());
+        }
+        assert!(child.control(r#"{"mute":true}"#).is_err());
+        assert_eq!(next(), SessionEvent::Ended("Quit".into()));
+        assert_eq!(next(), SessionEvent::Exited(0));
     }
 
     /// This device's own host never builds a plan, whatever the request carried: it is played
@@ -1257,6 +1627,7 @@ mod tests {
             tofu: false,
             clipboard: false,
             prompts_unlock: false,
+            controller: false,
         };
         assert_eq!(
             plan.session_args(),
@@ -1284,6 +1655,12 @@ mod tests {
         assert!(args.contains(&"--connect-timeout=185".to_string()));
         assert!(args.contains(&"--fullscreen".to_string()));
         assert!(args.contains(&PROMPTS_UNLOCK_ARG.to_string()));
+        assert!(!args.contains(&CONTROLLER_ARG.to_string()));
+        assert_eq!(Secrets::of(&plan, None).args().count(), 0);
+        plan.controller = true;
+        assert!(plan.session_args().contains(&CONTROLLER_ARG.to_string()));
+        let flags: Vec<_> = Secrets::of(&plan, None).args().collect();
+        assert_eq!(flags, [crate::session_control::STDIN_ARG]);
         // Fullscreen Always outranks a preset that turned streams fullscreen off.
         plan.settings.fullscreen_on_stream = false;
         plan.settings.set_fullscreen_always(true);
@@ -1449,6 +1826,61 @@ mod tests {
                 other => panic!("{url}: expected a confirmation, got {other:?}"),
             }
         }
+    }
+
+    /// An invite link joins a host this device never saved. The link a saved
+    /// host came with carries its rejoin token, under the link's own name. A host with an invite wakes for no link and has
+    /// no shelf.
+    #[test]
+    fn an_invite_link_joins_its_host() {
+        let (fp, pq) = ("c".repeat(64), "b1".repeat(32));
+        let url = format!("punktfunk://invite/0123456789abcdefghjkmnpqrstvwxyz?server=a.example&pq={pq}&name=Desk");
+        let step = |url: &str, known: &KnownHosts| {
+            let base = Settings {
+                auto_wake: true,
+                ..Settings::default()
+            };
+            let link = deeplink::parse(url).unwrap();
+            link_step(&link, known, &PresetsFile::default(), &base)
+        };
+        let Ok(LinkStep::Join(req)) = step(&url, &KnownHosts::default()) else {
+            panic!("an invite needs no saved host");
+        };
+        assert_eq!(
+            (req.host.name.as_str(), req.host.addr.as_str()),
+            ("Desk", "")
+        );
+        let connect = Connect::start(req.clone(), true, true);
+        assert!(!connect.wakes_first());
+        let gate = connect.gate(&KnownHosts::default());
+        assert_eq!(
+            gate,
+            Gate::Dial {
+                fp_hex: format!("pq:{pq}")
+            }
+        );
+
+        let mut saved = host("Couch PC", "10.0.0.2", "id-1", &fp);
+        saved.pq_pin = pq.clone();
+        saved.invite = req.host.invite.map(|mut i| {
+            i.rejoin = Some([3; 16]);
+            i
+        });
+        let known = KnownHosts { hosts: vec![saved] };
+        let Ok(LinkStep::Join(again)) = step(&url, &known) else {
+            panic!("a saved host joins too");
+        };
+        assert_eq!(again.host.name, "Desk");
+        let mut saved = HostTarget::from(&known.hosts[0]);
+        saved.name = again.host.name.clone();
+        assert_eq!(again.host, saved);
+        let shelf = step("punktfunk://browse/id-1", &known);
+        assert_eq!(shelf, Ok(LinkStep::Unsupported(Route::Browse)));
+        let Ok(LinkStep::Connect { req, wake, .. }) = step("punktfunk://connect/id-1", &known)
+        else {
+            panic!("its card's link connects");
+        };
+        assert!(!wake && req.host.invite.is_some());
     }
 
     /// Where a link leads: a row per outcome of `plan_from_link` and per route, then the own-host
@@ -1810,42 +2242,44 @@ mod tests {
     #[test]
     fn session_contract_lines() {
         assert_eq!(
-            parse_session_line(r#"{"ready":true}"#),
+            parse_session_line(r#"{"ready":{}}"#),
             Some(SessionEvent::Ready)
         );
         assert_eq!(
-            parse_session_line(r#"{"error":"no route","trust_rejected":false}"#),
+            parse_session_line(r#"{"error":{"message":"no route","trust_rejected":false}}"#),
             Some(SessionEvent::Error(SessionError {
                 msg: "no route".into(),
                 trust_rejected: false,
                 refused: None,
+                invite: None,
             }))
         );
         assert_eq!(
-            parse_session_line(r#"{"error":"pin","trust_rejected":true}"#),
+            parse_session_line(r#"{"error":{"message":"pin","trust_rejected":true}}"#),
             Some(SessionEvent::Error(SessionError {
                 msg: "pin".into(),
                 trust_rejected: true,
                 refused: None,
+                invite: None,
             }))
         );
         // A refusal names itself; a token from a newer session is an untyped failure.
         assert_eq!(
-            parse_session_line(r#"{"error":"gone","refused":"profile-unknown"}"#),
+            parse_session_line(r#"{"error":{"message":"gone","refused":"profile-unknown"}}"#),
             Some(SessionEvent::Error(SessionError {
                 msg: "gone".into(),
                 trust_rejected: false,
                 refused: Some(punktfunk_core::reject::RejectReason::ProfileUnknown),
+                invite: None,
             }))
         );
         assert!(matches!(
-            parse_session_line(r#"{"error":"x","refused":"from-a-newer-session"}"#),
+            parse_session_line(r#"{"error":{"message":"x","refused":"from-a-newer-session"}}"#),
             Some(SessionEvent::Error(SessionError { refused: None, .. }))
         ));
         // A locked profile reaches the shell as a refusal with the host's sentence.
-        let Some(SessionEvent::Error(locked)) =
-            parse_session_line(r#"{"error":"Wrong password.","refused":"profile-locked"}"#)
-        else {
+        let locked = r#"{"error":{"message":"Wrong password.","refused":"profile-locked"}}"#;
+        let Some(SessionEvent::Error(locked)) = parse_session_line(locked) else {
             panic!("a refusal line");
         };
         assert_eq!(
@@ -1856,32 +2290,47 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_session_line(r#"{"ended":"Host ended the session"}"#),
+            parse_session_line(r#"{"ended":{"message":"Host ended the session"}}"#),
             Some(SessionEvent::Ended("Host ended the session".into()))
         );
         assert_eq!(
             parse_session_line(r#"{"window":{"w":1600,"h":900}}"#),
             Some(SessionEvent::Window { w: 1600, h: 900 })
         );
-        // Half a window line is not an event — persisting half a size is worse than
-        // ignoring it.
         assert_eq!(parse_session_line(r#"{"window":{"w":1600}}"#), None);
-        assert_eq!(parse_session_line("stats: 1280×800@60 · 60 fps"), None);
-        // The snapshot is an event; the text line is for a person reading a log.
-        match parse_session_line(r#"stats-json: {"width":1280,"received":60}"#) {
+        match parse_session_line(r#"{"stats":{"width":1280,"received":60}}"#) {
             Some(SessionEvent::Stats(s)) => assert_eq!((s.width, s.received), (1280, 60)),
             other => panic!("stats line parsed as {other:?}"),
         }
-        assert_eq!(parse_session_line(""), None);
-        assert_eq!(parse_session_line(r#"{"other":1}"#), None);
+        // A pad session's state is its mute alone.
+        assert_eq!(
+            parse_session_line(r#"{"state":{"mute":false}}"#),
+            Some(SessionEvent::Muted(false))
+        );
+        assert_eq!(parse_session_line(r#"{"state":{"mute":"no"}}"#), None);
+        // Stray output, an event from a newer session, and an object that names two.
+        for skipped in [
+            "",
+            "1280×800@60 · 60 fps",
+            r#"{"other":{}}"#,
+            r#"{"error":{}}"#,
+            r#"{"ready":{},"ended":{"message":"x"}}"#,
+        ] {
+            assert_eq!(parse_session_line(skipped), None, "{skipped}");
+        }
     }
 
-    /// Every line the session writes parses back to the event it meant, byte for byte
-    /// where the wire form is pinned above.
+    /// Every line the session writes is one line, and parses back to the event it meant.
+    /// The shells read no `hello` or `rejected`, and `mute` alone of a `state`: those are pinned
+    /// byte for byte.
     #[test]
     fn emitted_lines_parse_back() {
-        let parse = |l: SessionLine| parse_session_line(&l.render());
-        assert_eq!(SessionLine::Ready.render(), r#"{"ready":true}"#);
+        let parse = |l: SessionLine| {
+            let line = l.render();
+            assert!(!line.contains('\n'), "{line}");
+            parse_session_line(&line)
+        };
+        assert_eq!(SessionLine::Ready.render(), r#"{"ready":{}}"#);
         assert_eq!(parse(SessionLine::Ready), Some(SessionEvent::Ready));
         assert_eq!(
             parse(SessionLine::AwaitingApproval),
@@ -1916,6 +2365,7 @@ mod tests {
                 msg: "pin \"x\"\n\tno".into(),
                 trust_rejected: true,
                 refused: None,
+                invite: None,
             }))
         );
         let bare = SessionLine::Error {
@@ -1923,13 +2373,14 @@ mod tests {
             trust_rejected: None,
             refused: None,
         };
-        assert_eq!(bare.render(), r#"{"error":"no window"}"#);
+        assert_eq!(bare.render(), r#"{"error":{"message":"no window"}}"#);
         assert_eq!(
             parse(bare),
             Some(SessionEvent::Error(SessionError {
                 msg: "no window".into(),
                 trust_rejected: false,
                 refused: None,
+                invite: None,
             }))
         );
         let refused = SessionLine::Error {
@@ -1943,7 +2394,32 @@ mod tests {
                 msg: "All seats are taken.".into(),
                 trust_rejected: false,
                 refused: Some(punktfunk_core::reject::RejectReason::NoSeat),
+                invite: None,
             }))
+        );
+        for &(why, _) in InviteError::ALL {
+            let msg = "This invite has ended.";
+            assert_eq!(
+                parse(SessionLine::JoinFailed { msg, why }),
+                Some(SessionEvent::Error(SessionError {
+                    msg: msg.into(),
+                    trust_rejected: false,
+                    refused: None,
+                    invite: Some(why),
+                }))
+            );
+        }
+        let joined = Joined {
+            rejoin: [0xa5; 16],
+            host_name: "Desk \"1\"".into(),
+        };
+        assert_eq!(
+            parse(SessionLine::Joined(&joined)),
+            Some(SessionEvent::Joined(joined))
+        );
+        assert_eq!(
+            SessionLine::Ended("Host ended").render(),
+            r#"{"ended":{"message":"Host ended"}}"#
         );
         assert_eq!(
             parse(SessionLine::Ended("Host ended")),
@@ -1957,26 +2433,40 @@ mod tests {
             received: 60,
             ..Default::default()
         };
-        let stats = SessionLine::Stats {
-            text: "1280×800@60",
-            snap: &snap,
-        }
-        .render();
-        let mut lines = stats.lines();
-        assert_eq!(lines.next(), Some("stats: 1280×800@60"));
-        match lines.next().and_then(parse_session_line) {
+        match parse(SessionLine::Stats(&snap)) {
             Some(SessionEvent::Stats(s)) => assert_eq!((s.width, s.received), (1280, 60)),
-            other => panic!("stats-json parsed as {other:?}"),
+            other => panic!("stats parsed as {other:?}"),
         }
-        let forged = SessionLine::Stats {
-            text: "a\n{\"ready\":true}\r",
-            snap: &snap,
-        }
-        .render();
-        assert_eq!(forged.lines().count(), 2, "{forged}");
-        assert!(forged
-            .lines()
-            .all(|l| parse_session_line(l) != Some(SessionEvent::Ready)));
+
+        use crate::session_control::{ModeSpec, Reason, Rejected, State};
+        let hello = SessionLine::Hello {
+            version: "1.2.3",
+            commands: &["quit", "mute"],
+        };
+        assert_eq!(
+            hello.render(),
+            r#"{"hello":{"version":"1.2.3","commands":["quit","mute"]}}"#
+        );
+        let state = State {
+            mode: ModeSpec {
+                w: 1920,
+                h: 1080,
+                mhz: 60_000,
+            },
+            mute: false,
+            stats: StatsVerbosity::Off,
+            mouse: crate::settings::MouseMode::Capture,
+            fullscreen: true,
+        };
+        assert_eq!(
+            SessionLine::State(&state).render(),
+            r#"{"state":{"mode":{"w":1920,"h":1080,"hz":60},"mute":false,"stats":"off","mouse":"capture","fullscreen":true}}"#
+        );
+        let rejected = Rejected::new(r#"{"volume":3}"#, Reason::Unknown, "no such command");
+        assert_eq!(
+            SessionLine::Rejected(&rejected).render(),
+            r#"{"rejected":{"line":"{\"volume\":3}","reason":"unknown","detail":"no such command"}}"#
+        );
     }
 
     /// No GPU and no store. Host, launch, clipboard, timeout, bitrate, codec, the ring and
@@ -2014,6 +2504,7 @@ mod tests {
             tofu: false,
             clipboard: true,
             prompts_unlock: false,
+            controller: false,
         };
         let force_software = Arc::new(AtomicBool::new(false));
         let probes = |hdr_enabled: bool, hevc_444_hardware: bool| Probes {

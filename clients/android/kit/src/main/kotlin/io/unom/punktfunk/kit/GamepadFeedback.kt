@@ -8,6 +8,7 @@ import android.hardware.lights.LightsManager
 import android.hardware.lights.LightsRequest
 import android.os.Build
 import android.os.CombinedVibration
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -45,6 +46,7 @@ import java.nio.ByteBuffer
 class GamepadFeedback(
     private val handle: Long,
     private val router: GamepadRouter?,
+    private val mic: PadMic,
     private val bodyVibrator: Vibrator? = null,
     private val mirrorPad0: Boolean = false,
     private val rumble: Boolean = true,
@@ -96,6 +98,11 @@ class GamepadFeedback(
 
     private fun sinkFor(pad: Int): PadFeedbackSink? = sinks.firstOrNull { it.ownsPad(pad) }
 
+    /** [PadMic.light] changed: show it on every pad, or clear it for the host to drive again. */
+    fun showMicLight() {
+        for (pad in 0 until MAX_PADS) sinkFor(pad)?.micLed(pad, mic.light ?: 0)
+    }
+
     /** The link to a Razer Kishi's coils, or null. It plays the rumble of the Kishi it holds. */
     @Volatile
     var coils: KishiCoils? = null
@@ -108,6 +115,9 @@ class GamepadFeedback(
         const val TAG_HID_RAW: Byte = 0x05
         const val TAG_AUDIO_CTL: Byte = 0x06
         const val TAG_MIC_LED: Byte = 0x07
+
+        /** `punktfunk_core::input::MAX_PADS`. */
+        const val MAX_PADS = 16
 
         /** Sparse-log cadence for swallowed render failures — see [noteRenderFailure]. */
         const val LOG_EVERY = 128L
@@ -351,7 +361,7 @@ class GamepadFeedback(
         }
         val a = (lo * 0.8 + hi * 0.33).toInt().coerceIn(1, 255)
         runCatching {
-            lv.vibrate(
+            lv.rumble(
                 if (bind.amplitudeControlled) oneShot(a, durationMs)
                 else oneShot(VibrationEffect.DEFAULT_AMPLITUDE, durationMs)
             )
@@ -374,7 +384,7 @@ class GamepadFeedback(
         }
         val a = (lo * 0.8 + hi * 0.33).toInt().coerceIn(1, 255)
         runCatching {
-            v.vibrate(
+            v.rumble(
                 if (v.hasAmplitudeControl()) oneShot(a, durationMs)
                 else oneShot(VibrationEffect.DEFAULT_AMPLITUDE, durationMs)
             )
@@ -415,7 +425,8 @@ class GamepadFeedback(
             TAG_MIC_LED -> {
                 // No InputDevice route is wired for it: only a captured DualSense lights it.
                 val mode = buf.get().toInt() and 0xFF
-                sinkFor(pad)?.micLed(pad, mode)
+                // While the light answers for this device's microphone, the game's has no say.
+                if (mic.light == null) sinkFor(pad)?.micLed(pad, mode)
             }
             TAG_AUDIO_CTL -> {
                 val flags = buf.get().toInt() and 0xFF
@@ -537,6 +548,18 @@ fun deviceBodyVibrator(context: Context): Vibrator? {
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
     return v?.takeIf { it.hasVibrator() }
+}
+
+/**
+ * Plays [effect] as a game's rumble. Android takes a short vibration that names no usage for touch
+ * feedback, and drops it while the player has that off.
+ */
+fun Vibrator.rumble(effect: VibrationEffect) {
+    if (Build.VERSION.SDK_INT >= 33) {
+        vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA))
+    } else {
+        vibrate(effect)
+    }
 }
 
 /**

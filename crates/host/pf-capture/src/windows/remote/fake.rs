@@ -96,6 +96,8 @@ pub(crate) struct FarSide {
     /// Planted values the host closed because they were never adopted.
     pub closed: Vec<u64>,
     pub refuse: Option<Refusal>,
+    /// The next `RESET` is taken and refused.
+    pub refuse_reset: bool,
     /// One batch per `poll`; empty answers no news.
     pub news: VecDeque<Result<Vec<TransportEvent>>>,
     pub secure: bool,
@@ -150,6 +152,20 @@ impl FarSide {
         );
     }
 
+    /// The encoder's own word for its state (`au::ENCODER_*`).
+    pub(crate) fn says(&self, state: u32) {
+        if let Some(drv) = self.encoder.as_ref() {
+            drv.stamp32(offset_of!(au::AuHeader, encoder_state), state);
+        }
+    }
+
+    /// The rate the encoder stamps on its header.
+    pub(crate) fn applies(&self, kbps: u32) {
+        if let Some(drv) = self.encoder.as_ref() {
+            drv.stamp32(offset_of!(au::AuHeader, applied_bitrate_kbps), kbps);
+        }
+    }
+
     /// A composed frame and its access unit.
     pub(crate) fn frame(&mut self, keyframe: bool) {
         self.compose();
@@ -200,6 +216,7 @@ impl FarSide {
             drv.stamp32(offset_of!(au::AuHeader, frames_input), 1);
         }
         self.encoder = Some(drv);
+        self.says(au::ENCODER_OPEN);
         (self.wire_seq, self.source_seq, self.published) = (req.wire_seq_base, 0, 0);
         reply.backend_opened = backend::AMF;
         reply.applied_bitrate_kbps = req.bitrate_kbps;
@@ -209,13 +226,21 @@ impl FarSide {
 
     /// `RESET` restarts the wire domain where the host says; `CLOSE` stops only its own
     /// generation, so a predecessor dropped late never stops its successor.
-    fn ctl(&mut self, req: &EncodeCtlRequest) {
+    fn ctl(&mut self, req: &EncodeCtlRequest) -> Result<()> {
         self.ctls.push(*req);
         match req.op {
-            encode::ENCODE_CTL_RESET => self.wire_seq = req.arg0,
+            encode::ENCODE_CTL_RESET if std::mem::take(&mut self.refuse_reset) => {
+                self.says(au::ENCODER_CLOSED);
+                bail!("the fake encoder did not open again");
+            }
+            encode::ENCODE_CTL_RESET => {
+                self.wire_seq = req.arg0;
+                self.says(au::ENCODER_OPEN);
+            }
             encode::ENCODE_CTL_CLOSE if req.arg0 == self.generation => self.encoder = None,
             _ => {}
         }
+        Ok(())
     }
 }
 
@@ -266,10 +291,7 @@ impl Transport for FakeTransport {
 
     fn encode_ctl(&self) -> EncodeCtlSender {
         let far = self.far.clone();
-        Arc::new(move |req: &EncodeCtlRequest| {
-            lock(&far).ctl(req);
-            Ok(())
-        })
+        Arc::new(move |req: &EncodeCtlRequest| lock(&far).ctl(req))
     }
 
     fn secure_desktop(&self) -> bool {
@@ -580,8 +602,87 @@ pub(crate) mod sessions {
         );
     }
 
-    /// The worker's session, classify-only, through the source's own `try_latest`: a stalled
-    /// encoder or a quiet mirror never raises a rung, and the worker's exit ends the source.
+    /// A mirrored monitor's session with one access unit read.
+    fn worker_session() -> Loop {
+        let hd = geometry(1920, 1080, PixelFormat::Nv12);
+        let classify = Supervision::Classify {
+            idle_after: Duration::from_secs(2),
+        };
+        let mut s = Loop::new(EncoderSite::Worker, classify, hd);
+        s.run(|src| src.try_latest()).unwrap();
+        s.open(hd);
+        s.far().frame(true);
+        s.run(|src| src.try_latest()).unwrap();
+        s
+    }
+
+    /// Tick until the source asks for a rung, at most `ticks`: which, and after how many.
+    fn asked(s: &mut Loop, ticks: u32, compose: bool) -> Option<(u32, Stage)> {
+        (1..=ticks).find_map(|i| {
+            clock::advance(STEP);
+            if compose {
+                s.far().compose();
+            }
+            s.run(|src| src.try_latest()).unwrap();
+            match s.events()[..] {
+                [SourceEvent::RunStage(stage)] => Some((i, stage)),
+                _ => None,
+            }
+        })
+    }
+
+    /// The worker's encoder is reset on the driver's evidence: its own word at once over a
+    /// still desktop, a source frame unanswered for 15 s where the word says nothing.
+    #[test]
+    fn a_worker_encoder_is_reset_on_the_same_evidence() {
+        let mut s = worker_session();
+        s.far().says(au::ENCODER_CLOSED);
+        assert_eq!(asked(&mut s, 1, false), Some((1, Stage::EncoderReset)));
+        assert!(s.enc.as_mut().unwrap().reset());
+        s.src.stage_done(Stage::EncoderReset, StageOutcome::Applied);
+        for _ in 0..3 {
+            clock::advance(STEP);
+            s.far().frame(false);
+            s.run(|src| src.try_latest()).unwrap();
+        }
+        assert!(matches!(s.events()[..], [SourceEvent::RecoveredOutage(_)]));
+
+        let (at, stage) = asked(&mut s, 80, true).expect("a silent encoder is reset");
+        assert_eq!(stage, Stage::EncoderReset);
+        assert!(at >= 59, "asked after {at} ticks, before the 15 s floor");
+    }
+
+    /// A refused reset ends the source, and with it the worker. So does a reset no access unit
+    /// follows while the encoder stays down. Neither ever asks for a driver cycle.
+    #[test]
+    fn a_worker_whose_encoder_stays_down_ends_the_source() {
+        for refused in [true, false] {
+            let mut s = worker_session();
+            s.far().says(au::ENCODER_WEDGED);
+            let (_, stage) = asked(&mut s, 8, false).expect("a wedged encoder is reset");
+            assert_eq!(stage, Stage::EncoderReset);
+            s.far().refuse_reset = refused;
+            let outcome = if s.enc.as_mut().unwrap().reset() {
+                StageOutcome::Applied
+            } else {
+                StageOutcome::Failed
+            };
+            s.src.stage_done(Stage::EncoderReset, outcome);
+            s.far().says(au::ENCODER_WEDGED);
+            let ended = (1..=40).find_map(|i| {
+                clock::advance(STEP);
+                let end = s.run(|src| src.try_latest()).err();
+                assert!(s.events().is_empty(), "no other rung");
+                end.map(|e| (i, format!("{e:#}")))
+            });
+            let (at, error) = ended.expect("the source must end");
+            assert!(error.contains("a reset did not bring it back"), "{error}");
+            assert_eq!(at == 1, refused, "ended after {at} ticks");
+        }
+    }
+
+    /// The worker's session through the source's own `try_latest`: a quiet mirror never raises
+    /// a rung, and the worker's exit ends the source.
     #[test]
     fn a_worker_session_runs_over_the_same_fake() {
         let hd = geometry(1920, 1080, PixelFormat::Nv12);
@@ -605,15 +706,6 @@ pub(crate) mod sessions {
             (Some((1920, 1080)), vec![au("au0", true)])
         );
 
-        // Frames flow and the encoder publishes nothing for 20 s: the ladder's encoder stall,
-        // which classify-only never names.
-        for _ in 0..80 {
-            clock::advance(STEP);
-            s.far().compose();
-            assert_eq!(s.run(latest).unwrap(), (Some((1920, 1080)), vec![]));
-            assert_eq!(s.class(), "healthy");
-            assert!(s.events().is_empty());
-        }
         // A still desktop: healthy under 2 s, idle past it, never stalled.
         let mut classes = Vec::new();
         for _ in 0..16 {

@@ -106,7 +106,7 @@ pub(crate) fn refresh_snapshot(ctx: &Arc<AppCtx>) {
     for k in crate::trust::KnownHosts::load()
         .hosts
         .iter()
-        .filter(|k| k.paired)
+        .filter(|k| k.answers())
     {
         let mgmt = k
             .mgmt_port
@@ -389,7 +389,12 @@ fn row_caption(pal: &Palette, caption: &str) -> View {
 
 /// The plain row with the row-owned label line: label, input, caption — the same skeleton
 /// as an overridable row minus the pill, so both kinds space out identically.
-fn described_labeled(pal: &Palette, label: &str, control: impl Into<View>, caption: &str) -> View {
+pub(super) fn described_labeled(
+    pal: &Palette,
+    label: &str,
+    control: impl Into<View>,
+    caption: &str,
+) -> View {
     vstack((row_label(label), control.into(), row_caption(pal, caption)))
         .spacing(6.0)
         .into()

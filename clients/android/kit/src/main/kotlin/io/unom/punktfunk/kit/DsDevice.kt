@@ -27,9 +27,9 @@ object DsDevice {
     val USB_PIDS = setOf(PID_DUALSENSE, PID_DUALSENSE_EDGE, PID_DUALSHOCK4_V1, PID_DUALSHOCK4_V2)
 
     /**
-     * One captured model: its `GamepadPref` wire byte (the virtual pad the host builds — matching
-     * the physical one), its output-report size (the descriptor-declared size the firmware
-     * expects: DS5 48 = id + 47, Edge 64 = id + 63, DS4 32 = id + 31), its touchpad extent
+     * One captured model: its own kind as the `GamepadPref` wire byte (what the pad declares while
+     * the Controller type is Automatic), its output-report size (the descriptor-declared size the
+     * firmware expects: DS5 48 = id + 47, Edge 64 = id + 63, DS4 32 = id + 31), its touchpad extent
      * (`dualsense_proto::DS_TOUCH_W/H`, `dualshock4_proto::DS4_TOUCH_*`) for normalizing touches
      * onto the wire's 0..65535 space, and the IMU-calibration feature report it answers
      * ([MotionCal]): DS5/Edge `0x05` (id + 40 B), DS4 over USB `0x02` (id + 36 B).
@@ -196,6 +196,17 @@ object DsDevice {
         else -> null
     }
 
+    /** The DualSense or Edge these ids name: the pads with voice coils. A DualShock 4 has none. */
+    fun dualSense(vid: Int, pid: Int): Model? =
+        if (vid == VID_SONY) modelFor(pid)?.takeIf { it != Model.DUALSHOCK4 } else null
+
+    /**
+     * Whether a captured [model] that is declared to the host as [declared] gets pad audio. The pad
+     * needs voice coils and a speaker (no DualShock 4), and the host sends audio to a DualSense only.
+     */
+    fun playsPadAudio(model: Model, declared: Int): Boolean = model != Model.DUALSHOCK4 &&
+        (declared == Gamepad.PREF_DUALSENSE || declared == Gamepad.PREF_DUALSENSEEDGE)
+
     /**
      * The client-consumed fields of one input report. `buttons` is already the WIRE bitmask
      * (`Gamepad.BTN_*`) — the parse maps device bits straight to the wire, the exact inverse of
@@ -215,9 +226,13 @@ object DsDevice {
         val touchActive = BooleanArray(2)
         val touchX = IntArray(2) // raw device coords (0..touchW-1 / 0..touchH-1)
         val touchY = IntArray(2)
+        var headphones = false // plugged into a DualSense's jack; a DualShock 4 never says so here
     }
 
     private const val INPUT_ID = 0x01 // USB input report id, DS5 and DS4 alike
+
+    /** The DS5's plug states: bit 0 headphones, bit 1 microphone. */
+    private const val DS5_PLUGS = 54
 
     /**
      * Where one model's USB input report 0x01 (64 B) keeps each field — the offsets mirror the
@@ -331,6 +346,7 @@ object DsDevice {
             unpackTouch(r, l.touch, out, 0)
             unpackTouch(r, l.touch + 4, out, 1)
         }
+        if (model != Model.DUALSHOCK4 && len > DS5_PLUGS) out.headphones = u8(r, DS5_PLUGS) and 0x01 != 0
         return true
     }
 
@@ -372,9 +388,9 @@ object DsDevice {
     // ---- Output reports ----
     //
     // Every write is valid-flag-selective: only the flagged channel applies, the firmware keeps
-    // the rest (the same contract the host's `parse_ds_output` mirrors — an unflagged parse would
-    // turn every rumble into a lightbar-off). The DS4 is the exception: its builder writes the
-    // full composed motors+LED state each time with both flags, SDL's proven-on-hardware shape.
+    // the rest. The coil source is the exception: every report names it ([ds5HoldRumble]). The
+    // DS4's builder writes the full composed motors+LED state each time with both flags, as SDL
+    // does.
 
     // DS5 output report 0x02, report-relative offsets (`dualsense_proto::parse_ds_output`):
     // [1] valid_flag0 (bit0 compat vibration, bit1 haptics select, bit2 R2 block, bit3 L2 block),
@@ -434,6 +450,14 @@ object DsDevice {
         it[38] = 0x02 // speaker preamp gain
     }
 
+    /** Point the speaker pair at the headphone jack, as at power-on. The speaker is silent then. */
+    fun ds5JackRouteReport(model: Model): ByteArray = newDs5(model).also {
+        it[1] = 0x80.toByte() // flag0: audio-control valid (bit7); [8] stays 0x00, the jack
+    }
+
+    /** The [ds5AudioCtlReport] flag for the output path. */
+    const val AUDIO_CTL_PATH = 0x10
+
     /**
      * The game's own speaker volume, output path and preamp: [raw] is bytes 5..=10 of the report it
      * wrote, [flags] bits 1..4 their valid bits. Bit 0 is the game's haptics select, left out so
@@ -453,17 +477,25 @@ object DsDevice {
      * `(0, 0)` is [ds5AudioHapticsReport], as SDL stops a rumble: it ends the emulation and gives
      * the coils back in one write. A stop that set `HAPTICS_SELECT` would leave them muted.
      */
-    fun ds5RumbleReport(model: Model, low: Int, high: Int): ByteArray =
-        if (low == 0 && high == 0) {
-            ds5AudioHapticsReport(model)
-        } else {
-            newDs5(model).also {
-                it[1] = (DS5_FLAG0_COMPAT_VIBRATION or DS5_FLAG0_HAPTICS_SELECT).toByte()
-                it[39] = DS5_FLAG2_VIBRATION2.toByte()
-                it[3] = wireAmplitudeToByte(high).toByte()
-                it[4] = wireAmplitudeToByte(low).toByte()
-            }
+    fun ds5RumbleReport(model: Model, low: Int, high: Int): ByteArray = ds5HoldRumble(newDs5(model), low, high)
+
+    /**
+     * A copy of [report], a DS5 output report, with the rumble the pad plays written in. A DS5
+     * takes its coil source from every output report: one without the motor levels gives the
+     * coils to audio haptics, and the rumble stops. A report that names the source itself, and
+     * any report while nothing plays, comes back as it is.
+     */
+    fun ds5HoldRumble(report: ByteArray, low: Int, high: Int): ByteArray {
+        val source = DS5_FLAG0_COMPAT_VIBRATION or DS5_FLAG0_HAPTICS_SELECT
+        if (low == 0 && high == 0 || report.size <= 39 || report[0].toInt() != 0x02) return report
+        if (report[1].toInt() and source != 0) return report
+        return report.copyOf().also {
+            it[1] = (it[1].toInt() or source).toByte()
+            it[39] = (it[39].toInt() or DS5_FLAG2_VIBRATION2).toByte()
+            it[3] = wireAmplitudeToByte(high).toByte()
+            it[4] = wireAmplitudeToByte(low).toByte()
         }
+    }
 
     /**
      * DS5/Edge adaptive-trigger effect: [which] 0 = L2, 1 = R2; [effect] is the raw 11-byte

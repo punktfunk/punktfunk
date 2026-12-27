@@ -102,6 +102,7 @@ import io.unom.punktfunk.components.ScreenTitle
 import io.unom.punktfunk.components.launcherIcon
 import io.unom.punktfunk.components.resolveOsIcon
 import io.unom.punktfunk.kit.R
+import io.unom.punktfunk.kit.library.AgeRating
 import io.unom.punktfunk.kit.library.Download
 import io.unom.punktfunk.kit.library.GameEntry
 import io.unom.punktfunk.kit.library.InstallAction
@@ -165,6 +166,8 @@ internal fun TouchLibrary(
     val showsHidden = hidesFor != null && hidden != null
     var search by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
+    // The chosen limit's name; null shows any rating.
+    var ageLimit by rememberSaveable { mutableStateOf<String?>(null) }
     var customize by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<GameEntry?>(null) }
     val closeSearch = {
@@ -176,6 +179,9 @@ internal fun TouchLibrary(
     val saved = rememberSaveableStateHolder()
     if (state is LibState.Loading) SideEffect { saved.removeState("shelf") }
     val ready = state as? LibState.Ready
+    val ageLimits = remember(ready?.games) { AgeRating.limits(ready?.games.orEmpty().flatMap { it.ageRatings }) }
+    // A limit the titles no longer offer has no menu entry to undo it, so it filters nothing.
+    val upTo = ageLimits.firstOrNull { it.label == ageLimit }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             when {
@@ -195,7 +201,7 @@ internal fun TouchLibrary(
                     IconButton(onClick = { searching = true }) {
                         Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.lib_search_titles))
                     }
-                    SortMenu(layout, onLayout)
+                    SortMenu(layout, onLayout, ageLimits, upTo, onAgeLimit = { ageLimit = it?.label })
                     ShelfMenu(
                         hidesFor = hidesFor,
                         onHidden = { onHidden(true) },
@@ -227,6 +233,7 @@ internal fun TouchLibrary(
                         onRefocused = onRefocused,
                         layout = layout,
                         search = search,
+                        upTo = upTo,
                         favorites = favorites,
                         onFavorite = onFavorite,
                         onDetails = { detail = it },
@@ -332,9 +339,16 @@ private fun SearchField(text: String, onChange: (String) -> Unit, onClose: () ->
     )
 }
 
-/** Sort and group, each a list of choices under its heading. */
+/** Sort, group and the age limit, each a list of choices under its heading. */
 @Composable
-private fun SortMenu(layout: ShelfLayout, onLayout: (ShelfLayout) -> Unit) {
+private fun SortMenu(
+    layout: ShelfLayout,
+    onLayout: (ShelfLayout) -> Unit,
+    /** The limits to offer; none hides the choice. */
+    ageLimits: List<AgeRating>,
+    ageLimit: AgeRating?,
+    onAgeLimit: (AgeRating?) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
@@ -359,6 +373,17 @@ private fun SortMenu(layout: ShelfLayout, onLayout: (ShelfLayout) -> Unit) {
                 ChoiceItem(stringResource(label), layout.groupBy == by) {
                     open = false
                     onLayout(layout.copy(groupBy = by))
+                }
+            }
+            if (ageLimits.isNotEmpty()) {
+                HorizontalDivider()
+                MenuHeading(stringResource(R.string.lib_age_rating))
+                (listOf<AgeRating?>(null) + ageLimits).forEach { limit ->
+                    val label = limit?.let { stringResource(R.string.lib_age_up_to, it.label) }
+                    ChoiceItem(label ?: stringResource(R.string.lib_age_any), ageLimit == limit) {
+                        open = false
+                        onAgeLimit(limit)
+                    }
                 }
             }
         }
@@ -470,16 +495,22 @@ private fun ShelfLoading() {
     }
 }
 
-/** The line in a shelf's place: why there is none, or that nothing matches. */
+/** The line in a shelf's place, under a [title] if any: why there is none, or that nothing matches. */
 @Composable
-private fun ShelfLine(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
+private fun ShelfLine(text: String, title: String? = null) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
-    )
+    ) {
+        title?.let { Text(it, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center) }
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
 }
 
 /** What the shelf's profile hides: dimmed tiles whose menu only shows them again. */
@@ -581,6 +612,8 @@ internal fun TouchGrid(
     onRefocused: () -> Unit = {},
     layout: ShelfLayout = ShelfLayout(),
     search: String = "",
+    /** The strictest age rating shown; null shows every title. */
+    upTo: AgeRating? = null,
     favorites: Set<String> = emptySet(),
     /** Null offers no favorites. */
     onFavorite: ((GameEntry) -> Unit)? = null,
@@ -595,13 +628,13 @@ internal fun TouchGrid(
     val res = LocalContext.current.resources
     val up = running.keys
     val resumable = running.filterValues { it.resumable }.keys
-    val rows = remember(games, layout, up, resumable, favorites, search, hidden) {
+    val rows = remember(games, layout, up, resumable, favorites, search, upTo, hidden) {
         val label: (GameEntry) -> String = { it.storeLabel.words(res) }
         if (hidden) {
             val all = LibraryShelf.grid(games, LibrarySortKey.HOST, null, emptySet(), label)
             ShelfRows(emptyList(), emptyList(), emptyList(), all)
         } else {
-            LibraryShelf.rows(games, layout.sort, layout.groupBy, up, favorites, search, label, resumable)
+            LibraryShelf.rows(games, layout.sort, layout.groupBy, up, favorites, search, label, resumable, upTo)
         }
     }
     // A title that leaves hands focus to the next one in the grid, else the one before.
@@ -703,8 +736,20 @@ internal fun TouchGrid(
                 }
             }
         }
-        if (search.isNotEmpty() && rows.run { recent.isEmpty() && favorites.isEmpty() && launchers.isEmpty() && games.isEmpty() }) {
-            add(Cell.Band("no-match") { ShelfLine(stringResource(R.string.lib_no_match_body, search)) })
+        // A footer already says why there are no titles.
+        if (footer == null && listOf(rows.recent, rows.favorites, rows.launchers, rows.games).all { it.isEmpty() }) {
+            if (search.isNotEmpty()) {
+                add(Cell.Band("no-match") { ShelfLine(stringResource(R.string.lib_no_match_body, search)) })
+            } else if (upTo != null) {
+                add(
+                    Cell.Band("no-match") {
+                        ShelfLine(
+                            stringResource(R.string.lib_age_no_match_body, upTo.label),
+                            title = stringResource(R.string.lib_no_matches),
+                        )
+                    },
+                )
+            }
         }
         footer?.let { add(Cell.Band("footer", it)) }
     }

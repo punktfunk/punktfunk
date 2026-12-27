@@ -46,7 +46,10 @@ pub fn build(
     if let Some(host) = &host {
         // The address is identity for a machine, not what a click does: it lives on the host
         // page and here, one hover away (design/apple-touch-ui-overhaul.md P4).
-        row.set_tooltip_text(Some(&m.address));
+        // A host joined through an invite has none.
+        if m.request.host.invite.is_none() {
+            row.set_tooltip_text(Some(&m.address));
+        }
         // libadwaita's circular button: a 34 px target for a pointer.
         let info = crate::widgets::lucide::button("info");
         info.set_tooltip_text(Some(client::hostcard_details_hint()));
@@ -71,16 +74,8 @@ pub fn build(
         child.set_sensitive(false);
     }
     {
-        // This device's own host has nothing to stream: a click opens its games.
-        let (sender, req, wake, local) =
-            (sender.clone(), m.request.clone(), m.wake_first(), m.local());
-        child.connect_activate(move |_| {
-            sender.emit(HostsMsg::Act(match (local, wake) {
-                (true, _) => Act::Library(req.clone()),
-                (false, true) => Act::WakeConnect(req.clone()),
-                (false, false) => Act::Connect(req.clone()),
-            }))
-        });
+        let (sender, m) = (sender.clone(), m.clone());
+        child.connect_activate(move |_| sender.emit(HostsMsg::Act(click(&m))));
     }
     if let Some(host) = host {
         let (menu, actions) = menu(m, &host, presets, sender);
@@ -88,6 +83,19 @@ pub fn build(
         attach_menu(&child, &row, &menu);
     }
     child
+}
+
+/// What a click on the card does. This device's own host has nothing to stream, so its games
+/// open. An invite that ended joins nothing, so the host's page opens, which removes it.
+fn click(m: &CardModel) -> Act {
+    let ended = m.request.host.invite.as_ref().is_some_and(|i| i.ended);
+    let req = m.request.clone();
+    match saved_ref(m).filter(|_| ended) {
+        Some(host) => Act::Details(host),
+        None if m.local() => Act::Library(req),
+        None if m.wake_first() => Act::WakeConnect(req),
+        None => Act::Connect(req),
+    }
 }
 
 /// A saved card's record, `None` for a discovered one.
@@ -102,40 +110,57 @@ fn saved_ref(m: &CardModel) -> Option<HostRef> {
     })
 }
 
-/// The rounded square in `state`'s fill (data/style.css). It holds the OS mark, which says
-/// which machine this is better than its initials, or the initials where there is no mark; a
-/// spinner while connecting; and on its corner the profile this device plays as.
-fn tile(m: &CardModel, state: Tile, identity: &(String, String)) -> gtk::Widget {
-    let mark: gtk::Widget = if m.status.connecting() {
-        let spinner = adw::Spinner::new();
-        spinner.set_size_request(24, 24);
-        spinner.upcast()
-    } else if let Some(icon) = os_icon_name(&m.os) {
+/// The rounded square that stands for a host on its card, on its page (`large`) and in the
+/// Library. It holds the OS mark, which says which machine this is better than its initials,
+/// or the initials where there is no mark. `state` picks the fill; `None` is the plain grey of
+/// a place that does not know whether the host answers.
+pub(crate) fn host_face(os: &str, name: &str, state: Option<Tile>, large: bool) -> adw::Bin {
+    let mark: gtk::Widget = if let Some(icon) = os_icon_name(os) {
         let image = gtk::Image::from_icon_name(&icon);
-        image.set_pixel_size(24);
+        image.set_pixel_size(if large { 36 } else { 24 });
         image.upcast()
     } else {
         gtk::Label::builder()
-            .label(initials(&m.name))
-            .css_classes(["title-3"])
+            .label(initials(name))
+            .css_classes([if large { "title-1" } else { "title-3" }])
             .build()
             .upcast()
     };
-    if state == Tile::Asleep {
-        mark.add_css_class("dim-label");
+    let face = face(&mark, state);
+    if large {
+        face.add_css_class("pf-large");
     }
+    face
+}
+
+/// `mark` centred in the square, in `state`'s fill (data/style.css).
+fn face(mark: &impl IsA<gtk::Widget>, state: Option<Tile>) -> adw::Bin {
     mark.set_halign(gtk::Align::Center);
     mark.set_valign(gtk::Align::Center);
-    let state = match state {
-        Tile::Lit => "pf-lit",
-        Tile::Asleep => "pf-asleep",
-        Tile::Outline => "pf-outline",
-    };
     // A Bin gives the mark the whole square, and the mark centres itself in it.
     let face = adw::Bin::builder()
-        .child(&mark)
-        .css_classes(["pf-host-tile", state])
+        .child(mark)
+        .css_classes(["pf-host-tile"])
         .build();
+    match state {
+        Some(Tile::Lit) => face.add_css_class("pf-lit"),
+        Some(Tile::Outline) => face.add_css_class("pf-outline"),
+        Some(Tile::Asleep) => mark.add_css_class("dim-label"),
+        None => {}
+    }
+    face
+}
+
+/// The card's tile: the host's square, a spinner in it while connecting, and on its corner the
+/// profile this device plays as.
+fn tile(m: &CardModel, state: Tile, identity: &(String, String)) -> gtk::Widget {
+    let face = if m.status.connecting() {
+        let spinner = adw::Spinner::new();
+        spinner.set_size_request(24, 24);
+        face(&spinner, Some(state))
+    } else {
+        host_face(&m.os, &m.name, Some(state), false)
+    };
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&face));
     overlay.set_valign(gtk::Align::Center);
@@ -157,6 +182,10 @@ fn tile(m: &CardModel, state: Tile, identity: &(String, String)) -> gtk::Widget 
     overlay.upcast()
 }
 
+/// The most a card's line asks for, in characters. The grid fits its columns to the widest
+/// card, so an unbounded game title would leave the page with one column.
+const LINE_CHARS: i32 = 24;
+
 /// Line one: the name, in quieter ink while the host sleeps, then the default host's star.
 fn name_line(m: &CardModel, state: Tile) -> gtk::Box {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -164,6 +193,7 @@ fn name_line(m: &CardModel, state: Tile) -> gtk::Box {
         .label(&m.name)
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(LINE_CHARS)
         .css_classes(["heading"])
         .build();
     if state == Tile::Asleep {
@@ -221,6 +251,7 @@ fn status_line(m: &CardModel) -> gtk::Box {
         .xalign(0.0)
         .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(LINE_CHARS)
         .css_classes(["caption"])
         .build();
     words.add_css_class(if matches!(m.status, Status::Playing(_)) {
@@ -237,8 +268,10 @@ fn status_line(m: &CardModel) -> gtk::Box {
 
 /// At most five rows and one submenu (design/linux-client-overhaul.md §2.3), led by Resume while
 /// this device's game runs there. A pinned card is a shortcut: it browses, hands out its link
-/// and unpins itself. This device's own host offers
-/// no Connect with and no Wake.
+/// and unpins itself. This device's own host offers no Connect with, no Wake and no Use as
+/// controller. A host that answers offers Use as controller in the row a sleeping one gives
+/// Wake. A host with an invite is only ever joined, so no row asks it anything, and once the
+/// invite ended none connects.
 fn menu(
     m: &CardModel,
     host: &HostRef,
@@ -255,6 +288,7 @@ fn menu(
     else {
         unreachable!("only saved cards carry a menu");
     };
+    let invite = m.request.host.invite.as_ref();
     let actions = gio::SimpleActionGroup::new();
     let add = |name: &str, act: Box<dyn Fn() -> Act>| {
         let a = gio::SimpleAction::new(name, None);
@@ -296,6 +330,11 @@ fn menu(
     {
         let key = m.request.card_key();
         add("disconnect", Box::new(move || Act::Disconnect(key.clone())));
+    }
+    {
+        let mut req = m.request.clone();
+        req.controller = true;
+        add("controller", Box::new(move || Act::Connect(req.clone())));
     }
     {
         let (mac, addr) = (m.request.host.mac.clone(), m.request.host.addr.clone());
@@ -342,23 +381,25 @@ fn menu(
         );
     }
     if pinned.is_some() {
-        if *paired {
+        if *paired && invite.is_none() {
             menu.append(
                 Some(client::hostcard_browse_library()),
                 Some("card.library"),
             );
         }
-        menu.append(Some(client::hostcard_copy_link()), Some("card.copy-link"));
+        if invite.is_none() {
+            menu.append(Some(client::hostcard_copy_link()), Some("card.copy-link"));
+        }
         menu.append(Some(client::hostcard_unpin_card()), Some("card.unpin"));
         return (menu, actions);
     }
-    if m.status == Status::Streaming {
+    if matches!(m.status, Status::Streaming | Status::Controller) {
         menu.append(
             Some(pf_l10n::common::common_disconnect()),
             Some("card.disconnect"),
         );
     }
-    if !presets.is_empty() && !local {
+    if !presets.is_empty() && !local && !invite.is_some_and(|i| i.ended) {
         let with = gio::Menu::new();
         for (label, id) in std::iter::once((client::hostcard_default_settings(), ""))
             .chain(presets.iter().map(|p| (p.name.as_str(), p.id.as_str())))
@@ -369,6 +410,10 @@ fn menu(
         }
         menu.append_submenu(Some(client::hostcard_connect_with()), &with);
     }
+    if invite.is_some() {
+        menu.append(Some(client::hostcard_details()), Some("card.details"));
+        return (menu, actions);
+    }
     // The library fetch authenticates as this device, so only a paired host serves it.
     if *paired {
         menu.append(
@@ -378,6 +423,13 @@ fn menu(
     }
     if !m.status.live() && !m.request.host.mac.is_empty() && !local {
         menu.append(Some(client::hostcard_wake()), Some("card.wake"));
+    }
+    // A pad session needs the host up and this device free of a session with it.
+    if *paired && !local && matches!(m.status, Status::Online | Status::Playing(_)) {
+        menu.append(
+            Some(client::hostcard_use_as_controller()),
+            Some("card.controller"),
+        );
     }
     if profile.is_some() {
         menu.append(
@@ -540,5 +592,93 @@ mod tests {
         let pairs = line_text(&card(Status::Online, found(false), None));
         let lead = client::hostcard_status_pairing_required();
         assert_eq!(pairs, format!("{lead} \u{b7} 10.0.0.2:9777"));
+    }
+
+    /// The actions a card's menu offers, submenus by their label.
+    fn offers(m: &CardModel) -> Vec<String> {
+        let couch = Preset {
+            id: "c".into(),
+            name: "Couch".into(),
+            accent: None,
+            host_screen: None,
+        };
+        let (sender, _keep) = relm4::channel();
+        let (menu, _) = menu(m, &saved_ref(m).unwrap(), &[couch], &sender);
+        let word = |i, name| menu.item_attribute_value(i, name, None);
+        (0..menu.n_items())
+            .filter_map(|i| word(i, "action").or_else(|| word(i, "label")))
+            .filter_map(|v| v.str().map(str::to_string))
+            .collect()
+    }
+
+    /// A paired host that answers offers Use as controller, and one this device already has a
+    /// session with does not.
+    #[test]
+    fn a_host_that_answers_offers_use_as_controller() {
+        let of = |status, paired| {
+            let saved = CardKind::Saved {
+                id: Some("id".into()),
+                paired,
+                pinned: None,
+                is_default: false,
+                profile: None,
+                local: false,
+            };
+            offers(&card(status, saved, None)).contains(&"card.controller".to_string())
+        };
+        assert!(of(Status::Online, true));
+        assert!(of(Status::Playing("Hades".into()), true));
+        assert!(!of(Status::Online, false));
+        for taken in [Status::OfflineWakes, Status::Streaming, Status::Controller] {
+            assert!(!of(taken, true));
+        }
+    }
+
+    /// A host joined through an invite offers the join and its page, which removes it. Once the
+    /// invite ended it offers the page alone, and a click opens it.
+    #[test]
+    fn an_invite_leaves_a_card_the_join_and_its_page() {
+        let saved = |pinned: bool| CardKind::Saved {
+            id: Some("id".into()),
+            paired: true,
+            pinned: pinned.then(|| ("c".into(), "Couch".into())),
+            is_default: false,
+            profile: None,
+            local: false,
+        };
+        let of = |ended: Option<bool>, pinned| {
+            let status = ended.map_or(Status::OfflineWakes, Status::of_invite);
+            let mut m = card(status, saved(pinned), None);
+            m.request.host.mac = vec!["aa:bb:cc:dd:ee:ff".into()];
+            m.request.host.invite = ended.map(|ended| {
+                Box::new(crate::trust::HostInvite {
+                    server: "a.example".into(),
+                    code: [0; 20],
+                    pq: [0; 32],
+                    rejoin: None,
+                    ended,
+                })
+            });
+            m
+        };
+        let with = client::hostcard_connect_with();
+        let all = [
+            with,
+            "card.library",
+            "card.wake",
+            "card.copy-link",
+            "card.details",
+        ];
+        assert_eq!(offers(&of(None, false)), all);
+        assert_eq!(offers(&of(Some(false), false)), [with, "card.details"]);
+        assert_eq!(offers(&of(Some(true), false)), ["card.details"]);
+        for ended in [false, true] {
+            assert_eq!(offers(&of(Some(ended), true)), ["card.unpin"]);
+        }
+        assert!(matches!(click(&of(None, false)), Act::WakeConnect(_)));
+        assert!(matches!(click(&of(Some(false), false)), Act::Connect(_)));
+        for pinned in [false, true] {
+            assert!(matches!(click(&of(Some(true), pinned)), Act::Details(_)));
+        }
     }
 }

@@ -32,7 +32,7 @@ pub(super) enum LinkGate {
     /// Say it on the status line; the screen stays where it is.
     Hold(String),
     /// A link that parsed and may proceed to a plan.
-    Plan(DeepLink),
+    Plan(Box<DeepLink>),
 }
 
 /// A link never preempts a session: its child, or a connect still waiting on a wake or an
@@ -48,7 +48,7 @@ pub(super) fn gate_link(url: &str, screen: &Screen, session_running: bool) -> Li
         Err(e) if busy => LinkGate::Hold(e.message()),
         Err(e) => LinkGate::Refuse(e.message()),
         Ok(_) if busy => LinkGate::Hold(client::link_session_running().into()),
-        Ok(link) => LinkGate::Plan(link),
+        Ok(link) => LinkGate::Plan(Box::new(link)),
     }
 }
 
@@ -141,13 +141,19 @@ pub(super) fn shortcut(vk: u32, ctrl: bool, alt: bool) -> Option<Shortcut> {
 mod tests {
     use super::*;
 
-    const ALL: [Screen; 12] = [
+    const NOT_JOINED: Screen = Screen::NotJoined {
+        msg: String::new(),
+        again: true,
+    };
+
+    const ALL: [Screen; 13] = [
         Screen::Trust,
         Screen::Home,
         Screen::Connecting,
         Screen::RequestAccess,
         Screen::Waking,
         Screen::WakeParked,
+        NOT_JOINED,
         Screen::Stream,
         Screen::Settings,
         Screen::Licenses,
@@ -170,8 +176,9 @@ mod tests {
         for s in ALL {
             assert_eq!(console_waits(&s, false, false), waits.contains(&s));
         }
-        // A parked wake is a result screen, not a connect in flight: the console may open.
+        // A result screen is no connect in flight: the console may open.
         assert!(!console_waits(&Screen::WakeParked, false, false));
+        assert!(!console_waits(&NOT_JOINED, false, false));
         // A profile question or a seat wait holds the shell over any screen.
         for s in ALL {
             assert!(console_waits(&s, true, false));
@@ -194,7 +201,7 @@ mod tests {
             let want = if busy.contains(&s) {
                 LinkGate::Hold(client::link_session_running().into())
             } else {
-                LinkGate::Plan(parsed.clone())
+                LinkGate::Plan(Box::new(parsed.clone()))
             };
             assert_eq!(
                 gate_link(VALID, &s, false),

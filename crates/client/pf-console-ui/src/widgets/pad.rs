@@ -37,6 +37,14 @@ impl PadTestState {
         Some((at("X")?, at("Y")?))
     }
 
+    /// How far trigger `id` is pulled, 0…1. One that only clicks has no axis: held is full.
+    fn pull(&self, id: &str) -> f32 {
+        match self.axis(id).clamp(0.0, 1.0) {
+            0.0 if self.held(id) => 1.0,
+            pull => pull,
+        }
+    }
+
     /// A stick's deflection, −1…1 each, +y down.
     fn tilt(&self, stick: &str) -> (f32, f32) {
         let (x, y) = if stick == "LS" {
@@ -202,11 +210,7 @@ pub(crate) fn draw_pad(
                 }
             }
             (Part::Trigger(id, _), Some(path)) => {
-                let pull = if state.held(id) {
-                    1.0
-                } else {
-                    state.axis(id).clamp(0.0, 1.0)
-                };
+                let pull = state.pull(id);
                 canvas.draw_path(path, &cover(tone(0.14)));
                 if pull > 0.0 {
                     // Fills from the tip as it is pulled.
@@ -306,6 +310,14 @@ mod tests {
         assert_eq!(s.finger(""), None);
         let half = state(&[], &[("TouchpadX", 0.3)]);
         assert_eq!(half.finger("Touchpad"), None);
+    }
+
+    /// A trigger reads as held from half its travel, and still fills only as far as it is pulled.
+    #[test]
+    fn a_trigger_fills_as_far_as_it_is_pulled() {
+        assert_eq!(state(&["LT"], &[("LT", 0.6)]).pull("LT"), 0.6);
+        assert_eq!(state(&["LT"], &[("LT", 0.0)]).pull("LT"), 1.0, "a click");
+        assert_eq!(state(&["RT"], &[("LT", 0.0)]).pull("LT"), 0.0);
     }
 
     /// Every pad kind has its own drawing; only Auto borrows one.

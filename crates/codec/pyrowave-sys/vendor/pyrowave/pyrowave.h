@@ -181,6 +181,15 @@ PYROWAVE_PUBLIC_API pyrowave_result pyrowave_create_device_by_compat(
 	VkQueueGlobalPriority global_priority,
 	pyrowave_device *device);
 
+// PUNKTFUNK LOCAL EXTENSION (patches/0024-device-on-adapter.patch), not upstream.
+// The GPU with these PCI ids that is the adapter device_luid. A driver need not report a LUID
+// (Windows drivers do not in session 0), and two cards of one model share their ids, so a GPU
+// without one also matches: the caller tries an import on the device it gets, and calls again
+// with skip one higher when that import fails. PYROWAVE_ERROR_NO_VULKAN ends the walk.
+PYROWAVE_PUBLIC_API pyrowave_result
+pyrowave_create_device_on_adapter(uint32_t vid, uint32_t pid, const pyrowave_luid *device_luid,
+                                  uint32_t skip, pyrowave_device *device);
+
 // Even if HIGH or REALTIME is requested, the system may not allow it.
 // On Linux at least, the process needs either root or CAP_SYS_NICE permissions to request > MEDIUM.
 // MEDIUM is the normal default.
@@ -635,6 +644,13 @@ pyrowave_encoder_compute_block_active_words(pyrowave_encoder encoder,
 // frame. Stamp a single monotonic counter across the handles with this. Value is masked to 3 bits.
 PYROWAVE_PUBLIC_API pyrowave_result
 pyrowave_encoder_set_next_sequence(pyrowave_encoder encoder, uint32_t sequence);
+
+// PUNKTFUNK LOCAL EXTENSION (patches/0022-report-gpu-errors.patch), not upstream.
+// Does not wait. True when the last encode has left the GPU or the device is lost: destroying the
+// encoder and its device then returns. False while the encode runs, or when its submit failed and
+// the GPU will never finish it: destroying either may then never return.
+PYROWAVE_PUBLIC_API bool
+pyrowave_encoder_encode_is_ready(pyrowave_encoder encoder);
 
 // Implementation ensures GPU is idle before destroying objects.
 PYROWAVE_PUBLIC_API void

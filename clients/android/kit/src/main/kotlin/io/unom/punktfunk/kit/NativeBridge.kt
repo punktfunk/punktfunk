@@ -77,6 +77,19 @@ object NativeBridge {
      */
     external fun nativeDialPending(): Boolean
 
+    /**
+     * Ends the dial [nativeConnect] is blocked on, which then fails with "timeout". No effect
+     * with none in flight.
+     */
+    external fun nativeCancelDial()
+
+    /**
+     * What the host on [handle] told this device as it let it in through an invite:
+     * `{"rejoin","host_name"}`, the token for the next join as 32 hex and the host's own name,
+     * which may be empty. Empty text for a connect without an invite. The token is a secret.
+     */
+    external fun nativeJoined(handle: Long): String
+
     /** 64-hex SHA-256 of the cert the host presented on [handle]; valid after a successful connect. */
     external fun nativeHostFingerprint(handle: Long): String
 
@@ -621,7 +634,8 @@ object NativeBridge {
      * 2 Normal, 3 Detailed) in the Advanced vocabulary when [advanced]: one `<role>\t<text>` per
      * line, or `null` when no decode thread runs. [panelHz] is the rate this app may render at and
      * [panelModeHz] the panel's active mode (0 = unknown); [preset] closes the first line. Poll
-     * ~1 Hz; each call closes the window.
+     * ~1 Hz; each call closes the window and keeps it for [nativeVideoStatsPanel] and
+     * [nativeVideoStatsSample].
      */
     external fun nativeVideoStatsLines(
         handle: Long,
@@ -631,6 +645,19 @@ object NativeBridge {
         panelModeHz: Float,
         preset: String?,
     ): String?
+
+    /**
+     * The window [nativeVideoStatsLines] closed last as a structure to lay out, for [tier] and
+     * [advanced] as there: the records `hud::encode_panel` of the core describes. `null` before the
+     * first window and at Off. A copy; it never closes a window.
+     */
+    external fun nativeVideoStatsPanel(handle: Long, tier: Int, advanced: Boolean): String?
+
+    /**
+     * The charge of the device this app runs on, for the overlay: [percent] 0 to 100, negative when
+     * it has no battery, and whether it is [onPower], also when full. Holds until the next call.
+     */
+    external fun nativeSetDeviceBattery(handle: Long, percent: Int, onPower: Boolean)
 
     /**
      * Gate per-frame stats sampling on the HUD being visible: while disabled the decode thread
@@ -692,6 +719,20 @@ object NativeBridge {
 
     /** Stop + join the audio thread and close AAudio, without closing the session. No-op on `0`. */
     external fun nativeStopAudio(handle: Long)
+
+    /**
+     * Whether this is a pad session whose host sends its sound when asked ([nativeRequestAudio]).
+     * Settled at the handshake. False in a stream, toward an older host or on a `0` handle.
+     */
+    external fun nativeTakesAudioAsks(handle: Long): Boolean
+
+    /**
+     * Ask a pad session's host to send its sound, or with false to stop. Its own speakers keep
+     * playing. Ask before [nativeStartAudio] and tell it to stop after [nativeStopAudio]: an ask
+     * drops the packets an earlier playback left behind. False = nothing was asked, because the
+     * host takes no ask or the session is over. UI-safe.
+     */
+    external fun nativeRequestAudio(handle: Long, wanted: Boolean): Boolean
 
     /**
      * Start mic uplink: AAudio input → Opus (48 kHz mono, 10 ms) → host (`send_mic` / 0xCB), all in
@@ -772,14 +813,14 @@ object NativeBridge {
 
     /**
      * Start pad audio for a Bluetooth DualSense on wire pad [pad]: its native renderer hands every
-     * output report to [link]. Declares the pad's render capability as [nativeStartPadAudio] does,
+     * output report to [link]'s `write`. Declares the pad's render capability as [nativeStartPadAudio] does,
      * and [nativeStopPadAudio] ends it. False when there is nothing to render or another pad's
      * renderer runs.
      */
     external fun nativeStartPadAudioBt(
         handle: Long,
         pad: Int,
-        link: DsBluetooth.Link,
+        link: DsBtPad,
         haptics: Boolean,
         speaker: Boolean,
     ): Boolean
@@ -821,6 +862,29 @@ object NativeBridge {
      * the main thread. Returns sample frames written, or negative on failure.
      */
     external fun nativePadAudioSelfTest(fd: Int, seconds: Int, hz: Int): Int
+
+    /**
+     * Open a wired DualSense for the console's cues. False when its audio stream does not open. The
+     * connection behind [fd] is this call's alone and stays open until [nativePadCuesClose]
+     * returns. [FeelPlayer]'s thread is the one caller of this and the next three.
+     */
+    external fun nativePadCuesOpen(fd: Int): Boolean
+
+    /**
+     * Open a Bluetooth DualSense for the console's cues, whose reports go out through [pad]. It
+     * writes nothing until a cue plays.
+     */
+    external fun nativePadCuesOpenBt(pad: DsBtPad): Boolean
+
+    /**
+     * Play the cue named [key] ([Feel.key]) on that pad in place of the one still playing: on its
+     * voice coils with [coils], on its speaker at [speakerPercent]. With neither, the pad falls
+     * silent. False when nothing plays it: no pad is open, or it has gone.
+     */
+    external fun nativePadCue(key: String, coils: Boolean, speakerPercent: Int): Boolean
+
+    /** Close that pad and join the thread that drives it. */
+    external fun nativePadCuesClose()
 
     /**
      * Is a mic capture actually RUNNING — i.e. did [nativeStartMic] open a stream, and has
@@ -1055,6 +1119,27 @@ object NativeBridge {
      */
     external fun nativeNextClip(handle: Long): String?
 
+    // ---- File sends: the app opens what a person picked, the core sends it ----
+
+    /** `0` when this session may send files, else the `FILE_*` status that says why not. */
+    external fun nativeFileGate(handle: Long): Int
+
+    /**
+     * Send the files of [picked], a line `<fd>:<name>` each. The descriptors are the native
+     * side's from here on, whatever it returns: the send's id, or -1 when none started.
+     */
+    external fun nativeSendFiles(handle: Long, picked: String): Int
+
+    /** Stop the send [send]. Its `ended` line follows; files that landed stay. */
+    external fun nativeCancelFiles(handle: Long, send: Int)
+
+    /**
+     * The next event of this session's sends, or null when there is none. Never blocks.
+     * `progress:<send>:<sent>:<total>` · `ended:<send>:<end>:<items>:<n>:<first><folder>`,
+     * where `<n>` counts the chars of `<first>`.
+     */
+    external fun nativeNextFile(handle: Long): String?
+
     // ---- Gamepad: each controller forwarded on its own wire pad index (0..15, low byte of flags) ----
     // The pad index is assigned per Android device by GamepadRouter. The core folds the
     // per-transition events into seq'd GamepadState snapshots keyed on this index and owns the
@@ -1198,6 +1283,13 @@ object NativeBridge {
         accelY: Int,
         accelZ: Int,
     )
+
+    /**
+     * A client-captured controller's own [battery] in percent and its [PadStatus] flags
+     * (`RichInput::PadStatus`), which the host's virtual pad reports as its own. Send on change
+     * and again every 15 s: a datagram can be lost ([PadStatusGate]).
+     */
+    external fun nativeSendPadStatus(handle: Long, pad: Int, battery: Int, flags: Int)
 
     // ---- Host→client gamepad feedback: Rust pulls block ~100ms, Kotlin renders (see GamepadFeedback) ----
 
@@ -1359,16 +1451,26 @@ object NativeBridge {
         const val DEVICE_CODE = 24
         const val DIAL_END = 25
         const val SEAT_WAKE = 26
+        const val PAD_SESSION = 27
     }
 
     /**
-     * Block until the next event: `{"action": <OverlayAction>}`, `{"pulse": "move" | "confirm" |
-     * "boundary"}`, `{"editing": bool}`, `{"edit_text": <EditField>}`,
+     * Block until the next event: `{"action": <OverlayAction>}`, `{"feel": <cue>}` ([Feel.from]
+     * reads it), `{"editing": bool}`, `{"edit_text": <EditField>}`,
      * `{"announce": "<focused row>"}` (speak it), `{"settings": <Settings>}` (persist it),
      * `{"cmds": [<ConsoleCmd>]}` (run them), `{"gles": 2 | 3}`, `{"dead": "<why>"}`. `""` for an
      * unknown handle. Call from a thread of its own.
      */
     external fun nativeConsoleNextEvent(handle: Long): String
+
+    /** The cue named [key] ([Feel.key]) for two voice coils: interleaved stereo PCM at [rate] Hz. */
+    external fun nativeFeelCoils(key: String, rate: Int): ShortArray
+
+    /**
+     * The cue named [key] ([Feel.key]) as a Steam pad's pulse trains, five numbers each: the start
+     * in ms, the side (0 left, 1 right, 2 both), µs on, µs off, the count.
+     */
+    external fun nativeFeelPulses(key: String): IntArray
 
     /** One title's poster, encoded (JPEG/PNG bytes). */
     external fun nativeConsoleLibraryArt(handle: Long, id: String, bytes: ByteArray)

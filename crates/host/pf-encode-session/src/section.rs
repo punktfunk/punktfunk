@@ -257,6 +257,8 @@ pub struct EncodeSession {
     pub stale: AtomicBool,
     /// The control mailbox ([`Ctl`]); the source's event wakes the thread to drain it.
     pub ctl: Mutex<VecDeque<Ctl>>,
+    /// The HDR metadata the host last set, as the request carries it.
+    hdr_meta: Mutex<[u8; 28]>,
     thread: Mutex<Option<Box<dyn SessionThread>>>,
 }
 
@@ -275,12 +277,16 @@ impl EncodeSession {
             wire_seq_base: AtomicU32::new(request.wire_seq_base),
             stale: AtomicBool::new(false),
             ctl: Mutex::new(VecDeque::new()),
+            hdr_meta: Mutex::new(request.hdr_meta),
             thread: Mutex::new(None),
         }
     }
 
     /// Queue one op for the thread; the caller wakes it.
     pub fn push_ctl(&self, op: Ctl) {
+        if let Ctl::SetHdrMeta(bytes) = op {
+            *lock(&self.hdr_meta) = bytes;
+        }
         lock(&self.ctl).push_back(op);
     }
 
@@ -289,8 +295,9 @@ impl EncodeSession {
         lock(&self.ctl).drain(..).collect()
     }
 
-    /// What a thread opens: the request, at the rate the section says is encoding. A reset
-    /// reopens here, and the request's own rate is stale once the host retargeted.
+    /// What a thread opens: the request, at the rate the section says is encoding and with the
+    /// HDR metadata last set. A reset reopens here, and the request's own values are stale once
+    /// the host moved them.
     pub fn open_request(&self) -> SetEncodeRequest {
         let applied = self
             .section
@@ -301,6 +308,7 @@ impl EncodeSession {
             } else {
                 applied
             },
+            hdr_meta: *lock(&self.hdr_meta),
             ..self.request
         }
     }

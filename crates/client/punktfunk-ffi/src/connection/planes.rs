@@ -310,6 +310,37 @@ pub unsafe extern "C" fn punktfunk_connection_next_audio(
     })
 }
 
+/// `true` in a pad session (`PUNKTFUNK_EXT_DELIVERY_PAD_ONLY`) whose host sends its sound when
+/// asked with [`punktfunk_connection_request_audio`]. Never in a stream.
+///
+/// # Safety
+/// `c` is a valid connection handle; `takes` is writable (NULL is skipped).
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_takes_audio_asks(
+    c: *const PunktfunkConnection,
+    takes: *mut bool,
+) -> PunktfunkStatus {
+    conn_out!(c, takes => c.inner.takes_audio_asks())
+}
+
+/// Ask the host of a pad session to send its sound (`true`) or to stop (`false`). The host's own
+/// speakers keep playing. Packets arrive on [`punktfunk_connection_next_audio`] or
+/// [`punktfunk_connection_next_audio_pcm`] a moment later. Before asking again, read what an
+/// earlier ask left in the queue. `Unsupported` where
+/// [`punktfunk_connection_takes_audio_asks`] is false.
+///
+/// # Safety
+/// `c` is a valid connection handle. Callable from any thread.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_request_audio(
+    c: *mut PunktfunkConnection,
+    wanted: bool,
+) -> PunktfunkStatus {
+    with_conn!(c => { status_of(c.inner.request_audio(wanted)) })
+}
+
 /// Mute this client's own speakers. Local only: the host keeps encoding and a session joined
 /// to the same display keeps hearing the game. Audio keeps arriving and decoding — zero only
 /// what you queue for the device — so unmute lands in step instead of re-syncing. Does not

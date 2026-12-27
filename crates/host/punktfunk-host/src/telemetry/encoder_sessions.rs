@@ -5,7 +5,8 @@
 //! card that is the stutter. NVML lists each session with its owning pid, so a
 //! log line can name the neighbour instead of guessing. Best-effort: no NVIDIA,
 //! no NVML, or no permission all read as no sessions. NVML is loaded once and
-//! kept; a query after that is sub-millisecond.
+//! kept; a query after that is sub-millisecond. On Linux it also answers how busy
+//! one card is.
 
 use std::os::raw::{c_int, c_uint, c_void};
 use std::sync::OnceLock;
@@ -43,12 +44,26 @@ struct RawSession {
     average_latency: c_uint,
 }
 
+/// `nvmlUtilization_t`: the percent of the last sample period (a second at most) in which the
+/// card ran a kernel, and in which its memory was read or written.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Default)]
+struct RawUtilization {
+    gpu: c_uint,
+    memory: c_uint,
+}
+
 /// Runtime NVML symbols; no link-time NVIDIA dep.
 struct Nvml {
     _lib: libloading::Library,
     device_count: unsafe extern "C" fn(*mut c_uint) -> c_int,
     device_by_index: unsafe extern "C" fn(c_uint, *mut NvmlDevice) -> c_int,
     encoder_sessions: unsafe extern "C" fn(NvmlDevice, *mut c_uint, *mut RawSession) -> c_int,
+    #[cfg(target_os = "linux")]
+    device_by_pci: unsafe extern "C" fn(*const std::os::raw::c_char, *mut NvmlDevice) -> c_int,
+    #[cfg(target_os = "linux")]
+    utilization: unsafe extern "C" fn(NvmlDevice, *mut RawUtilization) -> c_int,
 }
 
 // SAFETY: NVML is documented thread-safe and its fn pointers carry no thread affinity.
@@ -70,6 +85,10 @@ impl Nvml {
             let device_count = *lib.get(b"nvmlDeviceGetCount_v2\0").ok()?;
             let device_by_index = *lib.get(b"nvmlDeviceGetHandleByIndex_v2\0").ok()?;
             let encoder_sessions = *lib.get(b"nvmlDeviceGetEncoderSessions\0").ok()?;
+            #[cfg(target_os = "linux")]
+            let device_by_pci = *lib.get(b"nvmlDeviceGetHandleByPciBusId_v2\0").ok()?;
+            #[cfg(target_os = "linux")]
+            let utilization = *lib.get(b"nvmlDeviceGetUtilizationRates\0").ok()?;
             if init() != NVML_SUCCESS {
                 return None;
             }
@@ -78,6 +97,10 @@ impl Nvml {
                 device_count,
                 device_by_index,
                 encoder_sessions,
+                #[cfg(target_os = "linux")]
+                device_by_pci,
+                #[cfg(target_os = "linux")]
+                utilization,
             })
         }
     }
@@ -126,6 +149,22 @@ impl Nvml {
             Vec::new()
         }
     }
+}
+
+/// How busy the NVIDIA card at PCI address `slot` (`0000:01:00.0`) is, in percent.
+#[cfg(target_os = "linux")]
+pub fn utilization(slot: &str) -> Option<u8> {
+    let n = nvml()?;
+    let slot = std::ffi::CString::new(slot).ok()?;
+    let mut dev: NvmlDevice = std::ptr::null_mut();
+    let mut load = RawUtilization::default();
+    // SAFETY: `slot` is a terminated string and `dev` and `load` are live out-params of the
+    // nvml.h types; `dev` is read only after the lookup filled it.
+    let read = unsafe {
+        (n.device_by_pci)(slot.as_ptr(), &mut dev) == NVML_SUCCESS
+            && (n.utilization)(dev, &mut load) == NVML_SUCCESS
+    };
+    read.then_some(load.gpu.min(100) as u8)
 }
 
 fn nvml() -> Option<&'static Nvml> {

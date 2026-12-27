@@ -235,7 +235,7 @@ unsafe extern "system" fn wnd_proc(
             let payload =
                 unsafe { std::slice::from_raw_parts(cds.lpData.cast::<u8>(), cds.cbData as usize) };
             if let Some(url) = decode_utf16_payload(payload) {
-                tracing::debug!(%url, "link from another instance");
+                tracing::debug!("link from another instance");
                 // Poison recovery avoids unwinding from a window procedure; the Vec remains valid.
                 INBOX
                     .lock()

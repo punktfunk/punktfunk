@@ -25,48 +25,10 @@ public enum VrStreamState: Sendable, Equatable {
     case ended(VrStreamEnd)
 }
 
-/// Why a VR stream ended.
-public enum VrStreamEnd: Sendable, Equatable {
-    /// The caller stopped it, or released it without a stop.
-    case stopped
-    /// The headset did not open on USB: absent, held by another process, or silent.
-    case headsetUnavailable
-    /// The headset left USB or stopped reporting.
-    case headsetLeft
-    /// The presenter did not take the headset's display, or the decoder found no Metal device.
-    case displayUnavailable
-    /// The headset's display went away.
-    case displayGone
-    /// The host answered without VR.
-    case hostAnsweredPlain
-    /// The first connect did not come up.
-    case connectFailed
-    /// The host turned a connect or a redial away, or closed the stream, for this reason, in
-    /// its own sentence when it sent one.
-    case refused(HostRejection, said: String?)
-    /// The link was lost and the redial budget is spent.
-    case connectionLost
-    /// The host ended the session.
-    case hostEnded
-    /// The host closed reporting a failure of its own.
-    case hostError
-    /// The close carried no verdict.
-    case unknown
-
-    /// Whether the headset says why: the player did not ask for this end, and the headset and its
-    /// display are still there.
-    var isShownInHeadset: Bool {
-        switch self {
-        case .stopped, .headsetUnavailable, .headsetLeft, .displayUnavailable, .displayGone: false
-        case .hostAnsweredPlain, .connectFailed, .refused, .connectionLost, .hostEnded, .hostError, .unknown: true
-        }
-    }
-}
-
 /// What a VR stream has counted since it started, for a HUD.
 public struct VrStreamStats: Equatable {
     public var state: VrStreamState = .openingHeadset
-    /// Each eye's render size as the host answered; zero before a VR answer.
+    /// The size of an eye in the stream, as the host answered; zero before a VR answer.
     public var eyeWidth: UInt32 = 0
     public var eyeHeight: UInt32 = 0
     public var codec: VideoCodec?
@@ -149,6 +111,7 @@ public final class VrStreamSession: @unchecked Sendable {
     private let controllers: VrControllersPort?
     private let makePresenter: (Psvr2Optics) -> VrPresenting?
     private let levels: VrLevels
+    private let gaze: VrGaze
     private let dial: (VrHeadset) throws -> VrStreamLink
     private let redial: VrRedialPolicy
     private let onState: @MainActor (VrStreamState) -> Void
@@ -156,7 +119,7 @@ public final class VrStreamSession: @unchecked Sendable {
     private let poseQueue = DispatchQueue(label: "io.unom.punktfunk.vr-pose", qos: .userInteractive)
     private let poseSignal: DispatchSourceUserDataAdd
     private let outputQueue = DispatchQueue(label: "io.unom.punktfunk.vr-output", qos: .userInteractive)
-    private let shared = OSAllocatedUnfairLock(uncheckedState: Shared())
+    private let shared: OSAllocatedUnfairLock<Shared>
     /// Calls `submit` from one thread at a time, as the presenter asks, and keeps a submit off a
     /// presenter the teardown is stopping. Taken before `shared`.
     private let submitLock = NSLock()
@@ -192,6 +155,7 @@ public final class VrStreamSession: @unchecked Sendable {
         var offsetNs: Int64 = 0
         var lead = VrLead()
         let leadLog = VrLeadLog()
+        var shapes: VrFrameShapes
         /// In decimetres: the bins then lie 5 mm apart and reach 10 m.
         let eyeHeightDm = VrTally.Histogram()
 
@@ -227,9 +191,12 @@ public final class VrStreamSession: @unchecked Sendable {
         makePresenter: @escaping (Psvr2Optics) -> VrPresenting?,
         dial: @escaping (VrHeadset) throws -> VrStreamLink, redial: VrRedialPolicy,
         releaseWaitS: Double = VrStreamSession.releaseWaitS, holdS: Double = VrStreamSession.holdS,
-        hdr: VrHdr = .psvr2,
+        hdr: VrHdr = .psvr2, gazeDefaults: UserDefaults = .standard,
+        strongestShape: SIMD2<Float> = VrFrameShapes.strongest(
+            asked: ProcessInfo.processInfo.environment["PUNKTFUNK_VR_SHAPE"]),
         onState: @escaping @MainActor (VrStreamState) -> Void
     ) {
+        shared = OSAllocatedUnfairLock(uncheckedState: Shared(shapes: VrFrameShapes(strongest: strongestShape)))
         panelRates = [refreshHz] + lowerHz
         self.releaseWaitS = releaseWaitS
         self.holdS = holdS
@@ -237,6 +204,7 @@ public final class VrStreamSession: @unchecked Sendable {
         self.controllers = controllers
         self.makePresenter = makePresenter
         levels = VrLevels(hdr, headset: headset)
+        gaze = VrGaze(headset: headset, defaults: gazeDefaults)
         self.dial = dial
         self.redial = redial
         self.onState = onState
@@ -338,6 +306,7 @@ public final class VrStreamSession: @unchecked Sendable {
         ask = optics.headset(
             refreshMilliHz: panelRates.map { VrDisplay.milliHz[$0] ?? 0 },
             peakOverSdrWhite: takesLevels && presenter.drawsPanelCodes ? levels.hdr.peakOverSdrWhite : 1)
+        ask?.strongestShape = shared.withLockUnchecked { $0.shapes.strongest }
         dialHost(first: true)
     }
 
@@ -504,23 +473,25 @@ public final class VrStreamSession: @unchecked Sendable {
         return .connectFailed
     }
 
-    /// A decoder's callback thread: the frame goes to the presenter with its render pose and the
-    /// tracking generation in force at its predicted time.
+    /// A decoder's callback thread: the frame goes to the presenter with its render pose, the
+    /// tracking generation in force at its predicted time and the shape to draw it with.
     private func frame(_ image: ReadyImage, _ renderPose: VrRenderPose?, from link: VrStreamLink) {
         submitLock.withLock {
-            let (presenter, generation) = shared.withLockUnchecked { s -> (VrPresenting?, UInt64?) in
-                guard !s.ended, s.link === link else { return (nil, nil) }
+            let (presenter, generation, shape) = shared.withLockUnchecked { s -> (VrPresenting?, UInt64?, SIMD2<Float>) in
+                guard !s.ended, s.link === link else { return (nil, nil, VrShape.flat) }
+                gaze.frame(renderPose) // while the link is known to be the live one
                 s.stats.framesReceived += 1
+                let shape = s.shapes.next(renderPose?.shape)
                 guard let renderPose else {
                     s.stats.framesWithoutRenderPose += 1
-                    return (s.presenter, nil)
+                    return (s.presenter, nil, shape)
                 }
                 let predicted = VrClock.uptimeNs(hostNs: renderPose.predictedNs, offsetNs: s.offsetNs)
                 let generation = s.generations.generation(at: predicted, guardNs: Self.generationGuardNs)
                 if generation == nil { s.stats.framesHeldForGeneration += 1 }
-                return (s.presenter, generation)
+                return (s.presenter, generation, shape)
             }
-            presenter?.submit(image, renderPose: renderPose, trackingGeneration: generation)
+            presenter?.submit(image, renderPose: renderPose, trackingGeneration: generation, shape: shape)
         }
     }
 
@@ -553,6 +524,7 @@ public final class VrStreamSession: @unchecked Sendable {
             Self.state($0.pose, hostNs: hostNs &- lead, photonLatencyUs: photonLatencyUs, ipdMM: headset.ipdMM).c
         } ?? .empty
         controllers?.add(to: &state, at: ns, toHostNs: hostNs &- ns)
+        gaze.add(to: &state, toHostNs: hostNs &- ns)
         if link.send(state), fresh, refresh?.pose != nil {
             shared.withLockUnchecked { $0.stats.posesSent += 1 }
         }
@@ -572,23 +544,41 @@ public final class VrStreamSession: @unchecked Sendable {
 
     /// Passes on what the host wants the controllers to play, each change as it comes, until the
     /// link ends. Then both fall silent: the next link's host numbers its pulses from the start.
+    ///
+    /// Controller rumble off plays every output with its vibration at zero, so a motor stops, and the
+    /// trigger effect stays, as on a gamepad. A pulse lasts up to 10 s without another output, so the
+    /// switch is read after each wait of `nextOutput` too.
     private func passOutputs(of link: VrStreamLink) {
         guard let controllers else { return }
         let shared = shared
         outputQueue.async {
+            /// Each hand's newest output, until it was played without its vibration.
+            var newest: [UInt8: PunktfunkVrOutput] = [:]
             do {
                 while shared.withLockUnchecked({ !$0.ended && $0.link === link }) {
-                    if let output = try link.nextOutput() { controllers.play(output) }
+                    let output = try link.nextOutput()
+                    if let output { newest[output.hand] = output }
+                    if GamepadFeedback.rumbleOff {
+                        for var still in newest.values {
+                            still.amplitude = 0
+                            controllers.play(still)
+                        }
+                        newest = [:]
+                    } else if let output {
+                        controllers.play(output)
+                    }
                 }
             } catch {} // the session ended
             for hand in SenseHand.allCases { controllers.play(.silence(hand)) }
         }
     }
 
-    /// Looks at the host's screen layout every `VrRoomScreenFeed.lookS`, until the link is gone.
+    /// Looks at the player's gaze and the host's screen layout every `VrRoomScreenFeed.lookS`, until
+    /// the link is gone. The gaze first: a room screen's start blocks.
     private func followLayout(of link: VrStreamLink) {
         control.asyncAfter(deadline: .now() + VrRoomScreenFeed.lookS) { [weak self, weak link] in
             guard let self, let link, shared.withLockUnchecked({ !$0.ended && $0.link === link }) else { return }
+            gaze.look()
             roomScreen.look(at: link)
             followLayout(of: link)
         }
@@ -642,8 +632,8 @@ public final class VrStreamSession: @unchecked Sendable {
 
     private var parts: Parts {
         Parts(shared: shared, control: control, poseSignal: poseSignal, poseQueue: poseQueue,
-              submitLock: submitLock, roomScreen: roomScreen, headset: headset, levels: levels, controllers: controllers,
-              released: released, releaseWaitS: releaseWaitS, holdS: holdS, onState: onState)
+              submitLock: submitLock, roomScreen: roomScreen, headset: headset, levels: levels, gaze: gaze,
+              controllers: controllers, released: released, releaseWaitS: releaseWaitS, holdS: holdS, onState: onState)
     }
 
     /// What the teardown needs, without the session, so a session released unstopped ends too.
@@ -659,6 +649,7 @@ public final class VrStreamSession: @unchecked Sendable {
         let roomScreen: VrRoomScreenFeed
         let headset: VrHeadsetPort
         let levels: VrLevels
+        let gaze: VrGaze
         let controllers: VrControllersPort?
         let released: DispatchGroup
         let releaseWaitS: Double
@@ -668,7 +659,7 @@ public final class VrStreamSession: @unchecked Sendable {
         var placesHands: Bool { shared.withLockUnchecked { $0.hands } }
 
         /// Takes the link out of `shared`, so no state goes to it, and waits out a send under way.
-        /// Nil when `link` is given and is not the live one.
+        /// The gaze goes off. Nil when `link` is given and is not the live one.
         func detachLink(if link: VrStreamLink? = nil) -> VrStreamLink? {
             let detached = shared.withLockUnchecked { s -> VrStreamLink? in
                 guard let live = s.link, link == nil || live === link else { return nil }
@@ -676,6 +667,7 @@ public final class VrStreamSession: @unchecked Sendable {
                 return live
             }
             poseQueue.sync {}
+            if detached != nil { gaze.linkLost() }
             return detached
         }
 
@@ -693,6 +685,7 @@ public final class VrStreamSession: @unchecked Sendable {
             let placesHands = placesHands
             let releaseEnd = DispatchTime.now() + releaseWaitS + (placesHands ? VrStreamSession.handsWaitS : 0)
             link?.close(quit: true)
+            gaze.end() // before the hold, so no gaze is read while the player reads the end
             let worn = headset.worn
             let holds = shared.withLockUnchecked { s -> Bool in
                 guard worn, !s.holdsNothing else { return false }
@@ -756,6 +749,7 @@ public final class VrStreamSession: @unchecked Sendable {
                         eye_height_m=\(eyes.logged)
                         """)
                     sessionLog.info("vr lead \(shared.withLockUnchecked { $0.leadLog.line })")
+                    sessionLog.info("vr shape \(shared.withLockUnchecked { "frames=\($0.stats.framesReceived) \($0.shapes.line)" })")
                 }
             }
             levels.restore()
@@ -805,66 +799,6 @@ extension VrDisplay {
     }
 }
 
-/// The tracking generations the refreshes saw, as (moment, generation) at each change: the newest
-/// eight. Moments are `CLOCK_UPTIME_RAW` ns, the instants the presenter predicted poses for.
-struct VrGenerationLog {
-    static let capacity = 8
-    private var changes = [(ns: Int64, generation: UInt64)](repeating: (0, 0), count: capacity)
-    private var count = 0
-
-    /// Nothing for the generation noted last.
-    mutating func note(_ generation: UInt64, at ns: Int64) {
-        guard count == 0 || changes[(count - 1) % Self.capacity].generation != generation else { return }
-        changes[count % Self.capacity] = (ns, generation)
-        count += 1
-    }
-
-    /// The generation in force at `ns`: nil before the oldest change kept, and within `guardNs`
-    /// of any change kept.
-    func generation(at ns: Int64, guardNs: Int64) -> UInt64? {
-        let kept = min(count, Self.capacity)
-        var found: UInt64?
-        for i in 0..<kept {
-            let c = changes[(count - kept + i) % Self.capacity]
-            let d = ns.subtractingReportingOverflow(c.ns)
-            if !d.overflow, d.partialValue.magnitude < guardNs.magnitude { return nil }
-            if c.ns <= ns { found = c.generation }
-        }
-        return found
-    }
-}
-
-/// The pose lead of one link (`CONTEXT.md`), following the light delay of each picture's first
-/// drawing. It stays 0 for the first `warmup` pictures, then moves one step toward `share` of each
-/// delay, so it settles on the median and one odd picture moves it one step. The delay drifts
-/// through a whole refresh as the host's and the headset's refreshes beat, then jumps back; the
-/// step keeps the player from seeing either.
-struct VrLead {
-    /// A fast hand that SteamVR carries over the whole delay overshoots, so the lead covers only
-    /// part of the delay.
-    static let share = 0.7
-    static let warmup = 30
-    /// At most once a refresh: 0.2 mm for a hand at 2 m/s.
-    static let stepNs: Int64 = 100_000
-    static let maxNs: Int64 = 60_000_000
-    /// A delay outside this is a wrong number.
-    static let trueNs: ClosedRange<Int64> = 0...250_000_000
-
-    private(set) var ns: Int64 = 0
-    private var pictures = 0
-
-    /// One picture's light delay; false when it can't be true and was left out.
-    @discardableResult
-    mutating func shown(delayNs: Int64) -> Bool {
-        guard Self.trueNs.contains(delayNs) else { return false }
-        pictures += 1
-        guard pictures > Self.warmup else { return true }
-        let aim = min(Int64(Double(delayNs) * Self.share), Self.maxNs)
-        ns += min(max(aim - ns, -Self.stepNs), Self.stepNs)
-        return true
-    }
-}
-
 /// The light delay, the lead and the head's error at each picture's first drawing, for one line at
 /// the stream's end. The error is the render pose against the head at the light, as drawn and as
 /// it would be with no lead: the render pose carried back by the lead along the head's velocities.
@@ -910,21 +844,6 @@ final class VrLeadLog: @unchecked Sendable {
         let back = simd_length(w) > 0 ? simd_quatf(angle: -simd_length(w) * t, axis: simd_normalize(w))
             : simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         return (back * render.orientation, render.position - v * t)
-    }
-}
-
-/// This Mac's `CLOCK_UPTIME_RAW`, which the tracker and the presenter count in, against the host's
-/// session clock, which pose sample times and render poses count in: this Mac's `CLOCK_REALTIME`
-/// plus the connection's clock offset. Wrapping: a host's value never traps.
-enum VrClock {
-    static func hostNs(uptimeNs: Int64, offsetNs: Int64, realNow: Int64 = realtimeNowNs(),
-                       upNow: Int64 = Int64(Psvr2Device.now())) -> Int64 {
-        uptimeNs &- upNow &+ realNow &+ offsetNs
-    }
-
-    static func uptimeNs(hostNs: UInt64, offsetNs: Int64, realNow: Int64 = realtimeNowNs(),
-                         upNow: Int64 = Int64(Psvr2Device.now())) -> Int64 {
-        Int64(bitPattern: hostNs) &- offsetNs &- realNow &+ upNow
     }
 }
 #endif

@@ -44,13 +44,15 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         let mgmt = mgmt.unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
-        // Restart and shut down lose whatever is running on that machine, so they ask
-        // first — the same treatment Forget gets. Sleep is reversible from the same
-        // menu ("Wake host"), so it goes straight through.
+        // An action that loses something running on that machine asks first, as Forget does.
+        // Sleep is reversible from the same menu ("Wake host"), so it goes straight through.
         if danger {
             let dialog = adw::AlertDialog::new(
                 Some(&pf_l10n::host::host_power_confirm_title(&label)),
-                Some(&client::hostcard_action_confirm_body(&req.host.name)),
+                Some(&pf_client_core::host_actions::confirm_body(
+                    &action_id,
+                    &req.host.name,
+                )),
             );
             dialog.add_responses(&[("cancel", common::common_cancel()), ("go", &label)]);
             dialog.set_response_appearance("go", adw::ResponseAppearance::Destructive);
@@ -129,13 +131,17 @@ mod tests {
     #[test]
     fn a_speed_test_says_why_it_waits_for_a_stream() {
         let mut flights = connect::Flights::default();
-        let key = CardKey::parse("10.0.0.2:9777");
-        flights.of(&key).slot = connect::Slot::Session(CancelHandle::default(), None);
+        let at = connect::SessionKey {
+            card: CardKey::parse("10.0.0.2:9777"),
+            profile: None,
+        };
+        flights.sessions.entry(at).or_default().slot =
+            connect::Slot::Session(CancelHandle::default(), None);
         assert_eq!(
             speed_test_refused(&mut flights),
             Some(desktop::desktop_speedtest_stream_running())
         );
-        flights.hosts.clear();
+        flights.sessions.clear();
         assert_eq!(speed_test_refused(&mut flights), None);
         assert!(flights.any(), "the test holds the shell");
     }

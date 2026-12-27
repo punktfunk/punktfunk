@@ -13,9 +13,11 @@ use crate::audio;
 pub use crate::host_text::launch_refusal;
 use crate::host_text::{launch_notice, start_line};
 use crate::sides::stream::lean_stereo;
+use crate::trust::HostInvite;
 use crate::video::{DecodedFrame, DecodedImage, Decoder};
-use punktfunk_core::client::{ConnectParams, Decoded, NativeClient};
+use punktfunk_core::client::{ConnectParams, Decoded, Joined, NativeClient};
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
+use punktfunk_core::error::InviteError;
 pub use punktfunk_core::reject::WAKE_SETTLE;
 use punktfunk_core::session::Frame;
 use punktfunk_core::PunktfunkError;
@@ -190,11 +192,74 @@ pub struct SessionParams {
     /// The unlock the next dial sends, taken by it. Clones share the slot, so a re-dial sends
     /// none.
     pub unlock: Arc<std::sync::Mutex<Option<punktfunk_core::quic::v2::msg::ProfileUnlock>>>,
+    /// Set by [`SessionParams::join_through`]: every dial joins the host and names no address.
+    pub join: Option<Join>,
+}
+
+/// The invite a session's dials join their host through.
+#[derive(Clone)]
+pub struct Join {
+    /// Clones share it, so a re-dial knocks with the rejoin token of the dial before.
+    invite: Arc<std::sync::Mutex<HostInvite>>,
+    on_end: OnJoinEnd,
+}
+
+/// Told how each join of a [`Join`] ended. Its token replaces the stored one.
+pub type OnJoinEnd = Arc<dyn Fn(Result<&Joined, InviteError>) + Send + Sync>;
+
+impl Join {
+    pub fn new(invite: HostInvite, on_end: OnJoinEnd) -> Join {
+        Join {
+            invite: Arc::new(std::sync::Mutex::new(invite)),
+            on_end,
+        }
+    }
+
+    /// For a session no shell supervises: it keeps what each join leaves in the store itself.
+    /// `None` for a host without an invite.
+    pub fn saved(host: crate::connect::HostTarget) -> Option<Join> {
+        let invite = HostInvite::clone(host.invite.as_ref()?);
+        let on_end = move |end: Result<&Joined, InviteError>| crate::trust::end_join(&host, end);
+        Some(Join::new(invite, Arc::new(on_end)))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HostInvite> {
+        self.invite
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The host's ML-DSA-87 pin, the only one a join proves.
+    pub fn pin(&self) -> [u8; 32] {
+        self.lock().pq
+    }
+
+    /// `params` as a join to the host its invite pins, on this device's ML-DSA-87 identity. How
+    /// it ended has been told when this returns.
+    pub fn connect(&self, params: ConnectParams) -> Result<NativeClient, PunktfunkError> {
+        let identity = crate::trust::load_or_create_pq_identity().map_err(|e| {
+            tracing::error!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable");
+            PunktfunkError::InvalidArg("identity")
+        })?;
+        let params = self.lock().dial(identity, params);
+        let connected = NativeClient::connect(params);
+        match &connected {
+            Ok(c) => {
+                if let Some(joined) = &c.joined {
+                    self.lock().rejoin = Some(joined.rejoin);
+                    (self.on_end)(Ok(joined));
+                }
+            }
+            Err(PunktfunkError::Invite(e)) => (self.on_end)(Err(*e)),
+            Err(_) => {}
+        }
+        connected
+    }
 }
 
 /// Host, pin, launch, and budget for one dial.
 ///
-/// The pin is the parsed form of the plan's `host.pin()`. Device handles stay
+/// The pin is the parsed form of the plan's `host.pin()`, or [`Join::pin`] for a join. Device handles stay
 /// on [`Probes`]: a plan is serialised across the shell.
 pub struct Dial {
     pub host: String,
@@ -245,14 +310,8 @@ impl SessionParams {
         dial: Dial,
         probes: Probes,
     ) -> Self {
-        let mut mode = settings.stream_mode(probes.mode, crate::settings::StreamSurface::Window);
-        if let Some(o) = overrides {
-            let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
-            mode = punktfunk_core::game_overrides::fit(mode, probes.mode, o, max);
-        }
-        let view = settings.stream_view(probes.mode).filter(|&(w, h)| {
-            mode.width >= w && mode.height >= h && (mode.width, mode.height) != (w, h)
-        });
+        let window = crate::settings::StreamSurface::Window;
+        let (mode, view) = settings.stream_ask(probes.mode, window, overrides);
         let caps_444 = settings.enable_444 && probes.hevc_444_hardware;
         // The CPU rung is 8-bit: without a hardware 10-bit path the host would
         // build a stream this client tears down.
@@ -341,7 +400,15 @@ impl SessionParams {
             shows_screens: settings.all_screens(),
             prompts_unlock: false,
             unlock: Arc::default(),
+            join: None,
         }
+    }
+
+    /// Join the host through `join` on every dial. The address goes: it is the host's on a
+    /// network this device may not be on.
+    pub fn join_through(&mut self, join: Join) {
+        self.host.clear();
+        self.join = Some(join);
     }
 
     /// What the stats line names: the preset, then that the host set this game's stream.
@@ -389,6 +456,9 @@ pub enum SessionEvent {
         connector: Arc<NativeClient>,
         mode: Mode,
         fingerprint: [u8; 32],
+        /// Where the host was dialed: [`SessionParams::host`], or another address it is known by
+        /// when that one was silent. Requests beside the stream and the next dial go there.
+        at: (String, u16),
     },
     /// `trust_rejected` is set on a TLS trust failure (`Crypto`): for a pinned connect
     /// this is the fingerprint-changed signal, so the UI can offer re-pair rather than
@@ -399,6 +469,11 @@ pub enum SessionEvent {
         refused: Option<punktfunk_core::reject::RejectReason>,
     },
     Ended(Option<String>),
+    /// The invite led to no host. Terminal: no wake and no pairing gets past it.
+    JoinFailed {
+        msg: String,
+        why: InviteError,
+    },
     /// The link died mid-session (`PunktfunkEndClass::Lost`). Terminal like [`Self::Ended`],
     /// whose sentence it carries; the embedder redials on its `punktfunk_core::client::Redial`,
     /// and one that does not ends as for [`Self::Ended`].
@@ -687,6 +762,7 @@ struct ConnectPlan {
     advertised_codecs: u8,
     bitrate_kbps: u32,
     video_caps: u8,
+    client_caps: u8,
 }
 
 fn connect_plan(params: &SessionParams) -> ConnectPlan {
@@ -723,13 +799,11 @@ fn connect_plan(params: &SessionParams) -> ConnectPlan {
     let pyrowave = preferred
         == punktfunk_core::quic::CodecPreference::Known(punktfunk_core::quic::Codec::PyroWave)
         && advertised_codecs & punktfunk_core::quic::CODEC_PYROWAVE != 0;
-    // PyroWave decodes 4:4:4 on any GPU, so it asks on the switch alone. The host pins
-    // its rate from the chroma it grants.
-    let video_caps = if pyrowave && params.want_444 {
-        params.video_caps | punktfunk_core::quic::VIDEO_CAP_444
-    } else {
-        params.video_caps
-    };
+    let (video_caps, client_caps) = chroma_offer(
+        params.video_caps,
+        client_caps(params, pad_audio_on),
+        pyrowave && params.want_444,
+    );
     let video_caps = match params.sdr {
         true => video_caps & !punktfunk_core::quic::VIDEO_CAP_HDR,
         false => video_caps,
@@ -750,6 +824,20 @@ fn connect_plan(params: &SessionParams) -> ConnectPlan {
         // and pins the player's quality; if it lands on another codec, core runs Automatic.
         bitrate_kbps: params.bitrate_kbps,
         video_caps,
+        client_caps,
+    }
+}
+
+/// A PyroWave 4:4:4 ask without hardware HEVC 4:4:4 is limited to PyroWave.
+fn chroma_offer(video_caps: u8, client_caps: u8, pyro_444: bool) -> (u8, u8) {
+    use punktfunk_core::quic::{CLIENT_CAP_PYROWAVE_ONLY_444, VIDEO_CAP_444};
+    if pyro_444 && video_caps & VIDEO_CAP_444 == 0 {
+        (
+            video_caps | VIDEO_CAP_444,
+            client_caps | CLIENT_CAP_PYROWAVE_ONLY_444,
+        )
+    } else {
+        (video_caps, client_caps)
     }
 }
 
@@ -766,12 +854,14 @@ fn client_caps(params: &SessionParams, pad_audio_on: bool) -> u8 {
         | bit(params.audio_output.host_plays(), CLIENT_CAP_KEEP_HOST_AUDIO)
 }
 
-/// Dial the host. `Err` is the terminal event the pump sends instead of `Connected`; a host
+/// Dial the host at `at` until `cancel` is set. `Err` is the terminal event the pump sends instead of `Connected`; a host
 /// that parks the dial for its operator raises [`SessionEvent::AwaitingApproval`] on `ev_tx`.
-/// The params' unlock goes with this dial and no later one.
+/// The params' unlock goes with this dial and no later one. Params with a [`Join`] join the
+/// host, on this device's ML-DSA-87 identity alone.
 fn dial(
     params: &SessionParams,
-    stop: &Arc<AtomicBool>,
+    at: &(String, u16),
+    cancel: Arc<AtomicBool>,
     plan: &ConnectPlan,
     ev_tx: &async_channel::Sender<SessionEvent>,
 ) -> Result<Arc<NativeClient>, SessionEvent> {
@@ -788,9 +878,11 @@ fn dial(
     // `None` must reach the wire as unspecified, not as an explicit 48 000/16.
     let (audio_rate_hz, audio_bits) = hires.unwrap_or(AUDIO_FORMAT_UNSPECIFIED);
     let name = params.pin;
-    let pq = name.map(|name| crate::trust::pq_trust(&name)).transpose();
+    // A join brings the host's ML-DSA-87 pin itself.
+    let held = name.filter(|_| params.join.is_none());
+    let pq = held.map(|name| crate::trust::pq_trust(&name)).transpose();
     pq.and_then(|pq| {
-        NativeClient::connect(ConnectParams {
+        let p = ConnectParams {
             compositor: params.compositor,
             gamepad: params.gamepad,
             bitrate_kbps: plan.bitrate_kbps,
@@ -808,7 +900,7 @@ fn dial(
             preferred_codec: plan.preferred,
             // Env hatch wins so an A/B run can pin an exact peak (`PUNKTFUNK_CLIENT_PEAK_NITS`).
             display_hdr: punktfunk_core::client::display_hdr_env_override().or(params.display_hdr),
-            client_caps: client_caps(params, plan.pad_audio_on),
+            client_caps: plan.client_caps,
             // Slice-progressive delivery: off — every rung here is fed whole AUs.
             frame_parts: false,
             // `Pump::on_frame` rebuilds the decoder on a frame in a new format.
@@ -828,7 +920,7 @@ fn dial(
             // Session stop flag, so cancel reaches a dial that has not landed. Without
             // it this parks the pump for the whole budget (`REQUEST_ACCESS_TIMEOUT` on a
             // request-access connect the host holds pending) and cancel waits for the return.
-            cancel: Some(stop.clone()),
+            cancel: Some(cancel),
             screen_wish: params.screen_wish.clone(),
             screens: params.screens.clone(),
             shows_screens: params.shows_screens,
@@ -847,13 +939,13 @@ fn dial(
             view: params.view,
             display_mm: params.display_mm,
             monitor_mm: params.monitor_mm,
-            ..ConnectParams::new(
-                &params.host,
-                params.port,
-                params.mode,
-                params.connect_timeout,
-            )
-        })
+            on_pq_pin: name.map(crate::trust::pq_keep),
+            ..ConnectParams::new(&at.0, at.1, params.mode, params.connect_timeout)
+        };
+        match &params.join {
+            Some(join) => join.connect(p),
+            None => NativeClient::connect(p),
+        }
     })
     .inspect(|c| {
         if let (Some(name), Some(pin)) = (name, c.pq_pin) {
@@ -862,25 +954,18 @@ fn dial(
     })
     .map(Arc::new)
     .map_err(|e| {
+        if let PunktfunkError::Invite(why) = e {
+            tracing::warn!(error = %e, "join failed");
+            let msg = crate::trust::invite_error_message(why).to_string();
+            return SessionEvent::JoinFailed { msg, why };
+        }
         let trust_rejected = matches!(e, PunktfunkError::Crypto);
         let refused = match e {
             PunktfunkError::Rejected(reason, _) => Some(reason),
             _ => None,
         };
         let not_ready = params.not_ready(refused, 0);
-        let msg = match e {
-            PunktfunkError::Crypto => pf_l10n::client::dial_identity_rejected().to_string(),
-            PunktfunkError::Timeout => pf_l10n::client::dial_timed_out().to_string(),
-            // Host said why it turned us away — show that verbatim: "denied on the
-            // host" and "timed out" call for different next steps.
-            PunktfunkError::Rejected(reason, said) => {
-                crate::trust::reject_message(reason, Some(&said))
-            }
-            other => {
-                tracing::warn!(error = %other, "connect failed");
-                pf_l10n::client::dial_no_answer().to_string()
-            }
-        };
+        let msg = dial_message(e);
         if not_ready {
             return SessionEvent::HostNotReady(msg);
         }
@@ -890,6 +975,39 @@ fn dial(
             refused,
         }
     })
+}
+
+/// What a closed session says about its end, read from its
+/// [`end_class`](NativeClient::end_class). `None` is a normal finish to every embedder; only
+/// an ending that went wrong carries a sentence. A typed close names itself, in the host's
+/// words when it sent some.
+pub fn end_message(connector: &NativeClient) -> Option<String> {
+    use punktfunk_core::client::PunktfunkEndClass as End;
+    match connector.end_class() {
+        End::AccessExpired | End::Rejected => Some(crate::trust::reject_message(
+            connector.end_reject()?,
+            connector.end_reject_words(),
+        )),
+        End::GameExited | End::Local | End::HostEnded => None,
+        End::HostError => Some(pf_l10n::client::ended_host_error().to_string()),
+        End::Lost => Some(pf_l10n::client::ended_lost().to_string()),
+        End::Unknown => Some(pf_l10n::client::ended_closed().to_string()),
+    }
+}
+
+/// A failed dial in one sentence for the person. A host that said why it turned the device
+/// away is quoted: "denied on the host" and "timed out" call for different next steps.
+pub(crate) fn dial_message(e: PunktfunkError) -> String {
+    match e {
+        PunktfunkError::Invite(why) => crate::trust::invite_error_message(why).to_string(),
+        PunktfunkError::Crypto => pf_l10n::client::dial_identity_rejected().to_string(),
+        PunktfunkError::Timeout => pf_l10n::client::dial_timed_out().to_string(),
+        PunktfunkError::Rejected(reason, said) => crate::trust::reject_message(reason, Some(&said)),
+        other => {
+            tracing::warn!(error = %other, "connect failed");
+            pf_l10n::client::dial_no_answer().to_string()
+        }
+    }
 }
 
 fn open_decoder(
@@ -1045,16 +1163,14 @@ fn spawn_plane_threads(
             .ok()
     })
     .flatten();
-    // `set_live` makes the chord real. Disabled settings, failed capture, or no
-    // MIC grant leaves it false because the host would drop uplink datagrams.
+    // Without the MIC grant the host would drop uplink datagrams.
     let mic_uplink = (settings.mic_enabled && access.allows(punktfunk_core::quic::GRANT_MIC))
         .then(|| {
-            audio::MicStreamer::spawn(connector.clone(), mic.flag(), settings.echo_cancel)
+            audio::MicStreamer::spawn(Arc::downgrade(connector), mic.flag(), settings.echo_cancel)
                 .map_err(|e| tracing::warn!(error = %e, "mic uplink disabled"))
                 .ok()
         })
         .flatten();
-    mic.set_live(mic_uplink.is_some());
     PlaneThreads {
         audio_thread,
         pad_audio_thread,
@@ -1357,7 +1473,25 @@ fn pump(
         end_session(&stop, &mic, None, &ev_tx, SessionEvent::Ended(None));
         return;
     }
-    let connector = match dial(&params, &stop, &plan, &ev_tx) {
+    let silent = |e: &SessionEvent| {
+        matches!(
+            e,
+            SessionEvent::Failed {
+                trust_rejected: false,
+                refused: None,
+                ..
+            }
+        )
+    };
+    // A join finds its host by the invite, whatever address the card shows.
+    let (dialed, at) = crate::trust::dial_where_it_answers(
+        params.pin.filter(|_| params.join.is_none()),
+        (params.host.clone(), params.port),
+        &stop,
+        silent,
+        |at, cancel| dial(&params, at, cancel, &plan, &ev_tx),
+    );
+    let connector = match dialed {
         Ok(c) => c,
         Err(failed) => {
             let _ = ev_tx.send_blocking(failed);
@@ -1368,6 +1502,7 @@ fn pump(
         connector: connector.clone(),
         mode: connector.mode(),
         fingerprint: connector.host_fingerprint,
+        at,
     });
     // Welcome's access advert, straight after Connected so the embedder can gate
     // capture before it engages. Old hosts decode to full-control/permanent.
@@ -1617,8 +1752,9 @@ struct Pump {
 
 impl Pump {
     /// Pull, decode and hand on frames until the session ends. `Some` is the reason the
-    /// user reads. Each pass ends with the host-timing drain and the 1-second window,
-    /// unless its AU was dropped before decode. Loss recovery ticks in core's own pump.
+    /// user reads. Each pass tells the connector whether a wave heals the decoder, and ends
+    /// with the host-timing drain and the 1-second window, unless its AU was dropped before
+    /// decode. Loss recovery ticks in core's own pump.
     fn run(&mut self) -> Option<String> {
         let wake = self.connector.clone();
         self.decoder
@@ -1648,9 +1784,15 @@ impl Pump {
             }
             self.debug_reconfigure();
             self.on_access_update();
+            // The mute chord is real once capture runs. The mic opens on its own thread.
+            let uplink = self.planes.mic_uplink.as_ref();
+            self.mic
+                .set_live(uplink.is_some_and(audio::MicStreamer::running));
             if self.codec_ask_settled() || self.hdr_ask_settled() {
                 return None;
             }
+            // Each pass, for the decoder in use: a demotion or a new format can change it.
+            self.connector.set_wave_heals(self.decoder.wave_heals());
             // A decode still on the GPU is handed on the moment its pixels are done: its
             // waiter kicks `next_frame`, so no poll runs here. 50 ms bounds a wedged one.
             let decoder = &mut self.decoder;
@@ -1718,16 +1860,14 @@ impl Pump {
         if !mic_on && uplink.is_some() {
             tracing::info!("MIC grant removed mid-session — stopping the mic uplink");
             *uplink = None;
-            self.mic.set_live(false);
         } else if mic_on && uplink.is_none() {
             *uplink = audio::MicStreamer::spawn(
-                self.connector.clone(),
+                Arc::downgrade(&self.connector),
                 self.mic.flag(),
                 self.params.echo_cancel,
             )
             .map_err(|e| tracing::warn!(error = %e, "mic uplink disabled"))
             .ok();
-            self.mic.set_live(uplink.is_some());
         }
         let _ = self.ev_tx.send_blocking(SessionEvent::Access {
             access: self.access,
@@ -2013,25 +2153,18 @@ impl Pump {
         }
     }
 
-    /// The connector closed, read as its [`end_class`](NativeClient::end_class). `None` means
-    /// normal finish to every embedder; only an ending that went wrong carries a message. A
-    /// typed close names itself, in the host's sentence when it sent one.
+    /// The connector closed: its [`end_message`], and whether the host was not ready, which a
+    /// typed close before the first frame can mean.
     fn on_closed(&mut self) -> Option<String> {
         use punktfunk_core::client::PunktfunkEndClass as End;
-        match self.connector.end_class() {
-            End::AccessExpired | End::Rejected => {
-                let reason = self.connector.end_reject()?;
-                self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
-                Some(crate::trust::reject_message(
-                    reason,
-                    self.connector.end_reject_words(),
-                ))
-            }
-            End::GameExited | End::Local | End::HostEnded => None,
-            End::HostError => Some(pf_l10n::client::ended_host_error().to_string()),
-            End::Lost => Some(pf_l10n::client::ended_lost().to_string()),
-            End::Unknown => Some(pf_l10n::client::ended_closed().to_string()),
+        let typed = matches!(
+            self.connector.end_class(),
+            End::AccessExpired | End::Rejected
+        );
+        if let Some(reason) = self.connector.end_reject().filter(|_| typed) {
+            self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
         }
+        end_message(&self.connector)
     }
 
     /// Close the 1-second window: the notices it owes, then the decode facts. A notice names
@@ -2042,13 +2175,18 @@ impl Pump {
         let decoded = self
             .picture
             .map_or(m, |(width, height)| Mode { width, height, ..m });
+        let scan_stalled = c.wifi_scan_stalled();
+        #[cfg(target_os = "linux")]
+        if scan_stalled != self.notices.scan_told {
+            crate::wifi_lock::note_stall();
+        }
         for notice in self.notices.tick(
             c.frames_behind(),
             self.total_frames,
             c.unsustainable_pin_kbps(),
             decoded,
             c.launch_outcome(),
-            c.wifi_scan_stalled(),
+            scan_stalled,
         ) {
             let _ = self.ev_tx.try_send(SessionEvent::Notice(notice));
         }
@@ -2283,8 +2421,9 @@ fn codec_fallback_event(
 /// decodes and still queues, in silence: the device never closes, so a toggle costs
 /// neither a click nor a resync. A format the host moves to mid-stream reopens decoder and
 /// player at its first packet ([`play_audio`]). Best-effort: setup failure logs and the
-/// session streams video-only. Exits on stop or a closed plane.
-fn spawn_audio(
+/// session streams video-only. Exits on stop or a closed plane. A pad session that plays the
+/// host's sound runs it too ([`crate::pad_session::HostSound`]).
+pub(crate) fn spawn_audio(
     connector: Arc<NativeClient>,
     stop: Arc<AtomicBool>,
     name: Option<String>,
@@ -2555,6 +2694,28 @@ fn parse_debug_reconfigure(s: &str) -> Option<(Mode, Duration)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_chroma_offer_names_pyrowave_only_when_needed() {
+        use punktfunk_core::quic::{
+            CLIENT_CAP_CURSOR, CLIENT_CAP_PYROWAVE_ONLY_444, VIDEO_CAP_444, VIDEO_CAP_HDR,
+        };
+        for (hevc, pyro, expected_video, expected_client) in [
+            (false, false, 0, 0),
+            (true, false, VIDEO_CAP_444, 0),
+            (true, true, VIDEO_CAP_444, 0),
+            (false, true, VIDEO_CAP_444, CLIENT_CAP_PYROWAVE_ONLY_444),
+        ] {
+            let video = VIDEO_CAP_HDR | if hevc { VIDEO_CAP_444 } else { 0 };
+            assert_eq!(
+                chroma_offer(video, CLIENT_CAP_CURSOR, pyro),
+                (
+                    VIDEO_CAP_HDR | expected_video,
+                    CLIENT_CAP_CURSOR | expected_client,
+                )
+            );
+        }
+    }
 
     fn hdr_facts(wish: bool, asks: bool, answer: Option<bool>, now: Instant) -> HdrFacts {
         HdrFacts {

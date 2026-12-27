@@ -9,6 +9,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { m } from "@/paraglide/messages";
 import {
+	AccountBadge,
+	AgeBadge,
+	AllowButton,
 	type GameCardProps,
 	hideLabel,
 	OwnBadge,
@@ -31,6 +34,8 @@ export const GameRow = memo(function GameRow({
 	deleting,
 	onToggleHidden,
 	hiding,
+	onToggleAllowed,
+	allowing,
 	nameOf,
 	download,
 	selecting,
@@ -60,7 +65,9 @@ export const GameRow = memo(function GameRow({
 			>
 				<div
 					className={`flex h-14 w-10 shrink-0 items-center justify-center overflow-hidden rounded bg-muted text-muted-foreground${
-						hidden ? " opacity-30" : ""
+						hidden || game.age_limit === "held" || game.by_account
+							? " opacity-30"
+							: ""
 					}`}
 				>
 					{src ? (
@@ -104,6 +111,8 @@ export const GameRow = memo(function GameRow({
 							) : (
 								<Badge variant="secondary">{m.library_hidden_badge()}</Badge>
 							))}
+						<AgeBadge game={game} />
+						<AccountBadge game={game} />
 						{stream &&
 							(ownStream ? (
 								<OwnBadge label={stream} mark={whose?.own ?? ""} />
@@ -124,6 +133,14 @@ export const GameRow = memo(function GameRow({
 				</div>
 			</Link>
 			<div className={`flex shrink-0 gap-1${selecting ? " invisible" : ""}`}>
+				<AllowButton
+					game={game}
+					who={who}
+					onToggle={onToggleAllowed}
+					busy={allowing}
+					variant="ghost"
+					className="size-8"
+				/>
 				{!own && (
 					<Button
 						variant="ghost"

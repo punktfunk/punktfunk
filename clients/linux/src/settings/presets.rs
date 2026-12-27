@@ -277,9 +277,10 @@ fn run(action: PresetAction, ctx: &Ctx, id: &str, name: &str) {
             }
         }
         PresetAction::Delete => {
-            // The warning counts what breaks: hosts that fall back to the defaults, and pinned
-            // cards that disappear (`design/client-settings-profiles.md` §6).
-            let (bound, pinned) = {
+            // The warning counts what changes: hosts that fall back to the defaults, pinned cards
+            // that disappear (`design/client-settings-profiles.md` §6), and games that fall back
+            // to their host's settings.
+            let (bound, pinned, games) = {
                 let known = ctx.store.hosts();
                 let bound = known
                     .hosts
@@ -291,7 +292,13 @@ fn run(action: PresetAction, ctx: &Ctx, id: &str, name: &str) {
                     .iter()
                     .filter(|h| h.pinned_presets.iter().any(|p| p == &id))
                     .count();
-                (bound, pinned)
+                let games = known
+                    .hosts
+                    .iter()
+                    .flat_map(|h| h.game_presets.values())
+                    .filter(|p| **p == id)
+                    .count();
+                (bound, pinned, games)
             };
             let mut body = desktop::desktop_preset_delete_body(name);
             if bound > 0 {
@@ -301,6 +308,10 @@ fn run(action: PresetAction, ctx: &Ctx, id: &str, name: &str) {
             if pinned > 0 {
                 body.push('\n');
                 body.push_str(&client::preset_delete_cards(pinned as u64));
+            }
+            if games > 0 {
+                body.push('\n');
+                body.push_str(&client::preset_delete_games(games as u64));
             }
             let confirm =
                 adw::AlertDialog::new(Some(desktop::desktop_preset_delete_title()), Some(&body));

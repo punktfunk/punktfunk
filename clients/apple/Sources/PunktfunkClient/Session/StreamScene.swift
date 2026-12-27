@@ -7,6 +7,7 @@ import GameController
 #endif
 import PunktfunkKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private let foldLog = ClientLog(category: "display")
 
@@ -19,11 +20,12 @@ struct StreamScene: View {
     var split = false
     /// The tier the overlay shows, resolved by SideView.
     let statsVerbosity: StatsVerbosity
+    /// The screen's safe area, for the statistics; the picture itself ignores it.
+    var safeArea = EdgeInsets()
     /// The stats-OFF tier's touch-exit disc window. The disc must LEAVE the hierarchy so nothing
     /// composites over the metal layer; SideView opens the window at each session start.
     @Binding var showTouchExit: Bool
     @AppStorage(DefaultsKey.hudPlacement) private var hudPlacement = HUDPlacement.topTrailing.rawValue
-    @AppStorage(DefaultsKey.statsScalePct) private var statsScalePct = 100
     #if os(visionOS)
     @AppStorage(DefaultsKey.screen) private var screen = SettingDefault.screen
     @Environment(\.openWindow) private var openWindow
@@ -65,6 +67,14 @@ struct StreamScene: View {
             }
         }
     }
+
+    #if os(macOS)
+    /// What the picture takes as a drop: files and folders, by their URLs.
+    private static let droppedTypes: [UTType] = [.fileURL]
+    #elseif !os(tvOS)
+    /// What the picture takes as a drop: anything that can arrive as a file.
+    private static let droppedTypes: [UTType] = [.item]
+    #endif
 
     /// The live stream and everything drawn over it. `padOverPicture` is false while the virtual
     /// controller has the flat half of a fold to itself. On visionOS a pad press goes to the game,
@@ -164,8 +174,33 @@ struct StreamScene: View {
             StreamOrnament(quickActions: { ring.toggleCentred() })
         }
         #endif
+        #if !os(tvOS)
+        // Files and folders dropped on the picture go to this side's host.
+        .onDrop(of: Self.droppedTypes, isTargeted: nil) { [weak model] providers in
+            #if os(macOS)
+            // The host's own files, dragged out of this stream: they stay where they are.
+            guard !DragOut.underWay else { return false }
+            #endif
+            Task { @MainActor in
+                let files = await DroppedFile.load(providers)
+                model?.sendFiles(files)
+            }
+            return true
+        }
+        #endif
+        #if os(iOS) || os(visionOS)
+        // A phone has no drag to drop: the dial's Send files opens the picker over the stream.
+        .fileImporter(
+            isPresented: Binding(
+                get: { [weak model] in model?.pickingFiles == true },
+                set: { [weak model] in model?.pickingFiles = $0 }),
+            allowedContentTypes: [.item, .folder], allowsMultipleSelection: true
+        ) { [weak model] result in
+            if case .success(let urls) = result { model?.sendFiles(DroppedFile.picked(urls)) }
+        }
+        #endif
         .overlay(alignment: placement.alignment) {
-            // No `.id`: a tier change keeps the StreamHUDView identity, so its glass card
+            // No `.id`: a tier change keeps the StreamHUDView identity, so its plate
             // morphs to the new tier. The `.transition` fires only on off↔on, a scale-up
             // from the HUD's corner. The ZStack is the stable host `.animation` watches.
             ZStack {
@@ -173,7 +208,8 @@ struct StreamScene: View {
                     StreamHUDView(
                         model: model, connection: conn, placement: placement,
                         verbosity: statsVerbosity,
-                        scale: Double(min(max(statsScalePct, 75), 200)) / 100)
+                        scale: Double(min(max(model.settings.statsScalePct, 75), 200)) / 100,
+                        safeArea: safeArea)
                         .transition(
                             .scale(scale: 0.8, anchor: placement.unitPoint)
                                 .combined(with: .opacity))
@@ -452,6 +488,10 @@ extension SessionModel {
             minimize: { streamSlot(.minimize, conn) },
             clipboardAvailable: { conn.hostSupportsClipboard && conn.canUseClipboard },
             toggleClipboard: { [weak self] in self?.toggleClipboardSync() },
+            sending: { [weak self] in self?.sending == true },
+            copying: { [weak self] in self?.copying == true },
+            stopSending: { [weak self] in self?.stopSending() },
+            pickFiles: { [weak self] in self?.pickFiles() },
             holdKeys: { keys, down in
                 let vks = keys.compactMap(keyVk)
                 guard vks.count == keys.count else { return }

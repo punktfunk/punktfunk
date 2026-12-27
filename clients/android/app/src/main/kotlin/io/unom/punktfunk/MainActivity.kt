@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.input.InputManager
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
@@ -48,6 +49,7 @@ import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.RingNav
 import io.unom.punktfunk.kit.Sc2BleLink
+import io.unom.punktfunk.kit.Sc2Capture
 import io.unom.punktfunk.kit.Sc2Device
 import io.unom.punktfunk.kit.SessionAccess
 import io.unom.punktfunk.kit.Shortcuts
@@ -65,6 +67,9 @@ private const val SC2_MENU_PERMISSION = "io.unom.punktfunk.SC2_MENU_USB_PERMISSI
 
 /** Request code for the Bluetooth grant (see [MainActivity.maybeAskBtPermission]). */
 private const val REQ_BLUETOOTH = 0x5C2B
+
+/** The saved-state key of [MainActivity.onSaveInstanceState]. */
+private const val JOINING_LINK = "joining_link"
 
 /** Never ours, however modal the thing on screen is: the box's own volume and power. */
 private val SYSTEM_KEYS = intArrayOf(
@@ -111,14 +116,39 @@ class MainActivity : FragmentActivity() {
      */
     var streamHandle: Long = 0L
         set(value) {
+            // The stream takes a grab of its own, and hears of it only as a change.
+            if (value != 0L && field == 0L) window.decorView.releasePointerCapture()
             field = value
             syncKeyCapture()
+            menuPointer.sync()
         }
+
+    /** The pointer grab while no stream runs. */
+    private val menuPointer by lazy { MenuPointer(window.decorView) { streamHandle == 0L && hasWindowFocus() } }
+
+    /** A controller with a touchpad came or left. */
+    private val padDevices = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = changed()
+        override fun onInputDeviceRemoved(deviceId: Int) = changed()
+        override fun onInputDeviceChanged(deviceId: Int) = changed()
+
+        private fun changed() {
+            menuPointer.sync()
+            mouseForwarder?.padsChanged()
+        }
+    }
+
+    /**
+     * The session on [streamHandle] is a pad session: [PadSessionScreen] is up, not a picture. The
+     * host gets the controllers. Every other key, click and touch is the screen's own.
+     */
+    var padSession = false
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         syncKeyCapture()
         if (hasFocus) mouseForwarder?.regrabForPad()
+        menuPointer.sync()
     }
 
     /** The key-filtering service forwards to this window only while a stream has focus. Losing the
@@ -263,8 +293,9 @@ class MainActivity : FragmentActivity() {
     var remotePointer: RemotePointer? = null
 
     /**
-     * Set by the stream's peripherals: capture a USB pad plugged in mid-stream. Called on an
-     * attach and on resume, since the default handler's grant lands after the attach broadcast.
+     * Set by the stream's peripherals: follow the USB pads plugged in and out mid-stream. Called on
+     * an attach, a detach and on resume, since the default handler's grant lands after the attach
+     * broadcast.
      */
     var recaptureUsbPads: (() -> Unit)? = null
 
@@ -276,11 +307,9 @@ class MainActivity : FragmentActivity() {
 
 
     /**
-     * The `InputDevice.id` of the controller driving the console UI, or 0 for none. The console's
-     * menu haptics render on the DRIVING pad's own motors when it has any — a rumble that comes out
-     * of the device you are not holding is worse than none.
-     * Falls back to the phone body (see `rememberConsoleHaptics`), and to silence on a TV, where
-     * neither a remote nor the box has an actuator.
+     * The `InputDevice.id` of the controller driving the console UI, or 0 for none. A captured Steam
+     * Controller has no id and counts as [KeyCharacterMap.VIRTUAL_KEYBOARD]. Menu haptics play on
+     * this pad: a rumble out of the device you are not holding is worse than none.
      */
     var lastPadDeviceId by mutableIntStateOf(0)
         private set
@@ -289,12 +318,14 @@ class MainActivity : FragmentActivity() {
      * A `punktfunk://` URL waiting to be routed — set from the VIEW intent that started (or
      * re-entered) this activity, cleared by whoever handles it. Compose observes it.
      *
-     * Read in BOTH [onCreate] and [onNewIntent] on purpose: `launchMode` is `standard`, so a second
-     * link usually arrives as a fresh activity instance (onCreate) and only sometimes as a new
-     * intent on this one (a caller that set `FLAG_ACTIVITY_SINGLE_TOP`). A link arriving while an
-     * earlier one is still unhandled replaces it — the user's latest intent is the live one.
+     * Read in both [onCreate] and [onNewIntent]: `launchMode` is `singleTop`, so a link to the
+     * running app arrives as a new intent on this instance. A link arriving while an earlier one
+     * is still unhandled replaces it — the user's latest intent is the live one.
      */
     var pendingDeepLink by mutableStateOf<String?>(null)
+
+    /** The last link this instance received, handled or not: [onSaveInstanceState] keeps it. */
+    private var lastLink: String? = null
 
     /** The panel's highest-refresh display mode (0 = unknown/unsupported), resolved once at startup. */
     private var highRefreshModeId = 0
@@ -313,6 +344,10 @@ class MainActivity : FragmentActivity() {
     private var sc2Menu: io.unom.punktfunk.kit.Sc2Capture? = null
     var sc2MenuActive by mutableStateOf(false)
         private set
+
+    /** The captured Steam Controller while it is the pad driving the menu, else null. */
+    internal val menuSteam: io.unom.punktfunk.kit.Sc2Capture?
+        get() = sc2Menu?.takeIf { it.isActive && lastPadDeviceId == PlayerNumbers.MENU_STEAM_PAD }
 
     /**
      * The touch Controllers screen's input test, while it is on: the menu SC2's whole reading
@@ -345,24 +380,18 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashLog.install(applicationContext)
         super.onCreate(savedInstanceState)
-        // A URL may never preempt a live session (design/client-deep-links.md §3.2). With
-        // `launchMode = standard` a link normally arrives as a NEW activity instance in a new task
-        // — the streaming one gets backgrounded, and backgrounding ends a session — so the refusal
-        // has to happen HERE, before this instance is resumed, not inside the composition (which
-        // only ever sees the rare `onNewIntent` case). Finishing now leaves the streaming task in
-        // front, untouched. A recreated activity already handled its intent: it carries no link.
+        // A URL may never preempt a live session (design/client-deep-links.md §3.2). App refuses
+        // one that reaches the streaming activity. A caller that starts this activity inside its
+        // own task gets a second instance instead, refused here before it resumes: finishing now
+        // leaves the streaming task untouched. A recreated activity already handled its intent.
         val link = if (savedInstanceState == null) deepLinkFrom(intent) else null
         val live = SessionGate.live
         if (live != null && link != null) {
             // Pointing at the host already being streamed is the one exception, and its right
             // answer is to do nothing: the intent has already brought the app forward, which is
-            // what "focus it" means here.
-            if (!targetsHost(link, live)) {
-                Toast.makeText(
-                    this,
-                    getString(R.string.link_session_running),
-                    Toast.LENGTH_LONG,
-                ).show()
+            // what "focus it" means here. A pad session streams no host.
+            if (live.padOnly || !targetsHost(link, live)) {
+                Toast.makeText(this, sessionRunningLine(this, live.hostId, live.padOnly), Toast.LENGTH_LONG).show()
             }
             finish()
             return
@@ -370,6 +399,11 @@ class MainActivity : FragmentActivity() {
         StreamKeepAliveService.renameChannel(this)
         readVendorKeysAtStart()
         pendingDeepLink = link
+        // The friend was sending the device's code when the system ended the app: wait again.
+        val joining = savedInstanceState?.getString(JOINING_LINK)
+        (joining?.let(DeepLinks::parse) as? DeepLinkResult.Parsed)
+            ?.let { JoinFlow.shared(this).resume(it.link) }
+        lastLink = joining ?: link
         resolveHighRefreshMode()
         setConsoleHighRefreshRate(true) // the console UI wants max refresh; streaming manages its own
         // Dark, transparent system bars regardless of the system theme — our UI is always dark, so
@@ -383,6 +417,7 @@ class MainActivity : FragmentActivity() {
         // io.unom.punktfunk/.MainActivity --ez pf_force_gamepad_ui true`. Never set in normal use;
         // real activation is a connected pad / TV.
         val forceGamepadUi = intent?.getBooleanExtra("pf_force_gamepad_ui", false) ?: false
+        getSystemService(InputManager::class.java)?.registerInputDeviceListener(padDevices, null)
         // SC2 hot-plug + the menu-time USB-permission grant both (re)start the menu capture.
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
@@ -390,9 +425,7 @@ class MainActivity : FragmentActivity() {
                     UsbManager.ACTION_USB_DEVICE_ATTACHED,
                     UsbManager.ACTION_USB_DEVICE_DETACHED,
                     -> {
-                        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-                            recaptureUsbPads?.invoke()
-                        }
+                        recaptureUsbPads?.invoke()
                         sc2PermissionAsked = false // a fresh attach may ask once again
                         startSc2MenuNav()
                         dsPermissionAsked = false
@@ -437,17 +470,31 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    /**
+     * The link of a join under way. The system restores an activity with the intent that started
+     * it, never one [onNewIntent] took. The link is a secret, and saved state lives where the
+     * intent does: in the system server's memory.
+     */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (JoinFlow.shared(this).dialingLink) outState.putString(JOINING_LINK, lastLink)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // `getIntent()` stays the intent this instance last received.
         setIntent(intent)
-        deepLinkFrom(intent)?.let { pendingDeepLink = it }
+        deepLinkFrom(intent)?.let {
+            pendingDeepLink = it
+            lastLink = it
+        }
     }
 
     /**
-     * The link of a VIEW intent, or null: a `punktfunk://` URL, or the launcher file a frontend
-     * hands over as `content://` (read now, while its grant holds). Only VIEW: the launcher's MAIN
-     * intent carries no data, and nothing else may inject a URL into the router.
+     * The link of a VIEW intent, or null: a `punktfunk://` URL, an invite's web address, or the
+     * launcher file a frontend hands over as `content://` (read now, while its grant holds). Only
+     * VIEW: the launcher's MAIN intent carries no data, and nothing else may inject a URL into the
+     * router.
      */
     private fun deepLinkFrom(intent: Intent?): String? {
         val data = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return null
@@ -522,18 +569,20 @@ class MainActivity : FragmentActivity() {
     }
 
     // Discovery and its Wi-Fi locks follow the app on screen, whichever shell subscribed, and so
-    // do the console's library watch and the controllers' number lights.
+    // do the console's library watch, the controllers' number lights and a join's wait.
     override fun onStart() {
         super.onStart()
         HostDiscovery.shared(this).onAppStart()
         io.unom.punktfunk.console.SkiaConsole.watchWhile(started = true)
         PlayerNumbers.foreground(true)
+        JoinFlow.shared(this).shown()
     }
 
     override fun onStop() {
         HostDiscovery.shared(this).onAppStop()
         io.unom.punktfunk.console.SkiaConsole.watchWhile(started = false)
         PlayerNumbers.foreground(false)
+        JoinFlow.shared(this).hidden()
         super.onStop()
     }
 
@@ -553,6 +602,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        getSystemService(InputManager::class.java)?.unregisterInputDeviceListener(padDevices)
         sc2Receiver?.let { runCatching { unregisterReceiver(it) } }
         sc2Receiver = null
         stopSc2MenuNav()
@@ -644,10 +694,21 @@ class MainActivity : FragmentActivity() {
      */
     fun testSc2Rumble(): Boolean = sc2Menu?.testRumble() == true
 
-    /** Release the menu-time SC2 capture (backgrounded / stream taking over). Idempotent. */
+    /** Release the menu-time SC2 capture (backgrounded / no stream takes it). Idempotent. */
     fun stopSc2MenuNav() {
         sc2Menu?.stop()
         sc2MenuActive = false
+    }
+
+    /**
+     * Give up the live menu-time capture for a stream to go on with ([Sc2Capture.streamTo]); the
+     * caller stops it. Null, and stopped, when none is live or a new one would pick another link.
+     */
+    fun takeSc2Menu(): Sc2Capture? {
+        val cap = sc2Menu?.takeIf { it.isPreferredLink } ?: return null.also { stopSc2MenuNav() }
+        sc2Menu = null
+        sc2MenuActive = false
+        return cap
     }
 
     /**
@@ -704,6 +765,7 @@ class MainActivity : FragmentActivity() {
         // An input test reads the pad whole (sc2TestState); its menu keys would fight that.
         if (sc2TestSink != null || io.unom.punktfunk.console.SkiaConsole.padTesting()) return
         val action = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+        if (down) lastPadDeviceId = PlayerNumbers.MENU_STEAM_PAD
         // The console UI navigates through padKeyProbe, not the focus system, so a synthesized
         // key has to reach it exactly like a real one. The Skia probe asks the event's source,
         // and a 2-arg KeyEvent is the virtual keyboard — a captured pad read as a TV remote.
@@ -731,7 +793,7 @@ class MainActivity : FragmentActivity() {
         val now = SystemClock.uptimeMillis()
         return KeyEvent(
             now, now, action, keyCode, 0, 0,
-            KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_GAMEPAD,
+            PlayerNumbers.MENU_STEAM_PAD, 0, 0, InputDevice.SOURCE_GAMEPAD,
         )
     }
 
@@ -855,6 +917,8 @@ class MainActivity : FragmentActivity() {
      * step below sees an ordinary Esc. A Back press whose first DOWN is ours stays ours until its
      * UP ([takenBack]): on Android 16 the ring's BackHandler sees the system Back that key raises
      * first, and skips it. From Android 17 only [KeyCaptureService] brings a Back key here.
+     *
+     * In a [padSession] only the controllers' keys are ours: sent, or swallowed ([strayPadKey]).
      */
     fun streamKey(raw: KeyEvent): Boolean {
         val handle = streamHandle
@@ -866,7 +930,9 @@ class MainActivity : FragmentActivity() {
             raw.downTime, raw.eventTime, raw.action, KeyEvent.KEYCODE_ESCAPE, raw.repeatCount,
             raw.metaState, raw.deviceId, raw.scanCode, raw.flags, raw.source,
         )
-        val taken = run {
+        val taken = if (padSession) {
+            padKey(event) || strayPadKey(event.keyCode, isSteamPad(event.device))
+        } else run {
             // A mouse's side buttons, when they arrive key-shaped, are X1/X2 — not the ring.
             // Resolved before the gamepad and remote-pointer hooks so neither can claim them as
             // its own BACK; [mouseSideButton] answers null for a pad's and a TV remote's.
@@ -878,24 +944,33 @@ class MainActivity : FragmentActivity() {
                 }
                 return@run true
             }
-            // Gamepad buttons (incl. DPAD only when truly from a gamepad — else KEYCODE_DPAD_* are
-            // keyboard arrows and belong to the VK path below — and BACK, which is how a pad with
-            // no BUTTON_SELECT scancode delivers its Select: see [Gamepad.padButtonBit], which is
-            // why this asks it rather than `buttonBit`).
-            if (fromPad(event)) {
-                val key = Gamepad.padKeyCode(event)
-                val bit = Gamepad.padButtonBit(key, event.flags)
-                // A pad with no trigger axis sends its triggers as L2/R2 keys.
-                if (bit == 0 && gamepadRouter?.onTriggerKey(event, key) == true) return@run true
-                // The router forwards the bit on this device's own wire pad index, or declines a
-                // device that is no pad yet (a remote's D-pad), which then goes on as a key.
-                if (bit != 0 && gamepadRouter?.onButton(event, bit) == true) return@run true
-            }
-            shortcutKey(event, handle)
+            padKey(event) || shortcutKey(event, handle)
         }
         if (raw.keyCode != KeyEvent.KEYCODE_BACK) return taken
         return takenBack.key(raw.action == KeyEvent.ACTION_DOWN, raw.repeatCount, taken)
     }
+
+    /**
+     * A controller's button, sent on that device's own wire pad: true when it went there. D-pad
+     * keys count only from a real gamepad, else they are a keyboard's arrows, and a pad with no
+     * Select scancode sends Select as BACK ([Gamepad.padButtonBit]). A pad with no trigger axis
+     * sends its triggers as L2/R2 keys. The router declines a device that is no pad yet (a
+     * remote's D-pad), which then goes on as a key.
+     */
+    private fun padKey(event: KeyEvent): Boolean {
+        if (!fromPad(event)) return false
+        val key = Gamepad.padKeyCode(event)
+        val bit = Gamepad.padButtonBit(key, event.flags)
+        return if (bit == 0) gamepadRouter?.onTriggerKey(event, key) == true
+        else gamepadRouter?.onButton(event, bit) == true
+    }
+
+    /** Whether [dev] is a Steam Controller 2, which types and points until a capture claims it. */
+    private fun isSteamPad(dev: InputDevice?): Boolean = dev != null && Gamepad.isSc2VidPid(dev.vendorId, dev.productId)
+
+    /** A pad session's mouse events are its screen's, but a controller's touchpad presses nothing there. */
+    private fun strayPadPointer(event: MotionEvent): Boolean =
+        event.device?.let(Gamepad::hasTouchpad) == true || isSteamPad(event.device)
 
     /**
      * The keyboard's shortcuts read [event] first, the ring's claim included: what they forward
@@ -1108,6 +1183,24 @@ class MainActivity : FragmentActivity() {
         return if (claimed) back else null
     }
 
+    /** The D-pad key a pad's HAT or left stick is pushed towards, 0 at rest or for no pad. */
+    private fun stickDir(event: MotionEvent): Int {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) &&
+            !event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+        ) return 0
+        val x = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_X) }
+        val y = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_Y) }
+        return when {
+            x <= -0.5f -> KeyEvent.KEYCODE_DPAD_LEFT
+            x >= 0.5f -> KeyEvent.KEYCODE_DPAD_RIGHT
+            y <= -0.5f -> KeyEvent.KEYCODE_DPAD_UP
+            y >= 0.5f -> KeyEvent.KEYCODE_DPAD_DOWN
+            else -> 0
+        }
+    }
+
     /** Last D-pad direction synthesised from a stick/HAT — edge detection (one focus move per push). */
     private var lastNavDir = 0
 
@@ -1118,33 +1211,28 @@ class MainActivity : FragmentActivity() {
             if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
                 (event.actionMasked == MotionEvent.ACTION_SCROLL && event.isFromSource(InputDevice.SOURCE_TOUCHPAD))
             ) {
+                if (mouseForwarder?.padAsPointer(event) == true) return true
+                if (padSession) return strayPadPointer(event) || super.dispatchGenericMotionEvent(event)
                 mouseForwarder?.let { if (it.onGenericMotion(event)) return true }
             }
             return super.dispatchGenericMotionEvent(event)
         }
+        if (menuPointer.takes(event)) return true
+        // The pad driving the console, as its keys note it. The probe below takes the event.
+        val dir = stickDir(event)
+        if (dir != 0) lastPadDeviceId = event.deviceId
         // The Controllers debug screen sees pad motion before the stick→D-pad synthesis below.
         padMotionProbe?.let { if (it(event)) return true }
+        if (isPadTouch(event)) return true
         // Not streaming: turn the gamepad HAT / left stick into discrete D-pad focus moves, so a
         // controller navigates the menus even when its D-pad reports as axes (not key events) and
         // for stick-based navigation. Edge-detected so a held direction moves focus exactly once.
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
             event.isFromSource(InputDevice.SOURCE_GAMEPAD)
         ) {
-            val x = event.getAxisValue(MotionEvent.AXIS_HAT_X)
-                .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_X) }
-            val y = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
-                .let { if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_Y) }
-            val dir = when {
-                x <= -0.5f -> KeyEvent.KEYCODE_DPAD_LEFT
-                x >= 0.5f -> KeyEvent.KEYCODE_DPAD_RIGHT
-                y <= -0.5f -> KeyEvent.KEYCODE_DPAD_UP
-                y >= 0.5f -> KeyEvent.KEYCODE_DPAD_DOWN
-                else -> 0
-            }
             if (dir != lastNavDir) {
                 lastNavDir = dir
                 if (dir != 0) {
-                    lastPadDeviceId = event.deviceId
                     super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, dir))
                     super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, dir))
                     return true
@@ -1161,22 +1249,31 @@ class MainActivity : FragmentActivity() {
      * touchpad's two-finger scroll. While streaming they belong to the mouse forwarder, never to
      * the Compose touch-gesture layer — a physical mouse click must be a real click at the cursor,
      * not a synthesized trackpad tap. A mouse tool counts whatever source the platform stamps.
-     * Below API 30 a stream's gesture leaves the vsync batch here ([unbufferGesture]).
+     * Below API 30 a stream's gesture leaves the vsync batch here ([unbufferGesture]). A
+     * [padSession] has no such layer: its screen takes the mouse, and no controller's touchpad.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (streamHandle != 0L) window.decorView.unbufferGesture(ev)
         if (streamHandle != 0L &&
             (ev.isFromSource(InputDevice.SOURCE_MOUSE) || ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
         ) {
+            if (mouseForwarder?.padAsPointer(ev) == true) return true
+            if (padSession) return strayPadPointer(ev) || super.dispatchTouchEvent(ev)
             mouseForwarder?.let { if (it.onTouchEvent(ev)) return true }
         }
+        if (menuPointer.takes(ev)) return true
         return super.dispatchTouchEvent(ev)
     }
+
+    /** A grabbed mouse's motion that no view took. In a stream the capture view takes it. */
+    override fun dispatchTrackballEvent(ev: MotionEvent): Boolean =
+        menuPointer.takes(ev) || super.dispatchTrackballEvent(ev)
 
     /** The OS is the source of truth for pointer capture (it releases on focus loss). */
     override fun onPointerCaptureChanged(hasCapture: Boolean) {
         super.onPointerCaptureChanged(hasCapture)
         mouseForwarder?.onCaptureChanged(hasCapture)
+        menuPointer.sync()
     }
 
     /** Keys that drive the console UI — D-pad + face buttons; used to classify the last input source. */

@@ -64,6 +64,7 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
     ("GET", "/api/v1/compositors", Scope::Host),
     ("GET", "/api/v1/diagnostics", Scope::Host),
     ("POST", "/api/v1/diagnostics/refresh", Scope::Host),
+    ("GET", "/api/v1/diagnostics/export", Scope::Host),
     // A device's own row on the host it streams from.
     (
         "GET",
@@ -139,7 +140,29 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
     ("GET", "/api/v1/host/settings", Scope::Host),
     ("PATCH", "/api/v1/host/settings", Scope::Host),
     ("GET", "/api/v1/host/theme", Scope::Host),
+    ("GET", "/api/v1/invites", Scope::Box),
+    ("POST", "/api/v1/invites", Scope::Box),
+    ("DELETE", "/api/v1/invites/{id}", Scope::Box),
+    // The box's host calls it on a seat's host with that host's admin token.
+    ("POST", "/api/v1/invites/path", Scope::Box),
+    (
+        "POST",
+        "/api/v1/invites/{id}/knocks/{knock}/approve",
+        Scope::Box,
+    ),
+    (
+        "POST",
+        "/api/v1/invites/{id}/knocks/{knock}/deny",
+        Scope::Box,
+    ),
     ("GET", "/api/v1/library", Scope::ProfileData),
+    // A profile's age limit and what passes it: set for the person, never by them.
+    ("GET", "/api/v1/library/age-limit", Scope::Box),
+    ("PUT", "/api/v1/library/age-limit", Scope::Box),
+    ("PUT", "/api/v1/library/allowed/{id}", Scope::Box),
+    // The launcher accounts on the box, and the ones a profile without a sign-in of its own plays as.
+    ("GET", "/api/v1/library/accounts", Scope::Box),
+    ("PUT", "/api/v1/library/accounts/{source}", Scope::Box),
     ("GET", "/api/v1/library/art/{id}/{kind}", Scope::ProfileData),
     // On a seat these write its account's own titles, which may carry a command: they keep a
     // refusal of their own on a person's own account (`library_own_account`), on every system.
@@ -219,6 +242,11 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
     (
         "PUT",
         "/api/v1/library/provider/{provider}/running",
+        Scope::ProfileExec,
+    ),
+    (
+        "PUT",
+        "/api/v1/library/provider/{provider}/accounts",
         Scope::ProfileExec,
     ),
     ("GET", "/api/v1/library/scanners", Scope::ProfileData),

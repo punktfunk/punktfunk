@@ -85,7 +85,8 @@ struct WakeHostIntent: AppIntent {
     @Parameter(title: LocalizedStringResource("apple_intent_param_host", defaultValue: "Host")) var host: HostEntity
 
     func perform() async throws -> some IntentResult {
-        guard let stored = loadStoredHost(host.id), WakePolicy.canWake(stored.wakeMacs) else {
+        guard let stored = loadStoredHost(host.id), stored.invite == nil,
+              WakePolicy.canWake(stored.wakeMacs) else {
             throw IntentError.noWakeAddress
         }
         PunktfunkConnection.wakeOnLAN(macs: stored.wakeMacs, lastKnownIP: stored.address)

@@ -14,7 +14,7 @@ The patches here add the missing half, and nothing else. See
 | `0001-pipewire-offer-10-bit-BT.2020-PQ-capture-formats-HDR.patch` | Offer SPA `xRGB_210LE`/`xBGR_210LE` with MANDATORY SMPTE ST.2084 + BT.2020 props, map them to `DRM_FORMAT_XRGB2101010`/`XBGR2101010`, and composite them with `g_ScreenshotColorMgmtLutsHDR` + `EOTF_PQ` | **Yes** — offered against [gamescope#2126](https://github.com/ValveSoftware/gamescope/issues/2126) |
 | `0002-pipewire-optionally-composite-the-cursor-into-the-ca.patch` | `--pipewire-composite-cursor` (off by default): paint the pointer into the capture stream, using the same `MouseCursor::paint` call the scanout composite uses. Folded in, `0027`: With `--pipewire-composite-cursor`, the capture repaints on a shape change without motion (a busy cursor, the I-beam over text) and erases a cursor that hides without moving: `MouseCursor` counts its image rebuilds and the repaint test compares the count, and a hidden or empty image counts as not drawn, as in `MouseCursor::paint` | **Yes** — independently useful to any consumer with no cursor of its own |
 | `0003-headless-advertise-the-virtual-display-s-mode-and-re.patch` | Give `CHeadlessConnector` a real `GetModes()` + `GetValidDynamicRefreshRates()` from the resolved `-W`/`-H`/`-r`, report `GAMESCOPE_SCREEN_TYPE_EXTERNAL` so `update_mode_atoms` publishes the list, and add `--custom-refresh-rates` | **Yes** — a headless session that cannot report its own mode is a plain bug |
-| `0004-pipewire-composite-external-overlays-into-the-captur.patch` | `--pipewire-composite-external-overlay` (off by default) gates the external overlays upstream paints into the capture since 3.17.3: mangoapp's fps and stats readout and layer-shell overlays. Without the flag the node carries none of them. With it every overlay commit pushes a frame, mangoapp's too, so the readout moves over a still picture | **No** — upstream paints them on every stream that follows no single app |
+| `0004-pipewire-composite-external-overlays-into-the-captur.patch` | `--pipewire-composite-external-overlay` (off by default) gates the external overlays upstream paints into the capture since 3.17.3: mangoapp's fps and stats readout and layer-shell overlays. Without the flag the node carries none of them. With it an X11 overlay such as mangoapp is repainted with the next game frame, and over a still picture after 100 ms: a frame for each redraw would double the game's rate | **No** — upstream paints them on every stream that follows no single app |
 | `0005-punktfunk-stamp-the-version-banner-with-pfhdrN.patch` | Append `+pfhdr<N>` to the `--version` banner. It is the one patch that stamps: a new level edits its stamp line and adds one comment line above it | **No** — ours only, retired when the functional patches above land upstream |
 | `0006-punktfunk-never-destroy-the-Vulkan-device-or-output-.patch` | Give `g_device` and `g_output` storage that is never destroyed, so their destructors cannot call a Vulkan driver glibc has already unloaded at `exit()` | **Yes** — a plain static-destruction-order bug, not punktfunk-specific |
 | `0007-pipewire-never-leave-pw_buffer-user_data-pointing-at.patch` | Associate `pw_buffer->user_data` with its `pipewire_buffer` for every path out of `add_buffer`, clear it in `remove_buffer` (the last point both halves are known), and null-check the consumers — killing the use-after-free that aborted the session on every capture renegotiation | **Yes** — a plain use-after-free in the PipeWire buffer lifecycle |
@@ -56,6 +56,9 @@ The patches here add the missing half, and nothing else. See
 | `0063-steamcompmgr-move-the-framerate-limit-fallback-with-.patch` | `--framerate-limit` is the cap Steam's "Off" falls back to, and `0023` moved only the overrides when the mode changed. A kept display started at 120 Hz and moved to 175 Hz fell back to 120 fps. The fallback now follows the mode when it equals the refresh left behind; any other limit stays | **No** — fixes `0023` |
 | `0064-steamcompmgr-answer-a-no-op-ConfigureRequest-with-th.patch` | A ConfigureRequest that changes nothing is answered with a synthetic ConfigureNotify, and upstream 3.17.3 fills it from the window's cached geometry. The cache trails a resize of gamescope's own until that resize's ConfigureNotify is read, so a request already queued is answered with the size before the resize, after the real event. Steam's Big Picture window, created at 1280x800 and resized to the output, then lays its interface out at 1280x800. The no-op test and the reply read the geometry from the server | **Yes** — the reply states a size the window no longer has |
 | `0065-rendervulkan-ask-for-high-not-realtime-queues-on-NVI.patch` | With `CAP_SYS_NICE` gamescope asks for realtime GPU queues. When a second process opens realtime queues on NVIDIA, the driver can fault (Xid 51) and refuse every new Vulkan device until the GPU is reset. A seat's gamescope beside the owner's Game Mode is that second process. On NVIDIA the queues ask for high priority; other vendors keep realtime. |
+| `0066-rendervulkan-filter-a-picture-larger-than-the-captur.patch` | A game that renders above the output size, through Steam's per-game resolution or `-w`/`-h`, goes through two Lanczos-3 passes in the capture, the kernel the host's encoders and the clients shrink with. The blit takes one tap per pixel, so at half size it shows one texel of four, with jagged lines and text. Automatic; the Nearest and Pixel filters keep hard texels | **Yes** — but `vulkan_composite`, which paints a real screen, would need it too |
+| `0067-steamcompmgr-let-a-client-keep-the-X-focus-on-its-ow.patch` | The FocusOut handler takes the X focus back when it leaves the keyboard target's window, and counts a menu of that same window as elsewhere. Steam's desktop client focuses each menu as it maps and closes one that loses focus, so its menus closed at once. The focus now stays on an override-redirect window of the same app and is taken back when the menu closes. Overlays, `GAMESCOPE_NO_FOCUS` windows (`0008`) and Proton's windows (`_WINE_HWND_STYLE`) keep upstream's rule | **Yes** — any client that focuses its own menus is affected |
+| `0068-pipewire-paint-a-first-frame-for-a-consumer-that-att.patch` | The capture pushes a frame when a commit it shows changed since its last push, whoever that push went to. A host that came back to a kept session whose app stood still got no frame, took the display for dead and closed it, and the app with it. Each start of a stream now repaints once | **Yes** — upstream keeps the same memory across consumers |
 
 ### Why the headless patch matters
 
@@ -185,10 +188,14 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr51` | …on upstream 3.17.3 in 43 patches. Upstream carries the `--framerate-limit` cap, the Steam overlay repaint, the popup capture and the commit import order of `0060` itself; with `--pipewire-composite-external-overlay` the capture shows layer-shell overlays too (no new capability) |
 | `+pfhdr52` | …and a no-op ConfigureRequest is answered with the window's size on the server; on `+pfhdr51` Steam's interface can stay at 1280x800 in the top left corner of a larger display, seen with Steam's system composer on NVIDIA (no new capability) |
 | `+pfhdr53` | …and on NVIDIA the GPU queues ask for high priority; `+pfhdr52` asks for realtime, and beside another realtime gamescope that can leave the GPU refusing every new session until a restart (no new capability) |
+| `+pfhdr54` | …and a shown mangoapp no longer adds frames to the capture; on `+pfhdr53` each game frame goes out twice, up to the client's refresh rate, and a VRR client cannot follow the game (no new capability) |
+| `+pfhdr55` | …and a game that renders above the output size is filtered down in the capture; `+pfhdr54` takes one sample per pixel, with jagged lines and text (no new capability) |
+| `+pfhdr56` | …and a client keeps the X keyboard focus on its own menu; on `+pfhdr55` the menus of Steam's desktop window close as they open (no new capability) |
+| `+pfhdr57` | …and a capture that attaches again gets a frame of a window that stands still; on `+pfhdr56` a host coming back to a kept display could close the app in it (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.3.pfhdr53-1`; its build checks the complete upstream version and capability level.
+`3.17.3.pfhdr57-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 The stamp is in `0005` alone: edit its `version_tag` line and add the level's comment line there.
@@ -393,6 +400,29 @@ waiting, at 200 fps under a 120 Hz limit. It needs a C++ compiler and no GPU. A 
 sh "$PF/packaging/gamescope/check-present-pace.sh" /path/to/patched/gamescope
 ```
 
+### Overlay capture rate regression
+
+`check-overlay-capture-rate.sh` captures a 40 fps game with mangoapp hidden, then shown, then stops
+the game. It fails when the shown overlay adds frames, or when the last readout never arrives.
+`+pfhdr53` captures 230 frames in 3 s where the game drew 120. Run it in a user session with
+PipeWire, a GPU, `vkcube`, MangoHud, bubblewrap and GStreamer's `pipewiresrc`:
+
+```sh
+bash "$PF/packaging/gamescope/check-overlay-capture-rate.sh" "$STAGE/usr/bin/punktfunk-gamescope"
+```
+
+### Capture downscale regression
+
+`check-capture-downscale.py` fills a 2560x1600 screen with one-pixel stripes and captures it at
+1280x800. A filter as wide as the ratio makes them an even grey; one sample per pixel does not. Its last
+line is `FAIL` above a spread of 40, `ok` otherwise. It needs python-xlib, `pw-dump` and GStreamer's
+`pipewiresrc`, and runs as the child of a headless gamescope:
+
+```sh
+"$STAGE/usr/bin/punktfunk-gamescope" --backend headless -w 2560 -h 1600 -W 1280 -H 800 -- \
+    python3 "$PF/packaging/gamescope/check-capture-downscale.py"
+```
+
 ### Injected modifiers regression
 
 `check-injected-modifiers.py` presses Shift, Ctrl and Caps Lock over a session's EIS socket and
@@ -422,6 +452,33 @@ python-xlib and runs as the child of a headless gamescope:
 ```
 
 `+pfhdr51`, and upstream 3.17.3, tell the window 1280x800 after resizing it to 1920x1200.
+
+### Menu focus regression
+
+`check-menu-focus.py` opens menus over a window and focuses each as it maps, then switches between
+menus under the pointer. It prints `FAIL` when a menu loses the X focus while it is open or the
+window does not get it back after, `ok` otherwise. It needs python-xlib and runs as the child of a
+headless gamescope:
+
+```sh
+PATH="$STAGE/usr/lib/punktfunk/gamescope:$PATH" "$STAGE/usr/bin/punktfunk-gamescope" \
+    --backend headless -W 1280 -H 720 -- python3 "$PF/packaging/gamescope/check-menu-focus.py"
+```
+
+Every build without `0067` fails it, those on upstream 3.17.0 included. Run it five times after a
+rebase: the switches are a race, and one run can miss a loss.
+
+### Capture reattach regression
+
+`check-capture-reattach.py` maps a window that never draws again, then lets five readers in turn
+take one frame from the capture node. Its last line is `FAIL` when a reader gets none within
+2.5 s, `ok` otherwise. It needs python-xlib, `pw-dump` and GStreamer's `pipewiresrc`, and runs as
+the child of a headless gamescope:
+
+```sh
+"$STAGE/usr/bin/punktfunk-gamescope" --backend headless -W 1280 -H 720 -- \
+    python3 "$PF/packaging/gamescope/check-capture-reattach.py"
+```
 
 ## Rebase policy
 

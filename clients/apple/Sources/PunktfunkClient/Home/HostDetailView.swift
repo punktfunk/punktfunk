@@ -25,6 +25,12 @@ enum HostSection: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Whether `host` has this section. Every other one is about its address or its management
+    /// API, and a host joined through an invite is reached at neither.
+    func applies(to host: StoredHost) -> Bool {
+        host.invite == nil || self == .overview || self == .presets
+    }
+
     var symbol: String {
         switch self {
         case .overview: "desktopcomputer"
@@ -67,12 +73,19 @@ struct HostDetailView: View {
         let status = HostStatus(
             host: host, isOnline: online, isConnecting: false, nowPlaying: playing,
             autoWake: autoWake)
+        let shows = { (section: HostSection) in
+            section.applies(to: host) && (only == nil || only == section)
+        }
         return Form {
             if shows(.overview) {
                 Section {
                     header(host, status)
-                    Button(action: a.connect) {
-                        Label(L10n.commonConnect, systemImage: "play.fill")
+                    if host.canConnect {
+                        Button(action: a.connect) {
+                            Label(
+                                host.invite == nil ? L10n.commonConnect : L10n.joinAction,
+                                systemImage: "play.fill")
+                        }
                     }
                     if let startVr = a.startVr {
                         Button(action: startVr) {
@@ -82,6 +95,11 @@ struct HostDetailView: View {
                     if let browse = a.browseLibrary {
                         Button(action: browse) {
                             Label(L10n.hostcardBrowseLibrary, systemImage: "square.grid.2x2")
+                        }
+                    }
+                    if let useAsController = a.useAsController {
+                        Button(action: useAsController) {
+                            Label(L10n.hostcardUseAsController, systemImage: "gamecontroller")
                         }
                     }
                 }
@@ -113,7 +131,7 @@ struct HostDetailView: View {
                     ) {
                         Button(L10n.commonRemove, role: .destructive, action: a.remove)
                     } message: {
-                        Text(L10n.hostcardRemoveBody)
+                        if host.invite == nil { Text(L10n.hostcardRemoveBody) }
                     }
                 } footer: {
                     Text(L10n.appleHostcardRemoveHint)
@@ -131,8 +149,6 @@ struct HostDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
     }
-
-    private func shows(_ section: HostSection) -> Bool { only == nil || only == section }
 
     #if !os(tvOS)
     /// The host's name, except in the iPad's sheet of sections: its sidebar names the host, so the

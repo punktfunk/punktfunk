@@ -203,8 +203,9 @@ final class SharedFoundationTests: XCTestCase {
 
         struct Expect: Decodable {
             let route: String
+            /// Absent on an invite, which names no saved host.
             // swiftlint:disable:next identifier_name
-            let host_ref: String
+            let host_ref: String?
             let fp: String?
             let pq: String?
             let launch: String?
@@ -213,11 +214,15 @@ final class SharedFoundationTests: XCTestCase {
             let name: String?
             let host_addr: String?
             let host_port: Int?
+            let code: String?
+            let server: String?
         }
 
         let cases: [Case]
         /// Cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`.
         let rollover: [Case]
+        /// Invite links.
+        let invite: [Case]
         // swiftlint:disable:next identifier_name
         let for_host: [ForHost]
 
@@ -262,7 +267,24 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertGreaterThan(file.cases.count, 20, "the vector file is the contract; keep it rich")
         XCTAssertGreaterThanOrEqual(file.rollover.count, 7, "the rollover cases are the contract")
 
-        for testCase in file.cases + file.rollover { try assertVector(testCase) }
+        XCTAssertGreaterThanOrEqual(file.invite.count, 35, "the invite cases are the contract")
+
+        for testCase in file.cases + file.rollover + file.invite { try assertVector(testCase) }
+    }
+
+    /// The website's address of an invite is one more way to write the app's link: every shared
+    /// case parses, or is refused, the same.
+    func testAnInvitesWebAddressParsesAsTheAppsLink() throws {
+        let file = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: Self.vectorFileURL))
+        let app = "punktfunk://invite/"
+        let cases = file.invite.filter { $0.url.hasPrefix(app) }
+        XCTAssertGreaterThanOrEqual(cases.count, 30)
+        for row in cases {
+            try assertVector(VectorFile.Case(
+                name: "web \(row.name)",
+                url: "https://punktfunk.unom.io/invite#" + row.url.dropFirst(app.count),
+                error: row.error, emit: row.emit, expect: row.expect))
+        }
     }
 
     func testDeepLinkForHostVectors() throws {
@@ -295,7 +317,9 @@ final class SharedFoundationTests: XCTestCase {
         let want = try XCTUnwrap(testCase.expect, testCase.name)
         let link = try DeepLink.parse(testCase.url)
         XCTAssertEqual(link.route.rawValue, want.route, testCase.name)
-        XCTAssertEqual(link.hostRef, want.host_ref, testCase.name)
+        XCTAssertEqual(link.hostRef, want.host_ref ?? "", testCase.name)
+        XCTAssertEqual(link.invite?.code, want.code, testCase.name)
+        XCTAssertEqual(link.invite?.server, want.server, testCase.name)
         XCTAssertEqual(link.fp, want.fp, "\(testCase.name) fp")
         XCTAssertEqual(link.pq, want.pq, "\(testCase.name) pq")
         XCTAssertEqual(link.launch, want.launch, "\(testCase.name) launch")
@@ -773,6 +797,19 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertEqual(round.preset(id: "a1b2c3d4e5f6")?.extra.count, 1)
     }
 
+    /// A preset's statistics size beats the device's, across a save; one without leaves it.
+    func testPresetCarriesTheStatisticsSize() throws {
+        var base = EffectiveSettings()
+        base.statsScalePct = 150
+        var overlay = SettingsOverlay()
+        XCTAssertEqual(base.applying(overlay).statsScalePct, 150)
+        overlay.statsScalePct = 200
+        let round = try JSONDecoder().decode(
+            SettingsOverlay.self, from: JSONEncoder().encode(overlay))
+        XCTAssertEqual(base.applying(round).statsScalePct, 200)
+        XCTAssertTrue(round.extra.isEmpty)
+    }
+
     /// A host saved before the rename keeps its bindings, and encoding writes both spellings so an
     /// older build reads them too. Both present: the new one wins, since only this build writes it.
     func testStoredHostReadsAndMirrorsPreRenameKeys() throws {
@@ -872,6 +909,51 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertEqual(pinned.presetName, "Game")
         let plain = EffectiveSettings.resolve(host: host, launch: "halo", catalog: catalog)
         XCTAssertEqual(plain.presetName, "Work")
+    }
+
+    /// Binding a title touches that title only, and clearing the last binding drops the key from
+    /// the saved JSON.
+    func testBindGamePresetAddsReplacesAndClears() throws {
+        let catalog = PresetCatalog(presets: [
+            StreamPreset(name: "Game", id: "111111111111"),
+            StreamPreset(name: "Work", id: "222222222222"),
+        ])
+        var host = StoredHost(name: "Desk", address: "10.0.0.1")
+        host.presetID = "111111111111"
+        host.bindGamePreset("halo", presetID: nil)
+        XCTAssertNil(host.gamePresets, "clearing an unbound title stores nothing")
+
+        host.bindGamePreset("halo", presetID: "111111111111")
+        host.bindGamePreset("halo", presetID: "222222222222")
+        host.bindGamePreset("doom", presetID: "111111111111")
+        XCTAssertEqual(host.gamePresets, ["halo": "222222222222", "doom": "111111111111"])
+        XCTAssertEqual(
+            EffectiveSettings.resolve(host: host, launch: "halo", catalog: catalog).presetName, "Work")
+
+        host.bindGamePreset("halo", presetID: nil)
+        XCTAssertEqual(host.gamePresets, ["doom": "111111111111"])
+        XCTAssertEqual(
+            EffectiveSettings.resolve(host: host, launch: "halo", catalog: catalog).presetName, "Game",
+            "a cleared title streams with the host's preset")
+        host.bindGamePreset("doom", presetID: nil)
+        let json = String(decoding: try JSONEncoder().encode(host), as: UTF8.self)
+        XCTAssertFalse(json.contains("gamePresets"))
+    }
+
+    /// The delete question counts every title bound to the preset on every host, and only those.
+    func testGamePresetCountCoversEveryHost() {
+        var desk = StoredHost(name: "Desk", address: "10.0.0.1")
+        desk.presetID = "111111111111"
+        XCTAssertEqual([desk].gameCount(presetID: "111111111111"), 0, "the host's own is no title's")
+        desk.gamePresets = ["halo": "111111111111", "doom": "111111111111", "myst": "222222222222"]
+        var attic = StoredHost(name: "Attic", address: "10.0.0.2")
+        attic.gamePresets = ["halo": "111111111111"]
+        XCTAssertEqual([desk, attic].gameCount(presetID: "111111111111"), 3)
+        XCTAssertEqual([desk, attic].gameCount(presetID: "222222222222"), 1)
+        XCTAssertEqual(
+            L10n.presetDeleteGames(count: 1), "1 game will fall back to its host's settings.")
+        XCTAssertEqual(
+            L10n.presetDeleteGames(count: 2), "2 games will fall back to their host's settings.")
     }
 
     /// The accent is a plain `#RRGGBB` string in the catalog — the palette is what this client

@@ -5,7 +5,7 @@
 //!
 //! The rules are pure, and `clients/shared/profile-unlock-vectors.json` pins them for Swift and
 //! Kotlin. [`DeviceKeys`] is the platform's key store: Windows Hello on Windows, none on Linux.
-//! An unlock built here reaches the session child through `orchestrate::spawn_child_with_unlock`
+//! An unlock built here reaches the session child through `orchestrate::spawn_child_with`
 //! and nowhere else.
 
 use crate::profiles::{ChallengeNames, UnlockChallenge, UnlockNeed};

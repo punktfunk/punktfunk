@@ -1,16 +1,47 @@
-//! The IDD-push display manager's touch points for a session: the connector-slot guard held
-//! across `create`, the topology re-assert generation the stream loop follows, the capture
-//! open over the manager's control device (a worker's for a display this host did not create),
-//! and the remote encoder. `main.rs` carries the no-op twin of the guard, the generation and
-//! the encoder for every other OS, so a session path reads the same on both; `crate::capture`
-//! re-exports the opens at its own paths.
+//! The IDD-push display manager's touch points for a session: the GPU its screen runs on, the
+//! connector-slot guard held across `create`, the topology re-assert generation the stream loop
+//! follows, the capture open over the manager's control device (a worker's for a display this
+//! host did not create), and the remote encoder. `main.rs` carries the no-op twin of the guard,
+//! the generation and the encoder for every other OS, so a session path reads the same on both;
+//! `crate::capture` re-exports the opens at its own paths.
 
 use crate::capture::{Capturer, OutputFormat, VirtualCaptureRequest};
+use crate::vdisplay::policy::DisplayTarget;
 use anyhow::{Context, Result};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 const REJECTED_SLOT: &str = "pf-vdisplay refused this process's connector slot; see the log for the PUNKTFUNK_SEAT_DISPLAY_SLOT or reservation problem";
+
+/// The resolution a session on `screen` encodes on. A mirrored monitor's worker encodes on the
+/// GPU that drives the monitor; a display of the session's own is made on the selected GPU, as is
+/// the one it gets while `screen` can't be mirrored. A monitor that is off names the GPU its
+/// connector hangs on.
+pub(crate) fn encoder_on(screen: &DisplayTarget) -> Arc<crate::encode::Resolved> {
+    let DisplayTarget::Monitor(connector) = screen else {
+        return crate::encode::resolve();
+    };
+    if !crate::vdisplay::mirrors(screen) {
+        return crate::encode::resolve();
+    }
+    let displays = pf_win_display::display_events::snapshot_or_query();
+    match crate::vdisplay::monitors::gpu_of(&displays.targets, connector) {
+        Some(gpu) => crate::encode::resolve_on_adapter(gpu),
+        None => crate::encode::resolve(),
+    }
+}
+
+/// [`encoder_on`] for a session that joins another client's live display at `mode`: the GPU that
+/// display was made on, which its worker captures and encodes on.
+pub(crate) fn encoder_on_joined(
+    client: Option<[u8; 32]>,
+    mode: punktfunk_core::Mode,
+) -> Arc<crate::encode::Resolved> {
+    match crate::vdisplay::manager::joined_gpu(client, mode) {
+        Some(gpu) => crate::encode::resolve_on_adapter(pf_frame::dxgi::pack_luid(gpu)),
+        None => crate::encode::resolve(),
+    }
+}
 
 /// Reserve this client's connector slot before `create`, so a prior session on the same slot
 /// is the only one preempted. A rejected slot means this host would drive a connector that
@@ -77,20 +108,26 @@ pub(crate) fn capture_virtual_output(
             "pf-vdisplay control device not open (monitor not created via the manager?)"
         )
     })?;
-    // Each closure clones the `Arc<ControlDevice>`, so the handle stays open for the closure's
-    // life and closes when the manager retires it and the last session drops. An open control
-    // handle vetoes the wake-from-sleep PnP cycle.
+    // Each closure takes the handle for one IOCTL. Windows refuses to reload an adapter while a
+    // control handle is open, and a session rebuilding after the driver process died still holds
+    // these closures: only a reload brings its display back.
+    let control = Arc::downgrade(&control);
+    let device = move || {
+        control
+            .upgrade()
+            .context("pf-vdisplay control device retired")
+    };
 
     // Presence of this closure opts the session into v5 cursor-channel delivery (capturer
     // creates CursorShm; driver declares the IddCx hardware cursor). An already-excluded target
     // gets one too — it is the shape source the pool's blend needs. Whether a CLIENT draws the
     // pointer is `want.hw_cursor`, passed separately: the channel alone does not say.
-    let control_cursor = control.clone();
+    let cursor_device = device.clone();
     let want_channel = want.hw_cursor || target.cursor_excluded;
     let cursor_sender: Option<pf_capture::CursorChannelSender> = want_channel.then(|| {
         std::sync::Arc::new(
             move |req: &pf_driver_proto::control::SetCursorChannelRequest| {
-                crate::vdisplay::driver::send_cursor_channel(&control_cursor, req)
+                crate::vdisplay::driver::send_cursor_channel(cursor_device()?.as_ref(), req)
             },
         ) as pf_capture::CursorChannelSender
     });
@@ -100,25 +137,25 @@ pub(crate) fn capture_virtual_output(
     // worker from an earlier session. Never-declared targets answer NOT_FOUND, which the
     // capturer logs and ignores.
     let target_id = target.target_id;
-    let control_forward = control.clone();
+    let forward_device = device.clone();
     let cursor_forward: Option<pf_capture::CursorForwardSender> = Some({
         std::sync::Arc::new(move |enable: bool| {
             let req = pf_driver_proto::control::SetCursorForwardRequest {
                 target_id,
                 enable: enable as u32,
             };
-            crate::vdisplay::driver::send_cursor_forward(&control_forward, &req)
+            crate::vdisplay::driver::send_cursor_forward(forward_device()?.as_ref(), &req)
         }) as pf_capture::CursorForwardSender
     });
     // The driver's encoder opens and is driven over the same handle (`RemoteEncoder::open`).
-    let control_open = control.clone();
+    let encode_device = device.clone();
     let set_encode: pf_capture::SetEncodeSender =
         std::sync::Arc::new(move |req: &pf_driver_proto::encode::SetEncodeRequest| {
-            crate::vdisplay::driver::send_set_encode(&control_open, req)
+            crate::vdisplay::driver::send_set_encode(encode_device()?.as_ref(), req)
         });
     let encode_ctl: pf_capture::EncodeCtlSender =
         std::sync::Arc::new(move |req: &pf_driver_proto::encode::EncodeCtlRequest| {
-            crate::vdisplay::driver::send_encode_ctl(&control, req)
+            crate::vdisplay::driver::send_encode_ctl(device()?.as_ref(), req)
         });
     let opts = pf_capture::IddPushOpts {
         want_hdr: want.hdr,
@@ -177,15 +214,19 @@ fn capture_external_output(
 }
 
 /// Open a remote-encoder source's encoder (the driver's, or a capture worker's) at the depth the
-/// display composes now, and record it under the name of what opened. The heap is sized for the
-/// most the client's ABR climbs to on this stream, so a later IDR still fits. `client_hdr`
+/// display composes now, and record it under the name of what opened and the GPU of `encoder`,
+/// the session's resolution. The heap is sized for the most the client's ABR climbs to on this
+/// stream ([`SessionPlan::peak_kbps`]), so a later IDR still fits. `client_hdr`
 /// replaces the capturer's HDR baseline, as the stream loop does, so the first IDR carries the
 /// client's panel.
 /// `framing` is the picture asked of each surface, sent with the open: a far side that frames
 /// takes the crop and scales to `framing.out`, any other opens at `framing.source`, and the caps
 /// say which happened.
+///
+/// [`SessionPlan::peak_kbps`]: crate::session_plan::SessionPlan::peak_kbps
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_driver_encoder(
+    encoder: &crate::encode::Resolved,
     plan: &crate::session_plan::SessionPlan,
     capturer: &dyn Capturer,
     framing: punktfunk_core::video_fit::Reframe,
@@ -206,19 +247,7 @@ pub(crate) fn open_driver_encoder(
         EncoderBackend::MediaFoundation => Some(be::MEDIA_FOUNDATION),
         EncoderBackend::Software | EncoderBackend::PlatformAuto => None,
     };
-    // The client's ABR climbs no higher than the stream's shape can use; PyroWave keeps its pin.
-    let peak_bitrate_bps = match plan.codec {
-        crate::encode::Codec::PyroWave => bitrate_bps,
-        codec @ (crate::encode::Codec::H264
-        | crate::encode::Codec::H265
-        | crate::encode::Codec::Av1) => {
-            let (w, h) = framing.out;
-            let chroma = crate::encode::chroma_idc(plan.chroma);
-            let kbps =
-                punktfunk_core::abr::stream_ceiling_kbps(w, h, fps, codec, bit_depth, chroma);
-            u64::from(kbps) * 1000
-        }
-    };
+    let peak_bitrate_bps = u64::from(plan.peak_kbps(framing.out, fps, bit_depth)) * 1000;
     // The capturer reports HDR metadata exactly while the display composes FP16.
     let colour = capturer.colour();
     let (hdr, bit_depth) =
@@ -247,7 +276,7 @@ pub(crate) fn open_driver_encoder(
     })?;
     let enc = remote.open(&params)?;
     let label = remote.site().label(enc.telemetry().map(|t| t.backend));
-    Ok(crate::encode::track_session(enc, label))
+    Ok(crate::encode::track_session(encoder, enc, label))
 }
 
 #[cfg(test)]

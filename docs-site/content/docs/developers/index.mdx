@@ -13,12 +13,12 @@ run it from source, change it, or build on it. To install and stream instead, st
 ```mermaid The parts of Punktfunk and who talks to whom
 graph LR
   subgraph Clients
-    NAT[Native apps]
+    NAT[Punktfunk apps]
     MOON[Moonlight]
   end
   subgraph HOST[Host]
-    PF2[punktfunk/2 plane]
-    GS[GameStream plane]
+    PF2[punktfunk/2]
+    GS[GameStream]
     API[Management API]
   end
   NAT -->|one UDP port| PF2
@@ -27,9 +27,9 @@ graph LR
   EXT[Scripts and plugins] --> API
 ```
 
-The host and every native client link the same Rust crate, `punktfunk-core`, for the protocol.
-Everything that manages a host (the web console, the CLI, the tray, plugins) goes through its
-REST API.
+`punktfunk/2` is Punktfunk's own protocol, and GameStream is the one Moonlight speaks. The host and
+every Punktfunk app link the same Rust crate, `punktfunk-core`, for `punktfunk/2`. The web console,
+`punktfunk-host ctl`, the status icon and plugins manage a host through its REST API.
 
 ## First run
 
@@ -51,8 +51,8 @@ In a second terminal:
 cargo run -rp punktfunk-probe -- --connect 127.0.0.1:9777
 ```
 
-Those two commands cover the QUIC handshake, encrypted video with error correction, and
-reassembly on the client.
+The stream lasts a few seconds, and the probe ends with `verification PASSED`. By then you have run
+the QUIC handshake, encrypted video with error correction, and reassembly on the client.
 [How a session works](/docs/developers/sessions) walks through each step, and
 [Run and test](/docs/developers/testing) streams a real desktop to a real client.
 
@@ -74,7 +74,7 @@ files you never touched.
 <Cards>
   <Card title="Build from source" href="/docs/developers/build-from-source" description="The host, each client, the console and the drivers, per platform." />
   <Card title="Run and test" href="/docs/developers/testing" description="Stream from a source build, then the checks that prove a change." />
-  <Card title="Build a screen in the console UI" href="/docs/developers/console-ui" description="How the controller interface is put together, and how to add a screen that fits." />
+  <Card title="Build a controller interface screen" href="/docs/developers/console-ui" description="How the controller interface is put together, and how to add a screen that fits." />
   <Card title="Contributing" href="/docs/developers/contributing" description="From an idea to a merged pull request: hooks, CI lanes, generated files." />
 </Cards>
 
@@ -84,13 +84,14 @@ files you never touched.
   <Card title="Management API" href="/docs/developers/management-api" description="Script a host over REST: a typed TypeScript client and a live event stream." />
   <Card title="Writing plugins" href="/docs/developers/writing-plugins" description="Add a game library source or automation that operators install from the console." />
   <Card title="Embed the core" href="/docs/developers/embedding" description="Link the C ABI and write a client for a platform that has none." />
+  <Card title="Embed the player" href="/docs/developers/session-process" description="Start the finished player from your own app and steer it with JSON lines." />
 </Cards>
 
 ## What gets built on it
 
 | You want | Build | Already out there |
 |---|---|---|
-| A client for another device | A front-end over the C ABI, or over `punktfunk-core` in Rust | The browser, LG webOS, Samsung TV, Nintendo Switch and PlayStation 5 clients, each in its own repository |
+| A client for another device | A front-end over the C ABI, or over `punktfunk-core` in Rust | The [browser](https://github.com/punktfunk/client-web), [LG TV](https://github.com/punktfunk/client-webos), [Samsung TV](https://github.com/punktfunk/client-tizen), [Nintendo Switch](https://github.com/punktfunk/client-switch) and [PlayStation 5](https://github.com/punktfunk/client-ps5) clients |
 | Games from another launcher in every client's library | A library plugin | [Steam](https://git.unom.io/unom/punktfunk-plugin-steam), [ROM Manager](https://git.unom.io/unom/punktfunk-plugin-rom-manager) |
 | Covers and details for every game | A metadata plugin | [SteamGridDB](https://git.unom.io/unom/punktfunk-plugin-steamgriddb) |
 | Something to happen when a device connects or a game starts | A script on the event stream | [`sdk/examples`](https://git.unom.io/unom/punktfunk/src/branch/main/sdk/examples) |

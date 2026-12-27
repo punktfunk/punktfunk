@@ -7,6 +7,7 @@ import type { DeskPad } from "@/api/gen/model/deskPad";
 import type { DoorChange } from "@/api/gen/model/doorChange";
 import type { ProfileAdmin } from "@/api/gen/model/profileAdmin";
 import type { ProfileCreate } from "@/api/gen/model/profileCreate";
+import type { ProfileUpdate } from "@/api/gen/model/profileUpdate";
 import type { SeatingChange } from "@/api/gen/model/seatingChange";
 import {
 	deleteProfile,
@@ -26,6 +27,7 @@ import {
 	useGetSeatsDoctor,
 	useListDeskPads,
 	useListProfiles,
+	useSetDefaultProfile,
 	useSetDeskPadHolder,
 	useSetDeskPadLabel,
 	useSetSeating,
@@ -38,6 +40,8 @@ import { apiErrorMessage } from "@/lib/errors";
 import { doorUnavailable, seatCheckText } from "@/lib/host-messages";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages";
+import { AccountsPreference } from "./accounts";
+import { AgeLimitChip, AgeLimitPreference } from "./ageLimit";
 import { SignedInDevices } from "./devices";
 import { useProfileLocks } from "./lock";
 import { GameExitPreference } from "./session";
@@ -145,6 +149,12 @@ export const SectionProfiles: FC = () => {
 	// An existing account's password rides in the variables: gone from the cache once settled.
 	const create = useCreateProfile({ mutation: { gcTime: 0 } });
 	const update = useUpdateProfile();
+	const setDefault = useSetDefaultProfile({
+		mutation: {
+			onSuccess: refresh,
+			onError: failed(m.profiles_default_failed()),
+		},
+	});
 	const clearPicture = useDeleteProfileAvatar();
 	const picture = useMutation({
 		mutationFn: ({ id, file }: { id: string; file: File }) =>
@@ -265,12 +275,27 @@ export const SectionProfiles: FC = () => {
 			},
 		);
 
-	const onRename = (p: ProfileAdmin, name: string) =>
+	// A refused edit keeps the dialog open with everything typed.
+	const onSave = (p: ProfileAdmin, change: ProfileUpdate) =>
 		update.mutate(
-			{ id: p.id, data: { display_name: name } },
-			{ onSuccess: refresh, onError: failed(m.profiles_rename_failed()) },
+			{ id: p.id, data: change },
+			{
+				onSuccess: () => {
+					setEditing(null);
+					refresh();
+				},
+				onError: failed(m.profiles_edit_failed()),
+			},
 		);
-	// A seat with a host of its own keeps what a game's exit does per profile.
+	// The owner's library has no age limit. A seat with a host of its own keeps what a game's exit
+	// does per profile.
+	const partsOf = (p: ProfileAdmin) => (
+		<>
+			<AccountsPreference profile={p} />
+			{!p.owner && <AgeLimitPreference profile={p} />}
+			{exitOf(p)}
+		</>
+	);
 	const exitOf = (p: ProfileAdmin) =>
 		!p.owner && isFullSeat(p, host.data?.os, door) ? (
 			<GameExitPreference
@@ -287,6 +312,9 @@ export const SectionProfiles: FC = () => {
 
 	const busyId =
 		(update.isPending ? update.variables?.id : undefined) ??
+		(setDefault.isPending
+			? (setDefault.variables?.data.id ?? ownerId)
+			: undefined) ??
 		(picture.isPending ? picture.variables?.id : undefined) ??
 		(clearPicture.isPending ? clearPicture.variables?.id : undefined) ??
 		(seatAct.isPending ? seatAct.variables?.id : undefined) ??
@@ -326,6 +354,11 @@ export const SectionProfiles: FC = () => {
 					setAdding(true);
 				}}
 				onRename={setEditing}
+				// `null` stands for the owner.
+				onMakeDefault={(p) =>
+					setDefault.mutate({ data: { id: p.owner ? null : p.id } })
+				}
+				ageLimit={(p) => !p.owner && <AgeLimitChip profile={p} />}
 				onPicture={(p, file) => upload(p.id, file)}
 				onRemovePicture={(p) =>
 					clearPicture.mutate(
@@ -367,8 +400,11 @@ export const SectionProfiles: FC = () => {
 				<EditProfileDialog
 					key={editing.id}
 					profile={editing}
-					exit={exitOf(editing)}
-					onRename={(name) => onRename(editing, name)}
+					// Big Picture opens only on a Linux profile with a desktop of its own.
+					asksHome={linux && editing.seat?.kind === "desktop"}
+					parts={partsOf(editing)}
+					isPending={update.isPending}
+					onSave={(change) => onSave(editing, change)}
 					onClose={() => setEditing(null)}
 				/>
 			)}

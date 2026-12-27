@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { ApiError } from "@/api/fetcher";
+import { useHostLink } from "@/api/host-link";
 import { useSeat } from "@/api/seat";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -14,9 +15,18 @@ interface QueryStateProps {
 	children: ReactNode;
 }
 
+/** The refusal the console's own server throws when nothing answers on the host's port. */
+const hostUnreachable = (error: unknown): boolean =>
+	error instanceof ApiError &&
+	(error.data as { data?: { code?: unknown } } | undefined)?.data?.code ===
+		"host_unreachable";
+
 /**
  * Uniform loading/error wrapper for a query-backed view. The spinner fades in after 300 ms, so an
  * answer that comes sooner never flashes it.
+ *
+ * While the host can't be reached the shell says so once, and a card that failed for that reason
+ * loads: it is fetched again when the host is back.
  */
 export function QueryState({
 	isLoading,
@@ -25,7 +35,8 @@ export function QueryState({
 	children,
 }: QueryStateProps) {
 	const seat = useSeat();
-	if (isLoading) {
+	const link = useHostLink();
+	if (isLoading || (link !== "up" && hostUnreachable(error))) {
 		return (
 			<div
 				role="status"

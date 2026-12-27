@@ -856,6 +856,15 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
             ready.range, pool.record.fourcc
         ));
     }
+    // Below the generation filter: a late frame of an earlier session may have a shape over this
+    // session's strongest, and it is dropped above.
+    let strongest = s.spec.headset.strongest_shape;
+    if ready.shape.iter().zip(&strongest).any(|(k, most)| k > most) {
+        return Err(format!(
+            "a ready of shape {:?} in a session of at most {strongest:?}",
+            ready.shape
+        ));
+    }
     if !pool.take(ready.index) {
         return Err(format!(
             "a ready for buffer {} the driver does not hold",
@@ -894,6 +903,7 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         dashboard: ready.dashboard,
         vr_pid: ready.vr_pid,
         generation: ready.generation,
+        shape: ready.shape,
     });
     let waiting = s.mailbox.replace(CapturedFrame {
         width: rec.width,

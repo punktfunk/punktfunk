@@ -85,6 +85,19 @@ public extension DiscoveredHost {
     }
 }
 
+public extension StoredHost {
+    /// True when a live mDNS advert (`DiscoveredHost`) describes THIS saved host — drives the
+    /// "online" indicator and de-dupes the discovered section. The rule is
+    /// `DiscoveredHost.matches(pin:pq:address:port:)`. Online detection is LAN-scoped: a host not
+    /// advertising on this network (off, or a remote/cross-subnet address) simply won't match —
+    /// "not seen", not proven off. No advert is a host only a join proved: anyone on the network
+    /// may advertise its public pin.
+    func matches(_ discovered: DiscoveredHost) -> Bool {
+        !isOnlyJoined && discovered.matches(
+            pin: pinnedSHA256?.hexLower, pq: pqPin?.sha256.hexLower, address: address, port: port)
+    }
+}
+
 @MainActor
 public final class HostDiscovery: ObservableObject {
     /// Currently-visible hosts, deduped by `id`, sorted by name. Main-actor.

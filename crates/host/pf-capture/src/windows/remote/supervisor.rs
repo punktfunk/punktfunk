@@ -1,9 +1,8 @@
 //! A remote source's supervisor (immunity plan WP13 wiring): feeds the pure [`Classifier`]
 //! from the clocks the source keeps plus the session encoder's own ([`EncoderTelemetry`]),
 //! hands its verdicts to the pure [`Coordinator`], and tells the source which actuator to run.
-//! The ladder runs on `Thresholds::default()`'s stall floor, and a gap with no activity
-//! evidence is idle. [`Supervision::Classify`] runs the classifier alone, for the capture
-//! worker's mirror.
+//! Both modes run on `Thresholds::default()`'s stall floor, and a gap with no activity evidence
+//! is idle. An encoder that says it is down skips the floor ([`Supervisor::encoder_down`]).
 //!
 //! It runs ON the capture thread. The presentation restart is capture-thread-owned; the encoder
 //! reset belongs to the stream loop, which polls for it and reports back. An `Encoder`
@@ -58,14 +57,18 @@ const CANARY_AFTER: Duration = Duration::from_secs(5);
 const CANARY_ANSWER: Duration = Duration::from_secs(1);
 /// Classification cadence outside an episode (the deadlines are seconds).
 const TICK: Duration = Duration::from_millis(250);
+/// How long the encoder must call itself wedged before the ladder believes it. The encode loop
+/// waits 2 s for a unit before it says so, then repairs its backend in place: one such reset
+/// and its first unit fit inside a second.
+const WEDGED_FOR: Duration = Duration::from_secs(1);
 
 /// What the supervisor may do about a gap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Supervision {
     /// Classify over the driver's clocks and walk the recovery ladder: IDD-push.
     Ladder,
-    /// Classify only. A source quiet past `idle_after` is idle, never stalled, and no rung
-    /// runs: a WGC mirror delivers only what changes.
+    /// A WGC mirror delivers only what changes, so a source quiet past `idle_after` is idle,
+    /// never stalled. Its encoder gets one rung, the reset; the next one ends the source.
     Classify { idle_after: Duration },
 }
 
@@ -108,8 +111,9 @@ pub(crate) enum Step {
 
 pub(crate) struct Supervisor {
     classifier: Classifier,
-    /// `None` under [`Supervision::Classify`].
-    coordinator: Option<Coordinator>,
+    coordinator: Coordinator,
+    /// [`Supervision::Ladder`].
+    ladder: bool,
     last_tick: Instant,
     /// The last verdict's source gap, for the typed fault when a stage report ends the ladder.
     last_gap: Duration,
@@ -125,30 +129,33 @@ pub(crate) struct Supervisor {
     published_last: u64,
     /// Since when the encoder owes an access unit; the encoder class convicts on its age.
     debt: AuDebt,
+    /// Since when the encoder's state word reads wedged.
+    wedged_since: Option<Instant>,
 }
 
 impl Supervisor {
     pub(crate) fn new(now: Instant, mode: Supervision) -> Self {
-        let (thresholds, coordinator) = match mode {
-            Supervision::Ladder => (
-                Thresholds::default(),
-                Some(Coordinator::new(Budget::default())),
-            ),
-            // The classifier then names no stall and no late frame, and idles at `idle_after`.
+        let (thresholds, budget) = match mode {
+            Supervision::Ladder => (Thresholds::default(), Budget::default()),
+            // The classifier names no late frame and idles at `idle_after`. Every episode gets
+            // its reset: a refused one would leave the picture frozen with no rung to end it.
             Supervision::Classify { idle_after } => (
                 Thresholds {
                     suspect_missed_intervals: 0,
                     suspect_floor: idle_after,
-                    stall_floor: Duration::MAX,
                     arrival_late: Duration::MAX,
                     ..Thresholds::default()
                 },
-                None,
+                Budget {
+                    episode_cap: u32::MAX,
+                    ..Budget::default()
+                },
             ),
         };
         Self {
             classifier: Classifier::new(thresholds, now),
-            coordinator,
+            coordinator: Coordinator::new(budget),
+            ladder: mode == Supervision::Ladder,
             last_tick: now,
             last_gap: Duration::ZERO,
             opened: None,
@@ -157,44 +164,37 @@ impl Supervisor {
             canary_shown: false,
             published_last: 0,
             debt: AuDebt::default(),
+            wedged_since: None,
         }
     }
 
-    /// The ladder runs: the source feeds it the drain clock, not the delivery clock.
+    /// Every rung runs. `false`: the encoder reset is the only one the source has.
     pub(crate) fn ladder(&self) -> bool {
-        self.coordinator.is_some()
+        self.ladder
     }
 
     /// An episode is open: the capturer's own recover-or-drop timers stand down.
     pub(crate) fn owns_episode(&self) -> bool {
-        self.coordinator
-            .as_ref()
-            .is_some_and(Coordinator::owns_episode)
+        self.coordinator.owns_episode()
     }
 
-    /// The coordinator's answer to `event`; nothing without a ladder.
-    fn step(&mut self, now: Instant, event: Event) -> Action {
-        self.coordinator
-            .as_mut()
-            .map_or(Action::None, |c| c.step(now, event))
-    }
-
-    fn episode_class(&self) -> Option<StallClass> {
-        self.coordinator
-            .as_ref()
-            .and_then(Coordinator::current_class)
-    }
-
-    fn last_summary(&self) -> Option<&Summary> {
-        self.coordinator
-            .as_ref()
-            .and_then(Coordinator::last_summary)
+    /// Whether the encoder says it encodes nothing more until it is reset. The far side writes
+    /// OPEN before it answers an open, so CLOSED means the encode thread left. WEDGED counts
+    /// once it stood for [`WEDGED_FOR`]: the encode loop may still repair itself.
+    fn encoder_down(&mut self, now: Instant, encoder: Option<&EncoderTelemetry>) -> bool {
+        use pf_driver_proto::encode::au;
+        let state = encoder.map_or(au::ENCODER_OPEN, |t| t.state);
+        if state != au::ENCODER_WEDGED {
+            self.wedged_since = None;
+            return state == au::ENCODER_CLOSED;
+        }
+        let since = *self.wedged_since.get_or_insert(now);
+        now.saturating_duration_since(since) >= WEDGED_FOR
     }
 
     /// The operator-surface report (WP18): the last verdict, the driver encoder's own counters,
     /// and the last closed episode, with every enum spelled as its lowercase name.
     pub(crate) fn report(&self, now: Instant, enc: Option<&EncoderTelemetry>) -> CaptureHealth {
-        let coordinator = self.coordinator.as_ref();
         let verdict = self.classifier.last();
         let (class, stall_class) = match verdict.map(|v| v.class) {
             None => ("healthy", None),
@@ -222,10 +222,8 @@ impl Supervisor {
             published_total: enc.map_or(0, |e| e.published_total),
             dropped_total: enc.map_or(0, |e| e.dropped_total),
             source_seq: enc.map_or(0, |e| e.source_seq),
-            current_stage: coordinator
-                .and_then(Coordinator::current_stage)
-                .map(stage_name),
-            last_episode: self.last_summary().map(|s| CaptureEpisode {
+            current_stage: self.coordinator.current_stage().map(stage_name),
+            last_episode: self.coordinator.last_summary().map(|s| CaptureEpisode {
                 stall_class: stall_name(s.class),
                 recovered: s.recovered,
                 took: s.took,
@@ -245,9 +243,10 @@ impl Supervisor {
                 consecutive_failures: s.consecutive_failures,
                 cooldown: s.cooldown,
             }),
-            episodes_suppressed: coordinator.map_or(0, Coordinator::suppressed),
-            cooldown_remaining: coordinator
-                .and_then(Coordinator::cooldown_until)
+            episodes_suppressed: self.coordinator.suppressed(),
+            cooldown_remaining: self
+                .coordinator
+                .cooldown_until()
                 .and_then(|t| t.checked_duration_since(now)),
         }
     }
@@ -274,12 +273,14 @@ impl Supervisor {
             i.encoder.map(|t| (t.opened_at, t.published_total)),
             self.classifier.thresholds().stall_floor,
         );
+        let encoder_down = self.encoder_down(i.now, i.encoder.as_ref());
         let snap = Snapshot {
             now: i.now,
             drain_heartbeat: i.heartbeat_age.and_then(|a| i.now.checked_sub(a)),
             last_source: Some(i.last_source),
             source_seq: i.source_seq,
             au_owed_since,
+            encoder_down,
             present_to_arrival: i.encoder.and_then(|t| t.present_to_arrival),
             activity: evidence(
                 i.now,
@@ -294,27 +295,28 @@ impl Supervisor {
         };
         let (verdict, changed) = self.classifier.observe(&snap);
         self.last_gap = verdict.source_gap;
-        // Classify-only names nothing an operator acts on: only the ladder logs a change.
-        if changed && self.ladder() {
+        if changed {
             match verdict.class {
                 HealthClass::Suspect | HealthClass::Stalled(_) => tracing::info!(
                     class = ?verdict.class,
                     gap_s = verdict.source_gap.as_secs(),
                     evidence = ?verdict.evidence,
-                    "IDD push: capture health changed"
+                    "capture health changed"
                 ),
-                _ => tracing::debug!(class = ?verdict.class, "IDD push: capture health changed"),
+                _ => tracing::debug!(class = ?verdict.class, "capture health changed"),
             }
         }
         let owned = self.owns_episode();
-        // A frame inside the encoder owes for less than a tick: only an older debt counts.
-        let owed = (self.episode_class() == Some(StallClass::Encoder)).then(|| {
-            Event::Owed(au_owed_since.is_some_and(|t| i.now.saturating_duration_since(t) >= TICK))
+        // A frame inside the encoder owes for less than a tick: only an older debt counts. An
+        // encoder that is down owes whatever comes next, over a still desktop too.
+        let owed = (self.coordinator.current_class() == Some(StallClass::Encoder)).then(|| {
+            let old = |t| i.now.saturating_duration_since(t) >= TICK;
+            Event::Owed(encoder_down || au_owed_since.is_some_and(old))
         });
         let action = owed
             .into_iter()
             .chain([Event::Verdict(verdict.class), Event::Tick])
-            .map(|event| self.step(i.now, event))
+            .map(|event| self.coordinator.step(i.now, event))
             .find(|a| *a != Action::None)
             .unwrap_or(Action::None);
         if !owned && self.owns_episode() {
@@ -324,12 +326,12 @@ impl Supervisor {
             Step::Nothing => {}
             step => return step,
         }
-        if au_progress > 0 && self.episode_class() == Some(StallClass::Encoder) {
+        if au_progress > 0 && self.coordinator.current_class() == Some(StallClass::Encoder) {
             let progress = Event::Progress {
                 new_source_frames: au_progress,
                 assignment_changed: false,
             };
-            let action = self.step(i.now, progress);
+            let action = self.coordinator.step(i.now, progress);
             match self.act(i.now, action, verdict.source_gap) {
                 Step::Nothing => {}
                 step => return step,
@@ -355,10 +357,12 @@ impl Supervisor {
         self.canary_shown = false;
     }
 
-    /// The running stage's actuator finished. What it rebuilt owes nothing yet.
+    /// The running stage's actuator finished. What it rebuilt owes nothing yet and has not
+    /// called itself wedged.
     pub(crate) fn stage_done(&mut self, now: Instant, stage: Stage, outcome: StageOutcome) -> Step {
         self.debt = AuDebt::default();
-        let action = self.step(now, Event::StageDone(stage, outcome));
+        self.wedged_since = None;
+        let action = self.coordinator.step(now, Event::StageDone(stage, outcome));
         self.act(now, action, self.last_gap)
     }
 
@@ -369,7 +373,7 @@ impl Supervisor {
     pub(crate) fn source_frame(&mut self, now: Instant) -> Option<(Summary, Duration)> {
         self.input_at = None;
         self.canary_at = None;
-        if self.episode_class() == Some(StallClass::Encoder) {
+        if self.coordinator.current_class() == Some(StallClass::Encoder) {
             return None;
         }
         let progress = Event::Progress {
@@ -378,7 +382,7 @@ impl Supervisor {
         };
         // Two statements: `act` takes `&mut self`, so the coordinator step cannot be an
         // argument expression of it.
-        let action = self.step(now, progress);
+        let action = self.coordinator.step(now, progress);
         match self.act(now, action, self.last_gap) {
             Step::Recovered { summary, outage } => Some((summary, outage)),
             _ => None,
@@ -399,12 +403,14 @@ impl Supervisor {
             Action::Run(stage) => Step::Run(stage),
             Action::Recovered => {
                 let outage = self.outage(now);
-                self.last_summary()
+                self.coordinator
+                    .last_summary()
                     .cloned()
                     .map_or(Step::Nothing, |summary| Step::Recovered { summary, outage })
             }
             Action::Failed => {
                 let summary = self
+                    .coordinator
                     .last_summary()
                     .cloned()
                     .expect("a failed episode leaves its summary");
@@ -442,6 +448,7 @@ fn evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pf_driver_proto::encode::au;
 
     fn inputs(now: Instant, last_source: Instant, cursor_gap_px: u32) -> Inputs {
         Inputs {
@@ -468,13 +475,18 @@ mod tests {
             present_to_arrival: None,
             driver_split: None,
             au_repeat: false,
-            state: 0,
+            state: au::ENCODER_ENCODING,
             backend: "nvenc",
         })
     }
 
-    /// A driver encoder that answers none of a flowing source, up to the tick that convicts
-    /// it: the first unanswered frame is then a stall floor old.
+    /// [`enc`] with its state word.
+    fn says(state: u32, e: Option<EncoderTelemetry>) -> Option<EncoderTelemetry> {
+        e.map(|t| EncoderTelemetry { state, ..t })
+    }
+
+    /// A driver encoder that answers none of a flowing source and still says it encodes, up to
+    /// the tick that convicts it: the first unanswered frame is then a stall floor old.
     fn wedge(sv: &mut Supervisor, s: impl Fn(u64) -> Instant, detached: u32) -> Step {
         let mut step = Step::Nothing;
         for (at, seq) in [(1, 1), (2, 2), (16, 800), (17, 900)] {
@@ -486,29 +498,39 @@ mod tests {
         step
     }
 
-    /// A driver encoder wedged under a flowing source: the ladder opens at the encoder reset,
-    /// which the loop runs; new access units — never source frames — close the episode.
+    /// An encoder that calls itself wedged under a flowing source: the ladder opens at the
+    /// encoder reset a second later, which the loop runs; new access units, never source
+    /// frames, close the episode.
     #[test]
     fn encoder_silence_under_flowing_source_is_proven_by_access_units() {
         let t0 = Instant::now();
-        let s = |n: u64| t0 + Duration::from_secs(n);
+        let ms = |n: u64| t0 + Duration::from_millis(n);
         let mut sv = Supervisor::new(t0, Supervision::Ladder);
-        assert_eq!(wedge(&mut sv, s, 0), Step::Run(Stage::EncoderReset));
+        let tick = |sv: &mut Supervisor, at: u64, encoder| {
+            let mut i = inputs(ms(at), ms(at), 0);
+            (i.source_seq, i.encoder) = (at, encoder);
+            sv.tick(i)
+        };
+        let wedged = || says(au::ENCODER_WEDGED, enc(ms(0), 60, 0));
+        assert_eq!(tick(&mut sv, 1_000, enc(ms(0), 60, 0)), Step::Nothing);
+        for at in [2_000, 2_250, 2_500, 2_750] {
+            assert_eq!(tick(&mut sv, at, wedged()), Step::Nothing, "at {at} ms");
+        }
+        let step = tick(&mut sv, 3_000, wedged());
+        assert_eq!(step, Step::Run(Stage::EncoderReset));
         assert_eq!(
-            sv.stage_done(s(17), Stage::EncoderReset, StageOutcome::Applied),
+            sv.stage_done(ms(3_000), Stage::EncoderReset, StageOutcome::Applied),
             Step::Nothing
         );
         for _ in 0..3 {
             assert_eq!(
-                sv.source_frame(s(17)),
+                sv.source_frame(ms(3_000)),
                 None,
                 "source frames prove nothing here"
             );
         }
         assert!(sv.owns_episode());
-        let mut i = inputs(s(18), s(18), 0);
-        i.encoder = enc(s(1), 63, 0);
-        match sv.tick(i) {
+        match tick(&mut sv, 4_000, enc(ms(0), 63, 0)) {
             Step::Recovered { summary, outage } => {
                 assert!(summary.recovered);
                 assert_eq!(summary.stages[0].stage, Stage::EncoderReset);
@@ -517,6 +539,53 @@ mod tests {
             other => panic!("three new access units must close the episode, got {other:?}"),
         }
         assert!(!sv.owns_episode());
+    }
+
+    /// An encoder blocked inside a call never changes its word: it still says it encodes, and
+    /// only the stall floor convicts it.
+    #[test]
+    fn an_encoder_that_says_nothing_is_convicted_at_the_stall_floor() {
+        let t0 = Instant::now();
+        let s = |n: u64| t0 + Duration::from_secs(n);
+        let mut sv = Supervisor::new(t0, Supervision::Ladder);
+        assert_eq!(wedge(&mut sv, s, 0), Step::Run(Stage::EncoderReset));
+    }
+
+    /// The word is evidence over a still desktop too: an encode thread that left is reset at
+    /// once and escalates while it stays down, and one that repaired itself within a second
+    /// is left alone.
+    #[test]
+    fn a_still_desktop_does_not_hide_an_encoder_that_is_down() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut sv = Supervisor::new(t0, Supervision::Ladder);
+        let tick = |sv: &mut Supervisor, at: u64, state: u32| {
+            let mut i = inputs(ms(at), t0, 0);
+            i.encoder = says(state, enc(t0, 60, 0));
+            sv.tick(i)
+        };
+        for (at, state) in [
+            (60_000, au::ENCODER_OPEN),
+            (60_250, au::ENCODER_WEDGED),
+            (61_000, au::ENCODER_WEDGED),
+            (61_250, au::ENCODER_ENCODING),
+            (61_500, au::ENCODER_WEDGED),
+            (62_250, au::ENCODER_WEDGED),
+            (62_500, au::ENCODER_ENCODING),
+        ] {
+            assert_eq!(tick(&mut sv, at, state), Step::Nothing, "at {at} ms");
+        }
+        let closed = au::ENCODER_CLOSED;
+        assert_eq!(
+            tick(&mut sv, 63_000, closed),
+            Step::Run(Stage::EncoderReset)
+        );
+        sv.stage_done(ms(63_000), Stage::EncoderReset, StageOutcome::Applied);
+        assert_eq!(tick(&mut sv, 64_000, closed), Step::Nothing);
+        assert_eq!(
+            tick(&mut sv, 71_000, closed),
+            Step::Run(Stage::SwapChainReset)
+        );
     }
 
     /// One frame after a still minute, read before its access unit is out, runs no rung.
@@ -626,8 +695,8 @@ mod tests {
         assert_eq!(wedge(&mut sv, s, 2), Step::Run(Stage::DriverCycle));
     }
 
-    /// Classify-only, a WGC mirror: healthy under `idle_after`, idle past it, the secure
-    /// desktop named first, and never a stall or a step, even under a frozen encoder.
+    /// A WGC mirror: healthy under `idle_after`, idle past it, the secure desktop named first,
+    /// and never a stall or a step while its encoder owes nothing.
     #[test]
     fn a_classify_only_source_is_idle_never_stalled() {
         let t0 = Instant::now();
@@ -637,13 +706,12 @@ mod tests {
         assert!(!sv.ladder());
         let mut tick = |now: u64, last_source: u64, secure: bool| {
             let mut i = inputs(s(now), s(last_source), 0);
-            i.encoder = enc(s(1), 60, 0);
+            (i.source_seq, i.encoder) = (last_source, enc(s(1), last_source, 0));
             i.secure_desktop = secure;
             assert_eq!(sv.tick(i), Step::Nothing, "a step at {now} s");
             sv.report(s(now), None).class
         };
         assert_eq!(tick(1, 1, false), "healthy");
-        // Frames flow and the encoder has published nothing for 30 s: no encoder stall.
         assert_eq!(tick(31, 31, false), "healthy");
         assert_eq!(tick(32, 31, false), "healthy", "1 s quiet");
         assert_eq!(tick(34, 31, false), "idle", "3 s quiet");
@@ -653,5 +721,38 @@ mod tests {
         assert_eq!(sv.source_frame(s(122)), None);
         let health = sv.report(s(122), None);
         assert!(!health.late_frames && health.last_episode.is_none());
+    }
+
+    /// The mirror's encoder is convicted on the ladder's evidence and gets a reset each time,
+    /// however often it fails; a reset that brings no unit asks for a rung the source has not.
+    #[test]
+    fn a_classify_only_source_gets_every_encoder_reset() {
+        let t0 = Instant::now();
+        let s = |n: u64| t0 + Duration::from_secs(n);
+        let idle_after = Duration::from_secs(2);
+        let mut sv = Supervisor::new(t0, Supervision::Classify { idle_after });
+        assert_eq!(wedge(&mut sv, s, 0), Step::Run(Stage::EncoderReset));
+        let tick = |sv: &mut Supervisor, at: u64, encoder| {
+            let mut i = inputs(s(at), s(at), 0);
+            (i.source_seq, i.encoder) = (900, encoder);
+            sv.tick(i)
+        };
+        let closed = || says(au::ENCODER_CLOSED, enc(s(1), 60, 0));
+        for n in 0..6 {
+            let at = 17 + 2 * n;
+            sv.stage_done(s(at), Stage::EncoderReset, StageOutcome::Applied);
+            let units = enc(s(1), 63 + 3 * n, 0);
+            assert!(matches!(
+                tick(&mut sv, at + 1, units),
+                Step::Recovered { .. }
+            ));
+            let step = tick(&mut sv, at + 2, closed());
+            assert_eq!(step, Step::Run(Stage::EncoderReset), "episode {n}");
+        }
+        sv.stage_done(s(29), Stage::EncoderReset, StageOutcome::Applied);
+        assert_eq!(
+            tick(&mut sv, 38, closed()),
+            Step::Run(Stage::SwapChainReset)
+        );
     }
 }

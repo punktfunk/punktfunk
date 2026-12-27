@@ -40,8 +40,14 @@ pub(crate) enum CtrlRequest {
     InputEdge(crate::input::InputEvent),
     /// A captured Steam Controller 2's identity, ahead of its arrival.
     PadIdentity(crate::quic::PadIdentity),
+    /// A pad session's ask for the host's sound, or for none.
+    AudioWanted(bool),
     /// The screens the embedder shows now, screen 0 first.
     Screens(Vec<crate::quic::v2::msg::Screen>),
+    /// The pointer left the stream with a button held: what is dragged there.
+    DragAsk(crate::quic::DragAsk),
+    /// What the embedder did with that drag.
+    DragEnd(crate::quic::DragEnd),
 }
 
 /// Handshake snapshot the worker reports to [`NativeClient::connect`]: the host's offer as sent,
@@ -53,6 +59,8 @@ pub(crate) struct Negotiated {
     pub(crate) host_fingerprint: [u8; 32],
     /// [`super::NativeClient::pq_pin`].
     pub(crate) pq_pin: Option<super::PqPin>,
+    /// [`super::NativeClient::joined`].
+    pub(crate) joined: Option<super::Joined>,
     /// Host clock minus client clock (ns). `0` = no skew handshake (old host or synced clocks).
     pub(crate) clock_offset_ns: i64,
     /// Connect-time min RTT (ns). `None` = host never answered, so mid-stream re-sync stays off.

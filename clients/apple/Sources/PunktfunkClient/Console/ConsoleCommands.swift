@@ -54,6 +54,15 @@ extension ConsoleModel {
         case .cancelPair:
             // The native request takes no cancel flag: it runs on, and its answer still pins.
             break
+        case .padSession:
+            padSession(
+                addr: a["addr"] as? String ?? "", port: port(a["port"]),
+                fp: a["fp_hex"] as? String ?? "", name: a["host_name"] as? String ?? "",
+                req: a["req"] ?? ConsoleJSON.unasked)
+        case .leavePadSession:
+            guard pad?.owns(a["req"] ?? ConsoleJSON.unasked) == true else { break }
+            actions.cancelConnect()
+            pad = nil
         case .sendLogs:
             sendLogs(fp: a["fp_hex"] as? String ?? "", addr: a["addr"] as? String ?? "")
         case .saveHost:
@@ -148,7 +157,7 @@ extension ConsoleModel {
                 a["action"] as? String ?? "", key: a["pad_key"] as? String ?? "",
                 pad: a["pad"] as? String ?? "", to: a["to"] as? Int)
         case .padTest:
-            padTest(a["on"] as? Bool ?? false)
+            padTest(a["on"] as? Bool ?? false, pad: a["pad"] as? String)
         case .promptAnswer:
             answerPrompt(id: a["id"] as? String ?? "", choice: a["choice"] as? Int)
         case .setHidden:
@@ -249,6 +258,21 @@ extension ConsoleModel {
         }
     }
 
+    /// Makes this device a controller for the host: the native entry's pad session, as the
+    /// profile this device remembers for the host. One that still dials ends first. The console
+    /// raised its card itself: `follow` moves it, and `failed` takes it down when the dial is
+    /// refused, even one that never starts.
+    private func padSession(addr: String, port: UInt16, fp: String, name: String, req: Any) {
+        if pad != nil { actions.cancelConnect() }
+        pad = ConsolePadSession(req: req)
+        // A host joined through an invite has no pin to dial with.
+        guard let host = host(fp: fp, addr: addr, port: port), host.invite == nil,
+              host.pinnedSHA256 != nil
+        else { return failed(L10n.appleTrustNotPairedWith(host: name)) }
+        let remembered = host.pickedProfile.flatMap { $0.remember ? $0.id : nil }
+        actions.useAsController(host, .send(remembered))
+    }
+
     private func pushSpeed(_ key: String, _ phase: Any) {
         bridge.push(.speed, ConsoleJSON.string(["key": key, "phase": phase]))
     }
@@ -301,7 +325,7 @@ extension ConsoleModel {
         // A list fetch ends the last shelf's load and watch, whichever way it goes on.
         if !refreshOnly { fetching?.cancel() }
         let placeholder = store.hosts.first {
-            $0.pinnedSHA256 == nil && $0.address == addr && $0.port == port
+            $0.pinnedSHA256 == nil && $0.isAt(addr, port)
         }
         guard let host = host(fp: fp, addr: "", port: 0) ?? placeholder,
               openShelf.accepts(refreshOnly ? .refresh : .list, fp: fp)
@@ -604,9 +628,7 @@ extension ConsoleModel {
     private func bindPreset(key: String, game: String?, preset: String?) {
         guard var host = host(key: key) else { return }
         if let game {
-            var bound = host.gamePresets ?? [:]
-            bound[game] = preset
-            host.gamePresets = bound.isEmpty ? nil : bound
+            host.bindGamePreset(game, presetID: preset)
         } else {
             host.presetID = preset
         }

@@ -252,6 +252,19 @@ fn mirrored_by(device: Option<[u8; 32]>) -> Option<String> {
     }
 }
 
+/// The resolution a launch by the device `fp` (hex) encodes on: on Windows the GPU of the
+/// monitor it mirrors, else the box GPU.
+#[cfg(feature = "gamestream")]
+fn encoder_for(fp: Option<&str>) -> std::sync::Arc<crate::encode::Resolved> {
+    #[cfg(windows)]
+    return crate::windows::idd::encoder_on(&crate::vdisplay::screen_target(fp, false).0);
+    #[cfg(not(windows))]
+    {
+        let _ = fp;
+        crate::encode::resolve()
+    }
+}
+
 /// 30 s: one route check per half minute of polling; a policy change shows within that.
 #[cfg(feature = "gamestream")]
 const HDR_ADVERT_TTL: std::time::Duration = std::time::Duration::from_secs(30);

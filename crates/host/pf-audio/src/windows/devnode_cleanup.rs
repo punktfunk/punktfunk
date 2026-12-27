@@ -1,4 +1,5 @@
-//! Uninstall-time sweep of MEDIA-class audio DEVNODEs this host minted.
+//! Uninstall-time sweep of MEDIA-class audio DEVNODEs this host minted, plus the host-start
+//! removal of those no driver ever bound ([`remove_driverless`]).
 //!
 //! `punktfunk-host driver uninstall --audio` (`punktfunk-setup`'s uninstall plan). DEVNODEs
 //! persist across restarts by design ([`minted`](super::minted),
@@ -18,6 +19,7 @@
 use super::devnode_api as da;
 use super::{audio_control, audio_probe, minted, pad_endpoint as pe};
 use anyhow::Result;
+use windows::core::GUID;
 use windows::Win32::Devices::DeviceAndDriverInstallation::SPDRP_HARDWAREID;
 
 /// `Device Parameters` REG_DWORD names. Presence of the name is "ours"; the value is family-specific.
@@ -45,6 +47,9 @@ pub struct Removed {
 ///
 /// Stuck devices are counted, never fatal.
 pub fn purge() -> Result<Removed> {
+    // The uninstaller's thread has no COM yet, and a default device is restored through it.
+    // Without it the sweep still runs.
+    let _ = wasapi::initialize_mta();
     // Restore first: the parked default may still point at a device this sweep is about to delete.
     // Windows would re-pick by its own ranking, not the operator's original device.
     if audio_control::unpark_default_for_uninstall() {
@@ -54,7 +59,7 @@ pub fn purge() -> Result<Removed> {
     super::voice_route::recover_orphaned();
 
     let mut out = Removed::default();
-    for inst in owned_devnodes()? {
+    for inst in owned_devnodes()?.into_iter().chain(driverless_mints()?) {
         // Resolve MMDevices records before the DEVNODE goes. After removal the `{1}.<instance id>`
         // link is gone, and name-matching is exactly what this module refuses to do.
         let records: Vec<(&str, String)> = [
@@ -112,6 +117,44 @@ fn owned_devnodes() -> Result<Vec<String>> {
         }
     }
     Ok(out)
+}
+
+/// Minted DEVNODEs whose driver install failed. Windows clears the class and the owner marker
+/// of such a node, so neither [`owned_devnodes`] nor a provisioner finds it again.
+fn driverless_mints() -> Result<Vec<String>> {
+    let set = da::root_devs()?;
+    Ok(set
+        .iter()
+        .filter(|did| did.ClassGuid == GUID::zeroed())
+        .filter_map(|did| {
+            let hwids = da::devnode_multi_sz_prop(&set, &did, SPDRP_HARDWAREID);
+            da::instance_id(&set, &did).filter(|inst| is_abandoned_mint(inst, &hwids))
+        })
+        .collect())
+}
+
+/// Remove the [`driverless_mints`] before a driver bind: it matches by hardware id, so it would
+/// turn each of them into one more Steam Streaming endpoint. The first caller in a process
+/// does the work and any other waits for it.
+pub fn remove_driverless() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let found = driverless_mints().unwrap_or_else(|e| {
+            tracing::warn!(error = %format!("{e:#}"), "driverless audio devnodes not listed");
+            Vec::new()
+        });
+        let mut removed = 0;
+        for inst in &found {
+            match pf_paths::remove_device(inst) {
+                Ok(()) => removed += 1,
+                Err(e) => tracing::warn!(devnode = %inst, error = %e,
+                    "driverless audio devnode not removed"),
+            }
+        }
+        if removed > 0 {
+            tracing::info!(removed, "removed audio devnodes that never got a driver");
+        }
+    });
 }
 
 /// Abandoned-mint test, extracted so it is checkable without a live devinfo set.
@@ -228,6 +271,16 @@ mod tests {
         assert!(!is_removable_instance(r"USB\VID_046D&PID_0A38\ABCDEF"));
         // `ROOT` as a later path component is not ROOT-enumerated.
         assert!(!is_removable_instance(r"SWD\ROOT\MEDIA\0003"));
+    }
+
+    /// Elevated, on a box without Steam's drivers: there a pad attempt creates no node.
+    #[test]
+    #[ignore = "live: removes this box's minted audio devnodes, as the uninstaller does"]
+    fn live_a_box_without_the_driver_gets_no_pad_node() {
+        purge().unwrap();
+        assert!(pe::ensure(0).is_err(), "this box has the Steam driver");
+        let left = [owned_devnodes().unwrap(), driverless_mints().unwrap()].concat();
+        assert_eq!(left, Vec::<String>::new());
     }
 
     #[test]

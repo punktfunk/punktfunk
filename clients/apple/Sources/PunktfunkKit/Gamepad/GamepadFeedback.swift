@@ -60,7 +60,7 @@ public final class GamepadFeedback {
     private var rumbleByPad: [UInt8: RumbleRenderer] = [:]
     /// Another window's session owns the pads: rumble drops, and lightbar, player-LED and trigger
     /// writes are only cached until `setSilenced(false)` replays them. Guarded by `routingLock`.
-    private var silenced = false
+    private(set) var silenced = false
     /// `stop()` ran: no renderer is built or retargeted after it. Guarded by `routingLock`.
     private var stopped = false
 

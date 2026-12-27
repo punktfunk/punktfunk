@@ -8,9 +8,9 @@
 //! model says where a pointer is drawn, the cache says whether its bitmap uploads.
 //!
 //! Invariants: a CUDA frame copies into a slot; a raw frame is read in place only while that
-//! lane is open and no pointer shows, and the lane closes on its first failure; the worker lane
-//! needs the Vulkan slots; every rebuild uploads both cursor bitmaps again; the retrieve
-//! switches only at a drained safe point. Each row of `lane_table` names the fix it pins.
+//! lane is open and no pointer can be drawn on it, and the lane closes on its first failure; the
+//! worker lane needs the Vulkan slots; every rebuild uploads both cursor bitmaps again; the
+//! retrieve switches only at a drained safe point. Each row of `lane_table` names the fix it pins.
 //! Design: `design/pf-encode-overhaul.md` §4.4.
 
 /// What the session was opened with. Never changes.
@@ -40,6 +40,8 @@ pub(crate) enum Lane {
     /// A raw dmabuf the convert worker writes into a Vulkan slot: converted with the pointer
     /// burnt in when `fused`, else a producer's NV12 or P010 copied as is.
     Worker { fused: bool },
+    /// The last converted picture again, cloned from the slot that holds it.
+    Repeat,
 }
 
 /// Whether LINEAR raw frames still try the in-place lane.
@@ -54,7 +56,8 @@ pub(crate) enum InPlace {
 /// The Vulkan slot device a pointer is drawn through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slots {
-    /// Bring-up has not run: before the first session, or for good when nothing wants it.
+    /// Bring-up has not run: no pointer is wanted and no session opened yet, or for good when
+    /// nothing wants it.
     Untried,
     /// Up, and the ring is Vulkan-imported.
     Up,
@@ -107,8 +110,8 @@ impl State {
         }
     }
 
-    /// Any payload's pointer is drawn while the slot device is up, and is expected to be
-    /// before bring-up tried it.
+    /// Any payload's pointer is drawn while the slot device is up. An encoder that must draw one
+    /// brings it up at open, so `Untried` speaks only for one that need not.
     pub(crate) fn blends_cursor(&self) -> bool {
         self.blend.slots != Slots::Down
     }
@@ -154,6 +157,8 @@ pub(crate) struct Frame {
     pub(crate) overlay: bool,
     /// The overlay is visible.
     pub(crate) pointer: bool,
+    /// The convert worker is up. Starting one takes a fifth of a second.
+    pub(crate) worker: bool,
 }
 
 /// What `PUNKTFUNK_NVENC_ASYNC` pins: `1` forces the retrieve thread, `0` vetoes it.
@@ -191,6 +196,8 @@ pub(crate) enum Observation {
     Frame(Frame),
     /// This frame's in-place encode failed.
     InPlaceFailed(Frame),
+    /// This frame did not reach its slot, so NVENC has not seen it.
+    SlotFailed(Frame),
     /// The fused pass did not land within its bound.
     Stalled,
     /// A slot blend ran.
@@ -240,6 +247,8 @@ pub(crate) enum Action {
     },
     /// Hand the dmabuf back to capture's latch for this reason and fail the frame.
     Reject(&'static str),
+    /// Start the convert worker beside the encode thread, for the pointer of a later frame.
+    StartWorker,
     /// Unmap in-place imports idle past their bound.
     Sweep,
     /// Drop every in-place import: its buffer went with the old size or format.
@@ -288,6 +297,14 @@ pub(crate) fn step(state: &mut State, facts: &Facts, obs: Observation) -> Vec<Ac
                 to: Lane::Worker { fused: !planar },
                 reason: FALLBACK,
             }]
+        }
+        Observation::SlotFailed(frame) => {
+            let open = state.in_place != InPlace::Closed;
+            match frame.payload {
+                Payload::Dmabuf { fits: true, .. } if open => vec![Action::Encode(Lane::InPlace)],
+                Payload::Dmabuf { .. } => vec![Action::Encode(Lane::Repeat)],
+                Payload::Cuda | Payload::Cpu => Vec::new(),
+            }
         }
         Observation::Stalled => vec![Action::Reject("fused pass stalled"), Action::ReleaseConvert],
         Observation::Blended(Outcome::Landed) => {
@@ -355,12 +372,17 @@ fn frame_plan(state: &mut State, frame: Frame) -> Vec<Action> {
                     true
                 }
             };
-            // A visible pointer is drawn into a slot: the producer's buffer is not ours.
-            if open && fits && !frame.pointer {
+            // A visible pointer is drawn into a slot: the producer's buffer is not ours. Until
+            // the worker that fills the slot is up, the frame goes in place without its pointer.
+            let slots = state.blend.slots == Slots::Up;
+            if open && fits && !(frame.pointer && slots && frame.worker) {
+                if frame.pointer && slots {
+                    out.push(Action::StartWorker);
+                }
                 out.push(Action::Encode(Lane::InPlace));
                 return out;
             }
-            if state.blend.slots != Slots::Up {
+            if !slots {
                 out.push(Action::Reject("no Vulkan input slots"));
                 return out;
             }
@@ -518,6 +540,7 @@ mod tests {
             payload,
             overlay: pointer,
             pointer,
+            worker: false,
         })
     }
 
@@ -525,7 +548,7 @@ mod tests {
         device(Payload::Cuda, pointer)
     }
 
-    /// A raw frame and whether its pointer shows.
+    /// A raw frame and whether its pointer shows, with the convert worker up.
     fn raw(linear: bool, fits: bool, planar: bool, pointer: bool) -> super::Frame {
         let payload = Payload::Dmabuf {
             linear,
@@ -536,6 +559,7 @@ mod tests {
             payload,
             overlay: pointer,
             pointer,
+            worker: true,
         }
     }
 
@@ -565,6 +589,14 @@ mod tests {
     fn lane_table() {
         let linear = raw(true, true, false, false);
         let tiled = raw(false, false, false, false);
+        let copied = super::Frame {
+            payload: Payload::Cuda,
+            ..linear
+        };
+        let starting = |fits| super::Frame {
+            worker: false,
+            ..raw(fits, fits, false, true)
+        };
         let ten_sdr = Facts {
             depth_asked: 10,
             ..CUDA
@@ -623,6 +655,45 @@ mod tests {
                     (Frame(raw(true, true, false, true)), vec![WORKER, AT_WORKER]),
                 ],
                 state(OPEN, Up, SYNC),
+            ),
+            (
+                "encode on in place while the worker for the first pointer starts",
+                RAW,
+                state(OPEN, Up, SYNC),
+                vec![
+                    (Frame(linear), vec![IN_PLACE]),
+                    (Frame(starting(true)), vec![StartWorker, IN_PLACE]),
+                    (Frame(raw(true, true, false, true)), vec![WORKER, AT_WORKER]),
+                    // A frame NVENC cannot read in place has no lane but the worker.
+                    (Frame(starting(false)), vec![WORKER, AT_WORKER]),
+                ],
+                state(OPEN, Up, SYNC),
+            ),
+            (
+                "a pointer nothing can draw does not cost the frame",
+                RAW,
+                state(OPEN, Down, SYNC),
+                vec![(Frame(raw(true, true, false, true)), vec![IN_PLACE])],
+                state(OPEN, Down, SYNC),
+            ),
+            (
+                "keep the session when a raw frame does not reach its slot",
+                RAW,
+                state(OPEN, Up, SYNC),
+                vec![
+                    (
+                        SlotFailed(raw(true, true, false, true)),
+                        vec![Encode(Lane::InPlace)],
+                    ),
+                    (SlotFailed(tiled), vec![Encode(Lane::Repeat)]),
+                    (SlotFailed(copied), vec![]),
+                    (InPlaceFailed(linear), vec![FALL]),
+                    (
+                        SlotFailed(raw(true, true, false, true)),
+                        vec![Encode(Lane::Repeat)],
+                    ),
+                ],
+                state(SHUT, Up, SYNC),
             ),
             (
                 "warn once for pointers no slot blend can draw",
@@ -883,7 +954,7 @@ mod tests {
             }
             assert_eq!(s, end, "{name}: end state");
         }
-        // The same rule in `Encoder::caps`: drawn while the slot device is up or untried.
+        // The same rule in `Encoder::caps`: a failed bring-up is the one state that draws none.
         for (slots, blends) in [(Untried, true), (Up, true), (Down, false)] {
             let s = state(OPEN, slots, SYNC);
             assert_eq!(s.blends_cursor(), blends, "blends_cursor with {slots:?}");

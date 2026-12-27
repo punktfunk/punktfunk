@@ -1,11 +1,13 @@
 package io.unom.punktfunk
 
 import io.unom.punktfunk.console.ConsoleJson
+import io.unom.punktfunk.console.ConsolePad
 import io.unom.punktfunk.console.SkiaConsole
 import io.unom.punktfunk.kit.ListedProfile
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.Seat
 import io.unom.punktfunk.kit.SeatState
+import io.unom.punktfunk.kit.library.AgeRating
 import io.unom.punktfunk.kit.library.Artwork
 import io.unom.punktfunk.kit.library.Download
 import io.unom.punktfunk.kit.library.GameEntry
@@ -15,6 +17,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -148,6 +151,7 @@ class ConsoleBridgeVectorTest {
         assertWrites("GamesPush", 0, ConsoleJson.libraryGames(fetch, listOf(dota)))
         val cyberpunk = GameEntry(
             "steam:1091500", "steam", "Cyberpunk 2077", Artwork(null, null, null),
+            ageRatings = listOf(AgeRating.PEGI_18, AgeRating.ESRB_M),
             overrides = GameOverrides(name = "1080p60 DualSense", lines = 1080, hz = 60, gamepad = "dualsense"),
         )
         assertWrites("GamesPush", 1, ConsoleJson.libraryGames(fetch, listOf(cyberpunk)))
@@ -194,6 +198,30 @@ class ConsoleBridgeVectorTest {
             "Steam Controller", "sc2:1", 0, "28DE:1302 · gamepad", forwarded = true, rumble = true,
         )
         assertWrites("PadsJson", 0, ConsoleJson.pads(emptyList(), null, listOf(sc2)))
+    }
+
+    @Test
+    fun aPadSessionWritesTheSample() {
+        val pad = req("PadSession")
+        val want = vectors.getJSONObject("pushes").getJSONObject("pad_session")
+        val live = ConsoleJson.padSession(pad, ConsoleJson.padLive("Hold Start and Select to leave."))
+        assertTrue("wrote $live, not $want", same(want, JSONObject(live)))
+        assertTrue(JSONObject(ConsoleJson.padSession(pad, null)).let { it.has("phase") && it.isNull("phase") })
+        assertTrue(ConsoleJson.padLive(null).getJSONObject("Live").isNull("leave"))
+    }
+
+    /** A leave ends the pad session of its own `req`, dial included, and no other. */
+    @Test
+    fun aLeaveEndsOnlyItsOwnPadSession() {
+        val pad = ConsolePad(req("PadSession"))
+        SkiaConsole.state.now { padSession = pad }
+        val leave = SkiaConsole.commands.getValue("LeavePadSession")
+        leave(JSONObject().put("req", JSONObject().put("host", "ab12").put("epoch", 7)))
+        assertFalse(pad.ticket.cancelled)
+        leave(JSONObject().put("req", req("LeavePadSession")))
+        assertTrue(pad.ticket.cancelled)
+        assertEquals("the next one waits for its dial", pad, SkiaConsole.state.now { padSession })
+        SkiaConsole.state.now { padSession = null }
     }
 
     /** Android's own keys are top-level, beside the shared ones. */

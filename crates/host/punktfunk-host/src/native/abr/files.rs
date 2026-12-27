@@ -4,9 +4,9 @@
 //! ones go, until the device and the whole folder are under their limits. Only files with the
 //! record's extension, one level down, are ever counted or deleted.
 
-use punktfunk_core::abr::record::{header, Entry, HEADER_LEN};
+use punktfunk_core::abr::record::{header, read, Entry, HEADER_LEN};
 use std::fs::File;
-use std::io::{BufWriter, Result, Write};
+use std::io::{BufWriter, Read, Result, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -74,6 +74,39 @@ impl Store {
         })
     }
 
+    /// Files of the session of `client` that began nearest to `started_unix_ms`, at most a minute
+    /// away, or of every session without one. Newest first.
+    pub(super) fn find(&self, session: Option<(&str, u64)>) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = match session {
+            Some((client, started_unix_ms)) => {
+                let own = self.root.join(client);
+                // A client with no certificate has its address for a label and no folder.
+                let folder = if own.is_dir() {
+                    own
+                } else {
+                    self.root.join("unpaired")
+                };
+                let of = records(&folder).into_iter();
+                let of: Vec<_> = of.filter_map(|f| Some((began(&f.0)?, f.0))).collect();
+                let nearest = of.iter().map(|f| f.0);
+                let nearest = nearest.min_by_key(|began| began.abs_diff(started_unix_ms));
+                let nearest = nearest.filter(|began| began.abs_diff(started_unix_ms) <= 60_000);
+                let of = of.into_iter().filter(|f| Some(f.0) == nearest);
+                of.map(|f| f.1).collect()
+            }
+            None => {
+                let folders = std::fs::read_dir(&self.root)
+                    .into_iter()
+                    .flatten()
+                    .flatten();
+                let of = folders.flat_map(|folder| records(&folder.path()));
+                of.map(|f| f.0).collect()
+            }
+        };
+        files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        files
+    }
+
     /// Deletes the oldest records of `device` until they are under its limit, then the oldest of
     /// all. One that cannot go, such as a file Windows holds open, is passed over.
     fn prune(&self, device: &Path) -> Result<()> {
@@ -111,6 +144,13 @@ fn records(folder: &Path) -> Vec<(PathBuf, u64)> {
         .filter(|f| f.path().extension().is_some_and(|e| e == EXTENSION))
         .filter_map(|f| Some((f.path(), f.metadata().ok()?.len())))
         .collect()
+}
+
+/// When the session of the record at `path` began, in unix milliseconds.
+fn began(path: &Path) -> Option<u64> {
+    let mut head = [0; HEADER_LEN];
+    File::open(path).ok()?.read_exact(&mut head).ok()?;
+    read(&head).ok().map(|record| record.started_unix_ms)
 }
 
 /// A session's open file.

@@ -72,6 +72,7 @@ export const META_FIELDS: ReadonlyArray<MetaField> = [
 	"tags",
 	"region",
 	"players",
+	"age_ratings",
 ];
 
 const present = (v: unknown): boolean =>

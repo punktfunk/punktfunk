@@ -22,7 +22,7 @@ final class VrStreamDriverTests: XCTestCase {
 
     /// A driver on a Mac that saw a headset before only when `seen`, whose facts have settled.
     private func driver(
-        access: Bool = true, facts: VrHeadsetFacts = VrHeadsetFacts(usb: true, display: .desktop), seen: Bool = false,
+        facts: VrHeadsetFacts = VrHeadsetFacts(usb: true, display: .desktop), seen: Bool = false,
         center: NotificationCenter = NotificationCenter(),
         askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable },
         takeOffDesktop: @escaping @MainActor () -> Void = {},
@@ -34,7 +34,7 @@ final class VrStreamDriverTests: XCTestCase {
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         if seen { defaults.set(true, forKey: DefaultsKey.vrHeadsetSeen) }
         let driver = VrStreamDriver(
-            access: access, watches: false, windows: false, defaults: defaults, center: center,
+            watches: false, windows: false, defaults: defaults, center: center,
             askForDesktop: askForDesktop, takeOffDesktop: takeOffDesktop, quitWaitS: quitWaitS, now: { self.clock })
         driver.headsetChanged(facts)
         clock += VrHeadsetWait.settleS
@@ -67,19 +67,17 @@ final class VrStreamDriverTests: XCTestCase {
 
     // MARK: Start in VR
 
-    /// Only a build that may read the headset, on a Mac that has seen one, with no VR stream
-    /// running or waiting, can start one. The headset may be off.
-    func testStartNeedsAccessAndAHeadsetSeenOnceWithNoStreamRunning() {
+    /// A Mac that has seen a headset can start a VR stream while none runs or waits. The headset may
+    /// be off.
+    func testStartNeedsAHeadsetSeenOnceWithNoStreamRunning() {
         let places: [VrDisplay.Place] = [.nowhere, .offDesktop, .desktop]
-        for access in [false, true] {
-            for seen in [false, true] {
-                for usb in [false, true] {
-                    for display in places {
-                        let facts = VrHeadsetFacts(usb: usb, display: display)
-                        XCTAssertEqual(
-                            driver(access: access, facts: facts, seen: seen).canStart,
-                            access && (seen || usb || display != .nowhere), "\(access) \(seen) \(facts)")
-                    }
+        for seen in [false, true] {
+            for usb in [false, true] {
+                for display in places {
+                    let facts = VrHeadsetFacts(usb: usb, display: display)
+                    XCTAssertEqual(
+                        driver(facts: facts, seen: seen).canStart, seen || usb || display != .nowhere,
+                        "\(seen) \(facts)")
                 }
             }
         }
@@ -98,15 +96,7 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertTrue(d.canStart)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "vr-driver-tests"))
         XCTAssertTrue(
-            VrStreamDriver(access: true, watches: false, windows: false, defaults: defaults).canStart)
-    }
-
-    /// The App Store build has no USB exception and offers nothing; an unsandboxed run may.
-    func testOnlyASandboxWithTheUsbExceptionMayReadTheHeadset() {
-        XCTAssertTrue(VrUsbAccess.allowed(sandboxed: false, userClients: []))
-        XCTAssertTrue(VrUsbAccess.allowed(sandboxed: true, userClients: [VrUsbAccess.userClient]))
-        XCTAssertFalse(VrUsbAccess.allowed(sandboxed: true, userClients: []))
-        XCTAssertFalse(VrUsbAccess.allowed(sandboxed: true, userClients: ["AppleUSBHostDeviceUserClient"]))
+            VrStreamDriver(watches: false, windows: false, defaults: defaults).canStart)
     }
 
     func testAStartThatCannotRunMakesNoSession() {
@@ -1574,14 +1564,6 @@ final class VrStreamDriverTests: XCTestCase {
         return text
     }
 
-    /// The DMG step adds the exception this code reads; a typo on either side turns VR off.
-    func testTheDmgBuildAddsTheExceptionThisCodeReads() throws {
-        let text = try workflow()
-        XCTAssertTrue(text.contains("\"Add :\(VrUsbAccess.exceptionKey) array\""))
-        XCTAssertTrue(text.contains(
-            "\"Add :\(VrUsbAccess.exceptionKey):0 string \(VrUsbAccess.userClient)\""))
-    }
-
     /// The App Store archive leaves the private display call out, and is searched for its name.
     func testTheAppStoreBuildLeavesThePrivateDisplayCallOut() throws {
         let text = try workflow()
@@ -1684,6 +1666,26 @@ final class VrStreamDriverTests: XCTestCase {
         }
     }
 
+    /// The host hears the controller type the player set, and automatic without one. The demo host
+    /// answers with the type a connect asks for.
+    func testTheDialNamesThePlayersControllerType() throws {
+        let demo = try XCTUnwrap(punktfunk_demo_host_start(UInt8(PUNKTFUNK_CODEC_HEVC)))
+        defer { punktfunk_demo_host_stop(demo) }
+        var pin = [UInt8](repeating: 0, count: 32)
+        XCTAssertEqual(punktfunk_demo_host_fingerprint(demo, &pin), 0)
+        var desk = StoredHost(name: "Desk", address: "127.0.0.1", port: punktfunk_demo_host_port(demo))
+        desk.pinnedSHA256 = Data(pin)
+        for (set, heard) in [(nil, .auto), (4, .dualShock4), (1, .xbox360)] as [(Int?, PunktfunkConnection.GamepadType)] {
+            var settings = EffectiveSettings()
+            if let set { settings.gamepadType = set }
+            let connection = try VrDial.connect(
+                host: desk, settings: settings, headset: VrPresenterTests.optics.headset(refreshMilliHz: [90_000]),
+                width: 2000, height: 1020, refreshMilliHz: 90_000, identity: nil, pq: nil)
+            XCTAssertEqual(connection.resolvedGamepad, heard)
+            connection.close()
+        }
+    }
+
     /// The rate, the sound and 4:4:4 go out as a window session's would; the mode stays the
     /// headset's.
     func testTheDialCarriesWhatAVrStreamTakes() {
@@ -1708,6 +1710,10 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(dialOffer(s, hw444: false).videoCaps, 0, "no real-time 4:4:4 decoder")
         s.codec = "pyrowave"
         XCTAssertEqual(dialOffer(s, hw444: false).videoCaps, PunktfunkConnection.videoCap444)
+        let plain = PunktfunkConnection.clientCapKeepHostAudio | PunktfunkConnection.clientCapPadAudio
+        XCTAssertEqual(dialOffer(s, hw444: false).clientCaps,
+                       plain | PunktfunkConnection.clientCapPyroWaveOnly444)
+        XCTAssertEqual(dialOffer(s, hw444: true).clientCaps, plain)
         // VR offers no other codec: a pick of one reads as automatic.
         s.codec = "h264"
         let h264 = dialOffer(s)

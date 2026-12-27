@@ -342,6 +342,13 @@ pub fn launch_into_gamescope_session(cmd: &str, seat: Option<&str>) -> Result<st
     gamescope::launch_into_session(cmd, seat)
 }
 
+/// Whether a launch started Steam on the gamescope spawn `seat` after that spawn. Its games then
+/// run beside gamescope, not below its process.
+#[cfg(target_os = "linux")]
+pub fn steam_runs_beside(seat: &str) -> bool {
+    gamescope::steam_runs_beside(seat)
+}
+
 /// Put compositor focus on streamed head `name` so a window mapping now lands
 /// where the client is looking.
 ///
@@ -682,6 +689,10 @@ pub fn steam_in_spawned_gamescope() -> bool {
 #[cfg(target_os = "linux")]
 pub use gamescope::HdrContent as GamescopeHdrContent;
 
+/// A process's window held on the screen of the box's own Game Mode.
+#[cfg(target_os = "linux")]
+pub use gamescope::HeldOnScreen as GamescopeHeldOnScreen;
+
 /// This seat's gamescope is presenting Steam `appid`: its focused-app atom names it. Steam's own
 /// launch screen is its client's appid, so this turns true only once the game is up.
 #[cfg(target_os = "linux")]
@@ -704,7 +715,7 @@ pub fn dedicated_game_exited(_node_id: u32) -> bool {
 }
 
 /// Does this launch go through Steam? Steam owns what it starts, so the game lands under
-/// whichever gamescope that Steam runs in, reuse included.
+/// whichever gamescope that Steam runs in, reuse included. [`steam_runs_beside`] is the exception.
 #[cfg(target_os = "linux")]
 pub fn launch_is_steam(cmd: &str) -> bool {
     gamescope::is_steam_launch(cmd)
@@ -830,9 +841,13 @@ pub fn start_restore_worker() -> std::sync::Arc<()> {
 
 /// Recover a stranded TV takeover from a crashed previous host. Call once at
 /// `serve` startup, after [`reclaim_topology_journal`] adopts its steps and beside
-/// [`start_restore_worker`]. No-op when nothing was journaled.
+/// [`start_restore_worker`]. No-op when nothing was journaled. Also lets go of a VR game's
+/// window left on the screen, on a host whose setting shows one.
 #[cfg(target_os = "linux")]
 pub fn restore_takeover_on_startup() {
+    if pf_host_config::row_bool("PUNKTFUNK_VR_GAME_ON_SCREEN") {
+        gamescope::release_left_on_screen();
+    }
     gamescope::restore_takeover_on_startup();
 }
 

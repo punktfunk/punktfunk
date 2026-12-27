@@ -1,190 +1,170 @@
 ---
-title: Steam / gamescope
-description: Stream Steam's Game Mode from a gamescope box — how the host gets a gamescope, the patched build for HDR, and the limits.
+title: Steam Game Mode
+description: Stream Steam's Game Mode from Bazzite, SteamOS or another Linux PC, get HDR, and fix it when it doesn't work.
 ---
 
-Stream Steam's **Game Mode**: the gamescope session on Bazzite, SteamOS, Nobara or any distro that
-runs one. Install the host first: [Bazzite](/docs/bazzite) or [SteamOS (Host)](/docs/steamos-host).
+Game Mode is Steam's full-screen interface for a controller on Bazzite, SteamOS, Nobara and similar
+systems. It runs in **gamescope**, a program that gives a game a display of its own. The host can
+stream both: the whole Game Mode, or on any Linux desktop
+[one game in a gamescope of its own](/docs/virtual-displays#dedicated-game-sessions).
+
+You need **gamescope 3.16.22 or newer**, or 3.16.23 for Steam's Quick Access Menu. HDR needs
+[Punktfunk's build of it](#hdr-on-gamescope), which most host packages install.
 
 ## What works
 
-- Each client gets Game Mode at its own resolution and refresh rate (managed and bare spawn,
-  [below](#how-the-host-gets-a-gamescope)).
-- On a box with Game Mode (Bazzite, SteamOS, Nobara), the stream follows **Switch to Desktop** and
-  back without a reconnect. On other boxes, turn on **Follow mode switches** in the console
-  (`PUNKTFUNK_SESSION_WATCH=1`). Mouse mode, window resizing, the clipboard, the pen and the
-  separate cursor follow the switch too. On the desktop the stream runs at 60 Hz unless KWin is
-  6.6 or newer ([KDE](/docs/kde#known-limits)), and SteamOS 3.8 ships KWin 6.4. Game Mode keeps
-  your client's refresh rate.
-- Controllers, including a virtual Steam Deck controller when you are in the
+- Each device gets Game Mode at its own resolution and refresh rate.
+- The library on your device shows a **Game Mode** tile beside **Desktop**, if the PC has a Game Mode.
+- When you choose **Switch to Desktop**, the stream shows the desktop, and it goes back with you.
+  On the desktop, streams above 60 Hz need Plasma 6.6 or newer. SteamOS 3.8 has Plasma 6.4.
+- Controllers work. A Steam Deck controller stays one if you join the
   [`punktfunk` group](#the-punktfunk-group).
-- With [`punktfunk-gamescope`](#hdr-on-gamescope): HDR, the real resolution and refresh rate in
-  Steam, Steam's interface [sized for your device's screen](/docs/virtual-displays#persistent-scaling),
-  the performance overlay, and your keyboard layout.
 
-## The Game Mode tile
+## Set it up [#start-the-host]
 
-On a host that runs a gamescope session, such as SteamOS, Bazzite, Nobara or CachyOS with
-gamescope-session, the library shows a **Game Mode** tile beside **Desktop**. It streams Steam's
-gamepad interface on a screen of its own, at your device's resolution and refresh rate, the way a
-[managed or bare-spawn session](#how-the-host-gets-a-gamescope) does. A box that has gamescope
-installed but no gamescope session shows no tile.
+1. Install the host with the guide for [Bazzite](/docs/bazzite) or [SteamOS](/docs/steamos-host).
+   They also start it. On another system, follow [its own guide](/docs/install), then run:
 
-## Play from a gamescope of your own
+   ```sh
+   systemctl --user enable --now punktfunk-host
+   ```
 
-Run the Punktfunk app inside a gamescope you started yourself, such as a kiosk session on the box
-that runs the host. The host's card reads **This device**, and a game you start from its library
-opens in that gamescope, with no stream. The app lets go of your controllers while the game plays
-and takes them back when it ends. See [Play on this device](/docs/play-on-this-device).
+2. Join the [`punktfunk` group](#the-punktfunk-group) and restart the computer.
+3. Open the [web console](/docs/web-console) and [pair a device](/docs/pairing).
 
-A gamescope that isn't Steam's Game Mode shows every window, so the game doesn't need a Steam
-entry. In Steam's Game Mode, every game starts through Steam: see
-[Steam's Game Mode](/docs/play-on-this-device#steams-game-mode).
-
-## host.env
-
-Nothing is required: the host finds gamescope from your live session. The gamescope settings in
-[Configuration](/docs/configuration) only force a [mode](#how-the-host-gets-a-gamescope).
-
-## Start the host
-
-The [Bazzite](/docs/bazzite) and [SteamOS](/docs/steamos-host) guides enable the host for you. On
-any other distro with a gamescope session:
-
-```sh
-systemctl --user enable --now punktfunk-host
-```
-
-Then open [the web console](/docs/web-console) to pair a client.
-
-## Headless session
-
-Managed and bare-spawn sessions already run gamescope with no screen. For a box that boots into
-Game Mode with nobody at it, see
+You don't have to change `host.env`, the host's settings file. For a PC without a monitor, see
 [A headless, always-on host](/docs/running-as-a-service#a-headless-always-on-host).
 
-## How the host gets a gamescope
-
-The host picks one of three modes per session and logs it:
-`journalctl --user -u punktfunk-host | grep 'gamescope sub-mode'`.
-
-| Mode | When | What happens |
-|---|---|---|
-| **Managed** | Default on a box with a gamescope session (Bazzite, SteamOS, Nobara). To force it, turn on **Force managed mode** in the console (`PUNKTFUNK_GAMESCOPE_MANAGED=1`). | The host takes over Game Mode and starts it again with no screen, at the client's resolution and refresh rate. A Steam running on the desktop is shut down to free it. The box's own screen goes dark; the box gets its session back after you disconnect. |
-| **Attach** | A gamescope already runs on a box without a gamescope session, or `host.env` sets `PUNKTFUNK_GAMESCOPE_ATTACH=1`. | The host streams the running gamescope and never stops it. On a box with a monitor, the client sees that monitor at its resolution instead of getting a screen of its own. Only a headless box on its own autologin session restarts at the client's resolution. |
-| **Bare spawn** | No gamescope session and none running, or a [dedicated game session](/docs/virtual-displays#dedicated-game-sessions). | The host starts its own gamescope with no screen, at the client's mode, running the launched game. Nothing on the box is touched. |
-
-### Nobara and other autologin display managers
-
-When a display manager logs straight into Game Mode, the managed takeover pauses that session for
-the stream instead of stopping it. The display manager keeps running, and **Switch to Desktop**
-still works while you stream. A reboot clears the pause.
-
-If the box's screen is still dark 25 seconds after the host hands the box back, the host restarts
-the session, then the display manager. Restarting the display manager needs the
-[`punktfunk` group](#the-punktfunk-group). If both fail, the host runs
-`PUNKTFUNK_RECOVER_SESSION_CMD`, if you set one.
-
 ### The `punktfunk` group
-
-Join the `punktfunk` group on any box you stream Game Mode from, then restart the computer:
 
 ```sh
 sudo usermod -aG punktfunk "$USER"
 ```
 
-Without it, the virtual Steam Deck controller arrives as an Xbox 360 controller, and the host
-can't restart a display manager that fails to come back. The package creates the group with no
-members. Its members can attach emulated USB devices, so join it only on a machine you trust. The
-guided installer adds you by default; `--no-punktfunk-group` skips that.
+Without this group, a Steam Deck controller arrives as an Xbox 360 controller, and the host can't
+restart the login screen when Game Mode doesn't come back after a stream. Members can connect virtual
+USB devices to the PC, so join only on a PC you trust. The [guided installer](/docs/install) adds you
+unless you pass `--no-punktfunk-group`.
 
-## Stream the screen the box is already driving
+## What happens when you connect [#how-the-host-gets-a-gamescope]
 
-To stream Game Mode exactly as the TV shows it, open **Displays** in the console and click
-**Stream this monitor** on that screen, or set `PUNKTFUNK_CAPTURE_MONITOR=HDMI-A-1` (the names come
-from `punktfunk-host list-monitors`). Nothing is stopped or restarted, and the screen keeps its own
-resolution. A headless gamescope has no screen to list. See
-[Stream a real monitor instead](/docs/stream-a-monitor).
+The host picks one of three ways to show a stream. To see which one it picked, run
+`journalctl --user -u punktfunk-host | grep 'gamescope sub-mode'`.
 
-With **Your monitors while streaming** set to **Turn off**, managed and bare-spawn sessions switch
-the box's screen off for the stream and back on afterwards. On a GNOME desktop the host can't
-switch it off, and the log says so. An attached session streams that screen, so it stays on.
+| In the log | When | What happens |
+|---|---|---|
+| **Managed** | The PC has a Game Mode. | The host closes Game Mode, and any Steam on the desktop, and starts Game Mode again at your device's resolution. The PC's own screen goes dark until you disconnect. |
+| **Spawn** | The PC has no Game Mode, or you started a game from the library. | The host opens a gamescope of its own for the game. |
+| **Attach** | gamescope is already running, and the PC has no Game Mode of its own. | The host streams that gamescope as it is, at its own resolution, and never closes it. The stream is SDR. |
+
+On a PC with a Game Mode, you can make the host pick the first one every time: turn on **Force managed
+mode** under **Host** → **Game Mode** in the web console.
+
+**Your other monitors:** with **Your monitors while streaming** on
+[**Turn off**](/docs/virtual-displays#topology), the host also turns them off for the stream. It can't
+do that on a GNOME desktop.
+
+**To see Game Mode exactly as your TV shows it**, stream the TV itself: on the console's **Displays**
+page, click **Stream this monitor** beside it. The PC's screen then stays on, and nothing restarts. See
+[Stream a real monitor](/docs/stream-a-monitor).
 
 ## HDR on gamescope
 
-A stock gamescope captures 8-bit SDR: it tone-maps HDR games down, correctly, before the host sees
-them. A 10-bit HDR stream needs `punktfunk-gamescope`, which is gamescope with Punktfunk's capture
-patches. The host packages install it under its own name and leave the system gamescope in place.
+HDR needs `punktfunk-gamescope`, Punktfunk's build of gamescope. It installs beside your system's
+gamescope and doesn't replace it.
 
 | System | How to get it |
 |---|---|
-| Bazzite, Fedora Atomic | In the Punktfunk sysext: `punktfunk-sysext update`. |
-| Fedora, Nobara, other RPM systems | Installed with the host. If it's missing: `sudo dnf install punktfunk-gamescope`. |
-| Debian 13, Ubuntu 26.04 | Installed with the host. If it's missing: `sudo apt install punktfunk-gamescope`. |
-| Ubuntu 24.04 | Not available: its wayland is too old. Build from source or upgrade. |
-| Arch | Installed with the host. |
-| SteamOS | Built by the Steam Deck installer (`scripts/steamdeck/install.sh`, `update.sh`). |
-| NixOS | `services.punktfunk.host.gamescopeHdr` (on by default). |
-| Anything else | `bash packaging/gamescope/build-punktfunk-gamescope.sh` in the source tree. |
+| Bazzite, Fedora Atomic | Part of the host. To update it: `punktfunk-sysext update` |
+| Fedora, Nobara | Comes with the host. If it's missing: `sudo dnf install punktfunk-gamescope` |
+| Debian 13, Ubuntu 26.04 | Comes with the host. If it's missing: `sudo apt install punktfunk-gamescope` |
+| Arch | Comes with the host |
+| SteamOS | The [host's installer](/docs/steamos-host) builds it |
+| NixOS | On by default: `services.punktfunk.host.gamescopeHdr` |
+| openSUSE, anything else | In Punktfunk's source code, run `bash packaging/gamescope/build-punktfunk-gamescope.sh` |
 
-**Restart the host after installing it:** the host checks the gamescope binary once, at startup.
-The log then says `using the punktfunk build (10-bit HDR capture available)` instead of
-`gamescope has no +pfhdr marker`.
+If you added it yourself, restart the host. The host uses it for every Game Mode and game that it
+starts, but not for a gamescope that was already running. It gives you more than HDR:
 
-HDR is on by default once the build is installed. Turn off **Game Mode HDR** in the console
-(`PUNKTFUNK_GAMESCOPE_HDR=0`) to force SDR. `PUNKTFUNK_GAMESCOPE_BIN` picks one binary; when it is
-unset, the host prefers `punktfunk-gamescope` over `gamescope`.
+| | `punktfunk-gamescope` | Your system's gamescope |
+|---|---|---|
+| HDR | Yes | No. HDR games stream in SDR. |
+| Resolutions and refresh rates in Steam | Those of your device | One refresh rate and no resolutions |
+| Size of Steam's interface | [Fits your device's screen](/docs/virtual-displays#persistent-scaling) | The same on every device |
+| Performance overlay | In the stream | Missing in the stream |
+| Keyboard layout | The host's layout | Always US |
+| Mouse pointer | No extra work | Takes extra time on the graphics card |
 
-The build only reaches sessions the host starts: managed and bare spawn. An attached session runs
-the distro's gamescope, so it streams SDR and the host draws the pointer. The rest of the HDR
-chain, and what to check when a stream comes out SDR, is on [HDR](/docs/hdr#linux--gamescope).
+What else HDR needs, and what to check when a stream is SDR, is on [HDR](/docs/hdr#linux--gamescope).
+
+## Settings
+
+These are under **Host** → **Game Mode** in the web console. Most of them are advanced settings. A
+change applies from the next stream.
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Game Mode HDR** | On | Turn it off to stream Game Mode in SDR always. |
+| **VR game on the host's screen** | Off | While you stream a VR game, Game Mode also shows it on the PC's TV or monitor. |
+| **Adaptive sync** | On | Game Mode shows each frame as soon as the game draws it. It needs `punktfunk-gamescope`. |
+| **Extra refresh rates** | None | Adds rates to Steam's menu, such as `60, 90, 120`. It needs `punktfunk-gamescope`. |
+| **Startup splash** | On | Shows a picture while a game starts. |
+| **Per-session isolation** | On | Gives each stream its own input and sound, when the host opens a gamescope for it. |
+| **Grab the cursor** | Off | Locks the mouse pointer in the game. Menus that need a free pointer can stop working. |
+| **Use Punktfunk's gamescope** | Auto | Runs Game Mode in `punktfunk-gamescope`. **Auto** does this only when needed. |
+| **Follow mode switches** | Auto | Keeps the stream when the PC switches between Game Mode and the desktop. **Auto** turns it on if the PC has a Game Mode. |
+| **Game frame limit** (under **Video**) | 0, no limit | Limits how fast the game draws, not the stream. |
 
 ## Known limits
 
-- **It needs gamescope 3.16.22 or newer**: with older versions, capture can freeze against
-  PipeWire 1.6 or newer. The Steam overlay (Quick Access Menu) needs **3.16.23**. The host logs the
-  version it found.
-- **On a stock gamescope, Steam shows one refresh rate and no resolutions** (60 Hz if the launch
-  lost its flag). Games that pace themselves to the display stay at that rate, though the stream
-  runs at the client's rate. `punktfunk-gamescope` reports the real mode, and with it
-  **Extra refresh rates** in the console (`PUNKTFUNK_GAMESCOPE_REFRESH_RATES=60,90,120`) adds
-  rates to Steam's menu.
-- **The performance overlay** (mangoapp) reaches the stream only with `punktfunk-gamescope`.
-  A gamescope the host starts runs it, hidden at first, when mangoapp is installed. In Steam, turn
-  it on from the Quick Access Menu. Elsewhere, press MangoHud's toggle key (Right Shift+F12, or
-  `toggle_hud` in your MangoHud.conf). MangoHud 0.8.4 and older miss a quick tap, so hold the
-  keys.
-- **The keyboard types US layout** on a stock gamescope, whatever the box uses.
-- **The pointer costs a full-frame pass** on a stock gamescope, because the host draws it.
-  `punktfunk-gamescope` paints it itself.
-- **Touch is a single-finger pointer**: taps and drags work, pinch doesn't. The trackpad and pointer
-  [touch modes](/docs/input#touch-modes) are unaffected.
-- **The mouse stays captured**, whichever [mouse mode](/docs/input#mouse-modes) you picked. On a
-  box with Game Mode, your mode applies after **Switch to Desktop**.
-- **The [clipboard](/docs/clipboard) carries text only**: gamescope keeps one plain-text
-  clipboard.
+- **Two devices at once:** a PC has only one Game Mode. When a second device with another resolution
+  connects, the host restarts Game Mode at that device's resolution, which interrupts the first stream.
+  To play on two devices together, choose
+  [**Shares the screen**](/docs/virtual-displays#a-second-device-connects).
+- **Touch:** only one finger works, as the pointer: [touch modes](/docs/input#touch-modes).
+- **Mouse:** it always stays inside the stream, whichever [mouse mode](/docs/input#mouse-modes) you
+  chose. Your choice counts again on the desktop.
+- **Clipboard:** it carries [text only](/docs/clipboard).
+- **Steam's normal window** (the **Steam** tile) fills the screen only with gamescope 3.17.1 or newer
+  and **Startup splash** on. Its close button hides it, and you then see the splash. Open the **Steam**
+  tile again to bring it back.
+- **The performance overlay** needs MangoHud on the host. In Game Mode, turn it on in the Quick Access
+  Menu. Elsewhere, press Right Shift+F12. If nothing happens, hold the keys a little longer.
+- **The Quick Access Menu's performance page** exists only on a PC with a Game Mode. Adding `-steamos3`
+  to a [launch command](/docs/game-library#adding-a-game-by-hand) brings it to other PCs, but Steam can
+  then update itself and download some games again each time you switch.
 
-To stream the Plasma desktop of a Steam box instead, see [KDE Plasma](/docs/kde).
+## Play from a gamescope of your own
+
+You can run the Punktfunk app on the host itself, inside a gamescope that you started. The host is then
+called **This device** in the app, and games open right there, without a stream. See
+[Play on this device](/docs/play-on-this-device).
 
 ## Troubleshooting
 
+### The PC's screen stays dark after a stream
+
+Game Mode didn't come back. The host tries again after 25 seconds, and then restarts the login screen.
+It can do that only if you are in the [`punktfunk` group](#the-punktfunk-group). To get the screen back
+now, run:
+
+```sh
+sudo systemctl restart display-manager.service
+```
+
+If it keeps happening, set `PUNKTFUNK_RECOVER_SESSION_CMD` in [`host.env`](/docs/configuration) to a
+command that starts your session. The host runs it when everything else failed.
+
+### The stream is black, or has the resolution of the PC's own screen [#the-stream-is-black-on-connect-or-stuck-at-the-boxs-resolution]
+
+The host streamed the PC's own screen instead of a display for your device.
+
+1. In the console, open **Displays**. If a screen says **Streamed to devices**, click that button.
+2. Open `~/.config/punktfunk/host.env`. Delete any line that starts with `PUNKTFUNK_GAMESCOPE_ATTACH` or
+   `PUNKTFUNK_GAMESCOPE_NODE`, then run `systemctl --user restart punktfunk-host`.
+3. If the host's log says `managed takeover unavailable`, the same line gives the reason.
+
 ### The host log says "the session did not start at the mode we asked for"
 
-A file in `/etc/gamescope-session-plus/sessions.d/` overrides `GAMESCOPE_BIN` or sets
-`GAMESCOPECMD`. Remove that line.
-
-### The box's screen stays dark after a stream
-
-The host couldn't hand the box back. Join the [`punktfunk` group](#the-punktfunk-group), or set
-`PUNKTFUNK_RECOVER_SESSION_CMD`. To get the screen back now, run
-`sudo systemctl restart display-manager.service`.
-
-### The stream is black on connect, or stuck at the box's resolution
-
-The host streamed the box's own screen at that screen's mode instead of starting a session at
-your device's mode. Check `journalctl --user -u punktfunk-host | grep 'gamescope sub-mode'`.
-
-1. If a screen under **Displays** reads **Streamed to devices**, click that button to clear it.
-2. If `~/.config/punktfunk/host.env` sets `PUNKTFUNK_GAMESCOPE_ATTACH`, delete that line, and any
-   `PUNKTFUNK_GAMESCOPE_NODE` line, then `systemctl --user restart punktfunk-host`.
-3. If the log says `managed takeover unavailable`, the reason is on the same line.
+A file in `/etc/gamescope-session-plus/sessions.d/` sets `GAMESCOPE_BIN` or `GAMESCOPECMD`. Remove that
+line.

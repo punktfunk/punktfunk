@@ -1,125 +1,112 @@
 ---
-title: niri (biri)
-description: Stream a niri session through biri, the niri fork that adds virtual outputs, and fix stock niri, socket and capture problems.
+title: niri
+description: Stream a niri desktop with biri, the niri fork the host needs, and fix it when it doesn't work.
 ---
 
-Stream a niri session. Stock niri can't create a virtual output, so the host needs
-[biri](https://github.com/barrulus/biri), a niri fork that adds them. Install the host first:
-[Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or [Fedora](/docs/fedora).
+The host can stream a niri desktop, but not with niri itself. niri can't create the extra display that
+a stream needs. [biri](https://github.com/barrulus/biri), a fork of niri, can. It replaces niri, uses
+the same settings, and has to be built on **2026-09-04 or later**.
+
+If you want to keep niri, the host can still [stream one of your real monitors](#stock-niri).
 
 ## What works
 
-- Each client gets its own virtual output at its size and refresh rate, created over niri's IPC and
-  removed when the client leaves. A resize mid-stream works.
-- The host captures it straight from the compositor on the GPU, or through niri's built-in
-  screencast. No chooser appears.
-- Keyboard and mouse go in through the wlroots virtual pointer and keyboard protocols.
-- Library launches open on the streamed output's own workspace. The host can move a game's window
-  there and make it full-screen: see
+- Each device gets a virtual display of its own, at that device's resolution and refresh rate. No
+  dialog asks you which screen to share.
+- Keyboard and mouse work.
+- A game that you start from the app's library opens on a workspace of its own on the virtual display.
+  The host can also make it full screen:
   [Automation](/docs/automation#a-launch-on-its-own-workspace).
-- A device's **Scale its screen at** setting applies to its output.
+- You can set the [display scale](/docs/virtual-displays#per-device-settings) for each device in the
+  web console.
 
 ## Get biri [#get-biri]
 
-niri's own docs apply to biri, and biri's extra features stay off until you configure them. biri
-ships no release binaries:
-
 | System | How to get it |
 |---|---|
-| Arch, replacing niri | AUR `biri-git`. It provides `niri` and installs `/usr/bin/niri`. |
-| Arch, beside niri | AUR `biri-altinstall-git`. It installs `biri` and `biri-session` next to stock niri. |
-| Nix, NixOS | The biri repository's `flake.nix` exports a package and an overlay. Use it as `programs.niri.package`. |
-| Anything else | Build it from the biri repository: `cargo build --release`. |
+| Arch, instead of niri | `biri-git` from the AUR |
+| Arch, next to niri | `biri-altinstall-git` from the AUR. It adds a **biri** session and leaves niri alone. |
+| Nix, NixOS | The biri repository is a flake with a package and an overlay. Set the package as `programs.niri.package`. |
+| Anything else | Build it from the biri repository: `cargo build --release` |
 
 <Callout type="warn">
-**`biri-git` removes your `niri` package.** It conflicts with `niri`, `niri-git` and `niri-bin`,
-so pacman offers to replace whichever you have. Take `biri-altinstall-git` to keep stock niri installed.
+**`biri-git` removes your `niri` package.** pacman asks before it does. To keep niri installed, choose
+`biri-altinstall-git`.
 </Callout>
 
-Use a biri built on **2026-09-04 or later**: older builds crash niri when a virtual output that
-is switched off is removed.
-
-Log out and back in so niri restarts as biri, then restart the host:
+Log out, then log in to biri. If the host was already running, restart it:
 
 ```sh
 systemctl --user restart punktfunk-host
 ```
 
-On the next connect the log says `niri: virtual outputs available`.
+## Set it up [#start-the-host]
 
-## host.env
+1. Install the host: [Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or [Fedora](/docs/fedora).
+2. Install [biri](#get-biri) and log in to it.
+3. Start the host from a terminal inside that session:
 
-Nothing is required: the host finds niri on every connect, so you don't need to export
-`NIRI_SOCKET`.
+   ```sh
+   systemctl --user enable --now punktfunk-host
+   ```
 
-Leave `PUNKTFUNK_COMPOSITOR` unset: a pin turns off detection and session following. It accepts
-`niri` (alias `biri`) if you need it. Every other option is in
-[Configuration](/docs/configuration).
+4. Set the host to [restart with your desktop](/docs/running-as-a-service#restart-the-host-with-your-desktop),
+   so that it starts again whenever biri does.
+5. Open the [web console](/docs/web-console) and [pair a device](/docs/pairing).
 
-## Start the host
-
-From inside your niri session:
-
-```sh
-systemctl --user enable --now punktfunk-host
-journalctl --user -u punktfunk-host -f    # watch it start and print its fingerprint
-```
-
-Open [the web console](/docs/web-console) to pair a [client](/docs/clients). To serve Moonlight
-too, see [What the unit starts](/docs/running-as-a-service#what-the-unit-starts). To restart the
-host with niri, see
-[Restart the host with your desktop](/docs/running-as-a-service#restart-the-host-with-your-desktop).
-
-## Headless session
-
-There is no packaged headless niri session. Log in on the box, or let your display manager log
-you in automatically, and enable lingering so the host starts at boot:
-`sudo loginctl enable-linger "$USER"`.
+You don't have to change `host.env`, the host's settings file. Leave `PUNKTFUNK_COMPOSITOR` out of it.
+With a desktop set there, the host no longer finds your desktop by itself, and a stream ends when you
+switch to another desktop or to Game Mode.
 
 ## Known limits
 
-- Only biri gives each device a screen of its own. On stock niri the host can only stream a
-  monitor you pick: see [below](#stock-niri).
-- SDR only. HDR on Linux needs [gamescope](/docs/gamescope#hdr-on-gamescope) or
-  [Hyprland](/docs/hyprland) — see [HDR](/docs/hdr#other-linux-desktops).
-- Under **Turn off** in [Your monitors while streaming](/docs/virtual-displays#topology), a host
-  that crashes mid-stream leaves your monitors dark until the host starts again.
+- **HDR:** the desktop streams in SDR. A game that you start from the app's library can stream in HDR:
+  [HDR](/docs/hdr#linux--gamescope).
+- **Touch:** [Touch passthrough](/docs/input#touch-modes) doesn't work here. The app uses **Trackpad**
+  instead and says so.
+- **Turning your monitors off while you stream:** if the host crashes during a stream, your monitors
+  stay off until the host starts again. See
+  [Your monitors while streaming](/docs/virtual-displays#topology).
+
+## Headless session
+
+Punktfunk has no niri session of its own for a PC without a monitor. Let your login manager log you in
+to biri when the PC starts, and let the host start with the PC:
+`sudo loginctl enable-linger "$USER"`. The rest of the setup is under
+[A headless, always-on host](/docs/running-as-a-service#a-headless-always-on-host).
 
 ## Troubleshooting
 
 ### this niri has no virtual outputs [#stock-niri]
 
-The host logs `this niri has no virtual outputs — install biri, the niri fork that adds them`:
-this niri is stock niri, not biri. The client says the host can't create a display, and the web
-console's **Troubleshooting** page shows a failed **Virtual displays on niri** check.
-[Get biri](#get-biri) and restart the host.
+The host is running on niri instead of biri. The app then says that the host can't create a display,
+and the **Virtual displays on niri** check on the web console's **Troubleshooting** page fails.
+[Get biri](#get-biri), log in to it, and restart the host.
 
-To stream in the meantime, open **Displays** and click **Stream this monitor** on a monitor's row
-under **Screens**, or set `PUNKTFUNK_CAPTURE_MONITOR` to its connector. That works on stock niri:
-see [Stream a real monitor instead](/docs/stream-a-monitor).
+To stream with niri as it is, stream one of your real monitors: on the **Displays** page of the web
+console, click **Stream this monitor** beside it. See
+[Stream a real monitor](/docs/stream-a-monitor).
 
 ### "find the niri IPC socket (no NIRI_SOCKET, no niri.*.sock)"
 
-The host found no running niri for its user: it started outside your niri session, or
-`PUNKTFUNK_COMPOSITOR` pins niri while another desktop runs. Start the host from inside the
-session, as above, and leave the pin unset.
+The host can't find a running niri. Start the host from a terminal inside your niri session, as in
+[Set it up](#start-the-host). If `host.env` has a `PUNKTFUNK_COMPOSITOR` line, delete it.
 
 ### "can't create a virtual output here"
 
-The log adds niri's reason, such as `not supported on the Winit backend`. This niri runs as a
-window inside another desktop, and a nested niri can't create virtual outputs. Run niri from a
-TTY or your display manager.
+niri is running in a window inside another desktop, where it can't create a virtual display. Log in to
+niri from the login screen instead.
 
 ### "no X display for the launch"
 
-niri runs X11 apps, Steam and Lutris among them, through `xwayland-satellite`, and has no X11
-support when it isn't installed. Install `xwayland-satellite`, log out and back in, and launch
-again.
+Steam, Lutris and many games need X11, which niri provides through a separate program. Install
+`xwayland-satellite`, log out and back in, and start the game again.
 
 ### "no direct capture on this compositor — using the ScreenCast portal"
 
-The stream carries on through niri's built-in screencast, and the log's `reason` says why the
-host didn't capture directly. A software encoder always uses the screencast. If the `reason` says
-the capture protocol is missing, update biri: direct capture needs `ext-image-copy-capture`.
+The stream works, but the host captures the screen in a slower way. The log line gives the reason:
 
-More fixes in [Troubleshooting](/docs/troubleshooting).
+- **The capture protocol is missing:** update biri.
+- **The host encodes on the processor** (**Encoder** is set to **Software**): this is normal.
+
+More causes are in [Troubleshooting](/docs/troubleshooting).

@@ -6,13 +6,14 @@ import XCTest
 final class LibraryShelfTests: XCTestCase {
     private func entry(
         _ id: String, _ title: String, launcher: Bool = false, platform: String? = nil,
-        played: UInt64? = nil, missing: Bool = false
+        played: UInt64? = nil, missing: Bool = false, ratings: [String]? = nil
     ) -> GameEntry {
         var json: [String: Any] = ["id": id, "store": "steam", "title": title, "art": [:]]
         if launcher { json["role"] = "launcher" }
         if let platform { json["platform"] = platform }
         if let played { json["stats"] = ["last_played_unix_ms": played] }
         if missing { json["install"] = ["state": "missing"] }
+        if let ratings { json["age_ratings"] = ratings }
         let data = try! JSONSerialization.data(withJSONObject: json)
         return try! JSONDecoder().decode(GameEntry.self, from: data)
     }
@@ -34,11 +35,11 @@ final class LibraryShelfTests: XCTestCase {
     private func rows(
         _ games: [GameEntry], sort: LibrarySortKey = .hostOrder, groupBy: LibraryGroupBy? = nil,
         running: Set<String> = [], resumable: Set<String> = [], favorites: Set<String> = [],
-        search: String = ""
+        search: String = "", limit: AgeRating? = nil
     ) -> LibraryShelf.Rows {
         LibraryShelf.rows(
             games, sort: sort, groupBy: groupBy, running: running, resumable: resumable,
-            favorites: favorites, search: search)
+            favorites: favorites, search: search, limit: limit)
     }
 
     // MARK: - Memo
@@ -82,6 +83,34 @@ final class LibraryShelfTests: XCTestCase {
         XCTAssertEqual(ids(rows(games, sort: .title, favorites: marked).favorites), ["steam", "a", "z"])
         XCTAssertEqual(ids(rows(games, favorites: marked).favorites), ["steam", "z", "a"])
         XCTAssertTrue(rows(games).favorites.isEmpty)
+    }
+
+    /// Every row and the plain grid keep the titles rated within the limit, on top of the search.
+    func testAnAgeLimitLeavesOutStricterAndUnratedTitlesAndLaunchers() throws {
+        let games = [
+            entry("steam", "Steam", launcher: true, played: 9),
+            entry("mild", "Mild", played: 3, ratings: ["PEGI 7"]),
+            entry("teen", "Teen", played: 2, ratings: ["PEGI 12", "ESRB M"]),
+            entry("adult", "Adult", played: 1, ratings: ["PEGI 18"]),
+            entry("unrated", "Unrated", played: 4),
+        ]
+        let all = Set(games.map(\.id))
+        let limit = try XCTUnwrap(AgeRating.parse("PEGI 12"))
+        let limited = rows(games, resumable: all, favorites: all, limit: limit)
+        for row in [limited.running, limited.recent, limited.favorites, limited.games[0].games] {
+            XCTAssertEqual(ids(row), ["mild", "teen"])
+        }
+        XCTAssertTrue(limited.launchers.isEmpty)
+        XCTAssertEqual(ids(rows(games, search: "Te", limit: limit).games[0].games), ["teen"])
+        XCTAssertTrue(rows(games, search: "Adult", limit: limit).games.isEmpty)
+
+        let memo = LibraryShelf.Memo()
+        func grid(_ limit: AgeRating?) -> [[String]] {
+            memo.grid(games, sort: .hostOrder, groupBy: nil, running: [], limit: limit)
+                .map { ids($0.games) }
+        }
+        XCTAssertEqual(grid(nil), [["steam"], ["mild", "teen", "adult", "unrated"]])
+        XCTAssertEqual(grid(limit), [["mild", "teen"]])
     }
 
     func testLaunchersHaveTheirOwnRowInHostOrder() {

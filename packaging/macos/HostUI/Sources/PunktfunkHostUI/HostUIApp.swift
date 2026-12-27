@@ -5,9 +5,10 @@
 // PUNKTFUNK_HOST_UI_STEP=<step> (welcome, permissions, done, …) picks the setup page.
 import AppKit
 import SwiftUI
+import UserNotifications
 
 @MainActor
-public final class HostUIApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
+public final class HostUIApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let store: HostStore
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
@@ -45,6 +46,7 @@ public final class HostUIApp: NSObject, NSApplicationDelegate, NSPopoverDelegate
         store.onChange = { [weak self] in self?.refreshGlyph() }
         store.onShowOnboarding = { [weak self] in self?.showSetup() }
         refreshGlyph()
+        if Notify.available { UNUserNotificationCenter.current().delegate = self }
         store.start()
         watchSIGUSR1()
 
@@ -69,6 +71,26 @@ public final class HostUIApp: NSObject, NSApplicationDelegate, NSPopoverDelegate
         guard store.context.hostExecutable != nil else { return .terminateNow }
         kill(getpid(), SIGTERM)
         return .terminateLater
+    }
+
+    /// A click on a notification. Only one about a device that asks to join opens anything.
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler done: @escaping () -> Void
+    ) {
+        let knock = response.notification.request.identifier.hasPrefix(Notify.knockPrefix)
+        if knock, response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            Task { @MainActor in self.store.openConsole(devices: true) }
+        }
+        done()
+    }
+
+    /// The open panel names no device that asks to join, so its notification still shows.
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        done([.banner, .list, .sound])
     }
 
     private func refreshGlyph() {

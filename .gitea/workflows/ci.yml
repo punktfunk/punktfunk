@@ -174,7 +174,9 @@ jobs:
                    crates/host/pf-encode/src/enc/linux/rgb2yuv \
                    crates/host/pf-encode/src/enc/linux/rgb2yuv10 \
                    crates/host/pf-encode/src/enc/linux/rgb2yuv10_709 \
-                   crates/host/pf-encode/src/enc/linux/rgb2yuv444; do
+                   crates/host/pf-encode/src/enc/linux/rgb2yuv444 \
+                   crates/host/pf-encode/src/enc/linux/rgb2yuv444_10 \
+                   crates/host/pf-encode/src/enc/linux/rgb2yuv444_10_709; do
             s=${p##*/}
             glslangValidator -V "$p.comp" -o "/tmp/$s.spv" >/dev/null
             spirv-dis --no-header "$p.spv"      | grep -v OpSourceExtension > "/tmp/$s.committed"
@@ -853,6 +855,9 @@ jobs:
       # from its tokens: a count may fall, never rise.
       - name: Console token census ratchet
         run: python3 scripts/console-token-census.py . --check
+      # Dioxus in one file of the console UI, and nothing that draws in a screen's state and step.
+      - name: Console layer gate
+        run: sh scripts/ci/check-console-layers.sh
       # Touched Rust and Swift comments fail at 6 (`//`) / 24 (`//!`/`///`). Self-test plants
       # those failures before the live tree is checked.
       - name: Writing-style gates

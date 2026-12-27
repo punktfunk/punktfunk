@@ -333,7 +333,13 @@ impl HevcParams {
         let f = &self.features;
         VaEncSequenceParameterBufferHEVC {
             general_profile_idc: self.profile_idc(),
-            general_level_idc: self.level_idc(),
+            // The SPS states the stream's level. A driver that limits a picture by the level
+            // gets 6.2, whose limit no rate here reaches: 4.0's is 200 Mbit/s at 8 bits.
+            general_level_idc: if f.level_limits_size {
+                186
+            } else {
+                self.level_idc()
+            },
             general_tier_flag: 0,
             // Not 0: VDEnc's HuC rate control budgets a GOP from this and fails
             // the first picture on an empty one. Picture types stay ours — the
@@ -511,6 +517,27 @@ mod tests {
         }
     }
 
+    /// The SPS states the stream's level on every driver. iHD, which holds a picture to the
+    /// level's limit on its size, is told the level with the largest one.
+    #[test]
+    fn a_driver_that_limits_by_level_is_told_the_highest() {
+        for (intel, told) in [(false, 150), (true, 186)] {
+            let mut p = params(false);
+            p.features = HevcFeatures::for_driver(0x0190_0464, 0x88c7, 0, intel);
+            assert_eq!(p.va_sequence().general_level_idc, told);
+            let mut parser = Parser::default();
+            let vps = p.vps();
+            parser
+                .parse_vps(&Nalu::next(&mut Cursor::new(&vps[..])).unwrap())
+                .unwrap();
+            let bytes = p.sps();
+            let sps = parser
+                .parse_sps(&Nalu::next(&mut Cursor::new(&bytes[..])).unwrap())
+                .unwrap();
+            assert_eq!(sps.profile_tier_level.general_level_idc as u8, 150);
+        }
+    }
+
     /// Gen9 iHD reports no HEVC attributes and requires the 16-row grid, so 1080 codes at 1088
     /// there. The other words are a Rocket Lake's, which codes 1080 as it is, and an AMD's.
     #[test]
@@ -603,7 +630,7 @@ mod tests {
         assert_eq!(pps.diff_cu_qp_delta_depth, 3);
         assert!(pps.deblocking_filter_control_present_flag);
         assert!(pps.loop_filter_across_slices_enabled_flag);
-        assert_eq!(p.level_idc(), 123, "1080p60 is level 4.1");
+        assert_eq!(p.level_idc(), 150, "1080p60 is level 5.0");
         assert_eq!(p.ctu_grid(), (30, 17));
 
         let ten = params(true);
@@ -705,6 +732,33 @@ mod tests {
         );
     }
 
+    /// Losses leave the eight held pictures far apart, and naming them takes a picture's only
+    /// slice header past the 15 bytes a driver takes escaped.
+    #[test]
+    fn held_pictures_far_apart_make_a_long_header() {
+        let mut p = params(false);
+        p.features.gpb = true;
+        p.common.slots = 8;
+        (p.common.width, p.common.height) = (1280, 720);
+        let held = [365, 363, 361, 360, 358, 342, 326, 306];
+        let rps = held.map(|poc| (poc, poc == held[0]));
+        let slice = HevcSlice {
+            is_idr: false,
+            poc: 366,
+            rps: &rps,
+        };
+        let header = p.slice_header(slice, 0);
+        assert_eq!(header.len(), 16);
+        // It holds no emulation byte to strip; the driver is still told it is unescaped.
+        assert_eq!(
+            crate::enc_params::unescaped_long_header(&header, 128),
+            Some((header.clone(), 128))
+        );
+        let parsed = parse(&p, &header).short_term_ref_pic_set;
+        assert_eq!(parsed.num_negative_pics, 8);
+        assert_eq!(parsed.delta_poc_s0[7], 306 - 366);
+    }
+
     /// Slice k of a picture differs from the first in its address and nothing else: the client's
     /// parser reads the same type and reference picture set. 510 CTUs take a 9-bit address and
     /// 512 take 9 too, 513 would take 10.
@@ -750,6 +804,33 @@ mod tests {
                         assert_eq!(same, first, "{width}x{height}, CTU {}", span.first);
                     }
                 }
+            }
+        }
+    }
+
+    /// The profile-tier-level's 44 zero bits and a metadata luminance of 1 or 0 are the long
+    /// runs of zeros these units hold. None may read as a start code to a demuxer.
+    #[test]
+    fn no_unit_holds_a_start_code() {
+        for ten_bit in [false, true] {
+            let p = params(ten_bit);
+            let mut units = vec![p.vps(), p.sps(), p.pps()];
+            for (min, max_nits) in [(1, 1600), (1, 4000), (0, 1000)] {
+                units.push(p.hdr_sei(&HdrStatic {
+                    display_primaries: [[8500, 39850], [6550, 2300], [35400, 14600]],
+                    white_point: [15635, 16450],
+                    max_display_mastering_luminance: max_nits * 10_000,
+                    min_display_mastering_luminance: min,
+                    max_cll: 0,
+                    max_fall: 0,
+                }));
+            }
+            for unit in units {
+                assert_eq!(unit[..4], [0, 0, 0, 1]);
+                assert!(
+                    !unit[4..].windows(3).any(|w| w[..2] == [0, 0] && w[2] <= 2),
+                    "{unit:02x?}"
+                );
             }
         }
     }

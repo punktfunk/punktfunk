@@ -6,8 +6,8 @@ deliberately dumb — a renderer the front-ends call *into*. The GTK shell, the 
 policy (presets, settings, wake) and hands the result down, normally as a `--resolved-spec` file.
 It reads the shared stores only as the compat fallback for a bare hand-launched invocation.
 
-`src/main.rs`'s module docs own the shell↔session contract — the stdout JSON lines, the `stats:`
-mirror and the exit codes. Read them there rather than trusting a copy here.
+`src/main.rs`'s module docs own the shell↔session contract — the stdout JSON lines, the stdin
+commands and the exit codes. Read them there rather than trusting a copy here.
 
 ```
 punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--fullscreen] [--stats]

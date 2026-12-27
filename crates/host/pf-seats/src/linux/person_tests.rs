@@ -112,6 +112,8 @@ fn rig() -> Rig {
         std::fs::create_dir_all(dir).unwrap();
     }
     let backend = LinuxBackend::detached(&box_dir, &state);
+    // With SELinux on, a backend whose login socket isn't bound starts without the login helper.
+    backend.login_socket(login_password::Label::Off);
     Rig {
         _temp: temp,
         backend,

@@ -42,10 +42,11 @@ pub mod gamepad;
 // The advert fold and the saved-host match, without mDNS, so every target folds the same way.
 #[cfg(portable)]
 pub mod host_list;
-// The pad decisions without SDL (routing, feedback), so their tests run on the Mac too.
+// The pad decisions without SDL (routing, feedback, menu cues), so their tests run on the Mac too.
 #[cfg(all(test, target_vendor = "apple"))]
 #[path = "gamepad"]
 mod gamepad {
+    mod cue;
     mod feedback;
     mod numbers;
     mod route;
@@ -88,6 +89,9 @@ pub mod library_cache;
 pub mod art_cache;
 /// A network check's findings in words, for every shell.
 pub mod findings;
+// A file send in words: why one can't start, how far it is, how it ended.
+#[cfg(all(portable, not(target_family = "wasm")))]
+pub mod file_send;
 // Host power actions (`design/host-actions.md`). Android gets the row type and labels; ureq needs `fetch` (Android uses OkHttp).
 #[cfg(portable)]
 pub mod host_actions;
@@ -113,6 +117,9 @@ pub mod connect;
 // Connect plans, the session spawn + stdout contract, the blocking wake (`design/client-architecture-split.md`). Re-exports `connect`.
 #[cfg(desktop)]
 pub mod orchestrate;
+// What a parent writes to a running session's stdin, and the session's answers.
+#[cfg(desktop)]
+pub mod session_control;
 // Session grant snapshot, overlay chip, and AccessUpdate toast (`design/per-client-access.md`).
 // Presentation only; Apple/Android mirror the rules.
 #[cfg(fetch)]
@@ -144,6 +151,9 @@ pub mod shortcuts;
 // A Switch Pro's rumble reports from the host, paced for SDL's effect call.
 #[cfg(portable)]
 pub mod switch_rumble;
+// The console's haptic cues: how each one feels, and a renderer per kind of actuator.
+#[cfg(portable)]
+pub mod haptics;
 // DualSense voice-coil + speaker on the pad's 4-ch device (0xD1 plane): correlation, per-session renderer, tier-A registry the gamepad worker feeds.
 #[cfg(desktop)]
 pub mod pad_audio;
@@ -156,6 +166,9 @@ mod sc2_capture;
 // Override catalog + connect-time resolver (`design/client-settings-profiles.md`). Bindings live on `trust`'s host records.
 #[cfg(portable)]
 pub mod presets;
+// A pad session's dial: this device as a controller for a host, with no picture.
+#[cfg(desktop)]
+pub mod pad_session;
 #[cfg(desktop)]
 pub mod session;
 // The `Settings` model and the preset resolver; `trust` re-exports them.

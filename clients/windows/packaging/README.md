@@ -50,6 +50,10 @@ MSIX requires a strictly 4-part numeric version:
 - `main` push or `workflow_dispatch` → `X.<Y+1>.<run_number>.0` — the minor *after* the latest `v*`
   tag, per `scripts/ci/pf-version.ps1`, climbing by run number. `canary/` alias.
 
+File names, the registry and the app show that version. An MSIX field ends at 65535, so above that
+run number the package identity alone differs: `0.50.65701.0` installs as `0.50.65535.165`, and
+`1.1.65701.0` as `1.1.1.165` (`Get-IdentityVersion` in `pack-msix.ps1`).
+
 ## Signing
 
 `pack-msix.ps1` and `pack-client-installer.ps1` pick a backend through
@@ -81,7 +85,8 @@ Two things about Azure mode are easy to get wrong:
 
 The Store package is the same signed layout under the identity Partner Center assigns to the
 reserved name. Copy the three values from **Product management → Product identity** into repo
-variables; once all three are set, every pack also writes `_store.msix`:
+variables; once all three are set, a pack also writes `_store.msix`, except for a canary whose run
+number is above 65535:
 
 | Repo variable | Partner Center field |
 |---|---|

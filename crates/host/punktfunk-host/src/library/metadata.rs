@@ -3,7 +3,8 @@
 //!
 //! A source pushes its whole result (`PUT /library/metadata/{source}`). The host keeps one side
 //! table per source in `library-metadata/` and merges it at read time. Provider rows are rebuilt
-//! on every reconcile, so nothing is written onto them (the `hidden.rs` rule).
+//! on every reconcile, so nothing is written onto them (the `hidden.rs` rule). What a source has
+//! for a title that a profile's seat keeps of its own goes to that profile's layer ([`OWN_FILLS`]).
 //!
 //! Per art slot: the pick (the profile in view's, else the box's), then sources set to replace,
 //! then the entry's own value, then the other sources in order. Per meta field: the entry's own
@@ -115,6 +116,17 @@ struct Overlay {
     entries: BTreeMap<String, MetadataFill>,
 }
 
+/// What the sources have for the titles a profile's seat keeps of its own, in that profile's
+/// layer. Every seat reads the `library-metadata/` folder, and only that seat reads the layer.
+const OWN_FILLS: &str = "own-metadata.json";
+
+/// [`OWN_FILLS`]: source id → own id → what the source has.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct OwnFills {
+    #[serde(default)]
+    sources: BTreeMap<String, BTreeMap<String, MetadataFill>>,
+}
+
 /// One row of `library-metadata.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SourceSetting {
@@ -174,34 +186,40 @@ fn lock() -> MutexGuard<'static, ()> {
 
 type Stamp = (Option<SystemTime>, u64);
 
-/// Parsed overlays by file, with the mtime and length they were read at.
-static OVERLAYS: Mutex<BTreeMap<PathBuf, (Stamp, Arc<Overlay>)>> = Mutex::new(BTreeMap::new());
+/// The parse of each [`Overlay`] and [`OwnFills`] file, with the mtime and length it was read at.
+type Parses = BTreeMap<PathBuf, (Stamp, Arc<dyn std::any::Any + Send + Sync>)>;
+static PARSES: Mutex<Parses> = Mutex::new(BTreeMap::new());
 
-/// An overlay file's parse, re-read when its mtime or length moves. Every art request merges
+/// A result file's parse, re-read when its mtime or length moves. Every art request merges
 /// its entry, so parsing megabytes per cover would dominate a grid load. Writers go through
-/// [`save_overlay`], which drops the entry.
-fn load_overlay(path: &Path) -> Arc<Overlay> {
+/// [`save_parsed`], which drops the entry.
+fn load_parsed<T>(path: &Path) -> Arc<T>
+where
+    T: serde::de::DeserializeOwned + Default + Send + Sync + 'static,
+{
     let Ok(md) = std::fs::metadata(path) else {
         return Arc::default();
     };
     let stamp = (md.modified().ok(), md.len());
-    if let Some((s, o)) = OVERLAYS.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
-        if *s == stamp {
-            return o.clone();
+    let kept = PARSES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, parse)) = kept.get(path).filter(|(s, _)| *s == stamp) {
+        if let Ok(parse) = parse.clone().downcast::<T>() {
+            return parse;
         }
     }
-    let overlay = Arc::new(read_json_or_default::<Overlay>(path));
-    OVERLAYS
+    drop(kept);
+    let parse = Arc::new(read_json_or_default::<T>(path));
+    PARSES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(path.to_path_buf(), (stamp, overlay.clone()));
-    overlay
+        .insert(path.to_path_buf(), (stamp, parse.clone()));
+    parse
 }
 
-fn save_overlay(path: &Path, json: &str) -> Result<()> {
+fn save_parsed(path: &Path, json: &str) -> Result<()> {
     save_json(path, json)?;
     // Two saves inside one mtime tick can leave the same stamp on different bytes.
-    OVERLAYS
+    PARSES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(path);
@@ -257,7 +275,12 @@ fn sanitize_fill(f: &mut MetadataFill) -> usize {
             dropped += 1;
         }
     }
-    let m = &mut f.meta;
+    dropped + sanitize_meta(&mut f.meta)
+}
+
+/// Drop every value too long or too empty to store. Returns how many went.
+pub(super) fn sanitize_meta(m: &mut GameMeta) -> usize {
+    let mut dropped = 0;
     for (field, max) in [
         (&mut m.platform, TEXT_MAX),
         (&mut m.description, DESCRIPTION_MAX),
@@ -294,6 +317,7 @@ fn fill_is_empty(f: &MetadataFill) -> bool {
         && m.tags.is_empty()
         && m.region.is_none()
         && m.players.is_none()
+        && m.age_ratings.is_empty()
 }
 
 /// Insert `source` where a new one of its kind belongs, or update its declared matching.
@@ -321,11 +345,40 @@ fn place_source(sources: &mut Vec<SourceSetting>, source: &str, matching: Matchi
     true
 }
 
+/// Replaces what `source` has for the titles each profile's seat keeps of its own. An id that no
+/// profile lists is left out. Returns the entries kept and whether a file changed.
+fn put_own_fills(source: &str, mut fills: BTreeMap<String, MetadataFill>) -> Result<(usize, bool)> {
+    let (mut kept, mut changed) = (0, false);
+    for view in View::layers() {
+        let Some(path) = view.own_file(OWN_FILLS) else {
+            continue;
+        };
+        let titles = own_titles(&view).into_iter();
+        let theirs: BTreeMap<_, _> = titles.filter_map(|t| fills.remove_entry(&t.id)).collect();
+        kept += theirs.len();
+        let mut doc = OwnFills::clone(&load_parsed(&path));
+        match theirs.is_empty() {
+            true => doc.sources.remove(source),
+            false => doc.sources.insert(source.to_string(), theirs),
+        };
+        let json = serde_json::to_string_pretty(&doc)?;
+        let same = match std::fs::read_to_string(&path) {
+            Ok(old) => old == json,
+            Err(_) => doc.sources.is_empty(),
+        };
+        if !same {
+            save_parsed(&path, &json)?;
+            changed = true;
+        }
+    }
+    Ok((kept, changed))
+}
+
 /// Replace `source`'s result. Returns (entries kept, values dropped). The caller validated the
 /// id. Emits `library.changed` with the source when anything changed.
 pub fn put_metadata(source: &str, input: MetadataInput) -> Result<(usize, usize)> {
     let mut dropped = 0;
-    let mut entries = BTreeMap::new();
+    let (mut entries, mut own) = (BTreeMap::new(), BTreeMap::new());
     for e in input.entries {
         if !valid_entry_id(&e.id) {
             dropped += 1;
@@ -337,7 +390,12 @@ pub fn put_metadata(source: &str, input: MetadataInput) -> Result<(usize, usize)
         };
         dropped += sanitize_fill(&mut fill);
         if !fill_is_empty(&fill) {
-            entries.insert(e.id, fill);
+            let shelf = if is_own_id(&e.id) {
+                &mut own
+            } else {
+                &mut entries
+            };
+            shelf.insert(e.id, fill);
         }
     }
     let kept = entries.len();
@@ -351,16 +409,17 @@ pub fn put_metadata(source: &str, input: MetadataInput) -> Result<(usize, usize)
     let path = overlay_path(source);
     let changed = std::fs::read_to_string(&path).map_or(true, |old| old != json);
     if changed {
-        save_overlay(&path, &json)?;
+        save_parsed(&path, &json)?;
     }
+    let (kept_own, own_changed) = put_own_fills(source, own)?;
     let placed = place_source(&mut settings.sources, source, input.matching);
     if placed {
         save_json(&settings_path(), &serde_json::to_string_pretty(&settings)?)?;
     }
-    if changed || placed {
+    if changed || own_changed || placed {
         emit_changed(source);
     }
-    Ok((kept, dropped))
+    Ok((kept + kept_own, dropped))
 }
 
 /// Forget `source`: its result and its settings row. False when there was nothing to forget.
@@ -378,19 +437,26 @@ pub fn delete_metadata(source: &str) -> Result<bool> {
     if had_row {
         save_json(&settings_path(), &serde_json::to_string_pretty(&settings)?)?;
     }
-    if had_file || had_row {
+    let (_, had_own) = put_own_fills(source, BTreeMap::new())?;
+    let had = had_file || had_row || had_own;
+    if had {
         emit_changed(source);
     }
-    Ok(had_file || had_row)
+    Ok(had)
 }
 
 /// Every source, in the operator's order.
 pub fn list_metadata_sources() -> Vec<MetadataSourceInfo> {
+    let own: Vec<_> = View::layers().iter().map(own_fills).collect();
+    let in_layers = |source: &str| {
+        let theirs = own.iter().filter_map(|o| o.sources.get(source));
+        theirs.map(BTreeMap::len).sum::<usize>()
+    };
     read_json_or_default::<Settings>(&settings_path())
         .sources
         .into_iter()
         .map(|s| MetadataSourceInfo {
-            entries: load_overlay(&overlay_path(&s.id)).entries.len(),
+            entries: load_parsed::<Overlay>(&overlay_path(&s.id)).entries.len() + in_layers(&s.id),
             id: s.id,
             matching: s.matching,
             enabled: s.enabled,
@@ -449,9 +515,16 @@ pub fn set_art_pick(
     Ok(picked)
 }
 
+/// The [`OWN_FILLS`] in `view`'s layer; none with no profile in view.
+fn own_fills(view: &View) -> Arc<OwnFills> {
+    let path = view.own_file(OWN_FILLS);
+    path.map(|p| load_parsed(&p)).unwrap_or_default()
+}
+
 /// Every enabled source's result and the picks in a view, read once per catalog read.
 pub(crate) struct Fills {
     sources: Vec<(SourceSetting, Arc<Overlay>)>,
+    own: Arc<OwnFills>,
     picks: BTreeMap<String, Artwork>,
 }
 
@@ -472,11 +545,15 @@ impl Fills {
             .into_iter()
             .filter(|s| s.enabled)
             .map(|s| {
-                let overlay = load_overlay(&overlay_path(&s.id));
+                let overlay = load_parsed(&overlay_path(&s.id));
                 (s, overlay)
             })
             .collect();
-        Self { sources, picks }
+        Self {
+            sources,
+            own: own_fills(view),
+            picks,
+        }
     }
 
     pub(crate) fn apply(&self, g: &mut GameEntry) {
@@ -484,7 +561,8 @@ impl Fills {
             .sources
             .iter()
             .filter_map(|(s, o)| {
-                o.entries.get(&g.id).map(|fill| Contribution {
+                let own = || self.own.sources.get(&s.id)?.get(&g.id);
+                o.entries.get(&g.id).or_else(own).map(|fill| Contribution {
                     source: &s.id,
                     replace: s.replace,
                     fill,
@@ -569,6 +647,12 @@ fn fill_entry(g: &mut GameEntry, pick: Option<&Artwork>, found: &[Contribution])
             filled.insert("players".into(), c.source.to_string());
         }
     }
+    if m.age_ratings.is_empty() {
+        if let Some(c) = found.iter().find(|c| !c.fill.meta.age_ratings.is_empty()) {
+            m.age_ratings.clone_from(&c.fill.meta.age_ratings);
+            filled.insert("age_ratings".into(), c.source.to_string());
+        }
+    }
     filled.extend(genres.into_iter().chain(tags));
 }
 
@@ -594,6 +678,7 @@ mod tests {
             filled: BTreeMap::new(),
             install: None,
             own: false,
+            accounts: TitleAccounts::default(),
             meta: GameMeta::default(),
         }
     }
@@ -825,11 +910,12 @@ mod tests {
         let path = dir.path().join("stamp.json");
         let doc =
             |url: &str| format!(r#"{{"entries":{{"steam:1":{{"art":{{"portrait":"{url}"}}}}}}}}"#);
-        let read = || load_overlay(&path).entries["steam:1"].art.portrait.clone();
-        save_overlay(&path, &doc("https://a/1.png")).unwrap();
+        let parse = || load_parsed::<Overlay>(&path);
+        let read = || parse().entries["steam:1"].art.portrait.clone();
+        save_parsed(&path, &doc("https://a/1.png")).unwrap();
         let tick = std::fs::metadata(&path).unwrap().modified().unwrap();
         assert_eq!(read().as_deref(), Some("https://a/1.png"));
-        save_overlay(&path, &doc("https://a/2.png")).unwrap();
+        save_parsed(&path, &doc("https://a/2.png")).unwrap();
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(tick).unwrap();
         drop(file);

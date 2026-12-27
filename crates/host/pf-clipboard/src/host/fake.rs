@@ -5,12 +5,14 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use super::{ClipEvent, WIRE_TEXT};
+use super::{ClipEvent, WIRE_FILES, WIRE_TEXT};
 
 /// One compositor's clipboard: what a host app copied there, and what the session put on it.
 #[derive(Default)]
 pub struct Board {
     copied: Vec<u8>,
+    /// The copy is files, and `copied` their `text/uri-list`.
+    files: bool,
     state: Mutex<State>,
 }
 
@@ -28,6 +30,15 @@ impl Board {
     pub(crate) fn holding(text: &[u8]) -> Arc<Board> {
         Arc::new(Board {
             copied: text.to_vec(),
+            ..Board::default()
+        })
+    }
+
+    /// A clipboard a file manager copied `paths` to.
+    pub(crate) fn holding_files(paths: &[std::path::PathBuf]) -> Arc<Board> {
+        Arc::new(Board {
+            copied: pf_filemount::uri_list(paths).into_bytes(),
+            files: true,
             ..Board::default()
         })
     }
@@ -87,7 +98,8 @@ impl FakeClipboard {
 
     pub(super) fn current_wire_mimes(&self) -> Vec<String> {
         let held = !self.0.copied.is_empty();
-        held.then(|| WIRE_TEXT.to_string()).into_iter().collect()
+        let kind = if self.0.files { WIRE_FILES } else { WIRE_TEXT };
+        held.then(|| kind.to_string()).into_iter().collect()
     }
 
     pub(super) fn set_offer(&self, mimes: &[String]) -> anyhow::Result<()> {

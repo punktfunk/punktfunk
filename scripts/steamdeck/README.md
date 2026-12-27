@@ -35,7 +35,8 @@ per-release artifact signing/hosting; the from-source path would stay as the dev
 The web console is the one part that stays in the container at runtime: it's a Nitro **`bun`**
 build (`bun` both builds **and runs** it — the bun-preset output uses `Bun.serve` with TLS,
 serving HTTPS (HTTP/1.1 over TLS) with the host's identity cert), so its service does
-`distrobox enter pf2 -- … bun .output/server/index.mjs`. `bun` is provisioned in the container.
+`distrobox enter pf2 -- … bun .output/server/index.mjs`, with the plugin runner's copy of `bun`
+(`~/.local/lib/punktfunk-scripting/bun`), named by its path.
 
 ## Scripts
 

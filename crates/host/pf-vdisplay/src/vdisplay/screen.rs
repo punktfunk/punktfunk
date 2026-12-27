@@ -134,7 +134,7 @@ impl Screen {
         }
         let asked_key = (order == Order::SavedThenOperatorsThenFits).then(|| {
             let size = (mode.width, mode.height);
-            scale_key(who, size, crate::policy::Identity::Shared)
+            scale_key(who, size)
         });
         Screen {
             mode,
@@ -264,14 +264,8 @@ impl Screen {
     fn key(&self, live: &Live) -> Option<String> {
         match self.order {
             Order::SavedThenOperatorsThenFits => self.asked_key.clone(),
-            Order::Saved => {
-                let per_client = crate::policy::Identity::PerClient;
-                sized_scale_key(self.who, live.made, per_client)
-            }
-            Order::Backing => {
-                let per_client = crate::policy::Identity::PerClient;
-                Some(scale_key(self.who, live.made, per_client))
-            }
+            Order::Saved => sized_scale_key(self.who, live.made),
+            Order::Backing => Some(scale_key(self.who, live.made)),
             _ => None,
         }
     }

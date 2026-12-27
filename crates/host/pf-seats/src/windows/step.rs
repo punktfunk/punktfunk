@@ -78,7 +78,6 @@ pub(crate) enum Code {
     HostReadyTimeout,
     HostExited,
     AccountNotOwned,
-    AccountIsAdministrator,
     AccountPolicy,
     CredentialMissing,
     CredentialInvalid,
@@ -102,7 +101,6 @@ impl Code {
             "host_ready_timeout" => Self::HostReadyTimeout,
             "host_exited" => Self::HostExited,
             "account_not_owned" => Self::AccountNotOwned,
-            "account_is_administrator" => Self::AccountIsAdministrator,
             "account_policy" => Self::AccountPolicy,
             "credential_missing" => Self::CredentialMissing,
             "credential_invalid" => Self::CredentialInvalid,
@@ -126,7 +124,6 @@ impl Code {
             Self::QualityFailed
             | Self::Quality
             | Self::AccountNotOwned
-            | Self::AccountIsAdministrator
             | Self::AccountPolicy
             | Self::CredentialMissing
             | Self::CredentialInvalid
@@ -177,7 +174,6 @@ impl Fault {
                 "Punktfunk didn't start on the seat. The seat's log says why."
             }
             Code::AccountNotOwned
-            | Code::AccountIsAdministrator
             | Code::AccountPolicy
             | Code::CredentialMissing
             | Code::CredentialInvalid
@@ -854,7 +850,7 @@ mod tests {
     const MESSAGE: &str = "the operator's message";
 
     /// Code, whether a retry is pointless, and how the console's sentence starts.
-    const CODES: [(&str, bool, &str); 29] = [
+    const CODES: [(&str, bool, &str); 28] = [
         ("wts_timeout", false, SIGN_IN),
         ("rdp_keeper_exited", false, SIGN_IN),
         ("quality_failed", true, SCREEN),
@@ -869,7 +865,6 @@ mod tests {
         ("termservice_stopped", false, MESSAGE),
         ("seat_display_driver", false, MESSAGE),
         ("account_not_owned", true, MESSAGE),
-        ("account_is_administrator", true, MESSAGE),
         ("account_policy", true, MESSAGE),
         ("credential_missing", true, MESSAGE),
         ("credential_invalid", true, MESSAGE),

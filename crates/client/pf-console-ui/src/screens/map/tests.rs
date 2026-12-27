@@ -9,6 +9,23 @@ fn within(outer: Rect, inner: Rect) -> bool {
         && inner.bottom <= outer.bottom + 0.5
 }
 
+/// Where the cell of `side`, or the row under the screen, was last drawn, px.
+fn spot(map: &mut Map, spot: Spot) -> Option<Rect> {
+    map.host.tree().rect(&view::id(spot))
+}
+
+/// Each cell as last drawn, px, and where its parts stood.
+fn laid(map: &mut Map, fonts: &Fonts, k: f64) -> Vec<(Rect, view::Laid)> {
+    let cells = map.host.shown().as_ref().expect("drawn").cells.clone();
+    let sides: Vec<SideId> = map.facts.cells.iter().map(|c| c.facts.side).collect();
+    (cells.iter().zip(sides))
+        .map(|(cell, side)| {
+            let r = spot(map, Spot::Side(side)).expect("a cell");
+            (r, cell.lay(fonts, r, k))
+        })
+        .collect()
+}
+
 /// A side that plays a game, as the run loop reports it.
 fn game() -> Plays {
     Plays {
@@ -64,6 +81,18 @@ fn world() -> World {
         a,
         b,
     }
+}
+
+/// Controllers 1 to `n`, each a player of its own number.
+fn pads(n: u8) -> Vec<PadInfo> {
+    (1..=n)
+        .map(|n| PadInfo {
+            name: format!("Pad {n}"),
+            id: n.to_string(),
+            number: Some(n),
+            ..Default::default()
+        })
+        .collect()
 }
 
 /// One row per rule of §8.4 and §8.6 the map enforces: where it opens, then what one press
@@ -396,14 +425,7 @@ fn a_side_is_named_by_where_it_lies() {
 fn the_map_lays_out_at_every_size() {
     let w = world();
     let fonts = crate::theme::build_fonts().unwrap();
-    let pads: Vec<PadInfo> = (1..=4)
-        .map(|n| PadInfo {
-            name: format!("Pad {n}"),
-            id: n.to_string(),
-            number: Some(n as u8),
-            ..Default::default()
-        })
-        .collect();
+    let pads = pads(4);
     let sizes = [
         (1280, 800, None),
         (710, 800, None),
@@ -459,26 +481,26 @@ fn the_map_lays_out_at_every_size() {
             draw(&mut map);
             let runs = crate::textprobe::end();
             let at = format!("{name} at {sw}x{sh}");
-            assert!(within(area, map.card), "{at}: the card {:?}", map.card);
+            let card = map.card();
+            assert!(within(area, card), "{at}: the card {card:?}");
             if name != "compact" {
-                assert!(map.card.top >= top, "{at}: the card covers the tabs");
+                assert!(card.top >= top, "{at}: the card covers the tabs");
             }
             assert!(!runs.is_empty(), "{at}: words are drawn");
             for r in &runs {
-                let inside = r.x0 >= map.card.left - 0.5
-                    && r.x1 <= map.card.right + 0.5
-                    && r.y0 >= map.card.top - 0.5
-                    && r.y1 <= map.card.bottom + 0.5;
-                assert!(inside, "{at}: {r:?} leaves the card {:?}", map.card);
+                let inside = r.x0 >= card.left - 0.5
+                    && r.x1 <= card.right + 0.5
+                    && r.y0 >= card.top - 0.5
+                    && r.y1 <= card.bottom + 0.5;
+                assert!(inside, "{at}: {r:?} leaves the card {card:?}");
             }
-            for cell in &map.facts.cells {
-                let r = map.tree.rect(cell_id(cell.facts.side)).expect("a cell");
-                assert!(within(map.card, r), "{at}: a cell leaves the card");
+            for (r, _) in laid(&mut map, &fonts, k) {
+                assert!(within(card, r), "{at}: a cell leaves the card");
                 assert!(r.height() > 20.0 * k as f32, "{at}: a cell has room: {r:?}");
             }
             if name == "one" {
-                let r = map.tree.rect(new_id()).expect("New side");
-                assert!(within(map.card, r), "{at}: New side leaves the card");
+                let r = spot(&mut map, Spot::New).expect("New side");
+                assert!(within(card, r), "{at}: New side leaves the card");
                 assert!(runs.iter().any(|r| r.text == "New side"), "{at}");
             }
             if name == "tv" {
@@ -511,29 +533,72 @@ fn a_press_picks_a_side_or_leaves() {
         1.0,
         0.0,
     );
-    let r = map.tree.rect(cell_id(w.b)).unwrap();
+    let r = spot(&mut map, Spot::Side(w.b)).unwrap();
     let press = |x: f32, y: f32| Pointer {
         x: f64::from(x),
         y: f64::from(y),
         kind: PointerKind::Press,
     };
-    let picked = map.pointer(press(r.center_x(), r.center_y()));
+    let picked = map.point(press(r.center_x(), r.center_y()));
     assert_eq!(picked, Some(MapAction::Move(Who::Pad(1), w.b)));
-    assert_eq!(map.pointer(press(2.0, 2.0)), Some(MapAction::Cancel));
+    assert_eq!(map.point(press(2.0, 2.0)), Some(MapAction::Cancel));
 }
+
+/// A press on a hint is its button. A mouse that rests on the side armed to close is no input, and
+/// its wheel takes no step.
+#[test]
+fn a_press_on_a_hint_is_its_button() {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let split = Split::of(&w.two, w.a, |_| Some(game()));
+    let mut map = Map::open(&w.two, &split, Who::Pad(1));
+    map.menu(MenuEvent::Move(MenuDir::Left));
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let area = Rect::from_wh(1280.0, 800.0);
+    let ui = Frame::default();
+    // Draws it, then the mouse does `kind` on the hint `label`, or on the side in focus.
+    let mut at = |map: &mut Map, label: Option<&str>, kind| {
+        crate::textprobe::begin();
+        map.draw(surface.canvas(), &ui, &fonts, area, 0.0, &pads(4), 1.0, 0.1);
+        let runs = crate::textprobe::end();
+        let on = match label {
+            Some(label) => {
+                let r = runs
+                    .iter()
+                    .find(|r| r.text == label)
+                    .unwrap_or_else(|| panic!("no {label}: {runs:?}"));
+                Rect::from_ltrb(r.x0, r.y0, r.x1, r.y1)
+            }
+            None => spot(map, Spot::Side(w.a)).expect("the cell"),
+        };
+        let (x, y) = (f64::from(on.center_x()), f64::from(on.center_y()));
+        map.point(Pointer { x, y, kind })
+    };
+    let press = PointerKind::Press;
+    assert_eq!(
+        at(&mut map, Some(c::console_map_stack()), press),
+        Some(MapAction::Stack)
+    );
+    assert_eq!(at(&mut map, Some(c::console_map_close_side()), press), None);
+    assert_eq!(map.state, State::Armed(w.a));
+    let wheel = [false, true].map(|up| PointerKind::Scroll { up });
+    for kind in [PointerKind::Move; 2].into_iter().chain(wheel) {
+        assert_eq!(at(&mut map, None, kind), None);
+        assert_eq!(map.state, State::Armed(w.a), "{kind:?}");
+    }
+    let end = c::console_map_end_armed("Aurora Drift");
+    assert_eq!(at(&mut map, Some(&end), press), Some(MapAction::Close(w.a)));
+    let back = pf_l10n::common::common_back();
+    assert_eq!(at(&mut map, Some(back), press), Some(MapAction::Cancel));
+}
+
 /// The first frame of an opened map has its plate on the focused cell, with and without
 /// Reduce Motion.
 #[test]
 fn an_opened_map_shows_its_focus_at_once() {
     let w = world();
     let fonts = crate::theme::build_fonts().unwrap();
-    let pads: Vec<PadInfo> = (1..=4)
-        .map(|n| PadInfo {
-            id: n.to_string(),
-            number: Some(n as u8),
-            ..Default::default()
-        })
-        .collect();
+    let pads = pads(4);
     for reduce in [false, true] {
         let split = Split::of(&w.two, w.a, |_| None);
         let mut map = Map::open(&w.two, &split, Who::Pad(1));
@@ -542,7 +607,7 @@ fn an_opened_map_shows_its_focus_at_once() {
             reduce_motion: reduce,
             ..Frame::default()
         };
-        crate::el::frame_begins();
+        crate::render::frame_begins();
         let area = Rect::from_wh(1280.0, 800.0);
         map.draw(
             surface.canvas(),
@@ -554,12 +619,11 @@ fn an_opened_map_shows_its_focus_at_once() {
             1.0,
             1.0 / 60.0,
         );
-        let focus = match map.state {
-            State::At(Spot::Side(side)) => cell_id(side),
-            other => panic!("the map opens on a cell: {other:?}"),
+        let State::At(focus @ Spot::Side(_)) = map.state else {
+            panic!("the map opens on a cell: {:?}", map.state);
         };
-        let cell = map.tree.rect(focus).expect("the focused cell");
-        let drawn = crate::el::drawn();
+        let cell = spot(&mut map, focus).expect("the focused cell");
+        let drawn = crate::render::drawn();
         let on = drawn
             .iter()
             .any(|d| (d.rect.left - cell.left).abs() < 1.0 && (d.rect.top - cell.top).abs() < 1.0);
@@ -617,18 +681,11 @@ fn every_map(w: &World) -> Vec<(&'static str, Map)> {
 }
 
 /// Draws each of [`every_map`] at each of [`SIDE_SIZES`] until it has settled, then hands it
-/// to `check` with the place it is named by.
-fn at_every_size(check: impl Fn(&str, &Map, f64)) {
+/// to `check` with the place it is named by and what [`laid`] says of it.
+fn at_every_size(check: impl Fn(&str, &Map, Vec<(Rect, view::Laid)>)) {
     let w = world();
     let fonts = crate::theme::build_fonts().unwrap();
-    let pads: Vec<PadInfo> = (1..=9)
-        .map(|n| PadInfo {
-            name: format!("Pad {n}"),
-            id: n.to_string(),
-            number: Some(n as u8),
-            ..Default::default()
-        })
-        .collect();
+    let pads = pads(9);
     for (sw, sh, scale) in SIDE_SIZES {
         let k = scale.unwrap_or_else(|| crate::theme::scale_for(f64::from(sh)));
         let area = Rect::from_wh(sw as f32, sh as f32);
@@ -648,7 +705,8 @@ fn at_every_size(check: impl Fn(&str, &Map, f64)) {
                     1.0 / 60.0,
                 );
             }
-            check(&format!("{name} at {sw}x{sh} k {k}"), &map, k);
+            let laid = laid(&mut map, &fonts, k);
+            check(&format!("{name} at {sw}x{sh} k {k}"), &map, laid);
         }
     }
 }
@@ -670,16 +728,16 @@ fn people_on(map: &Map, cell: &Cell) -> usize {
 /// both lie inside the cell.
 #[test]
 fn every_person_on_a_side_shows_and_nothing_overlaps() {
-    at_every_size(|at, map, _| {
-        assert_eq!(map.laid.len(), map.facts.cells.len(), "{at}");
-        for (cell, (r, laid)) in map.facts.cells.iter().zip(&map.laid) {
+    at_every_size(|at, map, laid| {
+        assert_eq!(laid.len(), map.facts.cells.len(), "{at}");
+        for (cell, (r, laid)) in map.facts.cells.iter().zip(&laid) {
             assert_eq!(
                 laid.tags.len(),
                 people_on(map, cell),
                 "{at}: {:?}",
                 cell.facts
             );
-            for (_, _, t) in &laid.tags {
+            for t in &laid.tags {
                 assert!(within(*r, *t), "{at}: a tag {t:?} leaves {r:?}");
             }
             assert!(
@@ -688,7 +746,7 @@ fn every_person_on_a_side_shows_and_nothing_overlaps() {
                 laid.words
             );
             let mut tags = Rect::new_empty();
-            for (_, _, t) in &laid.tags {
+            for t in &laid.tags {
                 tags.join(t);
             }
             let meet = !tags.is_empty() && Rect::intersects(&tags, laid.words);
@@ -701,8 +759,8 @@ fn every_person_on_a_side_shows_and_nothing_overlaps() {
 /// same distance under its cell's top.
 #[test]
 fn console_cells_of_one_size_draw_alike() {
-    at_every_size(|at, map, _| {
-        let console: Vec<_> = (map.facts.cells.iter().zip(&map.laid))
+    at_every_size(|at, map, laid| {
+        let console: Vec<_> = (map.facts.cells.iter().zip(&laid))
             .filter(|(c, _)| c.facts.plays.is_none())
             .map(|(_, l)| l)
             .collect();
@@ -736,13 +794,7 @@ fn the_compact_title_is_never_cut() {
     for lang in ["en", "de", "fr"] {
         pf_l10n::with_language(lang, || {
             for name in ["Stadia Controller", "DualSense Wireless Controller"] {
-                let mut pads: Vec<PadInfo> = (1..=2)
-                    .map(|n| PadInfo {
-                        id: n.to_string(),
-                        number: Some(n as u8),
-                        ..Default::default()
-                    })
-                    .collect();
+                let mut pads = pads(2);
                 pads.push(PadInfo {
                     name: name.into(),
                     id: "9".into(),
@@ -773,14 +825,80 @@ fn the_compact_title_is_never_cut() {
                     let lines: Vec<&str> = drawn.iter().map(|(l, _)| l.as_str()).collect();
                     assert_eq!(lines.join(" "), want, "{at}");
                     for (line, r) in &drawn {
-                        assert!(
-                            within(map.card, *r),
-                            "{at}: {line:?} {r:?} leaves {:?}",
-                            map.card
-                        );
+                        let card = map.card();
+                        assert!(within(card, *r), "{at}: {line:?} {r:?} leaves {card:?}");
                     }
                 }
             }
         });
     }
+}
+
+/// The map comes, and focus goes from spot to spot on it, by the rules of motion, with every wait
+/// between two inputs. A side that comes or goes takes the focus plate to where focus is then.
+#[test]
+fn the_map_moves_by_the_rules() {
+    use crate::motionprobe::{Rules, DT};
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let pads = pads(9);
+    crate::textprobe::set_bare(true);
+    for wait in [50, 100, 200, 300] {
+        for (k, reduced, compact) in [(1.35, false, false), (1.0, true, false), (2.0, false, true)]
+        {
+            let ink = Frame::default().ink;
+            let ui = Frame::new(ink, reduced, false, 0.0);
+            let area = Rect::from_wh((1280.0 * k) as f32, (800.0 * k) as f32);
+            let top = if compact { 0.0 } else { (88.0 * k) as f32 };
+            let px = (area.width() as i32, area.height() as i32);
+            let mut surface = skia_safe::surfaces::null(px).unwrap();
+            let playing = |s: SideId| (s == w.a).then(game);
+            let split = |sides: &Sides| Split::of(sides, sides.keyboard(), playing);
+            let mut map = match compact {
+                true => Map::compact(&w.two, 9, playing),
+                false => Map::open(&w.two, &split(&w.two), Who::Pad(1)),
+            };
+            let mut rules = Rules::new(k, reduced, 0.5);
+            let mut go = |map: &mut Map, rules: &mut Rules, ms: usize| {
+                rules.acted();
+                for i in 0..ms {
+                    crate::render::frame_begins();
+                    map.draw(surface.canvas(), &ui, &fonts, area, top, &pads, k, DT);
+                    let tree = map.host.tree();
+                    let named = |(node, id, rect, shown)| (format!("{id} {node}"), rect, shown);
+                    let mut broken = rules.frame(tree.stand().into_iter().map(named));
+                    let on = tree.focused();
+                    broken.extend(rules.plate(on, tree.plate_busy()));
+                    assert!(broken.is_empty(), "{broken:?} at {k}, {wait}, {i} ms");
+                }
+            };
+            go(&mut map, &mut rules, wait);
+            for dir in [
+                Up,
+                MenuDir::Left,
+                Right,
+                Down,
+                Down,
+                Up,
+                Right,
+                MenuDir::Left,
+            ] {
+                map.menu(MenuEvent::Move(dir));
+                go(&mut map, &mut rules, wait);
+            }
+            map.menu(MenuEvent::Tertiary);
+            assert!(compact || map.state == State::Armed(w.a));
+            go(&mut map, &mut rules, wait);
+            for sides in [&w.three, &w.one, &w.four, &w.two] {
+                // The cells stand elsewhere at once.
+                rules = Rules::new(k, reduced, 0.5);
+                map.update(sides, &split(sides));
+                go(&mut map, &mut rules, wait);
+            }
+            go(&mut map, &mut rules, 1500);
+            let broken = rules.rest(|n| !n.starts_with("plate"));
+            assert!(broken.is_empty(), "{broken:?} at {k}");
+        }
+    }
+    crate::textprobe::set_bare(false);
 }

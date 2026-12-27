@@ -229,6 +229,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 		label: m.setting_gamescope_hdr,
 		hint: m.setting_gamescope_hdr_hint,
 	},
+	vr_game_on_screen: {
+		label: m.setting_vr_game_on_screen,
+		hint: m.setting_vr_game_on_screen_hint,
+	},
 	gamescope_managed: {
 		label: m.setting_gamescope_managed,
 		hint: m.setting_gamescope_managed_hint,
@@ -274,6 +278,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 	ipv6: {
 		label: m.setting_ipv6,
 		hint: m.setting_ipv6_hint,
+	},
+	invite_server: {
+		label: m.setting_invite_server,
+		hint: m.setting_invite_server_hint,
 	},
 	idle_timeout_ms: {
 		label: m.setting_idle_timeout_ms,

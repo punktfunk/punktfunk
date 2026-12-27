@@ -216,6 +216,8 @@ mod tests {
                 spec: crate::library::DetectSpec::default(),
                 nested: false,
                 scope_pid: None,
+                #[cfg(target_os = "linux")]
+                gamescope: None,
                 launcher: false,
                 child: None,
                 spawned: None,

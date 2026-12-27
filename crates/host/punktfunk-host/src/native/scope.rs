@@ -25,7 +25,7 @@ use crate::lifecycle::{Lifecycle, Phase};
 /// Audio/input join after close. Both poll `stop`: audio every ≤100 ms, input every ≤25 ms.
 /// A display prep sees `stop` between build attempts, after the one in flight. This only
 /// catches a wedge.
-const SIDE_THREAD_JOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const SIDE_THREAD_JOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) struct SessionScope {
     life: Lifecycle,
@@ -52,6 +52,13 @@ impl SessionScope {
             gamescope: Some(GamescopeHold::new(life.clone())),
             ..Held::default()
         };
+        SessionScope { life, conn, held }
+    }
+
+    /// The scope of a session that takes no display: it holds no gamescope, so its end never
+    /// hands the TV's gaming session back, and a stream that ends beside it still does.
+    pub(super) fn without_display(life: Lifecycle, conn: link::SessionLink) -> Self {
+        let held = Held::default();
         SessionScope { life, conn, held }
     }
 

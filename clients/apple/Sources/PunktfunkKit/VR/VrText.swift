@@ -3,13 +3,17 @@
 // the host stands at the same place over the game's picture.
 //
 // The main thread draws the words with Core Text into a bitmap (`VrCardLayout`), which
-// `VrRenderer` puts into a texture. The presenter's link thread places the card for each refresh
-// (`VrCardRule`), and the lens shader draws it for each eye.
+// `VrCards` puts into a texture. The presenter's render thread places the card for each refresh
+// (`VrCardRule`), and the shader draws it for each eye.
 //
 // Axes are the tracking axes: metres, +x right, +y up, -z forward.
 
+#if os(macOS) || os(visionOS)
 #if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import CoreText
 import simd
 
@@ -31,7 +35,7 @@ struct VrCardLayout {
     static let lineDeg: Float = 32
     /// From the text to the card's edge.
     static let pad = CGSize(width: 48, height: 40)
-    /// Panel codes as shares of SDR white, all grey: they need no conversion to the panel's
+    /// Codes as shares of SDR white, all grey: they need no conversion to a display's
     /// colours. Text over a bright field would glare in the dark room.
     static let ink: CGFloat = 0.8, ground: CGFloat = 0.08, edge: CGFloat = 0.22
 
@@ -197,7 +201,7 @@ struct VrCardPlace: Equatable {
     }
 }
 
-/// The card as one refresh draws it: the number `VrRenderer.write` gave it.
+/// The card as one refresh draws it: the number `VrCards.write` gave it.
 struct VrCardDraw: Equatable {
     let number: UInt64
     let place: VrCardPlace
@@ -207,7 +211,7 @@ struct VrCardDraw: Equatable {
 }
 
 /// Which card a refresh draws, where, and how much of it: a change of words or of place fades
-/// the card out and in again. The link thread's own; it allocates nothing.
+/// the card out and in again. Only the render thread uses it; it allocates nothing.
 struct VrCardRule {
     /// How long the card must have been away before it moves, so a glance to the side moves nothing.
     static let awayS = 1.0

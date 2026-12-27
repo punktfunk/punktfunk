@@ -1,59 +1,53 @@
 ---
-title: "macOS Host"
-description: "Run the Punktfunk host on a Mac: a menu bar app with its own virtual display, controllers and web console."
+title: macOS host
+description: "Install the Punktfunk host on a Mac, a menu bar app with its own virtual display and web console."
 ---
 
-Stream a Mac's desktop or games to any Punktfunk client, at the client's resolution and refresh
-rate, HDR included, with no second monitor. To stream *to* a Mac, see the
-[Apple client](/docs/clients#apple-app-mac-iphone-ipad-apple-tv-vision-pro).
+Stream a Mac's desktop and games to your other devices, at each device's own resolution and refresh
+rate, HDR included. You need no second monitor. To stream *to* a Mac,
+[install the app](/docs/install-client#macos).
 
-The host is one app, **Punktfunk Host**, that lives in the menu bar. It runs as you, in your
-login session, so it streams while you are logged in. Keep it on a trusted network and read
-[Security & Safe Use](/docs/security).
+The host is one app, **Punktfunk Host**, with an icon in the menu bar. It works while you are logged
+in to the Mac. Keep the Mac on a network you trust, and read [Security & safe use](/docs/security).
 
 ## What you need
 
-- **A Mac with Apple silicon, macOS 15 or newer.**
-- Nothing else. Capture, the H.264 and HEVC encoders, audio and the virtual display are part of
-  macOS, and the app brings its own web console and plugin runner.
+**A Mac with Apple silicon and macOS 15 or newer.** There is nothing else to install.
 
 ## Install
 
 1. Download `Punktfunk-Host-<ver>.dmg` from the
    [latest release](https://git.unom.io/unom/punktfunk/releases) and open it.
 2. Drag **Punktfunk Host** onto **Applications**.
-3. Open it from Applications. Its icon appears in the menu bar and a setup window opens.
+3. Open it from Applications. Its icon appears in the menu bar, and a setup window opens.
+4. Press **Allow** beside each permission in the table below. macOS shows its own prompt the first
+   time. After that, the button opens the right page of System Settings.
+5. If the page offers **Reopen Punktfunk Host**, press it. macOS applies some permissions only when
+   the app starts. The setup window comes back where you left it.
+6. If macOS asks whether Punktfunk Host may find devices on your local network, allow it. Without that,
+   your devices can't reach the Mac.
+7. Choose whether the host starts when you log in.
+8. Copy the web console's password from the last page. You need it to open the console from another
+   device.
 
-The setup window lists the permissions on one page, then asks about starting at login. Each
-**Allow** button shows macOS's own prompt the first time; after that it opens the matching page
-of System Settings.
-
-| Step | What it allows | In System Settings |
+| Permission | What it is for | In System Settings |
 | --- | --- | --- |
 | **Screen recording** | Sending the screen to the device you stream to | Privacy & Security → Screen & System Audio Recording |
 | **Keyboard and mouse** | Typing and moving the pointer from that device | Privacy & Security → Accessibility (macOS 27: Device Control and Data Access) |
 | **System audio** | Sending the Mac's sound | Privacy & Security → Screen & System Audio Recording → System Audio Recording Only |
-| **Start at login** | Starting the host whenever you log in | General → Login Items & Extensions |
 
-macOS also asks once to let Punktfunk Host find devices on your local network. Allow it, or
-clients can't find or reach the host.
-
-After you allow screen recording or keyboard and mouse, the page offers **Reopen Punktfunk
-Host**, because macOS applies those two permissions only when the app starts. The setup window
-comes back where you left it.
-
-The last page shows the web console's password. Copy it: the console asks for it when you sign
-in from another device.
-
-Controllers need no permission: the app is signed to present them itself.
+Controllers need no permission.
 
 ## Pair
 
-Choose **Pair a Device** in the menu bar item, then enter the PIN it shows on the device you're
-pairing. A device that asks to pair without a PIN also appears there, with **Approve** and **Deny**.
+1. Install the Punktfunk app on the device you want to play on: [Install the app](/docs/install-client).
+2. Choose **Pair a Device** in the menu bar item on the Mac.
+3. Pick the Mac in the app, and enter the PIN that the menu bar item shows.
 
-**Next:** [Quick Start, step 3](/docs/quickstart#3-open-the-web-console) for the same in the web
-console.
+A device that asks to pair without a PIN appears in the menu bar item too, with **Approve** and
+**Deny**.
+
+**Next:** [Quick Start, step 5](/docs/quickstart#5-stream): start your first stream.
 
 ## Good to know
 
@@ -63,25 +57,25 @@ console.
   Punktfunk Host**. Quitting stops the host; with **Start at Login** on, it comes back at your
   next login.
 - **Web console.** **Open Web Console** opens it already signed in. From another device, go to
-  `https://<this Mac's address>:47992`. The setup window's last page shows the first password,
-  and `~/.config/punktfunk/web-password` holds it until you sign in with it once.
+  `https://<this Mac's address>:47992` ([how to find the address](/docs/quickstart#from-another-device)).
+  The setup window's last page shows the password. Until you have signed in with it once, it is also
+  in `~/.config/punktfunk/web-password`.
 - **Settings.** Change them in the console under **Host**. A line in
-  `~/.config/punktfunk/host.env` pins a setting; **Restart Punktfunk Host** applies the file.
-  See [Configuration](/docs/configuration).
-- **Displays.** Each session gets its own display at the client's mode, in HDR when the client
-  asks, and it goes when the session ends. What your other displays do meanwhile is under
-  [Your monitors while streaming](/docs/virtual-displays#topology). The host can stream a real
-  monitor instead: see [Stream a real monitor](/docs/stream-a-monitor).
-- **Controllers.** A client's controller reaches games as a DualSense, DualShock 4, Switch Pro
-  Controller or Xbox Wireless Controller, with rumble, motion, touchpad and light bar where the
-  real pad has them. Other types arrive as the nearest of these: see
+  `~/.config/punktfunk/host.env` sets a value yourself and locks that setting in the console;
+  **Restart Punktfunk Host** applies the file. See [Configuration](/docs/configuration).
+- **Your displays.** Each stream gets a display of its own, which goes away when the stream ends.
+  Meanwhile, the Mac's other displays show the stream's picture. To keep them as they are, change
+  [**Your monitors while streaming**](/docs/virtual-displays#topology). You can also
+  [stream a real monitor](/docs/stream-a-monitor).
+- **Controllers.** Games see your controller as a DualSense, DualShock 4, Switch Pro Controller or
+  Xbox Wireless Controller, with rumble, motion, touchpad and light bar where the real one has them.
+  Other types arrive as the nearest of these: see
   [Controller types](/docs/controller-types#types-by-host).
-- **Pen and touch.** A stylus arrives as a drawing tablet, with pressure, tilt and the eraser
-  ([Pen and stylus](/docs/input#pen-and-stylus)). macOS has no touch screens, so touch works as it
-  does with Sidecar: a tap clicks, a pan scrolls, a long press right-clicks, and two fingers zoom
-  and rotate.
+- **Pen and touch.** A stylus works as a drawing tablet, with pressure, tilt and the eraser
+  ([Pen and stylus](/docs/input#pen-and-stylus)). On a touchscreen, a tap clicks, a drag scrolls, a
+  long press right-clicks, and two fingers zoom and rotate.
 - **Monthly prompt.** About once a month, macOS asks whether Punktfunk Host may keep recording
-  the screen. Answer it at the Mac, or the next session shows nothing.
+  the screen. Answer it at the Mac, or the next stream shows no picture.
 - **Plugins.** The plugin runner is part of the app, and each plugin runs in its own sandbox.
   Install plugins from the console's store: [Plugins](/docs/plugins).
 - **Logs.** `~/.config/punktfunk/logs/` holds `host.log`, `web.log` and `runner.log`.
@@ -93,7 +87,14 @@ console.
 
 ## Uninstall
 
-Turn **Start at Login** off, choose **Quit Punktfunk Host** and move the app to the Trash.
-`~/.config/punktfunk` holds the host's identity, pairings and settings; delete it to forget
-them. Remove the app's entries under **Privacy & Security** in System Settings if you want
-them gone.
+1. Turn **Start at Login** off in the menu bar item, then choose **Quit Punktfunk Host**.
+2. Move **Punktfunk Host** from Applications to the Trash.
+
+Two folders stay behind, so a reinstall picks up where you left off. Delete them if you want them gone:
+
+- `~/.config/punktfunk`: your settings, paired devices, library and console password.
+- `~/.local/share/punktfunk`: the emulators that Punktfunk installed. **Several of them keep their
+  saves in here too**, in the `emulators` folder, for example Dolphin, PCSX2 and RetroArch. Copy that
+  folder first if you want to keep the saves.
+
+You can also remove the app's entries under **Privacy & Security** in System Settings.

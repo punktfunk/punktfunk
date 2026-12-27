@@ -49,6 +49,9 @@ pub struct HooksConfig {
 pub struct HookEntry {
     /// Exact kind (`stream.started`) or `domain.*` prefix; same vocabulary as SSE `?kinds=`.
     pub on: String,
+    /// Switched off: the hook stays in the list and never runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
     /// Exact-match constraints; every present field must match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<HookFilter>,
@@ -435,13 +438,18 @@ fn note_client_mismatch(h: &HookEntry, ev: &crate::events::EventKind, kind: &str
     }
 }
 
-/// The hooks this host runs: every stored one, but on a person's own account only a document
-/// that person wrote on their own lane.
+/// The hooks this host runs: every stored one that is switched on, but on a person's own account
+/// only a document that person wrote on their own lane.
 fn runnable() -> HooksConfig {
     let (cfg, person) = store().get_marked();
     if pf_paths::seat::own_account() && !person {
         return HooksConfig::default();
     }
+    switched_on(cfg)
+}
+
+fn switched_on(mut cfg: HooksConfig) -> HooksConfig {
+    cfg.hooks.retain(|h| !h.disabled);
     cfg
 }
 
@@ -1272,6 +1280,7 @@ mod tests {
         let ok = HooksConfig {
             hooks: vec![HookEntry {
                 on: "stream.*".into(),
+                disabled: false,
                 filter: None,
                 run: Some("echo hi".into()),
                 webhook: None,
@@ -1321,6 +1330,19 @@ mod tests {
         assert!(elevated.validate().is_err(), "elevated on a webhook alone");
     }
 
+    #[test]
+    fn a_disabled_hook_is_stored_and_never_runs() {
+        let doc = r#"{"hooks":[{"on":"stream.*","run":"a","disabled":true},
+            {"on":"stream.*","run":"b"}]}"#;
+        let cfg: HooksConfig = serde_json::from_str(doc).unwrap();
+        assert!(cfg.validate().is_ok());
+        let stored = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(stored.matches("disabled").count(), 1, "{stored}");
+        let runs = switched_on(cfg).hooks;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].run.as_deref(), Some("b"));
+    }
+
     /// Only Windows elevates. Anywhere else the command never starts, and the step reads as failed.
     #[cfg(unix)]
     #[test]
@@ -1341,6 +1363,7 @@ mod tests {
     fn a_holding_hook_blocks_until_its_command_exits() {
         let h = HookEntry {
             on: "game.launching".into(),
+            disabled: false,
             filter: None,
             run: Some("sleep 1".into()),
             webhook: None,
@@ -1377,6 +1400,7 @@ mod tests {
         let cfg = HooksConfig {
             hooks: vec![HookEntry {
                 on: "pairing.pending".into(),
+                disabled: false,
                 filter: Some(HookFilter {
                     plane: Some(Plane::Native),
                     ..Default::default()

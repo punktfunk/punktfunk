@@ -1,12 +1,12 @@
 //! Pointer and touch input inside the console.
 //!
-//! Widgets act on press, not release. Focused list and carousel items scroll toward
+//! Everything acts on press, not release. Focused list and carousel items scroll toward
 //! the centre, so the pressed row has already moved by lift; click-on-release would
 //! hit the wrong row. A finger's press reaches them only at its lift: `Touch` turns
 //! a tap into a press at the contact point and a drag into pans or scroll ticks.
 //!
 //! Coordinates are device pixels: the run loop converts (it owns the window and the
-//! display scale). A widget hit-tests the rect it drew last frame.
+//! display scale). What takes a pointer is where the last frame drew it.
 
 use pf_client_core::console::{PointerButton, PointerInput};
 use skia_safe::Rect;
@@ -61,15 +61,10 @@ impl Pointer {
         self.kind == PointerKind::Press
     }
 
-    /// Half-open, so neighbours can share an edge. An empty rect never hits — culled
-    /// list rows store `Rect::new_empty()` and keep their indices aligned.
+    /// Half-open, so neighbours can share an edge. An empty rect never hits.
     pub fn hits(&self, rect: Rect) -> bool {
         let (x, y) = (self.x as f32, self.y as f32);
         x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
-    }
-
-    pub fn pick(&self, rects: &[Rect]) -> Option<usize> {
-        rects.iter().position(|r| self.hits(*r))
     }
 }
 
@@ -77,8 +72,8 @@ impl Pointer {
 /// reads a finger the same way.
 ///
 /// A mouse press acts on contact. A finger down arms; a lift within slop is a tap,
-/// sent as Press + Release at the *anchor*, since widgets hit-test last frame's rects
-/// and the focused item may have scrolled since. Held still, [`Self::tick`] turns it
+/// sent as Press + Release at the *anchor*, since the last frame's places are what it is
+/// held against and the focused item may have scrolled since. Held still, [`Self::tick`] turns it
 /// into a [`PointerKind::LongPress`]. Past slop the gesture axis-locks and offers a
 /// [`PointerKind::PanStart`]; a surface that takes it gets every step and a
 /// [`PointerKind::Fling`] at lift, one that does not gets a Scroll tick per
@@ -378,17 +373,6 @@ mod tests {
         );
         assert!(!at(9.0, 20.0).hits(r));
         assert!(!at(0.0, 0.0).hits(Rect::new_empty()));
-    }
-
-    #[test]
-    fn pick_returns_the_first_match() {
-        let rects = [
-            Rect::new_empty(),
-            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
-            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
-        ];
-        assert_eq!(at(5.0, 5.0).pick(&rects), Some(1));
-        assert_eq!(at(50.0, 5.0).pick(&rects), None);
     }
 
     fn down(y: f32) -> PointerInput {

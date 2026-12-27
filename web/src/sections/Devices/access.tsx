@@ -86,10 +86,12 @@ export const levelLabel = (level: AccessLevel): string => {
 
 /**
  * The expiry the operator is choosing. "keep" only exists in the edit sheet (a device already
- * has an expiry and the PATCH is partial — omitting the field keeps it).
+ * has an expiry and the PATCH is partial — omitting the field keeps it), "invite" only while
+ * making a friend invite.
  */
 export type ExpiryChoice =
 	| "keep"
+	| "invite"
 	| "forever"
 	| "session"
 	| "1h"
@@ -139,7 +141,7 @@ export const grantFields = (
 	};
 };
 
-/** Relative seconds for the drafted expiry, or null for forever/keep/session (field omitted). */
+/** Relative seconds for the drafted expiry, or null for every choice that names none. */
 export const draftExpirySecs = (draft: AccessDraft): number | null => {
 	switch (draft.expiry) {
 		case "1h":
@@ -274,10 +276,10 @@ const GRANT_TOGGLES: {
 
 /**
  * The access picker: Access level (three presets + an Advanced expander with the grant toggles)
- * and Access expires (Forever / until disconnect / 1 h / 4 h / 8 h / custom, and Keep current
- * in the edit sheet). Three grant moments, one component —
- * approve dialog, Pair sheet, edit sheet. The two stack; an `@container` with room puts them side
- * by side.
+ * and Access expires (Forever / until disconnect / 1 h / 4 h / 8 h / custom, Keep current in the
+ * edit sheet, When the invite ends in the invite sheet). One component for every grant moment:
+ * approve dialog, Pair sheet, edit sheet, invite sheet. The two stack; an `@container` with room
+ * puts them side by side.
  */
 export const AccessPicker: FC<{
 	value: AccessDraft;
@@ -286,7 +288,9 @@ export const AccessPicker: FC<{
 	idPrefix: string;
 	/** Edit sheet: the device already has an expiry — offer "Keep current expiry" (= omit). */
 	allowKeepExpiry?: boolean;
-}> = ({ value, onChange, idPrefix, allowKeepExpiry }) => {
+	/** Invite sheet: offer access that lasts as long as the invite. */
+	allowInviteExpiry?: boolean;
+}> = ({ value, onChange, idPrefix, allowKeepExpiry, allowInviteExpiry }) => {
 	// The expander opens itself when the mask is already custom (a prefilled re-grant) — a
 	// "Custom" select over hidden toggles would name a state it doesn't show.
 	const [advanced, setAdvanced] = useState(
@@ -391,6 +395,11 @@ export const AccessPicker: FC<{
 					<SelectContent>
 						{allowKeepExpiry && (
 							<SelectItem value="keep">{m.access_expires_keep()}</SelectItem>
+						)}
+						{allowInviteExpiry && (
+							<SelectItem value="invite">
+								{m.access_expires_invite()}
+							</SelectItem>
 						)}
 						<SelectItem value="forever">
 							{m.access_expires_forever()}

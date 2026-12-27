@@ -426,6 +426,7 @@ oriented_bootstrap(const std::vector<JointSolveCamera> &cameras,
 			return false;
 		}
 		if (!joint_solve_refine(cameras, model, prior, Tcv_world_orientation, params.refine, out.refined)) {
+			out.refused.count(out.refined, params.refine);
 			continue;
 		}
 		if (rivals != nullptr && !rivals->empty()) {
@@ -446,6 +447,7 @@ oriented_bootstrap(const std::vector<JointSolveCamera> &cameras,
 			int ambiguous = ambiguous_rival(out.refined, rival_results);
 			if (ambiguous >= 0) {
 				out.ambiguous_rival = ambiguous;
+				out.refused.rival++;
 				continue;
 			}
 		}

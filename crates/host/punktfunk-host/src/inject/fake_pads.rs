@@ -5,6 +5,11 @@ use super::uhid_manager::{PadFeedback, PadProto};
 use super::xbox_proto::XboxState;
 use punktfunk_core::input::GamepadFrame;
 use punktfunk_core::quic::{HidOutput, RichInput};
+use std::sync::atomic::AtomicBool;
+
+/// Every device a manager row would build is a [`Buzzing`] one, for a test of a whole session in
+/// a process of its own.
+pub(crate) static BUZZING: AtomicBool = AtomicBool::new(false);
 
 /// A pad whose game holds one rumble level and one set of HID output, and writes both again on
 /// every poll.
@@ -63,12 +68,10 @@ impl PadProto for Buzzing {
 
 /// A pad that keeps every report written to it, in a DualSense's shape.
 #[derive(Clone, Default)]
-#[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
 pub(crate) struct Recording(std::rc::Rc<std::cell::RefCell<Vec<DsState>>>);
 
 impl Recording {
     /// The reports written since the last call.
-    #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
     pub(crate) fn take(&self) -> Vec<DsState> {
         self.0.take()
     }

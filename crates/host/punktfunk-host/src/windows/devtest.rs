@@ -504,6 +504,8 @@ pub fn pad_endpoint(args: &[String]) -> Result<()> {
                     p.endpoint_id,
                     pe::refuses_format(p.pad_index)
                 );
+                // The host read the endpoint at its own start and holds that verdict.
+                println!("pad-endpoint repair: restart the Punktfunk host to use it");
                 Ok(())
             }
             _ => {
