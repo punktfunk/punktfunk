@@ -1073,7 +1073,7 @@ export const EditProfileDialog: FC<{
 						/>
 					</div>
 				)}
-				{parts && <div className="space-y-4">{parts}</div>}
+				{parts && <div className="space-y-4 empty:hidden">{parts}</div>}
 				<DialogFooter>
 					<Button
 						type="button"

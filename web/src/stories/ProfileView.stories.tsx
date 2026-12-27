@@ -184,6 +184,28 @@ export const AnnasAgeLimit: Story = {
 	),
 };
 
+/** Anna plays as one of two Steam accounts: her own game, Leon's left out, and one she hid. */
+export const AnnasAccounts: Story = {
+	render: () => (
+		<Page>
+			<LibraryGrid
+				{...gridArgs}
+				games={{
+					data: annas.map((g) => {
+						if (g.id === "steam:1245620") return { ...g, accounts: ["Anna"] };
+						if (g.id === "steam:1086940")
+							return { ...g, accounts: ["Leon"], by_account: "other" };
+						if (g.id === "steam:413150")
+							return { ...g, hidden: false, by_account: "hidden" };
+						return g;
+					}),
+					...idle,
+				}}
+			/>
+		</Page>
+	),
+};
+
 /** The same, as lines. */
 export const AnnasAgeLimitAsList: Story = {
 	render: () => (
