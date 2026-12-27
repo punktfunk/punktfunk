@@ -570,15 +570,15 @@ fn opens_where(req: ConnectRequest, here: impl FnOnce(u16, &str) -> bool) -> Ope
 }
 
 /// Wake `host` and wait for it on this thread ([`wake_and_wait_with`]), with this client's own
-/// browse for its adverts and the hosts file's Keep this address, probing for 900 ms of every
-/// second. `each` sees every tick before its packet goes out and returns `false` to stop.
+/// browse for its adverts and the host's saved record, each probe as long as a presence sweep's.
+/// `each` sees every tick before its packet goes out and returns `false` to stop.
 ///
 /// [`wake_and_wait_with`]: crate::connect::wake_and_wait_with
 pub fn wake_and_wait(host: &HostTarget, each: impl FnMut(&WakeTick) -> bool) -> Woken {
-    use crate::connect::{wake_and_wait_with, WAKE_PROBE};
+    use crate::{connect::wake_and_wait_with, trust::PROBE_TIMEOUT};
     let mut adverts = crate::discovery::AdvertWatch::start();
     let advert = || adverts.poll(host.pin(), &host.addr, host.port);
-    wake_and_wait_with(host, host.keeps_addr(), WAKE_PROBE, advert, each)
+    wake_and_wait_with(host, host.record().as_ref(), PROBE_TIMEOUT, advert, each)
 }
 
 /// Everything a session needs, resolved by the caller — what `--resolved-spec`
@@ -1408,7 +1408,7 @@ mod tests {
         use punktfunk_core::quic::v2::msg::{ENROLL_NONE, UNLOCK_PASSWORD};
         let invite = HostInvite {
             server: "a.example:9771".into(),
-            secret: [7; 10],
+            code: [7; 20],
             pq: [8; 32],
             rejoin: Some([9; 16]),
             ended: false,
@@ -1461,7 +1461,7 @@ mod tests {
         let mut h = host("Desk", "10.0.0.2", "id-1", &"c".repeat(64));
         h.invite = Some(Box::new(HostInvite {
             server: "a.example".into(),
-            secret: pf_invite::parse_link_code("abcdefghjkmnpqrs").unwrap(),
+            code: pf_invite::parse_link_code("0123456789abcdefghjkmnpqrstvwxyz").unwrap(),
             pq: [8; 32],
             rejoin: Some([0xa5; 16]),
             ended: false,
@@ -1472,7 +1472,7 @@ mod tests {
         assert_eq!(args[0], "--host-label=Desk");
         assert_eq!(args[1], format!("--fp={}", "c".repeat(64)));
         let line = format!("{} {plan:?}", args.join(" ")).to_lowercase();
-        for hidden in ["abcdefghjkmnpqrs", "165, 165", "a5a5"] {
+        for hidden in ["0123456789abcdefghjkmnpqrstvwxyz", "165, 165", "a5a5"] {
             assert!(!line.contains(hidden), "{line}");
         }
         assert!(!args.join(" ").contains("10.0.0.2"));
@@ -1547,7 +1547,7 @@ mod tests {
         let mut join = HostTarget::default();
         join.invite = Some(Box::new(HostInvite {
             server: "a.example".into(),
-            secret: [7; 10],
+            code: [7; 20],
             pq: [8; 32],
             rejoin: None,
             ended: false,
@@ -1834,7 +1834,7 @@ mod tests {
     #[test]
     fn an_invite_link_joins_its_host() {
         let (fp, pq) = ("c".repeat(64), "b1".repeat(32));
-        let url = format!("punktfunk://invite/abcdefghjkmnpqrs?server=a.example&pq={pq}&name=Desk");
+        let url = format!("punktfunk://invite/0123456789abcdefghjkmnpqrstvwxyz?server=a.example&pq={pq}&name=Desk");
         let step = |url: &str, known: &KnownHosts| {
             let base = Settings {
                 auto_wake: true,

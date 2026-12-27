@@ -23,6 +23,8 @@ pub(crate) struct LaunchAsk {
     pub pads: PadsAsk,
     /// The stream's picture, which an emulator's render scale fills.
     pub screen: hermir::Size,
+    /// The session asks for a gamescope of its own, not for the box's session.
+    pub nests: bool,
     pub prep: Vec<crate::hooks::PrepCmd>,
     pub prep_env: Vec<(String, String)>,
 }
@@ -88,6 +90,7 @@ impl SessionLaunch {
                 device,
             },
             screen: Some(ask.screen),
+            nests: ask.nests,
         };
         let p = prepare(ask.target.as_ref(), &owner, &ask.prep, &ask.prep_env, gone);
         let launch = SessionLaunch {
@@ -262,6 +265,8 @@ pub(in crate::game) struct LaunchOwner {
     /// The stream's picture, which an emulator's render scale fills. `None` at the desk, whose
     /// screen the player set the emulator up for.
     screen: Option<hermir::Size>,
+    /// [`LaunchAsk::nests`]. `false` at the desk, which takes over no other device's launch.
+    nests: bool,
 }
 
 impl LaunchOwner {
@@ -279,6 +284,7 @@ impl LaunchOwner {
             profile,
             pads: Pads::Desk(pads),
             screen: None,
+            nests: false,
         }
     }
 
@@ -339,12 +345,7 @@ fn reclaim(owner: &LaunchOwner, id: Option<&str>) {
     let alone =
         |p: &&crate::events::ProfileRef| !crate::session_status::other_device_plays_as(&p.id, fp);
     if let Some(profile) = owner.profile.as_ref().filter(alone) {
-        #[cfg(target_os = "linux")]
-        let in_game_mode = crate::compositor_route::game_mode_takes_steam_titles(true)
-            && id.is_some_and(crate::library::launch_is_steam_title);
-        #[cfg(not(target_os = "linux"))]
-        let in_game_mode = false;
-        let from = crate::launchreg::take_over(fp, id, &profile.id, owner.plane, in_game_mode);
+        let from = crate::launchreg::take_over(fp, id, &profile.id, owner.plane, owner.nests);
         if let Some(from) = from {
             crate::gamelease::readopt(Some(&from), id);
         }
@@ -1122,6 +1123,7 @@ mod tests {
                 device: None,
             },
             screen: None,
+            nests: false,
         }
     }
 
@@ -1205,6 +1207,7 @@ mod tests {
         enum Left {
             OnItsScreen,
             OnTheDesktop,
+            OnTheDesktopOfANest,
             StillStreamed,
             BesideAStream,
         }
@@ -1220,7 +1223,14 @@ mod tests {
                 OnItsScreen,
                 false,
             ),
-            ("custom:left-desktop", "ann", native, OnTheDesktop, false),
+            ("custom:left-desktop", "ann", native, OnTheDesktop, true),
+            (
+                "custom:left-nest",
+                "ann",
+                native,
+                OnTheDesktopOfANest,
+                false,
+            ),
             ("custom:left-held", "ann", native, StillStreamed, false),
             ("custom:left-beside", "ann", native, BesideAStream, false),
         ] {
@@ -1233,7 +1243,7 @@ mod tests {
             let start = |owner| prepare(Some(&title), owner, &[], &[], &|| false).claim;
             let claim = start(&first).expect("a claim");
             assert!(claim.must_spawn(), "{id}: started once");
-            if left != OnTheDesktop {
+            if !matches!(left, OnTheDesktop | OnTheDesktopOfANest) {
                 claim.nested_in(up, true);
             }
             claim.launched();
@@ -1259,7 +1269,11 @@ mod tests {
                 crate::session_status::register(row)
             });
 
-            let next = start(&play_as("fp-handheld-2", profile, plane)).expect("a claim");
+            let next = start(&LaunchOwner {
+                nests: left == OnTheDesktopOfANest,
+                ..play_as("fp-handheld-2", profile, plane)
+            })
+            .expect("a claim");
             assert_eq!(!next.must_spawn(), adopts, "{id}");
             let ends = (crate::gamelease::pending_snapshot().iter())
                 .any(|(l, _)| l.game.id.as_deref() == Some(id));

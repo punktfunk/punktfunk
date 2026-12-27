@@ -99,6 +99,15 @@ pub(crate) fn haptics_live(pad: u8) -> bool {
     HAPTICS.live(pad)
 }
 
+/// The rumble `pad`'s coils play as `(left, right)`: none while haptics audio owns them. Every
+/// write to a DualSense names the coil source, so each one carries this.
+pub(crate) fn held_rumble(pad: u8) -> Option<(u8, u8)> {
+    if haptics_live(pad) {
+        return None;
+    }
+    punktfunk_core::audio::pad_bt::rumble_now(pad)
+}
+
 /// Weaker DualSense identity: name/description when the proplist has no USB ids.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn is_ds5_sink(name: &str, description: &str) -> bool {

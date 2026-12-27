@@ -1,107 +1,132 @@
 ---
 title: Samsung TV
-description: Stream to a Samsung TV with the Punktfunk app for Tizen — turn on browser streaming on the host, put the set in Developer Mode, install the app, pair and play.
+description: Install the Punktfunk app on a Samsung TV from 2024 or newer, pair it with your host and play. Includes the TV's Developer Mode and the setting your host needs.
 ---
 
-The Samsung TV app is the [browser client](/docs/browser-client) packaged for Tizen: the same
-page, opening in the controller interface so you can drive it with the remote. It lives in its own
-repository, [client-tizen](https://github.com/punktfunk/client-tizen), and runs on sets from 2024
-on (Tizen 8.0). It is a preview, and Samsung's store doesn't carry it, so you sideload it.
+Stream games from your Punktfunk host to a Samsung TV from 2024 or newer (Tizen 8.0 and up). The app
+is a preview. It isn't in Samsung's store, so you install it from a computer or a phone.
 
-Each copy has to be signed for the one set it goes on, so there is no ready-made package to
-download. Apps2Samsung signs and installs it from your PC; the command-line route below does the
-same by hand.
+The app is the [browser client](/docs/browser-client), packaged for the TV. It opens in the
+[controller interface](/docs/clients#the-controller-interface), so you can use it with the remote.
 
 ## 1. Turn on browser streaming on the host
 
 1. In the host's [web console](/docs/web-console), open **Host** and turn on **Browser
    streaming**.
-2. Leave **Browser origins** as it is. That list only applies to pages in a browser; the TV app
-   gets in either way, and pairing is what lets it stream.
+2. If you have filled in **Browser origins** for the browser client, add `file://` to that list. The
+   host refuses the TV otherwise. If the list is empty, leave it empty.
 3. Click **Restart Punktfunk**.
 4. Open TCP 47990 and UDP 9778 on the host. On Linux both are in the `punktfunk-native` firewall
-   profile; on Windows the host opens them ([Ports](/docs/ports)).
+   profile. On Windows the host opens them itself ([Ports](/docs/ports)).
 
 ## 2. Put the TV in Developer Mode
 
-1. Open the **Apps** page from the TV's left menu (not Search).
-2. Enter `12345` on a number pad. The remote has no digits: use the **123** or colour button, the
-   SmartThings app's remote, or a USB keyboard.
-3. Turn **Developer mode** on and enter your PC's IP address as the **Host PC IP**. Press **OK**.
-4. Hold the power button until the Samsung logo shows. The set restarts with Developer Mode on.
-
-`curl http://<tv address>:8001/api/v2/` shows `developerMode` and `developerIP` without touching
-the set.
+1. Open the **Apps** page from the TV's left menu, not from Search.
+2. Enter `12345` with number keys. If your remote has none, press its **123** or color button for a
+   number pad on the screen. The remote in the SmartThings app and a USB keyboard work too.
+3. Turn **Developer mode** on. As **Host PC IP**, enter the IP address of the computer or phone you
+   install from. Press **OK**.
+4. Hold the TV's power button until the Samsung logo shows. The TV restarts with Developer Mode on.
 
 ## 3. Install the app
 
-**With Apps2Samsung (recommended).** [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung)
-is a desktop app for Windows, macOS, Linux and Android that signs in to your Samsung account once,
-makes the certificate for your set and installs apps on it.
+A Samsung TV only installs an app that was signed for that one TV.
+[Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung) does this for you. It runs on Windows,
+macOS, Linux, Android and iPhone.
 
-1. Install Apps2Samsung and sign in to your Samsung account when it asks.
-2. Pick **punktfunk** from its list and your TV as the target, then install.
+1. Install Apps2Samsung on a device in the same network as the TV, and open it.
+2. Pick your TV. If the TV isn't ready, Apps2Samsung shows what is still missing.
+3. In its **Settings**, under **Installing**, add `punktfunk/client-tizen` to **Your sources**.
+   **punktfunk** then appears in the list of apps.
+4. Pick **punktfunk** and install it. The first time, sign in with your Samsung account.
 
-**By hand, with Samsung's tools.** For developers, or a set Apps2Samsung does not reach.
+Instead of steps 3 and 4, you can download `punktfunk-tizen-<version>.wgt` from the
+[latest release](https://github.com/punktfunk/client-tizen/releases/latest) and choose **Install a
+file…** on the **Install** tab.
 
-1. Download `punktfunk-tizen-<version>.wgt` from the latest
-   [client-tizen release](https://github.com/punktfunk/client-tizen/releases/latest). It is
-   unsigned.
-2. Clone [client-tizen](https://github.com/punktfunk/client-tizen) and build its Tizen CLI image:
-   `docker build --platform linux/amd64 -t punktfunk-tizen-cli:10.0 tools/toolchain`.
-3. Make a Samsung distributor certificate for your set: `sdb connect <tv address>:26101`, read the
-   DUID with `sdb shell 0 getduid`, and run `samsung-tv-cert --duid <DUID> --profile punktfunk`
-   (a browser login to your Samsung account is the one manual step).
-4. Sign and install: `tools/sign.sh punktfunk-tizen-<version>.wgt`, then
-   `TV=<tv address> tools/sign.sh install`.
+If you develop for Samsung TVs and sign apps yourself, the scripts are in
+[client-tizen](https://github.com/punktfunk/client-tizen).
 
 ## 4. Pair and stream
 
-1. Open **punktfunk** from the Apps page. It opens in the controller interface.
-2. Choose **Add host** and type the host's address with the remote (the on-screen keyboard opens).
-3. In the host's web console, open **Devices** and click **Pair a device**, then type the PIN it
-   shows on the TV ([Pair with a PIN](/docs/pairing#pair-with-a-pin)).
-4. Pick a title, or stream the desktop.
+1. Open **punktfunk** from the TV's Apps page.
+2. Choose **Add host** and type the host's IP address. The TV's on-screen keyboard opens.
+3. In the host's web console, open **Devices** and click **Pair a device**. Type the PIN it shows into
+   the TV ([Pair with a PIN](/docs/pairing#pair-with-a-pin)).
+4. Pick a game, or stream the desktop.
 
-In a stream, **Back** on the remote opens the quick menu with **Disconnect, keep the game running**
-selected; **End stream** closes the title if the host [is set to](/docs/when-a-game-ends). The TV's
-**Home** button leaves the stream the same way as **Disconnect**: the title keeps running on the
-host, and the library offers **Resume**. Pressing **Back** on the app's home screen asks whether to
-exit the app.
+A controller paired with the TV works as it does in any other Punktfunk app.
 
-A controller paired with the TV works as it does on any other client. The TV stays paired until
-you remove the app; installing it again over the old copy keeps the pairing.
+**To leave a stream**, press **Back** on the remote. A menu opens:
 
-## What the TV app does and does not do
+- **Disconnect, keep the game running** is already selected. Press **OK** and you can go back to the
+  game later: it stands in the library with **Resume**.
+- **End stream** closes the game too, if the host [is set to](/docs/when-a-game-ends). Press it twice.
 
-- Video: H.264 and HEVC at the set's own resolution, up to 1080p60. No AV1, no HDR, no 4K.
-- The set's game mode is on while the app runs.
-- No host discovery: type the address. No Wake-on-LAN from the TV.
+The TV's **Home** button and standby also end the stream and keep the game running. **Back** on the
+app's first screen asks whether to exit the app.
+
+## What works and what doesn't
+
+| | On a Samsung TV |
+|---|---|
+| Resolution | Up to 1920 × 1080 at 60 Hz |
+| Codecs | H.264 and HEVC. No AV1 |
+| HDR | No |
+| Finding hosts | No. You type the host's address |
+| Waking a sleeping host | No |
+
+The TV's own game mode is on while the app runs.
+
+## Update
+
+In Apps2Samsung, open **On the TV** and click **Update** beside **punktfunk**. The TV stays paired. If
+you installed the app from a file, download the new version and install it the same way.
+
+## Remove
+
+1. Delete **punktfunk** from the TV's **Apps** page, or in Apps2Samsung under **On the TV**.
+2. In the host's web console, open **Devices** and unpair the TV.
 
 ## Troubleshooting
 
 ### "Browser streaming is off on this host"
 
-Do [step 1](#1-turn-on-browser-streaming-on-the-host). The host answers the TV only while
-**Browser streaming** is on.
+Do [step 1](#1-turn-on-browser-streaming-on-the-host). The host only answers the TV while **Browser
+streaming** is on.
 
 ### "No answer"
 
-The address is wrong, the host is off, or something between the TV and the host blocks TCP 47990.
-The TV and the host don't need to be on the same subnet, as long as the TV can reach the host on
-both ports.
+The address is wrong, the host is off, or a firewall between the TV and the host blocks TCP 47990. The
+TV and the host can be on different networks, as long as the TV can reach the host on both ports from
+[step 1](#1-turn-on-browser-streaming-on-the-host).
+
+### Browser streaming is on, but the TV still can't connect
+
+Look at **Browser origins** on the host. If that list has entries, `file://` has to be one of them. See
+[step 1](#1-turn-on-browser-streaming-on-the-host).
 
 ### The install fails with `Invalid certificate chain`
 
-The set refuses a certificate that wasn't made for it. Apps2Samsung makes the right one by itself.
-By hand, check that the DUID in your distributor certificate is the one `sdb shell 0 getduid`
-prints, not the one `webapis.productinfo.getDuid()` returns.
+The TV refuses a certificate that wasn't made for it. Apps2Samsung makes the right one by itself. If
+you sign the app yourself, make the certificate for the TV ID that `sdb shell 0 getduid` prints.
+
+### Apps2Samsung says "Author certificate not match"
+
+The app on the TV was signed with another certificate, for example from another computer. Remove the
+app from the TV, install it again and pair it again.
+
+### The TV doesn't accept an install
+
+Check that Developer Mode is still on. From a computer, `curl http://<tv address>:8001/api/v2/` shows
+the TV's `developerMode` and `developerIP`. The IP address has to be the one of the device you install
+from.
 
 ### The app is gone after a firmware update
 
-A major firmware update can remove sideloaded apps. Install it again; the pairing is kept.
+A major firmware update can remove apps that didn't come from Samsung's store. Install the app again.
 
-### The Frame
+### A TV from The Frame line refuses the certificate
 
-Some sets in Samsung's The Frame line on Tizen 9 refuse a certificate even when it was made for
+Some TVs from Samsung's The Frame line with Tizen 9 refuse a certificate even when it was made for
 them. There is no fix for this yet.

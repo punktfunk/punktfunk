@@ -12,6 +12,9 @@ mod access;
 mod clipboard;
 mod connect;
 mod cursor;
+// It adopts file descriptors.
+#[cfg(unix)]
+mod files;
 mod input;
 mod launch;
 mod planes;

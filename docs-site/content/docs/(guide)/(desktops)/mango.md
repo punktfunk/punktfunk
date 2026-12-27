@@ -1,88 +1,84 @@
 ---
 title: mango
-description: Stream a mango session through its own headless outputs, and fix socket and capture problems.
+description: Stream a mango desktop, what it needs, and how to fix it when it doesn't work.
 ---
 
-Stream a [mango](https://github.com/mangowm/mango) session, the dwl-based wlroots compositor. mango
-creates headless outputs itself, so it needs no fork or plugin. Install the host first:
-[Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or [Fedora](/docs/fedora).
+The host can stream a [mango](https://github.com/mangowm/mango) desktop. It needs **mango 0.17.1 or
+newer** and a graphics card that can [encode video](/docs/requirements#gpu-and-driver).
 
 ## What works
 
-- Each client gets its own headless output at its size and refresh rate, with a name starting
-  `PF-`, created over mango's IPC. When the client leaves, the output is switched off and the next
-  client reuses it.
-- The host captures it straight from the compositor into the GPU encoder, with no copy. No chooser
-  appears. A [real monitor](/docs/stream-a-monitor) streams the same way, and a monitor that mango
-  put to sleep wakes up for the stream.
-- Keyboard and mouse go in through the wlroots virtual pointer and keyboard protocols.
-- Library launches open on a tag of the streamed output, and the host switches back when the game
-  ends: see [Automation](/docs/automation#a-launch-on-its-own-workspace).
-- **Turn off** in [Your monitors while streaming](/docs/virtual-displays#topology) switches your
-  monitors off and puts each back where it was when the stream ends.
+- Each device gets a virtual display of its own, at that device's resolution and refresh rate. No
+  dialog asks you which screen to share.
+- Keyboard and mouse work.
+- A game that you start from the app's library opens on a tag of its own on the virtual display. The
+  host switches back when the game ends:
+  [Automation](/docs/automation#a-launch-on-its-own-workspace).
+- You can also [stream a real monitor](/docs/stream-a-monitor). If mango put that monitor to sleep, it
+  wakes up for the stream.
 
-It needs mango **0.17.1 or newer**, the first version that names the outputs it creates.
+## Set it up [#start-the-host]
 
-## host.env
+1. Install the host: [Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or [Fedora](/docs/fedora).
+2. Log in to **mango** from the login screen, or run `mango` from a text console.
+3. Start the host from a terminal inside that session:
 
-Nothing is required: the host finds mango on every connect, so you don't need to export
-`MANGO_INSTANCE_SIGNATURE`.
+   ```sh
+   systemctl --user enable --now punktfunk-host
+   ```
 
-Leave `PUNKTFUNK_COMPOSITOR` unset: a pin turns off detection and session following. It accepts
-`mango` if you need it. Every other option is in [Configuration](/docs/configuration).
+4. Open the [web console](/docs/web-console) and [pair a device](/docs/pairing).
 
-## Start the host
-
-Pick **mango** in your display manager, or run `mango` from a TTY. From inside that session:
-
-```sh
-systemctl --user enable --now punktfunk-host
-journalctl --user -u punktfunk-host -f    # watch it start and print its fingerprint
-```
-
-Open [the web console](/docs/web-console) to pair a [client](/docs/clients).
+You don't have to change `host.env`, the host's settings file. Leave `PUNKTFUNK_COMPOSITOR` out of it.
+With a desktop set there, the host no longer finds your desktop by itself, and a stream ends when you
+switch to another desktop or to Game Mode.
 
 ## Known limits
 
-- Streams need a GPU encoder. The host captures mango only straight from the compositor, never
-  through a screen cast: see [below](#no-direct-capture).
-- SDR only. HDR on Linux needs [gamescope](/docs/gamescope#hdr-on-gamescope) or
-  [Hyprland](/docs/hyprland) — see [HDR](/docs/hdr#other-linux-desktops).
-- Switched-off `PF-` outputs stay in mango's output list until nobody streams. mango can only
-  remove all headless outputs at once, so if you have a headless output of your own, they stay
-  until mango restarts.
-- A config reload during a stream turns on the monitors that **Turn off** switched off, and the
-  host doesn't switch them off again. The reload also lights the switched-off `PF-` outputs; the
-  host turns those off again when a client connects or leaves.
+- **No streaming without a video encoder:** **Encoder** can't be set to **Software** on this desktop:
+  [the message you get](#no-direct-capture).
+- **HDR:** the desktop streams in SDR. A game that you start from the app's library can stream in HDR:
+  [HDR](/docs/hdr#linux--gamescope).
+- **Touch:** [Touch passthrough](/docs/input#touch-modes) doesn't work here. The app uses **Trackpad**
+  instead and says so.
+- **Display scale:** it comes only from your mango settings:
+  [Scaling](/docs/virtual-displays#persistent-scaling).
+- **Turning your monitors off while you stream:** if you reload your mango settings during a stream, the
+  monitors turn back on and stay on. See
+  [Your monitors while streaming](/docs/virtual-displays#topology).
+- **Leftover displays:** when a device disconnects, its display stays in mango's list, turned off, until
+  no device streams any more. The names start with `PF-`. If you have a headless display of your own in
+  mango, they stay until mango restarts.
 
 ## Troubleshooting
 
 ### "no running mango IPC socket"
 
-The host found no running mango for its user: it started outside your mango session, or
-`PUNKTFUNK_COMPOSITOR` pins mango while another desktop runs. Start the host from inside the
-session, as above, and leave the pin unset.
+The host can't find a running mango. Start the host from a terminal inside your mango session, as in
+[Set it up](#start-the-host). If `host.env` has a `PUNKTFUNK_COMPOSITOR` line, delete it.
 
 ### "The host can't stream this mango session without a GPU encoder" [#no-direct-capture]
 
-**Encoder** is set to **Software**, or **Direct capture** is off, and the host has no screen cast
-of mango to fall back to. Set **Encoder** to **Auto** and turn **Direct capture** back on
-([Configuration](/docs/configuration)). If **Auto** finds no GPU encoder, see
-[GPU and driver](/docs/requirements#gpu-and-driver).
+On mango, the host needs the graphics card's video encoder. In the web console, under **Host** →
+**Video**:
+
+1. Set **Encoder** to **Auto**.
+2. Turn **Direct capture** on (advanced).
+
+If the message stays, the host found no encoder: check your
+[graphics driver](/docs/requirements#gpu-and-driver).
 
 ### "mango … can't name a virtual output"
 
-This mango is older than 0.17.1. Update it: the host won't create an output it couldn't find
-again.
+This mango is older than 0.17.1. Update it.
 
 ### "mango runs nested"
 
-mango runs inside another desktop, where each output it creates is a window. Start mango from your
-display manager or a TTY instead.
+mango is running in a window inside another desktop, where it can't create a virtual display. Log in to
+mango from the login screen instead.
 
 ### "mango listed no PF-… within 1.5s"
 
-mango didn't create the headless output. mango's own log says why. It needs its headless
-backend, which it starts with every session.
+mango didn't create the virtual display. Its own log says why.
 
-More fixes in [Troubleshooting](/docs/troubleshooting).
+More causes are in [Troubleshooting](/docs/troubleshooting).

@@ -16,6 +16,7 @@
 use crate::clipboard::{ClipCommand, ClipEventCore};
 use crate::config::{CompositorPref, GamepadPref, Mode};
 use crate::error::{PunktfunkError, Result};
+use crate::files::{FileCommand, FileEvent};
 use crate::input::{InputEvent, InputKind, PadMouseMode};
 use crate::quic::v2::report::{Entry, FrameTime};
 use crate::quic::{
@@ -245,6 +246,9 @@ pub struct NativeClient {
     /// Outbound fetch ids. Stay below [`crate::clipboard::INBOUND_REQ_FLAG`] or they collide
     /// with inbound serve `req_id`.
     next_xfer_id: AtomicU32,
+    file_cmd_tx: tokio::sync::mpsc::UnboundedSender<FileCommand>,
+    /// The next send's id, from 1.
+    next_send: AtomicU32,
     /// Wrapping [`crate::quic::PenBatch::seq`]; the host's reorder gate compares it.
     pen_seq: AtomicU16,
     /// The host's offer. The pub fields below are copies of it, read by embedders.
@@ -815,6 +819,7 @@ impl NativeClient {
             tokio::sync::mpsc::unbounded_channel::<pad_touch::Contact>();
         let (ctrl_tx, ctrl_rx) = tokio::sync::mpsc::channel::<CtrlRequest>(CTRL_QUEUE);
         let (clip_cmd_tx, clip_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<ClipCommand>();
+        let (file_cmd_tx, file_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<FileCommand>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Negotiated>>();
         let shared = Arc::new(ClientShared::new(params.mode));
         shared
@@ -836,6 +841,7 @@ impl NativeClient {
             advertised_client_caps(params.client_caps, params.audio_rate_hz, params.audio_bits);
         let shared_w = shared.clone();
         let ctrl_tx_pump = ctrl_tx.clone(); // pump sends its bitrate, probe and re-sync asks
+        let file_cmd_tx_pump = file_cmd_tx.clone();
         let worker = std::thread::Builder::new()
             .name("punktfunk-client".into())
             .spawn(move || {
@@ -865,6 +871,8 @@ impl NativeClient {
                     ctrl_rx,
                     ctrl_tx: ctrl_tx_pump,
                     clip_cmd_rx,
+                    file_cmd_rx,
+                    file_cmd_tx: file_cmd_tx_pump,
                     ready_tx,
                 }));
             })
@@ -931,6 +939,8 @@ impl NativeClient {
             ctrl_tx,
             clip_cmd_tx,
             next_xfer_id: AtomicU32::new(1),
+            file_cmd_tx,
+            next_send: AtomicU32::new(1),
             pen_seq: AtomicU16::new(0),
             welcome,
             mgmt_port: welcome.mgmt_port,
@@ -2391,7 +2401,11 @@ impl NativeClient {
 
     /// Opt-in clipboard. Nothing is announced until `enabled = true`. `flags` carries
     /// [`crate::quic::CLIP_FLAG_FILES`]. Host replies with a `State` ([`NativeClient::next_clip`]).
+    /// Turning it off also ends what [`Self::clip_files`] let the host read.
     pub fn clip_control(&self, enabled: bool, flags: u8) -> Result<()> {
+        if !enabled {
+            let _ = self.file_cmd_tx.send(FileCommand::Forget);
+        }
         self.ctrl_tx
             .try_send(CtrlRequest::ClipControl(ClipControl { enabled, flags }))
             .map_err(|_| PunktfunkError::Closed)
@@ -2402,6 +2416,16 @@ impl NativeClient {
     pub fn clip_offer(&self, seq: u32, kinds: Vec<ClipKind>) -> Result<()> {
         self.ctrl_tx
             .try_send(CtrlRequest::ClipOffer(ClipOffer { seq, kinds }))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// The files of the copy that offer `seq` announces as
+    /// [`crate::quic::CLIP_MIME_FILES`]: files, and folders with what is in them. Call it
+    /// before [`Self::clip_offer`]. Core answers what the host asks about them and reads
+    /// them itself, for as long as the copy is one of the newest few.
+    pub fn clip_files(&self, seq: u32, paths: Vec<std::path::PathBuf>) -> Result<()> {
+        self.file_cmd_tx
+            .send(FileCommand::Copied { seq, paths })
             .map_err(|_| PunktfunkError::Closed)
     }
 
@@ -2444,6 +2468,106 @@ impl NativeClient {
     /// thread onto the OS pasteboard.
     pub fn next_clip(&self, timeout: Duration) -> Result<ClipEventCore> {
         pull(&self.planes.clip, timeout)
+    }
+
+    /// Whether this session can send files now: [`crate::quic::FILE_OK`], or the reason as a
+    /// status. [`crate::quic::FILE_HOST_OLD`] for a host older than file sends,
+    /// [`crate::quic::FILE_OFF`] for one whose setting takes none,
+    /// [`crate::quic::FILE_NOT_PERMITTED`] without the Clipboard right. Read live.
+    pub fn file_gate(&self) -> u8 {
+        use crate::quic::v2::registry::{FEATURE_FILES, FEATURE_FILES_OPEN};
+        file_gate(
+            self.features().has(FEATURE_FILES),
+            self.features().has(FEATURE_FILES_OPEN),
+            self.access_grants(),
+        )
+    }
+
+    /// Send `paths` to the host: files, and folders with what is in them. Core reads them.
+    /// Returns the send's id, which every [`FileEvent`] of it carries. `Unsupported` unless
+    /// [`Self::file_gate`] is open: nothing is opened toward a host that would not answer.
+    pub fn send_files(&self, paths: Vec<std::path::PathBuf>) -> Result<u32> {
+        self.start_send(|send| FileCommand::Send { send, paths })
+    }
+
+    /// [`Self::send_files`] for files this embedder opened, each under the name beside it.
+    /// For a platform whose file picker hands out an open file and no path.
+    pub fn send_open(&self, files: Vec<(std::fs::File, String)>) -> Result<u32> {
+        self.start_send(|send| FileCommand::SendOpen { send, files })
+    }
+
+    fn start_send(&self, command: impl FnOnce(u32) -> FileCommand) -> Result<u32> {
+        if self.file_gate() != crate::quic::FILE_OK {
+            return Err(PunktfunkError::Unsupported("the host takes no files now"));
+        }
+        let send = self.next_send.fetch_add(1, Ordering::Relaxed);
+        self.file_cmd_tx
+            .send(command(send))
+            .map_err(|_| PunktfunkError::Closed)?;
+        Ok(send)
+    }
+
+    /// Stop a send or a pull. Its `Ended` or `Pulled` event follows. Files of a send that
+    /// landed stay, and a pull leaves nothing.
+    pub fn cancel_send(&self, send: u32) -> Result<()> {
+        self.file_cmd_tx
+            .send(FileCommand::Cancel { send })
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// What the host's copy of offer `seq` holds at `path`: the copied items for an empty
+    /// path, else a folder's entries. The host's offer names the copy with the kind
+    /// [`crate::quic::CLIP_MIME_FILES`]. Await the answer, or block on it off a runtime.
+    pub fn clip_files_list(
+        &self,
+        seq: u32,
+        path: String,
+    ) -> crate::files::Told<Vec<crate::quic::FileEntry>> {
+        let (told, answer) = tokio::sync::oneshot::channel();
+        let _ = self.file_cmd_tx.send(FileCommand::List { seq, path, told });
+        answer
+    }
+
+    /// The bytes of the host's file at `path` from `offset` to its end, and how many they
+    /// are. For a paste target that reads on demand.
+    pub fn clip_files_read(
+        &self,
+        seq: u32,
+        path: String,
+        offset: u64,
+    ) -> crate::files::Told<(u64, crate::files::HostBytes)> {
+        let (told, answer) = tokio::sync::oneshot::channel();
+        let read = FileCommand::Read {
+            seq,
+            path,
+            offset,
+            told,
+        };
+        let _ = self.file_cmd_tx.send(read);
+        answer
+    }
+
+    /// Copy the host's item at `path` to `dest` on this device: a file, or a folder with
+    /// what is in it. For a paste into a place the desktop names. Returns the pull's id:
+    /// [`FileEvent::Pulling`] says how far it is, [`FileEvent::Pulled`] how it ended, and
+    /// [`Self::cancel_send`] stops it. Nothing is at `dest` unless it ended well.
+    pub fn clip_files_pull(&self, seq: u32, path: String, dest: std::path::PathBuf) -> Result<u32> {
+        let pull = self.next_send.fetch_add(1, Ordering::Relaxed);
+        let command = FileCommand::Pull {
+            pull,
+            seq,
+            path,
+            dest,
+        };
+        self.file_cmd_tx
+            .send(command)
+            .map_err(|_| PunktfunkError::Closed)?;
+        Ok(pull)
+    }
+
+    /// The next event of this session's sends and pulls: progress, then how each ended.
+    pub fn next_file_event(&self, timeout: Duration) -> Result<FileEvent> {
+        pull(&self.planes.file, timeout)
     }
 
     /// Opus mic uplink (0xCB). `seq`/`pts_ns` are caller diagnostics. Best-effort; no retransmit.
@@ -2955,6 +3079,19 @@ mod touchpad_use_tests {
 }
 
 /// A plane's timeout is [`PunktfunkError::NoFrame`]; a dropped worker is `Closed`.
+/// [`NativeClient::file_gate`] from the two feature bits and the live grants.
+fn file_gate(speaks: bool, open: bool, grants: u32) -> u8 {
+    if !speaks {
+        crate::quic::FILE_HOST_OLD
+    } else if !open {
+        crate::quic::FILE_OFF
+    } else if grants & crate::quic::GRANT_CLIPBOARD == 0 {
+        crate::quic::FILE_NOT_PERMITTED
+    } else {
+        crate::quic::FILE_OK
+    }
+}
+
 fn plane_err(e: RecvTimeoutError) -> PunktfunkError {
     match e {
         RecvTimeoutError::Timeout => PunktfunkError::NoFrame,

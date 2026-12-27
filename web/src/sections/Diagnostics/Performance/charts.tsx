@@ -25,16 +25,19 @@ import { dur, frameBudgetMs, latencyCeilingMs, msTick } from "./units";
 
 const CHART_H = 240;
 
-const axisTick = { fontSize: 11, fill: "var(--muted-foreground)" } as const;
-const gridStroke = "var(--border)";
-const tooltipStyle = {
+export const axisTick = {
+	fontSize: 11,
+	fill: "var(--muted-foreground)",
+} as const;
+export const gridStroke = "var(--border)";
+export const tooltipStyle = {
 	background: "var(--card)",
 	border: "1px solid var(--border)",
 	borderRadius: 8,
 	fontSize: 12,
 	color: "var(--foreground)",
 } as const;
-const legendStyle = { fontSize: 12 } as const;
+export const legendStyle = { fontSize: 12 } as const;
 const budgetLabel = {
 	position: "insideTopRight",
 	fontSize: 11,
@@ -92,7 +95,7 @@ function useMounted(): boolean {
 }
 
 /** Reserves the chart's height during SSR / before mount, then swaps in the responsive chart. */
-function ChartFrame({ children }: { children: ReactElement }) {
+export function ChartFrame({ children }: { children: ReactElement }) {
 	const mounted = useMounted();
 	if (!mounted) return <div style={{ height: CHART_H }} aria-hidden />;
 	return (

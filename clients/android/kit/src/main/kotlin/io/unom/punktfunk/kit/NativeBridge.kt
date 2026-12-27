@@ -1119,6 +1119,27 @@ object NativeBridge {
      */
     external fun nativeNextClip(handle: Long): String?
 
+    // ---- File sends: the app opens what a person picked, the core sends it ----
+
+    /** `0` when this session may send files, else the `FILE_*` status that says why not. */
+    external fun nativeFileGate(handle: Long): Int
+
+    /**
+     * Send the files of [picked], a line `<fd>:<name>` each. The descriptors are the native
+     * side's from here on, whatever it returns: the send's id, or -1 when none started.
+     */
+    external fun nativeSendFiles(handle: Long, picked: String): Int
+
+    /** Stop the send [send]. Its `ended` line follows; files that landed stay. */
+    external fun nativeCancelFiles(handle: Long, send: Int)
+
+    /**
+     * The next event of this session's sends, or null when there is none. Never blocks.
+     * `progress:<send>:<sent>:<total>` · `ended:<send>:<end>:<items>:<n>:<first><folder>`,
+     * where `<n>` counts the chars of `<first>`.
+     */
+    external fun nativeNextFile(handle: Long): String?
+
     // ---- Gamepad: each controller forwarded on its own wire pad index (0..15, low byte of flags) ----
     // The pad index is assigned per Android device by GamepadRouter. The core folds the
     // per-transition events into seq'd GamepadState snapshots keyed on this index and owns the

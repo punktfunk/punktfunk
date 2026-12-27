@@ -63,6 +63,8 @@ const SETTLE: Duration = Duration::from_millis(100);
 #[derive(Debug, Default)]
 pub struct SharedStats {
     stop: AtomicBool,
+    /// The socket refused a QUIC send as its buffer was full: the next send waits.
+    full: AtomicBool,
     host: Mutex<Option<SocketAddr>>,
     /// Media packets handed to the session.
     pub media: AtomicU64,
@@ -600,23 +602,27 @@ impl Reader {
     }
 }
 
-/// Retries a send after a millisecond: the client's QUIC traffic is light and fills its
-/// socket buffer only behind a stalled link.
+/// Says when quinn may send. That is at once, except after a send the socket refused as its
+/// buffer was full: then a millisecond later. quinn asks before every packet, so a wait
+/// here is a wait for every key press.
 #[derive(Debug)]
-struct RetrySoon(Option<Pin<Box<tokio::time::Sleep>>>);
+struct RetrySoon {
+    stats: Arc<SharedStats>,
+    wait: Option<Pin<Box<tokio::time::Sleep>>>,
+}
 
 impl quinn::UdpPoller for RetrySoon {
     fn poll_writable(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<std::io::Result<()>> {
-        let sleep = self
-            .0
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep(Duration::from_millis(1))));
-        match sleep.as_mut().poll(cx) {
-            Poll::Ready(()) => {
-                self.0 = None;
-                Poll::Ready(Ok(()))
-            }
-            Poll::Pending => Poll::Pending,
+        let me = &mut *self;
+        if me.wait.is_none() && !me.stats.full.swap(false, Ordering::Relaxed) {
+            return Poll::Ready(Ok(()));
         }
+        let wait = me
+            .wait
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(Duration::from_millis(1))));
+        std::task::ready!(wait.as_mut().poll(cx));
+        me.wait = None;
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -818,21 +824,28 @@ impl quinn::AsyncUdpSocket for HostSocket {
 
 impl quinn::AsyncUdpSocket for ClientSocket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn quinn::UdpPoller>> {
-        Box::pin(RetrySoon(None))
+        Box::pin(RetrySoon {
+            stats: self.stats.clone(),
+            wait: None,
+        })
     }
 
     /// Held across the send: [`ClientMedia::set_host`] connects under the same lock. An
     /// unconnected send carries the audio mark (`send_marked`).
     fn try_send(&self, transmit: &Transmit) -> std::io::Result<()> {
         let peer = self.peer.lock().unwrap_or_else(|e| e.into_inner());
-        match *peer {
+        let sent = match *peer {
             Some(p) if canonical(transmit.destination) == p => {
                 send_connected(&self.socket, transmit, &self.stats)
             }
             _ => send_marked(&self.socket, transmit, super::MediaClass::Audio, || {
                 send_split_if_refused(&self.socket, &self.state, transmit)
             }),
+        };
+        if matches!(&sent, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock) {
+            self.stats.full.store(true, Ordering::Relaxed);
         }
+        sent
     }
 
     fn poll_recv(
@@ -1259,6 +1272,24 @@ mod tests {
     }
 
     /// The waker ends a wait in progress with an empty batch, which holds no datagram.
+    #[tokio::test]
+    async fn a_quic_send_waits_only_after_the_socket_refused_one() {
+        let stats = Arc::new(SharedStats::default());
+        let mut poller = Box::pin(RetrySoon {
+            stats: stats.clone(),
+            wait: None,
+        });
+        let mut ready = || {
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            quinn::UdpPoller::poll_writable(poller.as_mut(), &mut cx).is_ready()
+        };
+        assert!(ready() && ready());
+        stats.full.store(true, Ordering::Relaxed);
+        assert!(!ready());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(ready() && ready());
+    }
+
     #[test]
     fn the_waker_ends_a_wait_without_a_datagram() {
         let (_socket, media) = client_socket("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -1410,10 +1441,13 @@ mod tests {
         );
     }
 
+    /// The bytes of [`invite`]'s packet.
+    const INVITE_LEN: usize = 17;
+
     /// An invite packet that carries `id`.
     fn invite(id: u8) -> Vec<u8> {
         pf_invite::Message::Gone {
-            invite_id: [id; 16],
+            invite_id: [id; 10],
         }
         .encode()
     }
@@ -1421,7 +1455,7 @@ mod tests {
     #[test]
     fn invites_leave_a_batch_and_the_rest_closes_up() {
         let i = |id| invite(id);
-        let q = |b| vec![b; 23];
+        let q = |b| vec![b; INVITE_LEN];
         let short = vec![0x4f; 9];
         type Datagrams<'a> = &'a [Vec<u8>];
         let cases: [(Datagrams, Datagrams); 9] = [
@@ -1447,7 +1481,7 @@ mod tests {
             // What lies past `len` is an earlier read's and never a datagram.
             buf.extend(i(9));
             let mut taken = Vec::new();
-            let left = take_invites(&mut buf, 23, len, |p| taken.push(p.to_vec()));
+            let left = take_invites(&mut buf, INVITE_LEN, len, |p| taken.push(p.to_vec()));
             assert_eq!(taken, invites, "{sent:x?}");
             let rest: Vec<_> = sent.iter().filter(|d| !invites.contains(d)).collect();
             let rest: Vec<u8> = rest.into_iter().flatten().copied().collect();
@@ -1488,19 +1522,19 @@ mod tests {
         let state = UdpSocketState::new((&peer).into()).unwrap();
         let batch = [
             invite(1),
-            vec![0x40; 23],
+            vec![0x40; INVITE_LEN],
             invite(2),
-            vec![0xc0; 23],
+            vec![0xc0; INVITE_LEN],
             vec![0x41; 9],
         ];
         let batched = state.max_gso_segments() >= batch.len();
         let whole = batch.concat();
-        for contents in whole.chunks(if batched { whole.len() } else { 23 }) {
+        for contents in whole.chunks(if batched { whole.len() } else { INVITE_LEN }) {
             let t = Transmit {
                 destination: peer.peer_addr().unwrap(),
                 ecn: None,
                 contents,
-                segment_size: batched.then_some(23),
+                segment_size: batched.then_some(INVITE_LEN),
                 src_ip: None,
             };
             state.send((&peer).into(), &t).unwrap();

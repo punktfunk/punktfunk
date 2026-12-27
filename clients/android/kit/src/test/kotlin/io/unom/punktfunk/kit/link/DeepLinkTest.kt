@@ -109,7 +109,7 @@ class DeepLinkVectorTest {
 
     @Test
     fun anInvitesWebAddressReadsAsItsAppLink() {
-        val rest = "7K2M9QXR4TB6WCNP?server=invite.punktfunk.unom.io&pq=${"ab".repeat(32)}&name=Desk%20PC"
+        val rest = "7K2M9QXR4TB6WCNP7K2M9QXR4TB6WCNP?server=invite.punktfunk.unom.io&pq=${"ab".repeat(32)}&name=Desk%20PC"
         val app = DeepLinks.parse("punktfunk://invite/$rest")
         assertTrue(app is DeepLinkResult.Parsed)
         val pages = listOf(

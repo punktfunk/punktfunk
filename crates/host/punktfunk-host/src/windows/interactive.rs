@@ -229,6 +229,25 @@ pub(crate) fn session_user_var(name: &str) -> Option<String> {
         })
 }
 
+/// The Downloads folder of the session user, where they keep it. A SYSTEM host asks with their
+/// token: asked as itself, the answer is a folder of SYSTEM's. `None` with nobody signed in.
+pub(crate) fn session_user_downloads() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let token = match crate::hooks::running_as_system() {
+        true => Some(session_user_token().ok()?),
+        false => None,
+    };
+    let token = token.as_ref().map(|t| **t);
+    // SAFETY: the id is a constant and `token` a live token for the call, which keeps neither.
+    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, token) }.ok()?;
+    // SAFETY: `path` is the NUL-terminated string the call returned, read before it is freed.
+    let dir = unsafe { path.to_string() }.ok().map(PathBuf::from);
+    // SAFETY: `path` is the call's own allocation, freed once and not read again.
+    unsafe { CoTaskMemFree(Some(path.as_ptr().cast())) };
+    dir
+}
+
 /// Runs `f` on this thread as the session user: a file it opens is checked against their rights,
 /// never this host's. A process `f` starts is still this host's.
 pub fn as_session_user<R>(f: impl FnOnce() -> R) -> Result<R> {

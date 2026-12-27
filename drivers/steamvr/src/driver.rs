@@ -495,6 +495,30 @@ pub fn dashboard(open: bool) {
     }
 }
 
+/// A process joined or left SteamVR's server, or SteamVR raised a quit for one process or for
+/// itself.
+pub fn process(event: u32, pid: u32, forced: bool, lost: bool) {
+    if let Some(line) = process_line(event, pid, forced, lost) {
+        ffi::log(&line);
+    }
+}
+
+/// The log line for `event`, OpenVR's `EVREventType` by number. `forced` and `lost` are a
+/// disconnect's `bForced` and `bConnectionLost`.
+fn process_line(event: u32, pid: u32, forced: bool, lost: bool) -> Option<String> {
+    Some(match event {
+        700 => format!("steamvr quits, process {pid}"),
+        701 => format!("process {pid} quits"),
+        1306 => format!("process {pid} connected"),
+        1307 => {
+            let forced = if forced { ", forced" } else { "" };
+            let lost = if lost { ", connection lost" } else { "" };
+            format!("process {pid} left{forced}{lost}")
+        }
+        _ => return None,
+    })
+}
+
 /// A vibration SteamVR asks of `component`, on its way to the host.
 pub fn haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32) {
     let Some(d) = driver() else { return };
@@ -598,6 +622,27 @@ mod tests {
             projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
             strongest_shape: pf_vr_proto::shape::FLAT,
         }
+    }
+
+    #[test]
+    fn each_process_event_has_its_line() {
+        let line = |event, forced, lost| process_line(event, 1234, forced, lost);
+        let is = |event, forced, lost, want: &str| {
+            assert_eq!(line(event, forced, lost).as_deref(), Some(want));
+        };
+        is(1306, false, false, "process 1234 connected");
+        is(1307, false, false, "process 1234 left");
+        is(1307, true, false, "process 1234 left, forced");
+        is(1307, false, true, "process 1234 left, connection lost");
+        is(
+            1307,
+            true,
+            true,
+            "process 1234 left, forced, connection lost",
+        );
+        is(701, false, false, "process 1234 quits");
+        is(700, false, false, "steamvr quits, process 1234");
+        assert_eq!(line(502, false, false), None);
     }
 
     /// The stream keeps its size. A game is told it too in a flat session, and a larger one where

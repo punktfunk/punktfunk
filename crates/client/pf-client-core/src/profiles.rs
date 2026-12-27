@@ -1199,7 +1199,7 @@ mod tests {
         }
 
         // A host with an invite is not asked either, and still plays as the saved pick.
-        let link = "punktfunk://invite/abcdefghjkmnpqrs?server=a.example&pq=";
+        let link = "punktfunk://invite/0123456789abcdefghjkmnpqrstvwxyz?server=a.example&pq=";
         let link = format!("{link}{}", "d".repeat(64));
         let link = crate::deeplink::parse(&link).unwrap();
         let joined = KnownHost {

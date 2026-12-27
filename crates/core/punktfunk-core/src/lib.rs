@@ -40,12 +40,22 @@ pub mod client;
 #[cfg(feature = "quic")]
 pub mod clipboard;
 pub mod config;
+/// Files one side copied, read by the other: what a path from the other side may reach, and
+/// the streams that ask and answer.
+/// cbindgen:ignore
+#[cfg(feature = "quic")]
+pub mod copied;
 /// The unhandled-SEH filter the Windows host, session binary and client install after logging
 /// init.
 #[cfg(windows)]
 #[path = "crash_windows.rs"]
 pub mod crash;
 pub mod crypto;
+/// Client-side file sends: the per-session task that reads the files an embedder names and
+/// pushes them to the host, paced so the stream keeps its frames.
+/// cbindgen:ignore
+#[cfg(feature = "quic")]
+pub mod files;
 // Stored decoder-pin migration, shared by the decode ladder and every settings screen.
 /// cbindgen:ignore
 pub mod decoder_pref;
@@ -129,11 +139,11 @@ fn env_value_on(value: &str) -> bool {
 ///
 /// The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 /// (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-pub const ABI_VERSION: u32 = 111;
+pub const ABI_VERSION: u32 = 112;
 /// FNV-1a of the generated `include/punktfunk_core.h` without comments or the version define.
 /// `gen-headers`'s `abi_header_hash` test fails on a change; update this beside `ABI_VERSION`.
 /// cbindgen:ignore
-pub const ABI_HEADER_HASH: u64 = 0x6a44_bec4_1d03_9272;
+pub const ABI_HEADER_HASH: u64 = 0xf173_4d23_99dc_23a3;
 
 #[cfg(test)]
 mod env_tests {

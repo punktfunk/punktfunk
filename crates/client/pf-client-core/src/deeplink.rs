@@ -256,7 +256,7 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
     Ok(link)
 }
 
-/// The `invite` route. `code` is the invite's secret, so no error carries it. The first of a
+/// The `invite` route. `code` holds the invite's secret, so no error carries it. The first of a
 /// repeated parameter wins and one an invite has no use for is ignored, as on the other routes.
 /// `fp` is one of those: a join doesn't prove it, so nothing may be filed under it.
 fn parse_invite(code: &str, query: &str) -> Result<DeepLink, ParseError> {
@@ -288,7 +288,7 @@ fn parse_invite(code: &str, query: &str) -> Result<DeepLink, ParseError> {
             name,
             invite: Some(HostInvite {
                 server: server.filter(|s| is_invite_server(s))?,
-                secret: pf_invite::parse_link_code(code)?,
+                code: pf_invite::parse_link_code(code)?,
                 pq: crate::trust::parse_hex32(&pq)?,
                 rejoin: None,
                 ended: false,
@@ -322,7 +322,7 @@ impl DeepLink {
         if let Some(invite) = &self.invite {
             return format!(
                 "punktfunk://invite/{}?server={}&pq={}&name={}",
-                pf_invite::link_code(&invite.secret).to_ascii_lowercase(),
+                pf_invite::link_code(&invite.code).to_ascii_lowercase(),
                 invite.server,
                 self.pq.as_deref().unwrap_or_default(),
                 encode_but(self.name.as_deref().unwrap_or_default(), b"!'()*"),
@@ -723,7 +723,7 @@ mod tests {
                 want["route"].as_str().unwrap(),
                 "{name}"
             );
-            let code = pf_invite::link_code(&invite.secret).to_ascii_lowercase();
+            let code = pf_invite::link_code(&invite.code).to_ascii_lowercase();
             assert_eq!(code, want["code"].as_str().unwrap(), "{name} code");
             assert_eq!(
                 invite.server,
@@ -739,17 +739,17 @@ mod tests {
         }
     }
 
-    /// The code is the invite's secret: neither a parsed link nor a refusal shows it.
+    /// The code holds the invite's secret: neither a parsed link nor a refusal shows it.
     #[test]
     fn an_invite_links_code_is_never_printed() {
-        let (code, pin) = ("abcdefghjkmnpqrs", "c".repeat(64));
+        let (code, pin) = ("0123456789abcdefghjkmnpqrstvwxyz", "c".repeat(64));
         let good = format!("punktfunk://invite/{code}?server=a.example&pq={pin}");
         let link = parse(&good).unwrap();
-        let secret = link.invite.as_ref().unwrap().secret;
+        let bytes = link.invite.as_ref().unwrap().code;
         let cut = parse(&format!("punktfunk://invite/{code}?server=a.example")).unwrap_err();
         for text in [format!("{link:?}"), format!("{cut:?}"), cut.message()] {
             assert!(!text.to_lowercase().contains(code), "{text}");
-            assert!(!text.contains(&format!("{secret:?}")), "{text}");
+            assert!(!text.contains(&format!("{bytes:?}")), "{text}");
         }
     }
 

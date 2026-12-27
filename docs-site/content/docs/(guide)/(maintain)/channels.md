@@ -1,22 +1,24 @@
 ---
-title: Release Channels
-description: Stable follows releases, canary follows main — pick one per machine, subscribe to it, pin a version or switch.
+title: Release channels
+description: Choose between tested releases and the newest builds, switch between them, or go back to an older version.
 ---
 
-Pick a release channel per machine, subscribe to it, and pin or switch versions when you need to.
+Choose which versions a host or app gets: finished releases, or every new build.
 
-- **Stable** moves on each `vX.Y.Z` release. Every install guide uses it. Pick it for any machine
-  you don't want to look after.
-- **Canary** is built from `main` whenever a merge touches that platform. It gets changes first and
-  is sometimes broken; pick it for a test machine.
+- **Stable** gets each release, once it is finished. Every install guide uses it, and it is the right
+  choice for most people.
+- **Canary** gets each change as soon as it is built. It is sometimes broken, so use it on a PC where
+  that doesn't matter.
 
-The channels are separate repositories, so a stable box never picks up a canary build. Canary is
-always one minor version ahead of stable, so going back to stable is a downgrade. The web console's
-**Updates** card follows the channel you installed from ([Updating](/docs/updating)).
+You choose per device. A stable install never picks up a canary build by itself. Canary is always one
+minor version ahead of stable, so going back to stable means installing an older version. The console's
+**Updates** card shows the channel of the host ([Updating](/docs/updating)).
 
 ## Subscribe
 
-`…` stands for `https://git.unom.io/api/packages/unom`.
+To move a host that is already installed, use the commands under
+[Switch an installed host](#switch-an-installed-box-between-channels). This table shows where each
+channel lives. `…` stands for `https://git.unom.io/api/packages/unom`.
 
 | Platform | Canary | Stable |
 |---|---|---|
@@ -32,13 +34,17 @@ always one minor version ahead of stable, so going back to stable is a downgrade
 | **Windows host and client** | `canary/` in the download URL, e.g. `…/generic/punktfunk-host-windows/canary/punktfunk-host-setup.exe` | `latest/` in the URL, the releases page, or winget |
 | **Mac host** | `canary/` in the download URL, when a canary build is published | `…/generic/punktfunk-host-macos/latest/Punktfunk-Host.dmg` |
 | **Android** | Google Play open testing, or `…/generic/punktfunk-android/canary/punktfunk-android.apk` | [Google Play](https://play.google.com/store/apps/details?id=io.unom.punktfunk), the [Amazon Appstore](https://punktfunk.unom.io/dl/android-amazon) for Fire TV, or `latest/` |
-| **Apple** | TestFlight | [App Store](https://apps.apple.com/app/id6779991756) for iPhone, iPad and Apple TV; the `.dmg` on the releases page for the Mac |
+| **Apple** | TestFlight | [App Store](https://apps.apple.com/app/id6779991756); for the Mac also the [disk image](https://git.unom.io/api/packages/unom/generic/punktfunk-client-macos/latest/Punktfunk.dmg) |
 
 The [releases page](https://git.unom.io/unom/punktfunk/releases) and winget carry stable only.
 
-## Pin a version, or roll back
+## Go back to an older version, or stay on one [#pin-a-version-or-roll-back]
 
-| How you installed | Pin or roll back |
+Put the version you want in place of `<version>`. The
+[releases page](https://git.unom.io/unom/punktfunk/releases) lists the stable ones, and some rows have a
+command that lists what your system can install.
+
+| How you installed | What to do |
 |---|---|
 | **apt** | `apt-cache madison punktfunk-host` lists versions; `sudo apt install punktfunk-host=<version>`. `sudo apt-mark hold punktfunk-host` stays there, `apt-mark unhold` resumes. |
 | **dnf** | `sudo dnf --showduplicates list punktfunk` lists versions; `sudo dnf install punktfunk-<version>` or `sudo dnf downgrade punktfunk`. |
@@ -49,11 +55,13 @@ The [releases page](https://git.unom.io/unom/punktfunk/releases) and winget carr
 | **winget** | `winget install unom.PunktfunkHost --version <x.y.z>`, or `unom.PunktfunkClient` |
 | **Decky plugin** | Install from URL: `…/generic/punktfunk-decky/<version>/punktfunk.zip`. |
 | **SteamOS on-device build** | `git -C ~/punktfunk checkout v<x.y.z>`, then `bash ~/punktfunk/scripts/steamdeck/update.sh`. Updates stop until you switch back to a branch. |
-| **NixOS** | `sudo nixos-rebuild switch --rollback`, or pin the flake input to a `v<x.y.z>` tag and rebuild. |
+| **NixOS** | `sudo nixos-rebuild switch --rollback`, or set the flake input to a `v<x.y.z>` tag and rebuild. |
 
-Your config, console password and paired devices carry across in both directions.
+Your settings, console password and paired devices stay, in both directions. One limit: a device that
+[moved to the new key](/docs/pairing#move-a-device-to-the-new-key) has to pair again with a host older
+than 0.49.
 
-## Switch an installed box between channels
+## Switch an installed host between channels [#switch-an-installed-box-between-channels]
 
 On a Linux host the guided installer switches either way, and asks before it moves:
 
@@ -62,7 +70,7 @@ curl -fsSLO https://punktfunk.unom.io/install.sh
 sh install.sh --channel canary    # or: --channel stable
 ```
 
-Without `--channel` it stays on the box's current channel. By hand:
+Without `--channel` it stays on the channel the host already has. By hand:
 
 ```sh
 # apt
@@ -73,7 +81,7 @@ sudo apt update && sudo apt upgrade
 sudo sed -i '/^baseurl=/s/$/-canary/' /etc/yum.repos.d/punktfunk.repo
 sudo dnf upgrade punktfunk punktfunk-web punktfunk-scripting
 
-# zypper (openSUSE Tumbleweed): --from also steps down, on the way back to stable
+# zypper (openSUSE Tumbleweed): --from also installs an older version, for the way back to stable
 sudo sed -i '/^baseurl=/s/$/-canary/' /etc/zypp/repos.d/punktfunk.repo
 sudo zypper refresh punktfunk && sudo zypper dist-upgrade --from punktfunk
 
@@ -81,7 +89,7 @@ sudo zypper refresh punktfunk && sudo zypper dist-upgrade --from punktfunk
 sudo sed -i '/^baseurl=/s/$/-canary/' /etc/yum.repos.d/punktfunk.repo
 sudo /usr/share/punktfunk/update-punktfunk.sh
 
-# pacman: rename the section, then -Sy and -S (-Syu never steps down)
+# pacman: rename the section, then -Sy and -S (-Syu never installs an older version)
 sudo sed -i 's/^\[punktfunk\]$/[punktfunk-canary]/' /etc/pacman.conf
 sudo pacman -Sy && sudo pacman -S punktfunk-host punktfunk-web punktfunk-scripting
 
@@ -99,10 +107,16 @@ flatpak install --user https://flatpak.unom.io/io.unom.punktfunk.canary.flatpakr
 nix flake update punktfunk && sudo nixos-rebuild switch
 ```
 
-Back to stable is the same edit reversed (for the RPM repos,
-`sudo sed -i '/^baseurl=/s/-canary$//' <repo file>`), plus a step down the package manager allows:
-`sudo apt install --allow-downgrades punktfunk-host=<version>` (versions from `apt-cache madison`),
-`sudo dnf distro-sync punktfunk punktfunk-web punktfunk-scripting`, the same `pacman -S`,
-`sudo punktfunk-sysext install --channel stable`, or `switch stable` on a Steam Deck.
+To go back to stable, undo the same edit. Then tell the package manager to install the older version:
+
+| System | Undo the edit | Install the older version |
+|---|---|---|
+| **apt** | `canary main` back to `stable main` | `sudo apt install --allow-downgrades punktfunk-host=<version>`, with a version from `apt-cache madison punktfunk-host` |
+| **dnf** | `sudo sed -i '/^baseurl=/s/-canary$//' /etc/yum.repos.d/punktfunk.repo` | `sudo dnf distro-sync punktfunk punktfunk-web punktfunk-scripting` |
+| **zypper** | The same `sed` line on `/etc/zypp/repos.d/punktfunk.repo` | The same `zypper` line as above |
+| **rpm-ostree layer** | The same `sed` line as dnf | The same script as above |
+| **pacman** | `[punktfunk-canary]` back to `[punktfunk]` | The same `pacman` line as above |
+| **Bazzite sysext** | Nothing | `sudo punktfunk-sysext install --channel stable` |
+| **SteamOS on-device build** | `git -C ~/punktfunk switch stable` | The same script as above |
 
 Cutting a release is on [Releasing](/docs/developers/releasing).

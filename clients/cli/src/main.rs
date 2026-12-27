@@ -2904,7 +2904,7 @@ from the config directory for a true factory reset."
             let kind = |link: &str| invited(link, &known).map(|h| h.name).map_err(|e| e.1);
             let pq = "b1".repeat(32);
             let link =
-                format!("punktfunk://invite/abcdefghjkmnpqrs?server=a.example&pq={pq}&name=Desk");
+                format!("punktfunk://invite/0123456789abcdefghjkmnpqrstvwxyz?server=a.example&pq={pq}&name=Desk");
             assert_eq!(kind(&link), Ok("Desk".into()));
             assert_eq!(kind(&link[..link.len() - 40]), Err("incomplete-invite"));
             assert_eq!(kind("punktfunk://connect/desk"), Err("not-an-invite"));

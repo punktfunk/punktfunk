@@ -47,8 +47,8 @@ pub fn stamp_color_bits(bitstream: &mut [u8], seq_offset: usize, bt2020_pq: bool
 ///
 /// The decoder restarts a frame only when this value changes
 /// (`diff = (hdr.sequence - last_seq) & 0x7`), so a repeat is more blocks of
-/// the same frame. Linux-only caller (alternating encoder handles); Windows
-/// builds `-D warnings`, so `dead_code` is allowed off-Linux.
+/// the same frame. Linux-only caller; Windows builds `-D warnings`, so
+/// `dead_code` is allowed off-Linux.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn wire_sequence(bitstream: &[u8], packet_offset: usize) -> Option<u8> {
     let lo = *bitstream.get(packet_offset + 2)?;

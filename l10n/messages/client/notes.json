@@ -1000,5 +1000,17 @@
 	"appupdate_updated": "Shown once when the app starts after an update. version: the new version, like 1.1.0.",
 	"appupdate_unfinished": "Shown once when the app starts after an update that failed. version: the new version, like 1.1.0.",
 	"appupdate_waits_for_stream": "Progress line while a stream that started after Update now holds the update.",
-	"appupdate_check_now": "Button or row in About: checks for a new version at once."
+	"appupdate_check_now": "Button or row in About: checks for a new version at once.",
+	"files_sending": "Line over the stream while files go to the host. host: the host's name. percent: 0 to 100.",
+	"files_landed_one": "Line over the stream once one sent file or folder is on the host. name: its name there. folder: the host folder's name, such as 'Downloads'. host: the host's name.",
+	"files_landed_many": "Line over the stream once several sent files or folders are on the host. count: how many. folder: the host folder's name. host: the host's name.",
+	"files_send": "Row in the dial's sheet on phones and tablets. Opens the system's file picker; the files chosen go to the host.",
+	"files_not_permitted": "Why a send didn't start: the host's operator gave this device no Clipboard right. host: the host's name.",
+	"files_host_off": "Why a send didn't start: the host's setting takes no files. host: the host's name.",
+	"files_host_old": "Why a send didn't start: the host's version predates sending files. host: the host's name.",
+	"files_nobody_signed_in": "Why a send didn't start: no one is signed in at the host, so no folder is theirs. host: the host's name.",
+	"files_no_room": "Why a send stopped: the host's disk is too full. host: the host's name.",
+	"files_bad_name": "Why a send stopped: the host can't store a file under the name it has. host: the host's name.",
+	"files_host_failed": "Why a send stopped: the host couldn't write a file. host: the host's name.",
+	"files_lost": "Why a send stopped: the connection to the host broke. Some files may be there. host: the host's name."
 }

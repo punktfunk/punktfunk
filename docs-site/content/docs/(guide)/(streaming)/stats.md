@@ -1,26 +1,17 @@
 ---
-title: Understanding the Stats Overlay
-description: What every number in the stats overlay means, in the Standard and Advanced views, and how the Standard view lines up with Moonlight's.
+title: Read the stats overlay
+description: Show the stats overlay, find the number that is bad and what to do about it, and look up what every figure measures.
 ---
 
-Every client draws the same stats overlay from the same measurements, in one of two views:
+The stats overlay shows, once a second, how well a stream runs. It tells you whether the network,
+the host or your own device is the slow part.
 
-- **Standard**, the default, shows the figures Moonlight's overlay shows, each measured between
-  the same points as Moonlight and Sunshine measure them (averages over the last second), so you
-  can compare the two side by side. Host load and battery are Punktfunk's own additions.
-- **Advanced** shows how long a frame takes from capture on the host to your screen, as a median
-  and a slow-frame figure, and every stage in between.
+## Show it
 
-Both settings are in the client's Settings under **General**
-([client settings](/docs/client-settings#overlay)): **Statistics overlay** picks the level a stream
-starts at, and **Advanced statistics** picks the view.
+The overlay has four levels, **Off → Compact → Normal → Detailed**. Each shows everything the one
+before it shows. Change the level while you stream:
 
-## Detail levels
-
-Four levels, **Off → Compact → Normal → Detailed**, each showing everything the one before it
-shows. Cycle them during a stream:
-
-| Client | Cycle with |
+| App | Press |
 |---|---|
 | Linux · Windows · Steam Deck | **Ctrl+Alt+Shift+S**, or a three-finger tap on a touchscreen |
 | macOS | **⌃⌥⇧S**, or **Stream → Cycle Statistics** |
@@ -30,19 +21,34 @@ shows. Cycle them during a stream:
 | LG TV (webOS) | the **green** button on the remote |
 | Browser (preview) | **Ctrl+Alt+Shift+S**; the quality dot shows or hides the overlay |
 
-On the Linux, Windows, Android and Apple apps, **Select + X** on a controller cycles it too, and
-so does **Statistics** on the [quick-action dial](/docs/shortcuts#the-quick-action-dial). A cycle
-lasts for that stream; the next one starts at the level in Settings.
+In the Linux, Windows, Android and Apple apps, **Select + X** on a controller does the same, and so
+does **Statistics** in the [quick actions](/docs/shortcuts#the-quick-action-dial). The level you pick
+lasts for that stream. The next stream starts at the level under **Statistics overlay** in the
+[app's settings](/docs/client-settings#overlay), where you also set the overlay's size and corner.
 
-The overlay follows your display's scaling, and Steam's own scaling in Game Mode. **Interface
-size** makes the menus and the overlay larger or smaller on top of that, **Statistics size** the
-statistics alone, and **Statistics position** moves them to another corner; all three are
-advanced settings. A [preset](/docs/presets-and-links) can keep its own **Statistics size**.
+## Which number is bad
+
+Set the overlay to **Detailed** while the problem happens. The refresh rate is in the first line. One
+frame lasts 16.7 ms at 60 Hz and 8.3 ms at 120 Hz: compare the times with that.
+
+| What you see | The slow part | What to do |
+|---|---|---|
+| `lost` above 0 again and again | The network | Use a cable or 5 GHz Wi-Fi. Set **Bitrate** to **Automatic**, or lower a fixed one. |
+| `rtt` above 60 ms, or jumping up and down | The network, or the distance to the host | At home, the same as above. Over the internet, a host far away always answers later. |
+| `received` below the refresh rate while the picture moves, with `lost` at 0 | The host | Lower the game's graphics settings, or the stream's **Resolution** or **Refresh rate**. |
+| `host` longer than a frame, or `gpu` near 100 | The host's graphics card | The same. A frame limit in the game also helps. |
+| `decode` longer than a frame | Your device | Lower the **Resolution** or **Refresh rate**, or try another **Video codec**. |
+| `presented` well below `received`, or `skipped` high | Your device | Lower the **Resolution** or **Refresh rate**. |
+| `display` much longer than a frame | The wait for your screen | Set **Prioritize** to **Lowest latency**. |
+
+**Test network speed…** on the host's page in the app measures the network and suggests a bitrate. If
+the numbers look fine and the stream still stutters, see
+[The stream stutters or lags](/docs/troubleshooting-stream#the-stream-stutters-or-lags).
 
 ## The panel
 
-**Compact** is one line. **Normal** and **Detailed** are a panel: a header, three columns and,
-when there is something to say, sentences under them.
+**Compact** is one line, such as `120 fps · 24.3 Mb/s · decode 2.1 ms`. **Normal** and **Detailed**
+are a panel:
 
 ```
 1920×1080 · 120 Hz · HEVC 10-bit · HDR · native-vulkan                 TV   62 %
@@ -54,110 +60,83 @@ presented    119      display     2.3         skipped    0.0 %
                                               rtt        0.6 ms
 ```
 
-| Part | Shows |
+The first line describes the stream: size and refresh rate, codec, HDR and decoder, then the
+[preset](/docs/presets-and-links) and your device's battery at the right end. A figure that your
+device or host can't measure has no row.
+
+**Detailed** adds a chart of the last minute to each section, and these figures:
+
+| Section | Adds |
 |---|---|
-| Header | The stream: mode, codec, bit depth, HDR, decoder. At the right end, the preset and the battery |
-| **Frames** | Frame rates |
-| **Latency** | Time per stage |
-| **Link** | Bitrate, lost frames and the connection |
-| **Host load** (Detailed) | How busy the host's graphics card and processor are |
-| **Audio** (Detailed) | The sound buffer, its offset from the picture, and your microphone |
+| **Latency** | `min` and `max` under `host`; `queue` and `render`, the parts of `display`, where your device measures them |
+| **Link** | `target`, the bitrate the encoder aims for. In the chart, marks show where frames were lost |
+| **Host load** | `gpu`, the graphics card the host encodes on, and `cpu`, the whole computer. An older host reports neither, and a Linux host that encodes on Intel graphics only `cpu` |
+| **Audio** | The sound buffer, how far the sound is from the picture, and your microphone |
 
-**Detailed** also adds a chart to **Frames**, **Latency**, **Link** and **Host load**, and more
-figures. A figure your device or host can't measure has no row.
+In the **Latency** chart the stages are stacked, so the upper edge is their sum. The battery shows only
+while the device runs on it, and turns red at 20 % or less. **Compact** shows it only when it is that low.
 
-### Charts
+## What each figure measures
 
-Each chart shows the last minute, one point a second. The rows below name its lines. Turning the
-overlay off starts an empty minute.
+This is the **Standard** view, the default. Its figures are the ones Moonlight's overlay shows,
+measured between the same points as in Moonlight and Sunshine, so you can compare the two side by
+side. Every time is an average over the last second.
 
-| Chart | Lines | Top of the scale |
-|---|---|---|
-| **Frames** | received and presented | The stream's refresh rate |
-| **Latency** | The stages stacked, so the upper edge is their sum | The minute's highest sum, at least 12 ms |
-| **Link** | bitrate and target, with marks where frames were lost | 20 % above the minute's highest bitrate or target |
-| **Host load** | gpu and cpu | 100 % |
-
-### Host load
-
-**Host load** appears at **Detailed**. `gpu` is the graphics card the host encodes on, `cpu` the
-whole computer. The section is missing when the host is too old to report it. A Linux host that
-encodes on Intel graphics shows `cpu` only.
-
-### Battery
-
-The battery of the device you stream to shows only while it runs on that battery. It turns red at
-20 % or less. At **Compact** it shows only at 20 % or less.
-
-## Standard view
-
-**Compact** is `120 fps · 24.3 Mb/s · decode 2.1 ms`, plus `lost` when frames are lost.
-**Detailed** adds `min` and `max` under `host`, the parts of `display` (`queue` + `render`) where
-your device measures them, and the encoder's `target` bitrate.
-
-Every time is an average over the last second.
-
-| Standard | What it measures | Moonlight's line |
+| Figure | What it measures | Moonlight's line |
 |---|---|---|
 | `received` | Frames that arrived from the network, per second | Incoming frame rate from network |
-| `decoded` | Frames the decoder produced | Decoding frame rate |
-| `presented` | Frames that reached the screen | Rendering frame rate |
-| `bitrate` | The video you received, without error-correction overhead | (none) |
-| `host` | Capture to the encoded frame reaching the host's sender, before error correction and sending, as Sunshine measures it. A repeated picture is left out, as in Sunshine | Host processing latency (average) |
-| `decode` | Received to the decoder handing the picture back, on your device. A picture the decoder is still writing counts toward `display` from there, as in Moonlight | Average decoding time |
-| `display` | The decoder handing the picture back to the client's present call returning: the wait for its turn, and drawing it, a vsync wait included. The system compositor and the refresh after it are left out, as Moonlight leaves them out | Average frame queue delay + average rendering time |
-| `lost` | Frames the network lost beyond what error correction could rebuild | Frames dropped by your network connection |
-| `skipped` | Frames your device chose not to show because a newer one had arrived | Frames dropped due to network jitter |
-| `rtt` | Round trip of the connection | Average network latency |
+| `decoded` | Frames your device decoded, per second | Decoding frame rate |
+| `presented` | Frames that reached the screen, per second | Rendering frame rate |
+| `host` | From the host capturing a picture until its encoded frame is ready to send | Host processing latency (average) |
+| `decode` | From the frame's arrival until your device has decoded it | Average decoding time |
+| `display` | From there until the app has drawn the frame, the wait for its turn and for V-Sync included | Average frame queue delay + average rendering time |
+| `bitrate` | The video you received, without the extra data for error correction | (none) |
+| `lost` | Frames that the network lost and error correction couldn't rebuild. A count instead of a percentage when the last second held under 30 frames | Frames dropped by your network connection |
+| `skipped` | Frames your device didn't show because a newer one had arrived | Frames dropped due to network jitter |
+| `rtt` | How long a message takes to the host and back | Average network latency |
 
-Two differences remain, and neither makes Punktfunk look better than it is:
-
-- Moonlight's headline FPS estimates what the host produced, lost frames included. `received`
-  counts what arrived and reports loss separately.
+- `host` leaves out repeated pictures, error correction and the sending itself, as Sunshine does. An
+  older host doesn't report that figure. Against one, `host` includes all three.
+- `display` ends before the system draws the window and the screen refreshes, as in Moonlight.
+- Moonlight's headline FPS estimates what the host produced, lost frames included. `received` counts
+  what arrived.
 - On Android, Moonlight measures nothing after the decoder. Punktfunk shows `display`.
 
-An older host doesn't report Sunshine's measurement. Against one, `host` runs on to the frame's
-last packet sent and includes repeated pictures.
+## Other lines you may see
 
-The Advanced headline has no Moonlight counterpart. To compare it with Moonlight, add up
-Moonlight's host processing latency, half its network latency, and its decoding time, frame queue
-delay and rendering time. It stays approximate: those are averages, the Advanced figures medians.
-
-## In both views
-
-- **`player 2`** (or `players 2 · 4`) leads the overlay: the player number a local co-op game
-  reads for your controllers. A session that holds only player 1 shows none. See
+- **`player 2`** (or `players 2 · 4`): the player number a local co-op game reads for your
+  controllers. With only player 1 there is no such line. See
   [couch co-op over JOIN](/docs/access-levels#couch-co-op-over-join).
-- The header names the codec, bit depth and decoder (in Advanced, the decoder at **Detailed**
-  only), then `HDR`, or `HDR→SDR` when an HDR stream is tone-mapped for a screen that can't show
-  it, and `4:4:4`, or `4:4:4→4:2:0` when you asked for full chroma and the host declined.
-- The stream's [preset](/docs/presets-and-links) is named at the right end of the header, and at
-  the end of the **Compact** line. `set by the host for this game` joins it when the game's
+- **`HDR→SDR`**: the stream is HDR and your screen isn't, so the app converts the picture.
+- **`4:4:4→4:2:0`**: you asked for full chroma and the host declined.
+- **`set by the host for this game`**: the game's
   [stream settings](/docs/game-library#stream-settings-for-a-game) on the host apply.
-- **`host renders 3840×2160`** after the mode means the host draws at that size and scales it
-  down to the picture you receive ([**Render scale**](/docs/client-settings#video)).
-- **`Screen HDMI-A-1`** names the host monitor the session mirrors. **`Main screen`** or
-  **`Second screen`** names the role of a screen the session has to itself.
-- **`native-d3d11va-bind`** and **`native-d3d11va-copy`** name D3D11VA on a Windows client that
-  draws through Direct3D 11: `bind` shows the decoder's own pictures, `copy` copies each one once
-  first.
-- **`audio lossless 96 kHz / 24-bit`** (Normal and up) names the format of a lossless audio
-  session, with `5.1` or `7.1` when it is surround.
-- **`lost N`** counts frames instead of a percentage when the last second held under 30 frames.
+- **`host renders 3840×2160`**: the host draws at that size and scales it down to the picture you
+  receive ([**Render scale**](/docs/client-settings#video)).
+- **`Screen HDMI-A-1`**: the host's monitor that this stream shows. **`Main screen`** and
+  **`Second screen`** name the role of a screen the stream has to itself.
+- **`audio lossless 96 kHz / 24-bit`** (**Normal** and up): the format of a lossless audio stream, with
+  `5.1` or `7.1` when it is surround.
+- **`Weak network: PyroWave is at its lowest quality`**: HEVC would look better on this network. See
+  [When the network can't carry it](/docs/pyrowave#fitting-the-link).
+- **`⚠ panel 60 Hz, not 120`** or **`⚠ app capped at 60 Hz by the system`** (Android): your screen
+  runs slower than the stream. Check the phone's game frame-rate limit.
+- **`present: …`** (Linux and Windows, **Detailed**): how frames reach the screen, such as `mailbox` or
+  `fifo`. `vrr yes` means that your screen follows the stream's frame rate, `vrr no` that it doesn't.
+  No `vrr` means that the app couldn't tell yet, which is normal while the stream runs at the
+  screen's own rate.
+- **`native-d3d11va-bind`** and **`native-d3d11va-copy`**: a Windows app that draws through Direct3D 11.
+  `copy` copies each picture once before it is shown.
 
-## Advanced view
+## The Advanced view
 
-For how long a frame takes from capture to your screen, stage by stage, see
-[Advanced statistics](/docs/stats-advanced).
+Turn on **Advanced statistics** in the app's settings to see how long a frame takes from capture on
+the host to your screen, stage by stage: see [Advanced statistics](/docs/stats-advanced).
 
-## Scripts and the client's stdout
+## Record it
 
-While the overlay isn't Off, the Linux and Windows clients' session process writes one `stats`
-message a second to stdout, with every figure as JSON, whichever view is on screen. Its log
-carries the same figures as text. [Embed the player](/docs/developers/session-process) has the
-format.
-
-## Recording a capture for a bug report
-
-To record a whole run instead of the last second, see
-[Recording a capture](/docs/stats-capture).
+- **For a bug report:** [record a capture](/docs/stats-capture) of a whole run, not only the last
+  second.
+- **For a script:** while the overlay isn't off, the Linux and Windows apps' session process writes
+  every figure as JSON to its standard output once a second. See
+  [Embed the player](/docs/developers/session-process).

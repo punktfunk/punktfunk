@@ -150,6 +150,16 @@ public extension StoredHost {
         }
         return (first, rest)
     }
+
+    /// Where a host is asked beside a dial of its address: there first, as a dial whose address
+    /// answers is not left for another one, then at every other of `probeOrder`. Empty for one
+    /// asked nowhere else.
+    func asksBesideDial(advert: HostEndpoint?) -> [HostEndpoint] {
+        let here = HostEndpoint(address: address, port: port)
+        let order = probeOrder(advert: advert)
+        let others = (order.first + order.rest).filter { $0 != here }
+        return others.isEmpty ? [] : [here] + others
+    }
 }
 
 public extension Array where Element == StoredHost {

@@ -93,6 +93,7 @@ struct SessionUI {
     var micMuted = false
     var virtualPadShown = false
     var clipboardEnabled = false
+    var pickingFiles = false
     var isBackgrounded = false
     var backgroundDeadline: Date?
 }
@@ -187,6 +188,9 @@ final class SessionModel: ObservableObject {
     /// phase plus host id is not enough, because cancelling a dial and re-dialling the same host
     /// satisfies both and the abandoned attempt can land first.
     private var connectSeq = 0
+    /// The dial now going out replaces one whose address is silent (`leaveForAnswer`). `phase`
+    /// stays `.connecting` across the two, so nothing that hears it ends the connect.
+    private var leavesDial = false
     /// The host this session is for (a value copy; identity = id).
     @Published private(set) var activeHost: StoredHost? {
         didSet {
@@ -528,8 +532,10 @@ final class SessionModel: ObservableObject {
                  /// The host closed with `ProfileLocked` and this sentence. Return true when the
                  /// caller prompts: the error is then not shown.
                  onProfileLocked: (@MainActor (String?) -> Bool)? = nil,
+                 /// Where `host` answers while its address is silent, asked beside the dial.
+                 elsewhere: (@MainActor () async -> StoredHost?)? = nil,
                  onUnreachable: (@MainActor () -> Void)? = nil) {
-        guard phase == .idle else { return }
+        guard phase == .idle || leavesDial else { return }
         if let controls = Self.controllerHost {
             redial = nil
             errorMessage = L10n.controllerConnected(host: controls)
@@ -621,6 +627,15 @@ final class SessionModel: ObservableObject {
         // Main actor: a screen read. HDR is advertised only to a display that presents it.
         let displayHDR = NativeDisplay.presentsHDR
         let unlocking = unlock != nil
+        let moved = leaveForAnswer(attempt, elsewhere) { [weak self] there in
+            guard let self else { return }
+            self.connect(
+                to: there, effective: effective, gamepad: gamepad, overrides: overrides,
+                launchID: launchID, profileID: profileID, shelf: shelf, allowTofu: allowTofu,
+                autoTrust: autoTrust, autoWake: autoWake, budget: budget, hold: self.launchHold,
+                onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked,
+                onUnreachable: onUnreachable)
+        }
         Task.detached(priority: .userInitiated) {
             // PunktfunkConnection.init blocks on the QUIC handshake — keep it off the main
             // actor. The persistent identity is presented on every connect so a paired
@@ -685,6 +700,9 @@ final class SessionModel: ObservableObject {
                         if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host) }
                     }
                 }) }
+            if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
+                return
+            }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 // The user may have abandoned this attempt (window closed, another host
@@ -764,9 +782,10 @@ final class SessionModel: ObservableObject {
         gamepad: PunktfunkConnection.GamepadType, profileID: String?,
         onProfileUnknown: (@MainActor () -> Bool)? = nil,
         unlock: ProfileUnlock? = nil, onUnlockPending: (@MainActor () -> Void)? = nil,
-        onProfileLocked: (@MainActor (String?) -> Bool)? = nil
+        onProfileLocked: (@MainActor (String?) -> Bool)? = nil,
+        elsewhere: (@MainActor () async -> StoredHost?)? = nil
     ) {
-        guard phase == .idle else { return }
+        guard phase == .idle || leavesDial else { return }
         if let controls = Self.controllerHost {
             errorMessage = L10n.controllerConnected(host: controls)
             return
@@ -793,6 +812,11 @@ final class SessionModel: ObservableObject {
         let own = effective.forPadSession
         settings = own
         let unlocking = unlock != nil
+        let moved = leaveForAnswer(attempt, elsewhere) { [weak self] there in
+            self?.connectController(
+                to: there, effective: effective, gamepad: gamepad, profileID: profileID,
+                onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked)
+        }
         // The handshake and the Keychain block, so they run off the main actor.
         Task.detached(priority: .userInitiated) {
             sessionLog.info("controller dial \(host.displayName, privacy: .public)")
@@ -809,6 +833,9 @@ final class SessionModel: ObservableObject {
                             if unlocking { onUnlockPending?() } else { self.onAwaitingApproval?(host) }
                         }
                     })
+            }
+            if case .failure(PunktfunkClientError.connectFailed) = result, await moved?.value == true {
+                return
             }
             await MainActor.run { [weak self] in
                 // The player cancelled this attempt meanwhile, or its window closed.
@@ -833,6 +860,29 @@ final class SessionModel: ObservableObject {
                         onUnreachable: nil)
                 }
             }
+        }
+    }
+
+    /// Beside dial `attempt`, wait for `elsewhere` to say where the host answers while the dialed
+    /// address is silent, and `dial` there under the same overlay. `true` once it did. The dial
+    /// left behind reads the next attempt as its cancel and closes what it still lands. An unlock
+    /// goes with the first dial only.
+    private func leaveForAnswer(
+        _ attempt: Int, _ elsewhere: (@MainActor () async -> StoredHost?)?,
+        dial: @escaping @MainActor (StoredHost) -> Void
+    ) -> Task<Bool, Never>? {
+        guard let elsewhere else { return nil }
+        return Task { @MainActor [weak self] in
+            guard let there = await elsewhere(), let self, self.connectSeq == attempt,
+                  self.phase == .connecting else { return false }
+            sessionLog.info("host silent at its saved address — dialing where it answered")
+            self.activeHost = nil
+            self.leavesDial = true
+            defer { self.leavesDial = false }
+            dial(there)
+            // Another window can have taken the host meanwhile: that dial was refused.
+            if self.connectSeq == attempt { self.phase = .idle }
+            return true
         }
     }
 
@@ -1350,6 +1400,9 @@ final class SessionModel: ObservableObject {
         // After the captures: the SC2 capture's `.released` edge never lands once it is
         // deallocated, so the reset drops its badge, and no pending clear fires into the next.
         notices.cancelTimers()
+        #if !os(tvOS)
+        releaseSends()
+        #endif
         ui = SessionUI()
         launchWatch?.cancel()
         launchWatch = nil
@@ -1607,6 +1660,7 @@ final class SessionModel: ObservableObject {
         if activeHost?.clipboardSync == true, conn.hostSupportsClipboard, conn.canUseClipboard {
             startClipboardSync(conn)
         }
+        startFileSends(conn)
         #endif
         let feedback = startFeedback(conn)
         // Devices and the mic switch come from the session's resolved settings ("" = system
@@ -1729,6 +1783,89 @@ final class SessionModel: ObservableObject {
         }
         sync.start()
         resources.add(sync, join: { sync.stop() })
+    }
+    #endif
+
+    // MARK: Sending files
+
+    /// The system's file picker is up, opened by the dial's **Send files**.
+    var pickingFiles: Bool { get { ui.pickingFiles } set { ui.pickingFiles = newValue } }
+
+    /// Open the file picker for a send, or say why this session can't send.
+    func pickFiles() {
+        #if !os(tvOS)
+        guard let conn = connection, phase == .streaming, let host = activeHost?.displayName else { return }
+        if let why = conn.fileRefusal {
+            flash(\.fileSend, FileSendWords.refused(why, host: host))
+        } else {
+            pickingFiles = true
+        }
+        #endif
+    }
+
+    /// A file send runs: the dial's sheet and the Stream menu offer to stop it.
+    var sending: Bool { notices.sending != nil }
+
+    /// Stop every send that runs. Each answers with its own end.
+    func stopSending() {
+        #if !os(tvOS)
+        sends.keys.forEach { connection?.cancelSend($0) }
+        #endif
+    }
+
+    #if !os(tvOS)
+    /// The sends that run, each with the dropped files it reads.
+    private var sends: [UInt32: [DroppedFile]] = [:]
+
+    /// Start draining the session's file events. The drain joins before the connection closes.
+    private func startFileSends(_ conn: PunktfunkConnection) {
+        let drain = FileSends(connection: conn) { [weak self] event in
+            Task { @MainActor in self?.fileEvent(event) }
+        }
+        drain.start()
+        resources.add(drain, join: { drain.stop() })
+    }
+
+    /// Send what was dropped on the stream to the host, or say why this session can't.
+    func sendFiles(_ files: [DroppedFile]) {
+        guard !files.isEmpty else { return }
+        guard let conn = connection, phase == .streaming, let host = activeHost?.displayName else {
+            files.forEach { $0.release() }
+            return
+        }
+        if let why = conn.fileRefusal {
+            files.forEach { $0.release() }
+            flash(\.fileSend, FileSendWords.refused(why, host: host))
+            return
+        }
+        // The session is closing: its own end says so.
+        guard let send = conn.sendFiles(files.map(\.url.path)) else {
+            files.forEach { $0.release() }
+            return
+        }
+        sends[send] = files
+        notices.fileSend.clear()
+        notices.sending = FileSendWords.progress(sent: 0, total: 1, host: host)
+    }
+
+    private func fileEvent(_ event: PunktfunkConnection.FileEvent) {
+        guard let host = activeHost?.displayName else { return }
+        switch event {
+        case .progress(let send, let sent, let total):
+            // Published only on change: ten events a second would redraw the window over the stream.
+            let line = FileSendWords.progress(sent: sent, total: total, host: host)
+            if sends[send] != nil, notices.sending != line { notices.sending = line }
+        case .ended(let send, let end):
+            sends.removeValue(forKey: send)?.forEach { $0.release() }
+            if sends.isEmpty { notices.sending = nil }
+            flash(\.fileSend, FileSendWords.ended(end, host: host))
+        }
+    }
+
+    /// Give back the dropped files of sends the session's end cut off.
+    private func releaseSends() {
+        sends.values.joined().forEach { $0.release() }
+        sends = [:]
     }
     #endif
 

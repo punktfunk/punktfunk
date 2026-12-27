@@ -3423,10 +3423,17 @@ fn nvenc_cuda_subframe_slice_probe() {
     for (t, st, n, b) in &timeline {
         println!("  {t:>7} us  {st:?}  slices={n}  bytes={b}");
     }
-    // Normal poll: probe locks must not have corrupted the session.
+    // The driver hands a complete AU out once from R620 on: to the sample that saw it whole,
+    // and the poll after it finds none left. An older driver repeats it.
     let au = enc.poll().expect("poll probed frame").expect("probed AU");
-    assert!(!au.data.is_empty(), "probed AU must carry data");
     let last = timeline.last().expect("at least one sample");
+    assert!(last.3 > 0, "the complete sample must carry data");
+    assert!(
+        au.data.is_empty() || au.data.len() == last.3 as usize,
+        "the poll repeats the whole AU or nothing: {} of {} bytes",
+        au.data.len(),
+        last.3
+    );
     assert_eq!(
         last.2, 4,
         "4 slices must materialize (PUNKTFUNK_NVENC_SLICES=4 + subframe readback armed)"
@@ -3434,7 +3441,8 @@ fn nvenc_cuda_subframe_slice_probe() {
     // One more frame — session still healthy.
     let frame = nv12_frame(W, H, 2);
     enc.submit_indexed(&frame, 2).expect("submit follow-up");
-    enc.poll().expect("poll").expect("follow-up AU");
+    let au = enc.poll().expect("poll").expect("follow-up AU");
+    assert!(!au.data.is_empty(), "the follow-up AU must carry data");
 }
 
 /// Hardware: how many slices NVENC cuts for each ask, per picture kind, and what the poll costs.

@@ -301,6 +301,8 @@ struct FrameWake;
 /// window, the SDL context after everything that uses it.
 struct Shell {
     overlay_damage: OverlayDamage,
+    /// Files of the drop that is arriving: SDL names them one event each, then says it is done.
+    dropped: Vec<std::path::PathBuf>,
     /// The side whose ring Keyboard slot holds text input on, which summons Steam's OSK under
     /// gamescope. `None` while off.
     ring_keyboard: Option<SideId>,
@@ -595,6 +597,8 @@ struct StreamState {
     /// it went up — cleared after [`ACCESS_NOTICE_S`](shell::ACCESS_NOTICE_S). An access
     /// change outranks "click to capture" for a few seconds.
     session_notice: Option<(String, Instant)>,
+    /// The file sends to this host that are running, by their ids.
+    sends: Vec<u32>,
     /// The notice that a Deck's grips, trackpads and gyro do not reach the host is up or was.
     limited_said: bool,
     /// The last launch verdict handed to the overlay: each one is told once.

@@ -1,53 +1,74 @@
 ---
-title: Updating the Host
-description: See when a newer host is out, update it from the web console or with one command, and turn the check off.
+title: Update the host
+description: Update the Punktfunk host from the web console or with one command, and turn the update check off.
 ---
 
-The web console tells you when a newer host is out, and on most installs updates it for you.
+The web console tells you when a newer host is out, and on most systems it installs the update for you.
+To update the app on the device you play on, see [Update the app](/docs/update-client).
+
+Host and app don't need the same version. From version 0.44 on, every host works with every app, so
+you can update one device at a time. The safe order is the host first. Paired devices stay paired.
+A device whose key is shown in amber on the **Devices** page has one thing to do before version 1.0:
+[Move a device to the new key](/docs/pairing#move-a-device-to-the-new-key).
+
+An update keeps your settings, library and console password. If you want a copy of them first, see
+[Back up or move a host](/docs/move-a-host).
 
 ## The Updates card
 
-The top of **Host** in the [web console](/docs/web-console) shows the version you run and whether
-it is current; **Check for update** checks right away. Once a newer release exists, the
-**Updates** card opens below it. It shows the channel you follow, how the host was installed, and
-either an **Update now** button or the way to update this install. The host checks a signed feed
-on `git.unom.io` every six hours while the console is open or the status icon runs. Once a newer
-release exists, the status icon's menu on Linux and Windows shows **Update to** and the version,
-which opens this card; on a Mac the menu bar item says the version is available. The host also
-fires `update.available` and `update.applied` on the
-[event stream](/docs/host-events#the-event-stream).
+Open **Host** in the [web console](/docs/web-console). The top shows the version you run and whether
+it is the newest. **Check for update** looks right away.
 
-The channel comes from the repository you installed from (on a Steam Deck, the branch
-`~/punktfunk` follows), and the card never switches it — see [Release Channels](/docs/channels).
+When a newer version is out, the **Updates** card opens below. It has an **Update now** button, or it
+says how to update this host. The status icon tells you too: its menu shows **Update to** and the
+version on Linux and Windows, and the menu bar item says so on a Mac.
+
+The host looks for updates every six hours while the console is open or the status icon runs. It asks
+`git.unom.io` for a signed list of versions.
+
+The host stays on the [release channel](/docs/channels) you installed it from, stable or canary. The
+card shows which one that is, and never switches it.
 
 ## Update now
 
-| Install | Button |
+The button asks for the console password. If a stream is running, it warns you, because the update ends
+it. The host restarts at the end, and the page comes back by itself.
+
+| How you installed | Does the button work? |
 |---|---|
-| Windows installer | Always. |
-| apt, dnf, zypper, Bazzite sysext, rpm-ostree layer | After a one-time opt-in: `sudo usermod -aG punktfunk-update $USER`, then restart the computer (logging out is not enough). rpm-ostree stages the update: reboot to finish. |
-| Arch (pacman) | The same opt-in, plus `PACMAN_FULL_SYSUPGRADE=1` in `/etc/punktfunk/update.conf`: the button runs a full `pacman -Syu`. |
-| Steam Deck on-device build | Always, except while **Reachable without logging in** is on: then run `update.sh --pull` in Konsole. It rebuilds on the Deck, which takes a while; the log is `~/.config/punktfunk/logs/update-steamos.log`. |
+| Windows installer | Yes. |
+| apt, dnf, zypper, Bazzite sysext, layered RPMs | Yes, once you have [allowed it](#allow-the-button-on-linux). With layered RPMs, restart the PC to finish. |
+| Arch (pacman) | Yes, once you have [allowed it](#allow-the-button-on-linux) with one more line. |
+| Steam Deck on-device build | Yes, except while **Reachable without logging in** is on. Then run `bash ~/punktfunk/scripts/steamdeck/update.sh --pull` in Konsole. The Deck builds the new version itself, which takes a while. |
 | Mac | No. The card links the new disk image instead. |
 | Omarchy, NixOS, source builds, a sysext you built yourself | No. The card shows the command. |
 
-The button asks for the console password and warns you if a stream is live, because updating ends
-it. The host restarts at the end and the page reconnects by itself. On Linux the button runs your
-package manager against its own signed repositories; it never picks a version.
+### Allow the button on Linux
 
-On Windows every attempt writes `C:\ProgramData\punktfunk\logs\update-<version>.log` (open it from
-an elevated PowerShell). If the new host keeps crashing at start, the service reinstalls the
-previous version, says so in the card and writes `update-rollback-from-<version>.log`.
+Add your user to the group that may update the host, then restart the PC. Logging out isn't enough.
+
+```sh
+sudo usermod -aG punktfunk-update $USER
+```
+
+On Arch, also put `PACMAN_FULL_SYSUPGRADE=1` in `/etc/punktfunk/update.conf`. The button then updates
+the whole system with `pacman -Syu`, because Arch doesn't support updating a single package.
+
+### If the update didn't work
+
+- **Windows:** if the new host keeps crashing at start, the service goes back to the previous version
+  and says so in the card. The logs are `update-<version>.log` and
+  `update-rollback-from-<version>.log` in `C:\ProgramData\punktfunk\logs`. Open them as administrator.
+- **Steam Deck:** the log is `~/.config/punktfunk/logs/update-steamos.log`.
 
 ## From a paired client
 
-Once a newer release exists, a paired client lists **Update host** with the host's
-[power actions](/docs/host-power), on every install that has the **Update now** button above. It
-does what the button does, and asks before it runs, because the host restarts and your stream
-ends.
+A device you play on can update the host too. When a newer version is out, **Update host** appears
+with the host's [power actions](/docs/host-power) in the app, wherever the **Update now** button works.
+It asks before it runs, because the host restarts and your stream ends.
 
-- The row appears only for a device with the **Manage host** grant, which Full control includes
-  ([access levels](/docs/access-levels)).
+- Only a device that may **Manage host** sees it. **Full control** includes that
+  ([Access levels](/docs/access-levels)).
 - The host refuses while another device is streaming.
 - Turning off **Console updates** removes the row too.
 
@@ -55,7 +76,7 @@ ends.
 
 | How you installed | Command |
 |---|---|
-| Windows installer | Run the newer `punktfunk-host-setup-<version>.exe` from the [releases page](https://git.unom.io/unom/punktfunk/releases), or `winget upgrade unom.PunktfunkHost` ([winget source](/docs/windows-host#winget), stable only) |
+| Windows installer | Run the newer `punktfunk-host-setup-<version>.exe` from the [releases page](https://git.unom.io/unom/punktfunk/releases) and click **Update**, or `winget upgrade unom.PunktfunkHost` ([winget source](/docs/windows-host#winget), stable only) |
 | Mac | Quit the host, download the new disk image and drag **Punktfunk Host** into **Applications** ([macOS host](/docs/macos-host)) |
 | Debian, Ubuntu (apt) | `sudo apt update && sudo apt install --only-upgrade $(dpkg-query -W -f='${Package}\n' 'punktfunk*')` |
 | Fedora (dnf) | `sudo dnf upgrade --refresh 'punktfunk*'` |
@@ -70,16 +91,14 @@ ends.
 
 On a layered install, `rpm-ostree upgrade` alone reports no updates while the base image hasn't
 changed; the script checks just the Punktfunk packages again. It takes the newest version from
-every enabled `/etc/yum.repos.d/punktfunk*.repo`, so enable only your channel's repo. If the box
-also runs the sysext, the sysext wins: update that instead.
+every enabled `/etc/yum.repos.d/punktfunk*.repo`, so enable only your channel's repo. If the PC also
+has the sysext, that is the one that runs, so update the sysext instead.
 
 ### Restart after a Linux package update
 
-Every update restarts the running console, host and plugin runner for each signed-in user: apt,
-dnf, zypper, pacman, a NixOS switch, **Update now**, the Windows installer,
-`punktfunk-sysext update` and the Steam Deck script. A service you stopped stays stopped. A live
-stream ends when the host restarts. A layered rpm-ostree install switches over at the reboot
-instead.
+Every update restarts the host, the console and the plugin runner by itself, and ends a running
+stream. A service you stopped stays stopped. With layered RPMs the new version starts after you
+restart the PC.
 
 A source build restarts by hand, console first:
 
@@ -89,8 +108,8 @@ systemctl --user restart punktfunk-host
 systemctl --user try-restart punktfunk-scripting
 ```
 
-A host left running on a replaced binary fails every new KDE desktop session with
-`KWin does not expose zkde_screencast_unstable_v1 to this client` until it restarts.
+Until you do, KDE streams have no picture, and the host log says
+`KWin does not expose zkde_screencast_unstable_v1 to this client`.
 
 ### Bazzite sysext: channels, rollback and rebases
 
@@ -103,37 +122,35 @@ A host left running on a replaced binary fails every new KDE desktop session wit
   sudo punktfunk-sysext install --from-file ~/punktfunk-known-good.raw   # to go back
   ```
 
-- After a Bazzite major rebase the old image refuses to load. A unit the install left in `/etc`
-  fetches the image for the new base once the network is up, so the host is back a minute or two
-  after the first boot. A host last updated before 0.47.0 lacks that unit: download the script
-  again and update once:
+- After Bazzite moves to a new Fedora version, the old image no longer loads. Punktfunk downloads the
+  right one by itself, so the host is back a minute or two after the first start. A host last updated
+  before 0.47.0 can't do that yet. Download the script again and update once:
 
   ```sh
   curl -fsSLO https://git.unom.io/unom/punktfunk/raw/branch/main/packaging/bazzite/punktfunk-sysext.sh
   sudo bash punktfunk-sysext.sh update
   ```
 
-- `refusing to downgrade`: the feed's newest image is older than yours. Roll back on purpose with
-  `sudo PUNKTFUNK_SYSEXT_ALLOW_DOWNGRADE=1 punktfunk-sysext update`, or the file you kept.
-- The script checks the feed's signature with `gpg`. If it reports a bad signature, a foreign feed
-  or an older serial, don't install: download the script again and retry.
+- `refusing to downgrade`: the newest image on your channel is older than yours. If you do want the
+  older one, run `sudo PUNKTFUNK_SYSEXT_ALLOW_DOWNGRADE=1 punktfunk-sysext update`, or use the file you
+  kept.
+- The script checks the signature of what it downloads. If it reports a bad signature, a foreign feed
+  or an older serial, don't install. Download the script again and retry.
 
 ## Turn the check off
 
 Turn off **Check for updates** under **Host → System** (`PUNKTFUNK_UPDATE_CHECK=0` in
-`host.env`). To keep the check but drop the button, turn off **Console updates** under
-**Show advanced** (`PUNKTFUNK_UPDATE_APPLY=0`). The check contacts `git.unom.io`, which redirects
-the download to Cloudflare R2.
+`host.env`). To keep the check but remove the button, turn off **Console updates** under
+**Show advanced** (`PUNKTFUNK_UPDATE_APPLY=0`). The check contacts `git.unom.io`, which sends the
+download on to Cloudflare R2.
 
 ## Troubleshooting
 
 ### The update feed hasn't changed in over 45 days
 
-Checks work, but nothing new arrived. Usually there was no release. If the
+The check works, but it found nothing new. Usually there was no release. If the
 [releases page](https://git.unom.io/unom/punktfunk/releases) lists a newer stable version than the
 card, a proxy or DNS server between the host and `git.unom.io` serves old data. The releases page
-lists stable releases only, so this comparison doesn't work on a canary host.
+lists stable versions only, so you can't compare a canary host this way.
 
-Anything else: [Troubleshooting](/docs/troubleshooting). The Linux and Windows apps offer their
-own updates, with a [switch of their own](/docs/install-client#turn-the-check-off):
-[Install a Client → Keeping a client up to date](/docs/install-client#keeping-a-client-up-to-date).
+Anything else: [Troubleshooting](/docs/troubleshooting).

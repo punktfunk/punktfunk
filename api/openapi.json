@@ -18332,6 +18332,7 @@
           },
           "id": {
             "type": "string",
+            "description": "The host's name for this request. It stays while the device keeps knocking.",
             "example": "9b2c4d5e6f708192a3b4c5d6e7f80910"
           },
           "name": {
@@ -18405,7 +18406,9 @@
         "enum": [
           "connecting",
           "registered",
-          "no_answer"
+          "no_answer",
+          "host_outdated",
+          "server_outdated"
         ]
       },
       "Job": {

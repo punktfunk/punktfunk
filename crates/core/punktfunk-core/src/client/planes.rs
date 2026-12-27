@@ -2,6 +2,7 @@
 //! keeps the [`PlaneTx`] halves and [`NativeClient`](super::NativeClient) the [`PlaneRx`] ones.
 
 use crate::clipboard::ClipEventCore;
+use crate::files::FileEvent;
 use crate::input::MAX_PADS;
 use crate::quic::{AccessUpdate, CursorState, HdrMeta, HidOutput, HostTiming, PadAudioFrame};
 use crate::rumble::{RumbleFeed, RumbleShared};
@@ -29,6 +30,9 @@ pub(crate) struct PlaneTx {
     pub(crate) datagram: DatagramTx,
     /// The control task pushes ClipState/ClipOffer, the clipboard task fetch data.
     pub(crate) clip_event: SyncSender<ClipEventCore>,
+    /// The file task's events. Unbounded: a send's last event must not be dropped, and a send
+    /// makes at most ten a second.
+    pub(crate) file_event: std::sync::mpsc::Sender<FileEvent>,
     /// Host shapes off the control stream.
     pub(crate) cursor_shape: ShapeSender,
     /// Pushed by the control task only AFTER it has folded the update into
@@ -60,6 +64,7 @@ pub(crate) struct PlaneRx {
     /// What each VR controller plays (`0xD9`). Nothing unless VR is in force.
     pub(crate) vr_output: super::vr::OutputReceiver,
     pub(crate) clip: Mutex<Receiver<ClipEventCore>>,
+    pub(crate) file: Mutex<Receiver<FileEvent>>,
     /// Control-stream shapes. Empty unless [`crate::quic::CLIENT_CAP_CURSOR`] met
     /// [`crate::quic::HOST_CAP_CURSOR`].
     pub(crate) cursor_shape: ShapeReceiver,
@@ -86,6 +91,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
     let (cursor_state, cursor_state_rx) = plane(CURSOR_STATE_QUEUE);
     let (vr_output, vr_output_rx) = super::vr::output_slot();
     let (clip_event, clip_rx) = plane(CLIP_EVENT_QUEUE);
+    let (file_event, file_rx) = std::sync::mpsc::channel();
     let (cursor_shape, cursor_shape_rx) = shape_queue();
     let (access, access_rx) = plane(ACCESS_QUEUE);
     let (caps, caps_rx) = plane(CAPS_QUEUE);
@@ -102,6 +108,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
             vr_output,
         },
         clip_event,
+        file_event,
         cursor_shape,
         access,
         caps,
@@ -117,6 +124,7 @@ pub(crate) fn channels() -> (PlaneTx, PlaneRx) {
         cursor_state: cursor_state_rx,
         vr_output: vr_output_rx,
         clip: clip_rx,
+        file: Mutex::new(file_rx),
         cursor_shape: cursor_shape_rx,
         access: access_rx,
         caps: caps_rx,

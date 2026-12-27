@@ -240,6 +240,15 @@ export const inviteStatus = (
 				text: own ? m.invite_state_no_answer_own() : m.invite_state_no_answer(),
 				warn: true,
 			};
+		case "host_outdated":
+			return { text: m.invite_state_host_outdated(), warn: true };
+		case "server_outdated":
+			return {
+				text: own
+					? m.invite_state_server_outdated_own()
+					: m.invite_state_server_outdated(),
+				warn: true,
+			};
 	}
 };
 

@@ -870,6 +870,11 @@ fn vulkan_slice_count_native_nv12_h264() {
 }
 
 fn slice_count_native_nv12(codec: Codec) {
+    let offer = super::vulkan_planar_capture_modifiers(&crate::vk_util::box_node(), codec, false);
+    if !offer.contains(&0) {
+        let got = format!("the planar offer is {offer:#x?}");
+        cannot_run("a LINEAR NV12 encode source", codec, &got);
+    }
     let (w, h, stride) = (1920u32, 1080u32, 2048u32);
     let bufs = [0u32, 1].map(|n| {
         let texel = |i: u32| (((i % stride) / 8 + i / stride / 8 + n * 5) % 200 + 20) as u8;
@@ -934,11 +939,37 @@ fn slice_count_row(
     assert_eq!(counts, [enc.slices.len() as u32; 12]);
 }
 
+/// An AV1 smoke's flat pictures take the lowest quantizer the encoder has, and dav1d shows each.
+fn dav1d_shows_every_picture(aus: &[crate::EncodedFrame]) {
+    let path = std::env::temp_dir().join(format!("vkenc-smoke-{}.obu", std::process::id()));
+    let stream: Vec<u8> = aus.iter().flat_map(|a| a.data.iter().copied()).collect();
+    std::fs::write(&path, stream).expect("write the stream");
+    let (w, h) = smoke_size();
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-c:v", "libdav1d", "-f", "obu", "-i"])
+        .arg(&path)
+        // The decoder returns the coded rows, 1088 for a 1080p session.
+        .args(["-vf", &format!("crop={w}:{h}:0:0")])
+        .args(["-fps_mode", "passthrough", "-pix_fmt", "gray"])
+        .args(["-f", "rawvideo", "-"])
+        .output()
+        .expect("run ffmpeg");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(
+        out.stdout.len(),
+        aus.len() * (w * h) as usize,
+        "a picture is missing: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// AV1 smoke. Dumps `.obu` (TD + seq-header prefixes ahead of each frame OBU).
 #[test]
-#[ignore = "needs a real VK_KHR_video_encode_av1 device (run on the RADV host, not the build box)"]
+#[ignore = "needs a real VK_KHR_video_encode_av1 device and ffmpeg"]
 fn vulkan_smoke_av1() {
-    dump_smoke(&run_smoke(Codec::Av1, false), "obu");
+    let aus = run_smoke(Codec::Av1, false);
+    dump_smoke(&aus, "obu");
+    dav1d_shows_every_picture(&aus);
 }
 
 /// RGB-direct (EFC) smoke.
@@ -1121,13 +1152,14 @@ fn vulkan_anchor_soak() {
 }
 
 /// A planar offer on Intel is a video tiling the encode device imports, never LINEAR or
-/// X-tiled, and 8-bit has one; elsewhere it is LINEAR alone. On Intel, run with
-/// `ANV_DEBUG=video-encode`.
+/// X-tiled, and 8-bit has one; elsewhere it is LINEAR alone. The offer on NVIDIA is empty while
+/// its driver imports no LINEAR source. On Intel, run with `ANV_DEBUG=video-encode`.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device"]
 fn the_planar_offer_is_a_video_tiling_on_intel() {
     let gpu = pf_gpu::session::box_gpu().expect("a GPU");
     let intel = gpu.info.vendor_id == pf_gpu::VENDOR_INTEL;
+    let nvidia = gpu.info.vendor_id == pf_gpu::VENDOR_NVIDIA;
     let encodes = super::probe_encode_caps(gpu.node(), Codec::H265).is_some_and(|c| c.supported);
     for ten_bit in [false, true] {
         let offer = super::vulkan_planar_capture_modifiers(gpu.node(), Codec::H265, ten_bit);
@@ -1137,6 +1169,10 @@ fn the_planar_offer_is_a_video_tiling_on_intel() {
             if intel || !encodes {
                 cannot_run("HEVC encode", Codec::H265, "the planar offer is LINEAR");
             }
+            continue;
+        }
+        if nvidia {
+            assert!(encodes && offer.is_empty(), "{offer:#x?}");
             continue;
         }
         let video = crate::vaapi_native::INTEL_PLANAR_TILED;
@@ -1257,9 +1293,11 @@ fn vulkan_smoke_10bit() {
 
 /// AV1 at 10 bits.
 #[test]
-#[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile"]
+#[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile, and ffmpeg"]
 fn vulkan_smoke_10bit_av1() {
-    dump_smoke(&run_smoke_10bit(Codec::Av1, false), "10bit.obu");
+    let aus = run_smoke_10bit(Codec::Av1, false);
+    dump_smoke(&aus, "10bit.obu");
+    dav1d_shows_every_picture(&aus);
 }
 
 /// HDR with no host CSC: EFC does BT.2020 conversion.
@@ -1318,9 +1356,11 @@ fn vulkan_smoke_10bit_sdr() {
 
 /// AV1 10-bit SDR. On AMD/Intel only Vulkan Video encodes AV1; the native VAAPI encoder does not.
 #[test]
-#[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile"]
+#[ignore = "needs a real VK_KHR_video_encode_av1 device with a 10-bit profile, and ffmpeg"]
 fn vulkan_smoke_10bit_sdr_av1() {
-    dump_smoke(&run_smoke_10bit_sdr(Codec::Av1), "10bit.sdr.obu");
+    let aus = run_smoke_10bit_sdr(Codec::Av1);
+    dump_smoke(&aus, "10bit.sdr.obu");
+    dav1d_shows_every_picture(&aus);
 }
 
 /// A cursor-blend session leaves the CSC for EFC once no cursor reaches it and returns on
@@ -1328,12 +1368,23 @@ fn vulkan_smoke_10bit_sdr_av1() {
 #[test]
 #[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
 fn vulkan_encode_cursor_switch_follows_the_cursor() {
+    cursor_switch_follows_the_cursor(Codec::H265);
+}
+
+/// AV1 twin of [`vulkan_encode_cursor_switch_follows_the_cursor`].
+#[test]
+#[ignore = "needs VK_VALVE_video_encode_rgb_conversion (RADV >= Mesa 26.0 on EFC hardware)"]
+fn vulkan_encode_cursor_switch_follows_the_cursor_av1() {
+    cursor_switch_follows_the_cursor(Codec::Av1);
+}
+
+fn cursor_switch_follows_the_cursor(codec: Codec) {
     use std::time::{Duration, Instant};
     // Within every VCN's size limits, and whole 64x16 blocks.
     let (w, h) = (640, 384);
     let mut enc = VulkanVideoEncoder::open(
         &crate::vk_util::box_node(),
-        Codec::Av1,
+        codec,
         PixelFormat::Bgrx,
         w,
         h,
@@ -1349,7 +1400,7 @@ fn vulkan_encode_cursor_switch_follows_the_cursor() {
     .expect("open");
     assert!(enc.rgb.is_none(), "a blend session opens on the CSC");
     if !enc.cursor_switch {
-        cannot_run(EFC, Codec::Av1, "the session has no EFC to switch to");
+        cannot_run(EFC, codec, "the session has no EFC to switch to");
     }
     let mut pts = 0;
     let mut aus: Vec<crate::EncodedFrame> = Vec::new();
@@ -1849,10 +1900,14 @@ fn phase_stats_warn_once_a_second_then_report_the_window() {
 
 /// Hardware: a LINEAR packed-RGB dmabuf whose row is off any driver's pitch alignment goes
 /// through the compute CSC unsheared. NVIDIA reads it as an image at a pitch rounded up to 32
-/// bytes; there the CSC reads the buffer's words.
+/// bytes; there the CSC reads the buffer's words. RADV refuses to import such a row.
 #[test]
-#[ignore = "needs a real VK_KHR_video_encode_h265 device, a dma-buf exporting driver and ffmpeg"]
+#[ignore = "needs an NVIDIA GPU whose driver encodes HEVC through Vulkan, and ffmpeg"]
 fn vulkan_csc_reads_a_linear_source_at_its_stride() {
+    let gpu = pf_gpu::session::box_gpu().expect("a GPU");
+    if gpu.info.vendor_id != pf_gpu::VENDOR_NVIDIA {
+        cannot_run("an NVIDIA GPU", Codec::H265, &gpu.info.name);
+    }
     let buf = LinearDmabuf::new(&edge_frame(ODD_W, ODD_H, ODD_W * 4));
     let mut enc = VulkanVideoEncoder::open_opts(Codec::H265, ODD_W, ODD_H, 60, 40_000_000, false)
         .expect("open");

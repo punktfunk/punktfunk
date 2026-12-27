@@ -248,7 +248,7 @@ mod tests {
         k.mac = vec!["aa:bb:cc:dd:ee:ff".into()];
         let invite = crate::trust::HostInvite {
             server: "a.example".into(),
-            secret: [1; 10],
+            code: [1; 20],
             pq: [2; 32],
             rejoin: None,
             ended: false,

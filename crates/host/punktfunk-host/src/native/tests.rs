@@ -349,6 +349,26 @@ fn a_buried_pin_miss_still_reaches_the_client_in_words() {
     assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
 }
 
+/// COSMIC sends the player to the library while gamescope can stream it, and names gamescope
+/// where it is missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_desktop_that_cannot_stream_reaches_the_client_in_words() {
+    for (gamescope, id) in [
+        (true, "close_desktop_unsupported"),
+        (false, "close_desktop_unsupported_no_gamescope"),
+    ] {
+        let desktop = pf_vdisplay::UnsupportedDesktop::COSMIC;
+        let refused = crate::compositor_route::DesktopCantStream { desktop, gamescope };
+        let said = setup_failed_sentence(&anyhow::Error::new(refused).context("resolve"))
+            .expect("the desktop has words for the user");
+        assert_eq!(said.id, id);
+        let message = pf_l10n::get(id).expect("the message exists");
+        assert_eq!(said.text, message.format(&[("desktop", &"COSMIC")]));
+        assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+    }
+}
+
 /// Stock niri names biri to the player, whatever `.context` the pipeline wrapped it in.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1290,6 +1310,11 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
     assert_eq!(answer(HANG), none);
     available.send_replace(true);
     assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
+    // What the device said of files goes first: the toggle shares the newest copy.
+    assert!(matches!(
+        cmds.try_recv(),
+        Ok(ClipCoordCmd::WantsFiles(false))
+    ));
     assert!(matches!(
         cmds.try_recv(),
         Ok(ClipCoordCmd::SetEnabled(true))
@@ -1303,7 +1328,8 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
     available.send_replace(true);
     assert_eq!(answer(HANG), Some((true, CLIP_REASON_OK)));
     let moved = |c: &ClipCoordCmd| matches!(c, ClipCoordCmd::Retarget(ClipTarget::Gamescope(_)));
-    assert!(wait_for(|| cmds.len() == 2));
+    // The move, what the device said of files, and the toggle.
+    assert!(wait_for(|| cmds.len() == 3));
     let cmds_now: Vec<_> = std::iter::from_fn(|| cmds.try_recv().ok()).collect();
     assert!(
         cmds_now.iter().any(moved),
@@ -5322,7 +5348,7 @@ fn an_internet_request_is_listed_and_sent_to_its_pin() {
 /// for the operator as any unpaired device does.
 #[test]
 fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
-    use crate::invites::knock_tests::{ask, asking};
+    use crate::invites::knock_tests::{ask, ask_at, asking};
     use crate::invites::tests::{displays, in_an_hour};
     use crate::invites::{Grant, Invites, LinkHost};
     let _registry = crate::session_status::tests::registry_lock();
@@ -5356,7 +5382,8 @@ fn an_approved_invite_knock_is_paired_by_its_ml_dsa_87_handshake() {
     ask(&invites, &invite, friend_fp);
     let knock = asking(&invites, &invite).remove(0);
     assert!(invites.approve(&invite.id, &knock));
-    ask(&invites, &invite, stranger_fp);
+    let later = tokio::time::Instant::now();
+    ask_at(&invites, &invite, (stranger_fp, 2), None, later);
 
     let (profiles, on) = (test_profiles(), Some(invites.clone()));
     let identity = crate::identity::ephemeral().unwrap();

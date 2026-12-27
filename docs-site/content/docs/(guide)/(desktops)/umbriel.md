@@ -1,27 +1,24 @@
 ---
 title: Umbriel
-description: Stream an Umbriel session, the Noctalia project's compositor, through its own virtual outputs, and fix socket, capture and monitor problems.
+description: Stream an Umbriel desktop, what it needs, and how to fix it when it doesn't work.
 ---
 
-Stream an [Umbriel](https://github.com/noctalia-dev/umbriel) session, the Noctalia project's
-wlroots compositor. Umbriel creates virtual outputs itself, so it needs no fork or plugin. Install
-the host first: [Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or [Fedora](/docs/fedora).
+The host can stream an [Umbriel](https://github.com/noctalia-dev/umbriel) desktop. It needs an Umbriel
+built on **2026-09-28 or later** and a graphics card that can
+[encode video](/docs/requirements#gpu-and-driver).
 
 ## What works
 
-- Each client gets its own virtual output at its size and refresh rate, with a
-  [name your config can use](#output-name), created over Umbriel's IPC and removed when the
-  client leaves. A resize mid-stream works.
-- The host captures it straight from the compositor into the GPU encoder, with no copy. No chooser
-  appears. A [real monitor](/docs/stream-a-monitor) streams the same way.
-- Keyboard and mouse go in through the wlroots virtual pointer and keyboard protocols, so Umbriel's
-  keybinds fire on keys from the client.
-- Library launches open on a workspace of the streamed output, and the host switches back when the
-  game ends: see [Automation](/docs/automation#a-launch-on-its-own-workspace).
+- Each device gets a virtual display of its own, at that device's resolution and refresh rate. No
+  dialog asks you which screen to share.
+- Keyboard and mouse work.
+- A game that you start from the app's library opens on a workspace of its own on the virtual display.
+  The host switches back when the game ends:
+  [Automation](/docs/automation#a-launch-on-its-own-workspace).
+- You can give each device its own [display settings](#output-name) in Umbriel's config, such as the
+  scale.
 
-## Install
-
-Use an Umbriel built on **2026-09-28 or later**: older builds can't create virtual outputs.
+## Install Umbriel [#install]
 
 | System | How to get it |
 |---|---|
@@ -33,15 +30,63 @@ Use an Umbriel built on **2026-09-28 or later**: older builds can't create virtu
 | NixOS | The `github:noctalia-dev/umbriel` flake: import its module and set `programs.umbriel.enable = true;` |
 | Guix | `umbriel` from the `midnight` channel |
 
-The repository lines and keys are in
-[Umbriel's install guide](https://docs.noctalia.dev/umbriel/installation/). The host doesn't need
-`xdg-desktop-portal-umbriel`.
+How to add each repository is in
+[Umbriel's install guide](https://docs.noctalia.dev/umbriel/installation/).
 
-## Noctalia
+## Set it up [#start-the-host]
 
-Noctalia's bar, and its dock when it is turned on, appear on the streamed output as on any
-monitor. To keep the bar on your own monitors only, turn it off by default and back on for each
-monitor, in a `.toml` file under `~/.config/noctalia/`:
+1. Install the host: [Arch](/docs/arch), [Debian](/docs/debian), [Ubuntu](/docs/ubuntu) or
+   [Fedora](/docs/fedora).
+2. Log in to **Umbriel** from the login screen, or run `start-umbriel` from a text console.
+3. Start the host from a terminal inside that session:
+
+   ```sh
+   systemctl --user enable --now punktfunk-host
+   ```
+
+4. Set the host to [restart with your desktop](/docs/running-as-a-service#restart-the-host-with-your-desktop),
+   so that it starts again whenever Umbriel does.
+5. Open the [web console](/docs/web-console) and [pair a device](/docs/pairing).
+
+You don't have to change `host.env`, the host's settings file. Leave `PUNKTFUNK_COMPOSITOR` out of it.
+With a desktop set there, the host no longer finds your desktop by itself, and a stream ends when you
+switch to another desktop or to Game Mode.
+
+## Known limits
+
+- **No streaming without a video encoder:** **Encoder** can't be set to **Software** on this desktop:
+  [the message you get](#no-direct-capture).
+- **HDR:** the desktop streams in SDR. A game that you start from the app's library can stream in HDR:
+  [HDR](/docs/hdr#linux--gamescope).
+- **Touch:** [Touch passthrough](/docs/input#touch-modes) doesn't work here. The app uses **Trackpad**
+  instead and says so.
+- **Display scale:** the console's **Scale its screen at** doesn't work here. Set the scale in
+  [Umbriel's config](#output-name).
+- **Turning your monitors off while you stream:** they turn back on when you change a display in
+  Umbriel's config: [why](#config-save).
+
+## Settings for a device's display [#output-name]
+
+Each device has a virtual display with a name of its own, which stays the same every time it connects:
+`PF-1`, `PF-2` and so on. `umbriel outputs` lists the name while the device streams. Use it in Umbriel's
+config like the name of a monitor:
+
+```toml
+[output.PF-1]
+scale = 1.5
+```
+
+- To use one section for all devices, set
+  [Remember display settings](/docs/virtual-displays#remember-display-settings) to **Shared** and call it
+  `[output.PF-0]`.
+- When two devices that share a name stream at the same time, the second one gets a name such as
+  `PF-4242-1`, which changes every time.
+
+## Noctalia's bar [#noctalia]
+
+Noctalia shows its bar on the virtual display, as on any monitor. To keep the bar on your own monitors
+only, turn it off, then turn it on for each monitor. This goes in a `.toml` file under
+`~/.config/noctalia/`:
 
 ```toml
 [bar.default]
@@ -51,91 +96,44 @@ enabled = false
 enabled = true
 ```
 
-Use your bar's name in place of `default`. To scope the dock, set `enabled` the same way under
-`[dock]` and `[dock.monitor."DP-1"]`. See
+If your bar has another name, use that instead of `default`. For the dock, set `enabled` the same way
+under `[dock]` and `[dock.monitor."DP-1"]`. See
 [Noctalia's bar settings](https://docs.noctalia.dev/noctalia/bar/).
-
-## Configure the streamed output [#output-name]
-
-An `[output.<name>]` section in Umbriel's config applies to the streamed output with that name.
-Each device has its own name, the same on every connect: `PF-1`, `PF-2` and so on, Moonlight
-devices included. To give them all the one name `PF-0`, set
-[Remember display settings](/docs/virtual-displays#remember-display-settings) to **Shared**.
-
-```toml
-[output.PF-1]
-scale = 1.5
-```
-
-`umbriel outputs` lists the name while a device streams. A device whose name is already in use,
-such as a second shared device streaming at the same time, gets a `PF-<number>-<number>` name that
-changes on every connect.
-
-## host.env
-
-Nothing is required: the host finds Umbriel on every connect, so you don't need to export
-`UMBRIEL_SOCKET`.
-
-Leave `PUNKTFUNK_COMPOSITOR` unset: a pin turns off detection and session following. It accepts
-`umbriel` if you need it. Every other option is in [Configuration](/docs/configuration).
-
-## Start the host
-
-Pick **Umbriel** in your display manager, or run `start-umbriel` from a TTY. From inside that
-session:
-
-```sh
-systemctl --user enable --now punktfunk-host
-journalctl --user -u punktfunk-host -f    # watch it start and print its fingerprint
-```
-
-Open [the web console](/docs/web-console) to pair a [client](/docs/clients). To serve Moonlight
-too, see [What the unit starts](/docs/running-as-a-service#what-the-unit-starts). To restart the
-host with Umbriel, see
-[Restart the host with your desktop](/docs/running-as-a-service#restart-the-host-with-your-desktop).
 
 ## Headless session
 
-Umbriel starts with no monitor plugged in. Set your display manager to log you in to the
-**Umbriel** session automatically, and enable lingering so the host starts at boot:
-`sudo loginctl enable-linger "$USER"`.
-
-## Known limits
-
-- Streams need a GPU encoder. The host captures Umbriel only straight from the compositor, never
-  through a screen cast: see [below](#no-direct-capture).
-- SDR only. HDR on Linux needs [gamescope](/docs/gamescope#hdr-on-gamescope) or
-  [Hyprland](/docs/hyprland) — see [HDR](/docs/hdr#other-linux-desktops).
-- The host sets no scale: a device's **Scale its screen at** setting doesn't apply. Set a scale in
-  the output's [config section](#output-name).
-- Saving an output change in Umbriel's config turns your monitors back on mid-stream: see
-  [below](#config-save).
+Umbriel runs without a monitor. Let your login manager log you in to Umbriel when the PC starts, and
+let the host start with the PC: `sudo loginctl enable-linger "$USER"`. The rest of the setup is under
+[A headless, always-on host](/docs/running-as-a-service#a-headless-always-on-host).
 
 ## Troubleshooting
 
 ### "find the Umbriel IPC socket (no UMBRIEL_SOCKET, no umbriel-*.sock)"
 
-The host found no running Umbriel for its user: it started outside your Umbriel session, or
-`PUNKTFUNK_COMPOSITOR` pins Umbriel while another desktop runs. Start the host from inside the
-session, as above, and leave the pin unset.
+The host can't find a running Umbriel. Start the host from a terminal inside your Umbriel session, as in
+[Set it up](#start-the-host). If `host.env` has a `PUNKTFUNK_COMPOSITOR` line, delete it.
 
 ### "The host can't stream this Umbriel session without a GPU encoder" [#no-direct-capture]
 
-**Encoder** is set to **Software**, or **Direct capture** is off, and Umbriel has no screen cast
-to fall back to. Set **Encoder** to **Auto** and turn **Direct capture** back on
-([Configuration](/docs/configuration)). If **Auto** finds no GPU encoder, see
-[GPU and driver](/docs/requirements#gpu-and-driver).
+On Umbriel, the host needs the graphics card's video encoder. In the web console, under **Host** →
+**Video**:
+
+1. Set **Encoder** to **Auto**.
+2. Turn **Direct capture** on (advanced).
+
+If the message stays, the host found no encoder: check your
+[graphics driver](/docs/requirements#gpu-and-driver).
 
 ### "The host can't talk to this version of Umbriel" [#ipc-mismatch]
 
-This Umbriel changed how programs talk to it, and your version of the host doesn't speak the new
-way. Update Punktfunk on the host. If no Punktfunk update covers it yet, go back to the last
-Umbriel build that streamed.
+Umbriel changed how other programs talk to it, and your host is older than that change. Update
+Punktfunk on the host. If the newest Punktfunk has the same problem, go back to the last Umbriel build
+that worked.
 
 ### My monitors came back on after I saved my Umbriel config [#config-save]
 
-When you save a change to any `[output.*]` section, Umbriel applies its config to every output
-again, which turns on the monitors that **Turn off** switched off. Change output sections while
-nobody streams; the next stream switches the monitors off again.
+When you save a change to an `[output.…]` section, Umbriel sets up every monitor again. That turns on
+the monitors that the host had turned off for the stream. Change these sections while nobody streams.
+The next stream turns your monitors off again.
 
-More fixes in [Troubleshooting](/docs/troubleshooting).
+More causes are in [Troubleshooting](/docs/troubleshooting).

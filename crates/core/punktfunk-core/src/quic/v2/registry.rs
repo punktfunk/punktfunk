@@ -132,6 +132,19 @@ pub const MSG_CLIP_OFFER: u64 = 0x42;
 pub const MSG_CLIP_FETCH: u64 = 0x43;
 /// Transfer stream, answer: status and size, then the bytes until FIN.
 pub const MSG_CLIP_FETCH_HDR: u64 = 0x44;
+/// `client → host`, transfer stream, first frame: one file of a send (`FilePut`). Under
+/// [`FEATURE_FILES`].
+pub const MSG_FILE_PUT: u64 = 0x45;
+/// `host → client`, transfer stream, twice: whether the file may come, then where it landed
+/// (`FileAnswer`).
+pub const MSG_FILE_ANSWER: u64 = 0x46;
+
+/// Transfer stream, first frame: a question about copied files (`FileAsk`).
+pub const MSG_FILE_ASK: u64 = 0x47;
+/// Transfer stream: the answer to it (`FileTell`), then the list or the bytes until FIN.
+pub const MSG_FILE_TELL: u64 = 0x48;
+/// Transfer stream, after a `FileTell`: one entry of a list (`FileEntry`).
+pub const MSG_FILE_ENTRY: u64 = 0x49;
 
 /// Control stream: one input edge ([`crate::quic::InputEdge`]) — a key or mouse-button press or
 /// release, or a character of text — that must not be lost, in order with the others. The body
@@ -212,6 +225,11 @@ pub const FRAMES: &[(&str, u64, usize, Reader)] = {
         ("MSG_CLIP_OFFER", MSG_CLIP_OFFER, 8 * 1024, Both),
         ("MSG_CLIP_FETCH", MSG_CLIP_FETCH, 1024, Both),
         ("MSG_CLIP_FETCH_HDR", MSG_CLIP_FETCH_HDR, 256, Both),
+        ("MSG_FILE_PUT", MSG_FILE_PUT, 2048, Host),
+        ("MSG_FILE_ANSWER", MSG_FILE_ANSWER, 4096, Client),
+        ("MSG_FILE_ASK", MSG_FILE_ASK, 2048, Both),
+        ("MSG_FILE_TELL", MSG_FILE_TELL, 256, Both),
+        ("MSG_FILE_ENTRY", MSG_FILE_ENTRY, 2048, Both),
         ("MSG_INPUT_EVENT", MSG_INPUT_EVENT, 256, Host),
         ("MSG_PAD_IDENTITY", MSG_PAD_IDENTITY, 8 * 1024, Host),
         ("MSG_PAD_FEATURE", MSG_PAD_FEATURE, 256, Client),
@@ -283,7 +301,8 @@ pub const STREAM_CONTROL: u64 = 0x00;
 /// Client → host, unidirectional: reserved for input edges. This release sends them on the
 /// control stream as [`MSG_INPUT_EVENT`].
 pub const STREAM_INPUT: u64 = 0x01;
-/// Bidirectional, one per transfer: clipboard formats and files.
+/// Bidirectional, one per transfer: clipboard formats and files. A connection whose first
+/// stream is a transfer carries the files a device sends, beside the device's session.
 pub const STREAM_TRANSFER: u64 = 0x02;
 /// Bidirectional, one per request: the management API.
 pub const STREAM_MANAGEMENT: u64 = 0x03;
@@ -502,6 +521,12 @@ pub const FEATURE_PAD_SESSION: u32 = 56;
 /// (`AudioWanted`). It sends none before that, and captures nothing. The `Welcome`'s audio fields
 /// state the format.
 pub const FEATURE_PAD_SESSION_AUDIO: u32 = 57;
+/// Both ends: the client may send files, one transfer stream each (`FilePut`, `FileAnswer`). A
+/// host without it drops such a stream unanswered.
+pub const FEATURE_FILES: u32 = 58;
+/// Host, beside [`FEATURE_FILES`]: its setting takes files, so a send can land. The client
+/// offers it to read it, and opens no transfer without it.
+pub const FEATURE_FILES_OPEN: u32 = 59;
 
 #[cfg(test)]
 mod tests {
@@ -564,6 +589,8 @@ mod tests {
         ("FEATURE_HOST_LOAD", FEATURE_HOST_LOAD),
         ("FEATURE_PAD_SESSION", FEATURE_PAD_SESSION),
         ("FEATURE_PAD_SESSION_AUDIO", FEATURE_PAD_SESSION_AUDIO),
+        ("FEATURE_FILES", FEATURE_FILES),
+        ("FEATURE_FILES_OPEN", FEATURE_FILES_OPEN),
     ];
 
     const VR_MODELS: &[(&str, u16)] = &[

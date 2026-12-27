@@ -878,10 +878,15 @@ struct VrFrameShapes {
 
     init(strongest: SIMD2<Float>) { self.strongest = strongest }
 
-    /// `asked` is `PUNKTFUNK_VR_SHAPE`, a diagnostic switch: one number from 0 to 1 for both axes. Anything
-    /// else names no shape, and the log says so: a flat picture must not be judged as a shaped one.
+    /// The strongest shape a stream names by itself. At 0.8 the middle gets about 1.5 times the flat
+    /// picture's pixels per degree; 1 looks no sharper in the headset and leaves the rim fewer pixels.
+    static let preferred = SIMD2<Float>(repeating: 0.8)
+
+    /// `asked` is `PUNKTFUNK_VR_SHAPE`, a diagnostic switch: one number from 0 to 1 for both axes, 0 for
+    /// flat. Unset names `preferred`. Anything else names no shape, and the log says so: a flat picture
+    /// must not be judged as a shaped one.
     static func strongest(asked: String?) -> SIMD2<Float> {
-        guard let asked else { return VrShape.flat }
+        guard let asked else { return preferred }
         if let k = Float(asked), (0...1).contains(k) { return SIMD2(repeating: k) }
         sessionLog.warning("no strongest shape from 0 to 1, every picture flat PUNKTFUNK_VR_SHAPE=\(asked)")
         return VrShape.flat

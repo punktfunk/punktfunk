@@ -558,9 +558,9 @@ fn shares_kept_screens(a: crate::events::Plane, b: crate::events::Plane) -> bool
 
 /// Make the launch another device left running this device's own, so its [`claim`] adopts it.
 /// A kept gamescope goes to the next session of its profile, whichever device that is, and Steam
-/// refuses to start a game that still runs there. `in_game_mode` says the Steam of the host's
-/// Game Mode session would start the title now: that session goes to any device, so a launch
-/// with no gamescope of its own counts too. `None` when this device has a launch of the title
+/// refuses to start a game that still runs there. A launch with no gamescope of its own runs in
+/// the box's session, the desktop or Game Mode, which any device streams unless its session
+/// `nests` in a gamescope of its own. `None` when this device has a launch of the title
 /// itself, or when no such launch is both up and unheld. Otherwise the device that started it,
 /// whose pending end ([`crate::gamelease::readopt`]) the caller has to call off. The caller has
 /// checked that no other session has the profile's screen.
@@ -569,7 +569,7 @@ pub fn take_over(
     game_id: Option<&str>,
     profile: &str,
     plane: crate::events::Plane,
-    in_game_mode: bool,
+    nests: bool,
 ) -> Option<String> {
     let key = key_for(fingerprint, game_id)?;
     let now = Instant::now();
@@ -580,7 +580,7 @@ pub fn take_over(
     }
     let left = (recs.iter())
         .filter(|r| r.key.game_id == key.game_id && r.holders == 0)
-        .filter(|r| r.compositor.is_some() || in_game_mode)
+        .filter(|r| r.compositor.is_some() || !nests)
         .filter(|r| r.profile.as_deref() == Some(profile))
         .filter(|r| (r.about.as_ref()).is_some_and(|(_, p)| shares_kept_screens(*p, plane)))
         .filter(|r| up(r))
@@ -1116,14 +1116,14 @@ mod tests {
         }
     }
 
-    /// The host's Game Mode session records no compositor, so a title left in it goes to the
-    /// profile's next device only when Game Mode would start that title now.
+    /// The desktop and the host's Game Mode session record no compositor, so a title left there
+    /// goes to the profile's next device unless that one's session has a gamescope of its own.
     #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     #[test]
-    fn a_title_left_in_game_mode_goes_to_the_device_that_lands_there() {
+    fn a_title_left_in_the_box_session_goes_to_the_device_that_streams_it() {
         let me = crate::procscan::resolve(std::process::id())
             .expect("this process must be resolvable by the scanner");
-        let (id, plane) = ("custom:left-game-mode", crate::events::Plane::Native);
+        let (id, plane) = ("custom:left-box-session", crate::events::Plane::Native);
         let game = crate::gamelease::GameRef {
             id: Some(id.into()),
             ..Default::default()
@@ -1133,9 +1133,9 @@ mod tests {
         first.launched();
         first.procs().expect("a record").lock().unwrap().push(me);
         drop(first);
-        let take = |in_game_mode| take_over(Some("fp-gm-2"), Some(id), "ann", plane, in_game_mode);
-        assert_eq!(take(false), None);
-        assert_eq!(take(true).as_deref(), Some("fp-gm-1"));
+        let take = |nests| take_over(Some("fp-gm-2"), Some(id), "ann", plane, nests);
+        assert_eq!(take(true), None);
+        assert_eq!(take(false).as_deref(), Some("fp-gm-1"));
         let next = claim(Some("fp-gm-2"), Some(id), false, Some(900.0));
         assert!(!next.must_spawn(), "it adopts the copy that runs");
         next.abandon();

@@ -2,7 +2,9 @@
 //! as itself, and a stranger at its address never ends it.
 #![cfg(desktop)]
 
+use pf_client_core::connect::wake_and_wait_with;
 use pf_client_core::orchestrate::{wake_and_wait, HostTarget, Woken};
+use pf_client_core::trust::{AddedAddr, KnownHost};
 use punktfunk_core::quic::{endpoint, v2::registry::ALPN};
 use std::time::Duration;
 
@@ -72,5 +74,50 @@ fn a_wake_wait_ends_where_the_host_answers_as_itself() {
     assert_eq!((at.addr.as_str(), at.port), ("127.0.0.1", port));
     assert_eq!(at.pin(), Some(pin.as_str()));
     assert!(packets >= 1, "the first tick asks for a packet");
+    drop(up.join().unwrap());
+}
+
+/// A saved address that is silent neither hides the host at another address its card knows nor
+/// holds up its answer, and the seconds count on while a probe is out.
+#[test]
+fn a_wake_wait_finds_the_host_at_another_known_address() {
+    let identity = endpoint::generate_identity().unwrap();
+    let pin = punktfunk_core::fp::hex(&endpoint::fingerprint_of_pem(&identity.0).unwrap());
+    let bind = || std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    // Bound and never read: it takes packets and says nothing.
+    let silent = bind();
+    let port = bind().local_addr().unwrap().port();
+    let addr = || "127.0.0.1".to_string();
+    let record = KnownHost {
+        addr: addr(),
+        port: silent.local_addr().unwrap().port(),
+        fp_hex: pin.clone(),
+        added_addrs: vec![AddedAddr { addr: addr(), port }],
+        ..Default::default()
+    };
+    let host = HostTarget::typed("Desk".into(), addr(), record.port).dialing(&pin);
+    let up = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2500));
+        serve(port, &identity)
+    });
+    let mut seconds = Vec::new();
+    let probe = Duration::from_secs(20);
+    let started = std::time::Instant::now();
+    let woken = wake_and_wait_with(
+        &host,
+        Some(&record),
+        probe,
+        || None,
+        |tick| {
+            seconds.push(tick.seconds);
+            true
+        },
+    );
+    assert!(started.elapsed() < probe, "the silent address held it up");
+    let Woken::At(at) = woken else {
+        panic!("the wait ended as {woken:?}");
+    };
+    assert_eq!(at.port, port);
+    assert_eq!(seconds[..3], [0, 1, 2]);
     drop(up.join().unwrap());
 }

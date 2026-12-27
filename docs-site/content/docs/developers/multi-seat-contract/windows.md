@@ -5,10 +5,11 @@ description: The Windows half of the seat contract — the service, seat account
 
 Learn what the Windows service does to run a seat, and what the host inside each seat owns.
 
-On Windows a seat is a seat account's loopback Remote Desktop session, with a host of its own
-running inside it. The `PunktfunkHost` service holds both the console host and the seat
-supervisor. For each seat, the supervisor signs the account in over loopback Remote Desktop with
-the seat keeper, then starts the seat host inside that session.
+On Windows each seat has a Windows account, signed in through a Remote Desktop session that the PC
+opens to itself (*loopback*). A host of its own runs inside that session. The `PunktfunkHost`
+service holds both the box's host, called the *console host* here, and the seat supervisor. For
+each seat, the supervisor starts the *seat keeper*, a small Remote Desktop client that signs the
+account in and keeps the session open. Then it starts the seat host inside that session.
 
 ```mermaid What runs a Windows seat
 graph TD
@@ -21,14 +22,14 @@ graph TD
 
 ## The supervisor on Windows
 
-On Windows the supervisor owns the seat accounts, the Windows sessions and Remote Desktop. The
-console host talks only to a pipe that LocalSystem serves, because the pipe's name is free while
-the service is down and another process could take it.
+The supervisor manages the seat accounts, their Windows sessions and Remote Desktop. The console
+host sends its requests over a pipe, and only to one that LocalSystem serves: while the service is
+down the pipe's name is free, and another process could take it.
 
-Seat hosts run in jobs that the supervisor owns, so a console logon or a console host restart
-leaves them running. Stopping the service logs every seat account off. After a crash, the next
-start logs off the sessions that a seat's games left behind: every session of a made account,
-and on an adopted account only the session the seat itself opened.
+Seat hosts run in Windows job objects that belong to the supervisor, so they keep running when
+somebody signs in at the PC or the console host restarts. Stopping the service logs every seat
+account off. After a crash, the next start logs off the sessions that a seat's games left behind:
+every session of a made account, and on an adopted account only the session the seat itself opened.
 
 ### The keeper
 
@@ -36,18 +37,19 @@ and on an adopted account only the session the seat itself opened.
 Desktop session open. The supervisor hands it the seat's credentials on stdin, never on the
 command line. The keeper's stderr goes to the seat's `host.log`.
 
-| Verb | Does |
+| Command | Does |
 |---|---|
 | `keep` | Holds the session. Only the supervisor runs it. |
-| `trust` | Records the Remote Desktop certificate the keeper will accept. Run it once from an elevated prompt before the first seat. If a different record exists, it keeps that record and fails. |
+| `trust` | Records the Remote Desktop certificate that the keeper will accept. Run it from an elevated prompt. If a different record exists, it keeps that record and fails. |
 | `trust --replace` | The same, replacing an earlier record. Turning seats on does this. |
-| `observe` | Prints the certificate TermService presents now, and stores nothing. |
+| `observe` | Prints the certificate that Remote Desktop's service (TermService) presents now, and stores nothing. |
 
-`trust` records a certificate only when the machine holds it: any certificate in
+The record keeps a seat's password from another program that took Remote Desktop's port. `trust`
+records a certificate only when the machine holds it: any certificate in
 `LocalMachine\Remote Desktop`, or the one in `LocalMachine\My` whose SHA-1 thumbprint the
 `SSLCertificateSHA1Hash` of `RDP-Tcp` or `punktfunk-tcp` names.
 
-Each seat start compares the certificate TermService presents now with the record. A new
+Each seat start compares the certificate that TermService presents now with the record. A new
 certificate that the machine holds becomes the record. Any other certificate fails the seat with
 `rdp_pin_changed`.
 
@@ -55,7 +57,7 @@ certificate that the machine holds becomes the record. Any other certificate fai
 
 Every seat account is in the local group `punktfunk-seats`, and rejoins it at each start. The
 host denies that group access to `%ProgramData%\punktfunk\ingest`, so a seat can't replace the
-owner's Playnite library. The doctor's `account` row reports the membership.
+owner's Playnite library. The seat check (`doctor`) reports the membership in its `account` row.
 
 ### Seats on and off
 
@@ -65,27 +67,35 @@ start answers `seats_off`. [Turn seats on and off](#turn-seats-on-and-off) write
 ## A seat on an existing account
 
 A seat signs in either to an account the supervisor made, `pf_seat1` to `pf_seat8`, or to a
-local standard account the box already has. The console asks for the second kind with
-`seat: true`, `seat_account` and `seat_password` on `POST /api/v1/profiles`.
-`PUT /api/v1/profiles/{id}` with `seat_password` replaces its password.
+local account the box already has. The supervisor *adopts* the second kind: it prepares the account
+to run as a seat, and *releases* it, with those changes undone, when the profile is removed. The
+web console asks for it with `seat: true`, `seat_account` and `seat_password` on
+`POST /api/v1/profiles`. `PUT /api/v1/profiles/{id}` with `seat_password` replaces its password.
 
 ### Commands
 
 - `adopt` carries `seat`, as `create` does, plus the account's `sid` and `password`, and answers
   `created`.
-- `credential` carries `id` and `password`. It checks the password with a sign-in, seals it in
+- `credential` carries `id` and `password`. It checks the password with a sign-in, stores it in
   place of the old one, and answers `resealed` with the row.
 
 ### Attempts
 
 In any 15 minutes, only two wrong passwords for one account reach the sign-in, counting `adopt`
 and `credential` together. A third answers `unlock_locked_out`, with the wait in its sentence,
-before any sign-in. That way the supervisor never drives the account into Windows' own lockout.
+before any sign-in. That way the supervisor never drives the account into Windows' own lockout. The
+15 minutes double with every ten wrong passwords since the last correct one, up to 24 hours.
 
 ### The row
 
-An adopted row has `adopted_sid`, the account's SID, and `rdp_granted`, which is `true` when
-adopting put the account in Remote Desktop Users.
+An adopted account's row has three fields more than a made one's:
+
+- `adopted_sid` is the account's SID.
+- `rdp_granted` is `true` when adopting put the account in Remote Desktop Users.
+- `console_deny_kept` is `true` when the account was already denied sign-in at the PC before
+  adopting.
+
+The supervisor changes an account only after it has checked that the account is the row's own:
 
 - A made account belongs to its row when the account's comment holds the seat's marker.
 - An adopted account belongs to its row when its name resolves to `adopted_sid`. That SID is a
@@ -93,36 +103,48 @@ adopting put the account in Remote Desktop Users.
 
 ### Names
 
-An adopted account's name follows the SAM rule: 1 to 20 characters, spaces and non-ASCII letters
-allowed, no control characters, and none of `"/\[]:;|=,+*?<>`. A made account stays
-`pf_seat<n>`.
+An adopted account's name follows Windows' own rule for local accounts: 1 to 20 characters, spaces
+and non-ASCII letters allowed, no control characters, and none of `"/\[]:;|=,+*?<>`. A made account
+stays `pf_seat<n>`.
 
 ### Passwords
 
-A password is 1 to 256 bytes of UTF-8 with no control characters. It is sealed with DPAPI under
-SYSTEM, as a made account's password is.
+A password is 1 to 256 bytes of UTF-8 with no control characters. The supervisor stores it
+encrypted, with DPAPI under SYSTEM, as it does a made account's password.
 
 ### Adopt
 
-Adopt refuses an administrator, an account denied Remote Desktop sign-in, an account with a
-session on this PC, and a password that doesn't sign in. Then it:
+An account may be an administrator. Adopting takes away its sign-in at the PC, though, so the last
+administrator who can sign in there is refused. Adopt refuses:
 
-1. seals the password;
+- the last administrator who can sign in at the PC (`account_last_administrator`). Another one
+  counts when it is an enabled local user in Administrators who isn't denied sign-in at the PC, or a
+  domain's user or group in Administrators;
+- an account that is denied Remote Desktop sign-in (`account_policy`);
+- an account that has a session on this PC;
+- a password that doesn't sign in.
+
+Then it:
+
+1. stores the password;
 2. adds the account to Remote Desktop Users where it is missing, and to `punktfunk-seats`;
-3. grants it `SeDenyInteractiveLogonRight`.
+3. grants it `SeDenyInteractiveLogonRight`, which denies sign-in at the PC.
 
 It sets no account flag and writes no comment. If a step fails, it undoes the steps before it.
+
+The seat check says so when a seat's account is an administrator, because its player can then change
+the PC and open the other seats' files.
 
 ### Release
 
 Release is `delete` on an adopted row, found by the row's SID. It removes:
 
-- the deny right;
+- the denied sign-in at the PC, unless `console_deny_kept`;
 - the `punktfunk-seats` membership;
-- Remote Desktop Users, only when `rdp_granted`;
-- the sealed password;
-- the Steam launchers that seats wrote into the account's hive: `SeatSteam`, our `steam://`
-  handler, and a `Run\Steam` line that names a seat's IPC name.
+- the Remote Desktop Users membership, only when `rdp_granted`;
+- the stored password;
+- the Steam launchers that seats wrote into the account's registry hive: `SeatSteam`, our
+  `steam://` handler, and a `Run\Steam` line that names a seat's IPC name.
 
 It never deletes the account or its profile.
 
@@ -186,11 +208,13 @@ A failed check changes nothing: the answer is 200 with `enabled: false` and the 
 1. It writes the reservation marker with an `Enabling` value, which step 5 removes. A key that
    still holds that value after a crash reads as seats off; turning on again finishes the job.
 2. It installs `pf_vdisplay_seats.inf` from `staging\pfvdisplay\` beside `punktfunk-host.exe`.
-3. It turns the Remote Desktop listener on if it was off. Unless `allow_rdp_from_network` is
-   `true`, it limits the **Remote Desktop** firewall rules, plus the two port 3389 rules the
-   Session Host role adds, to `127.0.0.0/8`. It notes each rule's scope first, and turning off
-   writes it back. With `allow_rdp_from_network`, it enables the inbound rules on port 3389 that
-   were off, and leaves Shadow as it is. The service limits the rules again each time it starts.
+3. It sets the firewall, then turns the Remote Desktop listener on if it was off.
+   - Unless `allow_rdp_from_network` is `true`, it limits the **Remote Desktop** firewall rules,
+     plus the two port 3389 rules that the Session Host role adds, to `127.0.0.0/8`. It notes each
+     rule's scope first, and turning off writes it back. The service limits the rules again each
+     time it starts.
+   - With `allow_rdp_from_network`, it enables the inbound rules on port 3389 that were off, and
+     leaves the rule for watching a session (Shadow) as it is.
 4. It blocks port 3390 from every address except loopback with two firewall rules, then adds the
    seat listener `punktfunk-tcp`: a copy of `RDP-Tcp` on port 3390 whose sessions load
    `pf_seat_audio.dll`. The x64 build goes to `System32\punktfunk` and the x86 build to
@@ -200,11 +224,11 @@ A failed check changes nothing: the answer is 200 with `enabled: false` and the 
      disabled, and seats use port 3389.
 5. It records the Remote Desktop certificate, as `punktfunk-seat-keeper trust --replace` does.
 
-The keeper connects to 3390 when it listens, else to 3389. TermService opens and closes a
-listener as its registry key appears and goes, so nothing restarts.
+The keeper connects to port 3390 when the seat listener is there, else to 3389. TermService opens a
+listener when its registry key appears and closes it when the key goes, so nothing restarts.
 
 Turning off puts the listener and the firewall scope back, removes the seat listener and its
-files, points the box's Steam shortcuts back at Steam, and removes the marker. A file the audio
+files, points the box's Steam shortcuts back at Steam, and removes the marker last. A file the audio
 services still hold is removed at the next restart. The seat display driver stays in the driver
 store. `punktfunk-host seats off` does the same without the service, and the uninstaller runs it.
 
@@ -229,9 +253,9 @@ open the display driver.
 
 ### Driver calls are per process
 
-Every host sees, changes and clears only the monitors it created. A crashed host's monitors go
-away when its handles close or it misses the driver's watchdog, so no host ever removes a
-neighbour's monitors.
+Every host sees, changes and clears only the monitors it created. The driver removes a crashed
+host's monitors when that host's handles close, or when it stops answering the driver's watchdog.
+So no host ever removes another host's monitors.
 
 ### Launches stay in its session
 
@@ -240,35 +264,38 @@ session, not the console's.
 
 ### Its audio devices are its own
 
-It mints `Punktfunk Speakers [seat <id>]` and `Punktfunk Microphone [seat <id>]`, matches them by
-a marker derived from the seat id, and never adopts a neighbour's. It captures its own speakers,
-and never changes the box's default playback or recording device.
+A seat host creates `Punktfunk Speakers [seat <id>]` and `Punktfunk Microphone [seat <id>]`. It
+recognizes them by a marker derived from the seat id, so it never takes another seat's. It captures
+its own speakers, and never changes the box's default playback or recording device.
 
 ### Its virtual mouse is its own
 
-The resident HID mouse that makes Windows draw a cursor into the stream is `pf_mouse_<slot>`,
-with the mailbox `Global\pfmouse-boot-<slot>`. The console host uses index `0`. Only the console
-host sends input through its mouse, because HID input reaches the console session; a seat host
-injects with `SendInput`.
+Windows draws a cursor into a stream only while a mouse is present, so every host keeps a virtual
+one: `pf_mouse_<slot>`, with the mailbox `Global\pfmouse-boot-<slot>`. The console host's index is
+`0`. Only the console host sends input through its mouse, because input from such a device reaches
+the console session. A seat host injects with `SendInput`.
 
 ### Its pads are its own
 
-Every virtual device a host creates, its pads and its virtual mouse, carries the host's session
-id (`DEVPKEY_Device_SessionId`), so another session can't list it, open it or receive its input.
-A pad the host can't fence this way is not created. The box has 16 pad indices, and each host
-takes the lowest one that no other host's pad holds.
+A device can be created for one Windows session, with that session's id on it
+(`DEVPKEY_Device_SessionId`). Another session then can't list the device, open it or receive its
+input. Every virtual device a host creates, its pads and its virtual mouse, carries the host's own
+session id. When a pad doesn't get the id, the host removes it again. The box has 16 pad indices,
+and each host takes the lowest one that no other host's pad holds.
 
 ### The desk's controllers are the desk's
 
-The service writes the console session into every physical game controller that is present and
-into each one that arrives. A seat's HID, XUSB and XInput listings and its GameInput deliveries
-then leave those controllers alone. A device that a Remote Desktop session redirected in keeps
-its own session.
+The service writes the console session's id into every physical game controller, when it is plugged
+in and when the service starts. A seat then doesn't find those controllers in its HID, XUSB and
+XInput listings, and gets no input from them through GameInput. A device that a Remote Desktop
+session brought with it keeps that session's id.
 
-- The tag is wiped when the device next starts, and written again when it arrives.
-- A new console session moves the tag. The service's stop and the uninstaller clear it.
-- The service is the only writer: a process in one session can't locate a devnode tagged for
-  another session, and session 0 can locate them all.
+- Windows wipes the id whenever the device starts, so the service writes it again each time the
+  device arrives.
+- When another session becomes the console session, the service writes the new id. Stopping the
+  service or uninstalling clears it.
+- Only the service writes the id: a process in one session can't find a device marked for another
+  session, and session 0, where the service runs, finds them all.
 
 What Windows still shows a seat is in
 [Seats on Windows](/docs/windows-seats#a-controller-plugged-into-the-pc-appears-on-a-seat).
@@ -277,41 +304,49 @@ What Windows still shows a seat is in
 
 The operator can lend a controller plugged into the box to a seat, as on
 [Linux](/docs/developers/multi-seat-contract/linux#lent-controllers). The ledger row keeps the
-lend, and the same commands and routes change hands. The key is the USB device's ids plus the
-serial or port id in its instance id.
+lend, and the same [commands and routes](/docs/developers/multi-seat-contract/linux#lending) lend a
+controller and take it back. A controller is recognized by its USB ids plus the serial or port id
+in its Windows instance id.
 
-- While the seat runs, every HID and XUSB devnode under a lent device carries the seat's session.
-  While it doesn't, they carry a session nobody has, so nobody lists a parked controller.
-- The controller's keyboard and mouse collections are removed while it is lent, and come back
-  when it next starts. Otherwise a controller's desktop mode would type and point at the console,
-  whatever the tag says.
-- The supervisor tells the fence each seat's session as a seat's cycle starts and ends.
-- A change of holder restarts the USB device, which ends the last holder's open handles. A parked
-  controller going live changes in place.
+- While the seat runs, every HID and XUSB device node of a lent controller carries the id of the
+  seat's session. The supervisor passes that id on when the session starts and when it ends.
+- While the seat doesn't run, the nodes carry the id of a session that never exists, so nobody lists
+  the parked controller.
+- The controller's keyboard and mouse parts are removed while it is lent, and come back when it next
+  starts. Otherwise a controller's desktop mode would type and point at the console, whatever id
+  they carry.
+- When a controller goes to another holder, the USB device restarts, which ends the last holder's
+  open handles. A parked controller whose seat starts needs no restart, because nobody could list
+  it.
 - The service lends a device only when every interface is HID, audio, CDC-ACM, CDC data or
-  vendor, and a game controller's HID collection or an XUSB interface lies under it.
+  vendor-specific, and a game controller's HID collection or an XUSB interface lies under it.
 
-The tag hides a controller and does not deny access to it: the console's Raw Input, an open of a
-known path and WGI's Xbox listing still reach a lent controller, and its audio endpoints stay the
-console's.
+A virtual pad has its session id from the moment it is created. A physical controller gets the id
+only after it appears, and such an id hides the controller but doesn't deny access to it. So the
+console session still reaches a lent controller through Raw Input, by opening a path it knows, and
+in the Xbox listing of Windows.Gaming.Input. The controller's audio endpoints stay the console's.
 
 ### Its pads' audio is its own
 
-A Remote Desktop session lists only what its listener's audio endpoint enumerator returns.
-Through the seat listener, that is Remote Audio plus one "Wireless Controller" render endpoint
-for each DualSense the seat host serves, in that pad's container and in that session only.
+A DualSense has a speaker of its own, which a game plays into through a Windows audio endpoint. A
+Remote Desktop session lists only the endpoints that its listener offers. The seat listener offers
+Remote Audio, plus one "Wireless Controller" endpoint for each DualSense that the seat host serves.
+That endpoint is in the pad's device container, and in that session only.
 
-1. The seat host claims a pad's index by creating `Global\punktfunk-seat-pad-<session>-<index>`
-   and its ring `…-pcm`, before the pad appears.
-2. The endpoint inside audiodg writes what games render there into the ring.
+1. Before the pad appears, the seat host creates two shared memory sections for the pad's index:
+   `Global\punktfunk-seat-pad-<session>-<index>-present`, which makes the endpoint appear, and
+   `…-pcm`, a ring buffer for the sound.
+2. The endpoint, which runs inside Windows' audio service (audiodg), writes what games play there
+   into the ring.
 3. The seat host streams it as pad audio.
 
-A seat on `RDP-Tcp` has no pad audio.
+A seat that came in through the ordinary listener, `RDP-Tcp`, has no pad audio.
 
 ### Steam starts as the seat's copy
 
-Once the seat's copy of Steam exists, each seat start writes three things into the seat
-account's hive, all naming the copy under its IPC name:
+Steam runs once per *IPC name* on a machine, so each seat has a copy of Steam that runs under a name
+of its own. Once that copy exists, each seat start writes three things into the seat account's
+registry hive, all naming the copy under its IPC name:
 
 - `Software\Punktfunk\SeatSteam`, with `Exe` and `Ipc` = `pfseat<seat id>`;
 - a `steam://` handler in its classes hive, with the marker value `PunktfunkSeat`;
@@ -352,8 +387,8 @@ warns when our driver's date isn't newer than `rdpidd.inf`'s, and on a client ed
 
 ## Seat audio needs a driver on disk
 
-A seat usually has no sound card, so the host mints a render endpoint per seat by binding Valve's
-Remote Play streaming drivers. `SteamStreamingSpeakers.inf` and `SteamStreamingMicrophone.inf`
+A seat usually has no sound card, so the host creates a playback device for each seat with the
+drivers of Valve's Remote Play. `SteamStreamingSpeakers.inf` and `SteamStreamingMicrophone.inf`
 must already be bound to a device, or sit in
 `%CommonProgramFiles(x86)%\Steam\drivers\Windows10\<x64|arm64>\`, where Steam's first start puts
 them ([Prepare Windows Server](/docs/windows-seats#prepare-windows-server)). Without them a seat
@@ -364,6 +399,6 @@ powershell -File check-seat-audio.ps1
 ```
 
 [`check-seat-audio.ps1`](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/windows/check-seat-audio.ps1)
-exits 1 when neither driver is present. A virtual cable is no substitute: the host never picks
-one for desktop audio, `PUNKTFUNK_MIC_DEVICE` only pins the microphone, and a cable pinned with
+exits 1 when neither driver is present. A virtual audio cable is no substitute: the host never picks
+one for desktop audio, `PUNKTFUNK_MIC_DEVICE` chooses only the microphone, and a cable chosen with
 `PUNKTFUNK_LOOPBACK_DEVICE` is shared by every seat.

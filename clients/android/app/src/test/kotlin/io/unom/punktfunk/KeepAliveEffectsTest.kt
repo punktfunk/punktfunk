@@ -40,12 +40,16 @@ class KeepAliveEffectsTest {
     /** Whether the screen is on. */
     private var draws = true
 
+    /** Whether the system's file picker covers the stream. */
+    private var picking = false
+
     private fun stream(keepAliveSpan: Long?) {
         scope.launch { recomposer.runRecomposeAndApplyChanges() }
         activity.setup().get().setContent(recomposer) {
             KeepAliveEffects(
                 ActiveSession(handle = 7L, settings = Settings(), clipboardSync = false),
                 host = null, keepAliveSpan, modeLine = "",
+                picking = { picking },
                 endAway = { heard += if (it) "quit" else "end" },
                 onAway = { heard += if (it) "away" else "back" },
                 onLeft = { heard += "left" },
@@ -84,6 +88,18 @@ class KeepAliveEffectsTest {
         comeBack()
         pass(100)
         assertEquals(listOf("away", "left", "end"), heard)
+    }
+
+    @Test
+    fun a_stop_under_the_file_picker_ends_nothing() {
+        picking = true
+        stream(keepAliveSpan = null)
+        leave()
+        pass(600)
+        assertEquals(listOf("away"), heard)
+        comeBack()
+        pass(100)
+        assertEquals(listOf("away", "back"), heard)
     }
 
     @Test

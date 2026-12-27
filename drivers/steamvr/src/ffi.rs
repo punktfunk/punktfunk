@@ -161,9 +161,10 @@ pub struct Calls {
     deactivate_controller: extern "C" fn(u32),
     haptic: extern "C" fn(u64, f32, f32, f32),
     dashboard: extern "C" fn(bool),
+    process: extern "C" fn(u32, u32, bool, bool),
 }
 
-const _: () = assert!(size_of::<Calls>() == 19 * size_of::<usize>());
+const _: () = assert!(size_of::<Calls>() == 20 * size_of::<usize>());
 
 static CALLS: Calls = Calls {
     init: pf_init,
@@ -185,6 +186,7 @@ static CALLS: Calls = Calls {
     deactivate_controller: pf_deactivate_controller,
     haptic: pf_haptic,
     dashboard: pf_dashboard,
+    process: pf_process,
 };
 
 /// A new shared image from vrserver, with the one reference its creation holds.
@@ -405,6 +407,12 @@ extern "C" fn pf_dashboard(open: bool) {
     guard((), || driver::dashboard(open));
 }
 
+/// vrserver's `VREvent_ProcessConnected`, `VREvent_ProcessDisconnected`, `VREvent_ProcessQuit`
+/// and `VREvent_Quit`, which `RunFrame` polls.
+extern "C" fn pf_process(event: u32, pid: u32, forced: bool, lost: bool) {
+    guard((), || driver::process(event, pid, forced, lost));
+}
+
 /// A vrserver of plain function tables, so a test runs the shim's own C++.
 #[cfg(test)]
 mod tests {
@@ -511,6 +519,7 @@ mod tests {
             wrong_adapter: heard_adapter,
             haptic: heard_haptic,
             dashboard: heard_dashboard,
+            process: heard_process,
             ..CALLS
         }));
         let name = c"IServerTrackedDeviceProvider_004".as_ptr();
@@ -716,6 +725,16 @@ mod tests {
         seen().heard.push(if open { "open" } else { "closed" });
     }
 
+    extern "C" fn heard_process(event: u32, _: u32, _: bool, _: bool) {
+        seen().heard.push(match event {
+            700 => "steamvr quits",
+            701 => "process quits",
+            1306 => "connected",
+            1307 => "left",
+            _ => "another event",
+        });
+    }
+
     /// `PfCalls` in `shim.cpp` and [`Calls`] name the same entries in the same order. A shift
     /// calls the wrong function inside SteamVR, and neither compiler sees both tables.
     #[test]
@@ -758,11 +777,20 @@ mod tests {
     #[test]
     fn vrserver_gets_each_device_as_itself() {
         let provider = *PROVIDER as *const *const extern "C" fn(*const c_void);
-        seen().events = &[502, 501, 408, 503, 1700];
+        seen().events = &[502, 501, 408, 503, 1700, 1306, 1307, 701, 700];
         // SAFETY: `RunFrame` is the provider's fourth virtual function and takes nothing.
         let run_frame = unsafe { *(*provider).add(3) };
         run_frame(provider.cast());
-        let heard = ["open", "wrong adapter", "closed", "haptic"];
+        let heard = [
+            "open",
+            "wrong adapter",
+            "closed",
+            "haptic",
+            "connected",
+            "left",
+            "process quits",
+            "steamvr quits",
+        ];
         assert_eq!(seen().heard, heard);
 
         let waits = Times::default();

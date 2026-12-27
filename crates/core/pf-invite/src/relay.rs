@@ -11,6 +11,10 @@
 //! share. So a flood of forged senders never keeps a registered host from renewing its cookie.
 //! No answer is larger than the datagram that caused it.
 //!
+//! A host opens, moves, answers and ends an invite with the token whose hash is the invite's id
+//! ([`invite_id`]). So the server keeps no token, and an id without a registration is as closed
+//! to the holders of its link as one with a registration, right after a restart too.
+//!
 //! Everything lives in memory. Nothing here logs, because an address or an invite id must never
 //! reach a log.
 
@@ -18,7 +22,9 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
-use crate::{hmac, put_addr, Addrs, DecodeError, Message, UNSUPPORTED, VERSION};
+use crate::{
+    hmac, invite_id, put_addr, Addrs, DecodeError, InviteId, Message, UNSUPPORTED, VERSION,
+};
 
 /// How long a registration lives after its last Register, and a knock after its last Knock.
 const LAPSE: Duration = Duration::from_secs(60);
@@ -55,6 +61,8 @@ impl Limit {
 pub struct Config {
     /// Open invites at once. One more is not registered.
     pub max_registrations: usize,
+    /// Open invites at once of one IPv4 address or one IPv6 /48, the most one line is given.
+    pub max_per_network: usize,
     /// What one IPv4 address or one IPv6 /64 may send with a cookie that is valid or renewable.
     pub per_source: Limit,
     /// Answers to senders whose cookie is missing, wrong or too old to renew, all together.
@@ -65,9 +73,12 @@ impl Default for Config {
     /// A host sends one Register in 20 s and a device at most one Knock a second, so 10 a second
     /// leaves room for a household or a carrier's shared address. 20,000 answers a second to
     /// unproven senders bound the server's own outbound traffic, about 11 Mbit/s of Cookies.
+    /// 1,000 invites leave room for the hosts behind a carrier's shared address, and one network
+    /// takes a hundredth of the table.
     fn default() -> Self {
         Config {
             max_registrations: 100_000,
+            max_per_network: 1_000,
             per_source: Limit {
                 burst: 40,
                 every: Duration::from_millis(100),
@@ -83,14 +94,16 @@ impl Default for Config {
 pub struct Relay {
     config: Config,
     secret: [u8; 32],
-    registrations: HashMap<[u8; 16], Registration>,
+    registrations: HashMap<InviteId, Registration>,
+    /// Registrations per [`network`]. Each tick counts them anew, so one that ended frees its
+    /// place within a second.
+    networks: HashMap<IpAddr, usize>,
     /// One bucket per source that has sent a cookie of its own lately, as [`Limit::take`] keeps it.
     sources: HashMap<IpAddr, Duration>,
     unproven: Duration,
 }
 
 struct Registration {
-    token: [u8; 16],
     host: Seen,
     /// By knock id.
     knocks: Vec<([u8; 16], Seen)>,
@@ -132,6 +145,7 @@ impl Relay {
             config,
             secret,
             registrations: HashMap::new(),
+            networks: HashMap::new(),
             sources: HashMap::new(),
             unproven: Duration::ZERO,
         }
@@ -196,21 +210,37 @@ impl Relay {
         }
 
         match message {
+            // Not from the host of this invite.
             Message::Register {
-                invite_id, token, ..
-            } => {
-                let has_room = self.registrations.len() < self.config.max_registrations;
+                invite_id: id,
+                token,
+                ..
+            }
+            | Message::Unregister {
+                invite_id: id,
+                token,
+                ..
+            }
+            | Message::Answer {
+                invite_id: id,
+                token,
+                ..
+            } if invite_id(&token) != id => {}
+            Message::Register { invite_id, .. } => {
+                let taken = self.networks.get(&network(from)).copied().unwrap_or(0);
+                let has_room = self.registrations.len() < self.config.max_registrations
+                    && taken < self.config.max_per_network;
                 match self.live(&invite_id, now) {
-                    Some(r) if same(&r.token, &token) => r.host.update(from, now),
+                    Some(r) => r.host.update(from, now),
                     None if has_room => {
                         let registration = Registration {
-                            token,
                             host: Seen::new(from, now),
                             knocks: Vec::new(),
                         };
                         self.registrations.insert(invite_id, registration);
+                        *self.networks.entry(network(from)).or_default() += 1;
                     }
-                    _ => return,
+                    None => return,
                 }
                 send(
                     from,
@@ -220,15 +250,8 @@ impl Relay {
                     },
                 );
             }
-            Message::Unregister {
-                invite_id, token, ..
-            } => {
-                if self
-                    .live(&invite_id, now)
-                    .is_some_and(|r| same(&r.token, &token))
-                {
-                    self.registrations.remove(&invite_id);
-                }
+            Message::Unregister { invite_id, .. } => {
+                self.registrations.remove(&invite_id);
             }
             Message::Knock {
                 invite_id,
@@ -267,14 +290,12 @@ impl Relay {
             }
             Message::Answer {
                 invite_id,
-                token,
                 knock_id,
                 sealed,
                 ..
             } => {
                 let device = self
                     .live(&invite_id, now)
-                    .filter(|r| same(&r.token, &token))
                     .and_then(|r| r.knocks.iter().find(|(id, _)| *id == knock_id));
                 if let Some((_, device)) = device.filter(|(_, device)| device.is_live(now)) {
                     send(device.newest, Message::AnswerFwd { knock_id, sealed });
@@ -290,10 +311,14 @@ impl Relay {
             r.knocks.retain(|(_, device)| device.is_live(now));
             r.host.is_live(now)
         });
+        self.networks.clear();
+        for r in self.registrations.values() {
+            *self.networks.entry(network(r.host.newest)).or_default() += 1;
+        }
         self.sources.retain(|_, full_at| *full_at > now);
     }
 
-    fn live(&mut self, invite_id: &[u8; 16], now: Duration) -> Option<&mut Registration> {
+    fn live(&mut self, invite_id: &InviteId, now: Duration) -> Option<&mut Registration> {
         self.registrations
             .get_mut(invite_id)
             .filter(|r| r.host.is_live(now))
@@ -323,13 +348,23 @@ fn period(now: Duration) -> u64 {
 
 /// What one limit covers: an IPv4 address, or the /64 a single IPv6 line has to itself.
 fn source(addr: SocketAddr) -> IpAddr {
+    prefix(addr, 64)
+}
+
+/// What [`Config::max_per_network`] covers.
+fn network(addr: SocketAddr) -> IpAddr {
+    prefix(addr, 48)
+}
+
+/// An IPv4 address, or the first `bits` of an IPv6 one.
+fn prefix(addr: SocketAddr, bits: u32) -> IpAddr {
     match addr.ip() {
-        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX)).into(),
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() & (u128::MAX << (128 - bits))).into(),
         v4 => v4,
     }
 }
 
-/// Compares a cookie or a token in the same time whatever the first difference is.
+/// Compares a cookie in the same time whatever the first difference is.
 fn same(a: &[u8; 16], b: &[u8; 16]) -> bool {
     a.iter().zip(b).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
@@ -340,7 +375,8 @@ mod tests {
 
     const HOST: &str = "198.51.100.1:9770";
     const DEVICE: &str = "203.0.113.7:50000";
-    const INVITE: [u8; 16] = [0x1d; 16];
+    /// The hash of [`TOKEN`].
+    const INVITE: InviteId = [0x85, 0xff, 0x55, 0x2c, 0x7f, 0x1f, 0xbc, 0xd8, 0xa4, 0xa3];
     const TOKEN: [u8; 16] = [0x70; 16];
     const KNOCK: [u8; 16] = [0x4b; 16];
     const SEALED: &[u8] = &[0x5e; 300];
@@ -654,26 +690,38 @@ mod tests {
         assert_eq!(net.send(HOST, &register_with(cookie)), registered(HOST));
     }
 
+    /// Everyone with the link knows the id. A device that has only that can't take the invite,
+    /// before the host's first Register, while it is open, once it lapsed or after the server
+    /// started anew.
     #[test]
-    fn only_the_token_holder_moves_a_registration() {
+    fn only_the_token_opens_moves_or_ends_an_invite() {
+        assert_eq!(invite_id(&TOKEN), INVITE);
         let mut net = Net::new();
-        let moved = "198.51.100.99:1234";
+        let thief = "198.51.100.99:1234";
+        assert_eq!(net.register(thief, [1; 16]), [], "never opened");
+
         net.register(HOST, TOKEN);
         net.knock(DEVICE, KNOCK);
-
-        assert_eq!(net.register(moved, [1; 16]), []);
-        assert_eq!(net.answer(moved, [1; 16]), []);
-        let cookie = net.cookie(moved);
+        assert_eq!(net.register(thief, [1; 16]), []);
+        assert_eq!(net.answer(thief, [1; 16]), []);
+        let cookie = net.cookie(thief);
         let unregister = Message::Unregister {
             cookie,
             invite_id: INVITE,
             token: [1; 16],
         };
-        assert_eq!(net.send(moved, &unregister.encode()), []);
+        assert_eq!(net.send(thief, &unregister.encode()), []);
         assert_eq!(net.knock(DEVICE, KNOCK), forwarded(HOST, KNOCK, &[DEVICE]));
 
+        let moved = thief;
         assert_eq!(net.register(moved, TOKEN), registered(moved));
         assert_eq!(net.knock(DEVICE, KNOCK), forwarded(moved, KNOCK, &[DEVICE]));
+
+        net.now += LAPSE;
+        assert_eq!(net.register(thief, [1; 16]), [], "lapsed");
+        let mut restarted = Net::new();
+        assert_eq!(restarted.register(thief, [1; 16]), [], "restarted");
+        assert_eq!(restarted.knock(DEVICE, KNOCK), gone(DEVICE));
     }
 
     #[test]
@@ -687,8 +735,8 @@ mod tests {
         net.now += secs(1);
         assert_eq!(net.knock(DEVICE, KNOCK), gone(DEVICE));
         assert_eq!(net.answer(HOST, TOKEN), []);
-        // Another host may have the id now, even before a tick.
-        assert_eq!(net.register(DEVICE, [1; 16]), registered(DEVICE));
+        // The host opens it again, even before a tick and from a new address.
+        assert_eq!(net.register(DEVICE, TOKEN), registered(DEVICE));
         net.now += secs(60);
         net.relay.tick(net.now);
         assert!(net.relay.registrations.is_empty());
@@ -803,7 +851,7 @@ mod tests {
         });
         let hello = Message::Hello.encode();
         let mut other_version = hello.clone();
-        other_version[5] = 2;
+        other_version[5] = 1;
         for (port, datagram) in [&hello, &hello, &other_version].into_iter().enumerate() {
             assert_eq!(net.send(&format!("203.0.113.7:{port}"), datagram).len(), 1);
         }
@@ -824,28 +872,57 @@ mod tests {
         let cookie = net.cookie(DEVICE);
         let second = Message::Register {
             cookie,
-            invite_id: [2; 16],
-            token: TOKEN,
+            invite_id: invite_id(&[2; 16]),
+            token: [2; 16],
         };
         assert_eq!(net.send(DEVICE, &second.encode()), []);
         assert_eq!(net.register(HOST, TOKEN), registered(HOST));
+    }
+
+    /// One line may hold every /64 of a /48. A closed or lapsed invite frees its place.
+    #[test]
+    fn a_network_has_a_share_of_the_registrations() {
+        let mut net = Net::with(Config {
+            max_per_network: 2,
+            ..Config::default()
+        });
+        let register = |net: &mut Net, from: &str, n: u8| {
+            let cookie = net.cookie(from);
+            let (invite_id, token) = (invite_id(&[n; 16]), [n; 16]);
+            let register = Message::Register {
+                cookie,
+                invite_id,
+                token,
+            };
+            !net.send(from, &register.encode()).is_empty()
+        };
+        assert!(register(&mut net, "[2001:db8:1:1::1]:9770", 1));
+        assert!(register(&mut net, "[2001:db8:1:2::1]:9770", 2));
+        assert!(!register(&mut net, "[2001:db8:1:3::1]:9770", 3));
+        assert!(register(&mut net, "[2001:db8:1:1::1]:9770", 1), "it is in");
+        assert!(register(&mut net, "[2001:db8:2:1::1]:9770", 3));
+        assert!(register(&mut net, HOST, 4));
+
+        net.now += LAPSE;
+        net.relay.tick(net.now);
+        assert!(register(&mut net, "[2001:db8:1:3::1]:9770", 5));
     }
 
     #[test]
     fn another_version_gets_unsupported() {
         let mut net = Net::new();
         let unsupported = Message::Unsupported {
-            lowest: 1,
-            highest: 1,
+            lowest: 2,
+            highest: 2,
         };
         let mut datagram = Message::Hello.encode();
-        for version in [0, 2, 255] {
+        for version in [0, 1, 255] {
             datagram[5] = version;
             assert_eq!(net.send(HOST, &datagram), one(HOST, unsupported));
         }
         // Too short for an answer of nine bytes, and a server's own Unsupported.
-        assert_eq!(net.send(HOST, b"\x10PFIV\x02\x01"), []);
-        assert_eq!(net.send(HOST, b"\x10PFIV\x02\x0b\x02\x02"), []);
+        assert_eq!(net.send(HOST, b"\x10PFIV\x01\x01"), []);
+        assert_eq!(net.send(HOST, b"\x10PFIV\x01\x0b\x01\x01"), []);
     }
 
     #[test]

@@ -31,27 +31,56 @@ final class UsbInterface {
     /// The library's object for an interface's service. Nil when the system refuses the kernel client,
     /// as the sandbox does without `device.usb`.
     static func library(for service: io_service_t) -> Library? {
-        // `kIOUSBInterfaceUserClientTypeID`, `kIOCFPlugInInterfaceID` and
-        // `kIOUSBInterfaceInterfaceID942`, macros Swift does not import.
-        let userClient = CFUUIDGetConstantUUIDWithBytes(
-            nil, 0x2D, 0x97, 0x86, 0xC6, 0x9E, 0xF3, 0x11, 0xD4, 0xAD, 0x51, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61)
+        // `kIOUSBInterfaceUserClientTypeID` and `kIOUSBInterfaceInterfaceID942`, macros Swift does not import.
+        object(
+            for: service,
+            userClient: CFUUIDGetConstantUUIDWithBytes(
+                nil, 0x2D, 0x97, 0x86, 0xC6, 0x9E, 0xF3, 0x11, 0xD4, 0xAD, 0x51, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61),
+            type: CFUUIDGetConstantUUIDWithBytes(
+                nil, 0x87, 0x52, 0x66, 0x3B, 0xC0, 0x7B, 0x4B, 0xAE, 0x95, 0x84, 0x22, 0x03, 0x2F, 0xAB, 0x9C, 0x5A))
+    }
+
+    /// Asks macOS to reset the port of the device that has the interface `service`. The device and
+    /// its interfaces leave the registry, and come back as new ones when the headset answers the
+    /// reset. False when the system refuses. `device.usb` allows the kernel client,
+    /// `IOUSBDeviceUserClientV2`.
+    static func resetPort(of service: io_service_t) -> Bool {
+        var device: io_registry_entry_t = 0
+        guard IORegistryEntryGetParentEntry(service, kIOServicePlane, &device) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(device) }
+        // `kIOUSBDeviceUserClientTypeID` and `kIOUSBDeviceInterfaceID942`.
+        let library: UnsafeMutablePointer<UnsafeMutablePointer<IOUSBDeviceInterface942>?>? = object(
+            for: device,
+            userClient: CFUUIDGetConstantUUIDWithBytes(
+                nil, 0x9D, 0xC7, 0xB7, 0x80, 0x9E, 0xC0, 0x11, 0xD4, 0xA5, 0x4F, 0x00, 0x0A, 0x27, 0x05, 0x28, 0x61),
+            type: CFUUIDGetConstantUUIDWithBytes(
+                nil, 0x56, 0xAD, 0x08, 0x9D, 0x87, 0x8D, 0x4B, 0xEA, 0xA1, 0xF5, 0x2C, 0x8D, 0xC4, 0x3E, 0x8A, 0x98))
+        guard let library, let calls = library.pointee else { return false }
+        defer { _ = calls.pointee.Release(library) }
+        guard calls.pointee.USBDeviceOpen(library) == kIOReturnSuccess else { return false }
+        defer { _ = calls.pointee.USBDeviceClose(library) }
+        return calls.pointee.USBDeviceReEnumerate(library, 0) == kIOReturnSuccess
+    }
+
+    /// The library's object of `type` for a service, made through the kernel client `userClient`.
+    private static func object<T>(for service: io_service_t, userClient: CFUUID?, type: CFUUID?)
+        -> UnsafeMutablePointer<UnsafeMutablePointer<T>?>? {
+        // `kIOCFPlugInInterfaceID`.
         let plugInType = CFUUIDGetConstantUUIDWithBytes(
             nil, 0xC2, 0x44, 0xE8, 0x58, 0x10, 0x9C, 0x11, 0xD4, 0x91, 0xD4, 0x00, 0x50, 0xE4, 0xC6, 0x42, 0x6F)
-        let interfaceType = CFUUIDGetConstantUUIDWithBytes(
-            nil, 0x87, 0x52, 0x66, 0x3B, 0xC0, 0x7B, 0x4B, 0xAE, 0x95, 0x84, 0x22, 0x03, 0x2F, 0xAB, 0x9C, 0x5A)
         var plugIn: UnsafeMutablePointer<UnsafeMutablePointer<IOCFPlugInInterface>?>?
         var score: Int32 = 0
         guard IOCreatePlugInInterfaceForService(service, userClient, plugInType, &plugIn, &score) == kIOReturnSuccess,
               let plugIn, let calls = plugIn.pointee
         else { return nil }
         defer { _ = calls.pointee.Release(plugIn) }
-        var library: Library?
-        _ = withUnsafeMutablePointer(to: &library) {
+        var object: UnsafeMutablePointer<UnsafeMutablePointer<T>?>?
+        _ = withUnsafeMutablePointer(to: &object) {
             $0.withMemoryRebound(to: LPVOID?.self, capacity: 1) {
-                calls.pointee.QueryInterface(plugIn, CFUUIDGetUUIDBytes(interfaceType), $0)
+                calls.pointee.QueryInterface(plugIn, CFUUIDGetUUIDBytes(type), $0)
             }
         }
-        return library
+        return object
     }
 
     /// Claims the interface of `stream`, in the alternate setting that has its endpoint. Throws `busy`

@@ -764,7 +764,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             match (wparam.0) & 0xffff {
                 IDM_OPEN_WEB => open_console(hwnd),
                 IDM_INVITE => open_web_console(hwnd, INVITE_PAGE),
-                IDM_PAIRING => open_web_console(hwnd, "pairing"),
+                IDM_PAIRING => open_web_console(hwnd, DEVICES_PAGE),
                 IDM_DISPLAYS => open_web_console(hwnd, "displays"),
                 IDM_UPDATE => open_web_console(hwnd, crate::status::UPDATE_PAGE),
                 IDM_START => {

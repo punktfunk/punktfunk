@@ -3,48 +3,48 @@ title: Debian
 description: Install the Punktfunk host on Debian 13 or newer with apt, including LMDE 7.
 ---
 
-Install the host on **Debian 13 ("trixie") or newer** and **LMDE 7**. Debian 12 is too old for the
-package; [build from source](/docs/developers/build-from-source) there, or upgrade. Your desktop
-decides what can stream: GNOME and Sway can, KDE streams at up to 60 Hz, and Cinnamon needs
-[gamescope](#cinnamon-linux-mint-and-lmde)
-([Requirements](/docs/requirements#the-floor-for-a-working-host)).
+Install the host on **Debian 13 or newer**, or on **LMDE 7**. Debian 12 is too old for the package.
 
-**One command instead?** The [guided installer](/docs/install#guided-install)
-does steps 2 to 4 and warns when step 1 is missing:
+What you can stream depends on your desktop:
+
+- **GNOME and Sway** stream the desktop.
+- **KDE** streams the desktop at up to 60 Hz, because Debian 13 has an older Plasma.
+- **Cinnamon** streams games but not the desktop: [Cinnamon](#cinnamon-linux-mint-and-lmde).
+
+**One command instead?** Do step 1, then let the [guided installer](/docs/install#guided-install) do
+steps 2 to 4:
 
 <Installer />
 
 ## 1. GPU driver
 
-- **NVIDIA:** the driver lives in `non-free`, which a default install doesn't enable. Enable it,
-  install, reboot:
+- **NVIDIA:** the driver is in Debian's `non-free` section, which is off after a normal install. Turn
+  it on, install the driver, then restart the computer:
 
   ```sh
   sudo sed -i 's/^Components: .*/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources
   sudo apt update && sudo apt install nvidia-driver firmware-misc-nonfree
   ```
 
-  If `nvidia-smi` can't reach the driver afterwards, Secure Boot is blocking it:
+  If `nvidia-smi` can't reach the driver afterward, Secure Boot is blocking it:
   [Troubleshooting](/docs/troubleshooting#nvidia-smi-says-it-cant-communicate-with-the-driver).
-- **AMD / Intel:** nothing to install. The host package pulls in the VAAPI drivers, and Mesa
-  includes Vulkan Video.
+- **AMD / Intel:** nothing to do. The host package brings the drivers it needs.
 
 ## 2. Install the host
 
-Add the repo and install the host, the console and the plugin runner. It's the same repo Ubuntu
-uses:
+These lines add the Punktfunk repo and install the host, the web console and the plugin runner:
 
 <Install platform="debian" />
 
-`sudo apt upgrade` updates it from then on and restarts the running services, or let the
-[console update it](/docs/updating).
+From then on, `sudo apt update && sudo apt upgrade` updates the host too and restarts it. You can
+also [update from the web console](/docs/updating).
 
 ## 3. Let it use your controllers
 
 Add yourself to the `input` and `punktfunk` groups, then **restart the computer**:
 
 ```sh
-sudo usermod -aG input "$USER"       # virtual gamepads
+sudo usermod -aG input "$USER"       # virtual controllers
 sudo usermod -aG punktfunk "$USER"   # virtual Steam Deck controller
 ```
 
@@ -56,15 +56,17 @@ From a terminal inside your desktop session:
 systemctl --user enable --now punktfunk-host punktfunk-web
 ```
 
-Debian doesn't turn on a firewall. If you run one, the package has installed profiles for ufw and
-firewalld: [Ports & firewall](/docs/ports).
+Debian has no firewall turned on. If you set one up, open the host's ports in it:
+[Ports & firewall](/docs/ports).
 
-**Next:** [Quick Start, step 3](/docs/quickstart#3-open-the-web-console): open the console and pair
-a device.
+**Next:** open the web console and pair a device:
+[Quick Start, step 3](/docs/quickstart#3-open-the-web-console).
 
 ## Cinnamon, Linux Mint and LMDE
 
-Cinnamon can't give the host a virtual display, so stream games through gamescope instead:
+Cinnamon can't stream its desktop, because it can't create the extra display a stream needs. You can
+still stream games: the host runs each game in gamescope, the program Steam's Game Mode runs in.
+Install it and tell the host to use it:
 
 ```sh
 sudo apt install punktfunk-gamescope
@@ -72,13 +74,15 @@ echo 'PUNKTFUNK_COMPOSITOR=gamescope' >> ~/.config/punktfunk/host.env
 systemctl --user restart punktfunk-host
 ```
 
-Each client then gets its own headless gamescope: [Steam / gamescope](/docs/gamescope). Linux
-Mint 22 can't host at all ([why](/docs/requirements#cinnamon-linux-mint-and-lmde)).
+Each stream then runs in a gamescope of its own: [gamescope](/docs/gamescope).
+
+Linux Mint 22 can't be a host. Linux Mint 23 can stream games this way too:
+[Requirements](/docs/requirements#cinnamon-linux-mint-and-lmde).
 
 ## More
 
 - Your desktop: [GNOME](/docs/gnome), [Sway](/docs/sway), [KDE](/docs/kde),
   [gamescope](/docs/gamescope).
-- Stream with nobody logged in: [Running as a service](/docs/running-as-a-service).
-- Streaming *to* a Debian box: the Linux client isn't packaged for Debian, so use the
+- Stream while nobody is logged in: [Keep the host running](/docs/running-as-a-service).
+- Play on a Debian PC: install the app as a
   [Flatpak](/docs/install-client#linux-desktop-flatpak).

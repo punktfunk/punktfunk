@@ -6,34 +6,34 @@ description: Install the Punktfunk host on Arch, CachyOS or EndeavourOS from the
 Install the host on **Arch Linux** and Arch-based distros such as CachyOS and EndeavourOS. Omarchy
 and SteamOS have their own pages: [Omarchy](/docs/omarchy), [SteamOS](/docs/steamos-host).
 
-**One command instead?** The [guided installer](/docs/install#guided-install)
-does steps 2 to 4 and warns when step 1 is missing:
+**One command instead?** Do step 1, then let the [guided installer](/docs/install#guided-install) do
+steps 2 to 4:
 
 <Installer />
 
 ## 1. GPU driver
 
 - **NVIDIA:** `sudo pacman -S --needed nvidia-utils`, which includes NVENC.
-- **AMD / Intel:** a desktop usually has the Mesa drivers already: `vulkan-radeon` or
-  `vulkan-intel` for Vulkan Video, and `libva-mesa-driver` or `intel-media-driver` for VAAPI.
+- **AMD:** `sudo pacman -S --needed mesa vulkan-radeon`. Most desktops have both already.
+- **Intel:** `sudo pacman -S --needed vulkan-intel intel-media-driver`.
 
 ## 2. Install the host
 
-Trust the repo key, add the repo, and install the host, the console and the plugin runner. Always
-use a full `-Syu`: the packages are built against current Arch libraries, and a partial upgrade
-breaks them.
+These lines trust the key the packages are signed with, add the Punktfunk repo, and install the
+host, the web console and the plugin runner. They update the whole system with `-Syu`, because the
+packages need current Arch libraries. Always update that way, or the host can stop starting.
 
 <Install platform="arch" />
 
-`sudo pacman -Syu` updates every Punktfunk package from then on and restarts the running services,
-or let the [console update it](/docs/updating).
+From then on, `sudo pacman -Syu` updates the host too and restarts it. You can also
+[update from the web console](/docs/updating).
 
 ## 3. Let it use your controllers
 
 Add yourself to the `input` and `punktfunk` groups, then **restart the computer**:
 
 ```sh
-sudo usermod -aG input "$USER"       # virtual gamepads
+sudo usermod -aG input "$USER"       # virtual controllers
 sudo usermod -aG punktfunk "$USER"   # virtual Steam Deck controller
 ```
 
@@ -45,8 +45,9 @@ From a terminal inside your desktop session:
 systemctl --user enable --now punktfunk-host punktfunk-web
 ```
 
-Stock Arch has no firewall. **CachyOS** turns on `ufw` and **EndeavourOS** turns on firewalld. On
-those, open the ports for the host, and for the console if you want to reach it from other devices:
+Plain Arch has no firewall, so there is nothing to open. **CachyOS** turns on `ufw` and
+**EndeavourOS** turns on `firewalld`, and both block other devices until you open the ports. These
+commands open them for the host, and for the web console so that you can use it from other devices:
 
 ```sh
 # ufw (CachyOS)
@@ -57,14 +58,14 @@ sudo firewall-cmd --permanent --add-service=punktfunk-native --add-service=punkt
 sudo firewall-cmd --reload
 ```
 
-**Next:** [Quick Start, step 3](/docs/quickstart#3-open-the-web-console): open the console and pair
-a device.
+**Next:** open the web console and pair a device:
+[Quick Start, step 3](/docs/quickstart#3-open-the-web-console).
 
 ## More
 
-- **pacman says `database already registered`?** The repo was added twice:
+- **pacman says `database already registered`:** the repo was added twice. Here is
   [the fix](/docs/troubleshooting-startup#pacman-error-could-not-register-punktfunk-database-database-already-registered).
 - Your desktop: [KDE](/docs/kde), [GNOME](/docs/gnome), [gamescope](/docs/gamescope),
-  [Hyprland](/docs/hyprland), [niri](/docs/niri), [Sway](/docs/sway), [Umbriel](/docs/umbriel).
-- Stream with nobody logged in: [Running as a service](/docs/running-as-a-service).
+  [Hyprland](/docs/hyprland), [niri](/docs/niri), [Sway](/docs/sway), [Umbriel](/docs/umbriel), [mango](/docs/mango).
+- Stream while nobody is logged in: [Keep the host running](/docs/running-as-a-service).
 - Build the packages yourself: [Build from source](/docs/developers/build-from-source#arch-pkgbuild).

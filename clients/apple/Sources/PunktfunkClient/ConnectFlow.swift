@@ -505,11 +505,15 @@ struct ConnectFlow {
                         onUnreachable: onUnreachable)
                 }
             }
+            let elsewhere: @MainActor () async -> StoredHost? = {
+                await store.elsewhere(host, discovery: discovery)
+            }
             if profile.controller {
                 model.connectController(
                     to: host, effective: effective, gamepad: gamepad, profileID: profileID,
                     onProfileUnknown: onProfileUnknown, unlock: profile.unlock,
-                    onUnlockPending: profile.console?.starting, onProfileLocked: onProfileLocked)
+                    onUnlockPending: profile.console?.starting, onProfileLocked: onProfileLocked,
+                    elsewhere: elsewhere)
                 return
             }
             model.connect(
@@ -532,6 +536,7 @@ struct ConnectFlow {
                 unlock: profile.unlock,
                 onUnlockPending: profile.console?.starting,
                 onProfileLocked: onProfileLocked,
+                elsewhere: elsewhere,
                 onUnreachable: onUnreachable)
         }
     }

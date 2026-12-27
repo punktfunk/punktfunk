@@ -340,6 +340,9 @@ describe("a person's calls", () => {
 			["GET", "/api/v1/hooks/../profiles"],
 			["GET", "/api/v1/library/custom/a%2F..%2F..%2Fprofiles"],
 			["GET", "/api//v1/./native/clients"],
+			["GET", "/%61pi/v1/profiles"],
+			["GET", "/a%70i/v1/profiles/f6e5d4c3b2a1/proxy/library"],
+			["PATCH", "/%61%70%69/v1/host/settings"],
 			["DELETE", "/api/v1/hooks"],
 		] as const) {
 			const res = await send(path, { method, cookie: cookies });

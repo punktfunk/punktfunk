@@ -134,6 +134,8 @@ fn csv(v: &[usize]) -> String {
 /// losses (12), one every `PF_WAVE_GAP` frames (40) asked about `PF_WAVE_LAG` frames later (2),
 /// and `PF_WAVE_CODEC=h264` (or `avc`) or `av1` over HEVC. `PF_WAVE_CONFIRM=N` hands the
 /// encoder the client's confirmations `N` frames late, so a late ask finds the kept picture.
+/// `PF_WAVE_REASK=N` also loses the frame that answers each loss, and asks about that frame `N`
+/// frames later. After every second loss the first ask is repeated ahead of that one.
 #[cfg(any(test, feature = "test-support"))]
 pub struct Soak {
     pub w: u32,
@@ -149,6 +151,7 @@ pub struct Soak {
     /// confirmations give it.
     acked: bool,
     confirm: Option<usize>,
+    reask: Option<usize>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -162,12 +165,8 @@ impl Soak {
             .map(|(w, h)| (w.parse::<u32>().unwrap(), h.parse::<u32>().unwrap()))
             .expect("PF_WAVE_SMOKE=WxH[:8[:fps[:mbps]]]");
         assert_ne!(parts.next(), Some("10"), "the soak feeds NV12");
-        let count = |k: &str, d: usize| {
-            std::env::var(k)
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(d)
-        };
+        let set = |k: &str| std::env::var(k).ok().and_then(|v| v.parse().ok());
+        let count = |k: &str, d: usize| set(k).unwrap_or(d);
         let soak = Soak {
             w,
             h,
@@ -186,13 +185,17 @@ impl Soak {
             gap: count("PF_WAVE_GAP", 40),
             lag: count("PF_WAVE_LAG", 2),
             acked: std::env::var("PF_WAVE_ACKED").is_ok_and(|v| v == "1"),
-            confirm: std::env::var("PF_WAVE_CONFIRM")
-                .ok()
-                .and_then(|v| v.parse().ok()),
+            confirm: set("PF_WAVE_CONFIRM"),
+            reask: set("PF_WAVE_REASK"),
         };
         assert!(
             soak.lag >= 1 && soak.lag < soak.gap,
             "PF_WAVE_LAG=1..PF_WAVE_GAP"
+        );
+        assert!(
+            soak.reask
+                .is_none_or(|n| n >= 1 && soak.lag + 2 * n < soak.gap && !soak.acked),
+            "PF_WAVE_REASK=1.. ends inside PF_WAVE_GAP, without PF_WAVE_ACKED"
         );
         soak
     }
@@ -209,17 +212,32 @@ impl Soak {
         mut frame: impl FnMut(usize) -> pf_frame::CapturedFrame,
     ) {
         let (losses, gap, lag) = (self.losses, self.gap, self.lag);
-        // Loss k is frame 1 + k * gap; its ask comes `lag` frames later, before that frame.
-        let base = lag + 1;
-        let last = base + losses * gap;
-        let (mut lost, mut anchors, mut idrs) = (Vec::new(), Vec::new(), Vec::new());
-        let mut aus: Vec<crate::EncodedFrame> = Vec::new();
         // Under acks the first loss waits a gap, until a confirmed frame can exist.
         let skip = usize::from(self.acked);
-        let lost_at = |j: usize| {
-            j >= 1 && (j - 1) % gap == 0 && (skip..losses + skip).contains(&((j - 1) / gap))
-        };
-        let last = last + skip * gap;
+        let last = 1 + lag + (losses + skip) * gap;
+        // Loss k is frame 1 + k * gap; its ask goes out before the frame `lag` later is coded.
+        // An ask is that frame, then the frame it names.
+        let (mut lost, mut asks, mut repeats) = (Vec::new(), Vec::new(), Vec::new());
+        for k in skip..losses + skip {
+            let loss = 1 + k * gap;
+            let answer = loss + lag;
+            lost.push(loss);
+            asks.push((answer, loss));
+            if let Some(n) = self.reask {
+                lost.push(answer);
+                if k % 2 == 1 {
+                    repeats.push(answer + n);
+                    asks.push((answer + n, loss));
+                }
+                asks.push((answer + n * (1 + k % 2), answer));
+            }
+        }
+        if self.acked {
+            asks.clear();
+        }
+        let lost_at = |j: usize| lost.contains(&j);
+        let (mut anchors, mut idrs) = (Vec::new(), Vec::new());
+        let mut aus: Vec<crate::EncodedFrame> = Vec::new();
         // What the client decoded clean, as its ack chain counts it, one entry per AU.
         let mut clean: Vec<bool> = Vec::new();
         for i in 0..=last {
@@ -237,16 +255,9 @@ impl Soak {
                         .fold(0u16, |m, k| m | 1 << k),
                 });
                 enc.set_reference_floor(acked);
-                if lost_at(i) {
-                    lost.push(i);
-                }
-            } else if i >= base
-                && (i - base) % gap == 0
-                && (skip..losses + skip).contains(&((i - base) / gap))
-            {
-                let l = (i - lag) as i64;
-                lost.push(i - lag);
-                if enc.invalidate_ref_frames(l, l) {
+            }
+            if let Some(&(_, named)) = asks.iter().find(|a| a.0 == i) {
+                if enc.invalidate_ref_frames(named as i64, named as i64) {
                     anchors.push(i);
                 } else {
                     enc.request_keyframe();
@@ -268,9 +279,10 @@ impl Soak {
         aus.sort_by_key(|a| a.pts_ns);
         assert_eq!(aus.len(), last + 1, "one AU per frame");
         for (i, au) in aus.iter().enumerate().filter(|_| !self.acked) {
-            assert_eq!(
-                au.recovery_anchor,
-                anchors.contains(&i),
+            // The answer to a repeated ask is an anchor only where the encoder has a picture
+            // from before the loss to put it on. The ask after it names the lost answer.
+            assert!(
+                au.recovery_anchor == anchors.contains(&i) || repeats.contains(&i),
                 "AU {i}: anchors where answered"
             );
             assert!(
@@ -278,18 +290,17 @@ impl Soak {
                 "AU {i}: a declined ask is an IDR"
             );
         }
-        if self.acked {
-            anchors = (0..=last).filter(|&i| aus[i].recovery_anchor).collect();
-        }
+        anchors = (0..=last).filter(|&i| aus[i].recovery_anchor).collect();
         let Soak {
             w, h, fps, mbps, ..
         } = self;
         println!(
             "{name}_ltr_anchor_soak: {w}x{h} {fps} fps {mbps} Mbps {:?} lag={lag} gap={gap} \
-             acked={} confirm={:?} lost={} anchors={} idrs={}",
+             acked={} confirm={:?} reask={:?} lost={} anchors={} idrs={}",
             self.codec,
             self.acked,
             self.confirm,
+            self.reask,
             csv(&lost),
             csv(&anchors),
             csv(&idrs)
@@ -332,7 +343,8 @@ fn confirmed(clean: &[bool], top: Option<usize>) -> Option<crate::codec::Acked> 
 /// frames. `PF_WAVE_SMOKE=WxH[:bits[:fps[:mbps]]]` (`256x256:8:120:1`; `10` bits has the
 /// caller feed 10-bit frames). `PF_WAVE_SPOIL=1` loses a frame inside every sweep so the wave
 /// queued behind it must be exact; `PF_WAVE_IDR=1` forces an IDR into every wave, which
-/// flushes it. `PF_WAVE_ANCHOR=1` answers each loss with an RFI anchor instead (leave
+/// flushes it. Both together lose that IDR: the driver sweeps on past it, and the wave behind
+/// that sweep must be exact. `PF_WAVE_ANCHOR=1` answers each loss with an RFI anchor instead (leave
 /// `PUNKTFUNK_NVENC_IR_ALWAYS` unset), and only it takes another lag or `PF_WAVE_CODEC=av1`:
 /// NVENC AV1 never waves. `PF_WAVE_DECLINE=1`, also with that knob unset, follows each anchor
 /// with a loss older than every long-term picture: the wave answers it, and its start carries
