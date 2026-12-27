@@ -182,6 +182,9 @@ impl CuePlayer {
             false => actuator(&what),
         };
         cue.port_first = how == Actuator::Coils;
+        if !cue.port_first {
+            cue.port = None; // its reports would mute the motors
+        }
         if cue.port_first && cue.port.is_none() {
             cue.port = pad.path().map(|path| Port {
                 audio: CuePort::open(path, bluetooth),
@@ -193,11 +196,13 @@ impl CuePlayer {
         cue.play(pad, now);
     }
 
-    /// SDL rumbles pad `id` until `until` for something else: the cue there ends.
-    pub(super) fn rumbled(&mut self, id: u32, until: Instant) {
+    /// SDL is about to rumble pad `id` until `until` for something else. The cue there ends, and
+    /// a Bluetooth port closes: its reports would mute the motors.
+    pub(super) fn yield_to_rumble(&mut self, id: u32, until: Instant) {
         if let Some((_, cue)) = self.pads.iter_mut().find(|(p, _)| *p == id) {
             cue.writes = None;
             cue.armed = None;
+            cue.port.take_if(|p| p.bluetooth);
             cue.rumble_until = Some(until);
         }
     }
