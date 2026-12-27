@@ -923,6 +923,38 @@ mod tests {
         assert_eq!(tell.status, CLIP_FETCH_STALE);
     }
 
+    /// Files dragged on the host cross on the host's setting and the right alone: a device
+    /// that shares no clipboard reads them, one without the right reads nothing, and
+    /// their number opens no copy.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_reads_dragged_files_without_sharing_its_clipboard() {
+        let r = rig("dragged", true, true).await;
+        let note = r.host.0.join("note.txt");
+        std::fs::write(&note, b"hello").unwrap();
+        r.plane.keep(5, Copied::new(vec![note.clone()]));
+        r.enabled.store(false, Ordering::Relaxed);
+        r.plane.set_wanted(false);
+
+        let seq = r.plane.keep_dragged(Copied::new(vec![note.clone()]));
+        assert_ne!(seq & punktfunk_core::quic::DRAG_SEQ, 0);
+        assert_eq!(r.plane.keep_dragged(Copied::new(vec![note.clone()])), seq);
+        let (tell, mut recv) = r.ask(&asking(seq, FILE_ASK_LIST, "", 0)).await;
+        assert_eq!(tell.status, CLIP_FETCH_OK);
+        let items = copied::entries(&mut recv, &tell).await.unwrap();
+        assert_eq!(items[0].name, "note.txt");
+        let (tell, recv) = r.ask(&asking(seq, FILE_ASK_READ, "note.txt", 0)).await;
+        assert_eq!(tell.status, CLIP_FETCH_OK);
+        assert_eq!(rest(recv).await, b"hello");
+        // The copy stays shut while the device shares no clipboard.
+        let (tell, _) = r.ask(&asking(5, FILE_ASK_LIST, "", 0)).await;
+        assert_eq!(tell.status, CLIP_FETCH_STALE);
+
+        r.grants
+            .store(GRANT_ALL & !GRANT_CLIPBOARD, Ordering::Relaxed);
+        let (tell, _) = r.ask(&asking(seq, FILE_ASK_LIST, "", 0)).await;
+        assert_eq!(tell.status, CLIP_FETCH_STALE);
+    }
+
     /// The host pastes what the device copied: its ask leaves on the session's connection
     /// and the answer arrives on the device's file connection.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

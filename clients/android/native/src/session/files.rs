@@ -88,11 +88,13 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeCancelFiles
     })
 }
 
-/// One event of a send as its protocol line (module docs). `None` for a pull, which this
-/// app never starts.
+/// One event of a send as its protocol line (module docs). `None` for a pull or a drag,
+/// which this app never starts.
 fn file_line(event: FileEvent) -> Option<String> {
     Some(match event {
-        FileEvent::Pulling { .. } | FileEvent::Pulled { .. } => return None,
+        FileEvent::Pulling { .. } | FileEvent::Pulled { .. } | FileEvent::Dragged { .. } => {
+            return None
+        }
         FileEvent::Progress { send, sent, total } => format!("progress:{send}:{sent}:{total}"),
         FileEvent::Ended { send, report } => {
             let end = match report.end {

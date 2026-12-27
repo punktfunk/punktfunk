@@ -1433,5 +1433,9 @@
 	"files_too_many": "Troppi file per un solo invio. Inviali in gruppi più piccoli.",
 	"files_host_failed": "{host} non è riuscito a salvare i file",
 	"files_unreadable": "Questo dispositivo non è riuscito a leggere uno dei file",
-	"files_lost": "La connessione si è interrotta prima che tutti i file arrivassero su {host}"
+	"files_lost": "La connessione si è interrotta prima che tutti i file arrivassero su {host}",
+	"files_copying": "Copia da {host}… {percent}%",
+	"files_stop_copying": "Interrompi la copia dei file",
+	"files_copy_stopped": "Copia dei file interrotta",
+	"files_copy_lost": "La connessione si è interrotta prima che tutti i file di {host} fossero copiati"
 }

@@ -1433,5 +1433,9 @@
 	"files_too_many": "Demasiados archivos para un solo envío. Envíalos en grupos más pequeños.",
 	"files_host_failed": "{host} no pudo guardar los archivos",
 	"files_unreadable": "Este dispositivo no pudo leer uno de los archivos",
-	"files_lost": "La conexión se cortó antes de que todos los archivos llegaran a {host}"
+	"files_lost": "La conexión se cortó antes de que todos los archivos llegaran a {host}",
+	"files_copying": "Copiando desde {host}… {percent} %",
+	"files_stop_copying": "Detener la copia de archivos",
+	"files_copy_stopped": "Copia de archivos detenida",
+	"files_copy_lost": "La conexión se cortó antes de que se copiaran todos los archivos de {host}"
 }

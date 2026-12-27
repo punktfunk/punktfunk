@@ -44,6 +44,10 @@ pub(crate) enum CtrlRequest {
     AudioWanted(bool),
     /// The screens the embedder shows now, screen 0 first.
     Screens(Vec<crate::quic::v2::msg::Screen>),
+    /// The pointer left the stream with a button held: what is dragged there.
+    DragAsk(crate::quic::DragAsk),
+    /// What the embedder did with that drag.
+    DragEnd(crate::quic::DragEnd),
 }
 
 /// Handshake snapshot the worker reports to [`NativeClient::connect`]: the host's offer as sent,

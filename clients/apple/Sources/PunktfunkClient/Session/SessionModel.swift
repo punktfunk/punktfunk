@@ -1803,19 +1803,32 @@ final class SessionModel: ObservableObject {
         #endif
     }
 
-    /// A file send runs: the dial's sheet and the Stream menu offer to stop it.
+    /// A file send or a copy from the host runs: the dial's sheet and the Stream menu offer
+    /// to stop it.
     var sending: Bool { notices.sending != nil }
 
-    /// Stop every send that runs. Each answers with its own end.
+    /// Only copies from the host run, so the offer to stop names a copy.
+    var copying: Bool {
+        #if os(tvOS)
+        false
+        #else
+        sends.isEmpty && !pulls.isEmpty
+        #endif
+    }
+
+    /// Stop every send and every copy from the host that runs. Each answers with its own end.
     func stopSending() {
         #if !os(tvOS)
         sends.keys.forEach { connection?.cancelSend($0) }
+        pulls.keys.forEach { connection?.cancelSend($0) }
         #endif
     }
 
     #if !os(tvOS)
     /// The sends that run, each with the dropped files it reads.
     private var sends: [UInt32: [DroppedFile]] = [:]
+    /// The copies from the host that run, each with its bytes here and in all.
+    private var pulls: [UInt32: (got: UInt64, total: UInt64)] = [:]
 
     /// Start draining the session's file events. The drain joins before the connection closes.
     private func startFileSends(_ conn: PunktfunkConnection) {
@@ -1857,15 +1870,34 @@ final class SessionModel: ObservableObject {
             if sends[send] != nil, notices.sending != line { notices.sending = line }
         case .ended(let send, let end):
             sends.removeValue(forKey: send)?.forEach { $0.release() }
-            if sends.isEmpty { notices.sending = nil }
+            if sends.isEmpty { notices.sending = copyingLine(host) }
             flash(\.fileSend, FileSendWords.ended(end, host: host))
+        case .pulling(let pull, let got, let total):
+            pulls[pull] = (got, total)
+            // A send's line stays up: it says more often how far it is.
+            if sends.isEmpty, let line = copyingLine(host), notices.sending != line {
+                notices.sending = line
+            }
+        case .pulled(let pull, let end):
+            pulls[pull] = nil
+            if sends.isEmpty { notices.sending = copyingLine(host) }
+            if let line = FileSendWords.copyEnded(end, host: host) { flash(\.fileSend, line) }
         }
+    }
+
+    /// How far the copies from the host are, as one line. nil when none runs.
+    private func copyingLine(_ host: String) -> String? {
+        guard !pulls.isEmpty else { return nil }
+        let got = pulls.values.reduce(0) { $0 + $1.got }
+        let total = pulls.values.reduce(0) { $0 + $1.total }
+        return FileSendWords.copying(got: got, total: total, host: host)
     }
 
     /// Give back the dropped files of sends the session's end cut off.
     private func releaseSends() {
         sends.values.joined().forEach { $0.release() }
         sends = [:]
+        pulls = [:]
     }
     #endif
 

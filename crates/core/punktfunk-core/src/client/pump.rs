@@ -368,6 +368,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
             shared: shared.clone(),
             events: events_tx.clone(),
             clip_event_tx: planes.clip_event.clone(),
+            file_event_tx: planes.file_event.clone(),
             cursor_shape_tx: planes.cursor_shape,
             access_tx: planes.access,
             follows_caps,

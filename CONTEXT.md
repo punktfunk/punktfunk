@@ -157,6 +157,14 @@ gets paths at once. A file there is read from the other side when something open
 **Pull**: one copied item written to a place the pasting desktop names, for a desktop that
 pastes files it is promised. Nothing is at that place unless the pull ends well.
 
+**Dragged files**: the files of a drag that is under way on the host's desktop when a device's
+pointer leaves the stream with a button held. The device asks what is dragged, the host names
+the files, and the device drags them on its own desktop. An ask reads them, as it reads copied
+files.
+
+**Cover**: a transparent surface the host maps over a screen while a device asks what is
+dragged. A drag that moves over a cover names its files to it. Covers go when the ask ends.
+
 ## Invites
 
 **Invite**: a time-limited permission, made by the operator, for devices to knock at this host

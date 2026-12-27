@@ -1520,5 +1520,9 @@
 	"files_too_many": "Zu viele Dateien auf einmal. Sende sie in kleineren Gruppen.",
 	"files_host_failed": "{host} konnte die Dateien nicht speichern",
 	"files_unreadable": "Dieses Gerät konnte eine der Dateien nicht lesen",
-	"files_lost": "Die Verbindung ist abgebrochen, bevor alle Dateien bei {host} waren"
+	"files_lost": "Die Verbindung ist abgebrochen, bevor alle Dateien bei {host} waren",
+	"files_copying": "Wird von {host} kopiert… {percent} %",
+	"files_stop_copying": "Kopieren abbrechen",
+	"files_copy_stopped": "Kopieren abgebrochen",
+	"files_copy_lost": "Die Verbindung ist abgebrochen, bevor alle Dateien von {host} kopiert waren"
 }

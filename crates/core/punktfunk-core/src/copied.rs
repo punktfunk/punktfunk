@@ -50,7 +50,7 @@ pub fn plain_name(name: &str) -> bool {
 pub type SharedPace = Arc<tokio::sync::Mutex<Pace>>;
 
 /// The items of one copy, each under the name it is listed by.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Copied {
     items: Vec<(String, PathBuf)>,
 }
@@ -74,6 +74,11 @@ impl Copied {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// How many items it holds.
+    pub fn len(&self) -> usize {
+        self.items.len()
     }
 
     /// Where `path` is on this disk: a copied item, or something below one. `None` for a
@@ -172,6 +177,12 @@ impl Copies {
     pub fn of(&self, seq: u32) -> Option<Arc<Copied>> {
         let found = self.0.iter().find(|(kept, _)| *kept == seq);
         found.map(|(_, copied)| copied.clone())
+    }
+
+    /// The number of the newest copy, when it holds the same items as `copied`.
+    pub fn newest_is(&self, copied: &Copied) -> Option<u32> {
+        let (seq, newest) = self.0.back()?;
+        (**newest == *copied).then_some(*seq)
     }
 
     pub fn clear(&mut self) {

@@ -1415,6 +1415,10 @@ fn server_hello(
         if pf_clipboard::takes_files() {
             offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILES_OPEN);
         }
+        let target = super::clip_target(t.compositor, &Default::default());
+        if super::shows_drags(&target) {
+            offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_FILE_DRAG);
+        }
     }
     // A client remembers it per host and offers its headset only where it was set. It waits for
     // the disk, for a bounded time: off the runtime's workers.

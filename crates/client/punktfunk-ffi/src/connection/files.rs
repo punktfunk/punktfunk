@@ -19,6 +19,11 @@ pub const PUNKTFUNK_FILE_PULLING: u8 = 3;
 /// `END_DONE`, `END_CANCELLED` or `END_LOST`). Only `END_DONE` left anything at the
 /// destination. No further event names it.
 pub const PUNKTFUNK_FILE_PULLED: u8 = 4;
+/// [`PunktfunkFileEvent::kind`]: the host's answer to a drag ask (`send` is the ask's id
+/// from [`punktfunk_connection_drag_ask`]; `seq`, `items` valid). `seq` names the dragged
+/// files for [`punktfunk_connection_clipboard_files_list`] and
+/// [`punktfunk_connection_clipboard_files_pull`]. `seq` 0: no files are being dragged.
+pub const PUNKTFUNK_FILE_DRAGGED: u8 = 5;
 
 /// [`PunktfunkFileEvent::end`]: every file is on the host, or the pull is at its place.
 pub const PUNKTFUNK_FILE_END_DONE: u8 = 0;
@@ -37,18 +42,22 @@ pub const PUNKTFUNK_FILE_END_LOST: u8 = 4;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct PunktfunkFileEvent {
-    /// One of `PUNKTFUNK_FILE_PROGRESS` to `PUNKTFUNK_FILE_PULLED`.
+    /// One of `PUNKTFUNK_FILE_PROGRESS` to `PUNKTFUNK_FILE_DRAGGED`.
     pub kind: u8,
     /// `Ended`: one of `PUNKTFUNK_FILE_END_*`.
     pub end: u8,
     /// `Ended` as `END_REFUSED`: the host's reason, `PUNKTFUNK_FILE_NOT_PERMITTED` to
     /// `PUNKTFUNK_FILE_FAILED`.
     pub status: u8,
-    /// The id [`punktfunk_connection_send_files`] gave the send, or
-    /// [`punktfunk_connection_clipboard_files_pull`] the pull.
+    /// The id [`punktfunk_connection_send_files`] gave the send,
+    /// [`punktfunk_connection_clipboard_files_pull`] the pull, or
+    /// [`punktfunk_connection_drag_ask`] the ask.
     pub send: u32,
-    /// `Ended`: sent items with a file on the host. A folder counts once.
+    /// `Ended`: sent items with a file on the host. A folder counts once. `Dragged`: the
+    /// items being dragged.
     pub items: u32,
+    /// `Dragged`: the number that names the dragged files, 0 for none.
+    pub seq: u32,
     /// `Progress`: bytes handed to the connection so far. `Pulling`: bytes written here.
     pub sent: u64,
     /// `Progress`, `Pulling`: bytes of the whole send or pull.
@@ -86,6 +95,7 @@ fn build_file_event(
         status: 0,
         send: 0,
         items: 0,
+        seq: 0,
         sent: 0,
         total: 0,
         name: std::ptr::null(),
@@ -128,6 +138,12 @@ fn build_file_event(
                 SendEnd::Cancelled => PUNKTFUNK_FILE_END_CANCELLED,
                 _ => PUNKTFUNK_FILE_END_LOST,
             };
+        }
+        E::Dragged { ask, seq, count } => {
+            out.kind = PUNKTFUNK_FILE_DRAGGED;
+            out.send = ask;
+            out.seq = seq;
+            out.items = count;
         }
     }
     out
@@ -350,6 +366,56 @@ pub unsafe extern "C" fn punktfunk_connection_clipboard_files_pull(
     })
 }
 
+/// The pointer left the stream with a button held, at `x`, `y` of a surface `width` by
+/// `height` on `screen`, as an absolute mouse motion has them. The host looks whether files are being
+/// dragged there and answers with one `PUNKTFUNK_FILE_DRAGGED` event. Writes the ask's
+/// id to `ask_out`. [`PunktfunkStatus::Unsupported`] when the host can't look or the
+/// device lacks the Clipboard right. End every ask with
+/// [`punktfunk_connection_drag_end`], before the button's release is sent.
+///
+/// # Safety
+/// `c` is a valid connection handle. `ask_out` is null or writable for one `u32`.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_drag_ask(
+    c: *const PunktfunkConnection,
+    screen: u8,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    ask_out: *mut u32,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        match c.inner.drag_ask(screen, x, y, width, height) {
+            Ok(ask) => {
+                // SAFETY: `ask_out` is null or writable for one value (caller contract).
+                unsafe { put(ask_out, ask) };
+                PunktfunkStatus::Ok
+            }
+            Err(e) => e.status(),
+        }
+    })
+}
+
+/// What became of the drag of `ask`: `PUNKTFUNK_DRAG_BACK` when the pointer is back on
+/// the stream or no drag began here, `PUNKTFUNK_DRAG_TAKEN` when something on this
+/// device took the files, `PUNKTFUNK_DRAG_DROPPED` when the drag ended and nothing did.
+///
+/// # Safety
+/// `c` is a valid connection handle.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_drag_end(
+    c: *const PunktfunkConnection,
+    ask: u32,
+    end: u8,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        status_of(c.inner.drag_end(ask, end))
+    })
+}
+
 /// Stop the send or the pull `send`. Its `Ended` or `Pulled` event follows. Files of a
 /// send that landed stay on the host, and a pull leaves nothing.
 ///
@@ -445,6 +511,20 @@ mod tests {
             (ev.kind, ev.send, ev.end),
             (PUNKTFUNK_FILE_PULLED, 9, PUNKTFUNK_FILE_END_LOST)
         );
+
+        let dragged = FileEvent::Dragged {
+            ask: 4,
+            seq: 9,
+            count: 2,
+        };
+        let ev = build_file_event(dragged, &mut slot);
+        assert_eq!(
+            (ev.kind, ev.send, ev.seq, ev.items),
+            (PUNKTFUNK_FILE_DRAGGED, 4, 9, 2)
+        );
+        // `seq` fills what was padding where a u64 aligns to 8: `sent` kept its place.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::offset_of!(PunktfunkFileEvent, sent), 16);
     }
 
     #[test]

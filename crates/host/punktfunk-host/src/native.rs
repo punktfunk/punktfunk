@@ -3431,7 +3431,8 @@ impl WireRate {
 /// connections of their own, on the live grant, for as long as this session's connection
 /// lives. Transfers are quinn streams, so a browser takes the inert arm until the control
 /// plane is carrier-agnostic. `room` holds what the host sends of its own files under what
-/// the video leaves spare.
+/// the video leaves spare. The handle carries where dragged files are kept
+/// ([`shows_drags`]).
 async fn start_clipboard(
     conn: &link::SessionLink,
     grants: Arc<AtomicU32>,
@@ -3454,17 +3455,29 @@ async fn start_clipboard(
         );
         let copied = files.plane();
         files.attend(quic);
+        let drags = shows_drags(&target).then(|| pf_clipboard::Drags {
+            plane: copied.clone(),
+            map: pf_clipboard::dragout::Covers::map,
+        });
+        let mut clip = None;
         if grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 {
-            let clip = pf_clipboard::start(quic.clone(), enabled, grants, target, copied);
-            if let Some(clip) = clip.await {
-                return clip;
-            }
+            clip = pf_clipboard::start(quic.clone(), enabled, grants, target, copied).await;
         }
-        if pf_clipboard::enabled() {
+        if clip.is_none() && pf_clipboard::enabled() {
             pf_clipboard::spawn_decline_loop(quic.clone());
         }
+        let clip = clip.unwrap_or_else(pf_clipboard::ClipCoord::inert);
+        return pf_clipboard::ClipCoord { drags, ..clip };
     }
     pf_clipboard::ClipCoord::inert()
+}
+
+/// Whether a session whose clipboard is `target` can show its device a drag: a Linux
+/// desktop this host shares the clipboard of, with a setting that takes files. A desktop
+/// with no layer shell answers each ask with no files.
+fn shows_drags(target: &pf_clipboard::ClipTarget) -> bool {
+    let desk = matches!(target, pf_clipboard::ClipTarget::Session);
+    cfg!(target_os = "linux") && desk && pf_clipboard::takes_files()
 }
 
 /// `--desk-clipboard`: a session with no compositor shares the clipboard of the desktop the

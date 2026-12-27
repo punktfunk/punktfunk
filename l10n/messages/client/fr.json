@@ -1433,5 +1433,9 @@
 	"files_too_many": "Trop de fichiers pour un seul envoi. Envoyez-les par groupes plus petits.",
 	"files_host_failed": "{host} n’a pas pu enregistrer les fichiers",
 	"files_unreadable": "Cet appareil n’a pas pu lire l’un des fichiers",
-	"files_lost": "La connexion a été coupée avant que tous les fichiers n’arrivent sur {host}"
+	"files_lost": "La connexion a été coupée avant que tous les fichiers n’arrivent sur {host}",
+	"files_copying": "Copie depuis {host}… {percent} %",
+	"files_stop_copying": "Arrêter la copie des fichiers",
+	"files_copy_stopped": "Copie des fichiers arrêtée",
+	"files_copy_lost": "La connexion a été coupée avant que tous les fichiers de {host} ne soient copiés"
 }

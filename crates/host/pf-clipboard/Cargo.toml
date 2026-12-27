@@ -45,7 +45,11 @@ futures-util = "0.3"
 # Raw fd plumbing: `poll` on the Wayland and X sockets and on host selection reads, `fcntl`
 # un-nonblocking on Mutter's transfer fds.
 libc = "0.2"
+# `poll` and the pipe a drag's file list arrives on (`dragout`).
+rustix = { version = "1", features = ["event", "fs", "pipe"] }
 wayland-client = "0.31"
+# `zwlr_layer_shell_v1`: the surfaces that cover the screens while a device asks what is dragged.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # `staging`: `ext_data_control_v1` (the session-clipboard protocol) ships in the staging set.
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # gamescope's clipboard lives on its Xwayland as ICCCM selections; `xfixes` reports owner changes.

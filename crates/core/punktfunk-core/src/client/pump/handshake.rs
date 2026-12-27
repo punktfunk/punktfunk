@@ -325,7 +325,8 @@ async fn dial_through(
 /// embedder tells core goes out as not measured, or not at all. Nor does leaving the rate to the
 /// host: core's own controller is what stands down. Nor does the host's load: core's overlay
 /// shows it. Nor does a pad session's sound: none comes until the embedder asks for it. Nor do
-/// file sends: core reads the files.
+/// file sends: core reads the files. Nor does a drag out of the host: the host looks only
+/// when the embedder asks.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     use crate::quic::v2::registry;
     let mut set = crate::quic::v2::features::FeatureSet::default()
@@ -340,7 +341,8 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
         .with(registry::FEATURE_HOST_DECIDES)
         .with(registry::FEATURE_HOST_LOAD)
         .with(registry::FEATURE_FILES)
-        .with(registry::FEATURE_FILES_OPEN);
+        .with(registry::FEATURE_FILES_OPEN)
+        .with(registry::FEATURE_FILE_DRAG);
     // Triage switch: `PUNKTFUNK_TOUCHPAD=0` keeps the whole touchpad plane off.
     if crate::env_on("PUNKTFUNK_TOUCHPAD") != Some(false) {
         set = set

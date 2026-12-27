@@ -87,4 +87,20 @@ public enum FileSendWords {
         case .lost: return L10n.filesLost(host: host)
         }
     }
+
+    /// The line while files dragged out of the host are copied here: `got` of `total` bytes.
+    public static func copying(got: UInt64, total: UInt64, host: String) -> String {
+        let percent = total == 0 ? 100 : min(100, Int(Double(got) / Double(total) * 100))
+        return L10n.filesCopying(host: host, percent: String(percent))
+    }
+
+    /// The line once a copy from the host stopped short. nil for one that is whole: the
+    /// files are where the person dropped them.
+    public static func copyEnded(_ end: PunktfunkConnection.FileSendEnd, host: String) -> String? {
+        switch end {
+        case .done: return nil
+        case .cancelled: return String(localized: L10n.filesCopyStopped)
+        default: return L10n.filesCopyLost(host: host)
+        }
+    }
 }
