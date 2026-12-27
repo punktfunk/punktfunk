@@ -18,8 +18,9 @@ protocol SpatialDevice: AnyObject, Sendable {
     /// own.
     func open(onInputs: @escaping @Sendable (SpatialInputs) -> Void)
     func play(_ step: SpatialPulses.Step)
-    /// Stops the motor and gives the controller back to the system.
-    func close()
+    /// Gives the controller back to the system and returns at once. `released` ends once its motor was
+    /// told to stop too.
+    func close(in released: DispatchGroup)
 }
 
 /// The system's side of both controllers.
@@ -100,7 +101,7 @@ final class SpatialControllers: @unchecked Sendable {
             if isOpen {
                 system.stop()
                 (isOpen, known, followed) = (false, [], [])
-                settle()
+                settle(in: released)
                 pulses = pulses.map { _ in SpatialPulses() }
                 onReport = {}
             }
@@ -195,8 +196,8 @@ final class SpatialControllers: @unchecked Sendable {
         }
     }
 
-    /// Gives each hand the first controller known for it.
-    private func settle() {
+    /// Gives each hand the first controller known for it. `released` waits for those that had one.
+    private func settle(in released: DispatchGroup = DispatchGroup()) {
         for hand in SenseHand.allCases {
             let old = device(of: hand), new = known.first { $0.hand == hand }?.device
             guard old !== new else { continue }
@@ -207,7 +208,7 @@ final class SpatialControllers: @unchecked Sendable {
                 if hand == .right { hands[0].buttons.take(rightStick: .zero, at: now()) }
             }
             if let old {
-                old.close()
+                old.close(in: released)
                 spatialLog.info("spatial controller released hand=\(hand)")
             }
             guard let new else { continue }

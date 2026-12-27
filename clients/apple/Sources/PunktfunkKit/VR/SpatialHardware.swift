@@ -4,7 +4,7 @@
 
 #if os(visionOS)
 import ARKit
-@preconcurrency import CoreHaptics
+import CoreHaptics
 import Foundation
 import GameController
 import os
@@ -115,14 +115,15 @@ private final class SpatialPad: SpatialDevice, @unchecked Sendable {
     private let controller: GCController
     private let inputs = DispatchQueue(label: "io.unom.punktfunk.vr-spatial-in", qos: .userInteractive)
     private let made = OSAllocatedUnfairLock<Accessory?>(initialState: nil)
-    /// The motor, and its engine and player: starting an engine waits for the system.
-    private let motor = DispatchQueue(label: "io.unom.punktfunk.vr-spatial-out", qos: .userInteractive)
-    private var engine: CHHapticEngine?
-    private var player: CHHapticPatternPlayer?
-    /// A game can send a hundred pulses a second, so the log has the first refusal alone.
-    private var isRefused = false
+    private let motor: SpatialMotor
 
-    init(_ controller: GCController) { self.controller = controller }
+    init(_ controller: GCController) {
+        self.controller = controller
+        motor = SpatialMotor { [controller] ended in
+            guard let haptics = controller.haptics else { return nil }
+            return try SpatialHaptics(haptics, ended: ended)
+        }
+    }
 
     /// Nil before `hand` answered.
     var accessory: Accessory? { made.withLock { $0 } }
@@ -153,15 +154,13 @@ private final class SpatialPad: SpatialDevice, @unchecked Sendable {
         claimGestures(true)
     }
 
-    func close() {
+    func play(_ step: SpatialPulses.Step) { motor.play(step) }
+
+    func close(in released: DispatchGroup) {
         controller.input.inputStateAvailableHandler = nil
         controller.input.queue = nil
         claimGestures(false)
-        motor.sync {
-            try? player?.stop(atTime: CHHapticTimeImmediate)
-            engine?.stop()
-            (player, engine) = (nil, nil)
-        }
+        motor.close(in: released)
     }
 
     /// While it is taken, a press of any button is the game's and no gesture of the system, as with a
@@ -202,55 +201,39 @@ private final class SpatialPad: SpatialDevice, @unchecked Sendable {
         }
         return inputs
     }
+}
 
-    func play(_ step: SpatialPulses.Step) {
-        motor.async { [self] in
-            try? player?.stop(atTime: CHHapticTimeImmediate)
-            player = nil
-            guard case .start(let vibration) = step, let engine = engine ?? start() else { return }
-            let event = CHHapticEvent(
-                eventType: .hapticContinuous,
-                parameters: [
-                    CHHapticEventParameter(parameterID: .hapticIntensity, value: vibration.intensity),
-                    CHHapticEventParameter(parameterID: .hapticSharpness, value: vibration.sharpness),
-                ],
-                relativeTime: 0, duration: vibration.seconds)
-            do {
-                let next = try engine.makePlayer(with: CHHapticPattern(events: [event], parameters: []))
-                try next.start(atTime: CHHapticTimeImmediate)
-                player = next
-            } catch {
-                refused(error)
-                self.engine = nil
-            }
-        }
-    }
+/// The haptic engine of one controller, by Core Haptics.
+private final class SpatialHaptics: SpatialEngine, @unchecked Sendable {
+    private struct NoEngine: Error {}
 
-    /// On `motor`. Nil for a controller without a motor, and when the system refuses. The system can end
-    /// an engine at any time: the next pulse makes a new one.
-    private func start() -> CHHapticEngine? {
-        guard let made = controller.haptics?.createEngine(withLocality: .default) else { return nil }
+    private let engine: CHHapticEngine
+    private var player: CHHapticPatternPlayer?
+
+    init(_ haptics: GCDeviceHaptics, ended: @escaping @Sendable () -> Void) throws {
+        guard let engine = haptics.createEngine(withLocality: .default) else { throw NoEngine() }
+        self.engine = engine
         // It has no sound, so it stays out of the app's audio session.
-        made.playsHapticsOnly = true
-        let drop = { @Sendable [weak self, weak made] in
-            self?.motor.async { [weak self] in
-                if let self, let made, engine === made { (engine, player) = (nil, nil) }
-            }
-            return ()
-        }
-        made.stoppedHandler = { _ in drop() }
-        made.resetHandler = drop
-        do { try made.start() } catch {
-            refused(error)
-            return nil
-        }
-        engine = made
-        return made
+        engine.playsHapticsOnly = true
+        engine.stoppedHandler = { _ in ended() }
+        engine.resetHandler = ended
+        try engine.start()
     }
 
-    private func refused(_ error: Error) {
-        if !isRefused { hardwareLog.warning("spatial controller pulse not played: \(error)") }
-        isRefused = true
+    func start(_ vibration: SpatialVibration) throws {
+        let event = CHHapticEvent(
+            eventType: .hapticContinuous,
+            parameters: [
+                CHHapticEventParameter(parameterID: .hapticIntensity, value: vibration.intensity),
+                CHHapticEventParameter(parameterID: .hapticSharpness, value: vibration.sharpness),
+            ],
+            relativeTime: 0, duration: vibration.seconds)
+        let next = try engine.makePlayer(with: CHHapticPattern(events: [event], parameters: []))
+        try next.start(atTime: CHHapticTimeImmediate)
+        player = next
     }
+
+    func stopVibration() throws { try player?.stop(atTime: CHHapticTimeImmediate) }
+    func stop() { engine.stop() }
 }
 #endif

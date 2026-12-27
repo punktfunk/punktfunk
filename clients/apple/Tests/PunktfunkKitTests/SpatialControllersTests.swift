@@ -293,6 +293,17 @@ final class SpatialControllersTests: XCTestCase {
 
     // MARK: Open and close
 
+    func testCloseIsDoneOnceTheMotorsWereStopped() {
+        let left = taken(.left)
+        left.stopsSlowly = true
+        let released = DispatchGroup()
+        spatial.close(in: released)
+        XCTAssertEqual(released.wait(timeout: .now() + 0.05), .timedOut)
+        XCTAssertFalse(left.isOpen, "the controller is back before that")
+        left.endStop()
+        XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
+    }
+
     func testCloseGivesBothBackAndAnOpenTakesThemAgain() {
         let left = taken(.left), right = taken(.right)
         open()
@@ -323,6 +334,9 @@ private final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
     private var onInputs: ((SpatialInputs) -> Void)?
     private var counts = (asks: 0, opens: 0, closes: 0)
     private var played: [SpatialPulses.Step] = []
+    private var stopping: DispatchGroup?
+    /// Set before its close.
+    var stopsSlowly = false
 
     init(_ hand: SenseHand?, refusals: Int) { (made, self.refusals) = (hand, refusals) }
 
@@ -342,7 +356,16 @@ private final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
     }
 
     func play(_ step: SpatialPulses.Step) { lock.withLock { played.append(step) } }
-    func close() { lock.withLock { counts.closes += 1 } }
+    /// With `stopsSlowly` its motor is told to stop at `endStop`.
+    func close(in released: DispatchGroup) {
+        lock.withLock {
+            counts.closes += 1
+            guard stopsSlowly else { return }
+            released.enter()
+            stopping = released
+        }
+    }
+    func endStop() { lock.withLock { stopping }?.leave() }
 
     /// Also after a close: a report can be under way.
     func send(_ inputs: SpatialInputs) { lock.withLock { onInputs }?(inputs) }
