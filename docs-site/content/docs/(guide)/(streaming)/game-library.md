@@ -97,6 +97,8 @@ page lists every download with its speed and the time left.
 | Command line | `punktfunk end-game couch-pc --game steam:570` |
 
 The host asks the game to quit, as its window's close button would, and forces it after 10 seconds.
+On a Linux host with gamescope, a game the host [can't recognize](#adding-a-game-by-hand) closes at
+once instead, together with the screen that was started for it.
 Unsaved progress is lost, so every app asks first. A device can end only a game it started itself,
 not one from another device or one you started at the host. Whether a game closes when you
 disconnect is a setting: see [When a game ends](/docs/when-a-game-ends).

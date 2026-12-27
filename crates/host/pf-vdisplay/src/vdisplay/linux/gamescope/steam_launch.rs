@@ -408,7 +408,8 @@ pub(super) fn spawned_steam_pid() -> Option<u32> {
 /// One that still streams stays.
 pub(super) fn end_kept_steam() {
     if let Some(spawn) = spawned_steam_pid().and_then(live_spawn_of) {
-        crate::registry::retire_kept_compositor(|pid| pid == spawn);
+        let why = "retired (the session about to start needs its Steam)";
+        crate::registry::retire_kept_compositor(why, |pid| pid == spawn);
     }
 }
 

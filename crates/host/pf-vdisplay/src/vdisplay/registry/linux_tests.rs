@@ -1114,14 +1114,14 @@ fn only_a_kept_compositor_is_retired_for_the_box() {
         log_events(&fake);
         let out = acquire(&fake, MODE, false);
         fake.take_calls();
-        registry::retire_kept_compositor(|pid| pid == 4242);
+        registry::retire_kept_compositor("test", |pid| pid == 4242);
         assert_eq!(fake.take_calls(), [], "it still streams");
         drop(out);
         assert!(registry::park(&mut fake.boxed(), MODE).expect("park"));
         fake.take_calls();
-        registry::retire_kept_compositor(|pid| pid == 1);
+        registry::retire_kept_compositor("test", |pid| pid == 1);
         assert_eq!(fake.take_calls(), [], "another compositor");
-        registry::retire_kept_compositor(|pid| pid == 4242);
+        registry::retire_kept_compositor("test", |pid| pid == 4242);
         assert_eq!(
             fake.take_calls(),
             [Call::KeepaliveDropped(2), note("released 1")]
