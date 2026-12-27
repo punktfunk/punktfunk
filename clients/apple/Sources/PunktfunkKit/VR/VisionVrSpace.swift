@@ -26,7 +26,8 @@ extension VisionVrSession {
             })
         tracking.start(
             onHeadLost: { [weak self] in self?.spaceFailed() },
-            onControllersLost: { [weak self] in self?.trackControllersAgain() })
+            onControllersLost: { [weak self] in self?.trackControllersAgain() },
+            onControllersAllowed: { [weak self] in self?.controllerTrackingAllowed() })
     }
 }
 
@@ -37,14 +38,15 @@ final class VrSpaceTracking: @unchecked Sendable {
     private let head = ARKitSession(), controllers = ARKitSession()
     /// Set once, by `start`.
     private var tasks: [Task<Void, Never>] = []
-    /// The controllers' provider that was given last, and whether it was refused or has stopped.
-    private let accessories = OSAllocatedUnfairLock<(newest: AccessoryTrackingProvider?, isDown: Bool)>(initialState: (nil, false))
+    /// The controllers' provider that was given last.
+    private let newest = OSAllocatedUnfairLock<AccessoryTrackingProvider?>(initialState: nil)
 
     /// `onHeadLost` has to end the stream: the system shows nothing of the space without the head's pose, and
     /// a provider that stopped never runs again. `onControllersLost` runs when the newest provider given to
-    /// `run` stops, and when the wearer allows the tracking that was refused.
+    /// `run` stops, and `onControllersAllowed` at each answer of the wearer that allows the tracking.
     @MainActor
-    func start(onHeadLost: @escaping @Sendable () -> Void, onControllersLost: @escaping @Sendable () -> Void) {
+    func start(onHeadLost: @escaping @Sendable () -> Void, onControllersLost: @escaping @Sendable () -> Void,
+               onControllersAllowed: @escaping @Sendable () -> Void) {
         tasks = [
             Task { [events = head.events] in
                 for await case .dataProviderStateChanged(_, .stopped, let error) in events {
@@ -52,22 +54,15 @@ final class VrSpaceTracking: @unchecked Sendable {
                     onHeadLost()
                 }
             },
-            Task { [events = controllers.events, accessories] in
+            Task { [events = controllers.events, newest] in
                 for await event in events {
                     switch event {
                     case .dataProviderStateChanged(let providers, .stopped, let error):
                         // One that a newer set of controllers replaced stops too, and is not missed.
-                        let isLost = accessories.withLock { a in
-                            guard let newest = a.newest, providers.contains(where: { $0 === newest }) else { return false }
-                            a.isDown = true
-                            return true
-                        }
-                        guard isLost else { continue }
+                        guard newest.withLock({ newest in providers.contains { $0 === newest } }) else { continue }
                         spaceLog.warning("vr controller tracking stopped: \(error.map { "\($0)" } ?? "no error")")
                         onControllersLost()
-                    case .authorizationChanged(.accessoryTracking, .allowed):
-                        // The answer to the first question comes while the start that asked goes on.
-                        if accessories.withLock({ $0.isDown }) { onControllersLost() }
+                    case .authorizationChanged(.accessoryTracking, .allowed): onControllersAllowed()
                     default: break
                     }
                 }
@@ -83,11 +78,8 @@ final class VrSpaceTracking: @unchecked Sendable {
 
     /// Runs `next` in place of the last one given. One call at a time.
     @Sendable func run(_ next: AccessoryTrackingProvider) async throws {
-        accessories.withLock { $0 = (next, false) }
-        do { try await controllers.run([next]) } catch {
-            accessories.withLock { $0.isDown = true }
-            throw error
-        }
+        newest.withLock { $0 = next }
+        try await controllers.run([next])
     }
 
     func stop() {

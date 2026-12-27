@@ -42,8 +42,8 @@ private let spatialLog = ClientLog(category: "vr")
 /// What an input or a state touches is under `hands`; everything else belongs to `queue`.
 final class SpatialControllers: VisionVrControllers, @unchecked Sendable {
     /// The system can refuse a controller that just connected. It is asked again after each of these
-    /// waits, and then not before a controller comes or leaves, or `trackAgain`: a refusal that lasts so long
-    /// is the player's.
+    /// waits, and then not before a controller comes or leaves, `trackAgain` or `trackingAllowed`: a refusal
+    /// that lasts so long is the player's.
     static let retryWaitsS = [0.25, 0.5, 1, 2, 4]
     /// A tracking that the system stops sooner than this after its start counts as refused, or one that
     /// never holds would be started without end. Longer than all the waits together.
@@ -113,7 +113,7 @@ final class SpatialControllers: VisionVrControllers, @unchecked Sendable {
     }
 
     /// For the session, which owns the ARKit session and hears its events: the provider that it was last
-    /// given has stopped, or the player allowed the tracking after all. Has both controllers tracked anew.
+    /// given has stopped. Has both controllers tracked anew.
     func trackAgain() {
         queue.async { [self] in
             guard isOpen else { return }
@@ -121,6 +121,16 @@ final class SpatialControllers: VisionVrControllers, @unchecked Sendable {
             // `asked` sees to it once the start under way is over.
             guard !isAsking else { return }
             if now() - startedNs < Self.steadyNs { followLater("stopped by the system") } else { follow() }
+        }
+    }
+
+    /// The player's answer starts the tries anew: at once, or after the start under way when that was still
+    /// refused. A tracking that holds goes on.
+    func trackingAllowed() {
+        queue.async { [self] in
+            guard isOpen else { return }
+            tries = 0
+            follow()
         }
     }
 

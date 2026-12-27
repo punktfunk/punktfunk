@@ -162,8 +162,11 @@ public final class VisionVrSession: @unchecked Sendable {
         poseSignal.add(data: 1)
     }
 
-    /// The system stopped tracking the controllers, or the wearer allowed it after all.
+    /// The system stopped tracking the controllers.
     func trackControllersAgain() { if !isEnded { controllers?.trackAgain() } }
+
+    /// The wearer allowed the controllers' tracking.
+    func controllerTrackingAllowed() { if !isEnded { controllers?.trackingAllowed() } }
 
     /// The space can't show anything, or stopped being able to.
     func spaceFailed() { end(shared.withLockUnchecked { $0.seen } > 0 ? .spaceClosed : .spaceUnavailable) }

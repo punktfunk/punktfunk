@@ -48,7 +48,9 @@ protocol VisionVrControllers: VrControllersPort {
     /// They stay tracked. A button held through it goes down with the next change of its controller.
     func pause()
     func resume()
-    /// The system stopped tracking them, or the wearer allowed it after all.
+    /// The system stopped tracking them.
     func trackAgain()
+    /// The wearer allowed the tracking, maybe after refusing it.
+    func trackingAllowed()
 }
 #endif

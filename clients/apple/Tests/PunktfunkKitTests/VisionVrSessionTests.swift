@@ -340,6 +340,7 @@ final class VisionVrSessionTests: XCTestCase {
             rig.session?.setActive(false)
             rig.session?.setActive(true)
             rig.session?.trackControllersAgain()
+            rig.session?.controllerTrackingAllowed()
             rig.session?.stop()
             rig.space.pokeAfterStop()
             rig.controllers.onReport?()
@@ -396,6 +397,13 @@ final class VisionVrSessionTests: XCTestCase {
         let rig = try VisionRig.streaming([.success(FakeVrLink())])
         rig.session?.recentred()
         XCTAssertEqual(rig.events.all.last, "space.recentred")
+        try rig.stop()
+    }
+
+    func testAPermissionGoesToTheControllers() throws {
+        let rig = try VisionRig.streaming([.success(FakeVrLink())])
+        rig.session?.controllerTrackingAllowed()
+        XCTAssertEqual(rig.events.all.last, "controllers.trackingAllowed")
         try rig.stop()
     }
 
@@ -882,6 +890,7 @@ private final class FakeVisionControllers: VisionVrControllers, @unchecked Senda
     func pause() { events.add("controllers.pause") }
     func resume() { events.add("controllers.resume") }
     func trackAgain() { events.add("controllers.trackAgain") }
+    func trackingAllowed() { events.add("controllers.trackingAllowed") }
 
     var onReport: (@Sendable () -> Void)? { lock.withLock { report } }
     /// How far the left trigger is pulled; nil while that controller is off.
