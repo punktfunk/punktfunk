@@ -485,7 +485,7 @@ fn focus_palette(
     want: impl Fn(&crate::palette::Palette) -> bool,
 ) {
     let focused = |s: &mut Shell| match s.stack.last_mut() {
-        Some(Screen::Palette(p)) => {
+        Some(Screen::Style(p)) => {
             let on = p.tree().focused().expect("a card has focus").0;
             let mut all = crate::palette::PALETTES.iter();
             all.find(|p| p.id == on).expect("a palette's card")

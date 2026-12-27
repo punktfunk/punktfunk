@@ -15,6 +15,7 @@
 
 use super::preset::Scope;
 use crate::glyphs::{Hint, HintKey};
+use crate::screens::style::{Part, StyleScreen};
 use crate::screens::{Ctx, Focus, Outbox, Screen, ScreenState};
 use crate::store::PresetEntry;
 use crate::view::kit::{Typed, Typing};
@@ -46,7 +47,8 @@ pub(crate) enum Page {
     PresetMenu(usize),
     PresetStarter,
     Customize,
-    Palette,
+    /// The sound fonts and the palettes, open at one of them.
+    Style(Part),
     RingEditor,
     Shortcuts,
     /// The question before every setting goes back to a fresh install's.
@@ -73,7 +75,7 @@ impl Page {
             }
             Page::PresetStarter => Screen::PresetStarter(Hosted::of(super::preset::PresetStarter)),
             Page::Customize => Screen::Customize(Hosted::of(super::library::Customize::default())),
-            Page::Palette => Screen::Palette(Hosted::of(super::palette::PaletteScreen)),
+            Page::Style(part) => Screen::Style(Hosted::of(StyleScreen::at(part))),
             Page::RingEditor => {
                 let editor = super::ring_editor::RingEditorScreen::new(scope);
                 Screen::RingEditor(Hosted::of(editor))

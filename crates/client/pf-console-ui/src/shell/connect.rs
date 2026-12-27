@@ -259,7 +259,7 @@ impl Shell {
         self.start = None;
         if self.pictures && self.connect.card().is_some() {
             self.connect_step(connect::Event::CardOver);
-            self.in_stream = true;
+            self.enter_stream();
         }
     }
 
@@ -274,7 +274,10 @@ impl Shell {
             return;
         }
         self.connect_step(connect::Event::CardOver);
-        self.in_stream = self.connect.launching().is_none();
+        match self.connect.launching() {
+            None => self.enter_stream(),
+            Some(_) => self.in_stream = false,
+        }
         self.hold_step(hold::Event::Streaming);
     }
 
@@ -315,7 +318,7 @@ impl Shell {
     /// own has held the session since the dial landed, and this releases it; one that composites
     /// this console over its stream ignores it.
     pub(super) fn show_stream(&mut self) {
-        self.in_stream = true;
+        self.enter_stream();
         self.actions.push_back(OverlayAction::ShowStream);
     }
 

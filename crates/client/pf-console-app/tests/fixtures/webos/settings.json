@@ -43,6 +43,7 @@
     "show_advanced": true,
     "fullscreen_on_stream": false,
     "ui_palette": "ocean",
+    "menu_sounds": "original",
     "follow_os_theme": false,
     "reduce_motion": true,
     "library_sort": "title",

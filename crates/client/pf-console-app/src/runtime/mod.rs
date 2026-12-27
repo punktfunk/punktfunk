@@ -14,6 +14,7 @@ mod motion;
 pub mod pads;
 mod rich;
 mod rumble;
+mod sounds;
 mod stats;
 mod stream;
 pub mod testrun;

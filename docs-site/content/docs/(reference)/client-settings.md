@@ -201,7 +201,7 @@ Windows it is called **Check network…** there.
 | **Forward controllers** | On | Sends this device's controllers to the host. Turn it off if they reach the host another way, such as [USB passthrough](/docs/plugin-setup#recipe-full-controller-passthrough-virtualhere). On Linux and Windows, you then [leave a stream](/docs/shortcuts#leaving-with-a-controller) with the keyboard. | All |
 | **Guide button** | Automatic | What the Xbox, PS or Steam button does while you stream: **Send to host** opens the host's menu, **This device** your own. **Automatic** keeps it on this device only in Steam's Game Mode. See [the guide button](/docs/shortcuts#the-guide-button-xbox--ps--steam-and-quick-access). | All |
 | **Controller haptics** | On | Plays a DualSense's fine-grained haptics on the controller, over USB or Bluetooth, in games and in the menus. See [Controller audio](/docs/controller-audio). | Linux, Windows, Android, LG TV |
-| **Controller speaker** | On | Plays the sound a game sends to a DualSense's speaker on the controller. The menus use the speaker too. | Linux, Windows, Android, LG TV |
+| **Controller speaker** | On | Plays the sound a game sends to a DualSense's speaker on the controller. With **Menu sounds** on **Original**, the menus use the speaker too. | Linux, Windows, Android, LG TV |
 | **Speaker volume** | 100 % | How loud one controller's speaker plays. Set it on that controller's card under **Controllers**. 100 % is what the game sends. | Controller interface on Linux, Windows, Android and LG TV |
 | **Controller microphone** | Off | Sends the microphone of a DualSense connected by cable to the host. Muting it on the controller stops it. | LG TV |
 | **Steam Controller 2 passthrough** | Off | Passes a Steam Controller 2 or a 2015 Steam Controller straight to a Linux or Windows host. Its trackpads, gyro and haptics then work as if it were connected there. | iPhone, iPad and Apple TV: over Bluetooth. Mac: also over USB or with its dongle. Linux, Windows and Android always do this and have no switch. |
@@ -283,6 +283,7 @@ These settings change the app itself, not the stream.
 | **Controller interface** | On | The app switches to the controller interface when you use a controller. When off, you keep the ordinary windows or touch screens. | Linux, Windows, Apple, Android phones and tablets. An Android TV always uses it. |
 | **Show it** | With a controller | **Always** opens the controller interface without a controller too, for example on a tablet in a dock. | The same devices, while **Controller interface** is on |
 | **Background** | Violet | The colors behind the controller interface: 20 dark ones, then 16 light ones. **Eclipse** is true black, for OLED screens. | Controller interface. Apple TV also has it under **Controllers**. |
+| **Menu sounds** | Original | The sounds as you move and select. **Original** ticks quietly on the speaker of a DualSense, and is silent without one. **Tape**, **Chimes**, **Bells**, **Bowls**, **Nebula**, **Eternal** and **Signal** play where your stream plays. | Controller interface, except on Samsung TVs and in the browser |
 | **Reduce motion** | Off | Stops the moving background and replaces animations with simple fades. Apple devices, Windows, GNOME and KDE Plasma have this choice in their own settings; the app follows it and hides the row. | Controller interface |
 | **Reduce interface resolution** | On for a TV, off for a phone or tablet | Draws the menus at 1080p. They move much more smoothly on a 4K TV and look a little softer. The stream isn't affected. | Controller interface on Android and LG TV |
 | **Library view** | Grid (Apple: Shelf) | How your games are shown. **Shelf** is one row of large covers. **Grid** shows more at once. | Controller interface, Apple |
@@ -326,6 +327,7 @@ have fewer settings than the apps above. The ones they have do the same and are 
 | **Exit hint** | Yes | Yes | Yes | — | Yes |
 | **Interface size** | Yes | Yes | Yes | — | — |
 | **Start in**, **Background**, **Reduce motion**, **Library view**, **Library sections**, **Host order**, **Group hosts by** | Yes | Yes | Yes | Yes | ³ |
+| **Menu sounds** | Yes | Yes | Yes | — | — |
 | **Auto-wake on connect** | Yes | Yes | Yes | — | ³ |
 | **Presets** | Yes | Yes | Yes | — | — |
 

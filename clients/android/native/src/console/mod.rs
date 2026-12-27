@@ -55,6 +55,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleCrea
     mut env: EnvUnowned,
     _this: JObject,
     options: JString,
+    assets: JObject,
 ) -> jlong {
     env.with_env(|env| -> jni::errors::Result<jlong> {
         let Some(mut opts) = json_arg::<CreateOptions>(env, &options) else {
@@ -64,7 +65,10 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleCrea
         // row cannot offer a picture this GPU would never decode. Cached per process.
         opts.device.pyrowave_ok = crate::pyro::available();
         let (console_opts, entry, store) = opts.into_console(Platform::Android);
-        let host = match ConsoleHost::start(console_opts, entry, store) {
+        let sounds = crate::menu_sound::sink(env, &assets)
+            .inspect_err(|e| log::warn!("console: no menu sounds: {e:#}"))
+            .ok();
+        let host = match ConsoleHost::start(console_opts, entry, store, sounds) {
             Ok(host) => host,
             Err(e) => {
                 log::error!("console: render thread spawn failed: {e}");

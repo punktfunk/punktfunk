@@ -63,6 +63,8 @@ pub mod sides;
 // Menu-event synthesizer and pad descriptors. Desktop `gamepad` re-exports them; Android feeds the same synthesizer from Kotlin samples (`design/android-skia-console-port.md`).
 #[cfg(portable)]
 pub mod menu_nav;
+#[cfg(portable)]
+pub mod menu_sound;
 // Audio-format vocabulary (`session` re-exports). Split out so the platform-bound modules stay platform-bound.
 #[cfg(portable)]
 pub mod audio_format;

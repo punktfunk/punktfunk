@@ -254,7 +254,9 @@ impl Cues {
             return;
         };
         self.hush(pads);
-        self.on_speaker(pad, feel, speaker, now);
+        if feel.ticks {
+            self.on_speaker(pad, feel, speaker, now);
+        }
         if !self.on_coils(pads, pad, feel, now) {
             let mut playing = Playing::new(pad, feel, now);
             playing.tick(pads, now);

@@ -2004,7 +2004,7 @@ fn every_row_has_exactly_one_tab() {
             seen.push(*id);
         }
     }
-    assert_eq!(seen.len(), 79, "{seen:?}");
+    assert_eq!(seen.len(), 80, "{seen:?}");
     assert!(
         !seen.contains(&RowId::AdvancedChanged),
         "built per tab, never listed"
@@ -2214,7 +2214,7 @@ fn palette_row_names_the_pick_and_opens_the_cards() {
     let mut fx = Outbox::default();
     s.act(RowId::Palette, None, &mut ctx, &mut fx);
     assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
-        if matches!(**b, Screen::Palette(_))));
+        if matches!(**b, Screen::Style(_))));
 }
 
 /// Input lists Shortcuts right after Quick actions on every platform, and a press opens the

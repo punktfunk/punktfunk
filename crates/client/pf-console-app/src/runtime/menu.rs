@@ -23,6 +23,7 @@ use crate::core::settings::ConsoleSettings;
 use crate::platform::{KeyMouse, PadKind, PadSample};
 use crate::service::{Browse, Client, Service};
 use crate::services::discovery::Discovery;
+use crate::services::join::{join_with_timeout, SHUTDOWN_JOIN_TIMEOUT};
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, StateWriter};
 
@@ -133,6 +134,8 @@ pub(super) fn run(
         .context("console shell")?
         .with_fallback_fonts(&faces)
         .context("system fonts")?;
+    let (sounds, sounds_thread) = super::sounds::on_main(app.media.audio.clone());
+    console.play_sounds_on(sounds);
     tracing::info!(
         "console: built with {} system faces in {} ms",
         faces.len(),
@@ -340,8 +343,13 @@ pub(super) fn run(
             break 'ui done;
         }
     };
+    // The session opens the same outputs, so the menu's close first.
+    drop(console);
     if let Some(pads) = app.pads.as_mut() {
         cues.stop(pads.as_mut());
+    }
+    if let Some(thread) = sounds_thread {
+        join_with_timeout(thread, SHUTDOWN_JOIN_TIMEOUT, "menu sounds", || ());
     }
 
     if let Some(report) = perf.finish(art_snapshot()) {

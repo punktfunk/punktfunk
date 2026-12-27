@@ -20,7 +20,6 @@ pub(crate) mod map;
 
 pub(crate) mod pad_menu;
 pub(crate) mod pair;
-pub(crate) mod palette;
 pub(crate) mod pin_hosts;
 pub(crate) mod players;
 pub(crate) mod preset;
@@ -30,6 +29,7 @@ pub(crate) mod ring_editor;
 pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
+pub(crate) mod style;
 pub(crate) mod unlock;
 pub(crate) mod update;
 
@@ -111,6 +111,10 @@ pub struct Device {
     /// comes out darker than SDR. The HDR row then asks once before it turns on.
     #[serde(default)]
     pub hdr_no_headroom: bool,
+    /// The host plays the menu's sounds ([`crate::shell::Shell::play_sounds_on`]), so the
+    /// sound fonts are offered.
+    #[serde(skip)]
+    pub menu_sounds: bool,
     /// This device can keep its Wi-Fi on one access point for a stream
     /// (`pf_client_core::wifi_lock::offered`). The session says it; the JSON never does.
     #[serde(skip)]
@@ -163,6 +167,7 @@ impl Default for Device {
             pyrowave_ok: false,
             av1_ok: yes(),
             hdr_no_headroom: false,
+            menu_sounds: false,
             wifi_lock: false,
             pairs: Pairs::default(),
             name: String::new(),
@@ -471,6 +476,8 @@ pub(crate) struct Outbox {
     /// What a press by pointer did, as the pad's press would play it. The shell plays it for a
     /// finger; [`ScreenView::menu`] returns its cue instead.
     pub cue: Option<MenuPulse>,
+    /// The sound font this input's cue plays in, in place of the one in force.
+    pub font: Option<pf_client_core::menu_sound::Font>,
     pub nav: Option<Nav>,
     pub connect: Option<ConnectIntent>,
     /// The password prompt's unlock: `connect` dials with it, past the profile and seat checks.
@@ -605,7 +612,7 @@ screens! {
     /// The age filter's choices. Raised by the shelf's age filter pill.
     AgeFilter(Hosted<library::AgeFilter>),
     /// The Background row's cards. Raised by the Interface section.
-    Palette(Hosted<palette::PaletteScreen>),
+    Style(Hosted<style::StyleScreen>),
     /// Every cue by its name, for a developer. Raised by Secondary on About's version row.
     Feel(Hosted<feel::FeelScreen>),
     /// Controller grants and tests. Raised by the Controllers tab's last card.
@@ -829,6 +836,7 @@ impl Screen {
     pub(crate) fn trays(&self) -> (f32, f32) {
         match self {
             Screen::Settings(s) => s.trays(),
+            Screen::Style(s) => s.trays(),
             _ => (0.0, 0.0),
         }
     }

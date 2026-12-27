@@ -32,6 +32,13 @@ android {
     packaging { jniLibs { useLegacyPackaging = false } } // 16 KB-page friendly
 }
 
+// The console's sound fonts (`menu-sounds/`), which `menu_sound.rs` reads.
+androidComponents.onVariants { variant ->
+    variant.sources.assets?.addStaticSourceDirectory(
+        "$rootDir/../../crates/client/pf-client-core/assets",
+    )
+}
+
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_21) } }
 
 dependencies {

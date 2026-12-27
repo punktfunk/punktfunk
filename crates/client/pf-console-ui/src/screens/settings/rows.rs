@@ -3,6 +3,7 @@
 
 use super::Page;
 use crate::platform::Platform;
+use crate::screens::style::{font_name, Part};
 use crate::screens::update::RowPress;
 use crate::screens::{home, Ctx};
 use crate::store::PresetEntry;
@@ -10,6 +11,7 @@ use crate::widgets::RowSpec;
 use pf_client_core::audio_format::{surround_over_limit, AUDIO_FORMATS, AUDIO_FORMAT_OPUS};
 use pf_client_core::display_targets::{host_screen_choices, HostScreenChoice, Targets};
 use pf_client_core::menu_nav::MenuPulse;
+use pf_client_core::menu_sound::Font;
 use pf_client_core::presets::SettingsOverlay;
 use pf_client_core::settings::Label;
 use pf_client_core::start;
@@ -106,6 +108,8 @@ pub enum RowId {
     /// a theme; [`RowId::Palette`] hides while it is on.
     FollowOsTheme,
     Palette,
+    /// `trust::Settings::menu_sounds`, where the host plays them ([`crate::screens::Device`]).
+    MenuSounds,
     ReduceMotion,
     /// The TV clients' low-cost interface mode: Android caps its surface at 1920 px on the
     /// long edge, both draw the backdrop small and slow. The TVs default it on.
@@ -507,8 +511,13 @@ impl RowId {
                 ..setting("moon", "follow_os_theme")
             },
             RowId::Palette => RowFacts {
-                store: Store::Action(RowAction::Open(Page::Palette)),
+                store: Store::Action(RowAction::Open(Page::Style(Part::Background))),
                 ..setting("palette", "ui_palette")
+            },
+            RowId::MenuSounds => RowFacts {
+                on: &[Desktop, Android, Apple, WebOS, Ps5],
+                store: Store::Action(RowAction::Open(Page::Style(Part::Sounds))),
+                ..setting("volume-2", "menu_sounds")
             },
             RowId::ReduceMotion => RowFacts {
                 // Apple reads `UIAccessibility.isReduceMotionEnabled` and follows it, so the
@@ -1013,6 +1022,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::GamepadUiMode,
             RowId::FollowOsTheme,
             RowId::Palette,
+            RowId::MenuSounds,
             RowId::ReduceMotion,
             RowId::LibraryView,
             RowId::LibrarySections,
@@ -1450,6 +1460,7 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
         RowId::FollowOsTheme => crate::os_theme::available(),
         // Hidden while follow_os_theme; sits below the switch that drops it.
         RowId::Palette => !(ctx.settings.follow_os_theme && crate::os_theme::available()),
+        RowId::MenuSounds => ctx.device.menu_sounds,
         // Where the host has an updater, and never over a stream.
         RowId::Update | RowId::UpdateCheck => ctx.device.update.is_some() && !ctx.streaming,
         _ => true,
@@ -1713,6 +1724,13 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             return RowSpec {
                 label: m::player_ui_palette().into(),
                 value: Some((crate::palette::palette(&ctx.settings.ui_palette).name)().into()),
+                ..RowSpec::default()
+            };
+        }
+        RowId::MenuSounds => {
+            return RowSpec {
+                label: m::player_menu_sounds().into(),
+                value: Some(font_name(Font::of(&ctx.settings.menu_sounds)).into()),
                 ..RowSpec::default()
             };
         }
@@ -2159,6 +2177,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         }
         RowId::FollowOsTheme => m::player_follow_os_theme_hint().into(),
         RowId::Palette => m::player_ui_palette_hint().into(),
+        RowId::MenuSounds => m::player_menu_sounds_hint().into(),
         RowId::ReduceMotion => m::player_reduce_motion_hint().into(),
         RowId::ReduceUiResolution if facts.reduce_ui_backdrop_only => {
             console::console_reduce_ui_resolution_webos_hint().into()
@@ -2699,6 +2718,7 @@ pub(super) fn stored_default(id: RowId, device: &crate::screens::Device) -> Opti
         RowId::Touch => field("touch_mode"),
         RowId::Mouse => field("mouse_mode"),
         RowId::Palette => field("ui_palette"),
+        RowId::MenuSounds => field("menu_sounds"),
         RowId::PadSpeaker => field("pad_speaker"),
         RowId::Stats => Some(format!("{:?}", s.stats_verbosity()).to_lowercase()),
         RowId::StartIn => Some(start::StartIn::parse(&s.start_in).as_str().into()),

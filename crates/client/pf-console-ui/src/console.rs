@@ -194,6 +194,11 @@ impl Console {
         Ok(Console { shell, fonts })
     }
 
+    /// Hands the menu's sounds to `sink`. A host that never calls this offers no sound fonts.
+    pub fn play_sounds_on(&mut self, sink: pf_client_core::menu_sound::Sink) {
+        self.shell.play_sounds_on(sink);
+    }
+
     /// The console with the host's own faces for what Geist lacks, ahead of the system's
     /// ([`crate::theme::build_fonts_with`]). A host with no system fonts chains it onto
     /// [`Console::new`], before the first frame.

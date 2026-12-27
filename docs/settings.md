@@ -65,7 +65,8 @@ One entry per shared setting. It keeps structure and loses words:
 - `key`, `category`, `advanced`: the stored key, its page, and whether it waits behind Show
   advanced.
 - `options`: the stored value of each choice, in the order screens list them. Left out for a
-  switch and for a control that is not a list: bitrate, resolution, PyroWave quality, the palette.
+  switch and for a control that is not a list: bitrate, resolution, PyroWave quality, the palette,
+  the menu sounds.
 - `default`: what a fresh install stores, a switch as `true` or `false`, the rest as a string.
   Left out where platforms disagree; those are open rows below.
 - `preset`: whether a preset may hold the setting.
@@ -117,7 +118,8 @@ today's state and change with the screen.
 | `vr_share_gaze` | Mac only, as only the Mac drives a VR headset; the console has no row, since it is a consent |
 | `gamepad_ui_enabled`, `gamepad_ui_mode` | General on Android, Controllers on Apple, absent from the desktop console |
 | `ui_palette` | Apple TV edits it under Controllers |
-| `ui_palette`, `reduce_motion`, `library_view`, `library_sections`, `host_sort`, `host_grouping`, `reduce_ui_resolution` | the console draws them; the Linux and Windows dialogs have none of the first six, Android's screen none of the seven, Apple's none of `library_sections`, `host_sort`, `host_grouping` |
+| `ui_palette`, `menu_sounds`, `reduce_motion`, `library_view`, `library_sections`, `host_sort`, `host_grouping`, `reduce_ui_resolution` | the console draws them; the Linux and Windows dialogs have none of the first seven, Android's screen none of the eight, Apple's none of `menu_sounds`, `library_sections`, `host_sort`, `host_grouping` |
+| `menu_sounds` | absent from the web and Tizen, whose consoles have no output for it yet |
 | `fullscreen_on_stream` | a three-way picker on the Mac and in the Linux dialog's defaults, a switch elsewhere |
 | `overlay_actions`, `shortcuts` | Windows has a page for each |
 | `second_screen`, `low_latency` | Android only; the console's preset editor has no row |

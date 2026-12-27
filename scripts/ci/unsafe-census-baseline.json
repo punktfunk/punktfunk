@@ -2,7 +2,7 @@
   "metric": "shipped_nonffi_unsafe_ops",
   "crates": {
     "clients/android/native": 71,
-    "clients/apple/native": 36,
+    "clients/apple/native": 41,
     "clients/linux": 2,
     "clients/windows": 7,
     "crates/client/pf-client-core": 18,
