@@ -14,8 +14,9 @@ import simd
 protocol VrSpacePresenting: AnyObject {
     /// Draws every refresh from now on, once in a presenter's life. The three closures run on the render
     /// thread. `onHeadset` runs once, when the refresh rate is measured, some 20 refreshes in: only then
-    /// can a session dial. `onRefresh` gets the head it drew with, nil while there is none; the moment the
-    /// refresh is seen, `CLOCK_UPTIME_RAW` ns; and the render pose of a frame shown for the first time.
+    /// can a session dial. `onRefresh` gets the head's pose for that refresh, nil where ARKit has none; the
+    /// moment the refresh is seen, `CLOCK_UPTIME_RAW` ns; and the render pose of a frame shown for the first
+    /// time.
     /// `onEnd` runs once if the system takes the space away, not after `stop`.
     @MainActor func start(onHeadset: @escaping (VrHeadset) -> Void,
                           onRefresh: @escaping (VrHeadPose?, Int64, VrRenderPose?) -> Void,
@@ -98,8 +99,12 @@ class VrSpaceStage: VrFrameShowing, @unchecked Sendable {
         return stats
     }
 
+    /// False until the first pose. The system shows no drawable without an anchor on a device, so nothing
+    /// drawn before then is seen.
+    var isSeen: Bool { head != nil }
+
     /// The head's pose for a refresh seen at `uptimeNs`, moving on from the one before it. Nil where the
-    /// system has none: the refresh is then drawn for the last one.
+    /// system has none: that refresh is drawn for the last one, and goes out with that one's anchor.
     func pose(_ toTracking: simd_float4x4?, tracking: VrBody.Tracking, uptimeNs: Int64) -> VrHeadPose? {
         guard let toTracking else { return nil }
         let pose = VrHeadPose(toTracking, tracking: tracking, uptimeNs: uptimeNs,

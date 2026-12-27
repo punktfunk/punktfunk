@@ -13,6 +13,19 @@ final class VrSpaceStageTests: XCTestCase {
         return try XCTUnwrap(stage.pose(m, tracking: .tracked, uptimeNs: Int64(time * 1e9)))
     }
 
+    /// A device shows a refresh only with an anchor. One without a pose goes out with the last pose's, so it
+    /// is drawn for that pose.
+    func testARefreshWithoutAPoseIsDrawnForTheLastOne() throws {
+        let stage = VrSpaceStage(renderer: try VrSpaceRendererTests.renderer())
+        XCTAssertNil(stage.pose(nil, tracking: .lost, uptimeNs: 0))
+        XCTAssertFalse(stage.isSeen, "no anchor to go out with")
+        let pose = try Self.pose(stage, .standing, at: 5)
+        XCTAssertTrue(stage.isSeen)
+        XCTAssertNil(stage.pose(nil, tracking: .lost, uptimeNs: 5_011_000_000))
+        XCTAssertTrue(stage.isSeen)
+        XCTAssertEqual(stage.scene(at: 5.011).scene.head, pose.view)
+    }
+
     /// A frame is turned to the head within the generation it was drawn in, and held once the wearer
     /// recentred. Its render pose is handed out once.
     func testAFrameIsTurnedUntilTheWearerRecentres() throws {
@@ -32,8 +45,6 @@ final class VrSpaceStageTests: XCTestCase {
         XCTAssertEqual(first.scene.frame?.shape, VrFrameShapes.preferred)
         XCTAssertEqual(first.scene.frame?.toFrame, VrReprojection.toFrame(render: render.orientation, now: pose.body.orientation))
         XCTAssertNil(stage.scene(at: now + 0.01).first, "its second drawing")
-        XCTAssertNil(stage.pose(nil, tracking: .lost, uptimeNs: 0))
-        XCTAssertEqual(stage.scene(at: now + 0.02).scene.head, pose.view, "no pose: the last one")
 
         stage.recentred()
         let moved = try Self.pose(stage, .standing, at: now + 0.03)

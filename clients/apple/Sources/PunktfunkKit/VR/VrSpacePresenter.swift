@@ -42,6 +42,8 @@ final class VrSpacePresenter: VrSpaceStage, VrSpacePresenting, @unchecked Sendab
     private var rate = VrRefreshRate()
     /// What the host draws its eyes for: the views of the moment the rate was known. Nil before.
     private var headset: VrHeadset?
+    /// The anchor of the stage's last pose.
+    private var anchor: DeviceAnchor?
     private var refreshes = 0
 
     /// Nil without a Metal device.
@@ -100,8 +102,9 @@ final class VrSpacePresenter: VrSpaceStage, VrSpacePresenting, @unchecked Sendab
 
         // One head for all targets: a recording shows what the wearer sees.
         let due = Self.seconds(own.frameTiming.presentationTime), dueNs = Int64((due * 1e9).rounded())
-        let anchor = tracking.queryDeviceAnchor(atTimestamp: due)
-        let pose = pose(anchor?.originFromAnchorTransform, tracking: Self.tracking(anchor), uptimeNs: dueNs)
+        let newest = tracking.queryDeviceAnchor(atTimestamp: due)
+        let pose = pose(newest?.originFromAnchorTransform, tracking: Self.tracking(newest), uptimeNs: dueNs)
+        anchor = newest ?? anchor
         let views = Self.views(own)
         let headset = headset ?? VrHeadset(views: views, milliHz: 0)
         let shown = scene(at: due)
@@ -112,10 +115,11 @@ final class VrSpacePresenter: VrSpaceStage, VrSpacePresenting, @unchecked Sendab
         }
         refreshes += 1
         let number = refreshes, deadline = Self.seconds(own.frameTiming.renderingDeadline)
-        let predictionMs = (due - now) * 1000
-        // The system does not tell when a drawable lights. One finished in time is taken to light when due.
+        let predictionMs = (due - now) * 1000, isSeen = isSeen
+        // The system does not tell when a drawable lights. One finished in time is taken to light when due,
+        // if it has an anchor.
         cb.addCompletedHandler { [tally] cb in
-            tally.presented(number, at: cb.gpuEndTime <= deadline ? due : 0)
+            tally.presented(number, at: isSeen && cb.gpuEndTime <= deadline ? due : 0)
             tally.gpu(ms: (cb.gpuEndTime - cb.gpuStartTime) * 1000)
         }
         // ARKit does not tell when it last measured. The pose is at least as old as it is predicted ahead.
