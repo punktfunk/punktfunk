@@ -887,7 +887,8 @@ pub struct PunktfunkConnectOpts {
     /// host's fingerprint, the only one a join proves, and does not read `pin_sha256`.
     /// `on_pending` reports that the operator decides, which may take ten minutes.
     pub invite_server: *const std::os::raw::c_char,
-    /// The invite's secret: the 16 characters of its link, NUL-terminated. Never log it.
+    /// The invite's code: the 32 characters of its link, NUL-terminated. It holds the invite's
+    /// secret: never log it.
     pub invite_code: *const std::os::raw::c_char,
     /// The 16-byte token [`punktfunk_connection_joined`] gave at the last connect to this host,
     /// or null. The host lets a device that has it in without asking its operator.
@@ -1456,6 +1457,8 @@ unsafe fn connect_ex_impl(
                     audio_pcm: std::sync::Mutex::new(AudioPcmState::default()),
                     pad_pcm: std::sync::Mutex::new(PadPcmState::default()),
                     last_clip: std::sync::Mutex::new(None),
+                    last_file: std::sync::Mutex::new(None),
+                    last_list: std::sync::Mutex::new(None),
                     last_cursor_shape: std::sync::Mutex::new(None),
                     hud_snap: std::sync::Mutex::new(punktfunk_core::hud::StatsSnapshot::default()),
                 }))
@@ -2782,7 +2785,7 @@ mod tests {
             pq_key_pem: c"key".as_ptr(),
             pq_pin_sha256: pq_pin.as_ptr(),
             invite_server: c"invite.example:9770".as_ptr(),
-            invite_code: c"abcdefghjkmnpqrs".as_ptr(),
+            invite_code: c"0123456789abcdefghjkmnpqrstvwxyz".as_ptr(),
             invite_rejoin: rejoin.as_ptr(),
             ..Default::default()
         };
@@ -2802,7 +2805,7 @@ mod tests {
             assert_eq!(read(&bad).err(), Some(PunktfunkStatus::InvalidArg));
         };
         refused(|o| o.invite_code = std::ptr::null());
-        refused(|o| o.invite_code = c"abcdefghjkmnpqru".as_ptr());
+        refused(|o| o.invite_code = c"0123456789abcdefghjkmnpqrstvwxyu".as_ptr());
         refused(|o| o.invite_server = c"".as_ptr());
         refused(|o| o.pq_pin_sha256 = std::ptr::null());
 

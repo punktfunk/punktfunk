@@ -449,6 +449,9 @@ pub(crate) struct WorkerArgs {
     pub(crate) ctrl_rx: tokio::sync::mpsc::Receiver<CtrlRequest>,
     pub(crate) ctrl_tx: tokio::sync::mpsc::Sender<CtrlRequest>,
     pub(crate) clip_cmd_rx: tokio::sync::mpsc::UnboundedReceiver<ClipCommand>,
+    pub(crate) file_cmd_rx: tokio::sync::mpsc::UnboundedReceiver<crate::files::FileCommand>,
+    /// For the clipboard task: what the host asks about copied files goes to the file task.
+    pub(crate) file_cmd_tx: tokio::sync::mpsc::UnboundedSender<crate::files::FileCommand>,
     pub(crate) ready_tx: std::sync::mpsc::Sender<Result<Negotiated>>,
 }
 

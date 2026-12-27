@@ -45,8 +45,8 @@
 	"dial_waking": "Ativando o host {host}…",
 	"dial_waking_progress": "Aguardando o host ficar online · {seconds} s",
 	"error_host_timeout": "O host não respondeu. Verifique se ele está ligado e conectado à rede.",
-	"error_host_unreachable": "Não foi possível alcançar o host. Verifique se este dispositivo está na mesma rede que o host e não está usando uma VPN nem uma rede Wi-Fi de convidados.",
-	"error_request_failed": "A solicitação não chegou ao host, ou ninguém a aprovou a tempo. Confira se este dispositivo não está usando uma VPN nem uma rede Wi-Fi de convidados. Depois, procure a solicitação na página Dispositivos do console web do host.",
+	"error_host_unreachable": "Não foi possível alcançar o host. Verifique se este dispositivo está na mesma rede que o host ou em uma VPN que chegue até ele. Uma rede Wi-Fi de convidados ou outra VPN pode bloquear a conexão.",
+	"error_request_failed": "A solicitação não chegou ao host, ou ninguém a aprovou a tempo. Uma rede Wi-Fi de convidados ou uma VPN que não chega ao host pode bloqueá-la. Procure este dispositivo na página Dispositivos do console web do host.",
 	"error_save_failed": "Não foi possível salvar a alteração — {reason}",
 	"hosts_add_confirm": "Adicionar host",
 	"hosts_add_hint": "Os hosts desta rede aparecem automaticamente. Adicione qualquer outro host pelo endereço.",
@@ -1408,5 +1408,30 @@
 	"appupdate_updated": "Atualizado para o Punktfunk {version}",
 	"appupdate_unfinished": "A atualização para {version} não foi concluída.",
 	"appupdate_waits_for_stream": "A atualização será instalada quando a transmissão terminar.",
-	"appupdate_check_now": "Buscar agora"
+	"appupdate_check_now": "Buscar agora",
+	"files_sending": "Enviando para {host}… {percent}%",
+	"files_landed_one": "{name} está em {folder} em {host}",
+	"files_landed_many": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} item está em {folder} em {host}",
+			"n=many": "{count} itens estão em {folder} em {host}",
+			"n=other": "{count} itens estão em {folder} em {host}"
+		}
+	}],
+	"files_send": "Enviar arquivos",
+	"files_stop": "Parar o envio de arquivos",
+	"files_stopped": "Envio de arquivos interrompido",
+	"files_none": "Nenhum arquivo para enviar",
+	"files_not_permitted": "Este dispositivo não tem permissão para enviar arquivos para {host}",
+	"files_host_off": "{host} não aceita arquivos",
+	"files_host_old": "{host} precisa de um Punktfunk mais recente para receber arquivos",
+	"files_nobody_signed_in": "Ninguém está conectado em {host}, então não há onde colocar os arquivos",
+	"files_no_room": "{host} não tem espaço livre suficiente para estes arquivos",
+	"files_bad_name": "{host} não consegue salvar um arquivo com esse nome",
+	"files_too_many": "Arquivos demais para um único envio. Envie-os em grupos menores.",
+	"files_host_failed": "{host} não conseguiu salvar os arquivos",
+	"files_unreadable": "Este dispositivo não conseguiu ler um dos arquivos",
+	"files_lost": "A conexão caiu antes de todos os arquivos chegarem a {host}"
 }

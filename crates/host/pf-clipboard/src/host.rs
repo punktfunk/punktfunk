@@ -224,6 +224,16 @@ impl HostClipboard {
     }
 
     /// Empty means nothing to offer.
+    /// Whether a device's copied files can be pasted from this clipboard: it offers the
+    /// paths of the folder the files show in.
+    pub fn pastes_files(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            HostClipboard::DataControl(_) | HostClipboard::Mutter(_) => true,
+            _ => false,
+        }
+    }
+
     pub fn current_wire_mimes(&self) -> Vec<String> {
         match self {
             #[cfg(target_os = "linux")]
@@ -322,6 +332,10 @@ impl HostClipboard {
     }
 }
 
+/// A copy of files. Each backend reads it as a `text/uri-list` of this machine's files,
+/// whatever its desktop calls it, and no backend offers a device's without the session
+/// naming the paths ([`session`]).
+pub const WIRE_FILES: &str = punktfunk_core::quic::CLIP_MIME_FILES;
 pub const WIRE_TEXT: &str = "text/plain;charset=utf-8";
 pub const WIRE_HTML: &str = "text/html";
 pub const WIRE_RTF: &str = "text/rtf";
@@ -344,6 +358,7 @@ pub fn wayland_to_wire(wl: &str) -> Option<&'static str> {
         "image/png" => Some(WIRE_PNG),
         "image/jpeg" => Some(WIRE_JPEG),
         "image/gif" => Some(WIRE_GIF),
+        "text/uri-list" => Some(WIRE_FILES),
         _ => match base {
             "text/plain" | "UTF8_STRING" | "STRING" | "TEXT" => Some(WIRE_TEXT),
             _ => None,
@@ -366,6 +381,7 @@ pub fn wayland_candidates(wire: &str) -> &'static [&'static str] {
         WIRE_PNG => &["image/png"],
         WIRE_JPEG => &["image/jpeg"],
         WIRE_GIF => &["image/gif"],
+        WIRE_FILES => &["text/uri-list"],
         _ => &[],
     }
 }
@@ -455,6 +471,7 @@ pub fn wayland_offers_for(wire_mimes: &[String]) -> Vec<String> {
             WIRE_PNG => push("image/png"),
             WIRE_JPEG => push("image/jpeg"),
             WIRE_GIF => push("image/gif"),
+            WIRE_FILES => push("text/uri-list"),
             // Uncanonicalized MIME is a client-controlled Wayland string. The generated
             // encoder `unwrap()`s a `CString`; an interior NUL panics. Wire UTF-8 lossy
             // keeps `\0`. Validate here, at the libwayland boundary.

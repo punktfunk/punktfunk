@@ -46,6 +46,7 @@ impl StreamState {
             cursor_chan: None,
             access: pf_client_core::access::SessionAccess::default(),
             session_notice: None,
+            sends: Vec::new(),
             limited_said: false,
             launch_told: None,
             ending_game: None,
@@ -620,6 +621,7 @@ pub(super) fn ring_facts(
         fp_hex: st.fp_hex.clone(),
         host_name: opts.window_title.clone(),
         streamed_game: streamed_game(&st.fp_hex),
+        sending: !st.sends.is_empty(),
     }
 }
 
@@ -1270,7 +1272,52 @@ impl Shell {
     }
 }
 
+/// Words what the stream's file sends report into its notice line: how far one is, then
+/// where its files are or why they are not. `host` is the host's name.
+fn files_tick(st: &mut StreamState, host: &str) {
+    use punktfunk_core::files::FileEvent;
+    let Some(c) = &st.connector else { return };
+    while let Ok(event) = c.next_file_event(Duration::ZERO) {
+        let said = match event {
+            FileEvent::Progress { sent, total, .. } => {
+                pf_client_core::file_send::progress(sent, total, host)
+            }
+            FileEvent::Ended { send, report } => {
+                st.sends.retain(|running| *running != send);
+                pf_client_core::file_send::ended(&report, host)
+            }
+            // This client starts no pull.
+            FileEvent::Pulling { .. } | FileEvent::Pulled { .. } => continue,
+        };
+        st.session_notice = Some((said, Instant::now()));
+    }
+}
+
 impl Shell {
+    /// Sends the files and folders at `paths` to `side`'s host, or says why its session
+    /// can't. The notice line carries the answer either way.
+    pub(super) fn send_files(&mut self, side: &mut Side, paths: Vec<std::path::PathBuf>) {
+        let Some(st) = side.stream.as_mut() else {
+            return;
+        };
+        let Some(c) = st.connector.as_ref().filter(|_| !paths.is_empty()) else {
+            return;
+        };
+        let host = &self.opts.window_title;
+        let said = match pf_client_core::file_send::closed(c.file_gate(), host) {
+            Some(why) => why,
+            None => match c.send_files(paths) {
+                Ok(send) => {
+                    st.sends.push(send);
+                    pf_client_core::file_send::progress(0, 1, host)
+                }
+                // The session ended under the drop: its own end message says so.
+                Err(_) => return,
+            },
+        };
+        st.session_notice = Some((said, Instant::now()));
+    }
+
     /// Per-pass upkeep of `side`'s stream: the HUD/title mode, the size it asks for
     /// ([`side_ask`]), the resize scrim's timeout and the touch long-press clock.
     pub(super) fn stream_tick(&mut self, side: SideId, st: &mut StreamState) {
@@ -1289,6 +1336,7 @@ impl Shell {
             self.presenter.set_video_fit(side, st.fit());
         }
         self.start_tick(side, st);
+        files_tick(st, &self.opts.window_title);
         // Touch long-press: a still finger raises no SDL event, so the gesture engine
         // needs the clock — SDL ticks, the millisecond base the finger timestamps use.
         if let Some(cap) = st.capture.as_mut() {
@@ -1584,6 +1632,14 @@ impl Shell {
             RingCommand::ToggleCapture => self.toggle_capture(st),
             RingCommand::ToggleMouseMode => self.toggle_mouse_mode(st),
             RingCommand::ToggleFullscreen => self.toggle_fullscreen(Some(st)),
+            // Each send answers with its own end, which `files_tick` words.
+            RingCommand::StopSend => {
+                for send in &st.sends {
+                    if let Some(c) = &st.connector {
+                        let _ = c.cancel_send(*send);
+                    }
+                }
+            }
             RingCommand::Minimize => {
                 if let Some(cap) = &mut st.capture {
                     cap.release(true);

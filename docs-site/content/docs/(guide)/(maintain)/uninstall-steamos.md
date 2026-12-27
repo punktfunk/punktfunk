@@ -1,10 +1,10 @@
 ---
-title: Uninstalling a SteamOS Host
-description: Remove the host you built on a Steam Deck or another SteamOS box — the services, the build container, the files under your home and the root-owned tuning.
+title: Uninstall a SteamOS host
+description: Remove the Punktfunk host from a Steam Deck or another SteamOS PC.
 ---
 
-Remove a Punktfunk host you built on a Steam Deck or another SteamOS box, including the files that
-would otherwise survive every SteamOS update.
+Remove the Punktfunk host from a Steam Deck or another SteamOS PC. To remove only the app you play
+with, see [Uninstall the app](/docs/uninstall-client).
 
 ## SteamOS / Steam Deck host (on-device build)
 
@@ -15,20 +15,21 @@ curl -fsSLO https://punktfunk.unom.io/install.sh
 sh install.sh --uninstall
 ```
 
-It turns the services off and runs `scripts/steamdeck/uninstall.sh` from your checkout in
-`~/punktfunk`, which asks for your password once. That removes:
+It asks for your password once, and whether to delete Punktfunk's data as well. **Deleting the data
+also deletes every [seat](/docs/linux-seats) with its games and saves, and the games folder that seats
+share.** In a script, `--delete-data` answers yes.
 
-- the user services and the build container (about 1 GB);
-- the programs, launchers, tray and icons the build put under your home;
-- `/opt/punktfunk`, [Reachable without logging in](/docs/profiles#on-linux) with its services, and
-  the system files the installer put in `/etc`, including the one that keeps the others through
-  every SteamOS update.
+This removes:
 
-A file in `/etc` that you edited stays, and the run names it. The installer asks whether to delete
-Punktfunk's data as well; `--delete-data` answers yes in a script. That also deletes every seat's
-home and the shared games folder.
+- the host with its services, programs, icons and status icon;
+- the container it was built in, about 1 GB;
+- [Reachable without logging in](/docs/linux-seats) with its services;
+- the system files the installer put in `/etc` and `/opt/punktfunk`. A file in `/etc` that you edited
+  stays, and the uninstaller names it.
 
-These stay:
+## What stays behind
+
+You can leave these alone, or remove them:
 
 - The source checkout and its build: `rm -rf ~/punktfunk`. The build container shares your home,
   so `~/.cargo`, `~/.rustup` and `~/.bun` are there too. Delete them only if nothing else of yours

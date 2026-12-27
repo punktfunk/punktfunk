@@ -1,12 +1,16 @@
 ---
 title: Writing plugins
-description: Build a host plugin with @punktfunk/plugin-kit — how a plugin runs, a minimal library source, testing it with and without a host, and publishing it.
+description: Build a plugin for the host, from an empty folder to a package others can install. Start with a complete library source in four small files.
 ---
 
-Take a plugin from an empty folder to a package anyone can install from the console. Most plugins
-are library sources, like [`punktfunk-plugin-steam`](https://git.unom.io/unom/punktfunk-plugin-steam);
-[`punktfunk-plugin-rom-manager`](https://git.unom.io/unom/punktfunk-plugin-rom-manager) also has
-its own console page.
+A plugin adds something to a host: games from a launcher, covers, a page in the web console, or an
+action when a game starts. It is a small TypeScript package, and
+[four files](#a-minimal-library-plugin) are enough for one that works.
+
+Most plugins are **library sources**: they find games and list them. The Steam library is one, and
+[its code](https://git.unom.io/unom/punktfunk-plugin-steam) is a good second thing to read. The
+[ROM Manager](https://git.unom.io/unom/punktfunk-plugin-rom-manager) also has a page of its own in
+the console.
 
 | A plugin can | How |
 |---|---|
@@ -15,44 +19,65 @@ its own console page.
 | Add a page to the console, or a tab to each game's page | [Recipes](/docs/developers/writing-plugins/recipes) |
 | Do work before a game starts | [Hold a launch](/docs/developers/writing-plugins/recipes#hold-a-launch) |
 | Download titles on demand | [Install a title](/docs/developers/writing-plugins/recipes#install-a-title) |
-| React to host events | `definePlugin` from `@punktfunk/host` |
+| React to host events | [`definePlugin`](/docs/developers/management-api#typescript-sdk) from `@punktfunk/host` |
 
 ## How a plugin runs
 
-A plugin is an npm package. The host's plugin runner, `punktfunk-scripting`, starts it in a
-sandbox of its own and restarts it when it crashes. The plugin talks to the host's management API
-with a token of its own, and the host never runs code the plugin hands it: it builds every command
-from the plugin's [manifest](/docs/developers/writing-plugins/manifest).
+A plugin never runs inside the host. A second program, the **plugin runner**
+(`punktfunk-scripting`), starts each plugin in a sandbox of its own and restarts it when it crashes.
+From there the plugin talks to the host's [management API](/docs/developers/management-api) with a
+token of its own.
+
+A plugin also never starts a game. It names a title, and the host builds the command from the
+**manifest**, a block in the plugin's `package.json` that says what it may read and run.
 
 ```mermaid A plugin's place on the host
 graph LR
   RUN[Runner] --> P[Your plugin in a sandbox] -->|own token| API[Host API] --> LIB[Game library]
 ```
 
-The runner starts every package listed in `<config>/plugins/package.json` whose name is
-`@<scope>/plugin-*` or `punktfunk-plugin-*`. `<config>` is `~/.config/punktfunk` on Linux and
-macOS, and `%ProgramData%\punktfunk` on Windows.
+Installed plugins are listed in `<config>/plugins/package.json`. `<config>` is
+`~/.config/punktfunk` on Linux and macOS, and `%ProgramData%\punktfunk` on Windows. The runner starts
+each one whose name is `@<scope>/plugin-*` or `punktfunk-plugin-*`:
 
-- It imports the package's `module` entry, or `main` without one. The default export must be a
-  plugin definition.
-- A crash restarts the plugin after a delay that grows from 1 s to 60 s. A clean return ends it.
-- On stop, the runner interrupts the plugin's Effect fiber, so scoped finalizers run.
-- The plugin's token reaches the [plugin allowlist](/docs/developers/management-api) only: its own
-  library titles and registration, but not hooks, pairing, the plugin store or a `command` launch.
-- Lines it logs with `Effect.log` show on the console's **Troubleshooting** page under
-  `plugin:<id>`.
+- **Start:** it imports the package's `module` entry, or `main` without one. The default export must
+  be a plugin definition.
+- **Crash:** it starts the plugin again, after 1 second at first and up to 60 seconds later on. A
+  plugin that returns without an error has ended, and isn't started again until the runner is.
+- **Stop:** the plugin gets a few seconds to clean up. What it opened with an Effect scope is closed.
+- **Logs:** what the plugin writes with `Effect.log` shows on the console's **Troubleshooting** page
+  under `plugin:<id>`.
+
+The token opens only [part of the API](/docs/developers/management-api#credentials): the plugin's own
+titles and its registration, but not hooks, pairing, the plugin store or a title that runs a shell
+command.
+
+### What the sandbox lets in
+
+On every platform a plugin sees its own code, a state folder it can write to, the paths in its
+manifest, and the folders the operator allowed. It has no network unless the manifest sets `network`.
+The rest depends on the platform:
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| Isolation | One bubblewrap sandbox per plugin, with its own PID namespace | One Seatbelt (`sandbox-exec`) profile per plugin | One AppContainer per plugin, `punktfunk.plugin.<id>`, under the runner's `NT AUTHORITY\LocalService` account |
-| Files | `/usr`, its own code, its state dir, the manifest's paths and the operator's grants | The system's read-only folders, its own code, its state dir, the manifest's paths and the operator's grants | Program Files, its own code, its state dir, the manifest's paths and the operator's grants; user profiles are closed |
-| Network | None unless the manifest sets `network`; of this computer, only the ports the operator allowed | None unless the manifest sets `network`; of this computer, only the allowed ports, though macOS doesn't block every way to `localhost` | None unless the manifest sets `network`; never this computer's loopback |
-| Host API | A socket the runner forwards; `connect()` finds it | A socket the runner forwards; `connect()` finds it | A named pipe per plugin; `connect()` finds it |
+| Sandbox | bubblewrap, with its own process list | Seatbelt (`sandbox-exec`) | An AppContainer, `punktfunk.plugin.<id>`, under the `LocalService` account |
+| System files it reads | `/usr` | The system's read-only folders | Program Files. User folders are closed |
+| Servers on this computer | Only ports the operator allowed | Only allowed ports, though macOS doesn't block every way to `localhost` | None |
+| Way to the host | A socket | A socket | A named pipe |
+
+`connect()` from `@punktfunk/host`, and everything in the plugin kit, finds the way to the host by
+itself.
 
 ## A minimal library plugin
 
-`@punktfunk/plugin-kit/library` supplies everything except the scan: the sync loop, file watching,
-the console settings form and the CLI.
+This plugin lists the games of a made-up launcher, `hello`, that keeps them in one JSON file. You
+write two functions: one that says whether the launcher is there, and one that returns its games.
+`@punktfunk/plugin-kit/library` supplies the rest: the regular sync, watching for changes, the
+settings form in the console, and a command line to test with.
+
+You need [Bun](https://bun.sh). The kit is built on [Effect](https://effect.website), a library for
+programs that wait on things and can fail. For a first plugin it is enough to wrap your code in
+`Effect.sync(() => …)`, or in `Effect.promise(() => …)` when it is `async`.
 
 1. In an empty folder, point the `@punktfunk` scope at unom's registry in `.npmrc`:
 
@@ -129,7 +154,8 @@ import { plugin } from "./plugin.js";
 await plugin.cli();
 ```
 
-Declare `@punktfunk/host` yourself, beside the kit: the kit only names it as a peer.
+Keep `@punktfunk/host` in your own `dependencies`, beside the kit. The kit names it only as a peer
+dependency, which means that your package has to bring it.
 
 ### What happens with it
 
@@ -138,27 +164,34 @@ graph LR
   SCAN[Your scan] -->|entries| HOST[Host library] -->|player picks a title| CMD[Host builds the command]
 ```
 
-- `detect` says whether the launcher is on this machine, and `scan` returns its games. The kit
-  syncs every 15 minutes, and a few seconds after a folder in `watchDirs` changes.
-- The host lists each title as `hello:<external_id>`.
-- The plugin never starts a game. The host builds the command itself, from the `exec` template
-  in the manifest and the values the entry supplies.
-- Other `launch` kinds cover the common launchers; the table is on `LaunchSpec` in
+1. The kit calls `detect`, and then `scan` if the launcher is there. It does so every 15 minutes, and
+   soon after a folder in `watchDirs` changes.
+2. The host lists each title under the id `hello:<external_id>`, and every client shows it.
+3. When someone starts the title, the host takes the `play` template from the manifest, puts the
+   entry's `id` in place of `{game}`, and runs `hello-launcher`.
+
+Two things you may need next:
+
+- **A launcher the host already knows.** Steam, Heroic, Lutris, Epic and others have a `launch` kind
+  of their own, so you need no template. The full list is on `LaunchSpec` in
   [`plugin-kit/src/wire.ts`](https://git.unom.io/unom/punktfunk/src/branch/main/plugin-kit/src/wire.ts).
-- If a title's launch hands off to another program and exits, add `detect: { install_dir }` to
-  its entry, so the host can still tell when the game quits.
+- **A program that starts the game and then exits.** Add `detect: { install_dir }` to the entry, so
+  the host can still tell when the game quits.
 
 ## Test it
 
-Without a host, from your plugin's folder:
+You don't need a host for the first test. Give the plugin a game to find, and run it in its folder:
 
 ```sh
+mkdir -p ~/.local/share/hello
+echo '[{"id": "demo", "title": "Demo Game"}]' > ~/.local/share/hello/games.json
+
 bun src/cli.ts detect           # present / absent
 bun src/cli.ts scan --preview   # the entries a sync would send, as JSON
 ```
 
-On a Linux host, pack the plugin and install the tarball like any plugin. `plugins add` restarts
-the runner:
+Then try it on a Linux host that has the [plugin runner](/docs/plugins#the-plugin-runner-isnt-installed).
+Pack the plugin and install the file. `plugins add` restarts the runner:
 
 ```sh
 bun run build && bun pm pack --destination /tmp/pf-dev
@@ -169,11 +202,17 @@ punktfunk-host plugins remove @you/plugin-hello   # when you're done
 
 Any package outside the `@punktfunk` scope needs `--allow-public-registry`.
 
-Before a release, check that your title ids didn't change: a changed id breaks pins and art caches
-on every client. On a host with the previous version installed,
-`bun src/cli.ts parity --snapshot before.json` records what the host lists for your source. Then
-`bun src/cli.ts parity --compare before.json` diffs your working copy's scan against it and exits
-non-zero on any change.
+### Keep your title ids
+
+Clients remember a title by its id, so a title whose id changes loses its pins and its saved art.
+Before you release a new version, compare the ids on a host that has the previous version installed:
+
+```sh
+bun src/cli.ts parity --snapshot before.json   # what the host lists for your source now
+bun src/cli.ts parity --compare before.json    # compares your new scan with it
+```
+
+The second command exits with an error when anything changed.
 
 ## Publish
 
@@ -186,8 +225,17 @@ non-zero on any change.
    [`punktfunk-plugin-index`](https://git.unom.io/unom/punktfunk-plugin-index): add an entry to
    `v1/index.json` that pins the exact `version` and the registry's `integrity` hash, then run
    `bun run validate`. unom reviews that tarball, and each new version is a new pull request.
-4. To run your own catalog, serve an `index.json` in the same format over HTTPS and sign it with
-   the index repo's `bun run keygen` and `bun run sign`. An ed25519 signature goes at `<url>.sig`,
-   an ML-DSA-65 one (`--alg mldsa65`) at `<url>.mldsa65.sig`. Operators add the catalog under
-   **Plugins** → **Sources** with your public key. Its plugins install without the **Verified**
-   badge, and a source without a key shows as **Unsigned**.
+
+### Run your own catalog
+
+A catalog is an `index.json` in the same format, served over HTTPS. Operators add its address under
+**Plugins** → **Sources**, and its plugins install without the **Verified** badge.
+
+Sign it, so that a host takes only a list that comes from you. The index repo has the tools:
+
+1. Make a key with `bun run keygen`, or `bun run keygen --alg mldsa65` for a post-quantum one. Give
+   operators the public key to enter with the address.
+2. After each change, run `bun run sign --key <file>` and publish the signature beside the list, at
+   `<url>.sig` or, for an ML-DSA-65 key, `<url>.mldsa65.sig`.
+
+A source without a key shows as **Unsigned**.

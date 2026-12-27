@@ -1,36 +1,97 @@
 ---
 title: Plugin setup
-description: Finish setting up the plugins that need more than an install — ROM Manager, Playnite, VirtualHere, Game slots and RTSS Frame Cap.
+description: Finish setting up ROM Manager, Playnite, VirtualHere, Game slots and RTSS Frame Cap, and install emulators on the host.
 ---
 
-Finish setting up a plugin you [installed](/docs/plugins#install-from-the-console) that needs more
-than the install: ROM Manager, Playnite, VirtualHere, Game slots or RTSS Frame Cap.
+Most plugins work as soon as you [install them](/docs/plugins#install-from-the-console). The ones on
+this page need a few more steps.
 
 ## ROM Manager
 
-Point it at your ROM folders or a [RomM](https://romm.app) server. Each game launches in the best
-emulator this host has for its system, after the emulator's first-run setup and with the firmware
-it needs. If the host lacks an emulator, press **Ask to install** in ROM Manager, then allow the
-install under **Library** → **Sources**. A RomM game downloads on its first launch with its updates
-and DLC, and its saves go back to the server. Install **Libretro** for box art and details, and
-**SteamGridDB** with an API key for the games Libretro has no art for.
+ROM Manager puts your ROMs in the library and starts each game in an emulator on the host.
 
-The host keeps the emulators it installed up to date, once a day while nobody is playing. In a
-stream, an emulator still at its native resolution renders at the multiple that fills your
-screen; a resolution you set in the emulator stays. An emulator that checks for its own updates,
-such as Lichii, doesn't show that prompt in a launch.
+1. In the console, install **ROM Manager** under **Plugins**, then press **Open** beside it under
+   **Installed**.
+2. Open its **Sources** page and press **Add a folder** for the folder that holds your ROMs. For a
+   [RomM](https://romm.app) server, press **Connect a RomM server**, enter its address, approve the
+   code in RomM and choose the folder that its **Downloads go to**.
+3. When the console asks, allow ROM Manager to use the folder.
+4. If an emulator is missing, press **Ask to install** in ROM Manager and allow the install when the
+   console asks. You can also [install emulators yourself](#emulators).
+5. For covers and details, install the **Libretro** plugin. **SteamGridDB**, with a free API key, adds
+   covers for the games that Libretro has no picture of.
 
-On a box with seats, each seat plays these games with the box's emulators and keeps its own saves;
-[Profiles](/docs/profiles#on-linux) names the exceptions on Linux. On Windows, RPCS3, Snes9x and
-Supermodel keep one set of saves for everyone. So does an emulator installed while seats were off
-or by an earlier version, until you reinstall it under **Library** → **Sources** → **Emulators**.
+Give each system its own folder inside your ROM folder, such as `snes`, `psx` or `ps2`. ROM Manager
+knows the system by the folder's name. If a folder holds the games of one system only, choose that
+system when you add it. Firmware, such as a console's BIOS, goes in `bios/<system>/` beside the system
+folders.
 
-The console doesn't install, prepare or remove emulators, or move saves, inside a profile that
-uses an existing Linux account. On an existing Windows account it adds no emulator copy by hand.
+A game on a RomM server downloads the first time you start it, with its updates and DLC, and its saves
+go back to the server. See
+[Games that aren't on the host yet](/docs/game-library#games-that-arent-on-the-host-yet).
 
-Add folders and servers on the console's **ROM Manager** page, under **Sources**. A server signs
-in with a code you approve in RomM. Without the console, write
-`plugin-state/rom-manager/config.json` in the config directory (`~/.config/punktfunk` on Linux and
+In a stream, the host raises the emulator's resolution to fill your screen. If you set a resolution in
+the emulator yourself, yours stays.
+
+### Emulators
+
+**Library** → **Sources** → **Emulators** shows the emulators on the host. **Show N not installed**
+opens the rest. The line under each name says **Installed by Punktfunk** with the version, or the path
+of a copy that the host found, or **Not installed**.
+
+| You want to | Do this |
+|---|---|
+| Install an emulator | Press **Install**. |
+| Use a copy the host didn't find | Choose **Use my copy** in the **⋯** menu and enter the **Path to the emulator's program**. The console asks for its password, because the host then runs that program for every game that uses this emulator. |
+| Repair an installed emulator | Choose **Reinstall** in the **⋯** menu. |
+| Remove an installed emulator | Choose **Remove** in the **⋯** menu. Its saves and settings stay, unless you tick **Also delete its settings and saves**. |
+
+Some emulators need the firmware of their console. The line says **Firmware found**, **Firmware
+missing** or **Firmware isn't a known good dump**, and names the files.
+
+The host updates the emulators it installed, once a day while nobody is playing. On Linux most of them
+are Flatpaks, so `flatpak` has to be installed.
+
+| Host | Emulators the host can install |
+|---|---|
+| Linux, Windows, macOS | ares, Azahar, Cemu, Dolphin, DOSBox Staging, DuckStation, Flycast, KytyPS5, melonDS, mGBA, PCSX2, PPSSPP, RetroArch, RPCS3, ScummVM, shadPS4, Supermodel, Vita3K, xemu |
+| Linux, Windows | Rosalie's Mupen GUI, Snes9x, Xenia Canary |
+
+The host also uses Eden, Ryujinx and Lichii if you installed them yourself. It can't install these.
+
+On Windows and macOS, many emulators keep their saves in the folder that Punktfunk installs them in:
+`%ProgramData%\punktfunk\emulators` on Windows, `~/.local/share/punktfunk/emulators` on macOS. Copy that
+folder before you delete Punktfunk's data ([Keep your emulator saves](/docs/uninstall-windows#emulator-saves)).
+
+### Back up emulator saves
+
+Do this before you reset an emulator or set the computer up again.
+
+1. In **Library** → **Sources** → **Emulators**, open the emulator's **⋯** menu and choose **Back up
+   saves**. An emulator whose saves the host can't list doesn't have this entry.
+2. Leave the saves you want ticked, and enter a folder on the host. Files with the same name in that
+   folder are replaced.
+3. Confirm with the console password.
+
+**Restore saves** in the same menu puts them back from the folder. It lists only the saves the emulator
+has now. On a new install, start each game and save once first. The host keeps a copy of every save it
+replaces.
+
+### Emulators with seats
+
+When several people play on the host [at the same time](/docs/several-people), they all use the same
+emulators, and each person keeps their own saves. There are exceptions:
+
+- **On Windows**, RPCS3, Snes9x and Supermodel keep one set of saves for everyone. So does an emulator
+  you installed before you turned seats on. **Reinstall** gives each person their own saves from then
+  on.
+- **On Linux**, a seat can't use every emulator: see [Seats on Linux](/docs/linux-seats#emulators).
+- **On a profile that uses [someone's own account](/docs/own-account)**, you can't install or remove
+  emulators on a Linux host. On a Windows host you can't choose **Use my copy** there.
+
+### Set it up without the console
+
+Write `plugin-state/rom-manager/config.json` in the config folder (`~/.config/punktfunk` on Linux and
 macOS, `%ProgramData%\punktfunk` on Windows):
 
 ```jsonc
@@ -42,63 +103,56 @@ macOS, `%ProgramData%\punktfunk` on Windows):
 }
 ```
 
-A folder of system folders (`snes`, `psx`, `ps2`, …) needs nothing else. A folder that holds one
-system's games names that system with `platform`, like the second folder above. Firmware goes in `bios/<system>/`
-beside the system folders. On Windows, write paths as `D:\\roms`. Every option is in
+`platform` names the system of a folder that holds one system's games. On Windows, write paths as
+`D:\\roms`. Every option is in
 [the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-rom-manager).
 
 ## Playnite
 
-Mirrors your [Playnite](https://playnite.link) library; launching a title hands it back to
-Playnite. It has two parts, both on the Windows host:
+This plugin shows your [Playnite](https://playnite.link) library, and Playnite starts the games. It has
+two parts, both on the Windows host:
 
-1. The plugin, from **Plugins** or from an elevated PowerShell: `punktfunk-host plugins add playnite`.
-2. The **Punktfunk Sync** extension in Playnite: download `punktfunk-sync.pext` from the plugin's
+1. Install the **Playnite** plugin under **Plugins**.
+2. Install the **Punktfunk Sync** extension in Playnite: download `punktfunk-sync.pext` from the plugin's
    [latest release](https://git.unom.io/unom/punktfunk-plugin-playnite/releases/latest),
    double-click it and restart Playnite. The console's **Playnite** page links the same file.
 
-The console's **Playnite** page then shows "Exporter connected", and games sync within seconds of a
-library change. Filters are on that page. Details:
+The console's **Playnite** page then shows "Exporter connected". When you add or remove a game in
+Playnite, the library follows within seconds. The same page has filters for what it shows. Details:
 [the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-playnite).
 
 ## VirtualHere (USB passthrough)
 
-Hands a physical USB device on your couch machine (a wheel, HOTAS, pedals, an arcade stick) to the
-host while you play, so the game sees the real device. It drives
-[VirtualHere](https://www.virtualhere.com/), a commercial product you buy and install yourself;
-Punktfunk bundles none of it and isn't affiliated with it. The plugin runs on Linux and Windows
-hosts.
+This plugin hands a USB device from the room you play in, such as a wheel, a flight stick or pedals, to
+the host while you play, so the game sees the real device. It works on Linux and Windows hosts. It uses
+[VirtualHere](https://www.virtualhere.com/), a program from another company that you install yourself.
 
-You need both halves of VirtualHere running first:
+1. **Where you play:** install the VirtualHere **USB Server** on the computer that the device is plugged
+   into. It exists for Windows, Linux, macOS and Android, not for iOS or tvOS.
+2. **On the host:** install the VirtualHere **USB Client**, best as a service.
+3. **In the console:** install the **VirtualHere** plugin under **Plugins** and open its page.
+   **Devices** lists what the other computer shares. Pick your device to add a rule for it, then press
+   **Save changes**.
 
-- **The USB Server on the couch**, sharing the device. One device is free; more, or running the
-  client as a service, needs a licence. Servers exist for Windows, Linux, macOS and Android, not
-  for iOS or tvOS.
-- **The USB Client on the host**, ideally as a service.
+VirtualHere is free for one device. More devices, or the client as a service, need a license from
+VirtualHere.
 
-```sh
-punktfunk-host plugins add virtualhere
-```
-
-On the console's **VirtualHere** page, **Devices** lists what the couch shares; pick one to add a
-rule that matches it by name. By default the device moves to the host when video starts and back
-when it stops; you can widen that to the session or to the whole time a client is connected. If
-nothing happens, the **Diagnostics** tab names the part to fix. Details:
+The USB device moves to the host when the video starts, and back when it stops. Under **Rules** you can
+let the host keep it longer: **For the whole session** or **While the client is connected**. If nothing
+happens, the plugin's **Diagnostics** tab names the part to fix. Details:
 [the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-virtualhere).
 
-### Recipe: full controller passthrough (VirtualHere)
+### Give the host your real controller [#recipe-full-controller-passthrough-virtualhere]
 
-To give the host the real controller, with DualSense gyro and adaptive triggers, hand it over USB:
+Games on the host normally see a virtual controller. To give them the real one, hand it over like any
+other USB device:
 
-1. Set up the plugin as above. It finds the device by name, hands it back if anything crashes,
-   and tells you which side is misconfigured.
-2. On the couch client, turn off **Forward controllers**
-   ([Client settings](/docs/client-settings#input)). Otherwise games see two controllers, and on
-   Linux and Windows VirtualHere can't take a pad the client holds.
+1. Set up the plugin as above, with the controller as the device.
+2. On the device you play on, turn off **Forward controllers** in the app
+   ([Client settings](/docs/client-settings#input)). Otherwise games see two controllers, and on Linux
+   and Windows VirtualHere can't take the controller while the app uses it.
 
-Without the plugin, two [hooks](/docs/automation#hooks) on a Linux host do the basic job. The
-device's address comes from `vhclientx86_64 -t LIST` and changes when the couch machine reboots. If
-the stream ends abnormally, the device stays on the host:
+Without the plugin, two [hooks](/docs/automation#hooks) on a Linux host do the same basic job:
 
 ```json
 { "hooks": [
@@ -107,50 +161,53 @@ the stream ends abnormally, the device stays on the host:
 ] }
 ```
 
+`vhclientx86_64 -t LIST` prints the device's address, `couch-deck.11` here. The address changes when
+the other computer restarts. If the host crashes during a stream, the controller stays on the host.
+
 ## Game slots
 
-Keeps a copy of a game's config or save files for each device that streams it and puts that copy
-in place before the game starts. Play at the PC with the monitor's settings, on the Steam Deck with
-the Deck's, on the TV with the TV's.
+Game slots keeps a copy of a game's settings or saves for each device that plays it, and puts that copy
+in place before the game starts. You can then play at the PC with the settings for your monitor, on a
+Steam Deck with the settings for the Deck, and on the TV with the settings for the TV.
 
-1. Install **Game slots** from **Plugins**.
-2. Open the game in the **Library** and pick its **Game slots** tab.
-3. Turn on **Keep a slot per device** and add the game's config or save folders. On Windows, write
-   the full `C:\Users\<you>\…` path.
-4. **Save**. The console gives the plugin write access to each folder you added.
+1. Install **Game slots** under **Plugins**.
+2. Open the game in **Library** and choose its **Game slots** tab.
+3. Turn on **Keep a slot per device** and add the game's settings or save folders. On Windows, write the
+   full path, such as `C:\Users\<you>\Documents\My Games\<game>`.
+4. Press **Save**. This also lets the plugin change files in the folders you added.
 
-**A slot per settings preset** gives one device a slot for each of its presets, like *Docked* and
-*Handheld*. The launch waits while the plugin swaps the files, up to two minutes; the device shows
-its launch screen meanwhile. When the game exits, the plugin saves the device's files into its slot
-and puts the PC's own back. A device's first launch starts from the PC's files.
+The first time a device plays the game, it starts with the PC's files. When the game exits, the plugin
+stores the device's files and puts the PC's own back. **A slot per settings preset** gives one device a
+copy for each of its presets, such as *Docked* and *Handheld*.
 
-It only swaps games a client launches from its library, never one already running, and only for
-paired devices. A folder that Steam Cloud syncs raises Steam's conflict dialog after a swap: track
-the game's config instead, or turn Steam Cloud off for that game. Details:
+Files are swapped only when a paired device starts the game from its library. A game that is already
+running, or that you start by hand on the streamed desktop, keeps the files it has.
+
+If Steam Cloud syncs a folder that you added, Steam shows its conflict dialog after a swap. Add the
+game's settings folder instead of its saves, or turn Steam Cloud off for that game. Details:
 [the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-game-slots).
 
 ## RTSS Frame Cap
 
-On a Windows host, caps the game at the refresh rate the client streams at, through
-[RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/),
-and puts your own limit back when the stream ends. RTSS is a separate download; Punktfunk bundles
-none of it.
+This plugin limits the game's frame rate to the refresh rate of the device you stream to, and puts your
+own limit back when the stream ends. It works on Windows hosts and needs
+[RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/)
+(RTSS), which you install yourself.
 
-1. Install RTSS and turn on **Start with Windows** in its main window. RTSS enforces the cap
-   inside the game, so it must be running when the game starts.
-2. Install **RTSS Frame Cap** from **Plugins**, or run `punktfunk-host plugins add rtss`.
-3. Let the plugin write RTSS's profiles. Once, from an elevated PowerShell:
+1. Install RTSS and turn on **Start with Windows** in its main window. It has to be running when the
+   game starts.
+2. Install **RTSS Frame Cap** under **Plugins**.
+3. Let the plugin change the profiles of RTSS. Open PowerShell as administrator and run this once:
 
    ```powershell
    icacls "C:\Program Files (x86)\RivaTuner Statistics Server\Profiles" /grant "*S-1-5-19:(OI)(CI)M" "*S-1-15-2-1251237843-3372458582-2949526732-893382375-1396029850-1946794802-2851191480:(OI)(CI)M"
    ```
 
-   The first SID is the runner's account, the second the plugin's own sandbox; a write needs both.
-   The console can't do this step: it never gives a plugin write access inside Program Files.
-4. Start the stream, then the game. A game that was already running keeps the limit it started
-   with.
+   The console can't do this step, because it never lets a plugin change files inside Program Files.
+4. Start the stream, then the game. A game that was already running keeps the limit it started with.
 
-If nothing is capped, open **Diagnostics** → **Troubleshooting** and pick the `plugin:rtss` source.
-Each missing step shows as a `FAIL` line with the command that fixes it, and each stream start logs
-`rtss: 120 fps for …`. A per-game profile in RTSS overrides the cap. Details and the `doctor`
-command: [the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-rtss).
+If the game isn't limited, open **Diagnostics** → **Troubleshooting**, choose **Plugins** under
+**Sources** and search the log for `rtss`. Each missing step shows as a `FAIL` line with the command that
+fixes it. When the limit is set, the log says `rtss: 120 fps for …`. If RTSS has a profile for that one
+game, its limit is used instead. Details:
+[the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-rtss).

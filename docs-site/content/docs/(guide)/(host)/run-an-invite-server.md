@@ -3,21 +3,22 @@ title: Run an invite server
 description: Run the small server that introduces your host to a friend's device, so your invites don't depend on Punktfunk's.
 ---
 
-Run your own invite server, so that [inviting a friend](/docs/friends-over-the-internet) involves
-no machine but yours, your friend's and one you control. You need this only if you don't want to
-use Punktfunk's server.
+With your own invite server, [inviting a friend](/docs/friends-over-the-internet) involves only your
+computer, your friend's device and a server you control. You need this only if you don't want to use
+Punktfunk's server.
 
 An invite server tells the host and the friend's device each other's public address, and they then
-connect directly. It carries no stream and can't let anyone in. What it sees and what it never
-sees: [What the invite server learns](/docs/security#what-the-invite-server-learns).
+connect directly. It carries no stream and can't let anyone in.
+[What the invite server learns](/docs/security#what-the-invite-server-learns) lists what it sees and
+what it never sees.
 
 ## What it needs
 
-- **A machine with a public IPv4 address of its own**, such as a small rented server. Invites run
+- **A computer with a public IPv4 address of its own**, such as a small rented server. Invites run
   over IPv4.
 - **Nothing in front of it.** The server has to see each sender's real address and port, so it
   can't sit behind a router, a proxy or a load balancer.
-- **UDP port 9770** open for incoming packets, in the machine's firewall and in the provider's.
+- **UDP port 9770** open for incoming packets, in the server's firewall and in the provider's.
 - **A DNS name** with an A record that points to that address.
 
 It needs no database, no disk space and no configuration file.
@@ -48,9 +49,9 @@ It needs no database, no disk space and no configuration file.
 |---|---|
 | `--port <port>` | Listens on another port. The default is 9770. |
 | `--bind <address>` | Listens on one address, given once for IPv4 and once for IPv6. The default is every address. |
-| `--no-ipv4`, `--no-ipv6` | Leaves that kind of address out. On a machine without IPv6, use `--no-ipv6`. |
+| `--no-ipv4`, `--no-ipv6` | Leaves that kind of address out. On a server without IPv6, use `--no-ipv6`. |
 
-The container takes the same options after its image name. If the machine has several IPv4
+The container takes the same options after its image name. If the server has several IPv4
 addresses, pass the one your DNS name points to with `--bind`. An answer that leaves from another
 address never arrives.
 
@@ -62,9 +63,16 @@ address never arrives.
    **Network**. A change closes the invites that are open.
 2. Make an invite. Its row in **Devices** says **Your friend can open the link** once the server
    has answered. **Couldn't reach your invite server** means the name, the port or a firewall is
-   wrong.
+   wrong. **Your invite server is too old for this host** means it's time to
+   [update the server](#update-the-server).
 
 Your friend's app says that the server isn't Punktfunk's, and names it, before it sends anything.
+
+## Update the server
+
+Hosts, apps and the invite server have to speak the same version of the invite protocol. If a host
+or an app says that your server is too old, get the current source from the repository, then build
+and start the server again. Open invites carry on: each host registers again within 20 seconds.
 
 ## What it logs
 
@@ -78,7 +86,7 @@ open invite registers again within 20 seconds.
 ## Sample privacy note
 
 If other people's hosts use your server, tell them what it does with their data. Adapt this note to
-your machine and provider, and have it checked if the law asks that of you.
+your server and provider, and have it checked if the law asks that of you.
 
 > **Invite server** — run by [name, contact address], hosted at [provider, country].
 >

@@ -3,10 +3,13 @@ title: Embed the player (child process)
 description: Start punktfunk-session from your own app, follow it on stdout and steer it on stdin — the JSON lines in both directions, the exit codes and an example.
 ---
 
-Start `punktfunk-session` as a child of your app and you get the whole player: the window, decode,
-audio and controllers. It reports on stdout, and with `--ctl-stdin` it takes commands on stdin
-while it streams. To write the player yourself, [link the core](/docs/developers/embedding)
-instead.
+Add Punktfunk streaming to your own launcher or tool without touching video code.
+`punktfunk-session` is the player that the Linux and Windows apps start for every stream. Start it as
+a child of your app and you get all of it: the window, the decoder, the sound and the controllers.
+
+The two talk in plain text. The player reports on stdout, and with `--ctl-stdin` it takes your
+commands on stdin while it streams. Any language that can start a program can do this. To write the
+player yourself, [link the core](/docs/developers/embedding) instead.
 
 ```mermaid One JSON message a line, in both directions
 sequenceDiagram
@@ -21,24 +24,39 @@ sequenceDiagram
 
 ## Start it
 
+The Linux and Windows clients install `punktfunk-session` beside the app
+([Install the app](/docs/install-client)).
+
 Pair the device with the host first: [`punktfunk pair`](/docs/clients#scripting-the-punktfunk-cli)
-does it without a window. The player never dials a host it holds no fingerprint for.
+does it without a window. The player never connects to a host it holds no fingerprint for.
 
 ```sh
 punktfunk-session --connect 192.168.1.20 --ctl-stdin
 ```
 
-Pipe all three streams. Stdout carries only messages, stderr the log, and stdin your commands.
+| Stream | Carries | What your app does |
+|---|---|---|
+| stdout | Messages, and nothing else | Read it line by line |
+| stdin | Your commands | Keep it open for as long as the stream should run |
+| stderr | The log | Pass it on to your own log. If you pipe it, read it, or the pipe fills up and the player stalls. |
+
 `punktfunk-session` with no arguments prints its other flags.
 
 ## One line, one message
 
-- A line is one JSON object with one key: `{"name":{…}}`. The key names the message, and its
-  value holds the fields.
-- Skip a name you don't know, and a field you don't know. Messages and fields get added; none
-  changes its meaning.
-- On stdin, a command with one value is written short, as `{"mute":true}`, and a command with
-  no value is its name, as `"quit"`.
+Every line is one JSON object with one key. The key names the message, and its value holds the
+fields. The start of a stream, shortened:
+
+```json
+{"hello":{"version":"…","commands":["quit","mode","mute","stats","mouse","fullscreen"]}}
+{"start":{"percent":null,"stage":2}}
+{"ready":{}}
+```
+
+- Skip a message you don't know, and a field you don't know. Later versions add some of both, and
+  none changes its meaning.
+- Your commands are shorter. One with a value is `{"mute":true}`, and one without is its name alone,
+  as `"quit"`.
 
 ## What the player writes
 
@@ -49,7 +67,7 @@ Pipe all three streams. Stdout carries only messages, stderr the log, and stdin 
 | `awaiting_approval` | The host waits for its owner to approve this device | none |
 | `ready` | The first picture is on screen, or with `--controller` the controllers play on the host | none |
 | `state` | With `--ctl-stdin`: once connected, then on each change | [What the commands set](#what-you-write) |
-| `stats` | Once a second while the statistics overlay is on, and always with `--ctl-stdin` | Every figure of the [statistics overlay](/docs/stats) |
+| `stats` | Once a second while the statistics overlay is on, and always with `--ctl-stdin` | Every figure of the [statistics overlay](/docs/stats). The names are the fields of `StatsSnapshot` in [`hud.rs`](https://git.unom.io/unom/punktfunk/src/branch/main/crates/core/punktfunk-core/src/hud.rs). |
 | `rejected` | A line on stdin was not applied | [`line`, `reason`, `detail`](#when-a-line-is-not-applied) |
 | `error` | The session failed, and the process exits | `message`, and `trust_rejected`, `refused` or `invite` when one applies |
 | `ended` | The host ended the session, or the connection was lost | `message` |
@@ -57,9 +75,10 @@ Pipe all three streams. Stdout carries only messages, stderr the log, and stdin 
 `start.stage` is a number: `0` starting, `1` closing Steam on the host's own screen, `2` starting
 Steam, `3` Steam downloads an update, `4` Steam installs it.
 
-`error.message` and `ended.message` are sentences for the person, in their language. Branch on
-the other fields: `trust_rejected` says the device must pair again, and `refused` is the host's
-reason as a word, such as `profile-locked` or `no-seat`.
+`error.message` and `ended.message` are sentences to show the person, in their language. Decide what
+to do from the other fields: `trust_rejected` says the device must pair again, and `refused` is the
+host's reason as a word, such as `profile-locked` or `no-seat`. All those words are in
+[`reject.rs`](https://git.unom.io/unom/punktfunk/src/branch/main/crates/core/punktfunk-core/src/reject.rs).
 
 A person who closes the window gets no last message: stdout ends, and the exit code is `0`.
 
@@ -83,15 +102,16 @@ Punktfunk's own apps pass further flags and read two more messages, `window` and
 | `{"mouse":"desktop"}` | Sets the mouse to `capture` or `desktop`. |
 | `{"fullscreen":true}` | Enters or leaves fullscreen. |
 
-A value is a state, never a toggle: send what you want, whatever the player has. The player
-answers with `state`, which holds one field for each command, in the command's own form:
+Nothing toggles: say what you want, and you don't need to know what the player has now. The player
+answers with `state`, which holds one field for each command except `quit`, written as you would send
+it:
 
 ```json
 {"state":{"mode":{"w":1920,"h":1080,"hz":60},"mute":false,"stats":"off","mouse":"capture","fullscreen":true}}
 ```
 
-`state` also comes when the person changes one of these in the player, so your controls can show
-it without keeping count.
+`state` also comes when the person changes one of these in the player, so your own buttons can always
+show the real value.
 
 A command sent before the session is connected waits and runs then. `"quit"` runs at once.
 
@@ -113,7 +133,7 @@ behind. Keep the pipe open for as long as the stream should run.
 | `unavailable` | The session can't apply it: the mouse stays captured while the host is in Game Mode. |
 | `refused` | The host refused the mode. |
 
-`detail` is English, for your log. Branch on `reason`.
+`detail` is English, for your log. Decide from `reason`.
 
 ## Controller only
 
@@ -138,14 +158,14 @@ punktfunk-session --controller --connect 192.168.1.20 --ctl-stdin
   drops the controllers at once.
 - A host too old for this mode gives `error` with `refused` set to `host-needs-update`. No stream
   starts in its place.
-- With `--redial` it dials again five seconds after a dial fails, the host ends the session or
-  the connection is lost. `ready` and `ended` then come more than once, and `error` comes only
-  when the host's identity does not match. `"quit"`, a closed stdin, a signal and the leave
+- With `--redial` it connects again by itself, five seconds after a connect fails, the host ends the
+  session or the connection is lost. `ready` and `ended` then come more than once, and `error` comes
+  only when the host's identity does not match. `"quit"`, a closed stdin, a signal and the leave
   shortcut still end it.
 
 ## Example
 
-Starts a stream, turns the overlay off, asks for 720p, and quits after thirty seconds.
+This script starts a stream, turns the overlay off, asks for 720p, and quits after thirty seconds.
 
 ```python
 import json

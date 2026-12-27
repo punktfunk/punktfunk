@@ -14,7 +14,8 @@
 // `org.nspasteboard.TransientType` are never announced, never fetchable. Echo suppression: the
 // changeCount of every write WE make is recorded so the announce poll skips it (§3.4).
 //
-// Phase 1 formats only (text / RTF / HTML / PNG / JPEG / GIF). Files ride Phase 2.
+// Text, RTF, HTML, PNG, JPEG and GIF cross both ways. Files copied on a Mac cross to the host:
+// the offer names them to the core (`clipFiles`), which reads them itself when the host pastes.
 #if !os(tvOS)
 import Foundation
 import os
@@ -45,6 +46,21 @@ public struct ClipboardWish {
     }
 }
 
+/// The connection, as much of it as the shared clipboard needs. Tests stand in for the host here.
+protocol ClipboardWire: AnyObject {
+    /// Why the host takes no files now, or nil when it takes them.
+    var fileRefusal: PunktfunkConnection.FileRefusal? { get }
+    func clipControl(enabled: Bool, files: Bool)
+    func clipFiles(seq: UInt32, paths: [String]) -> Bool
+    func clipOffer(seq: UInt32, kinds: [PunktfunkConnection.ClipKind])
+    func clipFetch(seq: UInt32, mime: String, fileIndex: UInt32) -> UInt32?
+    func clipServe(reqId: UInt32, data: Data, last: Bool)
+    func clipCancel(id: UInt32)
+    func nextClipboard(timeoutMs: UInt32) throws -> PunktfunkConnection.ClipEvent?
+}
+
+extension PunktfunkConnection: ClipboardWire {}
+
 /// One live session's clipboard bridge. Created by the session model when streaming begins on a
 /// host that advertises `HOST_CAP_CLIPBOARD` and whose per-host toggle is on; `stop()` before the
 /// connection closes. All wire traffic runs on one dedicated drain thread, plus the OS-owned
@@ -70,7 +86,7 @@ public final class ClipboardSync: NSObject {
     /// milliseconds. An offer that cannot be had in this long is one the user does without.
     private static let resolveTimeout: TimeInterval = 3
 
-    private let connection: PunktfunkConnection
+    private let connection: any ClipboardWire
     private let pasteboard: any ClipboardPasteboard
     /// The host's last answer. Drain thread only.
     private var wish = ClipboardWish()
@@ -87,6 +103,9 @@ public final class ClipboardSync: NSObject {
     /// is not a local copy, so no session announces it to its own host.
     private static let hostWrite = OSAllocatedUnfairLock(initialState: -1)
     private var offerSeq: UInt32 = 0
+    /// The files of the newest offer, held while the core may read them: Apple does not promise
+    /// that the right to read a file outlives the URL that gave it.
+    private var offeredFiles: [URL] = []
     private var lastSeenChangeCount = 0
     /// The changeCount of the last pasteboard write WE made (echo suppression, and "do we still
     /// own the pasteboard" on teardown).
@@ -115,6 +134,8 @@ public final class ClipboardSync: NSObject {
     /// (iOS's paste permission alert) — the drain thread must keep running, it is the one that
     /// would deliver the host's cancel.
     private let serves = DispatchQueue(label: "io.unom.punktfunk.clipboard.serve")
+    /// Reads copied files' URLs off the drain thread: macOS can ask the person first.
+    private let fileReads = DispatchQueue(label: "io.unom.punktfunk.clipboard.files")
 
     private final class Flag: @unchecked Sendable {
         private let lock = NSLock()
@@ -148,9 +169,13 @@ public final class ClipboardSync: NSObject {
     private let drainDone = DispatchSemaphore(value: 0)
     private var started = false
 
-    public init(connection: PunktfunkConnection) {
-        self.connection = connection
-        self.pasteboard = SystemPasteboard()
+    public convenience init(connection: PunktfunkConnection) {
+        self.init(wire: connection, pasteboard: SystemPasteboard())
+    }
+
+    init(wire: any ClipboardWire, pasteboard: any ClipboardPasteboard) {
+        self.connection = wire
+        self.pasteboard = pasteboard
         super.init()
     }
 
@@ -161,7 +186,7 @@ public final class ClipboardSync: NSObject {
     public func start() {
         guard !started else { return }
         started = true
-        connection.clipControl(enabled: true)
+        ask()
         // Baseline: whatever is on the pasteboard when sync starts is announced immediately — the
         // "copy first, then connect and paste" flow must work.
         stateLock.lock()
@@ -174,8 +199,9 @@ public final class ClipboardSync: NSObject {
         thread.start()
     }
 
-    /// Ask a host that refused to share once more. Its answer arrives as a `.state` event.
-    public func ask() { connection.clipControl(enabled: true) }
+    /// Ask the host to share. A host that refused is asked once more. Its answer arrives as a
+    /// `.state` event.
+    public func ask() { connection.clipControl(enabled: true, files: pasteboard.offersFiles) }
 
     /// Hold the clipboard (`true`) or share it again (`false`), without telling the host.
     public func hold(_ on: Bool) {
@@ -199,7 +225,7 @@ public final class ClipboardSync: NSObject {
         if pasteboard.resolvesPendingOfferOnTeardown {
             resolvePendingOffer()
         }
-        connection.clipControl(enabled: false, flags: 0)
+        connection.clipControl(enabled: false, files: false)
         stopped.raise()
         drainDone.wait()
         // Fail every paste still blocked on us so nothing waits out its timeout against a dead
@@ -265,12 +291,36 @@ public final class ClipboardSync: NSObject {
         guard count != Self.hostWrite.withLock({ $0 }) else { return }
 
         guard let kinds = pasteboard.offerKinds else { return } // concealed — never announced
+        guard pasteboard.offersFiles, connection.fileRefusal == nil,
+            pasteboard.typeIdentifiers.contains(ClipboardFormats.fileURL)
+        else {
+            offer(kinds, files: [], of: count)
+            return
+        }
+        fileReads.async { [weak self] in
+            guard let self else { return }
+            let files = pasteboard.fileURLs
+            // A copy made during the read may be concealed. The next poll sees it.
+            guard !stopped.isRaised, pasteboard.changeCount == count else { return }
+            offer(kinds, files: files, of: count)
+        }
+    }
+
+    /// Tell the host of the copy at change count `count`, unless a newer one was seen. Its
+    /// `files` are named to the core first, so it can answer for them once the host hears of
+    /// the offer. No `kinds` and no `files` means the pasteboard holds nothing we sync, and
+    /// clears the host side. One lock spans both sends: a file read can end as the drain offers.
+    private func offer(_ kinds: [PunktfunkConnection.ClipKind], files: [URL], of count: Int) {
         stateLock.lock()
+        defer { stateLock.unlock() }
+        guard count == lastSeenChangeCount else { return }
         offerSeq &+= 1
-        let seq = offerSeq
-        stateLock.unlock()
-        // Empty = the pasteboard holds nothing we sync (or was cleared) — clears the host side.
-        connection.clipOffer(seq: seq, kinds: kinds)
+        var kinds = kinds
+        if !files.isEmpty, connection.clipFiles(seq: offerSeq, paths: files.map(\.path)) {
+            kinds.append(PunktfunkConnection.ClipKind(mime: ClipboardFormats.files))
+        }
+        offeredFiles = files
+        connection.clipOffer(seq: offerSeq, kinds: kinds)
     }
 
     // MARK: - Event handling (drain thread)
@@ -360,7 +410,9 @@ public final class ClipboardSync: NSObject {
     /// the bytes, or with nil on a stale offer, a timeout, a cancel, or a closing session.
     private func fetch(seq: UInt32, wire: String, completion: @escaping (Data?) -> Void) {
         fetchLock.lock()
-        guard !stopped.isRaised, let xferId = connection.clipFetch(seq: seq, mime: wire) else {
+        guard !stopped.isRaised,
+            let xferId = connection.clipFetch(seq: seq, mime: wire, fileIndex: .max)
+        else {
             fetchLock.unlock()
             completion(nil)
             return

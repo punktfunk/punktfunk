@@ -27,6 +27,9 @@ struct SessionFocus {
     /// Clipboard sync is live (host-acked) — drives the item's Stop/Share title.
     var clipboardOn: Bool
     var toggleClipboard: () -> Void
+    /// A file send runs (gates the Stop Sending Files item).
+    var sending: Bool
+    var stopSending: () -> Void
     /// The session has a mic uplink at all (its resolved `micEnabled`) — gates the mute item, so
     /// it is never an enabled control over a session that sends no microphone.
     var micAvailable: Bool
@@ -93,6 +96,8 @@ struct StreamCommands: Commands {
             }
             .keyboardShortcut(chord("c"))
             .disabled(session?.isStreaming != true || session?.clipboardAvailable != true)
+            Button(L10n.appleMenuStopSendingFiles) { session?.stopSending() }
+                .disabled(session?.sending != true)
             // The quick-action ring (design/touch-client-overlay.md §2). With no touch screen this
             // item and its ⌃⌥⇧O open it; InputCapture catches the chord first and toggles the
             // same ring.

@@ -1,14 +1,14 @@
 {
   "metric": "shipped_nonffi_unsafe_ops",
   "crates": {
-    "clients/android/native": 70,
+    "clients/android/native": 71,
     "clients/apple/native": 36,
     "clients/linux": 2,
     "clients/windows": 7,
     "crates/client/pf-client-core": 18,
     "crates/client/pf-client-video": 26,
     "crates/client/pf-console-ui": 1,
-    "crates/client/punktfunk-ffi": 133,
+    "crates/client/punktfunk-ffi": 140,
     "crates/client/subsecond-stub": 1,
     "crates/codec/pf-libva": 8,
     "crates/codec/pf-v4l2": 4,

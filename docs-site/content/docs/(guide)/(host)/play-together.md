@@ -1,12 +1,15 @@
 ---
 title: Play together
-description: Let friends join the screen you stream — pick the preset, let them in, and what everyone shares.
+description: Share one screen with friends who connect from their own devices, each with a controller.
 ---
 
 Friends connect to your host from their own devices and share one screen: the same picture, the
 same sound, and a controller each. Pick **Play together** for couch co-op, a party game, or
-watching something together. To give each device a screen of its own, keep **Default**
-([Virtual displays](/docs/virtual-displays#pick-a-preset)).
+watching something together.
+
+To give each device a screen of its own instead, keep the preset **Default**
+([Pick a preset](/docs/virtual-displays#pick-a-preset)). If you want to play different games at the
+same time, or take turns, see [Several people on one computer](/docs/several-people).
 
 ## Set it up
 
@@ -17,6 +20,9 @@ watching something together. To give each device a screen of its own, keep **Def
    controller only, for 4 hours ([Pairing](/docs/pairing#choosing-access-when-you-admit-a-device)).
    To give more or less, see [Access levels](/docs/access-levels).
 3. Connect your own device first, then your friends connect theirs.
+
+A host streams to four devices at once. A fifth waits until one of those streams ends
+([Multiple devices at once](/docs/configuration#multiple-devices-at-once)).
 
 For a friend outside your home network, send an invite with **My screen** instead of steps 1 and 2.
 They join your stream whatever the preset is, and see your monitor while you play at the host itself
@@ -31,55 +37,59 @@ They join your stream whatever the preset is, and see your monitor while you pla
 - **Controllers.** Every device can bring controllers. Each controller becomes its own player, in
   the order it is first used. The player picker on a device's row under **Now** changes its
   number ([Access levels](/docs/access-levels#couch-co-op-over-join)).
-- **One player, two controllers.** Pick **Shares Player 1** (or another number) on a device's
-  row, and its controllers join that player's: either person's buttons count, and both
-  controllers rumble and show the game's light bar and trigger effects. Use it to help with a
-  hard part, or to take turns in a game with no co-op.
-  It lasts until that device disconnects.
+- **One player, two controllers.** In that picker, **Shares Player 1** (or another number) lets two
+  people play as one player. The buttons of both controllers count, and both rumble and show the
+  game's light bar and trigger effects. Use it to help with a hard part, or to take turns in a game
+  with no co-op. It lasts until that device disconnects.
 - **The pointer and keyboard.** Keyboard, mouse and touch from every device drive the one desktop
   pointer and keyboard, as far as each device's access allows.
 
 ## Things to know
 
-- While more than one device shares the screen, its size stays put. A device that resizes its
-  window or rotates rescales only its own picture. On a Linux host, a device left alone on the
-  screen can resize it again; on a Windows host, reconnect that device.
-- A device that joins is told at the start that it shares the screen.
-- HDR follows the screen. If the screen is in HDR, a device that joins must have HDR on in its
-  client, or it is told it can't join. If the screen is in SDR, everyone gets SDR, even on an HDR
-  TV. See [HDR](/docs/hdr#hdr-on-a-shared-screen).
-- On a gamescope or Game Mode host, the picture format follows the screen too: 10-bit colour,
-  4:4:4 and the colour range are the first device's. A device that joins and can show less is
-  told what it can't show.
-- On a gamescope or Game Mode host, only the screen's first device starts a game. A game picked on
-  a joining device doesn't start. On other hosts it starts on the shared desktop.
-- On a Windows host a joining device sees the pointer inside the picture. It doesn't see Windows
-  permission prompts or the lock screen; the first device does.
-- Two devices that connect at the same moment still share one screen.
+- **The size stays the same** while more than one device shares the screen. When someone resizes their
+  window or rotates their phone, only their own picture is scaled. If your friends leave and you want
+  a new size, resize the window again on a Linux host, or reconnect on a Windows host.
+- **HDR is the same for everyone.** To join a screen in HDR, a device must have HDR on in its app. On a
+  screen in SDR, everyone gets SDR, even on an HDR TV. See [HDR](/docs/hdr#hdr-on-a-shared-screen).
+- **On a Windows host,** permission prompts and the lock screen show only on the first device.
+
+### When the stream runs in Game Mode
+
+These two rules apply on a Linux host that streams Steam's Game Mode or a game in
+[gamescope](/docs/gamescope), the program Game Mode runs in:
+
+- **Start games on the first device.** A game that someone picks on a joining device doesn't start.
+  On other hosts, it starts on the shared desktop.
+- **The first device sets the picture format:** 10-bit color, full color detail (4:4:4) and the color
+  range. A device that can't show that format can't join, and the app says why.
 
 ## Troubleshooting
 
 ### A friend sees only the wallpaper, or a screen of their own
 
-Their device's own setting outranks the preset. In **Devices**, open that device's **Display
-settings…** and set **A second device connects** to **Follow host**.
+Their device has its own setting, and it overrides the preset. In **Devices**, open that device's
+**Display settings…** and set **A second device connects** to **Follow host**.
 
-### A friend is told the screen is in HDR
+### The app says the shared screen is in HDR
 
-The screen is in HDR and their device didn't ask for it. Turn HDR on in their client
-([HDR per client](/docs/hdr#per-client)). If their display can't show HDR, stop every stream, turn
-HDR off on the device that connects first, and connect again.
+The screen is in HDR, and your friend's device didn't ask for HDR. Turn on HDR in the app on that
+device ([HDR per client](/docs/hdr#per-client)). If its display can't show HDR, end every stream, turn
+off HDR on the device that connects first, and connect again.
 
-### A friend is told their device can't show the screen
+### The app says the device can't show the shared screen
 
-On a gamescope or Game Mode host, every device gets the picture format of the first one. A device
-that can't show its 10-bit colour, its 4:4:4 or its colour range is told which. Stop every stream,
-connect that device first, and let the others join it: they follow down to what it shows. A
-message about the video codec means the two devices picked codecs that can't share the screen;
-set the same codec in both clients.
+The first device set a picture format that your friend's device can't show, such as 10-bit color or
+4:4:4. End every stream and connect your friend's device first. The picture then has a format it can
+show, and the other devices can join.
+
+If the message is about the video codec, set the same codec in the apps on both devices.
+
+### The app says the first device connected before the screen could be shared
+
+Disconnect the first device and connect it again. Then your friend can join.
 
 ### A friend's game didn't start
 
-On a gamescope or Game Mode host, start the game from the first device; the friend sees it on the
-shared screen. Elsewhere, a guest needs **Launch games** to start one
+In [Game Mode](#when-the-stream-runs-in-game-mode), start the game on the first device. Your friend
+sees it on the shared screen. On other hosts, a guest needs the permission **Launch games**
 ([Individual grants](/docs/access-levels#individual-grants)).

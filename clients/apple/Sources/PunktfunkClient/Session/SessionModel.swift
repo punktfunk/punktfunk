@@ -93,6 +93,7 @@ struct SessionUI {
     var micMuted = false
     var virtualPadShown = false
     var clipboardEnabled = false
+    var pickingFiles = false
     var isBackgrounded = false
     var backgroundDeadline: Date?
 }
@@ -1399,6 +1400,9 @@ final class SessionModel: ObservableObject {
         // After the captures: the SC2 capture's `.released` edge never lands once it is
         // deallocated, so the reset drops its badge, and no pending clear fires into the next.
         notices.cancelTimers()
+        #if !os(tvOS)
+        releaseSends()
+        #endif
         ui = SessionUI()
         launchWatch?.cancel()
         launchWatch = nil
@@ -1656,6 +1660,7 @@ final class SessionModel: ObservableObject {
         if activeHost?.clipboardSync == true, conn.hostSupportsClipboard, conn.canUseClipboard {
             startClipboardSync(conn)
         }
+        startFileSends(conn)
         #endif
         let feedback = startFeedback(conn)
         // Devices and the mic switch come from the session's resolved settings ("" = system
@@ -1778,6 +1783,89 @@ final class SessionModel: ObservableObject {
         }
         sync.start()
         resources.add(sync, join: { sync.stop() })
+    }
+    #endif
+
+    // MARK: Sending files
+
+    /// The system's file picker is up, opened by the dial's **Send files**.
+    var pickingFiles: Bool { get { ui.pickingFiles } set { ui.pickingFiles = newValue } }
+
+    /// Open the file picker for a send, or say why this session can't send.
+    func pickFiles() {
+        #if !os(tvOS)
+        guard let conn = connection, phase == .streaming, let host = activeHost?.displayName else { return }
+        if let why = conn.fileRefusal {
+            flash(\.fileSend, FileSendWords.refused(why, host: host))
+        } else {
+            pickingFiles = true
+        }
+        #endif
+    }
+
+    /// A file send runs: the dial's sheet and the Stream menu offer to stop it.
+    var sending: Bool { notices.sending != nil }
+
+    /// Stop every send that runs. Each answers with its own end.
+    func stopSending() {
+        #if !os(tvOS)
+        sends.keys.forEach { connection?.cancelSend($0) }
+        #endif
+    }
+
+    #if !os(tvOS)
+    /// The sends that run, each with the dropped files it reads.
+    private var sends: [UInt32: [DroppedFile]] = [:]
+
+    /// Start draining the session's file events. The drain joins before the connection closes.
+    private func startFileSends(_ conn: PunktfunkConnection) {
+        let drain = FileSends(connection: conn) { [weak self] event in
+            Task { @MainActor in self?.fileEvent(event) }
+        }
+        drain.start()
+        resources.add(drain, join: { drain.stop() })
+    }
+
+    /// Send what was dropped on the stream to the host, or say why this session can't.
+    func sendFiles(_ files: [DroppedFile]) {
+        guard !files.isEmpty else { return }
+        guard let conn = connection, phase == .streaming, let host = activeHost?.displayName else {
+            files.forEach { $0.release() }
+            return
+        }
+        if let why = conn.fileRefusal {
+            files.forEach { $0.release() }
+            flash(\.fileSend, FileSendWords.refused(why, host: host))
+            return
+        }
+        // The session is closing: its own end says so.
+        guard let send = conn.sendFiles(files.map(\.url.path)) else {
+            files.forEach { $0.release() }
+            return
+        }
+        sends[send] = files
+        notices.fileSend.clear()
+        notices.sending = FileSendWords.progress(sent: 0, total: 1, host: host)
+    }
+
+    private func fileEvent(_ event: PunktfunkConnection.FileEvent) {
+        guard let host = activeHost?.displayName else { return }
+        switch event {
+        case .progress(let send, let sent, let total):
+            // Published only on change: ten events a second would redraw the window over the stream.
+            let line = FileSendWords.progress(sent: sent, total: total, host: host)
+            if sends[send] != nil, notices.sending != line { notices.sending = line }
+        case .ended(let send, let end):
+            sends.removeValue(forKey: send)?.forEach { $0.release() }
+            if sends.isEmpty { notices.sending = nil }
+            flash(\.fileSend, FileSendWords.ended(end, host: host))
+        }
+    }
+
+    /// Give back the dropped files of sends the session's end cut off.
+    private func releaseSends() {
+        sends.values.joined().forEach { $0.release() }
+        sends = [:]
     }
     #endif
 

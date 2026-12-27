@@ -481,9 +481,9 @@ export const accessNowUnix = 1_755_200_000;
 
 const invite: InviteInfo = {
 	id: "5f0c9a1e",
-	link: "punktfunk://invite/7K2M9QXR4TB6WCNP?server=invite.punktfunk.unom.io",
+	link: "punktfunk://invite/7K2M9QXR4TB6WCNP5HJ8D3VFY0ZE1GSA?server=invite.punktfunk.unom.io",
 	web_link:
-		"https://punktfunk.unom.io/invite#7K2M9QXR4TB6WCNP?server=invite.punktfunk.unom.io",
+		"https://punktfunk.unom.io/invite#7K2M9QXR4TB6WCNP5HJ8D3VFY0ZE1GSA?server=invite.punktfunk.unom.io",
 	created_unix: accessNowUnix - 3600,
 	expires_unix: accessNowUnix + 23 * 3600,
 	state: "registered",

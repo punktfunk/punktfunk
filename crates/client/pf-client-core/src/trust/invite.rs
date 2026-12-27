@@ -9,7 +9,7 @@
 
 use super::hosts::JOINED_KEY;
 use super::{hex, parse_hex32, KnownHost, KnownHosts};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 #[cfg(not(target_family = "wasm"))]
 use {
     crate::connect::HostTarget,
@@ -17,14 +17,16 @@ use {
     punktfunk_core::error::InviteError,
 };
 
-/// An invite as its link and the saved host carry it. `secret` and `rejoin` let their holder
+/// An invite as its link and the saved host carry it. `code` and `rejoin` let their holder
 /// knock at the host, so `Debug` leaves them out and no log line may name them.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostInvite {
     /// The invite server, `host[:port]`.
     pub server: String,
-    /// The bytes behind the code in the invite's link.
-    pub secret: [u8; 10],
+    /// The bytes behind the code in the invite's link. A stored invite without them reads as
+    /// zeros, which no link carries: [`joinable`] ends it.
+    #[serde(default)]
+    pub code: [u8; 20],
     /// SHA-256 of the host's ML-DSA-87 certificate, the only one a join dials.
     pub pq: [u8; 32],
     /// The rejoin token the host gave out at the last connect. `None` until the first one.
@@ -111,9 +113,9 @@ impl HostInvite {
         }
     }
 
-    /// Whether both are one invite: one server and one secret there.
+    /// Whether both are one invite: one server and one code there.
     pub(crate) fn same_invite(&self, other: &HostInvite) -> bool {
-        (&self.server, self.secret) == (&other.server, other.secret)
+        (&self.server, self.code) == (&other.server, other.code)
     }
 
     /// The key of a record this invite's join makes ([`JOINED_KEY`]).
@@ -137,7 +139,7 @@ impl HostInvite {
             on_pq_pin: None,
             invite: Some(Invite {
                 server: self.server.clone(),
-                secret: self.secret,
+                code: self.code,
                 rejoin: self.rejoin,
             }),
             ..params
@@ -178,6 +180,29 @@ fn code_for(
     }
 }
 
+impl KnownHost {
+    /// The host's invite can't be joined any more. A host with an address and a P-256 pin drops
+    /// it, so its card dials the address again; any other is marked, and its card asks for a
+    /// new invite.
+    fn end_invite(&mut self) {
+        match self.addr.is_empty() || self.p256_pin().is_none() {
+            true => self.invite.iter_mut().for_each(|i| i.ended = true),
+            false => self.invite = None,
+        }
+    }
+}
+
+/// The saved hosts, with every invite ended that was stored without a code.
+pub(super) fn joinable<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<KnownHost>, D::Error> {
+    let mut hosts = Vec::<KnownHost>::deserialize(d)?;
+    for h in &mut hosts {
+        if h.invite.as_ref().is_some_and(|i| i.code == [0; 20]) {
+            h.end_invite();
+        }
+    }
+    Ok(hosts)
+}
+
 impl KnownHosts {
     /// Index of the saved host `invite` leads to: one that holds its ML-DSA-87 pin, pending or
     /// confirmed. Nothing else in a link picks a record. Of two such hosts, the one saved with
@@ -197,10 +222,9 @@ impl KnownHosts {
     /// address or a P-256 pin, is paired and takes the pin, the invite, the new rejoin token
     /// and the host's own name.
     ///
-    /// An ended invite touches only the records that hold that very invite. One with an address
-    /// and a P-256 pin drops it, so its card dials the address again; any other is marked as
-    /// ended. Every other ending changes nothing: a host the server does not know may only be
-    /// off. `true` when a record changed.
+    /// An ended invite touches only the records that hold that very invite
+    /// ([`KnownHost::end_invite`]). Every other ending changes nothing: a host the server does
+    /// not know may only be off. `true` when a record changed.
     fn end_join(&mut self, host: &HostTarget, end: Result<&Joined, InviteError>) -> bool {
         let Some(invite) = &host.invite else {
             return false;
@@ -213,10 +237,7 @@ impl KnownHosts {
                 let mut changed = false;
                 for h in self.hosts.iter_mut().filter(own) {
                     changed = true;
-                    match h.addr.is_empty() || h.p256_pin().is_none() {
-                        true => h.invite.iter_mut().for_each(|i| i.ended = true),
-                        false => h.invite = None,
-                    }
+                    h.end_invite();
                 }
                 return changed;
             }
@@ -260,7 +281,7 @@ mod tests {
     use super::*;
     use crate::deeplink;
 
-    const CODE: &str = "abcdefghjkmnpqrs";
+    const CODE: &str = "0123456789abcdefghjkmnpqrstvwxyz";
     const PQ: [u8; 32] = [0xb1; 32];
 
     fn link(code: &str, name: &str) -> deeplink::DeepLink {
@@ -313,7 +334,7 @@ mod tests {
             paired: true,
             invite: Some(Box::new(HostInvite {
                 server: "own.example".into(),
-                secret: [7; 10],
+                code: [7; 20],
                 pq: pq_pin.fingerprint(),
                 rejoin: Some([9; 16]),
                 ended: false,
@@ -396,7 +417,7 @@ mod tests {
         known.end_join(&host, Ok(&joined(1, "Desk")));
         let mut elsewhere = own.clone();
         elsewhere.invite.as_mut().unwrap().server = "b.example".into();
-        let other = link(&"z".repeat(16), "Label");
+        let other = link(&"z".repeat(32), "Label");
         for (link, token) in [(own, Some([1; 16])), (elsewhere, None), (other, None)] {
             let host = HostTarget::invited(&link, &known).unwrap();
             assert_eq!(host.id, HostTarget::from(&known.hosts[0]).id);
@@ -459,12 +480,12 @@ mod tests {
             Some([2; 16])
         );
 
-        let newer = target(&"z".repeat(16), &known);
+        let newer = target(&"z".repeat(32), &known);
         assert_eq!(newer.invite.as_ref().unwrap().rejoin, None);
         assert!(known.end_join(&newer, Ok(&joined(3, "Den"))));
         assert_eq!(known.hosts.len(), 1);
         let kept = known.hosts[0].invite.as_ref().unwrap();
-        assert_eq!(kept.secret, newer.invite.as_ref().unwrap().secret);
+        assert_eq!(kept.code, newer.invite.as_ref().unwrap().code);
     }
 
     /// An ended invite leaves a host with an address and a P-256 pin, so its card dials that
@@ -493,6 +514,28 @@ mod tests {
         let own = HostTarget::from(&known.hosts[0]);
         assert!(known.end_join(&own, Err(InviteError::Ended)));
         assert_eq!(known.hosts[0].invite, None);
+    }
+
+    /// An invite stored without a code ends, and the store loads whole. A host only ever joined
+    /// asks for a new invite, and one with an address and a P-256 pin is dialed there again.
+    #[test]
+    fn a_saved_invite_without_a_code_has_ended() {
+        let mut known = KnownHosts::default();
+        known.end_join(&target(CODE, &known), Ok(&joined(1, "Desk")));
+        known.hosts.push(KnownHost {
+            invite: known.hosts[0].invite.clone(),
+            ..trusted(PqPin::Confirmed([2; 32]))
+        });
+        let mut store = serde_json::to_value(&known).unwrap();
+        for host in store["hosts"].as_array_mut().unwrap() {
+            let invite = host["invite"].as_object_mut().unwrap();
+            invite.remove("code").unwrap();
+            invite.insert("secret".into(), serde_json::json!(vec![7; 10]));
+        }
+        let read: KnownHosts = serde_json::from_value(store).unwrap();
+        let ended = |h: &KnownHost| h.invite.as_ref().map(|i| i.ended);
+        assert_eq!([0, 1].map(|i| ended(&read.hosts[i])), [Some(true), None]);
+        assert_eq!(ended(&reloaded(&known).hosts[0]), Some(false));
     }
 
     /// A person learns which server gets this device's address before it does.
@@ -537,7 +580,7 @@ mod tests {
         assert_eq!(pq.identity, identity);
         let sent = p.invite.unwrap();
         assert_eq!((sent.server.as_str(), sent.rejoin), ("a.example", None));
-        assert_eq!(Some(sent.secret), pf_invite::parse_link_code(CODE));
+        assert_eq!(Some(sent.code), pf_invite::parse_link_code(CODE));
     }
 
     /// Nothing that carries an invite prints its secret or its rejoin token.
@@ -551,14 +594,14 @@ mod tests {
             host: HostTarget::from(&known.hosts[0]),
             ..Default::default()
         };
-        let secret = req.host.invite.as_ref().unwrap().secret;
+        let bytes = req.host.invite.as_ref().unwrap().code;
         for text in [
             format!("{:?}", known.hosts),
             format!("{req:?}"),
             format!("{told:?}"),
         ] {
             assert!(!text.to_lowercase().contains(CODE), "{text}");
-            assert!(!text.contains(&format!("{secret:?}")[1..12]), "{text}");
+            assert!(!text.contains(&format!("{bytes:?}")[1..12]), "{text}");
             assert!(!text.contains("165, 165"), "{text}");
         }
     }

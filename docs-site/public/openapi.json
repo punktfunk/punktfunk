@@ -18406,7 +18406,9 @@
         "enum": [
           "connecting",
           "registered",
-          "no_answer"
+          "no_answer",
+          "host_outdated",
+          "server_outdated"
         ]
       },
       "Job": {

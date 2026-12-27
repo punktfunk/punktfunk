@@ -132,20 +132,21 @@ fn lockup(t: f64, shades: brand::Shades) -> View {
 }
 
 pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
-    // The uninstaller's only action is its primary one; beside Reconfigure it is secondary.
-    let uninstall = |primary: bool| -> View {
+    // One accent button per page: what most people opened this page for.
+    let action = |label: &str, primary: bool, msg: Msg| -> View {
         let button = Button::new()
-            .content(tools::wizard_uninstall())
+            .content(label)
             .min_width(if primary { 124.0 } else { 92.0 })
-            .on_click(cx.message(Msg::Uninstall));
+            .on_click(cx.message(msg));
         if primary {
             button.style(ButtonStyle::Accent).into()
         } else {
             button.into()
         }
     };
-    // Manage mode (D9): an installed box re-titles Welcome. The uninstaller exe (D6) offers
-    // the teardown only; the installer offers Reconfigure — the upgrade path — or Uninstall.
+    // Manage mode (D9): an installed box re-titles Welcome and offers Update when this
+    // installer is newer, Reconfigure, and Uninstall. The last opens the page the uninstaller
+    // exe (D6) starts on, so the box that deletes the data never stands beside Update.
     let installed = w.screen.facts.installed_for(w.preset.artifact);
     let subtitle = installed.map(|inst| match (&inst.version, w.preset.artifact) {
         (Some(v), Artifact::Host) => tools::wizard_installed_host_version(v),
@@ -153,41 +154,51 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
         (None, Artifact::Host) => tools::wizard_installed_host().to_string(),
         (None, Artifact::Client) => tools::wizard_installed_client().to_string(),
     });
-    let fresh_install = !w.preset.uninstall && installed.is_none();
+    let fresh_install = !w.uninstall && installed.is_none();
+    let updating = !w.uninstall && w.offer == Offer::Update;
+    let version = w.seams.version();
+    let host = w.preset.artifact == Artifact::Host;
     // The sentence names what an uninstall leaves, so it follows the box under it.
     let delete_data = w.screen.choices.delete_data;
-    let (sentence, buttons): (&str, Vec<View>) = if w.preset.uninstall {
-        (
-            if delete_data {
-                tools::wizard_welcome_uninstall_all()
-            } else {
-                tools::wizard_welcome_uninstall()
-            },
-            vec![uninstall(true)],
-        )
+    let (sentence, buttons): (String, Vec<View>) = if w.uninstall {
+        let mut buttons = vec![action(tools::wizard_uninstall(), true, Msg::Uninstall)];
+        if !w.preset.uninstall {
+            buttons.insert(0, back_button(cx, WizStep::Welcome));
+        }
+        let sentence = match (delete_data, host) {
+            (false, _) => tools::wizard_welcome_uninstall().to_string(),
+            (true, false) => tools::wizard_welcome_uninstall_all().to_string(),
+            // A host's emulators and seat accounts go with its data.
+            (true, true) => format!(
+                "{} {}",
+                tools::wizard_welcome_uninstall_all(),
+                tools::wizard_delete_data_saves()
+            ),
+        };
+        (sentence, buttons)
     } else if !fresh_install {
-        (
-            if delete_data {
-                tools::wizard_welcome_manage_all()
-            } else {
-                tools::wizard_welcome_manage()
-            },
-            vec![
-                uninstall(false),
-                Button::new()
-                    .content(tools::wizard_reconfigure())
-                    .style(ButtonStyle::Accent)
-                    .min_width(124.0)
-                    .on_click(cx.message(Msg::Reconfigure))
-                    .into(),
-            ],
-        )
+        let mut buttons = vec![
+            action(tools::wizard_uninstall(), false, Msg::Uninstall),
+            action(tools::wizard_reconfigure(), !updating, Msg::Reconfigure),
+        ];
+        if updating {
+            buttons.push(action(tools::wizard_update(), true, Msg::Update));
+        }
+        let sentence = match w.offer {
+            Offer::Update if host => tools::wizard_welcome_update_host().to_string(),
+            Offer::Update => tools::wizard_welcome_update_client().to_string(),
+            Offer::Older => tools::wizard_welcome_older(version),
+            Offer::Same | Offer::Install => tools::wizard_welcome_manage().to_string(),
+        };
+        (sentence, buttons)
     } else {
         (
-            match w.preset.artifact {
-                Artifact::Host => tools::wizard_welcome_host(),
-                Artifact::Client => tools::wizard_welcome_client(),
-            },
+            if host {
+                tools::wizard_welcome_host()
+            } else {
+                tools::wizard_welcome_client()
+            }
+            .to_string(),
             vec![continue_button(
                 cx,
                 WizStep::Welcome,
@@ -196,6 +207,16 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
         )
     };
     let mut children: Vec<View> = vec![lockup(w.logo.linear(), brand::Shades::of(&w.palette))];
+    if updating {
+        children.push(
+            TextBlock::new()
+                .text(tools::wizard_update_title(version))
+                .font_size(20.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .into(),
+        );
+    }
     if let Some(subtitle) = subtitle {
         children.push(
             note(w, subtitle)
@@ -206,12 +227,6 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
                 .into(),
         );
     }
-    // A host's seat accounts go with its data, so the sentence says so before the click.
-    let sentence = if delete_data && w.preset.artifact == Artifact::Host {
-        format!("{sentence} {}", tools::setup_delete_data_accounts())
-    } else {
-        sentence.to_string()
-    };
     children.push(
         note(w, sentence)
             .font_size(15.0)
@@ -220,7 +235,7 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
             .max_width(520.0)
             .into(),
     );
-    if !fresh_install {
+    if w.uninstall {
         // Off at every start: deleting is this run's answer, never a remembered one.
         children.push(
             CheckBox::new()

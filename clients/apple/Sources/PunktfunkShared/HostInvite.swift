@@ -12,7 +12,7 @@ import Foundation
 public struct HostInvite: Codable, Hashable, Sendable {
     /// The invite server, `host[:port]`.
     public var server: String
-    /// The invite's secret: the 16 characters of its link, lower case.
+    /// The code of the invite's link, 32 characters in lower case. It holds the invite's secret.
     public var code: String
     /// The rejoin token of the last connect, 16 bytes; nil until the first one.
     public var rejoin: Data?
@@ -23,7 +23,21 @@ public struct HostInvite: Codable, Hashable, Sendable {
         self.rejoin = rejoin
     }
 
-    /// The code as a link carries it, cleaned: 16 characters of Crockford's base32, whose readers
+    /// A saved invite whose code no link carries can't be joined, so it reads as none: its host
+    /// asks for a new one.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let code = try c.decode(String.self, forKey: .code)
+        guard Self.cleanCode(code) == code else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .code, in: c, debugDescription: "no code of an invite link")
+        }
+        self.init(
+            server: try c.decode(String.self, forKey: .server), code: code,
+            rejoin: try c.decodeIfPresent(Data.self, forKey: .rejoin))
+    }
+
+    /// The code as a link carries it, cleaned: 32 characters of Crockford's base32, whose readers
     /// take I and L for 1 and O for 0 in either case. nil for anything else.
     static func cleanCode(_ raw: String) -> String? {
         let clean = raw.lowercased().map { c -> Character in
@@ -33,7 +47,7 @@ public struct HostInvite: Codable, Hashable, Sendable {
             default: return c
             }
         }
-        guard clean.count == 16, clean.allSatisfy("0123456789abcdefghjkmnpqrstvwxyz".contains)
+        guard clean.count == 32, clean.allSatisfy("0123456789abcdefghjkmnpqrstvwxyz".contains)
         else { return nil }
         return String(clean)
     }

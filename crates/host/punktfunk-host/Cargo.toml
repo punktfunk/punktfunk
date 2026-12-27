@@ -307,6 +307,8 @@ windows = { version = "0.62", features = [
     # declares its own in pf-audio.
     "Win32_System_Com",
     "Win32_UI_Shell_PropertiesSystem",
+    # The session user's Downloads folder, where sent files land (src/windows/interactive.rs).
+    "Win32_UI_Shell",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     # The plugin runner task's state (src/windows/sched_task.rs).

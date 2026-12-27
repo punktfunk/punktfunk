@@ -33,6 +33,9 @@ data class SavedInvite(val server: String, val pq: String, val ended: Boolean = 
  */
 const val JOINED_KEY = "pq:"
 
+/** The characters of an invite's code. */
+const val INVITE_CODE_LEN = 32
+
 /** Whether [server], as an invite names it, is the one Punktfunk runs. */
 fun isPunktfunkInviteServer(server: String): Boolean =
     server.removeSuffix(":9770").equals(PUNKTFUNK_INVITE_SERVER, ignoreCase = true)

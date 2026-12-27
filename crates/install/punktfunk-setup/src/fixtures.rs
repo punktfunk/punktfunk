@@ -64,6 +64,7 @@ pub(crate) fn fresh_win() -> WinFacts {
         competing_hosts: vec![],
         mgmt_port_in_use: false,
         networks: vec![],
+        public_fw_open: false,
         steam_audio_drivers: true,
         tray_autostart: false,
         vulkan_layer_registered: false,

@@ -292,7 +292,8 @@ const DoorRow: FC<{ door: DoorControl }> = ({ door }) => (
 				{m.profiles_door()}
 			</Label>
 			<p className="text-sm text-muted-foreground">
-				{m.profiles_door_hint()} <DocsLink path="profiles#on-linux" />
+				{m.profiles_door_hint()}{" "}
+				<DocsLink path="linux-seats#reachable-without-logging-in" />
 			</p>
 			{door.on && !door.unfinished && (
 				<p className="text-sm text-muted-foreground">
@@ -343,7 +344,7 @@ export const DoorDialog: FC<{
 		body={
 			<>
 				{turningOn ? m.profiles_door_hint() : m.profiles_door_off_hint()}{" "}
-				<DocsLink path="profiles#on-linux" />
+				<DocsLink path="linux-seats#reachable-without-logging-in" />
 			</>
 		}
 		submitLabel={turningOn ? m.profiles_door_on() : m.profiles_door_off()}
