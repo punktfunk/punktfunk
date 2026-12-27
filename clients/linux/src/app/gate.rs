@@ -574,7 +574,7 @@ mod tests {
         let mut host = HostTarget::typed("Desk".into(), "10.0.0.2".into(), 9777);
         host.invite = Some(Box::new(trust::HostInvite {
             server: "a.example".into(),
-            secret: [0; 10],
+            code: [0; 20],
             pq: [0; 32],
             rejoin: None,
             ended: false,
