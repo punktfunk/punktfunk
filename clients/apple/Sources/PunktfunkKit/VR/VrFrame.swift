@@ -54,7 +54,8 @@ struct VrRoomScreenAsked {
     private(set) var isNew = false
     /// When the picture came, or when the screen stopped being hidden, if that is later.
     private var since: CFTimeInterval = 0
-    /// Counts the wishes for a new place: each `placeRoomScreen` and each `hidden`.
+    /// Counts the wishes for a new place: each `placeRoomScreen`, each recentring on a Vision Pro that finds the
+    /// screen aside, and each `hidden`.
     var places = 0
 
     mutating func take(_ drawn: VrRoomScreenPicture, _ light: VrLight, at now: CFTimeInterval) {
