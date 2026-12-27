@@ -333,9 +333,13 @@ impl Console {
         self.shell.editing()
     }
 
-    /// The field [`Self::editing`] has open: label, text so far, and whether it takes digits.
-    pub fn edit_field(&self) -> Option<crate::screens::EditField> {
-        self.shell.edit_field()
+    /// The field [`Self::editing`] has open for the device's own keyboard: label, text so far,
+    /// and whether it takes digits. `None` where the console draws the keyboard, or the host
+    /// would open a second one over it.
+    pub fn system_field(&self) -> Option<crate::screens::EditField> {
+        self.shell
+            .edit_field()
+            .filter(|_| self.shell.device.system_keyboard)
     }
 
     pub fn session_phase(&mut self, phase: SessionPhase) {
@@ -674,6 +678,33 @@ mod tests {
             None,
             &[],
         );
+    }
+
+    /// One keyboard types into a field: a host that opens its own hears of the field, and a
+    /// host whose keyboard the console draws hears only that typing began.
+    #[test]
+    fn a_field_reaches_the_host_only_for_its_own_keyboard() {
+        use crate::bridge::Published;
+        let raised = |system_keyboard: bool| {
+            let (_handles, mut console) = at_home();
+            console.shell.device.system_keyboard = system_keyboard;
+            let store = crate::store::SnapshotStore::new(Default::default(), Vec::new());
+            let mut published = Published::new(&console, &store);
+            let search = crate::screens::search::Search::new(
+                &row(),
+                &Default::default(),
+                &console.shell.device,
+            );
+            let search = Screen::Search(crate::view::Hosted::of(search));
+            console.shell.push_screen(search);
+            draw(&mut console);
+            let mut events = Vec::new();
+            published.publish(&mut console, &store, |e| events.push(e.to_json()));
+            let has = |name: &str| events.iter().any(|e| e.starts_with(name));
+            (has(r#"{"edit_text":"#), has(r#"{"editing":true}"#))
+        };
+        assert_eq!(raised(true), (true, true));
+        assert_eq!(raised(false), (false, true));
     }
 
     /// A screen drawn from a component moves until its tree stands, whatever set it going.

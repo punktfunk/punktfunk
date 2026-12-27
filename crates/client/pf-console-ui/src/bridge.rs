@@ -312,7 +312,7 @@ pub enum Event {
     Action(OverlayAction),
     Feel(Feel),
     Editing(bool),
-    /// The field an `Editing(true)` opens, raised just before it.
+    /// The field an `Editing(true)` opens for the host's own keyboard, raised just before it.
     EditField(crate::screens::EditField),
     /// What the console's focus now reads as. Raised only when it changes; the host hands it
     /// to the screen reader.
@@ -385,7 +385,7 @@ impl Published {
         let editing = console.editing();
         self.field(
             editing,
-            editing.then(|| console.edit_field()).flatten(),
+            editing.then(|| console.system_field()).flatten(),
             &mut emit,
         );
         let announce = console.focus_announcement();
