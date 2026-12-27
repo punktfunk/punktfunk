@@ -138,6 +138,8 @@ actions out. `windows/supervisor.rs` performs the actions. Start with `step.rs`.
 ## Running the tests
 
 - `cargo test -p pf-seats` runs the portable tests and the Linux tables on any Unix.
-- The tests that start a seat for real need root and are `#[ignore]`d:
-  `cargo test -p pf-seats --lib -- --ignored start_tests` in a Linux container as root.
+- The root-only Linux tests (start, PAM/login, mounts, ACLs) are `#[ignore]`d: build
+  `punktfunk-seats`, then run `cargo test -p pf-seats --lib -- --ignored linux::` in a Linux
+  container as root (or `sh scripts/seats-root-tests.sh` on a btrfs Linux box for trusted code).
+  With SELinux enforcing, three login tests fail in the script's container; its header says why.
 - `crates/host/punktfunk-seats` builds on Linux only.
