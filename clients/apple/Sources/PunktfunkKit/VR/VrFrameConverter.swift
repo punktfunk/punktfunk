@@ -1,4 +1,5 @@
-// Decoded frames and words as textures of panel codes, for the renderers that draw them in a headset.
+// Decoded frames and words as textures in the codes of one display's colours (`VrPanel`), for the
+// renderers that draw them in a headset.
 
 #if os(macOS) || os(visionOS)
 import CoreVideo
@@ -6,7 +7,7 @@ import Metal
 import simd
 
 struct VrFrameConverter {
-    /// Panel codes in 10 bits: a renderer resamples every pixel.
+    /// Codes in 10 bits: a renderer resamples every pixel.
     static let pixelFormat: MTLPixelFormat = .bgr10a2Unorm
 
     let device: MTLDevice

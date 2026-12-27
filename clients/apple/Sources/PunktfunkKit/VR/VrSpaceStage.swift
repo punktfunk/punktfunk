@@ -51,10 +51,10 @@ class VrSpaceStage: VrFrameShowing, @unchecked Sendable {
     private let newestCard = OSAllocatedUnfairLock<(number: UInt64, overGame: Bool)>(initialState: (0, false))
     /// The wearer recentred since the last pose.
     private let recentring = OSAllocatedUnfairLock(initialState: false)
-    /// `submit`'s own.
+    /// Only `submit` uses it.
     private var submits: UInt64 = 0
 
-    // The render thread's own.
+    // Only the render thread uses these.
     private var head: VrHeadPose?
     /// When the tracking generation started.
     private var startedNs: Int64?

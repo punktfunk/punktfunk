@@ -42,7 +42,7 @@ final class VrSpacePresenter: VrSpaceStage, VrSpacePresenting, @unchecked Sendab
     private let tracking: WorldTrackingProvider
     private let stopped = OSAllocatedUnfairLock(initialState: false)
 
-    // The render thread's own.
+    // Only the render thread uses these.
     private var onHeadset: ((VrHeadset) -> Void)?
     private var onRefresh: ((VrHeadPose?, Int64, VrRenderPose?) -> Void)?
     private var rate = VrRefreshRate()

@@ -1,5 +1,5 @@
 // What a refresh does with the newest frame: turn it to the head's newest pose, hold it as drawn,
-// or leave the waiting room alone. The lens shader's `framed` does the same sums per pixel; these
+// or leave the waiting room alone. `framed` in `VrShader.scene` does the same sums per pixel; these
 // are the reference the tests hold it to.
 //
 // Rotation only. Turning a frame for the head's movement as well needs each pixel's depth, which

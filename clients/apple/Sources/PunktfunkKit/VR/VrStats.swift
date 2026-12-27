@@ -91,7 +91,7 @@ final class VrTrace {
     var all: [Row] { Array(rows.prefix(count)) }
 }
 
-/// The presenter's counters, written from the link thread and Metal's callback threads. Its
+/// The presenter's counters, written from the render thread and Metal's callback threads. Its
 /// storage is allocated once, so a write never allocates.
 final class VrTally: @unchecked Sendable {
     private let lock = OSAllocatedUnfairLock()

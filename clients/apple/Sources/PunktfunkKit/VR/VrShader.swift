@@ -8,7 +8,7 @@
 import Metal
 import simd
 
-/// The lens shader's `Eye`, field for field: 256 bytes.
+/// `Eye` in `VrShader.types`, field for field: 256 bytes.
 struct VrEyeUniform {
     var head: simd_float3x3
     var toFrame: simd_float3x3
@@ -43,8 +43,8 @@ extension VrEyeUniform {
 enum VrShader {
     /// The waiting room: a dim floor with a 1 m grid under a darker sky, a faint band of light at
     /// the horizon and a pool of light round the room's centre. Every colour stays under a fifth
-    /// of SDR white: a bright full field glares in a headset. The colours are panel codes as they
-    /// stand, on any panel.
+    /// of SDR white: a bright full field glares in a headset. The colours are codes as they
+    /// stand, whatever the display.
     static let types = """
     // `VrEyeUniform` in Swift.
     struct Eye {

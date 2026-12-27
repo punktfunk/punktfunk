@@ -35,7 +35,7 @@ struct VrCardLayout {
     static let lineDeg: Float = 32
     /// From the text to the card's edge.
     static let pad = CGSize(width: 48, height: 40)
-    /// Panel codes as shares of SDR white, all grey: they need no conversion to the panel's
+    /// Codes as shares of SDR white, all grey: they need no conversion to a display's
     /// colours. Text over a bright field would glare in the dark room.
     static let ink: CGFloat = 0.8, ground: CGFloat = 0.08, edge: CGFloat = 0.22
 
@@ -211,7 +211,7 @@ struct VrCardDraw: Equatable {
 }
 
 /// Which card a refresh draws, where, and how much of it: a change of words or of place fades
-/// the card out and in again. The link thread's own; it allocates nothing.
+/// the card out and in again. Only the render thread uses it; it allocates nothing.
 struct VrCardRule {
     /// How long the card must have been away before it moves, so a glance to the side moves nothing.
     static let awayS = 1.0

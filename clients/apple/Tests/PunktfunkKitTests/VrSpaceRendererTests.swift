@@ -25,7 +25,7 @@ final class VrSpaceRendererTests: XCTestCase {
     private static let light = "o.colour = float4(lightOf(seen), 1.0);"
 
     /// A renderer into full floats. `reads` tells where the frame is read instead of what is there, and
-    /// `codes` leaves the panel codes as they are.
+    /// `codes` leaves the Display P3 codes as they are.
     static func renderer(reads: Bool = false, codes: Bool = false) throws -> VrSpaceRenderer {
         var shader = VrSpaceRenderer.shaderSource
         for (on, line, with) in [(reads, read, "return float4(x, uv.y, 0.0, 1.0);"), (reads || codes, light, "o.colour = float4(seen, 1.0);")] {

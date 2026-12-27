@@ -3,8 +3,8 @@
 // textures, so the presenter draws into the compositor's drawable and a test into its own.
 //
 // The compositor undoes the lens, wants linear Display P3 with SDR white at 1, and depth reverse-Z: it
-// moves each pixel by its depth when the head has moved on since the pose. Everything is mixed as
-// panel codes, as `VrRenderer` does, and made linear at the end.
+// moves each pixel by its depth when the head has moved on since the pose. Everything is mixed in
+// Display P3 codes, which are on sRGB's curve, and made linear at the end.
 //
 // An HDR frame would need frame textures that hold light above SDR white, half-float ones, and the
 // display's headroom as the end of the roll-off. Until then its highlights are cut at SDR white.
