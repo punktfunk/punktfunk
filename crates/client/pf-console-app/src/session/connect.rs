@@ -157,7 +157,7 @@ pub struct ConnectParams {
     pub compositor: CompositorPref,
     pub gamepad_type: GamepadType,
     pub cursor_capture: bool,
-    /// Pad-audio render bits (`session::pad_audio::CAP_*`); non-zero advertises
+    /// Pad-audio render bits ([`super::haptics::caps`]); non-zero advertises
     /// `CLIENT_CAP_PAD_AUDIO`. The per-pad declaration rides the arrival, not the handshake.
     pub pad_audio_caps: u8,
     pub present_priority: pf_client_core::trust::PresentPriority,

@@ -301,7 +301,7 @@ impl RowId {
         // The webOS client's own audio plane, its remote's missing second button, and the
         // panel's own picture mode.
         const TV_OWN: &[Platform] = &[WebOS];
-        // The PS5 and Switch titles read no mouse.
+        // The PS5 title always captures its mouse, and the Switch title reads none.
         const POINTER: &[Platform] = &[Desktop, Android, WebOS, Web, Apple];
         // Chroma and the window-manager knobs: the TV has no window manager and the browser
         // binds no system chord, while Android pins a fixed mode on purpose (`allow_vrr`).
