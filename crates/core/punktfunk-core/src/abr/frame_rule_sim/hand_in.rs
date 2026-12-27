@@ -100,3 +100,19 @@ fn a_dropped_queue_is_no_help_of_a_smaller_size() {
         assert!(flushes > 20, "{seed} {pictures}: {flushes}");
     }
 }
+
+/// The same decoder keeps its size. The next try of a smaller one waits, also where the client
+/// drops its queue in the middle of a try.
+#[test]
+fn a_decoder_no_size_helps_keeps_its_size() {
+    for (seed, pictures) in (6..=9).flat_map(|seed| [(seed, false), (seed, true)]) {
+        let mut sc = tv("TV-107-pictures", 9.3e3, 0.0);
+        sc.seed = seed;
+        let rows = rows(&sc, pictures);
+        let part = between(&rows, 20.0, sc.secs);
+        let most = quantile(part.iter().map(|r| r.decision.budget), 0.9);
+        let cut = part.iter().filter(|r| r.decision.budget < 0.6 * most);
+        let cut = cut.count();
+        assert!(10 * cut < part.len(), "{seed} {pictures}: {cut}");
+    }
+}
