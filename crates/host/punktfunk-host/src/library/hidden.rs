@@ -41,6 +41,8 @@ pub(crate) struct Withheld {
     pub(crate) by_profile: HashSet<String>,
     /// The age limit of the profile in view.
     pub(crate) age: AgeLimit,
+    /// The launcher accounts it plays as.
+    pub(crate) accounts: Accounts,
 }
 
 impl Withheld {
@@ -52,6 +54,7 @@ impl Withheld {
             by_box: hidden_ids(),
             by_profile: own.unwrap_or_default(),
             age: AgeLimit::load(view),
+            accounts: Accounts::load(view),
         }
     }
 
@@ -60,9 +63,9 @@ impl Withheld {
         self.by_box.contains(id) || self.by_profile.contains(id)
     }
 
-    /// `g` is hidden, or the age limit holds it back.
+    /// `g` is hidden, the age limit holds it back, or its accounts leave it out.
     pub(crate) fn holds(&self, g: &GameEntry) -> bool {
-        self.hides(&g.id) || self.age.holds(g)
+        self.hides(&g.id) || self.age.holds(g) || self.accounts.of(g).is_some()
     }
 }
 

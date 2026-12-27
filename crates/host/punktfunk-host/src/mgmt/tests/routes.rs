@@ -239,6 +239,9 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         ("GET", "/api/v1/library/age-limit", false, false),
         ("PUT", "/api/v1/library/age-limit", false, false),
         ("PUT", "/api/v1/library/allowed/{id}", false, false),
+        // Whose games a profile shows is the operator's to say; the names are for the console.
+        ("GET", "/api/v1/library/accounts", false, false),
+        ("PUT", "/api/v1/library/accounts/{source}", false, false),
         ("POST", "/api/v1/library/custom", true, false),
         // The stored row names host paths (`detect`): operator only, like hide.
         ("GET", "/api/v1/library/custom/{id}", false, false),
@@ -296,6 +299,12 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         (
             "PUT",
             "/api/v1/library/provider/{provider}/running",
+            true,
+            false,
+        ),
+        (
+            "PUT",
+            "/api/v1/library/provider/{provider}/accounts",
             true,
             false,
         ),
@@ -559,9 +568,9 @@ async fn only_the_operator_writes_a_profile_s_layer() {
         }
     }
     // Hidden, scanner, pick, three on shared overrides, game, source, session settings' two, a
-    // seat's own titles, the age limit, a title allowed past it.
+    // seat's own titles, the age limit, a title allowed past it, the launcher accounts.
     assert_eq!(
-        writes, 13,
+        writes, 14,
         "a new write that takes `as` belongs in this list"
     );
     // The operator passes the lane check and meets the profile check.
@@ -876,6 +885,8 @@ fn every_route_has_a_side_on_the_door() {
         ("GET", "/api/v1/library/age-limit", false),
         ("PUT", "/api/v1/library/age-limit", false),
         ("PUT", "/api/v1/library/allowed/{id}", false),
+        ("GET", "/api/v1/library/accounts", false),
+        ("PUT", "/api/v1/library/accounts/{source}", false),
         ("PUT", "/api/v1/library/picks/{id}", false),
         ("GET", "/api/v1/library/overrides", false),
         ("POST", "/api/v1/library/overrides/sets", false),
@@ -892,6 +903,7 @@ fn every_route_has_a_side_on_the_door() {
         ("PUT", "/api/v1/library/provider/{provider}", false),
         ("DELETE", "/api/v1/library/provider/{provider}", false),
         ("PUT", "/api/v1/library/provider/{provider}/running", false),
+        ("PUT", "/api/v1/library/provider/{provider}/accounts", false),
         (
             "PUT",
             "/api/v1/library/provider/{provider}/downloads",

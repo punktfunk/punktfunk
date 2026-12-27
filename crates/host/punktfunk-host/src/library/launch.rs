@@ -107,11 +107,12 @@ pub fn resolve_launch(view: &View, id: &str) -> Option<LaunchTarget> {
     plat::launch_target(entry, game)
 }
 
-/// Whether `view`'s library has `id` and leaves it out by a hide or a source switch, the box's
-/// or its profile's: the rules [`all_games_for`] applies, not what this host can play. A
-/// profile's own title has no source; a hide holds it back.
+/// Whether `view`'s library has `id` and leaves it out by a hide, a source switch or a choice of
+/// accounts, the box's or its profile's: the rules [`all_games_for`] applies, not what this host
+/// can play. A profile's own title has no source; a hide holds it back.
 pub fn held_back(view: &View, id: &str) -> bool {
-    let hidden = Withheld::load(view).hides(id);
+    let held = Withheld::load(view);
+    let hidden = held.hides(id);
     if is_own_id(id) {
         return hidden;
     }
@@ -119,7 +120,10 @@ pub fn held_back(view: &View, id: &str) -> bool {
     let Some(e) = catalog.entries.iter().find(|e| has_library_id(e, id)) else {
         return false;
     };
-    hidden || source_id_for(e).is_some_and(|src| disabled_scanners(view).contains(src))
+    let other = held.accounts.standing(e.provider.as_deref(), &e.accounts);
+    hidden
+        || other.is_some()
+        || source_id_for(e).is_some_and(|src| disabled_scanners(view).contains(src))
 }
 
 /// The message id and sentence a launch of `id` that [`resolve_launch`] found nothing for in

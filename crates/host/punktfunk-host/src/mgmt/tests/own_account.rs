@@ -521,6 +521,7 @@ fn the_table_refuses_what_the_groups_did_and_the_rest_of_what_runs_code() {
         ("POST", "/api/v1/game/holds/{token}/release"),
         ("POST", "/api/v1/plugins/logs"),
         ("PUT", "/api/v1/library/provider/{provider}"),
+        ("PUT", "/api/v1/library/provider/{provider}/accounts"),
         ("PUT", "/api/v1/library/provider/{provider}/downloads"),
         ("PUT", "/api/v1/library/provider/{provider}/running"),
         ("PUT", "/api/v1/plugins/{id}"),

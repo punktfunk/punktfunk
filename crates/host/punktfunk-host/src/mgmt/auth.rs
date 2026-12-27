@@ -612,6 +612,8 @@ pub(crate) fn plugin_may_access(method: &Method, path: &str) -> bool {
         (&Method::DELETE, "/api/v1/library/provider/{}"),
         // Provider liveness for its own titles — mapped through the catalog, no one else's session.
         (&Method::PUT, "/api/v1/library/provider/{}/running"),
+        // The accounts its launcher knows, for the console to offer.
+        (&Method::PUT, "/api/v1/library/provider/{}/accounts"),
         // Download progress for its own titles, mapped through the catalog the same way.
         (&Method::PUT, "/api/v1/library/provider/{}/downloads"),
         // An Art & Metadata source pushes its own result and reads its mode. Ordering, the

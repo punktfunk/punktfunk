@@ -89,11 +89,13 @@ pub(crate) fn left_out(provider: &str, reach: Reach) -> bool {
 }
 
 /// What [`source_off`] reads once per listing of a view: the sources switched off there, how its
-/// host plays, and on a seat the Steam shortcuts the seat service put into that seat's Steam.
+/// host plays, and on a seat the Steam shortcuts the seat service put into that seat's Steam and
+/// the accounts the owner plays as.
 pub(crate) struct Gate {
     off: HashSet<String>,
     reach: Reach,
     shared: Option<std::collections::BTreeSet<u32>>,
+    accounts: Option<Accounts>,
 }
 
 impl Gate {
@@ -107,19 +109,24 @@ impl Gate {
             off: disabled_scanners(view),
             reach: view.reach,
             shared,
+            accounts: view.reach.own_host.then(|| Accounts::load(view)),
         }
     }
 
-    /// Whether `e` is a Steam shortcut this seat's Steam doesn't have.
+    /// Whether `e` is kept from this seat: a Steam shortcut its Steam doesn't have, or a title
+    /// the owner's choice of accounts leaves out. Any other host lists that title for the
+    /// operator, and leaves it out in [`Withheld`].
     fn unshared(&self, e: &CustomEntry) -> bool {
         let shared = self.shared.as_ref();
+        let accounts = self.accounts.as_ref();
         shared.is_some_and(|shared| shortcut(e).is_some_and(|id| !shared.contains(&id)))
+            || accounts.is_some_and(|a| a.standing(e.provider.as_deref(), &e.accounts).is_some())
     }
 }
 
 /// Whether `e` is out of every library surface in a view that `gate` reads: its source is
 /// switched off, its provider's titles are one account's and the host is a seat, the host is a
-/// Linux seat and `e` doesn't play there, `e` is a shortcut the seat's Steam doesn't have, or `e`
+/// Linux seat and `e` doesn't play there, `e` is kept from the seat ([`Gate::unshared`]), or `e`
 /// starts the operator's own command and the host is on a person's own account.
 pub(crate) fn source_off(e: &CustomEntry, gate: &Gate) -> bool {
     source_id_for(e).is_some_and(|src| gate.off.contains(src))
@@ -202,8 +209,8 @@ pub(crate) fn disabled_scanners(view: &View) -> HashSet<String> {
 /// providers that have entries but never claimed a store (rom-manager, playnite), then
 /// plugins with nothing published yet whose folder requests wait for the operator — the
 /// source line is where those requests are shown. Sorted by id for the console. A seat lists no
-/// per-account source, a Linux seat only those with a title it plays, and no seat a shortcut its
-/// Steam doesn't have.
+/// per-account source, a Linux seat only those with a title it plays, and no seat a title kept
+/// from it ([`Gate::unshared`]).
 pub fn list_scanners(view: &View) -> Vec<ScannerInfo> {
     let (by_box, by_profile) = disabled_layers(view);
     let claims = crate::library::claimed_stores();

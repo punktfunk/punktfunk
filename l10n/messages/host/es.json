@@ -153,6 +153,8 @@
 	"apierr_library_not_updated": "No se pudo actualizar la biblioteca",
 	"apierr_library_own_account": "No se pueden añadir juegos a un perfil que usa la cuenta propia de una persona, porque se ejecutarían como esa persona.",
 	"apierr_library_own_account_person": "Solo la persona cuya cuenta usa este perfil puede añadirle juegos propios, desde su propio escritorio.",
+	"apierr_library_accounts_own_desktop": "Este perfil usa las cuentas con sesión iniciada en su propio escritorio.",
+	"apierr_library_account_unknown": "Esa cuenta ya no está en este host. Recarga la página y elige de nuevo.",
 	"apierr_library_override_name_taken": "Ya hay otra configuración compartida con este nombre. Elige otro.",
 	"apierr_library_page_marker_invalid": "No se pudo cargar esa página de la lista. Vuelve a cargar la lista desde el principio.",
 	"apierr_local_no_desk": "Este host no tiene pantalla propia en la que jugar.",

@@ -231,6 +231,10 @@ pub struct OwnTitle {
     /// the seat's host for that one.
     #[serde(default)]
     pub art: Artwork,
+    /// A hash of the plugin that found the title and how it starts. The box leaves the title out
+    /// beside one of its own with the same hash. Absent for a title added by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
     #[serde(flatten)]
     pub meta: GameMeta,
 }
@@ -252,6 +256,7 @@ impl OwnTitle {
             id: e.id.clone(),
             title: e.title.clone(),
             art,
+            start: start_key(e),
             meta: e.meta.clone(),
         }
     }
@@ -277,6 +282,7 @@ impl From<OwnTitle> for CustomEntry {
             ids: BTreeMap::new(),
             install: None,
             person: false,
+            accounts: TitleAccounts::default(),
             meta: t.meta,
         }
     }
@@ -386,6 +392,8 @@ fn check_own_titles(body: &[u8]) -> std::result::Result<Vec<OwnTitle>, String> {
         }
         sanitize_meta(&mut t.meta);
         t.meta.platform = t.meta.platform.filter(|p| text(p));
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        t.start = t.start.filter(|s| s.len() == 16 && s.bytes().all(hex));
         kept.push(t);
     }
     Ok(kept)
@@ -541,6 +549,7 @@ mod tests {
                           "move_to_stream_output": true},
             "audio": {"sessions": "owner"}, "ids": {"steam": "2280"},
             "install": {"state": "missing", "size_bytes": 1, "target": "/games"},
+            "accounts": ["76561"], "hidden_by": ["76562"],
             "platform": "PC", "description": "Rip and tear.", "developer": "id",
             "publisher": "id", "release_year": 1993, "genres": ["FPS"], "tags": ["classic"],
             "region": "World", "players": 4, "age_ratings": ["PEGI 16", "ESRB M"],
@@ -563,6 +572,7 @@ mod tests {
             "art": {"portrait": on_seat("portrait", "/home/anna/covers/doom.png"),
                     "hero": "https://cdn.example/h.jpg", "logo": "https://cdn.example/l.png",
                     "header": on_seat("header", "C:\\covers\\doom.jpg")},
+            "start": start_key(&entry),
             "platform": "PC", "description": "Rip and tear.", "developer": "id",
             "publisher": "id", "release_year": 1993, "genres": ["FPS"], "tags": ["classic"],
             "region": "World", "players": 4, "age_ratings": ["PEGI 16", "ESRB M"],
@@ -639,6 +649,7 @@ mod tests {
                 id: format!("own:{i:012x}"),
                 title: "T".into(),
                 art: Artwork::default(),
+                start: None,
                 meta: GameMeta {
                     description: Some("x".repeat(description)),
                     publisher: Some("id".into()),

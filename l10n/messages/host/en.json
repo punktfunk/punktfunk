@@ -153,6 +153,8 @@
 	"apierr_library_not_updated": "Couldn't update the library",
 	"apierr_library_own_account": "Games can't be added to a profile on someone's own account, because they would run as that person.",
 	"apierr_library_own_account_person": "Only the person whose account this profile uses can add its own games, from their own desktop.",
+	"apierr_library_accounts_own_desktop": "This profile uses the accounts signed in on its own desktop.",
+	"apierr_library_account_unknown": "That account isn't on this host anymore. Reload the page and pick again.",
 	"apierr_library_override_name_taken": "Another shared override already has this name. Pick a different one.",
 	"apierr_library_page_marker_invalid": "Couldn't load that page of the list. Load the list again from the start.",
 	"apierr_local_no_desk": "This host has no screen of its own to play on.",

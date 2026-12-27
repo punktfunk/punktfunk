@@ -153,6 +153,8 @@
 	"apierr_library_not_updated": "Impossibile aggiornare la libreria",
 	"apierr_library_own_account": "Non si possono aggiungere giochi a un profilo che usa l’account di una persona, perché verrebbero eseguiti come quella persona.",
 	"apierr_library_own_account_person": "Solo la persona a cui appartiene l’account di questo profilo può aggiungere i giochi riservati al profilo, dal proprio desktop.",
+	"apierr_library_accounts_own_desktop": "Questo profilo usa gli account connessi sul proprio desktop.",
+	"apierr_library_account_unknown": "Quell’account non è più su questo host. Ricarica la pagina e scegli di nuovo.",
 	"apierr_library_override_name_taken": "Un altro override condiviso ha già questo nome. Scegline uno diverso.",
 	"apierr_library_page_marker_invalid": "Impossibile caricare quella pagina dell’elenco. Ricarica l’elenco dall’inizio.",
 	"apierr_local_no_desk": "Questo host non ha uno schermo proprio su cui giocare.",
