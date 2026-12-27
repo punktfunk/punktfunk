@@ -247,6 +247,13 @@ export const Install = Schema.Struct({
 });
 export type Install = typeof Install.Type;
 
+/** One account a launcher knows on this host: its own stable id, and the name the console shows. */
+export const LauncherAccount = Schema.Struct({
+	id: Schema.String,
+	name: Schema.String,
+});
+export type LauncherAccount = typeof LauncherAccount.Type;
+
 export const ProviderEntry = Schema.Struct({
 	external_id: Schema.String,
 	title: Schema.String,
@@ -282,6 +289,13 @@ export const ProviderEntry = Schema.Struct({
 	on_window: Schema.optionalKey(OnWindow),
 	audio: Schema.optionalKey(Schema.NullOr(AudioPolicy)),
 	install: Schema.optionalKey(Install),
+	/**
+	 * The ids of the {@link LauncherAccount}s the title belongs to. Leave it off when every account
+	 * has it. A profile that plays as some of the accounts lists their titles alone.
+	 */
+	accounts: Schema.optionalKey(Schema.Array(Schema.String)),
+	/** The ids of the accounts that hide the title in the launcher. */
+	hidden_by: Schema.optionalKey(Schema.Array(Schema.String)),
 	...GameMeta.fields,
 });
 export type ProviderEntry = typeof ProviderEntry.Type;

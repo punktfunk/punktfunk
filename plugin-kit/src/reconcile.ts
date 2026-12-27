@@ -5,7 +5,7 @@
 import { Context, Effect, Layer } from "effect";
 import type { HostRequestError } from "./errors.js";
 import { HostClient } from "./host-client.js";
-import type { ProviderEntry } from "./wire.js";
+import type { LauncherAccount, ProviderEntry } from "./wire.js";
 
 export * from "./wire.js";
 
@@ -74,6 +74,15 @@ export interface ProviderClientService {
 		providerId: string,
 		running: ReadonlyArray<RunningTitle>,
 	) => Effect.Effect<RunningAccepted, HostRequestError>;
+	/**
+	 * Report every account the launcher knows on this host, for the console to offer per profile.
+	 * Send the complete list, before the entries that name them (`ProviderEntry.accounts`).
+	 * `defineLibraryPlugin({ accounts })` does both. Fails on a host without the route (404).
+	 */
+	readonly reportAccounts: (
+		providerId: string,
+		accounts: ReadonlyArray<LauncherAccount>,
+	) => Effect.Effect<void, HostRequestError>;
 	/**
 	 * Remove every entry this provider owns **and release its store claim** (the explicit-uninstall
 	 * path). Releasing brings back a host's built-in scanner for the store, where one exists.
@@ -155,6 +164,12 @@ export class ProviderClient extends Context.Service<
 									} satisfies RunningAccepted;
 								}),
 							),
+					reportAccounts: (providerId, accounts) =>
+						host
+							.request("PUT", `/library/provider/${providerId}/accounts`, {
+								accounts,
+							})
+							.pipe(Effect.asVoid),
 					remove: (providerId) =>
 						host
 							.request("DELETE", `/library/provider/${providerId}`)

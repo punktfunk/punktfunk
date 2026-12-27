@@ -17,6 +17,7 @@ the console.
 | List games from a launcher or folder in every client's library | [A minimal library plugin](#a-minimal-library-plugin) |
 | Fill in covers and details for games other plugins list | [A source of art and details](/docs/developers/writing-plugins/recipes#a-source-of-art-and-details) |
 | Add a page to the console, or a tab to each game's page | [Recipes](/docs/developers/writing-plugins/recipes) |
+| List each account's games to the profiles that play as it | [Tell accounts apart](/docs/developers/writing-plugins/recipes#tell-accounts-apart) |
 | Do work before a game starts | [Hold a launch](/docs/developers/writing-plugins/recipes#hold-a-launch) |
 | Download titles on demand | [Install a title](/docs/developers/writing-plugins/recipes#install-a-title) |
 | React to host events | [`definePlugin`](/docs/developers/management-api#typescript-sdk) from `@punktfunk/host` |
