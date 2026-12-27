@@ -72,7 +72,7 @@ pub(crate) struct Shelf {
     /// The host, with a pinned shelf's preset as the one-off its titles launch with.
     pub(crate) target: ConnectRequest,
     /// The saved pick's id: the library is the one that profile plays.
-    profile: Option<String>,
+    pub(crate) profile: Option<String>,
 }
 
 /// Every shelf there is: each host that lists its games, then each preset pinned to it that
@@ -168,8 +168,10 @@ pub(crate) enum Stale {
 /// it lands (game id → [`Poster`]).
 #[derive(Clone, Default)]
 pub(crate) struct LibraryState {
-    /// The shelf this is for.
+    /// The shelf this is for ([`Shelf::key`]).
     pub(crate) shelf: String,
+    /// The profile it was asked as ([`Shelf::profile`]). Another profile has other titles.
+    pub(crate) profile: Option<String>,
     pub(crate) phase: LibraryPhase,
     pub(crate) games: Arc<Vec<GameEntry>>,
     pub(crate) stale: Option<Stale>,
@@ -411,6 +413,7 @@ pub(crate) fn start_fetch(
         },
         _ => LibraryState {
             shelf: shelf.key.clone(),
+            profile: shelf.profile.clone(),
             ..LibraryState::default()
         },
     };
