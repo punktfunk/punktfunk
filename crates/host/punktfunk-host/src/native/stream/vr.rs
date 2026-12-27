@@ -1896,6 +1896,7 @@ mod imp {
                 faults: [false; 2],
                 reports: self.reports.clone(),
                 room: self.room.clone(),
+                flat: self.flat.shared.clone(),
                 pair: pad::Pair::new(),
                 feel: VrPadFeel::new(self.host.clone(), self.stop.clone()),
             }
@@ -2246,6 +2247,8 @@ mod imp {
         reports: Arc<Mutex<[Reports; 2]>>,
         /// The room screen shows ([`VrSession::room`]).
         room: Arc<AtomicBool>,
+        /// What the session's looks for games found.
+        flat: Arc<flat::Shared>,
         /// Both controllers as the gamepad of a flat game.
         pair: pad::Pair,
         feel: VrPadFeel,
@@ -2359,7 +2362,8 @@ mod imp {
             let events = host.while_held(&self.stop, || {
                 let closed = host.server.dashboard() == dashboard::CLOSED;
                 let room = self.room.load(Ordering::Relaxed);
-                let events = self.pair.take(&mut sample, room, closed, now);
+                let both = self.flat.vr_awaited.load(Ordering::Relaxed);
+                let events = self.pair.take(&mut sample, room, closed, both, now);
                 host.server.write_pose(&sample);
                 events
             });
@@ -3176,7 +3180,7 @@ mod imp {
                     },
                     ..Default::default()
                 };
-                poses.pair.take(&mut sample, true, true, now);
+                poses.pair.take(&mut sample, true, true, false, now);
                 poses.feel.follow(&poses.pair, now);
                 poses.host.effects.now()[1]
             };
@@ -3349,6 +3353,7 @@ mod imp {
                 faults: [false; 2],
                 reports: Arc::default(),
                 room: Arc::default(),
+                flat: Arc::default(),
                 pair: pad::Pair::new(),
                 feel,
             }

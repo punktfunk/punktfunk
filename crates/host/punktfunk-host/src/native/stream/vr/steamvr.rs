@@ -17,6 +17,7 @@ use super::VrRefusal;
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// SteamVR's Steam app id.
 pub(super) const APP_ID: u32 = 250_820;
@@ -75,6 +76,9 @@ const SETTINGS_FILE: &str = "steamvr.vrsettings";
 /// The record of the OpenXR links the host made, under the home ([`super::openxr`]).
 const LINKS: &str = ".local/share/punktfunk/steamvr/openxr-links";
 
+/// How long before its launch reaper a game's note of a launch in VR can be.
+const VR_LAUNCH_SLACK: Duration = Duration::from_secs(10);
+
 /// The Flatpak Steam's own home, under the account's.
 const FLATPAK_HOME: &str = ".var/app/com.valvesoftware.Steam";
 
@@ -124,6 +128,9 @@ pub(crate) trait Steamvr: Send + Sync {
     /// The launch reaper of each game Steam runs for this account now, flat or VR. SteamVR is
     /// none. One read of all of `/proc`.
     fn games(&self) -> Vec<ProcRef>;
+    /// How long ago Steam started `game`, one of [`Self::games`], if it did so in VR. `None` when
+    /// SteamVR has no note of that, as for a game that is no Steam app.
+    fn launched_in_vr(&self, game: ProcRef) -> Option<Duration>;
     /// `(pid, parent)` for each process of this account. One read of all of `/proc`.
     fn parents(&self) -> Vec<(u32, u32)>;
     /// Now, on the process-start clock ([`crate::procscan::launch_stamp`]).
@@ -242,6 +249,26 @@ impl Real {
         named
             .chain(self.native_steam().map(|(_, dir)| dir))
             .collect()
+    }
+
+    /// Whether SteamVR's note of `app`'s last launch in VR is of the run that started at `started`.
+    /// Steam tells a running SteamVR of each such launch in the second it starts the game, and
+    /// SteamVR keeps the time in a file per app.
+    fn noted_vr_launch(&self, app: u64, started: SystemTime) -> bool {
+        let noted = || {
+            let paths = read_json(&self.paths_file())?;
+            let config = Path::new(listed(&paths, "config").next()?);
+            let note = config.join(format!("vrappconfig/steam.app.{app}.vrappconfig"));
+            let secs = read_json(&note)?["last_launch_time"]
+                .as_str()?
+                .parse()
+                .ok()?;
+            SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs))
+        };
+        let earliest = started.checked_sub(VR_LAUNCH_SLACK);
+        noted()
+            .zip(earliest)
+            .is_some_and(|(at, earliest)| at >= earliest)
     }
 
     fn copy(&self) -> PathBuf {
@@ -768,6 +795,14 @@ impl Steamvr for Real {
 
     fn games(&self) -> Vec<ProcRef> {
         crate::procscan::Scanner::system().steam_games(Some(APP_ID))
+    }
+
+    fn launched_in_vr(&self, game: ProcRef) -> Option<Duration> {
+        let scanner = crate::procscan::Scanner::system();
+        let age = scanner.age(game)?;
+        let started = SystemTime::now().checked_sub(age)?;
+        self.noted_vr_launch(scanner.steam_app(game)?, started)
+            .then_some(age)
     }
 
     fn parents(&self) -> Vec<(u32, u32)> {
@@ -1542,6 +1577,29 @@ mod tests {
         }
     }
 
+    /// The note counts for the run that began in its second, not for a later one: that one was
+    /// started flat. A note that is missing or broken says nothing.
+    #[test]
+    fn steamvrs_note_says_which_run_was_started_in_vr() {
+        let (home, host) = with_steamvr();
+        let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        assert!(!host.noted_vr_launch(546560, at(1_000)), "no paths file");
+        assert_eq!(host.register_driver(), Ok(true));
+        let notes = home.path().join(".local/share/Steam/config/vrappconfig");
+        std::fs::create_dir_all(&notes).unwrap();
+        assert!(!host.noted_vr_launch(546560, at(1_000)), "no note");
+        let note = notes.join("steam.app.546560.vrappconfig");
+        std::fs::write(&note, r#"{"autolaunch":false,"last_launch_time":"1000"}"#).unwrap();
+        for (started, want) in [(999, true), (1_000, true), (1_010, true), (1_011, false)] {
+            assert_eq!(host.noted_vr_launch(546560, at(started)), want, "{started}");
+        }
+        assert!(!host.noted_vr_launch(546561, at(1_000)), "another app");
+        for broken in ["{", "{}", r#"{"last_launch_time":"soon"}"#] {
+            std::fs::write(&note, broken).unwrap();
+            assert!(!host.noted_vr_launch(546560, at(0)), "{broken}");
+        }
+    }
+
     /// Either key turns the driver off, and the user's switch is named when both do. Settings that
     /// are missing or broken, or name neither, block nothing. Nothing is written.
     #[test]
@@ -2185,6 +2243,8 @@ pub(crate) mod fake {
         pub(crate) games: Mutex<Vec<ProcRef>>,
         /// Looks for a game that Steam runs.
         pub(crate) game_looks: AtomicU32,
+        /// The launch reaper of a game that Steam started in VR, and how long ago.
+        pub(crate) vr_launch: Mutex<Option<(ProcRef, Duration)>>,
         /// How many of the next looks miss every game.
         pub(crate) game_misses: AtomicU32,
         /// Reads of Steam's folders that have begun: whether SteamVR is installed, and its
@@ -2218,6 +2278,7 @@ pub(crate) mod fake {
                 game: AtomicBool::new(false),
                 games: Mutex::default(),
                 game_looks: AtomicU32::new(0),
+                vr_launch: Mutex::default(),
                 game_misses: AtomicU32::new(0),
                 disk_reads: AtomicU32::new(0),
                 disk_hangs: AtomicBool::new(false),
@@ -2594,6 +2655,11 @@ pub(crate) mod fake {
                 return Vec::new();
             }
             self.running_games()
+        }
+
+        fn launched_in_vr(&self, game: ProcRef) -> Option<Duration> {
+            let launch = *self.vr_launch.lock().unwrap();
+            launch.filter(|(vr, _)| *vr == game).map(|(_, ago)| ago)
         }
 
         fn parents(&self) -> Vec<(u32, u32)> {

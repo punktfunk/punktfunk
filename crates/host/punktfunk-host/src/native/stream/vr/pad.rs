@@ -3,8 +3,9 @@
 //!
 //! The controller route says who gets their buttons, SteamVR or the flat game. The game does while
 //! the room screen shows and the driver says that SteamVR's dashboard is closed. In every other
-//! case SteamVR does, and also while the driver says nothing of the dashboard. Where the hands are
-//! and the PS button go to SteamVR always.
+//! case SteamVR does, and also while the driver says nothing of the dashboard. Both have them on the
+//! room screen while a game that Steam started in VR has not drawn: it may run flat, or wait in
+//! SteamVR for a button. Where the hands are and the PS button go to SteamVR always.
 //!
 //! [`Pair::take`] puts each of the client's VR states through the route. A press belongs to the
 //! side that had the controllers when it began, so no button sticks on either ([`View`]). The
@@ -156,7 +157,14 @@ struct HandRoute {
 impl HandRoute {
     /// Leaves in `c`, the client's controller, what SteamVR gets, and returns what the game gets.
     /// `None` is a controller that is off. One that is silent plays nothing in the game either.
-    fn take(&mut self, c: Option<&mut Controller>, game: bool, now_ns: u64) -> Controller {
+    /// `both`: SteamVR has it beside the game.
+    fn take(
+        &mut self,
+        c: Option<&mut Controller>,
+        game: bool,
+        both: bool,
+        now_ns: u64,
+    ) -> Controller {
         let raw = c.as_deref().copied().unwrap_or(Controller {
             edges: self.edges,
             ..Default::default()
@@ -164,7 +172,7 @@ impl HandRoute {
         let reports = !plane::stale(raw.reported_ns, now_ns);
         let game = game && reports;
         let before = std::mem::replace(&mut self.edges, raw.edges);
-        let mut steamvr = self.steamvr.see(!game, &raw, before);
+        let mut steamvr = self.steamvr.see(!game || both, &raw, before);
         steamvr.edges.0[button::SYSTEM] = raw.edges.0[button::SYSTEM];
         // The first counts after a silence are where the game's count starts, not edges to show.
         let reported = std::mem::replace(&mut self.reported, reports);
@@ -188,6 +196,8 @@ pub(super) struct Pair {
     taken: bool,
     /// The route: the flat game has the controllers.
     game: bool,
+    /// SteamVR has them beside the flat game.
+    both: bool,
     /// While Create is down: whether the right stick was used with it, which makes it no tap.
     create: Option<bool>,
     /// A tap of Create shows until then.
@@ -217,6 +227,7 @@ impl Pair {
             kind: GamepadPref::DualSense,
             taken: false,
             game: false,
+            both: false,
             create: None,
             tap_until_ns: 0,
             dpad: 0,
@@ -241,14 +252,16 @@ impl Pair {
 
     /// Leaves in `sample`, the client's newest state at `now_ns`, what SteamVR gets, and returns
     /// what goes into the session's input queue. `room`: the room screen shows. `closed`: the
-    /// driver says that the dashboard is closed.
+    /// driver says that the dashboard is closed. `both`: SteamVR keeps what the flat game gets.
     pub(super) fn take(
         &mut self,
         sample: &mut PoseSample,
         room: bool,
         closed: bool,
+        both: bool,
         now_ns: u64,
     ) -> Vec<InputEvent> {
+        self.both = both;
         let game = room && closed && !self.taken;
         if std::mem::replace(&mut self.game, game) != game {
             match game {
@@ -279,12 +292,12 @@ impl Pair {
         right: Option<&mut Controller>,
         now_ns: u64,
     ) -> GamepadSnapshot {
-        let left = self.left.take(left, self.game, now_ns);
+        let left = self.left.take(left, self.game, self.both, now_ns);
         let create = self.left.game.down(button::MENU);
         if create != self.create.is_some() {
             self.right.game.stick_turns();
         }
-        let right = self.right.take(right, self.game, now_ns);
+        let right = self.right.take(right, self.game, self.both, now_ns);
         let on = |view: &View, map: &[(usize, u32)]| {
             let down = map.iter().filter(|(b, _)| view.down(*b));
             down.fold(0u32, |bits, (_, bit)| bits | bit)
@@ -553,6 +566,7 @@ mod tests {
         now: u64,
         room: bool,
         closed: bool,
+        both: bool,
         /// What the client says of each controller, and which of them are on and report.
         hands: [Controller; 2],
         on: [bool; 2],
@@ -570,6 +584,7 @@ mod tests {
                 now: 1_000 * MS,
                 room: true,
                 closed: false,
+                both: false,
                 hands: Default::default(),
                 on: [true; 2],
                 reports: [true; 2],
@@ -611,7 +626,8 @@ mod tests {
                 sample.right = self.hands[R];
                 sample.present |= present::RIGHT_CONTROLLER;
             }
-            let events = (self.pair).take(&mut sample, self.room, self.closed, self.now);
+            let (room, closed, both) = (self.room, self.closed, self.both);
+            let events = (self.pair).take(&mut sample, room, closed, both, self.now);
             for ev in events {
                 self.events.push(ev.kind);
                 assert_eq!(ev.flags as u8, PAD);
@@ -631,6 +647,24 @@ mod tests {
         fn steamvr_holds(&self, hand: usize, b: usize) -> bool {
             self.steamvr[hand].edges.held(b)
         }
+    }
+
+    /// While a game that Steam started in VR has not drawn, a press is the flat game's and SteamVR's,
+    /// and SteamVR's stays whole when the room screen goes in the middle of it.
+    #[test]
+    fn both_get_the_buttons_while_a_vr_game_is_awaited() {
+        let mut rig = Rig::new(false);
+        (rig.closed, rig.both) = (true, true);
+        rig.after(10);
+        rig.hands[R].trigger = 1.0;
+        assert_eq!(rig.edge(R, button::LOWER), pad::BTN_A);
+        assert!(rig.steamvr_holds(R, button::LOWER));
+        assert_eq!((rig.axes().1[R], rig.steamvr[R].trigger), (255, 1.0));
+        (rig.room, rig.both) = (false, false);
+        assert_eq!(rig.after(10), 0, "the game draws");
+        assert!(rig.steamvr_holds(R, button::LOWER));
+        assert_eq!(rig.edge(R, button::LOWER), 0);
+        assert!(!rig.steamvr_holds(R, button::LOWER));
     }
 
     /// Every button and axis lands in its place on the gamepad, and SteamVR sees none but PS,

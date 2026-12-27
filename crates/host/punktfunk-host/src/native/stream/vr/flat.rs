@@ -5,6 +5,10 @@
 //! the game, which lives as long as the game does. A game that drew once in a session is a VR game
 //! until it ends, so its pauses and its exit show nothing. Any other game that runs is a flat one,
 //! or a VR game that has not drawn yet and shows its launcher.
+//!
+//! A game that Steam started in VR has [`VR_START`] for its first frame, and no room screen shows
+//! in that time. Some then run flat after all, so the screen shows afterwards. Until it draws, such
+//! a game can also wait for a button: the controllers stay SteamVR's too ([`super::pad`]).
 
 use super::steamvr::{ProcRef, Steamvr};
 use super::VrHost;
@@ -18,6 +22,8 @@ use std::time::{Duration, Instant};
 /// VR game whose launch reaper no look found counts as one too, until it ends: up to 8 s after its
 /// last frame.
 const VR_GAME_GONE: Duration = Duration::from_secs(10);
+/// How long after Steam started a game in VR no room screen shows while the game has not drawn.
+const VR_START: Duration = Duration::from_secs(60);
 /// How often the host looks for a game Steam runs.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -34,6 +40,8 @@ pub(super) struct Shared {
     pub(super) wanted: AtomicBool,
     /// A game that has not drawn in VR ran at the last look.
     flat_runs: AtomicBool,
+    /// A game that Steam started in VR had not drawn at the last look.
+    pub(super) vr_awaited: AtomicBool,
     /// The process that draws in VR, as the last frame names it; 0 for none.
     pub(super) vr_pid: AtomicU32,
 }
@@ -90,8 +98,9 @@ fn flat_game_runs(
     (!flat.is_empty(), joined)
 }
 
-/// One look: [`flat_game_runs`] now. It reads all of `/proc` once, and once more while a process
-/// draws in VR beside a game that is not among `vr_games`.
+/// One look: [`flat_game_runs`] now, and no game that Steam started in VR less than [`VR_START`]
+/// ago has yet to draw. It reads all of `/proc` once, and once more while a process draws in VR
+/// beside a game that is not among `vr_games`.
 fn look(steamvr: &dyn Steamvr, shared: &Shared, vr_games: &mut Vec<ProcRef>) -> bool {
     let vr_pid = shared.vr_pid.load(Ordering::Relaxed);
     let games = steamvr.games();
@@ -100,7 +109,12 @@ fn look(steamvr: &dyn Steamvr, shared: &Shared, vr_games: &mut Vec<ProcRef>) -> 
     for reaper in joined {
         tracing::info!(vr_pid, reaper = reaper.pid, "steam game that draws in vr");
     }
-    flat_runs
+    let awaited = games.iter().filter(|g| !vr_games.contains(g));
+    let newest = awaited.filter_map(|g| steamvr.launched_in_vr(*g)).min();
+    if shared.vr_awaited.swap(newest.is_some(), Ordering::Relaxed) != newest.is_some() {
+        tracing::info!(awaited = newest.is_some(), "first vr frame of a steam game");
+    }
+    flat_runs && newest.is_none_or(|ago| ago >= VR_START)
 }
 
 /// Whether a game runs after a look that `found` one or not. `ran` is the answer before it, and
@@ -252,6 +266,33 @@ mod tests {
             flat.shared.flat_runs.store(runs, Ordering::Relaxed);
             flat.on_frame(vr_pid, start + Duration::from_secs(s));
             assert_eq!(flat.shows, want, "at {s} s");
+        }
+    }
+
+    /// A game that Steam started in VR shows no screen in its first minute, not even that of a flat
+    /// game beside it. It is awaited until it draws or ends, and shows as a flat one after the
+    /// minute.
+    #[test]
+    fn a_game_started_in_vr_shows_no_screen_before_it_draws() {
+        let steamvr = Fake::new(Setup::default());
+        let (shared, mut vr_games) = (Shared::default(), Vec::new());
+        let [vr, flat] = [500, 600].map(|pid| ProcRef { pid, start: 1 });
+        for (step, games, ago, vr_pid, want, awaited) in [
+            ("it starts", vec![vr], 0, 0, false, true),
+            ("it loads", vec![vr], 59, 0, false, true),
+            ("it runs flat", vec![vr], 60, 0, true, true),
+            ("it draws late", vec![vr], 70, 501, false, false),
+            ("it pauses", vec![vr], 80, 0, false, false),
+            ("it ended", vec![], 0, 0, false, false),
+            ("a flat game", vec![flat], 0, 0, true, false),
+            ("it starts beside that", vec![flat, vr], 0, 0, false, true),
+            ("it draws beside that", vec![flat, vr], 9, 501, true, false),
+        ] {
+            *steamvr.games.lock().unwrap() = games;
+            *steamvr.vr_launch.lock().unwrap() = Some((vr, Duration::from_secs(ago)));
+            shared.vr_pid.store(vr_pid, Ordering::Relaxed);
+            assert_eq!(look(&*steamvr, &shared, &mut vr_games), want, "{step}");
+            assert_eq!(shared.vr_awaited.load(Ordering::Relaxed), awaited, "{step}");
         }
     }
 
