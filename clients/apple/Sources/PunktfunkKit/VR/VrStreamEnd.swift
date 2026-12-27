@@ -47,6 +47,17 @@ public enum VrStreamEnd: Sendable, Equatable {
 }
 
 public extension VrStreamEnd {
+    /// The title over `message` once the app's window is back from a Vision Pro's immersive space.
+    var alertTitle: LocalizedStringResource {
+        switch self {
+        case .connectFailed, .hostAnsweredPlain, .refused: L10n.appleDialFailedTitle
+        // The action that did not come about: nothing was connected, and no stream ended.
+        case .headsetUnavailable, .displayUnavailable, .spaceUnavailable: L10n.appleVrStart
+        case .stopped, .headsetLeft, .displayGone, .spaceClosed, .connectionLost, .hostEnded, .hostError, .unknown:
+            L10n.appleLiveEnded
+        }
+    }
+
     /// What the app says when a VR stream to `host` ends this way: the words a normal session's
     /// matching end uses, and words of its own for the headset. Nil when the player ended it.
     /// VR is offered only to a paired host, so a failed connect reads as one to a paired host.

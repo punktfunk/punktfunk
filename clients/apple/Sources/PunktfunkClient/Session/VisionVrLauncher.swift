@@ -26,6 +26,7 @@ final class VisionVrLauncher: ObservableObject {
 
     /// Why the last stream ended, or did not start; nil when the wearer ended it.
     @Published var endMessage: String?
+    private(set) var endTitle = L10n.appleLiveEnded
     /// A stream runs, starts or ends.
     private(set) var isLive = false
     var scenes: Scenes?
@@ -100,7 +101,7 @@ final class VisionVrLauncher: ObservableObject {
         await scenes?.dismissSpace()
         isLive = false
         screen.release()
-        endMessage = end.message(host: hostName)
+        (endTitle, endMessage) = (end.alertTitle, end.message(host: hostName))
     }
 
     /// A window of the app came up. One that comes during a stream is the wearer's, who left the space for it.
@@ -174,7 +175,7 @@ struct VisionVrWindow: ViewModifier {
                 launcher.previewIfAsked()
                 #endif
             }
-            .alert(L10n.appleDialFailedTitle, isPresented: Binding(
+            .alert(launcher.endTitle, isPresented: Binding(
                 get: { launcher.endMessage != nil }, set: { if !$0 { launcher.endMessage = nil } })
             ) {
                 Button(L10n.commonOk, role: .cancel) {}

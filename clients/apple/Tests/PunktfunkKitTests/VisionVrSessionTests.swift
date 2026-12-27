@@ -581,6 +581,18 @@ final class VisionVrSessionTests: XCTestCase {
         }
     }
 
+    /// Over the message in the app's window: a stream that ran did not fail to connect.
+    func testTheTitleOfAnEndIsTrue() {
+        let titles: [(String, [VrStreamEnd])] = [
+            ("Connection failed", [.connectFailed, .hostAnsweredPlain, .refused(.busy, said: nil)]),
+            ("Start in VR", [.spaceUnavailable]),
+            ("Stream ended", [.spaceClosed, .connectionLost, .hostEnded, .hostError, .unknown]),
+        ]
+        for (title, ends) in titles {
+            for end in ends { XCTAssertEqual(String(localized: end.alertTitle), title, "\(end)") }
+        }
+    }
+
     /// The host's notice stands below the headline while no picture comes, then alone over the game, for its
     /// time.
     func testTheHostsNoticeIsOnTheCard() throws {
