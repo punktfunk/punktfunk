@@ -48,6 +48,10 @@ struct HomeView: View {
     /// The host whose page is pushed.
     @State private var detailTarget: StoredHost.ID?
     #endif
+    #if os(visionOS)
+    /// A VR stream's start and end change a card's menu.
+    @ObservedObject private var vr = VisionVrLauncher.shared
+    #endif
     #if os(iOS) || os(visionOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// The host whose page is up as the iPad's sheet of sections.

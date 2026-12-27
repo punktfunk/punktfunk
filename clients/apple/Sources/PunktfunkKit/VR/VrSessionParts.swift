@@ -44,7 +44,7 @@ struct VrWorn {
 }
 
 /// The VR presenter, as the session drives it.
-protocol VrPresenting: AnyObject {
+protocol VrPresenting: VrRoomScreenShowing {
     @MainActor func start(refreshHz: Int, setLight: VrPresenter.SetLight?,
                           onRefresh: ((Psvr2Pose?, Int64, VrRenderPose?) -> Void)?,
                           onEnd: ((VrPresenterError) -> Void)?) throws
@@ -53,8 +53,6 @@ protocol VrPresenting: AnyObject {
     @MainActor func stop()
     @MainActor func say(_ words: VrWords?)
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?, shape: SIMD2<Float>)
-    func submitRoomScreen(_ image: ReadyImage)
-    func setRoomScreen(_ state: VrRoomScreenState)
     func stats() -> VrPresentStats
     /// A view that shows what the wearer sees. Asked after the start; nil when there can be none.
     @MainActor func makeMirror() -> NSView?

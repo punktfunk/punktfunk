@@ -33,4 +33,24 @@ protocol VrControllersPort: AnyObject, Sendable {
     /// Plays what the host wants from now, also on a controller that connects later.
     func play(_ output: PunktfunkVrOutput)
 }
+
+#if os(macOS)
+extension VrControllersPort {
+    /// Controllers that no camera of a headset places.
+    func startHands(setCameras: @escaping @Sendable (Psvr2CameraMode) throws -> Void) -> SenseCameras? { nil }
+}
+#endif
+
+/// What the session on a Vision Pro asks as well: there the app is one of several, and ARKit tracks the
+/// controllers.
+protocol VisionVrControllers: VrControllersPort {
+    /// From the return on, every state has them with no button down, and both motors stop, until `resume`.
+    /// They stay tracked. A button held through it goes down with the next change of its controller.
+    func pause()
+    func resume()
+    /// The system stopped tracking them.
+    func trackAgain()
+    /// The wearer allowed the tracking, maybe after refusing it.
+    func trackingAllowed()
+}
 #endif

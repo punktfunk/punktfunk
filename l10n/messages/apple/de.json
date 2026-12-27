@@ -318,6 +318,8 @@
 	"apple_vr_headset_unavailable": "Das Headset ist nicht erreichbar. Zieh es ab, steck es wieder ein und versuch es dann noch mal.",
 	"apple_vr_headset_left": "Der VR-Stream ist zu Ende – das Headset wurde getrennt",
 	"apple_vr_display_unavailable": "Der Stream lässt sich nicht im Headset zeigen. Prüf, ob sein Display an ist und nicht gespiegelt wird.",
+	"apple_vr_space_unavailable": "VR lässt sich auf diesem Gerät nicht starten. Starte es neu und versuch es dann noch mal.",
+	"apple_vr_space_closed": "Der VR-Stream ist zu Ende – die immersive Ansicht wurde geschlossen",
 	"apple_vr_host_plain": "{host} hat keinen VR-Stream gestartet",
 	"apple_vr_gaze_title": "Blickrichtung mit Spielen teilen?",
 	"apple_vr_gaze_body": "Ein VR-Spiel kann den Bereich, den du ansiehst, schärfer darstellen. Solange ein Spiel läuft, sendet dein Mac deine Blickrichtung an deinen Host. Programme auf dem Host-Rechner können sie lesen. Punktfunk speichert sie nicht.",

@@ -15,6 +15,10 @@ public enum VrStreamEnd: Sendable, Equatable {
     case displayUnavailable
     /// The headset's display went away.
     case displayGone
+    /// A Vision Pro's immersive space did not open, or can't draw or decode the stream.
+    case spaceUnavailable
+    /// The system took a Vision Pro's immersive space away, as the wearer can have it do.
+    case spaceClosed
     /// The host answered without VR.
     case hostAnsweredPlain
     /// The first connect did not come up.
@@ -35,13 +39,25 @@ public enum VrStreamEnd: Sendable, Equatable {
     /// display are still there.
     var isShownInHeadset: Bool {
         switch self {
-        case .stopped, .headsetUnavailable, .headsetLeft, .displayUnavailable, .displayGone: false
+        case .stopped, .headsetUnavailable, .headsetLeft, .displayUnavailable, .displayGone,
+             .spaceUnavailable, .spaceClosed: false
         case .hostAnsweredPlain, .connectFailed, .refused, .connectionLost, .hostEnded, .hostError, .unknown: true
         }
     }
 }
 
 public extension VrStreamEnd {
+    /// The title over `message` once the app's window is back from a Vision Pro's immersive space.
+    var alertTitle: LocalizedStringResource {
+        switch self {
+        case .connectFailed, .hostAnsweredPlain, .refused: L10n.appleDialFailedTitle
+        // The action that did not come about: nothing was connected, and no stream ended.
+        case .headsetUnavailable, .displayUnavailable, .spaceUnavailable: L10n.appleVrStart
+        case .stopped, .headsetLeft, .displayGone, .spaceClosed, .connectionLost, .hostEnded, .hostError, .unknown:
+            L10n.appleLiveEnded
+        }
+    }
+
     /// What the app says when a VR stream to `host` ends this way: the words a normal session's
     /// matching end uses, and words of its own for the headset. Nil when the player ended it.
     /// VR is offered only to a paired host, so a failed connect reads as one to a paired host.
@@ -51,6 +67,8 @@ public extension VrStreamEnd {
         case .headsetUnavailable: String(localized: L10n.appleVrHeadsetUnavailable)
         case .headsetLeft, .displayGone: String(localized: L10n.appleVrHeadsetLeft)
         case .displayUnavailable: String(localized: L10n.appleVrDisplayUnavailable)
+        case .spaceUnavailable: String(localized: L10n.appleVrSpaceUnavailable)
+        case .spaceClosed: String(localized: L10n.appleVrSpaceClosed)
         case .hostAnsweredPlain: L10n.appleVrHostPlain(host: host)
         case .connectFailed: L10n.appleDialUnreachablePinned(host: host)
         case .refused(let why, let said): L10n.dialHostReason(host: host, reason: said ?? why.userMessage)

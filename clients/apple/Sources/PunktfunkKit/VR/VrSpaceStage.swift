@@ -11,7 +11,7 @@ import os
 import simd
 
 /// The Vision Pro's presenter, as the session drives it.
-protocol VrSpacePresenting: AnyObject {
+protocol VrSpacePresenting: VrRoomScreenShowing {
     /// Draws every refresh from now on, once in a presenter's life. The three closures run on the render
     /// thread.
     ///
@@ -31,11 +31,6 @@ protocol VrSpacePresenting: AnyObject {
     @MainActor func say(_ words: VrWords?)
     /// Takes the stream's next frame. One thread at a time.
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?, shape: SIMD2<Float>)
-    /// Takes the room screen's next picture. One thread at a time, beside `submit`'s if need be.
-    func submitRoomScreen(_ image: ReadyImage)
-    /// Any thread. Stop the room screen's pictures before it is `hidden`: one that comes later is taken for
-    /// the next game's.
-    func setRoomScreen(_ state: VrRoomScreenState)
     /// The wearer recentred, so the poses have a new origin: the next one starts a tracking generation. Any
     /// thread, and soon after the event. A jump of the poses starts one by itself.
     func recentred()
@@ -58,6 +53,8 @@ class VrSpaceStage: VrFrameShowing, @unchecked Sendable {
     private var head: VrHeadPose?
     /// When the tracking generation started.
     private var startedNs: Int64?
+    /// The wearer recentred, and the room screen was not looked at since.
+    private var wantsScreenAhead = false
     private var room: (centre: SIMD3<Float>, generation: UInt64)?
     private var cards = VrCardRule()
     private var screens = VrRoomScreenRule()
@@ -119,13 +116,14 @@ class VrSpaceStage: VrFrameShowing, @unchecked Sendable {
     /// system has none: that refresh is drawn for the last one, and goes out with that one's anchor.
     ///
     /// A `recentred` that comes before its jump makes two generations. Between them a frame is held, not
-    /// turned, and at the second the card and the room screen take their places again.
+    /// turned, and at the second the card takes its place again.
     func pose(_ toTracking: simd_float4x4?, tracking: VrBody.Tracking, uptimeNs: Int64) -> VrHeadPose? {
         guard let toTracking else { return nil }
         let told = recentring.withLock { told in
             defer { told = false }
             return told
         }
+        if told { wantsScreenAhead = true }
         let late = startedNs.map { uptimeNs - $0 < Self.lateNs } ?? false
         let pose = VrHeadPose(toTracking, tracking: tracking, uptimeNs: uptimeNs, recentred: told && !late, after: head)
         if let head, head.trackingGeneration != pose.trackingGeneration { startedNs = uptimeNs }
@@ -146,6 +144,10 @@ class VrSpaceStage: VrFrameShowing, @unchecked Sendable {
         let card = cards.refresh(words.number, overGame: words.overGame, view: view, generation: generation, at: time)
         let place = screens.refresh(asked.state, hasPicture: asked.isNew, places: asked.places, view: view,
                                     generation: generation, at: time)
+        // A recentring brings the screen ahead also when the origin hardly moved. After a jump that has placed it
+        // again it is ahead already.
+        if wantsScreenAhead, let place, !place.place.isAhead(of: view) { change { $0.places += 1 } }
+        wantsScreenAhead = false
         var screen: VrRoomScreenDraw?
         if let place, place.weight > 0, let picture = asked.picture?.drawn {
             screen = VrRoomScreenDraw(picture: picture, place: place.place, weight: place.weight)

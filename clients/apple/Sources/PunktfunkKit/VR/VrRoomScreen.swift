@@ -91,6 +91,13 @@ struct VrRoomScreenPlace: Equatable {
 
     var centre: SIMD3<Float> { head + VrRoomScreen.distance * ahead }
 
+    /// Whether a head at `view` has it ahead, by the steps that place a screen again.
+    func isAhead(of view: VrView) -> Bool {
+        let new = VrRoomScreenPlace(for: view, last: self)
+        return simd_distance(head, new.head) <= VrRoomScreen.jumpM
+            && simd_dot(ahead, new.ahead) >= cos(VrRoomScreen.jumpDeg * .pi / 180)
+    }
+
     /// `VrCardPlace.toPlane` for a picture of this size. One higher than wide is as high as
     /// another is wide.
     func toScreen(eye: SIMD3<Float>, axes: simd_float3x3, width: Int, height: Int) -> simd_float3x3? {

@@ -216,6 +216,8 @@ final class SessionModel: ObservableObject {
 
     /// A window dials or streams `hostID`.
     static func isStreaming(_ hostID: StoredHost.ID) -> Bool { activeHosts.values.contains(hostID) }
+    /// A window dials or streams any host.
+    static var isStreaming: Bool { !activeHosts.isEmpty }
 
     /// One connect's arguments, kept so a lost session or a waking host can dial them again,
     /// and the redial budget the dial carries.
@@ -497,7 +499,7 @@ final class SessionModel: ObservableObject {
     ///
     /// A host another window or the Mac's VR stream already streams is refused: the host would
     /// end that stream for this one. A VR stream that still waits for its headset gives way.
-    /// While this device is a controller for a host, no window streams.
+    /// While this device is a controller for a host, or a Vision Pro streams in VR, no window streams.
     func connect(to host: StoredHost, invite: HostInvite? = nil, effective: EffectiveSettings,
                  gamepad: PunktfunkConnection.GamepadType = .auto,
                  /// The host's overrides for the launched game; `effective` already carries
@@ -541,6 +543,13 @@ final class SessionModel: ObservableObject {
             errorMessage = L10n.controllerConnected(host: controls)
             return
         }
+        #if os(visionOS)
+        if VisionVrLauncher.shared.isLive {
+            redial = nil
+            errorMessage = String(localized: L10n.linkSessionRunning)
+            return
+        }
+        #endif
         #if os(macOS)
         let streamsVr = VrStreamDriver.shared.yieldHost(host.id)
         #else
@@ -793,6 +802,8 @@ final class SessionModel: ObservableObject {
         #if os(macOS)
         let vr = VrStreamDriver.shared
         let streamsVr = vr.live.map { vr.yieldHost($0.hostID) } ?? false
+        #elseif os(visionOS)
+        let streamsVr = VisionVrLauncher.shared.isLive
         #else
         let streamsVr = false
         #endif

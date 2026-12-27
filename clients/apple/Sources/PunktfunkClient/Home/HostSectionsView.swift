@@ -34,6 +34,9 @@ struct HostSectionsView: View {
     #if os(macOS)
     /// The first headset this Mac sees, and a VR stream's start and end, change the page.
     @ObservedObject private var vr = VrStreamDriver.shared
+    #elseif os(visionOS)
+    /// A VR stream's start and end change the page.
+    @ObservedObject private var vr = VisionVrLauncher.shared
     #endif
     @Environment(\.dismiss) private var dismiss
     @State private var section: HostSection

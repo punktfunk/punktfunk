@@ -86,6 +86,42 @@ final class VrSpaceStageTests: XCTestCase {
         XCTAssertEqual(try starts(jump: 5, call: 55), [5, 55], "another recentring")
     }
 
+    /// A recentring brings the room screen ahead, also when the origin hardly moves. It fades from one place to
+    /// the other. One that its jump has placed again stays as it is.
+    func testARecentringBringsTheRoomScreenAhead() throws {
+        let stage = VrSpaceStage(renderer: try VrSpaceRendererTests.renderer()), now = CACurrentMediaTime()
+        func view(_ deg: Float) -> VrView { VrView(position: SIMD3(0, 1.6, 0), orientation: VrEyeView.turn(deg, SIMD3(0, 1, 0))) }
+        var i = 0.0
+        /// The screen in the refreshes that show the head turning to `deg` in steps of a degree, then resting.
+        func turn(_ from: Float, to deg: Float, rest: Int = 60) throws -> [VrRoomScreenDraw?] {
+            let steps = stride(from: from, to: deg, by: deg < from ? -1 : 1).map { $0 } + Array(repeating: deg, count: rest)
+            return try steps.map {
+                i += 1
+                _ = try Self.pose(stage, view($0), at: now + i / 90)
+                return stage.scene(at: now + i / 90).scene.screen
+            }
+        }
+        stage.setRoomScreen(.shown)
+        stage.submitRoomScreen(.planar(try VrPresenterTests.frame(stage.renderer.device, eye: 16) { _, _, _ in .one }))
+        XCTAssertEqual(try turn(40, to: 40).last??.place, VrRoomScreenPlace(for: view(40), last: nil))
+        XCTAssertEqual(try turn(40, to: 0).last??.place, VrRoomScreenPlace(for: view(40), last: nil), "a head that turns leaves it")
+        stage.recentred()
+        let fade = try turn(0, to: 0)
+        XCTAssertLessThan(fade.map { $0?.weight ?? 0 }.min() ?? 1, 0.1)
+        XCTAssertEqual(fade.last??.place, VrRoomScreenPlace(for: view(0), last: nil))
+        XCTAssertEqual(fade.last??.weight, 1)
+        for late in [0, 3] {
+            let to: Float = late == 0 ? 90 : 0
+            if late == 0 { stage.recentred() }
+            var after = try turn(to, to: to, rest: 3)
+            if late > 0 { stage.recentred() }
+            after += try turn(to, to: to)
+            XCTAssertEqual(after.compactMap { $0?.weight }, Array(repeating: 1, count: 63), "\(late)")
+            let place = try XCTUnwrap(after.first ?? nil).place.centre
+            XCTAssertLessThan(simd_distance(place, VrRoomScreenPlace(for: view(to), last: nil).centre), 1e-3)
+        }
+    }
+
     func testTheStageShowsWordsAndTheRoomScreen() async throws {
         try await MainActor.run {
             let stage = VrSpaceStage(renderer: try VrSpaceRendererTests.renderer()), now = CACurrentMediaTime()

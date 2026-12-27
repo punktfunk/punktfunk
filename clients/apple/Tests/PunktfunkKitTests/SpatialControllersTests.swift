@@ -367,6 +367,41 @@ final class SpatialControllersTests: XCTestCase {
         XCTAssertEqual(system.follows.last, [left.id])
     }
 
+    /// The player says yes just after the last try was refused.
+    func testAPermissionStartsTheTriesAnew() {
+        system.refusals = 4
+        let left = taken(.left)
+        wait { self.system.follows.count == 3 && self.system.isIdle }
+        spatial.trackingAllowed()
+        wait { self.system.follows.count == 5 }
+        XCTAssertEqual(system.follows, Array(repeating: [left.id], count: 5))
+    }
+
+    /// The last try asked before the player said yes, and hears of its refusal afterwards.
+    func testAPermissionDuringTheLastTryStartsTheTriesAnew() {
+        (system.refusals, system.heldStart) = (3, 3)
+        let left = taken(.left)
+        wait { self.system.follows.count == 3 }
+        spatial.trackingAllowed()
+        // It is behind the call above on the class's queue, and asks for no start.
+        let stylus = connect(nil)
+        wait { stylus.handAsks == 1 }
+        XCTAssertEqual(system.follows.count, 3)
+        system.heldStart = nil
+        wait { self.system.follows.count == 4 }
+        XCTAssertEqual(system.follows.last, [left.id])
+        XCTAssertFalse(system.overlapped)
+    }
+
+    func testAPermissionLeavesATrackingThatHolds() {
+        let left = taken(.left)
+        wait { self.system.runs == 1 && self.system.isIdle }
+        spatial.trackingAllowed()
+        let stylus = connect(nil)
+        wait { stylus.handAsks == 1 }
+        XCTAssertEqual(system.follows, [[left.id]])
+    }
+
     /// A start that is refused can end its provider too, and the session tells of that.
     func testARefusalThatIsToldOfTwiceMakesNoMoreTries() {
         system.refusals = 100
@@ -513,7 +548,7 @@ final class SpatialControllersTests: XCTestCase {
 
 private struct Refused: Error {}
 
-private final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
+final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
     let id = UUID()
     private let made: SenseHand?
     private let lock = NSLock()
@@ -570,7 +605,7 @@ private final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
     var steps: [SpatialPulses.Step] { lock.withLock { played } }
 }
 
-private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
+final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
     private struct State {
         var found: ((SpatialDevice) -> Void)?
         var left: ((SpatialDevice) -> Void)?
