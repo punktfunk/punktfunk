@@ -50,6 +50,8 @@ pub struct GameHooks {
     pub leaves: fn(stopped: bool) -> bool,
     /// A game the host can follow runs in this compositor process. Reads processes.
     pub runs_in: fn(u32) -> bool,
+    /// The host is ending the game this compositor process goes down with. Asked under no lock.
+    pub ends_in: fn(u32) -> bool,
 }
 
 /// Backend contract: [`DisplayOwnership`], [`VirtualOutput`], [`VirtualDisplay`].

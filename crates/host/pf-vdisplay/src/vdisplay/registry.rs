@@ -2391,6 +2391,9 @@ mod linux {
         // Held across the reuse probe and the create below: a second create on this seat is a
         // second compositor under one Steam home, and a waiter must see what the first publishes.
         let _seat = create_slot(backend, &isolation);
+        if vd.sole_instance() {
+            let_game_close(backend, &isolation);
+        }
         if let Some(out) = try_reuse(vd, screen, &isolation, cur_epoch, park, &quit) {
             return Ok(out);
         }
@@ -3210,6 +3213,28 @@ mod linux {
         es.iter()
             .find(|e| e.generation == pool_gen)
             .and_then(|e| e.pid)
+    }
+
+    /// Longer than the host gives a game to close before it kills it.
+    const GAME_CLOSE: Duration = Duration::from_secs(12);
+
+    /// While the host ends the game a kept compositor goes down with, wait until that compositor
+    /// is gone. A session that took it would lose its display, and a create would retire it
+    /// before the game has saved.
+    fn let_game_close(backend: &'static str, isolation: &Option<String>) {
+        let Some(hooks) = crate::GAME_HOOKS.get() else {
+            return;
+        };
+        let pids: Vec<u32> = (reg().entries.lock().unwrap().iter())
+            .filter(|e| kept(e) && e.backend == backend && e.isolation == *isolation)
+            .filter_map(|e| e.pid)
+            .collect();
+        let deadline = Instant::now() + GAME_CLOSE;
+        for pid in pids.into_iter().filter(|&pid| (hooks.ends_in)(pid)) {
+            while crate::proc::pid_alive(pid) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
 
     /// Tear down every kept display of `backend` sharing `isolation`, so a sole-instance

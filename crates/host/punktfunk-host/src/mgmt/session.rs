@@ -493,9 +493,10 @@ impl GameEnder {
 /// Ends games nobody is streaming: those waiting out the reconnect window and launches left
 /// running after their session ended (`detached` in `GET /status`). With `streaming`, also ends
 /// games still on a live session; the session itself stays up (`DELETE /session` plus
-/// `game_on_session_end`). `app_id` narrows it to one title. A game this host started on its
-/// own screen (`local`) ends only when `app_id` names it. A paired device ends only games it
-/// launched, and a `local` game when it holds the launch grant and calls from this device.
+/// `game_on_session_end`). A game still streaming in a gamescope of its own ends only if its
+/// session leaves within 10 seconds. `app_id` narrows it to one title. A game this host started
+/// on its own screen (`local`) ends only when `app_id` names it. A paired device ends only games
+/// it launched, and a `local` game when it holds the launch grant and calls from this device.
 #[utoipa::path(
     post,
     path = "/game/end",

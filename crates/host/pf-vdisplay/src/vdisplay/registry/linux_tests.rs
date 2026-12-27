@@ -1207,6 +1207,7 @@ fn a_gamescope_stays_for_the_game_its_stream_leaves() {
         let set = crate::GAME_HOOKS.set(crate::GameHooks {
             leaves: |stopped| stopped && LEAVES.load(Ordering::SeqCst),
             runs_in: |_| GAME.load(Ordering::SeqCst),
+            ends_in: |_| false,
         });
         assert!(set.is_ok(), "one per child");
         let pid = Some(std::process::id());
@@ -1367,8 +1368,40 @@ fn a_game_closes_with_its_devices_access() {
 /// Every game stays after its stream, and `runs` says where one runs. Once per child.
 fn game_runs(runs_in: fn(u32) -> bool) {
     let leaves = |_| true;
-    let set = crate::GAME_HOOKS.set(crate::GameHooks { leaves, runs_in });
+    let ends_in = |_| false;
+    let set = crate::GAME_HOOKS.set(crate::GameHooks {
+        leaves,
+        runs_in,
+        ends_in,
+    });
     assert!(set.is_ok(), "one per child");
+}
+
+/// A session waits while the host ends the game a kept gamescope goes down with, then gets a
+/// gamescope of its own.
+#[test]
+fn a_session_waits_for_a_gamescope_that_closes_with_its_game() {
+    let name = "a_session_waits_for_a_gamescope_that_closes_with_its_game";
+    in_child(name, KEPT, || {
+        let set = crate::GAME_HOOKS.set(crate::GameHooks {
+            leaves: |_| true,
+            runs_in: |_| true,
+            ends_in: |_| true,
+        });
+        assert!(set.is_ok(), "one per child");
+        let mut game = std::process::Command::new("sleep")
+            .arg("1")
+            .spawn()
+            .expect("the fake gamescope");
+        let fake = spawning("gamescope");
+        fake.script(|s| (s.pid, s.sole_instance) = (Some(game.id()), true));
+        drop(acquire(&fake, MODE, true));
+        fake.script(|s| s.pid = Some(std::process::id()));
+        let next = acquire(&fake, MODE, true);
+        assert!(!crate::proc::pid_alive(game.id()), "the game could save");
+        assert!(next.reused_gen.is_none(), "not the one that closed");
+        let _ = game.wait();
+    });
 }
 
 fn stop() -> Arc<AtomicBool> {

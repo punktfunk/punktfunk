@@ -531,6 +531,7 @@ fn startup(args: &[String]) {
     let _ = pf_vdisplay::GAME_HOOKS.set(pf_vdisplay::GameHooks {
         leaves: |stopped| session_settings::get().game_on_session_end.leaves(stopped),
         runs_in: session_launch::game_runs_in,
+        ends_in: launchreg::ends_in,
     });
 
     // Once: the voice-chat pin reaches processes and the console user through the host.

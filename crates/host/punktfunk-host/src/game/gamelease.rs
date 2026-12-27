@@ -71,8 +71,8 @@ pub struct OwnedChild {
 
 #[derive(Clone, Debug)]
 pub enum LeaseKind {
-    /// Bare-spawn gamescope: node death is the exit; releasing the display
-    /// ends the game. Detection and termination stay with the display layer.
+    /// Bare-spawn gamescope: node death is the exit; closing the display
+    /// ends the game.
     Nested,
     /// Host-spawned child. Process group is the game until it proves a shim,
     /// then [`LeaseKind::Matched`].
@@ -159,10 +159,13 @@ pub struct LeaseShared {
     /// Set when the session drops its [`GameLease`]. The watcher goes on alone, to report the
     /// game's exit ([`Watcher::watch_exit`]).
     cancel: Arc<AtomicBool>,
-    /// Recognition. Empty for [`LeaseKind::Nested`] / [`LeaseKind::Untracked`].
+    /// Recognition. Empty for [`LeaseKind::Untracked`] and a game with no detect signals.
     spec: DetectSpec,
     /// Process tree recognition may look in ([`LeaseRequest::scope_pid`]).
     scope_pid: Option<u32>,
+    /// The compositor a nested game runs in ([`LeaseRequest::gamescope`]).
+    #[cfg(target_os = "linux")]
+    pub(in crate::game) gamescope: Option<crate::procscan::ProcRef>,
     /// Launch instant on the process-start timeline ([`launch_clock`]): adopt
     /// floor. `None` = no clock, so only detect signals are used.
     launch_stamp: Option<f64>,
@@ -175,8 +178,8 @@ pub struct LeaseShared {
     /// This launch's registry slot ([`crate::launchreg::LiveProcs`]): [`terminate()`]
     /// marks the record ending, then drops it. `None` if unrecorded.
     procs: Option<crate::launchreg::LiveProcs>,
-    /// Asked to end: a second request is a no-op, and the watcher's exit is
-    /// not the player quitting.
+    /// Being ended: another request is a no-op, and the watcher's exit is not the player
+    /// quitting. Cleared when the game runs on.
     terminating: AtomicBool,
     /// Seen running at least once. Distinguishes "exited" from "never started".
     was_running: AtomicBool,
@@ -358,6 +361,10 @@ pub struct LeaseRequest {
     /// ([`crate::procscan::under`]). `None` scans the whole uid, as every other lease does.
     /// [`scan_scope`] owns when it may be set.
     pub scope_pid: Option<u32>,
+    /// The process of the gamescope a nested game runs in, whichever session started that one.
+    /// Ending the game closes it.
+    #[cfg(target_os = "linux")]
+    pub gamescope: Option<u32>,
     /// Opens a launcher, not a game: always [`LeaseKind::Untracked`].
     ///
     /// A launcher has no exit to detect (Big Picture is a mode of Steam, not
@@ -497,6 +504,8 @@ pub fn open(req: LeaseRequest, on_exit: OnExit) -> GameLease {
         spec,
         nested,
         scope_pid,
+        #[cfg(target_os = "linux")]
+        gamescope,
         launcher,
         child,
         spawned,
@@ -558,6 +567,8 @@ pub fn open(req: LeaseRequest, on_exit: OnExit) -> GameLease {
         cancel: Arc::new(AtomicBool::new(false)),
         spec,
         scope_pid,
+        #[cfg(target_os = "linux")]
+        gamescope: gamescope.and_then(crate::procscan::resolve),
         launch_stamp,
         child: Mutex::new(owned),
         spawned,
@@ -1222,16 +1233,19 @@ impl Watcher {
     /// what it starts, so the game is listed as left running. The search runs its window out: the
     /// first process can be a starter that hands over, and a record naming only that one reads as
     /// gone, so a reconnect would start a second copy. It ends early once a game that comes up is
-    /// not this launch's. The first find sends `game.running`, once. Returns what it was last
-    /// seen as, for the exit watch.
+    /// not this launch's, or once the host ends the game. A nested game's end needs the processes
+    /// recorded here, so its search goes on. The first find sends `game.running`, once. Returns
+    /// what it was last seen as, for the exit watch.
     fn record_late_start(&self) -> Option<Vec<crate::procscan::ProcRef>> {
         let procs = (self.procs.as_ref()).filter(|_| !self.shared.spec.is_empty())?;
         let mut known = None;
         let left = Instant::now();
         let mut seen_since: Option<Instant> = None;
         let mut settled = false;
+        let ending =
+            || self.shared.is_terminating() && !matches!(self.shared.kind, LeaseKind::Nested);
         while left.elapsed() < crate::launchreg::IN_FLIGHT_WINDOW
-            && !self.shared.is_terminating()
+            && !ending()
             && crate::launchreg::can_start(procs)
         {
             let live = self.shared.find_procs(&self.scanner);
@@ -1652,12 +1666,16 @@ pub fn readopt(fingerprint: Option<&str>, app: Option<&str>) -> Vec<Arc<LeaseSha
     reprieved
 }
 
+/// The games waiting for their device to reconnect, with the seconds each has left. One the
+/// host has ended waits for nobody. A game that ended by itself keeps its row: the exit watch
+/// also reports that when a launcher takes longer than [`EXIT_CONFIRM`] to start the game.
 pub fn pending_snapshot() -> Vec<(Arc<LeaseShared>, u64)> {
     let now = Instant::now();
     registry()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
+        .filter(|p| !(p.shared.is_terminating() && p.shared.state() == GameState::Exited))
         .map(|p| {
             (
                 p.shared.clone(),
@@ -1665,6 +1683,16 @@ pub fn pending_snapshot() -> Vec<(Arc<LeaseShared>, u64)> {
             )
         })
         .collect()
+}
+
+/// Whether a game in the gamescope `screen` still waits for its device to reconnect. One that is
+/// over needs no screen.
+#[cfg(target_os = "linux")]
+fn awaited_in(screen: crate::procscan::ProcRef) -> bool {
+    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    (reg.iter().map(|p| &p.shared))
+        .filter(|s| s.state() != GameState::Exited)
+        .any(|s| s.gamescope == Some(screen))
 }
 
 /// End pending games now. `owner` keeps it to one device's launches and
@@ -1708,12 +1736,26 @@ pub fn end_detached(d: crate::launchreg::Detached, why: &'static str) {
 
 /// [`end_detached`] on this thread, bounded by [`TERM_GRACE`] and the close of the launch's screen.
 fn end_detached_blocking(d: crate::launchreg::Detached, why: &str) {
+    let game = crate::events::GameRefPayload {
+        app: d.game.id.clone(),
+        title: d.game.title.clone(),
+        store: d.game.store.clone(),
+        client: d.client().to_string(),
+        fingerprint: Some(d.fingerprint.clone()),
+        plane: d.plane,
+        preset: None,
+        profile: None,
+    };
+    end_left(d, game, why);
+}
+
+/// [`end_detached_blocking`], with `game` as `game.exited` names it. The launch record can't name
+/// the preset or the profile; the lease of the session that launched the game does.
+fn end_left(d: crate::launchreg::Detached, game: crate::events::GameRefPayload, why: &str) {
     #[cfg(target_os = "linux")]
     if let Some(screen) = d.screen {
-        let closes = "closed (the game left in it was ended)";
-        crate::vdisplay::registry::retire_kept_compositor(closes, |pid| pid == screen.pid);
         // The pool keeps a display that a session took meanwhile.
-        if !crate::procscan::alive(&[screen]).is_empty() {
+        if !terminate::close_screen(screen) {
             tracing::info!(title = %d.game.title, "game not ended: its display is still up");
             crate::launchreg::not_ended(&d.procs);
             return;
@@ -1727,16 +1769,7 @@ fn end_detached_blocking(d: crate::launchreg::Detached, why: &str) {
     crate::launchreg::ended(&d.procs);
     crate::emulators::exchange::after_exit(d.game.id.as_deref());
     crate::events::emit(crate::events::EventKind::GameExited {
-        game: crate::events::GameRefPayload {
-            app: d.game.id.clone(),
-            title: d.game.title.clone(),
-            store: d.game.store.clone(),
-            client: d.client().to_string(),
-            fingerprint: Some(d.fingerprint.clone()),
-            plane: d.plane,
-            preset: None,
-            profile: None,
-        },
+        game,
         reason: crate::events::GameEndReason::Terminated,
     });
 }
@@ -1912,6 +1945,8 @@ mod tests {
             spec,
             nested,
             scope_pid: None,
+            #[cfg(target_os = "linux")]
+            gamescope: None,
             launcher: false,
             child: None,
             spawned: None,
@@ -2486,19 +2521,11 @@ mod tests {
         crate::launchreg::claim(Some(fp), Some(id), false, launch_clock()).abandon();
     }
 
-    /// A game left in its own gamescope, with no process the host knows, is on `/status` and ends
-    /// with that gamescope. Another device's stays, and so does one a session streams again.
+    /// A display of the real pool, as a session holds it. A `sleep` stands in for its gamescope
+    /// and ends when the pool lets the display go.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn a_left_game_with_no_known_process_ends_with_its_own_display() {
-        use crate::session_launch::launch_rows;
-        use crate::vdisplay::{registry, Compositor, DisplayKind, DisplayOwnership, VirtualOutput};
-        const TEST: &str = "a_left_game_with_no_known_process_ends_with_its_own_display";
-        let kept = [("PUNKTFUNK_MONITOR_LINGER_MS", "60000")];
-        if !launch_rows::in_scratch_child_with(module_path!(), TEST, &kept) {
-            return;
-        }
-        /// Stands in for a gamescope: its process ends when the pool lets the display go.
+    fn shows(width: u32) -> crate::vdisplay::VirtualOutput {
+        use crate::vdisplay::{Compositor, DisplayKind, DisplayOwnership, VirtualOutput};
         struct Screen(std::process::Child);
         impl Drop for Screen {
             fn drop(&mut self) {
@@ -2526,17 +2553,30 @@ mod tests {
                 Ok(out)
             }
         }
-        let shows = |width| {
-            let mode = punktfunk_core::Mode {
-                width,
-                height: 720,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            };
-            let mut vd: Box<dyn crate::vdisplay::VirtualDisplay> = Box::new(Spawn);
-            let quit = Arc::<AtomicBool>::default();
-            registry::acquire(&mut vd, mode, None, Default::default(), quit, None).unwrap()
+        let mode = punktfunk_core::Mode {
+            width,
+            height: 720,
+            refresh_hz: 60,
+            refresh_mhz: 0,
         };
+        let mut vd: Box<dyn crate::vdisplay::VirtualDisplay> = Box::new(Spawn);
+        let quit = Arc::<AtomicBool>::default();
+        crate::vdisplay::registry::acquire(&mut vd, mode, None, Default::default(), quit, None)
+            .unwrap()
+    }
+
+    /// A game left in its own gamescope, with no process the host knows, is on `/status` and ends
+    /// with that gamescope. Another device's stays, and so does one a session streams again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_left_game_with_no_known_process_ends_with_its_own_display() {
+        use crate::session_launch::launch_rows;
+        use crate::vdisplay::{registry, VirtualOutput};
+        const TEST: &str = "a_left_game_with_no_known_process_ends_with_its_own_display";
+        let kept = [("PUNKTFUNK_MONITOR_LINGER_MS", "60000")];
+        if !launch_rows::in_scratch_child_with(module_path!(), TEST, &kept) {
+            return;
+        }
         const APP: &str = "desktop:left.desktop";
         let plays = |fp: &str, out: &VirtualOutput| {
             let claim = crate::launchreg::claim(Some(fp), Some(APP), false, None);
@@ -2589,6 +2629,248 @@ mod tests {
         assert!(up(their_screen), "another device's");
         assert_eq!(listed("fp-theirs"), Some(("detached", false)));
         assert_eq!(registry::release(None), 1);
+    }
+
+    /// A nested game whose reconnect window is over goes down with its own gamescope and no other.
+    /// One that a session streams is ended once that session has left, as a game left running.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ending_a_nested_game_leaves_every_other_display() {
+        use crate::launchreg::{claim, detached, not_ended, take_left};
+        use crate::session_launch::launch_rows;
+        const TEST: &str = "ending_a_nested_game_leaves_every_other_display";
+        let kept = [("PUNKTFUNK_MONITOR_LINGER_MS", "60000")];
+        if !launch_rows::in_scratch_child_with(module_path!(), TEST, &kept) {
+            return;
+        }
+        const FP: Option<&str> = Some("fp-nested");
+        const APP: &str = "custom:nested";
+        let up = |p| !crate::procscan::alive(&[p]).is_empty();
+        let nested = |screen: crate::procscan::ProcRef, procs| {
+            let mut r = req(APP, DetectSpec::default(), true);
+            (r.gamescope, r.procs) = (Some(screen.pid), procs);
+            r.profile = Some(crate::events::ProfileRef {
+                id: "player".into(),
+                display_name: "Player".into(),
+            });
+            open(r, Box::new(|| {}))
+        };
+        let plays = || {
+            let out = shows(1280);
+            let screen = out.pid.and_then(crate::procscan::resolve).expect("up");
+            let claim = claim(FP, Some(APP), false, None);
+            claim.nested_in(screen, true);
+            claim.launched();
+            let lease = nested(screen, claim.procs());
+            (lease.shared(), (lease, claim), out, screen)
+        };
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let end = Instant::now() + TERM_GRACE + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let a_moment = || std::thread::sleep(Duration::from_millis(300));
+        let left = || detached().iter().any(|d| d.fingerprint == "fp-nested");
+        let mut events = crate::events::bus().subscribe_live();
+        let mut exits = || {
+            let mut heard = 0;
+            while let Ok(e) = events.try_recv() {
+                if let crate::events::EventKind::GameExited { game, .. } = e.kind {
+                    let profile = game.profile.map(|p| p.id);
+                    assert_eq!(profile.as_deref(), Some("player"), "a hook can name it");
+                    heard += 1;
+                }
+            }
+            heard
+        };
+        let mut one_exit = || {
+            let end = Instant::now() + TERM_GRACE;
+            let mut heard = 0;
+            while heard == 0 {
+                assert!(Instant::now() < end, "its exit is reported");
+                std::thread::sleep(Duration::from_millis(20));
+                heard += exits();
+            }
+            a_moment();
+            assert_eq!(heard + exits(), 1, "one exit");
+        };
+        let theirs = shows(1920);
+        let other = theirs.pid.and_then(crate::procscan::resolve).expect("up");
+        drop(theirs);
+
+        // The reconnect window is over.
+        let (game, session, out, screen) = plays();
+        drop((session, out));
+        let again = shows(1280);
+        assert!(
+            !terminate::terminate_blocking(&game, false, "test asked"),
+            "a session took it"
+        );
+        drop(again);
+        let mut r = req("custom:in", DetectSpec::default(), true);
+        r.gamescope = Some(screen.pid);
+        let beside = open(r, Box::new(|| {}));
+        let fp = Some("fp-beside".to_string());
+        arm_grace(beside.shared(), fp, Duration::from_secs(3_600));
+        assert!(
+            !terminate::terminate_blocking(&game, false, "test asked"),
+            "a game there waits for its device"
+        );
+        assert!(up(screen) && left(), "it runs on");
+        beside.shared().set_state(GameState::Exited);
+        let taken = take_left(game.procs.as_ref().unwrap()).expect("it can be ended");
+        assert!(!left(), "on its way out");
+        assert!(crate::launchreg::ends_in(screen.pid), "a new session waits");
+        not_ended(&taken.procs);
+        assert!(!crate::launchreg::ends_in(screen.pid));
+        let past = claim(Some("fp-past"), Some("custom:in"), false, None);
+        past.nested_in(screen, true);
+        past.launched();
+        assert!(
+            terminate::terminate_blocking(&game, false, "test asked"),
+            "no other game there waits"
+        );
+        past.abandon();
+        assert!(is_pending("custom:in"), "the host did not end that one");
+        assert_eq!(readopt(Some("fp-beside"), Some("custom:in")).len(), 1);
+        assert!(!up(screen) && up(other), "its own display, no other");
+
+        // With a process known, the game is asked first and its screen is the pool's to close.
+        let mut app = std::process::Command::new("sleep").arg("60").spawn();
+        let app = app.as_mut().expect("spawn the game");
+        let known = crate::procscan::resolve(app.id()).expect("it runs");
+        let (game, session, out, screen) = plays();
+        let procs = session.1.procs().expect("a record");
+        procs.lock().unwrap().push(known);
+        drop((session, out));
+        let ended = std::thread::scope(|s| {
+            let end = s.spawn(|| terminate::terminate_blocking(&game, false, "test asked"));
+            app.wait().unwrap();
+            end.join().unwrap()
+        });
+        assert!(ended && up(screen), "the game was asked, its screen left");
+        one_exit();
+        let why = "closed for the next part";
+        crate::vdisplay::registry::retire_kept_compositor(why, |pid| pid == screen.pid);
+
+        // The same through the reaper, for a device with no launch record.
+        let out = shows(1280);
+        let screen = out.pid.and_then(crate::procscan::resolve).expect("up");
+        let lease = nested(screen, None);
+        let game = lease.shared();
+        drop((lease, out));
+        arm_grace(game, None, Duration::from_millis(50));
+        until("closed when its window ran out", &|| !up(screen));
+        one_exit();
+
+        // During the stream, with no process known.
+        let (game, session, out, screen) = plays();
+        terminate(game.clone(), "test asked");
+        a_moment();
+        assert!(up(screen), "the session has not left");
+        // Its connection drops: the game's own window must not keep its screen up.
+        let fp = FP.map(str::to_string);
+        arm_grace(game.clone(), fp, Duration::from_secs(3_600));
+        drop((session, out));
+        until("ended once the session left", &|| !up(screen));
+        assert!(up(other), "no other");
+        one_exit();
+        assert!(!is_pending(APP), "no row waits for its device");
+        assert_eq!(readopt(FP, Some(APP)).len(), 1);
+
+        // With one: the pool has the display first, so the game has time to close.
+        let mut app = std::process::Command::new("sleep").arg("60").spawn();
+        let app = app.as_mut().expect("spawn the game");
+        let known = crate::procscan::resolve(app.id()).expect("it runs");
+        let (game, session, out, screen) = plays();
+        session
+            .1
+            .procs()
+            .expect("a record")
+            .lock()
+            .unwrap()
+            .push(known);
+        terminate(game.clone(), "test asked");
+        drop(session);
+        a_moment();
+        assert!(app.try_wait().unwrap().is_none(), "its display is in use");
+        drop(out);
+        app.wait().unwrap();
+        assert!(up(screen), "the pool's to close");
+        one_exit();
+
+        // The session stays.
+        let (game, session, out, screen) = plays();
+        terminate(game.clone(), "test asked");
+        until("nobody left", &|| !game.is_terminating());
+        assert_eq!(game.state(), GameState::Running);
+        assert!(up(screen));
+        // Its stop closes the display: nothing is left to end.
+        terminate(game.clone(), "test asked");
+        drop(out);
+        assert_eq!(crate::vdisplay::registry::release(None), 2);
+        a_moment();
+        drop(session);
+        let ended = |game: &LeaseShared| game.state() == GameState::Exited;
+        until("it went with the display", &|| ended(&game));
+        one_exit();
+
+        // The pool has let the display go, and its gamescope is still closing.
+        let mut closing = std::process::Command::new("sleep").arg("60").spawn();
+        let closing = closing.as_mut().expect("spawn the gamescope");
+        let screen = crate::procscan::resolve(closing.id()).expect("it runs");
+        let lease = nested(screen, None);
+        let game = lease.shared();
+        drop(lease);
+        terminate(game, "its window ran out");
+        one_exit();
+        assert!(up(screen), "reported while it closes");
+        let claim = claim(FP, Some(APP), false, None);
+        claim.nested_in(screen, true);
+        claim.launched();
+        let lease = nested(screen, claim.procs());
+        let game = lease.shared();
+        terminate(game.clone(), "test asked");
+        drop((lease, claim));
+        a_moment();
+        assert!(!ended(&game), "not before the gamescope is gone");
+        closing.kill().unwrap();
+        closing.wait().unwrap();
+        until("it went with the gamescope", &|| ended(&game));
+        one_exit();
+    }
+
+    /// End game while Steam still starts the title: the game is ended once it comes up.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_nested_game_that_starts_after_its_end_was_asked_is_ended() {
+        const ID: &str = "steam:149";
+        let td = tempfile::tempdir().unwrap();
+        // Named `sleep`: coreutils built as one program picks the tool by its own name.
+        let exe = td.path().join("sleep");
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let claim = crate::launchreg::claim(Some("fp-late-end"), Some(ID), false, launch_clock());
+        claim.launched();
+        let mut r = req(ID, DetectSpec::dir(td.path()), true);
+        r.procs = claim.procs();
+        let lease = open(r, Box::new(|| {}));
+        terminate(lease.shared(), "test asked");
+        drop((lease, claim));
+        let mut game = std::process::Command::new(&exe).arg("60").spawn().unwrap();
+        let end = Instant::now() + TERM_GRACE + SHIM_WINDOW;
+        let status = loop {
+            if let Some(status) = game.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > end {
+                game.kill().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "asked to close");
     }
 
     /// The reaper ends a game when its window closes, well inside a second.
@@ -2700,6 +2982,8 @@ mod tests {
                 spec: DetectSpec::steam(999_001),
                 nested: false,
                 scope_pid: None,
+                #[cfg(target_os = "linux")]
+                gamescope: None,
                 launcher: false,
                 child: Some((child, false)),
                 spawned: None,
@@ -3165,6 +3449,8 @@ mod tests {
                 spec: DetectSpec::dir(td.path()),
                 nested: false,
                 scope_pid: None,
+                #[cfg(target_os = "linux")]
+                gamescope: None,
                 launcher: false,
                 child: Some((child, true)),
                 spawned: None,
@@ -3344,7 +3630,7 @@ mod tests {
         let shared = lease.shared();
         drop(lease); // the session left; the watcher hands the child to a waiter
         let started = Instant::now();
-        terminate::terminate_blocking(&shared);
+        terminate::terminate_blocking(&shared, false, "test asked");
         assert!(
             started.elapsed() < TERM_GRACE,
             "sleep dies on SIGTERM; no grace to wait out"

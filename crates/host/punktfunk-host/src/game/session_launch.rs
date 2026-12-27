@@ -210,6 +210,8 @@ impl SessionLaunch {
         let watch = LeaseWatch {
             nested: at.nests,
             scope_pid: scope_pid.flatten(),
+            #[cfg(target_os = "linux")]
+            gamescope: at.pid.filter(|_| at.nests),
             window: window.flatten(),
             outcome: extras.outcome,
         };
@@ -573,7 +575,8 @@ fn keeps_a_game(
     let ended: Vec<_> = (ends.iter())
         .flat_map(|e| crate::procscan::tree(&e.procs))
         .collect();
-    let app_ends = |pid| !crate::procscan::under(&ended, pid).is_empty();
+    let app_ends =
+        |pid| crate::launchreg::ends_in(pid) || !crate::procscan::under(&ended, pid).is_empty();
     kept.ends_with_app && !kept.pid.is_some_and(app_ends)
         || crate::launchreg::runs_in(kept.pid, &ends)
         || crate::procscan::steam_game_runs(kept.pid, &ended)
@@ -944,6 +947,8 @@ pub(in crate::game) struct LeaseWatch {
     /// A bare-spawn gamescope owns the game.
     pub nested: bool,
     pub scope_pid: Option<u32>,
+    #[cfg(target_os = "linux")]
+    pub gamescope: Option<u32>,
     pub window: Option<crate::gamelease::WindowSource>,
     pub outcome: Option<crate::gamelease::OutcomeTx>,
 }
@@ -977,6 +982,8 @@ pub(in crate::game) fn lease(
             spec: target.detect.clone(),
             nested: extras.nested,
             scope_pid: extras.scope_pid,
+            #[cfg(target_os = "linux")]
+            gamescope: extras.gamescope,
             launcher: target.launcher,
             child,
             spawned: spawned.pid,
@@ -1564,7 +1571,7 @@ mod tests {
                 // The display's own spawn ran the command, so the test starts no Steam.
                 spawned_here: true,
                 seat: None,
-                pid: None,
+                pid: Some(std::process::id()),
                 names_steam_game,
                 joined: false,
             };
@@ -1574,7 +1581,13 @@ mod tests {
                 ..LeaseExtras::default()
             };
             seen::take();
-            let _game = launch.start(&at, extras);
+            let game = launch.start(&at, extras).expect("a lease");
+            let gamescope = game.shared().gamescope;
+            assert_eq!(
+                gamescope.map(|g| g.pid),
+                at.pid,
+                "ending the game closes it"
+            );
             let window = seen::take().into_iter().find_map(|step| match step {
                 seen::Step::Lease { window, .. } => Some(window),
                 _ => None,

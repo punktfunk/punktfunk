@@ -2891,7 +2891,7 @@
           "session"
         ],
         "summary": "End a launched game",
-        "description": "Ends games nobody is streaming: those waiting out the reconnect window and launches left\nrunning after their session ended (`detached` in `GET /status`). With `streaming`, also ends\ngames still on a live session; the session itself stays up (`DELETE /session` plus\n`game_on_session_end`). `app_id` narrows it to one title. A game this host started on its\nown screen (`local`) ends only when `app_id` names it. A paired device ends only games it\nlaunched, and a `local` game when it holds the launch grant and calls from this device.",
+        "description": "Ends games nobody is streaming: those waiting out the reconnect window and launches left\nrunning after their session ended (`detached` in `GET /status`). With `streaming`, also ends\ngames still on a live session; the session itself stays up (`DELETE /session` plus\n`game_on_session_end`). A game still streaming in a gamescope of its own ends only if its\nsession leaves within 10 seconds. `app_id` narrows it to one title. A game this host started\non its own screen (`local`) ends only when `app_id` names it. A paired device ends only games\nit launched, and a `local` game when it holds the launch grant and calls from this device.",
         "operationId": "endGame",
         "requestBody": {
           "content": {

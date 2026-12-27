@@ -209,16 +209,29 @@ fn own_screen(recs: &[Record], rec: &Record) -> Option<crate::procscan::ProcRef>
 
 /// A session uses the display of the compositor process `pid`.
 fn streams(pid: u32) -> bool {
+    display_state(pid).is_some_and(|s| s == "active")
+}
+
+/// The pool still has the display of the compositor process `pid`, in use or kept.
+#[cfg(target_os = "linux")]
+pub fn pooled(pid: u32) -> bool {
+    display_state(pid).is_some()
+}
+
+/// The state of the pooled display of the compositor process `pid`
+/// ([`crate::vdisplay::registry::DisplayInfo::state`]). `None` once the pool has let it go.
+fn display_state(pid: u32) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         use crate::vdisplay::registry::{compositor_pid_for, snapshot};
-        (snapshot().displays.iter())
-            .any(|d| d.state == "active" && compositor_pid_for(d.slot) == Some(pid))
+        (snapshot().displays.into_iter())
+            .find(|d| compositor_pid_for(d.slot) == Some(pid))
+            .map(|d| d.state)
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
-        false
+        None
     }
 }
 
@@ -407,6 +420,21 @@ pub fn plays_in(pid: u32) -> bool {
         .any(|r| matches!(claim_liveness(r), Liveness::Running))
 }
 
+/// The host is ending the game that the compositor process `pid` goes down with.
+#[cfg(target_os = "linux")]
+pub fn ends_in(pid: u32) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter())
+        .any(|r| r.ending && r.ends_compositor && r.compositor.is_some_and(|c| c.pid == pid))
+}
+
+/// The host is ending this launch's game ([`ending`]).
+#[cfg(target_os = "linux")]
+pub fn is_ending(procs: &LiveProcs) -> bool {
+    let recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    (recs.iter()).any(|r| r.ending && Arc::ptr_eq(&r.procs, procs))
+}
+
 /// Whether a [`claim`] of the same title by this client would adopt its running copy.
 #[cfg(target_os = "linux")]
 pub fn adopts(fingerprint: Option<&str>, game_id: Option<&str>, launcher: bool) -> bool {
@@ -452,8 +480,8 @@ pub fn ending(procs: &LiveProcs) {
     }
 }
 
-/// The host could not end this launch's game after [`take_detached`]: it runs on, and a claim
-/// adopts it again.
+/// The host could not end this launch's game after [`take_detached`] or [`take_left`]: the game
+/// runs on, and a claim adopts it again.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux nests"))]
 pub fn not_ended(procs: &LiveProcs) {
     let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
@@ -596,6 +624,21 @@ pub fn take_detached(owner: Option<&str>, app: Option<&str>) -> Vec<Detached> {
         }
     }
     taken
+}
+
+/// [`take_detached`] for the one launch of `procs`, once its session has left and the pool keeps
+/// its display. `None` while the pool is closing that display: the game goes with it.
+#[cfg(target_os = "linux")]
+pub fn take_left(procs: &LiveProcs) -> Option<Detached> {
+    let mut recs = reg().records.lock().unwrap_or_else(|e| e.into_inner());
+    let i = recs.iter().position(|r| Arc::ptr_eq(&r.procs, procs))?;
+    let kept = |pid| display_state(pid).is_some_and(|s| s != "active");
+    if recs[i].compositor.is_some_and(|c| !kept(c.pid)) {
+        return None;
+    }
+    let left = detached_view(&recs, &recs[i])?;
+    recs[i].ending = true;
+    Some(left)
 }
 
 /// Whether a screen left on plane `a` goes to a session of the same profile on `b`. Moonlight's
