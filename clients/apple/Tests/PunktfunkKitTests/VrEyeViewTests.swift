@@ -2,6 +2,7 @@
 
 #if os(macOS)
 import simd
+import Spatial
 import XCTest
 @testable import PunktfunkKit
 
@@ -15,6 +16,16 @@ extension VrEyeView {
         self.init(projection: simd_float4x4(
             SIMD4(2 / (right - left), 0, 0, 0), SIMD4(0, 2 / (up - down), 0, 0),
             SIMD4((right + left) / (right - left), (up + down) / (up - down), 0, -1), SIMD4(0, 0, near, 0)), toHead: toHead)
+    }
+
+    /// A view whose projection Apple's Spatial makes, with each tangent counted outward.
+    static func spatial(_ t: SIMD4<Float>, near: Double = 0.1, far: Double) -> VrEyeView {
+        let m = ProjectiveTransform3D(
+            leftTangent: Double(-t.x), rightTangent: Double(t.y), topTangent: Double(-t.z), bottomTangent: Double(t.w),
+            nearZ: near, farZ: far, reverseZ: true).matrix
+        return VrEyeView(projection: simd_float4x4(
+            SIMD4<Float>(m.columns.0), SIMD4<Float>(m.columns.1), SIMD4<Float>(m.columns.2), SIMD4<Float>(m.columns.3)),
+            toHead: matrix_identity_float4x4)
     }
 
     /// Fields about as wide as the Vision Pro's.
@@ -53,6 +64,19 @@ final class VrEyeViewTests: XCTestCase {
         // A corner of the picture is a corner of clip space.
         XCTAssertLessThan(simd_length(view.place(ofHead: view.offset + view.ray(SIMD2(0, 0))) - SIMD2(0, 0)), 1e-5)
         XCTAssertLessThan(simd_length(view.place(ofHead: view.offset + view.ray(SIMD2(1, 1))) - SIMD2(1, 1)), 1e-5)
+    }
+
+    /// The far plane is at infinity or nearer, and the field reads the same.
+    func testAProjectionOfSpatialsReadsTheSame() {
+        let t = V.left.tangents
+        for (far, at5) in [(Double.infinity, Float(0.02)), (50, 0.1 * 45 / (5 * 49.9))] {
+            let view = V.spatial(t, far: far)
+            XCTAssertLessThan(simd_reduce_max(abs(view.tangents - t)), 1e-6)
+            XCTAssertEqual(view.depth(z: -0.1), 1, accuracy: 1e-6)
+            XCTAssertEqual(view.depth(z: -5), at5, accuracy: 1e-7)
+            XCTAssertEqual(view.depth(z: -Float(min(far, 1e9))), 0, accuracy: 1e-7)
+            for uv in grid { XCTAssertLessThan(simd_length(view.place(ofHead: view.ray(uv)) - uv), 1e-6) }
+        }
     }
 
     func testAnUnturnedViewIsItsOwnStreamEye() {

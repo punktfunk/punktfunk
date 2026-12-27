@@ -113,6 +113,37 @@ final class VrSpaceRendererTests: XCTestCase {
         }
     }
 
+    /// The waiting room and over it a frame as the host sends it to `view`'s stream eye, `k` its shape.
+    /// `picture` tells the colour at a tangent.
+    private func sent(_ r: VrSpaceRenderer, _ view: VrEyeView, _ k: SIMD2<Float>, eye: Int, toFrame: simd_float3x3 = matrix_identity_float3x3,
+                      head: VrView = head, _ picture: (SIMD2<Float>) -> SIMD3<Float>) throws -> VrSpaceRenderer.Scene {
+        let window = VrShape.window(view.streamTangents, k)
+        let planes = try VrPresenterTests.frame(r.device, eye: eye) { _, u, v in
+            picture(VrShape.unsqueeze(window.lowHalf + SIMD2(u, v) * window.highHalf, k))
+        }
+        var scene = room(head)
+        scene.frame = VrFrameDraw(texture: try XCTUnwrap(r.convert(.planar(planes))), toFrame: toFrame, weight: 1, shape: k)
+        return scene
+    }
+
+    /// Flat or shaped, a frame shows the same picture: at each pixel what lies in that pixel's direction.
+    func testAShapedFrameShowsWhatAFlatOneDoes() throws {
+        let r = try Self.renderer(codes: true)
+        // Greys, so the codes are the same in Display P3.
+        let pictures: [(SIMD2<Float>) -> Float] = [{ 0.5 + 0.4 * sin($0.x * 12) }, { 0.5 + 0.4 * sin($0.y * 12) }]
+        for view in Self.views {
+            for k in [VrShape.flat, VrFrameShapes.preferred] {
+                for picture in pictures {
+                    let px = try Self.draw(r, view, sent(r, view, k, eye: 256) { SIMD3(repeating: picture($0)) })
+                    for uv in grid {
+                        let (i, uv) = px.pixel(uv), ray = view.ray(uv), want = picture(SIMD2(ray.x, -ray.y) / -ray.z)
+                        XCTAssertEqual(px.colour[i].x, want, accuracy: 0.01, "\(uv) \(k)")
+                    }
+                }
+            }
+        }
+    }
+
     /// The host drew the frame for the eyes it was told of. A view that has changed since reads it there.
     func testAFrameKeepsTheEyeItWasDrawnFor() throws {
         let r = try Self.renderer(reads: true), told = VrEyeView.left.tangents, now = VrEyeView(tangents: told * 0.8, offset: VrEyeView.left.offset)
@@ -234,6 +265,21 @@ final class VrSpaceRendererTests: XCTestCase {
         }
     }
 
+    /// The floor's depth is what the system's projection gives that point, the far plane at infinity or
+    /// nearer than the sky. What lies beyond that plane gets its depth, 0.
+    func testTheDepthIsTheProjectionsOwn() throws {
+        let r = try Self.renderer(), head = VrView(position: SIMD3(0, 1.6, 0), orientation: VrView.origin.orientation)
+        for far in [Double.infinity, 50] {
+            let view = VrEyeView.spatial(VrEyeView.left.tangents, far: far), px = try Self.draw(r, view, room(head))
+            for uv in grid {
+                let (i, uv) = px.pixel(uv), ray = view.ray(uv), sky = VrSpaceRenderer.farM / -ray.z
+                let along = ray.y < 0 ? min(1.6 / -ray.y, sky) : sky
+                let clip = view.projection * SIMD4(along * ray, 1), want = max(clip.z / clip.w, 0)
+                XCTAssertEqual(px.depth[i], want, accuracy: want * 1e-3 + 1e-6, "\(uv) far \(far)")
+            }
+        }
+    }
+
     /// Where a point of the room lies in the view, and its depth there, by the system's own matrices.
     private func place(_ p: SIMD3<Float>, _ view: VrEyeView, _ head: VrView) -> (uv: SIMD2<Float>, depth: Float) {
         let inHead = head.orientation.inverse.act(p - head.position), v = view.toHead.inverse * SIMD4(inHead, 1)
@@ -340,29 +386,13 @@ final class VrSpaceRendererTests: XCTestCase {
         }
         let standing = VrView.standing, still = VrView.origin.orientation
         try save(Self.draw(r, .left, room(standing), size: size), "1-waiting-room")
-        /// The numbered grid as the host sends it to `view`'s stream eye, `k` its shape.
+        /// The numbered grid as the host sends it to `view`'s stream eye.
         func grid(_ view: VrEyeView, _ k: SIMD2<Float> = VrShape.flat, toFrame: simd_float3x3 = matrix_identity_float3x3) throws -> VrSpaceRenderer.Scene {
-            let t = view.streamTangents, window = VrShape.window(t, k)
-            let planes = try VrPresenterTests.frame(r.device, eye: 1400) { _, u, v in
-                Self.numbered(VrShape.unsqueeze(window.lowHalf + SIMD2(u, v) * window.highHalf, k))
-            }
-            var scene = self.room(standing)
-            scene.frame = VrFrameDraw(texture: try XCTUnwrap(r.convert(.planar(planes))), toFrame: toFrame, weight: 1, shape: k)
-            return scene
+            try sent(r, view, k, eye: 1400, toFrame: toFrame, head: standing, Self.numbered)
         }
-        let straight = try Self.draw(r, .left, grid(.left), size: size)
-        try save(straight, "2-grid-straight")
+        try save(Self.draw(r, .left, grid(.left), size: size), "2-grid-straight")
         try save(Self.draw(r, .left, grid(.left, toFrame: VrReprojection.toFrame(render: still, now: VrEyeView.turn(-10, SIMD3(0, 1, 0)))), size: size), "3-grid-head-turned-10-right")
-        let shaped = try Self.draw(r, .left, grid(.left, VrFrameShapes.preferred), size: size)
-        try save(shaped, "4-grid-shape-0.8")
-        // Each pixel of one lies within what the other has there and a pixel round it.
-        let near = [-size.0 - 1, -size.0, -size.0 + 1, -1, 0, 1, size.0 - 1, size.0, size.0 + 1]
-        let off = (size.0 + 1..<straight.colour.count - size.0 - 1).filter { i in
-            let round = near.map { shaped.colour[i + $0] }
-            let low = round.reduce(round[0], simd_min) - 0.1, high = round.reduce(round[0], simd_max) + 0.1
-            return any(straight.colour[i] .< low) || any(straight.colour[i] .> high)
-        }
-        XCTAssertLessThan(off.count, 1200, "of 1.2 million")
+        try save(Self.draw(r, .left, grid(.left, VrFrameShapes.preferred), size: size), "4-grid-shape-0.8")
         try save(Self.draw(r, .canted, grid(.canted), size: size), "5-grid-view-turned-5-outward")
 
         var scene = try grid(.left)
