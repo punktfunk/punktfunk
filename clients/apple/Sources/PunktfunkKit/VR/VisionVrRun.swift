@@ -41,12 +41,18 @@ public struct VisionVrScenes {
     }
 }
 
+/// The run that has the app's one space, from its ask until it is over.
+@MainActor private var currentRun: AnyObject?
+
 /// Its events come in any order, and it ends once: by the end of its stream, or without one when no layer came
 /// to draw into. Each stream has a run of its own, so nothing that comes late from one touches the next.
 @MainActor
 public final class VisionVrRun<Layer> {
     /// How long an open space may go without its layer, before it counts as one that can't show the stream.
     static var layerLimit: Duration { .seconds(5) }
+    /// How long the system may take to answer the ask for the space. It may be asking the wearer a question, so
+    /// this is longer than they need to read it.
+    static var answerLimit: Duration { .seconds(30) }
 
     private enum State {
         /// The space is asked for, and its layer has not come.
@@ -63,8 +69,8 @@ public final class VisionVrRun<Layer> {
     private let makeStream: @MainActor (Layer, @escaping @MainActor (VrStreamEnd) async -> Void) -> VisionVrStream?
     private let pause: @MainActor (Duration) async -> Void
     private let onOver: @MainActor (VrStreamEnd) -> Void
-    /// What came of the ask for the space.
-    private var answer: Task<VrStreamEnd?, Never>?
+    /// The system answered the ask for the space, or had its time for that.
+    private var isAnswered = false
     /// The app's windows were closed for the stream, and none has come since.
     private var windowIsGone = false
 
@@ -81,14 +87,26 @@ public final class VisionVrRun<Layer> {
 
     /// Asks for the space. Once, before any event.
     public func open() {
+        currentRun = self
         holdScreen()
-        let answer = Task { await scenes.openSpace() }
-        self.answer = answer
-        Task { await answered(await answer.value) }
+        Task { await answered(await scenes.openSpace()) }
+        Task {
+            await pause(Self.answerLimit)
+            guard !isAnswered else { return }
+            runLog.warning("no answer to the ask for the vr space")
+            isAnswered = true
+            // A stream that has its layer goes on.
+            if case .opening = state { end(.spaceUnavailable) }
+        }
     }
 
     private func answered(_ failure: VrStreamEnd?) async {
+        let isLate = isAnswered
+        isAnswered = true
         switch (state, failure) {
+        // The end didn't wait for this space, so nobody else takes it down. A newer run may be in it.
+        case (.ended, nil) where isLate:
+            if currentRun == nil || currentRun === self { await scenes.dismissSpace() }
         case (.ended, _): return // its window stays
         case (.opening, let failure?): end(failure)
         // The layer came first. The stream's own end does the rest.
@@ -147,13 +165,14 @@ public final class VisionVrRun<Layer> {
         holdScreen()
         return Task {
             // A space that is still opening can't be dismissed.
-            _ = await answer?.value
+            while !isAnswered { await pause(.milliseconds(100)) }
             if windowIsGone {
                 scenes.openWindow()
                 for _ in 0..<30 where windowIsGone { await pause(.milliseconds(100)) }
                 if windowIsGone { runLog.warning("no window after a vr stream") }
             }
             await scenes.dismissSpace()
+            if currentRun === self { currentRun = nil }
             onOver(how)
         }
     }

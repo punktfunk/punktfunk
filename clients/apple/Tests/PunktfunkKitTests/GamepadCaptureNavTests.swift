@@ -126,6 +126,22 @@ final class GamepadCaptureNavTests: XCTestCase {
             XCTAssertEqual(heard(), [.confirm])
         }
     }
+
+    /// A stream that starts behind a system alert reads no controller until the app is active: the A that
+    /// was down before the alert would stay down on the host.
+    func testAStreamThatStartsWhileTheAppIsNotActiveReadsNoPad() throws {
+        NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: nil)
+        defer { NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil) }
+        try underTheHold(numbered: true, held: true) { pad, _, heard in
+            let manager = GamepadManager.shared
+            let handle = try XCTUnwrap(manager.forwarded.last.flatMap(manager.handle(for:)))
+            XCTAssertNil(manager.pressedAt[handle])
+            set(pad, pad.buttonB, true)
+            XCTAssertEqual(heard(), [])
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            XCTAssertNotNil(manager.pressedAt[handle])
+        }
+    }
     #endif
 
     /// A map open over the hold turns away every controller but the one it is open for, until

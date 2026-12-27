@@ -301,6 +301,8 @@ public final class GamepadCapture {
     }
 
     public func start() {
+        // No controller reports while the app is not active: a button that reads as held may be up again.
+        suspended = !manager.appActive
         manager.streamStarted(side: side)
         follow()
         movedSub = manager.sidesMoved.sink { [weak self] move in
