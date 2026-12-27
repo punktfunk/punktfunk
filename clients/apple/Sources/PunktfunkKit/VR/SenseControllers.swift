@@ -8,32 +8,6 @@ import Foundation
 import os
 import PunktfunkCore
 
-/// The controllers, as `VrStreamSession` uses them. No call waits for a controller: a read or a
-/// write under way on one that just died has no time limit.
-protocol VrControllersPort: AnyObject, Sendable {
-    /// Has the headset's cameras place the hands from here to `close`, when the core has the hand
-    /// library: by this Mac's hand calibration, and without one by what the core learns of the cameras
-    /// during play. The headset then gives its light reports and camera calibration to the answer.
-    /// Nil: the hands stay at their assumed place beside the head.
-    /// `setCameras` sends the headset one camera mode request and may block. Call it before `open`.
-    func startHands(setCameras: @escaping @Sendable (Psvr2CameraMode) throws -> Void) -> SenseCameras?
-    /// Takes the controllers: those connected now, and each one that connects until `close`. A
-    /// second open changes nothing. `onReport` runs at each report the core took, on the thread
-    /// that read it: it must not wait.
-    func open(onReport: @escaping @Sendable () -> Void)
-    /// Stops their motors, frees their triggers and gives them back to macOS and to other apps,
-    /// after any read or write under way. With `startHands` their lights go off before that, which
-    /// takes about a second. `released` ends once they are back and the cameras are off too. Safe
-    /// when not open.
-    func close(in released: DispatchGroup)
-    /// Adds both to `state` as they are at `ns` on `CLOCK_UPTIME_RAW`, with the poses of their
-    /// hands. One that is off or silent is left out. `toHostNs` turns a time on that clock into
-    /// host time.
-    func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64)
-    /// Plays what the host wants from now, also on a controller that connects later.
-    func play(_ output: PunktfunkVrOutput)
-}
-
 private let senseLog = ClientLog(category: "vr")
 
 /// The controllers of one VR stream. Which device holds each hand is `SenseHands`'s to say: the

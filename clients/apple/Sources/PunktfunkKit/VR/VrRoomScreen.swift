@@ -1,24 +1,26 @@
 // The room screen: a flat game's picture as a large, flat, level screen that stands in the room.
 // Where it stands it hides the waiting room and SteamVR's frame, and it dims the rest of them.
 //
-// `VrPresenter` takes its pictures and what the caller wants of it, its link thread decides place
-// and weight for each refresh (`VrRoomScreenRule`), and the lens shader draws it for each eye with
-// the newest head pose. Nothing here is allocated or run before the first call.
+// The presenter takes its pictures and what the caller wants of it, its render thread decides place
+// and weight for each refresh (`VrRoomScreenRule`), and the shader draws it for each eye with the
+// newest head pose. Nothing here is allocated or run before the first call.
 //
 // Axes are the tracking axes: metres, +x right, +y up, -z forward.
 
-#if os(macOS)
+#if os(macOS) || os(visionOS)
 import Metal
 import simd
 
 /// The room screen's numbers. Each is a choice, to be judged with the headset on.
 enum VrRoomScreen {
+    /// The session's screen that carries the desk's picture.
+    static let screen: UInt8 = 1
     /// About 1,460 panel pixels: 2,560 columns give each 1.75 texels, enough for text.
     static let widthDeg: Float = 60
     /// Beyond the card of text, 2 m away, so that the card over it also stands in front of it.
     static let distance: Float = 2.5
-    /// The panel codes of what is behind keep this share, a fifth of their light: the screen is
-    /// the brightest thing in view, and the room still shows which way is level.
+    /// The codes of what is behind keep this share, a fifth of their light: the screen is the
+    /// brightest thing in view, and the room still shows which way is level.
     static let behind: Float = 0.5
     /// Longer than the card's fade: a field this large that comes in 0.15 s reads as a flash.
     static let fadeS = 0.25
@@ -47,7 +49,7 @@ public enum VrRoomScreenState: Sendable {
 /// A converted picture of the room screen, and what draws it.
 struct VrRoomScreenPicture {
     let texture: MTLTexture
-    /// The lens pass with the room screen in it.
+    /// The pass that draws an eye with the room screen in it.
     let pipeline: MTLRenderPipelineState
 }
 
@@ -68,7 +70,7 @@ struct VrRoomScreenDraw {
     }
 }
 
-/// The lens shader's `RoomScreen`, field for field: 64 bytes.
+/// `RoomScreen` in `VrShader.types`, field for field: 64 bytes.
 struct VrRoomScreenUniform {
     var toScreen: simd_float3x3
     var look: SIMD4<Float>
@@ -100,8 +102,8 @@ struct VrRoomScreenPlace: Equatable {
     }
 }
 
-/// Where the room screen stands and how much of it shows, refresh by refresh. The link thread's own;
-/// it allocates nothing.
+/// Where the room screen stands and how much of it shows, refresh by refresh. Only the
+/// render thread uses it; it allocates nothing.
 struct VrRoomScreenRule {
     private var place: VrRoomScreenPlace?
     /// The count of wishes for a new place that `place` answers.

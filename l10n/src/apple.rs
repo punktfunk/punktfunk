@@ -24,7 +24,7 @@ use crate::catalog::{self, Catalog, Compiled, Ix, Row};
 use crate::json::Json;
 
 /// The usage description messages and the Info.plist keys each one fills.
-const USAGE: [(&str, &[&str]); 4] = [
+const USAGE: [(&str, &[&str]); 5] = [
     (
         "apple_usage_local_network",
         &["NSLocalNetworkUsageDescription"],
@@ -37,6 +37,10 @@ const USAGE: [(&str, &[&str]); 4] = [
             "NSBluetoothAlwaysUsageDescription",
             "NSBluetoothPeripheralUsageDescription",
         ],
+    ),
+    (
+        "apple_usage_accessory_tracking",
+        &["NSAccessoryTrackingUsageDescription"],
     ),
 ];
 

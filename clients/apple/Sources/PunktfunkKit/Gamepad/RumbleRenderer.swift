@@ -81,6 +81,11 @@ enum RumbleTuning {
     static func handoffStart(endsAt: TimeInterval, now: TimeInterval) -> TimeInterval {
         max(endsAt, now)
     }
+    /// How long the next haptic engine waits after `failures` in a row: 0.5 s, doubled each time up to
+    /// 4 s. A broken connection to the system's haptics fails every engine until that restarts.
+    static func retrySeconds(afterFailures failures: Int) -> TimeInterval {
+        min(0.5 * Double(1 << min(failures - 1, 4)), 4)
+    }
 }
 
 /// Two motors' levels, 0...1, for a stretch of a menu cue. Times are in seconds.
@@ -608,8 +613,7 @@ final class RumbleRenderer: @unchecked Sendable {
     /// every rumble update.
     private func scheduleRetryBackoff() {
         consecutiveFailures += 1
-        let shift = min(consecutiveFailures - 1, 4)
-        retryAfter = .now() + min(0.5 * Double(1 << shift), 4)
+        retryAfter = .now() + RumbleTuning.retrySeconds(afterFailures: consecutiveFailures)
         if consecutiveFailures >= 2 {
             // One failure is a hiccup; repeated ones are the wedged-service signature (every
             // XPC connection to gamecontrollerd.haptics breaks — no app on the device can

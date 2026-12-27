@@ -262,6 +262,14 @@ host runs SteamVR for it, and a driver there tells SteamVR that headset is plugg
 describe it to SteamVR: each eye's projection and offset, the panel's refresh rates, its peak
 over SDR white, whether it tracks gaze, and the strongest shape the client reads.
 
+**View** (of a Vision Pro): what the system asks an app to draw for one eye: where that eye is, how
+the view is turned against the head, and its projection. The system may change it from one refresh to
+the next, and it undoes its own lens.
+
+**Stream eye**: the eye the host draws one picture for. It stands where a view's eye is, but looks
+straight along the head, however the view is turned. Its picture covers all the view shows. Where a
+view is not turned the two are one.
+
 **VR state**: the datagram from client to host with the newest of everything the client tracks:
 head, hands, gaze and controllers. A **complete** one leaves at every refresh, and what it lacks
 is gone. Each controller report sends it again, until the moment of that refresh's poses. A report
@@ -274,6 +282,14 @@ printed value says which eyes were seen, never where they point.
 
 **Edge**: one press or one release of a button. VR state carries each button's count of them, so
 a tap that fell between two datagrams still shows.
+
+**Spatial controller**: a controller that visionOS itself tracks in the room. ARKit tells the client
+where it is, and GameController which buttons are down. The two PS VR2 Sense controllers are spatial
+controllers on a Vision Pro. On a Mac they are not: the client reads and tracks them itself.
+
+**Long press**: the left menu button of a spatial controller held for one second, while the right stick
+is at rest and not pressed in. It presses the system button too, which opens SteamVR's dashboard:
+visionOS keeps the controller's PS button for itself.
 
 **Raw height**: a height as the headset's tracker reports it, above a point the tracker chose when
 it started. A height the client sends is above the floor, which the client assumes.
@@ -344,8 +360,9 @@ without a system call. A read returns one whole sample or none.
 of the headset saw it to where the cameras found it again.
 
 **Tracking generation**: a number the client's head tracker raises each time it starts over, as
-after reports that arrive out of step. Poses of two generations are measured from different
-origins, so a frame drawn for one is never turned by a pose of the other. It stays off the wire.
+after reports that arrive out of step. On a Vision Pro it also rises when the wearer recentres.
+Poses of two generations are measured from different origins, so a frame drawn for one is never
+turned by a pose of the other. It stays off the wire.
 
 **Panel code**: the number, 0 to 1,023, that one colour of one pixel gets on the headset's panel.
 The Mac client writes its frames in panel codes, so macOS changes nothing on their way there.

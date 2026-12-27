@@ -5,5 +5,6 @@
   "apple_usage_local_network": "Punktfunk connects to your host on the local network.",
   "apple_usage_microphone": "Your microphone is streamed to the host.",
   "apple_usage_face_id": "Face ID opens your own account on a host.",
-  "apple_usage_bluetooth": "Bluetooth lets Punktfunk read your Steam Controller."
+  "apple_usage_bluetooth": "Bluetooth lets Punktfunk read your Steam Controller.",
+  "apple_usage_accessory_tracking": "Your controllers move your hands in VR."
 }
