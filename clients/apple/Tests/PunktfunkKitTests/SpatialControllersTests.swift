@@ -513,7 +513,7 @@ final class SpatialControllersTests: XCTestCase {
 
 private struct Refused: Error {}
 
-private final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
+final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
     let id = UUID()
     private let made: SenseHand?
     private let lock = NSLock()
@@ -570,7 +570,7 @@ private final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
     var steps: [SpatialPulses.Step] { lock.withLock { played } }
 }
 
-private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
+final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
     private struct State {
         var found: ((SpatialDevice) -> Void)?
         var left: ((SpatialDevice) -> Void)?

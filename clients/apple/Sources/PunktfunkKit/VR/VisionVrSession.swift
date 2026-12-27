@@ -1,6 +1,6 @@
 // One VR stream on a Vision Pro, from the waiting room to its end: the dial once the headset is
 // described, the frames into the presenter, the VR state out at each refresh, the card's words, the
-// redials and the end. `VisionVrSpace.swift` adds ARKit and the immersive space's layer.
+// redials and the end. `VisionVrSpace.swift` adds ARKit, the controllers and the immersive space's layer.
 //
 // `VrStreamSession` is the Mac's. The two share their rules, the link and the words, and no state.
 
@@ -11,25 +11,6 @@ import PunktfunkCore
 import simd
 
 private let sessionLog = ClientLog(category: "vr")
-
-/// The controllers, as `VisionVrSession` uses them. No call waits for a controller.
-protocol VisionVrControllers: AnyObject, Sendable {
-    /// Takes the controllers until `close`. A second open changes nothing. `onReport` runs at each report,
-    /// on the thread that took it.
-    func open(onReport: @escaping @Sendable () -> Void)
-    /// Stops their motors and gives them back, which `released` holds until it is done. Safe when not open.
-    func close(in released: DispatchGroup)
-    /// Adds both to `state` as they are at `ns` on `CLOCK_UPTIME_RAW`. `toHostNs` turns a time on that clock
-    /// into host time.
-    func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64)
-    func play(_ output: PunktfunkVrOutput)
-    /// Lets every button go until the next report: the system gives the app no input for a while.
-    func releaseButtons()
-}
-
-extension VisionVrControllers {
-    func releaseButtons() {}
-}
 
 /// A VR stream: `start` shows the waiting room and connects once the presenter has described the headset;
 /// `stop` ends it. It holds itself from `start` to its end.
@@ -162,17 +143,24 @@ public final class VisionVrSession: @unchecked Sendable {
     /// The wearer recentred.
     public func recentred() { if !isEnded { presenter.recentred() } }
 
-    /// The app stopped being active: the system gives it no input, so the host's game gets every button let
-    /// go. At once, as no refresh may come to carry it.
-    public func releaseButtons() {
+    /// Whether the app is active. While it is not, the system's own windows have the controllers, so the host's
+    /// game gets every button let go: at once, as no refresh may come to carry it. One call at a time.
+    public func setActive(_ isActive: Bool) {
         guard !isEnded else { return }
-        controllers?.releaseButtons()
+        if isActive {
+            controllers?.resume()
+            return
+        }
+        controllers?.pause()
         shared.withLockUnchecked { $0.reported = true }
         poseSignal.add(data: 1)
     }
 
+    /// The system stopped tracking the controllers, or the wearer allowed it after all.
+    func trackControllersAgain() { if !isEnded { controllers?.trackAgain() } }
+
     /// The space can't show anything, or stopped being able to.
-    func spaceFailed() { end(.spaceUnavailable) }
+    func spaceFailed() { end(shared.withLockUnchecked { $0.seen } > 0 ? .spaceClosed : .spaceUnavailable) }
 
     // MARK: Start and dial
 
@@ -410,7 +398,8 @@ public final class VisionVrSession: @unchecked Sendable {
         poseSignal.cancel()
         let link = detachLink()
         enter(.ended(reason))
-        // Before the link's close, which waits for its threads, so a motor stops at once.
+        // Before the link's close, which waits for its threads, so a motor stops at once. Nobody waits for the
+        // group: the app stays, and before the system may suspend it a pause has stopped the motors.
         controllers?.close(in: DispatchGroup())
         link?.close(quit: true)
         // The last wait for an output is over with the link, and a frame under way is the last one.

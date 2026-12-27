@@ -11,9 +11,8 @@ import os
 
 private let hardwareLog = ClientLog(category: "vr")
 
-extension SpatialControllers: VrControllersPort {
-    /// `run` starts the provider on the VR session's own ARKit session, beside the session's other
-    /// providers and in place of the last one given.
+extension SpatialControllers {
+    /// `run` starts the provider in place of the last one given.
     convenience init(run: @escaping SpatialHardware.Run) { self.init(system: SpatialHardware(run: run)) }
 }
 

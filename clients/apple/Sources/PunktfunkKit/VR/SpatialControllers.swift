@@ -1,9 +1,8 @@
 // The two PS VR2 Sense controllers of a VR stream on a Vision Pro, where the system reads them and
 // places them in the room: which controller is which hand, its inputs and its pose into the state the
 // host gets, and the host's pulses to its motor. The values are `SpatialRules.swift`'s.
-// `SpatialHardware.swift` is GameController and ARKit, behind the two protocols here, and makes this
-// class a `VrControllersPort`. It builds for the Mac too, where `SpatialControllersTests` drives it with
-// fakes.
+// `SpatialHardware.swift` is GameController and ARKit, behind the two protocols here. This file builds for
+// the Mac too, where `SpatialControllersTests` and `VisionVrSessionTests` drive it with fakes.
 
 #if os(macOS) || os(visionOS)
 import Foundation
@@ -41,10 +40,10 @@ private let spatialLog = ClientLog(category: "vr")
 /// inputs go out once the system says which hand it is for, also while nothing places it.
 ///
 /// What an input or a state touches is under `hands`; everything else belongs to `queue`.
-final class SpatialControllers: @unchecked Sendable {
+final class SpatialControllers: VisionVrControllers, @unchecked Sendable {
     /// The system can refuse a controller that just connected. It is asked again after each of these
-    /// waits, and then not before a controller comes or leaves, or `trackAgain`: each start of the
-    /// tracking can disturb the head tracking of the same ARKit session.
+    /// waits, and then not before a controller comes or leaves, or `trackAgain`: a refusal that lasts so long
+    /// is the player's.
     static let retryWaitsS = [0.25, 0.5, 1, 2, 4]
     /// A tracking that the system stops sooner than this after its start counts as refused, or one that
     /// never holds would be started without end. Longer than all the waits together.
@@ -95,7 +94,7 @@ final class SpatialControllers: @unchecked Sendable {
         (self.system, self.retryWaitsS, self.now) = (system, retryWaitsS, now)
     }
 
-    // MARK: The surface of `VrControllersPort`
+    // MARK: The surface of `VisionVrControllers`
 
     func open(onReport: @escaping @Sendable () -> Void) {
         queue.async { [self] in

@@ -32,6 +32,7 @@ final class VisionVrLauncher: ObservableObject {
     private var hostName = ""
     private var dial: VisionVrSession.Dial?
     private var session: VisionVrSession?
+    private var isActive = false
     /// The app's windows were closed for the stream, and none has come since.
     private var windowIsGone = false
     private let screen = DisplaySleepGuard()
@@ -83,6 +84,7 @@ final class VisionVrLauncher: ObservableObject {
             Task { await ended(.spaceUnavailable) }
             return
         }
+        session.setActive(isActive)
         session.start()
     }
 
@@ -113,7 +115,8 @@ final class VisionVrLauncher: ObservableObject {
     /// An alert of the system sends the app to the background and only pauses the space, so the stream stays.
     /// Another app takes the space away, which the session hears from its presenter.
     func appBecame(_ phase: ScenePhase) {
-        if phase != .active { session?.releaseButtons() }
+        isActive = phase == .active
+        session?.setActive(isActive)
     }
 
     #if DEBUG

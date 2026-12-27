@@ -335,7 +335,9 @@ final class VisionVrSessionTests: XCTestCase {
             XCTAssertEqual(events.filter { $0 == "link.quit" }.count, phase.name.hasPrefix("while it waits") ? 0 : rig.links.count, phase.name)
             rig.session?.start()
             rig.session?.recentred()
-            rig.session?.releaseButtons()
+            rig.session?.setActive(false)
+            rig.session?.setActive(true)
+            rig.session?.trackControllersAgain()
             rig.session?.stop()
             rig.space.pokeAfterStop()
             rig.controllers.onReport?()
@@ -364,16 +366,13 @@ final class VisionVrSessionTests: XCTestCase {
         try rig.stop()
     }
 
-    /// The release goes out at once, without a refresh to carry it.
-    func testTheButtonsAreLetGoAtOnce() throws {
-        let link = FakeVrLink(), rig = try VisionRig.streaming([.success(link)])
-        rig.controllers.trigger = 1
-        rig.session?.releaseButtons()
-        try rig.waitFor { link.sent.count == 1 }
-        XCTAssertEqual(link.sent[0].present, UInt8(PUNKTFUNK_VR_STATE_LEFT))
-        XCTAssertEqual(link.sent[0].left.trigger, 0)
-        XCTAssertEqual(rig.events.all.last, "controllers.releaseButtons")
-        try rig.stop()
+    /// The head's tracking stopped for good: nothing is shown any more, or never was.
+    func testALostHeadEndsTheStream() throws {
+        let rig = try VisionRig.streaming([.success(FakeVrLink())])
+        rig.space.refresh(generation: 1, at: VrClock.uptimeNowNs())
+        rig.session?.spaceFailed()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.ends, [.spaceClosed])
     }
 
     /// An alert of the system pauses the space: no refresh comes, and maybe no picture. The card says nothing
@@ -404,6 +403,87 @@ final class VisionVrSessionTests: XCTestCase {
         }
         try dark.waitForEnd()
         XCTAssertEqual(dark.ends, [.spaceUnavailable], "without the head's pose the system shows nothing")
+    }
+
+    // MARK: The real controllers
+
+    /// `SpatialControllers` in the session, over the fakes of GameController and ARKit.
+    private func spatialStream() throws -> (rig: VisionRig, system: FakeSpatialSystem, link: FakeVrLink) {
+        let system = FakeSpatialSystem(), link = FakeVrLink()
+        let rig = VisionRig([.success(link)], spatial: SpatialControllers(system: system, retryWaitsS: [0.01, 0.01]))
+        try rig.start()
+        XCTAssertEqual(system.starts, 0, "none is taken before the host has answered")
+        try rig.stream()
+        try rig.waitFor { system.starts == 1 }
+        return (rig, system, link)
+    }
+
+    private func take(_ hand: SenseHand, _ system: FakeSpatialSystem, _ rig: VisionRig) throws -> FakeSpatialDevice {
+        let device = FakeSpatialDevice(hand, refusals: 0)
+        system.connect(device)
+        try rig.waitFor { device.isOpen }
+        return device
+    }
+
+    /// Its first report goes out at once, and each refresh has it in the hand, placed for that refresh.
+    func testAControllerFoundLaterIsInTheNextState() throws {
+        let (rig, system, link) = try spatialStream(), at = VrClock.uptimeNowNs() + 60_000_000_000
+        rig.space.refresh(generation: 1, at: at)
+        try rig.waitFor { link.sent.count == 1 }
+        XCTAssertEqual(link.sent[0].present, UInt8(PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD))
+        let left = try take(.left, system, rig)
+        system.place(left, x: 0.25)
+        left.send(SpatialInputs(pressed: .trigger, trigger: 1))
+        try rig.waitFor { link.sent.count == 2 }
+        rig.space.refresh(generation: 1, at: at + 10_000_000)
+        try rig.waitFor { link.sent.count == 3 }
+        for state in link.sent.suffix(2) {
+            XCTAssertEqual(state.present, UInt8(
+                PUNKTFUNK_VR_STATE_COMPLETE | PUNKTFUNK_VR_STATE_HEAD | PUNKTFUNK_VR_STATE_LEFT | PUNKTFUNK_VR_STATE_LEFT_HAND))
+            XCTAssertEqual([state.left.trigger, state.left_hand.position.0], [1, 0.25])
+        }
+        XCTAssertEqual(system.asked, [at, at + 10_000_000], "for the head's own moment")
+        try rig.stop()
+    }
+
+    /// The app is not active: the very next state has every button up, without a refresh to carry it, and
+    /// nothing goes down until it is active again and the controller changes.
+    func testAnAppThatIsNotActiveHoldsNoButton() throws {
+        let (rig, system, link) = try spatialStream(), left = try take(.left, system, rig)
+        left.send(SpatialInputs(pressed: .trigger, trigger: 1))
+        try rig.waitFor { link.sent.count == 1 }
+        XCTAssertEqual([UInt8(link.sent[0].left.trigger), link.sent[0].left.edges.0], [1, 1])
+        rig.session?.setActive(false)
+        try rig.waitFor { link.sent.count == 2 }
+        XCTAssertEqual([UInt8(link.sent[1].left.trigger), link.sent[1].left.edges.0], [0, 2])
+        left.send(SpatialInputs(pressed: .trigger, trigger: 0.9))
+        try rig.waitFor { link.sent.count == 3 }
+        XCTAssertEqual([UInt8(link.sent[2].left.trigger), link.sent[2].left.edges.0], [0, 2])
+        rig.session?.setActive(true)
+        left.send(SpatialInputs(pressed: .trigger, trigger: 1))
+        try rig.waitFor { link.sent.count == 4 }
+        XCTAssertEqual([UInt8(link.sent[3].left.trigger), link.sent[3].left.edges.0], [1, 3])
+        try rig.stop()
+    }
+
+    func testATrackingThatStopsIsStartedOnceAgain() throws {
+        let (rig, system, _) = try spatialStream(), left = try take(.left, system, rig)
+        for n in 1...2 {
+            try rig.waitFor { system.runs == n && system.isIdle }
+            try rig.spin(0.1)
+            XCTAssertEqual(system.follows, Array(repeating: [left.id], count: n))
+            rig.session?.trackControllersAgain()
+        }
+        try rig.waitFor { system.runs == 3 }
+        try rig.stop()
+    }
+
+    func testTheEndGivesTheControllersBack() throws {
+        let (rig, system, _) = try spatialStream(), left = try take(.left, system, rig), right = try take(.right, system, rig)
+        rig.session?.stop()
+        try rig.waitForEnd()
+        try rig.waitFor { system.stops == 1 && !left.isOpen && !right.isOpen }
+        XCTAssertEqual([left.closes, right.closes], [1, 1])
     }
 
     // MARK: The card
@@ -445,9 +525,6 @@ final class VisionVrSessionTests: XCTestCase {
     }
 }
 
-/// The controllers of a PS VR2 fit the surface as they are.
-extension FakeVrControllers: VisionVrControllers {}
-
 // MARK: - Fakes
 
 /// One session over the fakes. Its caller's `onEnd` writes "dismiss" and "dismissed".
@@ -468,11 +545,12 @@ private final class VisionRig: @unchecked Sendable {
     private var heard: [VrStreamEnd] = []
     private(set) var asks: [(headset: VrHeadset, width: UInt32, height: UInt32, milliHz: UInt32)] = []
 
-    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], lookS: Double = 0.05) {
+    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], lookS: Double = 0.05,
+         spatial: SpatialControllers? = nil) {
         (space, controllers) = (FakeVrSpace(events: events), FakeVisionControllers(events: events))
         (redial, pending) = (FakeVrRedial(waits: waits), links)
         session = VisionVrSession(
-            host: "Desk", presenter: space, controllers: controllers,
+            host: "Desk", presenter: space, controllers: spatial ?? controllers,
             dial: { [weak self] in
                 guard let self else { throw VrTimeout() }
                 return try dial($0, $1, $2, $3)
@@ -657,10 +735,9 @@ private final class FakeVisionControllers: VisionVrControllers, @unchecked Senda
 
     func play(_ output: PunktfunkVrOutput) { lock.withLock { outputs.append(output) } }
 
-    func releaseButtons() {
-        lock.withLock { if pulled != nil { pulled = 0 } }
-        events.add("controllers.releaseButtons")
-    }
+    func pause() { events.add("controllers.pause") }
+    func resume() { events.add("controllers.resume") }
+    func trackAgain() { events.add("controllers.trackAgain") }
 
     var onReport: (@Sendable () -> Void)? { lock.withLock { report } }
     /// How far the left trigger is pulled; nil while that controller is off.
