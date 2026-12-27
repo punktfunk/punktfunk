@@ -184,7 +184,7 @@ struct HostActions {
     /// Writes the row's pick on the host; a row without one does nothing.
     var pickScreen: (ScreenRow) -> Void = { _ in }
     /// Starts the host in VR; nil unless the host offers VR and this Mac has seen a headset, or this device
-    /// is a Vision Pro with `DefaultsKey.visionVr` on.
+    /// is a Vision Pro.
     var startVr: (() -> Void)?
     /// Makes this device a controller for the host; nil unless a paired host answers.
     var useAsController: (() -> Void)?

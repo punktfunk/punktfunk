@@ -37,12 +37,8 @@ final class VisionVrLauncher: ObservableObject {
     private var isActive = false
     private let screen = DisplaySleepGuard()
 
-    /// The offer is off until the maintainer turns it on. One stream at a time: a window that streams would
-    /// stand in front of the space.
-    var canStart: Bool {
-        UserDefaults.standard.bool(forKey: DefaultsKey.visionVr) && !isLive && !SessionModel.isStreaming
-            && SessionModel.controllerHost == nil
-    }
+    /// One stream at a time: a window that streams would stand in front of the space.
+    var canStart: Bool { !isLive && !SessionModel.isStreaming && SessionModel.controllerHost == nil }
 
     /// Dials with this device's identity and the host's pins, on the settings a normal connect with `preset`
     /// resolves; `VrDial.offer` says which of them a VR stream takes.
