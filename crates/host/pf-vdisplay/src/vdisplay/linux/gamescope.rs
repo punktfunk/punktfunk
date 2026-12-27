@@ -1995,14 +1995,17 @@ mod tests {
         ];
         crate::fake::in_child(module_path!(), name, &env, || {
             let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-            std::fs::create_dir(home.join(".steam")).unwrap();
+            let pipe = steam_pipe(&home);
             std::fs::write(home.join("systemctl-exit"), "0").unwrap();
             std::fs::write(
                 home.join("systemctl-show"),
                 "LoadState=loaded\nActiveState=inactive\nExecMainStartTimestampMonotonic=99\n",
             )
             .unwrap();
-            let (idle, _open) = std::io::pipe().unwrap();
+            // The write end: each fake process reads until it closes.
+            let mut open = std::fs::OpenOptions::new();
+            let _writer = open.read(true).write(true).open(&pipe).unwrap();
+            let idle = std::fs::File::open(&pipe).unwrap();
             let mut desktop = Command::new("sway")
                 .stdin(idle.try_clone().unwrap())
                 .spawn()
@@ -2269,6 +2272,18 @@ mod tests {
         for dir in [steam, units] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// `home`'s `.steam` with the pipe a Steam reads requests from.
+    pub(super) fn steam_pipe(home: &std::path::Path) -> std::path::PathBuf {
+        let pipe = home.join(".steam/steam.pipe");
+        std::fs::create_dir(home.join(".steam")).unwrap();
+        assert!(Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        pipe
     }
 
     /// A fake `systemctl` for `test`'s [`crate::fake::in_child`]: its directory, and the `PATH`
