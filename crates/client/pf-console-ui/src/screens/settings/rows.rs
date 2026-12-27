@@ -427,7 +427,7 @@ impl RowId {
             RowId::PadType => preset("gamepad-2", "gamepad"),
             RowId::PadRumble => RowFacts {
                 // The clients whose rumble paths read the switch.
-                on: &[Desktop, Android, Apple],
+                on: &[Desktop, Android, Apple, WebOS],
                 store: flag(|s| s.pad_rumble, |s| &mut s.pad_rumble),
                 ..setting("activity", "pad_rumble")
             },
