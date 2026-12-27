@@ -906,6 +906,7 @@
 	"diag_pad_audio_title": "Altoparlante del controller",
 	"diag_pad_driver_title": "Driver dei controller virtuali",
 	"diag_encoder_sharing_title": "Condivisione dell’encoder video",
+	"diag_outgoing_packets_title": "Pacchetti in uscita",
 	"diag_gpu_firmware_title": "Firmware della scheda grafica",
 	"diag_session_gpu_title": "Scheda grafica degli stream",
 	"diag_niri_virtual_outputs_title": "Schermi virtuali su niri",
