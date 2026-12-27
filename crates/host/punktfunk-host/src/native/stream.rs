@@ -821,37 +821,11 @@ mod tests {
     }
 
     #[test]
-    fn reconfig_allowed_gates_gamescope_and_per_client_mode() {
-        use crate::vdisplay::Compositor::{
-            Gamescope, Hyprland, Kwin, Mutter, Niri, Umbriel, Wlroots,
-        };
-        assert!(!reconfig_allowed(Some(Gamescope), false, false));
-        assert!(!reconfig_allowed(Some(Gamescope), true, false));
-        assert!(!reconfig_allowed(Some(Kwin), true, false));
-        assert!(!reconfig_allowed(Some(Mutter), true, false));
-        assert!(!reconfig_allowed(None, true, false));
-        for c in [Kwin, Mutter, Wlroots, Hyprland, Niri, Umbriel] {
-            assert!(
-                reconfig_allowed(Some(c), false, false),
-                "{c:?} should allow live reconfigure"
-            );
-        }
-        assert!(reconfig_allowed(None, false, false));
-    }
-
-    #[test]
-    fn reconfig_allowed_rejects_a_monitor_mirror_on_every_backend() {
-        use crate::vdisplay::Compositor::{Hyprland, Kwin, Mutter, Niri, Umbriel, Wlroots};
-        for c in [Kwin, Mutter, Wlroots, Hyprland, Niri, Umbriel] {
-            assert!(
-                reconfig_allowed(Some(c), false, false),
-                "{c:?} without a pin should still allow live reconfigure"
-            );
-            assert!(
-                !reconfig_allowed(Some(c), false, true),
-                "{c:?} mirroring a physical head must reject a resize"
-            );
-        }
+    fn a_resize_is_refused_where_the_mode_is_not_the_sessions_to_change() {
+        assert!(reconfig_allowed(false, false, false));
+        assert!(!reconfig_allowed(true, false, false), "a fixed mode");
+        assert!(!reconfig_allowed(false, true, false), "a slot per mode");
+        assert!(!reconfig_allowed(false, false, true), "a mirrored monitor");
     }
 
     /// The resize gate reads the device's own identity. Under a host-wide per-client, only the

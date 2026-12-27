@@ -326,6 +326,13 @@ impl Launching {
         cancel_pending_restore();
         launching
     }
+
+    /// [`Self::begin`] for a stream's thread, which cannot wait: `None` while another launch
+    /// runs.
+    pub(super) fn try_begin() -> Option<Launching> {
+        // Lazy: a `Launching` made and dropped here would clear the other launch's flag.
+        (!std::mem::replace(&mut takeover().launching, true)).then(|| Launching)
+    }
 }
 
 impl Drop for Launching {
@@ -354,9 +361,9 @@ impl Drop for ManagedViewer {
     }
 }
 
-/// Whether a stream shows our managed session now.
-pub(super) fn managed_session_watched() -> bool {
-    MANAGED_VIEWERS.load(std::sync::atomic::Ordering::SeqCst) > 0
+/// How many streams show our managed session now.
+pub(crate) fn managed_viewers() -> usize {
+    MANAGED_VIEWERS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Stop our managed session while no stream shows it: a spawn is about to be streamed beside
@@ -369,7 +376,7 @@ pub(super) fn stop_unwatched_session() {
     }
     // A launch in flight finishes first, and its output is a viewer before it ends.
     let _launching = Launching::begin();
-    if !held() || managed_session_watched() || !session_unit_running() {
+    if !held() || managed_viewers() > 0 || !session_unit_running() {
         return;
     }
     takeover().managed = None;

@@ -420,6 +420,29 @@ impl OutputLease {
         self.seat.as_deref()
     }
 
+    /// The registry's generation of the output; `None` for one it does not pool.
+    pub(crate) fn pool_gen(&self) -> Option<u64> {
+        self.pool_gen
+    }
+
+    /// Whether this gamescope is the session's alone to move to another mode. A Game Mode two
+    /// streams show is not, and neither is one that somebody else started.
+    pub(crate) fn moves_alone(&self) -> bool {
+        match self.ownership {
+            pf_vdisplay::DisplayOwnership::SessionManaged => crate::vdisplay::game_mode_alone(),
+            ownership => ownership == pf_vdisplay::DisplayOwnership::Spawned,
+        }
+    }
+
+    /// The same output, moved to `mode` in place and running at `mhz`.
+    pub(crate) fn moved_to(self, mode: punktfunk_core::Mode, mhz: u32) -> Self {
+        OutputLease {
+            preferred_mode: Some((mode.width, mode.height, mode.refresh_hz)),
+            refresh_mhz: Some(mhz),
+            ..self
+        }
+    }
+
     /// The output as a fresh capture sees it. Never a birth-size gate: the output already
     /// sits at its mode.
     pub(crate) fn into_output(self, keepalive: Box<dyn Send>) -> crate::vdisplay::VirtualOutput {
@@ -829,6 +852,24 @@ mod tests {
             );
             assert_eq!(got, want, "{framing:?} on {mode:?}");
         }
+    }
+
+    /// A spawned gamescope is its session's to move, and one that somebody else started never is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_gamescope_of_its_own_moves() {
+        use crate::vdisplay::VirtualOutput;
+        use pf_vdisplay::DisplayOwnership::{External, Spawned};
+        let moves = |ownership| {
+            let out = VirtualOutput {
+                ownership,
+                ..VirtualOutput::owned(1, None, Box::new(()))
+            };
+            let lease = super::OutputLease::of(&out).expect("no portal's stream");
+            lease.moves_alone()
+        };
+        assert!(moves(Spawned));
+        assert!(!moves(External));
     }
 
     /// Two viewers of one gamescope stream ask for the same frames whatever size each has, or

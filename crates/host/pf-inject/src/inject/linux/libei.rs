@@ -122,7 +122,11 @@ fn worker(rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
 async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
     // Closing the portal session (end of fn) closes EIS. Bound setup so an unanswered
     // approval dialog cannot hang the worker.
-    let gamescope = matches!(source, EiSource::SocketPathFile(_));
+    let relay = match &source {
+        EiSource::SocketPathFile(file) => Some(file.clone()),
+        _ => None,
+    };
+    let gamescope = relay.is_some();
     let (keepalive, context, mut events, output_hint, mutter, eis) = match tokio::time::timeout(
         Duration::from_secs(30),
         connect(source),
@@ -150,6 +154,7 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed
         state.set_keymap(system_keymap());
     }
     state.output_hint = output_hint;
+    state.relay = relay;
     state.gamescope = gamescope;
     state.text_socket = eis;
     state.scroll = ScrollMapper::new(if gamescope {
@@ -464,9 +469,31 @@ async fn connect_mutter() -> Result<(Box<dyn Send>, zbus::Proxy<'static>, std::o
     ))
 }
 
-/// Poll `file` for the EIS socket path (gamescope relays `LIBEI_SOCKET` there), then
-/// connect, and return the stream, the hint and that path. A bare name is resolved against
+/// A relay file's lines: the EIS socket's name, empty until gamescope wrote it, and the
+/// output's `WxH` when the host knows it.
+fn parse_relay(text: &str) -> (&str, Option<(u32, u32)>) {
+    let mut lines = text.lines();
+    let name = lines.next().unwrap_or("").trim();
+    let hint = lines.next().and_then(|l| {
+        let (w, h) = l.trim().split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    });
+    (name, hint)
+}
+
+/// The path of the EIS socket a relay file names. A bare name is resolved against
 /// `XDG_RUNTIME_DIR`, matching libei.
+fn relayed_socket(name: &str) -> Result<std::path::PathBuf> {
+    if name.starts_with('/') {
+        return Ok(name.into());
+    }
+    let runtime = pf_host_config::session::runtime_dir()
+        .ok_or_else(|| anyhow!("XDG_RUNTIME_DIR unset (needed to resolve EIS socket '{name}')"))?;
+    Ok(std::path::Path::new(&runtime).join(name))
+}
+
+/// Poll `file` for the EIS socket path (gamescope relays `LIBEI_SOCKET` there), then
+/// connect, and return the stream, the hint and that path.
 /// Line 2, when present, is compositor output `WxH` — gamescope's EIS region is
 /// degenerate, so geometry cannot come from the protocol. A file still empty at the
 /// deadline is a gamescope built without libei: it has no EIS to connect to.
@@ -491,22 +518,10 @@ async fn connect_socket_file(
             ));
         }
         if let Ok(s) = std::fs::read_to_string(file) {
-            let mut file_lines = s.lines();
-            let name = file_lines.next().unwrap_or("").trim();
+            let (name, hint) = parse_relay(&s);
             blank = name.is_empty();
-            let hint = file_lines.next().and_then(|l| {
-                let (w, h) = l.trim().split_once('x')?;
-                Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
-            });
             if !name.is_empty() {
-                let full = if name.starts_with('/') {
-                    std::path::PathBuf::from(name)
-                } else {
-                    let runtime = pf_host_config::session::runtime_dir().ok_or_else(|| {
-                        anyhow!("XDG_RUNTIME_DIR unset (needed to resolve EIS socket '{name}')")
-                    })?;
-                    std::path::Path::new(&runtime).join(name)
-                };
+                let full = relayed_socket(name)?;
                 if logged != name {
                     tracing::info!(socket = %full.display(), "libei: connecting to EIS socket");
                     logged = name.to_string();
@@ -600,6 +615,10 @@ struct EiState {
     /// Compositor output size (relay-file "WxH") — scale target when the device's
     /// region is degenerate. Without it the fallback is raw client pixels.
     output_hint: Option<(u32, u32)>,
+    /// gamescope only: the relay file, and the capture bring-up `output_hint` was last read
+    /// after ([`EiState::refresh_hint`]).
+    relay: Option<std::path::PathBuf>,
+    hint_generation: u64,
     /// Connected through gamescope's relayed socket, whose EIS counts scroll in clicks.
     gamescope: bool,
     /// Scroll lowering; the backend inside follows the EIS source.
@@ -723,6 +742,8 @@ impl EiState {
             plan: Plan::default(),
             degraded_touch: None,
             output_hint: None,
+            relay: None,
+            hint_generation: crate::aim_generation(),
             gamescope: false,
             scroll: ScrollMapper::new(ScrollBackend::Libei),
             mutter_axis: None,
@@ -1072,10 +1093,27 @@ impl EiState {
         )
     }
 
+    /// Read the output's size again after each capture bring-up. A gamescope resized in place
+    /// keeps this connection, and its relay file then names the new size. A file that names
+    /// another gamescope's socket says nothing of this one.
+    fn refresh_hint(&mut self) {
+        let Some(file) = &self.relay else { return };
+        let generation = crate::aim_generation();
+        if std::mem::replace(&mut self.hint_generation, generation) == generation {
+            return;
+        }
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let (name, hint) = parse_relay(&text);
+        if !name.is_empty() && relayed_socket(name).ok() == self.text_socket {
+            self.output_hint = hint;
+        }
+    }
+
     /// Emit `op` on device `idx` in its own frame. `false` when the device lacks the interface.
     fn emit(&mut self, idx: usize, op: Op) -> bool {
         let dev = self.devices[idx].device.device().clone();
         self.ensure_emulating(idx, &dev);
+        self.refresh_hint();
 
         let mut emitted = true;
         let slot = &self.devices[idx].device;
@@ -1234,6 +1272,27 @@ mod tests {
             (640.0, 400.0)
         );
         assert_eq!(abs_point(&raw, &none, None, &abs), (960.0, 540.0));
+    }
+
+    /// A gamescope resized in place names its new size in the relay file, and the next sample
+    /// after the capture came back scales to it. Another gamescope's file changes nothing.
+    #[test]
+    fn a_capture_bring_up_reads_the_output_size_again() {
+        let file = std::env::temp_dir().join(format!("pf-relay-hint-{}", std::process::id()));
+        let mut state = EiState::new();
+        state.relay = Some(file.clone());
+        state.text_socket = Some("/run/gs-ei".into());
+        state.output_hint = Some((1920, 1080));
+        let mut after_bring_up = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            crate::publish_aim(true, |_| {});
+            state.refresh_hint();
+            state.output_hint
+        };
+        assert_eq!(after_bring_up("/run/gs-ei\n1280x800"), Some((1280, 800)));
+        assert_eq!(after_bring_up("/run/other\n640x480"), Some((1280, 800)));
+        assert_eq!(after_bring_up(""), Some((1280, 800)));
+        let _ = std::fs::remove_file(&file);
     }
 
     /// Only a KWin that lacks the direct API sends input through the portal: any other refusal

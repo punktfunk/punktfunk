@@ -2357,6 +2357,37 @@ fn a_resized_kept_display_and_its_rate() {
     });
 }
 
+/// A display moves to another mode with its session on it, and the pool knows it at that mode.
+/// One that refuses stays at its mode, and so does one that another session is on.
+#[test]
+fn a_streamed_display_moves_in_place() {
+    in_child("a_streamed_display_moves_in_place", KEPT, || {
+        let fake = spawning("gamescope");
+        fake.script(|s| {
+            s.resizes = true;
+            s.output_name = Some("Virtual-1");
+        });
+        let out = acquire(&fake, MODE, false);
+        let mut vd = fake.boxed();
+        fake.take_calls();
+        let mut resize =
+            |mode| registry::resize_live(&mut *vd, out.pool_gen, mode, None, Default::default());
+        assert_eq!(resize(SMALL), Some(SMALL.millihz()));
+        assert_eq!(fake.take_calls(), [Call::ResizeKept(None, SMALL)]);
+        assert_eq!(modes(), [SMALL]);
+
+        fake.script(|s| s.resizes = false);
+        assert_eq!(resize(MODE), None);
+        assert_eq!(modes(), [SMALL], "refused");
+
+        fake.script(|s| s.resizes = true);
+        let other = out.pool_gen.and_then(registry::hold);
+        assert!(other.is_some());
+        assert_eq!(resize(MODE), None);
+        assert_eq!(modes(), [SMALL], "another session is on it");
+    });
+}
+
 /// A hold beside the owner's creates nothing and keeps the display up while it lasts, then ends
 /// it at once whatever the linger. A display that no session uses, or that is gone, is not held.
 #[test]

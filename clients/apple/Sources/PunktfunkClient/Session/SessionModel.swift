@@ -592,7 +592,9 @@ final class SessionModel: ObservableObject {
         #else
         let native = NativeDisplay.mode
         #endif
-        let own = effective.streamMode(native: native)
+        let sized = effective.starting(
+            in: NativeDisplay.windowPixels(fullscreen: effective.fullscreenWhileStreaming))
+        let own = sized.streamMode(native: native)
         // Native's exact rate rides beside the mode's whole hertz: 59.94 Hz on a Mac display
         // that runs it. The other platforms state whole hertz.
         #if os(macOS)
@@ -603,7 +605,7 @@ final class SessionModel: ObservableObject {
         let refreshMilliHz = effective.streamRefreshMilliHz(nativeMilliHz: nativeMilliHz)
         let mode = overrides?.fit(
             own, native: native, codecMax: RenderScale.maxDimension(codec: effective.codec)) ?? own
-        let view = effective.streamView(native: native, mode: mode)
+        let view = sized.streamView(native: native, mode: mode)
         let pin = host.pinnedSHA256
         // A join pins the ML-DSA-87 certificate, any other connect the P-256 one.
         let pinned = pin != nil || host.invite != nil
@@ -618,7 +620,7 @@ final class SessionModel: ObservableObject {
         let displayMM = NSScreen.main.map {
             $0.pictureSizeMM(
                 mode: (mode.width, mode.height), fit: VideoFit(name: effective.videoFit),
-                fullscreen: effective.fullscreenWhileStreaming, window: NSApp.keyWindow)
+                fullscreen: effective.fullscreenWhileStreaming, window: NativeDisplay.window)
         } ?? PictureMM()
         #else
         let showsScreens = false

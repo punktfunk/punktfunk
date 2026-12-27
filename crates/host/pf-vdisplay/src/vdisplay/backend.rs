@@ -732,6 +732,13 @@ pub trait VirtualDisplay: Send {
     /// The kept display on `seat` goes to this session as `screen`, at the mode it already
     /// has. Default no-op; gamescope tells it the size of `screen`'s picture on the glass.
     fn rejoin_kept(&mut self, _seat: Option<&str>, _screen: &crate::Screen) {}
+    /// Move the display this session streams to `screen`'s mode, its capture stopped, and
+    /// block until the compositor reports it. The rate it runs then, in millihertz. `None`
+    /// (the default, and any refusal or timeout) leaves it at its mode. `seat` is the pooled
+    /// display's; one the pool does not hold has none.
+    fn resize_live(&mut self, _seat: Option<&str>, _screen: &crate::Screen) -> Option<u32> {
+        None
+    }
 }
 
 /// Whether the session's `topology`, else `client_fp`'s ([`crate::create_topology`]), darkens

@@ -970,7 +970,7 @@ impl StreamState {
     pub(super) fn tick_loop(&mut self) -> Result<()> {
         while !self.facts.life.stopping() && std::time::Instant::now() < self.facts.deadline {
             self.on_session_switch();
-            self.on_mode_switch();
+            self.on_mode_switch()?;
             self.on_screens();
             self.on_format_change()?;
             self.on_content()?;

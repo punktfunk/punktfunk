@@ -90,6 +90,7 @@ starts, but not for a gamescope that was already running. It gives you more than
 |---|---|---|
 | HDR | Yes | No. HDR games stream in SDR. |
 | Resolutions and refresh rates in Steam | Those of your device | One refresh rate and no resolutions |
+| Resizing the app's window during a stream, with [Match window](/docs/client-settings#video) on | The game takes the new size and keeps running | The stream keeps the size it started with |
 | Size of Steam's interface | [Fits your device's screen](/docs/virtual-displays#persistent-scaling) | The same on every device |
 | Performance overlay | In the stream | Missing in the stream |
 | Keyboard layout | The host's layout | Always US |

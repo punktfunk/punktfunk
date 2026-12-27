@@ -888,19 +888,26 @@ pub(crate) fn gamescope_can_resize_game_mode() -> bool {
     gamescope_patch_level() >= 47 && !flags_lost()
 }
 
+/// A capture that attaches again gets a first frame of a window that stands still. A stream
+/// stops its capture while its gamescope is resized, and below this a still game would leave
+/// it without a picture.
+pub(crate) fn gamescope_resizes_under_a_stream() -> bool {
+    gamescope_patch_level() >= 57 && !flags_lost()
+}
+
 /// `--output-size-mm` and `GAMESCOPE_SET_OUTPUT_SIZE_MM`. Below this a gamescope refuses the
 /// flag and does not start.
 pub(crate) fn gamescope_takes_output_size() -> bool {
     gamescope_patch_level() >= 44 && !flags_lost()
 }
 
-/// The resize lands on the compositor's next pass, so this is tens of milliseconds. The
-/// fallback costs a cold spawn, which is Steam's 13–30 s boot again.
+/// The resize lands on the compositor's next pass, so this is tens of milliseconds. A connect
+/// that gives up here costs a cold spawn, which is Steam's 13–30 s boot again.
 const RESIZE_BUDGET: Duration = Duration::from_secs(2);
 
-/// Move a kept gamescope to `mode`, on `seat`'s own Xwayland. `false` leaves the caller its
-/// retire-and-spawn: no seat key, no display of that seat, a compositor that never interned the
-/// atom, or the budget spent.
+/// Move a running gamescope to `mode`, on `seat`'s own Xwayland, with no capture on it. `false`
+/// leaves it at the mode it has: no seat key, no display of that seat, a compositor that never
+/// interned the atom, or the budget spent.
 ///
 /// `seat` is required. Every gamescope on the box answers this atom, and resizing the first one
 /// found resizes another player's screen.
@@ -948,25 +955,32 @@ fn set_output_mode(display: &str, want: [u32; 3]) -> bool {
     if ask == 0 || feedback == 0 {
         return false;
     }
-    let sent = conn
-        .change_property32(PropMode::REPLACE, root, ask, AtomEnum::CARDINAL, &want)
-        .ok()
-        .and_then(|c| c.check().ok())
-        .is_some();
-    if !sent {
+    let send = |mode: &[u32]| {
+        conn.change_property32(PropMode::REPLACE, root, ask, AtomEnum::CARDINAL, mode)
+            .ok()
+            .and_then(|c| c.check().ok())
+            .is_some()
+    };
+    let applied = || -> Option<Vec<u32>> {
+        conn.get_property(false, root, feedback, AtomEnum::CARDINAL, 0, 3)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|p| p.value32().map(|v| v.collect()))
+    };
+    let before = applied().filter(|mode| mode.len() == want.len());
+    if !send(&want) {
         return false;
     }
     let deadline = Instant::now() + RESIZE_BUDGET;
     loop {
-        let applied: Option<Vec<u32>> = conn
-            .get_property(false, root, feedback, AtomEnum::CARDINAL, 0, 3)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .and_then(|p| p.value32().map(|v| v.collect()));
-        if applied.as_deref() == Some(&want[..]) {
+        if applied().as_deref() == Some(&want[..]) {
             return true;
         }
         if Instant::now() >= deadline {
+            // gamescope reads the atom when it gets to it: a late pass keeps the mode it has.
+            if let Some(before) = before {
+                send(&before);
+            }
             return false;
         }
         std::thread::sleep(Duration::from_millis(25));

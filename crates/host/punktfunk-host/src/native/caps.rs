@@ -20,6 +20,8 @@ use punktfunk_core::quic::{
 pub(crate) struct LiveCaps {
     /// `None` for a source that runs on no compositor.
     pub(crate) compositor: Option<Compositor>,
+    /// The display keeps its mode while the session streams it ([`mode_is_fixed`]).
+    pub(crate) mode_fixed: bool,
     /// The client may draw the pointer ([`super::handshake::cursor_forward`]).
     pub(crate) cursor_forward: bool,
     pub(crate) pen: bool,
@@ -62,11 +64,29 @@ pub(crate) fn pen_reaches(compositor: Option<Compositor>) -> bool {
     compositor.is_none_or(|c| c.pen_reaches())
 }
 
+/// Whether a session on `compositor` and `route` keeps the mode its display has. The game's own
+/// output does, unless its gamescope takes another mode at runtime
+/// ([`gamescope_resizes`](crate::vdisplay::gamescope_resizes)).
+pub(crate) fn mode_is_fixed(
+    compositor: Option<Compositor>,
+    route: Option<&crate::vdisplay::GamescopeRoute>,
+) -> bool {
+    compositor.is_some_and(|c| c.output().is_the_game())
+        && !crate::vdisplay::gamescope_resizes(route)
+}
+
 impl LiveCaps {
-    /// What a session on `compositor` may do, by the compositor's row and the injector that
-    /// runs. Input must point at `compositor` already.
-    pub(crate) fn on(compositor: Option<Compositor>, cursor_forward: bool) -> LiveCaps {
-        LiveCaps::of(compositor, cursor_forward, Injector::answers())
+    /// What a session on `compositor` and gamescope's `route` may do, by the compositor's row and
+    /// the injector that runs. Input must point at `compositor` already.
+    pub(crate) fn on(
+        compositor: Option<Compositor>,
+        route: Option<&crate::vdisplay::GamescopeRoute>,
+        cursor_forward: bool,
+    ) -> LiveCaps {
+        LiveCaps {
+            mode_fixed: mode_is_fixed(compositor, route),
+            ..LiveCaps::of(compositor, cursor_forward, Injector::answers())
+        }
     }
 
     /// [`Self::on`] for the injector's answers `i`. The touchpad goes where the pen goes, and
@@ -76,6 +96,7 @@ impl LiveCaps {
         let touchpad = i.touchpad && uinput;
         LiveCaps {
             compositor,
+            mode_fixed: false,
             cursor_forward,
             pen: i.pen && uinput,
             touchpad,
@@ -207,12 +228,13 @@ pub(crate) struct ModeGates {
 }
 
 impl ModeGates {
-    /// Whether a resize on `compositor` is taken ([`super::stream::reconfig_allowed`]), and
-    /// whether its rate may be a fraction ([`super::handshake::runs_exact_rate`]).
-    pub(crate) fn on(&self, compositor: Option<Compositor>) -> (bool, bool) {
+    /// Whether a resize on `compositor` is taken ([`super::stream::reconfig_allowed`]), its
+    /// display's mode fixed or not, and whether its rate may be a fraction
+    /// ([`super::handshake::runs_exact_rate`]).
+    pub(crate) fn on(&self, compositor: Option<Compositor>, mode_fixed: bool) -> (bool, bool) {
         (
             !self.vr
-                && super::stream::reconfig_allowed(compositor, self.per_client_mode, self.mirrors),
+                && super::stream::reconfig_allowed(mode_fixed, self.per_client_mode, self.mirrors),
             super::handshake::runs_exact_rate(compositor, self.mirrors),
         )
     }
@@ -258,7 +280,10 @@ impl CapsLane {
             sent,
             crate::inject::uinput_reach_known,
             crate::inject::uinput_reaches,
-            |c| LiveCaps::on(c.compositor, c.cursor_forward),
+            |c| LiveCaps {
+                mode_fixed: c.mode_fixed,
+                ..LiveCaps::on(c.compositor, None, c.cursor_forward)
+            },
         );
     }
 
@@ -314,7 +339,10 @@ pub(crate) mod tests {
 
     /// A session on a desktop, or on Game Mode, where every injector answers yes.
     pub(crate) fn on(compositor: Compositor, cursor_forward: bool) -> LiveCaps {
-        LiveCaps::of(Some(compositor), cursor_forward, ALL)
+        LiveCaps {
+            mode_fixed: mode_is_fixed(Some(compositor), None),
+            ..LiveCaps::of(Some(compositor), cursor_forward, ALL)
+        }
     }
 
     /// The pen and the touchpad go to every compositor but gamescope, and only once it has said
@@ -415,8 +443,8 @@ pub(crate) mod tests {
         assert!(told.takes_cursor_mode());
     }
 
-    /// A resize and a fraction of a hertz follow the compositor. A display slot per mode, a
-    /// mirrored monitor and a headset refuse the resize on every compositor.
+    /// A resize follows the display and a fraction of a hertz the compositor. A display slot per
+    /// mode, a mirrored monitor and a headset refuse the resize on every compositor.
     #[test]
     fn the_mode_gates_follow_the_compositor_and_keep_the_sessions_own_terms() {
         let open = ModeGates {
@@ -424,9 +452,10 @@ pub(crate) mod tests {
             mirrors: false,
             vr: false,
         };
-        assert!(!open.on(Some(Gamescope)).0, "one output, the game's");
-        assert_eq!(open.on(Some(Kwin)), (true, true));
-        assert_eq!(open.on(None), (true, true));
+        assert!(!open.on(Some(Gamescope), true).0, "its mode is fixed");
+        assert!(open.on(Some(Gamescope), false).0, "it takes a new one");
+        assert_eq!(open.on(Some(Kwin), false), (true, true));
+        assert_eq!(open.on(None, false), (true, true));
         for held in [
             ModeGates {
                 per_client_mode: true,
@@ -439,9 +468,22 @@ pub(crate) mod tests {
             ModeGates { vr: true, ..open },
         ] {
             for c in [Some(Gamescope), Some(Kwin), None] {
-                assert!(!held.on(c).0, "{c:?}");
+                assert!(!held.on(c, false).0, "{c:?}");
             }
         }
+    }
+
+    /// Only the game's own output keeps its mode, and a gamescope somebody else started always.
+    #[test]
+    fn only_a_gamescope_that_takes_no_mode_is_fixed() {
+        use crate::vdisplay::GamescopeRoute::Attach;
+        let attach = Attach {
+            node: "auto".into(),
+        };
+        assert!(mode_is_fixed(Some(Gamescope), Some(&attach)));
+        assert!(mode_is_fixed(Some(Gamescope), None));
+        assert!(!mode_is_fixed(Some(Kwin), None));
+        assert!(!mode_is_fixed(None, None));
     }
 
     /// The compositor's yes reaches the client whether this session's ask heard it or another

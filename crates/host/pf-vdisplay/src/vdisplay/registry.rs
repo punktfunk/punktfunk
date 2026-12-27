@@ -112,6 +112,25 @@ pub fn acquire(
     }
 }
 
+/// Move the display of `generation`, which a session streams, to `mode` in place, for the
+/// screen [`acquire`] would resolve. The caller stopped its capture: the compositor's capture
+/// node changes size here. `None` for the generation is a display the pool does not hold.
+///
+/// Answers the rate it runs then, in millihertz. `None` leaves it at its mode: another session
+/// is on it, or the backend moves no display under a stream
+/// ([`resize_live`](super::VirtualDisplay::resize_live)).
+#[cfg(target_os = "linux")]
+pub fn resize_live(
+    vd: &mut dyn super::VirtualDisplay,
+    generation: Option<u64>,
+    mode: super::Mode,
+    who: Option<[u8; 32]>,
+    glass: super::Glass,
+) -> Option<u32> {
+    let screen = super::Screen::resolve(vd.kind(), mode, who, glass);
+    linux::resize_live(vd, &screen, generation)
+}
+
 /// Pre-warm a display for a seat and keep it until a session claims it
 /// (`design/steam-seats-warm-launch-implementation-plan.md` WP-S2).
 ///
@@ -2693,21 +2712,7 @@ mod linux {
         e.parked = park;
         // The compositor has confirmed the new mode, so the entry is at it: its reuse key, and
         // what the capture is told to expect.
-        if e.mode != mode {
-            let from = e.mode;
-            e.mode = mode;
-            e.preferred_mode = Some((mode.width, mode.height, mode.refresh_hz));
-            e.refresh_mhz = None;
-            tracing::info!(
-                backend,
-                node_id,
-                seat = e.seat.as_deref().unwrap_or("-"),
-                from = %format!("{}x{}@{}", from.width, from.height, from.refresh_hz),
-                to = %format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz),
-                "virtual display: kept compositor resized for this session — \
-                 nothing inside it restarts"
-            );
-        }
+        moved_to(e, mode);
         tracing::info!(
             backend,
             node_id,
@@ -2732,6 +2737,50 @@ mod linux {
             quit.clone(),
             true,
         )
+    }
+
+    /// Record that the compositor has confirmed `e` at `mode`.
+    fn moved_to(e: &mut Entry, mode: Mode) {
+        let from = std::mem::replace(&mut e.mode, mode);
+        if from == mode {
+            return;
+        }
+        e.preferred_mode = Some((mode.width, mode.height, mode.refresh_hz));
+        e.refresh_mhz = None;
+        tracing::info!(
+            backend = e.backend,
+            node_id = e.node_id,
+            seat = e.seat.as_deref().unwrap_or("-"),
+            from = %format!("{}x{}@{}", from.width, from.height, from.refresh_hz),
+            to = %format!("{}x{}@{}", mode.width, mode.height, mode.refresh_hz),
+            "virtual display: compositor resized for this session — nothing inside it restarts"
+        );
+    }
+
+    /// [`super::resize_live`] on a resolved screen. The compositor is asked outside the pool
+    /// lock, as in [`try_reuse`].
+    pub(super) fn resize_live(
+        vd: &mut dyn VirtualDisplay,
+        screen: &crate::Screen,
+        generation: Option<u64>,
+    ) -> Option<u32> {
+        let Some(generation) = generation else {
+            return vd.resize_live(None, screen);
+        };
+        let r = REG.get()?;
+        let seat = {
+            let es = r.entries.lock().unwrap();
+            if super::pool::shared(&es, generation) {
+                return None;
+            }
+            es.iter().find(|e| e.generation == generation)?.seat.clone()
+        };
+        let mhz = vd.resize_live(seat.as_deref(), screen)?;
+        let mut es = r.entries.lock().unwrap();
+        if let Some(e) = es.iter_mut().find(|e| e.generation == generation) {
+            moved_to(e, screen.mode());
+        }
+        Some(mhz)
     }
 
     /// The scale the compositor shows output `name` at, from its head list. 1 where the backend

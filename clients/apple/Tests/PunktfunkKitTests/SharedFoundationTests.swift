@@ -1045,6 +1045,37 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertEqual([set.width, set.height, set.hz], [1_920, 1_080, 120])
     }
 
+    /// Match window dials the window's pixels in place of the picked size, at the render scale and
+    /// the picked rate. Off, or with no window, the picked size goes out.
+    func testMatchWindowConnectsAtTheWindow() {
+        var s = EffectiveSettings()
+        (s.width, s.height, s.refreshHz, s.matchWindow) = (2_752, 2_064, 120, true)
+        let native = (width: 2_752, height: 2_064, hz: 120)
+        func ask(_ window: (width: Int, height: Int)?) -> [UInt32] {
+            let sized = s.starting(in: window)
+            let mode = sized.streamMode(native: native)
+            let view = sized.streamView(native: native, mode: mode)
+            return [mode.width, mode.height, mode.hz] + (view.map { [$0.width, $0.height] } ?? [])
+        }
+        XCTAssertEqual(ask((1_366, 2_064)), [1_366, 2_064, 120])
+        XCTAssertEqual(ask(nil), [2_752, 2_064, 120])
+        XCTAssertEqual(ask((0, 0)), [2_752, 2_064, 120])
+        s.renderScale = 2
+        XCTAssertEqual(ask((1_366, 1_032)), [2_732, 2_064, 120, 1_366, 1_032])
+        (s.renderScale, s.matchWindow) = (1, false)
+        XCTAssertEqual(ask((1_366, 2_064)), [2_752, 2_064, 120])
+    }
+
+    /// A window's points in pixels, a phone's turned to landscape however it is held.
+    @MainActor
+    func testAWindowsPixels() {
+        let phone = CGSize(width: 402, height: 874)
+        let upright = NativeDisplay.pixels(phone, scale: 3)
+        XCTAssertEqual([upright.width, upright.height], [1_206, 2_622])
+        let turned = NativeDisplay.pixels(phone, scale: 3, landscape: true)
+        XCTAssertEqual([turned.width, turned.height], [2_622, 1_206])
+    }
+
     /// A session on its old screen's Native takes the new screen's; a picked size, a ring pick
     /// and a mode the new screen already gives stay. A native rate follows on its own.
     func testANativeSessionFollowsItsScreen() {

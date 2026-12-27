@@ -49,6 +49,8 @@ pub(super) struct RebuildFacts {
     pub(super) rate_kbps: u32,
     pub(super) plan: SessionPlan,
     pub(super) compositor: Compositor,
+    /// The display keeps its mode ([`mode_is_fixed`](crate::native::caps::mode_is_fixed)).
+    pub(super) mode_fixed: bool,
     pub(super) bitrate_auto: bool,
     /// The session's PyroWave cap, kbps.
     pub(super) pyrowave_max_kbps: Option<u32>,
@@ -204,7 +206,8 @@ const ENDS: Rollback = Rollback { ends: true, ..KEPT };
 pub(super) struct RebuildPlan {
     pub(super) reason: SwapReason,
     pub(super) build: Build,
-    /// Try the Windows in-place mode set first; [`Self::build`] is its fallback.
+    /// Move the display in place first, on Windows by a mode set and on gamescope by its
+    /// runtime mode; [`Self::build`] is the fallback.
     pub(super) in_place: bool,
     /// What is built, and the session's intent after: the derivation runs at its refresh (S5-8).
     pub(super) intent: Intent,
@@ -220,9 +223,9 @@ pub(super) struct RebuildPlan {
 }
 
 /// The rebuild `ask` needs, or `None`: a switch to the compositor that runs, the live mode and
-/// view asked again (S5-6), on a shared display a size it already frames, a new mode on
-/// gamescope, an HDR ask the rule already reads, a topology generation already followed or no
-/// IDD-push to follow. A joiner alone on its display builds its own.
+/// view asked again (S5-6), on a shared display a size it already frames, a new mode on a
+/// gamescope that takes none, an HDR ask the rule already reads, a topology generation already
+/// followed or no IDD-push to follow. A joiner alone on its display builds its own.
 pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
     let live = f.intent;
     // PyroWave pins each intent's picture at the session's bits per pixel, and an Automatic
@@ -252,6 +255,7 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
         rollback: KEPT,
     };
     let stops_joining = f.tenure.stops_joining(f.hold);
+    let is_the_game = f.compositor.output().is_the_game();
     Some(match *ask {
         RebuildAsk::SessionSwitch(ref sw) if sw.compositor == f.compositor => return None,
         RebuildAsk::SessionSwitch(ref sw) => RebuildPlan {
@@ -312,9 +316,30 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
             },
             ..at_live
         },
-        // A new mode respawns the nested game on its one output. A session that followed a
-        // switch onto it keeps its display, and the client hears the mode that runs.
-        RebuildAsk::Mode(_) if f.compositor.output().is_the_game() => return None,
+        // The display keeps its mode, and the client hears the one that runs. A joiner whose
+        // display is a gamescope has no other to build: that one runs the game.
+        RebuildAsk::Mode(_) if f.mode_fixed || (is_the_game && f.tenure.join_live()) => {
+            return None
+        }
+        // Another build would respawn the nested game, so its gamescope moves instead, with the
+        // capture stopped. A move that brings no picture back is recovered as a lost capture.
+        RebuildAsk::Mode(ask) if is_the_game => RebuildPlan {
+            build: Build::CaptureLoss,
+            in_place: true,
+            intent: ask,
+            rate_kbps: priced(&ask),
+            trace: Some("resize"),
+            epilogue: Epilogue {
+                tell: Some(Tell::Mode),
+                input: f.follows_session,
+                portal_cursor: true,
+                screens: Screens::RebaseIfMoved,
+                keyframe: true,
+                ..rebuilt
+            },
+            rollback: ENDS,
+            ..at_live
+        },
         RebuildAsk::Mode(ask) => RebuildPlan {
             in_place: f.windows && idd_push,
             intent: ask,
@@ -485,6 +510,7 @@ mod tests {
                 1,
             ),
             compositor: Compositor::Kwin,
+            mode_fixed: false,
             bitrate_auto: false,
             pyrowave_max_kbps: None,
             seen_reassert_gen: 3,
@@ -1225,6 +1251,9 @@ mod tests {
         fn gamescope(f: &mut RebuildFacts) {
             f.compositor = Compositor::Gamescope;
         }
+        fn fixed(f: &mut RebuildFacts) {
+            f.mode_fixed = true;
+        }
         vec![
             row("a new mode: one build at it, no view", RebuildAsk::Mode(ask(BIG, None)), &[],
                 Some((Once, BIG, None, 20_000)), Wanted),
@@ -1282,8 +1311,13 @@ mod tests {
                 Wanted),
             row("rate: the asked rate, the view kept", RebuildAsk::Bitrate(8_000),
                 &[framed_at_720], Some((Encoder, LIVE, Some((1280, 720)), 8_000)), Wanted),
-            row("after a switch into gamescope: a new mode builds nothing",
-                RebuildAsk::Mode(ask(BIG, None)), &[gamescope], None, Wanted),
+            row("gamescope that takes no mode: a new mode builds nothing",
+                RebuildAsk::Mode(ask(BIG, None)), &[gamescope, fixed], None, Wanted),
+            row("gamescope: a new mode moves it, never another build beside the game",
+                RebuildAsk::Mode(ask(BIG, None)), &[gamescope],
+                Some((Build::CaptureLoss, BIG, None, 20_000)), Wanted),
+            row("gamescope joined, alone on it: a new mode builds nothing",
+                RebuildAsk::Mode(ask(BIG, None)), &[gamescope, joined], None, Wanted),
             row("after a switch into gamescope: a view at the live mode still frames the encoder",
                 RebuildAsk::Mode(ask(LIVE, Some((1280, 720)))), &[gamescope],
                 Some((Encoder, LIVE, Some((1280, 720)), 20_000)), Wanted),

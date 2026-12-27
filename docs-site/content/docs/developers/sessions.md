@@ -205,7 +205,7 @@ same facts.
 
 | Change | Frames | Result |
 |---|---|---|
-| A new resolution or refresh rate | `Reconfigure`, `Reconfigured` | The host rebuilds the display and the encoder; the first frame in the new mode is a keyframe |
+| A new resolution or refresh rate | `Reconfigure`, `Reconfigured` | The host moves or rebuilds the display and rebuilds the encoder; the first frame in the new mode is a keyframe. A display that can't change keeps its mode, and `Reconfigured` names it. |
 | Bitrate | `RateLine`, or `SetBitrate` and `BitrateChanged` | [The host decides](#the-client-reports-the-host-decides), or the client does. |
 | Clock sync | `ClockProbe`, `ClockEcho` | The clock offset between the two machines, which the latency figures need. Timestamps run on a per-session clock. |
 | The operator changes a device's grants | `AccessUpdate` | The client learns its new grants. The host enforces them either way. |
