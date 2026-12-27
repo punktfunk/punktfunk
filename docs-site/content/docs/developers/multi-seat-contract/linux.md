@@ -144,7 +144,7 @@ change, the daemon copies these from the owner's `~/.config/punktfunk` to `libra
 | `library.json`, `library-accounts.json`, `library-hidden.json`, `library-metadata.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json` | The library files. |
 | `library-steam-entries.json` | The entries that the Decky plugin made in the owner's Steam. The library and every seat leave them out. |
 | `library-metadata/` | At most 4096 entries, folders included, and 8 GiB. |
-| `library-profiles/<profile id>/` | Each profile's layer: `library-accounts.json`, `library-age-limit.json`, `library-hidden.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json`, `own-titles.json` and `session-settings.json`. |
+| `library-profiles/<profile id>/` | Each profile's layer: `library-accounts.json`, `library-age-limit.json`, `library-hidden.json`, `library-overrides.json`, `library-picks.json`, `library-scanners.json`, `own-metadata.json`, `own-titles.json` and `session-settings.json`. |
 | `plugin-run/plugin-grants.json` | The folders that the owner lets each plugin read. Nothing else of `plugin-run` is read: the plugins' tokens live there. |
 | `plugin-state/<provider>/firmware/<platform>/<file>` | The firmware that plugins staged, at exactly that depth, up to 1 GiB a file. One provider's firmware copies at most 4096 entries and 8 GiB. Nothing else of `plugin-state` is read: the plugins' sign-ins live there. |
 | `display-settings.json` | The owner's display settings. |

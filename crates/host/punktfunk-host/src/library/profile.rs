@@ -102,6 +102,16 @@ impl View {
         Self::of(&profile.id, profile.owner, Reach::here())
     }
 
+    /// The view of each profile that has a layer, on the host that writes the library.
+    pub(crate) fn layers() -> Vec<Self> {
+        let dir = pf_paths::seat::library_dir().join(PROFILES_DIR);
+        let names = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        let ids = names.filter_map(|e| e.file_name().into_string().ok());
+        ids.filter(|id| is_profile_id(id))
+            .map(|id| Self::of(&id, false, Reach::here()))
+            .collect()
+    }
+
     pub(crate) fn layer(&self) -> Option<&str> {
         self.layer.as_deref()
     }
@@ -235,6 +245,12 @@ pub struct OwnTitle {
     /// beside one of its own with the same hash. Absent for a title added by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    /// Its ids in the stores (`steam`, `gog`, `epic`), by which an Art & Metadata source on the box
+    /// finds the game.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ids: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "GameRole::is_game")]
+    pub role: GameRole,
     #[serde(flatten)]
     pub meta: GameMeta,
 }
@@ -257,9 +273,23 @@ impl OwnTitle {
             title: e.title.clone(),
             art,
             start: start_key(e),
+            ids: store_ids(e),
+            role: e.role,
             meta: e.meta.clone(),
         }
     }
+}
+
+/// `e`'s store ids. On the box a Steam game's library id names its app; an own id doesn't, so
+/// the app joins them. A Steam shortcut's launch number is longer than an app's and is no store id.
+fn store_ids(e: &CustomEntry) -> BTreeMap<String, String> {
+    let mut ids = e.ids.clone();
+    let launch = e.launch.as_ref().filter(|l| l.kind == "steam_appid");
+    if let Some(app) = launch.filter(|l| l.value.len() <= 10) {
+        ids.entry("steam".into())
+            .or_insert_with(|| app.value.clone());
+    }
+    ids
 }
 
 impl From<OwnTitle> for CustomEntry {
@@ -274,12 +304,12 @@ impl From<OwnTitle> for CustomEntry {
             provider: None,
             external_id: None,
             store: None,
-            role: GameRole::Game,
+            role: t.role,
             icon: None,
             detect: DetectHint::default(),
             on_window: OnWindow::default(),
             audio: None,
-            ids: BTreeMap::new(),
+            ids: t.ids,
             install: None,
             person: false,
             accounts: TitleAccounts::default(),
@@ -390,6 +420,7 @@ fn check_own_titles(body: &[u8]) -> std::result::Result<Vec<OwnTitle>, String> {
                 *slot = None;
             }
         }
+        sanitize_ids(&mut t.ids);
         sanitize_meta(&mut t.meta);
         t.meta.platform = t.meta.platform.filter(|p| text(p));
         let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
@@ -529,8 +560,9 @@ mod tests {
         }
     }
 
-    /// An entry with every field set leaves the seat as its id, title, art and display metadata: a
-    /// remote URL as it is, a cover on the seat's disk as the seat's art path for it.
+    /// An entry with every field set leaves the seat as its id, title, store ids, role, art and
+    /// display metadata: a remote URL as it is, a cover on the seat's disk as the seat's art path
+    /// for it.
     #[test]
     fn an_own_title_leaves_its_recipe_on_the_seat() {
         let full = serde_json::json!({
@@ -572,7 +604,7 @@ mod tests {
             "art": {"portrait": on_seat("portrait", "/home/anna/covers/doom.png"),
                     "hero": "https://cdn.example/h.jpg", "logo": "https://cdn.example/l.png",
                     "header": on_seat("header", "C:\\covers\\doom.jpg")},
-            "start": start_key(&entry),
+            "start": start_key(&entry), "ids": {"steam": "2280"}, "role": "launcher",
             "platform": "PC", "description": "Rip and tear.", "developer": "id",
             "publisher": "id", "release_year": 1993, "genres": ["FPS"], "tags": ["classic"],
             "region": "World", "players": 4, "age_ratings": ["PEGI 16", "ESRB M"],
@@ -585,6 +617,20 @@ mod tests {
             !published.to_string().contains("covers"),
             "no seat path leaves"
         );
+    }
+
+    /// A Steam game goes by its app, as a source on the box finds it; a shortcut has none.
+    #[test]
+    fn a_steam_title_names_its_app_to_the_box() {
+        let ids = |launch: serde_json::Value| {
+            let entry =
+                serde_json::json!({"id": "own:0123456789ab", "title": "T", "launch": launch});
+            OwnTitle::of(&serde_json::from_value(entry).unwrap()).ids
+        };
+        let steam = |v: &str| ids(serde_json::json!({"kind": "steam_appid", "value": v}));
+        assert_eq!(steam("570")["steam"], "570");
+        assert!(steam("9223372036888330240").is_empty());
+        assert!(ids(serde_json::json!({"kind": "command", "value": "570"})).is_empty());
     }
 
     /// What the box keeps of a seat's answer: a garbage answer is refused whole, a bad row or
@@ -648,13 +694,12 @@ mod tests {
             let title = |i| OwnTitle {
                 id: format!("own:{i:012x}"),
                 title: "T".into(),
-                art: Artwork::default(),
-                start: None,
                 meta: GameMeta {
                     description: Some("x".repeat(description)),
                     publisher: Some("id".into()),
                     ..GameMeta::default()
                 },
+                ..OwnTitle::default()
             };
             (0..OWN_TITLES_MAX).map(title).collect()
         };

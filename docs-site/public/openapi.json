@@ -20314,6 +20314,19 @@
                 "description": "`own:` and 12 lowercase hex, minted by the seat host.",
                 "example": "own:3f9a0c1b2d4e"
               },
+              "ids": {
+                "type": "object",
+                "description": "Its ids in the stores (`steam`, `gog`, `epic`), by which an Art & Metadata source on the box\nfinds the game.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "role": {
+                "$ref": "#/components/schemas/GameRole"
+              },
               "start": {
                 "type": [
                   "string",

@@ -422,11 +422,12 @@ pub fn all_games_for(view: &View) -> Vec<GameEntry> {
         .collect()
 }
 
-/// [`all_games_for`] with the titles the view's accounts leave out: what a plugin reads. The art
-/// and details it finds serve every profile, so no profile's choice of accounts narrows them.
+/// [`all_games_for`] as a plugin reads it: with the titles the view's accounts leave out, and the
+/// own titles of [`sorted_games_for_plugins`]. The art and details it finds serve every profile,
+/// so no profile's choice of accounts narrows them.
 pub fn all_games_for_plugins(view: &View) -> Vec<GameEntry> {
     let held = Withheld::load(view);
-    sorted_games_for(view)
+    sorted_games_for_plugins(view)
         .iter()
         .filter(|g| !held.hides(&g.id) && !held.age.holds(g))
         .cloned()
@@ -602,6 +603,31 @@ pub(crate) fn sorted_games_for(view: &View) -> std::sync::Arc<Vec<GameEntry>> {
     }
     kept.push((view.clone(), key, games.clone()));
     games
+}
+
+/// [`sorted_games_for`], and in the box's own view also the titles that each profile's seat keeps
+/// of its own, for an Art & Metadata source to fill. A title its profile hides stays out.
+pub(crate) fn sorted_games_for_plugins(view: &View) -> std::sync::Arc<Vec<GameEntry>> {
+    let games = sorted_games_for(view);
+    if view.layer().is_some() {
+        return games;
+    }
+    let mut own = Vec::new();
+    for v in View::layers() {
+        if own_titles(&v).is_empty() {
+            continue;
+        }
+        let held = Withheld::load(&v);
+        let theirs = sorted_games_for(&v);
+        let shown = theirs.iter().filter(|g| g.own && !held.hides(&g.id));
+        own.extend(shown.cloned());
+    }
+    if own.is_empty() {
+        return games;
+    }
+    own.extend(games.iter().cloned());
+    own.sort_by_cached_key(sort_key);
+    std::sync::Arc::new(own)
 }
 
 /// Merge every enabled source, the custom entries and the profile in view's own titles in `view`,

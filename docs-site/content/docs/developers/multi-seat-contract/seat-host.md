@@ -185,6 +185,7 @@ files:
 | `library-accounts.json` | The [launcher accounts](/docs/developers/writing-plugins/recipes#tell-accounts-apart) the profile plays as. It doesn't add to the box's file, which is the owner's choice. A profile with a seat has none: of the box's titles, its seat lists what the owner's choice shows. | Yes |
 | `library-age-limit.json` | The strictest age rating the profile sees, and the titles allowed past it. When the file can't be read, the mildest rating is the limit. | No |
 | `own-titles.json` | The names and details of [its own titles](#a-profiles-own-titles) | No |
+| `own-metadata.json` | What the box's Art & Metadata sources found for its own titles | No |
 
 - Only a profile id that the host made (12 lowercase hex characters) names a folder.
 - Nothing in a layer runs: it holds no custom entry, command, `prep` step or hook.
@@ -225,11 +226,12 @@ keeps them in `library.json` in its own config directory, with their launch comm
 
 The box keeps a copy of the list so it can show these titles too:
 
-1. `GET library/own` on the seat answers each title's id, name, art and details (platform,
-   publisher, age ratings and the like), and never how it starts. For a plugin's title, `start` is a
-   hash of the plugin and the launch, by which the box leaves its own titles' twins out. An answer over 2 MiB leaves the
-   descriptions out. The art is an `http(s)` address. For a cover on the seat's disk it is the
-   seat's own art route, and the box fetches the picture from the seat's host.
+1. `GET library/own` on the seat answers each title's id, name, art, store ids and details
+   (platform, publisher, age ratings and the like), and never how it starts. For a plugin's title,
+   `start` is a hash of the plugin and the launch, by which the box leaves its own titles' twins
+   out. An answer over 2 MiB leaves the descriptions out. The art is an `http(s)` address. For a
+   cover on the seat's disk it is the seat's own art route, and the box fetches the picture from the
+   seat's host.
 2. The box asks for this list when a seat's host comes up, and again on each `library.changed` that
    the seat sends.
 3. The host that writes the library stores it: the box's host on Windows, the owner's host behind a
@@ -242,6 +244,16 @@ The box keeps a copy of the list so it can show these titles too:
 The box lists these titles, marked `own` and without a launch, when an admin names the profile with
 `?as=` and when a device reads its library from the door. The box refuses to start one, with the
 sentence it uses for any title that its own desktop can't start.
+
+The box's [Art & Metadata sources](/docs/developers/writing-plugins/recipes#a-source-of-art-and-details)
+fill these titles as they fill the box's, so a seat needs no source of its own:
+
+- A plugin on the box reads each profile's own titles in the box's library list, marked `own`. A
+  title that the profile hides isn't among them.
+- The host that writes the library keeps the result as `own-metadata.json` in that profile's layer.
+  On Linux, no other seat gets that file.
+- An age limit still counts an own title as not rated. The seat names the title, so a rating found
+  by that name proves nothing.
 
 ## A path for an invited device
 

@@ -116,7 +116,7 @@ export default plugin.def;
 
 | Topic | Rule |
 |---|---|
-| Which games | The kit looks up a game only when it lacks something in `offers`, and never a launcher tile. A game that already has the art keeps it unless the operator ticks **Use for every game**. |
+| Which games | The kit looks up a game only when it lacks something in `offers`, and never a launcher tile. A game that already has the art keeps it unless the operator ticks **Use for every game**. The games that [a seat keeps of its own](/docs/developers/multi-seat-contract/seat-host#a-profiles-own-titles) are among them, marked `own`. |
 | Matching | `entry.ids` holds the ids that the plugin which lists the game knows (`steam`, `gog`, `epic`, `libretro`, `sgdb`). `matching: "exact"` says you match only by those; exact sources rank before `"search"` ones by default. |
 | Pins | The operator's **Wrong game?** stores a `key` from your `search`, which reaches `match` as `pin`. |
 | Art | An `http(s)` URL. The host fetches and keeps it; anything else is dropped. |
