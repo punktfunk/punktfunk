@@ -164,6 +164,36 @@ VENDORED_TREES = [
 ]
 
 
+# The apps show this file on their licenses page, so the trademark notice travels in it. A mark
+# whose owner is not listed falls under the last line. The "trademarks or registered trademarks"
+# wording follows Fedora's trademark guidelines.
+TRADEMARKS = """\
+Punktfunk is an independent project. It is not affiliated with, endorsed by, or
+sponsored by any company or project whose name or logo it shows. Those names and
+logos only identify the operating system, launcher, controller or protocol they
+belong to.
+
+The following are trademarks or registered trademarks of their owners in the
+United States and/or other countries:
+
+  Apple, macOS — Apple Inc.
+  Windows, Xbox — the Microsoft group of companies
+  Steam, SteamOS and the Steam logo — Valve Corporation
+  PlayStation, DualSense, DualShock — Sony Interactive Entertainment Inc.
+  Nintendo Switch, Joy-Con — Nintendo
+  NVIDIA, GameStream — NVIDIA Corporation
+  Linux — Linus Torvalds
+  Ubuntu — Canonical Ltd.
+  Fedora and the Fedora logo — Red Hat, Inc., or its subsidiaries
+  openSUSE — SUSE LLC
+  Debian — Software in the Public Interest, Inc.
+  Epic Games — Epic Games, Inc.
+  GOG.com — GOG sp. z o.o.
+  Ubisoft — Ubisoft Entertainment
+
+All other names and logos belong to their respective owners."""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="THIRD-PARTY-NOTICES.txt")
@@ -265,6 +295,11 @@ def main():
         w(f"Scope: the Rust crates linked by {args.packages} — not the whole punktfunk workspace.")
     w("")
     w(f"Total third-party crates: {len(pkgs)}")
+    w("")
+    w("-" * 76)
+    w("TRADEMARKS")
+    w("-" * 76)
+    w(TRADEMARKS)
     w("")
     if vendored:
         w("-" * 76)
