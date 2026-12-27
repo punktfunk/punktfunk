@@ -188,7 +188,10 @@ public final class VrPresenter: VrFrameShowing, @unchecked Sendable {
         let stop = OSAllocatedUnfairLock(initialState: false), gone = DispatchSemaphore(value: 0)
         thread = (stop, gone)
         let delegate = LinkDelegate(self)
-        let t = Thread { [layer] in
+        // The link has to be made on its own thread. That thread gives the layer to the link and does nothing
+        // else with it.
+        nonisolated(unsafe) let layer = layer
+        let t = Thread {
             Self.makeRealtime(period: period)
             let link = CAMetalDisplayLink(metalLayer: layer)
             link.preferredFrameLatency = 1
