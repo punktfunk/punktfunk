@@ -206,7 +206,7 @@ Windows it is called **Check network…** there.
 | **Controller microphone** | Off | Sends the microphone of a DualSense connected by cable to the host. Muting it on the controller stops it. | LG TV |
 | **Steam Controller 2 passthrough** | Off | Passes a Steam Controller 2 or a 2015 Steam Controller straight to a Linux or Windows host. Its trackpads, gyro and haptics then work as if it were connected there. | iPhone, iPad and Apple TV: over Bluetooth. Mac: also over USB or with its dongle. Linux, Windows and Android always do this and have no switch. |
 | **DualSense over USB** | On | Makes rumble, adaptive triggers, the light bar and the gyro work on a DualSense or DualShock 4 connected by cable. | Android, LG TV |
-| **Rumble on this device** | Off | This device also vibrates when controller 1 rumbles. For a clip-on controller without a motor. | Android phones and tablets, iPhone, if they can vibrate |
+| **Rumble on this device** | Off | This device also vibrates when controller 1 rumbles, and with a controller's feedback in the menus. For a clip-on controller without a motor. | Android phones and tablets, iPhone, if they can vibrate |
 | **Gyro from this device** | Off | Tilting this device works as the gyro of controller 1 if that controller has none. | Android phones and tablets, iPhone, iPad, if they have a gyro |
 
 ### Keyboard, mouse and touch

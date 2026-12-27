@@ -513,10 +513,7 @@ impl Ui {
                 }
             }
             Cmd::Menu(ev) => {
-                // Discrete events are the remote/keyboard path (Kotlin routes pad
-                // buttons through PadSample) — with one wrinkle: a pad's SELECT also
-                // arrives here (SkiaConsoleShell's ▲-on-Home shortcut), briefly
-                // reading as keys. The next real pad press corrects the legend.
+                // A remote or a keyboard. Kotlin sends every pad button through PadSample.
                 if let Some(p) = console.menu(ev, InputSource::Keys) {
                     shared.emit(HostEvent::Console(Event::Feel(p)));
                 }

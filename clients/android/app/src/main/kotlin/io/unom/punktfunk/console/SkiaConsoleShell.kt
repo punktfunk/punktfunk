@@ -83,7 +83,6 @@ fun SkiaConsoleShell(
     // A link waiting as the shell comes up is routed here, before the surface exists: its
     // connect is the first frame drawn.
     val handle = remember { SkiaConsole.ensure(context, settings, link = deepLink) }
-    val touchFeedback = remember { touchFeedbackOn(context) }
 
     // The console's surface, once `factory` has built it. A Skia surface has no accessibility
     // node tree, so the focused row is spoken through this view instead — the only thing a
@@ -101,7 +100,7 @@ fun SkiaConsoleShell(
             onPadAction = { cmd -> padAction(activity, cmd) },
             onFeel = { feel ->
                 // Once a stream runs the pads are its own.
-                if (activity != null && touchFeedback && activity.streamHandle == 0L) {
+                if (activity != null && activity.streamHandle == 0L) {
                     FeelPlayer.play(activity, feel, heldPad(activity, currentSettings))
                 }
             },
@@ -261,7 +260,7 @@ fun SkiaConsoleShell(
                     KeyEvent.KEYCODE_BUTTON_A -> 0
                     KeyEvent.KEYCODE_BUTTON_B -> 1
                     KeyEvent.KEYCODE_BUTTON_X -> 2
-                    KeyEvent.KEYCODE_BUTTON_Y -> 3
+                    KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_SELECT -> 3 // the card's menu
                     KeyEvent.KEYCODE_BUTTON_L1 -> 4
                     KeyEvent.KEYCODE_BUTTON_R1 -> 5
                     KeyEvent.KEYCODE_BUTTON_START -> 6
@@ -290,10 +289,6 @@ fun SkiaConsoleShell(
                 if (dbit >= 0) {
                     padState.dpad(dbit, down)
                     padState.push(handle)
-                    return@probe true
-                }
-                if (code == KeyEvent.KEYCODE_BUTTON_SELECT && down && ev.repeatCount == 0) {
-                    NativeBridge.nativeConsoleMenu(handle, 6) // the card's menu, as Y
                     return@probe true
                 }
                 // Only a key a pad can produce stops here. A composite keyboard (dongle
@@ -624,6 +619,8 @@ private fun heldPad(activity: MainActivity, settings: Settings) = FeelPlayer.Hel
     usb = settings.dsCapture,
     coils = settings.padHaptics,
     speaker = { key -> if (settings.padSpeaker) SkiaConsole.padSpeakerVolume(activity, key) else 0 },
+    mirror = settings.rumbleOnPhone,
+    touchFeedback = touchFeedbackOn(activity),
 )
 
 /** Prefix of an [sc2Extras] row's key — what tells a pad action it is aimed at the capture. */
