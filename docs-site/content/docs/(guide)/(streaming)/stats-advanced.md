@@ -35,10 +35,8 @@ One frame lasts 16.7 ms at 60 Hz and 8.3 ms at 120 Hz. A single stage near that 
 
 ## What sets the bitrate
 
-With **New Automatic bitrate** on, one line under the panel names what sets the bitrate. The setting is
-in the host's [web console](/docs/web-console) under **Host** → **Streaming**. It is off by default and
-applies from the next stream: the host then sets the bitrate from what the app measures. Off uses the
-previous Automatic.
+One line under the panel names what sets the bitrate, in **Normal** and **Detailed**. An older app or
+host shows [other lines](#the-previous-automatic).
 
 These lines need no action:
 
@@ -60,11 +58,14 @@ These lines are warnings:
 | `the link can't hold the fixed 150 Mbit/s`, or the encoder, or the decoder | Lower **Bitrate**, or set it to **Automatic**. |
 | `no reports from this device` | The host gets no measurements from the app, so it can't judge the bitrate. |
 
-With the previous Automatic, a line appears only after the bitrate was lowered, and stays until it
-climbs again: `bitrate lowered:` with `packet loss`, `decode repairs`, `slow decoding`,
-`slow host encoding` or `network delay`. After it, `N loss repairs/min` counts how often your device
-asked the host to repair the picture in the last minute. A count that keeps climbing means that the
-network isn't recovering.
+### The previous Automatic
+
+An app or a host from before 1.0.0 uses the [previous Automatic](/docs/configuration#bitrate), and so
+does a host with **New Automatic bitrate** off. There, a line appears only after the bitrate was
+lowered, and stays until it climbs again: `bitrate lowered:` with `packet loss`, `decode repairs`,
+`slow decoding`, `slow host encoding` or `network delay`. After it, `N loss repairs/min` counts how
+often your device asked the host to repair the picture in the last minute. A count that keeps climbing
+means that the network isn't recovering.
 
 ## What each stage measures
 

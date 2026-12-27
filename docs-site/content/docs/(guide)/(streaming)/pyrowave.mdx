@@ -91,13 +91,13 @@ Both follow the app's settings, as they do with HEVC and AV1, and both need more
 
 ## When the network can't carry it [#fitting-the-link]
 
-The app tests the network before the first frame. **Bitrate** in the app decides what happens then:
+**Bitrate** in the app decides what happens:
 
-- **Automatic** (the default): if the network can't carry the rate with room to spare, the stream
-  starts at 70 % of what it carried in the test. So 4K at 120 Hz still streams over Gigabit, only
-  softer. During the stream, the quality drops when packets are lost and climbs back up to
-  **PyroWave quality**. If it stays at 0.5 bits per pixel, the
-  [stats overlay](/docs/stats) says that HEVC would look better on this network.
+- **Automatic** (the default): the quality follows what the network, the host and your device can
+  handle, between 0.5 bits per pixel and **PyroWave quality**. So 4K at 120 Hz still streams over
+  Gigabit, only softer. On a network too weak for 0.5 bits per pixel, the
+  [advanced statistics](/docs/stats-advanced#what-sets-the-bitrate) say
+  `the link carries less than this mode needs`. HEVC looks better there.
 - **Fixed**: the stream always uses **PyroWave quality**. A network that can't carry it drops frames,
   so lower the quality or choose **Automatic**. A bitrate you set earlier for another codec also counts
   as **Fixed**.

@@ -68,8 +68,8 @@ to sleep during a stream, it goes back to the same stream when you wake it.
 | Controllers | Joy-Cons and the Pro Controller, with HD rumble and gyro |
 | Touchscreen | Yes, handheld |
 
-- **Bitrate.** **Automatic** goes up to 20 Mbit/s and drops when the network gets worse. You can set a
-  fixed rate instead.
+- **Bitrate.** **Automatic** follows what your network and the console can handle. You can set a fixed
+  rate instead.
 - **What the game sees.** A pair of Joy-Cons arrives on the host as a pair of Joy-Cons, and a Pro
   Controller as a Switch Pro Controller.
 - **Gyro in handheld.** Player 1's motion comes from the console's own sensor. This is also true when

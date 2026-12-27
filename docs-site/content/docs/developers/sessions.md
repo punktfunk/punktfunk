@@ -160,17 +160,53 @@ graph TD
    sweeps the picture clean over a few frames, or a keyframe.
 4. **The client lifts the freeze** only on proof: a keyframe, an anchor that decoded, or the end
    of a wave that began after the loss.
-5. **Loss that persists** is congestion. The adaptive bitrate controller asks the host for a
-   lower rate.
+5. **Loss from a link that is too full** lowers the bitrate:
+   [the client reports, the host decides](#the-client-reports-the-host-decides).
 
 PyroWave skips steps 2 to 4: every frame is a keyframe, so a loss costs one frame.
+
+## The client reports, the host decides
+
+The client says what it saw of every frame and judges nothing. The host knows when each frame left
+and how long it took to encode, so it can tell which stage is the narrowest: the link, the encoder,
+the decoder or the mode itself. That stage sets how many bytes a frame may have, and the host adjusts
+the encoder and the pace of its packets to it.
+
+```mermaid Who says what about the bitrate
+sequenceDiagram
+  participant C as Client
+  participant H as Host
+  H->>C: opening train
+  C->>H: report: how it arrived
+  H->>C: video frame
+  C->>H: report: arrival, decode
+  H->>C: next frame, resized
+  H-->>C: RateLine
+```
+
+| Message | Carrier | Says |
+|---|---|---|
+| Opening train | Raw UDP | 32 packets before the first frame, so the host learns the link's speed. The host waits at most 250 ms for their report. |
+| Frame report, `DGRAM_FRAME_REPORT` | QUIC datagram, client to host | When a frame's packets arrived, when the frame went into the decoder, when its picture came out. Each datagram repeats the newest three of each. |
+| `RateLine` | Control stream, host to client | The rate in force and what sets it, each time either changes. The overlay shows it. |
+| `SetBitrate` with `by_user` | Control stream, client to host | The user's own choice: a fixed rate, or 0 for Automatic. |
+
+Both sides must have two feature bits: `FEATURE_FRAME_REPORT` (53) and `FEATURE_HOST_DECIDES` (54).
+The host offers the second while **New Automatic bitrate** (`PUNKTFUNK_HOST_ABR`) is on. Otherwise the
+controller in the client's core decides: it measures the link, asks for a rate with `SetBitrate`, and
+the host answers `BitrateChanged` with the rate in force. That is the previous Automatic of
+[Bitrate](/docs/configuration#bitrate).
+
+The host writes a record of every session, whoever decides.
+[`abr-record`](/docs/host-cli#abr-record) prints one, and `--replay` runs the host's rule over the
+same facts.
 
 ## While it streams
 
 | Change | Frames | Result |
 |---|---|---|
 | A new resolution or refresh rate | `Reconfigure`, `Reconfigured` | The host rebuilds the display and the encoder; the first frame in the new mode is a keyframe |
-| Automatic bitrate | `SetBitrate`, `BitrateChanged` | The controller runs in the client's core, so every client decides alike. With the host setting **New Automatic bitrate** the host decides instead, and `RateLine` tells the client the rate. |
+| Bitrate | `RateLine`, or `SetBitrate` and `BitrateChanged` | [The host decides](#the-client-reports-the-host-decides), or the client does. |
 | Clock sync | `ClockProbe`, `ClockEcho` | The clock offset between the two machines, which the latency figures need. Timestamps run on a per-session clock. |
 | The operator changes a device's grants | `AccessUpdate` | The client learns its new grants. The host enforces them either way. |
 | The host's load changes | `HostLoad` | The client's statistics overlay shows it |
@@ -227,7 +263,8 @@ Paths are under `crates/core/punktfunk-core/src/`.
 | The shared socket | `transport/shared.rs` |
 | Invites | `crates/core/pf-invite`, `crates/host/punktfunk-host/src/invites/` |
 | Loss recovery | `client/recovery.rs`, `reanchor.rs` |
-| Adaptive bitrate | `abr/` |
+| The host's bitrate rule | `abr/frame_rule.rs`, run by `crates/host/punktfunk-host/src/native/abr.rs` |
+| The client's bitrate controller | `abr/controller.rs` |
 | The statistics overlay | `hud.rs`, `hud/panel.rs`, `hud/history.rs` |
 | Host load sampling | `crates/host/punktfunk-host/src/telemetry/host_load.rs` |
 | The client worker | `client/pump.rs` |

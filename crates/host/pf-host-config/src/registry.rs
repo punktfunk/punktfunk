@@ -456,7 +456,7 @@ pub static SETTINGS: &[Setting] = &[
     // --- Streaming
     row("gamestream", "PUNKTFUNK_GAMESTREAM", Kind::Bool, D::Bool(false), Streaming, Restart, "GameStream", "moonlight"),
     row("webtransport", "PUNKTFUNK_WEBTRANSPORT", Kind::Bool, D::Bool(false), Streaming, Restart, "Browser streaming", "clients"),
-    row("host_abr", "PUNKTFUNK_HOST_ABR", Kind::Bool, D::Bool(false), Streaming, NextSession, "New Automatic bitrate", "configuration"),
+    row("host_abr", "PUNKTFUNK_HOST_ABR", Kind::Bool, D::Bool(true), Streaming, NextSession, "New Automatic bitrate", "configuration"),
     row("clipboard", "PUNKTFUNK_CLIPBOARD", Kind::Enum(&["off", "text", "files"]), D::Str("off"), Streaming, NextSession, "Shared clipboard", "clipboard")
         .spellings(&[
             ("0", "off"),

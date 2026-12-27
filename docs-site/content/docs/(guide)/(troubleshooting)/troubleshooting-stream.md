@@ -102,9 +102,8 @@ If the stutter comes back at regular intervals, look at
 
 ### The picture is blocky, or the bitrate stays low
 
-With **Bitrate** on **Automatic**, a stream starts at 20 Mbps and climbs as far as the network
-carries it. It never goes below 2 Mbps. A menu or a paused game needs little data, so a low `bitrate`
-there is normal.
+With **Bitrate** on **Automatic**, the bitrate follows what the network, the host and your device can
+handle. A menu or a paused game needs little data, so a low `bitrate` there is normal.
 
 To see what holds it back, turn on **Advanced statistics** in the app's settings and set **Statistics
 overlay** to **Detailed**. Both are under **General**; the first one needs **Show advanced**. Then
@@ -112,13 +111,13 @@ read the line below the columns:
 
 | The overlay says | Cause | What helps |
 |---|---|---|
-| `bitrate lowered: packet loss` or `decode repairs` | The network loses data | Use a cable or 5 GHz Wi-Fi |
-| `bitrate lowered: network delay` | Something else fills the network | Pause downloads and uploads, also on other devices |
-| `bitrate lowered: slow decoding` | Your device can't keep up | Lower **Resolution** or **Refresh rate**, or try another **Video codec** |
-| `bitrate lowered: slow host encoding` | The host's graphics card is busy | Close recorders, and stop streams you don't need |
+| `the link loses 2% of its packets`, `bitrate lowered: packet loss` or `decode repairs` | The network loses data | Use a cable or 5 GHz Wi-Fi |
+| `the link is falling behind` or `bitrate lowered: network delay` | Something else fills the network | Pause downloads and uploads, also on other devices |
+| `the decoder is slower than the refresh rate` or `bitrate lowered: slow decoding` | Your device can't keep up | Lower **Resolution** or **Refresh rate**, or try another **Video codec** |
+| `the encoder is slower than the refresh rate`, `the host is sending late` or `bitrate lowered: slow host encoding` | The host's graphics card is busy | Close recorders, and stop streams you don't need |
 
-`N loss repairs/min` counts how often the picture had to be repaired. If it keeps climbing, the
-network is the problem. [Advanced statistics](/docs/stats-advanced) explains every other line.
+The lines with `bitrate lowered` come from an older app or host. `N loss repairs/min` counts how often
+the picture had to be repaired. If it keeps climbing, the network is the problem. [Advanced statistics](/docs/stats-advanced) explains every other line.
 
 Also check:
 
