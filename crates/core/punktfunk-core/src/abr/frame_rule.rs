@@ -476,6 +476,8 @@ struct Work {
     hold_us: f64,
     /// How long the next try waits if this one does not help.
     retry_us: f64,
+    /// When the client last dropped the frames that waited here.
+    emptied_us: f64,
     limit: f64,
 }
 
@@ -495,6 +497,7 @@ impl Work {
             hold_end_us: f64::NEG_INFINITY,
             hold_us: 0.0,
             retry_us: RETRY_US,
+            emptied_us: f64::NEG_INFINITY,
             limit: opening,
         }
     }
@@ -520,7 +523,8 @@ impl Work {
     fn finished(&mut self, c: &Clock, done: Done, ready_us: f64, delay_us: f64) {
         let backlog_us = self.backlog(c, done.time_us, ready_us, delay_us);
         let keeps_up = backlog_us < BACKED_UP * c.interval_us;
-        self.slow &= !keeps_up;
+        // A queue that the client dropped is empty at any speed, until a backlog can show again.
+        self.slow &= !(keeps_up && c.now_us - self.emptied_us >= USE_US);
         self.recent.push_back(done);
         while self.recent.len() > 2 * c.half && c.now_us - self.recent[0].at_us > USE_US {
             self.recent.pop_front();
@@ -634,6 +638,17 @@ impl Work {
         self.carried = self.carried.min(self.cap);
     }
 
+    /// The client dropped the frames that waited. The queue is empty, but not from a smaller size,
+    /// so a trial stays undecided. A stage that no size has helped waits as after a try that did
+    /// not help.
+    fn emptied(&mut self, now_us: f64) {
+        if self.slow && self.trial.is_some() {
+            self.hold_end_us = now_us + self.retry_us;
+        }
+        self.end_trial();
+        self.emptied_us = now_us;
+    }
+
     /// Takes the cut back.
     fn end_trial(&mut self) {
         if let Some(t) = self.trial.take() {
@@ -666,7 +681,9 @@ impl Work {
         let saved_us = t.time_us - self.pace_us(c);
         let clear_us = FASTER * t.time_us.max(c.interval_us) * (1.0 - part);
         let faster = STAGE_RAISE * part <= 1.0 && saved_us > clear_us;
-        let helped = faster || drained && t.time_us > c.interval_us;
+        // A queue reads as drained for a moment at any size. Frames that take as long did not gain.
+        let nearer = t.time_us > c.interval_us && 2.0 * saved_us > t.time_us - c.interval_us;
+        let helped = faster || drained && nearer;
         let stands = t.bytes / STAGE_RAISE;
         self.mark(backlog_us);
         match (helped, drained) {
@@ -1224,17 +1241,28 @@ impl Session {
         };
         let c = self.clock(now_us);
         let complete_us = h.complete_us.unwrap_or(h.hand_in_us).min(h.hand_in_us);
+        let wait_us = h.hand_in_us - complete_us;
+        let skips = at > 0 && self.flight[at - 1].handed.is_none();
+        let before = self.flight.range(..at).rev().find_map(|f| f.handed);
+        let waited = before.is_some_and(|(complete_us, hand_in_us)| {
+            hand_in_us - complete_us >= BACKED_UP * c.interval_us
+        });
+        if skips && waited && wait_us < c.interval_us {
+            // Frames stood in the queue, and it is empty with some that never went in.
+            self.decoder.emptied(now_us);
+        }
         self.flight[at]
             .handed
             .get_or_insert((complete_us, h.hand_in_us));
         let bytes = self.flight[at].sent.bytes();
         self.handed += usize::from(!self.pictures);
         if !self.pictures && self.handed > 2 * c.half {
-            let wait_us = h.hand_in_us - complete_us;
+            // A frame that waited goes in when the decoder has taken the one before it.
+            let free_us = std::mem::replace(&mut self.last_out_us, h.hand_in_us);
             let done = Done {
                 at_us: now_us,
                 bytes,
-                time_us: 0.0,
+                time_us: (h.hand_in_us - complete_us.max(free_us)).max(0.0),
             };
             self.decoder.finished(&c, done, complete_us, wait_us);
         }
@@ -1979,8 +2007,8 @@ mod tests {
         assert_eq!(after.stage, before.stage);
     }
 
-    /// Without picture times each hand-in finishes a frame and says no time. The first picture turns
-    /// the times on.
+    /// Without picture times each hand-in finishes a frame, and one that did not wait says no time.
+    /// The first picture turns the decoder's own times on.
     #[test]
     fn picture_times_begin_with_the_first_picture() {
         let host = Host::new(None).join(ID, config(), 0.0);

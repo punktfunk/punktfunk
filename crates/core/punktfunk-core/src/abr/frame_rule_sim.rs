@@ -18,6 +18,8 @@ use std::time::Instant;
 #[cfg(feature = "quic")]
 mod devices;
 #[cfg(feature = "quic")]
+mod hand_in;
+#[cfg(feature = "quic")]
 mod profile;
 
 /// Bytes per microsecond of 1 Mbit/s.
