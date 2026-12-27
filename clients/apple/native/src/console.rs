@@ -328,13 +328,17 @@ pub unsafe extern "C" fn punktfunk_console_new(
         };
         context.set_resource_cache_limit(cache_bytes);
         let handles = ConsoleHandles::new();
-        let console = match Console::new(opts, entry, &handles) {
+        let mut console = match Console::new(opts, entry, &handles) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("console: {e:#}");
                 return std::ptr::null_mut();
             }
         };
+        let output = store.clone();
+        console.play_sounds_on(crate::menu_sound::sink(move || {
+            output.snapshot().0.speaker_device
+        }));
         let published = Published::new(&console, &store);
         Box::into_raw(Box::new(PunktfunkConsole {
             owner: std::thread::current().id(),

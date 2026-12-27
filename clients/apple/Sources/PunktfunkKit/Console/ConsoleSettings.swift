@@ -169,6 +169,7 @@ public enum ConsoleSettings {
         .bool("vsync", DefaultsKey.vsync, SettingDefault.vsync),
         .bool("allow_vrr", DefaultsKey.allowVRR, SettingDefault.allowVRR),
         .string("ui_palette", DefaultsKey.uiPalette, SettingDefault.uiPalette),
+        .string("menu_sounds", DefaultsKey.menuSounds, SettingDefault.menuSounds),
         .string("library_sort", DefaultsKey.librarySort, SettingDefault.librarySort),
         .string("library_sections", DefaultsKey.librarySections, SettingDefault.librarySections),
         // Unset stays unset: the console's own default is the Games tab's grid.

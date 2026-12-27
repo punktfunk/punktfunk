@@ -118,6 +118,9 @@ public final class ConsoleBridge {
                 Unmanaged.passUnretained(queue).toOpaque())
         else { return nil }
         self.handle = handle
+        #if !os(macOS)
+        SessionAudio.standBy()
+        #endif
     }
 
     /// `free` belongs to the main thread. The deinit runs there even when another thread drops
