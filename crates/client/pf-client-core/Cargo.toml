@@ -40,6 +40,8 @@ anyhow = "1"
 tracing = "0.1"
 # `presets` mints preset ids and host-record uuids.
 rand = "0.10"
+# The `menu-sounds` feature's decoder. Core's `quic` already builds this libopus.
+opus = { version = "0.4", optional = true }
 # The `fetch` feature, as the Linux/Windows table below declares it.
 ureq = { workspace = true, optional = true, features = ["gzip"] }
 rustls = { workspace = true, optional = true, features = ["logging", "tls12"] }
@@ -189,8 +191,11 @@ async-channel = { version = "2.3", optional = true }
 # `features = ["desktop"]` (clients/cli, clients/linux, clients/session, clients/windows,
 # crates/client/pf-presenter). One that wants the portable half does not name `desktop`.
 default = ["desktop", "pyrowave"]
+# `menu_sound::player`: the reader and the mixer of the console's sound fonts. The fonts are in
+# the binary only where it calls `embedded` (6 MB).
+menu-sounds = ["dep:opus"]
 desktop = [
-    "fetch", "pf-update-check/verify",
+    "menu-sounds", "fetch", "pf-update-check/verify",
     "dep:pf-client-video", "pf-client-video/desktop", "dep:async-channel",
     "dep:libc", "dep:opus", "discovery",
     "dep:tracing-subscriber", "dep:tracing-log",
