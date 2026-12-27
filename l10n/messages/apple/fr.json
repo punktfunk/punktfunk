@@ -306,6 +306,8 @@
 	"apple_vr_headset_unavailable": "Impossible d’accéder au casque. Débranchez-le, rebranchez-le, puis réessayez.",
 	"apple_vr_headset_left": "Le streaming VR s’est arrêté — le casque a été déconnecté",
 	"apple_vr_display_unavailable": "Impossible d’afficher le streaming dans le casque. Vérifiez que son écran est allumé et non dupliqué.",
+	"apple_vr_space_unavailable": "Impossible de lancer la VR sur cet appareil. Redémarrez-le, puis réessayez.",
+	"apple_vr_space_closed": "Le streaming VR s’est arrêté — la vue immersive a été fermée",
 	"apple_vr_host_plain": "{host} n’a pas lancé de streaming VR",
 	"apple_vr_gaze_title": "Partager la direction de votre regard avec les jeux ?",
 	"apple_vr_gaze_body": "Un jeu VR peut afficher plus nettement la zone que vous regardez. Tant qu’un jeu est lancé, votre Mac envoie la direction de votre regard à l’hôte. Les programmes de cet ordinateur peuvent la lire. Punktfunk ne l’enregistre pas.",

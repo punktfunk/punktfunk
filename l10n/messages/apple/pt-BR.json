@@ -306,6 +306,8 @@
 	"apple_vr_headset_unavailable": "Não foi possível acessar o headset. Desconecte-o, conecte de novo e tente outra vez.",
 	"apple_vr_headset_left": "A transmissão em RV terminou — o headset foi desconectado",
 	"apple_vr_display_unavailable": "Não foi possível mostrar a transmissão no headset. Verifique se a tela dele está ligada e sem espelhamento.",
+	"apple_vr_space_unavailable": "Não foi possível iniciar a RV neste dispositivo. Reinicie-o e tente outra vez.",
+	"apple_vr_space_closed": "A transmissão em RV terminou — a visão imersiva foi fechada",
 	"apple_vr_host_plain": "O host {host} não iniciou a transmissão em RV",
 	"apple_vr_gaze_title": "Compartilhar com os jogos para onde você olha?",
 	"apple_vr_gaze_body": "Um jogo em RV pode mostrar com mais nitidez a área para onde você olha. Enquanto um jogo está em execução, o seu Mac envia ao host para onde você olha. Os programas desse computador podem ler essa informação. O Punktfunk não a armazena.",
