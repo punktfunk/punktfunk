@@ -3,6 +3,7 @@
 // leaves behind. No headset and no host.
 
 #if os(macOS)
+import os
 import PunktfunkCore
 import simd
 import XCTest
@@ -156,9 +157,10 @@ final class VisionVrSessionTests: XCTestCase {
         XCTAssertEqual(rig.controllers.played.map(\.amplitude), [0.7, 0.3])
         link.close(quit: false)
         link.onEnd?(.connectionLost)
-        try rig.waitFor { rig.starts == 2 }
+        try rig.waitFor { rig.controllers.played.count == 4 }
         XCTAssertEqual(rig.controllers.played.dropFirst(2).map(\.hand), [0, 1])
         XCTAssertEqual(rig.controllers.played.dropFirst(2).map(\.amplitude), [0, 0])
+        try rig.waitFor { rig.starts == 2 }
         rig.link(1).outputs = [Self.pulse(.right, 0.9)]
         try rig.waitFor { rig.controllers.played.last?.amplitude == 0.9 }
         try rig.stop()
@@ -352,9 +354,40 @@ final class VisionVrSessionTests: XCTestCase {
             rig.forgetLinks()
             rig.space.forget()
             if phase.name != "while it waits to dial again" { // the wait holds the session for its hour
-                try rig.waitFor(5) { session == nil }
+                try rig.waitFor { session == nil }
             }
         }
+    }
+
+    /// Parts of the link's close run on the main thread, which goes on asking things of the session meanwhile.
+    func testACloseThatNeedsTheMainThread() throws {
+        for end in [VrStreamEnd.stopped, .hostEnded] {
+            let link = FakeVrLink(), rig = try VisionRig.streaming([.success(link)])
+            link.closesOnMain = true
+            if end == .stopped { rig.session?.stop() } else { link.onEnd?(end) }
+            rig.session?.recentred()
+            rig.session?.setActive(false)
+            rig.session?.trackControllersAgain()
+            try rig.waitForEnd()
+            XCTAssertEqual(rig.ends, [end])
+            XCTAssertEqual(rig.events.all.filter { $0 == "link.close" }.count, 1)
+        }
+    }
+
+    /// The link stays open for a send under way, and nothing of the caller waits for that.
+    func testAnEndWhileASendBlocks() throws {
+        let gate = DispatchSemaphore(value: 0)
+        let link = FakeVrLink(sendGate: gate), rig = try VisionRig.streaming([.success(link)])
+        rig.space.refresh(generation: 1, at: VrClock.uptimeNowNs())
+        try rig.waitFor { rig.events.all.contains("link.send.begin") }
+        rig.session?.stop()
+        try rig.spin(0.1)
+        XCTAssertFalse(rig.events.all.contains("link.close"))
+        gate.signal()
+        try rig.waitForEnd()
+        let events = rig.events.all
+        XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "link.send.end")), try XCTUnwrap(events.firstIndex(of: "link.close")))
+        XCTAssertEqual(link.sent.count, 1)
     }
 
     // MARK: Recentring and the app behind others
@@ -380,7 +413,7 @@ final class VisionVrSessionTests: XCTestCase {
     func testAPausedSpaceSaysNothingFalse() throws {
         let link = FakeVrLink(), rig = try VisionRig.streaming([.success(link)])
         try rig.play(link) { rig.space.card == nil }
-        try rig.spin(0.5)
+        for _ in 0..<10 { try rig.look() }
         XCTAssertNil(rig.space.card, "ten looks without a picture, but nobody was there to see them")
         XCTAssertEqual(rig.ends, [])
         try rig.play(nil) { rig.space.card == VrWords(headline: "Waiting for the picture from Desk…") }
@@ -390,16 +423,19 @@ final class VisionVrSessionTests: XCTestCase {
 
     /// Nobody sees the stream for 60 looks: the headset is off, or an alert stays unanswered.
     func testAnUnseenStreamEnds() throws {
-        let rig = VisionRig([.success(FakeVrLink())], lookS: 0.01)
-        try rig.stream()
+        let rig = try VisionRig.streaming([.success(FakeVrLink())])
+        for _ in 0..<59 { try rig.look() }
         rig.space.refresh(generation: 1, at: VrClock.uptimeNowNs())
+        for _ in 0..<60 { try rig.look() }
+        XCTAssertEqual(rig.ends, [], "the first of them saw the refresh")
+        try rig.look()
         try rig.waitForEnd()
         XCTAssertEqual(rig.ends, [.spaceClosed])
-        let dark = VisionRig([], lookS: 0.01)
+        let dark = VisionRig([])
         try dark.start()
-        try dark.waitFor {
+        for _ in 0..<60 {
             dark.space.refresh(nil, at: VrClock.uptimeNowNs())
-            return !dark.ends.isEmpty
+            try dark.look()
         }
         try dark.waitForEnd()
         XCTAssertEqual(dark.ends, [.spaceUnavailable], "without the head's pose the system shows nothing")
@@ -515,11 +551,14 @@ final class VisionVrSessionTests: XCTestCase {
 
     /// The screen keeps its last picture while the link is lost. The next host may never send a layout.
     func testTheRoomScreenStaysUntilTheNextLinkLands() throws {
-        let links = [FakeVrLink(), FakeVrLink()], rig = try flatGame(links, waits: [.milliseconds(50)])
+        let links = [FakeVrLink(), FakeVrLink()], rig = try flatGame(links, waits: [.zero])
+        let gate = DispatchSemaphore(value: 0)
+        rig.dialGate = gate
         links[0].onEnd?(.connectionLost)
-        try rig.waitFor { rig.redial.nextCount == 1 }
+        try rig.waitFor { rig.asks.count == 2 }
         links[0].roomScreens[0].picture(FakeVrLink.image())
         XCTAssertEqual(screen(rig).count, 3, "no picture of the lost link")
+        gate.signal()
         try rig.waitFor { rig.starts == 2 }
         XCTAssertEqual(rig.events.all.filter { $0 == "dial" || $0.hasPrefix("screen.") }.suffix(2), ["dial", "screen.hidden"])
         try rig.stop()
@@ -543,8 +582,11 @@ final class VisionVrSessionTests: XCTestCase {
         rig.space.screenWaitS = 9
         let late = VrWords(headline: "Waiting for the picture from Desk…", body: "Steam needs your PIN", overGame: true)
         try rig.play(nil) { rig.space.card == late }
-        let end = Date() + 1.2 // more than the notice's 15 looks
-        try rig.play(nil) { Date() >= end }
+        var looks = 0
+        try rig.play(nil) {
+            looks += 1
+            return looks == 20 // more than a notice has over a game
+        }
         XCTAssertEqual(rig.space.card, late)
         rig.space.screenWaitS = 0.1
         try rig.play(nil) { rig.space.card == VrWords(body: "Steam needs your PIN", overGame: true) }
@@ -596,7 +638,7 @@ final class VisionVrSessionTests: XCTestCase {
     /// The host's notice stands below the headline while no picture comes, then alone over the game, for its
     /// time.
     func testTheHostsNoticeIsOnTheCard() throws {
-        let link = FakeVrLink(), rig = VisionRig([.success(link)], lookS: 0.1)
+        let link = FakeVrLink(), rig = VisionRig([.success(link)])
         rig.notice = "Steam needs your PIN"
         try rig.stream()
         try rig.play(nil) {
@@ -628,8 +670,7 @@ private final class VisionRig: @unchecked Sendable {
     private var heard: [VrStreamEnd] = []
     private(set) var asks: [(headset: VrHeadset, width: UInt32, height: UInt32, milliHz: UInt32)] = []
 
-    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], lookS: Double = 0.05,
-         spatial: SpatialControllers? = nil) {
+    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], spatial: SpatialControllers? = nil) {
         (space, controllers) = (FakeVrSpace(events: events), FakeVisionControllers(events: events))
         (redial, pending) = (FakeVrRedial(waits: waits), links)
         session = VisionVrSession(
@@ -638,7 +679,7 @@ private final class VisionRig: @unchecked Sendable {
                 guard let self else { throw VrTimeout() }
                 return try dial($0, $1, $2, $3)
             },
-            redial: redial, lookS: lookS, notice: { [weak self] _ in self?.notice },
+            redial: redial, lookS: 3600, notice: { [weak self] _ in self?.notice },
             onEnd: { [weak self] end in
                 guard let self else { return }
                 events.add("dismiss")
@@ -685,13 +726,20 @@ private final class VisionRig: @unchecked Sendable {
         }
     }
 
-    /// Refreshes, with a picture of `link` for each, until `condition`.
+    /// Refreshes, with a picture of `link` and a look for each, until `condition`.
     func play(_ link: FakeVrLink?, until condition: () -> Bool) throws {
-        try waitFor {
+        repeat {
             space.refresh(generation: 1, at: VrClock.uptimeNowNs())
             link?.frame(renderPose: nil)
-            return condition()
-        }
+            try look()
+        } while !condition()
+    }
+
+    /// One look of the session, which makes none by itself here, and its words.
+    func look() throws {
+        let looked = OSAllocatedUnfairLock(initialState: false)
+        session?.lookNow { looked.withLock { $0 = true } }
+        try waitFor { looked.withLock { $0 } }
     }
 
     func spin(_ seconds: TimeInterval) throws {

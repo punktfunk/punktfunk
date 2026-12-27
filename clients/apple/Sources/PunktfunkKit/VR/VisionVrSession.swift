@@ -466,6 +466,15 @@ public final class VisionVrSession: @unchecked Sendable {
         }
     }
 
+    /// A look now, and `then` on the main thread once its words are there. For the tests, whose own looks come
+    /// too late to matter.
+    func lookNow(then: @escaping @Sendable () -> Void) {
+        control.async { [self] in
+            if !isEnded { look() }
+            DispatchQueue.main.async(execute: then)
+        }
+    }
+
     private func look() {
         let (now, link) = shared.withLockUnchecked { ((seen: $0.seen, frames: $0.frames), $0.link) }
         let (last, wasSeen) = (counted, unseen == 0)
