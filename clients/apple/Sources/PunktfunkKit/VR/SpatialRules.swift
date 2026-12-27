@@ -28,7 +28,7 @@ struct SpatialInputs: Equatable, Sendable {
     enum Power: Sendable { case unknown, battery, charging, full }
 
     var pressed: VrButtons = []
-    /// The buttons a finger rests on.
+    /// The buttons whose touch sensor says that a finger rests on them.
     var touched: VrButtons = []
     /// 0 released to 1 fully pulled.
     var trigger: Float = 0
@@ -39,8 +39,9 @@ struct SpatialInputs: Equatable, Sendable {
     var power = Power.unknown
 
     /// The wire's controller, but for its counts and its time. GameController has no distance of a
-    /// finger, so "near" is a touch.
+    /// finger, so "near" is a touch. A button need not have a touch sensor, and what presses it touches it.
     func wire(edges: SIMD8<UInt8>, reportedNs: UInt64) -> PunktfunkVrController {
+        let touched = touched.union(pressed)
         var c = PunktfunkVrController()
         c.model = UInt16(PUNKTFUNK_VR_MODEL_PSVR2_SENSE)
         // The system drives the motor alone: it takes no trigger effect for a spatial controller.

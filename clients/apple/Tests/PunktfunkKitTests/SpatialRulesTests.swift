@@ -38,7 +38,7 @@ final class SpatialRulesTests: XCTestCase {
         XCTAssertEqual(c.plays, 1, "pulses, and neither waveforms nor trigger effects")
         XCTAssertEqual(c.charge, 76)
         XCTAssertEqual(c.power, 2)
-        XCTAssertEqual(c.touched, 0b101)
+        XCTAssertEqual(c.touched, 0b100101, "the two touched, and the lower button, which is pressed")
         XCTAssertEqual([c.edges.0, c.edges.1, c.edges.2, c.edges.3], [1, 2, 3, 4])
         XCTAssertEqual([c.edges.4, c.edges.5, c.edges.6, c.edges.7], [5, 6, 7, 8])
         XCTAssertEqual(c.reported_ns, 77)
@@ -47,9 +47,12 @@ final class SpatialRulesTests: XCTestCase {
         XCTAssertEqual([c.grip, c.trigger_near, c.grip_near], [0, 1, 0])
     }
 
-    func testTheGripIsPressedOrNotAndNearWhenTouched() {
+    func testTheGripIsPressedOrNotAndNearWhenTouchedOrPressed() {
         let held = SpatialInputs(pressed: .grip).wire(edges: .zero, reportedNs: 0)
-        XCTAssertEqual([held.grip, held.grip_near, held.trigger_near], [1, 0, 0])
+        XCTAssertEqual([held.grip, held.grip_near, held.trigger_near], [1, 1, 0], "a grip without a touch sensor")
+        XCTAssertEqual(held.touched, 0b10)
+        let pulled = SpatialInputs(pressed: .trigger).wire(edges: .zero, reportedNs: 0)
+        XCTAssertEqual([pulled.trigger_near, pulled.grip_near], [1, 0])
         let near = SpatialInputs(touched: .grip).wire(edges: .zero, reportedNs: 0)
         XCTAssertEqual([near.grip, near.grip_near, near.trigger_near], [0, 1, 0])
     }
