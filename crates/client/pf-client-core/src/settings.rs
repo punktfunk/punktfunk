@@ -387,6 +387,10 @@ pub struct Settings {
     /// shipped one this binary does not know).
     #[serde(default = "default_ui_palette")]
     pub ui_palette: String,
+    /// The gamepad UI's sound font, by [`crate::menu_sound::Font::id`]. `"original"`, the
+    /// default, ticks on a DualSense's speaker; the others play on this device's output.
+    #[serde(default = "default_menu_sounds")]
+    pub menu_sounds: String,
     /// Follow the desktop theme where the platform exposes one (Omarchy on Linux).
     /// While on, [`ui_palette`](Self::ui_palette) stays stored but does not draw.
     /// Default on: following the desk is the integration; the switch is the way out.
@@ -570,6 +574,10 @@ fn default_true() -> bool {
 
 fn default_ui_palette() -> String {
     "violet".into()
+}
+
+fn default_menu_sounds() -> String {
+    crate::menu_sound::Font::default().id().into()
 }
 
 fn default_pad_speaker() -> String {
@@ -1008,6 +1016,7 @@ impl Default for Settings {
             show_advanced: false,
             fullscreen_on_stream: true,
             ui_palette: default_ui_palette(),
+            menu_sounds: default_menu_sounds(),
             follow_os_theme: true,
             reduce_motion: false,
             library_sort: String::new(),

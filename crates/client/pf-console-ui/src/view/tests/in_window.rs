@@ -7,9 +7,9 @@ use crate::library::{LibraryGame, LibraryShared};
 use crate::model::{ConsoleBus, ConsoleShared, HostRow};
 use crate::screens::home::HomeScreen;
 use crate::screens::library::LibraryScreen;
-use crate::screens::palette::PaletteScreen;
 use crate::screens::players::PlayersScreen;
 use crate::screens::profiles::{ProfileBook, ProfilesScreen};
+use crate::screens::style::{Part, StyleScreen};
 use crate::screens::{ConnectIntent, ProfileAsk, Screen};
 use crate::shell::{ConsoleOptions, Shell};
 use crate::store::SnapshotStore;
@@ -141,7 +141,7 @@ fn background_keeps_focus_in_the_window() {
     check(
         "Background",
         |w| w.lines(),
-        || Setup::over_home(Screen::Palette(Hosted::of(PaletteScreen))),
+        || Setup::over_home(Screen::Style(Hosted::of(StyleScreen::at(Part::Background)))),
     );
 }
 

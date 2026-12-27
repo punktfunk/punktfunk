@@ -4884,6 +4884,7 @@ dependencies = [
 name = "punktfunk-client-apple"
 version = "0.49.0"
 dependencies = [
+ "anyhow",
  "objc2-metal",
  "pf-client-core",
  "pf-console-ui",

@@ -252,6 +252,7 @@ mod tests {
     /// the desktop session draws has them.
     const CONSOLE_ONLY: &[(&str, &str)] = &[
         ("ui_palette", "the console's own look"),
+        ("menu_sounds", "the console's own sound"),
         ("reduce_motion", "the console's own look"),
         ("library_view", "the console's library"),
         ("library_sections", "Customize on the Library header"),

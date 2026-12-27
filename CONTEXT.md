@@ -606,8 +606,11 @@ changes its state. Nothing else decides that state. A concern's step returns eff
 One piece of code hosts them all: it hands the component what the shell hands a screen, and each
 message to the step.
 
-**Cue**: something that happened in a console menu that hands can feel: a step, a press, a
-refused move, a launch. The console raises it. It carries no motor numbers.
+**Cue**: something that happened in a console menu that hands can feel and ears can hear: a step, a
+press, a refused move, a launch. The console raises it. It carries no motor numbers.
+
+**Sound font**: one set of sounds for the cues, which plays on the device's main output. The font
+Original has none: its ticks are the speaker of a controller, made from the cue's beats.
 
 **Beat**: one event of a cue's pattern: a click or a held buzz, with a strength and a sharpness.
 

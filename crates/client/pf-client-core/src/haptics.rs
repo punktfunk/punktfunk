@@ -44,6 +44,9 @@ pub struct Feel {
     pub pan: f32,
     /// Scales every beat's strength, 0..=1. A held direction's repeats play softer.
     pub gain: f32,
+    /// The pad's own speaker plays the cue too. Not with a sound font of the main output
+    /// ([`crate::menu_sound::Font`]): the cue would sound twice.
+    pub ticks: bool,
 }
 
 impl Feel {
@@ -54,10 +57,12 @@ impl Feel {
             hands: Hands::Pad,
             pan: 0.0,
             gain: 1.0,
+            ticks: true,
         }
     }
 
-    /// The feel in one word per field: the cue, an adjusted value's percent, the pan, the gain.
+    /// The feel in one word per field: the cue, an adjusted value's percent, the pan, the gain,
+    /// and `mute` where the pad's speaker stays silent.
     /// A shell in another language gets it with each cue and hands it back for the PCM or the
     /// pulses only this module renders.
     pub fn key(&self) -> String {
@@ -65,7 +70,13 @@ impl Feel {
             MenuPulse::Adjust(percent) => percent,
             _ => 0,
         };
-        format!("{} {percent} {} {}", self.cue.name(), self.pan, self.gain)
+        let mute = if self.ticks { "" } else { " mute" };
+        format!(
+            "{} {percent} {} {}{mute}",
+            self.cue.name(),
+            self.pan,
+            self.gain
+        )
     }
 
     /// The feel a [`Feel::key`] names. The shell picked an actuator of the controller, so
@@ -83,6 +94,7 @@ impl Feel {
             hands: Hands::Pad,
             pan: words.next()?.parse().ok()?,
             gain: words.next()?.parse().ok()?,
+            ticks: words.next() != Some("mute"),
         })
     }
 }
@@ -455,8 +467,12 @@ pub fn coils(feel: &Feel, rate: u32) -> Vec<f32> {
 
 /// `feel` as a quiet sound for a pad's speaker, interleaved stereo at `rate` Hz: a cue's
 /// tune an octave up where it has one, else a tick per click and a soft tone per held beat.
+/// Empty for a feel without [`Feel::ticks`].
 pub fn speaker(feel: &Feel, rate: u32) -> Vec<f32> {
     let mut out = Vec::new();
+    if !feel.ticks {
+        return out;
+    }
     let tune = tune(feel.cue);
     let gain = feel.gain.clamp(0.0, 1.0) * SPEAKER_GAIN;
     for n in tune {
@@ -511,11 +527,15 @@ mod tests {
     #[test]
     fn a_key_names_its_cue() {
         for cue in MenuPulse::ALL {
-            let feel = Feel {
-                gain: 0.6,
-                ..left(cue)
-            };
-            assert_eq!(Feel::from_key(&feel.key()), Some(feel));
+            for ticks in [true, false] {
+                let feel = Feel {
+                    gain: 0.6,
+                    ticks,
+                    ..left(cue)
+                };
+                assert_eq!(Feel::from_key(&feel.key()), Some(feel));
+                assert_eq!(speaker(&feel, 48_000).is_empty(), !ticks);
+            }
         }
         assert_eq!(Feel::pad(MenuPulse::Move).key(), "move 0 0 1");
         assert_eq!(Feel::from_key(""), None);

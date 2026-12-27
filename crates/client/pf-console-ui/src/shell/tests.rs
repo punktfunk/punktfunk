@@ -396,8 +396,67 @@ fn rumble_off_silences_menu_pulses() {
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.sync();
     s.settings.pad_rumble = false;
-    assert!(s.handle_menu(MenuEvent::Move(MenuDir::Up)).is_none());
+    s.note_input_source(crate::console::InputSource::Pad);
+    let up = MenuEvent::Move(MenuDir::Up);
+    let pulse = s.handle_menu(up).expect("a step");
+    assert!(s.feel(pulse, Some(up)).is_none());
     assert!(s.strip_focus, "up from the host row still lands on its tab");
+}
+
+/// What a host was handed to play.
+type Played = Arc<std::sync::Mutex<Vec<Sound>>>;
+
+/// A shell whose host plays the menu's sounds in `font`.
+fn heard(font: &str) -> (Shell, Played) {
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.sync();
+    s.settings.menu_sounds = font.into();
+    let played = Played::default();
+    let to = played.clone();
+    s.play_sounds_on(Arc::new(move |sound| to.lock().unwrap().push(sound)));
+    (s, played)
+}
+
+/// Every way to act is heard once, in hand or not, with Controller rumble off too. The pad's
+/// speaker is silent beside a sound font.
+#[test]
+fn a_cue_is_heard_once_whatever_raised_it() {
+    use crate::input::Key;
+    let (mut s, played) = heard("tape");
+    let took = || std::mem::take(&mut *played.lock().unwrap()).len();
+    s.settings.pad_rumble = false;
+    s.key(Key::Up, false, false);
+    assert_eq!(took(), 1, "the keyboard");
+    s.cue(MenuPulse::Success);
+    assert_eq!(took(), 1, "a result");
+    s.settings.pad_rumble = true;
+    s.note_input_source(crate::console::InputSource::Pad);
+    let feel = s.feel(MenuPulse::Move, None).expect("a pad feels it");
+    assert_eq!((took(), feel.ticks), (1, false));
+    s.tap(MenuEvent::Move(MenuDir::Down));
+    assert_eq!(took(), 1, "a tapped hint");
+}
+
+/// Original is the pad's speaker alone, and a font this build lacks is Original.
+#[test]
+fn original_plays_nothing_on_the_main_output() {
+    for font in ["original", "a font from next year"] {
+        let (mut s, played) = heard(font);
+        s.note_input_source(crate::console::InputSource::Pad);
+        assert!(s.feel(MenuPulse::Move, None).expect("felt").ticks);
+        assert!(played.lock().unwrap().is_empty());
+    }
+}
+
+/// A stream has the output to itself: the menu fades as it starts and is silent until it ends.
+#[test]
+fn a_stream_hushes_the_menu() {
+    let (mut s, played) = heard("bowls");
+    s.cue(MenuPulse::Launch);
+    s.session_phase(pf_client_core::console::SessionPhase::Streaming);
+    s.cue(MenuPulse::Success);
+    let played = std::mem::take(&mut *played.lock().unwrap());
+    assert!(matches!(played[..], [Sound::Play { .. }, Sound::Hush]));
 }
 
 /// Up that a root screen bumps reaches its tab.
@@ -2862,7 +2921,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::CardMenu(_) => "CardMenu",
         Screen::Customize(_) => "Customize",
         Screen::AgeFilter(_) => "AgeFilter",
-        Screen::Palette(_) => "Palette",
+        Screen::Style(_) => "Style",
         Screen::Feel(_) => "Feel",
         Screen::Grants(_) => "Grants",
         Screen::PadMenu(_) => "PadMenu",
@@ -2962,7 +3021,9 @@ fn every_screen_speaks_its_focus() {
             &[],
             Default::default(),
         ))),
-        Screen::Palette(Hosted::of(sc::palette::PaletteScreen)),
+        Screen::Style(Hosted::of(sc::style::StyleScreen::at(
+            sc::style::Part::Background,
+        ))),
         Screen::Feel(Hosted::of(sc::feel::FeelScreen)),
         Screen::Grants(crate::view::Hosted::of(sc::grants::Grants::default())),
         Screen::PadMenu(Hosted::of(sc::pad_menu::PadMenuScreen::new(
@@ -3450,6 +3511,26 @@ fn an_explainer_reaches_the_shells_tray_in() {
     ));
     assert_eq!(pin.view().foot(&ctx), None);
     assert_eq!(pinned(&pin), (0.0, 0.0));
+}
+
+/// The Customize screen's cards run on under its hint line. The tray starts a run-up over the
+/// line, so the words stand where the blur is full.
+#[test]
+fn the_cards_blur_before_they_reach_the_hint_line() {
+    let style = crate::screens::style::StyleScreen::at(crate::screens::style::Part::Background);
+    let mut s = shell(vec![Screen::Style(crate::view::Hosted::of(style))]).0;
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let viewport = crate::console::Viewport {
+        scale: Some(1.0),
+        ..crate::console::Viewport::plain(1280, 800)
+    };
+    for t in [100.0, 101.0] {
+        s.fake_clock = Some((t, 0.5));
+        s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
+    }
+    let over = crate::widgets::FOOT_DETAIL_H + crate::widgets::TRAY_LEAD;
+    assert_eq!(s.reach.get().1, over as f32);
 }
 
 /// On a phone the root tabs need the controller chip's room: the chip gives way to the pad's

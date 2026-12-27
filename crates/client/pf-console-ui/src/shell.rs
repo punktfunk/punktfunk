@@ -37,6 +37,7 @@ use anyhow::Result;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::haptics::{Feel, Hands};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
+use pf_client_core::menu_sound::{Font, Sink, Sound, Walk};
 use pf_client_core::start;
 use pf_client_core::trust;
 use skia_safe::{Canvas, Color4f, Image};
@@ -388,6 +389,11 @@ pub(crate) struct Shell {
     stepped: f64,
     /// Cues no input call returned: a finger's, and results that arrive later.
     feels: VecDeque<Feel>,
+    /// Takes the menu's sounds. `None` on a host that plays none.
+    sounds: Option<Sink>,
+    walk: Walk,
+    /// The sound font of the input at hand, where a screen lets it be heard before it is picked.
+    trying: Option<Font>,
     chip: Option<String>,
     /// The sides, once the host splits the screen ([`Self::set_sides`]): the hint tray offers
     /// the map and the board groups by side. `None` is a host with no sides.
@@ -510,6 +516,9 @@ impl Shell {
             hands: None,
             stepped: f64::NEG_INFINITY,
             feels: VecDeque::new(),
+            sounds: None,
+            walk: Walk::default(),
+            trying: None,
             chip: None,
             split: None,
             map: None,
@@ -1475,27 +1484,58 @@ impl Shell {
             return None;
         }
         match self.let_ok_go() {
-            Some(false) => {
-                let pulse = self.menu_event(MenuEvent::Confirm);
-                self.felt(pulse)
-            }
+            Some(false) => self.menu_event(MenuEvent::Confirm),
             _ => None,
         }
     }
 
-    /// The pulse a pad may play: none while Controller rumble is off.
+    /// The pulse a hand may feel: none while Controller rumble is off.
     pub(crate) fn felt(&self, pulse: Option<MenuPulse>) -> Option<MenuPulse> {
         pulse.filter(|_| self.settings.pad_rumble)
     }
 
-    /// `pulse` as the hands that acted feel it: none when what acted last has no actuator in
-    /// a hand. `ev` is the event that raised it: a move left or right plays in that hand. A
-    /// step [`REPEAT_S`] behind the last is a held direction's repeat and plays softer.
+    /// Takes the menu's sounds from here on. The Customize screen then offers the fonts.
+    pub(crate) fn play_sounds_on(&mut self, sink: Sink) {
+        self.sounds = Some(sink);
+        self.device.menu_sounds = true;
+    }
+
+    /// Plays `cue` in the font in force, or in the one being tried, and says which. A stream
+    /// has the output to itself.
+    fn sound(&mut self, cue: MenuPulse, dir: Option<MenuDir>, gain: f32) -> Font {
+        let Some(sink) = &self.sounds else {
+            return Font::Original;
+        };
+        let stored = || Font::of(&self.settings.menu_sounds);
+        let font = self.trying.unwrap_or_else(stored);
+        let screen = self.tab.index() + self.stack.len() - 1;
+        let clip = self.walk.clip(cue, dir, screen);
+        if font != Font::Original && !self.in_stream {
+            sink(Sound::Play { font, clip, gain });
+        }
+        font
+    }
+
+    /// The stream shows from here on, and what still rings of the menu fades.
+    fn enter_stream(&mut self) {
+        self.in_stream = true;
+        if let Some(sink) = &self.sounds {
+            sink(Sound::Hush);
+        }
+    }
+
+    /// Every cue comes through here once: it is heard, and what comes back is `pulse` as the
+    /// hands that acted feel it. `None` when what acted last has no actuator in a hand. `ev` is
+    /// the event that raised it: a move left or right plays in that hand. A step [`REPEAT_S`]
+    /// behind the last is a held direction's repeat and plays softer.
     pub(crate) fn feel(&mut self, pulse: MenuPulse, ev: Option<MenuEvent>) -> Option<Feel> {
-        let hands = self.hands?;
-        let pan = match ev {
-            Some(MenuEvent::Move(MenuDir::Left)) => -1.0,
-            Some(MenuEvent::Move(MenuDir::Right)) => 1.0,
+        let dir = match ev {
+            Some(MenuEvent::Move(dir)) => Some(dir),
+            _ => None,
+        };
+        let pan = match dir {
+            Some(MenuDir::Left) => -1.0,
+            Some(MenuDir::Right) => 1.0,
             _ => 0.0,
         };
         let mut gain = 1.0;
@@ -1506,11 +1546,13 @@ impl Shell {
             }
             self.stepped = t;
         }
+        let font = self.sound(pulse, dir, gain);
         Some(Feel {
-            cue: pulse,
-            hands,
+            cue: self.felt(Some(pulse))?,
+            hands: self.hands?,
             pan,
             gain,
+            ticks: font == Font::Original,
         })
     }
 
@@ -1525,7 +1567,7 @@ impl Shell {
     /// Queues a cue no input call returns: a finger's press, a result that arrives later. A
     /// host that never drains keeps the newest [`FEELS_KEPT`].
     pub(crate) fn cue(&mut self, pulse: MenuPulse) {
-        let Some(feel) = self.felt(Some(pulse)).and_then(|p| self.feel(p, None)) else {
+        let Some(feel) = self.feel(pulse, None) else {
             return;
         };
         if self.feels.len() == FEELS_KEPT {
@@ -1587,13 +1629,13 @@ impl Shell {
         if ev == MenuEvent::Confirm {
             self.dip();
         }
-        let pulse = self.menu_event(ev);
-        self.felt(pulse)
+        self.menu_event(ev)
     }
 
     /// [`Self::handle_menu`] without the Confirm dip.
     fn menu_event(&mut self, ev: MenuEvent) -> Option<MenuPulse> {
         self.last_input = Instant::now();
+        self.trying = None;
         self.sync();
         if let Some(map) = &mut self.map {
             let action = map.menu(ev);
@@ -1733,6 +1775,7 @@ impl Shell {
     /// takeover card's, sits above the screens: a pointer has no face buttons. What a finger
     /// does plays through [`Self::cue`]; a mouse has no hands to play it in.
     pub(crate) fn pointer(&mut self, p: Pointer) -> bool {
+        self.trying = None;
         self.sync();
         // Surface pixels → last frame's safe-area space.
         let p = Pointer {
@@ -1905,7 +1948,9 @@ impl Shell {
             S::X if !repeat && !editing => MenuEvent::Tertiary,
             _ => return false,
         };
-        self.handle_menu(ev); // no pad to pulse
+        if let Some(pulse) = self.handle_menu(ev) {
+            self.feel(pulse, Some(ev)); // heard; no hands to feel it
+        }
         true
     }
 
@@ -2190,6 +2235,7 @@ impl Shell {
     }
 
     fn apply(&mut self, fx: Outbox) {
+        self.trying = fx.font.or(self.trying);
         for cmd in fx.cmds {
             if let ConsoleCmd::FetchProfiles { fp_hex, .. } = &cmd {
                 self.events.drop_profiles(&self.console, fp_hex);

@@ -111,6 +111,7 @@ mod tests {
             "NetworkManager's scan, which Windows has none of",
         ),
         ("ui_palette", "the console's own look"),
+        ("menu_sounds", "the console's own sound"),
         ("reduce_motion", "the console's own look"),
         ("library_view", "the console's library"),
         ("library_sections", "the console's library"),
