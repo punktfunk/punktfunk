@@ -18,16 +18,22 @@ private let spaceLog = ClientLog(category: "vr")
 
 /// The drawables `VrSpacePresenter` draws into.
 struct VrSpaceConfiguration: CompositorLayerConfiguration {
-    /// Linear light above 1 fits, and the dark room does not band.
-    static let colour = MTLPixelFormat.rgba16Float, depth = MTLPixelFormat.depth32Float
-
     /// A texture for each view: a view in a slice would need the rate map's layer of that slice, which only
     /// a pass over all slices picks.
+    ///
+    /// Half floats hold linear light above 1, and the dark room does not band. A format with sRGB's curve
+    /// is right too, as the GPU encodes the light on its way there. One without it bands in the dark.
     func makeConfiguration(capabilities: LayerRenderer.Capabilities, configuration: inout LayerRenderer.Configuration) {
         configuration.layout = .dedicated
         configuration.isFoveationEnabled = capabilities.supportsFoveation
-        configuration.colorFormat = Self.colour
-        configuration.depthFormat = Self.depth
+            && capabilities.supportedLayouts(options: .foveationEnabled).contains(.dedicated)
+        configuration.colorFormat = Self.pick(.rgba16Float, of: capabilities.supportedColorFormats(options: []))
+        configuration.depthFormat = Self.pick(.depth32Float, of: capabilities.supportedDepthFormats)
+    }
+
+    /// `wanted` if the layer offers it, else the first it offers.
+    private static func pick(_ wanted: MTLPixelFormat, of offered: [MTLPixelFormat]) -> MTLPixelFormat {
+        offered.contains(wanted) ? wanted : offered.first ?? wanted
     }
 }
 

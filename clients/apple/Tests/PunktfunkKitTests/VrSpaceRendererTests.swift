@@ -164,6 +164,24 @@ final class VrSpaceRendererTests: XCTestCase {
         }
     }
 
+    /// A target with sRGB's curve encodes the light itself, so it holds Display P3 codes.
+    func testATargetWithSrgbsCurveEncodesTheLight() throws {
+        let format = MTLPixelFormat.bgra8Unorm_srgb, r = try XCTUnwrap(VrSpaceRenderer(colour: format), "no Metal device")
+        let colour = try Self.texture(r.device, format, 64, 64), depth = try Self.texture(r.device, .depth32Float, 64, 64)
+        for (srgb, want) in [(SIMD3<Float>(1, 0, 0), SIMD4<Float>(35, 51, 234, 255)), (SIMD3(repeating: 128 / 255), SIMD4(128, 128, 128, 255))] {
+            var scene = room()
+            let planes = try VrPresenterTests.frame(r.device, eye: 16) { _, _, _ in srgb }
+            scene.frame = VrFrameDraw(texture: try XCTUnwrap(r.convert(.planar(planes))), toFrame: matrix_identity_float3x3, weight: 1)
+            let cb = try XCTUnwrap(r.queue.makeCommandBuffer())
+            r.encode(cb, into: .init(colour: colour, depth: depth, viewport: Self.port(0, 64, 64)), view: .left,
+                     tangents: VrEyeView.left.tangents, scene: scene)
+            let bytes = try Self.bytes(colour, cb, slice: 0, of: SIMD4<UInt8>.self)
+            cb.commit()
+            cb.waitUntilCompleted()
+            XCTAssertLessThan(simd_reduce_max(abs(SIMD4<Float>(bytes()[32 * 64 + 32]) - want)), 1.5, "blue, green, red of \(srgb)")
+        }
+    }
+
     /// Half a frame is half the frame's codes and half the room's.
     func testAFrameFadesOverTheRoom() throws {
         let r = try Self.renderer(codes: true), bare = try Self.draw(r, .left, room())
