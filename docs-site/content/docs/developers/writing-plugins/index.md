@@ -103,7 +103,7 @@ programs that wait on things and can fail. For a first plugin it is enough to wr
   },
   "dependencies": {
     "@punktfunk/host": "^0.6.0",
-    "@punktfunk/plugin-kit": "^0.18.0",
+    "@punktfunk/plugin-kit": "^0.19.0",
     "effect": "4.0.1"
   },
   "punktfunk": {
