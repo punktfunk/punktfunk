@@ -486,6 +486,72 @@ final class VisionVrSessionTests: XCTestCase {
         XCTAssertEqual([left.closes, right.closes], [1, 1])
     }
 
+    // MARK: The room screen
+
+    private func screen(_ rig: VisionRig) -> [String] {
+        rig.events.all.filter { $0.hasPrefix("screen.") || $0.hasPrefix("room.") }
+    }
+
+    /// A stream whose host runs a flat game, with one picture of it.
+    private func flatGame(_ links: [FakeVrLink] = [FakeVrLink()], waits: [Duration] = []) throws -> VisionRig {
+        let rig = try VisionRig.streaming(links.map { .success($0) }, waits: waits)
+        XCTAssertEqual(screen(rig), [], "none without a flat game")
+        links[0].tell(named: true)
+        try rig.waitFor { !links[0].roomScreens.isEmpty }
+        links[0].roomScreens[0].picture(FakeVrLink.image())
+        XCTAssertEqual(screen(rig), ["screen.shown", "room.start", "screen.picture"])
+        return rig
+    }
+
+    func testAFlatGameIsOnTheRoomScreen() throws {
+        let link = FakeVrLink(), rig = try flatGame([link])
+        link.tell(named: false)
+        try rig.waitFor { self.screen(rig).last == "room.stop" }
+        XCTAssertEqual(screen(rig).suffix(2), ["screen.hidden", "room.stop"])
+        link.roomScreens[0].picture(FakeVrLink.image())
+        XCTAssertEqual(screen(rig).count, 5, "a late picture would show in the next flat game")
+        try rig.stop()
+    }
+
+    /// The screen keeps its last picture while the link is lost. The next host may never send a layout.
+    func testTheRoomScreenStaysUntilTheNextLinkLands() throws {
+        let links = [FakeVrLink(), FakeVrLink()], rig = try flatGame(links, waits: [.milliseconds(50)])
+        links[0].onEnd?(.connectionLost)
+        try rig.waitFor { rig.redial.nextCount == 1 }
+        links[0].roomScreens[0].picture(FakeVrLink.image())
+        XCTAssertEqual(screen(rig).count, 3, "no picture of the lost link")
+        try rig.waitFor { rig.starts == 2 }
+        XCTAssertEqual(rig.events.all.filter { $0 == "dial" || $0.hasPrefix("screen.") }.suffix(2), ["dial", "screen.hidden"])
+        try rig.stop()
+    }
+
+    /// The end's words stand in the waiting room: a card behind the screen can't be read.
+    func testTheEndTakesTheRoomScreenAway() throws {
+        let rig = try flatGame()
+        rig.link(0).onEnd?(.hostEnded)
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.space.card, VrWords(body: "Desk ended the stream"))
+        XCTAssertEqual(screen(rig).last, "screen.hidden")
+    }
+
+    /// The card tells of the screen's pictures, and stands over it. The host's notice is read alone: below a
+    /// headline its time does not run.
+    func testTheCardIsOverTheRoomScreen() throws {
+        let link = FakeVrLink(), rig = try flatGame([link])
+        try rig.play(nil) { rig.space.card == nil }
+        rig.notice = "Steam needs your PIN"
+        rig.space.screenWaitS = 9
+        let late = VrWords(headline: "Waiting for the picture from Desk…", body: "Steam needs your PIN", overGame: true)
+        try rig.play(nil) { rig.space.card == late }
+        let end = Date() + 1.2 // more than the notice's 15 looks
+        try rig.play(nil) { Date() >= end }
+        XCTAssertEqual(rig.space.card, late)
+        rig.space.screenWaitS = 0.1
+        try rig.play(nil) { rig.space.card == VrWords(body: "Steam needs your PIN", overGame: true) }
+        try rig.play(nil) { rig.space.card == nil }
+        try rig.stop()
+    }
+
     // MARK: The card
 
     /// The Mac's own words, in every state the two sessions share.
@@ -499,11 +565,16 @@ final class VisionVrSessionTests: XCTestCase {
             for (picture, macPicture) in pictures {
                 for notice in [nil, "Steam needs your PIN"] {
                     for overGame in [false, true] {
-                        let mac = VrStreamDriver.words(
-                            macState, pictures: macPicture, roomScreen: nil, notice: notice, overGame: overGame, host: "Desk")
-                        XCTAssertEqual(
-                            VisionVrSession.words(state, pictures: picture, notice: notice, overGame: overGame, host: "Desk"),
-                            mac == VrWords() ? nil : mac, "\(state) \(picture)")
+                        for (screen, macScreen) in [(nil, nil)] + pictures.dropFirst().map({ (Optional($0), Optional($1)) }) {
+                            // A stream that ended has no screen.
+                            if case .ended = state, screen != nil { continue }
+                            let mac = VrStreamDriver.words(
+                                macState, pictures: macPicture, roomScreen: macScreen, notice: notice, overGame: overGame, host: "Desk")
+                            XCTAssertEqual(
+                                VisionVrSession.words(
+                                    state, pictures: picture, roomScreen: screen, notice: notice, overGame: overGame, host: "Desk"),
+                                mac == VrWords() ? nil : mac, "\(state) \(picture)")
+                        }
                     }
                 }
             }
@@ -667,10 +738,23 @@ private final class FakeVrSpace: VrSpacePresenting, @unchecked Sendable {
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?, shape: SIMD2<Float>) {
         lock.withLock { submits.append((renderPose, trackingGeneration, shape)) }
     }
-    func submitRoomScreen(_ image: ReadyImage) { events.add("space.roomScreen") }
-    func setRoomScreen(_ state: VrRoomScreenState) { events.add("space.roomScreen") }
+    func submitRoomScreen(_ image: ReadyImage) { events.add("screen.picture") }
+    func setRoomScreen(_ state: VrRoomScreenState) {
+        screenWaitS = state == .hidden ? nil : 0
+        events.add("screen.\(state)")
+    }
     func recentred() { events.add("space.recentred") }
-    func stats() -> VrPresentStats { VrPresentStats() }
+    func stats() -> VrPresentStats {
+        var stats = VrPresentStats()
+        stats.roomScreenWaitS = screenWaitS
+        return stats
+    }
+    /// How long the room screen waits for a picture; nil while there is none.
+    var screenWaitS: Double? {
+        get { lock.withLock { waitS } }
+        set { lock.withLock { waitS = newValue } }
+    }
+    private var waitS: Double?
 
     var started: Bool { lock.withLock { onRefresh != nil } }
     var said: [VrWords?] { lock.withLock { cards } }

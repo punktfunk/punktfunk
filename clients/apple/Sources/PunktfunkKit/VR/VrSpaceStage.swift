@@ -11,7 +11,7 @@ import os
 import simd
 
 /// The Vision Pro's presenter, as the session drives it.
-protocol VrSpacePresenting: AnyObject {
+protocol VrSpacePresenting: VrRoomScreenShowing {
     /// Draws every refresh from now on, once in a presenter's life. The three closures run on the render
     /// thread.
     ///
@@ -31,11 +31,6 @@ protocol VrSpacePresenting: AnyObject {
     @MainActor func say(_ words: VrWords?)
     /// Takes the stream's next frame. One thread at a time.
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?, shape: SIMD2<Float>)
-    /// Takes the room screen's next picture. One thread at a time, beside `submit`'s if need be.
-    func submitRoomScreen(_ image: ReadyImage)
-    /// Any thread. Stop the room screen's pictures before it is `hidden`: one that comes later is taken for
-    /// the next game's.
-    func setRoomScreen(_ state: VrRoomScreenState)
     /// The wearer recentred, so the poses have a new origin: the next one starts a tracking generation. Any
     /// thread, and soon after the event. A jump of the poses starts one by itself.
     func recentred()

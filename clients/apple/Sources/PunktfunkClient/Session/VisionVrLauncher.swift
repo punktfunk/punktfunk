@@ -54,7 +54,7 @@ final class VisionVrLauncher: ObservableObject {
             let identity = (try? ClientIdentityStore.shared.load())?.identity
             return try VrDial.connect(
                 host: host, settings: settings, headset: headset, width: width, height: height, refreshMilliHz: rate,
-                identity: identity, pq: ClientIdentityStore.pqTrust(for: host), roomScreen: false)
+                identity: identity, pq: ClientIdentityStore.pqTrust(for: host))
         }
     }
 

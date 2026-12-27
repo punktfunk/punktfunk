@@ -36,7 +36,7 @@ public enum VrDial {
         return offer
     }
 
-    /// A VR connect asks for the room screen beside the eyes' `mode`, at the session's whole rate and
+    /// Every VR connect asks for the room screen beside the eyes' `mode`, at the session's whole rate and
     /// with 1.75 texels to a panel pixel (`VrRoomScreen.widthDeg`). The ask is in the handshake's first
     /// message, so a host that answers without VR reads it as a plain session's. It builds a second display
     /// 1.5 s later at the earliest, and `connect`'s caller has closed such a session by then.
@@ -58,12 +58,9 @@ public enum VrDial {
     /// It plays as the profile the card shows. A window session's connect may first ask the player for a
     /// profile or its password, or wake its seat; this one doesn't. The host then refuses a profile that is
     /// gone, locked or without a running seat, and the stream's end says why.
-    ///
-    /// A client that can't show a room screen says so by `roomScreen`: the eyes would give up bitrate for it.
     public static func connect(
         host: StoredHost, settings: EffectiveSettings, headset: VrHeadset,
-        width: UInt32, height: UInt32, refreshMilliHz: UInt32, identity: ClientIdentity?, pq: PQTrust?,
-        roomScreen: Bool = true
+        width: UInt32, height: UInt32, refreshMilliHz: UInt32, identity: ClientIdentity?, pq: PQTrust?
     ) throws -> PunktfunkConnection {
         let ask = Self.offer(
             settings, headset: headset, mode: (width, height, UInt32(RefreshRate.whole(milliHz: Int(refreshMilliHz)))),
@@ -80,7 +77,7 @@ public enum VrDial {
             audioRateHz: ask.audioRateHz, audioBits: ask.audioBits,
             videoCodecs: ask.videoCodecs, preferredCodec: ask.preferredCodec,
             clientCaps: ask.clientCaps, profileID: host.pickedProfile?.id, settings: settings,
-            screens: roomScreen ? screens(beside: (ask.width, ask.height, ask.hz)) : .none, vrHeadset: headset)
+            screens: screens(beside: (ask.width, ask.height, ask.hz)), vrHeadset: headset)
     }
 }
 #endif

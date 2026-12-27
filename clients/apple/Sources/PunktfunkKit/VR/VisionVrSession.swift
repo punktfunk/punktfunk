@@ -15,12 +15,14 @@ private let sessionLog = ClientLog(category: "vr")
 /// A VR stream: `start` shows the waiting room and connects once the presenter has described the headset;
 /// `stop` ends it. It holds itself from `start` to its end.
 ///
-/// Threads. The control queue owns the state, the card's words and the redials: each landed dial, each
-/// link's end, the look every `lookS` and the teardown run there. The main thread runs the presenter's
-/// `start`, `say` and `stop`, the link's `start`, and the caller's `onEnd`. The presenter's render thread
-/// calls `onRefresh`, which stores the pose under `shared`'s lock and signals the pose queue. That queue
-/// alone sends states, so no send waits on the render thread. Frames come on a decoder's callback thread.
-/// The output queue waits for what the controllers shall play.
+/// Threads. The control queue owns the state, the card's words, the redials and the room screen: each
+/// landed dial, each link's end, the look every `lookS`, the one at the host's screen layout and the teardown
+/// run there. The main thread runs the presenter's `start`, `say` and `stop`, the link's `start`, and the
+/// caller's `onEnd`. The presenter's render thread calls `onRefresh`, which stores the pose under `shared`'s
+/// lock and signals the pose queue. That queue alone sends states and adds the controllers to them, so no
+/// send waits on the render thread. Frames come on a decoder's callback thread, the room screen's pictures on
+/// another's. The controllers report on queues of their own, which only signal the pose queue. The output
+/// queue waits for what they shall play.
 ///
 /// An end comes from any of them or from `stop`. The first one claims it under `shared`'s lock, and from
 /// then on no state, frame or output passes. Nothing waits on a callback.
@@ -99,6 +101,9 @@ public final class VisionVrSession: @unchecked Sendable {
     private let submitLock = NSLock()
 
     // The control queue's.
+    /// Shows a flat game of the host. It stays while the link is lost, and goes when the next one lands or the
+    /// stream ends.
+    private let roomScreen: VrRoomScreenFeed
     private var started = false
     private var headset: VrHeadset?
     private var state = State.connecting
@@ -120,6 +125,7 @@ public final class VisionVrSession: @unchecked Sendable {
          onEnd: @escaping @MainActor (VrStreamEnd) async -> Void) {
         (self.host, self.presenter, self.controllers, self.dial) = (host, presenter, controllers, dial)
         (self.redial, self.lookS, self.notice, self.onEnd) = (redial, lookS, notice, onEnd)
+        roomScreen = VrRoomScreenFeed(control: control) { presenter }
         poseSignal = DispatchSource.makeUserDataAddSource(queue: poseQueue)
         poseSignal.setEventHandler { [weak self] in self?.sendState() }
         poseSignal.activate()
@@ -224,6 +230,7 @@ public final class VisionVrSession: @unchecked Sendable {
             return end(.hostAnsweredPlain)
         }
         redial.streamed()
+        roomScreen.hide()
         let offset = link.clockOffsetNs
         shared.withLockUnchecked { s in
             (s.link, s.offsetNs, s.lead) = (link, offset, VrLead())
@@ -236,6 +243,7 @@ public final class VisionVrSession: @unchecked Sendable {
             signal.add(data: 1)
         })
         passOutputs(of: link)
+        followLayout(of: link)
         DispatchQueue.main.async { [self, weak link] in
             MainActor.assumeIsolated {
                 // The teardown of an end since then closes the link.
@@ -346,11 +354,21 @@ public final class VisionVrSession: @unchecked Sendable {
         }
     }
 
+    /// Looks at the host's screen layout every `VrRoomScreenFeed.lookS`, until the link is gone.
+    private func followLayout(of link: VrStreamLink) {
+        control.asyncAfter(deadline: .now() + VrRoomScreenFeed.lookS) { [weak self, weak link] in
+            guard let self, let link, isLive(link) else { return }
+            roomScreen.look(at: link)
+            followLayout(of: link)
+        }
+    }
+
     // MARK: The end of a link and of the stream
 
     /// The control queue: the link ended by itself. A lost link is dialed again.
     private func streamEnded(_ link: VrStreamLink, _ how: VrStreamEnd) {
         guard detachLink(if: link) != nil else { return }
+        roomScreen.linkLost()
         link.close(quit: false)
         if how == .connectionLost { redialAfterLoss() } else { end(how) }
     }
@@ -397,6 +415,8 @@ public final class VisionVrSession: @unchecked Sendable {
     private func teardown(_ reason: VrStreamEnd) {
         poseSignal.cancel()
         let link = detachLink()
+        // The end's words then stand in the waiting room, not on a game that is gone.
+        roomScreen.hide()
         enter(.ended(reason))
         // Before the link's close, which waits for its threads, so a motor stops at once. Nobody waits for the
         // group: the app stays, and before the system may suspend it a pause has stopped the motors.
@@ -455,7 +475,7 @@ public final class VisionVrSession: @unchecked Sendable {
         // While nobody sees them, pictures may stay away and no notice is read. They take a moment to come back.
         guard unseen == 0, wasSeen else { return }
         // Alone on its card: below a headline the notice waits with the picture.
-        if let words, words.overGame { said.looksLeft -= 1 }
+        if let words, words.overGame, words.headline == nil { said.looksLeft -= 1 }
         let heard = link.flatMap(notice)
         if heard != said.notice { said = (heard, Self.noticeLooks) }
         if counted.frames > last.frames { pictures = .arriving } else if pictures == .arriving { pictures = .stopped }
@@ -464,15 +484,28 @@ public final class VisionVrSession: @unchecked Sendable {
 
     /// Hands the presenter its words when they changed: each change is drawn once.
     private func updateCard() {
-        let words = Self.words(state, pictures: pictures, notice: said.notice, overGame: said.looksLeft > 0, host: host)
+        let present = presenter.stats()
+        let words = Self.words(
+            state, pictures: pictures,
+            roomScreen: present.roomScreenWaitS == nil ? nil : present.roomScreenIsStale ? .stopped : .arriving,
+            notice: said.notice, overGame: said.looksLeft > 0, host: host)
         guard words != self.words else { return }
         self.words = words
         DispatchQueue.main.async { [presenter] in MainActor.assumeIsolated { presenter.say(words) } }
     }
 
     /// What the card says, as the Mac's does. Only the host's notice may cover pictures that arrive, while
-    /// `overGame` allows it; without pictures it stands below the headline.
-    static func words(_ state: State, pictures: Pictures, notice: String?, overGame: Bool, host: String) -> VrWords? {
+    /// `overGame` allows it; without pictures it stands below the headline. While the room screen shows,
+    /// `roomScreen` tells of its pictures: they are the ones the wearer waits for, and it would hide every
+    /// card that is not over it.
+    static func words(_ state: State, pictures: Pictures, roomScreen: Pictures?, notice: String?, overGame: Bool,
+                      host: String) -> VrWords? {
+        var words = words(state, pictures: roomScreen ?? pictures, notice: notice, overGame: overGame, host: host)
+        if roomScreen != nil { words?.overGame = true }
+        return words
+    }
+
+    private static func words(_ state: State, pictures: Pictures, notice: String?, overGame: Bool, host: String) -> VrWords? {
         switch (state, pictures) {
         case (.connecting, _): VrWords(headline: L10n.dialConnectingTo(host: host))
         case (.streaming, .awaited): VrWords(headline: String(localized: L10n.appleVrStarting), body: notice)
