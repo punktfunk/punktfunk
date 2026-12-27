@@ -736,7 +736,7 @@ const MAX_STEAM_FILE_BYTES: u64 = 16 * 1024 * 1024;
 static SEAT_FILE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The appids of the owner's shortcuts that the box's catalog in `config` lists from a source
-/// left on, without the entries the Decky plugin made.
+/// left on, of the accounts the owner chose, without the entries the Decky plugin made.
 fn box_listed(config: &Path) -> BTreeSet<u32> {
     let read = |name: &str, max| read_capped(&config.join(name), max).ok().flatten();
     let off = shortcuts::off_sources(
@@ -745,6 +745,7 @@ fn box_listed(config: &Path) -> BTreeSet<u32> {
     let listed = shortcuts::listed(
         &read("library.json", MAX_CATALOG_BYTES).unwrap_or_default(),
         &off,
+        &read(crate::account_choice::FILE, MAX_STEAM_FILE_BYTES).unwrap_or_default(),
     );
     let plugin = read(shortcuts::PLUGIN_ENTRIES_FILE, MAX_STEAM_FILE_BYTES);
     &listed - &shortcuts::plugin_entries(&plugin.unwrap_or_default())

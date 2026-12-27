@@ -16,7 +16,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { fmtAgo, fmtSpan } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages";
-import { AgeBadge, AllowButton, hideLabel, OwnBadge } from "../GameCard";
+import {
+	AccountBadge,
+	AgeBadge,
+	AllowButton,
+	hideLabel,
+	OwnBadge,
+} from "../GameCard";
 
 export interface EntryHeaderProps {
 	/** The catalog entry; null while creating. */
@@ -228,6 +234,7 @@ export const EntryHeader: FC<EntryHeaderProps> = ({
 								<Badge variant="secondary">{m.library_hidden_badge()}</Badge>
 							))}
 						{entry && <AgeBadge game={entry} />}
+						{entry && <AccountBadge game={entry} />}
 					</div>
 					<div className="flex w-full flex-wrap items-center gap-2 @lg:w-auto @lg:pb-1">
 						{entry && (

@@ -194,6 +194,7 @@ fn the_person_lane_reaches_what_is_pinned() {
         ("PUT", "/api/v1/library/picks/{id}"),
         ("PUT", "/api/v1/library/provider/{provider}"),
         ("DELETE", "/api/v1/library/provider/{provider}"),
+        ("PUT", "/api/v1/library/provider/{provider}/accounts"),
         ("PUT", "/api/v1/library/provider/{provider}/downloads"),
         ("PUT", "/api/v1/library/provider/{provider}/running"),
         ("GET", "/api/v1/library/scanners"),

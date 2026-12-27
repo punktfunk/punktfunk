@@ -48,9 +48,9 @@ async fn person_session(app: &Router) -> String {
 
 /// A seat's plugins publish into its own titles. On a made seat the operator, the seat's person
 /// (on Linux) and the plugin under its own id write them, under `own:` ids with no store claim,
-/// and the box learns their names and pictures alone. On a person's own account the person and
-/// their plugin write them and the operator is told they are the person's; a provider row
-/// planted there lists nothing.
+/// and the box learns their names, details and pictures, never how they start. On a person's own
+/// account the person and their plugin write them and the operator is told they are the person's;
+/// a provider row planted there lists nothing.
 #[tokio::test]
 async fn a_seat_s_plugins_publish_on_its_own_shelf() {
     if std::env::var_os(CHILD).is_some() {

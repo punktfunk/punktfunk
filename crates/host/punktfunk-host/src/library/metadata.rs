@@ -257,7 +257,12 @@ fn sanitize_fill(f: &mut MetadataFill) -> usize {
             dropped += 1;
         }
     }
-    let m = &mut f.meta;
+    dropped + sanitize_meta(&mut f.meta)
+}
+
+/// Drop every value too long or too empty to store. Returns how many went.
+pub(super) fn sanitize_meta(m: &mut GameMeta) -> usize {
+    let mut dropped = 0;
     for (field, max) in [
         (&mut m.platform, TEXT_MAX),
         (&mut m.description, DESCRIPTION_MAX),
@@ -601,6 +606,7 @@ mod tests {
             filled: BTreeMap::new(),
             install: None,
             own: false,
+            accounts: TitleAccounts::default(),
             meta: GameMeta::default(),
         }
     }

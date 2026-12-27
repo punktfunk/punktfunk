@@ -3,6 +3,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { userEvent, within } from "storybook/test";
 import type { SessionSettingsState } from "@/api/gen/model/sessionSettingsState";
 import { m } from "@/paraglide/messages";
+import { AccountsView } from "@/sections/Profiles/accounts";
 import { AgeLimitView } from "@/sections/Profiles/ageLimit";
 import { GameExitFixed, GameExitView } from "@/sections/Profiles/session";
 import {
@@ -376,6 +377,31 @@ export const EditAgeLimit: Story = {
 				/>
 				{exitView(exit(false, true))}
 			</>,
+		),
+};
+
+/** **Launcher accounts** in the edit dialog: two Steam accounts on the host, one of them picked. */
+export const EditAccounts: Story = {
+	render: () =>
+		edit(
+			"Anna",
+			<AccountsView
+				sources={[
+					{
+						source: "steam",
+						label: "Steam",
+						accounts: [
+							{ id: "1", name: "Anna" },
+							{ id: "2", name: "Leon" },
+						],
+						chosen: ["1"],
+					},
+				]}
+				error={null}
+				onRetry={noop}
+				busy={false}
+				onChoose={noop}
+			/>,
 		),
 };
 

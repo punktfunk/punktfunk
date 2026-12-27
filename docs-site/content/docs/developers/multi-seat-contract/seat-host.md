@@ -143,7 +143,7 @@ of its own, apart from the box's. A title that a plugin there publishes with
 - On the box, a plugin can claim a whole store with `?store=`. The seat host ignores that claim, so
   no title from a seat's plugin hides one of the box's.
 - The plugin's reports of running games and downloads refer to these titles. The box learns their
-  names and pictures as it does for the profile's other own titles.
+  names, details and pictures as it does for the profile's other own titles.
 - On a person's own account, only that person's session and their plugins write these titles. A
   plugin's title that neither of them wrote isn't listed.
 
@@ -182,8 +182,9 @@ files:
 | `library-overrides.json` | Its overrides per game and per source | Yes |
 | `library-picks.json` | Its choices of cover art | Yes |
 | `session-settings.json` | Its session settings. Only a profile with a seat of its own has them. | Yes |
+| `library-accounts.json` | The [launcher accounts](/docs/developers/writing-plugins/recipes#tell-accounts-apart) the profile plays as. It doesn't add to the box's file, which is the owner's choice. A profile with a seat has none: of the box's titles, its seat lists what the owner's choice shows. | Yes |
 | `library-age-limit.json` | The strictest age rating the profile sees, and the titles allowed past it. When the file can't be read, the mildest rating is the limit. | No |
-| `own-titles.json` | The names of [its own titles](#a-profiles-own-titles) | No |
+| `own-titles.json` | The names and details of [its own titles](#a-profiles-own-titles) | No |
 
 - Only a profile id that the host made (12 lowercase hex characters) names a folder.
 - Nothing in a layer runs: it holds no custom entry, command, `prep` step or hook.
@@ -218,18 +219,23 @@ keeps them in `library.json` in its own config directory, with their launch comm
 - The seat's list shows them after the box's titles, marked `own`. They start, run their `prep` steps
   and serve their art as the seat's user. The rules for which of the box's titles a seat lists don't
   apply to them.
+- The box's games are in the seat's launchers too, so a plugin on the seat finds them again. A title
+  that the same plugin published on the box, with the same launch, shows once: as the box's title, so
+  a hide there holds. A title that its account hides in the launcher isn't listed.
 
 The box keeps a copy of the list so it can show these titles too:
 
-1. `GET library/own` on the seat answers each title's id, name, platform and art, and never how it
-   starts. The art is an `http(s)` address. For a cover on the seat's disk it is the seat's own art
-   route, and the box fetches the picture from the seat's host.
+1. `GET library/own` on the seat answers each title's id, name, art and details (platform,
+   publisher, age ratings and the like), and never how it starts. For a plugin's title, `start` is a
+   hash of the plugin and the launch, by which the box leaves its own titles' twins out. An answer over 2 MiB leaves the
+   descriptions out. The art is an `http(s)` address. For a cover on the seat's disk it is the
+   seat's own art route, and the box fetches the picture from the seat's host.
 2. The box asks for this list when a seat's host comes up, and again on each `library.changed` that
    the seat sends.
 3. The host that writes the library stores it: the box's host on Windows, the owner's host behind a
    door. The door hands it over with `PUT library/own?as=<profile id>`.
 4. That host keeps the list as `own-titles.json` in the layer of the profile whose seat it is. It
-   drops a title with a bad id or name, and a cover or platform that isn't valid. An answer that
+   drops a title with a bad id or name, and a cover or detail that isn't valid. An answer that
    isn't a list, lists more than 500 titles, is larger than 2 MiB or repeats an id leaves the stored
    list as it was.
 

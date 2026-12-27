@@ -40,6 +40,7 @@ import { apiErrorMessage } from "@/lib/errors";
 import { doorUnavailable, seatCheckText } from "@/lib/host-messages";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages";
+import { AccountsPreference } from "./accounts";
 import { AgeLimitChip, AgeLimitPreference } from "./ageLimit";
 import { SignedInDevices } from "./devices";
 import { useProfileLocks } from "./lock";
@@ -286,15 +287,15 @@ export const SectionProfiles: FC = () => {
 				onError: failed(m.profiles_edit_failed()),
 			},
 		);
-	// The owner's library is the box's, with no limit. A seat with a host of its own keeps what a
-	// game's exit does per profile.
-	const partsOf = (p: ProfileAdmin) =>
-		p.owner ? undefined : (
-			<>
-				<AgeLimitPreference profile={p} />
-				{exitOf(p)}
-			</>
-		);
+	// The owner's library has no age limit. A seat with a host of its own keeps what a game's exit
+	// does per profile.
+	const partsOf = (p: ProfileAdmin) => (
+		<>
+			<AccountsPreference profile={p} />
+			{!p.owner && <AgeLimitPreference profile={p} />}
+			{exitOf(p)}
+		</>
+	);
 	const exitOf = (p: ProfileAdmin) =>
 		!p.owner && isFullSeat(p, host.data?.os, door) ? (
 			<GameExitPreference

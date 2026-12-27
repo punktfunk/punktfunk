@@ -153,6 +153,8 @@
 	"apierr_library_not_updated": "Die Bibliothek konnte nicht aktualisiert werden",
 	"apierr_library_own_account": "Zu einem Profil auf dem eigenen Konto einer Person lassen sich keine Spiele hinzufügen, weil sie als diese Person laufen würden.",
 	"apierr_library_own_account_person": "Eigene Spiele für dieses Profil kann nur die Person hinzufügen, deren Konto es nutzt, und zwar von ihrem eigenen Desktop aus.",
+	"apierr_library_accounts_own_desktop": "Dieses Profil nutzt die Konten, die auf seinem eigenen Desktop angemeldet sind.",
+	"apierr_library_account_unknown": "Dieses Konto gibt es auf diesem Host nicht mehr. Lade die Seite neu und wähle noch einmal.",
 	"apierr_library_override_name_taken": "Eine andere gemeinsame Vorgabe heißt schon so. Wähle einen anderen Namen.",
 	"apierr_library_page_marker_invalid": "Diese Seite der Liste ließ sich nicht laden. Lade die Liste noch einmal von vorn.",
 	"apierr_local_no_desk": "Dieser Host hat keinen eigenen Monitor zum Spielen.",

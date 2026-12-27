@@ -23,6 +23,7 @@ use super::libraries::{self, Library, Overlay, Refused, Shortcut, Shown, VIEW};
 use super::safe_open;
 use super::trust_copy::{self, Reader};
 use super::{layout, library_copy, steam_home};
+use crate::account_choice;
 use crate::ipc::Diagnostic;
 use crate::model::{ordinary_uid, SeatId};
 use crate::steam::shortcuts::{self, CompatRow, Fields};
@@ -151,8 +152,8 @@ pub(super) fn share(
     overlays
 }
 
-/// The appids of the owner's shortcuts that the box's library copy lists from a source left on,
-/// without the entries the Decky plugin made.
+/// The appids of the owner's shortcuts that the box's library copy lists from a source left on, of
+/// the accounts the owner chose, without the entries the Decky plugin made.
 fn listed(state: &Path) -> BTreeSet<u32> {
     let box_library = safe_open::dir(&layout::box_library_dir(state)).ok();
     let catalog = |name, max| (box_library.as_ref()).and_then(|dir| read(dir, name, max));
@@ -162,6 +163,7 @@ fn listed(state: &Path) -> BTreeSet<u32> {
     let listed = shortcuts::listed(
         &catalog("library.json", MAX_CATALOG_BYTES).unwrap_or_default(),
         &off,
+        &catalog(account_choice::FILE, MAX_STEAM_FILE_BYTES).unwrap_or_default(),
     );
     let plugin = catalog(shortcuts::PLUGIN_ENTRIES_FILE, MAX_STEAM_FILE_BYTES);
     &listed - &shortcuts::plugin_entries(&plugin.unwrap_or_default())

@@ -559,6 +559,8 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(library::set_library_entry_hidden))
         .routes(routes!(library::get_age_limit, library::set_age_limit))
         .routes(routes!(library::set_age_allowed))
+        .routes(routes!(library::get_library_accounts))
+        .routes(routes!(library::choose_library_accounts))
         .routes(routes!(library::create_custom_game))
         .routes(routes!(
             library::get_custom_game,
@@ -594,6 +596,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(library::set_game_overrides))
         .routes(routes!(library::set_source_overrides))
         .routes(routes!(library::report_provider_running))
+        .routes(routes!(library::report_provider_accounts))
         .routes(routes!(downloads::report_provider_downloads))
         .routes(routes!(downloads::get_downloads))
         .routes(routes!(downloads::install_library_entry))

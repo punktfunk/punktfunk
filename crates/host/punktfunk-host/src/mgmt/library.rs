@@ -418,7 +418,10 @@ pub(crate) async fn get_library(
             }
             return Json(rows).into_response();
         }
-        let mut games = crate::library::all_games_for(view);
+        let mut games = match lane {
+            AuthLane::Plugin => crate::library::all_games_for_plugins(view),
+            _ => crate::library::all_games_for(view),
+        };
         games.retain(|g| matches_query(g, &q));
         crate::library::downloads::fill_free(games.iter_mut());
         scoped.fill(games.iter_mut());
@@ -610,6 +613,7 @@ pub(crate) async fn get_library_page(
         // Rows borrow the kept list: only the titles of this page are copied out of it.
         let library = crate::library::sorted_games_for(view);
         let held = crate::library::Withheld::load(view);
+        let sees_all = lane.is_operator() || lane == AuthLane::Plugin;
         let needle = punktfunk_core::search::fold(q.q.as_deref().map(str::trim).unwrap_or(""));
         let narrow = LibraryQuery {
             provider: q.provider.clone(),
@@ -621,6 +625,8 @@ pub(crate) async fn get_library_page(
             .filter(|g| view.layer().is_none() || !held.by_box.contains(&g.id))
             // Only the operator's lane sees a title the profile's age limit holds back.
             .filter(|g| lane.is_operator() || !held.age.holds(g))
+            // A plugin's art and details serve every profile, whichever accounts this one chose.
+            .filter(|g| sees_all || held.accounts.of(g).is_none())
             .map(|g| (g, held.hides(&g.id)))
             // Only the operator's lane sees a hidden title, and a person the ones its profile hides.
             .filter(|(_, hidden)| match only_hidden {
@@ -687,6 +693,11 @@ pub(crate) async fn get_library_page(
                 hidden,
                 profile: own.of(&g.id),
                 age_limit: lane.is_operator().then(|| held.age.standing(g)).flatten(),
+                by_account: held.accounts.of(g).filter(|_| lane.is_operator()),
+                accounts: match lane.is_operator() {
+                    true => held.accounts.names(g),
+                    false => Vec::new(),
+                },
             })
             .collect();
         let next_cursor = more
@@ -913,6 +924,94 @@ pub(crate) async fn set_age_limit(
     age_limit_answer(changed)
 }
 
+/// Launcher accounts, and the ones a profile plays as
+///
+/// Each source whose plugin reported accounts, with the ones `as` chose; no `as` is the owner's.
+/// Empty for a profile with a desktop of its own, whose own sign-in is its account. The
+/// operator's alone.
+#[utoipa::path(
+    get,
+    path = "/library/accounts",
+    tag = "library",
+    operation_id = "getLibraryAccounts",
+    params(("as" = Option<String>, Query, description = "Profile id; absent for the owner")),
+    responses(
+        (status = OK, description = "The sources with accounts", body = Vec<crate::library::SourceAccounts>),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "`as` names no profile on this host", body = ApiError),
+    )
+)]
+pub(crate) async fn get_library_accounts(
+    State(st): State<Arc<MgmtState>>,
+    who: AsProfile,
+) -> Response {
+    let scoped = scoped!(who, st);
+    Json(match has_own_sign_in(&scoped) {
+        true => Vec::new(),
+        false => crate::library::source_accounts(&scoped.view),
+    })
+    .into_response()
+}
+
+/// Whether the profile plays on a seat's desktop, signed in to launchers of its own.
+fn has_own_sign_in(scoped: &Scoped) -> bool {
+    matches!(scoped.whose, Whose::Seat { .. }) || scoped.view.reach.own_host
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct AccountChoice {
+    /// The account ids to play as; empty shows every account's titles.
+    chosen: std::collections::BTreeSet<String>,
+}
+
+/// Choose the accounts a profile plays as
+///
+/// The profile's library then lists and starts the titles of `chosen`, and those every account
+/// has. The owner's choice also says which non-Steam games a seat gets. It never narrows another
+/// profile's library. The operator's alone. Emits `library.changed` on a real change.
+#[utoipa::path(
+    put,
+    path = "/library/accounts/{source}",
+    tag = "library",
+    operation_id = "chooseLibraryAccounts",
+    params(
+        ("source" = String, Path, description = "The source, as `GET /library/accounts` names it"),
+        ("as" = Option<String>, Query, description = "Profile id; absent for the owner"),
+    ),
+    request_body = AccountChoice,
+    responses(
+        (status = OK, description = "Stored: every source, as `GET /library/accounts` answers", body = Vec<crate::library::SourceAccounts>),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "`as` names no profile, or the source no such account", body = ApiError),
+        (status = CONFLICT, description = "The profile has a desktop of its own", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "Couldn't save the choice", body = ApiError),
+    )
+)]
+pub(crate) async fn choose_library_accounts(
+    State(st): State<Arc<MgmtState>>,
+    Path(source): Path<String>,
+    who: AsProfile,
+    ApiJson(input): ApiJson<AccountChoice>,
+) -> Response {
+    use crate::library::Chose;
+    let scoped = scoped!(who, st);
+    if has_own_sign_in(&scoped) {
+        return api_error_coded(StatusCode::CONFLICT, "library_accounts_own_desktop");
+    }
+    match crate::library::choose_accounts(&scoped.view, &source, input.chosen) {
+        Ok(Chose::Done(all)) => {
+            tracing::info!(
+                profile = scoped.view.layer(),
+                source,
+                "management API: launcher accounts chosen"
+            );
+            Json(all).into_response()
+        }
+        Ok(Chose::Unknown) => api_error_coded(StatusCode::NOT_FOUND, "library_account_unknown"),
+        Err(e) => host_error("account choice refused", &e),
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct AllowedToggle {
     allowed: bool,
@@ -1044,8 +1143,8 @@ pub(crate) async fn set_library_scanner(
 ///
 /// A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is
 /// that host's own title, under an `own:` id, kept in its own config folder and run as its
-/// account; the box lists its name and picture for the seat's profile. On a profile that uses an
-/// existing account only that person adds one, from their own session.
+/// account; the box lists its name, details and picture for the seat's profile. On a profile that
+/// uses an existing account only that person adds one, from their own session.
 #[utoipa::path(
     post,
     path = "/library/custom",
@@ -1247,8 +1346,9 @@ fn not_the_plugins_row(
 /// A seat host's own titles, as the box may see them
 ///
 /// The custom entries this seat host keeps in its own config folder, each by its `own:` id,
-/// title, platform and art: never how it starts. A cover on its disk goes as this host's art path
-/// for it, never the file's. The box asks when the seat's library changes and when the seat comes
+/// title, art and details such as its publisher and age ratings: never how it starts. A cover on
+/// its disk goes as this host's art path for it, never the file's. An answer over 2 MiB leaves the
+/// descriptions out. The box asks when the seat's library changes and when the seat comes
 /// up, and lists them for the seat's profile. A host that keeps none answers an empty list.
 #[utoipa::path(
     get,
@@ -1269,7 +1369,7 @@ pub(crate) async fn list_own_titles() -> Json<Vec<crate::library::OwnTitle>> {
 /// What a seat host's `GET /library/own` answered, for the profile `as` names, on the host that
 /// writes the library: the door hands it here, and a Windows box stores its seats' itself. Rows
 /// are checked as an Art & Metadata source's are: a row with a bad id or title, a cover that is
-/// neither `http(s)` nor the seat's art path for that slot, and a bad platform are dropped. An
+/// neither `http(s)` nor the seat's art path for that slot, and a bad detail are dropped. An
 /// answer that isn't a list, lists more than 500 or names an id twice is refused, and the stored
 /// titles stay. Emits `library.changed` on a change.
 #[utoipa::path(
@@ -1507,6 +1607,43 @@ pub(crate) struct ProviderRunningInput {
     /// Complete running set, not a delta: anything absent is reported as stopped.
     #[serde(default)]
     pub running: Vec<RunningTitle>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct ProviderAccountsInput {
+    /// Every account the launcher knows on this host. At most 32; a row with a bad or repeated id
+    /// is dropped.
+    accounts: Vec<crate::library::LauncherAccount>,
+}
+
+/// Report a launcher's accounts
+///
+/// The whole list, not a delta. The console offers them per profile, and an entry of `PUT
+/// /library/provider/{provider}` names the ones it belongs to in `accounts` and the ones that
+/// hide it in `hidden_by`. Send it before the entries. Emits `library.changed` on a change.
+#[utoipa::path(
+    put,
+    path = "/library/provider/{provider}/accounts",
+    tag = "library",
+    operation_id = "reportProviderAccounts",
+    params(("provider" = String, Path, description = "The provider id ([a-z0-9._-], `manual` reserved)")),
+    request_body = ProviderAccountsInput,
+    responses(
+        (status = NO_CONTENT, description = "Stored"),
+        (status = BAD_REQUEST, description = "Invalid provider id or payload", body = ApiError),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = FORBIDDEN, description = "A plugin reported another plugin's accounts", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "Couldn't save the catalog", body = ApiError),
+    )
+)]
+pub(crate) async fn report_provider_accounts(
+    OwnedId(provider, _): OwnedId<ProviderId>,
+    ApiJson(input): ApiJson<ProviderAccountsInput>,
+) -> Response {
+    match crate::library::report_accounts(&provider, input.accounts) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => host_error("library change refused", &e),
+    }
 }
 
 #[derive(Serialize, ToSchema)]

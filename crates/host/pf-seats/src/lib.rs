@@ -20,6 +20,7 @@
 // the `bpf(2)` call in `linux::loopback`.
 #![cfg_attr(not(windows), deny(unsafe_code))]
 
+pub mod account_choice;
 pub mod attempts;
 pub mod backend;
 pub mod backoff;
