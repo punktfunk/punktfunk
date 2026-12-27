@@ -262,7 +262,7 @@ object SkiaConsole {
             val (panel, safe) = io.unom.punktfunk.panelScreens(app)
             opts.put("screen", JSONArray(panel.toList())).put("safe_area", JSONArray(safe.toList()))
         }
-        handle = runCatching { NativeBridge.nativeConsoleCreate(opts.toString()) }.getOrDefault(0L)
+        handle = runCatching { NativeBridge.nativeConsoleCreate(opts.toString(), app.assets) }.getOrDefault(0L)
         if (handle == 0L) {
             Log.e(TAG, "console: native create failed")
             healthy = false // see [healthy] — the touch UI fronts everything from here

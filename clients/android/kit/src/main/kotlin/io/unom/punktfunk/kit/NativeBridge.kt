@@ -1340,9 +1340,13 @@ object NativeBridge {
      * presets: [{id, name, overrides}], known_hosts: <KnownHosts>, entry: {} | {"library":
      * <HostRow>}, …}`; `CreateOptions` in `crates/client/pf-console-ui/src/bridge.rs` lists the
      * rest. Returns a handle (its render thread parked until a surface arrives), or `0` on a bad
-     * options document. EGL/Skia failures arrive later as a `{"dead": …}` event.
+     * options document. EGL/Skia failures arrive later as a `{"dead": …}` event. [assets] holds
+     * the menu's sound fonts.
      */
-    external fun nativeConsoleCreate(optionsJson: String): Long
+    external fun nativeConsoleCreate(
+        optionsJson: String,
+        assets: android.content.res.AssetManager,
+    ): Long
 
     /** The SurfaceView's surface is up. */
     external fun nativeConsoleSurfaceCreated(handle: Long, surface: android.view.Surface)
