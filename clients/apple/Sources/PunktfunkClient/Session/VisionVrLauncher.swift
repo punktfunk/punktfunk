@@ -8,6 +8,8 @@ import SwiftUI
 
 private let launchLog = ClientLog(category: "vr")
 
+/// Publishes when a stream starts and ends, and nothing else: the home and a host's page observe it for their
+/// offer.
 @MainActor
 final class VisionVrLauncher: ObservableObject {
     static let shared = VisionVrLauncher()
@@ -20,11 +22,16 @@ final class VisionVrLauncher: ObservableObject {
         let dismissWindow: DismissWindowAction
     }
 
-    /// Why the last stream ended, or did not start; nil when the wearer ended it.
-    @Published var endMessage: String?
-    private(set) var endTitle = L10n.appleLiveEnded
+    /// Why the last stream ended, or did not start.
+    final class End: ObservableObject {
+        /// Nil when the wearer ended it.
+        @Published var message: String?
+        fileprivate(set) var title = L10n.appleLiveEnded
+    }
+
+    let end = End()
     /// The stream that runs, starts or ends.
-    private var run: VisionVrRun<LayerRenderer>?
+    @Published private var run: VisionVrRun<LayerRenderer>?
     var isLive: Bool { run != nil }
     var scenes: Scenes?
     private var isActive = false
@@ -53,7 +60,7 @@ final class VisionVrLauncher: ObservableObject {
 
     private func open(_ name: String, dial: @escaping VisionVrSession.Dial) {
         guard let scenes, !isLive else { return }
-        endMessage = nil
+        end.message = nil
         let run = VisionVrRun<LayerRenderer>(
             scenes: VisionVrScenes(
                 openSpace: {
@@ -71,8 +78,8 @@ final class VisionVrLauncher: ObservableObject {
             makeStream: { layer, onEnd in VisionVrSession(host: name, layer: layer, dial: dial, onEnd: onEnd) },
             onOver: { [weak self] end in
                 self?.run = nil
-                self?.endTitle = end.alertTitle
-                self?.endMessage = end.message(host: name)
+                self?.end.title = end.alertTitle
+                self?.end.message = end.message(host: name)
             })
         self.run = run
         run.open()
@@ -132,22 +139,20 @@ struct VisionVrScene: Scene {
 
 /// On the app's main window: tells the launcher that it is there, and says why the last VR stream ended.
 struct VisionVrWindow: ViewModifier {
-    @ObservedObject private var launcher = VisionVrLauncher.shared
+    @ObservedObject private var end = VisionVrLauncher.shared.end
 
     func body(content: Content) -> some View {
         content
             .onAppear {
-                launcher.windowCame()
+                VisionVrLauncher.shared.windowCame()
                 #if DEBUG
-                launcher.previewIfAsked()
+                VisionVrLauncher.shared.previewIfAsked()
                 #endif
             }
-            .alert(launcher.endTitle, isPresented: Binding(
-                get: { launcher.endMessage != nil }, set: { if !$0 { launcher.endMessage = nil } })
-            ) {
+            .alert(end.title, isPresented: Binding(get: { end.message != nil }, set: { if !$0 { end.message = nil } })) {
                 Button(L10n.commonOk, role: .cancel) {}
             } message: {
-                Text(launcher.endMessage ?? "")
+                Text(end.message ?? "")
             }
     }
 }
