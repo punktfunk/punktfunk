@@ -317,11 +317,9 @@ data class Settings(
 
     /**
      * Render the pad's **built-in speaker**, over either link. Independent of [padHaptics] —
-     * the host sends the two as separate streams and either can play alone. Off by default: the
-     * speaker is a small, easily-startling loudspeaker in the user's hands, and unlike haptics it
-     * duplicates audio they are already hearing.
+     * the host sends the two as separate streams and either can play alone.
      */
-    val padSpeaker: Boolean = false,
+    val padSpeaker: Boolean = true,
 
     /**
      * How a physical mouse drives the host — the cross-client mouse model (see [MouseMode]).

@@ -116,8 +116,10 @@ internal object SettingsFields {
         field("dsCapture", "android.ds_capture", BoolKind, { it.dsCapture }, { s, v -> s.copy(dsCapture = v) },
             prefsKey = "ds_capture"),
         field("padHaptics", "pad_haptics", BoolKind, { it.padHaptics }, { s, v -> s.copy(padHaptics = v) }),
+        // Prefs key `pad_speaker_v2`: a save writes every field, so an "off" under the old key is
+        // the old default, not a choice.
         field("padSpeaker", "pad_speaker", BoolKind, { it.padSpeaker }, { s, v -> s.copy(padSpeaker = v) },
-            console = Console(PadSpeakerKind)),
+            prefsKey = "pad_speaker_v2", console = Console(PadSpeakerKind)),
         field("mouseMode", "mouse_mode", MouseModeKind, { it.mouseMode }, { s, v -> s.copy(mouseMode = v) },
             overlay({ it.mouseMode }, { o, v -> o.copy(mouseMode = v) })),
         field("invertScroll", "invert_scroll", BoolKind, { it.invertScroll }, { s, v -> s.copy(invertScroll = v) },

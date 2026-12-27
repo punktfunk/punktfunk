@@ -67,13 +67,13 @@
     { "key": "cursor_gestures", "category": "input", "advanced": false, "default": false, "preset": false, "on": ["webos"] },
 
     { "key": "gamepad", "category": "controllers", "advanced": false, "options": ["auto", "xbox360", "xboxone", "dualsense", "dualshock4", "steamdeck", "steamcontroller2"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
-    { "key": "pad_rumble", "category": "controllers", "advanced": false, "default": true, "preset": false, "on": ["desktop", "android", "apple"] },
+    { "key": "pad_rumble", "category": "controllers", "advanced": false, "default": true, "preset": false, "on": ["desktop", "android", "apple", "webos"] },
     { "key": "rumble_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gyro_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gamepad_forwarding", "category": "controllers", "advanced": true, "default": true, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "system_buttons", "category": "controllers", "advanced": true, "options": ["auto", "forward", "local"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "pad_haptics", "category": "controllers", "advanced": true, "default": true, "preset": false, "on": ["desktop", "android", "webos"] },
-    { "key": "pad_speaker", "category": "controllers", "advanced": true, "preset": false, "on": ["desktop", "android", "webos"] },
+    { "key": "pad_speaker", "category": "controllers", "advanced": true, "default": "pad", "preset": false, "on": ["desktop", "android", "webos"] },
     { "key": "pad_mic", "category": "controllers", "advanced": true, "default": false, "preset": false, "on": ["webos"] },
     { "key": "sc2_capture", "category": "controllers", "advanced": true, "default": false, "preset": false, "on": ["apple"] },
     { "key": "ds_capture", "category": "controllers", "advanced": true, "default": true, "preset": false, "on": ["android", "webos"] }

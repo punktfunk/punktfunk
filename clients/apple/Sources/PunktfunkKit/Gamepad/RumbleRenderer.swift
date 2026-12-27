@@ -114,12 +114,15 @@ protocol ReportRumblePad: AnyObject {
     func rumble(low: UInt8, high: UInt8) -> Bool
     /// Hand the motors to the pad's own audio device, for a pad that has one.
     func armCoils()
+    /// Point that device's sound at the pad's own speaker.
+    func enableSpeaker()
     /// Stop the motors and release the pad.
     func close()
 }
 
 extension ReportRumblePad {
     func armCoils() {}
+    func enableSpeaker() {}
 }
 
 /// Rumble → the active physical controller (CoreHaptics; a `ReportRumblePad` takes its own
@@ -743,6 +746,11 @@ final class RumbleRenderer: @unchecked Sendable {
     /// they end.
     func setHapticsLive(_ live: Bool) {
         queue.async { self.takeCoils(live: live) }
+    }
+
+    /// Point the pad's sound at its own speaker.
+    func enableSpeaker() {
+        queue.async { self.reportPad?.enableSpeaker() }
     }
 
     private func takeCoils(live: Bool) {

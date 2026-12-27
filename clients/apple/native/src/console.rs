@@ -1109,12 +1109,42 @@ pub unsafe extern "C" fn punktfunk_feel_coils(
     out: *mut f32,
     cap: usize,
 ) -> usize {
+    // SAFETY: the same contract.
+    unsafe { feel_pcm(haptics::coils, key, rate, out, cap) }
+}
+
+/// The same for the pad's speaker (`pf_client_core::haptics::speaker`), interleaved stereo.
+///
+/// # Safety
+/// As for `punktfunk_feel_coils`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_feel_speaker(
+    key: *const c_char,
+    rate: u32,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
+    // SAFETY: the same contract.
+    unsafe { feel_pcm(haptics::speaker, key, rate, out, cap) }
+}
+
+/// `render`'s samples for the cue `key` names, into `out`.
+///
+/// # Safety
+/// As for [`punktfunk_feel_coils`].
+unsafe fn feel_pcm(
+    render: fn(&Feel, u32) -> Vec<f32>,
+    key: *const c_char,
+    rate: u32,
+    out: *mut f32,
+    cap: usize,
+) -> usize {
     guard(0, || {
         // SAFETY: NULL or NUL-terminated per this function's contract.
         let Some(feel) = (unsafe { str_arg(key) }).and_then(Feel::from_key) else {
             return 0;
         };
-        let pcm = haptics::coils(&feel, rate);
+        let pcm = render(&feel, rate);
         if pcm.len() <= cap && !out.is_null() {
             // SAFETY: `out` has room for `cap` samples per this function's contract, `pcm` is no
             // longer, and a buffer of the caller's never overlaps one allocated here.
@@ -1268,6 +1298,9 @@ mod tests {
             let none = std::ptr::null_mut();
             assert_eq!(punktfunk_feel_coils(key.as_ptr(), 48_000, none, 0), len);
             assert_eq!(punktfunk_feel_coils(std::ptr::null(), 48_000, none, 0), 0);
+            let heard = haptics::speaker(&feel, 48_000);
+            let len = punktfunk_feel_speaker(key.as_ptr(), 48_000, out.as_mut_ptr(), out.len());
+            assert_eq!(out[..len], heard);
             assert_eq!(
                 punktfunk_feel_coils(c"wobble 0 0 1".as_ptr(), 48_000, none, 0),
                 0

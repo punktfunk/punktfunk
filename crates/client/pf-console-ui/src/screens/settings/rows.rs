@@ -427,7 +427,7 @@ impl RowId {
             RowId::PadType => preset("gamepad-2", "gamepad"),
             RowId::PadRumble => RowFacts {
                 // The clients whose rumble paths read the switch.
-                on: &[Desktop, Android, Apple],
+                on: &[Desktop, Android, Apple, WebOS],
                 store: flag(|s| s.pad_rumble, |s| &mut s.pad_rumble),
                 ..setting("activity", "pad_rumble")
             },
@@ -2699,7 +2699,7 @@ pub(super) fn stored_default(id: RowId, device: &crate::screens::Device) -> Opti
         RowId::Touch => field("touch_mode"),
         RowId::Mouse => field("mouse_mode"),
         RowId::Palette => field("ui_palette"),
-        RowId::PadSpeaker => Some(pad_speaker_on(&s.pad_speaker).to_string()),
+        RowId::PadSpeaker => field("pad_speaker"),
         RowId::Stats => Some(format!("{:?}", s.stats_verbosity()).to_lowercase()),
         RowId::StartIn => Some(start::StartIn::parse(&s.start_in).as_str().into()),
         RowId::LibraryView => Some(

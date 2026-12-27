@@ -1,5 +1,6 @@
 // The console's haptic cues, played with Core Haptics. A controller Core Haptics does not reach
-// takes motor reports, and a DualSense on a Mac's USB also PCM for its voice coils (`MenuCoils`).
+// takes motor reports, and a DualSense on a Mac's USB also PCM for its voice coils and its speaker
+// (`MenuCoils`). With "Rumble on this device" on, an iPhone plays a controller's cues as well.
 // The console decides what a cue feels like and who acted; this file only plays it. No cue plays
 // on a controller a stream holds: `GamepadFeedback` drives that one.
 
@@ -7,6 +8,7 @@ import Combine
 import CoreHaptics
 import Foundation
 import GameController
+import PunktfunkShared
 
 /// One cue as the console raises it: the object under `feel`, which `feel_json` in
 /// `pf-console-ui`'s `bridge.rs` writes. Its beats are in Core Haptics' own terms.
@@ -61,8 +63,8 @@ public struct MenuFeel {
     }
 }
 
-/// Plays each cue on the controller that acted or on this device. An actuator that is missing
-/// or fails plays nothing, and the next cue tries again.
+/// Plays each cue on the controller that acted, on this device, or on both. An actuator that is
+/// missing or fails plays nothing, and the next cue tries again.
 @MainActor
 public final class MenuHaptics {
     /// Where an engine plays: a part of the bound controller, or this device.
@@ -84,8 +86,8 @@ public final class MenuHaptics {
     /// The started engines. Those of a controller are `boundController`'s.
     private var engines: [Place: CHHapticEngine] = [:]
     private weak var boundController: GCController?
-    /// The last cue, which may still play.
-    private var playing: CHHapticPatternPlayer?
+    /// The last cue, which may still play on a controller and on this device.
+    private var playing: [CHHapticPatternPlayer] = []
     /// Plays the motor steps, as a session's renderer plays rumble. Made for the first controller
     /// that needs it.
     private var motors: RumbleRenderer?
@@ -113,8 +115,8 @@ public final class MenuHaptics {
     /// Plays `feel` in place of a cue still playing. `pad` is the controller that acted, by the
     /// player rules' handle.
     public func play(_ feel: MenuFeel, pad: Int32?) {
-        try? playing?.stop(atTime: CHHapticTimeImmediate)
-        playing = nil
+        for player in playing { try? player.stop(atTime: CHHapticTimeImmediate) }
+        playing = []
         motors?.play([])
         #if os(macOS)
         coils?.hush()
@@ -129,6 +131,10 @@ public final class MenuHaptics {
             } else {
                 padEngine(found, pan: feel.pan).map { play(feel, on: $0) }
             }
+            // As a stream mirrors rumble (`GamepadFeedback`).
+            if UserDefaults.standard.bool(forKey: DefaultsKey.rumbleOnDevice) {
+                bodyEngine().map { play(feel, on: $0) }
+            }
             lastPad = pad
         }
     }
@@ -138,7 +144,7 @@ public final class MenuHaptics {
             let player = try engine.makePlayer(
                 with: CHHapticPattern(events: feel.events, parameters: []))
             try player.start(atTime: CHHapticTimeImmediate)
-            playing = player
+            playing.append(player)
         } catch {
             stop()
         }
@@ -192,7 +198,7 @@ public final class MenuHaptics {
         for engine in engines.values { engine.stop(completionHandler: nil) }
         engines = [:]
         boundController = nil
-        playing = nil
+        playing = []
         motorsRest?.cancel()
         motorsOn = nil
         #if os(macOS)

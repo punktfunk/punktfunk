@@ -378,7 +378,7 @@ fn every_platform_answers_as_pinned() {
         "reduce with a fallback: no no yes no no yes no no yes".into(),
         "safe area: no yes no no no no no no no".into(),
         "typed size clears safe area: no yes no no no no no no no".into(),
-        "fresh pad speaker: pad off pad pad pad pad pad pad pad".into(),
+        "fresh pad speaker: pad pad pad pad pad pad pad pad pad".into(),
         "fresh mouse mode: capture desktop capture capture capture capture capture capture capture"
             .into(),
         "fresh vsync: yes yes yes yes no yes yes yes yes".into(),

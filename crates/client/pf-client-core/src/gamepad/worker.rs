@@ -1969,12 +1969,12 @@ impl Worker {
     /// Rumble `pad`, and flash its light where no stream holds it. In a stream the host's
     /// lights stay.
     fn identify(&mut self, pad: u32, now: Instant) {
+        let (low, high, ms) = IDENTIFY_RUMBLE;
+        (self.cues).yield_to_rumble(pad, now + Duration::from_millis(ms.into()));
         let Some(handle) = self.open_pad_mut(pad) else {
             return;
         };
-        let (low, high, ms) = IDENTIFY_RUMBLE;
         let _ = handle.set_rumble(low, high, ms);
-        (self.cues).rumbled(pad, now + Duration::from_millis(ms.into()));
         if self.menu_open.iter().any(|(id, _)| *id == pad) {
             self.identifying = Some((pad, now, None));
         }

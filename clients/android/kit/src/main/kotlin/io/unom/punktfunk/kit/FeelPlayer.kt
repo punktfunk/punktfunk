@@ -27,6 +27,8 @@ import kotlin.math.roundToInt
  * 5. the voice coils of a wired DualSense whose motors Android does not report;
  * 6. this device's own vibrator, which a clip-on pad without motors leaves in the hands.
  *
+ * With "Rumble on this device" on, this device's vibrator plays every one of these cues as well.
+ *
  * A wired DualSense with motors stays on them. Its firmware mutes the coils' audio path after a
  * rumble, and only the pad's HID interface, which the kernel holds in the menus, opens it again.
  * Over Bluetooth every report opens it.
@@ -48,6 +50,10 @@ object FeelPlayer {
         val coils: Boolean,
         /** The speaker volume, 0 to 100, of the pad with this `vendor:product:name` key. */
         val speaker: (padKey: String) -> Int,
+        /** "Rumble on this device" is on: its vibrator plays a controller's cue too. */
+        val mirror: Boolean,
+        /** The system's touch feedback is on. */
+        val touchFeedback: Boolean,
     )
 
     private const val TAG = "pf.feel"
@@ -70,8 +76,8 @@ object FeelPlayer {
 
     // Everything below belongs to the thread.
 
-    /** Ends the cue being played, and when it ends by itself (`elapsedRealtime`). */
-    private var stop: (() -> Unit)? = null
+    /** What ends the cue being played, and when it ends by itself (`elapsedRealtime`). */
+    private val stops = ArrayList<() -> Unit>()
     private var until = 0L
 
     /** The rest of a cue this thread times itself, step by step. */
@@ -119,34 +125,39 @@ object FeelPlayer {
 
     private fun render(context: Context, feel: Feel, held: Held) {
         quiet()
-        if (!feel.onBody) {
-            held.steam?.let { return playSteam(it, feel) }
-            val pad = InputDevice.getDevice(held.padId)
-            if (pad != null) {
-                if (playKishi(context, pad, feel)) return
-                if (playBluetooth(context, pad, feel, held)) return
-                val motors = playMotors(pad, feel)
-                if (playWired(context, pad, feel, held, motors) || motors) return
-            }
+        val onPad = !feel.onBody && playPad(context, feel, held)
+        if (!playsOnBody(feel.onBody, onPad, held.mirror, held.touchFeedback)) return
+        deviceBodyVibrator(context)?.let { playBody(it, feel, asRumble = !feel.onBody && held.mirror) }
+    }
+
+    /** False when nothing on the driving pad plays [feel]. */
+    private fun playPad(context: Context, feel: Feel, held: Held): Boolean {
+        held.steam?.let {
+            playSteam(it, feel)
+            return true
         }
-        deviceBodyVibrator(context)?.let { playBody(it, feel) }
+        val pad = InputDevice.getDevice(held.padId) ?: return false
+        if (playKishi(context, pad, feel) || playBluetooth(context, pad, feel, held)) return true
+        val motors = playMotors(pad, feel)
+        return playWired(context, pad, feel, held, motors) || motors
     }
 
     /** Silence what still plays: the next cue may go to another actuator. */
     private fun quiet() {
         steps.forEach { it.cancel(false) }
         steps.clear()
-        if (SystemClock.elapsedRealtime() < until) stop?.invoke()
-        stop = null
+        if (SystemClock.elapsedRealtime() < until) stops.forEach { it() }
+        stops.clear()
     }
 
+    /** [feel] started on an actuator that [stop] silences. A cue can play on the pad and the body. */
     private fun playing(feel: Feel, stop: () -> Unit) {
         val end = maxOf(
             feel.beats.maxOfOrNull { it.at + it.len } ?: 0,
             feel.motors.maxOfOrNull { it.at + it.ms } ?: 0,
         )
         until = SystemClock.elapsedRealtime() + end + TAIL_MS
-        this.stop = stop
+        stops += stop
     }
 
     private fun after(ms: Int, step: () -> Unit) {
@@ -155,7 +166,8 @@ object FeelPlayer {
 
     // ---- vibrators ----
 
-    private fun playBody(v: Vibrator, feel: Feel) {
+    /** The cue on this device's vibrator: a controller's [asRumble], a finger's as touch feedback. */
+    private fun playBody(v: Vibrator, feel: Feel, asRumble: Boolean) {
         val effect = when (val buzz = bodyBuzz(feel.beats, tapsOf(v), v.hasAmplitudeControl())) {
             null -> return
             is Buzz.Wave -> buzz.effect()
@@ -167,7 +179,7 @@ object FeelPlayer {
                 taps.compose()
             }
         }
-        v.vibrate(effect)
+        if (asRumble) v.rumble(effect) else v.vibrate(effect)
         playing(feel, v::cancel)
     }
 
@@ -259,7 +271,12 @@ object FeelPlayer {
     private fun playBluetooth(context: Context, pad: InputDevice, feel: Feel, held: Held): Boolean {
         val model = DsBluetooth.modelOf(pad) ?: return false
         val attached = usb(context).deviceList.values.map { it.vendorId to it.productId }
-        if (!held.coils || !overBluetooth(pad.vendorId, pad.productId, attached)) return false
+        if (!held.coils) {
+            // The lane's reports would mute the motors.
+            if (bluetooth != null) closeDualSense()
+            return false
+        }
+        if (!overBluetooth(pad.vendorId, pad.productId, attached)) return false
         if (btKey(pad.id) in refused || !DsBluetooth.usable(context)) return false
         val lane = bluetooth?.takeIf { it.padId == pad.id } ?: run {
             closeDualSense()
@@ -359,3 +376,10 @@ object FeelPlayer {
  */
 internal fun overBluetooth(vendor: Int, product: Int, attached: Collection<Pair<Int, Int>>): Boolean =
     DsDevice.dualSense(vendor, product) != null && (vendor to product) !in attached
+
+/**
+ * Whether this device's own vibrator plays a cue: one a finger on the screen raised ([touched]), or
+ * one the pad could not play, as the system's touch feedback allows; every cue under [mirror].
+ */
+internal fun playsOnBody(touched: Boolean, onPad: Boolean, mirror: Boolean, touchFeedback: Boolean): Boolean =
+    if (touched) touchFeedback else mirror || (!onPad && touchFeedback)

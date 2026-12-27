@@ -60,7 +60,7 @@ class SettingsRoundTripTest {
         gyroOnPhone = true,
         dsCapture = false,
         padHaptics = false,
-        padSpeaker = true,
+        padSpeaker = false,
         mouseMode = MouseMode.CAPTURE,
         invertScroll = true,
         overlayActions = "zz-ring-blob",

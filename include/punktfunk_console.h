@@ -361,6 +361,12 @@ char *punktfunk_console_palettes(void);
 // `cap` of 0.
 uintptr_t punktfunk_feel_coils(const char *key, uint32_t rate, float *out, uintptr_t cap);
 
+// The same for the pad's speaker (`pf_client_core::haptics::speaker`), interleaved stereo.
+//
+// # Safety
+// As for `punktfunk_feel_coils`.
+uintptr_t punktfunk_feel_speaker(const char *key, uint32_t rate, float *out, uintptr_t cap);
+
 // One event into the process's player-number table, as a JSON object; the board back, as
 // JSON (`pf_client_core::players::table` names both). Needs no console. NULL or text that is
 // not UTF-8 is the time passing. Free with `punktfunk_console_string_free`.

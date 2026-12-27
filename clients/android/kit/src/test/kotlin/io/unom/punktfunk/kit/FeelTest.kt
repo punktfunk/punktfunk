@@ -94,4 +94,17 @@ class FeelTest {
         assertFalse(overBluetooth(0x28DE, 0x1302, emptyList()))
         assertFalse(overBluetooth(0x045E, dualSense, emptyList()))
     }
+
+    @Test
+    fun `the body plays touches, what the pad could not, and every cue under the mirror`() {
+        fun body(touched: Boolean, onPad: Boolean, mirror: Boolean, touchFeedback: Boolean) =
+            playsOnBody(touched, onPad, mirror, touchFeedback)
+        assertFalse(body(touched = false, onPad = true, mirror = false, touchFeedback = true))
+        assertTrue(body(touched = false, onPad = false, mirror = false, touchFeedback = true))
+        assertTrue(body(touched = true, onPad = false, mirror = false, touchFeedback = true))
+        // The system's switch silences the screen's clicks, never the mirror the player turned on.
+        assertFalse(body(touched = false, onPad = false, mirror = false, touchFeedback = false))
+        assertFalse(body(touched = true, onPad = false, mirror = true, touchFeedback = false))
+        assertTrue(body(touched = false, onPad = true, mirror = true, touchFeedback = false))
+    }
 }

@@ -13,6 +13,7 @@ final class MenuCoilsTests: XCTestCase {
         enum Write: Equatable {
             case rumble(UInt8, UInt8)
             case arm
+            case speaker
         }
         var writes: [Write] = []
         let keepaliveSeconds: TimeInterval = 60
@@ -22,6 +23,7 @@ final class MenuCoilsTests: XCTestCase {
             return true
         }
         func armCoils() { writes.append(.arm) }
+        func enableSpeaker() { writes.append(.speaker) }
         func close() {}
     }
 
@@ -82,13 +84,13 @@ final class MenuCoilsTests: XCTestCase {
         while !rig.cue(), .now < end { Thread.sleep(forTimeInterval: 0.01) }
     }
 
-    /// The speaker pair stays silent and a panned cue is a fifth as strong in the far hand.
-    func testACueIsOnTheCoilPairOnly() {
+    /// The speaker plays the cue too, and a panned cue is a fifth as strong in the far hand.
+    func testACueIsOnTheSpeakerAndTheCoils() {
         let left = MenuCoils.samples("confirm 0 -1 1")
         XCTAssertGreaterThan(left.count, 4 * 480, "a press lasts longer than 10 ms")
         func peak(_ channel: Int) -> Float { Self.quad(left, channel).map(abs).max() ?? 0 }
-        XCTAssertEqual(peak(0), 0)
-        XCTAssertEqual(peak(1), 0)
+        XCTAssertGreaterThan(peak(0), 0)
+        XCTAssertGreaterThan(peak(1), 0)
         XCTAssertGreaterThan(peak(2), 0.2)
         XCTAssertEqual(peak(3), peak(2) * 0.2, accuracy: 1e-3)
         XCTAssertTrue(MenuCoils.samples("wobble 0 0 1").isEmpty)
@@ -121,7 +123,7 @@ final class MenuCoilsTests: XCTestCase {
         XCTAssertFalse(rig.cue(), "the device is not open yet")
         XCTAssertEqual(rig.written(), [.rumble(255, 0)])
         waitForCoils(rig)
-        XCTAssertEqual(rig.written().suffix(2), [.rumble(0, 0), .arm])
+        XCTAssertEqual(rig.written().suffix(3), [.rumble(0, 0), .arm, .speaker])
         XCTAssertTrue(rig.cue("back 0 0 1"))
         XCTAssertEqual(rig.written(), [])
 
