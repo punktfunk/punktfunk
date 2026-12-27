@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-/// `AudioFormat.ENCODING_PCM_FLOAT`.
+/// `AudioFormat.ENCODING_PCM_16BIT` and `ENCODING_PCM_FLOAT`.
+const ENCODING_PCM_16BIT: i32 = 2;
 const ENCODING_PCM_FLOAT: i32 = 4;
 /// `AudioTrack.MODE_STREAM`.
 const MODE_STREAM: i32 = 1;
@@ -27,6 +28,8 @@ const PERFORMANCE_MODE_LOW_LATENCY: i32 = 1;
 const WRITE_BLOCKING: i32 = 0;
 /// `AudioTrack.STATE_INITIALIZED`.
 const STATE_INITIALIZED: i32 = 1;
+/// `AudioAttributes.USAGE_MEDIA`: what an untagged track or AAudio stream plays as.
+const USAGE_MEDIA: i32 = 1;
 /// `AudioAttributes.USAGE_GAME` and `CONTENT_TYPE_MOVIE`: AAudio's game-audio tagging.
 const USAGE_GAME: i32 = 14;
 const CONTENT_TYPE_MOVIE: i32 = 3;
@@ -42,6 +45,8 @@ pub(crate) struct TrackConfig {
     pub channels: u8,
     pub low_latency: bool,
     pub game_audio: bool,
+    /// 16-bit samples; else float.
+    pub pcm16: bool,
 }
 
 /// What the track granted, read back after `build`.
@@ -57,6 +62,33 @@ pub(crate) struct Granted {
 /// Whether native threads can reach the Java VM: true once a `NativeBridge` call ran `with_env`.
 pub(crate) fn available() -> bool {
     JavaVM::singleton().is_ok()
+}
+
+/// Whether the current sink plays `cfg`'s format and speakers on an output of its own, past the
+/// stereo mixer. Android answers from the match it routes the real stream by. `false` below API
+/// 29, which has no such question.
+pub(crate) fn plays_direct(cfg: &TrackConfig) -> bool {
+    if crate::sys::sdk_int() < 29 {
+        return false;
+    }
+    let Ok(vm) = JavaVM::singleton() else {
+        return false;
+    };
+    let asked = vm.attach_current_thread(|env| -> JniResult<bool> {
+        let format = java_format(env, cfg)?;
+        let attrs = java_attributes(env, cfg.game_audio)?;
+        env.call_static_method(
+            jni_str!("android/media/AudioTrack"),
+            jni_str!("isDirectPlaybackSupported"),
+            jni_sig!("(Landroid/media/AudioFormat;Landroid/media/AudioAttributes;)Z"),
+            &[JValue::Object(&format), JValue::Object(&attrs)],
+        )?
+        .z()
+    });
+    asked.unwrap_or_else(|e| {
+        log::warn!("audio: direct playback question failed ({e})");
+        false
+    })
 }
 
 /// One playing `AudioTrack` and its writer thread. Dropping it stops, joins and releases.
@@ -104,6 +136,7 @@ impl Track {
         let mut writer = Writer {
             fill,
             buf: vec![0.0; chunk_frames * usize::from(cfg.channels)],
+            pcm16: cfg.pcm16,
             channels: i64::from(cfg.channels),
             rate_hz: cfg.rate_hz,
             chunk_frames: chunk_frames as i32,
@@ -166,6 +199,7 @@ impl Drop for Track {
 struct Writer {
     fill: Fill,
     buf: Vec<f32>,
+    pcm16: bool,
     channels: i64,
     rate_hz: u32,
     chunk_frames: i32,
@@ -177,7 +211,9 @@ impl Writer {
     /// Fill and write chunks until stopped. `Some(code)` is a negative `write` result.
     fn run(&mut self, env: &mut Env, track: &JObject) -> JniResult<Option<i32>> {
         let len = i32::try_from(self.buf.len()).unwrap_or(i32::MAX);
-        let arr = env.new_float_array(self.buf.len())?;
+        let floats = env.new_float_array(self.buf.len())?;
+        let shorts = env.new_short_array(self.buf.len())?;
+        let mut codes = vec![0i16; self.buf.len()];
         let ts = env.new_object(
             jni_str!("android/media/AudioTimestamp"),
             jni_sig!("()V"),
@@ -187,14 +223,21 @@ impl Writer {
         let mut growth = XrunGrowth::default();
         while !self.stop.load(Ordering::Relaxed) {
             (self.fill)(&mut self.buf);
-            arr.set_region(env, 0, &self.buf)?;
+            let (samples, sig): (&JObject, _) = if self.pcm16 {
+                crate::audio_format::write_pcm16(&self.buf, &mut codes);
+                shorts.set_region(env, 0, &codes)?;
+                (&shorts, jni_sig!("([SIII)I"))
+            } else {
+                floats.set_region(env, 0, &self.buf)?;
+                (&floats, jni_sig!("([FIII)I"))
+            };
             let wrote = env
                 .call_method(
                     track,
                     jni_str!("write"),
-                    jni_sig!("([FIII)I"),
+                    sig,
                     &[
-                        JValue::Object(&arr),
+                        JValue::Object(samples),
                         JValue::Int(0),
                         JValue::Int(len),
                         JValue::Int(WRITE_BLOCKING),
@@ -265,16 +308,21 @@ fn timestamp(env: &mut Env, track: &JObject, ts: &JObject) -> JniResult<Option<(
     Ok(Some((pos, at)))
 }
 
-/// `new AudioTrack.Builder()…build()` for `cfg`: float PCM, the wire's speaker mask, stream mode.
-fn build<'local>(env: &mut Env<'local>, cfg: &TrackConfig) -> JniResult<JObject<'local>> {
+/// `new AudioFormat.Builder()…build()` for `cfg`: its sample format, the wire's speaker mask.
+fn java_format<'local>(env: &mut Env<'local>, cfg: &TrackConfig) -> JniResult<JObject<'local>> {
     let mask = crate::audio_format::java_channel_mask(cfg.channels);
+    let encoding = if cfg.pcm16 {
+        ENCODING_PCM_16BIT
+    } else {
+        ENCODING_PCM_FLOAT
+    };
     let fb = env.new_object(
         jni_str!("android/media/AudioFormat$Builder"),
         jni_sig!("()V"),
         &[],
     )?;
     for (setter, value) in [
-        (jni_str!("setEncoding"), ENCODING_PCM_FLOAT),
+        (jni_str!("setEncoding"), encoding),
         (jni_str!("setSampleRate"), cfg.rate_hz as i32),
         (jni_str!("setChannelMask"), mask),
     ] {
@@ -285,14 +333,50 @@ fn build<'local>(env: &mut Env<'local>, cfg: &TrackConfig) -> JniResult<JObject<
             &[JValue::Int(value)],
         )?;
     }
-    let format = env
-        .call_method(
-            &fb,
-            jni_str!("build"),
-            jni_sig!("()Landroid/media/AudioFormat;"),
-            &[],
-        )?
-        .l()?;
+    env.call_method(
+        &fb,
+        jni_str!("build"),
+        jni_sig!("()Landroid/media/AudioFormat;"),
+        &[],
+    )?
+    .l()
+}
+
+/// `new AudioAttributes.Builder()…build()`: a game's sound, else plain media.
+fn java_attributes<'local>(env: &mut Env<'local>, game_audio: bool) -> JniResult<JObject<'local>> {
+    let ab = env.new_object(
+        jni_str!("android/media/AudioAttributes$Builder"),
+        jni_sig!("()V"),
+        &[],
+    )?;
+    let tags: &[_] = if game_audio {
+        &[
+            (jni_str!("setUsage"), USAGE_GAME),
+            (jni_str!("setContentType"), CONTENT_TYPE_MOVIE),
+        ]
+    } else {
+        &[(jni_str!("setUsage"), USAGE_MEDIA)]
+    };
+    for &(setter, value) in tags {
+        env.call_method(
+            &ab,
+            setter,
+            jni_sig!("(I)Landroid/media/AudioAttributes$Builder;"),
+            &[JValue::Int(value)],
+        )?;
+    }
+    env.call_method(
+        &ab,
+        jni_str!("build"),
+        jni_sig!("()Landroid/media/AudioAttributes;"),
+        &[],
+    )?
+    .l()
+}
+
+/// `new AudioTrack.Builder()…build()` for `cfg`, in stream mode.
+fn build<'local>(env: &mut Env<'local>, cfg: &TrackConfig) -> JniResult<JObject<'local>> {
+    let format = java_format(env, cfg)?;
     let tb = env.new_object(
         jni_str!("android/media/AudioTrack$Builder"),
         jni_sig!("()V"),
@@ -316,39 +400,13 @@ fn build<'local>(env: &mut Env<'local>, cfg: &TrackConfig) -> JniResult<JObject<
             &[JValue::Int(value)],
         )?;
     }
-    // Untagged, the builder's default is USAGE_MEDIA, as an untagged AAudio stream.
-    if cfg.game_audio {
-        let ab = env.new_object(
-            jni_str!("android/media/AudioAttributes$Builder"),
-            jni_sig!("()V"),
-            &[],
-        )?;
-        for (setter, value) in [
-            (jni_str!("setUsage"), USAGE_GAME),
-            (jni_str!("setContentType"), CONTENT_TYPE_MOVIE),
-        ] {
-            env.call_method(
-                &ab,
-                setter,
-                jni_sig!("(I)Landroid/media/AudioAttributes$Builder;"),
-                &[JValue::Int(value)],
-            )?;
-        }
-        let attrs = env
-            .call_method(
-                &ab,
-                jni_str!("build"),
-                jni_sig!("()Landroid/media/AudioAttributes;"),
-                &[],
-            )?
-            .l()?;
-        env.call_method(
-            &tb,
-            jni_str!("setAudioAttributes"),
-            jni_sig!("(Landroid/media/AudioAttributes;)Landroid/media/AudioTrack$Builder;"),
-            &[JValue::Object(&attrs)],
-        )?;
-    }
+    let attrs = java_attributes(env, cfg.game_audio)?;
+    env.call_method(
+        &tb,
+        jni_str!("setAudioAttributes"),
+        jni_sig!("(Landroid/media/AudioAttributes;)Landroid/media/AudioTrack$Builder;"),
+        &[JValue::Object(&attrs)],
+    )?;
     env.call_method(
         &tb,
         jni_str!("build"),
