@@ -309,6 +309,9 @@ public enum DefaultsKey {
     /// macOS: the player has answered the question that sets `vrShareGaze`. A record beside it,
     /// because the switch reads as off before the question too.
     public static let vrGazeAsked = "punktfunk.vrGazeAsked"
+    /// visionOS: hosts offer Start in VR on this Vision Pro. A debug switch without a settings row, off
+    /// until VR was judged on a device.
+    public static let visionVr = "punktfunk.visionVr"
     /// Settings show their advanced rows (cross-client `show_advanced`). Default off; hiding a
     /// row keeps its value.
     public static let showAdvanced = "punktfunk.showAdvanced"
