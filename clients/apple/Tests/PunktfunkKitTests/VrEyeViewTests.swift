@@ -141,7 +141,7 @@ final class VrEyeViewTests: XCTestCase {
     private func rate(_ hz: Double, jitter: Double = 0.0001, _ n: Int = 40) -> UInt32? {
         var rate = VrRefreshRate(), answer: UInt32?
         for i in 0..<n where i % 5 != 3 {
-            answer = rate.due(at: 7 + Double(i) / hz + jitter * sin(Double(i) * 2.4))
+            answer = rate.due(at: 7 + Double(i) / hz + jitter * sin(Double(i) * 2.4), frame: UInt64(i))
         }
         return answer
     }
@@ -156,6 +156,21 @@ final class VrEyeViewTests: XCTestCase {
         XCTAssertEqual(rate(144.5, jitter: 0), 144_500)
         XCTAssertNil(rate(90, 16), "too few to tell")
         XCTAssertNil(VrRefreshRate.milliHz([]))
+    }
+
+    /// Seventeen pictures at 90 Hz, one of them off its place.
+    func testAnOddGapDoesNotChangeTheRefreshRate() {
+        let gap = 1 / 90.0, steady = [Double](repeating: gap, count: 15)
+        XCTAssertEqual(VrRefreshRate.milliHz(steady + [0.006]), 90_000)
+        XCTAssertEqual(VrRefreshRate.milliHz([0.006] + steady), 90_000)
+        XCTAssertEqual(VrRefreshRate.milliHz(steady + [gap * 2]), 90_000)
+        // Two refreshes a picture for most of the way, as the pictures' numbers tell.
+        var rate = VrRefreshRate(), frame: UInt64 = 100, answer: UInt32?
+        for i in 0..<17 {
+            answer = rate.due(at: Double(frame) * gap, frame: frame)
+            frame += i % 4 == 0 ? 1 : 2
+        }
+        XCTAssertEqual(answer, 90_000)
     }
 
     // MARK: The head

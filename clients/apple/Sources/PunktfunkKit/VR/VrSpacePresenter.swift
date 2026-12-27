@@ -129,7 +129,7 @@ final class VrSpacePresenter: VrSpaceStage, VrSpacePresenting, @unchecked Sendab
         cb.commit()
         frame.endSubmission()
 
-        if self.headset == nil, let milliHz = rate.due(at: due), let headset = VrHeadset(views: views, milliHz: milliHz) {
+        if self.headset == nil, let milliHz = rate.due(at: due, frame: own.presentationFrameIndex), let headset = VrHeadset(views: views, milliHz: milliHz) {
             self.headset = headset
             tally.reset(period: 1000 / Double(milliHz))
             spaceLog.info("vr headset \(milliHz) mHz left \(headset.leftProjection) right \(headset.rightProjection)")

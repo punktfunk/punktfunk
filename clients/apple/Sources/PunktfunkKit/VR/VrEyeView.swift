@@ -87,22 +87,24 @@ struct VrRefreshRate {
     /// A sixth of a second at 90 Hz.
     static let gaps = 16
 
-    private var last: Double?
+    private var last: (time: Double, frame: UInt64)?
     private var seen: [Double] = []
 
-    /// Notes a picture due at `time`, in seconds. The rate in millihertz once there are enough.
-    mutating func due(at time: Double) -> UInt32? {
-        if let last, time > last { seen.append(time - last) }
-        last = time
+    /// Notes a picture due at `time`, in seconds, as the display's picture number `frame`: a missed refresh
+    /// leaves a number out. The rate in millihertz once there are enough.
+    mutating func due(at time: Double, frame: UInt64) -> UInt32? {
+        if let last, time > last.time, frame > last.frame {
+            seen.append((time - last.time) / Double(frame - last.frame))
+        }
+        last = (time, frame)
         return seen.count >= Self.gaps ? Self.milliHz(seen) : nil
     }
 
     /// The nearest known rate, or the measured one where none is within 1%: half the way from 96 to
-    /// 100 Hz is 2%. A missed refresh leaves a gap of two, so gaps far over the least are left out.
+    /// 100 Hz is 2%. The median, so that odd gaps change nothing while they are fewer than half.
     static func milliHz(_ gaps: [Double]) -> UInt32? {
-        guard let least = gaps.min(), least > 0 else { return nil }
-        let single = gaps.filter { $0 < least * 1.5 }.sorted()
-        let hz = 1 / single[single.count / 2]
+        guard !gaps.isEmpty else { return nil }
+        let hz = 1 / gaps.sorted()[gaps.count / 2]
         let near = known.min { abs($0 - hz) < abs($1 - hz) }!
         return UInt32(((abs(near - hz) <= near * 0.01 ? near : hz) * 1000).rounded())
     }
