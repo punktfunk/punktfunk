@@ -196,11 +196,11 @@ impl PresentPriority {
 /// What a client's stream fills. [`Settings::stream_mode`] reads the player's size and rate by it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StreamSurface {
-    /// A window on a desktop, fullscreen or not. Each axis of the size can be native alone,
-    /// render scale applies, and a native rate under 30 Hz reads 30.
+    /// A window on a desktop, fullscreen or not. Each axis of the size can be native alone, and
+    /// a native rate under 30 Hz reads 30.
     Window,
     /// The device's whole output, as on a console. The size is the output's or the one picked,
-    /// never scaled, and a native rate is the output's own, 24 Hz included.
+    /// and a native rate is the output's own, 24 Hz included.
     Output,
 }
 
@@ -585,22 +585,17 @@ fn default_pyrowave_bpp() -> f64 {
 }
 
 impl Settings {
-    /// The mode a connect asks for on `surface`, where `0` means `native`'s size or refresh. A
-    /// `0` refresh takes the display's exact rate, 59.94 Hz say; a picked one is whole hertz.
+    /// The mode a connect asks for on `surface`, where `0` means `native`'s size or refresh, at
+    /// the render scale. A `0` refresh takes the display's exact rate, 59.94 Hz say; a picked one
+    /// is whole hertz.
     pub fn stream_mode(
         &self,
         native: punktfunk_core::Mode,
         surface: StreamSurface,
     ) -> punktfunk_core::Mode {
-        let (width, height) = match surface {
-            StreamSurface::Window => {
-                let (w, h) = self.stream_base(native);
-                let max = punktfunk_core::render_scale::max_dimension(&self.codec);
-                punktfunk_core::render_scale::apply(w, h, self.render_scale, max)
-            }
-            StreamSurface::Output if self.follows_output() => (native.width, native.height),
-            StreamSurface::Output => (self.width, self.height),
-        };
+        let (w, h) = self.stream_base(native, surface);
+        let max = punktfunk_core::render_scale::max_dimension(&self.codec);
+        let (width, height) = punktfunk_core::render_scale::apply(w, h, self.render_scale, max);
         let native_hz = match surface {
             StreamSurface::Window => native.refresh_hz.max(30),
             StreamSurface::Output => native.refresh_hz,
@@ -626,8 +621,12 @@ impl Settings {
 
     /// The size [`Self::stream_mode`] shows the picture at, when render scale makes the mode
     /// larger ([`punktfunk_core::render_scale::view`]).
-    pub fn stream_view(&self, native: punktfunk_core::Mode) -> Option<(u32, u32)> {
-        let (w, h) = self.stream_base(native);
+    pub fn stream_view(
+        &self,
+        native: punktfunk_core::Mode,
+        surface: StreamSurface,
+    ) -> Option<(u32, u32)> {
+        let (w, h) = self.stream_base(native, surface);
         punktfunk_core::render_scale::view(
             w,
             h,
@@ -636,8 +635,31 @@ impl Settings {
         )
     }
 
-    /// The chosen size before render scale; a `0` axis takes `native`'s.
-    fn stream_base(&self, native: punktfunk_core::Mode) -> (u32, u32) {
+    /// What a connect asks for: [`Self::stream_mode`] with a launched game's `overrides` fitted
+    /// to `native`, and the [`Self::stream_view`] beside it while that mode is larger.
+    pub fn stream_ask(
+        &self,
+        native: punktfunk_core::Mode,
+        surface: StreamSurface,
+        overrides: Option<&punktfunk_core::game_overrides::GameOverrides>,
+    ) -> (punktfunk_core::Mode, Option<(u32, u32)>) {
+        let mut mode = self.stream_mode(native, surface);
+        if let Some(o) = overrides {
+            let max = punktfunk_core::render_scale::max_dimension(&self.codec);
+            mode = punktfunk_core::game_overrides::fit(mode, native, o, max);
+        }
+        let view = self.stream_view(native, surface).filter(|&(w, h)| {
+            mode.width >= w && mode.height >= h && (mode.width, mode.height) != (w, h)
+        });
+        (mode, view)
+    }
+
+    /// The chosen size before render scale. A `0` axis takes `native`'s, and an output's size is
+    /// `native`'s whole.
+    fn stream_base(&self, native: punktfunk_core::Mode, surface: StreamSurface) -> (u32, u32) {
+        if surface == StreamSurface::Output && self.follows_output() {
+            return (native.width, native.height);
+        }
         (
             pick(self.width, native.width),
             pick(self.height, native.height),
@@ -662,7 +684,7 @@ impl Settings {
     ) -> (String, Option<String>) {
         let mode = self.stream_mode(native, StreamSurface::Window);
         let (width, height) = self
-            .stream_view(native)
+            .stream_view(native, StreamSurface::Window)
             .unwrap_or((mode.width, mode.height));
         let picture = punktfunk_core::Mode {
             width,

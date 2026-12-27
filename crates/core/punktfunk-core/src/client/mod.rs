@@ -1055,6 +1055,13 @@ impl NativeClient {
         *self.shared.mode.lock().unwrap()
     }
 
+    /// [`NativeClient::mode`] at the size the host encodes: what a decoder opens for. Smaller
+    /// than the mode while the host scales the picture to a [`ConnectParams::view`].
+    pub fn picture_mode(&self) -> Mode {
+        let picture = self.shared.anchor.lock().unwrap().picture();
+        picture.unwrap_or_else(|| self.mode())
+    }
+
     /// Queue a live mode switch (no reconnect). Accepted: next frames open with an IDR and
     /// [`NativeClient::mode`] updates. Rejected: session unchanged and
     /// [`NativeClient::mode_refusals`] moves. At the live size the host keeps the view it scales

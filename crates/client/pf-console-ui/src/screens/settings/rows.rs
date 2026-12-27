@@ -316,7 +316,6 @@ impl RowId {
             RowId::Refresh => preset("refresh-cw", "refresh_hz"),
             RowId::RenderScale => RowFacts {
                 advanced: true,
-                on: SESSION,
                 ..preset("maximize", "render_scale")
             },
             RowId::VideoFit => RowFacts {

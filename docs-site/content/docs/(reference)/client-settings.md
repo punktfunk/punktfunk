@@ -315,7 +315,7 @@ have fewer settings than the apps above. The ones they have do the same and are 
 | **PyroWave quality** | — | Yes | Yes | — | — |
 | **10-bit HDR** | Yes ¹ | Yes | — | — | Yes |
 | **10-bit SDR** | Yes ¹ | Yes | — | — | — |
-| **Prioritize**, **Smoothness buffer**, **Host compositor** | Yes | Yes | Yes | — | — |
+| **Prioritize**, **Smoothness buffer**, **Render scale**, **Host compositor** | Yes | Yes | Yes | — | — |
 | **Audio channels** | Yes ¹ | Yes | — | — | Automatic |
 | **Mouse input**, **Invert scroll direction** | Yes | — | — | — | Yes |
 | **Controller type** | Yes ² | Yes ² | Yes ² | — | — |

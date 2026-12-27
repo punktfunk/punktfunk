@@ -883,22 +883,25 @@ fn follow_output(
     if !connect::follows_output(settings) {
         return;
     }
-    let want = connect::launch_mode(
+    let (want, view) = connect::launch_mode(
         settings,
         super::menu::native_mode(app),
         target.overrides.as_ref(),
     );
     let client = connected.client();
-    if want == client.mode() {
+    let picture = client.picture_mode();
+    let shown = view.unwrap_or((want.width, want.height));
+    if want == client.mode() && shown == (picture.width, picture.height) {
         return;
     }
     tracing::info!(
+        ?view,
         "operation mode: asking for {}x{}@{}",
         want.width,
         want.height,
         want.refresh_hz
     );
-    if let Err(e) = client.request_mode(want) {
+    if let Err(e) = client.request_mode_view(want, view) {
         tracing::warn!("operation mode: the mode request did not go out: {e:#}");
     }
 }
