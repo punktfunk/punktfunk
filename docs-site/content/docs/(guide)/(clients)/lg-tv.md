@@ -65,6 +65,9 @@ The remote's other buttons are on [Shortcuts](/docs/shortcuts#with-a-tv-remote).
 **Bitrate** adjusts to your network on **Automatic**. You can also set a fixed rate, up to 400 Mbit/s.
 If that is more than the TV can decode, the app tells you during the stream.
 
+A fixed rate doesn't adapt to your network. If the picture freezes for short moments, lower the rate or
+go back to **Automatic**.
+
 ## Calibrate HDR
 
 Calibrating tells the host how dark and how bright your TV can get, so HDR games keep their detail in
