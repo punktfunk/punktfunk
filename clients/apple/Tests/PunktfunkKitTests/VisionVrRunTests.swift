@@ -79,6 +79,65 @@ final class VisionVrRunTests: XCTestCase {
         XCTAssertFalse(rig.log.contains("window.dismiss"))
     }
 
+    /// The next stream could never start.
+    func testASpaceThatIsNeverAnsweredEnds() async {
+        let rig = RunRig()
+        await rig.send(.answerLimit)
+        XCTAssertEqual(rig.log, ["space.open", "space.dismiss", "over"])
+        XCTAssertEqual(rig.ends, [.spaceUnavailable])
+        XCTAssertTrue(rig.hasWindow)
+        XCTAssertEqual(VisionVrRun<Int>.answerLimit, .seconds(30))
+    }
+
+    /// Its layer shows that the space is there, so the stream goes on, and its end waits no longer.
+    func testAStreamWhoseSpaceIsNeverAnsweredGoesOnToItsEnd() async {
+        for order in [[RunEvent.layer, .answerLimit, .streamEnds], [.layer, .streamEnds, .answerLimit]] {
+            let rig = RunRig()
+            for event in order.dropLast() { await rig.send(event) }
+            XCTAssertEqual(rig.log.last, "stream.start", "\(order)")
+            await rig.send(order[2])
+            XCTAssertEqual(rig.log.suffix(2), ["space.dismiss", "over"], "\(order)")
+            XCTAssertEqual(rig.ends, [.hostEnded], "\(order)")
+        }
+    }
+
+    func testASpaceThatIsAnsweredLateDuringItsStreamClosesTheWindow() async {
+        let rig = RunRig()
+        await rig.send(.layer, .answerLimit, .opened)
+        XCTAssertEqual(rig.log.suffix(2), ["stream.start", "window.dismiss"])
+        await rig.send(.streamEnds)
+        XCTAssertEqual(rig.log.suffix(3), ["window.open", "space.dismiss", "over"])
+    }
+
+    /// It is black, and in front of the wearer.
+    func testASpaceThatOpensAfterItsRunGoes() async {
+        for order in [[RunEvent.answerLimit], [.layer, .answerLimit, .streamEnds]] {
+            let rig = RunRig()
+            for event in order { await rig.send(event) }
+            await rig.send(.opened)
+            XCTAssertEqual(rig.log.suffix(3), ["space.dismiss", "over", "space.dismiss"], "\(order)")
+            XCTAssertFalse(rig.hasSpace, "\(order)")
+            XCTAssertTrue(rig.hasWindow, "\(order)")
+            XCTAssertEqual(rig.ends.count, 1, "\(order)")
+        }
+        let refused = RunRig()
+        await refused.send(.answerLimit, .failed)
+        XCTAssertEqual(refused.log.suffix(2), ["space.dismiss", "over"])
+    }
+
+    /// The app has one space: with a newer run it is that one's, until that one is over.
+    func testASpaceThatOpensLateStaysForANewerRun() async {
+        for isOver in [false, true] {
+            let first = RunRig()
+            await first.send(.answerLimit)
+            let next = RunRig()
+            await next.send(.opened, .layer)
+            if isOver { await next.send(.streamEnds) }
+            await first.send(.opened)
+            XCTAssertEqual(first.log.last, isOver ? "space.dismiss" : "over")
+        }
+    }
+
     func testALayerThatCannotBeDrawnToEnds() async {
         let rig = RunRig(makes: false)
         await rig.send(.opened, .layer)
@@ -129,7 +188,7 @@ final class VisionVrRunTests: XCTestCase {
     /// Whatever the order, a run ends once, the wearer has the window or the space at every moment, and what
     /// comes late does nothing. The events come one by one, and at each place in the order two in one go.
     func testEveryOrderOfTheEvents() async {
-        for answer in [RunEvent.opened, .failed, .cancelled] {
+        for answer in [RunEvent.opened, .failed, .cancelled, .answerLimit] {
             for (order, twin) in Self.orders([answer, .layer, .limit, .window, .streamEnds]).flatMap({ o in o.indices.map { (o, $0) } }) {
                 let rig = RunRig()
                 for (i, event) in order.enumerated() { await rig.send(event, settles: i != twin) }
@@ -162,6 +221,8 @@ final class VisionVrRunTests: XCTestCase {
 private enum RunEvent {
     /// What came of the ask for the space.
     case opened, failed, cancelled
+    /// The time for that answer is over.
+    case answerLimit
     case layer
     /// The time for the layer is over.
     case limit
@@ -183,10 +244,11 @@ private final class RunRig {
     /// How the stream tells the run of its end.
     private(set) var onEnd: (@MainActor (VrStreamEnd) async -> Void)?
     private let windowComes: Bool
-    private var hasSpace = false
+    private(set) var hasSpace = false
     private var stream: FakeRunStream?
     private var answer: UnsafeContinuation<VrStreamEnd?, Never>?
     private var limit: UnsafeContinuation<Void, Never>?
+    private var answerLimit: UnsafeContinuation<Void, Never>?
 
     init(keepAwake: Bool = true, isActive: Bool = true, makes: Bool = true, windowComes: Bool = true) {
         self.windowComes = windowComes
@@ -200,7 +262,7 @@ private final class RunRig {
                 },
                 dismissSpace: { [unowned self] in
                     log.append("space.dismiss")
-                    if answer != nil { problems.append("dismissed a space that still opens") }
+                    if answer != nil, answerLimit != nil { problems.append("dismissed a space that still opens") }
                     await Task.yield()
                     hasSpace = false
                     check()
@@ -223,11 +285,13 @@ private final class RunRig {
                 return stream
             },
             pause: { [unowned self] duration in
-                guard duration == VisionVrRun<Int>.layerLimit else {
+                switch duration {
+                case VisionVrRun<Int>.layerLimit: await withUnsafeContinuation { self.limit = $0 }
+                case VisionVrRun<Int>.answerLimit: await withUnsafeContinuation { self.answerLimit = $0 }
+                default:
                     shortPauses += 1
-                    return await Task.yield()
+                    await Task.yield()
                 }
-                await withUnsafeContinuation { self.limit = $0 }
             },
             onOver: { [unowned self] end in
                 log.append("over")
@@ -254,6 +318,9 @@ private final class RunRig {
             case .opened: say(nil)
             case .failed: say(.spaceUnavailable)
             case .cancelled: say(.stopped)
+            case .answerLimit:
+                answerLimit?.resume()
+                answerLimit = nil
             case .layer: run.layerCame(1)
             case .limit:
                 limit?.resume()
