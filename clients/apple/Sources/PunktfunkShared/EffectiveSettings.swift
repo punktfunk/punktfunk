@@ -444,6 +444,16 @@ extension EffectiveSettings {
         return (mode.width, mode.height, UInt32(clamping: hz))
     }
 
+    /// These settings with the size a session starts at. Match window starts at `window`'s
+    /// pixels, the size `MatchWindowFollower` keeps from there: a host that can't resize a
+    /// running stream shows no other. nil, a picture off the window, keeps the picked size.
+    public func starting(in window: (width: Int, height: Int)?) -> EffectiveSettings {
+        guard matchWindow, let window, window.width > 0, window.height > 0 else { return self }
+        var s = self
+        (s.width, s.height) = window
+        return s
+    }
+
     /// The mode a session takes when its picture moves from a screen whose Native is `old` to
     /// one whose Native is `new`. nil unless `live` is `old`'s size and `new`'s mode differs:
     /// a size picked in the ring or lowered by a game's override stays as it is.
