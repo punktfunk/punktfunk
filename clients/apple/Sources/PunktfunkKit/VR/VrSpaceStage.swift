@@ -13,15 +13,19 @@ import simd
 /// The Vision Pro's presenter, as the session drives it.
 protocol VrSpacePresenting: AnyObject {
     /// Draws every refresh from now on, once in a presenter's life. The three closures run on the render
-    /// thread. `onHeadset` runs once, when the refresh rate is measured, some 20 refreshes in: only then
-    /// can a session dial. `onRefresh` gets the head's pose for that refresh, nil where ARKit has none; the
-    /// moment the refresh is seen, `CLOCK_UPTIME_RAW` ns; and the render pose of a frame shown for the first
-    /// time.
-    /// `onEnd` runs once if the system takes the space away, not after `stop`.
+    /// thread.
+    ///
+    /// `onHeadset` runs once, when the refresh rate is measured, some 20 refreshes in: only then can a session
+    /// dial. `onRefresh` gets the head's pose for that refresh, nil where ARKit has none; the moment the
+    /// refresh is seen, `CLOCK_UPTIME_RAW` ns; and the render pose of a frame shown for the first time.
+    /// `onEnd` runs once if the system takes the space away. It can still run just after `stop`, and means
+    /// nothing then.
     @MainActor func start(onHeadset: @escaping (VrHeadset) -> Void,
                           onRefresh: @escaping (VrHeadPose?, Int64, VrRenderPose?) -> Void,
                           onEnd: @escaping () -> Void)
-    /// Ends the drawing for good. It does not wait: a refresh under way still calls back.
+    /// Ends the drawing for good. It does not wait: a refresh under way still calls back. A paused space
+    /// keeps the render thread, and with it the presenter, until it runs again or is dismissed. So the
+    /// caller dismisses the space as well.
     @MainActor func stop()
     /// Shows these words on the card, nil for none.
     @MainActor func say(_ words: VrWords?)
