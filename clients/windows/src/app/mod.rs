@@ -614,7 +614,7 @@ impl Component for Shell {
                 // A worker's answer for a shelf that is no longer the one shown is dropped. A new
                 // list from the host already holds the hides made since the last one, and the
                 // details of a title it no longer lists close.
-                if l.shelf == self.library.shelf {
+                if (&l.shelf, &l.profile) == (&self.library.shelf, &self.library.profile) {
                     if !Arc::ptr_eq(&l.games, &self.library.games) {
                         self.hide.list_landed();
                     }
@@ -1049,9 +1049,9 @@ impl Shell {
             self.shelf_games = Arc::default();
             return;
         };
-        let other = self.library.shelf != shelf.key;
+        let other = (&self.library.shelf, &self.library.profile) != (&shelf.key, &shelf.profile);
         if other {
-            // Another shelf: what was hidden, asked or open belongs to the one before.
+            // Another shelf or profile: what was hidden, asked or open belongs to the one before.
             self.hide = library::HideUi::default();
             self.end_game = library::EndGameUi::default();
             self.details = None;
