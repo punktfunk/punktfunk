@@ -37,6 +37,7 @@ import io.unom.punktfunk.SpeedTestPhase
 import io.unom.punktfunk.StreamPreset
 import io.unom.punktfunk.UNLOCK_PASSWORD
 import io.unom.punktfunk.Unlock
+import io.unom.punktfunk.appVersion
 import io.unom.punktfunk.deviceName
 import io.unom.punktfunk.effectiveFor
 import io.unom.punktfunk.isForwarded
@@ -224,6 +225,7 @@ object SkiaConsole {
         val presets = presetStore.all()
         val opts = JSONObject()
             .put("device_name", deviceName(app))
+            .put("version", appVersion(app))
             // The app's languages, most preferred first: the console's text follows.
             .put("languages", JSONArray(io.unom.punktfunk.languageTags(app)))
             .put("gpu_cache_bytes", gpuCacheBytes(app))

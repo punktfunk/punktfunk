@@ -888,7 +888,7 @@ mod tests {
             (d.name.as_str(), d.code.as_deref()),
             ("Pixel", Some("K7Q-4M2"))
         );
-        assert_eq!(d.version, crate::VERSION);
+        assert_eq!(d.version, "9.8.7-ci65");
         let screen = |full, safe| Some(DeviceScreen { full, safe });
         assert_eq!(d.screen, screen((2400, 1080), (2320, 1080)));
         assert!(d.native_mode.is_none());
@@ -899,6 +899,7 @@ mod tests {
             serde_json::json!({"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}});
         let d = device_of(bare.clone());
         assert!(d.av1_ok && d.code.is_none() && d.screen.is_none());
+        assert_eq!(d.version, crate::VERSION);
         assert!(!(d.tv || d.spatial || d.fallback_ui || d.system_keyboard || d.hides));
         assert!(!(d.pyrowave_ok || d.hdr_no_headroom));
         bare["screen"] = serde_json::json!([2400, 1080]);
