@@ -132,6 +132,9 @@ went native in 2026-09, and the clients decode natively.
 ### Trademarks
 
 Punktfunk is an independent project and is **not affiliated with, endorsed by, or sponsored by**
-NVIDIA, Microsoft, Sony, Valve, or the Moonlight project. "GameStream", "Moonlight", "Xbox",
-"DualSense", "DualShock", and "PlayStation" are trademarks of their respective owners and are used
-here only to describe interoperability.
+any company or project whose name or logo it shows, including Apple, Microsoft, Valve, Sony,
+Nintendo, NVIDIA, Canonical, Red Hat, SUSE, Debian, Epic Games, GOG, Ubisoft and the Moonlight
+project. All trademarks belong to their respective owners. Punktfunk uses their names and logos only
+to identify the operating system, launcher, controller or protocol they belong to. The owners are
+listed at the top of [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt); the apps show that list on
+their licenses page.

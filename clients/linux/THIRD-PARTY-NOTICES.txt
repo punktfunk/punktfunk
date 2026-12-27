@@ -12,6 +12,34 @@ Scope: the Rust crates linked by punktfunk-client-linux,punktfunk-client-session
 Total third-party crates: 506
 
 ----------------------------------------------------------------------------
+TRADEMARKS
+----------------------------------------------------------------------------
+Punktfunk is an independent project. It is not affiliated with, endorsed by, or
+sponsored by any company or project whose name or logo it shows. Those names and
+logos only identify the operating system, launcher, controller or protocol they
+belong to.
+
+The following are trademarks or registered trademarks of their owners in the
+United States and/or other countries:
+
+  Apple, macOS — Apple Inc.
+  Windows, Xbox — the Microsoft group of companies
+  Steam, SteamOS and the Steam logo — Valve Corporation
+  PlayStation, DualSense, DualShock — Sony Interactive Entertainment Inc.
+  Nintendo Switch, Joy-Con — Nintendo
+  NVIDIA, GameStream — NVIDIA Corporation
+  Linux — Linus Torvalds
+  Ubuntu — Canonical Ltd.
+  Fedora and the Fedora logo — Red Hat, Inc., or its subsidiaries
+  openSUSE — SUSE LLC
+  Debian — Software in the Public Interest, Inc.
+  Epic Games — Epic Games, Inc.
+  GOG.com — GOG sp. z o.o.
+  Ubisoft — Ubisoft Entertainment
+
+All other names and logos belong to their respective owners.
+
+----------------------------------------------------------------------------
 VENDORED THIRD-PARTY SOURCE (inside first-party crates)
 ----------------------------------------------------------------------------
   Lucide 0.462.0 (icon path data, crates/client/pf-console-ui) — https://lucide.dev
