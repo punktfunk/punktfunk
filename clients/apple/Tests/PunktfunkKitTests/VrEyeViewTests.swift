@@ -161,10 +161,10 @@ final class VrEyeViewTests: XCTestCase {
     // MARK: The head
 
     private func head(_ q: simd_quatf, at p: SIMD3<Float> = .zero, _ tracking: VrBody.Tracking = .tracked, ms: Double,
-                      generation: UInt64 = 1, after last: VrHeadPose? = nil) -> VrHeadPose {
+                      recentred: Bool = false, after last: VrHeadPose? = nil) -> VrHeadPose {
         var m = simd_float4x4(q)
         m[3] = SIMD4(p, 1)
-        return VrHeadPose(m, tracking: tracking, uptimeNs: Int64(ms * 1e6), trackingGeneration: generation, after: last)
+        return VrHeadPose(m, tracking: tracking, uptimeNs: Int64(ms * 1e6), recentred: recentred, after: last)
     }
 
     /// A head that turns at 90° a second about the room's upright while it walks and looks down. Somewhere on
@@ -187,20 +187,37 @@ final class VrEyeViewTests: XCTestCase {
     }
 
     func testTheHeadStandsStillWhereThereIsNoWay() {
-        let q = V.turn(10, SIMD3(0, 1, 0)), first = head(V.turn(0, SIMD3(0, 1, 0)), ms: 5000), p = SIMD3<Float>(0.1, 0, 0)
+        let q = V.turn(10, SIMD3(0, 1, 0)), first = head(V.turn(0, SIMD3(0, 1, 0)), ms: 5000), p = SIMD3<Float>(0.05, 0, 0)
         for (pose, why) in [
-            (head(q, at: p, ms: 5010, generation: 2, after: first), "another origin"),
+            (head(q, at: p, ms: 5010, recentred: true, after: first), "another origin"),
             (head(q, at: p, .lost, ms: 5010, after: first), "lost"),
             (head(q, at: p, ms: 5010, after: head(q, .lost, ms: 5000)), "found again"),
-            (head(q, at: p, ms: 5000, after: first), "no time passed"),
+            (head(V.turn(5, SIMD3(0, 1, 0)), at: p / 2, ms: 5000, after: first), "no time passed"),
             (head(q, at: p, ms: 5101, after: first), "too long ago"),
         ] {
             XCTAssertEqual(pose.body.angularVelocity, .zero, why)
             XCTAssertEqual(pose.body.linearVelocity, .zero, why)
+            XCTAssertEqual(pose.trackingGeneration, why == "another origin" ? 2 : 1, why)
         }
         let turned = head(q, at: p, .rotationOnly, ms: 5010, after: first)
         XCTAssertGreaterThan(turned.body.angularVelocity.y, 17)
         XCTAssertEqual(turned.body.linearVelocity, .zero, "a head tracked in rotation alone has no speed")
+    }
+
+    /// A step under 10 m/s and 30 rad/s, which is 17.2° in 10 ms, is the head's own.
+    func testAStepNoHeadMakesStartsATrackingGeneration() {
+        let up = SIMD3<Float>(0, 1, 0), first = head(V.turn(0, up), ms: 5000)
+        for (turn, step, ms, generation) in [
+            (Float(17), Float(0), 5010.0, UInt64(1)), (17.4, 0, 5010, 2), (-17.4, 0, 5010, 2), (0, 0.099, 5010, 1), (0, 0.101, 5010, 2),
+            (180, 0, 5500, 1), (170, 4, 65_000, 1), (170, 0, 5050, 2),
+            // Two poses for one moment, or nearly.
+            (0, 0.01, 5000, 1), (0, 0.01, 5000.1, 1), (0, 0.01, 4999, 1), (0, 1, 5000, 2),
+        ] {
+            let next = head(V.turn(turn, up), at: SIMD3(step, 0, 0), ms: ms, after: first), what = "\(turn)° \(step) m \(ms) ms"
+            XCTAssertEqual(next.trackingGeneration, generation, what)
+            if generation == 2 { XCTAssertEqual(next.body.angularVelocity, .zero, what) }
+            XCTAssertLessThan(simd_length(next.body.linearVelocity), generation == 2 ? 1e-9 : 10, what)
+        }
     }
 }
 #endif

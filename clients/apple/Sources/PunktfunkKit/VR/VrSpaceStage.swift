@@ -32,7 +32,8 @@ protocol VrSpacePresenting: AnyObject {
     /// Any thread. Stop the room screen's pictures before it is `hidden`: one that comes later is taken for
     /// the next game's.
     func setRoomScreen(_ state: VrRoomScreenState)
-    /// The wearer recentred, so the poses have a new origin: starts a tracking generation. Any thread.
+    /// The wearer recentred, so the poses have a new origin: the next one starts a tracking generation. Any
+    /// thread, and soon after the event. A jump of the poses starts one by itself.
     func recentred()
     /// What was counted since the headset was described. Any thread.
     func stats() -> VrPresentStats
@@ -44,16 +45,23 @@ class VrSpaceStage: VrFrameShowing, @unchecked Sendable {
     private let newest = OSAllocatedUnfairLock<(frame: VrFrame?, screen: VrRoomScreenAsked)>(uncheckedState: (nil, .init()))
     /// The card to show, number 0 for none.
     private let newestCard = OSAllocatedUnfairLock<(number: UInt64, overGame: Bool)>(initialState: (0, false))
-    private let generation = OSAllocatedUnfairLock<UInt64>(initialState: 1)
+    /// The wearer recentred since the last pose.
+    private let recentring = OSAllocatedUnfairLock(initialState: false)
     /// `submit`'s own.
     private var submits: UInt64 = 0
 
     // The render thread's own.
     private var head: VrHeadPose?
+    /// When the tracking generation started.
+    private var startedNs: Int64?
     private var room: (centre: SIMD3<Float>, generation: UInt64)?
     private var cards = VrCardRule()
     private var screens = VrRoomScreenRule()
     private var lastDrawn: UInt64 = 0
+
+    /// The system tells of a recentring on the main thread, which can be busy for a while. A call this soon
+    /// after a generation started is for the jump that started it.
+    static let lateNs: Int64 = 500_000_000
 
     init(renderer: VrSpaceRenderer) { self.renderer = renderer }
 
@@ -91,7 +99,7 @@ class VrSpaceStage: VrFrameShowing, @unchecked Sendable {
         }
     }
 
-    func recentred() { generation.withLock { $0 += 1 } }
+    func recentred() { recentring.withLock { $0 = true } }
 
     func stats() -> VrPresentStats {
         var stats = tally.snapshot()
@@ -105,10 +113,18 @@ class VrSpaceStage: VrFrameShowing, @unchecked Sendable {
 
     /// The head's pose for a refresh seen at `uptimeNs`, moving on from the one before it. Nil where the
     /// system has none: that refresh is drawn for the last one, and goes out with that one's anchor.
+    ///
+    /// A `recentred` that comes before its jump makes two generations. Between them a frame is held, not
+    /// turned, and at the second the card and the room screen take their places again.
     func pose(_ toTracking: simd_float4x4?, tracking: VrBody.Tracking, uptimeNs: Int64) -> VrHeadPose? {
         guard let toTracking else { return nil }
-        let pose = VrHeadPose(toTracking, tracking: tracking, uptimeNs: uptimeNs,
-                              trackingGeneration: generation.withLock { $0 }, after: head)
+        let told = recentring.withLock { told in
+            defer { told = false }
+            return told
+        }
+        let late = startedNs.map { uptimeNs - $0 < Self.lateNs } ?? false
+        let pose = VrHeadPose(toTracking, tracking: tracking, uptimeNs: uptimeNs, recentred: told && !late, after: head)
+        if let head, head.trackingGeneration != pose.trackingGeneration { startedNs = uptimeNs }
         head = pose
         return pose
     }

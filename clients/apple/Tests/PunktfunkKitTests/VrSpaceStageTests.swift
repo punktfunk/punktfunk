@@ -58,6 +58,34 @@ final class VrSpaceStageTests: XCTestCase {
         XCTAssertEqual(stage.stats().frames, 1)
     }
 
+    /// The call for a recentring comes from another thread than the poses do: before the jump, at it, after
+    /// it, or for a jump too small to tell.
+    func testARecentringStartsATrackingGeneration() throws {
+        let renderer = try VrSpaceRendererTests.renderer()
+        let there = VrView(position: SIMD3(1, 1.6, 2), orientation: VrEyeView.turn(90, SIMD3(0, 1, 0)))
+        /// Where a generation starts among 60 poses at 90 Hz.
+        func starts(jump: Int?, call: Int?) throws -> [Int] {
+            let stage = VrSpaceStage(renderer: renderer)
+            var last: UInt64 = 1
+            return try (0..<60).filter { i in
+                if i == call { stage.recentred() }
+                let pose = try Self.pose(stage, i >= jump ?? 60 ? there : .standing, at: 5 + Double(i) / 90)
+                XCTAssertEqual(pose.body.linearVelocity, .zero, "the origin moved, not the head")
+                XCTAssertEqual(pose.body.angularVelocity, .zero)
+                defer { last = pose.trackingGeneration }
+                XCTAssertTrue((last...last + 1).contains(pose.trackingGeneration))
+                return pose.trackingGeneration != last
+            }
+        }
+        XCTAssertEqual(try starts(jump: nil, call: nil), [])
+        XCTAssertEqual(try starts(jump: 5, call: nil), [5])
+        XCTAssertEqual(try starts(jump: 5, call: 5), [5])
+        XCTAssertEqual(try starts(jump: 5, call: 8), [5], "the call is late")
+        XCTAssertEqual(try starts(jump: 5, call: 2), [2, 5], "the call is early")
+        XCTAssertEqual(try starts(jump: nil, call: 5), [5], "the origin moved by little")
+        XCTAssertEqual(try starts(jump: 5, call: 55), [5, 55], "another recentring")
+    }
+
     func testTheStageShowsWordsAndTheRoomScreen() async throws {
         try await MainActor.run {
             let stage = VrSpaceStage(renderer: try VrSpaceRendererTests.renderer()), now = CACurrentMediaTime()

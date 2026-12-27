@@ -110,28 +110,38 @@ struct VrRefreshRate {
 
 /// The wearer's head as one refresh used it.
 public struct VrHeadPose: Sendable, Equatable {
+    /// Metres a second, a sprinter's speed. Over it the origin moved, not the head.
+    static let fastestMove: Float = 10
+    /// Radians a second, about twice what a hard shake of the head reaches. Over it the origin turned.
+    static let fastestTurn: Float = 30
+
     /// The moment it is predicted for, `CLOCK_UPTIME_RAW`: the refresh's own.
     public var uptimeNs: Int64
     /// Poses of two generations have different origins (`CONTEXT.md`).
     public var trackingGeneration: UInt64
     public var body: VrBody
 
-    /// The head at `toTracking`, head axes into tracking axes. It moves as the way from `last` says,
-    /// and stands still where that tells nothing: another generation, lost tracking, or a time that did
-    /// not pass or is over 100 ms.
-    init(_ toTracking: simd_float4x4, tracking: VrBody.Tracking, uptimeNs: Int64, trackingGeneration: UInt64,
+    /// The head at `toTracking`, head axes into tracking axes, after the pose `last`. It starts a tracking
+    /// generation when the wearer `recentred`, or when no head goes the way from `last` in that time.
+    ///
+    /// It moves as that way says, and stands still where the way tells nothing: a new generation, lost
+    /// tracking, or a time that did not pass or is over 100 ms.
+    init(_ toTracking: simd_float4x4, tracking: VrBody.Tracking, uptimeNs: Int64, recentred: Bool = false,
          after last: VrHeadPose?) {
         let at = toTracking[3]
-        (self.uptimeNs, self.trackingGeneration) = (uptimeNs, trackingGeneration)
+        (self.uptimeNs, trackingGeneration) = (uptimeNs, last?.trackingGeneration ?? 1)
         body = VrBody(position: SIMD3(at.x, at.y, at.z), orientation: simd_quatf(toTracking), tracking: tracking)
-        guard let last, last.trackingGeneration == trackingGeneration,
-              tracking != .lost, last.body.tracking != .lost else { return }
-        let seconds = Float(uptimeNs - last.uptimeNs) / 1e9
-        guard seconds > 0, seconds <= 0.1 else { return }
-        body.angularVelocity = Self.turn(from: last.body.orientation, to: body.orientation) / seconds
-        if tracking == .tracked, last.body.tracking == .tracked {
-            body.linearVelocity = (body.position - last.body.position) / seconds
+        guard let last else { return }
+        let move = body.position - last.body.position, turn = Self.turn(from: last.body.orientation, to: body.orientation)
+        // Half the shortest refresh at the least: two poses for nearly one moment differ by noise alone.
+        let seconds = max(Float(uptimeNs - last.uptimeNs) / 1e9, 1 / 240)
+        guard !recentred, simd_length(move) <= Self.fastestMove * seconds, simd_length(turn) <= Self.fastestTurn * seconds else {
+            trackingGeneration += 1
+            return
         }
+        guard tracking != .lost, last.body.tracking != .lost, uptimeNs > last.uptimeNs, seconds <= 0.1 else { return }
+        body.angularVelocity = turn / seconds
+        if tracking == .tracked, last.body.tracking == .tracked { body.linearVelocity = move / seconds }
     }
 
     /// The shortest turn from one orientation to another, in tracking axes: its axis times its angle.

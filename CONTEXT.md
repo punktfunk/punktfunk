@@ -352,8 +352,9 @@ without a system call. A read returns one whole sample or none.
 of the headset saw it to where the cameras found it again.
 
 **Tracking generation**: a number the client's head tracker raises each time it starts over, as
-after reports that arrive out of step. Poses of two generations are measured from different
-origins, so a frame drawn for one is never turned by a pose of the other. It stays off the wire.
+after reports that arrive out of step. On a Vision Pro it also rises when the wearer recentres.
+Poses of two generations are measured from different origins, so a frame drawn for one is never
+turned by a pose of the other. It stays off the wire.
 
 **Panel code**: the number, 0 to 1,023, that one colour of one pixel gets on the headset's panel.
 The Mac client writes its frames in panel codes, so macOS changes nothing on their way there.
