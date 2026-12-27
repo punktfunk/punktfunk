@@ -1181,6 +1181,15 @@
 			"n=other": "{count} cartes épinglées vont disparaître."
 		}
 	}],
+	"preset_delete_games": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} jeu reviendra aux paramètres de son hôte.",
+			"n=many": "{count} jeux reviendront aux paramètres de leur hôte.",
+			"n=other": "{count} jeux reviendront aux paramètres de leur hôte."
+		}
+	}],
 	"preset_color_none": "Aucune couleur",
 	"preset_color_red": "Rouge",
 	"preset_color_orange": "Orange",

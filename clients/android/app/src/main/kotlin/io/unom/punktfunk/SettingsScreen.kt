@@ -474,6 +474,7 @@ private fun PresetDialogs(
             preset = preset,
             boundHosts = hosts.count { it.presetId == preset.id },
             pinnedCards = hosts.count { preset.id in it.pinnedPresetIds },
+            boundGames = hosts.sumOf { host -> host.gamePresets.values.count { it == preset.id } },
             onConfirm = {
                 presetStore.delete(preset.id)
                 // Bindings and pins are left dangling on purpose: they resolve to "no preset" and

@@ -1181,6 +1181,15 @@
 			"n=other": "{count} cartões fixados vão desaparecer."
 		}
 	}],
+	"preset_delete_games": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} jogo voltará às configurações do host.",
+			"n=many": "{count} jogos voltarão às configurações do host.",
+			"n=other": "{count} jogos voltarão às configurações do host."
+		}
+	}],
 	"preset_color_none": "Sem cor",
 	"preset_color_red": "Vermelho",
 	"preset_color_orange": "Laranja",

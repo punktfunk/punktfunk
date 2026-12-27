@@ -312,6 +312,7 @@ struct LibraryView: View {
             #endif
             .onAppear(perform: open)
             .onChange(of: model.key) { switched() }
+            .onChange(of: shelfKey) { closeTitle() }
             // Search loads only a shelf nobody has loaded, or one still loading.
             .task(id: "\(model.key)|\(reloadToken)") {
                 if keptForDetail {
@@ -1265,6 +1266,15 @@ struct LibraryView: View {
         keptForDetail = false
         artLoader = makeArtLoader()
         open()
+    }
+
+    /// The details and the questions about a title act on the shelf on screen, its host and its
+    /// pinned preset, so another shelf closes them.
+    private func closeTitle() {
+        afterDetails = nil
+        detailGame = nil
+        endingGame = nil
+        removingGame = nil
     }
 
     /// The model's load with a fresh art loader, then the watch, which search leaves to the

@@ -1262,6 +1262,21 @@
 			}
 		}
 	],
+	"preset_delete_games": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} game will fall back to its host's settings.",
+				"n=other": "{count} games will fall back to their host's settings."
+			}
+		}
+	],
 	"preset_color_none": "No color",
 	"preset_color_red": "Red",
 	"preset_color_orange": "Orange",

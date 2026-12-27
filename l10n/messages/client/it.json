@@ -1181,6 +1181,15 @@
 			"n=other": "{count} schede fissate scompariranno."
 		}
 	}],
+	"preset_delete_games": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} gioco passerà alle impostazioni del suo host.",
+			"n=many": "{count} giochi passeranno alle impostazioni del loro host.",
+			"n=other": "{count} giochi passeranno alle impostazioni del loro host."
+		}
+	}],
 	"preset_color_none": "Nessun colore",
 	"preset_color_red": "Rosso",
 	"preset_color_orange": "Arancione",

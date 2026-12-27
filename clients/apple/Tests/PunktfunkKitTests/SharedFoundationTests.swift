@@ -940,6 +940,22 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertFalse(json.contains("gamePresets"))
     }
 
+    /// The delete question counts every title bound to the preset on every host, and only those.
+    func testGamePresetCountCoversEveryHost() {
+        var desk = StoredHost(name: "Desk", address: "10.0.0.1")
+        desk.presetID = "111111111111"
+        XCTAssertEqual([desk].gameCount(presetID: "111111111111"), 0, "the host's own is no title's")
+        desk.gamePresets = ["halo": "111111111111", "doom": "111111111111", "myst": "222222222222"]
+        var attic = StoredHost(name: "Attic", address: "10.0.0.2")
+        attic.gamePresets = ["halo": "111111111111"]
+        XCTAssertEqual([desk, attic].gameCount(presetID: "111111111111"), 3)
+        XCTAssertEqual([desk, attic].gameCount(presetID: "222222222222"), 1)
+        XCTAssertEqual(
+            L10n.presetDeleteGames(count: 1), "1 game will fall back to its host's settings.")
+        XCTAssertEqual(
+            L10n.presetDeleteGames(count: 2), "2 games will fall back to their host's settings.")
+    }
+
     /// The accent is a plain `#RRGGBB` string in the catalog — the palette is what this client
     /// OFFERS, not what it accepts, so a colour another platform wrote still renders and a
     /// malformed one falls back to the brand tint rather than to black.

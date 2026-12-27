@@ -300,3 +300,11 @@ private struct FailableHost: Decodable {
         host = try? StoredHost(from: decoder)
     }
 }
+
+extension [StoredHost] {
+    /// How many titles always stream with `presetID`. A title on two hosts counts twice: each host
+    /// holds its own choice.
+    public func gameCount(presetID: String) -> Int {
+        reduce(0) { $0 + ($1.gamePresets ?? [:]).values.filter { $0 == presetID }.count }
+    }
+}

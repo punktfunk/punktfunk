@@ -541,9 +541,8 @@ extension SettingsView {
             .sheet(item: $presetDraft) { draft in
                 PresetEditorSheet(draft: draft) { scope = $0 }
             }
-            // Deleting warns with what it changes (§6): bound hosts fall back to Default settings
-            // and pinned cards disappear. Neither is an error, but neither should be a surprise —
-            // so the counts are in the question, not discovered afterwards.
+            // Deleting warns with what it changes (§6): bound hosts fall back to Default settings,
+            // pinned cards disappear and games fall back to their host's settings.
             .alert(
                 L10n.presetDeleteNamedTitle(name: presetPendingDelete?.name ?? ""),
                 isPresented: presetDeletePresented,
@@ -566,17 +565,15 @@ extension SettingsView {
             set: { if !$0 { presetPendingDelete = nil } })
     }
 
-    /// The hosts and cards a delete changes. A preset only games use gets no line: it is not
-    /// unused, and the count leaves games out.
+    /// The hosts, cards and games a delete changes, one sentence each.
     private func deleteWarning(for preset: StreamPreset) -> String {
-        let (bound, pinned) = presets.usage(of: preset.id)
+        let (bound, pinned, games) = presets.usage(of: preset.id)
         var parts: [String] = []
         if bound > 0 { parts.append(L10n.presetDeleteHosts(count: bound)) }
         if pinned > 0 { parts.append(L10n.presetDeleteCards(count: pinned)) }
-        guard !parts.isEmpty else {
-            return presets.usedByGame(preset.id) ? "" : String(localized: L10n.presetDeleteUnused)
-        }
-        return parts.joined(separator: " ")
+        if games > 0 { parts.append(L10n.presetDeleteGames(count: games)) }
+        return parts.isEmpty
+            ? String(localized: L10n.presetDeleteUnused) : parts.joined(separator: " ")
     }
 
     /// Switching scope is a plain state change: the rows read the other layer, so there is
