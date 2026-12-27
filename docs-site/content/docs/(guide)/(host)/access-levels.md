@@ -35,7 +35,7 @@ A mix that you picked yourself shows as **Custom**.
 | **Controller** | Buttons, sticks and motion, with rumble and controller sound. |
 | **Mouse, touch and pen** | Mouse, scroll, touch and pen input. |
 | **Keyboard** | Key presses. |
-| **Clipboard** | The [shared clipboard](/docs/clipboard) and [sending files](/docs/clipboard#send-files-to-the-host), if the host's own clipboard setting is on too. |
+| **Clipboard** | The [shared clipboard](/docs/clipboard), [sending files](/docs/clipboard#send-files-to-the-host) and [dragging files out](/docs/clipboard#drag-files-out-of-the-host), if the host's own clipboard setting is on too. |
 | **Microphone** | Sending the device's microphone to the host. |
 | **Launch games** | Starting a game from the [library](/docs/game-library), which includes downloading it. Without it the device still sees the library, but can't connect with a game picked. |
 | **Host power** | Putting the host to sleep, restarting it and shutting it down ([Host power](/docs/host-power)). |

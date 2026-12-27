@@ -1,6 +1,6 @@
 ---
 title: Shared clipboard
-description: Copy on your device and paste on the host, and back, and send files to the host. The three switches that must be on, what each app can copy, and what to check when nothing arrives.
+description: Copy on your device and paste on the host, and back, send files to the host, and drag files out of it. The three switches that must be on, what each app can copy, and what to check when nothing arrives.
 ---
 
 Copy on your device and paste on the host, or the other way round, once three switches are on.
@@ -37,7 +37,8 @@ have **Clipboard sharing** in the [quick actions](/docs/shortcuts#the-quick-acti
 
 - **Files:** copied files paste between some devices and hosts: see
   [Copy and paste files](#copy-and-paste-files). From any other device,
-  [send them to the host](#send-files-to-the-host).
+  [send them to the host](#send-files-to-the-host). On a Mac you can also
+  [drag files out of the host](#drag-files-out-of-the-host).
 - **Size:** one copy of text or a picture is at most 64 MiB. The Windows and Linux apps leave out
   anything over 4 MiB that you copy on the host. Files have no limit.
 - **Passwords:** a copy that a password manager marks as secret is never sent, in either
@@ -112,6 +113,32 @@ clipboard** set to **Text and files**.
 - **FUSE:** the side you paste on needs the `fuse3` package, which most Linux desktops install.
   Without it, the files' paths arrive as text.
 - **A [gamescope](/docs/gamescope) screen** takes no files. Its clipboard holds plain text only.
+
+## Drag files out of the host
+
+On a Mac, drag files or folders out of a file manager on the host, past the edge of the stream,
+and drop them in the Finder or in another app. They are copied to where you drop them.
+
+Three things must be on:
+
+1. **On the host:** **Shared clipboard** is set to **Text and files**.
+2. **For your device:** its [access level](/docs/access-levels) includes **Clipboard**.
+3. **In the stream:** the mouse is in the **Desktop** [mouse mode](/docs/input#mouse-modes), where
+   the pointer leaves the stream freely. **⌃⌥⇧M** switches to it.
+
+The app's own clipboard switch plays no part, because you choose each file yourself.
+
+- **The host** must run KDE Plasma, Sway, Hyprland, niri or another wlroots desktop. On GNOME, on
+  a [gamescope](/docs/gamescope) screen, on Windows and on a Mac host, nothing happens at the edge.
+- **A file is copied when you drop it.** A line over the stream says how far the copy is.
+- **Back on the stream,** the drag goes on where you left it, so you can still drop the files on
+  the host.
+- **To stop:** **Stream → Stop Copying Files**. Or open
+  [quick actions](/docs/shortcuts#the-quick-action-dial), choose the button in the middle, then
+  **Stop copying files**. A file that was cut off leaves nothing behind.
+- **Speed:** a copy gives way to the stream, as [sending files](#send-files-to-the-host) does.
+- **Drag the files while you stream.** They are read from the host when you drop them, so the
+  stream must still be running.
 
 ## The switch does nothing, or is grayed out [#why-the-toggle-does-nothing-or-is-greyed-out]
 

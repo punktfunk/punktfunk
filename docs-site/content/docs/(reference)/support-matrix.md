@@ -416,7 +416,8 @@ Keyboard chords are in [Shortcuts and quick actions](/docs/shortcuts).
     [Browser client](/docs/browser-client#4-stream).
 
 Windows, Linux, Mac and iPad send files to the host when you drop them on the stream, and phones
-when you pick them. Copied files paste between a Mac or a Linux device and a Linux host. See
+when you pick them. Copied files paste between a Mac or a Linux device and a Linux host. A Mac
+takes files that you drag out of a Linux host's desktop. See
 [Shared clipboard](/docs/clipboard#send-files-to-the-host).
 
 ### Things both ends have to agree on
