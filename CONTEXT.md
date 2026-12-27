@@ -283,6 +283,14 @@ printed value says which eyes were seen, never where they point.
 **Edge**: one press or one release of a button. VR state carries each button's count of them, so
 a tap that fell between two datagrams still shows.
 
+**Spatial controller**: a controller that visionOS itself tracks in the room. ARKit tells the client
+where it is, and GameController which buttons are down. The two PS VR2 Sense controllers are spatial
+controllers on a Vision Pro. On a Mac they are not: the client reads and tracks them itself.
+
+**Long press**: the left menu button of a spatial controller held for one second, while the right stick
+is at rest and not pressed in. It presses the system button too, which opens SteamVR's dashboard:
+visionOS keeps the controller's PS button for itself.
+
 **Raw height**: a height as the headset's tracker reports it, above a point the tracker chose when
 it started. A height the client sends is above the floor, which the client assumes.
 
