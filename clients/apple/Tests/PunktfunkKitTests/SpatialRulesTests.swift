@@ -301,10 +301,27 @@ final class SpatialRulesTests: XCTestCase {
         assertEqual(moved.orientation.act(SIMD3(0, 0, -1)), SIMD3(-1, 0, 0), "the correction undoes the turn")
     }
 
-    func testTheGripPoseIsApplesGripUntilAHeadsetSaysOtherwise() throws {
-        let hand = try XCTUnwrap(anchor().body())
-        XCTAssertEqual(hand, anchor().body(gripFromPose: SpatialAnchor.gripFromPose))
-        XCTAssertEqual(SpatialAnchor.gripFromPose, matrix_identity_float4x4)
+    /// The camera picture shows the controller 2 cm off its real place, and the spaces' ancestor is turned
+    /// and shifted against the session's origin. The hand is where the controller really is.
+    func testTheHandIsInTheSessionsAxesWhateverTheSpacesAncestor() throws {
+        let real = anchor()
+        let shown = turned(0, about: SIMD3(1, 0, 0), at: SIMD3(0.02, 0, 0)) * real.originFromController
+        for ancestorFromOrigin in [
+            matrix_identity_float4x4, turned(0, about: SIMD3(1, 0, 0), at: SIMD3(5, -1, 2)),
+            turned(70, about: simd_normalize(SIMD3(1, 2, 3)), at: SIMD3(-3, 0.5, 4)),
+        ] {
+            let made = SpatialAnchor(
+                originFromAnchor: shown, ancestorFromAnchor: ancestorFromOrigin * shown,
+                ancestorFromController: ancestorFromOrigin * real.originFromController,
+                ancestorFromGrip: ancestorFromOrigin * real.originFromController * real.controllerFromGrip,
+                velocity: real.velocity, angularVelocity: real.angularVelocity, tracking: real.tracking)
+            let hand = try XCTUnwrap(made.body(gripFromPose: matrix_identity_float4x4))
+            assertEqual(hand.position, SIMD3(0.9, 2, 3))
+            assertEqual(hand.orientation.act(SIMD3(0, 0, -1)), SIMD3(-1, 0, 0), "ahead is to the left")
+            assertEqual(hand.orientation.act(SIMD3(0, 1, 0)), SIMD3(0, 1, 0))
+            assertEqual(hand.linearVelocity, SIMD3(-1, 0.1, 0.2))
+            assertEqual(hand.angularVelocity, SIMD3(0, 2, -1))
+        }
     }
 
     func testHowWellAHandIsTracked() throws {

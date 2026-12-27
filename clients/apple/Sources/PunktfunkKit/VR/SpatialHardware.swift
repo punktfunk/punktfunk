@@ -85,16 +85,13 @@ final class SpatialHardware: SpatialSystem, @unchecked Sendable {
         guard let id = (device as? SpatialPad)?.accessory?.id, let provider = provider.withLock({ $0 }),
               let newest = provider.latestAnchors.first(where: { $0.accessory.id == id }) else { return nil }
         let anchor = provider.predictAnchor(for: newest, at: Double(ns) / 1e9) ?? newest
-        // The spaces have one ancestor, which need not be the origin of the ARKit session. The anchor's own
-        // transform is from that origin, with the correction `.rendered`.
         let place = { (space: ARKitCoordinateSpace) in space.ancestorFromSpaceTransformFloat().matrix }
-        let originFromAncestor =
-            anchor.originFromAnchorTransform * place(anchor.coordinateSpace(correction: .rendered)).inverse
-        let controller = place(anchor.coordinateSpace(correction: Self.correction))
         return SpatialAnchor(
-            originFromController: originFromAncestor * controller,
-            controllerFromGrip: controller.inverse
-                * place(anchor.coordinateSpace(for: .grip, correction: Self.correction)),
+            // The anchor's own transform has the correction `.rendered`.
+            originFromAnchor: anchor.originFromAnchorTransform,
+            ancestorFromAnchor: place(anchor.coordinateSpace(correction: .rendered)),
+            ancestorFromController: place(anchor.coordinateSpace(correction: Self.correction)),
+            ancestorFromGrip: place(anchor.coordinateSpace(for: .grip, correction: Self.correction)),
             velocity: anchor.velocity, angularVelocity: anchor.angularVelocity,
             tracking: Self.tracking(anchor.trackingState))
     }

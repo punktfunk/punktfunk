@@ -186,6 +186,22 @@ struct SpatialAnchor: Sendable {
     }
 }
 
+extension SpatialAnchor {
+    /// From what ARKit gives. Its coordinate spaces have one ancestor, which need not be the origin of the
+    /// ARKit session. The anchor's own transform is from that origin, and `anchor` is the space it is
+    /// for, so the two together turn the ancestor into the session.
+    init(
+        originFromAnchor: simd_float4x4, ancestorFromAnchor anchor: simd_float4x4,
+        ancestorFromController controller: simd_float4x4, ancestorFromGrip grip: simd_float4x4,
+        velocity: SIMD3<Float>, angularVelocity: SIMD3<Float>, tracking: Tracking
+    ) {
+        self.init(
+            originFromController: originFromAnchor * anchor.inverse * controller,
+            controllerFromGrip: controller.inverse * grip,
+            velocity: velocity, angularVelocity: angularVelocity, tracking: tracking)
+    }
+}
+
 private extension simd_float4x4 {
     var position: SIMD3<Float> { SIMD3(columns.3.x, columns.3.y, columns.3.z) }
 }
