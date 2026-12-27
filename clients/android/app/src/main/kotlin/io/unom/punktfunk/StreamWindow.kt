@@ -4,6 +4,7 @@ import android.app.GameManager
 import android.app.GameState
 import android.content.Context
 import android.hardware.display.DisplayManager
+import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -458,6 +459,9 @@ internal class StreamWindow(
         displayManager?.registerDisplayListener(displayListener, null)
         logPanel("pinned")
         logDisplays("at start")
+        context.getSystemService(AudioManager::class.java)?.let { am ->
+            runCatching { NativeBridge.nativeLogDisplay("sound outputs at start: ${describeSoundOutputs(am)}") }
+        }
     }
 
     /** Put every prior value back, in the order the stream took them. */
@@ -490,4 +494,18 @@ internal class StreamWindow(
         wifiLocks.release()
         wifiThread.quitSafely()
     }
+}
+
+/**
+ * Every sound output for the bundle: its `AudioDeviceInfo.TYPE_*` number, the
+ * `AudioFormat.ENCODING_*` numbers and channel counts it takes, then the device's surround choice
+ * (`AudioManager.ENCODED_SURROUND_OUTPUT_*`, API 32). An output's name stays out: a Bluetooth
+ * headset carries the one its owner gave it.
+ */
+internal fun describeSoundOutputs(am: AudioManager): String {
+    val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).joinToString(" | ") { d ->
+        "type=${d.type} enc=${d.encodings.joinToString("/")} ch=${d.channelCounts.joinToString("/")}"
+    }
+    val surround = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) am.encodedSurroundMode else "?"
+    return "$outputs surround=$surround"
 }

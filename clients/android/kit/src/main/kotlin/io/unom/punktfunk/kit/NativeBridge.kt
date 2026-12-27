@@ -252,7 +252,7 @@ object NativeBridge {
         standard: Int,
     )
 
-    /** One `pf.display` line in the log ring above, as written: the displays and fold features. */
+    /** One `pf.display` line in the log ring above, as written: displays, sound outputs, fold features. */
     external fun nativeLogDisplay(line: String)
 
     /**
