@@ -164,7 +164,8 @@ private final class FakeHaptics: @unchecked Sendable {
         }
         lock.withLock { newestEnded = ended }
         add("made")
-        while has(.isSlow) { usleep(500) }
+        let end = Date().addingTimeInterval(10)
+        while has(.isSlow), Date() < end { usleep(500) }
         return Engine(self)
     }
 

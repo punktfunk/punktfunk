@@ -367,6 +367,31 @@ final class SpatialControllersTests: XCTestCase {
         XCTAssertEqual(system.follows.last, [left.id])
     }
 
+    /// A start that is refused can end its provider too, and the session tells of that.
+    func testARefusalThatIsToldOfTwiceMakesNoMoreTries() {
+        system.refusals = 100
+        _ = taken(.left)
+        wait { self.system.follows.count == 1 && self.system.isIdle }
+        // Spread, so that a retry of each would find the start before it over.
+        for _ in 1...5 {
+            spatial.trackAgain()
+            usleep(2000)
+        }
+        wait { self.system.follows.count == 3 }
+        usleep(100_000)
+        XCTAssertEqual(system.follows.count, 3)
+    }
+
+    func testATrackingThatStopsDuringEachStartIsGivenUp() {
+        let spatial = spatial!
+        system.onFollow = { spatial.trackAgain() }
+        _ = taken(.left)
+        wait { self.system.follows.count == 3 }
+        usleep(100_000)
+        XCTAssertEqual(system.follows.count, 3)
+        system.onFollow = nil
+    }
+
     func testATrackingThatStopsDuringItsStartIsStartedAfterIt() {
         system.holds = true
         _ = taken(.left)
@@ -555,6 +580,8 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
         var runs = 0
         var running = 0, overlapped = false
         var holds = false, refusals = 0
+        /// Runs within each start.
+        var onFollow: (@Sendable () -> Void)?
         /// The number of the one start that is held.
         var heldStart: Int?
         var places: [UUID: Float] = [:]
@@ -586,6 +613,7 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
             defer { s.refusals = max(0, s.refusals - 1) }
             return (s.follows.count, s.refusals > 0)
         }
+        state.withLockUnchecked { $0.onFollow }?()
         while holds || heldStart == number { try await Task.sleep(nanoseconds: 1_000_000) }
         state.withLockUnchecked {
             $0.running -= 1
@@ -617,6 +645,10 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
     var holds: Bool {
         get { state.withLockUnchecked { $0.holds } }
         set { state.withLockUnchecked { $0.holds = newValue } }
+    }
+    var onFollow: (@Sendable () -> Void)? {
+        get { state.withLockUnchecked { $0.onFollow } }
+        set { state.withLockUnchecked { $0.onFollow = newValue } }
     }
     var heldStart: Int? {
         get { state.withLockUnchecked { $0.heldStart } }
