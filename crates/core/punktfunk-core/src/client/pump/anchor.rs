@@ -64,6 +64,12 @@ impl EpochAnchor {
         (cfg.mode, moved.then_some(priced))
     }
 
+    /// [`Self::priced`] where the host sends configs. A host that sends none moves the mode
+    /// alone and encodes at it.
+    pub(crate) fn picture(&self) -> Option<Mode> {
+        self.on.then_some(self.priced)
+    }
+
     /// `epoch` decodes as `format` from here on. A later booking of the same epoch replaces it.
     pub(crate) fn book(&mut self, epoch: u8, format: VideoFormat) {
         self.booked.retain(|(e, _)| *e != epoch);
@@ -411,5 +417,12 @@ mod tests {
         apply(&slot, &tx, a.config(scaled(1, 1920)).unwrap());
         assert_eq!(rx.try_iter().count(), 0, "a new mode at the same picture");
         assert_eq!(slot.lock().unwrap().width, 1920);
+        assert_eq!(
+            a.picture(),
+            None,
+            "no configs in force: the mode is the picture"
+        );
+        a.on = true;
+        assert_eq!(a.picture(), Some(priced));
     }
 }

@@ -310,14 +310,8 @@ impl SessionParams {
         dial: Dial,
         probes: Probes,
     ) -> Self {
-        let mut mode = settings.stream_mode(probes.mode, crate::settings::StreamSurface::Window);
-        if let Some(o) = overrides {
-            let max = punktfunk_core::render_scale::max_dimension(&settings.codec);
-            mode = punktfunk_core::game_overrides::fit(mode, probes.mode, o, max);
-        }
-        let view = settings.stream_view(probes.mode).filter(|&(w, h)| {
-            mode.width >= w && mode.height >= h && (mode.width, mode.height) != (w, h)
-        });
+        let window = crate::settings::StreamSurface::Window;
+        let (mode, view) = settings.stream_ask(probes.mode, window, overrides);
         let caps_444 = settings.enable_444 && probes.hevc_444_hardware;
         // The CPU rung is 8-bit: without a hardware 10-bit path the host would
         // build a stream this client tears down.

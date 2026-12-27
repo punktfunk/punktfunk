@@ -118,6 +118,9 @@ pub struct ConnectParams {
     pub port: u16,
     /// Requested capture mode; the host clamps it and echoes the result in `client.mode()`.
     pub mode: Mode,
+    /// The size the picture is shown at when `mode` is larger: the host scales to it before
+    /// encoding ([`punktfunk_core::client::ConnectParams::view`]).
+    pub view: Option<(u32, u32)>,
     pub bitrate_kbps: u32,
     /// Automatic bitrate's ceiling in Mbit/s, for a console that can't take more; `None` is
     /// core's own.
@@ -179,20 +182,17 @@ struct Negotiated {
     mode: Mode,
 }
 
-/// `mode` at 60 Hz where its pixel rate passes the decoder's `ceiling`. A mode at 60 Hz or
-/// below, or under no ceiling, is kept.
-fn decodable_mode(mode: Mode, ceiling: Option<u64>) -> Mode {
-    let rate = u64::from(mode.width) * u64::from(mode.height) * u64::from(mode.refresh_hz);
+/// `mode` at 60 Hz where a `picture` of that size at its rate passes the decoder's `ceiling`. A
+/// mode at 60 Hz or below, or under no ceiling, is kept.
+fn decodable_mode(mode: Mode, picture: (u32, u32), ceiling: Option<u64>) -> Mode {
+    let (width, height) = picture;
+    let rate = u64::from(width) * u64::from(height) * u64::from(mode.refresh_hz);
     if ceiling.is_none_or(|max| rate <= max) || mode.refresh_hz <= 60 {
         return mode;
     }
     tracing::info!(
-        "{}x{}@{} outruns this console's decoder — asking for {}x{}@60",
-        mode.width,
-        mode.height,
+        "{width}x{height}@{} outruns this console's decoder — asking for 60 Hz",
         mode.refresh_hz,
-        mode.width,
-        mode.height,
     );
     Mode {
         refresh_hz: 60,
@@ -203,8 +203,12 @@ fn decodable_mode(mode: Mode, ceiling: Option<u64>) -> Mode {
 /// Asks for 60 Hz where the live mode outruns the decoder just opened for `codec`: a host may
 /// settle on a codec at the handshake or move to it later. Core logs a refusal.
 pub(super) fn fit_mode(client: &NativeClient, decoders: &dyn VideoDecoders, codec: Codec) {
-    let mode = client.mode();
-    let fit = decodable_mode(mode, decoders.max_pixel_rate(codec));
+    let (mode, picture) = (client.mode(), client.picture_mode());
+    let fit = decodable_mode(
+        mode,
+        (picture.width, picture.height),
+        decoders.max_pixel_rate(codec),
+    );
     if fit != mode {
         if let Err(e) = client.request_mode(fit) {
             tracing::warn!("request_mode: {e:#}");
@@ -258,6 +262,9 @@ impl Negotiated {
             slices,
             mode: decodable_mode(
                 params.mode,
+                params
+                    .view
+                    .unwrap_or((params.mode.width, params.mode.height)),
                 codec_pref.codec().and_then(|c| decoders.max_pixel_rate(c)),
             ),
         }
@@ -305,6 +312,7 @@ fn core_params(
         audio_channels: negotiated.audio_channels,
         // libopus here decodes either coupling.
         audio_layout: punktfunk_core::audio::AudioLayout::Standard,
+        view: params.view,
         video_codecs: negotiated.video_codecs,
         preferred_codec: negotiated.preferred_codec,
         display_hdr: None,
@@ -556,6 +564,7 @@ mod tests {
             host: "192.0.2.1".into(),
             port: 47_990,
             mode,
+            view: None,
             bitrate_kbps: 0,
             abr_max_mbps: None,
             abr_probe_kbps: None,
@@ -639,7 +648,7 @@ mod tests {
     #[test]
     fn a_mode_past_the_decoders_ceiling_asks_for_60_hz() {
         assert_eq!(
-            decodable_mode(mode(3840, 2160, 120), Some(UHD_60)),
+            decodable_mode(mode(3840, 2160, 120), (3840, 2160), Some(UHD_60)),
             mode(3840, 2160, 60)
         );
     }
@@ -651,14 +660,31 @@ mod tests {
             mode(2560, 1440, 120),
             mode(1920, 1080, 120),
         ] {
-            assert_eq!(decodable_mode(m, Some(UHD_60)), m);
+            assert_eq!(decodable_mode(m, (m.width, m.height), Some(UHD_60)), m);
         }
+    }
+
+    /// The host scales a larger mode to the view, so the view is what the decoder has to keep up
+    /// with, and it reaches the handshake beside the mode.
+    #[test]
+    fn a_viewed_mode_is_priced_at_the_view() {
+        let asked = ConnectParams {
+            view: Some((1920, 1080)),
+            ..params(CodecPref::H264, mode(3840, 2160, 120))
+        };
+        let negotiated = Negotiated::clamp(&asked, &Sliced);
+        assert_eq!(negotiated.mode, mode(3840, 2160, 120));
+        let core = core_params(&asked, &negotiated, None, &ConnectAttempt::default());
+        assert_eq!(
+            (core.mode, core.view),
+            (mode(3840, 2160, 120), Some((1920, 1080)))
+        );
     }
 
     #[test]
     fn a_decoder_with_no_ceiling_keeps_4k120() {
         assert_eq!(
-            decodable_mode(mode(3840, 2160, 120), None),
+            decodable_mode(mode(3840, 2160, 120), (3840, 2160), None),
             mode(3840, 2160, 120)
         );
     }

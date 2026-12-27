@@ -161,7 +161,7 @@ impl Opener {
 
 /// The decoder's view of the stream's live format.
 fn spec_of(client: &NativeClient, smoothing: usize) -> StreamSpec {
-    let (mode, format) = (client.mode(), client.video_format());
+    let (mode, format) = (client.picture_mode(), client.video_format());
     StreamSpec {
         codec: format.codec,
         width: mode.width,
@@ -210,7 +210,7 @@ fn spawn_video_thread(
     present_priority: pf_client_core::trust::PresentPriority,
 ) -> Result<std::thread::JoinHandle<()>> {
     let cfg = SinkConfig {
-        mode: client.mode(),
+        mode: client.picture_mode(),
         report_decode_latency: client.wants_decode_latency(),
         present_priority,
     };

@@ -91,20 +91,15 @@ pub(super) fn follows_output(settings: &store::Settings) -> bool {
     settings.follows_output()
 }
 
-/// The mode to ask for on this console's output ([`store::Settings::stream_mode`]), with what the
-/// host set for the launched game fitted to that output: its lines and rate never go above the
-/// panel, and the size never above the codec's wall.
+/// The mode to ask for on this console's output and the size the host scales it to
+/// ([`store::Settings::stream_ask`]), with what the host set for the launched game fitted to that
+/// output: its lines and rate never go above the panel, and the size never above the codec's wall.
 pub(super) fn launch_mode(
     settings: &store::Settings,
     native: Mode,
     overrides: Option<&GameOverrides>,
-) -> Mode {
-    let mode = settings.stream_mode(native, StreamSurface::Output);
-    let Some(overrides) = overrides else {
-        return mode;
-    };
-    let wall = punktfunk_core::render_scale::max_dimension(&settings.codec);
-    punktfunk_core::game_overrides::fit(mode, native, overrides, wall)
+) -> (Mode, Option<(u32, u32)>) {
+    settings.stream_ask(native, StreamSurface::Output, overrides)
 }
 
 /// Starts the connect on its own thread, with this console's automatic-bitrate limits.
@@ -125,8 +120,9 @@ pub(super) fn spawn(
     std::thread::Builder::new()
         .name("pf-connect".into())
         .spawn(move || {
-            let mode = launch_mode(&settings, native, target.overrides.as_ref());
+            let (mode, view) = launch_mode(&settings, native, target.overrides.as_ref());
             tracing::info!(
+                ?view,
                 "requesting {}x{}@{}",
                 mode.width,
                 mode.height,
@@ -137,6 +133,7 @@ pub(super) fn spawn(
                     host: target.host,
                     port: target.port,
                     mode,
+                    view,
                     bitrate_kbps: settings.bitrate_kbps,
                     abr_max_mbps,
                     abr_probe_kbps,
@@ -385,20 +382,43 @@ mod tests {
             hz: Some(hz),
             ..GameOverrides::default()
         };
-        assert_eq!(launch_mode(&settings, output, None), output);
-        assert_eq!(
-            launch_mode(&settings, output, Some(&set(720, 30))),
-            Mode {
-                width: 1280,
-                height: 720,
-                refresh_hz: 30,
-                refresh_mhz: 0,
-            }
-        );
-        assert_eq!(
-            launch_mode(&settings, output, Some(&set(2160, 120))),
-            output
-        );
+        let ask = |settings: &store::Settings, o: Option<GameOverrides>| {
+            launch_mode(settings, output, o.as_ref())
+        };
+        assert_eq!(ask(&settings, None), (output, None));
+        let small = Mode {
+            width: 1280,
+            height: 720,
+            refresh_hz: 30,
+            refresh_mhz: 0,
+        };
+        assert_eq!(ask(&settings, Some(set(720, 30))), (small, None));
+        assert_eq!(ask(&settings, Some(set(2160, 120))), (output, None));
+        // The game's lines win over render scale, and a picture smaller than the output is
+        // encoded as it is.
+        let scaled = store::Settings {
+            render_scale: 1.5,
+            ..settings
+        };
+        assert_eq!(ask(&scaled, Some(set(720, 30))), (small, None));
+    }
+
+    /// Render scale asks for the larger mode and names the output's size as the view, handheld
+    /// and docked. At or under 1x the host encodes the mode itself.
+    #[test]
+    fn a_scaled_console_names_its_output_as_the_view() {
+        let ask = |render_scale, width, height| {
+            let settings = store::Settings {
+                render_scale,
+                ..store::Settings::default()
+            };
+            let (mode, view) = launch_mode(&settings, Mode::exact(width, height, 60_000), None);
+            ((mode.width, mode.height), view)
+        };
+        assert_eq!(ask(1.5, 1280, 720), ((1920, 1080), Some((1280, 720))));
+        assert_eq!(ask(1.5, 1920, 1080), ((2880, 1620), Some((1920, 1080))));
+        assert_eq!(ask(1.0, 1280, 720), ((1280, 720), None));
+        assert_eq!(ask(0.5, 1280, 720), ((640, 360), None));
     }
 
     /// The host's HDR and pad for a game replace the player's, and "Automatic" names the pad in
@@ -446,11 +466,11 @@ mod tests {
             ("match window", (0, 0, 0), true, 1.0, "auto", TV, (3840, 2160, 119_880)),
             ("match window over a size", (1920, 1080, 0), true, 1.0, "auto", TV, (3840, 2160, 119_880)),
             ("a size", (1920, 1080, 0), false, 1.0, "auto", TV, (1920, 1080, 119_880)),
-            ("half scale", (0, 0, 0), false, 0.5, "auto", TV, (3840, 2160, 119_880)),
-            ("scale under the codec limit", (1920, 1080, 0), false, 1.5, "h264", TV, (1920, 1080, 119_880)),
-            ("scale at the codec limit", (2560, 1440, 0), false, 2.0, "h264", TV, (2560, 1440, 119_880)),
-            ("size past the codec limit", (5120, 2880, 0), false, 1.0, "h264", TV, (5120, 2880, 119_880)),
-            ("odd size", (1367, 769, 0), false, 1.0, "auto", TV, (1367, 769, 119_880)),
+            ("half scale", (0, 0, 0), false, 0.5, "auto", TV, (1920, 1080, 119_880)),
+            ("scale under the codec limit", (1920, 1080, 0), false, 1.5, "h264", TV, (2880, 1620, 119_880)),
+            ("scale at the codec limit", (2560, 1440, 0), false, 2.0, "h264", TV, (4096, 2304, 119_880)),
+            ("size past the codec limit", (5120, 2880, 0), false, 1.0, "h264", TV, (4096, 2304, 119_880)),
+            ("odd size", (1367, 769, 0), false, 1.0, "auto", TV, (1366, 768, 119_880)),
             ("native 59.94 Hz", (0, 0, 0), false, 1.0, "auto", NTSC, (1920, 1080, 59_940)),
             ("native 24 Hz", (0, 0, 0), false, 1.0, "auto", FILM, (1920, 1080, 24_000)),
             ("picked rate", (0, 0, 60), false, 1.0, "auto", TV, (3840, 2160, 60_000)),
@@ -467,7 +487,7 @@ mod tests {
                 codec: codec.into(),
                 ..store::Settings::default()
             };
-            let asked = launch_mode(&settings, native, None);
+            let (asked, _) = launch_mode(&settings, native, None);
             assert_eq!(asked, Mode::exact(want.0, want.1, want.2), "{name}");
         }
     }
@@ -477,16 +497,16 @@ mod tests {
     fn a_native_rate_is_the_outputs_exact_one() {
         let output = Mode::exact(3840, 2160, 119_880);
         let mut s = store::Settings::default();
-        assert_eq!(launch_mode(&s, output, None).millihz(), 119_880);
+        assert_eq!(launch_mode(&s, output, None).0.millihz(), 119_880);
         s.width = 1920;
         s.height = 1080;
-        let sized = launch_mode(&s, output, None);
+        let (sized, _) = launch_mode(&s, output, None);
         assert_eq!(
             (sized.width, sized.refresh_hz, sized.millihz()),
             (1920, 120, 119_880)
         );
         s.refresh_hz = 60;
-        assert_eq!(launch_mode(&s, output, None).millihz(), 60_000);
+        assert_eq!(launch_mode(&s, output, None).0.millihz(), 60_000);
     }
 
     /// "Native" (0) dials the console's output; an explicit pick dials itself.
@@ -500,12 +520,12 @@ mod tests {
                 refresh_mhz: 0,
             };
             let mut s = store::Settings::default();
-            assert_eq!(launch_mode(&s, output, None), output);
+            assert_eq!(launch_mode(&s, output, None).0, output);
             s.width = 1920;
             s.height = 1080;
             s.refresh_hz = 60;
             assert_eq!(
-                launch_mode(&s, output, None),
+                launch_mode(&s, output, None).0,
                 Mode {
                     width: 1920,
                     height: 1080,
