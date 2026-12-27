@@ -17,13 +17,15 @@ import SwiftUI
 private let spaceLog = ClientLog(category: "vr")
 
 /// The drawables `VrSpacePresenter` draws into.
-struct VrSpaceConfiguration: CompositorLayerConfiguration {
+public struct VrSpaceConfiguration: CompositorLayerConfiguration {
+    public init() {}
+
     /// A texture for each view: a view in a slice would need the rate map's layer of that slice, which only
     /// a pass over all slices picks.
     ///
     /// Half floats hold linear light above 1, and the dark room does not band. A format with sRGB's curve
     /// is right too, as the GPU encodes the light on its way there. One without it bands in the dark.
-    func makeConfiguration(capabilities: LayerRenderer.Capabilities, configuration: inout LayerRenderer.Configuration) {
+    public func makeConfiguration(capabilities: LayerRenderer.Capabilities, configuration: inout LayerRenderer.Configuration) {
         configuration.layout = .dedicated
         configuration.isFoveationEnabled = capabilities.supportsFoveation
             && capabilities.supportedLayouts(options: .foveationEnabled).contains(.dedicated)
