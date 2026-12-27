@@ -4007,6 +4007,7 @@ dependencies = [
  "tracing",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows 0.62.2",
  "x11rb",
 ]

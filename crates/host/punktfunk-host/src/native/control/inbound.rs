@@ -31,6 +31,10 @@ impl ControlTask {
             self.on_clip_control(ctl).await
         } else if let Ok(offer) = decode::<ClipOffer>(ty, &body) {
             self.on_clip_offer(offer)
+        } else if let Ok(ask) = decode::<punktfunk_core::quic::DragAsk>(ty, &body) {
+            self.on_drag_ask(ask).await
+        } else if let Ok(end) = decode::<punktfunk_core::quic::DragEnd>(ty, &body) {
+            self.on_drag_end(end).await
         } else if punktfunk_core::quic::v2::dgram::RetiredFeedback::reads(ty) {
             self.on_retired_feedback(ty, &body)
         } else {
@@ -40,7 +44,11 @@ impl ControlTask {
     }
 
     /// A key edge off the control stream, into the datagram plane's queue ([`offer_edge`]).
+    /// A button's release first settles an open ask about a drag.
     async fn on_input_edge(&mut self, ev: InputEvent) -> Step {
+        if ev.kind == InputKind::MouseButtonUp {
+            self.on_drag_release().await?;
+        }
         let task = &self.task;
         offer_edge(
             ev,

@@ -23,7 +23,32 @@ pub fn sync_permitted(grants: &AtomicU32, enabled: &AtomicBool) -> bool {
 }
 
 pub mod copies;
+#[cfg(target_os = "linux")]
+pub mod dragout;
 pub mod landing;
+
+/// A host with no covers to map: every ask about a drag is answered with no files.
+#[cfg(not(target_os = "linux"))]
+pub mod dragout {
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Seen {
+        Mapped,
+        Files(Vec<u8>),
+        Settled,
+    }
+
+    pub struct Covers {
+        pub seen: tokio::sync::mpsc::UnboundedReceiver<Seen>,
+    }
+
+    impl Covers {
+        pub fn map() -> std::io::Result<Covers> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
+        pub fn end(&mut self, _end: u8) {}
+    }
+}
 pub mod receive;
 
 /// Per-OS backends and the backend-agnostic [`host::session`] coordinator.
@@ -84,6 +109,17 @@ pub struct ClipCoord {
     pub available: tokio::sync::watch::Receiver<bool>,
     pub cmd_tx: tokio::sync::mpsc::UnboundedSender<ClipCoordCmd>,
     pub offer_rx: tokio::sync::mpsc::UnboundedReceiver<ClipOffer>,
+    /// On a session whose desktop can show the device a drag. `None` on every other.
+    pub drags: Option<Drags>,
+}
+
+/// What a session needs to answer a device that asks what is dragged on this host.
+#[derive(Clone)]
+pub struct Drags {
+    /// Where the dragged files are kept for the device.
+    pub plane: Arc<copies::Plane>,
+    /// Puts the covers up: [`dragout::Covers::map`], or a test's stand-in.
+    pub map: fn() -> std::io::Result<dragout::Covers>,
 }
 
 /// Where a session's clipboard lives.
@@ -106,6 +142,7 @@ impl ClipCoord {
             available: tokio::sync::watch::channel(false).1,
             cmd_tx: tokio::sync::mpsc::unbounded_channel().0,
             offer_rx: tokio::sync::mpsc::unbounded_channel().1,
+            drags: None,
         }
     }
 }

@@ -869,6 +869,11 @@ const CLIPBOARD_CHILD: &str = "PF_CLIPBOARD_TEST_CHILD";
 /// and passes on its verdict. True in that child, which runs the body. The operator policy is
 /// process config, and no thread of this process may write the environment while others read it.
 fn in_clipboard_child(name: &str) -> bool {
+    in_child_with_clipboard(name, "1")
+}
+
+/// As [`in_clipboard_child`], with the host's clipboard setting at `setting`.
+fn in_child_with_clipboard(name: &str, setting: &str) -> bool {
     if std::env::var_os(CLIPBOARD_CHILD).is_some() {
         return true;
     }
@@ -883,7 +888,7 @@ fn in_clipboard_child(name: &str) -> bool {
     }
     let out = child
         .env(CLIPBOARD_CHILD, "1")
-        .env("PUNKTFUNK_CLIPBOARD", "1")
+        .env("PUNKTFUNK_CLIPBOARD", setting)
         .output()
         .expect("run the child");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1271,6 +1276,117 @@ fn a_client_that_does_not_follow_hears_nothing() {
     host.join().unwrap().unwrap();
 }
 
+/// A device asks what is dragged on the host. With covers up and a drag over one, it hears
+/// the number that names the files, and the end it names reaches the covers. A button
+/// released with no end named takes the covers down, and a desktop with no covers answers
+/// with no files. The covers are a test's: it reads the ends and says what they see.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_drag_ask_names_the_files_and_ends_as_the_device_says() {
+    if !in_child_with_clipboard(
+        "a_drag_ask_names_the_files_and_ends_as_the_device_says",
+        "files",
+    ) {
+        return;
+    }
+    use pf_clipboard::dragout::{Covers, Seen};
+    use punktfunk_core::files::FileEvent;
+    use punktfunk_core::quic::{DRAG_BACK, DRAG_SEQ, DRAG_TAKEN};
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    static COVERS: std::sync::Mutex<Option<Covers>> = std::sync::Mutex::new(None);
+    fn map() -> std::io::Result<Covers> {
+        let covers = COVERS.lock().unwrap().take();
+        covers.ok_or_else(|| std::io::ErrorKind::Unsupported.into())
+    }
+    // New covers for the next ask: the socket their ends arrive on, and what they see.
+    let covers = || {
+        let (end, ends) = UnixStream::pair().unwrap();
+        ends.set_read_timeout(Some(HANG)).unwrap();
+        let (tell, seen) = tokio::sync::mpsc::unbounded_channel();
+        *COVERS.lock().unwrap() = Some(Covers::scripted(end, seen));
+        (ends, tell)
+    };
+    let end_of = |mut ends: &UnixStream| {
+        let mut end = [0xFFu8];
+        ends.read_exact(&mut end).expect("the covers hear an end");
+        end[0]
+    };
+
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    DESK_CLIPBOARD.store(true, Ordering::Relaxed);
+    let grants = Arc::new(AtomicU32::new(GRANT_ALL));
+    let plane = pf_clipboard::copies::Plane::new(grants, Arc::new(AtomicBool::new(false)), true);
+    *CLIPBOARD.lock().unwrap() = Some(pf_clipboard::ClipCoord {
+        drags: Some(pf_clipboard::Drags { plane, map }),
+        ..pf_clipboard::ClipCoord::inert()
+    });
+    let (client, host) = synthetic_session(19799, Punktfunk1Source::Synthetic, |p| p);
+    let answer = |ask: u32| loop {
+        match client.next_file_event(HANG).expect("an answer") {
+            FileEvent::Dragged { ask: a, seq, count } if a == ask => break (seq, count),
+            _ => {}
+        }
+    };
+    let release = punktfunk_core::input::InputEvent {
+        kind: punktfunk_core::input::InputKind::MouseButtonUp,
+        _pad: [0; 3],
+        code: 1,
+        x: 0,
+        y: 0,
+        flags: 0,
+    };
+
+    // A drag of one file. The button goes up with no end named: the drag goes back.
+    let file = std::env::temp_dir().join(format!("pf-drag-{}.txt", std::process::id()));
+    std::fs::write(&file, b"dragged").unwrap();
+    let list = || format!("file://{}\r\n", file.display()).into_bytes();
+    let (ends, tell) = covers();
+    let ask = client.drag_ask(0, 1279, 360, 1280, 720).unwrap();
+    tell.send(Seen::Mapped).unwrap();
+    tell.send(Seen::Files(list())).unwrap();
+    let (seq, count) = answer(ask);
+    assert_ne!(seq & DRAG_SEQ, 0, "a drag's number is marked as one");
+    assert_eq!(count, 1);
+    client.send_input(&release).unwrap();
+    assert_eq!(
+        end_of(&ends),
+        DRAG_BACK,
+        "the host's drag gets its release back"
+    );
+    drop(tell);
+
+    // The same drag asked about again keeps its number, and the device takes it. A release
+    // travels behind an ask sent after it, so nothing below depends on where it lands.
+    let (ends, tell) = covers();
+    let ask = client.drag_ask(0, 1279, 360, 1280, 720).unwrap();
+    tell.send(Seen::Mapped).unwrap();
+    tell.send(Seen::Files(list())).unwrap();
+    assert_eq!(answer(ask), (seq, 1));
+    client.drag_end(ask, DRAG_TAKEN).unwrap();
+    assert_eq!(end_of(&ends), DRAG_TAKEN);
+    tell.send(Seen::Settled).unwrap();
+    client.send_input(&release).unwrap();
+    drop(tell);
+
+    // A desktop that maps no covers.
+    let ask = client.drag_ask(0, 1279, 360, 1280, 720).unwrap();
+    assert_eq!(answer(ask), (0, 0));
+
+    // A held button that drags nothing: no word from the covers, so no files.
+    let (ends, tell) = covers();
+    let ask = client.drag_ask(0, 1279, 360, 1280, 720).unwrap();
+    tell.send(Seen::Mapped).unwrap();
+    assert_eq!(answer(ask), (0, 0));
+    assert_eq!(end_of(&ends), DRAG_BACK);
+    drop(tell);
+
+    let _ = std::fs::remove_file(&file);
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
 /// A clipboard that goes and comes while the client wants sync on: each time the client hears
 /// what its ask resolves to, without asking again. Once it asked for off, it hears nothing.
 #[test]
@@ -1290,6 +1406,7 @@ fn a_clipboard_that_comes_back_answers_the_standing_ask() {
         available: available_rx,
         cmd_tx,
         offer_rx,
+        drags: None,
     });
     let (client, host) = synthetic_session(19798, Punktfunk1Source::Synthetic, |p| p);
     let answer = |within| {

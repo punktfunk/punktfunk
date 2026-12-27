@@ -93,6 +93,7 @@ pub async fn start(
         available,
         cmd_tx,
         offer_rx,
+        drags: None,
     }
 }
 
@@ -466,9 +467,7 @@ async fn copied_paths(
 ) {
     let read = tokio::time::timeout(PATHS_TIMEOUT, backend.read_current(WIRE_FILES)).await;
     let list = read.ok().and_then(Result::ok).unwrap_or_default();
-    let mut paths = pf_filemount::paths_of(&String::from_utf8_lossy(&list));
-    paths.retain(|path| !copies::is_shown(path));
-    let copied = Copied::new(paths);
+    let copied = copies::named(&list);
     let _ = late.send(Late::Paths {
         stamp,
         mimes,

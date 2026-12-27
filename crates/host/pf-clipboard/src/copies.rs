@@ -9,6 +9,10 @@
 //! Copied files cross only while the plane is open ([`Plane::open`]): the host's setting
 //! takes files, the device holds the Clipboard right, shares its clipboard and asked for
 //! files. Every ask and every piece of a file reads that again.
+//!
+//! Files dragged on this host are kept here too, once the device asked what is dragged
+//! where its pointer left the stream. The device's person drags each of them, so those
+//! cross on the host's setting and the right alone ([`Plane::drags`]).
 
 use std::collections::HashMap;
 use std::io;
@@ -20,7 +24,7 @@ use punktfunk_core::copied::{self, Copied, Copies, SharedPace};
 use punktfunk_core::quic::v2::io as v2io;
 use punktfunk_core::quic::v2::msg::V2Message as _;
 use punktfunk_core::quic::v2::registry::STREAM_TRANSFER;
-use punktfunk_core::quic::{FileAsk, FileTell, CLIP_FETCH_OK};
+use punktfunk_core::quic::{FileAsk, FileTell, CLIP_FETCH_OK, DRAG_SEQ, GRANT_CLIPBOARD};
 use tokio::sync::oneshot;
 
 /// A device this long without an answer to an ask has failed it.
@@ -40,6 +44,9 @@ pub struct Plane {
     wanted: AtomicBool,
     /// The host's copies the device may ask about.
     copies: Mutex<Copies>,
+    /// The files of the drags the device asked about, by the number each answer named.
+    dragged: Mutex<Copies>,
+    next_drag: AtomicU32,
     /// The host's asks the device has not answered, by their number.
     waiting: Mutex<HashMap<u32, oneshot::Sender<Answer>>>,
     next_ask: AtomicU32,
@@ -53,6 +60,8 @@ impl Plane {
             takes_files,
             wanted: AtomicBool::new(false),
             copies: Mutex::default(),
+            dragged: Mutex::default(),
+            next_drag: AtomicU32::new(1),
             waiting: Mutex::default(),
             next_ask: AtomicU32::new(1),
         })
@@ -63,6 +72,23 @@ impl Plane {
         self.takes_files
             && self.wanted.load(Ordering::Relaxed)
             && crate::sync_permitted(&self.grants, &self.enabled)
+    }
+
+    /// Whether the device may take files dragged on this host now.
+    pub fn drags(&self) -> bool {
+        self.takes_files && self.grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0
+    }
+
+    /// Keeps the files of a drag for the device to ask about and returns the number that
+    /// names them. A drag the device asks about twice keeps its number.
+    pub fn keep_dragged(&self, copied: Copied) -> u32 {
+        let mut dragged = self.dragged.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(seq) = dragged.newest_is(&copied) {
+            return seq;
+        }
+        let seq = DRAG_SEQ | self.next_drag.fetch_add(1, Ordering::Relaxed);
+        dragged.keep(seq, copied);
+        seq
     }
 
     /// What the device said of files when it turned its clipboard on.
@@ -88,16 +114,21 @@ impl Plane {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Answers a device's `ask` on the stream it came on. A plane that is shut answers as
-    /// for a copy the host no longer holds.
+    /// Answers a device's `ask` on the stream it came on, about a copy or about dragged
+    /// files as its number says. A plane that is shut answers as for files the host no
+    /// longer holds.
     pub(crate) async fn tell(
         &self,
         send: &mut quinn::SendStream,
         ask: &FileAsk,
         pace: &SharedPace,
     ) {
-        let copied = self.open().then(|| self.copies().of(ask.seq)).flatten();
-        let _ = copied::tell(send, ask, copied, pace, || self.open()).await;
+        let dragged = ask.seq & DRAG_SEQ != 0;
+        let open = || if dragged { self.drags() } else { self.open() };
+        let held = if dragged { &self.dragged } else { &self.copies };
+        let held = || held.lock().unwrap_or_else(|e| e.into_inner()).of(ask.seq);
+        let copied = open().then(held).flatten();
+        let _ = copied::tell(send, ask, copied, pace, open).await;
     }
 
     /// The device's answer to an ask of this host. One nobody waits for is stopped.
@@ -142,6 +173,13 @@ impl Plane {
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{mount, DeviceCopy};
+
+/// The files of this host a `text/uri-list` names, as a copy or a drag carries one.
+pub fn named(list: &[u8]) -> Copied {
+    let mut paths = pf_filemount::paths_of(&String::from_utf8_lossy(list));
+    paths.retain(|path| !is_shown(path));
+    Copied::new(paths)
+}
 
 /// Whether `path` is one of a device's files this host shows. Such a file is the
 /// device's to offer, never the host's.

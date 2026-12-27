@@ -3,7 +3,7 @@
 //! After handshake the control stream stays open. This task is its sole writer:
 //! inbound client requests share a `select!` with outbound probe results, mode
 //! corrections, bitrate retargets, pipeline gaps, shard-payload changes, cursor
-//! shapes, clipboard offers, host load, and access updates. Validated changes go to the
+//! shapes, clipboard offers, dragged files, host load, and access updates. Validated changes go to the
 //! data-plane thread over the session's mpsc bridges.
 //!
 //! `run` is the `select!` over a `ControlTask`: one method per arm here, one per inbound
@@ -18,6 +18,7 @@
 //! Evidence: `design/shard-payload-reneg.md`, `design/per-client-access.md`,
 //! `design/clipboard-and-file-transfer.md`.
 
+mod drag;
 mod inbound;
 mod rate;
 
@@ -524,6 +525,8 @@ struct ControlTask {
     last_window: u32,
     last_ask: u32,
     retired: punktfunk_core::quic::v2::dgram::RetiredFeedback,
+    /// The device's open ask about a drag, with the covers over the screens.
+    drag: Option<drag::Drag>,
 }
 
 impl Task {
@@ -595,6 +598,7 @@ pub(super) async fn run(task: Task) {
                 c.on_clip_available(moved.is_ok()).await
             }
             caps = c.task.ends.caps_rx.recv(), if !c.closed.caps => c.on_caps(caps).await,
+            next = drag::next(&mut c.drag) => c.on_drag_next(next).await,
             retarget = c.task.ends.retarget_rx.recv() => c.on_retarget(retarget).await,
             gap = c.task.ends.gap_rx.recv() => c.on_gap(gap).await,
             line = next_told(&mut c.lines, c.line_at) => c.on_line(line).await,
@@ -671,6 +675,7 @@ impl ControlTask {
             last_window: 0,
             last_ask: 0,
             retired: Default::default(),
+            drag: None,
             task,
         }
     }
