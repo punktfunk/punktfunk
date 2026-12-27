@@ -795,7 +795,9 @@ private final class VisionRig: @unchecked Sendable {
 
     /// Refreshes, with a picture of `link` and a look for each, until `condition`.
     func play(_ link: FakeVrLink?, until condition: () -> Bool) throws {
+        let end = Date() + 60
         repeat {
+            guard Date() < end else { throw VrTimeout() }
             space.refresh(generation: 1, at: VrClock.uptimeNowNs())
             link?.frame(renderPose: nil)
             try look()
