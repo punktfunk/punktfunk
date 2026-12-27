@@ -640,19 +640,23 @@ class GamepadRouter(
     fun padOf(deviceId: Int): Int? = slots[deviceId]?.index
 
     /**
-     * Whether [deviceId]'s touchpad has somewhere to go: the host built this pad as a kind that
-     * has one. A pad declared as anything else keeps its touchpad as the system's pointer.
+     * Whether [deviceId]'s touchpad goes to its pad: the host builds this pad as a kind that has
+     * one, or will once the controller has joined. A pad declared as anything else keeps its
+     * touchpad as the system's pointer.
      */
-    fun takesTouch(deviceId: Int): Boolean =
-        slots[deviceId]?.declared in TOUCHPAD_PREFS &&
-            InputDevice.getDevice(deviceId)?.let(Gamepad::hasTouchpad) == true
+    fun takesTouch(deviceId: Int): Boolean {
+        val dev = InputDevice.getDevice(deviceId) ?: return false
+        return Gamepad.hasTouchpad(dev) && isForwardable(dev) &&
+            (slots[deviceId]?.declared ?: declaredFor(dev)) in TOUCHPAD_PREFS
+    }
 
     /**
      * One touchpad contact from real controller [deviceId] — [ExternalPad.touch] for a pad the
-     * input stack still owns.
+     * input stack still owns. A finger that lands joins the controller, as a button press does.
      */
     fun deviceTouch(deviceId: Int, finger: Int, active: Boolean, x: Int, y: Int) {
-        slots[deviceId]?.touchMotion?.touch(finger, active, x, y)
+        val slot = if (active) slotFor(InputDevice.getDevice(deviceId), press = true) else slots[deviceId]
+        slot?.touchMotion?.touch(finger, active, x, y)
     }
 
     /** The click of [deviceId]'s touchpad, which Android reports as a mouse button. It is a button

@@ -39,7 +39,6 @@ import io.unom.punktfunk.DS_USB_PERMISSION_ACTION
 import io.unom.punktfunk.MainActivity
 import io.unom.punktfunk.Settings
 import io.unom.punktfunk.SettingsStore
-import io.unom.punktfunk.grabForPadTest
 import io.unom.punktfunk.isPadTouch
 import io.unom.punktfunk.kit.DsDevice
 import io.unom.punktfunk.kit.FeelPlayer
@@ -100,7 +99,6 @@ fun SkiaConsoleShell(
             onSettingsChange = { currentOnSettingsChange(it) },
             onQuit = { activity?.moveTaskToBack(true) },
             onPadAction = { cmd -> padAction(activity, cmd) },
-            onPadTest = { on -> activity?.window?.decorView?.grabForPadTest(on) },
             onFeel = { feel ->
                 // Once a stream runs the pads are its own.
                 if (activity != null && touchFeedback && activity.streamHandle == 0L) {
@@ -120,10 +118,7 @@ fun SkiaConsoleShell(
                 activity?.saveLauncherFiles(files) { SkiaConsole.notice(it) }
             },
         )
-        onDispose {
-            if (SkiaConsole.padTesting()) activity?.window?.decorView?.grabForPadTest(false)
-            SkiaConsole.detach()
-        }
+        onDispose { SkiaConsole.detach() }
     }
 
     // Settings edited elsewhere (the touch UI shares the store) reach the shell on its next read.
