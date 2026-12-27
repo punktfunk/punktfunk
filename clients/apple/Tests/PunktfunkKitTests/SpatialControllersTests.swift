@@ -274,6 +274,57 @@ final class SpatialControllersTests: XCTestCase {
         XCTAssertEqual(system.follows.last, [left.id, right.id])
     }
 
+    func testAControllerThatComesDuringTheLastTryIsPlacedToo() {
+        (system.refusals, system.heldStart) = (3, 3)
+        let left = taken(.left)
+        wait { self.system.follows.count == 3 }
+        let right = taken(.right)
+        system.heldStart = nil
+        wait { self.system.follows.count == 4 }
+        XCTAssertEqual(system.follows.last, [left.id, right.id])
+    }
+
+    func testATrackingThatStopsIsStartedAgain() {
+        let left = taken(.left)
+        wait { self.system.runs == 1 && self.system.isIdle }
+        pass(10_000 * ms)
+        spatial.trackAgain()
+        wait { self.system.runs == 2 }
+        XCTAssertEqual(system.follows, [[left.id], [left.id]])
+    }
+
+    /// As with a permission that the player refuses: each start ends at once.
+    func testATrackingThatNeverHoldsIsGivenUpAndTriedAgainLater() {
+        let left = taken(.left)
+        for n in 1...3 {
+            wait { self.system.runs == n && self.system.isIdle }
+            spatial.trackAgain()
+        }
+        usleep(50_000)
+        XCTAssertEqual(system.runs, 3, "two waits, so three starts")
+        spatial.trackAgain()
+        usleep(50_000)
+        XCTAssertEqual(system.runs, 3)
+        pass(10_000 * ms)
+        spatial.trackAgain()
+        wait { self.system.runs == 4 }
+        XCTAssertEqual(system.follows.last, [left.id])
+    }
+
+    func testATrackingThatStopsDuringItsStartIsStartedAfterIt() {
+        system.holds = true
+        _ = taken(.left)
+        wait { self.system.follows.count == 1 }
+        spatial.trackAgain()
+        // It is behind the call above on the class's queue, and asks for no start.
+        let stylus = connect(nil)
+        wait { stylus.handAsks == 1 }
+        XCTAssertEqual(system.follows.count, 1)
+        system.holds = false
+        wait { self.system.follows.count == 2 }
+        XCTAssertFalse(system.overlapped)
+    }
+
     // MARK: Pulses
 
     func testAPulseGoesToItsHandAndSilenceStopsIt() {
@@ -448,6 +499,8 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
         var runs = 0
         var running = 0, overlapped = false
         var holds = false, refusals = 0
+        /// The number of the one start that is held.
+        var heldStart: Int?
         var places: [UUID: Float] = [:]
         var asked: [Int64] = []
     }
@@ -470,14 +523,14 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
     func place(_ device: FakeSpatialDevice, x: Float) { state.withLockUnchecked { $0.places[device.id] = x } }
 
     func follow(_ devices: [SpatialDevice], isWanted: @escaping @Sendable () -> Bool) async throws {
-        let refused = state.withLockUnchecked { s -> Bool in
+        let (number, refused) = state.withLockUnchecked { s -> (Int, Bool) in
             s.follows.append(devices.compactMap { ($0 as? FakeSpatialDevice)?.id })
             s.running += 1
             s.overlapped = s.overlapped || s.running > 1
             defer { s.refusals = max(0, s.refusals - 1) }
-            return s.refusals > 0
+            return (s.follows.count, s.refusals > 0)
         }
-        while holds { try await Task.sleep(nanoseconds: 1_000_000) }
+        while holds || heldStart == number { try await Task.sleep(nanoseconds: 1_000_000) }
         state.withLockUnchecked {
             $0.running -= 1
             if isWanted() { $0.runs += 1 }
@@ -508,6 +561,10 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
     var holds: Bool {
         get { state.withLockUnchecked { $0.holds } }
         set { state.withLockUnchecked { $0.holds = newValue } }
+    }
+    var heldStart: Int? {
+        get { state.withLockUnchecked { $0.heldStart } }
+        set { state.withLockUnchecked { $0.heldStart = newValue } }
     }
     var refusals: Int {
         get { state.withLockUnchecked { $0.refusals } }

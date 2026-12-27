@@ -70,7 +70,7 @@ final class SpatialHardware: SpatialSystem, @unchecked Sendable {
     /// provider. The old one answers until the new one runs.
     func follow(_ devices: [SpatialDevice], isWanted: @escaping @Sendable () -> Bool) async throws {
         guard AccessoryTrackingProvider.isSupported else {
-            return hardwareLog.warning("spatial controllers not placed: no accessory tracking on this device")
+            return hardwareLog.warning("spatial controllers not tracked: no accessory tracking on this device")
         }
         let accessories = devices.compactMap { ($0 as? SpatialPad)?.accessory }
         if #available(visionOS 27.0, *), let running = provider.withLock({ $0 }), running.state != .stopped {

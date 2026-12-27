@@ -43,9 +43,12 @@ private let spatialLog = ClientLog(category: "vr")
 /// What an input or a state touches is under `hands`; everything else belongs to `queue`.
 final class SpatialControllers: @unchecked Sendable {
     /// The system can refuse a controller that just connected. It is asked again after each of these
-    /// waits, and then not before a controller comes or leaves: each start of the placing can disturb
-    /// the head tracking of the same ARKit session.
+    /// waits, and then not before a controller comes or leaves, or `trackAgain`: each start of the
+    /// tracking can disturb the head tracking of the same ARKit session.
     static let retryWaitsS = [0.25, 0.5, 1, 2, 4]
+    /// A tracking that the system stops sooner than this after its start counts as refused, or one that
+    /// never holds would be started without end. Longer than all the waits together.
+    static let steadyNs: Int64 = 10_000_000_000
 
     private struct Hand {
         var device: SpatialDevice?
@@ -75,9 +78,15 @@ final class SpatialControllers: @unchecked Sendable {
     private var known: [Known] = []
     /// By `SenseHand`.
     private var pulses = SenseHand.allCases.map { _ in SpatialPulses() }
-    /// The controllers that `system` was last asked to place, and whether it is still at it.
+    /// The controllers that `system` was last asked to track, and whether it is still at it. None once
+    /// it refused or stopped.
     private var followed: [SpatialDevice] = []
     private var isAsking = false
+    /// Counts the starts, so that a retry gives way to a start that came before it.
+    private var starts = 0
+    /// How many starts in a row were refused before the last one, and when that was over.
+    private var tries = 0
+    private var startedNs: Int64 = 0
 
     init(system: SpatialSystem, retryWaitsS: [Double] = SpatialControllers.retryWaitsS,
          now: @escaping @Sendable () -> Int64 = { VrClock.uptimeNowNs() }) {
@@ -99,6 +108,18 @@ final class SpatialControllers: @unchecked Sendable {
             system.start(
                 found: { [weak self] device in self?.queue.async { if isWanted() { self?.found(device) } } },
                 left: { [weak self] device in self?.queue.async { if isWanted() { self?.left(device) } } })
+        }
+    }
+
+    /// For the session, which owns the ARKit session and hears its events: the provider that it was last
+    /// given has stopped, or the player allowed the tracking after all. Has both controllers tracked anew.
+    func trackAgain() {
+        queue.async { [self] in
+            guard isOpen else { return }
+            followed = []
+            // `asked` sees to it once the start under way is over.
+            guard !isAsking else { return }
+            if now() - startedNs < Self.steadyNs { followLater("stopped by the system") } else { follow() }
         }
     }
 
@@ -234,7 +255,7 @@ final class SpatialControllers: @unchecked Sendable {
             }
             if let rest = pulses[Int(hand.rawValue)].rest(at: now()) { new.play(rest) }
         }
-        follow(tries: 0)
+        follow()
     }
 
     /// The device's own queue. Every change of a button comes through here, in order. False for a
@@ -256,26 +277,38 @@ final class SpatialControllers: @unchecked Sendable {
 
     // MARK: The place in the room, on `queue`
 
-    /// Asks for the hands' controllers to be placed when one of them is new. One that left changes
+    /// Asks for the hands' controllers to be tracked when one of them is not. One that left changes
     /// nothing: a new start would lose the other one for a moment. One question at a time: what comes
     /// meanwhile is asked for after it.
-    private func follow(tries: Int) {
+    private func follow(tries: Int = 0) {
         let wanted = SenseHand.allCases.compactMap(device(of:))
-        guard !isAsking, wanted.contains(where: { new in !followed.contains { $0 === new } }) else { return }
-        (isAsking, followed) = (true, wanted)
+        guard !isAsking, hasNew(wanted, since: followed) else { return }
+        (isAsking, followed, starts, self.tries) = (true, wanted, starts + 1, tries)
         Task { [weak self, system, isWanted = lasting()] in
             var failure: Error?
             do { try await system.follow(wanted, isWanted: isWanted) } catch { failure = error }
-            self?.queue.async { [weak self, failure] in self?.asked(failure, tries: tries) }
+            self?.queue.async { [weak self, failure] in self?.asked(failure, for: wanted) }
         }
     }
 
-    private func asked(_ failure: Error?, tries: Int) {
-        isAsking = false
+    private func asked(_ failure: Error?, for asked: [SpatialDevice]) {
+        (isAsking, startedNs) = (false, now())
         guard isOpen else { return }
-        guard let failure else { return follow(tries: 0) }
-        followed = []
-        again(after: tries, "spatial controllers not placed: \(failure)") { $0.follow(tries: tries + 1) }
+        if failure != nil { followed = [] }
+        // A controller that came meanwhile is a new question, also when this one was the last try.
+        if !followed.isEmpty || hasNew(SenseHand.allCases.compactMap(device(of:)), since: asked) { return follow() }
+        followLater(failure.map { "\($0)" } ?? "stopped by the system")
+    }
+
+    /// Tries the start that was refused again after its wait.
+    private func followLater(_ why: String) {
+        again(after: tries, "spatial controllers not tracked: \(why)") { [starts, tries] in
+            if $0.starts == starts { $0.follow(tries: tries + 1) }
+        }
+    }
+
+    private func hasNew(_ devices: [SpatialDevice], since old: [SpatialDevice]) -> Bool {
+        devices.contains { new in !old.contains { $0 === new } }
     }
 }
 #endif
