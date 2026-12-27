@@ -381,6 +381,9 @@ final class SpatialRulesTests: XCTestCase {
             XCTAssertEqual(SpatialPulses.sharpness(hz), sharpness, accuracy: 1e-6, "\(hz) Hz")
         }
         XCTAssertEqual(SpatialPulses.sharpness(120 * Float(0.5).squareRoot()), 0.25, accuracy: 1e-5)
+        for hz in [Float.nan, .infinity, -.infinity, -120] {
+            XCTAssertEqual(SpatialPulses.sharpness(hz), 0, "\(hz) Hz")
+        }
     }
 }
 #endif

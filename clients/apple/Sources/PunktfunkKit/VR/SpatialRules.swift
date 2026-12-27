@@ -240,7 +240,10 @@ struct SpatialPulses: Sendable {
     }
 
     /// 0 up to 60 Hz and 1 from 240 Hz, half of it for each octave between: a pitch is felt in octaves.
-    /// Core Haptics names no pitch for a sharpness, so both ends are chosen, not measured.
-    static func sharpness(_ hz: Float) -> Float { min(max(log2(hz / 60) / 2, 0), 1) }
+    /// Core Haptics names no pitch for a sharpness, so both ends are chosen, not measured. A frequency
+    /// that is none is dull: Core Haptics must not get a sharpness that is no number.
+    static func sharpness(_ hz: Float) -> Float {
+        hz.isFinite && hz > 0 ? min(max(log2(hz / 60) / 2, 0), 1) : 0
+    }
 }
 #endif
