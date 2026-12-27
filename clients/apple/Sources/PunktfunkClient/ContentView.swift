@@ -355,6 +355,11 @@ struct ContentView: View {
         // tap uses, so trust policy / WoL / the approval sheet all come along. Never starts a
         // parallel session — this drives the one side this window holds.
         .onOpenURL { handleDeepLink($0) }
+        #if os(macOS)
+        // Without this macOS opens a new window for every link. The frontmost main window takes
+        // it instead, and a new one opens only when there is none.
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+        #endif
         #if os(iOS) || os(visionOS) || os(tvOS)
         // Coming back to the app re-arms the LAN browse: `onAppear` does not fire across
         // background/foreground, and a browse the system suspended does not resume on its own.
