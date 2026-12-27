@@ -463,7 +463,7 @@ These need something from the host and from the app. If one doesn't work, check 
 
 ## Mixing versions
 
-Update the host first, then the apps. Paired devices stay paired. If only one of the two knows a
+Before you update a host to 1.0.0, [move each device to the new key](/docs/pairing#move-a-device-to-the-new-key). After that, update the host first, then the apps. Devices that moved stay paired. If only one of the two knows a
 feature, the stream runs without it.
 
 | What | Current | What works together |

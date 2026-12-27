@@ -1,0 +1,8 @@
+• Join a friend's host from an invite link.
+• Use your phone or tablet as a controller for a game that is already on the host's screen.
+• Send files from your device to the host.
+• A Bluetooth DualSense works in full: triggers, haptics, speaker, touchpad.
+• Player numbers: you decide who is Player 1.
+• Take over a profile that another device is playing.
+• 5.1 and 7.1 sound reaches your receiver.
+• If a host on 1.0.0 doesn't know this device, pair again with its PIN.

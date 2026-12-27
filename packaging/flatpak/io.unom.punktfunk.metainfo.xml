@@ -204,6 +204,12 @@
   </branding>
 
   <releases>
+    <release version="1.0.0" date="2026-12-29">
+      <url type="details">https://git.unom.io/unom/punktfunk/releases/tag/v1.0.0</url>
+      <description>
+        <p>Friends join by invite link, split screen for up to four games, player numbers for controllers, a device as only a controller, files sent to the host, and updates from the app.</p>
+      </description>
+    </release>
     <release version="0.49.0" date="2026-12-09">
       <url type="details">https://git.unom.io/unom/punktfunk/releases/tag/v0.49.0</url>
       <description>
