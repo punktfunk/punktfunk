@@ -41,6 +41,7 @@ The host also checks itself. Open its [web console](/docs/web-console) and go to
 - [Stutter on a MacBook with ProMotion](/docs/troubleshooting-stream#the-stream-stutters-on-a-macbook-with-promotion)
 - [Stutter while NVIDIA Instant Replay is on (Windows)](/docs/troubleshooting-stream#stutter-while-nvidia-instant-replay-is-on-windows)
 - [The picture freezes for a moment, over and over (Windows)](/docs/troubleshooting-stream#the-picture-freezes-for-a-moment-over-and-over-windows)
+- [Every device stutters every few minutes (Windows)](/docs/troubleshooting-stream#windows-refuses-part-of-the-stream)
 - [The stream lags, then freezes, with a DualSense (Bazzite)](/docs/troubleshooting-input#stream-lags-then-freezes-with-a-dualsense-pad-bazzite-selinux)
 - [A PyroWave stream stutters](/docs/pyrowave#fitting-the-link)
 - [What the numbers in the stats overlay mean](/docs/stats), and
@@ -170,6 +171,7 @@ under **Diagnostics** → **Troubleshooting**. **Re-run checks** looks again aft
 | **Input control** (Mac) | Keyboard and mouse do nothing | In **System Settings** → **Privacy & Security** → **Accessibility** (macOS 27: **Device Control and Data Access**), allow Punktfunk Host. Then restart it |
 | **Virtual controllers** (Mac) | Games see no controller | Install Punktfunk Host from the [official disk image](/docs/macos-host#install) |
 | **Video encoder sharing** (NVIDIA) | Stutter | Close the recorder, or [pause Instant Replay](/docs/troubleshooting-stream#stutter-while-nvidia-instant-replay-is-on-windows) |
+| **Outgoing packets** (Windows) | Stutter on every device, also over a cable | [Turn off network throttling](/docs/troubleshooting-stream#windows-refuses-part-of-the-stream) |
 | **Competing streaming server** | Devices pair with the other server, or can't connect | [Another streaming host is installed](/docs/troubleshooting-connect#another-streaming-host-sunshine-apollo--is-installed) |
 | **Plugin sandbox** | No plugin runs, and the game library is empty | [Plugins can't be sandboxed here](/docs/plugins#plugins-cant-be-sandboxed-here) |
 | **Restart pending** | A setting you changed isn't in use yet | Restart Punktfunk from the banner on **Host** |

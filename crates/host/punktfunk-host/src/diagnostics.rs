@@ -31,6 +31,7 @@ pub mod ids {
     pub const PAD_AUDIO: &str = "pad_audio";
     pub const PAD_DRIVER: &str = "pad_driver";
     pub const ENCODER_SHARING: &str = "encoder_sharing";
+    pub const OUTGOING_PACKETS: &str = "outgoing_packets";
     pub const GPU_FIRMWARE: &str = "gpu_firmware";
     pub const SESSION_GPU: &str = "session_gpu";
     pub const PLUGIN_SANDBOX: &str = "plugin_sandbox";
@@ -582,6 +583,7 @@ mod tests {
             ids::OMARCHY_UPDATES,
             ids::VDISPLAY_DRIVER,
             ids::ENCODER_SHARING,
+            ids::OUTGOING_PACKETS,
             ids::GPU_FIRMWARE,
             ids::SESSION_GPU,
             ids::SCREEN_RECORDING,

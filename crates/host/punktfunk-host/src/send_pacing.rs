@@ -512,6 +512,21 @@ pub(crate) struct Pacer {
     paced: bool,
     sock_ns: u64,
     hand_off: HandOff,
+    /// Packets of the whole stream the socket did not take.
+    refused: u64,
+}
+
+/// The most packets one stream since the host started lost to a socket that did not take them.
+static MOST_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Refused packets in one stream from which the `outgoing_packets` check warns: about 1.4 MB, a
+/// few hundredths of a second of a 500 Mbit/s stream. Fewer are a hitch nobody changes Windows for.
+pub(crate) const REFUSED_WARN: u64 = 1_000;
+
+/// [`MOST_REFUSED`], for the check. A speed test overfills the socket on purpose and sends
+/// past the pacer, so its packets are not in it.
+pub(crate) fn most_refused() -> u64 {
+    MOST_REFUSED.load(Ordering::Relaxed)
 }
 
 impl Pacer {
@@ -539,6 +554,7 @@ impl Pacer {
             paced: false,
             sock_ns: 0,
             hand_off: HandOff::default(),
+            refused: 0,
         }
     }
 
@@ -703,6 +719,13 @@ impl Pacer {
 
     /// The frame's spread, first send to now, its hand-off, and the time spent inside `send`.
     pub(crate) fn finish(&mut self) -> (PaceStat, u64) {
+        if self.hand_off.refused > 0 {
+            self.refused += u64::from(self.hand_off.refused);
+            let most = MOST_REFUSED.fetch_max(self.refused, Ordering::Relaxed);
+            if cfg!(windows) && most < REFUSED_WARN && self.refused >= REFUSED_WARN {
+                crate::diagnostics::catalog::push_outgoing_packets();
+            }
+        }
         let spread_us = self
             .started
             .take()
@@ -1595,6 +1618,7 @@ mod tests {
         p.send(&packets(10, 1_440), |_| Ok::<_, ()>(5)).unwrap();
         let h = sent(&mut p);
         assert_eq!((h.packets, h.refused, h.runs.len()), (20, 5, 2));
+        assert!(p.refused == 5 && most_refused() >= 5, "the stream's count");
         assert!(h.runs[1].start_us >= 2_000, "{h:?}");
         p.begin(0);
         assert!(sent(&mut p).started.is_none());

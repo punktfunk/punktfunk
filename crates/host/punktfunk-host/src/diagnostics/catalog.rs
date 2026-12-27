@@ -50,6 +50,7 @@ pub(crate) fn register_all(reg: &Diagnostics, door: bool) {
     device(ids::PAD_AUDIO, pad_audio);
     device(ids::PAD_DRIVER, pad_driver);
     device(ids::ENCODER_SHARING, encoder_sharing);
+    device(ids::OUTGOING_PACKETS, outgoing_packets);
     device(ids::GPU_FIRMWARE, gpu_firmware);
     device(ids::SESSION_GPU, session_gpu);
     device(ids::SCREEN_RECORDING, screen_recording);
@@ -606,6 +607,94 @@ fn encoder_sharing() -> HostCheck {
         Some("diag_encoder_sharing_impact"),
         Some("diag_encoder_sharing_remedy"),
     )
+}
+
+/// Turns the throttle [`network_throttled`] reads off. Windows applies it at the next start.
+const THROTTLE_OFF: &str = r#"reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" /v NetworkThrottlingIndex /t REG_DWORD /d 0xffffffff /f"#;
+
+/// Whether Windows took what the streams sent. The throttle is on in every stock Windows and
+/// most hosts stream fine with it, so only packets Windows really refused make this warn.
+fn outgoing_packets() -> HostCheck {
+    if cfg!(windows) {
+        return outgoing_packets_verdict(crate::send_pacing::most_refused(), network_throttled());
+    }
+    HostCheck::inapplicable(ids::OUTGOING_PACKETS, "This check runs only on Windows.").worded(
+        "diag_pad_audio_na_windows_only",
+        None,
+        None,
+    )
+}
+
+/// Whether Windows slows network traffic down while sound or video plays. `0xffffffff` is off;
+/// no value means the default, which is on.
+#[cfg(windows)]
+fn network_throttled() -> bool {
+    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile")
+        .and_then(|k| k.get_value::<u32, _>("NetworkThrottlingIndex"))
+        .map_or(true, |index| index != u32::MAX)
+}
+
+#[cfg(not(windows))]
+fn network_throttled() -> bool {
+    false
+}
+
+/// `refused` is the most packets one stream lost to Windows' send queue, `throttled` whether the
+/// throttle is on.
+fn outgoing_packets_verdict(refused: u64, throttled: bool) -> HostCheck {
+    let id = ids::OUTGOING_PACKETS;
+    if refused < crate::send_pacing::REFUSED_WARN {
+        return HostCheck::ok(id, "Windows sends the streams without trouble.").worded(
+            "diag_outgoing_packets_ok_summary",
+            None,
+            None,
+        );
+    }
+    let (text, remedy_id, command) = if throttled {
+        (
+            "Windows slows network traffic down while sound plays, which can cause this. Turn that \
+             off with this command as administrator, then restart the host computer.",
+            "diag_outgoing_packets_throttle_remedy",
+            Some(THROTTLE_OFF.to_string()),
+        )
+    } else {
+        (
+            "Update the network adapter's driver. If that doesn't help, lower the bitrate in the \
+             app.",
+            "diag_outgoing_packets_driver_remedy",
+            None,
+        )
+    };
+    HostCheck::problem(
+        id,
+        CheckStatus::Warn,
+        Severity::Warning,
+        "Windows refused to send part of a stream",
+        "Some of the picture never left the host computer, so the stream stuttered.",
+    )
+    .with_remedy(Remedy {
+        text: text.to_string(),
+        command,
+        relogin_required: false,
+    })
+    .worded(
+        "diag_outgoing_packets_summary",
+        Some("diag_outgoing_packets_impact"),
+        Some(remedy_id),
+    )
+}
+
+/// Show the `outgoing_packets` warning the moment a stream crosses its limit, and leave what a
+/// report needs in the log.
+pub(crate) fn push_outgoing_packets() {
+    tracing::warn!(
+        refused = crate::send_pacing::most_refused(),
+        network_throttled = network_throttled(),
+        "Windows refused part of a stream's packets"
+    );
+    crate::diagnostics::registry().set(outgoing_packets());
 }
 
 /// How to update the firmware a graphics card loads.
@@ -1768,6 +1857,23 @@ mod tests {
             let row = session_gpu_verdict(2, Some(copy));
             assert_eq!(row.status, CheckStatus::Warn);
             assert_eq!(row.impact_id.as_deref(), Some(impact));
+        }
+    }
+
+    /// The stock throttle alone is no problem. Refused packets are, and the command to turn the
+    /// throttle off comes only while it is on.
+    #[test]
+    fn only_refused_packets_warn_about_the_network_throttle() {
+        let limit = crate::send_pacing::REFUSED_WARN;
+        assert_eq!(outgoing_packets_verdict(0, true).status, CheckStatus::Ok);
+        assert_eq!(
+            outgoing_packets_verdict(limit - 1, true).status,
+            CheckStatus::Ok
+        );
+        for (throttled, command) in [(true, Some(THROTTLE_OFF)), (false, None)] {
+            let row = outgoing_packets_verdict(limit, throttled);
+            assert_eq!(row.status, CheckStatus::Warn);
+            assert_eq!(row.remedy.unwrap().command.as_deref(), command);
         }
     }
 

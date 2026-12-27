@@ -867,6 +867,7 @@
 	"diag_pad_audio_title": "Controller-Lautsprecher",
 	"diag_pad_driver_title": "Treiber für virtuelle Controller",
 	"diag_encoder_sharing_title": "Geteilter Video-Encoder",
+	"diag_outgoing_packets_title": "Ausgehende Pakete",
 	"diag_gpu_firmware_title": "Grafikkarten-Firmware",
 	"diag_session_gpu_title": "Grafikkarte für Streams",
 	"diag_niri_virtual_outputs_title": "Virtuelle Bildschirme unter niri",

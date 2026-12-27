@@ -97,8 +97,9 @@ In Moonlight, lower the bitrate in Moonlight's own settings.
 
 If the stutter comes back at regular intervals, look at
 [Wi-Fi scans](#the-stream-stutters-for-a-few-seconds-every-few-minutes),
-[ProMotion on a MacBook](#the-stream-stutters-on-a-macbook-with-promotion) and
-[repeated freezes from a Windows host](#the-picture-freezes-for-a-moment-over-and-over-windows).
+[ProMotion on a MacBook](#the-stream-stutters-on-a-macbook-with-promotion),
+[repeated freezes from a Windows host](#the-picture-freezes-for-a-moment-over-and-over-windows) and
+[a Windows host that refuses part of the stream](#windows-refuses-part-of-the-stream).
 
 ### The picture is blocky, or the bitrate stays low
 
@@ -209,6 +210,25 @@ the line names the cause:
      **Displays** → **Customize** → **Your monitors while streaming** → **Stay on, stream is main**.
   2. Close SteelSeries GG and SignalRGB, which ask every display for its state.
   3. Set another **Refresh rate** in the app.
+
+### Every device stutters every few minutes (Windows) [#windows-refuses-part-of-the-stream]
+
+`lost` rises on every device, also on one with a cable, and a lower bitrate only makes it rarer. In
+the web console, the health check **Outgoing packets** says that Windows refused to send part of a
+stream. Windows slows network traffic down while sound plays, which can cause this.
+
+1. On the host, open PowerShell with **Run as administrator** and turn the throttling off:
+
+   ```powershell
+   reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" /v NetworkThrottlingIndex /t REG_DWORD /d 0xffffffff /f
+   ```
+
+2. Restart the host computer.
+
+If the check warns again, update the network adapter's driver, or lower **Bitrate** in the app.
+
+The setting applies to all of Windows. To go back to the default, run the same command with `/d 10`
+and restart.
 
 ## Messages from the app
 
