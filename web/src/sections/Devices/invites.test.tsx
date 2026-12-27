@@ -347,6 +347,12 @@ test("a row says how long, who joined, and whose server is silent", () => {
 	const silent = invite({ state: "no_answer" });
 	expect(inviteStatus(silent, false, NOW).text).toContain("this host");
 	expect(inviteStatus(silent, true, NOW).text).toContain("your invite server");
+	const older = invite({ state: "server_outdated" });
+	expect(inviteStatus(older, true, NOW).text).toContain("Update your invite");
+	expect(inviteStatus(older, false, NOW).text).toContain("later");
+	const host = inviteStatus(invite({ state: "host_outdated" }), false, NOW);
+	expect(host).toMatchObject({ warn: true });
+	expect(host.text).toContain("Update this host");
 });
 
 const Header: FC = () => {

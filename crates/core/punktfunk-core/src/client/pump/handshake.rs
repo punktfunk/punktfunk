@@ -1932,7 +1932,7 @@ mod tests {
         ConnectParams {
             invite: Some(crate::client::Invite {
                 server: server.to_string(),
-                secret: fake::SECRET,
+                code: fake::code(),
                 rejoin: Some([1; 16]),
             }),
             identity: Some(endpoint::generate_identity().unwrap()),

@@ -49,7 +49,7 @@ impl Device {
             }),
             invite: Some(Invite {
                 server: invite.server,
-                secret: invite.secret,
+                code: invite.code,
                 rejoin,
             }),
             name: Some("Anna's Deck".into()),
@@ -117,8 +117,8 @@ fn a_friend_joins_from_a_link_and_comes_back_until_the_invite_ends() {
     let (knock, code) = asking(&invites).unwrap();
     assert_eq!(code, punktfunk_core::fp::device_code(&friend.fingerprint));
     soon("the friend is told to wait", &|| friend.waits() == 1);
-    let secret = pf_client_core::deeplink::parse(&link).unwrap().invite;
-    let keys = Keys::new(&secret.unwrap().secret);
+    let opened = pf_client_core::deeplink::parse(&link).unwrap().invite;
+    let keys = Keys::new(&opened.unwrap().code);
     let told = server.answers(&keys);
     assert!(!told.is_empty() && told.iter().all(|a| *a == Answer::Waiting));
     assert!(np.list().is_empty() && !join.is_finished());

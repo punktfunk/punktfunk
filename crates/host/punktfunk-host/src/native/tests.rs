@@ -13,6 +13,27 @@ pub(in crate::native) use vr::CHILD as VR_CHILD;
 /// Where these tests dial: the family a client endpoint binds follows it.
 const LOOPBACK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
+/// The room for a paste reads the sender's bytes over half a second, never over one frame.
+#[test]
+fn a_wire_rate_is_read_over_half_a_second() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut wire = WireRate::new(start, 1_000);
+    assert_eq!(wire.read(start + Duration::from_millis(100), 9_000), 0.0);
+    assert_eq!(
+        wire.read(start + Duration::from_secs(1), 501_000),
+        500_000.0
+    );
+    assert_eq!(
+        wire.read(start + Duration::from_millis(1200), 900_000),
+        500_000.0
+    );
+    assert_eq!(
+        wire.read(start + Duration::from_secs(2), 901_000),
+        400_000.0
+    );
+}
+
 /// A dial holds on the seat its unlock started until that seat runs with its host's pin, and
 /// lets go once a seat it saw starting is down again.
 #[test]

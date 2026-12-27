@@ -141,10 +141,14 @@ pub(super) fn install_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
         })
         .collect();
     let failed = w.install == InstallPhase::Failed;
-    let status = match (failed, w.uninstall) {
-        (true, _) => tools::wizard_install_failed(),
-        (false, true) => tools::wizard_removing(),
-        (false, false) => tools::wizard_installing(),
+    let status = if failed {
+        tools::wizard_install_failed()
+    } else if w.uninstall {
+        tools::wizard_removing()
+    } else if w.offer == Offer::Update {
+        tools::wizard_updating()
+    } else {
+        tools::wizard_installing()
     };
     let status = if failed {
         TextBlock::new()

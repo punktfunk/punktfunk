@@ -2411,7 +2411,8 @@ typedef struct {
     // host's fingerprint, the only one a join proves, and does not read `pin_sha256`.
     // `on_pending` reports that the operator decides, which may take ten minutes.
     const char *invite_server;
-    // The invite's secret: the 16 characters of its link, NUL-terminated. Never log it.
+    // The invite's code: the 32 characters of its link, NUL-terminated. It holds the invite's
+    // secret: never log it.
     const char *invite_code;
     // The 16-byte token [`punktfunk_connection_joined`] gave at the last connect to this host,
     // or null. The host lets a device that has it in without asking its operator.

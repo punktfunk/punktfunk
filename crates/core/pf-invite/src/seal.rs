@@ -1,7 +1,8 @@
 //! What the host and the device tell each other through the invite server, and the keys it is
 //! sealed with.
 //!
-//! Every key comes from the invite's secret, which only the link carries. [`Keys`] seals and
+//! Every key comes from the invite's code ([`Keys::code`]), which only the link carries whole:
+//! the server knows its first half, the id. [`Keys`] seals and
 //! opens the two plaintexts, [`Knock`] and [`Answer`], with ChaCha20-Poly1305 and a fresh random
 //! nonce each time. The associated data binds the version, the message type, the invite and the
 //! knock, so a sealed part opens only where it was meant to go. A forwarded message keeps the
@@ -15,7 +16,7 @@ use std::net::SocketAddr;
 use chacha20poly1305::aead::{Aead, Generate, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 
-use crate::{hmac, put_addr, put_addrs, Addrs, Reader, ANSWER, KNOCK, VERSION};
+use crate::{hmac, put_addr, put_addrs, Addrs, InviteId, Reader, ANSWER, KNOCK, VERSION};
 
 const MAX_NAME: usize = 64;
 const MAX_PLATFORM: usize = 16;
@@ -72,18 +73,24 @@ pub enum Denial {
 
 /// The keys of one invite.
 pub struct Keys {
-    /// What the server matches the host and the device by.
-    pub invite_id: [u8; 16],
+    pub invite_id: InviteId,
     prk: [u8; 32],
     knock: [u8; 32],
     answer: [u8; 32],
 }
 
 impl Keys {
-    pub fn new(secret: &[u8; 10]) -> Self {
-        let prk = hmac(b"punktfunk invite v1", &[secret]);
+    /// The code of the invite that `token` opens: its id, then `secret`, ten random bytes that
+    /// the server never sees. The invite's link shows it ([`crate::link_code`]).
+    pub fn code(token: &[u8; 16], secret: &[u8; 10]) -> [u8; 20] {
+        let id = crate::invite_id(token);
+        std::array::from_fn(|i| if i < 10 { id[i] } else { secret[i - 10] })
+    }
+
+    pub fn new(code: &[u8; 20]) -> Self {
+        let prk = hmac(b"punktfunk invite v2", &[code]);
         Keys {
-            invite_id: expand(&prk, b"id", &[]),
+            invite_id: std::array::from_fn(|i| code[i]),
             knock: expand(&prk, b"knock", &[]),
             answer: expand(&prk, b"answer", &[]),
             prk,
@@ -283,7 +290,11 @@ mod tests {
     use super::*;
     use crate::MAX_SEALED;
 
-    const SECRET: [u8; 10] = [0x00, 0x44, 0x32, 0x14, 0xc7, 0x42, 0x54, 0xb6, 0x35, 0xcf];
+    /// `Keys::code(&[0x70; 16], …)` of the secret 00443214c74254b635cf.
+    const CODE: [u8; 20] = [
+        0x85, 0xff, 0x55, 0x2c, 0x7f, 0x1f, 0xbc, 0xd8, 0xa4, 0xa3, 0x00, 0x44, 0x32, 0x14, 0xc7,
+        0x42, 0x54, 0xb6, 0x35, 0xcf,
+    ];
     const ID: [u8; 16] = [0x4b; 16];
 
     fn hex(bytes: &[u8]) -> String {
@@ -319,32 +330,34 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_fixes_the_id_and_every_key() {
-        let keys = Keys::new(&SECRET);
-        assert_eq!(hex(&keys.invite_id), "cd3d0546a87667f1043a76ee36bf8a4c");
+    fn a_code_fixes_the_id_and_every_key() {
+        let secret = *CODE.last_chunk().unwrap();
+        assert_eq!(Keys::code(&[0x70; 16], &secret), CODE);
+        let keys = Keys::new(&CODE);
+        assert_eq!(hex(&keys.invite_id), "85ff552c7f1fbcd8a4a3");
         assert_eq!(
             hex(&keys.knock),
-            "d4ca4f449222526726671b9ba17f1b484c4c4db8919292256361d03c277cf0c4"
+            "461d0f48b07b92500e553c34cb21ef812444a428f5b01afd77efb5c82a365943"
         );
         assert_eq!(
             hex(&keys.answer),
-            "0ea63a8a24870c5d1a9b05a7873ed8a606943cb0523cc764b9bf4459c1c0e21d"
+            "de0bcf6e5ed66772dc1db863b13c18c19af9dd990f115b425bc413fc215b3506"
         );
-        assert_eq!(hex(&keys.punch_tag(&ID)), "ab25b218050a949a");
+        assert_eq!(hex(&keys.punch_tag(&ID)), "1b8ffa845a1296dc");
     }
 
     /// The host works the proof out again from the token it stored, so both ends must agree on
     /// every byte that goes in.
     #[test]
     fn a_rejoin_proof_names_its_token_invite_device_and_address() {
-        let keys = Keys::new(&SECRET);
+        let keys = Keys::new(&CODE);
         let (token, device) = ([5; 16], [1; 32]);
         let from = addrs();
         let proof = keys.rejoin_proof(&token, &device, &from);
-        assert_eq!(hex(&proof), "20cb38ef064211116af324e710c4b71d");
+        assert_eq!(hex(&proof), "54103932c4076f66e2fe3d2d5fb2fe75");
         assert_ne!(proof, keys.rejoin_proof(&[6; 16], &device, &from));
         assert_ne!(proof, keys.rejoin_proof(&token, &[2; 32], &from));
-        let other = Keys::new(&[0; 10]);
+        let other = Keys::new(&[0; 20]);
         assert_ne!(proof, other.rejoin_proof(&token, &device, &from));
         let v4 = Addrs { v6: None, ..from };
         assert_ne!(proof, keys.rejoin_proof(&token, &device, &v4));
@@ -355,7 +368,7 @@ mod tests {
 
     #[test]
     fn plaintexts_round_trip_and_fit_a_datagram() {
-        let keys = Keys::new(&SECRET);
+        let keys = Keys::new(&CODE);
         let smallest = Knock {
             fingerprint: [1; 32],
             name: String::new(),
@@ -418,7 +431,7 @@ mod tests {
 
     #[test]
     fn a_sealed_part_opens_only_unchanged_and_in_its_place() {
-        let keys = Keys::new(&SECRET);
+        let keys = Keys::new(&CODE);
         let sealed = keys.seal_knock(&ID, &largest_knock());
         assert_ne!(sealed, keys.seal_knock(&ID, &largest_knock()), "nonce");
         for i in 0..sealed.len() {
@@ -428,7 +441,7 @@ mod tests {
         }
         assert_eq!(keys.open_knock(&ID, &sealed[..11]), None);
         assert_eq!(keys.open_knock(&[0; 16], &sealed), None, "knock id");
-        assert_eq!(Keys::new(&[0; 10]).open_knock(&ID, &sealed), None, "secret");
+        assert_eq!(Keys::new(&[0; 20]).open_knock(&ID, &sealed), None, "code");
 
         // One change of the associated data at a time, under the right key.
         let aad = keys.aad(KNOCK, &ID);

@@ -19,9 +19,11 @@ use super::plan::Artifact;
 use super::{NetCategory, NetProfile, TaskState, WinFacts, WinInstall};
 
 /// One per flow worth reviewing.
-pub const WIN_PRESETS: [&str; 9] = [
+pub const WIN_PRESETS: [&str; 11] = [
     "win11-fresh",
     "win11-upgrade",
+    "win11-same",
+    "win11-older",
     "win11-sunshine",
     "win11-public",
     "win11-uninstall",
@@ -63,6 +65,7 @@ fn fresh_box() -> WinFacts {
             name: "Home".into(),
             category: NetCategory::Private,
         }],
+        public_fw_open: false,
         steam_audio_drivers: true,
         tray_autostart: false,
         vulkan_layer_registered: false,
@@ -73,11 +76,11 @@ fn fresh_box() -> WinFacts {
     }
 }
 
-fn installed_box(location: String) -> WinFacts {
+fn installed_box(version: &str) -> WinFacts {
     WinFacts {
         installed: Some(WinInstall {
-            version: Some("0.34.0".into()),
-            location: Some(location),
+            version: Some(version.into()),
+            location: Some(sandbox_app_dir()),
         }),
         host_env_present: true,
         web_password_present: true,
@@ -98,7 +101,10 @@ pub fn win_preset(name: &str) -> Option<WinPreset> {
     };
     Some(match name {
         "win11-fresh" => host(fresh_box()),
-        "win11-upgrade" => host(installed_box(sandbox_app_dir())),
+        "win11-upgrade" => host(installed_box("0.34.0")),
+        // The box against this installer: its own version, then one above it.
+        "win11-same" => host(installed_box(env!("CARGO_PKG_VERSION"))),
+        "win11-older" => host(installed_box("999.0.0")),
         "win11-sunshine" => host(WinFacts {
             competing_hosts: vec!["SunshineService".into()],
             mgmt_port_in_use: true,
@@ -112,7 +118,7 @@ pub fn win_preset(name: &str) -> Option<WinPreset> {
             ..fresh_box()
         }),
         "win11-uninstall" => WinPreset {
-            facts: installed_box(sandbox_app_dir()),
+            facts: installed_box("0.34.0"),
             artifact: Artifact::Host,
             uninstall: true,
         },

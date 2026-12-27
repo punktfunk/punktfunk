@@ -129,7 +129,7 @@ data class ConnectRequest(
     /** The invite server to join the host through, `host[:port]`: [host], [port] and [pinHex] are
      *  then read for nothing, and [pqPinHex] and the ML-DSA-87 identity are needed. */
     val inviteServer: String = "",
-    /** The invite's code as its link writes it, 16 characters: a secret. */
+    /** The invite's code as its link writes it, 32 characters: it holds a secret. */
     val inviteCode: String = "",
     /** The token [NativeBridge.nativeJoined] gave at the last join, 32 hex, or empty: a secret. */
     val inviteRejoinHex: String = "",

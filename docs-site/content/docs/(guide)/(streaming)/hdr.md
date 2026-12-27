@@ -187,10 +187,10 @@ This happens when Windows refuses to turn HDR on for the stream's screen. The ho
 
 ### A Vulkan game on Windows says HDR isn't supported
 
-NVIDIA and AMD drivers hide HDR from Vulkan games on a virtual display. Run the installer again and tick
-**HDR Vulkan layer**, which shows it to them. It skips some games with anti-cheat. To turn it off for one
-game, set `DISABLE_PF_VKHDR=1` in the game's environment, or list its program in
-`PF_VKHDR_EXCLUDE=foo.exe,bar.exe`. Direct3D games don't need it.
+NVIDIA and AMD drivers hide HDR from Vulkan games on a virtual display. Run the installer again, click
+**Reconfigure** and turn on **HDR Vulkan layer**, which shows it to them. It skips some games with
+anti-cheat. To turn it off for one game, set `DISABLE_PF_VKHDR=1` in the game's environment, or list
+its program in `PF_VKHDR_EXCLUDE=foo.exe,bar.exe`. Direct3D games don't need it.
 
 ### An HDR stream is green on a Windows computer with an AMD graphics card
 

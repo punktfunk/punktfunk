@@ -19,6 +19,16 @@ pub enum Seams {
     },
 }
 
+impl Seams {
+    /// The version this run installs.
+    pub fn version(&self) -> &str {
+        match self {
+            Seams::Demo { .. } => env!("CARGO_PKG_VERSION"),
+            Seams::Real { version, .. } => version,
+        }
+    }
+}
+
 /// `app/` → `{app}`; `staging/` stays where it is — the plan's `<staging>` points at it, and
 /// the root's protected DACL is inherited, which is what the driver legs require.
 pub struct DirPayload {

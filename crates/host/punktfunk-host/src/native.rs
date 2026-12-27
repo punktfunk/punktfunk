@@ -2127,7 +2127,7 @@ async fn wire_session(
         controls.grants.clone(),
         clip_enabled.clone(),
         clip_target(n.terms.compositor, &gamescope_xwayland),
-        video_room(&shared),
+        video_room(&shared, who.counters.clone()),
     )
     .await;
     let to_control = ToControl {
@@ -3371,20 +3371,57 @@ fn spawn_end_watch(scope: &SessionScope) {
 }
 
 /// What the session's video leaves spare on the device's link, in bytes a second: the link
-/// rate the device measured, less the encoder's rate with its FEC. `None` until the device
-/// has measured one.
-fn video_room(shared: &wiring::SessionShared) -> punktfunk_core::files::Room {
-    let (link, video, fec) = (
+/// rate the device measured, less the encoder's rate with its FEC, or less what this
+/// session put on the wire of late where that is more. An encoder runs over its target, so
+/// the target alone would show room that is not there. A still picture sends less than
+/// its target, and the room does not grow into what the next moving one needs. `None`
+/// until the device has measured a link rate.
+fn video_room(
+    shared: &wiring::SessionShared,
+    counters: Arc<crate::session_status::SessionCounters>,
+) -> punktfunk_core::files::Room {
+    let (link, target, fec) = (
         shared.link_kbps.clone(),
         shared.live_bitrate.clone(),
         shared.fec_target.clone(),
     );
+    let start = WireRate::new(std::time::Instant::now(), counters.link.egress_bytes());
+    let wire = std::sync::Mutex::new(start);
     Arc::new(move || {
-        let link = u64::from(link.load(Ordering::Relaxed));
-        let fec = u64::from(fec.load(Ordering::Relaxed));
-        let video = u64::from(video.load(Ordering::Relaxed)) * (100 + fec) / 100;
-        (link != 0).then(|| link.saturating_sub(video) as f64 * 125.0)
+        let link = f64::from(link.load(Ordering::Relaxed)) * 125.0;
+        let fec = f64::from(fec.load(Ordering::Relaxed));
+        let allowed = f64::from(target.load(Ordering::Relaxed)) * 125.0 * (100.0 + fec) / 100.0;
+        let mut wire = wire.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = wire.read(std::time::Instant::now(), counters.link.egress_bytes());
+        (link != 0.0).then(|| (link - allowed.max(sent)).max(0.0))
     })
+}
+
+/// Bytes a second a session's sender put on the wire, read over half a second or more.
+struct WireRate {
+    at: std::time::Instant,
+    bytes: u64,
+    rate: f64,
+}
+
+impl WireRate {
+    /// A rate over less time than this is one frame's burst, or the gap after it.
+    const OVER: std::time::Duration = std::time::Duration::from_millis(500);
+
+    fn new(at: std::time::Instant, bytes: u64) -> WireRate {
+        let rate = 0.0;
+        WireRate { at, bytes, rate }
+    }
+
+    /// The rate at `now`, with the sender's count at `bytes`.
+    fn read(&mut self, now: std::time::Instant, bytes: u64) -> f64 {
+        let since = now.saturating_duration_since(self.at);
+        if since >= Self::OVER {
+            self.rate = bytes.saturating_sub(self.bytes) as f64 / since.as_secs_f64();
+            (self.at, self.bytes) = (now, bytes);
+        }
+        self.rate
+    }
 }
 
 /// The clipboard coordinator. Without CLIPBOARD at the start it never starts (a watcher that
