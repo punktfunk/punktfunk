@@ -62,6 +62,17 @@ impl Shelf {
     }
 }
 
+/// A title that a shelf's profile hides or shows again. The player may have selected another shelf
+/// by the time the host answers, or before they press Undo.
+#[derive(Clone, Debug)]
+pub struct HiddenTitle {
+    shelf: Shelf,
+    id: String,
+    title: String,
+    /// The name of the shelf's profile.
+    profile_name: String,
+}
+
 /// A paired host as the Desktops section shows it.
 #[derive(Clone, Debug)]
 pub struct Desktop {
@@ -145,8 +156,10 @@ pub enum LibraryMsg {
     PlayedHere(u64, Option<String>, Vec<RunningGame>),
     /// Hide a title for the shelf's profile, or show one again (`false`).
     SetHidden(String, bool),
+    /// Undo a hide: show the title again on the shelf it was hidden from.
+    Unhide(Box<HiddenTitle>),
     /// What the host made of it, for the shelf of that generation.
-    HiddenSet(u64, String, bool, hide::Outcome),
+    HiddenSet(u64, Box<HiddenTitle>, bool, hide::Outcome),
     /// Show what the shelf's profile hides in its place, or the shelf again.
     ShowHidden(bool),
     HiddenListed(u64, Result<Vec<GameEntry>, LibraryError>),
@@ -177,8 +190,8 @@ pub enum LibraryOutput {
     Connect(ConnectRequest),
     WakeConnect(ConnectRequest),
     Toast(String),
-    /// A title left the shelf: the line, and the title's id that Undo shows again.
-    Hidden(String, String),
+    /// A title left its shelf: the line, and what Undo shows again.
+    Hidden(String, Box<HiddenTitle>),
     ShowHosts,
     Pair(ConnectRequest),
 }
@@ -585,16 +598,27 @@ impl SimpleComponent for LibraryPage {
                 }
             }
             LibraryMsg::EndGame(id) => self.confirm_end(&id),
-            LibraryMsg::SetHidden(id, hidden) => self.set_hidden(id, hidden),
-            LibraryMsg::HiddenSet(generation, id, hidden, outcome) => {
-                let name = self.view.hides.borrow().clone().unwrap_or_default();
-                let notice = outcome.notice(hidden, &self.title(&id), &name);
+            LibraryMsg::SetHidden(id, hidden) => {
+                if let Some(shelf) = self.shelf() {
+                    let title = HiddenTitle {
+                        shelf,
+                        title: self.title(&id),
+                        profile_name: self.view.hides.borrow().clone().unwrap_or_default(),
+                        id,
+                    };
+                    self.set_hidden(Box::new(title), hidden);
+                }
+            }
+            LibraryMsg::Unhide(title) => self.set_hidden(title, false),
+            LibraryMsg::HiddenSet(generation, title, hidden, outcome) => {
+                let notice = outcome.notice(hidden, &title.title, &title.profile_name);
                 let done = outcome == hide::Outcome::Done;
-                if done && generation == self.generation {
-                    self.moved(&id, hidden);
+                let shown = self.shelf().is_some_and(|s| s.same_shelf(&title.shelf));
+                if done && shown && generation == self.generation {
+                    self.moved(&title.id, hidden);
                 }
                 out(match done && hidden {
-                    true => LibraryOutput::Hidden(notice, id),
+                    true => LibraryOutput::Hidden(notice, title),
                     false => LibraryOutput::Toast(notice),
                 });
             }
@@ -1335,9 +1359,8 @@ impl LibraryPage {
             .unwrap_or_else(|| id.to_string())
     }
 
-    /// The shelf's host as this device reaches its management lane.
-    fn shelf_api(&self) -> Option<(String, library::HostApi)> {
-        let shelf = self.shelf()?;
+    /// `shelf`'s profile, and its host as this device reaches its management lane.
+    fn shelf_api(&self, shelf: Shelf) -> Option<(String, library::HostApi)> {
         let profile = shelf.profile?;
         let pin = shelf.req.host.pin().and_then(crate::trust::parse_hex32);
         let (addr, port) = (&shelf.req.host.addr, shelf.req.host.port);
@@ -1345,18 +1368,18 @@ impl LibraryPage {
         Some((profile, api))
     }
 
-    /// Hide (`hidden`) or show title `id` for the shelf's profile, on a worker. The host's
-    /// answer comes back as [`LibraryMsg::HiddenSet`].
-    fn set_hidden(&self, id: String, hidden: bool) {
-        let Some((profile, api)) = self.shelf_api() else {
+    /// Hide (`hidden`) or show `title` for its shelf's profile, on a worker. The host's answer
+    /// comes back as [`LibraryMsg::HiddenSet`].
+    fn set_hidden(&self, title: Box<HiddenTitle>, hidden: bool) {
+        let Some((profile, api)) = self.shelf_api(title.shelf.clone()) else {
             return;
         };
         let (sender, generation) = (self.view.sender.clone(), self.generation);
         std::thread::Builder::new()
             .name("punktfunk-hide".into())
             .spawn(move || {
-                let outcome = hide::set_hidden(&api, &profile, &id, hidden);
-                let _ = sender.send(LibraryMsg::HiddenSet(generation, id, hidden, outcome));
+                let outcome = hide::set_hidden(&api, &profile, &title.id, hidden);
+                let _ = sender.send(LibraryMsg::HiddenSet(generation, title, hidden, outcome));
             })
             .expect("spawn hide thread");
     }
@@ -1431,7 +1454,7 @@ impl LibraryPage {
 
     /// Ask the host what the shelf's profile hides, on a worker.
     fn load_hidden(&mut self) {
-        let Some((profile, api)) = self.shelf_api() else {
+        let Some((profile, api)) = self.shelf().and_then(|s| self.shelf_api(s)) else {
             return;
         };
         self.widgets.stack.set_visible_child_name("loading");

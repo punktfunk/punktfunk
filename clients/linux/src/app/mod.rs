@@ -15,7 +15,7 @@ mod unlock;
 mod updates;
 
 use crate::hosts::{self, ConnectRequest, HostsMsg, HostsOutput, HostsPage, Phase};
-use crate::library::{LibraryInit, LibraryMsg, LibraryOutput, LibraryPage};
+use crate::library::{HiddenTitle, LibraryInit, LibraryMsg, LibraryOutput, LibraryPage};
 use crate::store::{Changed, Store};
 use crate::trust;
 use adw::prelude::*;
@@ -227,8 +227,8 @@ pub enum AppMsg {
     /// End this card key's stream the way its window does, or every stream with `None`.
     Disconnect(Option<pf_client_core::connect::CardKey>),
     Toast(String),
-    /// A title left the Library's shelf: the line, with Undo for the title's id.
-    Hidden(String, String),
+    /// A title left a shelf of the Library: the line, with Undo for that title on that shelf.
+    Hidden(String, Box<HiddenTitle>),
     /// A plain connect the host parked for its operator: show the session's waiting dialog.
     AwaitingApproval(connect::SessionKey),
     /// The app's own update.
@@ -382,7 +382,7 @@ impl SimpleComponent for AppModel {
                 LibraryOutput::Connect(req) => AppMsg::Play { req, asleep: false },
                 LibraryOutput::WakeConnect(req) => AppMsg::Play { req, asleep: true },
                 LibraryOutput::Toast(msg) => AppMsg::Toast(msg),
-                LibraryOutput::Hidden(msg, id) => AppMsg::Hidden(msg, id),
+                LibraryOutput::Hidden(msg, title) => AppMsg::Hidden(msg, title),
                 LibraryOutput::ShowHosts => AppMsg::ShowView("hosts"),
                 LibraryOutput::Pair(req) => AppMsg::Pair(req),
             });
@@ -681,12 +681,12 @@ impl SimpleComponent for AppModel {
             }
             AppMsg::Toast(msg) => self.toast(&msg),
             AppMsg::Update(msg) => self.on_update(msg, &sender),
-            AppMsg::Hidden(msg, id) => {
+            AppMsg::Hidden(msg, title) => {
                 let toast = plain_toast(&msg);
                 toast.set_button_label(Some(pf_l10n::common::common_undo()));
                 let library = self.library.sender().clone();
                 toast.connect_button_clicked(move |_| {
-                    library.emit(LibraryMsg::SetHidden(id.clone(), false));
+                    library.emit(LibraryMsg::Unhide(title.clone()));
                 });
                 self.toasts.add_toast(toast);
             }
