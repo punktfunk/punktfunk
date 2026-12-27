@@ -38,6 +38,13 @@ struct SpatialInputs: Equatable, Sendable {
     var charge: Float = 0
     var power = Power.unknown
 
+    /// Adds what one of GameController's names for `button` says. A button can go by more than one name:
+    /// it is down when any of them is.
+    mutating func add(_ button: VrButtons, isPressed: Bool, isTouched: Bool) {
+        if isPressed { pressed.insert(button) }
+        if isTouched { touched.insert(button) }
+    }
+
     /// The wire's controller, but for its counts and its time. GameController has no distance of a
     /// finger, so "near" is a touch. A button need not have a touch sensor, and what presses it touches it.
     func wire(edges: SIMD8<UInt8>, reportedNs: UInt64) -> PunktfunkVrController {

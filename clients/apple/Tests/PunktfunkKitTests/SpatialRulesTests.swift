@@ -57,6 +57,18 @@ final class SpatialRulesTests: XCTestCase {
         XCTAssertEqual([near.grip, near.grip_near, near.trigger_near], [0, 1, 0])
     }
 
+    func testAButtonIsDownUnderAnyOfItsNames() {
+        for (first, second) in [(true, false), (false, true)] {
+            var inputs = SpatialInputs()
+            inputs.add(.menu, isPressed: first, isTouched: second)
+            inputs.add(.menu, isPressed: second, isTouched: first)
+            XCTAssertEqual(inputs, SpatialInputs(pressed: .menu, touched: .menu))
+        }
+        var inputs = SpatialInputs()
+        inputs.add(.menu, isPressed: false, isTouched: false)
+        XCTAssertEqual(inputs, SpatialInputs())
+    }
+
     func testTheBattery() {
         let charge = { (level: Float) in SpatialInputs(charge: level).wire(edges: .zero, reportedNs: 0).charge }
         XCTAssertEqual(charge(0), 255, "GameController says 0 for a level it does not know")

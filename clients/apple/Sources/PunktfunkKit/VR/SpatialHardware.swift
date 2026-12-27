@@ -177,19 +177,19 @@ private final class SpatialPad: SpatialDevice, @unchecked Sendable {
         }
     }
 
-    /// The face buttons and the menu button go by more than one name: GameController names a button by
-    /// its place on a gamepad, which half a pair has only half of.
+    /// GameController names a button by its place on a gamepad, which half a pair has only half of, and
+    /// does not say which name the menu button and the face buttons get. So both names are asked.
     private static func inputs(_ state: any GCDevicePhysicalInputState, _ battery: GCDeviceBattery?) -> SpatialInputs {
         let buttons = state.buttons
         let named: [(VrButtons, (any GCButtonElement)?)] = [
             (.trigger, buttons[.trigger]), (.grip, buttons[.grip]), (.stick, buttons[.thumbstickButton]),
-            (.menu, buttons[.menu] ?? buttons[.options]),
-            (.lower, buttons[.a] ?? buttons[.x]), (.upper, buttons[.b] ?? buttons[.y]),
+            (.menu, buttons[.menu]), (.menu, buttons[.options]),
+            (.lower, buttons[.a]), (.lower, buttons[.x]), (.upper, buttons[.b]), (.upper, buttons[.y]),
         ]
         var inputs = SpatialInputs()
-        for (button, element) in named {
-            if element?.pressedInput.isPressed == true { inputs.pressed.insert(button) }
-            if element?.touchedInput?.isTouched == true { inputs.touched.insert(button) }
+        for case (let button, let element?) in named {
+            inputs.add(
+                button, isPressed: element.pressedInput.isPressed, isTouched: element.touchedInput?.isTouched == true)
         }
         inputs.trigger = buttons[.trigger]?.pressedInput.value ?? 0
         if let stick = state.dpads[.thumbstick]?.xyAxes.value { inputs.stick = SIMD2(stick.x, stick.y) }
