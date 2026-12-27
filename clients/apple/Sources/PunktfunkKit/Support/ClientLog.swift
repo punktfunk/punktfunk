@@ -77,12 +77,17 @@ public enum ClientLogRing {
         }
     }
 
-    /// The bundle's first line: `punktfunk-apple 0.31.0 (42) (iOS 26.0.0 arm64; Apple TV) — client
-    /// log bundle` — the same shape as the session client's, so the host's log page reads them alike.
-    public static func header() -> String {
+    /// This app's version with its build, `0.31.0 (42)`.
+    public static var appVersion: String {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "dev"
         let build = info?["CFBundleVersion"] as? String
+        return build.map { "\(version) (\($0))" } ?? version
+    }
+
+    /// The bundle's first line: `punktfunk-apple 0.31.0 (42) (iOS 26.0.0 arm64; Apple TV) — client
+    /// log bundle` — the same shape as the session client's, so the host's log page reads them alike.
+    public static func header() -> String {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         #if os(macOS)
         let platform = "macOS"
@@ -98,8 +103,7 @@ public enum ClientLogRing {
         #else
         let arch = "x86_64"
         #endif
-        let v = build.map { "\(version) (\($0))" } ?? version
-        return "punktfunk-apple \(v) (\(platform) \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) "
+        return "punktfunk-apple \(appVersion) (\(platform) \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) "
             + "\(arch); \(DeviceName.kind)) — client log bundle"
     }
 

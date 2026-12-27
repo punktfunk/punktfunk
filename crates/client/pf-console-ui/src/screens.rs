@@ -129,8 +129,9 @@ pub struct Device {
     /// request waits for approval; the host's web console shows the same one.
     #[serde(rename = "device_code", default)]
     pub code: Option<String>,
-    /// The About row's version, verbatim. The default is this kit's own.
-    #[serde(skip, default = "kit_version")]
+    /// The version Settings and the licenses screen show, verbatim: the app's own, with its
+    /// build. Absent reads as this kit's release, which every canary shares.
+    #[serde(default = "kit_version")]
     pub version: String,
     /// This app's updater. `None` where the platform has none: no update row, tile or screen.
     #[serde(skip)]

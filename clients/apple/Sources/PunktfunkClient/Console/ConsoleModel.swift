@@ -320,6 +320,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     ) -> String {
         var options: [String: Any] = [
             "device_name": DeviceName.current,
+            "version": ClientLogRing.appVersion,
             // The console speaks the first of these it ships.
             "languages": Locale.preferredLanguages,
             "gpu_cache_bytes": gpuCacheBytes,
