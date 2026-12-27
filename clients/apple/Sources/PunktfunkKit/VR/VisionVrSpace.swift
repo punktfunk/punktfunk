@@ -18,7 +18,7 @@ extension VisionVrSession {
         let tracking = VrSpaceTracking()
         guard let presenter = VrSpacePresenter(layer: layer, tracking: tracking.world) else { return nil }
         self.init(
-            host: host, presenter: presenter, controllers: SpatialControllers(run: tracking.run),
+            host: host, presenter: presenter, controllers: SpatialControllers(run: tracking.run), pads: VrConnectionPads(),
             dial: { VrConnectionLink(try dial($0, $1, $2, $3)) }, redial: RedialBudget(),
             onEnd: {
                 await onEnd($0)

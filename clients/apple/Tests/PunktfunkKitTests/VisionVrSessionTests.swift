@@ -21,7 +21,7 @@ final class VisionVrSessionTests: XCTestCase {
         XCTAssertEqual(rig.events.all, ["space.start"], "the host is asked only for a headset that is described")
         rig.space.describe()
         try rig.waitFor { rig.events.all.contains("link.start") }
-        XCTAssertEqual(rig.events.all, ["space.start", "dial", "controllers.open", "link.start"])
+        XCTAssertEqual(rig.events.all, ["space.start", "dial", "controllers.open", "link.start", "pads.start"])
         XCTAssertEqual(rig.asks.count, 1)
         let ask = try XCTUnwrap(rig.asks.first)
         XCTAssertEqual([ask.width, ask.height, ask.milliHz], [4000, 2040, 100_000], "both eyes side by side, at the display's rate")
@@ -247,7 +247,8 @@ final class VisionVrSessionTests: XCTestCase {
             try rig.waitForEnd()
             XCTAssertEqual(rig.ends, [c.end])
             XCTAssertEqual(rig.space.card, c.card.map { VrWords(body: $0) }, "\(c.end)")
-            let close = c.quits ? ["controllers.close", "link.quit", "link.close"] : ["link.close", "controllers.close"]
+            let close = c.quits ? ["controllers.close", "pads.stop", "link.quit", "link.close"]
+                : ["pads.stop", "link.close", "controllers.close"]
             XCTAssertEqual(rig.events.all.filter { !$0.hasSuffix("start") && $0 != "dial" && $0 != "controllers.open" },
                            close + ["dismiss", "dismissed", "space.stop"], "\(c.end)")
         }
@@ -389,6 +390,62 @@ final class VisionVrSessionTests: XCTestCase {
         let events = rig.events.all
         XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "link.send.end")), try XCTUnwrap(events.firstIndex(of: "link.close")))
         XCTAssertEqual(link.sent.count, 1)
+    }
+
+    // MARK: Gamepads
+
+    /// On each link once it streams, and off it before it closes, so what is held down is let go on the host.
+    func testTheGamepadsFollowTheLink() throws {
+        let rig = try VisionRig.streaming([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero])
+        rig.link(0).onEnd?(.connectionLost)
+        try rig.waitFor { rig.events.all.filter { $0 == "pads.start" }.count == 2 }
+        rig.session?.setActive(false)
+        rig.session?.setActive(true)
+        try rig.stop()
+        XCTAssertEqual(rig.events.all.filter { $0.hasPrefix("pads.") || $0 == "link.start" || $0 == "link.close" }, [
+            "link.start", "pads.start", "pads.stop", "link.close",
+            "link.start", "pads.start", "pads.active false", "pads.active true", "pads.stop", "link.close",
+        ])
+    }
+
+    @MainActor func testTheGamepadsEndStreamShortcutStops() throws {
+        let rig = try VisionRig.streaming([.success(FakeVrLink())])
+        try rig.waitFor { rig.pads.endStream != nil }
+        rig.pads.endStream?()
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.ends, [.stopped])
+    }
+
+    /// The real ones, on two connections to a demo host one after the other.
+    @MainActor func testTheGamepadsRunOnTheConnection() throws {
+        let host = try XCTUnwrap(DemoHost(titles: [:]))
+        let links = try (0..<2).map { _ in
+            try PunktfunkConnection(
+                host: "127.0.0.1", port: host.port, width: 640, height: 480, refreshHz: 30, pinSHA256: host.fingerprint,
+                videoCodecs: PunktfunkConnection.codecH264, settings: EffectiveSettings())
+        }
+        defer {
+            links.forEach { $0.close() }
+            host.stop()
+        }
+        let pads = VrConnectionPads(), manager = GamepadManager.shared
+        var ends = 0
+        for (link, isActive) in zip(links, [true, false]) {
+            pads.setActive(isActive)
+            pads.start(on: VrConnectionLink(link)) { ends += 1 }
+            let feedback = try XCTUnwrap(pads.parts.part(GamepadFeedback.self))
+            XCTAssertFalse(manager.sides.parked(pads.side))
+            XCTAssertTrue(manager.sides.streams.contains(pads.side))
+            XCTAssertEqual(feedback.silenced, !isActive, "a stream that starts behind an alert is quiet too")
+            pads.setActive(!isActive)
+            XCTAssertEqual(feedback.silenced, isActive)
+            pads.parts.part(GamepadCapture.self)?.onDisconnectRequest?()
+            pads.stop()
+            XCTAssertNil(pads.parts.part(GamepadCapture.self))
+            XCTAssertFalse(manager.sides.streams.contains(pads.side))
+            XCTAssertNil(manager.sides.windows[pads.side])
+        }
+        XCTAssertEqual(ends, 2)
     }
 
     // MARK: Recentring and the app behind others
@@ -665,6 +722,7 @@ private final class VisionRig: @unchecked Sendable {
     let events = VrEvents()
     let space: FakeVrSpace
     let controllers: FakeVisionControllers
+    let pads: FakeVisionPads
     let redial: FakeVrRedial
     var session: VisionVrSession?
     var notice: String?
@@ -680,9 +738,10 @@ private final class VisionRig: @unchecked Sendable {
 
     init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], spatial: SpatialControllers? = nil) {
         (space, controllers) = (FakeVrSpace(events: events), FakeVisionControllers(events: events))
+        pads = FakeVisionPads(events: events)
         (redial, pending) = (FakeVrRedial(waits: waits), links)
         session = VisionVrSession(
-            host: "Desk", presenter: space, controllers: spatial ?? controllers,
+            host: "Desk", presenter: space, controllers: spatial ?? controllers, pads: pads,
             dial: { [weak self] in
                 guard let self else { throw VrTimeout() }
                 return try dial($0, $1, $2, $3)
@@ -853,6 +912,26 @@ private final class FakeVrSpace: VrSpacePresenting, @unchecked Sendable {
     }
 
     func forget() { lock.withLock { (onHeadset, onRefresh, onEnd) = (nil, nil, nil) } }
+}
+
+@MainActor
+private final class FakeVisionPads: VisionVrPads {
+    let events: VrEvents
+    private(set) var endStream: (() -> Void)?
+
+    nonisolated init(events: VrEvents) { self.events = events }
+
+    func start(on link: VrStreamLink, endStream: @escaping () -> Void) {
+        self.endStream = endStream
+        events.add("pads.start")
+    }
+
+    func stop() {
+        if endStream != nil { events.add("pads.stop") }
+        endStream = nil
+    }
+
+    func setActive(_ isActive: Bool) { events.add("pads.active \(isActive)") }
 }
 
 private final class FakeVisionControllers: VisionVrControllers, @unchecked Sendable {

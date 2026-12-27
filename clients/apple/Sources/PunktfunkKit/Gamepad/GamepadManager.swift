@@ -309,11 +309,20 @@ public final class GamepadManager: ObservableObject {
         reselect()
     }
 
-    /// A spatial controller (one PlayStation VR2 Sense hand) has no gamepad profile and is not
-    /// forwarded. Its names and elements go to the log, which "Send logs to host" brings back.
+    /// One hand's controller, as a PlayStation VR2 Sense is on a Vision Pro. A VR stream takes it itself
+    /// (`SpatialSystem`), so it is never a gamepad, whatever profile it has.
+    private static func isSpatial(_ c: GCController) -> Bool {
+        #if os(visionOS)
+        c.productCategory == GCProductCategorySpatialController
+        #else
+        false
+        #endif
+    }
+
+    /// Its names and elements go to the log, which "Send logs to host" brings back.
     private static func noteSpatial(_ c: GCController) {
         #if os(visionOS)
-        guard c.productCategory == GCProductCategorySpatialController else { return }
+        guard isSpatial(c) else { return }
         let elements = c.physicalInputProfile.elements.keys.sorted().joined(separator: ",")
         let vendor = c.vendorName ?? "none", battery = c.battery?.batteryLevel ?? -1
         log.info("""
@@ -543,7 +552,7 @@ public final class GamepadManager: ObservableObject {
             id: id,
             name: c.vendorName ?? c.productCategory,
             productCategory: c.productCategory,
-            isExtended: extended != nil,
+            isExtended: extended != nil && !isSpatial(c),
             kind: kind,
             hasLight: c.light != nil,
             hasHaptics: c.haptics != nil,

@@ -321,7 +321,7 @@ public final class VrStreamDriver: ObservableObject {
             pads.stop(then: {})
             if let connection {
                 input.start(connection: connection)
-                startPads(connection)
+                pads.startGamepads(on: connection, side: side) { [weak self] in self?.stop() }
             } else {
                 input.stop()
             }
@@ -332,25 +332,6 @@ public final class VrStreamDriver: ObservableObject {
         if let connection, AccessWarning.releasesCapture(captured: input.captured, grants: connection.accessGrants) {
             NotificationCenter.default.post(name: .punktfunkReleaseCapture, object: connection)
         }
-    }
-
-    /// Every gamepad on the connection, with the player's settings, and the host's rumble, lights and
-    /// triggers back on it. A Steam Controller 2 goes as an ordinary gamepad, whatever its passthrough
-    /// setting says. The pad's End stream shortcut ends the stream; its shortcut for the dial
-    /// stays with the game. The VR controllers have no gamepad profile and go another way.
-    private func startPads(_ connection: PunktfunkConnection) {
-        let settings = connection.settings
-        let feedback = GamepadFeedback(connection: connection, manager: .shared, side: side)
-        feedback.start()
-        pads.add(feedback, join: { feedback.stop() })
-        let capture = GamepadCapture(
-            connection: connection, manager: .shared, side: side,
-            padType: PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
-            forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
-        capture.onDisconnectRequest = { [weak self] in self?.stop() }
-        capture.start()
-        capture.onOwnershipChange = { [weak feedback] owned in feedback?.setSilenced(!owned) }
-        pads.add(capture, stop: capture.stop)
     }
 
     /// A shortcut of the player's in the stream's window. The others act on a flat stream's picture

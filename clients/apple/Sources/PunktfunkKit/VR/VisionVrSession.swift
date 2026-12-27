@@ -17,8 +17,8 @@ private let sessionLog = ClientLog(category: "vr")
 ///
 /// Threads. The control queue owns the state, the card's words, the redials and the room screen: each
 /// landed dial, each link's end, the look every `lookS`, the one at the host's screen layout and the teardown
-/// run there. The main thread runs the presenter's `start`, `say` and `stop`, the link's `start`, and the
-/// caller's `onEnd`. The presenter's render thread calls `onRefresh`, which stores the pose under `shared`'s
+/// run there. The main thread runs the presenter's `start`, `say` and `stop`, the link's `start`, the gamepads
+/// and the caller's `onEnd`. The presenter's render thread calls `onRefresh`, which stores the pose under `shared`'s
 /// lock and signals the pose queue. That queue alone sends states and adds the controllers to them, so no
 /// send waits on the render thread. Frames come on a decoder's callback thread, the room screen's pictures on
 /// another's. The controllers report on queues of their own, which only signal the pose queue. The output
@@ -87,6 +87,7 @@ public final class VisionVrSession: @unchecked Sendable {
     private let host: String
     private let presenter: VrSpacePresenting
     private let controllers: VisionVrControllers?
+    private let pads: VisionVrPads?
     private let dial: (VrHeadset, UInt32, UInt32, UInt32) throws -> VrStreamLink
     private let redial: VrRedialPolicy
     private let notice: (VrStreamLink) -> String?
@@ -118,12 +119,12 @@ public final class VisionVrSession: @unchecked Sendable {
 
     /// `onEnd` runs once, on the main thread, with the link and the controllers given back. The presenter
     /// draws the waiting room and the end's words until it returns.
-    init(host: String, presenter: VrSpacePresenting, controllers: VisionVrControllers?,
+    init(host: String, presenter: VrSpacePresenting, controllers: VisionVrControllers?, pads: VisionVrPads?,
          dial: @escaping (_ headset: VrHeadset, _ width: UInt32, _ height: UInt32, _ refreshMilliHz: UInt32) throws -> VrStreamLink,
          redial: VrRedialPolicy, lookS: Double = VisionVrSession.lookS,
          notice: @escaping (VrStreamLink) -> String? = { ($0 as? VrConnectionLink)?.connection.launchNotice },
          onEnd: @escaping @MainActor (VrStreamEnd) async -> Void) {
-        (self.host, self.presenter, self.controllers, self.dial) = (host, presenter, controllers, dial)
+        (self.host, self.presenter, self.controllers, self.pads, self.dial) = (host, presenter, controllers, pads, dial)
         (self.redial, self.lookS, self.notice, self.onEnd) = (redial, lookS, notice, onEnd)
         roomScreen = VrRoomScreenFeed(control: control) { presenter }
         poseSignal = DispatchSource.makeUserDataAddSource(queue: poseQueue)
@@ -153,6 +154,7 @@ public final class VisionVrSession: @unchecked Sendable {
     /// game gets every button let go: at once, as no refresh may come to carry it. One call at a time.
     public func setActive(_ isActive: Bool) {
         guard !isEnded else { return }
+        if let pads { DispatchQueue.main.async { MainActor.assumeIsolated { pads.setActive(isActive) } } }
         if isActive {
             controllers?.resume()
             return
@@ -257,6 +259,7 @@ public final class VisionVrSession: @unchecked Sendable {
                         control.async { if let link { self.streamEnded(link, how) } }
                     })
                 guard decodes else { return end(.spaceUnavailable) }
+                pads?.start(on: link) { [weak self] in self?.stop() }
                 control.async { if self.isLive(link) { self.enter(.streaming) } }
             }
         }
@@ -372,6 +375,7 @@ public final class VisionVrSession: @unchecked Sendable {
     private func streamEnded(_ link: VrStreamLink, _ how: VrStreamEnd) {
         guard detachLink(if: link) != nil else { return }
         roomScreen.linkLost()
+        stopPads()
         link.close(quit: false)
         if how == .connectionLost { redialAfterLoss() } else { end(how) }
     }
@@ -386,6 +390,12 @@ public final class VisionVrSession: @unchecked Sendable {
         control.asyncAfter(deadline: .now() + .nanoseconds(Int(s) * 1_000_000_000 + Int(atto / 1_000_000_000))) {
             if !self.isEnded { self.dialHost(first: false) }
         }
+    }
+
+    /// The control queue. The host hears what the gamepads let go over the link, so before that closes.
+    private func stopPads() {
+        guard let pads else { return }
+        DispatchQueue.main.sync { MainActor.assumeIsolated { pads.stop() } }
     }
 
     private var isEnded: Bool { shared.withLockUnchecked { $0.ended } }
@@ -424,6 +434,7 @@ public final class VisionVrSession: @unchecked Sendable {
         // Before the link's close, which waits for its threads, so a motor stops at once. Nobody waits for the
         // group: the app stays, and before the system may suspend it a pause has stopped the motors.
         controllers?.close(in: DispatchGroup())
+        stopPads()
         link?.close(quit: true)
         // The last wait for an output is over with the link, and a frame under way is the last one.
         outputQueue.sync {}
