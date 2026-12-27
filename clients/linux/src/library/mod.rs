@@ -54,6 +54,14 @@ pub struct Shelf {
     pub profile: Option<String>,
 }
 
+impl Shelf {
+    /// Both are the same host, pinned preset and profile. A host that is renamed or has a new
+    /// address keeps its shelf.
+    fn same_shelf(&self, other: &Shelf) -> bool {
+        self.key == other.key && self.profile == other.profile
+    }
+}
+
 /// A paired host as the Desktops section shows it.
 #[derive(Clone, Debug)]
 pub struct Desktop {
@@ -207,7 +215,8 @@ pub struct LibraryPage {
     /// The page the shelf showed before its hidden titles took its place.
     shelf_page: Option<glib::GString>,
     /// The last details dialog, its title's id, and whether it is still open: an open one
-    /// closes when the title leaves the shelf. Closing a closed one warns.
+    /// closes when the title leaves the shelf or another shelf is selected. Closing a closed
+    /// one warns.
     details: Option<(String, adw::Dialog, Rc<Cell<bool>>)>,
     widgets: Widgets,
 }
@@ -953,6 +962,12 @@ impl LibraryPage {
         *self.view.shelves.borrow_mut() = shelves;
         *self.view.desktops.borrow_mut() = desktops;
         *self.view.selected.borrow_mut() = pick.clone();
+        // The buttons in a title's details act on the selected shelf.
+        if let Some(loaded) = &self.loaded {
+            if self.shelf().is_none_or(|s| !s.same_shelf(loaded)) {
+                self.close_details();
+            }
+        }
         *self.view.favorites.borrow_mut() = self
             .shelf()
             .map(|s| layout::favorites(&settings, s.req.host.pin_or_empty()))
@@ -1125,6 +1140,14 @@ impl LibraryPage {
             .expect("spawn running thread");
     }
 
+    fn close_details(&mut self) {
+        if let Some((_, dialog, open)) = self.details.take() {
+            if open.get() {
+                dialog.close();
+            }
+        }
+    }
+
     /// Another shelf takes the page: it plays as its own profile, asked anew, and the titles,
     /// the running set and the posters of the one before go.
     fn clear_for(&mut self, shelf: &Shelf) {
@@ -1169,10 +1192,9 @@ impl LibraryPage {
             // Rows hold indexes into the list, so they are drawn again; the canvas keeps the
             // scroll and the focused title. The details of a title that left close.
             Loaded::Changed(games) => {
-                if let Some((id, dialog, open)) = &self.details {
-                    if open.get() && !games.iter().any(|g| &g.id == id) {
-                        dialog.close();
-                    }
+                let shown = self.details.as_ref().map(|(id, ..)| id);
+                if shown.is_some_and(|id| !games.iter().any(|g| &g.id == id)) {
+                    self.close_details();
                 }
                 *self.view.games.borrow_mut() = games;
                 self.drawn.clear();
@@ -1510,7 +1532,42 @@ impl LibraryPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{failure, grid, LibraryError};
+    use super::{failure, grid, ConnectRequest, HostRef, LibraryError, Shelf};
+
+    /// The details stay open over a new address, and close for another host, pinned preset or
+    /// profile.
+    #[test]
+    fn a_new_address_is_the_same_shelf() {
+        let den = Shelf {
+            key: "den".into(),
+            host: HostRef {
+                id: Some("den".into()),
+                addr: "10.0.0.2".into(),
+                port: 9777,
+            },
+            label: "Den".into(),
+            os: String::new(),
+            req: ConnectRequest::default(),
+            mgmt_port: 0,
+            profile: None,
+        };
+        let mut moved = den.clone();
+        moved.host.addr = "10.0.0.3".into();
+        moved.req.host.addr = "10.0.0.3".into();
+        assert!(den.same_shelf(&moved));
+        for key in ["desk", "den/work"] {
+            let other = Shelf {
+                key: key.into(),
+                ..den.clone()
+            };
+            assert!(!den.same_shelf(&other), "{key}");
+        }
+        let other = Shelf {
+            profile: Some("anna".into()),
+            ..den.clone()
+        };
+        assert!(!den.same_shelf(&other));
+    }
 
     /// A host's name reaches the error page as text, not as markup.
     #[test]
