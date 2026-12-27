@@ -1441,10 +1441,13 @@ mod tests {
         );
     }
 
+    /// The bytes of [`invite`]'s packet.
+    const INVITE_LEN: usize = 17;
+
     /// An invite packet that carries `id`.
     fn invite(id: u8) -> Vec<u8> {
         pf_invite::Message::Gone {
-            invite_id: [id; 16],
+            invite_id: [id; 10],
         }
         .encode()
     }
@@ -1452,7 +1455,7 @@ mod tests {
     #[test]
     fn invites_leave_a_batch_and_the_rest_closes_up() {
         let i = |id| invite(id);
-        let q = |b| vec![b; 23];
+        let q = |b| vec![b; INVITE_LEN];
         let short = vec![0x4f; 9];
         type Datagrams<'a> = &'a [Vec<u8>];
         let cases: [(Datagrams, Datagrams); 9] = [
@@ -1478,7 +1481,7 @@ mod tests {
             // What lies past `len` is an earlier read's and never a datagram.
             buf.extend(i(9));
             let mut taken = Vec::new();
-            let left = take_invites(&mut buf, 23, len, |p| taken.push(p.to_vec()));
+            let left = take_invites(&mut buf, INVITE_LEN, len, |p| taken.push(p.to_vec()));
             assert_eq!(taken, invites, "{sent:x?}");
             let rest: Vec<_> = sent.iter().filter(|d| !invites.contains(d)).collect();
             let rest: Vec<u8> = rest.into_iter().flatten().copied().collect();
@@ -1519,19 +1522,19 @@ mod tests {
         let state = UdpSocketState::new((&peer).into()).unwrap();
         let batch = [
             invite(1),
-            vec![0x40; 23],
+            vec![0x40; INVITE_LEN],
             invite(2),
-            vec![0xc0; 23],
+            vec![0xc0; INVITE_LEN],
             vec![0x41; 9],
         ];
         let batched = state.max_gso_segments() >= batch.len();
         let whole = batch.concat();
-        for contents in whole.chunks(if batched { whole.len() } else { 23 }) {
+        for contents in whole.chunks(if batched { whole.len() } else { INVITE_LEN }) {
             let t = Transmit {
                 destination: peer.peer_addr().unwrap(),
                 ecn: None,
                 contents,
-                segment_size: batched.then_some(23),
+                segment_size: batched.then_some(INVITE_LEN),
                 src_ip: None,
             };
             state.send((&peer).into(), &t).unwrap();

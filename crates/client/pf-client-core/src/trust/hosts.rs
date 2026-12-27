@@ -773,6 +773,7 @@ impl FileStamp {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct KnownHosts {
+    #[serde(deserialize_with = "super::invite::joinable")]
     pub hosts: Vec<KnownHost>,
 }
 

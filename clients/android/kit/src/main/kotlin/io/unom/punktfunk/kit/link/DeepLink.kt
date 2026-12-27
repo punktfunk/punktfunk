@@ -4,6 +4,7 @@ import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Say
 import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.HostInvite
+import io.unom.punktfunk.kit.security.INVITE_CODE_LEN
 import io.unom.punktfunk.kit.security.KnownHost
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -235,12 +236,12 @@ object DeepLinks {
     private val INCOMPLETE = DeepLinkResult.Refused(LinkError.INCOMPLETE_INVITE)
 
     /**
-     * An invite's code as it is kept: its 16 characters of Crockford's base32, in lower case, with
+     * An invite's code as it is kept: its [INVITE_CODE_LEN] characters of Crockford's base32, in lower case, with
      * the letters people mistake for a digit read as that digit. `pf_invite::parse_link_code` is
      * the reference. Null for anything else.
      */
     private fun inviteCode(s: String): String? =
-        s.takeIf { it.length == 16 && it.all { c -> c.code < 128 } }?.lowercase()
+        s.takeIf { it.length == INVITE_CODE_LEN && it.all { c -> c.code < 128 } }?.lowercase()
             ?.replace('i', '1')?.replace('l', '1')?.replace('o', '0')
             ?.takeIf { it.all { c -> c in "0123456789abcdefghjkmnpqrstvwxyz" } }
 

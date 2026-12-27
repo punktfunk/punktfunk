@@ -63,9 +63,16 @@ address never arrives.
    **Network**. A change closes the invites that are open.
 2. Make an invite. Its row in **Devices** says **Your friend can open the link** once the server
    has answered. **Couldn't reach your invite server** means the name, the port or a firewall is
-   wrong.
+   wrong. **Your invite server is too old for this host** means it's time to
+   [update the server](#update-the-server).
 
 Your friend's app says that the server isn't Punktfunk's, and names it, before it sends anything.
+
+## Update the server
+
+Hosts, apps and the invite server have to speak the same version of the invite protocol. If a host
+or an app says that your server is too old, get the current source from the repository, then build
+and start the server again. Open invites carry on: each host registers again within 20 seconds.
 
 ## What it logs
 

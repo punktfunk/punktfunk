@@ -32,7 +32,7 @@ fn at(addr: &str) -> Addrs {
 }
 
 fn hand_in(invites: &Invites, invite: &Invite, id: u8, knock: &Knock, from: Addrs, now: Instant) {
-    let sealed = Keys::new(&invite.secret).seal_knock(&[id; 16], knock);
+    let sealed = invite.keys().seal_knock(&[id; 16], knock);
     let ids = (invite.wire_id(), [id; 16]);
     invites.knocked(&mut invites.state(), ids, from, &sealed, now);
 }
@@ -47,7 +47,7 @@ pub(crate) fn ask_at(
 ) -> Answer {
     let from = at("9.9.9.9:4000");
     let before = invites.state().replies.len();
-    let keys = Keys::new(&invite.secret);
+    let keys = invite.keys();
     let proof = rejoin.map(|token| keys.rejoin_proof(&token, &fingerprint, &from));
     let knock = knock(fingerprint, from, proof);
     hand_in(invites, invite, id, &knock, from, now);
@@ -163,7 +163,9 @@ fn a_knock_with_another_key_or_from_elsewhere_is_dropped() {
     let (there, here) = (at("9.9.9.9:4000"), at("1.1.1.1:4000"));
     let mut other = invite.clone();
     other.secret = [9; 10];
-    let sealed = Keys::new(&other.secret).seal_knock(&[1; 16], &knock(FRIEND, there, None));
+    let sealed = other
+        .keys()
+        .seal_knock(&[1; 16], &knock(FRIEND, there, None));
     let ids = (invite.wire_id(), [1; 16]);
     invites.knocked(&mut invites.state(), ids, there, &sealed, Instant::now());
     hand_in(
@@ -292,7 +294,7 @@ fn a_device_comes_back_on_its_token_while_its_record_holds() {
     assert!(invites.devices(&invite.id).is_empty());
     // Whoever holds the link can seal a copy of that knock, for an address of theirs too.
     let (first, theirs) = (at("9.9.9.9:4000"), at("8.8.8.8:4000"));
-    let proof = Keys::new(&next.secret).rejoin_proof(&token, &FRIEND, &first);
+    let proof = next.keys().rejoin_proof(&token, &FRIEND, &first);
     for (id, seen_at) in [(3, first), (3, theirs), (9, theirs)] {
         let before = invites.state().replies.len();
         let copy = knock(FRIEND, seen_at, Some(proof));
@@ -306,7 +308,7 @@ fn a_device_comes_back_on_its_token_while_its_record_holds() {
     // A proof made for another invite or for another device brings nobody back.
     let from = at("9.9.9.9:4000");
     let shows = |id, by: &Invite, device: [u8; 32]| {
-        let proof = Keys::new(&by.secret).rejoin_proof(&token, &device, &from);
+        let proof = by.keys().rejoin_proof(&token, &device, &from);
         let (now, knock) = (Instant::now(), knock(FRIEND, from, Some(proof)));
         hand_in(&invites, &next, id, &knock, from, now);
         invites.state().replies.pop().unwrap().answer
@@ -605,7 +607,7 @@ impl Friend {
         socket.set_read_timeout(Some(wait)).unwrap();
         Friend {
             socket,
-            keys: Keys::new(&invite.secret),
+            keys: invite.keys(),
             n,
             server: server.addr,
         }
@@ -834,7 +836,7 @@ fn a_seat_s_host_is_asked_for_an_invited_device_on_the_internet() {
         ask.map(|ask| serde_json::to_value(ask).unwrap())
     };
     let with_tag = |invite: &Invite, id: u8| {
-        let tag = Keys::new(&invite.secret).punch_tag(&[id; 16]);
+        let tag = invite.keys().punch_tag(&[id; 16]);
         let tag = hex::encode(tag);
         serde_json::json!({ "server": "33.0.0.7:9770", "device": "9.9.9.9:5000", "tag": tag })
     };

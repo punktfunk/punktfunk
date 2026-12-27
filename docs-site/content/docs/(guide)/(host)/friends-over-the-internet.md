@@ -113,6 +113,7 @@ later in **Host** → **Network**. Your host contacts no invite server until you
 | Your friend has a TV, a game console, an Apple Vision Pro or only a browser | Invites don't work there yet. Use [another way](#other-ways-in). |
 | **Home** has no **Invite a friend**, and the console says **This host lets devices in without pairing** | The host runs with `--open`. Turn pairing [back on](/docs/security#pairing-policy-open-hosts-and-trust-on-first-use): an open host makes no invites. |
 | The invite's row says **Couldn't reach the invite server** or **Couldn't reach your invite server** | Check the host's internet connection, or the address of your own server in **Host** → **Network**. |
+| The invite's row says that this host or the invite server is too old | [Update the host](/docs/updating), or [your own server](/docs/run-an-invite-server#update-the-server). An invite that is open carries on. |
 
 ## Voice chat while they play
 

@@ -124,7 +124,7 @@ You pick the server: Punktfunk's, or [one you run](/docs/run-an-invite-server).
 |---|---|
 | The host's public address and port, while an invite is open or an invited friend is playing | The stream, or any key |
 | The friend's public address and port, each time they join | The invite's secret |
-| A random invite id | Device names and certificate fingerprints: they pass through encrypted with a key from the secret |
+| A random invite id, and the random token it's made from, which shows that the host made the invite | Device names and certificate fingerprints: they pass through encrypted with a key from the secret |
 | When an invite opened and when a device asked to join | Whether you let the device in |
 
 On a host with seats, the host of the seat a friend plays on also asks the server for its public

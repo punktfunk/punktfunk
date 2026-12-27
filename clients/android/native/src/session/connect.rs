@@ -589,7 +589,7 @@ struct ConnectRequest {
     /// ML-DSA-87 identity. Empty dials `host`.
     #[serde(default)]
     invite_server: String,
-    /// The invite's secret as its link writes it, 16 characters. Never logged.
+    /// The invite's code as its link writes it, 32 characters: it holds the secret. Never logged.
     #[serde(default)]
     invite_code: String,
     /// The token `nativeJoined` gave at the last connect to this host, 32 hex, or empty.
@@ -2036,7 +2036,10 @@ mod decoder_tests {
     /// The invite and the token cross in Kotlin's spelling, and the token comes back as it went.
     #[test]
     fn an_invite_is_whole_or_refused() {
-        let (code, token) = ("abcdefghjkmnpqrs", format!("0{}", "a5".repeat(15) + "b"));
+        let (code, token) = (
+            "0123456789abcdefghjkmnpqrstvwxyz",
+            format!("0{}", "a5".repeat(15) + "b"),
+        );
         assert!(matches!(invite_of("", "", ""), Some(None)), "none at all");
         let whole = invite_of("a.example", code, &token).unwrap().unwrap();
         let joined = punktfunk_core::client::Joined {

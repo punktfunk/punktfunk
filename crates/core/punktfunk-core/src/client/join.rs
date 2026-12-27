@@ -15,7 +15,7 @@ use crate::quic::endpoint;
 use crate::reject::RejectReason;
 use chacha20poly1305::aead::Generate;
 use pf_invite::seal::{Answer, Denial, Keys, Knock};
-use pf_invite::{Addrs, DecodeError, Message};
+use pf_invite::{Addrs, Message, Outdated};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -51,19 +51,20 @@ pub(super) const LONGEST: Duration = Duration::from_secs(720);
 pub struct Invite {
     /// The invite server, `host[:port]`; port 9770 when none is written.
     pub server: String,
-    /// The secret of the invite's link ([`pf_invite::parse_link_code`]). Never log it.
-    pub secret: [u8; 10],
+    /// The code of the invite's link ([`pf_invite::parse_link_code`]). It holds the invite's
+    /// secret: never log it.
+    pub code: [u8; 20],
     /// [`Joined::rejoin`] of an earlier connect to this host.
     pub rejoin: Option<[u8; 16]>,
 }
 
 impl Invite {
-    /// The invite of a link that names `server` and carries `code`, its secret as 16
-    /// characters. `None` for a code no link holds, or no server.
+    /// The invite of a link that names `server` and carries `code`, 32 characters. `None` for a
+    /// code no link holds, or no server.
     pub fn from_link(server: &str, code: &str, rejoin: Option<[u8; 16]>) -> Option<Invite> {
         Some(Invite {
             server: Some(server).filter(|s| !s.is_empty())?.to_string(),
-            secret: pf_invite::parse_link_code(code)?,
+            code: pf_invite::parse_link_code(code)?,
             rejoin,
         })
     }
@@ -150,7 +151,7 @@ async fn knock_and_punch(
     // The operator compares the code of this one certificate, so the dial presents it.
     let fingerprint = endpoint::fingerprint_of_pem(&pq.identity.0)
         .map_err(|_| PunktfunkError::InvalidArg("unreadable client certificate"))?;
-    let keys = Keys::new(&invite.secret);
+    let keys = Keys::new(&invite.code);
     let mut knock = Knock {
         fingerprint,
         name: p.name.clone().unwrap_or_default(),
@@ -272,18 +273,11 @@ async fn knock_and_punch(
                 wait.0 = wait.0.max(since + GONE_FOR + SERVER_WAIT);
                 next = next.min(now + KNOCK_EVERY);
             }
-            Ok(Message::Unsupported { lowest, highest }) => {
-                if let Some(e) = outdated(lowest, highest) {
-                    return Err(e.into());
-                }
-            }
-            // A server of another version writes its own version in front of its Unsupported.
-            Err(DecodeError::Version(v)) => {
-                if let Some(e) = outdated(v, v) {
-                    return Err(e.into());
-                }
-            }
-            _ => {}
+            answer => match Outdated::of(&answer) {
+                Some(Outdated::Sender) => return Err(InviteError::AppOutdated.into()),
+                Some(Outdated::Server) => return Err(InviteError::ServerOutdated.into()),
+                None => {}
+            },
         }
     };
     let targets = targets(&seen_at, &knock.seen_at, &local);
@@ -303,17 +297,6 @@ async fn knock_and_punch(
 /// A verdict of the host's operator, as a connect over QUIC reports it.
 fn refused(reason: RejectReason) -> PunktfunkError {
     PunktfunkError::Rejected(reason, Default::default())
-}
-
-/// Which side to update when the server speaks `lowest..=highest`. `None`: it speaks ours.
-fn outdated(lowest: u8, highest: u8) -> Option<InviteError> {
-    if lowest > pf_invite::VERSION {
-        Some(InviteError::AppOutdated)
-    } else if highest < pf_invite::VERSION {
-        Some(InviteError::ServerOutdated)
-    } else {
-        None
-    }
 }
 
 /// The address of the invite server `host[:port]`.
@@ -414,7 +397,12 @@ pub(super) mod fake {
     use std::sync::Arc;
     use std::thread::JoinHandle;
 
-    pub(crate) const SECRET: [u8; 10] = [7; 10];
+    /// Opens the invite of [`code`].
+    const REGISTRATION: [u8; 16] = [9; 16];
+
+    pub(crate) fn code() -> [u8; 20] {
+        Keys::code(&REGISTRATION, &[7; 10])
+    }
 
     /// Threads that end with the test.
     #[derive(Default)]
@@ -526,8 +514,8 @@ pub(super) mod fake {
         mut answers: impl FnMut(&Knock, SocketAddr) -> Vec<Answer> + Send + 'static,
     ) -> SocketAddr {
         let (socket, addr) = bind();
-        let keys = Keys::new(&SECRET);
-        let (invite_id, token) = (keys.invite_id, [9; 16]);
+        let keys = Keys::new(&code());
+        let (invite_id, token) = (keys.invite_id, REGISTRATION);
         let mut cookie = [0; 16];
         let (registered, is_registered) = std::sync::mpsc::channel();
         socket.send_to(&Message::Hello.encode(), server).unwrap();
@@ -634,7 +622,7 @@ mod tests {
         ConnectParams {
             invite: Some(Invite {
                 server: server.to_string(),
-                secret: SECRET,
+                code: code(),
                 rejoin,
             }),
             pq: Some(PqTrust {
@@ -740,7 +728,7 @@ mod tests {
         let at = server(&mut run);
         let mut knocks = 0;
         let host = host(&mut run, at, None, move |knock, me| {
-            let keys = Keys::new(&SECRET);
+            let keys = Keys::new(&code());
             let proof = keys.rejoin_proof(&[4; 16], &knock.fingerprint, &knock.seen_at);
             assert_eq!(knock.rejoin_proof, Some(proof));
             knocks += 1;
@@ -778,16 +766,14 @@ mod tests {
         assert!(matches!(gone, Invite(Gone)), "{gone:?}");
         assert!(started.elapsed() >= GONE_FOR);
 
-        // The server names its own version in the header or, speaking ours, in the body.
         let versions = |header: u8, lowest, highest| {
             let mut d = Message::Unsupported { lowest, highest }.encode();
             d[5] = header;
             d
         };
         for (reply, expected) in [
-            (versions(1, 2, 3), AppOutdated),
-            (versions(2, 2, 3), AppOutdated),
-            (versions(0, 0, 0), ServerOutdated),
+            (versions(3, 3, 3), AppOutdated),
+            (versions(1, 1, 1), ServerOutdated),
         ] {
             let at = server_saying(&mut run, Some(reply));
             let e = error(at).await;

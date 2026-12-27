@@ -160,7 +160,11 @@ pastes files it is promised. Nothing is at that place unless the pull ends well.
 ## Invites
 
 **Invite**: a time-limited permission, made by the operator, for devices to knock at this host
-over the internet. Its link carries its secret.
+over the internet. Its link carries its id and its secret.
+
+**Invite id**: what the invite server knows an invite by. It is the hash of a random token that
+only the host and the server see, so holding the link is not enough to answer in the host's place
+at the server.
 
 **Invite server**: a UDP server that the host and an invited device can both reach. It tells each
 of them the other's public address. It never carries a stream.

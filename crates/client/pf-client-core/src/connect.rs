@@ -1945,7 +1945,7 @@ pub(crate) mod tests {
     fn a_failed_join_says_so_and_never_pairs() {
         use punktfunk_core::reject::RejectReason as R;
         use ExitRoute::*;
-        let code = "abcdefghjkmnpqrs";
+        let code = "0123456789abcdefghjkmnpqrstvwxyz";
         let url = format!(
             "punktfunk://invite/{code}?server=a.example&pq={}",
             "b1".repeat(32)
