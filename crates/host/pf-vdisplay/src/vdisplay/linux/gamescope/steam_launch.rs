@@ -1083,6 +1083,18 @@ printf '%s\n' LoadState=loaded ActiveState=inactive ExecMainStartTimestampMonoto
             assert_eq!(calls().split_off(steams), ["desktop: -shutdown"]);
             let units = crate::fake::home_lines("systemctl-calls").split_off(units);
             assert!(units.iter().any(|c| c.contains(" start ")), "{units:?}");
+            drop(ending);
+
+            // With no Steam to close, the launch starts one on the display all the same.
+            let kept = spawn("60");
+            launch("steam -gamepadui", seat);
+            let inside = steam_after(None);
+            assert!(crate::steam_runs_beside(seat));
+            drop(kept);
+            assert!(
+                !crate::proc::pid_alive(inside),
+                "Steam outlived its display"
+            );
         });
         for dir in [fake, units] {
             let _ = std::fs::remove_dir_all(dir);

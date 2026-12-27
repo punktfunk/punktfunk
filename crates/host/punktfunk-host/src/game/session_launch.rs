@@ -1324,6 +1324,16 @@ mod tests {
                 .take_while(|l| l != "up")
                 .map(|pid| crate::procscan::resolve(pid.parse().unwrap()).expect("a reaper"))
                 .collect();
+            // A forked reaper carries the outer shell's arguments until it runs its own `sh`.
+            let named = |pid: u32| {
+                std::fs::read(format!("/proc/{pid}/cmdline"))
+                    .is_ok_and(|args| args.split(|b| *b == 0).any(|a| a == b"SteamLaunch"))
+            };
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !reapers.iter().all(|r| named(r.pid)) {
+                assert!(std::time::Instant::now() < end, "the reapers start");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             (child, reapers)
         };
         let kept = |pid, ends_with_app| crate::vdisplay::registry::KeptCompositor {
@@ -1343,6 +1353,7 @@ mod tests {
         let (a, b) = (target("steam:570"), target("steam:730"));
 
         let (mut one, reapers) = gamescope(&[570]);
+        assert!(game_runs_in(one.id()), "seen without a launch record");
         launched("fp-a", "steam:570", one.id(), &reapers);
         let holds = |starts| keeps_a_game(kept(one.id(), false), Some("fp-a"), starts);
         assert!(holds(Some(&b)), "the default keeps A");
