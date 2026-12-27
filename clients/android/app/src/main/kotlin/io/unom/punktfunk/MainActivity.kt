@@ -1189,6 +1189,7 @@ class MainActivity : FragmentActivity() {
             if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
                 (event.actionMasked == MotionEvent.ACTION_SCROLL && event.isFromSource(InputDevice.SOURCE_TOUCHPAD))
             ) {
+                if (mouseForwarder?.padAsPointer(event) == true) return true
                 if (padSession) return strayPadPointer(event) || super.dispatchGenericMotionEvent(event)
                 mouseForwarder?.let { if (it.onGenericMotion(event)) return true }
             }
@@ -1232,6 +1233,7 @@ class MainActivity : FragmentActivity() {
         if (streamHandle != 0L &&
             (ev.isFromSource(InputDevice.SOURCE_MOUSE) || ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
         ) {
+            if (mouseForwarder?.padAsPointer(ev) == true) return true
             if (padSession) return strayPadPointer(ev) || super.dispatchTouchEvent(ev)
             mouseForwarder?.let { if (it.onTouchEvent(ev)) return true }
         }
