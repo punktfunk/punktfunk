@@ -103,21 +103,22 @@ pub(crate) fn ladder_for(
     rungs
 }
 
-/// Whether a device's grant, `(rate, channels, f32)`, plays the session: the rung's rate (the
-/// session's on an unspecified rung), the session's channel count, float samples. The callback
-/// writes `frames × channels` f32, so another layout or format overruns AAudio's buffer, and
-/// another rate is the wrong audio. `Err` names both sides for the log.
+/// Whether a device's grant, `(rate, channels, format is the asked one)`, plays the session: the
+/// rung's rate (the session's on an unspecified rung) and the session's channel count. The
+/// callback writes `frames × channels` samples of the asked format, so another layout or format
+/// overruns AAudio's buffer, and another rate is the wrong audio. `Err` names both sides for the
+/// log.
 pub(crate) fn grant_matches(
     granted: (i32, i32, bool),
     rung_rate: Option<i32>,
     rate_hz: u32,
     channels: u8,
 ) -> Result<(), String> {
-    let (rate, ch, float) = granted;
+    let (rate, ch, format_ok) = granted;
     let want_rate = rung_rate.unwrap_or(rate_hz as i32);
-    if ch != i32::from(channels) || rate != want_rate || !float {
+    if ch != i32::from(channels) || rate != want_rate || !format_ok {
         return Err(format!(
-            "granted rate={rate} ch={ch} f32={float}, needed {want_rate}/{channels}/PCM_Float",
+            "granted rate={rate} ch={ch} format_ok={format_ok}, needed {want_rate}/{channels}",
         ));
     }
     Ok(())
@@ -513,7 +514,7 @@ mod tests {
     fn a_refused_grant_names_both_sides() {
         assert_eq!(
             grant_matches((44_100, 2, true), None, 48_000, 2),
-            Err("granted rate=44100 ch=2 f32=true, needed 48000/2/PCM_Float".into())
+            Err("granted rate=44100 ch=2 format_ok=true, needed 48000/2".into())
         );
     }
 
