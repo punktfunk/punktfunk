@@ -1,8 +1,9 @@
 //! A screen the host opens for a client: the mode it asks for, the glass the client shows the
 //! picture on, whose screen it is, and the scale it starts at.
 //!
-//! The registry builds one at acquire ([`Screen::resolve`]) and hands it to the backend it
-//! calls: `create`, and a kept display's `resize_kept` or `rejoin_kept`. A backend reads the
+//! The registry builds one at acquire and at a live resize ([`Screen::resolve`]) and hands it to
+//! the backend it calls: `create`, a kept display's `resize_kept` or `rejoin_kept`, and a
+//! streamed one's `resize_live`. A backend reads the
 //! mode from it, and the glass where it passes a size on: gamescope to Steam, Windows and macOS
 //! into the display they declare.
 //!

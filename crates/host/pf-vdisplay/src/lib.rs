@@ -718,6 +718,31 @@ pub fn gamescope_composites_cursor(route: Option<&GamescopeRoute>) -> bool {
     )
 }
 
+/// May a session on `route` move its gamescope to another mode while it streams? The game in it
+/// keeps running. A build that paints no first frame for a capture that attaches again keeps its
+/// mode, and an attach shows a screen that is not the session's to change.
+pub fn gamescope_resizes(route: Option<&GamescopeRoute>) -> bool {
+    #[cfg(target_os = "linux")]
+    return match route {
+        Some(GamescopeRoute::Spawn | GamescopeRoute::Managed { .. }) => {
+            gamescope::gamescope_resizes_under_a_stream()
+        }
+        Some(GamescopeRoute::Attach { .. }) | None => false,
+    };
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = route;
+        false
+    }
+}
+
+/// Whether at most one stream shows the Game Mode session this host started, so that stream may
+/// move it to another mode.
+#[cfg(target_os = "linux")]
+pub fn game_mode_alone() -> bool {
+    gamescope::managed_viewers() <= 1
+}
+
 /// May the capture offer tiled dmabuf modifiers to this gamescope? Same two terms as
 /// [`gamescope_hdr_available`]; `false` keeps the LINEAR-only offer every gamescope links.
 pub fn gamescope_tiled_capture(route: Option<&GamescopeRoute>) -> bool {

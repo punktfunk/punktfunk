@@ -442,8 +442,8 @@ pub(super) fn resize_decision(
 
 /// The host runs on another compositor, which may take the size the last one refused: forget
 /// the last ask and restamp the debounce. [`resize_decision`] still skips a size that streams.
-/// Game Mode (`pinned`) never takes a window's size, so arriving there asks nothing and shows
-/// no scrim; leaving it asks.
+/// Game Mode (`pinned`) starts at the size last asked, or keeps its own, so arriving there asks
+/// nothing and shows no scrim; leaving it asks.
 fn ask_again(
     pinned: bool,
     pending: &mut Option<Instant>,

@@ -162,7 +162,7 @@ impl ControlTask {
         let too_soon = self
             .last_accepted_switch
             .is_some_and(|t| now.duration_since(t) < MIN_SWITCH_INTERVAL);
-        let (resizes, exact) = self.task.gates.on(self.compositor);
+        let (resizes, exact) = self.task.gates.on(self.compositor, self.mode_fixed);
         let req = Reconfigure {
             mode: crate::native::handshake::deliverable_rate(req.mode, exact),
             ..req
@@ -683,7 +683,7 @@ pub(crate) mod tests {
             row("a fraction where the display runs one stays", viewed, req(exact, None),
                 (true, true), Some((exact, Some((1920, 1080)))), (exact, Some((1920, 1080))),
                 Wanted),
-            row("no live reconfigure (gamescope, a mirror, a held join): refused, nothing held \
+            row("no live reconfigure (a fixed gamescope, a mirror, a held join): refused, nothing held \
                  moves", viewed, req(uhd120, None), (false, false), None, viewed, Wanted),
             row("a size no encoder takes: refused", viewed, req(mode(3841, 2160, 60), None), on,
                 None, viewed, Wanted),

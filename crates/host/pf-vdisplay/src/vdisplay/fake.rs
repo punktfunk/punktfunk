@@ -621,6 +621,11 @@ impl VirtualDisplay for FakeDisplay {
         self.answer(|s| s.resizes)
     }
 
+    fn resize_live(&mut self, seat: Option<&str>, screen: &crate::Screen) -> Option<u32> {
+        self.resize_kept(seat, screen)
+            .then(|| screen.mode().millihz())
+    }
+
     fn rejoin_kept(&mut self, seat: Option<&str>, screen: &crate::Screen) {
         self.log(Call::RejoinKept(seat.map(str::to_string)));
         self.shared().glass = Some(screen.glass());

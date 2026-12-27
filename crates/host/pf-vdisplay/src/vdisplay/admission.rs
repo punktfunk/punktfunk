@@ -510,9 +510,9 @@ pub fn company(own: &Arc<AtomicBool>) -> bool {
     others && policy::prefs().get().any_join()
 }
 
-/// The session holding `own` is about to change the range of its capture. `None` while another
-/// client may be on a capture, on a host that lets one join: a joiner takes it as it read it.
-/// A connect still waiting for its answer waits on while the claim is held.
+/// The session holding `own` is about to change the range or size of its capture. `None` while
+/// another client may be on a capture, on a host that lets one join: a joiner takes it as it
+/// read it. A connect still waiting for its answer waits on while the claim is held.
 pub fn move_format(own: &Arc<AtomicBool>) -> Option<FormatMove> {
     // Read before the table lock, which every connect waits on.
     let joins = policy::prefs().get().any_join();

@@ -947,6 +947,7 @@ pub(super) async fn negotiate(
     let (display_mm, monitor_mm) = (n.first.display_mm, n.first.monitor_mm);
     let caps = LiveCaps::on(
         compositor,
+        gamescope_route.as_ref(),
         cursor_forward(
             hello.client_caps,
             compositor,

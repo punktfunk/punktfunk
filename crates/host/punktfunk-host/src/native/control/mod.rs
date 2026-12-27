@@ -472,6 +472,8 @@ struct ControlTask {
     closed: Closed,
     /// The compositor the stream runs on: the handshake's, then each [`LiveCaps`]'s.
     compositor: Option<crate::vdisplay::Compositor>,
+    /// The display it streams keeps its mode ([`LiveCaps::mode_fixed`]).
+    mode_fixed: bool,
     /// The client's clipboard ask while it wants sync on. Answered again as a clipboard comes
     /// and goes.
     clip_ask: Option<ClipControl>,
@@ -647,6 +649,7 @@ impl ControlTask {
         ControlTask {
             closed: Closed::default(),
             compositor: task.terms.compositor,
+            mode_fixed: task.terms.caps.mode_fixed,
             clip_ask: None,
             denied: crate::session_status::GrantDrops::new(task.plane),
             held: task.terms.intent,
@@ -1058,6 +1061,7 @@ impl ControlTask {
             self.closed.caps = true;
             return Ok(());
         };
+        self.mode_fixed = caps.mode_fixed;
         if caps.compositor != self.compositor {
             self.compositor = caps.compositor;
             let target = clip_target(caps.compositor, &self.task.gamescope_xwayland);
