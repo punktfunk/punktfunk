@@ -48,8 +48,9 @@ final class SpatialControllersTests: XCTestCase {
         XCTAssertTrue(condition(), line: line)
     }
 
-    private func connect(_ hand: SenseHand?, refusals: Int = 0) -> FakeSpatialDevice {
+    private func connect(_ hand: SenseHand?, refusals: Int = 0, answersSlowly: Bool = false) -> FakeSpatialDevice {
         let device = FakeSpatialDevice(hand, refusals: refusals)
+        device.answersSlowly = answersSlowly
         system.connect(device)
         return device
     }
@@ -186,8 +187,10 @@ final class SpatialControllersTests: XCTestCase {
         system.disconnect(first)
         wait { !first.isOpen }
         XCTAssertEqual(state().present, UInt8(PUNKTFUNK_VR_STATE_COMPLETE))
+        let reports = told.withLock { $0 }
         first.send(SpatialInputs(pressed: .grip))
         XCTAssertEqual(state().present, UInt8(PUNKTFUNK_VR_STATE_COMPLETE), "a late report of the one that left")
+        XCTAssertEqual(told.withLock { $0 }, reports, "which sends no state either")
         let second = taken(.right)
         second.send(SpatialInputs())
         XCTAssertEqual(state().right.edges.0, 2, "the count goes on, and the trigger is up")
@@ -304,6 +307,58 @@ final class SpatialControllersTests: XCTestCase {
         XCTAssertEqual(released.wait(timeout: .now() + 60), .success)
     }
 
+    func testACloseWhileTheHandIsAskedTakesNothing() {
+        let left = connect(.left, answersSlowly: true)
+        wait { left.handAsks == 1 }
+        close()
+        left.answersSlowly = false
+        open()
+        let next = taken(.left)
+        XCTAssertEqual([left.opens, next.opens], [0, 1])
+    }
+
+    func testACloseWhileAStartIsUnderWayStartsNothing() {
+        system.holds = true
+        _ = taken(.left)
+        wait { self.system.follows.count == 1 }
+        close()
+        system.holds = false
+        wait { self.system.isIdle }
+        XCTAssertEqual(system.runs, 0)
+        open()
+        let next = taken(.left)
+        wait { self.system.runs == 1 }
+        XCTAssertEqual(system.follows.last, [next.id])
+    }
+
+    /// The start of the first open is over only once the second open lasts.
+    func testAStartOfAnEarlierOpenStartsNothingInTheNextOne() {
+        system.holds = true
+        _ = taken(.left)
+        wait { self.system.follows.count == 1 }
+        close()
+        open()
+        let next = taken(.left)
+        system.holds = false
+        wait { self.system.runs == 1 && self.system.isIdle }
+        XCTAssertEqual(system.follows.count, 2)
+        XCTAssertEqual(system.follows.last, [next.id])
+    }
+
+    func testAControllerFoundForAnEarlierOpenIsNotTaken() {
+        wait { self.system.starts == 1 }
+        let found = system.found
+        close()
+        open()
+        wait { self.system.starts == 2 }
+        let old = FakeSpatialDevice(.left, refusals: 0), new = connect(.left)
+        found?(old)
+        wait { new.isOpen }
+        found?(old)
+        _ = taken(.right)
+        XCTAssertEqual([old.handAsks, new.opens], [0, 1])
+    }
+
     func testCloseGivesBothBackAndAnOpenTakesThemAgain() {
         let left = taken(.left), right = taken(.right)
         open()
@@ -335,14 +390,20 @@ private final class FakeSpatialDevice: SpatialDevice, @unchecked Sendable {
     private var counts = (asks: 0, opens: 0, closes: 0)
     private var played: [SpatialPulses.Step] = []
     private var stopping: DispatchGroup?
+    var answersSlowly: Bool {
+        get { lock.withLock { isSlow } }
+        set { lock.withLock { isSlow = newValue } }
+    }
+    private var isSlow = false
     /// Set before its close.
     var stopsSlowly = false
 
     init(_ hand: SenseHand?, refusals: Int) { (made, self.refusals) = (hand, refusals) }
 
     func hand() async throws -> SenseHand? {
-        try lock.withLock {
-            counts.asks += 1
+        lock.withLock { counts.asks += 1 }
+        while answersSlowly { try await Task.sleep(nanoseconds: 1_000_000) }
+        return try lock.withLock {
             guard refusals == 0 else {
                 refusals -= 1
                 throw Refused()
@@ -383,6 +444,8 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
         var left: ((SpatialDevice) -> Void)?
         var starts = 0, stops = 0
         var follows: [[UUID]] = []
+        /// The starts that got as far as the ARKit session.
+        var runs = 0
         var running = 0, overlapped = false
         var holds = false, refusals = 0
         var places: [UUID: Float] = [:]
@@ -406,7 +469,7 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
     func disconnect(_ device: FakeSpatialDevice) { state.withLockUnchecked { $0.left }?(device) }
     func place(_ device: FakeSpatialDevice, x: Float) { state.withLockUnchecked { $0.places[device.id] = x } }
 
-    func follow(_ devices: [SpatialDevice]) async throws {
+    func follow(_ devices: [SpatialDevice], isWanted: @escaping @Sendable () -> Bool) async throws {
         let refused = state.withLockUnchecked { s -> Bool in
             s.follows.append(devices.compactMap { ($0 as? FakeSpatialDevice)?.id })
             s.running += 1
@@ -415,7 +478,10 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
             return s.refusals > 0
         }
         while holds { try await Task.sleep(nanoseconds: 1_000_000) }
-        state.withLockUnchecked { $0.running -= 1 }
+        state.withLockUnchecked {
+            $0.running -= 1
+            if isWanted() { $0.runs += 1 }
+        }
         if refused { throw Refused() }
     }
 
@@ -433,6 +499,9 @@ private final class FakeSpatialSystem: SpatialSystem, @unchecked Sendable {
 
     var starts: Int { state.withLockUnchecked { $0.starts } }
     var stops: Int { state.withLockUnchecked { $0.stops } }
+    var found: ((SpatialDevice) -> Void)? { state.withLockUnchecked { $0.found } }
+    var runs: Int { state.withLockUnchecked { $0.runs } }
+    var isIdle: Bool { state.withLockUnchecked { $0.running == 0 } }
     var follows: [[UUID]] { state.withLockUnchecked { $0.follows } }
     var asked: [Int64] { state.withLockUnchecked { $0.asked } }
     var overlapped: Bool { state.withLockUnchecked { $0.overlapped } }

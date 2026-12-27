@@ -28,8 +28,9 @@ protocol SpatialSystem: AnyObject, Sendable {
     /// Tells of each controller that is connected and of each that comes or leaves, on any queue.
     func start(found: @escaping @Sendable (SpatialDevice) -> Void, left: @escaping @Sendable (SpatialDevice) -> Void)
     func stop()
-    /// Has these controllers placed in the room from now on, and no other.
-    func follow(_ devices: [SpatialDevice]) async throws
+    /// Has these controllers placed in the room from now on, and no other. Nothing starts once
+    /// `isWanted` is false.
+    func follow(_ devices: [SpatialDevice], isWanted: @escaping @Sendable () -> Bool) async throws
     /// Where `device` is at `ns` on `CLOCK_UPTIME_RAW`. Nil until it is followed and was seen.
     func anchor(of device: SpatialDevice, at ns: Int64) -> SpatialAnchor?
 }
@@ -66,7 +67,9 @@ final class SpatialControllers: @unchecked Sendable {
     private let hands = OSAllocatedUnfairLock(uncheckedState: SenseHand.allCases.map {
         Hand(buttons: SpatialButtons(hasLongPress: $0 == .left))
     })
-    private var isOpen = false
+    /// The number of the open that lasts; nil while closed.
+    private let opening = OSAllocatedUnfairLock<Int?>(initialState: nil)
+    private var openings = 0
     private var onReport: @Sendable () -> Void = {}
     /// The connected controllers, the first one first.
     private var known: [Known] = []
@@ -86,12 +89,16 @@ final class SpatialControllers: @unchecked Sendable {
     func open(onReport: @escaping @Sendable () -> Void) {
         queue.async { [self] in
             guard !isOpen else { return }
-            (isOpen, self.onReport) = (true, onReport)
+            openings += 1
+            opening.withLock { [openings] in $0 = openings }
+            self.onReport = onReport
             // The log names each controller found after this line.
             spatialLog.info("spatial controllers wanted")
+            // One that the system found for an earlier open is told on this queue after a later one.
+            let isWanted = lasting()
             system.start(
-                found: { [weak self] device in self?.queue.async { self?.found(device) } },
-                left: { [weak self] device in self?.queue.async { self?.left(device) } })
+                found: { [weak self] device in self?.queue.async { if isWanted() { self?.found(device) } } },
+                left: { [weak self] device in self?.queue.async { if isWanted() { self?.left(device) } } })
         }
     }
 
@@ -99,8 +106,9 @@ final class SpatialControllers: @unchecked Sendable {
         released.enter()
         queue.async { [self] in
             if isOpen {
+                opening.withLock { $0 = nil }
                 system.stop()
-                (isOpen, known, followed) = (false, [], [])
+                (known, followed) = ([], [])
                 settle(in: released)
                 pulses = pulses.map { _ in SpatialPulses() }
                 onReport = {}
@@ -146,6 +154,14 @@ final class SpatialControllers: @unchecked Sendable {
         }
     }
 
+    private var isOpen: Bool { opening.withLock { $0 } != nil }
+
+    /// Whether the open of this moment still lasts, on any queue.
+    private func lasting() -> @Sendable () -> Bool {
+        let number = opening.withLock { $0 }
+        return { [opening] in number != nil && opening.withLock { $0 } == number }
+    }
+
     // MARK: Which controller has each hand, on `queue`
 
     private func device(of hand: SenseHand) -> SpatialDevice? {
@@ -153,7 +169,7 @@ final class SpatialControllers: @unchecked Sendable {
     }
 
     private func found(_ device: SpatialDevice) {
-        guard isOpen, !known.contains(where: { $0.device === device }) else { return }
+        guard !known.contains(where: { $0.device === device }) else { return }
         known.append(Known(device: device))
         askHand(of: device, tries: 0)
     }
@@ -191,8 +207,8 @@ final class SpatialControllers: @unchecked Sendable {
             return spatialLog.warning("\(why), given up after \(tries + 1) tries")
         }
         if tries == 0 { spatialLog.warning("\(why)") }
-        queue.asyncAfter(deadline: .now() + retryWaitsS[tries]) { [weak self] in
-            if let self, isOpen { block(self) }
+        queue.asyncAfter(deadline: .now() + retryWaitsS[tries]) { [weak self, isWanted = lasting()] in
+            if let self, isWanted() { block(self) }
         }
     }
 
@@ -214,26 +230,27 @@ final class SpatialControllers: @unchecked Sendable {
             guard let new else { continue }
             spatialLog.info("spatial controller taken hand=\(hand)")
             new.open { [weak self, onReport] inputs in
-                self?.heard(inputs, from: new, hand)
-                onReport()
+                if self?.heard(inputs, from: new, hand) == true { onReport() }
             }
             if let rest = pulses[Int(hand.rawValue)].rest(at: now()) { new.play(rest) }
         }
         follow(tries: 0)
     }
 
-    /// The device's own queue. Every change of a button comes through here, in order.
-    private func heard(_ inputs: SpatialInputs, from device: SpatialDevice, _ hand: SenseHand) {
+    /// The device's own queue. Every change of a button comes through here, in order. False for a
+    /// device that no longer has the hand.
+    private func heard(_ inputs: SpatialInputs, from device: SpatialDevice, _ hand: SenseHand) -> Bool {
         let ns = now()
-        hands.withLockUnchecked { hands in
+        return hands.withLockUnchecked { hands in
             let n = Int(hand.rawValue)
-            guard hands[n].device === device else { return }
+            guard hands[n].device === device else { return false }
             hands[n].inputs = inputs
             hands[n].buttons.take(inputs.pressed, at: ns)
             // The left hand's long press asks for the right stick.
             if hand == .right {
                 hands[0].buttons.take(rightStick: inputs.stick, isPressed: inputs.pressed.contains(.stick), at: ns)
             }
+            return true
         }
     }
 
@@ -246,15 +263,16 @@ final class SpatialControllers: @unchecked Sendable {
         let wanted = SenseHand.allCases.compactMap(device(of:))
         guard !isAsking, wanted.contains(where: { new in !followed.contains { $0 === new } }) else { return }
         (isAsking, followed) = (true, wanted)
-        Task { [weak self, system] in
+        Task { [weak self, system, isWanted = lasting()] in
             var failure: Error?
-            do { try await system.follow(wanted) } catch { failure = error }
+            do { try await system.follow(wanted, isWanted: isWanted) } catch { failure = error }
             self?.queue.async { [weak self, failure] in self?.asked(failure, tries: tries) }
         }
     }
 
     private func asked(_ failure: Error?, tries: Int) {
         isAsking = false
+        guard isOpen else { return }
         guard let failure else { return follow(tries: 0) }
         followed = []
         again(after: tries, "spatial controllers not placed: \(failure)") { $0.follow(tries: tries + 1) }

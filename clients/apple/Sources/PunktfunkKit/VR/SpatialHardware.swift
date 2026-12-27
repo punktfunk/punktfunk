@@ -34,6 +34,8 @@ final class SpatialHardware: SpatialSystem, @unchecked Sendable {
 
     func start(found: @escaping @Sendable (SpatialDevice) -> Void, left: @escaping @Sendable (SpatialDevice) -> Void) {
         DispatchQueue.main.async { [self] in
+            // A notice that came just after the last stop can have left one.
+            pads = [:]
             let take = { [weak self] (c: GCController) in
                 guard let self, c.productCategory == GCProductCategorySpatialController,
                       pads[ObjectIdentifier(c)] == nil else { return }
@@ -57,6 +59,7 @@ final class SpatialHardware: SpatialSystem, @unchecked Sendable {
     }
 
     func stop() {
+        provider.withLock { $0 = nil }
         DispatchQueue.main.async { [self] in
             observers.forEach(NotificationCenter.default.removeObserver)
             (observers, pads) = ([], [:])
@@ -65,7 +68,7 @@ final class SpatialHardware: SpatialSystem, @unchecked Sendable {
 
     /// visionOS 26 can't change the controllers of a provider that runs, so each new set takes a new
     /// provider. The old one answers until the new one runs.
-    func follow(_ devices: [SpatialDevice]) async throws {
+    func follow(_ devices: [SpatialDevice], isWanted: @escaping @Sendable () -> Bool) async throws {
         guard AccessoryTrackingProvider.isSupported else {
             return hardwareLog.warning("spatial controllers not placed: no accessory tracking on this device")
         }
@@ -75,9 +78,11 @@ final class SpatialHardware: SpatialSystem, @unchecked Sendable {
                 hardwareLog.warning("spatial controllers not changed, new provider: \(error)")
             }
         }
+        guard isWanted() else { return }
         let next = AccessoryTrackingProvider(accessories: accessories)
         try await run(next)
-        provider.withLock { $0 = next }
+        // `stop` can have come meanwhile. It is told after `isWanted` is false.
+        provider.withLock { if isWanted() { $0 = next } }
     }
 
     /// ARKit's times are seconds of mach absolute time, which `CLOCK_UPTIME_RAW` counts in nanoseconds.
