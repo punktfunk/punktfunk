@@ -1,9 +1,5 @@
-// Start in VR on a Vision Pro: opens the immersive space, streams a saved host into it, and brings the
-// app's window back at the end. The session is `VisionVrSession`; the space is `VisionVrScene`.
-//
-// The app's window closes while the space is up: the system draws a window in front of the space, and one
-// that is only made invisible keeps its bar and its place there. A new window opens before the space goes,
-// in front of the wearer wherever they stand by then, so there is always one of the two.
+// Start in VR on a Vision Pro: streams a saved host into the immersive space, which is `VisionVrScene`. The
+// order of the space, the window and the stream is `VisionVrRun`'s; the stream is `VisionVrSession`.
 
 #if os(visionOS)
 import CompositorServices
@@ -27,15 +23,11 @@ final class VisionVrLauncher: ObservableObject {
     /// Why the last stream ended, or did not start; nil when the wearer ended it.
     @Published var endMessage: String?
     private(set) var endTitle = L10n.appleLiveEnded
-    /// A stream runs, starts or ends.
-    private(set) var isLive = false
+    /// The stream that runs, starts or ends.
+    private var run: VisionVrRun<LayerRenderer>?
+    var isLive: Bool { run != nil }
     var scenes: Scenes?
-    private var hostName = ""
-    private var dial: VisionVrSession.Dial?
-    private var session: VisionVrSession?
     private var isActive = false
-    /// The app's windows were closed for the stream, and none has come since.
-    private var windowIsGone = false
     private let screen = DisplaySleepGuard()
 
     /// The offer is off until the maintainer turns it on. One stream at a time: a window that streams would
@@ -61,63 +53,38 @@ final class VisionVrLauncher: ObservableObject {
 
     private func open(_ name: String, dial: @escaping VisionVrSession.Dial) {
         guard let scenes, !isLive else { return }
-        (isLive, hostName, self.dial, endMessage) = (true, name, dial, nil)
+        endMessage = nil
+        let run = VisionVrRun<LayerRenderer>(
+            scenes: VisionVrScenes(
+                openSpace: {
+                    let answer = await scenes.openSpace(id: VisionVrScene.id)
+                    if answer == .opened { return nil }
+                    launchLog.warning("vr space not opened: \(answer)")
+                    return answer == .userCancelled ? .stopped : .spaceUnavailable
+                },
+                dismissSpace: { await scenes.dismissSpace() },
+                openWindow: { scenes.openWindow(id: PunktfunkClientApp.mainSceneID) },
+                dismissWindow: { scenes.dismissWindow(id: PunktfunkClientApp.mainSceneID) }),
+            isActive: isActive,
+            makeStream: { layer, onEnd in VisionVrSession(host: name, layer: layer, dial: dial, onEnd: onEnd) },
+            onOver: { [weak self] end in
+                self?.run = nil
+                self?.screen.release()
+                self?.endTitle = end.alertTitle
+                self?.endMessage = end.message(host: name)
+            })
+        self.run = run
         screen.acquire()
-        Task {
-            let answer = await scenes.openSpace(id: VisionVrScene.id)
-            guard answer == .opened else {
-                launchLog.warning("vr space not opened: \(answer)")
-                return await ended(answer == .userCancelled ? .stopped : .spaceUnavailable)
-            }
-            // It may have ended by now, and then the window has to stay. Its layer may still be to come.
-            guard session != nil || self.dial != nil else { return }
-            windowIsGone = true
-            scenes.dismissWindow(id: PunktfunkClientApp.mainSceneID)
-        }
+        run.open()
     }
 
-    /// The space's layer is there.
-    func run(in layer: LayerRenderer) {
-        guard let dial else { return }
-        self.dial = nil
-        session = VisionVrSession(host: hostName, layer: layer, dial: dial, onEnd: { [weak self] in await self?.ended($0) })
-        guard let session else {
-            Task { await ended(.spaceUnavailable) }
-            return
-        }
-        session.setActive(isActive)
-        session.start()
-    }
+    func run(in layer: LayerRenderer) { run?.layerCame(layer) }
+    func windowCame() { run?.windowCame() }
+    func recentred() { run?.recentred() }
 
-    /// Opens a window, waits until it shows, then dismisses the space. One that does not come within 3 s
-    /// comes when the wearer opens the app again, and has the message then.
-    private func ended(_ end: VrStreamEnd) async {
-        (session, dial) = (nil, nil)
-        if windowIsGone {
-            scenes?.openWindow(id: PunktfunkClientApp.mainSceneID)
-            for _ in 0..<30 where windowIsGone { try? await Task.sleep(for: .milliseconds(100)) }
-            if windowIsGone { launchLog.warning("no window after a vr stream") }
-        }
-        await scenes?.dismissSpace()
-        isLive = false
-        screen.release()
-        (endTitle, endMessage) = (end.alertTitle, end.message(host: hostName))
-    }
-
-    /// A window of the app came up. One that comes during a stream is the wearer's, who left the space for it.
-    func windowCame() {
-        guard windowIsGone else { return }
-        windowIsGone = false
-        session?.stop()
-    }
-
-    func recentred() { session?.recentred() }
-
-    /// An alert of the system sends the app to the background and only pauses the space, so the stream stays.
-    /// Another app takes the space away, which the session hears from its presenter.
     func appBecame(_ phase: ScenePhase) {
         isActive = phase == .active
-        session?.setActive(isActive)
+        run?.setActive(isActive)
     }
 
     #if DEBUG

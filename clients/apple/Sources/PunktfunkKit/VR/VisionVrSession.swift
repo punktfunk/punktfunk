@@ -169,7 +169,7 @@ public final class VisionVrSession: @unchecked Sendable {
     func controllerTrackingAllowed() { if !isEnded { controllers?.trackingAllowed() } }
 
     /// The space can't show anything, or stopped being able to.
-    func spaceFailed() { end(shared.withLockUnchecked { $0.seen } > 0 ? .spaceClosed : .spaceUnavailable) }
+    public func spaceFailed() { end(shared.withLockUnchecked { $0.seen } > 0 ? .spaceClosed : .spaceUnavailable) }
 
     // MARK: Start and dial
 
