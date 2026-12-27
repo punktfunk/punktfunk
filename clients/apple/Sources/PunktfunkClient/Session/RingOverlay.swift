@@ -253,8 +253,10 @@ struct RingActions {
     /// Clipboard sharing: whether this host and grant allow it, and the switch.
     var clipboardAvailable: () -> Bool = { false }
     var toggleClipboard: () -> Void = {}
-    /// A file send runs, and the way to stop it. The sheet offers it only meanwhile.
+    /// A file send or a copy from the host runs, whether only copies do, and the way to
+    /// stop them. The sheet offers it only meanwhile.
     var sending: () -> Bool = { false }
+    var copying: () -> Bool = { false }
     var stopSending: () -> Void = {}
     /// Opens the system's file picker for a send. A row only where no file can be dropped.
     var pickFiles: () -> Void = {}
@@ -969,7 +971,8 @@ extension RingOverlay {
         })
         #endif
         if a.sending() {
-            rows.append(SheetRowSpec(label: String(localized: L10n.filesStop)) { [state] in
+            let stop = a.copying() ? L10n.filesStopCopying : L10n.filesStop
+            rows.append(SheetRowSpec(label: String(localized: stop)) { [state] in
                 state.close()
                 a.stopSending()
             })

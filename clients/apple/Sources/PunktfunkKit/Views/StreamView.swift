@@ -289,6 +289,8 @@ public final class StreamLayerView: NSView {
     private(set) var desktopMouse = false
     /// Wire buttons whose press reached the host; only their releases follow. Main-thread only.
     private var pressedButtons = Set<UInt32>()
+    /// Drags files out of the host onto the Mac, in the desktop mouse model. Main-thread only.
+    private var dragOut: DragOutSource?
     /// The view's touch types before the trackpad's fingers became the host touchpad's contacts
     /// (captured, capture model, touchpad host); nil while they are not. Main-thread only.
     private var touchTypesBeforeContacts: NSTouch.TouchTypeMask?
@@ -1187,12 +1189,16 @@ public final class StreamLayerView: NSView {
                     // Desktop mouse model: forward the ABSOLUTE position (mapped through the
                     // aspect-fit letterbox into host pixels), the same path the iPad pointer
                     // fallback uses. Events in the letterbox bars are dropped (nil host point).
+                    var at: DragOutSource.Point?
                     if event.type != .mouseMoved, let s = self.furtherPoint(of: event) {
-                        ic.sendMouseAbs(
-                            x: s.x, y: s.y, surfaceWidth: s.width, surfaceHeight: s.height,
-                            screen: s.screen)
+                        at = .init(screen: s.screen, x: s.x, y: s.y, width: s.width, height: s.height)
                     } else if let p = self.hostPoint(from: event) {
-                        ic.sendMouseAbs(x: p.x, y: p.y, surfaceWidth: p.w, surfaceHeight: p.h)
+                        at = .init(x: p.x, y: p.y, width: p.w, height: p.h)
+                    }
+                    if let at { self.sendMouseAbs(at) }
+                    // Off the picture with the left button held, a drag may be leaving the host.
+                    if event.type == .leftMouseDragged, self.pressedButtons.contains(1) {
+                        self.dragOut?.held(event, at: at)
                     }
                 } else if !self.trackpadGate.forwarding {
                     let counts = Self.rawMotion(of: event)
@@ -1204,6 +1210,9 @@ public final class StreamLayerView: NSView {
                     // the local UI's. One on the video lands where it was pressed.
                     guard let p = self.hostPoint(from: event) else { break }
                     ic.sendMouseAbs(x: p.x, y: p.y, surfaceWidth: p.w, surfaceHeight: p.h)
+                    if event.type == .leftMouseDown {
+                        self.dragOut?.held(event, at: .init(x: p.x, y: p.y, width: p.w, height: p.h))
+                    }
                 }
                 let button = Self.wireButton(for: event)
                 self.pressedButtons.insert(button)
@@ -1212,6 +1221,11 @@ public final class StreamLayerView: NSView {
             case .leftMouseUp, .rightMouseUp, .otherMouseUp:
                 // Only the release of a press the host saw.
                 let button = Self.wireButton(for: event)
+                if button == 1, let dragOut = self.dragOut {
+                    // The Mac's drag of the host's files sends this release itself, at its end.
+                    if dragOut.dragging { break }
+                    dragOut.released()
+                }
                 if self.pressedButtons.remove(button) != nil {
                     ic.sendMouseButton(button, pressed: false)
                     if self.inputOnly { return nil }
@@ -1355,6 +1369,35 @@ public final class StreamLayerView: NSView {
     /// rescales against (surface == host mode, so the host applies no extra scaling).
     private struct HostPoint { let x: Int32; let y: Int32; let w: UInt32; let h: UInt32 }
 
+    private func sendMouseAbs(_ at: DragOutSource.Point) {
+        inputCapture?.sendMouseAbs(
+            x: at.x, y: at.y, surfaceWidth: at.width, surfaceHeight: at.height, screen: at.screen)
+    }
+
+    /// The picture pixel under `onScreen`, a point of the Mac's screens: a further screen's,
+    /// or this view's. nil off every picture.
+    private func picturePoint(atScreen onScreen: NSPoint) -> DragOutSource.Point? {
+        if let s = screenWindows?.picturePoint(atScreen: onScreen) {
+            return .init(screen: s.screen, x: s.x, y: s.y, width: s.width, height: s.height)
+        }
+        guard let window else { return nil }
+        let p = hostPoint(at: convert(window.convertPoint(fromScreen: onScreen), from: nil))
+        return p.map { .init(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
+    }
+
+    /// The source of drags out of the host for `connection`, on a view that shows its picture.
+    private func dragOutSource(_ connection: PunktfunkConnection) -> DragOutSource? {
+        guard !inputOnly else { return nil }
+        return DragOutSource(
+            connection: connection, view: self,
+            pictureAt: { [weak self] in self?.picturePoint(atScreen: $0) },
+            move: { [weak self] in self?.sendMouseAbs($0) },
+            release: { [weak self] in
+                guard let self, self.pressedButtons.remove(1) != nil else { return }
+                self.inputCapture?.sendMouseButton(1, pressed: false)
+            })
+    }
+
     /// Map an NSEvent's cursor location into host-mode pixels for the client-side-cursor
     /// (absolute) path. The location (window space, origin BOTTOM-left, +y up) is converted to
     /// this view's space, y FLIPPED to the host's top-left (+y down) convention, then
@@ -1489,6 +1532,7 @@ public final class StreamLayerView: NSView {
         }
         capture.start()
         inputCapture = capture
+        dragOut = dragOutSource(connection)
 
         // The mouse model and who draws the pointer, from the saved setting and the host's
         // compositor and capabilities. `.punktfunkCapsChanged` runs the same step again.
@@ -1757,6 +1801,7 @@ public final class StreamLayerView: NSView {
         removeMouseMonitor() // belt-and-suspenders: releaseCapture no-ops if not captured
         inputCapture?.stop()
         inputCapture = nil
+        dragOut = nil
         screenWindows?.stop()
         screenWindows = nil
         presenter.stop()

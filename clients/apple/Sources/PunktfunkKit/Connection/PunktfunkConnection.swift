@@ -512,6 +512,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Same role for the file-send drain thread (`nextFileEvent`). The send calls take
     /// `abiLock` instead: this one is held across a poll.
     private let fileLock = NSLock()
+    /// Held across `draggedItems`, which waits for the host's answer: under `abiLock` the wait
+    /// would stall every send.
+    private let listLock = NSLock()
+    /// The handlers of the asks and pulls this connection began (`FileAnswers`).
+    private let answersLock = NSLock()
+    private var answers = FileAnswers()
     /// Serializes the (single) cursor pull thread against close() — both cursor planes are
     /// drained by ONE thread, so one lock covers them.
     private let cursorLock = NSLock()
@@ -2809,6 +2815,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         abiLock.lock()
         closeRequested = true
         abiLock.unlock()
+        loseAnswers()
         pumpLock.lock() // pullers exit at their next poll boundary, releasing these
         audioLock.lock()
         feedbackLock.lock()
@@ -2816,6 +2823,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         statsLock.lock()
         clipboardLock.lock()
         fileLock.lock()
+        listLock.lock()
         cursorLock.lock()
         checkLock.lock()
         screenLocks.forEach { $0.lock() }
@@ -2836,6 +2844,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         screenLocks.reversed().forEach { $0.unlock() }
         checkLock.unlock()
         cursorLock.unlock()
+        listLock.unlock()
         fileLock.unlock()
         clipboardLock.unlock()
         statsLock.unlock()
@@ -3287,11 +3296,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
         case lost
     }
 
-    /// An event of this session's sends, from `nextFileEvent`.
+    /// An event of this session's sends and pulls, from `nextFileEvent`.
     public enum FileEvent: Sendable, Equatable {
         case progress(send: UInt32, sent: UInt64, total: UInt64)
         /// The send is over. No further event names it.
         case ended(send: UInt32, end: FileSendEnd)
+        /// A pull of the host's files wrote `got` of `total` bytes here.
+        case pulling(pull: UInt32, got: UInt64, total: UInt64)
+        /// The pull is over. No further event names it.
+        case pulled(pull: UInt32, end: FileSendEnd)
     }
 
     /// Why this session can't send files now, or nil when it can. Read live: ask before each
@@ -3331,13 +3344,14 @@ public final class PunktfunkConnection: @unchecked Sendable {
         return try poll(fileLock) { h in
             punktfunk_connection_next_file_event(h, &ev, timeoutMs)
         } decode: {
+            answer(ev)
             return Self.decodeFileEvent(ev)
         }
     }
 
     /// Copy a raw C file event, whose strings borrow a per-connection slot, into an owned Swift
-    /// value. The drain skips nil: a pull of the host's files, which no code here starts, and a
-    /// kind this build does not know.
+    /// value. The drain skips nil: an answer to a drag ask, which goes to the code that asked
+    /// (`answer`), and a kind this build does not know.
     static func decodeFileEvent(_ ev: PunktfunkFileEvent) -> FileEvent? {
         switch Int32(ev.kind) {
         case PUNKTFUNK_FILE_PROGRESS:
@@ -3356,9 +3370,164 @@ public final class PunktfunkConnection: @unchecked Sendable {
             default: end = .lost
             }
             return .ended(send: ev.send, end: end)
+        case PUNKTFUNK_FILE_PULLING:
+            return .pulling(pull: ev.send, got: ev.sent, total: ev.total)
+        case PUNKTFUNK_FILE_PULLED:
+            return .pulled(pull: ev.send, end: pullEnd(ev))
         default:
             return nil
         }
+    }
+
+    // MARK: Files dragged out of the host
+
+    /// One item of a drag on the host, by the name it has there.
+    public struct DraggedItem: Sendable, Equatable {
+        public let name: String
+        public let folder: Bool
+        public let size: UInt64
+    }
+
+    /// How this device's drag of the host's files ended: `PUNKTFUNK_DRAG_*`.
+    public enum DragEnd: UInt8, Sendable {
+        /// The pointer is back on the stream, or no drag began here.
+        case back = 0
+        /// Something on this device took the files.
+        case taken = 1
+        /// The drag ended and nothing took them.
+        case dropped = 2
+    }
+
+    /// What the drain hands to the code that began an ask or a pull, each keyed by its id.
+    private struct FileAnswers {
+        var drags: [UInt32: @Sendable (_ ask: UInt32, _ seq: UInt32) -> Void] = [:]
+        var pulls: [UInt32: Pull] = [:]
+    }
+
+    private struct Pull {
+        let progress: @Sendable (_ got: UInt64, _ total: UInt64) -> Void
+        let done: @Sendable (FileSendEnd) -> Void
+    }
+
+    /// The pointer left the picture of `screen` with a button held, at `x`, `y` of a surface
+    /// `width` by `height`. The host looks whether files are dragged there. `answer` gets, on the
+    /// drain thread, the ask's id and the number that names the files, 0 for none. Returns
+    /// the ask's id for `dragEnd`, or nil when the host shows no drag or the session is closing.
+    public func dragAsk(
+        screen: UInt8, x: UInt32, y: UInt32, width: UInt32, height: UInt32,
+        answer: @escaping @Sendable (_ ask: UInt32, _ seq: UInt32) -> Void
+    ) -> UInt32? {
+        // The table is held across the call: the answer can't pass its handler.
+        answersLock.lock()
+        defer { answersLock.unlock() }
+        var ask: UInt32 = 0
+        let ok = withLiveHandle(or: false) { h in
+            punktfunk_connection_drag_ask(h, screen, x, y, width, height, &ask) == statusOK
+        }
+        guard ok else { return nil }
+        answers.drags[ask] = answer
+        return ask
+    }
+
+    /// Tell the host how the drag of `ask` ended. Send the button's release after it.
+    public func dragEnd(ask: UInt32, _ end: DragEnd) {
+        answersLock.lock()
+        answers.drags[ask] = nil
+        answersLock.unlock()
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_drag_end(h, ask, end.rawValue)
+        }
+    }
+
+    /// The items of the host's drag `seq`. Waits up to `timeoutMs` for the host, so call it
+    /// off the main thread. nil when the host does not answer or no longer keeps them.
+    public func draggedItems(seq: UInt32, timeoutMs: UInt32 = 2000) -> [DraggedItem]? {
+        withLiveHandle(holding: listLock, or: nil) { h in
+            var data: UnsafePointer<UInt8>?
+            var len: UInt = 0
+            guard punktfunk_connection_clipboard_files_list(h, seq, nil, timeoutMs, &data, &len)
+                    == statusOK, let data
+            else { return nil }
+            return Self.draggedItems(records: Data(bytes: data, count: Int(len)))
+        }
+    }
+
+    /// The records of a list call as items: for each a kind letter, the size in decimal, a
+    /// tab, the name and a NUL. A record that reads otherwise is skipped, and so is a name
+    /// that is a path: this device writes a file under it.
+    static func draggedItems(records: Data) -> [DraggedItem] {
+        records.split(separator: 0).compactMap { record in
+            let text = String(decoding: record, as: UTF8.self)
+            guard let kind = text.first, kind == "f" || kind == "d",
+                  let tab = text.firstIndex(of: "\t"),
+                  let size = UInt64(text[text.index(after: text.startIndex)..<tab])
+            else { return nil }
+            let name = String(text[text.index(after: tab)...])
+            return DragOut.plain(name) ? DraggedItem(name: name, folder: kind == "d", size: size) : nil
+        }
+    }
+
+    /// Copy the host's item `path` of the drag `seq` to `dest`, which must not exist: a file,
+    /// or a folder with what is in it. `progress` gets the bytes written here and the bytes of
+    /// the whole pull, `done` how it ended, both on the drain thread. Nothing is at `dest`
+    /// unless it ended as `.done`. Returns the pull's id for `cancelSend`, or nil when the
+    /// session is closing.
+    public func pull(
+        seq: UInt32, path: String, to dest: URL,
+        progress: @escaping @Sendable (_ got: UInt64, _ total: UInt64) -> Void,
+        done: @escaping @Sendable (FileSendEnd) -> Void
+    ) -> UInt32? {
+        answersLock.lock()
+        defer { answersLock.unlock() }
+        var pull: UInt32 = 0
+        let ok = withLiveHandle(or: false) { h in
+            punktfunk_connection_clipboard_files_pull(h, seq, path, dest.path, &pull) == statusOK
+        }
+        guard ok else { return nil }
+        answers.pulls[pull] = Pull(progress: progress, done: done)
+        return pull
+    }
+
+    /// Hand a drag's answer or a pull's event to the code that began it.
+    private func answer(_ ev: PunktfunkFileEvent) {
+        answersLock.lock()
+        var call: (() -> Void)?
+        switch Int32(ev.kind) {
+        case PUNKTFUNK_FILE_DRAGGED:
+            if let answer = answers.drags.removeValue(forKey: ev.send) {
+                call = { answer(ev.send, ev.seq) }
+            }
+        case PUNKTFUNK_FILE_PULLING:
+            if let pull = answers.pulls[ev.send] { call = { pull.progress(ev.sent, ev.total) } }
+        case PUNKTFUNK_FILE_PULLED:
+            if let pull = answers.pulls.removeValue(forKey: ev.send) {
+                let end = Self.pullEnd(ev)
+                call = { pull.done(end) }
+            }
+        default: break
+        }
+        answersLock.unlock()
+        call?()
+    }
+
+    /// How a pull ended. `.done` carries no names: the caller chose where the item went.
+    static func pullEnd(_ ev: PunktfunkFileEvent) -> FileSendEnd {
+        switch Int32(ev.end) {
+        case PUNKTFUNK_FILE_END_DONE: return .done(items: 1, first: "", folder: "")
+        case PUNKTFUNK_FILE_END_CANCELLED: return .cancelled
+        case PUNKTFUNK_FILE_END_REFUSED: return .refused(FileRefusal(status: ev.status))
+        case PUNKTFUNK_FILE_END_UNREADABLE: return .unreadable
+        default: return .lost
+        }
+    }
+
+    /// The session is closing: every pull still open ends as lost, and no ask is answered.
+    private func loseAnswers() {
+        answersLock.lock()
+        let pulls = answers.pulls.values
+        answers = FileAnswers()
+        answersLock.unlock()
+        pulls.forEach { $0.done(.lost) }
     }
 
     /// Why a stream session ended — the Swift mirror of `PunktfunkEndReason`.

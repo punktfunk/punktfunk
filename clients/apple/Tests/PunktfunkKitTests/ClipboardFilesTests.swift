@@ -207,19 +207,22 @@ final class ClipboardFilesTests: XCTestCase {
         XCTAssertEqual(pasteboard.placed, [])
     }
 
-    /// Nothing here starts a pull of the host's files, so its events show as no send.
-    func testAPullsEventsAreNoSends() {
-        for kind in [PUNKTFUNK_FILE_PULLING, PUNKTFUNK_FILE_PULLED] {
-            var event = PunktfunkFileEvent()
-            event.kind = UInt8(kind)
-            event.send = 7
-            XCTAssertNil(PunktfunkConnection.decodeFileEvent(event))
-        }
+    /// A pull's events name the pull, and a drag's answer is no event of a transfer.
+    func testAPullsEventsNameThePull() {
         var event = PunktfunkFileEvent()
-        event.kind = UInt8(PUNKTFUNK_FILE_PROGRESS)
         event.send = 7
+        event.kind = UInt8(PUNKTFUNK_FILE_PULLING)
+        (event.sent, event.total) = (3, 9)
         XCTAssertEqual(
-            PunktfunkConnection.decodeFileEvent(event), .progress(send: 7, sent: 0, total: 0))
+            PunktfunkConnection.decodeFileEvent(event), .pulling(pull: 7, got: 3, total: 9))
+        event.kind = UInt8(PUNKTFUNK_FILE_PULLED)
+        event.end = UInt8(PUNKTFUNK_FILE_END_CANCELLED)
+        XCTAssertEqual(PunktfunkConnection.decodeFileEvent(event), .pulled(pull: 7, end: .cancelled))
+        event.kind = UInt8(PUNKTFUNK_FILE_DRAGGED)
+        XCTAssertNil(PunktfunkConnection.decodeFileEvent(event))
+        event.kind = UInt8(PUNKTFUNK_FILE_PROGRESS)
+        XCTAssertEqual(
+            PunktfunkConnection.decodeFileEvent(event), .progress(send: 7, sent: 3, total: 9))
     }
 
     #if os(macOS)

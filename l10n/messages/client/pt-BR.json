@@ -1433,5 +1433,9 @@
 	"files_too_many": "Arquivos demais para um único envio. Envie-os em grupos menores.",
 	"files_host_failed": "{host} não conseguiu salvar os arquivos",
 	"files_unreadable": "Este dispositivo não conseguiu ler um dos arquivos",
-	"files_lost": "A conexão caiu antes de todos os arquivos chegarem a {host}"
+	"files_lost": "A conexão caiu antes de todos os arquivos chegarem a {host}",
+	"files_copying": "Copiando de {host}… {percent}%",
+	"files_stop_copying": "Parar a cópia de arquivos",
+	"files_copy_stopped": "Cópia de arquivos interrompida",
+	"files_copy_lost": "A conexão caiu antes de todos os arquivos de {host} serem copiados"
 }

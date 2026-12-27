@@ -1534,5 +1534,9 @@
 	"files_too_many": "Too many files to send at once. Send them in smaller groups.",
 	"files_host_failed": "{host} couldn't save the files",
 	"files_unreadable": "This device couldn't read one of the files",
-	"files_lost": "The connection dropped before every file reached {host}"
+	"files_lost": "The connection dropped before every file reached {host}",
+	"files_copying": "Copying from {host}… {percent}%",
+	"files_stop_copying": "Stop copying files",
+	"files_copy_stopped": "Stopped copying files",
+	"files_copy_lost": "The connection dropped before every file from {host} was copied"
 }

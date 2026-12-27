@@ -1012,5 +1012,9 @@
 	"files_no_room": "Why a send stopped: the host's disk is too full. host: the host's name.",
 	"files_bad_name": "Why a send stopped: the host can't store a file under the name it has. host: the host's name.",
 	"files_host_failed": "Why a send stopped: the host couldn't write a file. host: the host's name.",
-	"files_lost": "Why a send stopped: the connection to the host broke. Some files may be there. host: the host's name."
+	"files_lost": "Why a send stopped: the connection to the host broke. Some files may be there. host: the host's name.",
+	"files_copying": "Line over the stream while files dragged out of the host are copied to this device. host: the host's name. percent: 0 to 100.",
+	"files_stop_copying": "Row in the dial's sheet while files are copied from the host. Stops the copy.",
+	"files_copy_stopped": "Line over the stream once the person stopped a copy from the host.",
+	"files_copy_lost": "Why a copy from the host stopped: the connection to the host broke. host: the host's name."
 }

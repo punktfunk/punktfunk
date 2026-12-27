@@ -177,6 +177,10 @@ struct StreamScene: View {
         #if !os(tvOS)
         // Files and folders dropped on the picture go to this side's host.
         .onDrop(of: Self.droppedTypes, isTargeted: nil) { [weak model] providers in
+            #if os(macOS)
+            // The host's own files, dragged out of this stream: they stay where they are.
+            guard !DragOut.underWay else { return false }
+            #endif
             Task { @MainActor in
                 let files = await DroppedFile.load(providers)
                 model?.sendFiles(files)
@@ -485,6 +489,7 @@ extension SessionModel {
             clipboardAvailable: { conn.hostSupportsClipboard && conn.canUseClipboard },
             toggleClipboard: { [weak self] in self?.toggleClipboardSync() },
             sending: { [weak self] in self?.sending == true },
+            copying: { [weak self] in self?.copying == true },
             stopSending: { [weak self] in self?.stopSending() },
             pickFiles: { [weak self] in self?.pickFiles() },
             holdKeys: { keys, down in

@@ -47,6 +47,7 @@
 	"apple_menu_share_clipboard": "Mac menu item. Title case in English.",
 	"apple_menu_stop_sharing_clipboard": "Mac menu item. Title case in English.",
 	"apple_menu_stop_sending_files": "Mac menu item. Title case in English.",
+	"apple_menu_stop_copying_files": "Mac menu item, in place of the one that stops a send, while files are copied from the host. Title case in English.",
 	"apple_menu_quick_actions": "Mac menu item: open the quick actions ring. Title case in English.",
 	"apple_menu_toggle_fullscreen": "Mac menu item. Title case in English.",
 	"apple_ring_no_touch_tv": "Why touch actions are dimmed on Apple TV.",
