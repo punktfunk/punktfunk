@@ -234,6 +234,10 @@ public final class VisionVrSession: @unchecked Sendable {
             link.close(quit: true)
             return end(.hostAnsweredPlain)
         }
+        if let asked = headset?.refreshMilliHz[0], link.refreshMilliHz != asked {
+            // visionOS lets no app switch the display's rate, so nothing else follows from it.
+            sessionLog.info("vr host streams at \(link.refreshMilliHz) mHz, asked for \(asked)")
+        }
         redial.streamed()
         roomScreen.hide()
         let offset = link.clockOffsetNs
