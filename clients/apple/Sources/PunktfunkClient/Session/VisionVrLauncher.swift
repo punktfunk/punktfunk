@@ -127,6 +127,8 @@ struct VisionVrScene: Scene {
                 .onWorldRecenter { if $0 == .ended { VisionVrLauncher.shared.recentred() } }
         }
         .immersionStyle(selection: .constant(.full), in: .full)
+        // A space the system brought back at launch would have no stream.
+        .restorationBehavior(.disabled)
         // The game draws the wearer's hands.
         .upperLimbVisibility(.hidden)
         .onChange(of: phase, initial: true) { _, phase in
