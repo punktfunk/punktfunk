@@ -156,9 +156,12 @@ pub(super) fn spawn(
                     gamepad_type: settings.gamepad_type(),
                     // Pad-only: the host draws the cursor.
                     cursor_capture: true,
-                    // Bit 0 is haptics, where the audio route plays them: the settings' haptics
-                    // row is not offered on a console whose every pad has coils.
-                    pad_audio_caps: u8::from(media.audio.haptics()),
+                    // The settings' haptics row is not offered on a console whose every pad
+                    // has coils, so only the speaker's setting counts.
+                    pad_audio_caps: session::haptics::caps(
+                        media.audio.as_ref(),
+                        &settings.pad_speaker,
+                    ),
                     present_priority: queued_present_priority(&settings),
                     // A spelling the wire can't carry is no wish.
                     screen_wish: ScreenWish::parse(&settings.host_screen),

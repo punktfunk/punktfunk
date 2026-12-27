@@ -286,7 +286,8 @@ pub trait AudioOut: Send + Sync {
         anyhow::bail!("no pad here has voice coils")
     }
 
-    /// Pads here have a speaker a port can play on. Only the menu's cues use it.
+    /// Pads here have a speaker a port can play on. The menu's cues use it, and a session asks
+    /// the host for the sound a game plays there.
     fn speaker(&self) -> bool {
         false
     }

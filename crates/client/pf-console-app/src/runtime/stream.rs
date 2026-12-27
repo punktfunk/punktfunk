@@ -18,6 +18,7 @@ use pf_client_core::shortcuts::{key_events, resolve, Action, Client, Device, Pha
 use pf_console_ui::theme;
 use pf_console_ui::widgets::KeyMsg;
 use pf_console_ui::{StreamFacts, StreamUi};
+use punktfunk_core::audio::pad_mix::set_speaker_volume;
 use punktfunk_core::client::{NativeClient, PunktfunkEndReason, Redial};
 use punktfunk_core::hud::StatsVerbosity;
 use punktfunk_core::input::{InputEvent, InputKind, PadMouseMode};
@@ -26,7 +27,7 @@ use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
 use super::connect::{self, ConnectOutcome};
 use super::keys::KeyRouter;
 use super::motion::MotionRouter;
-use super::pads::{has_touchpad, resolve_kind, PadRouter, Routed, SLOTS};
+use super::pads::{has_touchpad, pad_id, resolve_kind, PadRouter, Routed, SLOTS};
 use super::rich::RichPads;
 use super::rumble::Rumble;
 use super::stats::Stats;
@@ -594,6 +595,13 @@ fn stream(
     let router = PadRouter::new(&shortcuts, &actions, app.title.face);
     let keys = KeyRouter::new(&shortcuts, &actions);
     pads.stream_starts(settings);
+    for slot in 0..SLOTS as u8 {
+        let pad = pad_id(&PadSample {
+            slot,
+            ..PadSample::default()
+        });
+        set_speaker_volume(slot, settings.pad_speaker_volume(&pad));
+    }
     // The start line names the chords of the device in hand: a pad's where one is connected.
     let mut in_hand = Vec::new();
     pads.poll(&mut in_hand);
