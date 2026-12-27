@@ -18,7 +18,7 @@ fn channel_count(i: u32) -> u8 {
 }
 
 pub fn audio(b: &mut Build) {
-    let mut p = b.page(Page::Audio, "audio-volume-high-symbolic");
+    let mut p = b.page(Page::Audio, "volume-2");
     let g = p.group("", client::prefs_applies_next_session());
     let names: Vec<&str> = AUDIO_CHANNELS.iter().map(|(_, l)| l()).collect();
     let channels = b.choice(&spec::AUDIO_CHANNELS, &names);

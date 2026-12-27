@@ -91,6 +91,9 @@ export interface SteamAppOverviewLike {
   icon_data?: string;
   icon_data_format?: string;
   BIsShortcut?: () => boolean;
+  /** One row per Steam client that has the app: this device, and the account's other devices. */
+  per_client_data?: unknown[];
+  BIsPerClientDataLocal?: (client: unknown) => boolean;
 }
 
 // `WaitForServicesInitialized` resolves once the client's app services are up. That alone does

@@ -49,7 +49,7 @@ pub struct Title {
     pub shell: pf_console_ui::Platform,
     /// The shortcut set this client's pads run.
     pub shortcuts: pf_client_core::shortcuts::Client,
-    /// The console's name in About.
+    /// The console's name in About and in a host's list of requests.
     pub name: &'static str,
     /// What the host's device list calls this console, before its firmware. Empty sends none.
     pub label: &'static str,
@@ -285,6 +285,16 @@ pub trait AudioOut: Send + Sync {
     fn open_haptics(&self, _slot: u8) -> Result<Box<dyn AudioPort>> {
         anyhow::bail!("no pad here has voice coils")
     }
+
+    /// Pads here have a speaker a port can play on. Only the menu's cues use it.
+    fn speaker(&self) -> bool {
+        false
+    }
+
+    /// A 48 kHz stereo port on the speaker of the pad in `slot`.
+    fn open_speaker(&self, _slot: u8) -> Result<Box<dyn AudioPort>> {
+        anyhow::bail!("no pad here has a speaker")
+    }
 }
 
 /// One open output port. Interleaved f32 at the opened rate and width.
@@ -406,6 +416,25 @@ pub enum PadFeedback {
     Haptics(bool),
 }
 
+/// A key a TV remote has and a keyboard does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteKey {
+    Back,
+    Menu,
+}
+
+/// What a keyboard, a mouse or a TV remote did. A remote's arrows and OK are the keyboard's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyMouse {
+    /// A key by its wire code, a Windows virtual key. `repeat` is the system's own repeat of a
+    /// key that stays down.
+    Key { vk: u8, down: bool, repeat: bool },
+    /// The press; its release says nothing.
+    Remote(RemoteKey),
+    /// A move, a button or a scroll, as the wire carries it.
+    Mouse(punktfunk_core::input::InputEvent),
+}
+
 /// Every pad the console reports. Polled by the input thread.
 pub trait Pads: Send {
     /// Appends one sample per connected pad.
@@ -436,6 +465,10 @@ pub trait Pads: Send {
     fn touch_screen(&self) -> bool {
         false
     }
+
+    /// Appends what keyboards, mice and remotes did since the last call, in order. Nothing on a
+    /// console with pads alone.
+    fn keys(&mut self, _out: &mut Vec<KeyMouse>) {}
 }
 
 /// Where identity, settings, logs and bundles live.

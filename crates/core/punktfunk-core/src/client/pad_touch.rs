@@ -69,7 +69,8 @@ pub(crate) struct Contact {
 }
 
 /// Split a mouse pad's rich input: touch becomes contacts, and the rest goes to the host pad
-/// unless the whole pad is a mouse. A raw report reaches the host without its trackpads.
+/// unless the whole pad is a mouse. A raw report reaches the host without its trackpads. A
+/// pad's status always goes to the host pad: it moves nothing.
 pub(crate) fn route(rich: &mut RichInput, full: bool) -> (Vec<Contact>, bool) {
     match rich {
         RichInput::Touchpad {
@@ -123,6 +124,7 @@ pub(crate) fn route(rich: &mut RichInput, full: bool) -> (Vec<Contact>, bool) {
             (contacts, !full)
         }
         RichInput::Motion { .. } => (Vec::new(), !full),
+        RichInput::PadStatus { .. } => (Vec::new(), true),
     }
 }
 

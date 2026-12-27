@@ -1,5 +1,5 @@
-// Add profile's three pickers: the picture is the avatar itself, the colours are swatches with
-// one free choice, and where the profile plays is a set of cards, one answer each.
+// The profile dialogs' three pickers: the picture is the avatar itself, the colours are swatches
+// with one free choice, and where a new profile plays is a set of cards, one answer each.
 import { Check, ImagePlus, Plus } from "lucide-react";
 import { RadioGroup } from "radix-ui";
 import {
@@ -103,13 +103,14 @@ export const PicturePicker: FC<{
 	);
 };
 
-/** The preset colours, then any colour the system picker gives: the host takes every `#RRGGBB`. */
+/** The preset colours, then any colour the system picker gives: the host takes every `#RRGGBB`.
+ * An empty `value` is a profile with no colour, and marks no swatch. */
 export const AccentPicker: FC<{
 	colours: readonly string[];
 	value: string;
 	onChange: (colour: string) => void;
 }> = ({ colours, value, onChange }) => {
-	const custom = !colours.includes(value);
+	const custom = value !== "" && !colours.includes(value);
 	return (
 		<fieldset className="space-y-2">
 			<legend className="mb-2 text-sm font-medium">
@@ -149,7 +150,7 @@ export const AccentPicker: FC<{
 						type="color"
 						aria-label={m.profiles_colour_custom()}
 						className="absolute inset-0 size-full cursor-pointer opacity-0"
-						value={value}
+						value={value || "#000000"}
 						onChange={(e) => onChange(e.target.value)}
 					/>
 				</label>

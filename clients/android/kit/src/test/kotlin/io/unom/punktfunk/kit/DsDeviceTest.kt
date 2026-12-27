@@ -355,6 +355,25 @@ class DsDeviceTest {
         assertArrayEquals(ByteArray(48).also { it[0] = 0x02 }, stop)
     }
 
+    /** A report for another field would give the coils to audio haptics and stop the rumble. */
+    @Test
+    fun ds5HoldRumbleWritesThePlayingLevelIntoAnotherReport() {
+        val m = DsDevice.Model.DUALSENSE
+        val bare = DsDevice.ds5LightbarReport(m, 1, 2, 3)
+        val held = DsDevice.ds5HoldRumble(bare, low = 0xFF00, high = 0x1200)
+        val rumble = DsDevice.ds5RumbleReport(m, 0xFF00, 0x1200)
+        val source = setOf(1, 3, 4, 39)
+        for (i in source) assertEquals("byte $i", rumble[i], held[i])
+        for (i in bare.indices - source) assertEquals("byte $i", bare[i], held[i])
+        assertArrayEquals("the report given is left as built", DsDevice.ds5LightbarReport(m, 1, 2, 3), bare)
+        // Nothing plays, the report names the coil source itself, or it is no DS5 report.
+        assertArrayEquals(bare, DsDevice.ds5HoldRumble(bare, 0, 0))
+        val other = DsDevice.ds5RumbleReport(m, 0x4000, 0x4000)
+        assertArrayEquals(other, DsDevice.ds5HoldRumble(other, 0xFF00, 0x1200))
+        val ds4 = DsDevice.ds4Report(1, 1, 0, 0, 0)
+        assertArrayEquals(ds4, DsDevice.ds5HoldRumble(ds4, 0xFF00, 0x1200))
+    }
+
     /** The USB report of `Ds5Feedback::audio_ctl_packet`: the haptics select never replays. */
     @Test
     fun ds5AudioCtlReportCarriesTheGamesBytes() {
@@ -391,6 +410,28 @@ class DsDeviceTest {
         }
         assertEquals(want.toList(), r.toList())
         assertEquals(64, DsDevice.ds5SpeakerRouteReport(DsDevice.Model.DUALSENSE_EDGE).size)
+    }
+
+    /** Only the output path is valid, and it is the jack's: the pad keeps its headphone volume. */
+    @Test
+    fun ds5JackRouteReportSetsNothingButThePath() {
+        val want = ByteArray(48).also {
+            it[0] = 0x02
+            it[1] = 0x80.toByte()
+        }
+        assertArrayEquals(want, DsDevice.ds5JackRouteReport(DsDevice.Model.DUALSENSE))
+    }
+
+    @Test
+    fun ds5HeadphonesAreReadFromThePlugStates() {
+        val s = DsDevice.State()
+        val plugged = ds5Report { it[54] = 0x03 }
+        assertTrue(DsDevice.parseState(DsDevice.Model.DUALSENSE_EDGE, plugged, 64, s))
+        assertTrue(s.headphones)
+        DsDevice.parseState(DsDevice.Model.DUALSENSE, ds5Report { it[54] = 0x02 }, 64, s)
+        assertFalse("a microphone alone is no headphones", s.headphones)
+        DsDevice.parseState(DsDevice.Model.DUALSHOCK4, ds4Report { it[54] = 0x01 }, 64, s)
+        assertFalse(s.headphones)
     }
 
     @Test
@@ -454,5 +495,31 @@ class DsDeviceTest {
         assertEquals(Gamepad.PREF_DUALSENSE, DsDevice.Model.DUALSENSE.pref)
         assertEquals(Gamepad.PREF_DUALSENSEEDGE, DsDevice.Model.DUALSENSE_EDGE.pref)
         assertEquals(Gamepad.PREF_DUALSHOCK4, DsDevice.Model.DUALSHOCK4.pref)
+    }
+
+    /** The Controller type names the kind a captured pad declares, and only a DualSense declared as
+     *  one plays pad audio. */
+    @Test
+    fun theControllerTypeDecidesTheKindAndPadAudio() {
+        val played = DsDevice.Model.entries.flatMap { m ->
+            listOf(Gamepad.PREF_AUTO, Gamepad.PREF_DUALSENSE, Gamepad.PREF_XBOX360).map { setting ->
+                val declared = GamepadRouter.declaredKind(setting, m.pref)
+                Triple(m, declared, DsDevice.playsPadAudio(m, declared))
+            }
+        }
+        assertEquals(
+            listOf(
+                Triple(DsDevice.Model.DUALSENSE, Gamepad.PREF_DUALSENSE, true),
+                Triple(DsDevice.Model.DUALSENSE, Gamepad.PREF_DUALSENSE, true),
+                Triple(DsDevice.Model.DUALSENSE, Gamepad.PREF_XBOX360, false),
+                Triple(DsDevice.Model.DUALSENSE_EDGE, Gamepad.PREF_DUALSENSEEDGE, true),
+                Triple(DsDevice.Model.DUALSENSE_EDGE, Gamepad.PREF_DUALSENSE, true),
+                Triple(DsDevice.Model.DUALSENSE_EDGE, Gamepad.PREF_XBOX360, false),
+                Triple(DsDevice.Model.DUALSHOCK4, Gamepad.PREF_DUALSHOCK4, false),
+                Triple(DsDevice.Model.DUALSHOCK4, Gamepad.PREF_DUALSENSE, false),
+                Triple(DsDevice.Model.DUALSHOCK4, Gamepad.PREF_XBOX360, false),
+            ),
+            played,
+        )
     }
 }

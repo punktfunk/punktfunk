@@ -344,6 +344,22 @@ pub(super) mod tests {
         assert_eq!(decode_rfi_range(&rfi(5, 5)), Some((5, 5))); // single frame
     }
 
+    /// The bytes moonlight-common-c sends for lost frames 40 to 47: `SS_RFI_REQUEST` is six LE
+    /// `u32`, first frame, a zero, last frame, three zeros.
+    #[test]
+    fn reads_the_range_as_moonlight_packs_it() {
+        let sent = [
+            0x01, 0x03, 24, 0, // type, length
+            40, 0, 0, 0, 0, 0, 0, 0, // first frame, reserved
+            47, 0, 0, 0, 0, 0, 0, 0, // last frame, reserved
+            0, 0, 0, 0, 0, 0, 0, 0, // reserved
+        ];
+        assert_eq!(
+            ControlMsg::parse(&sent),
+            ControlMsg::InvalidateFrames(40, 47)
+        );
+    }
+
     #[test]
     fn rejects_short_or_nonsensical_ranges() {
         assert_eq!(decode_rfi_range(&[0x01, 0x03, 0x00, 0x00]), None); // header only, no body

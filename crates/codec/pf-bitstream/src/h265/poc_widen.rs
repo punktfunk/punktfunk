@@ -33,6 +33,9 @@ use super::conceal::{ceil_log2, escape, read_bit, unescape, Bits};
 const WIDE_BITS: u32 = 16;
 /// From here a keyframe is due: an IDR restarts the count before the 16-bit wrap.
 const REFRESH_AT: i32 = 0xE000;
+/// A keyframe is due too once a held picture is this old: no slice can name one 2^15 back, and
+/// NVENC keeps a short-term picture for good while it marks every frame long-term.
+const OLDEST_HELD: i32 = 0x7000;
 /// Cycles a gap may have swallowed. 8 × 16 frames is two seconds at 60 Hz.
 const GAP_CYCLES: i32 = 8;
 
@@ -75,10 +78,11 @@ impl PocWidener {
         }
     }
 
-    /// `true` once per keyframe interval when the count nears its 16-bit wrap: ask the host
-    /// for a keyframe.
+    /// `true` once per keyframe interval when the count nears its 16-bit wrap, or a held picture
+    /// the reach of a slice: ask the host for a keyframe.
     pub fn refresh_due(&mut self) -> bool {
-        let due = !self.keep_count && self.cur >= REFRESH_AT && !self.refresh_asked;
+        let old = self.held.iter().any(|poc| self.cur - poc >= OLDEST_HELD);
+        let due = !self.keep_count && !self.refresh_asked && (old || self.cur >= REFRESH_AT);
         self.refresh_asked |= due;
         due
     }
@@ -759,6 +763,28 @@ mod tests {
         let hdr = headers(&aus).pop().unwrap();
         assert_eq!(hdr.pic_order_cnt_lsb, 25);
         assert_eq!(hdr.poc_lsb_lt[0], 0);
+    }
+
+    /// The second picture stays in every set. One that slides out in time asks for nothing.
+    #[test]
+    fn a_picture_held_too_long_asks_for_one_keyframe() {
+        let asked = |held_back: fn(u32) -> u32| {
+            let mut widener = PocWidener::new();
+            widener.widen(&opening()).expect("recodes");
+            let mut ask = |i: u32| {
+                let au = synth_slice(&SliceOpts {
+                    poc_lsb: i % 16,
+                    neg: vec![(held_back(i) - 1, true)],
+                    sps_long_term: true,
+                    ..Default::default()
+                });
+                widener.widen(&au).expect("recodes");
+                widener.refresh_due()
+            };
+            (2..30_000).filter(|&i| ask(i)).collect::<Vec<_>>()
+        };
+        assert_eq!(asked(|i| i - 1), [1 + OLDEST_HELD as u32]);
+        assert!(asked(|_| 1).is_empty());
     }
 
     /// A slice whose short-term set is predicted from the SPS's, as QSV codes the pictures

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FC, type ReactNode, useState } from "react";
+import { type ComponentProps, type FC, type ReactNode, useState } from "react";
 import { userEvent, within } from "storybook/test";
 import { ApiError } from "@/api/fetcher";
 import { getGetHooksQueryKey } from "@/api/gen/hooks/hooks";
@@ -149,6 +149,68 @@ export const AnnasLibraryAsList: Story = {
 	render: () => (
 		<Page>
 			<LibraryGrid {...gridArgs} view="rows" />
+		</Page>
+	),
+};
+
+/**
+ * Anna's library with an age limit: two games are held back, one of them for having no rating, and
+ * one above the limit is allowed. The line under the filters says the rule.
+ */
+const limited: Partial<ComponentProps<typeof LibraryGrid>> = {
+	games: {
+		data: annas.map((g) => {
+			if (g.id === "steam:1245620")
+				return { ...g, age_ratings: ["PEGI 16", "ESRB M"], age_limit: "held" };
+			if (g.id === "steam:1086940")
+				return { ...g, age_ratings: ["PEGI 18"], age_limit: "allowed" };
+			if (g.id === "steam:413150")
+				return { ...g, hidden: false, age_ratings: ["PEGI 7"] };
+			return { ...g, age_limit: "held" };
+		}),
+		...idle,
+	},
+	onAge: noop,
+	ageLimits: ["PEGI 3", "PEGI 7", "PEGI 12", "PEGI 16"],
+	ageLimit: "PEGI 12",
+	onToggleAllowed: noop,
+};
+
+export const AnnasAgeLimit: Story = {
+	render: () => (
+		<Page>
+			<LibraryGrid {...gridArgs} {...limited} />
+		</Page>
+	),
+};
+
+/** Anna plays as one of two Steam accounts: her own game, Leon's left out, and one she hid. */
+export const AnnasAccounts: Story = {
+	render: () => (
+		<Page>
+			<LibraryGrid
+				{...gridArgs}
+				games={{
+					data: annas.map((g) => {
+						if (g.id === "steam:1245620") return { ...g, accounts: ["Anna"] };
+						if (g.id === "steam:1086940")
+							return { ...g, accounts: ["Leon"], by_account: "other" };
+						if (g.id === "steam:413150")
+							return { ...g, hidden: false, by_account: "hidden" };
+						return g;
+					}),
+					...idle,
+				}}
+			/>
+		</Page>
+	),
+};
+
+/** The same, as lines. */
+export const AnnasAgeLimitAsList: Story = {
+	render: () => (
+		<Page>
+			<LibraryGrid {...gridArgs} {...limited} view="rows" />
 		</Page>
 	),
 };

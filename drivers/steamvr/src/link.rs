@@ -9,13 +9,14 @@
 
 use crate::ffi::log;
 use pf_vr_proto::driver::{DriverLink, Event, Lent, LinkError};
-use pf_vr_proto::msg::{FormatModifier, Haptic, Health, Pool, SessionStart};
+use pf_vr_proto::msg::{dashboard, FormatModifier, Haptic, Health, Pool, SessionStart};
+use pf_vr_proto::shape::{is_window, FLAT};
 use pf_vr_proto::shm::PoseReader;
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,8 @@ pub struct Shared {
     quit: AtomicBool,
     /// Whether SteamVR has another driver's headset: 0 before the first look, 1 no, 2 yes.
     other_headset: AtomicU8,
+    /// SteamVR's dashboard, a [`dashboard`] code. `RunFrame` writes it, the frame path reads it.
+    dashboard: AtomicU16,
 }
 
 impl Shared {
@@ -98,6 +101,21 @@ impl Shared {
     pub fn set_other_headset(&self, active: bool) -> bool {
         let v = 1 + u8::from(active);
         self.other_headset.swap(v, Ordering::Relaxed) != v
+    }
+
+    /// SteamVR says its dashboard opened or closed; `true` when that is news.
+    pub fn set_dashboard(&self, open: bool) -> bool {
+        let v = if open {
+            dashboard::OPEN
+        } else {
+            dashboard::CLOSED
+        };
+        self.dashboard.swap(v, Ordering::Relaxed) != v
+    }
+
+    /// A [`dashboard`] code, `UNKNOWN` before the first event.
+    pub fn dashboard(&self) -> u16 {
+        self.dashboard.load(Ordering::Relaxed)
     }
 
     /// Sends a vibration to the host, which drops one it cannot take at once. With no link it
@@ -248,39 +266,58 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
             Err(e) => return Some(e),
         };
         let pooled = got.iter().any(|e| matches!(e, Event::Pool(_)));
-        let mut lent = match link.lent().filter(|_| pooled).map(copy).transpose() {
+        let lent = match link.lent().filter(|_| pooled).map(copy).transpose() {
             Ok(lent) => lent,
             Err(e) => return Some(LinkError::Io(e)),
         };
         drop(guard);
-        for event in got {
-            match event {
-                Event::SessionStart(s) => {
-                    log(&format!(
-                        "vr session {} started: {}x{} per eye at {} mHz",
-                        s.session, s.eye_width, s.eye_height, s.refresh_mhz
-                    ));
-                    events.gone();
-                    shared.state().session = Some(s);
-                }
-                Event::Pool(_) => {
-                    if let Some((pool, fds)) = lent.take() {
-                        events.pool(pool, fds);
-                    }
-                }
-                Event::SessionEnd => {
-                    log("vr session ended");
-                    events.gone();
-                    shared.state().session = None;
-                }
-                Event::Quit => {
-                    log("vr host asks SteamVR to quit");
-                    shared.quit.store(true, Ordering::Relaxed);
-                }
+        hand_over(shared, events, got, lent);
+    }
+    None
+}
+
+/// Acts on what one poll brought, in its order. `lent` is the newest pool of them, if any came.
+fn hand_over(
+    shared: &Shared,
+    events: &mut impl Events,
+    got: Vec<Event>,
+    lent: Option<(Pool, Vec<OwnedFd>)>,
+) {
+    for event in got {
+        match event {
+            Event::SessionStart(s) => {
+                log(&format!(
+                    "vr session {} started: {}x{} per eye at {} mHz",
+                    s.session, s.eye_width, s.eye_height, s.refresh_mhz
+                ));
+                events.gone();
+                shared.state().session = Some(squeezable(s));
+            }
+            Event::Pool(_) => {}
+            Event::SessionEnd => {
+                log("vr session ended");
+                events.gone();
+                shared.state().session = None;
+            }
+            Event::Quit => {
+                log("vr host asks SteamVR to quit");
+                shared.quit.store(true, Ordering::Relaxed);
             }
         }
     }
-    None
+    // After the events: it is the newest pool, and `shared` holds its session by now.
+    if let Some((pool, fds)) = lent {
+        events.pool(pool, fds);
+    }
+}
+
+/// `s`, flat when the curve can't squeeze a window of its headset. The link takes any finite one.
+fn squeezable(mut s: SessionStart) -> SessionStart {
+    if s.strongest_shape != FLAT && !s.projection.into_iter().all(is_window) {
+        log("a window of this headset can't be squeezed: its pictures stay flat");
+        s.strongest_shape = FLAT;
+    }
+    s
 }
 
 fn copy(lent: &Lent) -> std::io::Result<(Pool, Vec<OwnedFd>)> {
@@ -323,6 +360,7 @@ mod tests {
                 vsync_to_photons_ns: 10_000_000,
                 ipd_m: 0.063,
                 projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+                strongest_shape: pf_vr_proto::shape::FLAT,
             },
             fourcc: XB24,
             pool: PoolKind::Memfd,
@@ -409,6 +447,90 @@ mod tests {
         shared.stop();
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One poll may bring a session's end with the next session and both their pools. The pool that
+    /// is lent then comes in once, after its own session.
+    #[test]
+    fn a_pool_comes_with_its_own_session() {
+        struct Widths(Arc<Shared>, Vec<[u32; 2]>);
+        impl Events for Widths {
+            fn pool(&mut self, pool: Pool, _: Vec<OwnedFd>) {
+                let session = self.0.state().session.unwrap();
+                self.1.push([session.eye_width * 2, pool.width]);
+            }
+            fn gone(&mut self) {}
+        }
+        let of = |eye_width| {
+            let session = SessionStart {
+                eye_width,
+                ..spec().headset
+            };
+            let pool = Pool {
+                modifier: 0,
+                session: 0,
+                generation: 1,
+                count: 0,
+                width: eye_width * 2,
+                height: 32,
+                fourcc: XB24,
+                strides: [0; pf_vr_proto::MAX_POOL],
+                offsets: [0; pf_vr_proto::MAX_POOL],
+            };
+            (session, pool)
+        };
+        let ((first, old), (second, new)) = (of(64), of(32));
+        let shared = Arc::new(Shared::default());
+        let mut events = Widths(shared.clone(), Vec::new());
+        let got = vec![
+            Event::SessionStart(first),
+            Event::Pool(old),
+            Event::SessionEnd,
+            Event::SessionStart(second),
+            Event::Pool(new),
+        ];
+        hand_over(&shared, &mut events, got, Some((new, Vec::new())));
+        assert_eq!(events.1, [[64, 64]]);
+        hand_over(&shared, &mut events, vec![Event::SessionEnd], None);
+        assert_eq!(events.1.len(), 1, "no pool came");
+    }
+
+    /// One bad window, of either eye, keeps the whole session flat.
+    #[test]
+    fn a_session_with_a_bad_window_stays_flat() {
+        let mut s = spec().headset;
+        s.strongest_shape = [0.8, 1.0];
+        assert_eq!(squeezable(s), s);
+        for eye in 0..2 {
+            for bad in [[0.0; 4], [1.0, -1.0, -1.0, 1.0], [-1.0, 1.0, -1e38, 1e38]] {
+                let mut s = s;
+                s.projection[eye] = bad;
+                let got = squeezable(s);
+                assert_eq!((got.strongest_shape, got.projection), (FLAT, s.projection));
+            }
+        }
+    }
+
+    /// The dashboard's state is unknown until SteamVR's first event, whichever it is, then follows
+    /// each one. An event that repeats the state is no news.
+    #[test]
+    fn the_dashboard_follows_its_events() {
+        use dashboard::{CLOSED, OPEN, UNKNOWN};
+        for (opens, want) in [
+            (
+                [true, true, false],
+                [(true, OPEN), (false, OPEN), (true, CLOSED)],
+            ),
+            (
+                [false, false, true],
+                [(true, CLOSED), (false, CLOSED), (true, OPEN)],
+            ),
+        ] {
+            let shared = Shared::default();
+            assert_eq!(shared.dashboard(), UNKNOWN);
+            let got = opens.map(|open| (shared.set_dashboard(open), shared.dashboard()));
+            assert_eq!(got, want);
+        }
     }
 
     /// The host's quit waits for `RunFrame` and leaves the link up; the host hears each change

@@ -25,6 +25,7 @@ convention instead.
 | winget | Publisher.Package | `unom.PunktfunkHost`, `unom.PunktfunkClient` |
 | URL scheme, DNS-SD service | Lowercase | `punktfunk://`, `_punktfunk._udp` |
 | GNOME Shell extension | name@domain | `punktfunk-windows@unom.io` |
+| Kodi add-on | type.name, lowercase | `script.punktfunk`, `repository.punktfunk` |
 
 ## Never rename
 
@@ -40,6 +41,8 @@ convention instead.
 - **The Windows emulator store, `NT SERVICE\PunktfunkEmulators`.** No service runs under it. The
   name derives the SID that the emulator folders grant and that the host's emulator installs run
   with.
+- **Kodi add-on ids.** Kodi finds updates, settings and the pairing by them. `repository.punktfunk`
+  also names the registry folder installed boxes look in.
 - **The host sysext image `punktfunk`.** systemd-sysext merges an image only when its
   `extension-release` name matches the file, and the feed's updater writes that file.
 

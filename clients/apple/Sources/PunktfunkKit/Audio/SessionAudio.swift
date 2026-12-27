@@ -27,7 +27,7 @@ private let log = ClientLog(category: "audio")
 
 /// Render-block-owned scratch storage: freed exactly when the closure (and thus the
 /// last possible render call) is released — never racing CoreAudio.
-private final class ScratchBuffer {
+final class ScratchBuffer {
     // 8192 frames × up to 8 channels (7.1) — the render block caps `frames` at 8192.
     let ptr = UnsafeMutablePointer<Float>.allocate(capacity: 8192 * 8)
     deinit { ptr.deallocate() }
@@ -547,11 +547,11 @@ public final class SessionAudio: @unchecked Sendable {
         }
     }
 
-    /// Hold engines past their last use and drop them later on `queue`, the owning session's
-    /// `engineQueue`. An engine's IO unit posts its configuration change from a block that does
-    /// not retain the engine; freeing the engine while a device change has that block queued
-    /// crashes inside AVFAudio. 3 s outlasts a device switch's notification burst.
-    private static func retire(_ engines: [AVAudioEngine], on queue: DispatchQueue) {
+    /// Hold engines past their last use and drop them later on `queue`, the queue their owner
+    /// starts and stops them on. An engine's IO unit posts its configuration change from a block
+    /// that does not retain the engine; freeing the engine while a device change has that block
+    /// queued crashes inside AVFAudio. 3 s outlasts a device switch's notification burst.
+    static func retire(_ engines: [AVAudioEngine], on queue: DispatchQueue) {
         guard !engines.isEmpty else { return }
         queue.asyncAfter(deadline: .now() + 3) { withExtendedLifetime(engines) {} }
     }
@@ -1722,7 +1722,8 @@ public final class SessionAudio: @unchecked Sendable {
     #endif
 
     #if os(macOS)
-    private static func setDevice(_ id: AudioDeviceID, on unit: AudioUnit) -> Bool {
+    /// Play on, or capture from, device `id` instead of the system default.
+    static func setDevice(_ id: AudioDeviceID, on unit: AudioUnit) -> Bool {
         var dev = id
         return AudioUnitSetProperty(
             unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,

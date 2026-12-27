@@ -362,7 +362,7 @@ impl DataPump {
         }
         // The decoder's RFI for this gap reads what the skipped frame lacks now.
         if let Some(first) =
-            super::super::recovery::first_skipped(&mut lp.last_index, frame.frame_index)
+            super::super::rfi_log::first_skipped(&mut lp.last_index, frame.frame_index)
         {
             if let Some((missing, recovery)) = self.session.missing_beyond_parity(first) {
                 self.shared
@@ -1442,6 +1442,7 @@ mod tests {
                 shared: Arc::new(ClientShared::new(mode)),
                 events: pump.events_tx.clone(),
                 clip_event_tx: planes.clip_event,
+                file_event_tx: planes.file_event,
                 cursor_shape_tx: planes.cursor_shape,
                 access_tx: planes.access,
                 follows_caps: false,

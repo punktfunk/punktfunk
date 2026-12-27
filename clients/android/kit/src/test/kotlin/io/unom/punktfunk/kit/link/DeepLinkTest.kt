@@ -68,6 +68,34 @@ class DeepLinkVectorTest {
     }
 
     @Test
+    fun everyInviteVectorAgrees() {
+        val cases = vectors.getJSONArray("invite").objects()
+        assertTrue("the invite cases are part of the contract", cases.size >= 33)
+        for (case in cases) {
+            val name = case.getString("name")
+            val result = DeepLinks.parse(case.getString("url"))
+            if (case.has("error")) {
+                val refusal = result as? DeepLinkResult.Refused ?: throw AssertionError("$name: parsed")
+                assertEquals(name, case.getString("error"), refusal.error.code)
+                assertTrue("$name: a refusal must be explainable", refusal.message() is Say.Msg)
+                continue
+            }
+            val link = (result as? DeepLinkResult.Parsed)?.link ?: throw AssertionError("$name: refused, $result")
+            val want = case.getJSONObject("expect")
+            assertEquals(name, want.getString("route"), link.route.word)
+            assertEquals("$name code", want.getString("code"), link.invite?.code)
+            assertEquals("$name server", want.getString("server"), link.invite?.server)
+            assertEquals("$name pq", want.getString("pq"), link.pq)
+            assertEquals("$name pq", want.getString("pq"), link.invite?.pq)
+            assertEquals("$name name", want.optStringOrNull("name"), link.name)
+            // A join doesn't prove a P-256 certificate, so no link files anything under one.
+            assertNull("$name fp", link.fp)
+            assertFalse("$name says the code", link.invite!!.code in "$result")
+            if (case.has("emit")) assertEquals("$name emit", case.getString("emit"), link.toUrl())
+        }
+    }
+
+    @Test
     fun everyForHostRowAgrees() {
         for (case in vectors.getJSONArray("for_host").objects()) {
             val h = case.getJSONObject("host")
@@ -76,6 +104,46 @@ class DeepLinkVectorTest {
             )
             val link = DeepLinks.forHost(host, case.optStringOrNull("launch"), case.optStringOrNull("preset"))
             assertEquals(case.getString("name"), case.getString("emit"), link.toUrl())
+        }
+    }
+
+    @Test
+    fun anInvitesWebAddressReadsAsItsAppLink() {
+        val rest = "7K2M9QXR4TB6WCNP7K2M9QXR4TB6WCNP?server=invite.punktfunk.unom.io&pq=${"ab".repeat(32)}&name=Desk%20PC"
+        val app = DeepLinks.parse("punktfunk://invite/$rest")
+        assertTrue(app is DeepLinkResult.Parsed)
+        val pages = listOf(
+            "punktfunk.unom.io/invite",
+            "punktfunk.unom.io/de/invite",
+            "Punktfunk.unom.io/en/invite",
+            // The intent filter matches a page with a query too, so the app is opened for it.
+            "punktfunk.unom.io/invite?via=chat",
+        )
+        for (page in pages) {
+            assertEquals(page, app, DeepLinks.parse("https://$page#$rest"))
+        }
+        for (page in listOf(
+            "evil.example/invite",
+            "punktfunk.unom.io.evil.example/invite",
+            "punktfunk.unom.io@evil.example/invite",
+            "punktfunk.unom.io:8443/invite",
+            "punktfunk.unom.io/",
+            "punktfunk.unom.io/invite/",
+            "punktfunk.unom.io/invites",
+            "punktfunk.unom.io/legal/invite",
+            "punktfunk.unom.io/invites?x=1",
+            "evil.example/?punktfunk.unom.io/invite",
+        )) {
+            val refused = DeepLinks.parse("https://$page#$rest")
+            assertEquals(page, DeepLinkResult.Refused(LinkError.NOT_OUR_SCHEME), refused)
+        }
+        assertEquals(
+            DeepLinkResult.Refused(LinkError.NOT_OUR_SCHEME),
+            DeepLinks.parse("http://punktfunk.unom.io/invite#$rest"),
+        )
+        // The fragment is the invite's part alone: it names no other route, and it must be there.
+        for (url in listOf("https://punktfunk.unom.io/invite", "https://punktfunk.unom.io/invite#../connect/desk")) {
+            assertEquals(url, DeepLinkResult.Refused(LinkError.INCOMPLETE_INVITE), DeepLinks.parse(url))
         }
     }
 

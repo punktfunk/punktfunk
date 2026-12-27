@@ -54,6 +54,24 @@ final class DualSenseHIDTests: XCTestCase {
         XCTAssertEqual(stored, DualSenseHID.crc32(seed: 0xA2, b[0..<74]))
     }
 
+    /// Every report that routes the pad's sound leaves flag0's bits 0 and 1 clear: either one
+    /// mutes the coils its audio device drives. The bytes are the desktop client's (`ds5.rs`).
+    func testAudioRoutingReportsLeaveTheCoilsToTheAudioDevice() {
+        func check(_ r: [UInt8], _ expected: [Int: UInt8], line: UInt = #line) {
+            XCTAssertEqual(r.count, 48, line: line)
+            let set = Dictionary(uniqueKeysWithValues: r.enumerated().filter { $0.element != 0 })
+            XCTAssertEqual(set, expected.merging([0: 0x02]) { a, _ in a }, line: line)
+        }
+        check(DualSenseHID.usbArmReport(), [:])
+        // Volume and path marked valid, preamp marked valid; the values sit in report bytes 6, 8, 38.
+        check(DualSenseHID.usbSpeakerReport(), [1: 0xA0, 2: 0x80, 6: 0x64, 8: 0x20, 38: 0x02])
+        // Bits 1 to 4 become bits 4 to 7; bit 0, the game's haptics select, is not replayed. The
+        // six bytes go back to where the game's report had them, 5 to 10.
+        check(
+            DualSenseHID.usbAudioControlReport(flags: 0x1F, raw: [1, 2, 3, 4, 5, 6]),
+            [1: 0xF0, 5: 1, 6: 2, 7: 3, 8: 4, 9: 5, 10: 6])
+    }
+
     func testCRC32MatchesStandardCheckVector() {
         // The canonical CRC32 check value: CRC32("123456789") == 0xCBF43926. Our helper folds a
         // seed byte in first, so feed seed='1' and the rest — proving poly/reflection/init/final.

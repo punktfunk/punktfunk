@@ -1,41 +1,52 @@
 ---
-title: Uninstalling
-description: Remove the Punktfunk host or a client for each install method, and clear what the removal leaves behind.
+title: Uninstall
+description: Remove the Punktfunk host or an app from any system, and clear what stays behind.
 ---
 
-Remove Punktfunk the way you installed it, then clear what stays behind if you want a clean slate.
+Remove Punktfunk the way you installed it. Find your system here:
 
-- A Linux host from packages, the Bazzite sysext or NixOS: [Linux hosts](#linux-hosts), below.
-- A host built on a Steam Deck or another SteamOS box:
-  [Uninstalling a SteamOS Host](/docs/uninstall-steamos).
-- The Windows host: [Uninstalling the Windows Host](/docs/uninstall-windows).
-- The Mac host: [macOS host → Uninstall](/docs/macos-host#uninstall).
-- A client app, on any device: [Uninstalling a Client](/docs/uninstall-client).
-- Plugins, on any host: [Plugins and the script runner](#plugins-and-the-script-runner), before
+- **Linux host:** [Linux hosts](#linux-hosts), below.
+- **Steam Deck or another SteamOS PC as the host:**
+  [Uninstall a SteamOS host](/docs/uninstall-steamos).
+- **Windows host:** [Uninstall the Windows host](/docs/uninstall-windows).
+- **Mac host:** [macOS host → Uninstall](/docs/macos-host#uninstall).
+- **The app, on any device:** [Uninstall the app](/docs/uninstall-client).
+- **Plugins, on any host:** [Plugins and the script runner](#plugins-and-the-script-runner), before
   you remove the host.
 
-Removal keeps the config directory unless you ask it to delete the data: `~/.config/punktfunk` on
-Linux and macOS, `%ProgramData%\punktfunk` for the Windows host. It holds the host's identity,
-paired devices, console password, `host.env`, library, logs and [plugins](/docs/plugins), so a
-reinstall picks up where you left off.
+Your settings and paired devices stay unless you ask for them to be deleted, so a reinstall picks up
+where you left off. They are in `~/.config/punktfunk` on Linux and macOS, and in
+`%ProgramData%\punktfunk` on Windows. To take them to another PC, see
+[Back up or move a host](/docs/move-a-host).
 
 ## Linux hosts
 
-The [guided installer](/docs/install#guided-install) does steps 1 and 2 for apt, dnf,
-zypper, pacman and the Bazzite sysext, and also removes a Flatpak client:
-`sh install.sh --uninstall` (fetch it with `curl -fsSLO https://punktfunk.unom.io/install.sh`).
-It asks whether to delete Punktfunk's data as well; `--delete-data` answers yes in a script. That
-removes the seat profiles with the accounts made for them, Punktfunk's folders in your home
-(config, data, state and cache) and under `/var/lib`, a Flatpak client's data, the unit drop-ins
-and the tray's autostart entry. A folder with a drive mounted inside it stays. The groups,
-lingering and the firewall ports stay too.
+The [guided installer](/docs/install#guided-install) also uninstalls. It covers apt, dnf, zypper,
+pacman, the Bazzite sysext and the SteamOS build, and removes the Flatpak app too:
 
-With [Reachable without logging in](/docs/profiles#on-linux) or seat profiles set up, open
-**Profiles** in the console before step 1: turn **Reachable without logging in** off and remove the
-seat profiles, which deletes their accounts.
+```sh
+curl -fsSLO https://punktfunk.unom.io/install.sh
+sh install.sh --uninstall
+```
 
-1. Stop the user services first. Package removal can't see the links that `enable` wrote in your
-   home, and the units would then fail at every login:
+It asks whether to delete Punktfunk's data as well. In a script, `--delete-data` answers yes.
+Deleting the data removes:
+
+- your settings, paired devices, library and plugins;
+- profiles with their own account, together with the games and saves in those accounts;
+- emulators that Punktfunk installed. Their saves are elsewhere in your home folder and stay. An
+  emulator installed as a Flatpak stays too.
+
+A folder with a drive mounted inside it stays, and so do the groups, lingering and the firewall
+ports from the steps below.
+
+### Remove it by hand
+
+If you use [Reachable without logging in](/docs/linux-seats) or profiles with their own desktop,
+open **Profiles** in the console first. Remove those profiles, which deletes the accounts made for
+them, and turn **Reachable without logging in** off.
+
+1. Stop the services and turn them off. Otherwise they fail at every login once the program is gone:
 
    ```sh
    systemctl --user disable --now punktfunk-host punktfunk-web punktfunk-scripting
@@ -54,13 +65,13 @@ seat profiles, which deletes their accounts.
    | Bazzite sysext | [See below](#bazzite--fedora-atomic-systemd-sysext) |
    | Arch / CachyOS (pacman) | `sudo pacman -Rns $(pacman -Qq \| grep '^punktfunk')`, then delete the `[punktfunk]` (or `[punktfunk-canary]`) section from `/etc/pacman.conf` |
    | Omarchy | `punktfunk-omarchy remove` first, then as Arch |
-   | Steam Deck on-device build | [Uninstalling a SteamOS Host](/docs/uninstall-steamos) |
+   | Steam Deck on-device build | [Uninstall a SteamOS host](/docs/uninstall-steamos) |
    | NixOS | [See below](#nixos) |
 
-3. Clear what stays behind: Punktfunk's folders in your home and under `/var/lib`, the tray's
-   autostart entry, the three groups the packages create, lingering and the unit drop-ins.
-   `/var/lib/punktfunk` holds the seats' homes and their shared games folder; unmount any drive
-   mounted inside it first.
+3. To delete your settings and everything else that stays behind, run the commands below. They also
+   delete the emulators that Punktfunk installed, but not those emulators' saves.
+   `/var/lib/punktfunk` holds the homes of seats and their shared games folder. If a drive is mounted
+   inside it, unmount the drive first.
 
    ```sh
    rm -rf ~/.config/punktfunk ~/.config/systemd/user/punktfunk-*.service.d
@@ -73,9 +84,9 @@ seat profiles, which deletes their accounts.
    sudo loginctl disable-linger "$USER"      # only if nothing else needs it
    ```
 
-   Drop the `punktfunk` group rather than keeping it: its members can attach emulated USB
-   devices. If **Reachable without logging in** was on, run `sudo userdel punktfunk` first;
-   otherwise `groupdel punktfunk-door` refuses, because it is the `punktfunk` user's primary group.
+   Don't keep the `punktfunk` group: its members can attach emulated USB devices. If **Reachable
+   without logging in** was ever on, run `sudo userdel punktfunk` first. Otherwise
+   `groupdel punktfunk-door` refuses, because it is the `punktfunk` user's primary group.
    Seats leave a `punktfunk-games` group: `sudo groupdel punktfunk-games`.
 
 4. Close the firewall ports you opened:
@@ -85,7 +96,7 @@ seat profiles, which deletes their accounts.
    | ufw | `sudo ufw delete allow punktfunk-native`, and `punktfunk-gamestream` / `punktfunk-web` if you allowed them |
    | firewalld | `sudo firewall-cmd --permanent --remove-service=punktfunk-native` (and the other two), then `sudo firewall-cmd --reload` |
 
-   If setup moved the management port because Sunshine runs on the same box, also remove
+   If setup moved the management port because Sunshine runs on the same PC, also remove
    `47991/tcp`.
 
 On Arch you can drop the repository key too:
@@ -93,7 +104,7 @@ On Arch you can drop the repository key too:
 
 ### Bazzite / Fedora Atomic (systemd-sysext)
 
-Stop the services (step 1) before you remove the image, because the binaries leave with it:
+Stop the services (step 1) before you remove Punktfunk:
 
 ```sh
 sudo punktfunk-sysext remove
@@ -106,7 +117,7 @@ and `/etc/udev/rules.d/60-punktfunk.rules`, unless you edited them. Then do step
 ### SteamOS / Steam Deck host (on-device build)
 
 `sh install.sh --uninstall` removes the on-device build too: see
-[Uninstalling a SteamOS Host](/docs/uninstall-steamos).
+[Uninstall a SteamOS host](/docs/uninstall-steamos).
 
 ### NixOS
 
@@ -117,8 +128,8 @@ garbage-collect, and `~/.config/punktfunk` stays regardless.
 
 ## Plugins and the script runner
 
-Plugins live in the host's config directory, so they survive host removal. Remove them first, or
-delete the directories afterwards:
+Plugins are in the host's settings folder, so they stay when you remove the host. Remove them first,
+or delete the folder afterward:
 
 ```sh
 punktfunk-host plugins list             # what's installed
@@ -126,18 +137,16 @@ punktfunk-host plugins remove <name>    # uninstall one
 punktfunk-host plugins disable          # stop and disable the runner
 ```
 
-On Windows, run these from an elevated PowerShell. `plugins remove` leaves each plugin's settings
-and cache in `plugin-state/<plugin>/`, including any API keys you entered, and the runner's
-`plugin-token`; deleting the config directory removes them. The plugin runner
-(`punktfunk-scripting`) comes off with the host packages; on Windows and macOS it goes with the
-host.
+On Windows, run these in a PowerShell opened as administrator. `plugins remove` leaves each plugin's
+settings in `plugin-state/<plugin>/`, including any API keys you entered. Deleting the settings
+folder removes them. The plugin runner goes together with the host.
 
 ## Removing the pairing, not the software
 
-- **On the host:** unpair the device in the [web console](/docs/web-console). It stops being
-  trusted immediately.
+- **On the host:** unpair the device in the [web console](/docs/web-console). It can't connect any
+  more from that moment.
 - **On a Linux or Windows client:** `punktfunk hosts forget <host>` drops one saved host;
   `punktfunk reset` drops all of them and the stream settings but keeps the client's identity.
   The Linux desktop app also takes `punktfunk-client --forget-host <fingerprint|host[:port]>`.
 
-See [Pairing](/docs/pairing) for how the two halves fit.
+More about paired devices: [Pairing](/docs/pairing).

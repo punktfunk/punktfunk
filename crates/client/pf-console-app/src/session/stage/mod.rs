@@ -358,6 +358,11 @@ impl VideoStage {
         self.sink.decode_us().is_some()
     }
 
+    /// Whether the decoder asks for a keyframe with nothing lost ([`VideoSink::keyframe_due`]).
+    pub fn keyframe_due(&self) -> bool {
+        self.sink.keyframe_due()
+    }
+
     /// Present one delivery or skip it, then sample the backlog. Owns AU reassembly, timeline,
     /// and timestamp mapping.
     pub fn submit(&mut self, frame: &WireFrame<'_>) -> SinkResult {

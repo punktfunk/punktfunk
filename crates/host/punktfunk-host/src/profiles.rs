@@ -579,6 +579,17 @@ impl Profiles {
         }
     }
 
+    /// Whether profile `id` left the file. One that is empty or doesn't parse says nothing, and
+    /// the owner's stand-in is never in it.
+    pub fn is_gone(&self, id: &str) -> bool {
+        let state = self.lock();
+        let listed = &state.file.profiles;
+        state.unparsed.is_none()
+            && !listed.is_empty()
+            && id != OPERATOR_PROFILE_ID
+            && !listed.iter().any(|p| p.id == id)
+    }
+
     pub fn get(&self, id: &str) -> Option<Profile> {
         self.lock()
             .file

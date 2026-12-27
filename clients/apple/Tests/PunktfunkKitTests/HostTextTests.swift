@@ -121,6 +121,8 @@ final class HostTextTests: XCTestCase {
             try reason(#""unavailable_reason":"logind answered no""#), "logind answered no")
         XCTAssertEqual(HostAction(id: "host.restart", title: "x").label, "Restart Punktfunk")
         XCTAssertEqual(HostAction(id: "display.next", title: "x").label, "Next monitor")
+        XCTAssertEqual(
+            HostAction(id: "display.release", title: "x").label, "Release kept screens")
     }
 
     /// The launch verdict crosses the C ABI as the id, the English and the placeholders.

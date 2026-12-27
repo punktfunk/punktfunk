@@ -1,220 +1,202 @@
 ---
 title: Your game library
-description: Fill the host's game library from your launchers, add a game by hand, set how a game streams, and launch a title from a client, Moonlight, a link or the command line.
+description: Fill the host's game library from your launchers, start a game from any device, install games that aren't on the host yet, and set how a game streams.
 ---
 
-Fill the host's game library once, and every client, Moonlight and the web console can launch
-from it.
+Fill the host's game library once, then start its games from any app, Moonlight or a link.
 
 ## Add your launchers
 
-The library fills from [plugins](/docs/plugins), one per launcher. A fresh host has no games until
-you add one:
+A fresh host has no games. Each launcher has a [plugin](/docs/plugins) that lists its games:
 
-1. Open the web console's **Library** page.
-2. On its **Sources** tab, in **Game sources**, under **Add a source**, click each launcher you
-   use. **Detected** marks the ones found on this host.
+1. Open the web console's **Library** page and its **Sources** tab.
+2. In **Game sources**, under **Add a source**, click each launcher you use. **Detected** marks the
+   ones found on this host.
 
-Each plugin reads its launcher's own files on the host, with no account or API key.
-[Plugins](/docs/plugins) lists them all and what each one covers.
-
-Every title gets a stable id, such as `steam:570`. To see what the host found without a client, run
-`punktfunk-host library` on the host; it prints the library as JSON.
-
-If a source reads **… can't read N of its folders**, click that line and **Allow** the folders.
-A source marked **Stopped** has a plugin that isn't running: see
+A plugin reads its launcher's own files on the host and needs no account or API key.
+[Plugins](/docs/plugins) lists them all. If a source reads **… can't read N of its folders**, click
+that line and **Allow** the folders. If one reads **Stopped**, see
 [Plugins → Troubleshooting](/docs/plugins#troubleshooting).
-
-## Hide games
-
-- **A whole source:** click its button in **Game sources**. Its titles disappear from every client
-  and Moonlight and can't be launched; nothing is deleted. Click again to bring them back.
-- **One title:** **Hide from your devices** on its poster. The console keeps it, marked **Hidden**,
-  so you can **Show on your devices again**.
-- **Games added to Steam:** when the Decky plugin adds a game to Steam
-  ([Games in Steam](/docs/steam-deck#games-in-steam)), the library hides that Steam entry, so each
-  game shows once, under its own source.
-- **For good:** uninstall the source's plugin.
-
-## A game's page
-
-Click a poster to open its page: **Information**, **Media** and **Launch**, plus a tab for each
-plugin that keeps something per game. A title a plugin syncs is read-only there, and the page
-names the source that keeps its details: change it in the launcher and the plugin syncs it again.
-
-## Adding a game by hand
-
-For anything no plugin knows, such as an emulator, a DRM-free build or a tool:
-
-1. On **Library**, click **Add custom game**.
-2. On **Information**, enter a **Name**.
-3. Optionally, on **Launch**, enter a **Launch command**: what the host runs for this title. Without
-   one, the entry is a poster with nothing to launch.
-4. Click **Add**. The page stays open on the new entry.
-
-Saving a command, or an entry with prep commands, asks for your **Console password**. To change
-the entry later, open its page and **Save**; **Delete** is there too. Everything but the name is
-optional:
-
-| Tab | Field | What it does |
-|---|---|---|
-| **Information** | Platform, description, developer, publisher, release year, players, region, genres, tags | Free text. A poster shows the platform unless it is `PC`. |
-| **Media** | **Portrait**, **Hero**, **Header**, **Logo** | The title's art, previewed as you type. See [Cover art](#cover-art). |
-| **Media** | **Brand mark** | Drawn on a launcher tile that has no cover art. |
-| **Launch** | **This entry opens a launcher** | Puts it in the **Launchers** row above your games. |
-| **Launch** | **Executable path**, **Install folder** or **Process name** | How the host recognizes the running game. Without one it can't see the game exit, end it on disconnect or count play time. |
-| **Launch** | **Who hears this game** | On a [shared display](/docs/virtual-displays): **Everyone**, **Only the device that owns the display**, **Only devices that joined the display** or **Only the device that launched the game**. |
-
-Hand-added entries live in `library.json` in the host config directory (`~/.config/punktfunk/`
-on Linux and macOS, `%ProgramData%\punktfunk\` on Windows), readable by the host user only.
-Steps that run before a title and undo after it go in that file: see
-[Per-app prep/undo](/docs/automation#per-app-prepundo).
-
-### Cover art
-
-Enter an `http://` or `https://` URL, or the path of an image file on the host. A URL previews
-right away; a path previews after you save.
-
-- **A URL:** the host downloads it the first time a client asks, keeps it, and serves it to every
-  client from then on. A redirect, a file over 16 MiB or a file that isn't an image goes to
-  the client as a plain URL instead.
-- **A path:** it must be inside a folder the host may read art from. `PUNKTFUNK_LIBRARY_ART_ROOTS`
-  in [Configuration](/docs/configuration) sets those folders. Network (UNC) paths are refused.
-
-`punktfunk-host library art --clear` empties the host's cover store. Plugin titles bring their own
-art; a source below fills what they lack.
-
-### Filling missing art and details
-
-Install an Art & Metadata source to give every game covers and details, whichever source listed
-it:
-**SteamGridDB** (covers, heroes, logos; needs a free API key), **Libretro** (box art and details
-for ROMs), **IGDB** (descriptions, credits, genres and covers; needs a free Twitch app) and
-**GameDB** (covers and details, no key). They appear under **Library** → **Sources** → **Art &
-Metadata**. Which hosts each runs on is in [Plugins](/docs/plugins).
-
-- A source fills only what a game is missing. The first source in the list wins; reorder with the
-  arrows.
-- **Use for every game** lets that source's art replace a game's own covers too. Details still
-  only fill gaps.
-- On a game's page, **Media** says where each image came from. Select a slot to see every
-  source's images for it and pick one, or paste your own URL. **Reset** goes back to the
-  automatic image.
-- **Game match** on that tab names the game each source took the title for. **Wrong game?**
-  searches the source for another, and every slot then offers that game's images.
-- **Information** marks a field a source filled. On your own entries it shows as a hint until you
-  type your own.
-
-Your picks survive the plugin's next sync. Turning a source off or removing it takes its art and
-details away again.
 
 ## Launching a game
 
-The host must be [paired](/docs/pairing).
-
-Every library has a **Desktop** tile that streams the host and launches nothing.
-
-A game you started from this device and left running stands above it, in a **Running** row. Pick it
-to go back into the game. The host card's menu offers the same as **Resume**, followed by the
-game's name.
+[Pair](/docs/pairing) the device with the host first. Then open the library:
 
 | From | How |
 |---|---|
 | Linux, Windows | **Library** in the window, or a host card's menu → **Browse library** |
 | Mac | **Library** in the window's sidebar |
 | iPhone, iPad, Apple TV, Android (touch) | The **Library** tab |
-| Controller home (TV, Steam Deck, a client with a controller) | The **Games** tab, or the host's options (**Y**) → **Browse games** |
-| Steam Deck | **Open Punktfunk** in the Decky panel, then the controller home. See [Steam Deck](/docs/steam-deck). |
-| Moonlight | Turn on GameStream ([Moonlight](/docs/moonlight)). Titles appear in Moonlight's app list beside **Desktop**; titles with no launch command are left out. |
-| A link | `punktfunk://connect/couch-pc?launch=steam:570`. See [Presets and links](/docs/presets-and-links). |
-| Command line | `punktfunk library couch-pc` lists ids; `punktfunk launch couch-pc --game steam:570` streams one. See [the `punktfunk` CLI](/docs/clients#scripting-the-punktfunk-cli). |
+| Controller interface (TV, [Steam Deck](/docs/steam-deck), an app with a controller) | The **Games** tab, or the host's options (**Y**) → **Browse games** |
+| Moonlight | Turn on GameStream ([Moonlight](/docs/moonlight)). Games appear in Moonlight's app list beside **Desktop**; an entry with no launch command is left out. |
+| A link | `punktfunk://connect/couch-pc?launch=steam:570`. See [Punktfunk links](/docs/punktfunk-links). |
+| Command line | `punktfunk library couch-pc` lists the games and their ids, such as `steam:570`; `punktfunk launch couch-pc --game steam:570` streams one. See [the `punktfunk` CLI](/docs/clients#scripting-the-punktfunk-cli). |
 
-On the PC that runs the host, a launch plays there with no stream: see
+The **Desktop** tile streams the host and starts nothing. A game you started from this device and
+left running stands at the top, in a **Running** row: pick it to go back into the game. The host
+card's menu offers the same as **Resume**, followed by the game's name. When the app runs on the
+same PC as the host, a game opens right there: see
 [Play on this device](/docs/play-on-this-device).
 
-Where the game opens (your desktop, a gamescope session, or a headless session of its own) is
-display policy: see [Dedicated game sessions](/docs/virtual-displays#dedicated-game-sessions).
-Whether quitting the game ends the session, and the reverse, is under
-[When a game ends](/docs/when-a-game-ends).
+### A Steam game closes Steam on the desktop
 
-## Stream settings for a game
+On a Linux host with gamescope, a game from the library opens on a screen of its own. Steam runs
+only once per account, so a Steam game started this way closes the Steam on the host's desktop,
+**together with a game or download that runs there**. If that Steam starts with your desktop, the
+host opens it again afterwards. A PC in Steam's Game Mode keeps its Steam.
 
-Set how a game streams once on the host, and every device that launches it follows. On the game's
-page, **Launch** → **Stream** has **Use**, **Resolution**, **Refresh rate**, **HDR** and
-**Controller**, each **Device decides** until you change it. **Use** picks **Custom**, a shared
-override or **New shared override…**. A change saves right away, even on a title a plugin syncs.
+To keep the desktop's Steam open, set
+[**Dedicated game sessions**](/docs/virtual-displays#dedicated-game-sessions) to **Auto**, or open
+the **Desktop** tile and start the game there.
 
-A value you set wins over the device's own pick, within what the device can show. The resolution
-stays within what it decodes, and at or below its screen unless **Also on smaller screens** is
-ticked. The refresh rate stays at or below the screen's; HDR **On** reaches only an HDR screen.
-**Custom…** under **Resolution** takes any height from 360 to 4320 lines, and under **Refresh
-rate** any rate from 24 to 240 Hz.
-The width follows the screen's shape: a 16:10 laptop under **1080p** streams 1728×1080.
+## Find a game
 
-### Shared overrides
+- **Favorites:** choose **Add to favorites** in a game's menu. Your favorites get a section of their
+  own in that host's library, on this device.
+- **Sort and group** orders the games by name, **Recent** or **Most played**, and splits them into
+  groups by **Platform** or **Store**.
+- **Customize** picks which sections the library shows, such as **Recently played** and
+  **Launchers**, and in what order.
 
-A shared override is a named set of these rows, such as *1080p60 DualSense*. Editing it changes
-every game that uses it.
+## Games that aren't on the host yet
 
-- **Make one** with **New shared override…**, or in **Shared overrides** on the **Library** page.
-- **Several games:** **Select games** on **Library**, tick them, then **Use shared override…**.
-- **A whole source:** its **Settings** in **Game sources** has the same group, **Stream settings
-  for every Lutris game**. A game's own setting wins over it, **Device decides** included; **Use** →
-  **Same as Lutris** follows the source again.
-- **Delete one** in **Shared overrides**. Its games go back to their source's settings, or to
-  **Device decides**.
+Some sources list games they still have to download. ROM Manager does this for the games on a
+[RomM](https://romm.app) server. Such a tile shows the download size or **Not installed**. To see
+only those games in the web console, change **All games** to **Not installed**.
 
-For example, set a demanding game's **Resolution** to **4K**, and give three couch games a shared
-override *1080p60 DualSense*. A 4K TV plays the first in 4K and a 1440p monitor in 1440p; a Steam
-Deck plays the three at 1280×800 and 60 Hz. Moving them to 1440p later is one edit.
+Start the game on any device, and the host downloads it first and then starts it. You can leave
+meanwhile: the download goes on. To download without playing, or to stop a download:
 
-### When the settings apply
+| You want to | In the web console, on the game's page | In the app, in the game's menu |
+|---|---|---|
+| Download it | **Install** | **Install** |
+| Stop for now and keep what is there | **Pause**, then **Resume** | **Pause download**, then **Resume download** |
+| Stop and delete what is there | **Cancel download** | — |
+| Free the space of a downloaded game | **Remove download** | **Remove download** |
 
-They apply when a device connects to launch the game, from a Punktfunk library, a link or
-`punktfunk launch`. A game started inside a running stream, on its desktop, in Steam or from the
-library, keeps that stream's settings until the next such connect. Moonlight takes any
-lower resolution, refresh rate or HDR **Off**, and scales the smaller picture up itself. It never
-takes the controller. A game played on the PC that runs the host has no stream and uses none of
-them.
+Removing a game leaves its saves on the host, and you can install it again. The game's page shows
+the size, and the free space in the folder it goes to. **Downloads** at the top of the **Library**
+page lists every download with its speed and the time left.
 
-Each app says what the host set: see [Presets and links](/docs/presets-and-links#using-a-preset).
-An app that doesn't read them (an older version, or one that hasn't loaded the library yet) still
-gets the controller and any lower resolution, refresh rate or HDR **Off**; the host never raises
-what a device asked for. The host keeps them in `library-overrides.json` beside `library.json`.
-Seats use the box's overrides, which you set on your own **Library** page.
+- A device needs **Launch games** to start a download, and **Manage host** to pause or remove one
+  ([Access levels](/docs/access-levels#individual-grants)).
+- If the app says that a game stopped downloading, start the game again.
+- Hydra's games appear here while Hydra downloads them. Pause, cancel and remove those in Hydra.
 
 ## Ending a game
 
-**End game** closes a title on the host. A device can end a game it launched, while a stream
-plays it or after the stream has ended. It can't end a game another device started or one you
-started yourself on the host. From the PC that runs the host, it can also end a game started
-there with [Play on this device](/docs/play-on-this-device).
+**End game** closes a game on the host, while it streams or after the stream has ended:
 
 | Where | How |
 |---|---|
-| While streaming | **End game** on the [quick-action dial](/docs/shortcuts#the-quick-action-dial)'s sheet. The stream ends with it. |
-| A library | Hold or right-click the running title → **End game** |
-| Controller home | The title's options → **End game** |
+| While streaming | **End game** in the [quick actions](/docs/shortcuts#the-quick-action-dial). The stream ends with it. |
+| A library | Hold or right-click the running game → **End game** |
+| Controller interface | The game's options → **End game** |
 | Steam Deck | **End game** under **Streaming** in the Decky panel, for a stream started from a game's page |
+| Web console | **Home** → **End now**, for a game marked **Nobody streaming** |
 | Command line | `punktfunk end-game couch-pc --game steam:570` |
 
-The host asks the game to quit like its window's close button and forces it after 10 seconds.
-Unsaved progress is lost, so every client asks first. The web console's **Home** lists games still
-running after their stream ended as **Nobody streaming**, with **End now**.
+The host asks the game to quit, as its window's close button would, and forces it after 10 seconds.
+On a Linux host with gamescope, a game the host [can't recognize](#adding-a-game-by-hand) closes at
+once instead, together with the screen that was started for it.
+Unsaved progress is lost, so every app asks first. A device can end only a game it started itself,
+not one from another device or one you started at the host. Whether a game closes when you
+disconnect is a setting: see [When a game ends](/docs/when-a-game-ends).
+
+## Stream settings for a game
+
+To stream one game at 4K and the rest at 1080p, choose where the setting should count:
+
+- **On this device only:** use **Always stream with** in the app. See
+  [Presets](/docs/presets-and-links#using-a-preset).
+- **On every device:** open the game in the web console's **Library**, then **Launch** → **Stream**.
+
+If both are set, the host's values win. On the host you can set **Resolution**, **Refresh rate**,
+**HDR** and **Controller**. Each says **Device decides** until you change it.
+
+- The host never asks more of a device than it can show. A game set to **4K** plays in 1440p on a
+  1440p screen, unless **Also on smaller screens** is ticked. HDR **On** reaches only an HDR screen.
+- The width follows the screen's shape: a 16:10 laptop under **1080p** streams 1728×1080.
+- **Custom…** takes any height from 360 to 4320 lines, and any refresh rate from 24 to 240 Hz.
+
+The settings count when a device connects to start that game. A game you start inside a running
+stream keeps that stream's settings. Moonlight takes only a lower resolution or refresh rate, HDR
+**Off** and the **Controller**, and so does a Punktfunk app that is too old to know these settings.
+
+### Shared overrides
+
+A named set of these settings, such as *1080p60 DualSense*, that several games use:
+
+- **Make or delete one** in **Shared overrides** on the **Library** page.
+- **Several games:** **Select games** on **Library**, tick them, then **Use shared override…**.
+- **A whole launcher:** open the source's **Settings** in **Game sources**. A game's own setting wins
+  over it, until you set the game's **Use** to **Same as** that launcher.
+
+## Adding a game by hand
+
+For anything no plugin knows, such as an emulator, a DRM-free game or a tool:
+
+1. On **Library**, click **Add custom game** and enter a **Name**.
+2. On **Launch**, enter a **Launch command**: what the host runs to start it.
+3. Also on **Launch**, fill in **Executable path**, **Install folder** or **Process name**. One is
+   enough. Without it the host can't see the game exit, close it for you or count its play time.
+4. Click **Add**. A command needs your **Console password**.
+
+Everything but the name is optional. To change an entry later, click its poster. A game from a
+plugin is read-only there: change it in its launcher.
+
+- **This entry opens a launcher** moves it to the **Launchers** row.
+- **Who hears this game** matters when devices [share a screen](/docs/play-together).
+- **Cover art**, on **Media**, is a web address or the path of an image file on the host, up to
+  16 MiB. A path must be inside a folder that `PUNKTFUNK_LIBRARY_ART_ROOTS` allows
+  ([Configuration](/docs/configuration)).
+- **Commands before and after a game** go in `library.json` in the host's config folder
+  (`~/.config/punktfunk/`, on Windows `%ProgramData%\punktfunk\`), which holds these entries: see
+  [Per-app prep/undo](/docs/automation#per-app-prepundo).
+
+### Filling missing art and details
+
+Four plugins give every game covers and details, whichever launcher listed it: **SteamGridDB**
+(covers and logos, needs a free API key), **Libretro** (box art and details for ROMs), **IGDB**
+(covers, details and age ratings, needs a free Twitch app) and **GameDB** (covers and details, no
+key). Add them under **Library** → **Sources** → **Art & Metadata**.
+
+- Each fills only what a game is missing, and the first in the list wins. **Use for every game** lets
+  its art replace a game's own covers too.
+- **Wrong picture?** Open the game → **Media** and pick another. If the plugin took the game for a
+  different one, use **Wrong game?** under **Game match**. Your picks stay.
+
+## Hide games
+
+- **A whole launcher:** untick it in **Game sources**. Its games disappear from every app and
+  Moonlight, and nothing is deleted.
+- **One game:** **Hide from your devices** on its poster. The web console shows it as **Hidden**.
+- **For one person only:** see [Each profile's library](/docs/profile-library).
+- **Games the Steam Deck plugin adds to Steam** ([Games in Steam](/docs/steam-deck#games-in-steam))
+  are hidden by themselves, so each game shows once.
+
+## Age ratings
+
+A game can carry its PEGI, ESRB and USK rating. As soon as one game has a rating, every library gets
+an **Age rating** filter: **Up to PEGI 12** shows the games rated up to that, and leaves out games
+with no rating. The filter resets when you leave. To limit what a child's profile can open, see
+[Limit a profile by age rating](/docs/profile-library#limit-a-profile-by-age-rating).
+
+| Plugin | Which games get a rating |
+|---|---|
+| **Steam**, **GOG**, **Xbox**, **Amazon Games** | The ones the store has a rating for |
+| **Heroic**, **Lutris** | Titles from GOG and Amazon, and a few from Epic |
+| **Playnite** | The ones rated in Playnite. Needs its Punktfunk Sync extension 0.8.0 or newer |
+| **Hydra** | Steam games whose page you opened in Hydra |
+| **ROM Manager** | Titles from a RomM server that has ratings |
+| **IGDB**, **Libretro** | Games from any plugin that they know, ROMs for Libretro |
+
+The other launchers give no rating, so add IGDB for an Epic or Battle.net library. On a game you
+added by hand, pick the rating on **Information**.
 
 ## Play stats
 
-Each launch from Punktfunk records the time and adds one to the title's launch count. Play time
-grows while the host sees the game running with a session attached, or at the desk with
-[Play on this device](/docs/play-on-this-device). A launcher tile gets no play time, and neither
-does a custom entry with no executable path, install folder or process name.
-
-A Punktfunk session also credits its profile: the title's numbers count every launch, and each
-profile keeps its own beside them. A game at the desk credits the owner profile. A Moonlight
-session counts toward the title only.
-
-The Apple, Android, Linux and Windows apps and the controller home sort by **Recent** and **Most
-played**, and keep a **Recently played** row.
-
-The numbers live in `library-stats.json` in the host config directory. Delete a title's line to
-reset it.
+The host counts each start from Punktfunk, and the time a game runs while a device streams it or
+someone [plays at the desk](/docs/play-on-this-device). Launcher tiles get no play time. Each
+[profile](/docs/profiles) also keeps its own numbers. A game at the desk counts for the owner, and a
+Moonlight stream for no profile.

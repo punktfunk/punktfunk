@@ -206,7 +206,21 @@ function Write-PackageIdentity([string]$dir, [string]$name, [string]$publisher, 
     if ($LASTEXITCODE -ne 0) { throw "makepri new failed ($LASTEXITCODE)" }
     Move-Item $priOut (Join-Path $dir 'resources.pri') -Force
 }
-Write-PackageIdentity $layout 'io.unom.punktfunk' $Publisher 'unom' $Version
+
+# An MSIX version field ends at 65535 and a canary's run number does not. A run above that fills
+# the last two fields, high half first. 0.50 has canaries up to 65535 in the third field, so it
+# keeps 65535 there: a later one must sort above them, or Windows refuses the update.
+function Get-IdentityVersion([string]$version) {
+    $p = [int[]]$version.Split('.')
+    if ($p[2] -le 65535) { return $version }
+    $high = $p[2] -shr 16
+    if ($p[0] -eq 0 -and $p[1] -eq 50) {
+        if ($high -gt 1) { throw "run $($p[2]) has no MSIX version left in 0.50; release the next minor" }
+        $high = 65535
+    }
+    return "$($p[0]).$($p[1]).$high.$($p[2] -band 0xFFFF)"
+}
+Write-PackageIdentity $layout 'io.unom.punktfunk' $Publisher 'unom' (Get-IdentityVersion $Version)
 
 Write-Host "layout assembled at $layout :"
 Get-ChildItem $layout -Recurse -File | ForEach-Object { "  $($_.FullName.Substring($layout.Length + 1))" }
@@ -260,10 +274,11 @@ if (-not $signerSubject) {
 
 # The Store package: the same signed files under the Partner Center identity, and no container
 # signature. The Store rejects a version whose first part is 0, so its major is ours plus one:
-# 0.49.0 ships as 1.49.0.0, 1.0.0 as 2.0.0.0. The fourth part stays 0, which the Store requires.
+# 0.49.0 ships as 1.49.0.0, 1.0.0 as 2.0.0.0. The fourth part stays 0, which the Store requires,
+# so a canary whose run number is above 65535 has no Store version. Uploads come from tag runs.
 $storeMsix = $null
-if ($storeSet.Count -eq 3) {
-    $v = $Version.Split('.')
+$v = $Version.Split('.')
+if ($storeSet.Count -eq 3 -and [int]$v[2] -le 65535) {
     $storeVersion = "$([int]$v[0] + 1).$($v[1]).$($v[2]).0"
     $storeLayout = Join-Path $OutDir 'layout-store'
     if (Test-Path $storeLayout) { Remove-Item -Recurse -Force $storeLayout }

@@ -761,6 +761,7 @@ async fn session(
         Ok(
             crate::native::Served::ProbeClose
             | crate::native::Served::Management
+            | crate::native::Served::Files
             | crate::native::Served::Access,
         ) => {}
         Err(e) => {

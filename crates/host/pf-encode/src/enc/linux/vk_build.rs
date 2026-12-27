@@ -35,6 +35,64 @@ pub(super) fn av1_coded_frame(w: u32, h: u32, align: vk::Extent2D) -> vk::Extent
     }
 }
 
+/// Refuse a coded size or a reference setup outside `caps` with both numbers, so the caller opens
+/// another backend: Vulkan leaves a session past them undefined. A maximum of 0 is a driver that
+/// states none. `picture_access_granularity` is no limit on the size, only how far past it the
+/// driver may read.
+pub(super) fn ensure_within_caps(w: u32, h: u32, caps: &vk::VideoCapabilitiesKHR) -> Result<()> {
+    let min = caps.min_coded_extent;
+    let max = caps.max_coded_extent;
+    let fits = |v, least, most| v >= least && (most == 0 || v <= most);
+    ensure!(
+        fits(w, min.width, max.width) && fits(h, min.height, max.height),
+        "encode a {w}x{h} picture: the driver codes {}x{} to {}x{}",
+        min.width,
+        min.height,
+        max.width,
+        max.height
+    );
+    ensure!(
+        caps.max_dpb_slots >= DPB_SLOTS && caps.max_active_reference_pictures > 0,
+        "keep {DPB_SLOTS} reference pictures: the driver has {} slots and {} active references",
+        caps.max_dpb_slots,
+        caps.max_active_reference_pictures
+    );
+    Ok(())
+}
+
+/// The queue family the colour conversion runs on: compute without graphics where the device has
+/// one. A game that keeps the graphics queue busy makes a batch on that queue wait for its draws.
+pub(super) fn compute_family(families: &[vk::QueueFlags]) -> Option<usize> {
+    use vk::QueueFlags as Q;
+    let compute = |f: &Q| f.contains(Q::COMPUTE);
+    families
+        .iter()
+        .position(|f| compute(f) && !f.contains(Q::GRAPHICS))
+        .or_else(|| families.iter().position(compute))
+}
+
+/// The global priorities the conversion's queue asks for, highest first. Each needs a grant the
+/// kernel may refuse. On NVIDIA a realtime queue makes every submit cost 0.4 to 1 ms, more than
+/// it saves.
+pub(super) fn compute_priorities(vendor_id: u32) -> &'static [vk::QueueGlobalPriorityKHR] {
+    use vk::QueueGlobalPriorityKHR as P;
+    const NVIDIA: u32 = 0x10de;
+    match vendor_id {
+        NVIDIA => &[P::HIGH],
+        _ => &[P::REALTIME, P::HIGH],
+    }
+}
+
+/// The size an HEVC session states for a producer's own `w`×`h` picture. H.265 codes whole 8×8
+/// blocks, so another size is rounded up and [`build_parameters_h265`] crops it back. RADV pads
+/// the size it is given to VCN's grid and adds that crop itself, so it takes the true size.
+pub(super) fn h265_source_size(w: u32, h: u32, driver_pads: bool) -> (u32, u32) {
+    if driver_pads {
+        return (w, h);
+    }
+    (w.next_multiple_of(8), h.next_multiple_of(8))
+}
+
 /// Whether the driver has a bitrate mode [`rc_plan`] installs. Mesa's Intel driver has neither
 /// before 26.3, nor without HuC firmware, and CBR forced on it does not encode the picture.
 pub(super) fn rate_controlled(modes: vk::VideoEncodeRateControlModeFlagsKHR) -> bool {
@@ -100,8 +158,7 @@ pub(super) unsafe fn probe_rgb_direct(
     instance: &ash::Instance,
     vq_inst: &ash::khr::video_queue::Instance,
     pd: vk::PhysicalDevice,
-    codec_op: vk::VideoCodecOperationFlagsKHR,
-    av1: bool,
+    codec: Codec,
     ten_bit: bool,
     hdr: bool,
     full_range: bool,
@@ -110,9 +167,9 @@ pub(super) unsafe fn probe_rgb_direct(
     use crate::vk_valve_rgb as vrgb;
     // Caps under the rgb-chained profile: colour math must match the compute CSC (`rgb2yuv.comp`
     // 709 / `rgb2yuv10.comp` 2020 / `rgb2yuv10_709.comp` 709 at ten bits). Depth-only profile here.
-    let mut ps = ProfileStack::new(codec_op, ten_bit, true);
-    let profile = *ps.wire(av1);
-    let rgb_caps = efc_caps(instance, vq_inst, pd, &profile, av1)?;
+    let mut ps = ProfileStack::new(codec, ten_bit, true);
+    let profile = *ps.wire();
+    let rgb_caps = efc_caps(instance, vq_inst, pd, &profile, codec)?;
     // Model + range must match the shader. Siting should too: the shader and every decoder use
     // chroma location 0 (x cosited-even, y midpoint), and nothing in the bitstream says
     // otherwise. Prefer that bit per axis, else accept the other rather than lose EFC.
@@ -302,9 +359,8 @@ unsafe fn efc_caps(
     vq_inst: &ash::khr::video_queue::Instance,
     pd: vk::PhysicalDevice,
     profile: &vk::VideoProfileInfoKHR,
-    av1: bool,
+    codec: Codec,
 ) -> Result<crate::vk_valve_rgb::VideoEncodeRgbConversionCapabilitiesVALVE, &'static str> {
-    use crate::vk_av1_encode as av1b;
     use crate::vk_valve_rgb as vrgb;
     let Ok(exts) = instance.enumerate_device_extension_properties(pd) else {
         return Err("probe-failed(ext-enum)");
@@ -333,23 +389,8 @@ unsafe fn efc_caps(
         x_chroma_offsets: 0,
         y_chroma_offsets: 0,
     };
-    let mut h265_caps = vk::VideoEncodeH265CapabilitiesKHR::default();
-    let mut av1_caps: av1b::VideoEncodeAV1CapabilitiesKHR = std::mem::zeroed();
-    av1_caps.s_type = av1b::stype(av1b::ST_CAPABILITIES);
-    let mut enc_caps = vk::VideoEncodeCapabilitiesKHR::default();
-    let mut caps = vk::VideoCapabilitiesKHR::default();
-    if av1 {
-        av1_caps.p_next = &mut rgb_caps as *mut _ as *mut c_void;
-        enc_caps.p_next = &mut av1_caps as *mut _ as *mut c_void;
-    } else {
-        h265_caps.p_next = &mut rgb_caps as *mut _ as *mut c_void;
-        enc_caps.p_next = &mut h265_caps as *mut _ as *mut c_void;
-    }
-    caps.p_next = &mut enc_caps as *mut _ as *mut c_void;
-    let r = (vq_inst.fp().get_physical_device_video_capabilities_khr)(pd, profile, &mut caps);
-    if r != vk::Result::SUCCESS {
-        return Err("no-rgb-profile(caps)");
-    }
+    let extension = &mut rgb_caps as *mut _ as *mut c_void;
+    driver_caps(vq_inst, pd, profile, codec, extension).map_err(|_| "no-rgb-profile(caps)")?;
     Ok(rgb_caps)
 }
 
@@ -389,7 +430,7 @@ unsafe fn efc_pairs_of(
     )
 }
 
-/// The pairs `pd`'s EFC converts for `codec_op`, `None` without an EFC: the capability probe's
+/// The pairs `pd`'s EFC converts for `codec`, `None` without an EFC: the capability probe's
 /// answer, which plans a session's range. Session open asks through [`probe_rgb_direct`].
 ///
 /// # Safety
@@ -398,12 +439,11 @@ pub(super) unsafe fn probe_efc_pairs(
     instance: &ash::Instance,
     vq_inst: &ash::khr::video_queue::Instance,
     pd: vk::PhysicalDevice,
-    codec_op: vk::VideoCodecOperationFlagsKHR,
-    av1: bool,
+    codec: Codec,
     ten_bit: bool,
 ) -> Option<EfcPairs> {
-    let mut ps = ProfileStack::new(codec_op, ten_bit, true);
-    let caps = efc_caps(instance, vq_inst, pd, ps.wire(av1), av1).ok()?;
+    let mut ps = ProfileStack::new(codec, ten_bit, true);
+    let caps = efc_caps(instance, vq_inst, pd, ps.wire(), codec).ok()?;
     Some(efc_pairs_of(
         instance,
         pd,
@@ -412,7 +452,10 @@ pub(super) unsafe fn probe_efc_pairs(
 }
 
 /// Whether Mesa RADV drives `pd`.
-unsafe fn is_radv(instance: &ash::Instance, pd: vk::PhysicalDevice) -> bool {
+///
+/// # Safety
+/// `instance` is live and `pd` one of its devices.
+pub(super) unsafe fn is_radv(instance: &ash::Instance, pd: vk::PhysicalDevice) -> bool {
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
     instance.get_physical_device_properties2(pd, &mut props);
@@ -869,27 +912,34 @@ pub(super) fn h265_block_log2(
     (ctb_log2, tb_log2)
 }
 
-/// The first CTB of each slice segment of a `cols`×`rows` CTB picture, for a session that asked
-/// for `asked` slices. `[0]` is one slice.
-///
-/// Our PPS has one tile, so a driver without `MULTIPLE_SLICE_SEGMENTS_PER_TILE` codes one slice.
-/// With `ROW_UNALIGNED_SLICE_SEGMENT` every slice but the last holds the same number of CTBs.
-/// RADV on older VCN firmware makes that split itself from the entry count and ignores the
-/// addresses, so the addresses agree with it on every firmware. Without the flag each slice is
-/// whole CTB rows.
-pub(super) fn h265_slice_cut(
-    asked: u32,
+/// The most slices an HEVC picture may have, from the driver's `max` and `flags`, and whether one
+/// may start inside a CTB row. Our PPS has one tile, so a driver without
+/// `MULTIPLE_SLICE_SEGMENTS_PER_TILE` codes one slice.
+pub(super) fn h265_slice_limits(
     max: u32,
     flags: vk::VideoEncodeH265CapabilityFlagsKHR,
-    cols: u32,
-    rows: u32,
-) -> Vec<u32> {
+) -> (u32, bool) {
     use vk::VideoEncodeH265CapabilityFlagsKHR as Cap;
+    let several = flags.contains(Cap::MULTIPLE_SLICE_SEGMENTS_PER_TILE);
+    (
+        if several { max } else { 1 },
+        flags.contains(Cap::ROW_UNALIGNED_SLICE_SEGMENT),
+    )
+}
+
+/// The first block of each slice of a picture of `cols`×`rows` blocks, for a session that asked for
+/// `asked` slices on a driver that codes `max`. `[0]` is one slice.
+///
+/// `unaligned` lets a slice start inside a row, and then every slice but the last holds the same
+/// number of blocks. RADV on older VCN firmware makes that split itself from the entry count and
+/// ignores the addresses, so the addresses agree with it on every firmware. Without it each slice
+/// is whole rows.
+pub(super) fn slice_cut(asked: u32, max: u32, unaligned: bool, cols: u32, rows: u32) -> Vec<u32> {
     let n = asked.min(max);
-    if n <= 1 || !flags.contains(Cap::MULTIPLE_SLICE_SEGMENTS_PER_TILE) {
+    if n <= 1 {
         return vec![0];
     }
-    if flags.contains(Cap::ROW_UNALIGNED_SLICE_SEGMENT) {
+    if unaligned {
         let total = cols * rows;
         return (0..total).step_by(total.div_ceil(n) as usize).collect();
     }
@@ -908,6 +958,8 @@ pub(super) unsafe fn build_parameters_h265(
     h: u32,
     rw: u32,
     rh: u32,
+    // [`level::h265`], at Main tier.
+    level_idc: vk::native::StdVideoH265LevelIdc,
     // `h265_block_log2` of the driver's caps.
     (ctb_log2, tb_log2): (u8, u8),
     quality_level: u32,
@@ -928,7 +980,7 @@ pub(super) unsafe fn build_parameters_h265(
     } else {
         hh::StdVideoH265ProfileIdc_STD_VIDEO_H265_PROFILE_IDC_MAIN
     };
-    ptl.general_level_idc = hh::StdVideoH265LevelIdc_STD_VIDEO_H265_LEVEL_IDC_6_0;
+    ptl.general_level_idc = level_idc;
 
     let mut dpbm: hh::StdVideoH265DecPicBufMgr = std::mem::zeroed();
     dpbm.max_dec_pic_buffering_minus1[0] = (DPB_SLOTS - 1) as u8;
@@ -987,12 +1039,147 @@ pub(super) unsafe fn build_parameters_h265(
         .max_std_sps_count(1)
         .max_std_pps_count(1)
         .parameters_add_info(&add);
-    // Quality level is baked into the parameters object; it must match the first frame's
-    // ENCODE_QUALITY_LEVEL control.
+    let mut get_h265 = vk::VideoEncodeH265SessionParametersGetInfoKHR::default()
+        .write_std_vps(true)
+        .write_std_sps(true)
+        .write_std_pps(true)
+        .std_vps_id(0)
+        .std_sps_id(0)
+        .std_pps_id(0);
+    create_parameters(
+        device,
+        vq_dev,
+        venc_dev,
+        session,
+        &mut h265_ci,
+        &mut get_h265,
+        quality_level,
+    )
+}
+
+/// `log2_max_frame_num_minus4` of the H.264 SPS, so `frame_num` counts to 256.
+const H264_FRAME_NUM_BITS_MINUS4: u8 = 4;
+/// H.264's `MaxFrameNum`.
+pub(super) const H264_MAX_FRAME_NUM: u32 = 1 << (H264_FRAME_NUM_BITS_MINUS4 + 4);
+
+/// The H.264 SPS, its VUI and the PPS: High profile, 8-bit 4:2:0 BT.709, CABAC, `w`×`h` cropped
+/// to `rw`×`rh`. The pool holds one frame more than the `slots` references, for the placeholder a
+/// decoder files where a picture was lost. Order count type 2 and no reordering let a client show
+/// each picture as it decodes it. The SPS does not point at the VUI yet, since both move here.
+pub(super) fn h264_parameter_sets(
+    (w, h): (u32, u32),
+    (rw, rh): (u32, u32),
+    level_idc: vk::native::StdVideoH264LevelIdc,
+    slots: u32,
+    transform_8x8: bool,
+    full_range: bool,
+) -> (
+    vk::native::StdVideoH264SequenceParameterSet,
+    vk::native::StdVideoH264SequenceParameterSetVui,
+    vk::native::StdVideoH264PictureParameterSet,
+) {
+    use ash::vk::native as hh;
+    let pool = slots as u8 + 1;
+    // SAFETY: plain C structs of integers, bitfields and pointers; all-zero is their empty value.
+    let (mut sps, mut vui, mut pps): (
+        hh::StdVideoH264SequenceParameterSet,
+        hh::StdVideoH264SequenceParameterSetVui,
+        hh::StdVideoH264PictureParameterSet,
+    ) = unsafe { std::mem::zeroed() };
+    sps.flags.set_frame_mbs_only_flag(1);
+    sps.flags.set_direct_8x8_inference_flag(1);
+    sps.flags.set_vui_parameters_present_flag(1);
+    sps.profile_idc = hh::StdVideoH264ProfileIdc_STD_VIDEO_H264_PROFILE_IDC_HIGH;
+    sps.level_idc = level_idc;
+    sps.chroma_format_idc = hh::StdVideoH264ChromaFormatIdc_STD_VIDEO_H264_CHROMA_FORMAT_IDC_420;
+    sps.log2_max_frame_num_minus4 = H264_FRAME_NUM_BITS_MINUS4;
+    sps.pic_order_cnt_type = hh::StdVideoH264PocType_STD_VIDEO_H264_POC_TYPE_2;
+    sps.max_num_ref_frames = pool;
+    sps.pic_width_in_mbs_minus1 = w / MB - 1;
+    sps.pic_height_in_map_units_minus1 = h / MB - 1;
+    if w != rw || h != rh {
+        sps.flags.set_frame_cropping_flag(1);
+        sps.frame_crop_right_offset = (w - rw) / 2; // 4:2:0 CropUnitX = 2
+        sps.frame_crop_bottom_offset = (h - rh) / 2; // 4:2:0 CropUnitY = 2
+    }
+
+    vui.flags.set_video_signal_type_present_flag(1);
+    vui.flags.set_video_full_range_flag(u32::from(full_range));
+    vui.flags.set_color_description_present_flag(1);
+    vui.video_format = 5; // unspecified
+    vui.colour_primaries = 1; // BT.709, as the two below
+    vui.transfer_characteristics = 1;
+    vui.matrix_coefficients = 1;
+    vui.flags.set_bitstream_restriction_flag(1);
+    vui.max_num_reorder_frames = 0;
+    vui.max_dec_frame_buffering = pool;
+
+    pps.flags.set_entropy_coding_mode_flag(1);
+    pps.flags
+        .set_transform_8x8_mode_flag(u32::from(transform_8x8));
+    pps.flags.set_deblocking_filter_control_present_flag(1);
+    (sps, vui, pps)
+}
+
+/// Author the SPS and PPS ([`h264_parameter_sets`]) and return the session-parameters object plus
+/// the encoded header bytes for keyframes.
+pub(super) unsafe fn build_parameters_h264(
+    device: &ash::Device,
+    vq_dev: &ash::khr::video_queue::Device,
+    venc_dev: &ash::khr::video_encode_queue::Device,
+    session: vk::VideoSessionKHR,
+    coded: (u32, u32),
+    shown: (u32, u32),
+    level_idc: vk::native::StdVideoH264LevelIdc,
+    slots: u32,
+    transform_8x8: bool,
+    quality_level: u32,
+    full_range: bool,
+) -> Result<(vk::VideoSessionParametersKHR, Vec<u8>)> {
+    let (mut sps, vui, pps) =
+        h264_parameter_sets(coded, shown, level_idc, slots, transform_8x8, full_range);
+    sps.pSequenceParameterSetVui = &vui;
+    let (sps_arr, pps_arr) = ([sps], [pps]);
+    let add = vk::VideoEncodeH264SessionParametersAddInfoKHR::default()
+        .std_sp_ss(&sps_arr)
+        .std_pp_ss(&pps_arr);
+    let mut h264_ci = vk::VideoEncodeH264SessionParametersCreateInfoKHR::default()
+        .max_std_sps_count(1)
+        .max_std_pps_count(1)
+        .parameters_add_info(&add);
+    let mut get_h264 = vk::VideoEncodeH264SessionParametersGetInfoKHR::default()
+        .write_std_sps(true)
+        .write_std_pps(true)
+        .std_sps_id(0)
+        .std_pps_id(0);
+    create_parameters(
+        device,
+        vq_dev,
+        venc_dev,
+        session,
+        &mut h264_ci,
+        &mut get_h264,
+        quality_level,
+    )
+}
+
+/// Create the session-parameters object from the codec's own `codec_ci` and read back, as
+/// `codec_get` asks, the parameter sets a keyframe carries. They are the driver's bytes, not
+/// ours, because it may change a field. `quality_level` is baked into the object and must match
+/// the first frame's ENCODE_QUALITY_LEVEL control.
+unsafe fn create_parameters(
+    device: &ash::Device,
+    vq_dev: &ash::khr::video_queue::Device,
+    venc_dev: &ash::khr::video_encode_queue::Device,
+    session: vk::VideoSessionKHR,
+    codec_ci: &mut impl vk::ExtendsVideoSessionParametersCreateInfoKHR,
+    codec_get: &mut impl vk::ExtendsVideoEncodeSessionParametersGetInfoKHR,
+    quality_level: u32,
+) -> Result<(vk::VideoSessionParametersKHR, Vec<u8>)> {
     let mut q_info = vk::VideoEncodeQualityLevelInfoKHR::default().quality_level(quality_level);
     let ci = vk::VideoSessionParametersCreateInfoKHR::default()
         .video_session(session)
-        .push_next(&mut h265_ci)
+        .push_next(codec_ci)
         .push_next(&mut q_info);
     let mut params = vk::VideoSessionParametersKHR::null();
     let r = (vq_dev.fp().create_video_session_parameters_khr)(
@@ -1005,16 +1192,9 @@ pub(super) unsafe fn build_parameters_h265(
         bail!("create_video_session_parameters: {r:?}");
     }
 
-    let mut get_h265 = vk::VideoEncodeH265SessionParametersGetInfoKHR::default()
-        .write_std_vps(true)
-        .write_std_sps(true)
-        .write_std_pps(true)
-        .std_vps_id(0)
-        .std_sps_id(0)
-        .std_pps_id(0);
     let get = vk::VideoEncodeSessionParametersGetInfoKHR::default()
         .video_session_parameters(params)
-        .push_next(&mut get_h265);
+        .push_next(codec_get);
     let get_fn = venc_dev.fp().get_encoded_video_session_parameters_khr;
     let mut fb = vk::VideoEncodeSessionParametersFeedbackInfoKHR::default();
     let mut size: usize = 0;
@@ -1128,6 +1308,29 @@ fn h265_vui(hdr: bool, full_range: bool) -> ash::vk::native::StdVideoH265Sequenc
     vui
 }
 
+/// The AV1 `chroma_sample_position` of the picture a session codes. The compute CSC averages
+/// chroma onto the left luma column, midway between two rows; `efc` is the siting the EFC was
+/// opened at. A producer's own planar picture (`native`) does not say.
+pub(super) fn av1_chroma_position(
+    efc: Option<(u32, u32)>,
+    native: bool,
+) -> ash::vk::native::StdVideoAV1ChromaSamplePosition {
+    use crate::vk_valve_rgb::{CHROMA_OFFSET_COSITED_EVEN as EVEN, CHROMA_OFFSET_MIDPOINT as MID};
+    use ash::vk::native as hh;
+    match efc {
+        None if native => {
+            hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN
+        }
+        None | Some((EVEN, MID)) => {
+            hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_VERTICAL
+        }
+        Some((EVEN, EVEN)) => {
+            hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_COLOCATED
+        }
+        Some(_) => hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN,
+    }
+}
+
 /// Bit-pack a `sequence_header_obu` (AV1 spec §5.5) into a size-delimited OBU. Field values
 /// MUST match the `StdVideoAV1SequenceHeader` in `build_parameters_av1` so driver-emitted
 /// frame OBUs parse against this header; the frame size is the driver's coded size
@@ -1145,6 +1348,7 @@ fn av1_sequence_header_obu(
     ten_bit: bool,
     hdr: bool,
     full_range: bool,
+    chroma_position: u32,
 ) -> Vec<u8> {
     let mut w = Av1BitWriter::new();
     w.put(0, 3); // seq_profile = MAIN
@@ -1191,7 +1395,7 @@ fn av1_sequence_header_obu(
     w.put(trc, 8); // transfer_characteristics (1 = BT.709, 16 = SMPTE 2084)
     w.put(mat, 8); // matrix_coefficients      (1 = BT.709, 9 = BT.2020 NCL)
     w.bit(u32::from(full_range)); // color_range (1 = full swing, 0 = studio)
-    w.put(0, 2); // chroma_sample_position = CSP_UNKNOWN (subsampling_x==subsampling_y==1 for profile 0)
+    w.put(chroma_position, 2); // chroma_sample_position (subsampling_x==subsampling_y==1 for profile 0)
     w.bit(0); // separate_uv_delta_q
     w.bit(0); // film_grain_params_present
 
@@ -1208,7 +1412,8 @@ fn av1_sequence_header_obu(
 /// AV1 session parameters + header framing. Vulkan AV1 encode emits only the per-frame OBU, so
 /// the return is app-owned prefixes: a temporal-delimiter OBU every temporal unit
 /// (`frame_prefix`), and TD + the bit-packed sequence-header OBU for keyframes (`header`).
-/// The Std header states `w`×`h`, the source size; the OBU states `frame`, the coded size.
+/// The Std header states `w`×`h`, the source size; the OBU states `frame`, the coded size. Both
+/// state `seq_level_idx` ([`level::av1`]) at Main tier.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn build_parameters_av1(
     device: &ash::Device,
@@ -1217,7 +1422,7 @@ pub(super) unsafe fn build_parameters_av1(
     w: u32,
     h: u32,
     frame: vk::Extent2D,
-    max_level: ash::vk::native::StdVideoAV1Level,
+    seq_level_idx: ash::vk::native::StdVideoAV1Level,
     sb128: bool,
     quality_level: u32,
     // Depth. Must match the profile the session was created with (`open_inner`'s `ten_bit`)
@@ -1227,6 +1432,8 @@ pub(super) unsafe fn build_parameters_av1(
     hdr: bool,
     // The range the CSC or EFC writes; `false` is studio. The Std header and the OBU both carry it.
     full_range: bool,
+    // [`av1_chroma_position`], in the Std header and the OBU alike.
+    chroma_position: ash::vk::native::StdVideoAV1ChromaSamplePosition,
 ) -> Result<(vk::VideoSessionParametersKHR, Vec<u8>, Vec<u8>)> {
     use crate::vk_av1_encode as av1;
     use ash::vk::native as hh;
@@ -1234,7 +1441,6 @@ pub(super) unsafe fn build_parameters_av1(
     let fwb = 31 - w.leading_zeros(); // bits for max_frame_width_minus_1 = w-1
     let fhb = 31 - h.leading_zeros();
     let order_hint_bits_minus_1: u32 = 7; // OrderHintBits = 8
-    let seq_level_idx = max_level; // StdVideoAV1Level's numeric value IS the AV1 seq_level_idx
 
     // Std sequence header must match the OBU packed below or driver frame OBUs parse
     // against a header we did not write, `color_range` included.
@@ -1263,8 +1469,7 @@ pub(super) unsafe fn build_parameters_av1(
     cc.color_primaries = prim;
     cc.transfer_characteristics = trc;
     cc.matrix_coefficients = mat;
-    cc.chroma_sample_position =
-        hh::StdVideoAV1ChromaSamplePosition_STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN;
+    cc.chroma_sample_position = chroma_position;
 
     // Only order-hint and (per caps) 128×128 superblocks. Extra tools (CDEF, restoration,
     // filter-intra, warp/compound, superres) make the driver emit frame-header sections
@@ -1333,6 +1538,7 @@ pub(super) unsafe fn build_parameters_av1(
         ten_bit,
         hdr,
         full_range,
+        chroma_position,
     );
     let mut keyframe_prefix = td.clone();
     keyframe_prefix.extend_from_slice(&seq_obu);
@@ -1344,14 +1550,14 @@ mod tests {
     use super::*;
 
     /// Independent walk of a packed sequence header (spec §5.5.1 order) returning
-    /// `color_config()`. Not a mirror of the writer: a field-width or ordering change
+    /// `color_config()`, its chroma position last. Not a mirror of the writer: a field-width or ordering change
     /// upstream of `color_config` would make the colour bits parse at the wrong offset.
     fn read_color_config(
         obu: &[u8],
         fwb: u32,
         fhb: u32,
         seq_level_idx: u32,
-    ) -> (u8, u8, u8, u8, u8, u8) {
+    ) -> (u8, u8, u8, u8, u8, u8, u8) {
         // Payload starts after obu_header (1 byte) + leb128 size.
         assert_eq!(
             obu[0], 0x0a,
@@ -1422,11 +1628,62 @@ mod tests {
             (2, 2, 2) // CICP "unspecified"
         };
         let range = take(1) as u8;
-        take(2); // chroma_sample_position
+        let position = take(2) as u8;
         assert_eq!(take(1), 0, "separate_uv_delta_q");
         assert_eq!(take(1), 0, "film_grain_params_present");
         assert_eq!(take(1), 1, "trailing_one_bit");
-        (high_bitdepth, described, cp, tc, mc, range)
+        (high_bitdepth, described, cp, tc, mc, range, position)
+    }
+
+    /// An SPS whose size is not a multiple of 8 is not H.265: 1366 columns state 1368.
+    #[test]
+    fn a_native_hevc_source_states_whole_coding_blocks() {
+        assert_eq!(h265_source_size(1366, 768, false), (1368, 768));
+        assert_eq!(h265_source_size(1920, 1080, false), (1920, 1080));
+        assert_eq!(h265_source_size(1366, 768, true), (1366, 768));
+    }
+
+    /// A mode the driver cannot code is refused at open, and the refusal names the limit.
+    #[test]
+    fn a_mode_past_the_driver_limits_is_refused() {
+        let at = |width, height| vk::Extent2D { width, height };
+        // VCN4 HEVC.
+        let caps = |slots, refs| {
+            vk::VideoCapabilitiesKHR::default()
+                .min_coded_extent(at(130, 128))
+                .max_coded_extent(at(8192, 4352))
+                .max_dpb_slots(slots)
+                .max_active_reference_pictures(refs)
+        };
+        let vcn = caps(17, 1);
+        assert!(ensure_within_caps(3840, 2160, &vcn).is_ok());
+        assert!(ensure_within_caps(8192, 4352, &vcn).is_ok());
+        let tall = ensure_within_caps(4352, 7680, &vcn).unwrap_err();
+        assert!(tall.to_string().contains("8192x4352"), "{tall}");
+        assert!(ensure_within_caps(64, 128, &vcn).is_err());
+        assert!(ensure_within_caps(1920, 1088, &caps(DPB_SLOTS, 1)).is_ok());
+        assert!(ensure_within_caps(1920, 1088, &caps(DPB_SLOTS - 1, 1)).is_err());
+        assert!(ensure_within_caps(1920, 1088, &caps(17, 0)).is_err());
+        let unstated = caps(17, 1).max_coded_extent(at(0, 0));
+        assert!(ensure_within_caps(3840, 2160, &unstated).is_ok());
+    }
+
+    /// The conversion leaves the graphics queue to the game wherever the device has a queue with
+    /// compute alone, and runs on the graphics queue where it does not.
+    #[test]
+    fn the_conversion_runs_beside_the_graphics_queue() {
+        use vk::QueueFlags as Q;
+        let gfx = Q::GRAPHICS | Q::COMPUTE | Q::TRANSFER;
+        let compute = Q::COMPUTE | Q::TRANSFER;
+        let encode = Q::VIDEO_ENCODE_KHR | Q::TRANSFER;
+        // RADV, then NVIDIA, then one queue for both.
+        assert_eq!(compute_family(&[gfx, compute, encode]), Some(1));
+        assert_eq!(
+            compute_family(&[gfx, Q::TRANSFER, compute, encode]),
+            Some(2)
+        );
+        assert_eq!(compute_family(&[encode, gfx]), Some(1));
+        assert_eq!(compute_family(&[encode, Q::GRAPHICS]), None);
     }
 
     /// VCN4 pads AV1 to 64×16 and VCN5 to 8×2: 1080p codes as 1088 rows on the first only.
@@ -1453,8 +1710,10 @@ mod tests {
         // because it sits above color_config.
         for (sb128, level) in [(false, 8u32), (true, 5u32)] {
             let obu =
-                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, false, false, true);
-            let (depth10, described, cp, tc, mc, range) = read_color_config(&obu, 10, 10, level);
+                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, false, false, true, 1);
+            let (depth10, described, cp, tc, mc, range, position) =
+                read_color_config(&obu, 10, 10, level);
+            assert_eq!(position, 1, "chroma_sample_position = CSP_VERTICAL");
             assert_eq!(depth10, 0, "high_bitdepth (8-bit session)");
             assert_eq!(
                 described, 1,
@@ -1475,8 +1734,10 @@ mod tests {
     fn av1_sequence_header_signals_bt2020_pq_at_10_bit() {
         for (sb128, level) in [(false, 8u32), (true, 5u32)] {
             let obu =
-                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, true, true);
-            let (depth10, described, cp, tc, mc, range) = read_color_config(&obu, 10, 10, level);
+                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, true, true, 0);
+            let (depth10, described, cp, tc, mc, range, position) =
+                read_color_config(&obu, 10, 10, level);
+            assert_eq!(position, 0, "chroma_sample_position = CSP_UNKNOWN");
             assert_eq!(depth10, 1, "high_bitdepth (sb128={sb128})");
             assert_eq!(described, 1, "color_description_present_flag");
             assert_eq!(
@@ -1494,8 +1755,10 @@ mod tests {
     fn av1_sequence_header_signals_bt709_at_10_bit() {
         for (sb128, level) in [(false, 8u32), (true, 5u32)] {
             let obu =
-                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, false, true);
-            let (depth10, described, cp, tc, mc, range) = read_color_config(&obu, 10, 10, level);
+                av1_sequence_header_obu(sb128, 10, 10, 1919, 1079, 7, level, true, false, true, 2);
+            let (depth10, described, cp, tc, mc, range, position) =
+                read_color_config(&obu, 10, 10, level);
+            assert_eq!(position, 2, "chroma_sample_position = CSP_COLOCATED");
             assert_eq!(depth10, 1, "high_bitdepth (sb128={sb128})");
             assert_eq!(described, 1, "color_description_present_flag");
             assert_eq!(
@@ -1512,8 +1775,9 @@ mod tests {
     #[test]
     fn a_studio_session_signals_studio_range() {
         for (ten_bit, hdr) in [(false, false), (true, false), (true, true)] {
-            let obu = av1_sequence_header_obu(false, 10, 10, 1919, 1079, 7, 8, ten_bit, hdr, false);
-            let (depth10, _, cp, tc, mc, range) = read_color_config(&obu, 10, 10, 8);
+            let obu =
+                av1_sequence_header_obu(false, 10, 10, 1919, 1079, 7, 8, ten_bit, hdr, false, 1);
+            let (depth10, _, cp, tc, mc, range, _) = read_color_config(&obu, 10, 10, 8);
             let cicp = if hdr { (9, 16, 9) } else { (1, 1, 1) };
             assert_eq!(
                 (depth10, cp, tc, mc),
@@ -1550,6 +1814,24 @@ mod tests {
             (M2020, FULL),
             EfcPairs::AsReported
         ));
+    }
+
+    /// AV1 names the siting of what our own conversion writes, and stays silent about a producer's
+    /// planar picture and an EFC siting it has no word for.
+    #[test]
+    fn av1_names_the_chroma_position_it_knows() {
+        use crate::vk_valve_rgb::{
+            CHROMA_OFFSET_COSITED_EVEN as EVEN, CHROMA_OFFSET_MIDPOINT as MID,
+        };
+        assert_eq!(
+            av1_chroma_position(None, false),
+            1,
+            "the CSC writes left-sited"
+        );
+        assert_eq!(av1_chroma_position(None, true), 0, "a producer's NV12");
+        assert_eq!(av1_chroma_position(Some((EVEN, MID)), false), 1);
+        assert_eq!(av1_chroma_position(Some((EVEN, EVEN)), false), 2);
+        assert_eq!(av1_chroma_position(Some((MID, MID)), false), 0);
     }
 
     /// The EFC is asked for the range the bitstream signals.

@@ -20,6 +20,9 @@ pub mod mic;
 pub mod pad_bt;
 /// cbindgen:ignore
 pub mod pad_mix;
+/// cbindgen:ignore
+#[cfg(feature = "quic")]
+pub mod pad_playout;
 pub mod pcm;
 /// cbindgen:ignore
 pub mod plane;

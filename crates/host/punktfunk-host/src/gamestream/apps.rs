@@ -38,6 +38,36 @@ impl AppEntry {
         }
     }
 
+    /// This entry as a session routes it. A Steam title that the Steam of the host's Game Mode
+    /// session starts is pinned to gamescope, as a native connect routes the same launch. Asked
+    /// at ANNOUNCE and PLAY, before the stream takes its gamescope hold. Reads the library.
+    pub(super) fn routed(self) -> Self {
+        #[cfg(target_os = "linux")]
+        let rides = |id: &str| {
+            crate::compositor_route::game_mode_takes_steam_titles(false)
+                && crate::library::launch_is_steam_title(id)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let rides = |_: &str| false;
+        self.routed_by(rides)
+    }
+
+    /// [`Self::routed`] with `rides` saying whether Game Mode's Steam starts a library id. An
+    /// entry with a compositor of its own keeps it.
+    fn routed_by(mut self, rides: impl FnOnce(&str) -> bool) -> Self {
+        if self.compositor.is_none() && self.library_id.as_deref().is_some_and(rides) {
+            tracing::info!(
+                launch = self.library_id.as_deref(),
+                "gamescope compositor for a launch into Game Mode"
+            );
+            let game_mode = |c: &crate::vdisplay::Compositor| c.session().is_game_mode();
+            self.compositor = crate::vdisplay::Compositor::all()
+                .into_iter()
+                .find(game_mode);
+        }
+        self
+    }
+
     /// Whether opening this entry starts anything on the host, which takes `GRANT_LAUNCH`: a
     /// library title, a command or a prep step. Scans no library.
     pub(super) fn starts_something(&self) -> bool {
@@ -56,6 +86,16 @@ impl AppEntry {
     pub(super) fn hdr_off(&self, overrides: &crate::library::Overrides) -> bool {
         self.game_overrides(overrides)
             .is_some_and(|o| crate::library::hdr_off(&o))
+    }
+
+    /// The controller `overrides` name for the entry's game, `Auto` where they name none.
+    pub(super) fn game_pad(
+        &self,
+        overrides: &crate::library::Overrides,
+    ) -> punktfunk_core::config::GamepadPref {
+        self.game_overrides(overrides)
+            .and_then(|o| o.gamepad_pref())
+            .unwrap_or_default()
     }
 
     /// The mode the entry's game leaves of `asked`, by the rule a native connect is held to
@@ -350,6 +390,29 @@ mod tests {
             assert!(id <= 0x7FFF_FFFF, "id {id:#x} not a positive i32");
             assert_ne!(id, 1, "must not collide with Desktop");
         }
+    }
+
+    #[test]
+    fn a_steam_title_that_game_mode_starts_is_pinned_to_gamescope() {
+        use crate::vdisplay::Compositor;
+        let entry = |library_id: Option<&str>, compositor| AppEntry {
+            id: 7,
+            title: String::new(),
+            compositor,
+            cmd: None,
+            library_id: library_id.map(str::to_owned),
+            icon: None,
+            prep: Vec::new(),
+        };
+        let pin = |e: AppEntry, rides: bool| e.routed_by(|_| rides).compositor;
+        assert_eq!(
+            pin(entry(Some("steam:570"), None), true),
+            Some(Compositor::Gamescope)
+        );
+        assert_eq!(pin(entry(Some("steam:570"), None), false), None);
+        assert_eq!(pin(entry(None, None), true), None);
+        let own = Some(Compositor::Kwin);
+        assert_eq!(pin(entry(Some("steam:570"), own), true), own);
     }
 
     /// GameStream id is the library-id bytes. A claimed plugin keeps the scanner

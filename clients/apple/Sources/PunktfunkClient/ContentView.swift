@@ -64,11 +64,13 @@ struct ContentView: View {
         var actionTitle: String {
             String(localized: browse ? L10n.appleLinkOpenLibrary : L10n.commonConnect)
         }
+        /// Where the connect goes. A host joined through an invite may have no address.
+        private var route: String { host.invite?.cardLine ?? host.address }
         var message: String {
             var paragraphs =
                 browse
                 ? [L10n.appleLinkConfirmAsksLibrary(host: host.displayName)]
-                : [L10n.linkConfirmAsks(host: host.displayName, address: host.address)]
+                : [L10n.linkConfirmAsks(host: host.displayName, address: route)]
             if !browse, let launch { paragraphs.append(L10n.linkConfirmLaunch(game: launch)) }
             paragraphs.append(String(localized: L10n.linkConfirmGuessable))
             return paragraphs.joined(separator: "\n\n")
@@ -79,6 +81,7 @@ struct ContentView: View {
     /// Owns the Live Activity for the running session (Lock Screen / Dynamic Island). Driven from
     /// the session model's published state below; iPhone/iPad only.
     @State private var liveActivity = SessionActivityController()
+    @State private var joinHold = JoinHold()
     #endif
     @State private var speedTestTarget: StoredHost?
     @State private var libraryTarget: LibraryTarget?
@@ -352,6 +355,11 @@ struct ContentView: View {
         // tap uses, so trust policy / WoL / the approval sheet all come along. Never starts a
         // parallel session — this drives the one side this window holds.
         .onOpenURL { handleDeepLink($0) }
+        #if os(macOS)
+        // Without this macOS opens a new window for every link. The frontmost main window takes
+        // it instead, and a new one opens only when there is none.
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+        #endif
         #if os(iOS) || os(visionOS) || os(tvOS)
         // Coming back to the app re-arms the LAN browse: `onAppear` does not fire across
         // background/foreground, and a browse the system suspended does not resume on its own.
@@ -365,22 +373,36 @@ struct ContentView: View {
         // Backgrounding driver: .inactive (a transient peek) is ignored. The `audio` background
         // mode keeps a streaming app running and answering the host's keep-alives, so the session
         // must end or be held under the opt-in keep-alive (bounded by its own timer): the host
-        // cannot tell that from a viewer. `BackgroundPolicy` decides which.
+        // cannot tell that from a viewer. `BackgroundPolicy` decides which, for a pad session too.
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
+                #if os(iOS)
+                if side.join?.isDialing == true { joinHold.begin() }
+                #endif
+                side.join?.left()
                 applyBackgroundPolicy()
                 // A kill from the background runs no teardown.
                 presets.flush()
             case .active:
                 model.exitBackground()
+                #if os(iOS)
+                joinHold.end()
+                #endif
+                // A join the background ended dials again; one that streams is done.
+                side.join?.returned()
+                if model.phase == .streaming { side.join = nil }
+                #if !os(tvOS)
+                // Not on a TV: Home is how a player leaves a stream there. A join dials by itself.
+                if side.join == nil { model.resumeLeft() } else { model.dropLeft() }
+                #endif
             default:
                 break
             }
         }
         // A dial in flight when the user swiped home can land before suspension: same rule.
-        .onChange(of: model.phase) { _, phase in
-            if phase == .streaming, scenePhase == .background { applyBackgroundPolicy() }
+        .onChange(of: model.phase) { _, _ in
+            if scenePhase == .background { applyBackgroundPolicy() }
         }
         #endif
         #if os(iOS)
@@ -500,6 +522,7 @@ struct ContentView: View {
         let model = s.model
         return SessionFocus(
             isStreaming: model.connection != nil,
+            isController: model.phase == .controlling,
             // Host cap AND this device's CLIPBOARD grant (per-client access §7) — an
             // ungranted session's menu item greys out instead of inviting a refused enable.
             clipboardAvailable: model.connection.map {
@@ -507,6 +530,9 @@ struct ContentView: View {
             } == true,
             clipboardOn: model.clipboardEnabled,
             toggleClipboard: { model.toggleClipboardSync() },
+            sending: model.sending,
+            copying: model.copying,
+            stopSending: { model.stopSending() },
             micAvailable: model.micAvailable,
             micMuted: model.micMuted,
             toggleMicMute: { model.toggleMicMute() },
@@ -596,7 +622,7 @@ struct ContentView: View {
         guard let request = hostRouter.pending else { return }
         let kind: LinkArbiter.Kind =
             switch request {
-            case .connect, .pair: .hostDial
+            case .connect, .pair, .controller: .hostDial
             case .browse, .wake: .hostOther
             }
         let decision = LinkArbiter.decide(
@@ -618,6 +644,8 @@ struct ContentView: View {
             if let host = saved(id) { flow.wakeOnly(host) }
         case .pair(let id):
             if let host = saved(id) { side.pairingTarget = host }
+        case .controller(let id):
+            if let host = saved(id) { flow.connect(host, controller: true) }
         }
     }
     #endif
@@ -649,7 +677,15 @@ struct ContentView: View {
             phase: model.phase, keepAlive: backgroundKeepAlive, minutes: backgroundTimeoutMinutes)
         {
         case .hold(let minutes): model.enterBackground(timeoutMinutes: minutes)
-        case .end: model.disconnect(deliberate: false)
+        case .end:
+            side.join?.streamEndedAway()
+            model.endAway()
+        case .leave:
+            // iOS suspends the app soon after this; the hold lets the close reach the host first.
+            let hold = UIApplication.shared.beginBackgroundTask(withName: "controller-close")
+            model.disconnect(closed: {
+                Task { @MainActor in UIApplication.shared.endBackgroundTask(hold) }
+            })
         case .none: break
         }
     }
@@ -677,7 +713,8 @@ struct ContentView: View {
                 phase: model.phase, redialPending: model.redial != nil,
                 waking: wakeToConnect != nil, preDialFetch: flowLife.asking != nil),
             activeHostID: model.activeHost?.id ?? model.redial?.host.id ?? wakeToConnect?.hostID,
-            activeHostName: model.activeHost?.displayName)
+            activeHostName: model.activeHost?.displayName,
+            controls: model.phase == .controlling ? model.activeHost?.displayName : nil)
     }
 
     /// Route a `punktfunk://` deep link into the existing connect path — the whole §2 grammar
@@ -697,6 +734,7 @@ struct ContentView: View {
         // slot here is symmetric with `applyStartScreen`, so either order is benign — if the
         // start already opened a shelf, the link's own rules take over from there.
         Self.startApplied = true
+        model.dropLeft()
         let link: DeepLink
         do {
             link = try DeepLink(url: url)
@@ -722,6 +760,14 @@ struct ContentView: View {
             // through a URL.)
             deepLinkNotice = L10n.linkRouteUnsupported(route: "wake")
             return
+        case .invite:
+            #if os(tvOS) || os(visionOS)
+            deepLinkNotice = L10n.linkRouteUnsupported(route: "invite")
+            return
+            #else
+            // The link opened again, as a way back to the app: the wait on screen goes on.
+            if side.join?.isDialing == true { return }
+            #endif
         }
         switch DeepLinkRouter.resolve(
             link: link, hosts: store.hosts, catalog: presets.catalog,
@@ -744,6 +790,8 @@ struct ContentView: View {
             flow.connect(
                 host, launchID: link.launch, preset: selection, allowTofu: false,
                 profile: .ask(link: link.asProfile), fromLink: true, linkFingerprint: fingerprint)
+        case .join(let host, let invite):
+            side.join = InviteJoin(host: host, link: invite)
         }
     }
 
@@ -769,8 +817,8 @@ struct ContentView: View {
                 host: host, launch: nil, preset: selection, browse: true)
         case .proceed(let host, let selection):
             libraryTarget = LibraryTarget(host: host, preset: selection)
-        case .pair:
-            break // a browse link offers no pairing
+        case .pair, .join:
+            break // a browse link offers no pairing and carries no invite
         }
     }
 
@@ -785,6 +833,7 @@ struct ContentView: View {
                 showAddHost: $showAddHost, pairingTarget: side.pairingBinding,
                 speedTestTarget: $speedTestTarget, libraryTarget: $libraryTarget,
                 connect: { flow.connect($0, preset: $1) },
+                useAsController: { flow.connect($0, controller: true) },
                 connectDiscovered: flow.connectDiscovered,
                 onPaired: handlePaired, onLaunchTitle: launchTitle,
                 onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) }),
@@ -811,7 +860,9 @@ struct ContentView: View {
             store: store, model: model, discovery: discovery,
             showAddHost: $showAddHost, pairingTarget: side.pairingBinding,
             speedTestTarget: $speedTestTarget, libraryTarget: $libraryTarget,
-            connect: { flow.connect($0, preset: $1) }, connectDiscovered: flow.connectDiscovered,
+            connect: { flow.connect($0, preset: $1) },
+            useAsController: { flow.connect($0, controller: true) },
+            connectDiscovered: flow.connectDiscovered,
             onPaired: handlePaired, onLaunchTitle: launchTitle,
             onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) })
     }
@@ -896,7 +947,8 @@ struct ContentView: View {
             discovery: sides.discovery(for: s, main: discovery), waker: s.waker,
             life: s.flowLife, autoWake: $autoWakeEnabled,
             approvalChoice: s.binding(\.approvalChoice),
-            awaitingApproval: s.binding(\.awaitingApproval), profileAsk: s.binding(\.profileAsk),
+            awaitingApproval: s.binding(\.awaitingApproval), join: s.binding(\.join),
+            profileAsk: s.binding(\.profileAsk),
             seatWait: s.binding(\.seatWait), unlockAsk: s.binding(\.unlockAsk))
     }
 

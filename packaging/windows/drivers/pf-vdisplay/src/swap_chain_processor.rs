@@ -27,7 +27,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use pf_driver_proto::drain::{Acquire, Drain, Flags, Next, Seen, Wait, Why, step};
+use pf_driver_proto::drain::{Acquire, Drain, Flags, Next, Seen, Surface, Wait, Why, step};
 use wdk_sys::iddcx::{
     IDARG_IN_RELEASEANDACQUIREBUFFER2, IDARG_IN_SETREALTIMEGPUPRIORITY,
     IDARG_IN_SWAPCHAINSETDEVICE, IDARG_OUT_RELEASEANDACQUIREBUFFER2, IDDCX_SWAPCHAIN,
@@ -43,7 +43,7 @@ use windows::{
             Direct3D11::ID3D11Texture2D,
             Dxgi::{IDXGIDevice, IDXGIResource},
         },
-        System::Threading::{INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
+        System::Threading::{INFINITE, SetEvent, WaitForMultipleObjects},
     },
     core::Interface,
 };
@@ -210,7 +210,8 @@ struct Ctx {
 /// What the drain loop carries between passes besides the model's [`Drain`].
 struct State {
     drain: Drain,
-    /// The surface the encoder last read in place: ours until an acquire returns a frame.
+    /// The last frame's surface, unless the pool is done with it: ours until an acquire returns
+    /// a frame.
     last: Option<ID3D11Texture2D>,
     /// The acquired surface and the acquire's reference to it, until the window offers it.
     surface: Option<IDXGIResource>,
@@ -225,10 +226,10 @@ struct State {
 
 impl Ctx {
     /// The drain loop: binds the device, then does what [`step`] names until it names an exit.
-    /// A retain and a finish go on at the loop top, and only the top leads to an acquire, so a
-    /// stop is seen between any two frames: a frame burst that skipped it would pin the device
-    /// and block the processor's join. The pool and the session stay on the monitor for the
-    /// next worker; a pool built for a dead device epoch is replaced at the next `SET_ENCODE`.
+    /// Only the loop top leads to an acquire, so a stop is seen between any two frames: a frame
+    /// burst that skipped it would pin the device and block the processor's join. The pool and the
+    /// session stay on the monitor for the next worker; a pool built for a dead device epoch is
+    /// replaced at the next `SET_ENCODE`.
     fn run_core(&self) {
         if !self.bind() {
             return;
@@ -248,10 +249,7 @@ impl Ctx {
                 Next::Top => self.top(&mut st),
                 Next::Acquire => Seen::Acquired(self.acquire(&mut st)),
                 Next::Wait => Seen::Waited(self.wait(&mut st)),
-                Next::Retain => {
-                    self.retain(&mut st);
-                    self.top(&mut st)
-                }
+                Next::Retain => Seen::Retained(self.retain(&mut st)),
                 Next::Offer {
                     display_qpc,
                     number,
@@ -265,8 +263,8 @@ impl Ctx {
                     };
                     self.offer(&mut st, frame)
                 }
-                Next::Finish { hold } => {
-                    Self::finish(&mut st, hold);
+                Next::Finish { lent } => {
+                    Self::finish(&mut st, lent);
                     self.top(&mut st)
                 }
                 Next::Exit(why) => break why,
@@ -396,11 +394,12 @@ impl Ctx {
         }
     }
 
-    /// Nothing composed: stamps the heartbeat, then waits for the wake event, the surface event
-    /// or [`IDLE_WAIT_MS`]. With no session attached and no surface held, nothing reads the
-    /// heartbeat and nothing waits to be retained, so only an event ends the wait: a session's
-    /// install wakes it. The wake event is auto-reset with ONE waiter, so a `SetEvent` raised
-    /// while this thread is not waiting stays latched until its next wait.
+    /// Nothing composed: stamps the heartbeat, then waits for the wake event, the surface event,
+    /// the pool's ask while a surface is held, or [`IDLE_WAIT_MS`]. With no session attached and
+    /// no surface held, nothing reads the heartbeat and nothing waits to be retained, so only an
+    /// event ends the wait: a session's install wakes it. The wake and the ask are auto-reset with
+    /// ONE waiter, so one raised while this thread is not waiting stays latched until its next
+    /// wait. A new frame wins over an ask, since it carries the pointer itself.
     fn wait(&self, st: &mut State) -> Wait {
         // Before the wait, never inside the acquire window.
         st.attached.note_drain();
@@ -411,40 +410,45 @@ impl Ctx {
             );
             st.logged_pending = true;
         }
-        let idle = if st.attached.has_session() || st.last.is_some() {
+        let held = st.last.is_some();
+        let idle = if self.wake.is_none() || st.attached.has_session() || held {
             IDLE_WAIT_MS
         } else {
             INFINITE
         };
-        // SAFETY: `self.surface` is the framework-provided surface-available event, live for
-        // this assignment; `w` is this processor's own wake event, which it closes only
-        // after joining this thread.
-        let (waited, first) = unsafe {
-            match self.wake {
-                Some(w) => (
-                    WaitForMultipleObjects(&[w, self.surface], false, idle),
-                    Wait::Wake,
-                ),
-                None => (
-                    WaitForSingleObject(self.surface, IDLE_WAIT_MS),
-                    Wait::Surface,
-                ),
+        let ask = held.then(|| st.attached.ask_event()).flatten();
+        let mut handles = [self.surface; 3];
+        let mut ended = [Wait::Surface; 3];
+        let mut n = 0;
+        for (handle, by) in [
+            (self.wake, Wait::Wake),
+            (Some(self.surface), Wait::Surface),
+            (ask, Wait::Asked),
+        ] {
+            if let Some(handle) = handle {
+                (handles[n], ended[n]) = (handle, by);
+                n += 1;
             }
-        };
-        match waited {
-            WAIT_OBJECT_0 => first,
-            WAIT_TIMEOUT => Wait::Timeout,
-            w if w.0 == WAIT_OBJECT_0.0 + 1 => Wait::Surface,
-            w => Wait::Failed(w.0),
+        }
+        // SAFETY: `self.surface` is the framework-provided surface-available event, live for
+        // this assignment; the wake event is this processor's own, which it closes only after
+        // joining this thread; the ask event belongs to the pool `st.attached` holds.
+        let waited = unsafe { WaitForMultipleObjects(&handles[..n], false, idle) };
+        match waited.0.wrapping_sub(WAIT_OBJECT_0.0) as usize {
+            i if i < n => ended[i],
+            _ if waited == WAIT_TIMEOUT => Wait::Timeout,
+            _ => Wait::Failed(waited.0),
         }
     }
 
-    /// A whole idle wait with nothing composed: the desktop is still, so the pool keeps the held
-    /// surface as its picture.
-    fn retain(&self, st: &mut State) {
-        if let Some(tex) = st.last.take() {
-            st.attached.retain(&self.device, &tex);
+    /// The desktop is still, or a pointer shows over it: the pool keeps the held surface as its
+    /// picture. `false` keeps it held for the next wait to try again.
+    fn retain(&self, st: &mut State) -> bool {
+        let done = (st.last.as_ref()).is_none_or(|tex| st.attached.retain(&self.device, tex));
+        if done {
+            st.last = None;
         }
+        done
     }
 
     /// The acquire window: the one fused pass into a free pool slot (or a drop at the pool, or a
@@ -463,12 +467,12 @@ impl Ctx {
         }
         let display_qpc = frame.display_qpc;
         st.frame = Some(frame);
-        let mut hold = false;
+        let mut surface = Surface::Done;
         if let Some(res) = st.surface.take()
             && let Ok(tex) = res.cast::<ID3D11Texture2D>()
         {
-            hold = st.attached.offer(&self.device, &tex, display_qpc);
-            st.last = hold.then(|| tex.clone());
+            surface = st.attached.offer(&self.device, &tex, display_qpc);
+            st.last = (surface != Surface::Done).then(|| tex.clone());
             // Spike S5: one `CopyResource` into the probe's ring, or nothing.
             #[cfg(feature = "encode-probe")]
             crate::encode_probe::offer(&self.device, &tex, display_qpc, self.target_id);
@@ -477,18 +481,18 @@ impl Ctx {
         let hr = unsafe { wdk_iddcx::IddCxSwapChainFinishedProcessingFrame(self.swap_chain) };
         Seen::Finished {
             ok: hr_success(hr),
-            hold,
+            surface,
         }
     }
 
     /// After `FinishedProcessingFrame`: the heartbeat and the compose-cadence sample, then, when
     /// the encoder reads the surface in place, its bounded wait. That surface is the driver's
     /// until the next acquire returns a frame, and DWM composes this head's next frame on it.
-    fn finish(st: &mut State, hold: bool) {
+    fn finish(st: &mut State, lent: bool) {
         if let Some(frame) = st.frame.take() {
             st.attached.note_frame(&frame);
         }
-        if hold {
+        if lent {
             st.attached.wait_release();
         }
     }

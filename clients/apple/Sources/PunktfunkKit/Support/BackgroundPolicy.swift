@@ -9,13 +9,20 @@ public enum BackgroundPolicy: Equatable {
     case hold(minutes: Int)
     /// End the session, not deliberately: the host keeps the display for a fast reconnect.
     case end
+    /// Leave the pad session. GameController gives an app in the background no input, and with
+    /// no sound to play iOS suspends it, so the host would hold the controllers of an app that
+    /// can't answer until its idle timeout.
+    case leave
     /// Nothing is streaming yet; a dial that lands in the background is decided then.
     case none
 
     /// A streaming session is held under the opt-in keep-alive, or ended. A running app keeps
     /// answering the host's keep-alives, so a session left alone in the background never ends.
     public static func decide(phase: SessionPhase, keepAlive: Bool, minutes: Int) -> BackgroundPolicy {
-        guard phase == .streaming else { return .none }
-        return keepAlive ? .hold(minutes: minutes) : .end
+        switch phase {
+        case .streaming: return keepAlive ? .hold(minutes: minutes) : .end
+        case .controlling: return .leave
+        case .idle, .connecting, .awaitingTrust: return .none
+        }
     }
 }

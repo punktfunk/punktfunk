@@ -374,6 +374,8 @@ fn pad_capture_thread(
         let _ = ready.send(Err(e));
         return Ok(());
     }
+    // As the desktop capture: the buffer is one ~10 ms engine period, and a late wake loses it.
+    pf_frame::thread_qos::boost_thread_priority(true);
     // By id, never a default-device resolve. Shared-mode autoconvert so the
     // engine hands us 48 kHz 4-ch f32 regardless of mix format. Capture on a
     // render device in shared mode is WASAPI loopback.

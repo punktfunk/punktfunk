@@ -46,6 +46,27 @@ fn access_sleep(deadline: Option<i64>, warned: &[bool; 2], now: i64) -> std::tim
     std::time::Duration::from_secs((next - now).clamp(1, 30) as u64)
 }
 
+/// Whether a session's device may still play here, asked for as long as a game it left runs. The
+/// answer follows what ends a live session: unpaired, its time up, or its profile removed or
+/// closed to it. `governed` says the trust record let it in; any other device has none to lose.
+pub(super) fn device_access(
+    (np, profiles): (
+        &Arc<crate::native_pairing::NativePairing>,
+        &Arc<crate::profiles::Profiles>,
+    ),
+    fp: Option<String>,
+    profile: String,
+    governed: bool,
+) -> crate::vdisplay::Access {
+    let (np, profiles) = (Arc::clone(np), Arc::clone(profiles));
+    crate::vdisplay::Access::new(move || {
+        let fp = fp.as_deref();
+        fp.is_none_or(|fp| !governed || np.still_admits(fp))
+            && !profiles.is_gone(&profile)
+            && super::lock::still_opens(&profiles, &profile, fp)
+    })
+}
+
 /// Per-session access: expiry deadline + watch. Best-effort `AccessUpdate` at T−5 m / T−1 m
 /// and on every grant edit; folds the live mask within one event; typed-close at deadline,
 /// "expire now", unpair or a power action. Closes only this connection — the owner's stream is
@@ -197,6 +218,50 @@ mod tests {
             access_sleep(Some(now), &[true, true], now),
             std::time::Duration::from_secs(1)
         );
+    }
+
+    /// What a device's game may outlive: nothing that would end its live session. A device no
+    /// record governs has none to lose, and one whose access is only narrowed still plays.
+    #[test]
+    fn a_left_game_asks_for_its_devices_access() {
+        use crate::native_pairing::{Access, NativePairing};
+        use crate::profiles::{OsAccount, ProfileCreate, Profiles};
+        let dir = crate::test_support::scratch();
+        let np = NativePairing::load_with(Some(dir.join("left-game.json")), None, false).unwrap();
+        let profiles = Profiles::load_with(Some(dir.join("profiles.json")), None);
+        profiles.ensure_owner("box").unwrap();
+        let kid: ProfileCreate =
+            serde_json::from_value(serde_json::json!({"display_name": "Kid"})).unwrap();
+        let kid = profiles.create(kid, OsAccount::Operator).unwrap().id;
+        let (np, profiles) = (Arc::new(np), Arc::new(profiles));
+        let fp = "ab".repeat(32);
+        let may = |profile: &str, governed| {
+            device_access((&np, &profiles), Some(fp.clone()), profile.into(), governed)
+        };
+        let owner = profiles.owner_id().unwrap();
+        let until = |expires_unix| Access {
+            grants: 0,
+            expires_unix,
+            until_disconnect: false,
+        };
+        let now = crate::clock::unix_secs();
+        np.add_with_access("Guest", &fp, Some(until(None))).unwrap();
+        let (left, open) = (may(&owner, true), may(&owner, false));
+        assert!(left.open(), "view only, and paired");
+        np.set_access(&fp, until(Some(now - 1))).unwrap();
+        assert!(!left.open(), "its time is up");
+        np.set_access(&fp, until(Some(now + 3600))).unwrap();
+        assert!(left.open());
+        np.remove(&fp).unwrap();
+        assert!(!left.open() && open.open(), "unpaired");
+
+        let (theirs, stand_in) = (may(&kid, false), may("operator", false));
+        assert!(theirs.open());
+        profiles.delete(&kid, false).unwrap();
+        assert!(!theirs.open() && stand_in.open(), "the profile is removed");
+        let locked = profiles.locks().edit(&owner, |lock, _| lock.locked = true);
+        locked.unwrap();
+        assert!(!open.open(), "locked to it");
     }
 
     /// One session's access task on a loopback link, and what a test reads back from it.

@@ -1629,6 +1629,34 @@ mod tests {
         }
     }
 
+    /// Hardware: a red pointer on a grey NV12 slot, over one pixel and then two of a chroma
+    /// sample's four. The chroma moves a quarter and a half of the way to the pointer's.
+    #[test]
+    #[ignore = "requires an NVIDIA GPU + driver — run on the RTX box (.21)"]
+    fn an_nv12_pointer_colours_chroma_by_the_pixels_it_covers() {
+        cuda::make_current().expect("shared CUDA context current");
+        let mut vk = VkSlotBlend::new(true).expect("Vulkan slot device");
+        let (w, h) = (32u32, 16u32);
+        let slot = vk.alloc_slot(SlotFormat::Nv12, w, h).expect("slot");
+        let rows = SlotFormat::Nv12.rows(h) as usize;
+        for (cw, want) in [(1u32, 159u8), (2, 191)] {
+            // SAFETY: `slot` is the live slot above, `rows` rows of `pitch`; the test made the
+            // shared context current.
+            unsafe {
+                let grey = vec![128; slot.pitch * rows];
+                cuda::write_plane_from_host(slot.ptr, slot.pitch, &grey, slot.pitch, rows)
+            }
+            .expect("paint the slot");
+            vk.upload_cursor(&[255, 0, 0, 255].repeat(cw as usize), cw, 1);
+            vk.blend_ref(&slot, SlotFormat::Nv12, w, cw, 1, 8, 4)
+                .expect("blend");
+            let got = cuda::read_plane_to_host(slot.ptr, slot.pitch, slot.pitch, rows)
+                .expect("read the slot");
+            let v = got[slot.pitch * (h as usize + 2) + 9];
+            assert!(v.abs_diff(want) <= 1, "{cw} pixels: V {v}, want {want}");
+        }
+    }
+
     /// Clamp to `CURSOR_MAX` so push constants match the staging buffer.
     #[test]
     fn cursor_dims_clamp_to_max() {

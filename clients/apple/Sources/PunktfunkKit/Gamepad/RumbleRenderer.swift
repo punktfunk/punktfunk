@@ -53,6 +53,21 @@ enum RumbleTuning {
         let b = UInt8(wire >> 8)
         return wire != 0 && b == 0 ? 1 : b
     }
+    /// A level 0...1 → wire amplitude.
+    static func wire(_ level: Float) -> UInt16 { UInt16((min(max(level, 0), 1) * 65535).rounded()) }
+    /// The level writes that play `steps`, which are in time order: one at 0, one as each step
+    /// starts, and a stop where a step ends before the next has started. The last is a stop.
+    static func writes(_ steps: [MotorStep]) -> [MotorWrite] {
+        var out = steps.first?.at == 0 ? [] : [MotorWrite(at: 0, low: 0, high: 0)]
+        for (i, step) in steps.enumerated() {
+            out.append(MotorWrite(at: step.at, low: wire(step.low), high: wire(step.high)))
+            let end = step.at + step.length
+            if i + 1 == steps.count || steps[i + 1].at > end {
+                out.append(MotorWrite(at: end, low: 0, high: 0))
+            }
+        }
+        return out
+    }
     /// Single-actuator pads render whichever motor is stronger.
     static func combined(low: UInt16, high: UInt16) -> UInt16 { max(low, high) }
     /// Are two baked levels the same (skip the rebuild)?
@@ -66,6 +81,26 @@ enum RumbleTuning {
     static func handoffStart(endsAt: TimeInterval, now: TimeInterval) -> TimeInterval {
         max(endsAt, now)
     }
+    /// How long the next haptic engine waits after `failures` in a row: 0.5 s, doubled each time up to
+    /// 4 s. A broken connection to the system's haptics fails every engine until that restarts.
+    static func retrySeconds(afterFailures failures: Int) -> TimeInterval {
+        min(0.5 * Double(1 << min(failures - 1, 4)), 4)
+    }
+}
+
+/// Two motors' levels, 0...1, for a stretch of a menu cue. Times are in seconds.
+struct MotorStep: Equatable {
+    let at: TimeInterval
+    let length: TimeInterval
+    let low: Float
+    let high: Float
+}
+
+/// The motors' wire amplitudes from `at` seconds into a menu cue.
+struct MotorWrite: Equatable {
+    let at: TimeInterval
+    let low: UInt16
+    let high: UInt16
 }
 
 /// A pad whose motors take this app's own reports instead of CoreHaptics: a DualSense on macOS
@@ -77,8 +112,14 @@ protocol ReportRumblePad: AnyObject {
     var backendNote: String { get }
     /// Drive the motors, each 0...255; (0, 0) stops. Returns whether the write reached the pad.
     func rumble(low: UInt8, high: UInt8) -> Bool
+    /// Hand the motors to the pad's own audio device, for a pad that has one.
+    func armCoils()
     /// Stop the motors and release the pad.
     func close()
+}
+
+extension ReportRumblePad {
+    func armCoils() {}
 }
 
 /// Rumble → the active physical controller (CoreHaptics; a `ReportRumblePad` takes its own
@@ -157,6 +198,8 @@ final class RumbleRenderer: @unchecked Sendable {
     /// evdev's `FF_RUMBLE` each carry exactly two magnitudes).
     private var target: (low: UInt16, high: UInt16, leftTrigger: UInt16, rightTrigger: UInt16) =
         (0, 0, 0, 0)
+    /// Counts the menu cues (`play`): the writes of any but the newest are dropped.
+    private var cue = 0
     /// When `target` last changed.
     private var targetChangedAt: ContinuousClock.Instant?
     /// Runs while anything is (or should be) audible: segment re-arm, throttled-level catch-up,
@@ -207,10 +250,17 @@ final class RumbleRenderer: @unchecked Sendable {
     /// This controller plays levels only: it is not a Switch Pro, or its device did not open or
     /// refused a write. `retarget` clears it.
     private var levelsOnly = false
+    /// This pad's audio device plays the game's sound (`PadAudio`). Outlives a swap of the
+    /// controller, as `target` does.
+    private var padAudio = false
+    /// The game's haptics play on the coils: `target` is recorded and not written.
+    private var hapticsLive = false
     #endif
 
-    init(actuator: Actuator = .controller) {
+    /// `reportPad` stands in for a pad that takes its own reports, for tests.
+    init(actuator: Actuator = .controller, reportPad: ReportRumblePad? = nil) {
         self.actuator = actuator
+        self.reportPad = reportPad
     }
 
     /// `onBackend`, if given, is invoked (on the internal queue) with a human-readable name of the
@@ -256,24 +306,49 @@ final class RumbleRenderer: @unchecked Sendable {
         low lowAmp: UInt16, high highAmp: UInt16, leftTrigger ltAmp: UInt16 = 0,
         rightTrigger rtAmp: UInt16 = 0
     ) {
+        queue.async { self.take((lowAmp, highAmp, ltAmp, rtAmp)) }
+    }
+
+    /// Runs on `queue`: `next` is the target from here on.
+    private func take(
+        _ next: (low: UInt16, high: UInt16, leftTrigger: UInt16, rightTrigger: UInt16)
+    ) {
+        let active = next != (0, 0, 0, 0)
+        if active != wasActive {
+            wasActive = active
+            log.debug(
+                "rumble: \(active ? "active" : "stop", privacy: .public) low=\(next.low, privacy: .public) high=\(next.high, privacy: .public) lt=\(next.leftTrigger, privacy: .public) rt=\(next.rightTrigger, privacy: .public)")
+        }
+        guard next != target else { return }
+        target = next
+        targetChangedAt = .now
+        render()
+    }
+
+    /// Play a menu cue in place of one still playing; no steps silence it.
+    func play(_ steps: [MotorStep]) {
         queue.async {
-            let next = (lowAmp, highAmp, ltAmp, rtAmp)
-            let active = next != (0, 0, 0, 0)
-            if active != self.wasActive {
-                self.wasActive = active
-                log.debug(
-                    "rumble: \(active ? "active" : "stop", privacy: .public) low=\(lowAmp, privacy: .public) high=\(highAmp, privacy: .public) lt=\(ltAmp, privacy: .public) rt=\(rtAmp, privacy: .public)")
-            }
-            guard next != self.target else { return }
-            self.target = next
-            self.targetChangedAt = .now
-            self.render()
+            self.cue &+= 1
+            self.write(RumbleTuning.writes(steps)[...], from: .now(), cue: self.cue)
+        }
+    }
+
+    /// Runs on `queue`: take the first of `writes` before anything asked of the renderer since,
+    /// and the rest each at its time after `start`, until another cue or `stop()`.
+    private func write(_ writes: ArraySlice<MotorWrite>, from start: DispatchTime, cue: Int) {
+        guard cue == self.cue, let first = writes.first else { return }
+        take((first.low, first.high, 0, 0))
+        let rest = writes.dropFirst()
+        guard let next = rest.first else { return }
+        queue.asyncAfter(deadline: start + next.at) { [weak self] in
+            self?.write(rest, from: start, cue: cue)
         }
     }
 
     /// Silence the motors and drop the engines. Blocks until done — call off the main actor.
     func stop() {
         queue.sync {
+            self.cue &+= 1
             self.ticker?.cancel()
             self.ticker = nil
             self.target = (0, 0, 0, 0)
@@ -538,8 +613,7 @@ final class RumbleRenderer: @unchecked Sendable {
     /// every rumble update.
     private func scheduleRetryBackoff() {
         consecutiveFailures += 1
-        let shift = min(consecutiveFailures - 1, 4)
-        retryAfter = .now() + min(0.5 * Double(1 << shift), 4)
+        retryAfter = .now() + RumbleTuning.retrySeconds(afterFailures: consecutiveFailures)
         if consecutiveFailures >= 2 {
             // One failure is a hiccup; repeated ones are the wedged-service signature (every
             // XPC connection to gamecontrollerd.haptics breaks — no app on the device can
@@ -647,6 +721,66 @@ final class RumbleRenderer: @unchecked Sendable {
         #endif
     }
 
+    #if os(macOS)
+    /// The IOKit location of the DualSense this renderer drives, if that is on USB. Waits for a
+    /// `retarget` still in the queue.
+    func usbDualSenseLocation() -> UInt32? {
+        queue.sync {
+            guard let hid = reportPad as? DualSenseHID, hid.onUSB else { return nil }
+            return hid.locationID
+        }
+    }
+
+    /// The pad's audio device plays from here on, or no longer does.
+    func setPadAudio(_ on: Bool) {
+        queue.async {
+            self.padAudio = on
+            if on { self.preparePadAudio() } else { self.takeCoils(live: false) }
+        }
+    }
+
+    /// Haptics own the coils while they arrive. The level the host still asks for is written once
+    /// they end.
+    func setHapticsLive(_ live: Bool) {
+        queue.async { self.takeCoils(live: live) }
+    }
+
+    private func takeCoils(live: Bool) {
+        guard live != hapticsLive else { return }
+        hapticsLive = live
+        if live {
+            reportPad?.armCoils()
+            lastReport = ((0, 0), DispatchTime(uptimeNanoseconds: 0))
+        }
+        render()
+    }
+
+    /// Replay a game's sound routing, on a pad whose audio device plays.
+    func playAudioControl(flags: UInt8, raw: [UInt8]) {
+        queue.async {
+            guard self.padAudio else { return }
+            (self.reportPad as? DualSenseHID)?.audioControl(flags: flags, raw: raw)
+        }
+    }
+
+    private func preparePadAudio() {
+        guard padAudio, let hid = reportPad as? DualSenseHID else { return }
+        hid.armCoils()
+        hid.enableSpeaker()
+    }
+    #endif
+
+    /// The motors of `c` take reports, and this build can send them.
+    static func takesReports(_ c: GCController) -> Bool {
+        #if os(macOS)
+        return c.extendedGamepad is GCDualSenseGamepad
+        #elseif os(iOS)
+        return AccessoryRumble.pad(for: c) != nil
+        #else
+        return false
+        #endif
+    }
+
     private func openReportPad(_ c: GCController?) {
         guard actuator == .controller else { return }
         #if os(macOS)
@@ -659,6 +793,7 @@ final class RumbleRenderer: @unchecked Sendable {
         }
         guard hid.open(preferringLocationID: id) else { return }
         reportPad = hid
+        preparePadAudio()
         #elseif os(iOS)
         reportPad = AccessoryRumble.open(for: c)
         #endif
@@ -686,7 +821,8 @@ final class RumbleRenderer: @unchecked Sendable {
 
     /// Write the target to the `reportPad` if there is one; false → none, so the caller renders
     /// via CoreHaptics. Deduped on the pad's 0...255 resolution, with a keepalive re-write every
-    /// `keepaliveSeconds` while nonzero (the ticker calls back in here).
+    /// `keepaliveSeconds` while nonzero (the ticker calls back in here). Nothing is written while
+    /// haptics own the coils: any rumble report, a stop included, mutes them.
     ///
     /// **The impulse-trigger levels are dropped here.** Neither pad has trigger motors. A
     /// DualSense's *adaptive* triggers are unrelated hardware, driven by the separate 0xCD
@@ -694,6 +830,9 @@ final class RumbleRenderer: @unchecked Sendable {
     /// parameter block would fabricate feedback the game never asked for.
     private func renderReports() -> Bool {
         guard let pad = reportPad else { return false }
+        #if os(macOS)
+        if hapticsLive { return true }
+        #endif
         let levels = (RumbleTuning.hidByte(target.low), RumbleTuning.hidByte(target.high))
         let keepalive = levels != (0, 0)
             && seconds(since: lastReport.at) > pad.keepaliveSeconds

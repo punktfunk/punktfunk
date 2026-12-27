@@ -2,10 +2,12 @@
 //! on it and the word the legend gives OK. Where Home and the hold differ, the row's note
 //! says so and whether the difference is kept, wanted or an accident.
 
+use crate::glyphs::HintKey;
 use crate::model::PresetChip;
 use crate::screens::card_menu::Action;
 use crate::screens::home::*;
-use crate::screens::Nav;
+use crate::screens::{Nav, ScreenView};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Flag {
@@ -19,6 +21,8 @@ enum Flag {
     Remembered,
     /// This device left a game running there.
     Running,
+    Invited,
+    InviteEnded,
 }
 
 /// What OK on a tile did.
@@ -28,6 +32,7 @@ enum Does {
     Rescan,
     Pair,
     Games,
+    Details,
     WakeConnect,
     Connect,
 }
@@ -51,6 +56,7 @@ fn card(flags: &[Flag]) -> HostRow {
         online: on(Online),
         can_wake: on(Wakes),
         local: on(Local),
+        invite_ended: (on(Invited) || on(InviteEnded)).then_some(on(InviteEnded)),
         auto_wake_off: on(AutoWakeOff),
         pin: on(Pinned).then(|| PresetChip {
             id: "p1".into(),
@@ -83,8 +89,8 @@ fn ok(hosts: &[HostRow], cursor: i32) -> (Does, String) {
         ..Ctx::test(&mut settings, &library)
     };
     let mut s = HomeScreen::new();
-    s.reconcile(hosts, false);
-    s.cursor = cursor;
+    let key = state::keys(&ctx).nth(cursor as usize).unwrap();
+    s.focus_tile(&key, &mut ctx);
     let word = (s.hints(&ctx).into_iter())
         .find(|h| h.key == HintKey::Confirm)
         .map(|h| h.label)
@@ -96,6 +102,8 @@ fn ok(hosts: &[HostRow], cursor: i32) -> (Does, String) {
         Does::Add
     } else if pushed(|sc| matches!(sc, Screen::Pair(_))) {
         Does::Pair
+    } else if pushed(|sc| matches!(sc, Screen::CardMenu(_))) {
+        Does::Details
     } else if fx.tab == Some(crate::shell::Tab::Games) {
         Does::Games
     } else if fx.cmds == [ConsoleCmd::Probe] {
@@ -126,6 +134,8 @@ fn each_card_offers_what_its_row_says() {
     let pair = pf_l10n::console::console_card_pair as fn() -> &'static str;
     let wake = pf_l10n::console::console_hint_wake_connect as fn() -> &'static str;
     let games = pf_l10n::console::console_verb_games as fn() -> &'static str;
+    let details = pf_l10n::console::console_verb_details as fn() -> &'static str;
+    let invited = "kept: a host joined through an invite is asked for nothing but the join.";
     let copy = "wanted: Copy link is the hold's alone; the hold's Browse games is Home's Games.";
     let asleep = "kept: a card whose host does not answer offers Wake and Details under it.";
     let pinned = "kept: a pinned card offers its host's buttons; its hold, the pin's three rows.";
@@ -254,6 +264,30 @@ fn each_card_offers_what_its_row_says() {
             word: pair,
             note: pinned,
         },
+        Row {
+            card: &[Paired, Saved, Remembered, Running, Invited],
+            home: &[V::Details],
+            hold: &[A::ConnectWith, A::Details],
+            ok: Does::Connect,
+            word: connect,
+            note: invited,
+        },
+        Row {
+            card: &[Paired, Saved, InviteEnded],
+            home: &[V::Details],
+            hold: &[A::Details],
+            ok: Does::Details,
+            word: details,
+            note: "kept: an ended invite connects nothing.",
+        },
+        Row {
+            card: &[Paired, Saved, Pinned, Invited],
+            home: &[V::Details],
+            hold: &[A::Unpin],
+            ok: Does::Connect,
+            word: connect,
+            note: invited,
+        },
     ];
     let mut settings = pf_client_core::trust::Settings::default();
     let library = crate::library::LibraryShared::default();
@@ -301,7 +335,7 @@ fn a_button_acts_apart_from_its_hold_row_where_kept() {
     assert!(!fx.browse);
 
     let mut hold = |at: usize| {
-        let mut menu = CardMenu::for_host(&asleep);
+        let mut menu = crate::view::Hosted::of(CardMenu::for_host(&asleep));
         let mut fx = Outbox::default();
         for _ in 0..at {
             menu.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
@@ -338,7 +372,7 @@ fn back_closes_the_card_menu() {
     let library = crate::library::LibraryShared::default();
     let mut ctx = Ctx::test(&mut settings, &library);
     let h = card(&[Flag::Paired, Flag::Saved, Flag::Online]);
-    for (mut menu, steps) in [
+    for (menu, steps) in [
         (CardMenu::for_host(&h), vec![MenuEvent::Move(MenuDir::Down)]),
         (CardMenu::host_details(&h), vec![MenuEvent::JumpForward]),
         (
@@ -346,6 +380,7 @@ fn back_closes_the_card_menu() {
             vec![MenuEvent::Move(MenuDir::Up)],
         ),
     ] {
+        let mut menu = crate::view::Hosted::of(menu);
         let mut fx = Outbox::default();
         for ev in steps {
             menu.menu(ev, &mut ctx, &mut fx);

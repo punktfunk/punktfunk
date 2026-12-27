@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maxime Imperatori <2396555-mimperatori@users.noreply.gitlab.com>
+Date: Wed, 23 Dec 2026 17:32:44 +0100
+Subject: [PATCH] steamcompmgr: let a client keep the X focus on its own menu
+
+The FocusOut handler takes the X focus back when it leaves the keyboard
+target's toplevel, and counts a menu of that toplevel as elsewhere.
+
+Steam's desktop client focuses each menu as it maps and closes a menu
+that loses focus. Every menu of its window therefore closed about 35 ms
+after it opened.
+
+Leave the focus on an override-redirect window of the same app. Take it
+back when that window gives it up to none or to the root, which is where
+an unmapped menu's focus reverts, and flush that request: on a still
+screen nothing else does. A menu that shrank or moved away before it
+closed counts here too. A subwindow its client hid meanwhile can't take
+the focus, so its toplevel does. Windows with Proton's _WINE_HWND_STYLE
+keep the old rule. So do overlays and windows that asked never to be
+focused: they may not hold the focus.
+
+Decide once every event is read, under a server grab: a menu that opens
+as another closes is not known yet when the first one's FocusOut
+arrives, and could open between the answer and the request.
+---
+ src/steamcompmgr.cpp | 69 +++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 59 insertions(+), 10 deletions(-)
+
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index fe8d23a0..17b02f30 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -4831,6 +4831,19 @@ static bool is_good_override_candidate( steamcompmgr_win_t *override, steamcompm
+ 	return override != focus && (rect.nX + rect.nWidth) > 0 && (rect.nY + rect.nHeight) > 0;
+ }
+ 
++// A menu whose own client may give it the X keyboard focus. Windows with Proton's style are left
++// out: Proton games work with the focus taken back from their popups.
++static bool win_is_menu_of( steamcompmgr_win_t *menu, steamcompmgr_win_t *owner )
++{
++	if ( !menu || !owner || menu->hasHwndStyle )
++		return false;
++
++	if ( menu->isOverlay || menu->isExternalOverlay || menu->isNoFocus )
++		return false;
++
++	return win_is_override_redirect( menu ) && is_good_override_candidate( menu, owner );
++}
++
+ // Same-app override-redirect windows from another process (eg. Xalia's
+ // highlight overlay) are decorations, not dropdowns. Paint them on top of
+ // the focused window so they coexist with its popups instead of fighting
+@@ -10188,7 +10201,12 @@ void xwayland_ctx_t::Dispatch()
+ 				steamcompmgr_win_t *desired = w ? find_win( ctx, ctx->currentKeyboardFocusWindow ) : nullptr;
+ 
+ 				// Track FocusOut from any subwindow of the desired toplevel so deeper CEF focus moves stay current.
+-				if ( w && w == desired )
++				// A FocusOut from its menu says where the focus went as the menu closed. The menu can be
++				// 1x1, moved away or click-through by then, so win_is_menu_of would miss it.
++				const bool bFromMenu = w && desired && w != desired && !w->hasHwndStyle &&
++					w->xwayland().a.override_redirect && !w->ignoreOverrideRedirect &&
++					( w->pid == desired->pid || windows_share_app( w, desired ) );
++				if ( w && ( w == desired || bFromMenu ) )
+ 				{
+ 					Window newKeyboardFocus = None;
+ 					int nRevertMode = 0;
+@@ -10207,13 +10225,13 @@ void xwayland_ctx_t::Dispatch()
+ 						}
+ 						else
+ 						{
+-							// focus went elsewhere, correct it
++							// focus went elsewhere, the end of the loop takes it back unless a menu has it
+ 							bSetFocus = true;
+ 						}
+ 					}
+-					else if ( newKeyboardFocus == None )
++					else if ( newKeyboardFocus == None || bFromMenu )
+ 					{
+-						// focus dropped to None, take it back
++						// focus dropped to None, or to the root as a menu closed, take it back
+ 						bSetFocus = true;
+ 					}
+ 				}
+@@ -10300,13 +10318,44 @@ void xwayland_ctx_t::Dispatch()
+ 				break;
+ 		}
+ 		XFlush(ctx->dpy);
+-	}
+ 
+-	if ( bSetFocus && ctx->currentKeyboardFocusWindow != None )
+-	{
+-		// A subwindow reverts to its parent so it can't strand focus on None.
+-		bool bToplevel = find_win( ctx, ctx->currentKeyboardFocusWindow, false ) != nullptr;
+-		XSetInputFocus(ctx->dpy, ctx->currentKeyboardFocusWindow, bToplevel ? RevertToNone : RevertToParent, CurrentTime);
++		// Steam focuses its menus itself, and closes one that loses focus. A window is known as a
++		// menu only once every event is read. The grab holds the focus still from the question to
++		// the request. Events that came before the grab send the loop round again.
++		if ( bSetFocus && !ctx->HasQueuedEvents() )
++		{
++			XGrabServer( ctx->dpy );
++
++			Window heldFocus = None;
++			int nRevertMode = 0;
++			XGetInputFocus( ctx->dpy, &heldFocus, &nRevertMode );
++			steamcompmgr_win_t *held = find_win( ctx, heldFocus );
++			steamcompmgr_win_t *desired = find_win( ctx, ctx->currentKeyboardFocusWindow );
++
++			if ( !ctx->HasQueuedEvents() )
++			{
++				if ( held && held == desired )
++				{
++					ctx->currentKeyboardFocusWindow = heldFocus;
++				}
++				else if ( ctx->currentKeyboardFocusWindow != None && !win_is_menu_of( held, desired ) )
++				{
++					// A subwindow that its client has hidden can't take the focus. Its toplevel can.
++					XWindowAttributes attr = {};
++					XGetWindowAttributes( ctx->dpy, ctx->currentKeyboardFocusWindow, &attr );
++					if ( desired && attr.map_state != IsViewable )
++						ctx->currentKeyboardFocusWindow = desired->xwayland().id;
++
++					// A subwindow reverts to its parent so it can't strand focus on None.
++					bool bToplevel = find_win( ctx, ctx->currentKeyboardFocusWindow, false ) != nullptr;
++					XSetInputFocus(ctx->dpy, ctx->currentKeyboardFocusWindow, bToplevel ? RevertToNone : RevertToParent, CurrentTime);
++				}
++				bSetFocus = false;
++			}
++
++			XUngrabServer( ctx->dpy );
++			XFlush( ctx->dpy );
++		}
+ 	}
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

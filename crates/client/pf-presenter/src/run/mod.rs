@@ -6,10 +6,9 @@
 //! exits when it ends. **browse** (`run_browse`) idles the console library between
 //! streams; overlay actions launch, session end returns to the library.
 //!
-//! Stdout is the machine interface. With `json_status`, `{"ready":true}` after the first
-//! presented frame; then once per window while the overlay tier is not Off: `stats: …`
-//! (the Advanced Detailed text, lines joined by ` | `) and `stats-json: …` (the snapshot).
-//! Logs go to stderr.
+//! Stdout is the machine interface ([`SessionLine`]). With `json_status`, `ready` after the
+//! first presented frame. Once per window, `stats` with the snapshot: while the overlay tier
+//! is not Off, and at every tier under [`SessionOpts::control`]. Logs go to stderr.
 //!
 //! Each pass runs the same phases in order: SDL events and the input ticks (`events.rs`),
 //! browse actions and the session drain (`stream.rs`), the overlay (`shell.rs`), then the
@@ -41,7 +40,7 @@ use pf_client_core::video::VulkanDecodeDevice;
 use pf_client_core::video::{DecodeHealth, DecodedFrame, DecodedImage};
 use punktfunk_core::client::{NativeClient, Redial};
 use punktfunk_core::config::Mode;
-use punktfunk_core::hud::{self, HudLine, StatsSnapshot};
+use punktfunk_core::hud::{self, StatsSnapshot};
 use punktfunk_core::quic::HdrMeta;
 use punktfunk_core::video_fit::{self, VideoFit};
 use sdl3::event::{DisplayEvent, Event, WindowEvent};
@@ -51,6 +50,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod aim;
+mod battery;
+mod control;
 mod events;
 mod map;
 mod overlay_facts;
@@ -78,7 +79,8 @@ pub struct SessionOpts {
     /// Desktop top-left; `None` = primary-display center. Shells pass their own window so
     /// the stream opens on the same monitor (fullscreen follows that display).
     pub window_pos: Option<(i32, i32)>,
-    /// OSD tier at start; also gates stdout `stats:` lines. A shortcut cycles it live.
+    /// The overlay's tier at start; a shortcut cycles it live. Off writes no `stats` line,
+    /// unless [`Self::control`] is set.
     pub stats_verbosity: StatsVerbosity,
     /// Per stream. A mouse-only client leaves the default and never sees a finger.
     pub touch_mode: TouchMode,
@@ -98,6 +100,9 @@ pub struct SessionOpts {
     /// Prefer a present mode that drives VRR when the session starts fullscreen.
     pub allow_vrr: bool,
     pub json_status: bool,
+    /// The parent's commands for the first side's stream, and the `state` line that answers
+    /// them ([`pf_client_core::session_control`]).
+    pub control: Option<std::sync::mpsc::Receiver<pf_client_core::session_control::Received>>,
     /// Once on `Connected`: host fingerprint and Welcome's management-API port (`0` = none).
     /// This loop stays store-agnostic. The port is the one moment a client has it without mDNS.
     pub on_connected: Option<ConnectedFn>,
@@ -188,6 +193,11 @@ pub enum Outcome {
         trust_rejected: bool,
         /// The host's typed refusal, when it answered with one.
         refused: Option<punktfunk_core::reject::RejectReason>,
+    },
+    /// The invite led to no host.
+    JoinFailed {
+        msg: String,
+        why: punktfunk_core::error::InviteError,
     },
 }
 
@@ -291,6 +301,8 @@ struct FrameWake;
 /// window, the SDL context after everything that uses it.
 struct Shell {
     overlay_damage: OverlayDamage,
+    /// Files of the drop that is arriving: SDL names them one event each, then says it is done.
+    dropped: Vec<std::path::PathBuf>,
     /// The side whose ring Keyboard slot holds text input on, which summons Steam's OSK under
     /// gamescope. `None` while off.
     ring_keyboard: Option<SideId>,
@@ -352,6 +364,7 @@ struct Shell {
     sdl_video: sdl3::VideoSubsystem,
     sdl: sdl3::Sdl,
     opts: SessionOpts,
+    control: control::Control,
     /// Browse mode: the console idles between streams.
     browse: bool,
     pad_absence: PadAbsence,
@@ -501,6 +514,8 @@ struct StreamState {
     clock_offset: Option<Arc<std::sync::atomic::AtomicI64>>,
     /// Video-leg e2e in ns, published on every presented frame for the audio plane.
     video_e2e: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Keeps the overlay's battery figure current. Held from `Connected`, never read.
+    _battery: Option<battery::BatteryWatch>,
     hdr: bool,
     /// OSD `HDR→SDR (raw)`: this lane showed PQ with no tone-map. Nothing sets it —
     /// every lane goes through planar CSC. Kept so a future bypass can say so.
@@ -533,7 +548,8 @@ struct StreamState {
     pyro_latency_forced: bool,
     /// Present-failure streaks and the once-per-session demote to software.
     health: PresentHealth,
-    osd: Vec<HudLine>,
+    /// What the stats overlay shows of `last_snap`. `None` while it is off.
+    osd: Option<hud::Panel>,
     /// Last resize event's stamp. `Some` = pending; the tick fires once `resize_decision`'s
     /// debounce passes with no further size events (never per drag-frame — each switch
     /// rebuilds the host).
@@ -581,6 +597,8 @@ struct StreamState {
     /// it went up — cleared after [`ACCESS_NOTICE_S`](shell::ACCESS_NOTICE_S). An access
     /// change outranks "click to capture" for a few seconds.
     session_notice: Option<(String, Instant)>,
+    /// The file sends to this host that are running, by their ids.
+    sends: Vec<u32>,
     /// The notice that a Deck's grips, trackpads and gyro do not reach the host is up or was.
     limited_said: bool,
     /// The last launch verdict handed to the overlay: each one is told once.
@@ -742,6 +760,9 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             sh.lean_tick(&sides);
             for side in sides.iter_mut() {
                 sh.ring_tick(side);
+            }
+            if let ControlFlow::Break(outcome) = sh.control_tick(&mut sides) {
+                break 'main outcome;
             }
             sh.overlay_tick(&mut sides)?;
 

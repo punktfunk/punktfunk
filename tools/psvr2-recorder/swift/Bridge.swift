@@ -6,7 +6,6 @@
 import Foundation
 import IOKit
 import IOKit.hid
-import IOUSBHost
 import os
 
 typealias Sink = @convention(c) (UInt8, UnsafePointer<UInt8>?, Int, UInt64) -> Void
@@ -129,7 +128,7 @@ private final class Recorder {
     private func take(_ device: SenseDevice) -> Bool {
         let number: UInt8 = device.hand == .left ? 9 : 10
         let held = Held(device)
-        let opened = device.open { [unowned self, weak held] bytes, ns in
+        let opened = device.open { [unowned self, weak held] bytes, ns, _ in
             held?.heardNs.withLock { $0 = Int64(Psvr2Device.now()) }
             pass(number, bytes, UInt64(ns))
         }

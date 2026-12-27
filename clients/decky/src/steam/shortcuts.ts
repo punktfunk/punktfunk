@@ -17,7 +17,7 @@ import type { AppStoreGlobal, CollectionStoreGlobal, SteamClientGlobal } from ".
 import { compatToolOf } from "./compat";
 import { artKey, CONFIG_KEY, recall, remember, STORAGE_KEY_STREAM, STORAGE_KEY_UI } from "./keys";
 import { safeClientBin } from "./launch-options";
-import { shortcutStillExists } from "./readiness";
+import { onThisDevice, shortcutStillExists } from "./readiness";
 
 declare const SteamClient: SteamClientGlobal;
 declare const appStore: AppStoreGlobal;
@@ -42,9 +42,10 @@ function setShortcutHidden(appId: number, hidden: boolean): void {
 const SHORTCUT_NAME = "Punktfunk";
 
 /** A "Punktfunk" shortcut to ADOPT instead of minting a new library entry, for a lost appId or a
- *  pile of duplicates. Only overviews Steam says are shortcuts qualify, and the other role's id
- *  is excluded so the two roles never collapse onto one shortcut. The caller rewrites exe, dir,
- *  options and visibility, so any of them serves. */
+ *  pile of duplicates. Only overviews Steam says are shortcuts on this device qualify: another
+ *  device's entry cannot be rewritten. The other role's id is excluded so the two roles never
+ *  collapse onto one shortcut. The caller rewrites exe, dir, options and visibility, so any of
+ *  them serves. */
 function findAdoptableShortcut(excludeAppId: number | null): number | null {
   try {
     if (typeof appStore === "undefined" || !Array.isArray(appStore?.allApps)) {
@@ -55,7 +56,8 @@ function findAdoptableShortcut(excludeAppId: number | null): number | null {
         app?.display_name === SHORTCUT_NAME &&
         typeof app.appid === "number" &&
         app.appid !== excludeAppId &&
-        app.BIsShortcut?.() === true
+        app.BIsShortcut?.() === true &&
+        onThisDevice(app)
       ) {
         return app.appid;
       }
@@ -66,9 +68,10 @@ function findAdoptableShortcut(excludeAppId: number | null): number | null {
   return null;
 }
 
-/** Remove every "Punktfunk" shortcut beyond the two remembered role ids. Reachable ONLY from the
- *  user-pressed recreate button, never from mount: deleting library entries at boot is a bigger
- *  hazard than the duplicates it would tidy. Returns how many entries were removed. */
+/** Remove every "Punktfunk" shortcut on this device beyond the two remembered role ids.
+ *  Reachable ONLY from the user-pressed recreate button, never from mount: deleting library
+ *  entries at boot is a bigger hazard than the duplicates it would tidy. Returns how many
+ *  entries were removed. */
 function removeDuplicateShortcuts(): number {
   let removed = 0;
   try {
@@ -82,7 +85,8 @@ function removeDuplicateShortcuts(): number {
         app?.display_name === SHORTCUT_NAME &&
         typeof app.appid === "number" &&
         !keep.includes(app.appid) &&
-        app.BIsShortcut?.() === true,
+        app.BIsShortcut?.() === true &&
+        onThisDevice(app),
     );
     for (const app of surplus) {
       SteamClient.Apps.RemoveShortcut(app.appid as number);

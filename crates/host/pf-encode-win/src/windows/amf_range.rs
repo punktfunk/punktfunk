@@ -1,26 +1,32 @@
-//! Whether a GPU's own RGB→YUV conversion, the one AMF runs on a BGRA input, writes the range
-//! the encoder asks for. RDNA4 writes studio samples whatever it is told, under the full-range
-//! flag the encoder sets (RX 9070 XT measured, RX 9060 XT reported); RDNA2 and RDNA3 write what
-//! they are told. A session on such a GPU advertises and encodes studio, so every client shows
-//! what arrives, and the encoder keeps reading the desktop's own surface.
+//! Whether a GPU's own RGB→YUV conversion, the one AMF runs on a BGRA or FP16 input, writes the
+//! range the encoder asks for. From BGRA, RDNA4 writes studio samples whatever it is told, under
+//! the full-range flag the encoder sets (RX 9070 XT measured, RX 9060 XT reported); RDNA2 and
+//! RDNA3 write what they are told. A session on such a GPU advertises and encodes studio, so
+//! every client shows what arrives, and the encoder keeps reading the desktop's own surface.
+//!
+//! From FP16, the HDR desktop, RDNA4 writes full range when told to. Studio, which a client may
+//! ask for, is taken from FP16 only where it was measured; elsewhere from our converter's P010.
 //!
 //! The answer is measured, not looked up: one half-black, half-white picture through AMF on the
-//! render adapter, decoded back with Windows' own H.264 decoder.
+//! render adapter, decoded back with Windows' own H.264 decoder, or for HEVC Main10 with AMF's.
 
-use crate::amf::AmfEncoder;
+use crate::amf::{decode_main10_luma, AmfEncoder};
 use crate::mf::{com_init_mta, mf_startup};
 use crate::{ChromaFormat, Codec, Encoder};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use std::mem::ManuallyDrop;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MSH264DecoderMFT, IMFSample, IMFTransform, MFCreateMediaType, MFCreateMemoryBuffer,
     MFCreateSample, MFMediaType_Video, MFVideoFormat_H264, MFVideoFormat_NV12,
@@ -35,9 +41,17 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 pub(crate) const W: u32 = 256;
 pub(crate) const H: u32 = 128;
 
-/// How long one measurement may take before the GPU counts as studio: a wedged driver must not
+/// How long one measurement may take before it counts as unanswered: a wedged driver must not
 /// hold a session's start.
 const BUDGET: Duration = Duration::from_secs(5);
+
+/// The same for the FP16 measurement, which runs inside an encoder's open: the host gives up on
+/// an open after 5 s.
+const FP16_BUDGET: Duration = Duration::from_secs(2);
+
+/// How long an unanswered measurement stays unasked. A session's start asks more than once and
+/// must get one answer, and a GPU that never answers must not cost every ask its budget.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// The black and white the probe decoded back, as 8-bit luma.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,60 +65,118 @@ impl Levels {
     pub fn full_range(self) -> bool {
         self.black <= 8 && self.white >= 247
     }
+
+    /// Studio range decodes black near 16 and white near 235. Range applied twice, or not at
+    /// all, is neither this nor [`Self::full_range`].
+    pub fn studio_range(self) -> bool {
+        self.black.abs_diff(16) <= 4 && self.white.abs_diff(235) <= 4
+    }
 }
 
 /// A LUID as `(LowPart, HighPart)`; `None` is the OS default adapter.
 type AdapterKey = Option<(u32, i32)>;
 
-/// `true` when AMF's RGB conversion on `adapter_luid` writes full range. Measured once per
-/// adapter for the process. Undecided — no AMF, no decoder, no answer in [`BUDGET`] — is
-/// `false`: studio shows right on every GPU, full only where it was seen.
-pub fn rgb_writes_full_range(adapter_luid: Option<LUID>) -> bool {
-    static SEEN: Mutex<Vec<(AdapterKey, bool)>> = Mutex::new(Vec::new());
-    let key: AdapterKey = adapter_luid.map(|l| (l.LowPart, l.HighPart));
-    // Held across the measurement, so a second session waits for the first one's answer.
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&(_, full)) = seen.iter().find(|(k, _)| *k == key) {
-        return full;
+/// One kind of measurement per adapter, kept for the process once it has answered. An unanswered
+/// one is asked again after [`RETRY_AFTER`].
+struct Measured(Mutex<Vec<(AdapterKey, Option<Levels>, Instant)>>);
+
+impl Measured {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
     }
-    let full = match measure_bounded(adapter_luid) {
+
+    /// The answer for `adapter` at `now`, from `measure` where none is kept.
+    fn ask_at(
+        &self,
+        now: Instant,
+        adapter: Option<LUID>,
+        measure: impl FnOnce() -> Option<Levels>,
+    ) -> Option<Levels> {
+        let key: AdapterKey = adapter.map(|l| (l.LowPart, l.HighPart));
+        // Held across the measurement, so a second session waits for the first one's answer.
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = seen.iter().position(|(k, ..)| *k == key);
+        if let Some((_, levels, at)) = kept.map(|i| seen[i]) {
+            if levels.is_some() || now.saturating_duration_since(at) < RETRY_AFTER {
+                return levels;
+            }
+        }
+        let levels = measure();
+        match kept {
+            Some(i) => seen[i] = (key, levels, now),
+            None => seen.push((key, levels, now)),
+        }
+        levels
+    }
+}
+
+/// `true` when AMF's RGB conversion on `adapter_luid` writes full range. Unanswered — no AMF, no
+/// decoder, no answer in [`BUDGET`] — is `false`: studio shows right on every GPU, full only
+/// where it was seen.
+pub fn rgb_writes_full_range(adapter_luid: Option<LUID>) -> bool {
+    static SEEN: Measured = Measured::new();
+    SEEN.ask_at(Instant::now(), adapter_luid, || {
+        bounded("8-bit desktop", BUDGET, move || measure(adapter_luid))
+    })
+    .is_some_and(Levels::full_range)
+}
+
+/// `true` when AMF's conversion of an FP16 desktop on `adapter_luid` writes studio range when
+/// told to. Unanswered is `false`: the encoder then takes a P010 our converter wrote.
+pub(crate) fn fp16_writes_studio(adapter_luid: Option<LUID>) -> bool {
+    static SEEN: Measured = Measured::new();
+    SEEN.ask_at(Instant::now(), adapter_luid, || {
+        bounded("HDR desktop at studio range", FP16_BUDGET, move || {
+            measure_fp16(adapter_luid, false)
+        })
+    })
+    .is_some_and(Levels::studio_range)
+}
+
+/// `measure` on its own thread, logged: the H.264 decoder needs the multithreaded apartment,
+/// which a caller's thread may already have refused, and a stuck driver gives up only the
+/// thread. `input` names the conversion measured.
+fn bounded(
+    input: &'static str,
+    budget: Duration,
+    measure: impl FnOnce() -> Result<Levels> + Send + 'static,
+) -> Option<Levels> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let answer = std::thread::Builder::new()
+        .name("pf-amf-range".into())
+        .spawn(move || {
+            let _ = tx.send(measure());
+        })
+        .context("spawn the range probe")
+        .and_then(|_| {
+            rx.recv_timeout(budget)
+                .map_err(|_| anyhow!("no answer within {budget:?}"))?
+        });
+    match answer {
         Ok(l) => {
             tracing::info!(
+                input,
                 black = l.black,
                 white = l.white,
                 full_range = l.full_range(),
-                "AMF RGB conversion range measured on the render GPU"
+                studio_range = l.studio_range(),
+                "AMF colour conversion range measured on the render GPU"
             );
-            l.full_range()
+            Some(l)
         }
         Err(e) => {
             tracing::warn!(
+                input,
                 error = %format!("{e:#}"),
-                "AMF RGB conversion range not measured: this GPU's 8-bit streams use studio range"
+                "AMF colour conversion range not measured — it counts as wrong until it is"
             );
-            false
+            None
         }
-    };
-    seen.push((key, full));
-    full
+    }
 }
 
-/// [`measure`] on its own thread: the decoder needs the multithreaded apartment, which a
-/// caller's thread may already have refused, and a stuck driver gives up only the thread.
-fn measure_bounded(adapter_luid: Option<LUID>) -> Result<Levels> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("pf-amf-range".into())
-        .spawn(move || {
-            let _ = tx.send(measure(adapter_luid));
-        })
-        .context("spawn the range probe")?;
-    rx.recv_timeout(BUDGET)
-        .map_err(|_| anyhow!("no answer within {BUDGET:?}"))?
-}
-
-/// Encode the probe picture through AMF as a session does on BGRA, decode it back and read the
-/// middle of each half.
+/// Encode the probe picture through AMF as a session does on BGRA at full range, decode it back
+/// and read the middle of each half.
 pub fn measure(adapter_luid: Option<LUID>) -> Result<Levels> {
     let device = pf_frame::dxgi::probe_device(adapter_luid, Default::default())
         .ok_or_else(|| anyhow!("no D3D11 device on the render adapter"))?;
@@ -121,6 +193,47 @@ pub fn measure(adapter_luid: Option<LUID>) -> Result<Levels> {
         false,
         adapter_luid,
     )?;
+    let first = first_unit(&mut enc, &device, &texture, PixelFormat::Bgra)?;
+    Ok(levels(&decode_h264_luma(&first)?))
+}
+
+/// [`measure`] as an HDR session does on FP16, HEVC Main10 at `full_range`. White is the
+/// 10000 nits PQ ends at.
+pub(crate) fn measure_fp16(adapter_luid: Option<LUID>, full_range: bool) -> Result<Levels> {
+    let device = pf_frame::dxgi::probe_device(adapter_luid, D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
+        .ok_or_else(|| anyhow!("no D3D11 device on the render adapter"))?;
+    // Little-endian half floats: 0.0, 125.0 (10000 nits of scRGB) and an alpha of 1.0.
+    let (white, one) = ([0xD0, 0x57], [0x00, 0x3C]);
+    let texture = halves_texture(
+        &device,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+        [[0; 2], [0; 2], [0; 2], one].as_flattened(),
+        [white, white, white, one].as_flattened(),
+    )?;
+    let mut enc = AmfEncoder::open(
+        Codec::H265,
+        PixelFormat::RgbaF16,
+        W,
+        H,
+        30,
+        2_000_000,
+        10,
+        ChromaFormat::Yuv420,
+        true,
+        adapter_luid,
+    )?;
+    enc.set_full_range(full_range);
+    let first = first_unit(&mut enc, &device, &texture, PixelFormat::RgbaF16)?;
+    Ok(levels(&decode_main10_luma(&device, &first, W, H)?))
+}
+
+/// The first access unit `enc` makes of `texture`.
+fn first_unit(
+    enc: &mut AmfEncoder,
+    device: &ID3D11Device,
+    texture: &ID3D11Texture2D,
+    format: PixelFormat,
+) -> Result<Vec<u8>> {
     let mut aus = Vec::new();
     for pts in 1..=2 {
         enc.submit(&CapturedFrame {
@@ -128,7 +241,7 @@ pub fn measure(adapter_luid: Option<LUID>) -> Result<Levels> {
             width: W,
             height: H,
             pts_ns: pts,
-            format: PixelFormat::Bgra,
+            format,
             payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
                 texture: texture.clone(),
                 device: device.clone(),
@@ -142,35 +255,45 @@ pub fn measure(adapter_luid: Option<LUID>) -> Result<Levels> {
     while let Some(au) = enc.poll()? {
         aus.push(au);
     }
-    let first = aus
-        .first()
-        .ok_or_else(|| anyhow!("AMF returned no access unit"))?;
-    let luma = decode_h264_luma(&first.data)?;
-    Ok(Levels {
-        black: patch(&luma, W / 4, H / 2),
-        white: patch(&luma, 3 * W / 4, H / 2),
-    })
+    let first = aus.into_iter().next();
+    Ok(first.context("AMF returned no access unit")?.data)
+}
+
+/// The middle of each half of a decoded probe picture.
+fn levels(luma: &[u8]) -> Levels {
+    Levels {
+        black: patch(luma, W / 4, H / 2),
+        white: patch(luma, 3 * W / 4, H / 2),
+    }
 }
 
 /// The probe picture as a BGRA texture on `device`.
 pub(crate) fn bars_texture(device: &ID3D11Device) -> Result<ID3D11Texture2D> {
-    let px: Vec<u8> = (0..H)
-        .flat_map(|_| {
-            (0..W).flat_map(|x| {
-                if x < W / 2 {
-                    [0, 0, 0, 255]
-                } else {
-                    [255, 255, 255, 255]
-                }
-            })
-        })
-        .collect();
+    halves_texture(
+        device,
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        &[0, 0, 0, 255],
+        &[255, 255, 255, 255],
+    )
+}
+
+/// A `W`×`H` texture of `format`: the pixel `left` on the left half, `right` on the right.
+fn halves_texture(
+    device: &ID3D11Device,
+    format: DXGI_FORMAT,
+    left: &[u8],
+    right: &[u8],
+) -> Result<ID3D11Texture2D> {
+    let half = W as usize / 2;
+    let px = [left.repeat(half), right.repeat(half)]
+        .concat()
+        .repeat(H as usize);
     let desc = D3D11_TEXTURE2D_DESC {
         Width: W,
         Height: H,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
@@ -182,7 +305,7 @@ pub(crate) fn bars_texture(device: &ID3D11Device) -> Result<ID3D11Texture2D> {
     };
     let init = D3D11_SUBRESOURCE_DATA {
         pSysMem: px.as_ptr().cast(),
-        SysMemPitch: W * 4,
+        SysMemPitch: W * left.len() as u32,
         SysMemSlicePitch: 0,
     };
     let mut texture = None;
@@ -315,5 +438,50 @@ unsafe fn luma_of(mft: &IMFTransform, picture: &IMFSample) -> Result<Vec<u8>> {
         };
         let _ = buffer.Unlock();
         luma.ok_or_else(|| anyhow!("decoded picture is {len} bytes at stride {stride}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_tell_studio_from_full_and_from_neither() {
+        let read = |black, white| {
+            let l = Levels { black, white };
+            (l.full_range(), l.studio_range())
+        };
+        assert_eq!(read(1, 254), (true, false));
+        assert_eq!(read(16, 234), (false, true));
+        // Studio applied twice, then full samples squeezed at one end only.
+        assert_eq!(read(30, 218), (false, false));
+        assert_eq!(read(16, 254), (false, false));
+    }
+
+    /// An answer is kept for good, a miss only for [`RETRY_AFTER`], each for its own adapter.
+    #[test]
+    fn a_missed_measurement_is_asked_again_and_an_answered_one_is_not() {
+        let cell = Measured::new();
+        let start = Instant::now();
+        let answer = Levels {
+            black: 1,
+            white: 254,
+        };
+        let unasked = || -> Option<Levels> { panic!("asked again") };
+        assert_eq!(cell.ask_at(start, None, || None), None);
+        assert_eq!(cell.ask_at(start, None, unasked), None);
+        let other = Some(LUID {
+            LowPart: 7,
+            HighPart: 0,
+        });
+        assert_eq!(cell.ask_at(start, other, || Some(answer)), Some(answer));
+        let later = start + RETRY_AFTER;
+        assert_eq!(cell.ask_at(later, None, || Some(answer)), Some(answer));
+        for adapter in [None, other] {
+            assert_eq!(
+                cell.ask_at(later + RETRY_AFTER, adapter, unasked),
+                Some(answer)
+            );
+        }
     }
 }

@@ -101,6 +101,8 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         // Diagnostics name the host user, groups, and device nodes. Both lanes denied.
         ("GET", "/api/v1/diagnostics", false, false),
         ("POST", "/api/v1/diagnostics/refresh", false, false),
+        // Every log the host can read, in one zip.
+        ("GET", "/api/v1/diagnostics/export", false, false),
         // Upload is the cert lane's single write (size/quota-capped). List/fetch/delete are operator-only.
         ("POST", "/api/v1/client-logs", false, true),
         ("GET", "/api/v1/client-logs", false, false),
@@ -138,6 +140,22 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         ("GET", "/api/v1/native/pending", false, false),
         ("POST", "/api/v1/native/pending/{id}/approve", false, false),
         ("POST", "/api/v1/native/pending/{id}/deny", false, false),
+        ("GET", "/api/v1/invites", false, false),
+        ("POST", "/api/v1/invites", false, false),
+        ("DELETE", "/api/v1/invites/{id}", false, false),
+        ("POST", "/api/v1/invites/path", false, false),
+        (
+            "POST",
+            "/api/v1/invites/{id}/knocks/{knock}/approve",
+            false,
+            false,
+        ),
+        (
+            "POST",
+            "/api/v1/invites/{id}/knocks/{knock}/deny",
+            false,
+            false,
+        ),
         // GPU + display: host configuration, no privilege boundary.
         ("GET", "/api/v1/gpus", true, false),
         ("PUT", "/api/v1/gpus/preference", true, false),
@@ -217,6 +235,13 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         // Hide is curation: the operator's, or a locked profile's person's for that profile alone
         // (`mgmt::tests::person`). Never the plugin lane, unlike the scanner toggle.
         ("PUT", "/api/v1/library/hidden/{id}", false, true),
+        // A profile's age limit is set for its person: no device and no plugin moves it.
+        ("GET", "/api/v1/library/age-limit", false, false),
+        ("PUT", "/api/v1/library/age-limit", false, false),
+        ("PUT", "/api/v1/library/allowed/{id}", false, false),
+        // Whose games a profile shows is the operator's to say; the names are for the console.
+        ("GET", "/api/v1/library/accounts", false, false),
+        ("PUT", "/api/v1/library/accounts/{source}", false, false),
         ("POST", "/api/v1/library/custom", true, false),
         // The stored row names host paths (`detect`): operator only, like hide.
         ("GET", "/api/v1/library/custom/{id}", false, false),
@@ -274,6 +299,12 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         (
             "PUT",
             "/api/v1/library/provider/{provider}/running",
+            true,
+            false,
+        ),
+        (
+            "PUT",
+            "/api/v1/library/provider/{provider}/accounts",
             true,
             false,
         ),
@@ -537,9 +568,9 @@ async fn only_the_operator_writes_a_profile_s_layer() {
         }
     }
     // Hidden, scanner, pick, three on shared overrides, game, source, session settings' two, a
-    // seat's own titles.
+    // seat's own titles, the age limit, a title allowed past it, the launcher accounts.
     assert_eq!(
-        writes, 11,
+        writes, 14,
         "a new write that takes `as` belongs in this list"
     );
     // The operator passes the lane check and meets the profile check.
@@ -716,6 +747,7 @@ fn every_route_has_a_side_on_the_door() {
         ("GET", "/api/v1/status", true),
         ("GET", "/api/v1/diagnostics", true),
         ("POST", "/api/v1/diagnostics/refresh", true),
+        ("GET", "/api/v1/diagnostics/export", true),
         // What streams, encodes and runs plugins: the owner's host's.
         ("GET", "/api/v1/compositors", false),
         ("GET", "/api/v1/host/theme", false),
@@ -783,6 +815,12 @@ fn every_route_has_a_side_on_the_door() {
         ("GET", "/api/v1/native/pending", true),
         ("POST", "/api/v1/native/pending/{id}/approve", true),
         ("POST", "/api/v1/native/pending/{id}/deny", true),
+        ("GET", "/api/v1/invites", true),
+        ("POST", "/api/v1/invites", true),
+        ("DELETE", "/api/v1/invites/{id}", true),
+        ("POST", "/api/v1/invites/path", true),
+        ("POST", "/api/v1/invites/{id}/knocks/{knock}/approve", true),
+        ("POST", "/api/v1/invites/{id}/knocks/{knock}/deny", true),
         ("GET", "/api/v1/profiles", true),
         ("POST", "/api/v1/profiles", true),
         ("PUT", "/api/v1/profiles/default", true),
@@ -844,6 +882,11 @@ fn every_route_has_a_side_on_the_door() {
         ("GET", "/api/v1/library/own", false),
         ("PUT", "/api/v1/library/own", false),
         ("PUT", "/api/v1/library/hidden/{id}", false),
+        ("GET", "/api/v1/library/age-limit", false),
+        ("PUT", "/api/v1/library/age-limit", false),
+        ("PUT", "/api/v1/library/allowed/{id}", false),
+        ("GET", "/api/v1/library/accounts", false),
+        ("PUT", "/api/v1/library/accounts/{source}", false),
         ("PUT", "/api/v1/library/picks/{id}", false),
         ("GET", "/api/v1/library/overrides", false),
         ("POST", "/api/v1/library/overrides/sets", false),
@@ -860,6 +903,7 @@ fn every_route_has_a_side_on_the_door() {
         ("PUT", "/api/v1/library/provider/{provider}", false),
         ("DELETE", "/api/v1/library/provider/{provider}", false),
         ("PUT", "/api/v1/library/provider/{provider}/running", false),
+        ("PUT", "/api/v1/library/provider/{provider}/accounts", false),
         (
             "PUT",
             "/api/v1/library/provider/{provider}/downloads",

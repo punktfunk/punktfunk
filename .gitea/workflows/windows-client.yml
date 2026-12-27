@@ -70,7 +70,8 @@
 #                Published to the generic registry + the stable `latest/` alias + attached to the
 #                unified Gitea Release alongside every other platform's artifact.
 #   main push / dispatch -> <major>.<next-minor>.<run_number>.0  (canary; base is one minor ahead
-#                of the latest stable tag via scripts/ci/pf-version.ps1, run number climbs).
+#                of the latest stable tag via scripts/ci/pf-version.ps1, run number climbs). Above
+#                run 65535 pack-msix.ps1 writes another version into the package identity.
 # Both arches share the version; artifacts are arch-suffixed (..._x64.msix / ..._arm64.msix).
 #
 # Signing (clients/windows/packaging/pack-msix.ps1), first match wins:
@@ -111,12 +112,14 @@ on:
       - 'crates/client/pf-client-video/**'
       - 'crates/client/pf-console-ui/**'
       - 'crates/client/pf-presenter/**'
+      - 'crates/client/subsecond-stub/**'
       - 'crates/codec/pf-bitstream/**'
       - 'crates/codec/pf-dxvadec/**'
       - 'crates/codec/pf-vkdecode/**'
       - 'crates/codec/pyrowave-sys/**'
       - 'crates/core/pf-fluent/**'
       - 'crates/core/pf-installer-fetch/**'
+      - 'crates/core/pf-invite/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -138,12 +141,14 @@ on:
       - 'crates/client/pf-client-video/**'
       - 'crates/client/pf-console-ui/**'
       - 'crates/client/pf-presenter/**'
+      - 'crates/client/subsecond-stub/**'
       - 'crates/codec/pf-bitstream/**'
       - 'crates/codec/pf-dxvadec/**'
       - 'crates/codec/pf-vkdecode/**'
       - 'crates/codec/pyrowave-sys/**'
       - 'crates/core/pf-fluent/**'
       - 'crates/core/pf-installer-fetch/**'
+      - 'crates/core/pf-invite/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'

@@ -8,6 +8,7 @@
 
 use super::dualsense_proto::{pack_touch, DsState};
 use crate::sensor_clock::SensorClock;
+use punktfunk_core::quic::PadStatus;
 use std::time::Instant;
 
 pub const DS4_VENDOR: u16 = 0x054C;
@@ -26,6 +27,15 @@ pub const DS4_FEATURE_PAIRING: &[u8] = &pf_driver_proto::dualshock4::FEATURE_PAI
 pub const DS4_FEATURE_CALIBRATION: &[u8] = &pf_driver_proto::dualshock4::FEATURE_CALIBRATION;
 pub const DS4_FEATURE_FIRMWARE: &[u8] = &pf_driver_proto::dualshock4::FEATURE_FIRMWARE;
 pub use pf_driver_proto::dualshock4::pairing_reply as ds4_pairing_reply;
+
+/// Report byte 30 (`status[0]`, struct off 29): bit 4 the cable, low nibble the charge in tenths,
+/// where 11 is full on a cable. Bits 5 to 7 stay clear: this pad reports no jack.
+fn battery_byte(s: PadStatus) -> u8 {
+    let charging = s.has(PadStatus::CHARGING);
+    let cable = charging || s.has(PadStatus::WIRED);
+    let full = cable && !charging && s.battery >= 100;
+    (u8::from(cable) << 4) | if full { 0x0B } else { s.battery / 10 }
+}
 
 /// Pack input report `0x01`. Offsets match kernel `struct dualshock4_input_report_usb`;
 /// a `common` field at struct offset N sits at report byte N+1 (byte 0 is the report id).
@@ -48,9 +58,7 @@ pub fn serialize_state(r: &mut [u8; DS4_INPUT_REPORT_LEN], st: &DsState, counter
     for (i, v) in st.accel.iter().enumerate() {
         r[19 + i * 2..21 + i * 2].copy_from_slice(&v.to_le_bytes()); // accel (struct off 18)
     }
-    // status[0] (struct off 29 → r[30]): bit4 cable, low nibble battery. Wired + full
-    // (0x1B) so the kernel never warns "low battery" on a virtual pad.
-    r[30] = 0x10 | 0x0B;
+    r[30] = battery_byte(st.status);
     r[33] = 1; // one touch frame; a real DS4 always sends one
     r[34] = ts as u8;
     pack_touch(&mut r[35..39], &st.touch[0], DS4_TOUCH_W, DS4_TOUCH_H);
@@ -199,6 +207,24 @@ mod tests {
         st.touch_click[0] = true;
         serialize_state(&mut r, &st, 0, 0);
         assert_eq!(r[7] & 0x02, 0x02);
+    }
+
+    /// Byte 30 follows the physical pad's battery. A pad with no status reads full on a cable, so
+    /// the kernel never warns of a low battery it made up.
+    #[test]
+    fn the_battery_byte_follows_the_physical_pad() {
+        use PadStatus as P;
+        assert_eq!(battery_byte(PadStatus::default()), 0x1B);
+        for (battery, flags, byte) in [
+            (65, P::WIRED | P::CHARGING, 0x16),
+            (100, P::WIRED | P::CHARGING, 0x1A),
+            (100, P::WIRED, 0x1B),
+            (100, 0, 0x0A),
+            (35, P::HEADPHONES | P::HEADSET_MIC | P::MIC_MUTED, 0x03),
+        ] {
+            let status = PadStatus { battery, flags };
+            assert_eq!(battery_byte(status), byte, "{status:?}");
+        }
     }
 
     /// Flag-gated parse: MOTOR|LED fills rumble + lightbar; MOTOR-only leaves `led` untouched.

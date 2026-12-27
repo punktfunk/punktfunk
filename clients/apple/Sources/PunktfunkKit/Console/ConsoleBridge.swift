@@ -43,6 +43,7 @@ public final class ConsoleBridge {
         case deviceCode = 24
         case dialEnd = 25
         case seatWake = 26
+        case padSession = 27
     }
 
     /// A discrete menu event, as the shell numbers them.
@@ -99,6 +100,7 @@ public final class ConsoleBridge {
         case promptAnswer = "PromptAnswer", padAction = "PadAction", hostAction = "HostAction"
         case setScreen = "SetScreen", endGame = "EndGame", install = "Install"
         case setHidden = "SetHidden", fetchHidden = "FetchHidden"
+        case padSession = "PadSession", leavePadSession = "LeavePadSession"
     }
 
     /// Where the session the console asked for stands. A refusal the host typed goes as the
@@ -226,6 +228,17 @@ public final class ConsoleBridge {
         public func hears(press: UInt32?, index: UInt32?) -> Bool {
             guard case .pad = self, let press, let index else { return false }
             return press == index
+        }
+
+        /// Whether a map open for this turns away the controller on wire pad `press`: it is the
+        /// keyboard's, or another controller's still on `board`. One whose controller left hears
+        /// any, so that a press can close it.
+        public func ignores(press: UInt32, on board: PlayerBoard) -> Bool {
+            switch self {
+            case .none: false
+            case .keyboard: true
+            case .pad(let pad): board.card(pad) != nil && !hears(press: press, index: board.index(pad))
+            }
         }
     }
 

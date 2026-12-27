@@ -6,9 +6,6 @@
 #if os(macOS)
 import Foundation
 
-/// What the panel is set to, and what a picture's codes are made for.
-public enum VrLight: Equatable, Sendable { case sdr, hdr }
-
 /// The levels and codes of the two lights.
 struct VrHdr: Equatable, Sendable {
     /// The headset's own brightness level, 0 to 31. Nil while nobody has measured it: then the

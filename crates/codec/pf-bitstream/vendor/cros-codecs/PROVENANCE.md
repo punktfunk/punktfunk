@@ -472,5 +472,10 @@ this crate with overflow checks off, as it ships: 26, 28, 30 and 31 abort a rele
     `a_picture_unmarked_after_a_gap_leaves_room_for_the_next` in `pf-bitstream`.
     **Report upstream — not yet filed.**
 
+46. `src/codec/h264/nalu_writer.rs` — `EmulationPrevention::write_byte`: the byte written
+    after an emulation prevention byte counts as the first of the next pair. Upstream forgets
+    it, so a run of five or more zeros comes out with a start code inside. Regression test:
+    `a_long_run_of_zeros_holds_no_start_code` in the file's own test module.
+
 Re-sync procedure: fetch the AOSP tree, re-apply this trim, diff `codec/` +
 `bitstream_utils.rs` (expect near-zero conflicts), update the commit pin above.

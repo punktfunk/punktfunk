@@ -3,6 +3,7 @@ package io.unom.punktfunk
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.SportsEsports
@@ -52,6 +54,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -126,7 +129,8 @@ internal enum class StatsView(@StringRes val label: Int) {
 }
 
 /**
- * The page and stats view the player last picked, and each pair's layout, kept across streams.
+ * The page and stats view the player last picked, whether the panel is black, and each pair's
+ * layout, kept across streams.
  * The controller page is never kept: showing it connects a pad, and a stream must not connect
  * one on its own.
  */
@@ -134,6 +138,7 @@ internal object CompanionMemory {
     private const val PREFS = "punktfunk_companion"
     private const val PAGE = "page"
     private const val STATS_VIEW = "stats_view"
+    private const val DARK = "dark"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -154,6 +159,12 @@ internal object CompanionMemory {
 
     fun keepStatsView(context: Context, view: StatsView) {
         prefs(context).edit().putString(STATS_VIEW, view.name).apply()
+    }
+
+    fun dark(context: Context): Boolean = prefs(context).getBoolean(DARK, false)
+
+    fun keepDark(context: Context, dark: Boolean) {
+        prefs(context).edit().putBoolean(DARK, dark).apply()
     }
 
     /** The layout the pair [screen] names last had. A legacy `swap:` flag reads as SWAPPED. */
@@ -198,13 +209,16 @@ private val PAGE_PADDING = PaddingValues(start = 4.dp, end = 16.dp)
  * none is up, since picking it is the ask. [history] is the stats window the graphs draw and
  * [stats] its lines; [statsView] picks between them. [keys] takes the keyboard page's edges,
  * [trackpad] is the gesture handler its page runs, [pad] the virtual controller at its page's
- * size. Black, not the theme's surface: the panel is an OLED under a game.
+ * size. Black, not the theme's surface: the panel is an OLED under a game. [dark] draws nothing
+ * at all, until a touch.
  */
 @Composable
 internal fun CompanionPanel(
     pages: List<CompanionPage>,
     page: CompanionPage,
     onPage: (CompanionPage) -> Unit,
+    dark: Boolean,
+    onDark: (Boolean) -> Unit,
     header: PanelHeader,
     history: StatsHistory,
     stats: List<HudLine>,
@@ -220,6 +234,18 @@ internal fun CompanionPanel(
     pad: @Composable (IntSize) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (dark) {
+        val wake = stringResource(R.string.android_companion_wake_a11y)
+        Box(
+            modifier.fillMaxSize().background(Color.Black)
+                .clickable(interactionSource = null, indication = null) {
+                    haptics.tick()
+                    onDark(false)
+                }
+                .semantics { contentDescription = wake },
+        )
+        return
+    }
     Row(modifier.fillMaxSize().background(Color.Black)) {
         NavigationRail(containerColor = Color.Transparent) {
             Spacer(Modifier.height(8.dp))
@@ -235,6 +261,17 @@ internal fun CompanionPanel(
                     label = { Text(stringResource(p.label)) },
                 )
             }
+            Spacer(Modifier.weight(1f))
+            NavigationRailItem(
+                selected = false,
+                onClick = {
+                    haptics.tick()
+                    onDark(true)
+                },
+                icon = { Icon(Icons.Filled.Bedtime, contentDescription = null) },
+                label = { Text(stringResource(R.string.android_companion_dark)) },
+            )
+            Spacer(Modifier.height(8.dp))
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Header(header)

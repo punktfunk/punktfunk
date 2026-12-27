@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// On [`SEAT_P`]'s list, kept signed in.
-const LISTED: &str = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7";
+pub(super) const LISTED: &str = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7";
 /// Paired, on no list.
-const OTHER: &str = "b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8";
+pub(super) const OTHER: &str = "b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8";
 
 /// Each route a person reaches, with a body it takes.
 fn person_writes() -> Vec<(Method, &'static str, Option<serde_json::Value>)> {
@@ -72,7 +72,7 @@ fn call(
 }
 
 /// `req` from paired device `fp`, by its certificate.
-async fn as_device(
+pub(super) async fn as_device(
     app: &Router,
     mut req: axum::http::Request<Body>,
     fp: &str,
@@ -104,7 +104,7 @@ pub(super) fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// The box of `profile_view` with [`SEAT_P`] locked to [`LISTED`], and both devices paired.
-fn locked_box(dir: &Path) -> (Router, Arc<crate::profiles::Profiles>) {
+pub(super) fn locked_box(dir: &Path) -> (Router, Arc<crate::profiles::Profiles>) {
     write_fixture(dir);
     let state = profiles_state(dir, profiles());
     let store = state.profiles.get().unwrap().clone();

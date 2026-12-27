@@ -142,7 +142,7 @@ impl Shell {
 
     /// What a shortcut does on `side`: the dial's own command where it has one. `pad` is the
     /// wire index of the pad that fired it, `None` for the keyboard. With no stream on the
-    /// side only the window's fullscreen acts.
+    /// side the window's fullscreen acts, and End stream leaves a pad session.
     pub(super) fn fire_action(
         &mut self,
         side: &mut Side,
@@ -153,8 +153,16 @@ impl Shell {
         tracing::info!(action = %action.id(), ?phase, ?pad, "shortcut");
         let slot = match action {
             _ if side.stream.is_none() => {
-                if *action == Action::Slot(SlotId::Fullscreen) {
-                    self.toggle_fullscreen(None);
+                match action {
+                    Action::Slot(SlotId::Fullscreen) => {
+                        self.toggle_fullscreen(None);
+                    }
+                    Action::Slot(SlotId::EndStream) => {
+                        if let Some(o) = self.overlay.as_mut() {
+                            o.leave_pad_session(side.id);
+                        }
+                    }
+                    _ => {}
                 }
                 return;
             }

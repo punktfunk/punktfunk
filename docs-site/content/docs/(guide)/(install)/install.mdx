@@ -1,80 +1,62 @@
 ---
-title: Install the Host
+title: Install the host
 description: Pick the system you stream from. Each guide installs the host and starts it in a few steps.
 ---
 
 import { Cards, Card } from 'fumadocs-ui/components/card'
 
-Install the host on the computer you stream *from*. Pick your system:
+Install the host on the computer you stream *from*. Pick your system, or on Linux let the
+[guided installer](#guided-install) do the steps for you.
 
 <Cards>
-  <Card title="Ubuntu 26.04+" href="/docs/ubuntu" description="apt: add the repo, install host, console and plugin runner." />
-  <Card title="Debian 13+ (and LMDE)" href="/docs/debian" description="The same apt repo as Ubuntu." />
-  <Card title="Fedora 43+" href="/docs/fedora" description="dnf: add the RPM repo, install host, console and plugin runner." />
-  <Card title="openSUSE Tumbleweed" href="/docs/opensuse" description="zypper: the same RPM repo, for Tumbleweed." />
-  <Card title="Arch / CachyOS" href="/docs/arch" description="pacman: a signed binary repo, then one full -Syu." />
-  <Card title="Omarchy" href="/docs/omarchy" description="The Arch repo, plus one setup command for ufw, autostart and the app menu." />
-  <Card title="Bazzite / Fedora Atomic" href="/docs/bazzite" description="A systemd sysext: no layering, no reboot." />
-  <Card title="SteamOS (Steam Deck as host)" href="/docs/steamos-host" description="One script, built on the device." />
+  <Card title="Ubuntu 26.04+ (and Pop!_OS)" href="/docs/ubuntu" description="Add the Punktfunk repository, then install with apt." />
+  <Card title="Debian 13+ (and LMDE)" href="/docs/debian" description="The same repository and apt packages as Ubuntu." />
+  <Card title="Fedora 43+" href="/docs/fedora" description="Add the Punktfunk repository, then install with dnf." />
+  <Card title="openSUSE Tumbleweed" href="/docs/opensuse" description="Add the Punktfunk repository, then install with zypper." />
+  <Card title="Arch / CachyOS" href="/docs/arch" description="Add the Punktfunk repository, then install with pacman." />
+  <Card title="Omarchy" href="/docs/omarchy" description="The Arch packages, plus one command that sets up the firewall, autostart and the app menu." />
+  <Card title="Bazzite / Fedora Atomic" href="/docs/bazzite" description="One script. It leaves the system image as it is and needs no reboot to install." />
+  <Card title="SteamOS (Steam Deck as host)" href="/docs/steamos-host" description="One script that builds the host on the device." />
   <Card title="NixOS" href="/docs/nixos" description="A flake input and a NixOS module, with a binary cache." />
-  <Card title="Windows 11" href="/docs/windows-host" description="winget or a signed installer." />
+  <Card title="Windows 11" href="/docs/windows-host" description="A setup program, or winget." />
   <Card title="macOS" href="/docs/macos-host" description="A disk image: drag the app to Applications." />
 </Cards>
 
-Streaming *to* a device instead? That's a client: [Install a Client](/docs/install-client).
+Looking for the app for the device you play on? See [Install the app](/docs/install-client).
 
 ## Guided install
 
-On Linux, one command does what the pages above walk you through. It detects your distro, adds the
-repo, installs the host, adds you to the groups, opens the firewall if you run one, starts the host
-and the console, and tells you how to pair:
+On Linux, one command does what the pages above walk you through. Run it in a terminal:
 
 <Installer />
 
-To read what runs first:
+It adds the Punktfunk repository, installs the host, sets up controllers, opens the firewall if you
+run one and starts the host with its web console. At the end it shows the console's address and
+whether you have to restart the computer; until you do, controllers don't work in a stream.
+
+In a terminal it shows one screen with every choice filled in: press Enter to install, or edit a row.
+It then asks for a console password and where the console should be reachable. You can safely run it
+again.
+
+- **Which systems:** Ubuntu, Debian, Fedora, openSUSE Tumbleweed, Arch and systems based on it,
+  Bazzite / Fedora Atomic and SteamOS, on x86_64 or aarch64 processors. For NixOS, Windows and macOS,
+  use their pages.
+- **Graphics drivers:** it doesn't install them. It warns you when an NVIDIA card has no working
+  driver, and your system's page says what to install.
+- **Sunshine, Apollo or Vibeshine on the same computer:** when one is running or starts on its own,
+  the installer moves Punktfunk to another port, so both can run.
+
+To read the script before it runs:
 
 <Installer inspect />
 
-The script downloads the `punktfunk-setup` installer for your architecture (x86_64 or aarch64),
-checks its sha256 and runs it. In a terminal it shows one screen with every choice filled in:
-press Enter to install, or edit a row. It then asks for a console password and where the console
-should listen. Without a terminal it takes the defaults.
-
-It covers Ubuntu, Debian, Fedora, openSUSE Tumbleweed, Arch and its derivatives, Bazzite / Fedora
-Atomic and SteamOS. On SteamOS it hands over to the on-device build. For NixOS, Windows and macOS it
-points you to their pages. It doesn't install GPU drivers, but it warns when an NVIDIA GPU has no
-working driver. When Sunshine, Apollo or Vibeshine is running or set to start on its own, it moves
-the management API off their port. You can safely run it again.
-
-Pass flags after `sh -s --` at the end of the one-liner, for example `… | sh -s -- --yes`.
-Most options also have an environment variable (`1` or `0` for on/off options). `--help` lists
-them all.
-
-| Flag | Environment | What it does |
-|---|---|---|
-| `-y`, `--yes` | `PUNKTFUNK_INSTALL_YES=1` | No questions: take every default |
-| `--host`, `--client` | | What to install (default: host). `--client` alone installs only the client, as a Flatpak where your distro has no Punktfunk client package |
-| `--channel stable\|canary` | `PUNKTFUNK_INSTALL_CHANNEL` | Package channel. On an installed box this switches channel; without it the box keeps its current one ([Release Channels](/docs/channels)) |
-| `--gamestream` / `--no-gamestream` | `PUNKTFUNK_INSTALL_GAMESTREAM` | [Moonlight](/docs/moonlight) compatibility (default off) |
-| `--clipboard` / `--no-clipboard` | `PUNKTFUNK_INSTALL_CLIPBOARD` | [Shared clipboard](/docs/clipboard) (default on) |
-| `--punktfunk-group` / `--no-punktfunk-group` | `PUNKTFUNK_INSTALL_PUNKTFUNK_GROUP` | Join the `punktfunk` group for the virtual Steam Deck controller (default on) |
-| `--linger` / `--no-linger` | `PUNKTFUNK_INSTALL_LINGER` | Start at boot with nobody logged in (default on for Bazzite, Nobara and SteamOS, and when you run it without a graphical session) |
-| `--console-cert` / `--no-console-cert` | `PUNKTFUNK_INSTALL_CONSOLE_CERT` | Trust the console's certificate in this box's browser (default on when a desktop is installed) |
-| `--web-bind lan\|localhost\|ADDR` | `PUNKTFUNK_INSTALL_WEB_BIND` | Where the console listens (default `lan`). Written to `host.env` as [`PUNKTFUNK_UI_BIND`](/docs/configuration) |
-| `--mgmt-port N` | `PUNKTFUNK_INSTALL_MGMT_PORT` | Where the management API moves when Sunshine, Apollo or Vibeshine holds 47990 (default 47991) |
-| `--omarchy-setup` / `--no-omarchy-setup` | `PUNKTFUNK_INSTALL_OMARCHY_SETUP` | Run `punktfunk-omarchy setup` on [Omarchy](/docs/omarchy) (default on). `--no-omarchy-setup` also turns off the three rows below |
-| `--omarchy-toasts`, `--omarchy-idle`, `--omarchy-theme` (and `--no-…`) | `PUNKTFUNK_INSTALL_OMARCHY_TOASTS`, `PUNKTFUNK_INSTALL_OMARCHY_IDLE`, `PUNKTFUNK_INSTALL_OMARCHY_THEME` | Omarchy pairing and stream toasts, keep the screen awake while streaming, console follows the Omarchy theme |
-| `--no-start` | | Install and configure, but don't start the services |
-| `--dry-run` | `PUNKTFUNK_INSTALL_DRY_RUN=1` | Print every command, change nothing |
-| `--demo PRESET` | | Walk the whole flow against a canned machine, change nothing |
-| `--uninstall` | | Stop the services and remove the packages and repo. Your config stays |
-| `--delete-data` | | With `--uninstall`: also delete the config and data folders and the accounts made for seat profiles ([Uninstalling](/docs/uninstall#linux-hosts)) |
-| `-v`, `--verbose` | | Echo every command instead of one progress line |
+The script downloads the `punktfunk-setup` program for your processor, checks its sha256 and runs it.
+To install without questions, see [Installer flags](#installer-flags).
 
 ## Good to know
 
-- **Read [Security & Safe Use](/docs/security) once.** A streaming host is remote control of the
-  machine.
+- **Read [Security & safe use](/docs/security) once.** Whoever can stream from a host can control
+  that computer.
 - **Sunshine, Apollo or Vibeshine installed?** They can run side by side with one port moved:
   [Switching from Sunshine](/docs/switching-from-sunshine). `punktfunk-host detect-conflicts`
   lists what it finds.
@@ -84,10 +66,39 @@ them all.
 - **Status icon.** On Linux and Windows, the status icon starts each time you sign in. Turn that
   off with **Host** → **System** → **Tray autostart** in the console. GNOME shows the icon only
   with the AppIndicator extension.
-- **Start at sign-in** in the Linux icon's menu decides whether the host starts when you sign in.
-  When it's off, start the host with **Start host** in that menu or **Punktfunk Host** in the app
-  menu.
-- **Stable by default.** Every guide uses the stable channel. The latest `main` build is
-  [canary](/docs/channels).
-- **Updating and removing:** [Updating the Host](/docs/updating), [Uninstall](/docs/uninstall).
+- **Start only when you need it.** On Linux, turn **Start at sign-in** off in the status icon's menu.
+  You then start the host with **Start host** in that menu or **Punktfunk Host** in the app menu. On
+  Windows, see [Keep the host from starting with Windows](/docs/running-as-a-service#keep-the-host-from-starting-with-windows).
+- **Stable by default.** Every guide installs the released version. To try the newest development
+  build, see [Release channels](/docs/channels).
+- **Updating and removing:** [Update the host](/docs/updating), [Uninstall](/docs/uninstall).
 - **No package for your system?** [Build from source](/docs/developers/build-from-source).
+
+## Installer flags
+
+For an unattended install, or to answer a question in advance.
+
+Pass flags after `sh -s --` at the end of the command, for example `… | sh -s -- --yes`. Most of them
+also have an environment variable, which takes `1` or `0` for an option that is on or off. `--help`
+lists them all. Without a terminal, the installer asks nothing and takes the defaults.
+
+| Flag | Environment | What it does |
+|---|---|---|
+| `-y`, `--yes` | `PUNKTFUNK_INSTALL_YES=1` | No questions: take every default |
+| `--host`, `--client` | | What to install (default: host). `--client` alone installs only the client, as a Flatpak where your distro has no Punktfunk client package |
+| `--channel stable\|canary` | `PUNKTFUNK_INSTALL_CHANNEL` | Package channel. On a computer that already has Punktfunk this switches channel; without it the current one stays ([Release channels](/docs/channels)) |
+| `--gamestream` / `--no-gamestream` | `PUNKTFUNK_INSTALL_GAMESTREAM` | [Moonlight](/docs/moonlight) compatibility (default off) |
+| `--clipboard` / `--no-clipboard` | `PUNKTFUNK_INSTALL_CLIPBOARD` | [Shared clipboard](/docs/clipboard) (default on) |
+| `--punktfunk-group` / `--no-punktfunk-group` | `PUNKTFUNK_INSTALL_PUNKTFUNK_GROUP` | Join the `punktfunk` group for the virtual Steam Deck controller (default on) |
+| `--linger` / `--no-linger` | `PUNKTFUNK_INSTALL_LINGER` | Start at boot with nobody logged in (default on for Bazzite, Nobara and SteamOS, and when you run it without a graphical session) |
+| `--console-cert` / `--no-console-cert` | `PUNKTFUNK_INSTALL_CONSOLE_CERT` | Trust the console's certificate in Chromium and Chrome on this computer, so they open it without a warning (default on when a desktop is installed) |
+| `--web-bind lan\|localhost\|ADDR` | `PUNKTFUNK_INSTALL_WEB_BIND` | Where the console listens (default `lan`). Written to `host.env` as [`PUNKTFUNK_UI_BIND`](/docs/configuration) |
+| `--mgmt-port N` | `PUNKTFUNK_INSTALL_MGMT_PORT` | Where the management API moves when Sunshine, Apollo or Vibeshine holds 47990 (default 47991) |
+| `--omarchy-setup` / `--no-omarchy-setup` | `PUNKTFUNK_INSTALL_OMARCHY_SETUP` | Run `punktfunk-omarchy setup` on [Omarchy](/docs/omarchy) (default on). `--no-omarchy-setup` also turns off the three rows below |
+| `--omarchy-toasts`, `--omarchy-idle`, `--omarchy-theme` (and `--no-…`) | `PUNKTFUNK_INSTALL_OMARCHY_TOASTS`, `PUNKTFUNK_INSTALL_OMARCHY_IDLE`, `PUNKTFUNK_INSTALL_OMARCHY_THEME` | Omarchy pairing and stream toasts, keep the screen awake while streaming, console follows the Omarchy theme |
+| `--no-start` | | Install and configure, but don't start the services |
+| `--dry-run` | `PUNKTFUNK_INSTALL_DRY_RUN=1` | Print every command, change nothing |
+| `--demo PRESET` | | Show the whole flow for a made-up computer, change nothing |
+| `--uninstall` | | Stop the services and remove the packages and repo. Your config stays |
+| `--delete-data` | | With `--uninstall`: also delete the config and data folders and the accounts made for seat profiles ([Uninstall](/docs/uninstall#linux-hosts)) |
+| `-v`, `--verbose` | | Echo every command instead of one progress line |

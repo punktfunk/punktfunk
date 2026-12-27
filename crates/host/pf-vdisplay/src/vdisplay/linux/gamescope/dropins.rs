@@ -106,6 +106,7 @@ const STEAMOS_KILL_LINE: &str = "KillSignal=SIGKILL\n";
 
 pub(super) fn write_steamos_dropin(
     shim_dir: &std::path::Path,
+    gpu: Option<&pf_gpu::session::SessionGpu>,
     mode: Mode,
     hdr: bool,
     mm: Option<(u16, u16)>,
@@ -131,7 +132,7 @@ pub(super) fn write_steamos_dropin(
         hz = game_hz(mode.refresh_hz),
         // Quoted: systemd `Environment=` with spaces otherwise keeps only the first flag.
         // SteamOS never reads `CUSTOM_REFRESH_RATES`; the shim only forwards `PF_HDR_ARGS`.
-        hdr_args = our_flags(hdr, game_hz(mode.refresh_hz), mm)
+        hdr_args = managed_flags(gpu, hdr, game_hz(mode.refresh_hz), mm)
             .into_iter()
             // Advertised set vs `-r` = `PF_HZ` (frame-limited) — same split as `launch_session`.
             .chain(refresh_rate_args(mode.refresh_hz.max(1)))

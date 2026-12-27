@@ -1,0 +1,107 @@
+Find the Vulkan GPU of a DXGI adapter — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. pyrowave_create_device_by_compat() matches PCI ids or a LUID. In
+session 0 the Windows drivers report no LUID, so a LUID matches nothing there,
+and two cards of one model share their PCI ids, so those can name the card that
+does not hold the caller's textures. Every import then fails.
+
+WHAT IT DOES. pyrowave_create_device_on_adapter() takes both. A GPU that reports
+a LUID has to match it; one that reports none stays a candidate. `skip` passes
+over candidates whose import failed, so the caller can walk to the next.
+pyrowave_create_device_by_compat() behaves as before.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def
+index ac4a495fd3..926eadf433 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def
+@@ -6,6 +6,7 @@ EXPORTS
+ 	pyrowave_create_default_device
+ 	pyrowave_device_get_global_priority
+ 	pyrowave_create_device_by_compat
++	pyrowave_create_device_on_adapter
+ 	pyrowave_create_device
+ 	pyrowave_device_set_command_buffer
+ 	pyrowave_device_report_performance_stats
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h
+index 8a72eeeef0..fb8349e7e1 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h
+@@ -181,6 +181,15 @@ PYROWAVE_PUBLIC_API pyrowave_result pyrowave_create_device_by_compat(
+ 	VkQueueGlobalPriority global_priority,
+ 	pyrowave_device *device);
+ 
++// PUNKTFUNK LOCAL EXTENSION (patches/0024-device-on-adapter.patch), not upstream.
++// The GPU with these PCI ids that is the adapter device_luid. A driver need not report a LUID
++// (Windows drivers do not in session 0), and two cards of one model share their ids, so a GPU
++// without one also matches: the caller tries an import on the device it gets, and calls again
++// with skip one higher when that import fails. PYROWAVE_ERROR_NO_VULKAN ends the walk.
++PYROWAVE_PUBLIC_API pyrowave_result
++pyrowave_create_device_on_adapter(uint32_t vid, uint32_t pid, const pyrowave_luid *device_luid,
++                                  uint32_t skip, pyrowave_device *device);
++
+ // Even if HIGH or REALTIME is requested, the system may not allow it.
+ // On Linux at least, the process needs either root or CAP_SYS_NICE permissions to request > MEDIUM.
+ // MEDIUM is the normal default.
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+index 8d7c11feb9..78b1577497 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+@@ -85,13 +85,17 @@ VkQueueGlobalPriority pyrowave_device_get_global_priority(pyrowave_device device
+ 	return device->device.get_device_features().global_compute_priority;
+ }
+ 
+-pyrowave_result pyrowave_create_device_by_compat(
++// PUNKTFUNK LOCAL PATCH (patches/0024-device-on-adapter.patch), not upstream: the body of
++// pyrowave_create_device_by_compat. With lenient_luid a GPU that reports no LUID passes the
++// device_luid test. The first `skip` GPUs that match are passed over.
++static pyrowave_result create_device_matching(
+ 		// If non-zero, needs to match VkPhysicalDeviceProperties::vendorID/deviceID.
+ 		// Risks picking the wrong device if there are multiple ICDs for the same GPU.
+ 		uint32_t vid, uint32_t pid,
+ 		const pyrowave_uuid *device_uuid, // If non-NULL, needs to match VkPhysicalDeviceIDProperties::deviceUUID
+ 		const pyrowave_uuid *driver_uuid, // If non-NULL, needs to match VkPhysicalDeviceIDProperties::driverUUID
+ 		const pyrowave_luid *device_luid, // If non-NULL, needs to match VkPhysicalDeviceIDProperties::deviceLUID
++		bool lenient_luid, uint32_t skip,
+ 		VkQueueGlobalPriority global_priority,
+ 		pyrowave_device *device)
+ {
+@@ -171,10 +175,15 @@ pyrowave_result pyrowave_create_device_by_compat(
+ 			continue;
+ 		if (driver_uuid && memcmp(driver_uuid, ids.driverUUID, VK_UUID_SIZE) != 0)
+ 			continue;
+-		if (device_luid && !ids.deviceLUIDValid)
++		if (device_luid && !ids.deviceLUIDValid && !lenient_luid)
++			continue;
++		if (device_luid && ids.deviceLUIDValid && memcmp(device_luid, ids.deviceLUID, VK_LUID_SIZE) != 0)
+ 			continue;
+-		if (device_luid && memcmp(device_luid, ids.deviceLUID, VK_LUID_SIZE) != 0)
++		if (skip)
++		{
++			skip--;
+ 			continue;
++		}
+ 
+ 		ContextCreationFlags flags = CONTEXT_CREATION_ENABLE_VIDEO_FEATURE_ONLY_BIT;
+ 		if (global_priority == VK_QUEUE_GLOBAL_PRIORITY_REALTIME)
+@@ -210,6 +219,21 @@ pyrowave_result pyrowave_create_device_by_compat(
+ 	return PYROWAVE_SUCCESS;
+ }
+ 
++pyrowave_result pyrowave_create_device_by_compat(
++		uint32_t vid, uint32_t pid, const pyrowave_uuid *device_uuid, const pyrowave_uuid *driver_uuid,
++		const pyrowave_luid *device_luid, VkQueueGlobalPriority global_priority, pyrowave_device *device)
++{
++	return create_device_matching(vid, pid, device_uuid, driver_uuid, device_luid, false, 0, global_priority, device);
++}
++
++// PUNKTFUNK LOCAL EXTENSION (patches/0024-device-on-adapter.patch), not upstream.
++pyrowave_result pyrowave_create_device_on_adapter(
++		uint32_t vid, uint32_t pid, const pyrowave_luid *device_luid, uint32_t skip, pyrowave_device *device)
++{
++	return create_device_matching(vid, pid, nullptr, nullptr, device_luid, true, skip,
++	                              VK_QUEUE_GLOBAL_PRIORITY_MEDIUM, device);
++}
++
+ pyrowave_result pyrowave_create_default_device(pyrowave_device *device)
+ {
+ 	return pyrowave_create_device_by_compat(0, 0, nullptr, nullptr, nullptr, VK_QUEUE_GLOBAL_PRIORITY_MEDIUM, device);

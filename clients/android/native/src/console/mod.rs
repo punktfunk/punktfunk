@@ -12,13 +12,17 @@ mod egl;
 mod gpu;
 mod host;
 
+// The decode loop draws one frame through the console's EGL bindings.
+pub(crate) use egl::post_black_frame;
+
 use host::{Cmd, ConsoleHost};
 use jni::errors::LogErrorAndDefault;
-use jni::objects::{JBooleanArray, JByteArray, JObject, JString};
+use jni::objects::{JBooleanArray, JByteArray, JIntArray, JObject, JShortArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::EnvUnowned;
 
 use crate::session::{jni_guard, HandleTable};
+use pf_client_core::haptics::Feel;
 use pf_client_core::menu_nav::MenuSample;
 use pf_console_ui::bridge::{self, CreateOptions, MenuCode, Push, Routed};
 use pf_console_ui::{Insets, Platform};
@@ -415,7 +419,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePush
 }
 
 /// `NativeBridge.nativeConsoleNextEvent(handle): String` — block until the next event:
-/// `{"action": <OverlayAction>}`, `{"pulse": "move"|"confirm"|"boundary"}`,
+/// `{"action": <OverlayAction>}`, `{"feel": …}` (a cue, as `bridge::feel_json` writes it),
 /// `{"editing": bool}`, `{"edit_text": <EditField>}`, `{"announce": "…"}`,
 /// `{"settings": <Settings>}` (persist it), `{"cmds": [<ConsoleCmd>]}` (run them),
 /// `{"gles": 2|3}`, `{"dead": "<why>"}`. Empty string for an unknown handle. Run from a
@@ -432,6 +436,46 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleNext
             None => String::new(),
         };
         env.new_string(out)
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeFeelCoils(key, rate): ShortArray` — a cue as interleaved stereo PCM for a
+/// pad's two voice coils. Empty for an unknown key.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeFeelCoils<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    key: JString<'local>,
+    rate: jint,
+) -> JShortArray<'local> {
+    env.with_env(|env| -> jni::errors::Result<JShortArray<'local>> {
+        let feel = Feel::from_key(&key.try_to_string(env)?);
+        let pcm = match (feel, u32::try_from(rate)) {
+            (Some(feel), Ok(rate)) => crate::feel::coils(&feel, rate),
+            _ => Vec::new(),
+        };
+        let out = env.new_short_array(pcm.len())?;
+        out.set_region(env, 0, &pcm)?;
+        Ok(out)
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeFeelPulses(key): IntArray` — a cue as a Steam pad's pulse trains, laid out
+/// as [`crate::feel::pulses`] says. Empty for an unknown key.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeFeelPulses<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    key: JString<'local>,
+) -> JIntArray<'local> {
+    env.with_env(|env| -> jni::errors::Result<JIntArray<'local>> {
+        let feel = Feel::from_key(&key.try_to_string(env)?);
+        let pulses = feel.map(|f| crate::feel::pulses(&f)).unwrap_or_default();
+        let out = env.new_int_array(pulses.len())?;
+        out.set_region(env, 0, &pulses)?;
+        Ok(out)
     })
     .resolve::<LogErrorAndDefault>()
 }

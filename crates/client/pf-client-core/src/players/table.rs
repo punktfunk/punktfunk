@@ -403,6 +403,31 @@ mod tests {
         assert!(b.controllers[0].pressed);
     }
 
+    /// Android's captured Steam Controller has one handle in the menu and another in a stream,
+    /// under one key. Change order hears it in the menu, and the number goes with it.
+    #[test]
+    fn a_menu_pad_takes_its_number_into_a_stream() {
+        let t0 = Instant::now();
+        let mut t = Table::default();
+        let steam = |pad, at_start| json!({"event": "connected", "pad": pad, "key": "external:9", "name": "", "at_start": at_start});
+        send(&mut t, connect(3, "Built-in", None), t0);
+        let b = send(&mut t, steam(-1, true), t0);
+        assert_eq!(numbers(&b), [(Some(3), Some(1)), (Some(-1), None)]);
+
+        send(&mut t, json!({"event": "order", "ask": "start"}), t0);
+        for pad in [-1, 3] {
+            send(&mut t, json!({"event": "pressed", "pad": pad}), t0);
+        }
+        let b = send(&mut t, json!({"event": "order", "ask": "done"}), t0);
+        assert_eq!(numbers(&b), [(Some(-1), Some(1)), (Some(3), Some(2))]);
+
+        send(&mut t, json!({"event": "playing", "on": true}), t0);
+        send(&mut t, json!({"event": "gone", "pad": -1}), t0);
+        let b = send(&mut t, steam(-1000, false), t0);
+        assert_eq!(numbers(&b), [(Some(-1000), Some(1)), (Some(3), Some(2))]);
+        assert!(b.controllers.iter().all(|c| c.placed));
+    }
+
     /// A player who drops out of a game with two playing is held, the held card counts down in
     /// its line, a spare resumes the number, and a hold that runs out is removed.
     #[test]

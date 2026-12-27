@@ -188,7 +188,8 @@ pub fn saved_bands(
                     paired: k.paired,
                     pinned: pinned.map(|p| (p.id.clone(), p.name.clone())),
                     is_default,
-                    profile: k.profile.clone(),
+                    // Its picture comes from the host itself.
+                    profile: k.profile.clone().filter(|_| k.answers()),
                     local,
                 },
                 request,

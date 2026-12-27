@@ -5,7 +5,7 @@ import type { FC } from "react";
 import { useGetDiagnostics } from "@/api/gen/diagnostics/diagnostics";
 import type { AudioWiring } from "@/api/gen/model/audioWiring";
 import type { HostCheck } from "@/api/gen/model/hostCheck";
-import { useListPendingDevices } from "@/api/gen/native/native";
+import { useWaiting } from "@/api/waiting";
 import { ROW, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -34,11 +34,11 @@ export const Attention: FC<{ audio?: AudioWiring | null }> = ({ audio }) => {
 	const diagnostics = useGetDiagnostics({
 		query: { staleTime: 5 * 60_000, retry: false },
 	});
-	const pending = useListPendingDevices({ query: { refetchInterval: 10_000 } });
+	const waiting = useWaiting();
 	return (
 		<AttentionStrip
 			checks={diagnostics.data?.checks ?? []}
-			waiting={(pending.data ?? []).map((p) => p.name)}
+			waiting={waiting}
 			audio={audio}
 		/>
 	);

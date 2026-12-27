@@ -27,6 +27,8 @@ repository.workspace = true
 # refusals and power actions a host names by id, and the console's held line for the player
 # table. No dependencies of its own.
 pf-l10n = { path = "../../../l10n", features = ["client", "console", "host"] }
+# The code in an invite link. The bare crate has no dependencies.
+pf-invite = { path = "../../core/pf-invite" }
 # Every client words core's mute notices; the target tables below pick the other features.
 punktfunk-core = { path = "../../core/punktfunk-core", features = ["l10n"] }
 
@@ -112,6 +114,10 @@ sdl3 = { version = "0.23", features = ["hidapi"], optional = true }
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"], optional = true }
 # `fence`: the pump waits a decode's sync_file before it hands the picture on.
 pf-dmabuf = { path = "../../core/pf-dmabuf", optional = true }
+# `clipboard`: the folder the host's copied files show in, and the runtime its reads run on.
+# Core's `quic` already resolves tokio for this crate.
+pf-filemount = { path = "../../core/pf-filemount", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
 # The gamescope overlay watcher (`overlay_focus`): read two CARDINAL properties off a
 # gamescope root window and block on PropertyNotify. `default-features = false` keeps the
 # pure-Rust `RustConnection` — no libxcb link, so no new C dependency on any client package
@@ -189,7 +195,7 @@ desktop = [
     "dep:libc", "dep:opus", "discovery",
     "dep:tracing-subscriber", "dep:tracing-log",
     "dep:pipewire", "dep:sdl3", "dep:zbus", "dep:x11rb", "dep:socket2",
-    "dep:pf-dmabuf",
+    "dep:pf-dmabuf", "dep:pf-filemount", "dep:tokio",
     "dep:wasapi", "dep:winreg", "dep:windows", "d3d11va", "dep:pf-installer-fetch",
 ]
 # `fetch` is the host's management API over pinned HTTPS (library, profiles, host actions,

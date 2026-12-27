@@ -19,8 +19,8 @@ Stamp pfhdr34.
 ---
  src/pipewire.cpp     | 285 +++++++++++++++++++++++--------------------
  src/pipewire.hpp     |  40 +++++-
- src/steamcompmgr.cpp |  61 ++++++---
- 3 files changed, 230 insertions(+), 156 deletions(-)
+ src/steamcompmgr.cpp |  67 +++++++---
+ 3 files changed, 234 insertions(+), 158 deletions(-)
 
 diff --git a/src/pipewire.cpp b/src/pipewire.cpp
 index 77d9de81..addf9afb 100644
@@ -628,10 +628,10 @@ index 1129da89..6ea4e3db 100644
  struct pipewire_buffer *push_pipewire_buffer(struct pipewire_buffer *buffer);
  void nudge_pipewire(void);
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index b0b9c13f..6dc112ee 100644
+index cd8142bb..1fb9cf1b 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -3120,9 +3120,31 @@ gamescope::ConVar<bool> cv_pipewire_composite_external_overlay{ "pipewire_compos
+@@ -3120,9 +3120,33 @@ gamescope::ConVar<bool> cv_pipewire_composite_external_overlay{ "pipewire_compos
  	"node has never carried it, and a consumer showing the stream to the same person already "
  	"looking at the screen would get two." };
  
@@ -651,6 +651,8 @@ index b0b9c13f..6dc112ee 100644
 +	int nLastCursorY = 0;
 +	uint64_t ulLastCursorImage = 0;
 +	uint64_t ulLastExternalOverlayState = 0;
++	uint64_t ulLastOverlayRedrawId = 0;
++	uint64_t ulLastPushNs = 0;
 +	uint64_t ulLastOverlayCommitId = 0;
 +	uint32_t uLastOverlayOpacity = 0;
 +	uint64_t ulNextPushNs = 0;
@@ -665,7 +667,7 @@ index b0b9c13f..6dc112ee 100644
  
  	// If the stream stopped/changed, and the underlying pw_buffer was thus
  	// destroyed, then destroy this buffer and grab a new one.
-@@ -3134,7 +3156,7 @@ static void paint_pipewire()
+@@ -3134,7 +3158,7 @@ static void paint_pipewire()
  
  	// Queue up a buffer with some metadata.
  	if ( !s_pPipewireBuffer )
@@ -674,7 +676,7 @@ index b0b9c13f..6dc112ee 100644
  
  	if ( !s_pPipewireBuffer || !s_pPipewireBuffer->texture )
  		return;
-@@ -3179,7 +3201,7 @@ static void paint_pipewire()
+@@ -3179,7 +3203,7 @@ static void paint_pipewire()
  	global_focus_t *pFocus = nullptr;
  	if ( ulFocusAppId )
  	{
@@ -683,7 +685,7 @@ index b0b9c13f..6dc112ee 100644
  
  		bool bAppIdChange = ulFocusAppId != s_ulLastFocusAppId;
  		if ( bAppIdChange )
-@@ -3244,17 +3266,17 @@ static void paint_pipewire()
+@@ -3246,19 +3270,19 @@ static void paint_pipewire()
  	const uint32_t uOverlayOpacity = ulOverlayCommitId ? pOverlay->opacity : 0;
  
  	// If the commits are the same as they were last time, don't repaint and don't push a new buffer on the stream.
@@ -692,6 +694,8 @@ index b0b9c13f..6dc112ee 100644
 -	static uint64_t s_ulLastUnderlayCommitId = 0;
 -	static uint64_t s_ulLastDecorationCommitId = 0;
 -	static uint64_t s_ulLastExternalOverlayState = 0;
+-	static uint64_t s_ulLastOverlayRedrawId = 0;
+-	static uint64_t s_ulLastPushNs = 0;
 -	static uint64_t s_ulLastOverlayCommitId = 0;
 -	static uint32_t s_uLastOverlayOpacity = 0;
 -	static bool s_bLastCursorDrawn = false;
@@ -703,6 +707,8 @@ index b0b9c13f..6dc112ee 100644
 +	uint64_t &s_ulLastUnderlayCommitId = paint.ulLastUnderlayCommitId;
 +	uint64_t &s_ulLastDecorationCommitId = paint.ulLastDecorationCommitId;
 +	uint64_t &s_ulLastExternalOverlayState = paint.ulLastExternalOverlayState;
++	uint64_t &s_ulLastOverlayRedrawId = paint.ulLastOverlayRedrawId;
++	uint64_t &s_ulLastPushNs = paint.ulLastPushNs;
 +	uint64_t &s_ulLastOverlayCommitId = paint.ulLastOverlayCommitId;
 +	uint32_t &s_uLastOverlayOpacity = paint.uLastOverlayOpacity;
 +	bool &s_bLastCursorDrawn = paint.bLastCursorDrawn;
@@ -712,7 +718,7 @@ index b0b9c13f..6dc112ee 100644
  
  	uint64_t ulFocusCommitId = window_last_done_commit_id( pFocus->focusWindow );
  	uint64_t ulOverrideCommitId = window_last_done_commit_id( pFocus->overrideWindow );
-@@ -3317,7 +3339,7 @@ static void paint_pipewire()
+@@ -3328,7 +3352,7 @@ static void paint_pipewire()
  		const struct spa_fraction &maxFramerate = s_pPipewireBuffer->video_info.max_framerate;
  		if ( maxFramerate.num > 0 && maxFramerate.denom > 0 )
  		{
@@ -721,7 +727,7 @@ index b0b9c13f..6dc112ee 100644
  			const uint64_t ulIntervalNs = ( 1'000'000'000ull * maxFramerate.denom ) / maxFramerate.num;
  			const uint64_t ulNow = get_time_in_nanos();
  			if ( ulNow + ulIntervalNs / 2 < s_ulNextPushNs )
-@@ -12241,8 +12263,11 @@ steamcompmgr_main(int argc, char **argv)
+@@ -12254,8 +12278,11 @@ steamcompmgr_main(int argc, char **argv)
  		if ( vblank )
  		{
  			pipewire_reap_dead_buffers();

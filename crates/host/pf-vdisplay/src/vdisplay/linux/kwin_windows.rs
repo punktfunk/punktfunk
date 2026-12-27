@@ -8,6 +8,7 @@
 //! One short connection per read: bind, collect the windows KWin announces on bind, ask each for its
 //! state, disconnect. Nothing is kept between reads, so a restarted KWin costs nothing.
 
+use crate::monitors::PhysicalMonitor;
 use crate::toplevels::Toplevel;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -60,6 +61,8 @@ struct WindowState {
     app_id: String,
     pid: Option<u32>,
     flags: u32,
+    /// The middle of the window in desktop units, once KWin said where it stands.
+    middle: Option<(i32, i32)>,
     initial: bool,
     mapped: bool,
     unmapped: bool,
@@ -128,6 +131,18 @@ impl Dispatch<Window, usize> for State {
             WindowEvent::AppIdChanged { app_id } => w.app_id = app_id,
             WindowEvent::StateChanged { flags } => w.flags = flags,
             WindowEvent::PidChanged { pid } => w.pid = (pid != 0).then_some(pid),
+            WindowEvent::Geometry {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let half = |side: u32| (side / 2) as i32;
+                w.middle = Some((
+                    x.saturating_add(half(width)),
+                    y.saturating_add(half(height)),
+                ));
+            }
             WindowEvent::InitialState => w.initial = true,
             WindowEvent::Mapped => w.mapped = true,
             WindowEvent::Unmapped => w.unmapped = true,
@@ -151,15 +166,35 @@ impl Dispatch<WlCallback, u32> for State {
     }
 }
 
-/// Every window KWin has, on every head. `None` only when KWin answers without the management
-/// global (not granted); empty when there is no connection or KWin did not answer inside
-/// [`READ_BUDGET`], so the next read tries again.
-pub(crate) fn toplevels() -> Option<Vec<Toplevel>> {
-    toplevels_on(crate::session::wayland_connect())
+/// Every window KWin has, with the one of `heads` it is on. `None` only when KWin answers without
+/// the management global (not granted); empty when there is no connection or KWin did not answer
+/// inside [`READ_BUDGET`], so the next read tries again.
+pub(crate) fn toplevels(heads: &[PhysicalMonitor]) -> Option<Vec<Toplevel>> {
+    let windows = toplevels_on(crate::session::wayland_connect())?;
+    let on_its_head = |(w, middle): Placed| Toplevel {
+        output: head_at(heads, middle),
+        ..w
+    };
+    Some(windows.into_iter().map(on_its_head).collect())
 }
 
-/// [`toplevels`] over one connection attempt.
-fn toplevels_on(conn: Result<Connection, wayland_client::ConnectError>) -> Option<Vec<Toplevel>> {
+/// A window, and its middle in desktop units.
+type Placed = (Toplevel, Option<(i32, i32)>);
+
+/// The connector of the enabled head that has `middle`; empty for none.
+fn head_at(heads: &[PhysicalMonitor], middle: Option<(i32, i32)>) -> String {
+    let has = |m: &&PhysicalMonitor| {
+        let (w, h) = m.desktop_size();
+        let within =
+            |at: i32, from: i32, side: i32| (from..from.saturating_add(side)).contains(&at);
+        m.enabled && middle.is_some_and(|(x, y)| within(x, m.x, w) && within(y, m.y, h))
+    };
+    let head = heads.iter().find(has);
+    head.map_or_else(String::new, |m| m.connector.clone())
+}
+
+/// KWin's windows over one connection attempt.
+fn toplevels_on(conn: Result<Connection, wayland_client::ConnectError>) -> Option<Vec<Placed>> {
     let Ok(conn) = conn else {
         return Some(Vec::new());
     };
@@ -200,13 +235,13 @@ fn toplevels_on(conn: Result<Connection, wayland_client::ConnectError>) -> Optio
         state
             .windows
             .iter()
-            .filter_map(|w| on_screen(w, version))
+            .filter_map(|w| Some((on_screen(w, version)?, w.middle)))
             .collect(),
     )
 }
 
-/// A window the player can see, as a [`Toplevel`]. KWin names no head per window, so `output` and
-/// `workspace` stay empty.
+/// A window the player can see, as a [`Toplevel`]. KWin names neither its head nor its workspace,
+/// so both stay empty.
 fn on_screen(w: &WindowState, version: u32) -> Option<Toplevel> {
     let mapped = version < MAPPED_SINCE || w.mapped;
     if !w.initial || !mapped || w.unmapped || w.flags & STATE_MINIMIZED != 0 {
@@ -287,6 +322,42 @@ mod tests {
         assert_eq!(toplevels_on(refused).map(|w| w.len()), Some(0));
         let (conn, _server) = fake_kwin(false);
         assert_eq!(toplevels_on(Ok(conn)).map(|w| w.len()), Some(0));
+    }
+
+    /// A window is on the enabled head that has its middle, in the units KWin lays its desktop out
+    /// in: a 4K head at 200 % is 1920 wide.
+    #[test]
+    fn a_window_is_on_the_head_that_has_its_middle() {
+        let head = |connector: &str, x, width, scale, enabled| PhysicalMonitor {
+            connector: connector.into(),
+            description: String::new(),
+            width,
+            height: 1080,
+            refresh_mhz: 60_000,
+            x,
+            y: 0,
+            scale,
+            primary: false,
+            enabled,
+            managed: false,
+            extent: None,
+        };
+        let heads = [
+            head("DP-3", 0, 1920, 1.0, false),
+            head("DP-1", 0, 3840, 2.0, true),
+            head("DP-2", 1920, 2560, 1.0, true),
+        ];
+        for (middle, want) in [
+            (Some((960, 270)), "DP-1"),
+            (Some((1919, 0)), "DP-1"),
+            (Some((1920, 540)), "DP-2"),
+            (Some((960, 800)), ""),
+            (Some((-5, 0)), ""),
+            (None, ""),
+        ] {
+            assert_eq!(head_at(&heads, middle), want, "{middle:?}");
+        }
+        assert_eq!(head_at(&[], Some((0, 0))), "");
     }
 
     /// Only a mapped, unminimized window whose state has arrived is on screen, and `mapped` only

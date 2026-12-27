@@ -1,6 +1,6 @@
-// One side of a window on screen: its stream, its console or the window's own home, its launch
-// hold, its connect overlay and every prompt its connect raises. The window mounts one per side,
-// keyed by `Side.id`, so mounting another never rebuilds this one's stream.
+// One side of a window on screen: its stream or pad session, its console or the window's own
+// home, its launch hold, its connect overlay and every prompt its connect raises. The window
+// mounts one per side, keyed by `Side.id`, so mounting another never rebuilds this one's stream.
 
 #if os(macOS)
 import AppKit
@@ -38,6 +38,9 @@ struct SideView<Shell: View>: View {
     // view); the absent-key default runs the legacy-hudEnabled migration once per init.
     @AppStorage(DefaultsKey.statsVerbosity) private var statsVerbosityRaw
         = StatsVerbosity.current.rawValue
+    /// What the screen's rounded corners and the camera take from each side of the session, which
+    /// ignores it.
+    @State private var safeArea = EdgeInsets()
 
     private var model: SessionModel { side.model }
     private var ring: RingState { side.ring }
@@ -52,12 +55,9 @@ struct SideView<Shell: View>: View {
             : (StatsVerbosity(rawValue: statsVerbosityRaw) ?? .normal)
     }
 
-    /// This device's code as a paragraph under the approval wait's message. The identity is
-    /// loaded by the time a request waits, so this reads the store's cached copy.
+    /// This device's code as a paragraph under the approval wait's message.
     private var deviceCodeLine: String {
-        guard let code = (try? ClientIdentityStore.shared.load())?.identity.deviceCode else {
-            return ""
-        }
+        guard let code = ClientIdentityStore.waitingCode(byInvite: false) else { return "" }
         return "\n\n" + L10n.pairDeviceCode(code: code)
     }
 
@@ -120,6 +120,7 @@ struct SideView<Shell: View>: View {
             // The seat of the picked profile is starting; the dial follows once it is up.
             .sheet(item: $side.seatWait) { SeatWaitView(wait: $0) }
             .sheet(item: $side.unlockAsk) { UnlockPromptView(ask: $0) }
+            .modifier(JoinPrompt(side: side, flow: flow))
     }
 
     private var driven: some View {
@@ -131,6 +132,9 @@ struct SideView<Shell: View>: View {
             // trust prompt as an overlay.
             if model.connection != nil {
                 sessionView
+            }
+            if model.phase == .controlling {
+                ControllerScreen(model: model)
             }
             // The console stays mounted over the stream while its launch hold is up.
             if owner.showsHome {
@@ -160,11 +164,21 @@ struct SideView<Shell: View>: View {
             flowLife.open()
             // A plain connect the host parked for its operator gets the request-access wait.
             // Weak: the model holds this hook for its whole life, and the side holds the model.
+            // A joined host's wait shows the join's own code instead, for a redial too.
             model.onAwaitingApproval = { [weak side = side] host in
-                if let side, side.awaitingApproval == nil {
+                guard let side else { return }
+                if host.invite != nil {
+                    if side.join == nil { side.join = InviteJoin(waitingFor: host) }
+                    side.join?.waiting()
+                } else if side.awaitingApproval == nil {
                     side.awaitingApproval = ApprovalRequest(
                         host: host, advertisedFingerprint: nil, viaDial: true)
                 }
+            }
+            model.onJoinFailed = { [weak side = side] error in
+                guard side?.join != nil else { return false }
+                side?.join?.failed(error)
+                return true
             }
             model.currentRecord = { [store] id in store.hosts.first { $0.id == id } }
         }
@@ -184,6 +198,8 @@ struct SideView<Shell: View>: View {
             if side.awaitingApproval?.viaDial == true, phase != .connecting {
                 side.awaitingApproval = nil
             }
+            // One that streams while the app is away is settled on its return (`ContentView`).
+            if phase == .streaming, side.join?.isAway != true { side.join = nil }
             switch phase {
             case .streaming:
                 #if os(iOS) || os(visionOS)
@@ -221,6 +237,13 @@ struct SideView<Shell: View>: View {
                 DispatchQueue.main.async {
                     store.markConnected(
                         host.id, mgmtPort: liveMgmtPort, pqPin: learnedPQ, offersVr: offersVr)
+                }
+            case .controlling:
+                guard let host = model.activeHost, let learned = model.padHostFacts else { break }
+                let store = store
+                // On the next run-loop turn, as above. Nothing here speaks of VR.
+                DispatchQueue.main.async {
+                    store.markConnected(host.id, mgmtPort: learned.mgmtPort, pqPin: learned.pqPin)
                 }
             default:
                 break
@@ -323,7 +346,8 @@ struct SideView<Shell: View>: View {
             phase: model.phase, dialing: model.activeHost?.displayName,
             asking: flowLife.asking.flatMap { $0.late ? $0.hostName : nil },
             redialing: model.redial?.host.displayName,
-            approvalWait: side.awaitingApproval != nil, launchHold: model.launchHold != nil)
+            approvalWait: side.awaitingApproval != nil || side.join?.isShown == true,
+            launchHold: model.launchHold != nil)
     }
 
     /// The shared console (`pf-console-ui`): home, library, settings,
@@ -339,7 +363,9 @@ struct SideView<Shell: View>: View {
             connect: { flow.connect($0, preset: $1, profile: $2) },
             connectDiscovered: flow.connectDiscovered,
             launchTitle: launchTitle, connectShelf: connectShelf,
-            wakeOnly: { flow.wakeOnly($0) }, onQuit: Self.quitApp,
+            wakeOnly: { flow.wakeOnly($0) }, cancelConnect: { flow.cancelConnect() },
+            useAsController: { flow.connect($0, profile: $1, controller: true) },
+            onQuit: Self.quitApp,
             awaitingApproval: side.awaitingApproval != nil, sides: sides)
     }
 
@@ -362,7 +388,8 @@ struct SideView<Shell: View>: View {
             StreamScene(
                 model: model, ring: ring,
                 captureEnabled: owner.streamTakesInput, keyboard: keyboard, split: split,
-                statsVerbosity: statsVerbosity, showTouchExit: $side.showTouchExit)
+                statsVerbosity: statsVerbosity, safeArea: safeArea,
+                showTouchExit: $side.showTouchExit)
                 // Blur the live stream during the trust prompt (heavy) and during a resize (lighter
                 // — the deliberate "hold on" while the host rebuilds its pipeline and the decoder
                 // re-inits on the new-mode IDR). Only the resize blur animates; the trust blur snaps
@@ -428,6 +455,8 @@ struct SideView<Shell: View>: View {
         // indicator, both hidden for the session (they return with the hosts grid).
         .background(Color.black)
         .ignoresSafeArea()
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
+        .ignoresSafeArea(.keyboard) // typing must not move the statistics
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         #else
@@ -439,5 +468,39 @@ struct SideView<Shell: View>: View {
         // L1+R1+Start+Select (GamepadCapture), both named by the start-of-stream banner.
         .onExitCommand {}
         #endif
+    }
+}
+
+/// A side's join through an invite: its sheet, and a dial for each attempt it asks for. A modifier
+/// of its own, off the side's type-checker budget.
+private struct JoinPrompt: ViewModifier {
+    @ObservedObject var side: Side
+    let flow: ConnectFlow
+
+    func body(content: Content) -> some View {
+        #if os(iOS) || os(macOS)
+        content
+            .sheet(item: shown) { join in
+                JoinSheet(
+                    join: join, onJoin: { side.join?.join() }, onCancel: { flow.cancelJoin() })
+            }
+            .onChange(of: side.join?.attempt) { _, attempt in
+                if attempt != nil, let join = side.join { flow.dial(join) }
+            }
+            // A dial that never started says why through the model alone.
+            .onChange(of: side.model.errorMessage) { _, why in
+                guard let why, side.join?.isDialing == true else { return }
+                side.join?.refused(why)
+                side.model.errorMessage = nil
+            }
+        #else
+        content
+        #endif
+    }
+
+    private var shown: Binding<InviteJoin?> {
+        Binding(
+            get: { side.join.flatMap { $0.isShown ? $0 : nil } },
+            set: { if $0 == nil, side.join?.isShown == true { flow.cancelJoin() } })
     }
 }

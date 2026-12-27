@@ -49,6 +49,11 @@ public enum AudioDevices {
 
     /// Is this device part of the Mac itself?
     static func isBuiltIn(_ id: AudioDeviceID) -> Bool {
+        transport(of: id) == kAudioDeviceTransportTypeBuiltIn
+    }
+
+    /// How the device is attached (`kAudioDeviceTransportType…`); nil when it does not say.
+    private static func transport(of id: AudioDeviceID) -> UInt32? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyTransportType,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -56,7 +61,24 @@ public enum AudioDevices {
         var transport: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport) == noErr
-            && transport == kAudioDeviceTransportTypeBuiltIn
+            ? transport : nil
+    }
+
+    /// The UIDs of the DualSenses and Edges attached by USB, as the audio devices they are.
+    static func dualSenseOutputs() -> [String] {
+        all().filter { id in
+            transport(of: id) == kAudioDeviceTransportTypeUSB
+                && isDualSense(
+                    modelUID: stringProperty(id, kAudioDevicePropertyModelUID) ?? "",
+                    outputs: channelCount(id, scope: kAudioObjectPropertyScopeOutput))
+        }.compactMap { stringProperty($0, kAudioDevicePropertyDeviceUID) }
+    }
+
+    /// A USB device's model UID ends in its vendor and product id: `PS VR2 Audio:054C:0CDE`. The
+    /// pad's speaker and coils are four output channels; its microphone is a device with none.
+    static func isDualSense(modelUID: String, outputs: Int) -> Bool {
+        let ids = modelUID.uppercased().split(separator: ":").suffix(2)
+        return outputs == 4 && (ids == ["054C", "0CE6"] || ids == ["054C", "0DF2"])
     }
 
     /// 0-based input channels the device names as loopback (Focusrite 4th Gen: "Loopback 1",

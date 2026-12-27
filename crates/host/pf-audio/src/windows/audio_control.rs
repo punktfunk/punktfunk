@@ -26,7 +26,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use wasapi::Direction;
+use wasapi::{Direction, Role};
 
 /// Engine mix format of a render endpoint, or `None` if it cannot be asked.
 ///
@@ -141,7 +141,7 @@ pub fn probe_capture_rate() -> super::CaptureRate {
 }
 
 /// Active endpoints only (`friendly_name`, `endpoint_id`).
-fn list_endpoints(dir: Direction) -> Vec<Endpoint> {
+pub(super) fn list_endpoints(dir: Direction) -> Vec<Endpoint> {
     let mut out = Vec::new();
     let Ok(en) = wasapi::DeviceEnumerator::new() else {
         return out;
@@ -189,7 +189,14 @@ pub fn parked_previous_render() -> Option<String> {
         .lock()
         .unwrap()
         .as_ref()
-        .map(|(prev, _)| prev.clone())
+        .map(|(prev, _)| prev.console.clone())
+}
+
+/// [`wiring_plan::host_output`] over the outputs Windows lists now.
+pub fn host_output(parked: &str, captured: &str) -> Option<String> {
+    let renders = list_endpoints(Direction::Render);
+    let pads = pad_render_ids(&renders);
+    wiring_plan::host_output(&renders, parked, captured, &pads).map(str::to_owned)
 }
 
 /// Skip default-device writes: `follow_default` mode, a session's keep-host-audio
@@ -377,6 +384,8 @@ pub fn wire_now_full(park_defaults: bool) -> WiredPlan {
     // from the earlier snapshot reports "no render endpoints exist at all" about endpoints this
     // same pass just created.
     super::minted::ensure_provisioned();
+    // Read before the show: Windows makes an output it ranks first the default as it appears.
+    let before = park_defaults.then(|| defaults(Direction::Render)).flatten();
     // A capture about to bind the Speakers needs them visible. A show that fails keeps them
     // off the plan, so the ladder still finds a loopback; idle passes plan the hidden sink.
     let sink_planned = !park_defaults || super::minted::show_speakers();
@@ -456,6 +465,7 @@ pub fn wire_now_full(park_defaults: bool) -> WiredPlan {
         }
         return done(wiring);
     }
+    let off_mic = |dir, mic: &str, to: &str| move_defaults(dir, &Defaults::both(to), |d| d == mic);
     // If the default render is the mic target, apps render into the virtual mic.
     // Move it first: a parked `prev` that is the cable would restore that after a stream.
     if let Some((mic_name, mic_id)) = &wiring.mic_render {
@@ -473,8 +483,8 @@ pub fn wire_now_full(park_defaults: bool) -> WiredPlan {
             .loopback_render
             .filter(|(_, id)| endpoint_active(id) != Some(false))
             {
-                Some((name, id)) => match set_default_endpoint(&id) {
-                    Ok(()) => tracing::info!(mic = %mic_name, device = %name,
+                Some((name, id)) => match off_mic(Direction::Render, mic_id, &id) {
+                    Ok(_) => tracing::info!(mic = %mic_name, device = %name,
                         "default playback was the virtual-mic target — moved it so desktop \
                          audio no longer feeds the mic"),
                     Err(e) => tracing::warn!(device = %name, error = %format!("{e:#}"),
@@ -497,8 +507,8 @@ pub fn wire_now_full(park_defaults: bool) -> WiredPlan {
             if default_capture_id().as_deref() == Some(mic_id.as_str()) {
                 if let Some((name, id)) = wiring_plan::real_capture(captures, Some(mic_id.as_str()))
                 {
-                    match set_default_endpoint(id) {
-                        Ok(()) => tracing::info!(from = %mic_name, device = %name,
+                    match off_mic(Direction::Capture, mic_id, id) {
+                        Ok(_) => tracing::info!(from = %mic_name, device = %name,
                             "default recording was left on the virtual mic outside a stream — \
                              moved it back to a real microphone"),
                         Err(e) => tracing::warn!(device = %name, error = %format!("{e:#}"),
@@ -511,7 +521,7 @@ pub fn wire_now_full(park_defaults: bool) -> WiredPlan {
     if park_defaults {
         if let Some((name, id)) = &wiring.loopback_render {
             let mic_id = wiring.mic_render.as_ref().map(|(_, m)| m.as_str());
-            park_default_playback(name, id, changed, mic_id);
+            park_default_playback(name, id, changed, mic_id, before);
         }
         // Recording park is session-scoped: idle park hands the default mic (and, via
         // eCommunications, in-game voice) to a virtual mic nothing feeds.
@@ -528,17 +538,83 @@ pub fn wire_now_full(park_defaults: bool) -> WiredPlan {
 const RESTORE_RETRY_EVERY: Duration = Duration::from_secs(2);
 const RESTORE_RETRY_FOR: Duration = Duration::from_secs(10 * 60);
 
-/// A default device parked for the capture's life: `(previous_id, id_we_set)` in memory,
-/// mirrored to a crash marker (previous id, set id, then the default Windows picked once the
-/// sink hid) so a crash cannot leave the box parked. Stays parked while the previous device
-/// is absent: [`DefaultSlot::retry_when_back`] puts it back when it returns.
+/// One direction's default devices. Windows' own pages move the multimedia role along with the
+/// console one; communications is the operator's separate choice for voice apps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Defaults {
+    pub console: String,
+    pub comms: String,
+}
+
+impl Defaults {
+    fn both(id: &str) -> Defaults {
+        Defaults {
+            console: id.to_string(),
+            comms: id.to_string(),
+        }
+    }
+}
+
+fn default_id(dir: Direction, role: Role) -> Option<String> {
+    wasapi::DeviceEnumerator::new()
+        .ok()?
+        .get_default_device_for_role(dir, role)
+        .ok()?
+        .get_id()
+        .ok()
+}
+
+/// `dir`'s defaults now, `None` when it has none.
+pub fn defaults(dir: Direction) -> Option<Defaults> {
+    let console = default_id(dir, Role::Console)?;
+    let comms = default_id(dir, Role::Communications).unwrap_or_else(|| console.clone());
+    Some(Defaults { console, comms })
+}
+
+/// Move each role of `dir` that has no device, or one `leave` names, to its device in `to`. A
+/// role the operator has elsewhere stays. `Ok(true)` when one moved.
+pub fn move_defaults(dir: Direction, to: &Defaults, leave: impl Fn(&str) -> bool) -> Result<bool> {
+    let mut moved = Ok(false);
+    for (role, erole, id) in [
+        (Role::Console, 0, &to.console),
+        (Role::Multimedia, 1, &to.console),
+        (Role::Communications, 2, &to.comms),
+    ] {
+        let now = default_id(dir, role);
+        if now.as_ref() == Some(id) || !now.as_deref().is_none_or(&leave) {
+            continue;
+        }
+        match set_default_roles(id, &[erole]) {
+            Ok(()) => moved = moved.map(|_| true),
+            Err(e) => moved = Err(e),
+        }
+    }
+    moved
+}
+
+/// The operator's defaults as a park on `sink` finds them. A role on `sink` already is one that
+/// Windows moved when the sink appeared: its device is the one `before` has for it.
+fn operators_defaults(now: Defaults, before: Option<Defaults>, sink: &str) -> Defaults {
+    let Some(before) = before else {
+        return now;
+    };
+    let own = |now, before| if now == sink { before } else { now };
+    Defaults {
+        console: own(now.console, before.console),
+        comms: own(now.comms, before.comms),
+    }
+}
+
+/// The defaults parked for the capture's life: `(previous, id_we_set)` in memory, mirrored to
+/// a crash marker ([`format_marker`]) so a crash cannot leave the box parked. Stays parked
+/// while the previous device is absent: [`DefaultSlot::retry_when_back`] puts it back when it
+/// returns.
 struct DefaultSlot {
-    parked: Mutex<Option<(String, String)>>,
+    parked: Mutex<Option<(Defaults, String)>>,
     /// Windows' own pick after the sink hid with a restore still owed: ours, like `set`.
     fallback: Mutex<Option<String>>,
     /// File name under `pf_paths::config_dir()`.
     marker: &'static str,
-    current: fn() -> Option<String>,
     dir: Direction,
     what: &'static str,
     /// One retry worker per slot at a time.
@@ -549,7 +625,6 @@ static PLAYBACK: DefaultSlot = DefaultSlot {
     parked: Mutex::new(None),
     fallback: Mutex::new(None),
     marker: "audio-default.prev",
-    current: default_render_id,
     dir: Direction::Render,
     what: "playback",
     retrying: AtomicBool::new(false),
@@ -559,18 +634,42 @@ static RECORDING: DefaultSlot = DefaultSlot {
     parked: Mutex::new(None),
     fallback: Mutex::new(None),
     marker: "audio-default-rec.prev",
-    current: default_capture_id,
     dir: Direction::Capture,
     what: "recording",
     retrying: AtomicBool::new(false),
 };
 
-/// `(previous, set, fallback)` from a marker's lines; the fallback line is optional.
-fn parse_marker(s: &str) -> Option<(String, String, Option<String>)> {
-    let mut lines = s.lines().map(str::trim).filter(|l| !l.is_empty());
-    let prev = lines.next()?.to_string();
-    let set = lines.next()?.to_string();
-    Some((prev, set, lines.next().map(str::to_string)))
+/// Marks a marker's line for the communications device, which an older host takes for a
+/// fallback that never matches.
+const COMMS_LINE: &str = "comms=";
+
+/// The previous console device, the set device, then two optional lines: the fallback, and the
+/// previous communications device when it was another one.
+fn format_marker(prev: &Defaults, set: &str, fallback: Option<&str>) -> String {
+    let mut s = format!("{}\n{set}", prev.console);
+    if let Some(fb) = fallback {
+        s.push('\n');
+        s.push_str(fb);
+    }
+    if prev.comms != prev.console {
+        s.push('\n');
+        s.push_str(COMMS_LINE);
+        s.push_str(&prev.comms);
+    }
+    s
+}
+
+/// `(previous, set, fallback)` from [`format_marker`]'s lines.
+fn parse_marker(s: &str) -> Option<(Defaults, String, Option<String>)> {
+    let lines = || s.lines().map(str::trim).filter(|l| !l.is_empty());
+    let comms = lines().find_map(|l| l.strip_prefix(COMMS_LINE));
+    let mut ids = lines().filter(|l| !l.starts_with(COMMS_LINE));
+    let mut prev = Defaults::both(ids.next()?);
+    if let Some(comms) = comms {
+        prev.comms = comms.to_string();
+    }
+    let set = ids.next()?.to_string();
+    Some((prev, set, ids.next().map(str::to_string)))
 }
 
 impl DefaultSlot {
@@ -579,36 +678,38 @@ impl DefaultSlot {
     }
 
     /// Mirror the park to disk: `prev`, `set`, and the fallback when one is recorded.
-    fn write_marker(&self, prev: &str, set: &str) {
-        let mut s = format!("{prev}\n{set}");
-        if let Some(fb) = self.fallback.lock().unwrap().as_deref() {
-            s.push('\n');
-            s.push_str(fb);
-        }
+    fn write_marker(&self, prev: &Defaults, set: &str) {
+        let fallback = self.fallback.lock().unwrap();
+        let s = format_marker(prev, set, fallback.as_deref());
         let _ = std::fs::write(self.marker_path(), s);
     }
 
     /// Nothing owed any more: memory, fallback and marker go.
-    fn clear(&self, parked: &mut Option<(String, String)>) {
+    fn clear(&self, parked: &mut Option<(Defaults, String)>) {
         *parked = None;
         *self.fallback.lock().unwrap() = None;
         let _ = std::fs::remove_file(self.marker_path());
     }
 
-    /// Remember the operator default `cur` before parking on `id`. The first park stores it
-    /// unless it is `never_prev`; a plan change mid-stream keeps it and updates only what we
-    /// set. Nothing changes while `cur` already is `id`, or while a restore is still owed.
-    fn remember(&self, cur: Option<&str>, id: &str, never_prev: Option<&str>) {
-        if cur == Some(id) {
+    /// Remember the operator's defaults before parking on `id`; `before` is what they were
+    /// before the sink appeared ([`operators_defaults`]). The first park stores them unless they
+    /// are `never_prev`; a plan change mid-stream keeps them and updates only what we set.
+    /// Nothing changes when `id` had every role already, or while a restore is owed.
+    fn remember(&self, id: &str, never_prev: Option<&str>, before: Option<Defaults>) {
+        let cur = defaults(self.dir).map(|now| operators_defaults(now, before, id));
+        if cur == Some(Defaults::both(id)) {
             return;
         }
         let mut parked = self.parked.lock().unwrap();
         match parked.as_mut() {
             None => {
-                if let Some(prev) = cur.filter(|c| Some(*c) != never_prev) {
+                if let Some(mut prev) = cur.filter(|c| Some(c.console.as_str()) != never_prev) {
+                    if Some(prev.comms.as_str()) == never_prev {
+                        prev.comms = prev.console.clone();
+                    }
                     *self.fallback.lock().unwrap() = None;
-                    self.write_marker(prev, id);
-                    *parked = Some((prev.to_string(), id.to_string()));
+                    self.write_marker(&prev, id);
+                    *parked = Some((prev, id.to_string()));
                 }
             }
             Some((prev, set)) if set != id => {
@@ -640,19 +741,24 @@ impl DefaultSlot {
         }
     }
 
-    /// The current default is one this host set, Windows' pick after the sink hid, or none.
-    /// An operator's choice is none of those and wins.
-    fn still_ours(&self, set: &str) -> bool {
-        match (self.current)() {
-            None => true,
-            Some(cur) => {
-                cur == set || self.fallback.lock().unwrap().as_deref() == Some(cur.as_str())
-            }
-        }
-    }
-
     fn present(&self, id: &str) -> bool {
         list_endpoints(self.dir).iter().any(|(_, have)| have == id)
+    }
+
+    /// A role on `id` is not the operator's choice: this host set it, or Windows picked it when
+    /// the sink hid.
+    fn ours(&self, id: &str, set: &str) -> bool {
+        id == set || self.fallback.lock().unwrap().as_deref() == Some(id)
+    }
+
+    /// Each role still on a device of [`ours`](Self::ours) goes back to `prev`; voice apps go to
+    /// the console device while the communications one is absent.
+    fn put_back(&self, prev: &Defaults, set: &str) -> Result<bool> {
+        let mut to = prev.clone();
+        if !self.present(&to.comms) {
+            to.comms = to.console.clone();
+        }
+        move_defaults(self.dir, &to, |now| self.ours(now, set))
     }
 
     /// One restore attempt. `true` when nothing is owed any more: put back, back by itself, or
@@ -663,20 +769,18 @@ impl DefaultSlot {
             return true;
         };
         let what = self.what;
-        if (self.current)().as_deref() == Some(prev.as_str()) {
-            tracing::info!("default {what} device is back on the operator's choice");
-            self.clear(&mut parked);
-            return true;
-        }
-        if !self.still_ours(&set) {
-            self.clear(&mut parked);
-            return true;
-        }
-        if !self.present(&prev) {
+        let now = default_id(self.dir, Role::Console);
+        let back = now.as_ref() == Some(&prev.console);
+        let owed = !back && now.is_none_or(|now| self.ours(&now, &set));
+        if owed && !self.present(&prev.console) {
             return false;
         }
-        match set_default_endpoint(&prev) {
-            Ok(()) => tracing::info!("default {what} device restored after streaming"),
+        match self.put_back(&prev, &set) {
+            Ok(true) => tracing::info!("default {what} device restored after streaming"),
+            Ok(false) if back => {
+                tracing::info!("default {what} device is back on the operator's choice")
+            }
+            Ok(false) => {}
             Err(e) => tracing::warn!(error = %format!("{e:#}"),
                 "restore the default {what} device after streaming"),
         }
@@ -698,7 +802,7 @@ impl DefaultSlot {
     }
 
     /// Poll for the absent device, at most [`RESTORE_RETRY_FOR`]. Ticks skip while a capture
-    /// is live: its end runs the restore itself.
+    /// that may have parked the default is live: its end runs the restore itself.
     fn retry_when_back(&'static self) {
         if self.retrying.swap(true, Ordering::SeqCst) {
             return;
@@ -710,7 +814,7 @@ impl DefaultSlot {
                 if wasapi::initialize_mta().ok().is_ok() {
                     while Instant::now() < deadline {
                         std::thread::sleep(RESTORE_RETRY_EVERY);
-                        if super::wasapi_cap::capture_live() {
+                        if super::wasapi_cap::parking_capture_live() {
                             continue;
                         }
                         if self.try_restore() {
@@ -726,26 +830,15 @@ impl DefaultSlot {
     }
 }
 
-/// Current default render endpoint id. Pad-endpoint provisioning uses this so a
-/// freshly minted pad speaker never stays the default playback device.
+/// The console default render endpoint: the one apps play on unless told otherwise.
 pub fn default_render_id() -> Option<String> {
-    wasapi::DeviceEnumerator::new()
-        .ok()?
-        .get_default_device(Direction::Render)
-        .ok()?
-        .get_id()
-        .ok()
+    default_id(Direction::Render, Role::Console)
 }
 
 /// Current default capture endpoint id. Read before asserting so an already-correct
 /// default costs zero IPolicyConfig writes.
 pub fn default_capture_id() -> Option<String> {
-    wasapi::DeviceEnumerator::new()
-        .ok()?
-        .get_default_device(Direction::Capture)
-        .ok()?
-        .get_id()
-        .ok()
+    default_id(Direction::Capture, Role::Console)
 }
 
 /// Once per process: restore a default a previous run left parked, only if it is still
@@ -777,18 +870,25 @@ pub fn unpark_default_for_uninstall() -> bool {
         slot.adopt_marker();
         let parked = slot.parked.lock().unwrap().clone();
         if let Some((prev, set)) = parked {
-            restored |= slot.still_ours(&set) && set_default_endpoint(&prev).is_ok();
+            restored |= slot.put_back(&prev, &set).unwrap_or(false);
         }
         let _ = std::fs::remove_file(slot.marker_path());
     }
     restored
 }
 
-/// Park playback on `id` for the capture's life, remembering the operator default first.
+/// Park playback on `id` for the capture's life, remembering the operator default first:
+/// `before` holds the defaults from before the sink was shown.
 /// The mic target is never stored as `prev` — restoring it would feed the virtual mic.
 /// Guards the race the hygiene pass in [`wire_now`] usually already closed.
-fn park_default_playback(name: &str, id: &str, changed: bool, mic_id: Option<&str>) {
-    PLAYBACK.remember(default_render_id().as_deref(), id, mic_id);
+fn park_default_playback(
+    name: &str,
+    id: &str,
+    changed: bool,
+    mic_id: Option<&str>,
+    before: Option<Defaults>,
+) {
+    PLAYBACK.remember(id, mic_id, before);
     match set_default_endpoint(id) {
         Ok(()) => {
             if changed {
@@ -804,7 +904,7 @@ fn park_default_playback(name: &str, id: &str, changed: bool, mic_id: Option<&st
 /// Park recording on `id` for the capture's life, remembering the operator default first.
 fn park_default_recording(name: &str, id: &str, changed: bool) {
     let cur = default_capture_id();
-    RECORDING.remember(cur.as_deref(), id, None);
+    RECORDING.remember(id, None, None);
     // `set_default_endpoint` is not a no-op on an unchanged default: it fires
     // SetDefaultEndpoint for all three roles. Write only when the plan changed or
     // the default drifted, or the policy store churns on every reopen.
@@ -861,7 +961,7 @@ pub fn release_idle_sink() {
     let fallback = loop {
         let cur = default_render_id();
         if cur.as_deref() != Some(set.as_str()) || Instant::now() >= until {
-            break cur.filter(|d| *d != set && *d != prev);
+            break cur.filter(|d| *d != set && *d != prev.console);
         }
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -897,6 +997,53 @@ pub fn restore_endpoint_channels() {
                 "restore the desktop-audio sink speaker layout after streaming"),
         }
     }
+}
+
+/// Endpoints [`level_capture`] already treated in this capture. Cleared by [`forget_levels`].
+static LEVELED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Start a capture of `id` at full level, once per capture. The host's own session on the
+/// endpoint scales the loopback, so it goes to 1.0. With `sink`, so does the endpoint's volume:
+/// Valve's driver has no volume control, Windows then scales the mix ahead of the loopback tap
+/// and keeps the level between streams. A slider moved while streaming still sets the stream's
+/// level, as on Linux. Returns the endpoint's volume, 0.0..=1.0.
+pub fn level_capture(device: &wasapi::Device, id: &str, sink: bool) -> Result<f32> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::IAudioSessionManager;
+    use windows::Win32::System::Com::CLSCTX_ALL;
+
+    let dev = device.as_immdevice();
+    // SAFETY: activation of a live IMMDevice on its own COM-initialized thread; the interface is
+    // owned and dropped here.
+    let volume: IAudioEndpointVolume = unsafe { dev.Activate(CLSCTX_ALL, None) }?;
+    // SAFETY: a plain read on that live interface.
+    let was = unsafe { volume.GetMasterVolumeLevelScalar() }?;
+    let mut leveled = LEVELED.lock().unwrap();
+    if leveled.iter().any(|l| l == id) {
+        return Ok(was);
+    }
+    // SAFETY: as above; a null session GUID is this process's default session, the one
+    // `initialize_client(.., None)` joins, and a null event context is documented as accepted.
+    unsafe {
+        if sink {
+            volume.SetMasterVolumeLevelScalar(1.0, std::ptr::null())?;
+        }
+        let sessions: IAudioSessionManager = dev.Activate(CLSCTX_ALL, None)?;
+        sessions
+            .GetSimpleAudioVolume(None, 0)?
+            .SetMasterVolume(1.0, std::ptr::null())?;
+    }
+    leveled.push(id.to_string());
+    if !sink || was >= 1.0 {
+        return Ok(was);
+    }
+    tracing::info!(was, "desktop-audio sink volume raised to full");
+    Ok(1.0)
+}
+
+/// Last capture out: the next one starts at full level again.
+pub fn forget_levels() {
+    LEVELED.lock().unwrap().clear();
 }
 
 /// Open by endpoint id. Goes through [`super::pad_endpoint::open_wasapi_device`]
@@ -997,13 +1144,19 @@ fn with_policy_config<R>(
     Ok(f(&policy, PCWSTR(wide.as_ptr())))
 }
 
-/// Set `device_id` as default for eConsole/eMultimedia/eCommunications via
-/// `IPolicyConfig::SetDefaultEndpoint`. Errs if any role fails.
+/// Set `device_id` as default for eConsole/eMultimedia/eCommunications. Errs if any role fails.
+/// To give a device back to the operator, use [`move_defaults`]: communications may have been
+/// another one.
 pub fn set_default_endpoint(device_id: &str) -> Result<()> {
+    set_default_roles(device_id, &[0, 1, 2])
+}
+
+/// `IPolicyConfig::SetDefaultEndpoint` for each `ERole` in `roles`. Errs if any fails.
+fn set_default_roles(device_id: &str, roles: &[u32]) -> Result<()> {
     use windows::core::Interface;
     with_policy_config(device_id, |pc, id| {
         let mut result = Ok(());
-        for role in 0u32..=2 {
+        for &role in roles {
             // SAFETY: live IPolicyConfig from `with_policy_config`; in-range ERole.
             let hr = unsafe { (pc.vtable().set_default_endpoint)(pc.as_raw(), id, role) };
             if hr.is_err() {
@@ -1120,17 +1273,76 @@ mod tests {
         assert_eq!(device_format(&blob[..12]), None);
     }
 
-    /// Two-line markers from older hosts still parse; the fallback line is optional.
+    /// Both optional lines come back whichever is there, and older hosts' markers still parse.
     #[test]
-    fn a_marker_carries_an_optional_fallback() {
-        assert_eq!(
-            parse_marker("prev\nset"),
-            Some(("prev".into(), "set".into(), None))
-        );
+    fn a_marker_carries_an_optional_fallback_and_communications_device() {
+        let split = Defaults {
+            console: "speakers".into(),
+            comms: "headset".into(),
+        };
+        for prev in [Defaults::both("speakers"), split] {
+            for fb in [None, Some("fb")] {
+                assert_eq!(
+                    parse_marker(&format_marker(&prev, "set", fb)),
+                    Some((prev.clone(), "set".into(), fb.map(str::to_string)))
+                );
+            }
+        }
         assert_eq!(
             parse_marker("prev\nset\nfb\n"),
-            Some(("prev".into(), "set".into(), Some("fb".into())))
+            Some((Defaults::both("prev"), "set".into(), Some("fb".into())))
         );
         assert_eq!(parse_marker("prev"), None);
+        assert_eq!(parse_marker("prev\ncomms=headset"), None);
+    }
+
+    /// A role Windows moved to the sink as it appeared counts with its device from before. An
+    /// operator who had the sink as the default keeps it.
+    #[test]
+    fn a_role_the_sink_took_as_it_appeared_is_still_the_operators() {
+        let split = |console: &str, comms: &str| Defaults {
+            console: console.into(),
+            comms: comms.into(),
+        };
+        let before = || Some(split("speakers", "headset"));
+        let own = |now, before| operators_defaults(now, before, "sink");
+        assert_eq!(own(Defaults::both("sink"), before()), before().unwrap());
+        assert_eq!(own(split("sink", "headset"), before()), before().unwrap());
+        assert_eq!(
+            own(split("tv", "sink"), before()),
+            split("tv", "headset"),
+            "each role by itself"
+        );
+        let sink = || Defaults::both("sink");
+        assert_eq!(own(sink(), Some(sink())), sink());
+        assert_eq!(own(sink(), None), sink());
+    }
+
+    /// Speakers for apps and another device for voice apps come back as two devices.
+    #[test]
+    #[ignore = "needs two outputs beside the minted ones and a stopped host service — run with --ignored"]
+    fn live_a_stream_gives_back_a_separate_communications_device() {
+        use super::super::wasapi_cap::WasapiLoopbackCapturer;
+        super::super::minted::mint_as_the_host_does();
+        let minted = super::super::minted::minted_ids();
+        let before = defaults(Direction::Render).expect("a default output");
+        let mut others = list_endpoints(Direction::Render)
+            .into_iter()
+            .map(|(_, id)| Some(id))
+            .filter(|id| *id != minted.speakers_render && *id != minted.mic_render)
+            .flatten();
+        let split = Defaults {
+            console: others.next().expect("an output"),
+            comms: others.next().expect("a second output"),
+        };
+        move_defaults(Direction::Render, &split, |_| true).unwrap();
+        let cap = WasapiLoopbackCapturer::open(2, 48_000).expect("open the sink");
+        let (_, sink) = last_wiring().unwrap().loopback_render.unwrap();
+        let streaming = defaults(Direction::Render);
+        drop(cap);
+        let after = defaults(Direction::Render);
+        move_defaults(Direction::Render, &before, |_| true).unwrap();
+        assert_eq!(streaming, Some(Defaults::both(&sink)));
+        assert_eq!(after, Some(split));
     }
 }

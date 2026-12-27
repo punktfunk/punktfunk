@@ -38,6 +38,8 @@ export interface FormState {
 	tags: string;
 	region: string;
 	players: string;
+	/** By name (`PEGI 12`), at most one a board from this form. */
+	ageRatings: string[];
 }
 
 export const emptyForm: FormState = {
@@ -64,6 +66,7 @@ export const emptyForm: FormState = {
 	tags: "",
 	region: "",
 	players: "",
+	ageRatings: [],
 };
 
 /** The catalog entry as a draft. The hints stay blank until `withStored` folds in the row. */
@@ -88,6 +91,7 @@ export function formFrom(entry: GameEntry): FormState {
 		tags: entry.tags?.join(", ") ?? "",
 		region: entry.region ?? "",
 		players: entry.players?.toString() ?? "",
+		ageRatings: entry.age_ratings ?? [],
 	};
 }
 
@@ -180,6 +184,7 @@ export function toInput(f: FormState): CustomInput {
 		tags: list(f.tags),
 		region: trim(f.region),
 		players: int(f.players),
+		age_ratings: f.ageRatings,
 	};
 }
 

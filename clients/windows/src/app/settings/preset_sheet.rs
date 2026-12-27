@@ -306,8 +306,8 @@ pub(super) fn delete_dialog(
     let pending = delete_pending
         .as_ref()
         .and_then(|id| PresetsFile::load().find_by_id(id).cloned());
-    // The warning counts what actually breaks: hosts that fall back to the defaults,
-    // and pinned cards that disappear (design §6).
+    // The warning counts what changes: hosts that fall back to the defaults, pinned cards
+    // that disappear (design §6), and games that fall back to their host's settings.
     let body = pending
         .as_ref()
         .map(|p| {
@@ -322,6 +322,12 @@ pub(super) fn delete_dialog(
                 .iter()
                 .filter(|h| h.pinned_presets.iter().any(|x| x == &p.id))
                 .count();
+            let games = known
+                .hosts
+                .iter()
+                .flat_map(|h| h.game_presets.values())
+                .filter(|x| **x == p.id)
+                .count();
             let mut body = desktop::desktop_preset_delete_body(&p.name);
             if bound > 0 {
                 body.push(' ');
@@ -330,6 +336,10 @@ pub(super) fn delete_dialog(
             if pinned > 0 {
                 body.push(' ');
                 body.push_str(&client::preset_delete_cards(pinned as u64));
+            }
+            if games > 0 {
+                body.push(' ');
+                body.push_str(&client::preset_delete_games(games as u64));
             }
             body
         })

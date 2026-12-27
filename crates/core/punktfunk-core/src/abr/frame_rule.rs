@@ -1,11 +1,11 @@
 //! The host's Automatic bitrate as one pure function: [`step`] takes the state and one new fact
 //! and returns the new state with a decision.
 //!
-//! Every stage a frame passes takes a floor plus a growth with the frame's size, and only the
-//! growth can limit the size. The link has one estimate, the cost of a byte. A late report says
-//! nothing. Nothing in here reads a clock: a time is a caller's stamp in microseconds, a size is
-//! bytes on the wire, a cost is microseconds per byte. The client's stamps and the host's need no
-//! common zero. No fact makes it panic: one that cannot be true changes nothing.
+//! The link limits a frame by its size, with one estimate, the cost of a byte. An encoder or a
+//! decoder limits it only when frames back up in it. A late report says nothing. Nothing in here
+//! reads a clock: a time is a caller's stamp in microseconds, a size is bytes on the wire, a cost
+//! is microseconds per byte. The client's stamps and the host's need no common zero. No fact makes
+//! it panic: one that cannot be true changes nothing.
 //!
 //! A session joins, sends an opening train as frame [`TRAIN_INDEX`], and holds its video while
 //! [`Decision::hold_video`] says so.
@@ -27,6 +27,9 @@ const HOLDING: f64 = 1.0;
 const HOLD_MAX_US: f64 = 64e6;
 /// Packets after the first read that make an arrival worth timing.
 const TIMED_PACKETS: f64 = 2.0;
+/// Frames that waited this part of what a link of the known cost would make them wait came over
+/// that link. The cost then rests within a twentieth of the real one.
+const KNOWN: f64 = 0.75;
 /// Loss in a frame's last quarter that means the pace overran a queue: packets, and part of them.
 const BACK_LOSS_PACKETS: u32 = 4;
 const BACK_LOSS_PART: f64 = 0.125;
@@ -42,20 +45,23 @@ const CUT_LEAST: f64 = 0.5;
 const PORT_PART: f64 = 0.9;
 /// Pace of a fixed rate over that rate, so that a frame leaves within its interval.
 const FIXED_PACE: f64 = 1.5;
-/// Part of `T` a frame's size may add to its encode or decode time: what the link share leaves.
-const GROWTH_SHARE: f64 = 0.3;
-/// Part of `T` a stage may work in all.
-const STAGE_SHARE: f64 = 0.8;
-/// Size cut of a stage that falls behind and reports no time.
-const STAGE_BLIND_CUT: f64 = 0.7;
-/// Growth of a stage's limit per window of finished frames, before it has a line and with one.
-const STAGE_OPENING: f64 = 2.0;
+/// Part of a frame's time, or of `T` if that is longer, that a smaller frame has to save to be
+/// faster, times the part of the size that is gone. Less is scatter.
+const FASTER: f64 = 0.15;
+/// Rise of a stage's delay over its least, in `T`, that means a frame waits for the one before it.
+/// Healthy pipelines step up by less.
+const BACKED_UP: f64 = 1.0;
+/// Tenths of the last second it has to last in: a hitch is over sooner, and any size drains it.
+const BACKED_UP_TENTHS: u32 = 5;
+/// Growth of a stage's size in one step up after a cut.
 const STAGE_RAISE: f64 = 1.25;
-/// Smallest frames kept as a stage's floor, and how much bigger the others have to be for a line.
-const SMALL_FRAMES: usize = 30;
-const LINE_SPREAD: f64 = 2.0;
-/// Part of a line's floor that the times of frames in a row may fall to by chance.
-const FLOOR_SPREAD: f64 = 0.9;
+/// How far over the size a stage has carried its limit goes: one doubling shows two sizes.
+const CARRIED_REACH: f64 = 2.0;
+/// The carried size of the newest frames: an encoder that stays at half its target still has some
+/// that are bigger.
+const CARRIED_PERCENTILE: f64 = 0.9;
+/// How long the first cut that did not help waits for the next one, so that their dip is rare.
+const RETRY_US: f64 = 10e6;
 /// Budget away from the encoder's target before a new target is worth its cost.
 const TARGET_BAND: f64 = 0.1;
 /// Loss across the window that the visible line names.
@@ -65,14 +71,19 @@ pub const TRAIN_PACKETS: u32 = 32;
 pub const TRAIN_WAIT_US: f64 = 250e3;
 /// Sent frames kept for their reports and pictures: 17 seconds at 240 Hz.
 const SENT_KEPT: usize = 4096;
-/// How far back the use of a shared path counts.
+/// How far back the use of a shared path and a stage's times count.
 const USE_US: f64 = 1e6;
+/// Tenths of the last second a reason has to hold in before it is shown: one hiccup and what
+/// follows from it take two.
+const SHOWN_TENTHS: u32 = 3;
+/// How long a shown reason stays after it last held: the time it takes to read.
+const SHOWN_US: f64 = 1e6;
 /// Two sessions that fall behind together twice within this time share a path.
 const TOGETHER_US: f64 = 60e6;
 
 /// One packet on the wire, and the fewest of them a frame is made of.
 pub const PACKET: f64 = 1200.0;
-const LEAST_BUDGET: f64 = 3.0 * PACKET;
+pub const LEAST_BUDGET: f64 = 3.0 * PACKET;
 /// Frame index of the opening train. Video counts from 1.
 pub const TRAIN_INDEX: u64 = 0;
 /// Rates an encoder is asked for, bytes per microsecond: 0.5 Mbit/s to 8 Gbit/s.
@@ -160,6 +171,8 @@ pub struct Sent {
     pub encode_us: Option<f64>,
     /// The whole time inside, of a frame that went in while the one before it was still there.
     pub encode_stay_us: Option<f64>,
+    /// Bytes per microsecond the encoder ran at. It can be less than it was asked for.
+    pub encoder_rate: Option<f64>,
 }
 
 impl Sent {
@@ -178,6 +191,13 @@ impl Sent {
 
     fn end_us(&self) -> f64 {
         self.runs.last().map_or(0.0, Run::end_us)
+    }
+
+    /// How long after the frame's hand-off its last byte is through a link of this `cost`. The link
+    /// catches up in the pauses between runs.
+    fn behind_us(&self, cost: f64) -> f64 {
+        let through = |free_us: f64, run: &Run| free_us.max(run.start_us) + run.bytes * cost;
+        self.runs.iter().fold(f64::MIN, through) - self.end_us()
     }
 
     /// Of the bytes from `offset` on: the time the socket was fed with them, and the time from the
@@ -256,6 +276,7 @@ impl Fact<'_> {
                     && span(s.encode_wait_us)
                     && span(s.encode_us)
                     && span(s.encode_stay_us)
+                    && s.encoder_rate.is_none_or(|r| r >= 1e-6 && plausible(r))
             }
             Fact::Report(r) => {
                 time(r.first_us)
@@ -334,16 +355,21 @@ fn percentile(values: impl Iterator<Item = f64>, p: f64) -> Option<f64> {
 #[derive(Clone, Debug, Default)]
 struct Behind {
     delays: VecDeque<f64>,
+    /// Of the same frames: whether each was read too slowly for a full frame at the known speed
+    /// to fit into the interval. `None` for one with too few packets to time.
+    slower: VecDeque<Option<bool>>,
     /// The level of the last cut or noted rise, the last frame sent before it, and later frames
     /// seen.
     cut: Option<(f64, u64, usize)>,
 }
 
 impl Behind {
-    fn push(&mut self, half: usize, index: u64, delay_us: f64) {
+    fn push(&mut self, half: usize, index: u64, delay_us: f64, slower: Option<bool>) {
         self.delays.push_back(delay_us);
+        self.slower.push_back(slower);
         while self.delays.len() > 2 * half {
             self.delays.pop_front();
+            self.slower.pop_front();
         }
         if let Some((_, before, seen)) = &mut self.cut {
             *seen += usize::from(index > *before);
@@ -360,9 +386,29 @@ impl Behind {
             .or_else(|| percentile(self.delays.iter().take(half).copied(), 0.5))
     }
 
+    /// Whether at least half of the newest half's timed frames were read slower. A link that stood
+    /// still hands over what waited at its old speed. `None` where no frame was timed.
+    fn reads_slower(&self, half: usize) -> Option<bool> {
+        let timed = || self.slower.iter().rev().take(half).flatten();
+        let slow = timed().filter(|slow| **slow).count();
+        (timed().count() > 0).then(|| 2 * slow >= timed().count())
+    }
+
     /// Level of the newest half and its rise, when the rise is more than the path's own jitter.
+    /// `None` for one that a stall left behind.
     fn rise(&self, c: &Clock) -> Option<(f64, f64)> {
         if self.delays.len() < 2 * c.half {
+            return None;
+        }
+        // The queue a stall leaves gets shorter with every frame. One that other traffic fills
+        // grows, though the frames in it are read at full speed.
+        let newest = *self.delays.back()?;
+        let grows = self
+            .delays
+            .iter()
+            .skip(c.half)
+            .all(|delay| *delay <= newest);
+        if self.reads_slower(c.half) == Some(false) && !grows {
             return None;
         }
         let before = || self.delays.iter().take(c.half).copied();
@@ -373,247 +419,337 @@ impl Behind {
     }
 }
 
-/// A frame a stage finished.
+/// A frame a stage finished: its size, and the time after the frame before it was out.
 #[derive(Clone, Debug)]
 struct Done {
     at_us: f64,
     bytes: f64,
-    time_us: Option<f64>,
-    /// The stage was empty when the frame went in. Otherwise its time is an upper bound of the
-    /// stage's work: it can't show the stage slow, and it is no point of its line.
-    alone: bool,
+    time_us: f64,
 }
 
-/// An encoder or a decoder: the size it carries, from a line through small and big frames. One
-/// that always holds the frame before has no line. It falls behind once frames stay in it longer
-/// and longer, and after such a cut the size is tried again in steps.
+/// A smaller size on trial, with the usual frame before it and the sizes to go back to.
+#[derive(Clone, Debug)]
+struct Trial {
+    bytes: f64,
+    time_us: f64,
+    cap: f64,
+    carried: f64,
+    /// The size before this one was no faster than twice itself.
+    missed: bool,
+    /// What waited a second before `end_us`.
+    backlog_us: f64,
+    end_us: f64,
+}
+
+/// An encoder or a decoder, and the size it carries. Whether it keeps up shows in the frames that
+/// back up in it, and never in one frame's time: a healthy pipeline may take longer than an
+/// interval for each. A stage that takes longer for bigger frames and still keeps up is not
+/// limited. Its limit is a cap that a backlog lowers, and never more than twice the size that was
+/// carried.
+///
+/// A cut for a backlog is a [`Trial`], and each trial after it halves the size again while frames
+/// still wait. Where two sizes in a row are no faster, the size is not the cause: the stage is
+/// slow, and gets its size back until the next try.
 #[derive(Clone, Debug)]
 struct Work {
-    /// Size and time of frames that were alone, smallest first.
-    small: Vec<(f64, f64)>,
+    /// The last second's frames.
     recent: VecDeque<Done>,
-    waits: Behind,
-    /// When a stage that takes its whole share for every frame would be done with the last one.
-    done_us: f64,
-    /// How long the newest frames stayed inside, and how long each waits for its turn in such a
-    /// stage.
-    stays: VecDeque<(f64, f64)>,
-    /// The lowest level of the stays since the last cut.
-    low_us: f64,
-    /// The size the last line allows, or the last cut of a stage without one.
-    line: Option<f64>,
-    limit: f64,
-    /// Slower than the refresh at any size.
+    /// Of the newest frames: the time from ready to out, and the part of it before the stage's own
+    /// work. A pipeline's delay raises only the second, and slower work only the first.
+    delays: VecDeque<[f64; 2]>,
+    low: [f64; 2],
+    /// When the next frame is due, if the ones before it came too early.
+    due_us: f64,
+    /// The least backlog since the last cut. A further cut takes a rise over it.
+    mark_us: f64,
+    /// The last second's tenths in which the backlog was that high.
+    high: Tenths,
+    /// Frames back up and a smaller size did not help.
     slow: bool,
-    /// Size, time and stay at the first of several cuts, until a cut made the stay fall.
-    full: Option<(f64, f64, f64)>,
-    /// The size before the last step up. A step that fails goes back to it.
-    before: Option<f64>,
-    /// Until here the size takes no step up, and how long that is.
+    /// The biggest usual size that did not back up.
+    carried: f64,
+    /// The size that the last cut left, and the steps up after it.
+    cap: f64,
+    trial: Option<Trial>,
+    /// Until here the cap takes no step up, and how long that is.
     hold_end_us: f64,
     hold_us: f64,
+    /// How long the next try waits if this one does not help.
+    retry_us: f64,
+    /// When the client last dropped the frames that waited here.
+    emptied_us: f64,
+    limit: f64,
 }
 
 impl Work {
     fn new(opening: f64) -> Self {
         Self {
-            small: Vec::new(),
             recent: VecDeque::new(),
-            waits: Behind::default(),
-            done_us: f64::NEG_INFINITY,
-            stays: VecDeque::new(),
-            low_us: f64::INFINITY,
-            line: None,
-            limit: opening,
+            delays: VecDeque::new(),
+            low: [f64::INFINITY; 2],
+            due_us: f64::NEG_INFINITY,
+            mark_us: f64::INFINITY,
+            high: Tenths::default(),
             slow: false,
-            full: None,
-            before: None,
+            carried: 0.0,
+            cap: f64::INFINITY,
+            trial: None,
             hold_end_us: f64::NEG_INFINITY,
             hold_us: 0.0,
+            retry_us: RETRY_US,
+            emptied_us: f64::NEG_INFINITY,
+            limit: opening,
         }
     }
 
     /// The refresh changed and every size with it, by `part`.
     fn refresh(&mut self, part: f64) {
-        self.small.clear();
-        self.stays.clear();
-        self.low_us = f64::INFINITY;
-        self.full = None;
-        self.before = None;
-        self.limit *= part;
-        self.line = self.line.map(|line| part * line);
+        self.reformat();
+        for size in [&mut self.carried, &mut self.cap, &mut self.limit] {
+            *size *= part;
+        }
     }
 
-    /// Time per byte and floor. None while the big frames are not clearly bigger.
-    fn fit(&self, budget: f64) -> Option<(f64, f64)> {
-        let median = |v: Vec<(f64, f64)>| {
-            Some((
-                percentile(v.iter().map(|f| f.0), 0.5)?,
-                percentile(v.iter().map(|f| f.1), 0.5)?,
-            ))
-        };
-        let small = median(self.small.clone())?;
-        let big = self.recent.iter().filter(|f| f.bytes >= 0.5 * budget);
-        let big = big.filter(|f| f.alone);
-        let big = median(big.filter_map(|f| Some((f.bytes, f.time_us?))).collect())?;
-        if big.0 < LINE_SPREAD * small.0 {
-            return None;
-        }
-        let slope = (big.1 - small.1) / (big.0 - small.0);
-        let floor = small.1 - slope * small.0;
-        // The frames after a gap were alone. A floor over what the others took at most is the time
-        // a frame spends inside, not the stage's work on it.
-        let held = self.recent.iter().filter(|f| !f.alone);
-        let most = percentile(held.filter_map(|f| f.time_us), 0.5);
-        (most.is_none_or(|most| most >= FLOOR_SPREAD * floor)).then_some((slope, floor))
+    /// Times seen before say nothing of the next frames. The sizes stay until newer times show.
+    fn reformat(&mut self) {
+        self.end_trial();
+        self.recent.clear();
+        self.delays.clear();
+        self.low = [f64::INFINITY; 2];
+        self.mark(f64::INFINITY);
     }
 
-    /// A frame left the stage, which took at most `time_us` for it. `inside`: when it went in, and
-    /// how long it stayed. Only finished frames let the limit grow, so a backlog stops it.
-    fn finished(
-        &mut self,
-        c: &Clock,
-        bytes: f64,
-        time_us: Option<f64>,
-        inside: Option<(f64, f64)>,
-    ) {
-        let alone = inside.map(|i| i.1) <= time_us;
-        if let Some(time) = time_us.filter(|_| alone) {
-            let at = self.small.partition_point(|f| f.0 <= bytes);
-            self.small.insert(at, (bytes, time));
-            self.small.truncate(SMALL_FRAMES);
+    /// A frame was ready at `ready_us` and out `delay_us` later.
+    fn finished(&mut self, c: &Clock, done: Done, ready_us: f64, delay_us: f64) {
+        let backlog_us = self.backlog(c, done.time_us, ready_us, delay_us);
+        let keeps_up = backlog_us < BACKED_UP * c.interval_us;
+        // A queue that the client dropped is empty at any speed, until a backlog can show again.
+        self.slow &= !(keeps_up && c.now_us - self.emptied_us >= USE_US);
+        self.recent.push_back(done);
+        while self.recent.len() > 2 * c.half && c.now_us - self.recent[0].at_us > USE_US {
+            self.recent.pop_front();
         }
-        self.recent.push_back(Done {
-            at_us: c.now_us,
-            bytes,
-            time_us,
-            alone,
-        });
-        c.trim(&mut self.recent, |f| f.at_us);
-
-        if let Some((slope, floor)) = self.fit(c.budget) {
-            let room = STAGE_SHARE * c.interval_us - floor;
-            self.slow = room <= 0.0;
-            self.line = Some(if self.slow || slope <= 0.0 {
-                f64::INFINITY
-            } else {
-                room.min(GROWTH_SHARE * c.interval_us) / slope
-            });
-            self.before = None;
-        } else if self.recent.iter().all(|f| !f.alone) {
+        if self.slow || keeps_up {
+            let newest = self.recent.iter().rev().take(2 * c.half).map(|f| f.bytes);
+            let size = percentile(newest, CARRIED_PERCENTILE).unwrap_or(0.0);
+            // One doubling takes a window, so that a slow pipeline shows its backlog first.
+            let step = CARRIED_REACH.powf(0.5 / c.half as f64);
+            let most = step * self.carried.max(c.opening / CARRIED_REACH);
+            self.carried = self.carried.max(size.min(most));
+        }
+        self.mark_us = self.mark_us.min(backlog_us);
+        if self.slow && self.trial.is_none() && c.now_us >= self.hold_end_us {
+            // What waits in a full stage rises no further, so any backlog starts the next try.
+            self.mark_us = 0.0;
+        }
+        // What waits behind one long frame gets less with every frame, at any size.
+        let all = self.delays.iter().map(|d| d[0]);
+        let drains = self.delays.back().map(|d| d[0]) < percentile(all, 0.5);
+        let high = backlog_us > self.mark_us + BACKED_UP * c.interval_us && !drains;
+        let grows = self.high.step(c.now_us, high) >= BACKED_UP_TENTHS && high;
+        if let Some(trial) = self.trial.clone() {
+            self.judge(c, trial, backlog_us, grows);
+        } else if grows {
+            self.back_up(c, backlog_us);
+        } else if keeps_up {
             self.step_up(c);
         }
-        if let Some((in_us, stay_us)) = inside {
-            self.stayed(c, in_us, stay_us);
-        }
-        let growth = self.line.map_or(STAGE_OPENING, |_| STAGE_RAISE);
-        let grown = self.limit * growth.powf(0.5 / c.half as f64);
-        let limit = match self.line {
-            _ if self.slow => f64::INFINITY,
-            Some(line) => grown.min(line),
-            None => grown,
-        };
-        self.limit = limit.max(LEAST_BUDGET);
+        let reach = (CARRIED_REACH * self.carried).max(c.opening);
+        self.limit = self.cap.min(reach).max(LEAST_BUDGET);
     }
 
-    /// A frame waited this long for the stage.
-    fn waited(&mut self, c: &Clock, index: u64, bytes: f64, wait_us: f64) {
-        self.waits.push(c.half, index, wait_us);
-        let Some((level, _)) = self.waits.rise(c).filter(|_| !self.slow) else {
-            return;
+    /// How much longer frames take than they did at the least. Both kinds of [`Self::delays`] have
+    /// to show it. Frames that came too early together wait in any stage, so that wait is no part
+    /// of it.
+    fn backlog(&mut self, c: &Clock, time_us: f64, ready_us: f64, delay_us: f64) -> f64 {
+        let waited_us = (delay_us - time_us).max(0.0);
+        let early_us = (self.due_us - ready_us).clamp(0.0, waited_us);
+        self.due_us = ready_us + early_us + c.interval_us;
+        let mut delay = [delay_us, waited_us];
+        for (us, low_us) in delay.iter_mut().zip(self.low) {
+            *us = (*us - early_us).max(us.min(low_us));
+        }
+        self.delays.push_back(delay);
+        while self.delays.len() > c.half {
+            self.delays.pop_front();
+        }
+        if self.delays.len() < c.half {
+            return 0.0;
+        }
+        let over = |kind: usize| {
+            let level = percentile(self.delays.iter().map(|d| d[kind]), 0.5).unwrap_or(0.0);
+            (level, level - self.low[kind].min(level))
         };
-        self.waits.cut = Some((level, c.last_sent, 0));
-        let (size, _, part) = self.usual(c, bytes);
-        if self.fills(c, size) {
-            self.limit = self.limit.min(size * part).max(LEAST_BUDGET);
+        let (all, waits) = (over(0), over(1));
+        self.low = [self.low[0].min(all.0), self.low[1].min(waits.0)];
+        all.1.min(waits.1)
+    }
+
+    /// A further cut takes a new rise over `backlog_us`, and one that lasts.
+    fn mark(&mut self, backlog_us: f64) {
+        self.mark_us = backlog_us;
+        self.high = Tenths::default();
+    }
+
+    /// Only a bigger frame shows whether the stage carries more than the cap.
+    fn step_up(&mut self, c: &Clock) {
+        let bytes = median(self.recent.iter().rev().take(c.half), |f| f.bytes);
+        let binds = self.cap <= self.limit && self.limit <= c.budget;
+        if binds && STAGE_RAISE * bytes >= self.limit && c.now_us >= self.hold_end_us {
+            self.cap *= STAGE_RAISE;
+            self.hold(c, 1.0);
         }
     }
 
-    /// Whether frames of `size` are at least half of what the stage is known to take: its limit, or
-    /// the budget while the limit has no line and only grows. Smaller frames are no answer to a
-    /// delay of frames under that.
-    fn fills(&self, c: &Clock, size: f64) -> bool {
-        let known = match self.line {
-            Some(_) => self.limit,
-            None => self.limit.min(c.budget),
-        };
-        size >= 0.5 * known
+    /// Frames back up. While they are far under the limit no smaller size is tried, and without
+    /// that try nothing says that the stage is slow. The first bigger ones start it.
+    fn back_up(&mut self, c: &Clock, backlog_us: f64) {
+        if c.now_us < self.hold_end_us && self.slow {
+            return;
+        }
+        let newest = || self.recent.iter().rev().take(c.half);
+        let bytes = median(newest(), |f| f.bytes);
+        if bytes >= 0.5 * self.limit.min(c.applied) {
+            self.mark(backlog_us);
+            self.shrink(c, backlog_us, self.cap, self.carried, false);
+        }
     }
 
-    /// Size and time of the newest frames, and the part of the size that the stage's share takes.
-    fn usual(&self, c: &Clock, bytes: f64) -> (f64, Option<f64>, f64) {
-        let size = percentile(self.recent.iter().map(|f| f.bytes), 0.5).unwrap_or(bytes);
-        let time = percentile(self.recent.iter().filter_map(|f| f.time_us), 0.5);
-        let part = time.map_or(STAGE_BLIND_CUT, |time| STAGE_SHARE * c.interval_us / time);
-        (size, time, part)
+    /// The newest frames' mean time. In a stage that works on several at once they come out in
+    /// bunches, and only their sum says how fast it is.
+    fn pace_us(&self, c: &Clock) -> f64 {
+        let newest = self.recent.iter().rev().take(c.half);
+        newest.map(|f| f.time_us).sum::<f64>() / c.half as f64
     }
 
-    /// Cuts once frames stay inside half an interval longer than they did at the least. Frames that
-    /// went in together wait in any stage, so that wait does not count.
-    fn stayed(&mut self, c: &Clock, in_us: f64, stay_us: f64) {
-        let turn_us = self.done_us.clamp(in_us, in_us + c.window_us());
-        self.done_us = turn_us + STAGE_SHARE * c.interval_us;
-        self.stays.push_back((stay_us, turn_us - in_us));
-        while self.stays.len() > c.half {
-            self.stays.pop_front();
+    /// Tries half the size. `cap` and `carried` hold again if that does not help.
+    fn shrink(&mut self, c: &Clock, backlog_us: f64, cap: f64, carried: f64, missed: bool) {
+        let bytes = median(self.recent.iter().rev().take(c.half), |f| f.bytes);
+        self.trial = Some(Trial {
+            bytes,
+            time_us: self.pace_us(c),
+            cap,
+            carried,
+            missed,
+            backlog_us,
+            end_us: c.now_us + USE_US,
+        });
+        self.cap = CUT_LEAST * bytes;
+        self.carried = self.carried.min(self.cap);
+    }
+
+    /// The client dropped the frames that waited. The queue is empty, but not from a smaller size,
+    /// so a trial stays undecided. A stage that no size has helped waits as after a try that did
+    /// not help.
+    fn emptied(&mut self, now_us: f64) {
+        if self.slow && self.trial.is_some() {
+            self.hold_end_us = now_us + self.retry_us;
         }
-        let level = percentile(self.stays.iter().map(|s| s.0), 0.5);
-        let Some(level) = level.filter(|_| self.stays.len() == c.half) else {
-            return;
-        };
-        let waited_us = percentile(self.stays.iter().map(|s| s.1), 0.5).unwrap_or(0.0);
-        self.low_us = self.low_us.min(level);
-        let helped = |full: &(f64, f64, f64)| full.2 - level > BEHIND * c.interval_us;
-        self.full = self.full.filter(|full| !helped(full));
-        if level - self.low_us <= waited_us + BEHIND * c.interval_us {
+        self.end_trial();
+        self.emptied_us = now_us;
+    }
+
+    /// Takes the cut back.
+    fn end_trial(&mut self) {
+        if let Some(t) = self.trial.take() {
+            (self.cap, self.carried) = (t.cap, t.carried);
+        }
+    }
+
+    /// Compares the usual frame with the one before the trial, once it is smaller.
+    fn judge(&mut self, c: &Clock, t: Trial, backlog_us: f64, grows: bool) {
+        let over = c.now_us >= t.end_us;
+        let newest = || self.recent.iter().rev().take(c.half);
+        let biggest = newest().map(|f| f.bytes).fold(0.0, f64::max);
+        if STAGE_RAISE * biggest > t.bytes && !over {
             return;
         }
-        self.low_us = level;
-        let (size, time, part) = self.usual(c, 0.0);
-        // Of a stage that is slow at any size, every further rise says that it still is.
-        if !self.slow && (part >= 1.0 || !self.fills(c, size)) {
+        let drained = backlog_us < BACKED_UP * c.interval_us;
+        if !(drained || grows || over) {
             return;
         }
-        self.hold_us = (2.0 * self.hold_us).max(c.window_us()).min(HOLD_MAX_US);
-        self.hold_end_us = c.now_us + self.hold_us;
-        if self.slow {
+        if over && !drained && t.backlog_us - backlog_us > BACKED_UP * c.interval_us {
+            // What waits gets less, and needs longer to drain.
+            self.trial = Some(Trial {
+                backlog_us,
+                end_us: c.now_us + USE_US,
+                ..t
+            });
             return;
         }
-        // Full all the time, a stage shows its work, so two sizes give its floor.
-        let first = (size, time.unwrap_or(0.0), level);
-        let (full, longest, _) = *self.full.get_or_insert(first);
-        if let Some(time) = time.filter(|_| full >= LINE_SPREAD * size) {
-            let slope = (longest - time) / (full - size);
-            if time - slope * size >= STAGE_SHARE * c.interval_us {
+        let part = median(newest(), |f| f.bytes) / t.bytes;
+        let saved_us = t.time_us - self.pace_us(c);
+        let clear_us = FASTER * t.time_us.max(c.interval_us) * (1.0 - part);
+        let faster = STAGE_RAISE * part <= 1.0 && saved_us > clear_us;
+        // A queue reads as drained for a moment at any size. Frames that take as long did not gain.
+        let nearer = t.time_us > c.interval_us && 2.0 * saved_us > t.time_us - c.interval_us;
+        let helped = faster || drained && nearer;
+        let stands = t.bytes / STAGE_RAISE;
+        self.mark(backlog_us);
+        match (helped, drained) {
+            (true, true) => {
+                self.trial = None;
+                self.cap = stands;
+                self.retry_us = RETRY_US;
+                self.hold(c, 2.0);
+            }
+            // One long frame made the others wait, and that passes at any size.
+            (false, true) => self.end_trial(),
+            (true, false) => self.shrink(c, backlog_us, stands, self.carried, false),
+            (false, false) if !t.missed => self.shrink(c, backlog_us, t.cap, t.carried, true),
+            (false, false) => {
+                self.end_trial();
                 self.slow = true;
-                self.line = Some(f64::INFINITY);
-                return;
+                self.hold_end_us = c.now_us + self.retry_us;
+                self.retry_us = (2.0 * self.retry_us).min(HOLD_MAX_US);
             }
         }
-        let before = self.before.take().filter(|before| *before < size);
-        self.limit = self.limit.min(before.unwrap_or(size * part));
-        self.line = Some(self.limit);
     }
 
-    /// Without a line only a bigger frame shows whether the stage takes it. It is tried where the
-    /// stage's limit is the budget and the frames fill it.
-    fn step_up(&mut self, c: &Clock) {
-        let fills = c.budget >= self.limit && self.fills(c, self.usual(c, 0.0).0);
-        let Some(line) = self.line.filter(|_| fills || self.slow) else {
-            return;
-        };
-        if c.now_us < self.hold_end_us {
-            return;
-        }
-        // Two steps that hold in a row: what slowed the stage is over.
-        if self.before.is_some() {
-            self.hold_us = (self.hold_us / 2.0).max(c.window_us());
-        }
-        self.slow = false;
-        self.full = None;
-        self.before = Some(line);
-        self.line = Some(STAGE_RAISE * line);
+    /// The cap takes no step up for `times` as long as last time, and no less than a backlog takes
+    /// to show.
+    fn hold(&mut self, c: &Clock, times: f64) {
+        self.hold_us = (times * self.hold_us).clamp(USE_US, HOLD_MAX_US);
         self.hold_end_us = c.now_us + self.hold_us;
+    }
+}
+
+fn median<'a>(frames: impl Iterator<Item = &'a Done>, of: fn(&Done) -> f64) -> f64 {
+    percentile(frames.map(of), 0.5).unwrap_or(0.0)
+}
+
+/// In which of the last second's tenths something held.
+#[derive(Clone, Copy, Debug, Default)]
+struct Tenths {
+    newest: f64,
+    /// A bit for each of the last ten.
+    held: u16,
+}
+
+impl Tenths {
+    fn step(&mut self, now_us: f64, holds: bool) -> u32 {
+        let tenth = (now_us / 1e5).floor().max(self.newest);
+        let passed = (tenth - self.newest).min(10.0) as u32;
+        self.newest = tenth;
+        self.held = (self.held << passed) & 0x3ff | u16::from(holds);
+        self.held.count_ones()
+    }
+}
+
+/// A reason of the visible line: whether it holds often enough to be shown.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shown {
+    tenths: Tenths,
+    end_us: f64,
+}
+
+impl Shown {
+    fn step(&mut self, now_us: f64, holds: bool) -> bool {
+        let often = self.tenths.step(now_us, holds) >= SHOWN_TENTHS;
+        if holds && (now_us < self.end_us || often) {
+            self.end_us = now_us + SHOWN_US;
+        }
+        now_us < self.end_us
     }
 }
 
@@ -624,6 +760,9 @@ struct Clock {
     /// Half of the window, in frames.
     half: usize,
     budget: f64,
+    /// The budget, or what the encoder applied of it where that is less.
+    applied: f64,
+    opening: f64,
     last_sent: u64,
 }
 
@@ -656,8 +795,11 @@ struct InFlight {
     at_least_half: bool,
     /// Its sample cannot lower the cost: the frame was too small, or a hold was on.
     raises_only: bool,
+    /// It left at the pace of a cut that was taken back, so a fast arrival shows only that pace.
+    held_back: bool,
     reported: bool,
-    hand_in_us: Option<f64>,
+    /// When the frame was complete at the client, and when it went into the decoder.
+    handed: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -669,6 +811,20 @@ struct Seen {
     packets: u32,
     lost: u32,
     back_loss: bool,
+    /// How much longer than its hand-off the frame took, and would have on a link of the known
+    /// cost.
+    waits: (f64, f64),
+}
+
+/// What held before a silence cut the rate. The reports after it tell a link that stood still from
+/// one that is slower.
+#[derive(Clone, Copy, Debug)]
+struct BeforeSilence {
+    cost: f64,
+    hold_end_us: f64,
+    wait_us: f64,
+    /// Reports since the silence last cut.
+    reports: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -697,14 +853,19 @@ struct Session {
     report_delays: VecDeque<f64>,
     /// Half windows of silence already judged.
     silences: u32,
+    before_silence: Option<BeforeSilence>,
     /// Last times of these facts, for the visible line.
     silent_us: f64,
     behind_us: f64,
-    queued_us: f64,
-    /// Stamp and bytes of the last second's frames.
-    used: VecDeque<(f64, f64)>,
+    /// Stamp and bytes of the last second's frames, and whether each took half of
+    /// [`Clock::applied`].
+    used: VecDeque<(f64, f64, bool)>,
+    /// In the order of the reasons.
+    shown: [Shown; 8],
     encoder: Work,
     decoder: Work,
+    /// The newest frame's [`Sent::encoder_rate`].
+    encoder_rate: f64,
     /// The client reports when a picture is out.
     pictures: bool,
     /// Hand-ins before the first picture. Past a window of them no picture is to come, and a
@@ -742,6 +903,8 @@ impl Session {
             interval_us: self.cfg.interval_us,
             half: (self.window_us() / self.cfg.interval_us / 2.0).round() as usize,
             budget: self.budget,
+            applied: self.budget.min(self.encoder_rate * self.cfg.interval_us),
+            opening: self.cfg.opening,
             last_sent: self.flight.back().map_or(0, |f| f.sent.index),
         }
     }
@@ -797,6 +960,7 @@ impl Session {
             packets: 0,
             lost: 0,
             back_loss: false,
+            waits: (0.0, 0.0),
         };
         self.seen = std::iter::repeat_n(seen, 2 * self.clock(now_us).half).collect();
     }
@@ -813,6 +977,7 @@ impl Session {
             s.cost = cost;
         }
         self.lateness.cut = Some((level_us, c.last_sent, 0));
+        self.before_silence = None;
         self.behind_us = now_us;
         self.trouble(now_us);
     }
@@ -838,16 +1003,54 @@ impl Session {
         let left_under = self.flight.back().map_or(0.0, |f| f.cost);
         let rise_us = silence_us - self.cfg.interval_us;
         let level_us = self.lateness.reference(half).unwrap_or(0.0) + rise_us;
+        let before = self.before_silence.unwrap_or(BeforeSilence {
+            cost: self.cost.unwrap_or(left_under),
+            hold_end_us: self.hold_end_us,
+            wait_us: self.wait_us,
+            reports: 0,
+        });
         self.cut(now_us, left_under, level_us, rise_us);
+        self.before_silence = Some(BeforeSilence {
+            reports: 0,
+            ..before
+        });
         true
     }
 
-    /// Cost of a byte from one frame, and whether the link stretched its arrival.
-    fn sample(&self, sent: &Sent, r: &Report) -> (f64, bool) {
+    /// Takes a silence's cuts and holds back unless the first half window of reports after it shows
+    /// loss or a lower speed. Frames with too few packets to time show none. The frames that waited
+    /// left before the cut, at the old pace.
+    fn end_silence(&mut self, half: usize) {
+        let Some(before) = &mut self.before_silence else {
+            return;
+        };
+        before.reports += 1;
+        if before.reports < half {
+            return;
+        }
+        let before = *before;
+        self.before_silence = None;
+        let mut newest = self.seen.iter().rev().take(half);
+        if newest.any(|s| s.lost > 0) || self.lateness.reads_slower(half) == Some(true) {
+            return;
+        }
+        self.cost = Some(before.cost);
+        for s in &mut self.seen {
+            s.cost = before.cost;
+        }
+        for f in self.flight.iter_mut().filter(|f| f.cost > before.cost) {
+            (f.cost, f.held_back) = (before.cost, true);
+        }
+        (self.hold_end_us, self.wait_us) = (before.hold_end_us, before.wait_us);
+    }
+
+    /// Cost of a byte from one frame, whether the link stretched its arrival, and by how much. The
+    /// last is none where the arrival's own gaps hide it.
+    fn sample(&self, sent: &Sent, r: &Report) -> (f64, bool, Option<f64>) {
         let bytes = sent.bytes();
         let recv_us = r.last_us - r.first_us.unwrap_or(r.last_us);
         if r.after_first < 1.0 {
-            return (sent.hand_off(0.0).0 / bytes, false);
+            return (sent.hand_off(0.0).0 / bytes, false, None);
         }
         let first_read = f64::from(r.packets) * sent.packet() - r.after_first;
         let (fed_us, span_us) = sent.hand_off(first_read);
@@ -869,7 +1072,12 @@ impl Session {
         let stretched = r.after_first >= TIMED_PACKETS * sent.packet()
             && excess > self.cfg.stamp_error_us.max(gap_us);
         let queued = if stretched { excess / late } else { 0.0 };
-        (fed_us / r.after_first + queued, stretched)
+        let told = gap_us <= self.cfg.stamp_error_us;
+        (
+            fed_us / r.after_first + queued,
+            stretched,
+            told.then_some(excess),
+        )
     }
 
     fn in_flight(&self, index: u64) -> Option<usize> {
@@ -887,7 +1095,19 @@ impl Session {
         }
         let f = self.flight[at].clone();
         let c = self.clock(now_us);
-        let (mut sample, stretched) = self.sample(&f.sent, r);
+        // After a silence the known speed is the one from before it.
+        let known = self.before_silence.map_or(f.cost, |b| b.cost.min(f.cost));
+        let (mut sample, stretched, excess) = self.sample(&f.sent, r);
+        let waits = excess.map_or((0.0, 0.0), |us| (us, f.sent.behind_us(known)));
+        let newest = self.seen.iter().rev().take(c.half - 1).map(|s| s.waits);
+        let (waited, would) = newest.fold(waits, |sum, w| (sum.0 + w.0, sum.1 + w.1));
+        // The stretch of one frame can be within the stamps' error. That of half a window's frames
+        // together is not.
+        if excess.is_some() && !stretched && waited > KNOWN * would - self.cfg.stamp_error_us {
+            sample = sample.max(known);
+        }
+        let timed = r.after_first >= TIMED_PACKETS * f.sent.packet();
+        let slower = timed.then_some(sample > known / LINK_SHARE);
         self.last_report_us = Some(now_us);
         self.silences = 0;
         self.report_delays.push_back(now_us - f.sent.end_us());
@@ -913,6 +1133,9 @@ impl Session {
             let arrived = f64::from(r.packets.max(1)) * f.sent.packet();
             sample = sample.max(LINK_SHARE * c.interval_us / (BACK_LOSS_KEEP * arrived));
         }
+        if f.held_back && !stretched && !back_loss {
+            sample = sample.min(f.cost);
+        }
         let measured = sample;
         // Packets without a time are no evidence of speed.
         if f.raises_only || (r.first_us.is_none() && r.packets > 0) {
@@ -925,6 +1148,7 @@ impl Session {
             packets,
             lost: packets - r.packets.min(packets),
             back_loss,
+            waits,
         });
         c.trim(&mut self.seen, |s| s.at_us);
         self.cost = percentile(self.seen.iter().map(|s| s.cost), COST_PERCENTILE)
@@ -940,7 +1164,8 @@ impl Session {
         let mut late = None;
         if let Some(first_us) = r.first_us {
             let transit = first_us - f.sent.start_us();
-            self.lateness.push(c.half, r.index, transit - f.backlog_us);
+            let delay_us = transit - f.backlog_us;
+            self.lateness.push(c.half, r.index, delay_us, slower);
             late = self.lateness.rise(&c);
         }
         if let Some((level_us, rise_us)) = late {
@@ -961,6 +1186,7 @@ impl Session {
                 self.cut(now_us, left_under, level_us, rise_us);
             }
         }
+        self.end_silence(c.half);
         Some((sample, overran || late.is_some(), late.is_some()))
     }
 
@@ -976,17 +1202,22 @@ impl Session {
         let cost = self.cost.unwrap_or(0.0);
         let at_least_half = bytes >= 0.5 * self.budget;
         if sent.index != TRAIN_INDEX {
+            self.encoder_rate = sent.encoder_rate.unwrap_or(f64::INFINITY);
             let c = self.clock(now_us);
-            let stay_us = sent.encode_stay_us.or(sent.encode_us);
-            let inside = stay_us.map(|stay_us| (sent.start_us() - stay_us, stay_us));
-            self.encoder.finished(&c, bytes, sent.encode_us, inside);
-            if let Some(wait_us) = sent.encode_wait_us {
-                self.encoder.waited(&c, sent.index, bytes, wait_us);
+            // A repeated frame has no time, and says nothing of the encoder.
+            if let Some(time_us) = sent.encode_us {
+                let stay_us = sent.encode_stay_us.unwrap_or(time_us);
+                let delay_us = stay_us + sent.encode_wait_us.unwrap_or(0.0);
+                let done = Done {
+                    at_us: now_us,
+                    bytes,
+                    time_us,
+                };
+                let ready_us = sent.start_us() - delay_us;
+                self.encoder.finished(&c, done, ready_us, delay_us);
             }
-            self.used.push_back((now_us, bytes));
-            if sent.queued {
-                self.queued_us = now_us;
-            }
+            self.used
+                .push_back((now_us, bytes, bytes >= 0.5 * c.applied));
         }
         self.busy_until_us = busy_until_us.max(start_us) + bytes * cost;
         self.flight.push_back(InFlight {
@@ -995,8 +1226,9 @@ impl Session {
             cost,
             at_least_half,
             raises_only: !at_least_half || now_us < self.hold_end_us,
+            held_back: false,
             reported: false,
-            hand_in_us: None,
+            handed: None,
         });
         if self.flight.len() > SENT_KEPT {
             self.flight.pop_front();
@@ -1008,15 +1240,31 @@ impl Session {
             return;
         };
         let c = self.clock(now_us);
-        self.flight[at].hand_in_us.get_or_insert(h.hand_in_us);
-        let bytes = self.flight[at].sent.bytes();
-        if let Some(complete_us) = h.complete_us {
-            self.decoder
-                .waited(&c, h.index, bytes, h.hand_in_us - complete_us);
+        let complete_us = h.complete_us.unwrap_or(h.hand_in_us).min(h.hand_in_us);
+        let wait_us = h.hand_in_us - complete_us;
+        let skips = at > 0 && self.flight[at - 1].handed.is_none();
+        let before = self.flight.range(..at).rev().find_map(|f| f.handed);
+        let waited = before.is_some_and(|(complete_us, hand_in_us)| {
+            hand_in_us - complete_us >= BACKED_UP * c.interval_us
+        });
+        if skips && waited && wait_us < c.interval_us {
+            // Frames stood in the queue, and it is empty with some that never went in.
+            self.decoder.emptied(now_us);
         }
+        self.flight[at]
+            .handed
+            .get_or_insert((complete_us, h.hand_in_us));
+        let bytes = self.flight[at].sent.bytes();
         self.handed += usize::from(!self.pictures);
         if !self.pictures && self.handed > 2 * c.half {
-            self.decoder.finished(&c, bytes, None, None);
+            // A frame that waited goes in when the decoder has taken the one before it.
+            let free_us = std::mem::replace(&mut self.last_out_us, h.hand_in_us);
+            let done = Done {
+                at_us: now_us,
+                bytes,
+                time_us: (h.hand_in_us - complete_us.max(free_us)).max(0.0),
+            };
+            self.decoder.finished(&c, done, complete_us, wait_us);
         }
     }
 
@@ -1028,10 +1276,17 @@ impl Session {
         self.pictures = true;
         let f = &self.flight[at];
         let since = |from: f64| (p.out_us - from).max(0.0);
-        let time = f.hand_in_us.map(|h| since(h.max(free_us)));
-        let inside = f.hand_in_us.map(|h| (h, since(h)));
+        let Some((complete_us, hand_in_us)) = f.handed else {
+            return;
+        };
+        let done = Done {
+            at_us: now_us,
+            bytes: f.sent.bytes(),
+            time_us: since(hand_in_us.max(free_us)),
+        };
+        let c = self.clock(now_us);
         self.decoder
-            .finished(&self.clock(now_us), f.sent.bytes(), time, inside);
+            .finished(&c, done, complete_us, since(complete_us));
     }
 
     /// Bytes per frame that `share` of the interval carries, and what the others leave of it.
@@ -1089,12 +1344,14 @@ impl Host {
             last_report_us: None,
             report_delays: VecDeque::new(),
             silences: 0,
+            before_silence: None,
             silent_us: f64::NEG_INFINITY,
             behind_us: f64::NEG_INFINITY,
-            queued_us: f64::NEG_INFINITY,
             used: VecDeque::new(),
+            shown: Default::default(),
             encoder: Work::new(opening),
             decoder: Work::new(opening),
+            encoder_rate: f64::INFINITY,
             pictures: false,
             handed: 0,
             last_out_us: f64::NEG_INFINITY,
@@ -1134,14 +1391,14 @@ impl Host {
     }
 
     /// The mode or the codec changed, so sizes seen before say nothing of the smallest frames now.
-    /// The stages keep their lines until newer ones replace them, and the rate stays. A new codec
+    /// The stages keep their sizes until newer ones replace them, and the rate stays. A new codec
     /// is another encoder and another decoder: both start as at the session's start.
     pub fn reformat(mut self, id: u32, new_codec: bool) -> Self {
         if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
             for work in [&mut s.encoder, &mut s.decoder] {
                 match new_codec {
                     true => *work = Work::new(s.cfg.opening),
-                    false => work.small.clear(),
+                    false => work.reformat(),
                 }
             }
         }
@@ -1292,21 +1549,28 @@ impl Host {
 
         let lost: f64 = s.seen.iter().map(|x| f64::from(x.lost)).sum();
         let packets: f64 = s.seen.iter().map(|x| f64::from(x.packets)).sum();
-        let window_us = s.window_us();
-        let recent = |at_us: f64| now_us - at_us < window_us;
+        let small = s.used.iter().filter(|u| !u.2).count();
+        // A frame that came early waits for the one before it. The host is late where most do.
+        let half = s.clock(now_us).half;
+        let newest = s.flight.iter().rev().take(half);
+        let queued = newest.filter(|f| f.sent.queued).count();
         let why = [
-            (recent(s.silent_us), Why::NoReports),
-            (s.too_slow(s.clock(now_us).half), Why::LinkTooSlow),
-            (recent(s.queued_us), Why::HostLate),
-            (recent(s.behind_us), Why::LinkBehind),
+            (s.silent_us == now_us, Why::NoReports),
+            (s.too_slow(half), Why::LinkTooSlow),
+            (2 * queued > half, Why::HostLate),
+            (s.behind_us == now_us, Why::LinkBehind),
             (lost > LOSS_SHOWN * packets, Why::LinkLoss),
             (s.encoder.slow, Why::EncoderSlow),
             (s.decoder.slow, Why::DecoderSlow),
-            (
-                s.flight.back().is_some_and(|f| !f.at_least_half),
-                Why::PictureNeedsNoMore,
-            ),
+            (2 * small > s.used.len(), Why::PictureNeedsNoMore),
         ];
+        // Every reason steps. The first one that is shown is the line's.
+        let mut shown_why = Why::Bound;
+        for (shown, (holds, why)) in s.shown.iter_mut().zip(why).rev() {
+            if shown.step(now_us, holds) {
+                shown_why = why;
+            }
+        }
         Decision {
             budget,
             target: s.target,
@@ -1315,7 +1579,7 @@ impl Host {
             factor,
             cost: s.cost,
             stage,
-            why: why.iter().find(|w| w.0).map_or(Why::Bound, |w| w.1),
+            why: shown_why,
             hold_video,
             sample: None,
             trouble,
@@ -1399,6 +1663,7 @@ mod tests {
             encode_wait_us: None,
             encode_us: None,
             encode_stay_us: None,
+            encoder_rate: None,
         };
         for off in [-9.0, 0.0, 9.0] {
             let (_, span_us) = sent.hand_off(10.0 * PACKET + off);
@@ -1408,29 +1673,156 @@ mod tests {
         assert!(near(span_us, 9.0), "{span_us}");
     }
 
-    /// The hold once frames of `part` of the stage's limit stayed in it longer and longer.
-    fn hold_after_a_rise(part: f64, time_us: f64) -> f64 {
+    /// The cap, and whether the stage is slow, once frames of `part` of its limit backed up.
+    fn after_a_backlog(part: f64) -> (f64, bool) {
         let mut work = Work::new(40.0 * T);
         for index in 0..60 {
             let c = Clock {
-                now_us: f64::from(index) * T,
+                now_us: 1.1 * f64::from(index) * T,
                 interval_us: T,
                 half: 4,
                 budget: work.limit,
+                applied: work.limit,
+                opening: 40.0 * T,
                 last_sent: 0,
             };
             let stay_us = (1.5 + 0.1 * f64::from(index)) * T;
-            let inside = Some((c.now_us - stay_us, stay_us));
-            work.finished(&c, part * work.limit, Some(time_us), inside);
+            let bytes = part * work.limit.min(40.0 * T);
+            let done = Done {
+                at_us: c.now_us,
+                bytes,
+                time_us: bytes / 40.0,
+            };
+            work.finished(&c, done, c.now_us - stay_us, stay_us);
         }
-        work.hold_us
+        (work.cap, work.slow)
+    }
+
+    /// The cost after 60 frames of these runs, each its bytes and the pause before it. They leave at
+    /// 1.25 of the known speed, and the last byte comes `late_us` later than their way out says.
+    fn cost_after(runs: &[(f64, f64)], late_us: fn(u64) -> f64) -> f64 {
+        let cfg = Config {
+            interval_us: 1e6 / 240.0,
+            upper: 1e6,
+            opening: 1e6,
+            stamp_error_us: 380.0,
+            ..config()
+        };
+        let mut host = Host::new(None).join(ID, cfg, 0.0);
+        host.sessions[0].start_at(0.0, KNOWN_COST);
+        let pace = PROBING / KNOWN_COST;
+        for index in 1..=60 {
+            let mut at_us = index as f64 * 1e6 / 240.0;
+            let first_us = at_us + PACKET / pace;
+            let runs = runs.iter().map(|&(bytes, pause_us)| {
+                let start_us = at_us + pause_us;
+                at_us = start_us + bytes / pace;
+                Run {
+                    start_us,
+                    bytes,
+                    pace,
+                }
+            });
+            let mut sent = settled(0.004).0.sessions[0].flight[0].sent.clone();
+            (sent.index, sent.runs) = (index, runs.collect());
+            sent.packets = (sent.bytes() / PACKET) as u32;
+            let report = Report {
+                index,
+                first_us: Some(first_us),
+                last_us: at_us + late_us(index),
+                after_first: sent.bytes() - PACKET,
+                gap_us: 0.0,
+                packets: sent.packets,
+                last_quarter: None,
+            };
+            host = step(host, ID, at_us, Fact::Sent(&sent)).0;
+            host = step(host, ID, at_us + 1e3, Fact::Report(&report)).0;
+        }
+        host.sessions[0].cost.unwrap()
+    }
+
+    const KNOWN_COST: f64 = 0.0028;
+
+    /// The link stretches 720 KB by 400 us, about as much as the stamps err. Half of such frames
+    /// read as stretched, and the others are no sign of a faster link.
+    #[test]
+    fn a_stretch_within_the_stamps_error_is_the_known_link() {
+        let whole = [(720e3, 0.0)];
+        let of_two = |index| if index % 2 == 0 { 360.0 } else { 400.0 };
+        assert!(near(cost_after(&whole, of_two), KNOWN_COST));
+        assert!(cost_after(&whole, |_| 50.0) < 0.9 * KNOWN_COST);
+        // The link catches up in the pause, and too little comes after it to tell.
+        let tail = [(720e3, 0.0), (6e3, 1e3)];
+        assert_eq!(cost_after(&tail, |_| 0.0), KNOWN_COST);
     }
 
     #[test]
-    fn a_rise_that_cuts_nothing_leaves_the_hold() {
-        assert!(hold_after_a_rise(1.0, T) > 0.0, "full frames are cut");
-        assert_eq!(hold_after_a_rise(0.05, T), 0.0, "tiny frames");
-        assert_eq!(hold_after_a_rise(1.0, 0.5 * T), 0.0, "times with room");
+    fn the_host_is_late_where_most_frames_wait() {
+        for (one_in, late) in [(1, true), (2, false), (8, false)] {
+            let mut host = settled(0.004).0;
+            let mut why = Why::Bound;
+            for index in 240..360 {
+                let now_us = index as f64 * T;
+                let mut sent = host.sessions[0].flight.back().unwrap().sent.clone();
+                (sent.index, sent.queued) = (index, index % one_in == 0);
+                sent.runs[0].start_us = now_us;
+                let (next, decision) = step(host, ID, now_us, Fact::Sent(&sent));
+                (host, why) = (next, decision.unwrap().why);
+                host.sessions[0].flight.back_mut().unwrap().reported = true;
+            }
+            assert_eq!(why == Why::HostLate, late, "one in {one_in}: {why:?}");
+        }
+    }
+
+    #[test]
+    fn a_backlog_of_tiny_frames_leaves_the_limit() {
+        assert!(after_a_backlog(1.0).0 < 40.0 * T, "full frames are cut");
+        assert_eq!(after_a_backlog(0.05), (f64::INFINITY, false), "tiny frames");
+    }
+
+    /// A stage that takes a little over an interval at every size. Three intervals of work wait in
+    /// it at most, and then the host skips a tick now and then.
+    #[test]
+    fn a_full_stage_is_tried_again() {
+        let mut work = Work::new(40.0 * T);
+        let (mut ready_us, mut out_us) = (0.0, 0.0);
+        let (mut tries, mut before) = (vec![], false);
+        for _ in 0..60 * 90 {
+            ready_us += T;
+            let skips = out_us - ready_us > 3.0 * T;
+            ready_us += if skips { T } else { 0.0 };
+            out_us = 1.05 * T + ready_us.max(out_us);
+            let c = Clock {
+                now_us: out_us,
+                interval_us: T,
+                half: 4,
+                budget: work.limit,
+                applied: work.limit,
+                opening: 40.0 * T,
+                last_sent: 0,
+            };
+            let done = Done {
+                at_us: out_us,
+                bytes: work.limit.min(40.0 * T),
+                time_us: 1.05 * T,
+            };
+            work.finished(&c, done, ready_us, out_us - ready_us);
+            // A try is two sizes, one trial after the other.
+            let on_trial = work.trial.is_some();
+            if on_trial && !before {
+                tries.push(out_us);
+            }
+            before = on_trial;
+            let restored = work.slow && work.cap == f64::INFINITY;
+            assert!(tries.is_empty() || on_trial || restored);
+        }
+        let waits: Vec<f64> = tries.windows(2).map(|t| (t[1] - t[0]) / RETRY_US).collect();
+        assert_eq!(waits.len(), 3, "{waits:?}");
+        let doubles = waits.iter().zip([1.0, 2.0, 4.0]);
+        assert!(
+            doubles.into_iter().all(|(w, n)| (n..n + 0.5).contains(w)),
+            "{waits:?}"
+        );
     }
 
     /// Frames `from..to`, big and small in turn, over a link that takes `cost` per byte, through a
@@ -1456,6 +1848,7 @@ mod tests {
                 encode_wait_us: Some(0.0),
                 encode_us: Some(2e3),
                 encode_stay_us: None,
+                encoder_rate: None,
             };
             let last_us = now_us + 5e3 + bytes * cost;
             let report = Report {
@@ -1494,10 +1887,63 @@ mod tests {
         (a / b - 1.0).abs() < 0.02
     }
 
-    /// A session settled on 100 Mbit/s, or where the decoder's line lies.
+    /// A session settled on 100 Mbit/s, or at the mode's top.
     fn settled(cost: f64) -> (Host, Decision) {
         let host = Host::new(None).join(ID, config(), 0.0);
         now(drive(host, 1..240, cost, 0))
+    }
+
+    /// A session whose decoder has a cap that takes no step up.
+    fn capped() -> (Host, Decision) {
+        let (mut host, _) = settled(0.004);
+        let work = &mut host.sessions[0].decoder;
+        (work.cap, work.hold_end_us) = (10.0 * T, f64::INFINITY);
+        now(drive(host, 240..241, 0.004, 0))
+    }
+
+    /// The cost after a silence over the one before it. Frames of four packets waited it out, and
+    /// come with `first` of them in the first read and the others at `cost` a byte.
+    fn after_a_silence(first: f64, cost: f64) -> f64 {
+        let (mut host, before) = settled(0.08);
+        let known = before.cost.unwrap();
+        let mut sent = host.sessions[0].flight.back().unwrap().sent.clone();
+        let mut at_us = sent.end_us();
+        for index in 240..247 {
+            at_us += T;
+            let run = Run {
+                start_us: at_us,
+                bytes: 4.0 * PACKET,
+                pace: 1.0 / known,
+            };
+            (sent.index, sent.packets, sent.runs) = (index, 4, vec![run]);
+            host = step(host, ID, sent.end_us(), Fact::Sent(&sent)).0;
+        }
+        let cut = host.sessions[0].cost.unwrap();
+        assert!(cut > 1.5 * known, "{cut} after the silence");
+        at_us = sent.end_us();
+        for index in 240..244 {
+            let after_first = (4.0 - first) * PACKET;
+            let report = Report {
+                index,
+                first_us: Some(at_us),
+                last_us: at_us + after_first * cost,
+                after_first,
+                gap_us: 0.0,
+                packets: 4,
+                last_quarter: Some(1),
+            };
+            at_us = report.last_us;
+            host = step(host, ID, at_us, Fact::Report(&report)).0;
+        }
+        host.sessions[0].cost.unwrap() / known
+    }
+
+    #[test]
+    fn a_silences_cut_stays_only_when_frames_read_slower() {
+        let in_one_read = after_a_silence(4.0, 0.0);
+        assert!(near(in_one_read, 1.0), "{in_one_read}");
+        let slower = after_a_silence(1.0, 0.24);
+        assert!(slower > 1.5, "{slower}");
     }
 
     #[test]
@@ -1520,33 +1966,31 @@ mod tests {
 
     #[test]
     fn a_new_codec_starts_the_stages_anew() {
-        let (host, before) = settled(0.004);
+        let (host, before) = capped();
         assert_eq!(before.stage, Stage::Decoder);
         assert!(before.budget > 2.0 * config().opening, "{before:?}");
         let (host, after) = now(host.reformat(ID, true));
         assert_eq!(after.budget, config().opening);
         assert!(near(after.cost.unwrap(), before.cost.unwrap()));
         let work = &host.sessions[0].decoder;
-        assert!(work.line.is_none() && work.small.is_empty());
-        let (_, again) = now(drive(host, 240..480, 0.004, 0));
-        assert!(near(again.budget, before.budget), "{before:?} {again:?}");
+        assert!(work.cap.is_infinite() && work.recent.is_empty());
+        let (_, again) = now(drive(host, 241..480, 0.004, 0));
+        assert!(again.budget > before.budget, "{before:?} {again:?}");
     }
 
-    /// The rate never dips, though the small frames of the new mode are still to come.
     #[test]
-    fn a_new_mode_keeps_the_stages_lines() {
-        let (host, before) = settled(0.004);
+    fn a_new_mode_keeps_the_stages_sizes() {
+        let (host, before) = capped();
         assert_eq!(before.stage, Stage::Decoder);
         let (mut host, after) = now(host.reformat(ID, false));
         assert_eq!((after.stage, after.budget), (before.stage, before.budget));
         let work = &host.sessions[0].decoder;
-        assert!(work.line.is_some() && work.small.is_empty());
-        for from in 240..300 {
+        assert!(work.cap.is_finite() && work.recent.is_empty());
+        for from in 241..300 {
             let (next, later) = now(drive(host, from..from + 1, 0.004, 0));
             host = next;
             assert!(near(later.budget, before.budget), "{before:?} {later:?}");
         }
-        assert_eq!(host.sessions[0].decoder.small.len(), SMALL_FRAMES);
     }
 
     #[test]
@@ -1563,8 +2007,8 @@ mod tests {
         assert_eq!(after.stage, before.stage);
     }
 
-    /// Without picture times each hand-in finishes a frame, so the decoder's limit rises with no
-    /// line. The first picture turns the times on, and they bind.
+    /// Without picture times each hand-in finishes a frame, and one that did not wait says no time.
+    /// The first picture turns the decoder's own times on.
     #[test]
     fn picture_times_begin_with_the_first_picture() {
         let host = Host::new(None).join(ID, config(), 0.0);
@@ -1573,8 +2017,9 @@ mod tests {
         assert_eq!(without.stage, Stage::Mode);
         let (host, with) = now(drive(host, 240..480, 0.004, 300));
         assert!(host.sessions[0].pictures);
-        assert_eq!(with.stage, Stage::Decoder);
-        assert!(near(with.budget, 0.3 * T / 0.02), "{with:?}");
+        assert_eq!(with.budget, without.budget);
+        let times = &host.sessions[0].decoder.recent;
+        assert!(times.iter().any(|f| f.time_us > 0.0));
     }
 
     /// The rule, with a session known to report its pictures before the first one comes.
@@ -1731,6 +2176,7 @@ mod tests {
                             encode_wait_us: maybe(rng, 0.0).map(|_| number(rng, 100.0)),
                             encode_us: maybe(rng, 0.0).map(|_| number(rng, 4e3)),
                             encode_stay_us: maybe(rng, 0.0).map(|_| number(rng, 30e3)),
+                            encoder_rate: maybe(rng, 0.0).map(|_| number(rng, 100.0)),
                         };
                         Fact::Sent(&sent)
                     }

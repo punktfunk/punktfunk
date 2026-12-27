@@ -1,8 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import {
-	Check,
 	ChevronRight,
-	Clipboard,
 	Gamepad2,
 	LineChart,
 	Loader2,
@@ -11,14 +9,16 @@ import {
 	ZapOff,
 } from "lucide-react";
 import { motion } from "motion/react";
-import { type FC, type ReactNode, useState } from "react";
+import type { FC, ReactNode } from "react";
 import type { ActiveGame } from "@/api/gen/model/activeGame";
 import type { CaptureMeta } from "@/api/gen/model/captureMeta";
+import type { ControllerRow } from "@/api/gen/model/controllerRow";
 import type { SessionInfo } from "@/api/gen/model/sessionInfo";
 import type { SessionRow } from "@/api/gen/model/sessionRow";
 import type { SessionSummary } from "@/api/gen/model/sessionSummary";
 import type { StreamInfo } from "@/api/gen/model/streamInfo";
 import { type AvatarProfile, ProfileAvatar } from "@/components/profile-avatar";
+import { ReportButton } from "@/components/report-dialog";
 import { ROW } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,6 +31,7 @@ import {
 	fmtSpan,
 } from "@/lib/format";
 import { hostText } from "@/lib/host-messages";
+import { personBrowser } from "@/lib/person";
 import { m } from "@/paraglide/messages";
 import { levelLabel } from "@/sections/Devices/access";
 
@@ -163,22 +164,66 @@ const AUTO_PLAYER = "auto";
 /** Prefix of a share pick's value: `share:0` joins Player 1's controller. */
 const SHARE_PLAYER = "share:";
 
+/** What the per-session routes need of a row: a session's, or a controller's. */
+type ById = Pick<SessionRow, "id">;
+type PlayerPick = ById &
+	Pick<SessionRow, "preferred_pad_slot" | "shared_pad_slot">;
+
 /** The Player choice's value for a row: a share, a pick, or the first-free claim. */
-function playerValue(row: SessionRow): string {
+function playerValue(row: PlayerPick): string {
 	if (row.shared_pad_slot != null)
 		return `${SHARE_PLAYER}${row.shared_pad_slot}`;
 	return row.preferred_pad_slot?.toString() ?? AUTO_PLAYER;
 }
 
 export interface SessionActions {
-	onStop: (row: SessionRow) => void;
+	onStop: (row: ById) => void;
 	onMute: (row: SessionRow, muted: boolean) => void;
 	onAccess: (row: SessionRow, level: string) => void;
 	/** `null` hands the session back to the host's first-free claim. `share` joins that
 	 * slot's controller instead of taking it. */
-	onPlayer: (row: SessionRow, slot: number | null, share: boolean) => void;
+	onPlayer: (row: ById, slot: number | null, share: boolean) => void;
 	busy: boolean;
 }
+
+/** The Player choice of a row's menu. Four, not the host's sixteen slots: local co-op seats four. */
+const PlayerChoice: FC<{
+	row: PlayerPick;
+	onPlayer: SessionActions["onPlayer"];
+}> = ({ row, onPlayer }) => (
+	<MenuChoice
+		label={m.sessions_player()}
+		value={playerValue(row)}
+		onChange={(v) => {
+			const share = v.startsWith(SHARE_PLAYER);
+			const slot = share ? v.slice(SHARE_PLAYER.length) : v;
+			onPlayer(row, slot === AUTO_PLAYER ? null : Number(slot), share);
+		}}
+		options={[
+			{ value: AUTO_PLAYER, label: m.sessions_player_auto() },
+			...[0, 1, 2, 3].map((slot) => ({
+				value: slot.toString(),
+				label: m.sessions_player_n({ n: slot + 1 }),
+			})),
+			...[0, 1, 2, 3].map((slot) => ({
+				value: `${SHARE_PLAYER}${slot}`,
+				label: m.sessions_player_share_n({ n: slot + 1 }),
+			})),
+		]}
+	/>
+);
+
+/** A row's controllers as badges, one per player number. */
+const PadBadges: FC<{ pads: number[] }> = ({ pads }) => (
+	<>
+		{pads.map((slot) => (
+			<Badge key={slot} variant="outline" className="tabular-nums">
+				<Gamepad2 className="size-3" />
+				{m.sessions_player_n({ n: slot + 1 })}
+			</Badge>
+		))}
+	</>
+);
 
 /**
  * A live session. `stream` is set only on the row the host reports numbers for. A seat's row
@@ -284,12 +329,7 @@ export const SessionRowView: FC<
 						row.access_level === "custom") && (
 						<Badge variant="secondary">{levelLabel(row.access_level)}</Badge>
 					)}
-					{row.pads.map((slot) => (
-						<Badge key={slot} variant="outline" className="tabular-nums">
-							<Gamepad2 className="size-3" />
-							{m.sessions_player_n({ n: slot + 1 })}
-						</Badge>
-					))}
+					<PadBadges pads={row.pads} />
 				</>
 			}
 			facts={facts.join(" · ")}
@@ -343,33 +383,7 @@ export const SessionRowView: FC<
 									]}
 								/>
 							)}
-							{/* Four, not the host's sixteen slots: local co-op seats four. */}
-							{nativeLanes && (
-								<MenuChoice
-									label={m.sessions_player()}
-									value={playerValue(row)}
-									onChange={(v) => {
-										const share = v.startsWith(SHARE_PLAYER);
-										const slot = share ? v.slice(SHARE_PLAYER.length) : v;
-										onPlayer(
-											row,
-											slot === AUTO_PLAYER ? null : Number(slot),
-											share,
-										);
-									}}
-									options={[
-										{ value: AUTO_PLAYER, label: m.sessions_player_auto() },
-										...[0, 1, 2, 3].map((slot) => ({
-											value: slot.toString(),
-											label: m.sessions_player_n({ n: slot + 1 }),
-										})),
-										...[0, 1, 2, 3].map((slot) => ({
-											value: `${SHARE_PLAYER}${slot}`,
-											label: m.sessions_player_share_n({ n: slot + 1 }),
-										})),
-									]}
-								/>
-							)}
+							{nativeLanes && <PlayerChoice row={row} onPlayer={onPlayer} />}
 						</RowMenu>
 					)}
 				</>
@@ -377,6 +391,58 @@ export const SessionRowView: FC<
 		/>
 	);
 };
+
+/**
+ * A device used as a controller: its gamepads reach the host's games and it gets no picture.
+ * The row shows Disconnect and the player choice. It has no stream to mute or to measure.
+ */
+export const ControllerRowView: FC<
+	Pick<SessionActions, "onStop" | "onPlayer" | "busy"> & {
+		row: ControllerRow;
+		profile?: AvatarProfile;
+		seat?: boolean;
+	}
+> = ({ row, profile, seat, onStop, onPlayer, busy }) => (
+	<Frame
+		lead={
+			profile ? (
+				<ProfileAvatar profile={profile} className="size-7 text-xs" />
+			) : (
+				<Gamepad2 className="size-4 text-muted-foreground" />
+			)
+		}
+		title={
+			<>
+				<span className="size-2 rounded-full bg-[var(--success)]" />
+				<Who profile={profile} device={row.client_name || row.client} />
+				<PadBadges pads={row.pads} />
+			</>
+		}
+		facts={[
+			m.sessions_used_as_controller(),
+			seat ? m.home_own_desktop() : undefined,
+			fmtSpan(row.uptime_s),
+		]
+			.filter(Boolean)
+			.join(" · ")}
+		actions={
+			<>
+				<Button
+					variant="destructive"
+					size="sm"
+					disabled={busy}
+					onClick={() => onStop(row)}
+				>
+					<ZapOff className="size-3.5" />
+					<Label>{m.common_disconnect()}</Label>
+				</Button>
+				<RowMenu label={m.common_more_actions()} disabled={busy}>
+					<PlayerChoice row={row} onPlayer={onPlayer} />
+				</RowMenu>
+			</>
+		}
+	/>
+);
 
 /** Why a `local` launch died when the host says, else where the game runs. */
 const localFacts = (game: ActiveGame): string =>
@@ -532,16 +598,15 @@ export function recordingOf(
 
 /**
  * One past session: the device, how long, when, and its performance recording when it left one;
- * its numbers fold under it. Copy hands over the API's own answer, so what is pasted into an
- * issue is what the host said.
+ * its numbers fold under it, with the way to report a problem it had.
  */
 export const RecentSessionRow: FC<{
 	session: SessionSummary;
 	/** Its recording's id, when it left one. */
 	recording?: string;
 }> = ({ session, recording }) => {
-	const [copied, setCopied] = useState(false);
 	const span = session.bitrate;
+	const started = session.bringup_ms / 1000;
 	const facts = [
 		session.mode,
 		`${session.codec.toUpperCase()} ${session.bit_depth}-bit ${session.chroma}`,
@@ -559,17 +624,12 @@ export const RecentSessionRow: FC<{
 		session.gyro && m.status_last_gyro({ count: session.gyro.stalls }),
 		session.hdr && "HDR",
 		session.join && m.status_last_join(),
+		started > 0 &&
+			m.status_last_started({
+				seconds: fmtNumber(started, started < 10 ? 1 : 0),
+			}),
 		m.status_last_ended({ reason: endedLabel(session) }),
 	].filter(Boolean) as string[];
-	const copy = () => {
-		try {
-			navigator.clipboard.writeText(JSON.stringify(session, null, 2));
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1500);
-		} catch {
-			// Clipboard denied: the numbers are on screen, nothing worth interrupting for.
-		}
-	};
 	return (
 		<motion.li variants={ROW} className="py-3 first:pt-0 last:pb-0">
 			<div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
@@ -596,14 +656,10 @@ export const RecentSessionRow: FC<{
 				<p className="text-xs text-muted-foreground tabular-nums">
 					{facts.join(" · ")}
 				</p>
-				<Button variant="outline" size="sm" className="mt-2" onClick={copy}>
-					{copied ? (
-						<Check className="size-3.5 text-[var(--success)]" />
-					) : (
-						<Clipboard className="size-3.5" />
-					)}
-					{copied ? m.status_last_copied() : m.status_last_copy()}
-				</Button>
+				{/* A person's console can't read the host's logs. */}
+				{!personBrowser() && (
+					<ReportButton session={session} size="sm" className="mt-2" />
+				)}
 			</Details>
 		</motion.li>
 	);

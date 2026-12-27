@@ -134,7 +134,8 @@ impl SessionPlanes {
 /// client's feedback, and that writes a VR session's `poses` to the pose plane. Grants, pad slots
 /// and the pad feed come from the session's `controls`; the pointer route, seat devices and mic
 /// from the scope's planes; the rumble lease and the Steam pad fold from its `knobs`. The
-/// touchpad and pen it builds are the ones in `sinks`. The scope joins the thread.
+/// touchpad and pen it builds are the ones in `sinks`. What a game plays on the VR controllers'
+/// gamepad goes to `vr_feel`. The scope joins the thread.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_input_plane(
     scope: &mut SessionScope,
@@ -154,6 +155,7 @@ pub(super) fn spawn_input_plane(
     knobs: SessionKnobs,
     record: Option<super::abr::Recorder>,
     poses: Option<super::stream::vr::VrPoses>,
+    vr_feel: Option<super::stream::vr::VrPadFeel>,
 ) -> Result<()> {
     let conn = scope.conn().clone();
     let mic_tx = scope.planes().mic_tx.clone();
@@ -190,6 +192,7 @@ pub(super) fn spawn_input_plane(
                     stop,
                     counters,
                     knobs,
+                    vr_feel,
                 )
             })
             .context("spawn input thread")?;
@@ -207,10 +210,10 @@ pub(super) fn spawn_input_plane(
     Ok(())
 }
 
-/// The audio thread, except for the two frame-arithmetic sources: their clients want nothing
-/// else on the wire, and the rig's budget carries the audio reservation without a capture
-/// behind it. A joiner (`joined`) taps the owner's sink; `published` is where this session's
-/// thread names the sink it captures. `pcm_parts` is the session's `FEATURE_PCM_PARTS`.
+/// The audio thread, unless `source` captures no sound
+/// ([`Punktfunk1Source::captures_sound`]). A joiner (`joined`) taps the owner's sink;
+/// `published` is where this session's thread names the sink it captures. `pcm_parts` is the
+/// session's `FEATURE_PCM_PARTS`.
 /// Best-effort: a failed spawn is logged and the session streams without audio, because the
 /// other threads are already up.
 #[allow(clippy::too_many_arguments)]
@@ -229,10 +232,7 @@ pub(super) fn spawn_audio_plane(
     pcm_parts: bool,
     keeps_host: bool,
 ) {
-    if matches!(
-        source,
-        Punktfunk1Source::Synthetic | Punktfunk1Source::SyntheticAbr(..)
-    ) {
+    if !source.captures_sound() {
         return;
     }
     let conn = scope.conn().clone();
@@ -257,7 +257,7 @@ pub(super) fn spawn_audio_plane(
     let muted = controls.muted.clone();
     let counters = counters.clone();
     let spawned = scope.thread("punktfunk1-audio", move || {
-        audio_thread(super::audio::PlaneArgs {
+        let args = super::audio::PlaneArgs {
             conn,
             stop,
             audio_cap: cap,
@@ -273,7 +273,8 @@ pub(super) fn spawn_audio_plane(
             counters,
             audio_epochs,
             pcm_parts,
-        })
+        };
+        audio_thread(args, 0);
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "audio thread spawn failed — session continues without audio");
@@ -321,6 +322,11 @@ pub(super) fn spawn_planes(
         audio_epochs,
     } = ends;
     let (controls, counters) = (&wired.controls, &who.counters);
+    let mut poses = n.vr.as_ref().map(super::stream::vr::VrSession::poses);
+    if let Some(poses) = &poses {
+        poses.send_output(conn.clone(), controls.grants.clone());
+    }
+    let vr_feel = poses.as_mut().map(|poses| poses.gamepad(hello.gamepad));
     spawn_input_plane(
         scope,
         welcome,
@@ -335,12 +341,16 @@ pub(super) fn spawn_planes(
         feedback_tx,
         who.knobs,
         wired.shared.record.clone(),
-        n.vr.as_ref()
-            .map(super::stream::vr::VrSession::poses)
-            .inspect(|poses| poses.send_output(conn.clone(), controls.grants.clone())),
+        poses,
+        vr_feel,
     )?;
     if let Some(vr) = &n.vr {
         vr.tell_of_games(wired.launch_outcome_tx.clone());
+        vr.show_on_host(wired.launch_outcome_tx.clone());
+        let shows_one = punktfunk_core::quic::v2::registry::FEATURE_SCREENS;
+        if n.features.has(shows_one) {
+            vr.look_for_flat_games(wired.launch_outcome_tx.clone());
+        }
     }
     // Handshake complete: CONNECTED. A client rejected earlier never emits either.
     emit_connected(
@@ -451,6 +461,7 @@ fn register_live(
                     hdr: n.welcome.color.is_hdr(),
                 },
             ),
+            monitor: n.terms.mirrored().map(str::to_owned),
         },
         Some(conn.v2_session().session_id),
     ))

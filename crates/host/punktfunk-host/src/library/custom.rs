@@ -67,6 +67,8 @@ pub struct CustomEntry {
     #[schema(read_only)]
     pub person: bool,
     #[serde(flatten)]
+    pub accounts: TitleAccounts,
+    #[serde(flatten)]
     pub meta: GameMeta,
 }
 
@@ -150,6 +152,8 @@ pub struct ProviderEntryInput {
     #[serde(default)]
     pub install: Option<super::downloads::Install>,
     #[serde(flatten)]
+    pub accounts: TitleAccounts,
+    #[serde(flatten)]
     pub meta: GameMeta,
 }
 
@@ -183,6 +187,7 @@ impl From<CustomEntry> for GameEntry {
             ids: c.ids,
             filled: BTreeMap::new(),
             install: c.install,
+            accounts: c.accounts,
             meta: c.meta,
         }
     }
@@ -266,6 +271,9 @@ pub struct Catalog {
     /// the store's id space.
     #[serde(default)]
     pub claims: BTreeMap<String, String>,
+    /// `provider id → the accounts its launcher knows`, as the provider last reported them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, Vec<LauncherAccount>>,
 }
 
 /// On-disk `library.json`: v1 is a bare array, v2 is [`Catalog`]. Untagged so v1 still loads;
@@ -296,7 +304,7 @@ fn read_catalog(shelf: Shelf) -> Result<Catalog> {
             Ok(LibraryFile::V2(c)) => c,
             Ok(LibraryFile::Legacy(entries)) => Catalog {
                 entries,
-                claims: BTreeMap::new(),
+                ..Catalog::default()
             },
             Err(e) => anyhow::bail!("parse {}: {e}", path.display()),
         },
@@ -364,22 +372,49 @@ pub fn get_custom(id: &str) -> Option<CustomEntry> {
 
 /// The profile in view's own titles: on a seat host its own rows, on any other host the names
 /// its seat published ([`own_titles`]), which start nothing there. On a person's own account a
-/// row that person didn't write is left out.
+/// row that person didn't write is left out, and on any seat one its launcher hides.
 pub(crate) fn own_entries(view: &View) -> Vec<CustomEntry> {
+    own_rows(view).into_iter().map(|(_, e)| e).collect()
+}
+
+/// [`own_entries`], each with its [`start_key`].
+fn own_rows(view: &View) -> Vec<(Option<String>, CustomEntry)> {
     if keeps_own_titles() {
         let own = pf_paths::seat::own_account();
         let rows = catalog_of(Shelf::Own);
         return rows
             .entries
             .iter()
-            .filter(|e| e.person || !own)
-            .cloned()
+            .filter(|e| (e.person || !own) && e.accounts.hidden_by.is_empty())
+            .map(|e| (start_key(e), e.clone()))
             .collect();
     }
     own_titles(view)
         .into_iter()
-        .map(CustomEntry::from)
+        .map(|t| (t.start.clone(), t.into()))
         .collect()
+}
+
+/// [`own_entries`] less those one of `shared`, the box's rows in `view`, lists already. The
+/// box's games are in a seat's own launcher too, so a plugin there finds them again. Both rows
+/// start on the seat's host, so an equal [`start_key`] starts the same game.
+pub(crate) fn own_beside(view: &View, shared: &[CustomEntry]) -> Vec<CustomEntry> {
+    let own = own_rows(view);
+    if own.iter().all(|(key, _)| key.is_none()) {
+        return own.into_iter().map(|(_, e)| e).collect();
+    }
+    let shared: HashSet<String> = shared.iter().filter_map(start_key).collect();
+    own.into_iter()
+        .filter(|(key, _)| key.as_ref().is_none_or(|k| !shared.contains(k)))
+        .map(|(_, e)| e)
+        .collect()
+}
+
+/// A hash of the plugin that published `e` and how it starts, 16 lowercase hex. `None` for a row
+/// no plugin published, or one that starts nothing.
+pub(crate) fn start_key(e: &CustomEntry) -> Option<String> {
+    let recipe = serde_json::to_vec(&(e.provider.as_ref()?, e.launch.as_ref()?)).ok()?;
+    Some(hex::encode(&Sha256::digest(recipe)[..8]))
 }
 
 /// `store id → provider id` for every claimed store ([`Catalog::claims`]).
@@ -553,6 +588,7 @@ pub fn add_custom(input: CustomInput, person: bool) -> Result<CustomEntry> {
         audio: audio_policy(input.audio),
         ids: BTreeMap::new(),
         install: None,
+        accounts: TitleAccounts::default(),
         person,
         meta: input.meta,
     };
@@ -752,6 +788,7 @@ pub fn validate_provider_payload(
         .flatten();
     for e in inputs.iter_mut() {
         sanitize_ids(&mut e.ids);
+        sanitize_tags(&mut e.accounts);
     }
     let mut dropped = Vec::new();
     inputs.retain(|e| match entry_fault(provider, manifest.as_ref(), e) {
@@ -912,6 +949,7 @@ fn reconcile_on(
                 ..i
             }),
             person,
+            accounts: input.accounts,
             meta: input.meta,
         });
     }
@@ -1010,8 +1048,32 @@ pub fn reconcile_provider(
     Ok(MutateOutcome::Done(result))
 }
 
-/// Releases the store claim as well (`DELETE /library/provider/{provider}`), on the shelf the
-/// provider writes. No event when nothing changed.
+/// Replace the accounts `provider` reports (`PUT /library/provider/{provider}/accounts`), on the
+/// shelf it writes. Saves and emits `library.changed` only on a change.
+pub fn report_accounts(provider: &str, accounts: Vec<LauncherAccount>) -> Result<()> {
+    let accounts = sanitize_accounts(accounts);
+    let shelf = provider_shelf();
+    let _serial = catalog_lock();
+    let mut catalog = read_catalog(shelf)?;
+    let had = catalog
+        .accounts
+        .get(provider)
+        .map_or(&[][..], Vec::as_slice);
+    if had == accounts {
+        return Ok(());
+    }
+    match accounts.is_empty() {
+        true => catalog.accounts.remove(provider),
+        false => catalog.accounts.insert(provider.to_string(), accounts),
+    };
+    save_catalog(shelf, &catalog)?;
+    emit_changed(provider);
+    Ok(())
+}
+
+/// Releases the store claim and drops the accounts as well (`DELETE
+/// /library/provider/{provider}`), on the shelf the provider writes. No event when nothing
+/// changed.
 pub fn delete_provider(provider: &str) -> Result<usize> {
     let shelf = provider_shelf();
     let _serial = catalog_lock();
@@ -1024,7 +1086,8 @@ pub fn delete_provider(provider: &str) -> Result<usize> {
     let claims_before = catalog.claims.len();
     catalog.claims.retain(|_, p| p != provider);
     let released = claims_before - catalog.claims.len();
-    if removed > 0 || released > 0 {
+    let accounts = catalog.accounts.remove(provider);
+    if removed > 0 || released > 0 || accounts.is_some() {
         if released > 0 {
             tracing::info!(provider, released, "library: store claim released");
         }
@@ -1124,6 +1187,7 @@ mod tests {
             ids: BTreeMap::new(),
             install: None,
             person: false,
+            accounts: TitleAccounts::default(),
             meta: GameMeta::default(),
         }
     }
@@ -1142,6 +1206,7 @@ mod tests {
             audio: None,
             ids: BTreeMap::new(),
             install: None,
+            accounts: TitleAccounts::default(),
             meta: GameMeta::default(),
         }
     }
@@ -1419,7 +1484,7 @@ mod tests {
         let c = match serde_json::from_str::<LibraryFile>(v1).unwrap() {
             LibraryFile::Legacy(entries) => Catalog {
                 entries,
-                claims: BTreeMap::new(),
+                ..Catalog::default()
             },
             LibraryFile::V2(_) => panic!("an array must not parse as v2"),
         };

@@ -17,6 +17,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use bytemuck::{Pod, Zeroable};
 
+/// The worker's image, beside the host's own.
+pub const WORKER_EXE: &str = "punktfunk-capture-worker.exe";
+
+/// The worker's argument for one question instead of a session: does the adapter whose LUID, as
+/// a decimal `i64`, follows open a PyroWave encoder? Exit code 0 is a yes. The host asks in a
+/// process of its own because a Vulkan driver can hang or crash the one that loads it.
+pub const PROBE_PYROWAVE: &str = "--probe-pyrowave";
+
+/// The line a [`PROBE_PYROWAVE`] worker writes to stdout just before the open. A worker that ends
+/// without it never got to ask, so its exit says nothing about the GPU.
+pub const PROBE_ASKED: &str = "asked";
+
 /// `"PFCW"`, first in every [`Frame`]: a stray write on the pipe is refused, not parsed.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"PFCW");
 

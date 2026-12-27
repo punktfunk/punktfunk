@@ -31,6 +31,9 @@ struct ConnectFlow {
     /// A delegated-approval connect is in flight (host parks it until the operator approves):
     /// drives the cancelable "Waiting for approval" prompt and the pin-as-paired on success.
     @Binding var awaitingApproval: ApprovalRequest?
+    /// The join through an invite that this side is at. `SideView` runs `dial(_:)` for each of
+    /// its attempts.
+    @Binding var join: InviteJoin?
     /// The profile picker a connect is waiting on.
     @Binding var profileAsk: ProfileAsk?
     /// The wait for the picked profile's seat to come up.
@@ -78,7 +81,8 @@ struct ConnectFlow {
     }
 
     /// The profile a dial plays as, and what opens it. `prompts`: a `ProfileLocked` close opens
-    /// the prompt rather than an error; `console` sends it to the console's instead.
+    /// the prompt rather than an error; `console` sends it to the console's instead. `controller`:
+    /// the dial, and any after a refusal, is a pad session's.
     struct ProfileDial {
         var id: String?
         var name: String?
@@ -87,6 +91,7 @@ struct ConnectFlow {
         var unlock: ProfileUnlock?
         var prompts = false
         var console: ConsoleDial?
+        var controller = false
     }
 
     /// `preset` is this connect's one-off pick ("Connect with ▸", a pinned card, a link's
@@ -94,16 +99,31 @@ struct ConnectFlow {
     /// the host's binding. A one-off NEVER rebinds the host: rebinding is always an explicit act
     /// in the edit sheet (design §5.2). `fromLink`: a pairing on the way resumes this connect.
     /// `linkFingerprint`: the certificate the link names, for a host no advert speaks for.
-    /// `ConnectPlan.door` picks the way in.
+    /// `ConnectPlan.door` picks the way in. A host with an invite is joined through it: no wake,
+    /// no trust question and no profile list, which all need its address.
+    ///
+    /// `controller` makes this device a controller for the host instead (`connectController` of
+    /// the model). Only a paired host is dialed for it, and nothing starts there: no host and no
+    /// profile's desktop is woken, and the host says so when that desktop isn't running.
     func connect(
         _ host: StoredHost, launchID: String? = nil,
         preset: PresetSelection = .inherit, allowTofu: Bool? = nil,
         fromLibrary: Bool = false, profile: ProfileChoice = .ask(), fromLink: Bool = false,
-        linkFingerprint: String? = nil
+        linkFingerprint: String? = nil, controller: Bool = false
     ) {
         guard life.isOpen, life.asking == nil else { return }
+        guard host.invite == nil else {
+            guard !model.isBusy, !controller else { return }
+            let profileID: String? = switch profile {
+            case .ask(let link): link
+            case .send(let id, _, _): id
+            }
+            join = InviteJoin(
+                host: host, launchID: launchID, preset: preset, profileID: profileID)
+            return
+        }
         let door = ConnectPlan.door(
-            pinned: host.pinnedSHA256 != nil, allowTofu: allowTofu,
+            pinned: host.pinnedSHA256 != nil, allowTofu: controller ? false : allowTofu,
             advertsTofu: discovery.hosts.contains { host.matches($0) && $0.allowsTofu },
             advertisedFingerprint: pinFingerprint(linkFingerprint) ?? advertisedFingerprint(for: host),
             fromLink: fromLink,
@@ -116,15 +136,17 @@ struct ConnectFlow {
                 then = { pinned in
                     flow.connect(
                         pinned, launchID: launchID, preset: preset,
-                        fromLibrary: fromLibrary, profile: profile)
+                        fromLibrary: fromLibrary, profile: profile, controller: controller)
                 }
             }
             approvalChoice = ApprovalRequest(
                 host: host, advertisedFingerprint: fingerprint, thenConnect: then)
         case .dial(let allowTofu, let asksProfile):
             // Before the profile list, so a sleeping host boots while it is asked.
-            sendAutoWake(host)
+            if !controller { sendAutoWake(host) }
             let dial: @MainActor (ProfileDial) -> Void = { profile in
+                var profile = profile
+                profile.controller = controller
                 startSession(
                     host, launchID: launchID, preset: preset, allowTofu: allowTofu,
                     fromLibrary: fromLibrary, profile: profile)
@@ -133,18 +155,37 @@ struct ConnectFlow {
             case .send(let id, let unlock, let console):
                 // The console asks for the password itself. Only a pinned host is sent one.
                 dial(ProfileDial(id: id, unlock: allowTofu ? nil : unlock, console: console))
-            case .ask(let link) where asksProfile: askProfile(host, link: link, go: dial)
+            case .ask(let link) where asksProfile:
+                askProfile(host, link: link, startsSeat: !controller, go: dial)
             case .ask: dial(ProfileDial())
             }
         }
     }
 
+    /// Dial the attempt a join is at: a card's to the host's record as it is now, a link's with the
+    /// link's own invite. Nothing is stored before the host lets this device in.
+    func dial(_ join: InviteJoin) {
+        startSessionDirect(
+            join.link == nil ? store.hosts.first { $0.id == join.host.id } ?? join.host : join.host,
+            invite: join.link, launchID: join.launchID, preset: join.preset, allowTofu: false,
+            profile: ProfileDial(id: join.profileID))
+    }
+
+    /// Cancel on the join's sheet, or a swipe: ends its dial, and the wait with it.
+    func cancelJoin() {
+        let dialing = join?.isDialing == true
+        join = nil
+        if dialing { model.disconnect() }
+    }
+
     /// Ask the host who is playing, then run `go` with the profile to dial as and what opens it.
     /// An ask slower than the grace raises the connect takeover; its Cancel drops the answer.
     /// `ConnectPlan.afterProfiles` decides what follows the list. The picker saves its pick only
-    /// with Remember on, and forgets the saved one without, as the console's does.
+    /// with Remember on, and forgets the saved one without, as the console's does. Without
+    /// `startsSeat` the pick is dialed as it stands: the host refuses one that isn't running.
     private func askProfile(
-        _ host: StoredHost, link: String?, go: @escaping @MainActor (ProfileDial) -> Void
+        _ host: StoredHost, link: String?, startsSeat: Bool = true,
+        go: @escaping @MainActor (ProfileDial) -> Void
     ) {
         let saved = (store.hosts.first { $0.id == host.id } ?? host).pickedProfile
         let ask = Life.Asking(hostID: host.id, hostName: host.displayName)
@@ -172,6 +213,10 @@ struct ConnectFlow {
                         prompts: true))
                 }
             }
+            let settle: @MainActor (String?, Bool) -> Void = { id, afterSheet in
+                settleSeat(
+                    host, rows: startsSeat ? rows : nil, id: id, afterSheet: afterSheet, go: unlocked)
+            }
             switch ConnectPlan.afterProfiles(
                 rows: rows, failed: answer.failed, saved: saved, link: link)
             {
@@ -179,14 +224,14 @@ struct ConnectFlow {
                 go(ProfileDial(id: id, name: name, prompts: true))
             case .settle(let id, let remember):
                 store.setProfile(host.id, remember)
-                settleSeat(host, rows: rows, id: id, go: unlocked)
+                settle(id, false)
             case .pick(let rows, let saved, let gone):
                 profileAsk = ProfileAsk(
                     host: host, content: .choose(rows, saved: saved, gone: gone), connects: true,
                     pick: { pick in
                         guard let pick else { return }
                         store.setProfile(host.id, pick.remember ? pick : nil)
-                        settleSeat(host, rows: rows, id: pick.id, afterSheet: true, go: unlocked)
+                        settle(pick.id, true)
                     })
             }
         }
@@ -367,7 +412,8 @@ struct ConnectFlow {
         // A host the probe calls down still gets the dial first: a routed host (VPN, another
         // subnet) answers without advertising. The tap already sent the magic packet, so only a
         // failed dial falls into the visible "Waking…" wait, which redials once it answers.
-        if wakesFirst(host) {
+        // A pad session wakes nothing.
+        if wakesFirst(host), !profile.controller {
             discovery.start() // so the wake-wait can pick up a host that moved address
             startSessionDirect(
                 host, launchID: launchID, preset: preset, allowTofu: allowTofu,
@@ -389,9 +435,10 @@ struct ConnectFlow {
     /// The actual dial, reached directly or from the waker once a woken host answers. It first
     /// learns what a live advert of the host publishes. `onUnreachable` hands a plain connect
     /// failure back to the caller (the wake-wait fallback) instead of the error alert. A dial the
-    /// console issued hands a `ProfileLocked` close and an unlock's wait back to the console.
+    /// console issued hands a `ProfileLocked` close and an unlock's wait back to the console. A
+    /// pad session's dial asks for no picture, so it takes the settings and the profile alone.
     private func startSessionDirect(
-        _ host: StoredHost, launchID: String? = nil,
+        _ host: StoredHost, invite: HostInvite? = nil, launchID: String? = nil,
         preset: PresetSelection = .inherit,
         allowTofu: Bool, fromLibrary: Bool = false, profile: ProfileDial = ProfileDial(),
         redialed: Bool = false,
@@ -410,12 +457,70 @@ struct ConnectFlow {
             if let pad = overrides?.gamepad.flatMap(PunktfunkConnection.GamepadType.init(name:)) {
                 effective.gamepadType = Int(pad.rawValue)
             }
+            let gamepad = GamepadManager.shared.resolveType(
+                setting: PunktfunkConnection.GamepadType(
+                    rawValue: UInt32(clamping: effective.gamepadType)) ?? .auto)
+            let onProfileUnknown: @MainActor () -> Bool = {
+                // One re-dial when the list still has the profile: a seat host refused a stale
+                // seat. Otherwise forget the pick, so the next connect asks.
+                guard !redialed, let profileID else {
+                    store.setProfile(host.id, nil)
+                    return false
+                }
+                Task { @MainActor in
+                    let answer = await ProfileFetch.list(host, within: ProfileFetch.wait)
+                    guard life.isOpen else { return }
+                    guard case .listed(let rows?) = answer,
+                          rows.contains(where: { $0.id == profileID }) else {
+                        store.setProfile(host.id, nil)
+                        model.errorMessage = L10n.dialHostReason(
+                            host: host.displayName,
+                            reason: HostRejection.profileUnknown.userMessage)
+                        return
+                    }
+                    // A pad session starts no seat.
+                    settleSeat(host, rows: profile.controller ? nil : rows, id: profileID) { id in
+                        var next = profile
+                        next.id = id
+                        next.unlock = nil
+                        startSessionDirect(
+                            store.hosts.first { $0.id == host.id } ?? host,
+                            launchID: launchID, preset: preset, allowTofu: allowTofu,
+                            fromLibrary: fromLibrary, profile: next, redialed: true,
+                            onUnreachable: onUnreachable)
+                    }
+                }
+                return true
+            }
+            let onProfileLocked: @MainActor (String?) -> Bool = { said in
+                if let console = profile.console {
+                    console.locked(said)
+                    return true
+                }
+                return reprompt(host, profile, said: said) { next in
+                    startSessionDirect(
+                        store.hosts.first { $0.id == host.id } ?? host,
+                        launchID: launchID, preset: preset, allowTofu: allowTofu,
+                        fromLibrary: fromLibrary, profile: next, redialed: redialed,
+                        onUnreachable: onUnreachable)
+                }
+            }
+            let elsewhere: @MainActor () async -> StoredHost? = {
+                await store.elsewhere(host, discovery: discovery)
+            }
+            if profile.controller {
+                model.connectController(
+                    to: host, effective: effective, gamepad: gamepad, profileID: profileID,
+                    onProfileUnknown: onProfileUnknown, unlock: profile.unlock,
+                    onUnlockPending: profile.console?.starting, onProfileLocked: onProfileLocked,
+                    elsewhere: elsewhere)
+                return
+            }
             model.connect(
                 to: host,
+                invite: invite,
                 effective: effective,
-                gamepad: GamepadManager.shared.resolveType(
-                    setting: PunktfunkConnection.GamepadType(
-                        rawValue: UInt32(clamping: effective.gamepadType)) ?? .auto),
+                gamepad: gamepad,
                 overrides: overrides,
                 launchID: launchID,
                 profileID: profileID,
@@ -423,56 +528,15 @@ struct ConnectFlow {
                 // host's own, or the pinned card whose preset it is using. nil for a connect that
                 // did NOT come off a shelf, which is what keeps a plain host-list connect ending on
                 // the host list.
-                shelf: launchID != nil || fromLibrary
+                shelf: host.invite == nil && (launchID != nil || fromLibrary)
                     ? LibraryTarget(host: host, preset: preset) : nil,
                 allowTofu: allowTofu,
-                autoWake: autoWake,
-                onProfileUnknown: {
-                    // One re-dial when the list still has the profile: a seat host refused a stale
-                    // seat. Otherwise forget the pick, so the next connect asks.
-                    guard !redialed, let profileID else {
-                        store.setProfile(host.id, nil)
-                        return false
-                    }
-                    Task { @MainActor in
-                        let answer = await ProfileFetch.list(host, within: ProfileFetch.wait)
-                        guard life.isOpen else { return }
-                        guard case .listed(let rows?) = answer,
-                              rows.contains(where: { $0.id == profileID }) else {
-                            store.setProfile(host.id, nil)
-                            model.errorMessage = L10n.dialHostReason(
-                                host: host.displayName,
-                                reason: HostRejection.profileUnknown.userMessage)
-                            return
-                        }
-                        settleSeat(host, rows: rows, id: profileID) { id in
-                            var next = profile
-                            next.id = id
-                            next.unlock = nil
-                            startSessionDirect(
-                                store.hosts.first { $0.id == host.id } ?? host,
-                                launchID: launchID, preset: preset, allowTofu: allowTofu,
-                                fromLibrary: fromLibrary, profile: next, redialed: true,
-                                onUnreachable: onUnreachable)
-                        }
-                    }
-                    return true
-                },
+                autoWake: autoWake && host.invite == nil,
+                onProfileUnknown: onProfileUnknown,
                 unlock: profile.unlock,
                 onUnlockPending: profile.console?.starting,
-                onProfileLocked: { said in
-                    if let console = profile.console {
-                        console.locked(said)
-                        return true
-                    }
-                    return reprompt(host, profile, said: said) { next in
-                        startSessionDirect(
-                            store.hosts.first { $0.id == host.id } ?? host,
-                            launchID: launchID, preset: preset, allowTofu: allowTofu,
-                            fromLibrary: fromLibrary, profile: next, redialed: redialed,
-                            onUnreachable: onUnreachable)
-                    }
-                },
+                onProfileLocked: onProfileLocked,
+                elsewhere: elsewhere,
                 onUnreachable: onUnreachable)
         }
     }
@@ -580,8 +644,10 @@ struct ConnectFlow {
         model.disconnect()
     }
 
-    /// Cancel on the connect takeover: drops the profile ask it covers, else ends the dial.
+    /// Cancel on the connect takeover, this app's or the console's: drops a card's join and the
+    /// profile ask it covers, else ends the dial.
     func cancelConnect() {
+        join = nil
         if life.asking != nil { life.asking = nil } else { model.disconnect() }
     }
 

@@ -627,12 +627,14 @@ describe("argv", () => {
 				out.outside = code(() => fs.writeFileSync(process.argv[1], "x"));
 				out.inside = code(() => fs.writeFileSync("inside", "x"));
 				out.fork = code(() => Bun.spawnSync(["/usr/bin/true"]));
-				const s = require("net").createConnection({ host: "127.0.0.1", port: 9 });
+				const s = require("net").createConnection({ host: "127.0.0.1", port: Number(process.argv[2]) });
 				const end = (r) => { out.socket = r; console.log(JSON.stringify(out)); s.destroy(); };
 				s.on("error", (e) => end(e.code));
 				s.on("connect", () => end("connected"));`;
 			const profile = seatbeltCompileProfile({ pluginsDir: plugins, bun: process.execPath, runner, work });
-			const r = Bun.spawnSync([SANDBOX_EXEC, "-p", profile, process.execPath, "-e", probe, outside], {
+			// Something listens, so only the sandbox can refuse the connection.
+			using server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+			const r = Bun.spawnSync([SANDBOX_EXEC, "-p", profile, process.execPath, "-e", probe, outside, String(server.port)], {
 				cwd: work,
 				env: { PATH: sandboxEnv(work).PATH, HOME: work },
 			});
@@ -640,7 +642,8 @@ describe("argv", () => {
 				outside: "EPERM",
 				inside: "ok",
 				fork: "EPERM",
-				socket: "EPERM",
+				// Bun 1.4 reports the sandbox's EPERM as ECONNREFUSED.
+				socket: expect.stringMatching(/^(EPERM|ECONNREFUSED)$/),
 			});
 			expect(fs.existsSync(outside)).toBe(false);
 		},

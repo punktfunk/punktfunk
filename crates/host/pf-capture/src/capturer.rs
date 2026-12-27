@@ -438,10 +438,11 @@ pub struct DriverEncodeParams {
 impl DriverEncodeParams {
     /// `SET_ENCODE` for a session: the resolved backend first, then Media Foundation, so a
     /// missing `amfrt64.dll` or a declined native open does not end an H.26x session. MF only
-    /// inside its 8-bit 4:2:0 ceiling: the plan is negotiated, so a wider one would open and
-    /// then refuse every frame. PyroWave pairs only with itself; software is refused. The
-    /// whole surface at its own size sends no framing, so that request is a v9 host's. The
-    /// heap's rate is the peak, or the opening rate when that is higher.
+    /// for H.264 and HEVC inside its 8-bit 4:2:0 ceiling: it encodes no AV1, and the plan is
+    /// negotiated, so a wider one would open and then refuse every frame. PyroWave pairs only
+    /// with itself; software is refused. The whole surface at its own size sends no framing, so
+    /// that request is a v9 host's. The heap's rate is the peak, or the opening rate when that is
+    /// higher.
     pub fn for_session(facts: SessionFacts) -> Result<Self> {
         use pf_driver_proto::encode::{backend as be, codec as cc};
         let backend = match facts.codec {
@@ -453,7 +454,10 @@ impl DriverEncodeParams {
                 ),
             },
         };
-        let mf_fits = !facts.hdr && !facts.chroma.is_444() && facts.bit_depth <= 8;
+        let mf_fits = facts.codec != Codec::Av1
+            && !facts.hdr
+            && !facts.chroma.is_444()
+            && facts.bit_depth <= 8;
         let fallback =
             u32::from(!matches!(backend, be::PYROWAVE | be::MEDIA_FOUNDATION) && mf_fits)
                 * be::MEDIA_FOUNDATION;
@@ -617,6 +621,11 @@ mod tests {
                 "h264 nvenc sdr",
                 facts(Codec::H264, Some(be::NVENC), false, 8),
                 [be::NVENC, be::MEDIA_FOUNDATION],
+            ),
+            (
+                "av1 nvenc sdr",
+                facts(Codec::Av1, Some(be::NVENC), false, 8),
+                [be::NVENC, 0],
             ),
             (
                 "hevc amf hdr",

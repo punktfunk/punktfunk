@@ -217,6 +217,41 @@ pub(crate) fn deck_imu_on(path: &str) -> bool {
     Dev::open(path).is_some_and(|dev| dev.send_feature(&DECK_IMU_ON) >= 0)
 }
 
+/// A HID node as SDL's hidapi lists it.
+pub(crate) struct Node {
+    pub(crate) product: u16,
+    /// The USB interface; -1 on another bus.
+    interface: i32,
+    pub(crate) path: String,
+}
+
+/// The nodes of USB vendor `vendor` and product `product`, 0 for every product. A node with
+/// several usages is listed once for each. Call it on the thread that runs SDL's events: SDL
+/// lists devices there, and hidapi keeps one error text for the process.
+pub(crate) fn nodes(vendor: u16, product: u16) -> Vec<Node> {
+    // SAFETY: a plain query; SDL returns null or a list that is freed below.
+    let list = unsafe { hid::SDL_hid_enumerate(vendor, product) };
+    let mut nodes = Vec::new();
+    let mut at = list;
+    while !at.is_null() {
+        // SAFETY: `at` is a node of `list`, which is not freed yet.
+        let info = unsafe { &*at };
+        if !info.path.is_null() {
+            // SAFETY: a NUL-terminated string that lives as long as `list`.
+            let path = unsafe { std::ffi::CStr::from_ptr(info.path) };
+            nodes.push(Node {
+                product: info.product_id,
+                interface: info.interface_number,
+                path: path.to_string_lossy().into_owned(),
+            });
+        }
+        at = info.next;
+    }
+    // SAFETY: `list` came from `SDL_hid_enumerate`, is freed once and not read again.
+    unsafe { hid::SDL_hid_free_enumeration(list) };
+    nodes
+}
+
 /// A second hidapi handle on an SDL slot's node.
 pub(crate) struct Dev(*mut hid::SDL_hid_device);
 
@@ -230,6 +265,17 @@ impl Dev {
         // SAFETY: `c_path` is a valid NUL-terminated string that outlives the call.
         let dev = Dev(unsafe { hid::SDL_hid_open_path(c_path.as_ptr()) });
         (!dev.0.is_null()).then_some(dev)
+    }
+
+    /// A Deck's built-in controller, for haptics while Steam lists a pad of its own for it.
+    /// Steam then holds the node, and a second opener changes nothing for the kernel's driver.
+    /// As the only opener this would switch the trackpad mouse off, so call it only then.
+    pub(crate) fn open_deck() -> Option<Dev> {
+        // Interfaces 0 and 1 are the mouse and the keyboard.
+        let own = nodes(0x28DE, 0x1205)
+            .into_iter()
+            .find(|n| n.interface == 2)?;
+        Dev::open(&own.path)
     }
 
     /// The USB interface this node is; 0 when SDL cannot say.

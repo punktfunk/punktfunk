@@ -11,15 +11,25 @@ import Foundation
 typealias SystemPasteboard = AppKitPasteboard
 
 final class AppKitPasteboard: ClipboardPasteboard {
-    private let pb = NSPasteboard.general
+    private let pb: NSPasteboard
     private var activationObserver: NSObjectProtocol?
     /// The provider backing the offer currently on the pasteboard. AppKit also holds it until the
     /// promise is fulfilled or the pasteboard changes owner (macOS 27).
     private var provider: BlockingOfferProvider?
 
+    init(_ pb: NSPasteboard = .general) { self.pb = pb }
+
     var changeCount: Int { pb.changeCount }
 
     var typeIdentifiers: [String] { (pb.types ?? []).map(\.rawValue) }
+
+    let offersFiles = true
+
+    /// Reading the URL is what opens the sandbox for a file, so its path alone is no use.
+    var fileURLs: [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        return pb.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
+    }
 
     /// Read one wire format, converting where macOS stores a different native type: `image/png` is
     /// served from a real `.png` entry when present, else converted from whatever image

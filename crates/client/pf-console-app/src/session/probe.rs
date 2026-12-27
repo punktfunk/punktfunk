@@ -31,8 +31,8 @@ const RAMP_CEILING_KBPS: u32 = 320_000;
 /// decrypt, so the test measures the cipher a stream uses: a device without AES hardware
 /// passes [`quic::VIDEO_CAP_CHACHA20`] and the others pass `0`.
 pub fn dial_speed_probe(
-    host: &str,
-    port: u16,
+    (host, port): (&str, u16),
+    device_name: String,
     identity: (String, String),
     pin: Option<[u8; 32]>,
     pq: Option<PqTrust>,
@@ -40,7 +40,13 @@ pub fn dial_speed_probe(
     timeout: Duration,
 ) -> Result<NativeClient> {
     NativeClient::connect(dial_params(
-        host, port, identity, pin, pq, video_caps, timeout,
+        (host, port),
+        device_name,
+        identity,
+        pin,
+        pq,
+        video_caps,
+        timeout,
     ))
     .context("speed test connect")
 }
@@ -48,8 +54,8 @@ pub fn dial_speed_probe(
 /// The dial's request. Only the automatic bitrate arms core's ramp, and only a probe-only
 /// session lets it climb to the link rather than to what a 720p stream could use.
 fn dial_params(
-    host: &str,
-    port: u16,
+    (host, port): (&str, u16),
+    device_name: String,
     identity: (String, String),
     pin: Option<[u8; 32]>,
     pq: Option<PqTrust>,
@@ -70,6 +76,7 @@ fn dial_params(
         video_codecs: quic::CODEC_HEVC | quic::CODEC_H264,
         pin,
         identity: Some(identity),
+        name: Some(device_name),
         pq,
         ..ConnectParams::new(host, port, mode, timeout)
     }
@@ -143,8 +150,8 @@ mod tests {
 
     fn params(video_caps: u8) -> ConnectParams {
         dial_params(
-            "192.0.2.1",
-            47984,
+            ("192.0.2.1", 47984),
+            "PlayStation 5".into(),
             (String::new(), String::new()),
             None,
             None,

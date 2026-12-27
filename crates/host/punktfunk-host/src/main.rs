@@ -64,6 +64,7 @@ mod windows {
         }
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn open_driver_encoder(
+            _encoder: &crate::encode::Resolved,
             _plan: &crate::session_plan::SessionPlan,
             _capturer: &dyn crate::capture::Capturer,
             _framing: punktfunk_core::video_fit::Reframe,
@@ -87,6 +88,29 @@ use windows::planted;
 // Shim: encode backends live in `pf-encode`; keep `crate::encode::*` for this crate's callers.
 mod encode {
     pub(crate) use pf_encode::*;
+
+    // These four replace pf-encode's on Windows, where the host-wide screen names the GPU of a
+    // session that is not here yet. pf-encode knows the selected GPU, not the screen.
+    #[cfg(windows)]
+    fn offered() -> std::sync::Arc<Resolved> {
+        crate::windows::idd::encoder_on(&crate::vdisplay::screen_target(None, false).0)
+    }
+    #[cfg(windows)]
+    pub(crate) fn offer_caps() -> u8 {
+        offered().wire_caps()
+    }
+    #[cfg(windows)]
+    pub(crate) fn offer_10bit(codec: Codec) -> bool {
+        offered().can_encode_10bit(codec)
+    }
+    #[cfg(windows)]
+    pub(crate) fn offer_advertised() -> Option<CodecSupport> {
+        offered().advertised()
+    }
+    #[cfg(windows)]
+    pub(crate) fn warm() {
+        offered().warm()
+    }
 
     /// Refresh rate a client may ask for, the companion to [`validate_dimensions`].
     ///
@@ -152,6 +176,8 @@ mod person_token;
 // Loopback client of the surfaces above; same `forbid` (holds the operator token and cert pin).
 #[forbid(unsafe_code)]
 mod ctl;
+#[forbid(unsafe_code)]
+mod invites;
 #[cfg_attr(not(test), forbid(unsafe_code))]
 mod native;
 #[forbid(unsafe_code)]
@@ -500,6 +526,14 @@ fn startup(args: &[String]) {
         }
     }));
 
+    // Once: the display pool keeps a dedicated gamescope for the game a stream leaves running.
+    #[cfg(target_os = "linux")]
+    let _ = pf_vdisplay::GAME_HOOKS.set(pf_vdisplay::GameHooks {
+        leaves: |stopped| session_settings::get().game_on_session_end.leaves(stopped),
+        runs_in: session_launch::game_runs_in,
+        ends_in: launchreg::ends_in,
+    });
+
     // Once: the voice-chat pin reaches processes and the console user through the host.
     #[cfg(target_os = "windows")]
     let _ = audio::voice_route::HOST_HOOKS.set(audio::voice_route::HostHooks {
@@ -551,6 +585,7 @@ fn real_main() -> Result<()> {
 
     // Before `startup`: it skips the display and GPU work for the door.
     if args.first().map(String::as_str) == Some("serve") {
+        bringup::host_start_step("launched");
         let door_flag = args.iter().any(|a| a == "--door");
         pf_paths::seat::resolve(door_flag);
         for (setting, reason) in pf_paths::seat::ignored(door_flag) {
@@ -563,10 +598,12 @@ fn real_main() -> Result<()> {
         Some("serve") => {
             let serve = serve_cli::parse_serve_args(&args[1..])?;
             let (mgmt_opts, native, gamestream) = serve_cli::prepare_serve(serve)?;
+            bringup::host_start_step("prepared");
             // Restart-class settings changed after this point wait for a restart.
             pf_host_config::mark_started();
             // Must run before any new session touches the topology.
             windows::entry::serve_startup_recover();
+            bringup::host_start_step("recovered");
             host::serve(mgmt_opts, native, gamestream)
         }
         Some("detect-conflicts") => {
@@ -622,7 +659,7 @@ fn real_main() -> Result<()> {
         // Hidden: backgrounds beside a nested gamescope app so a fresh headless instance composites
         // from the first second. Needs that session's DISPLAY.
         #[cfg(target_os = "linux")]
-        Some("gamescope-splash") => vdisplay::gamescope_splash_client(),
+        Some("gamescope-splash") => vdisplay::gamescope_splash_client(&args[1..]),
         #[cfg(target_os = "linux")]
         Some("nv12-selftest") => zerocopy::nv12_selftest(),
         #[cfg(target_os = "linux")]
@@ -754,6 +791,9 @@ fn parse_punktfunk1(args: &[String]) -> Result<native::Punktfunk1Options> {
             "--bringup-ms" => bringup_ms = value(arg, next()?)?,
             "--idr-pct" => idr_pct = value(arg, next()?)?,
             "--no-ramp" => serve_ramp = false,
+            "--desk-clipboard" => {
+                native::DESK_CLIPBOARD.store(true, std::sync::atomic::Ordering::Relaxed)
+            }
             "-h" | "--help" => {
                 print_usage();
                 std::process::exit(0);
@@ -867,6 +907,8 @@ PUNKTFUNK1-HOST OPTIONS:
                                  with one, as a host that prefers an intra-refresh wave does.
                                  Either way the answer waits out the same IDR cooldown a real
                                  host applies, so a burst of asks costs one keyframe
+    --desk-clipboard             share the clipboard of the desktop this process runs in
+                                 with a session that has no compositor, as synthetic's
     --idr-pct <PCT>              a keyframe's size as a percent of an ordinary frame
                                  (default: 1000). A hardware encoder runs VBV at one frame,
                                  so a measured host is far nearer 100 than 1000

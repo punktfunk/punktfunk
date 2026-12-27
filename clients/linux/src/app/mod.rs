@@ -15,7 +15,7 @@ mod unlock;
 mod updates;
 
 use crate::hosts::{self, ConnectRequest, HostsMsg, HostsOutput, HostsPage, Phase};
-use crate::library::{LibraryInit, LibraryMsg, LibraryOutput, LibraryPage};
+use crate::library::{HiddenTitle, LibraryInit, LibraryMsg, LibraryOutput, LibraryPage};
 use crate::store::{Changed, Store};
 use crate::trust;
 use adw::prelude::*;
@@ -60,7 +60,7 @@ pub struct AppModel {
     library: Controller<LibraryPage>,
     /// Hosts · Library.
     views: adw::ViewStack,
-    /// One connect per host: whatever asks for a host while its own is in flight is ignored.
+    /// The connects on their way, one per card, and the running sessions, one per profile.
     flights: connect::Flights,
     /// Controllers attached at the last poll — the edge Controller-optimized UI opens on.
     pads: usize,
@@ -68,6 +68,10 @@ pub struct AppModel {
     fullscreen_by_setting: bool,
     /// "Streaming from …" on both pages, with Disconnect.
     streaming: Banners,
+    /// A pad session's sound switch, under that banner.
+    sound: SoundRows,
+    /// The desktop's idle and suspend hold while this device is a controller: its cookie.
+    awake: std::cell::Cell<Option<u32>>,
     /// The app's own update: its notice, its dialog and the timer that checks.
     updates: updates::Updates,
 }
@@ -83,6 +87,12 @@ pub enum AppMsg {
     /// and the dial starts at once, since mDNS absence is not unreachable. Only a failed dial
     /// falls into the visible wake-and-wait.
     WakeConnect(ConnectRequest),
+    /// A click in the Library (see `AppModel::play`). `asleep`: it dials as
+    /// [`AppMsg::WakeConnect`] does.
+    Play {
+        req: ConnectRequest,
+        asleep: bool,
+    },
     /// A link's PIN pairing held as `fp_hex`: the card's connect goes on.
     Paired {
         key: CardKey,
@@ -107,13 +117,17 @@ pub enum AppMsg {
         switch: bool,
         listed: Option<Option<Vec<ProfileRow>>>,
     },
-    /// A circle in the picker was chosen.
+    /// A circle in the picker was chosen. `connect`: it dials. `saves`: it becomes the host's
+    /// saved pick, as the picker read it when it opened.
     ProfilePicked {
         req: ConnectRequest,
         fp_hex: String,
         row: ProfileRow,
         connect: bool,
+        saves: bool,
     },
+    /// A picker or unlock prompt for a connect closed without dialing.
+    ConnectCancelled(CardKey),
     /// The host refused the dialed profile as unknown; its list came back (`None`: the read
     /// failed or ran late). `msg` is the refusal, shown when the profile is gone.
     ProfileReasked {
@@ -155,20 +169,26 @@ pub enum AppMsg {
     /// Rescan the network, or reload the shelf.
     Reload,
     /// Spawn the card's session child now (trust already decided; `tofu` = persist the
-    /// fingerprint once the child proves it).
+    /// fingerprint once the child proves it). `name`: the display name of the profile it dials
+    /// as, where it is known.
     StartSession {
         key: CardKey,
         fp_hex: String,
         tofu: bool,
         dial: WhoPlays,
+        name: Option<String>,
     },
-    /// The card's child presented its first frame.
-    SessionReady(CardKey),
-    /// What the host waits on before the session's first picture: the card's line.
-    SessionStarting(CardKey, punktfunk_core::quic::StartStatus),
-    /// The card's child exited (the session is over, or the connect failed).
+    /// The session's child presented its first frame.
+    SessionReady(connect::SessionKey),
+    /// What the host waits on before the session's first picture: the session's line.
+    SessionStarting(connect::SessionKey, punktfunk_core::quic::StartStatus),
+    /// The pad session says whether the host's sound is off here.
+    SessionMuted(connect::SessionKey, bool),
+    /// The sound switch was flipped: play the host's sound here, or stop.
+    Sound(bool),
+    /// The session's child exited (the session is over, or the connect failed).
     SessionExited {
-        key: CardKey,
+        key: connect::SessionKey,
         code: i32,
         error: Option<pf_client_core::orchestrate::SessionError>,
         ended: Option<String>,
@@ -207,10 +227,10 @@ pub enum AppMsg {
     /// End this card key's stream the way its window does, or every stream with `None`.
     Disconnect(Option<pf_client_core::connect::CardKey>),
     Toast(String),
-    /// A title left the Library's shelf: the line, with Undo for the title's id.
-    Hidden(String, String),
-    /// A plain connect the host parked for its operator: show the card's waiting dialog.
-    AwaitingApproval(CardKey),
+    /// A title left a shelf of the Library: the line, with Undo for that title on that shelf.
+    Hidden(String, Box<HiddenTitle>),
+    /// A plain connect the host parked for its operator: show the session's waiting dialog.
+    AwaitingApproval(connect::SessionKey),
     /// The app's own update.
     Update(updates::UpdateMsg),
 }
@@ -359,10 +379,10 @@ impl SimpleComponent for AppModel {
                 narrow,
             })
             .forward(sender.input_sender(), |out| match out {
-                LibraryOutput::Connect(req) => AppMsg::Connect(req),
-                LibraryOutput::WakeConnect(req) => AppMsg::WakeConnect(req),
+                LibraryOutput::Connect(req) => AppMsg::Play { req, asleep: false },
+                LibraryOutput::WakeConnect(req) => AppMsg::Play { req, asleep: true },
                 LibraryOutput::Toast(msg) => AppMsg::Toast(msg),
-                LibraryOutput::Hidden(msg, id) => AppMsg::Hidden(msg, id),
+                LibraryOutput::Hidden(msg, title) => AppMsg::Hidden(msg, title),
                 LibraryOutput::ShowHosts => AppMsg::ShowView("hosts"),
                 LibraryOutput::Pair(req) => AppMsg::Pair(req),
             });
@@ -370,19 +390,23 @@ impl SimpleComponent for AppModel {
             hosts.widget(),
             Some("hosts"),
             client::hosts_tab(),
-            "computer-symbolic",
+            &crate::widgets::lucide::icon_name("monitor"),
         );
         views.add_titled_with_icon(
             library.widget(),
             Some("library"),
             client::hosts_tab_library(),
-            "applications-games-symbolic",
+            &crate::widgets::lucide::icon_name("gamepad-2"),
         );
         let pages = [hosts.widget().clone(), library.widget().clone()];
         store_health_banner(&pages, &store);
         let streaming = Banners::new(&pages, {
             let sender = sender.clone();
             move || sender.input(AppMsg::Disconnect(None))
+        });
+        let sound = SoundRows::new(&pages, {
+            let sender = sender.clone();
+            move |on| sender.input(AppMsg::Sound(on))
         });
         let updates = updates::Updates::new(&pages, &sender);
         nav.add(
@@ -410,6 +434,8 @@ impl SimpleComponent for AppModel {
             flights: connect::Flights::default(),
             pads: 0,
             streaming,
+            sound,
+            awake: Default::default(),
             updates,
             fullscreen_by_setting: false,
         };
@@ -507,10 +533,11 @@ impl SimpleComponent for AppModel {
             AppMsg::DeepLink(url) => self.open_deep_link(&url, &sender),
             AppMsg::Connect(req) => self.connect(req, false, &sender),
             AppMsg::WakeConnect(req) => self.connect(req, true, &sender),
+            AppMsg::Play { req, asleep } => self.play(req, asleep, &sender),
             AppMsg::Paired { key, fp_hex } => self.paired(key, fp_hex, &sender),
             AppMsg::Woken { key, at } => self.woken(key, at, &sender),
             AppMsg::Pair(req) => {
-                if !self.flights.busy(&req.card_key()) {
+                if !self.flights.engaged(&req.card_key()) {
                     gate::pin_dialog(&self.window, &sender, self.identity.clone(), req);
                 }
             }
@@ -531,7 +558,13 @@ impl SimpleComponent for AppModel {
                 fp_hex,
                 row,
                 connect,
-            } => self.profile_picked(req, fp_hex, row, connect, &sender),
+                saves,
+            } => self.profile_picked(req, fp_hex, row, connect, saves, &sender),
+            AppMsg::ConnectCancelled(key) => {
+                if !self.flights.busy(&key) {
+                    self.flights.of(&key).connect = None;
+                }
+            }
             AppMsg::ProfileReasked {
                 req,
                 fp_hex,
@@ -583,11 +616,22 @@ impl SimpleComponent for AppModel {
                 fp_hex,
                 tofu,
                 dial,
-            } => self.start_session(key, fp_hex, tofu, dial, &sender),
+                name,
+            } => self.start_session(key, fp_hex, tofu, dial, name, &sender),
             AppMsg::SessionReady(key) => self.session_ready(key),
-            AppMsg::SessionStarting(key, status) => self
-                .hosts
-                .emit(HostsMsg::SetSession(key, Some(Phase::Starting(status)))),
+            AppMsg::SessionStarting(key, status) => {
+                if let Some(flight) = self.flights.sessions.get_mut(&key) {
+                    flight.start = Some(status);
+                    self.show_card(&key.card);
+                }
+            }
+            AppMsg::SessionMuted(key, muted) => {
+                if let Some(flight) = self.flights.sessions.get_mut(&key) {
+                    flight.muted = Some(muted);
+                    self.show_streams();
+                }
+            }
+            AppMsg::Sound(on) => self.flights.set_sound(on),
             AppMsg::SessionExited {
                 key,
                 code,
@@ -637,17 +681,24 @@ impl SimpleComponent for AppModel {
             }
             AppMsg::Toast(msg) => self.toast(&msg),
             AppMsg::Update(msg) => self.on_update(msg, &sender),
-            AppMsg::Hidden(msg, id) => {
+            AppMsg::Hidden(msg, title) => {
                 let toast = plain_toast(&msg);
                 toast.set_button_label(Some(pf_l10n::common::common_undo()));
                 let library = self.library.sender().clone();
                 toast.connect_button_clicked(move |_| {
-                    library.emit(LibraryMsg::SetHidden(id.clone(), false));
+                    library.emit(LibraryMsg::Unhide(title.clone()));
                 });
                 self.toasts.add_toast(toast);
             }
             AppMsg::AwaitingApproval(key) => {
-                let flight = self.flights.of(&key);
+                let Some(flight) = self.flights.sessions.get(&key) else {
+                    return;
+                };
+                // A join's connecting line gives way to the code its operator decides by.
+                let host = flight.connect.as_ref().map(|c| &c.request().host);
+                if host.is_some_and(|h| h.invite.is_some()) {
+                    flight.close_waiting();
+                }
                 // A request for access already shows it. A dial with an unlock waits for its
                 // desktop to start, which is a progress line, not an approval.
                 if flight.waiting.borrow().is_none() {
@@ -656,23 +707,18 @@ impl SimpleComponent for AppModel {
                     {
                         let child = child.clone();
                         let cancel = move || child.terminate(DISCONNECT_GRACE);
-                        let name = &c.request().host.name;
+                        let host = &c.request().host;
                         match c.on_pending() {
                             Pending::Starting => {
-                                let line = starting_line(name);
-                                gate::present_wait(
-                                    &self.window,
-                                    &flight.waiting,
-                                    &line,
-                                    None,
-                                    cancel,
-                                );
+                                let line = starting_line(&host.name);
+                                let dialog = adw::AlertDialog::new(Some(&line), None);
+                                gate::present_wait(&self.window, &flight.waiting, dialog, cancel);
                             }
                             Pending::Approval => {
                                 gate::present_waiting(
                                     &self.window,
                                     &flight.waiting,
-                                    name,
+                                    host,
                                     &self.identity,
                                     cancel,
                                 );
@@ -1047,6 +1093,61 @@ impl Banners {
     }
 }
 
+/// One sound row under each destination's banner, kept in step: the row, its switch, and the
+/// switch's handler.
+struct SoundRows(Vec<(gtk::Revealer, gtk::Switch, glib::SignalHandlerId)>);
+
+impl SoundRows {
+    /// `flip` runs when a person flips a switch. The switch then slides over at once and takes
+    /// on's or off's colour from the next [`SoundRows::show`].
+    fn new(pages: &[adw::ToolbarView], flip: impl Fn(bool) + Clone + 'static) -> SoundRows {
+        let row = |page: &adw::ToolbarView| {
+            let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
+            let flip = flip.clone();
+            let flipped = switch.connect_state_set(move |_, on| {
+                flip(on);
+                glib::Propagation::Stop
+            });
+            let row = adw::ActionRow::builder()
+                .title(client::controller_sound())
+                .subtitle(client::controller_sound_hint())
+                .activatable_widget(&switch)
+                .build();
+            row.add_suffix(&switch);
+            let list = gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .css_classes(["boxed-list"])
+                .build();
+            list.append(&row);
+            let clamp = adw::Clamp::builder()
+                .child(&list)
+                .margin_top(12)
+                .margin_bottom(12)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
+            let bar = gtk::Revealer::builder().child(&clamp).build();
+            page.add_top_bar(&bar);
+            (bar, switch, flipped)
+        };
+        SoundRows(pages.iter().map(row).collect())
+    }
+
+    /// Shows the rows with their switches at `on`, or hides them on `None`.
+    fn show(&self, on: Option<bool>) {
+        for (bar, switch, flipped) in &self.0 {
+            if let Some(on) = on {
+                // GTK reports a switch the app sets as it reports a click.
+                switch.block_signal(flipped);
+                switch.set_active(on);
+                switch.set_state(on);
+                switch.unblock_signal(flipped);
+            }
+            bar.set_reveal_child(on.is_some());
+        }
+    }
+}
+
 /// "Your changes aren't being saved", while the last write to the config dir failed.
 fn store_health_banner(pages: &[adw::ToolbarView], store: &Store) {
     let banners = Banners::new(pages, || {});
@@ -1092,6 +1193,44 @@ fn shortcut_sections(s: &crate::trust::Settings) -> Vec<adw::ShortcutsSection> {
         sections.push(section);
     }
     sections
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use super::*;
+
+    /// A click asks once and leaves the switch's state alone. The session's report settles both
+    /// pages' switches and asks for nothing. Needs a display and its own process:
+    /// `cargo test -p punktfunk-client-linux -- --ignored the_sound_switch_shows`.
+    #[test]
+    #[ignore = "needs a Wayland/X display"]
+    fn the_sound_switch_shows_the_sessions_report() {
+        assert!(gtk::init().is_ok() && adw::init().is_ok(), "no display");
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let pages = [adw::ToolbarView::new(), adw::ToolbarView::new()];
+        let rows = SoundRows::new(&pages, {
+            let asked = asked.clone();
+            move |on| asked.borrow_mut().push(on)
+        });
+        let states = || rows.0.iter().map(|(_, s, _)| (s.is_active(), s.state()));
+        let shown = || rows.0.iter().all(|(bar, ..)| bar.reveals_child());
+        let hosts = &rows.0[0].1;
+        assert!(!shown(), "hidden until a session reports");
+        rows.show(Some(false));
+        assert!(shown());
+        hosts.set_active(true);
+        assert_eq!(*asked.borrow(), [true]);
+        assert!(!hosts.state(), "the session has not answered");
+        rows.show(Some(true));
+        assert!(states().all(|s| s == (true, true)));
+        // A click the last session never answered is gone once the next one reports.
+        hosts.set_active(false);
+        rows.show(None);
+        assert!(!shown());
+        rows.show(Some(true));
+        assert!(states().all(|s| s == (true, true)));
+        assert_eq!(*asked.borrow(), [true, false]);
+    }
 }
 
 #[cfg(test)]

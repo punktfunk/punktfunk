@@ -115,6 +115,23 @@ describe("screenAnswer", () => {
 	});
 });
 
+describe("nextOverlay", () => {
+	test("an edit keeps the flag an invite wrote, which no control shows", () => {
+		const invited = {
+			mode_conflict: "join",
+			topology: "extend",
+			joins_desk: true,
+		} as ClientOverlay;
+		expect(nextOverlay(invited, { ddc_power_off: true })).toEqual({
+			...invited,
+			ddc_power_off: true,
+		});
+		expect(nextOverlay(invited, screenPatch("DP-1"))).toMatchObject({
+			joins_desk: true,
+		});
+	});
+});
+
 describe("screenPatch", () => {
 	test("a role writes the pair, a monitor drops the topology, Follow host clears both", () => {
 		expect(screenPatch("only")).toEqual({

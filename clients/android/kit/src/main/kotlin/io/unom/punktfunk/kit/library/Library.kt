@@ -112,6 +112,8 @@ data class GameEntry(
     val developer: String? = null,
     val releaseYear: Int? = null,
     val genres: List<String> = emptyList(),
+    /** What age boards gave the title, for the shelf's age filter. */
+    val ageRatings: List<AgeRating> = emptyList(),
     /** Null until the host has launched the title once. */
     val stats: GameStats? = null,
     /** A title a plugin installs. Null is installed, as every other title is. */
@@ -707,17 +709,26 @@ object LibraryClient {
         id: ClientIdentity,
         pins: HostPins,
         streamPort: Int = 0,
-    ): HostStatus {
-        if (pins.name.isBlank()) return HostStatus()
+    ): HostStatus = fetchStatusIfAnswered(address, mgmtPort, id, pins, streamPort) ?: HostStatus()
+
+    /** [fetchStatus], or null when the host didn't answer it. BLOCKING; call from IO. */
+    fun fetchStatusIfAnswered(
+        address: String,
+        mgmtPort: Int = DEFAULT_MGMT_PORT,
+        id: ClientIdentity,
+        pins: HostPins,
+        streamPort: Int = 0,
+    ): HostStatus? {
+        if (pins.name.isBlank()) return null
         return try {
             val client = mtlsHttpClient(id, address, pins, streamPort)
             val req = Request.Builder().url("${mgmtBase(address, mgmtPort)}/api/v1/status").build()
             client.newCall(req).execute().use { resp ->
-                if (resp.code != 200) return HostStatus()
+                if (resp.code != 200) return null
                 parseStatus(resp.body.string())
             }
         } catch (_: Exception) {
-            HostStatus()
+            null
         }
     }
 
@@ -925,6 +936,7 @@ object LibraryClient {
                     genres = o.optJSONArray("genres")?.let { g ->
                         (0 until g.length()).mapNotNull { g.optString(it).ifBlank { null } }
                     } ?: emptyList(),
+                    ageRatings = AgeRating.from(o.optJSONArray("age_ratings")),
                     stats = GameStats.from(o.optJSONObject("stats")),
                     install = TitleInstall.from(o.optJSONObject("install")),
                     overrides = GameOverrides.from(o.optJSONObject("overrides")),

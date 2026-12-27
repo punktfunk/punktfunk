@@ -97,9 +97,18 @@ export function actionLabel(a: HostAction): string {
       return t("hostaction_update");
     case "display.next":
       return t("hostaction_display_next");
+    case "display.release":
+      return t("hostaction_display_release");
     default:
       return a.label;
   }
+}
+
+/** What running this danger action on `host` loses, for the dialog that asks first. */
+export function actionConfirmBody(host: HostView, a: HostAction): string {
+  return a.id === "display.release"
+    ? t("hostaction_display_release_confirm_body")
+    : t("hostcard_action_confirm_body", { host: host.name });
 }
 
 /** Run one of the host's actions; the outcome is a toast. The caller confirms a danger one. */

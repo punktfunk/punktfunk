@@ -1,0 +1,112 @@
+Size whole-buffer clears and copies for Mesa's Intel driver — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. Mesa's Intel driver (anv, hasvk) turns a whole buffer clear or
+copy into a draw on a 2D surface: isl_surf_from_mem tries one divisor after the
+other, on the CPU, until both sides are at most 16384 elements. An element is
+16, 8 or 4 bytes, by the alignment of address and size. Where no divisor fits it
+tries them all, for each clear or copy it records. The bucket buffer of every
+mode with 4097 to 8192 32x32 blocks (2560x1440 4:2:0, 1920x1080 4:4:4) is such a
+size.
+
+WHAT IT DOES. On that driver, by its driverID, the bucket and quant buffers and
+both sides of the bitstream and metadata copies are rounded up to 64 KiB: 16384
+elements of 4 bytes, one full row whatever the alignment. The search then ends
+after at most one step per 64 KiB. Every other driver, Intel's own for Windows
+included, gets the sizes upstream asks for. No shader and no caller takes a
+length from them; pyrowave_encoder_get_mapped_raw_bitstream reports the rounded
+ones.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+index 78b1577497..ba47b9d3e7 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+@@ -1224,7 +1224,7 @@ pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
+ 	                VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+ 	                VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+ 
+-	bufinfo.size = encoder->encoder.get_meta_required_size();
++	bufinfo.size = encoder->encoder.whole_buffer_size(encoder->encoder.get_meta_required_size());
+ 	bufinfo.domain = BufferDomain::CachedHost;
+ 	if (!context.queued_meta || context.queued_meta->get_create_info().size < bufinfo.size)
+ 		context.queued_meta = device->create_buffer(bufinfo);
+@@ -1245,7 +1245,7 @@ pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
+ 	if (target_bitstream_size > UINT32_MAX || target_bitstream_size == 0)
+ 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+ 
+-	bufinfo.size = target_bitstream_size + encoder->encoder.get_meta_required_size();
++	bufinfo.size = encoder->encoder.whole_buffer_size(target_bitstream_size + encoder->encoder.get_meta_required_size());
+ 	bufinfo.domain = BufferDomain::CachedHost;
+ 	if (!context.queued_bitstream || context.queued_bitstream->get_create_info().size < bufinfo.size)
+ 		context.queued_bitstream = device->create_buffer(bufinfo);
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.cpp
+index c9694d4796..c4337aa586 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.cpp
+@@ -89,6 +89,7 @@ struct Encoder::Impl final : public WaveletBuffers
+ 	float get_quant_rdo_distortion_scale(int level, int component, int band) const;
+ 
+ 	bool init_block_meta() override;
++	VkDeviceSize whole_buffer_size(VkDeviceSize size) const;
+ 
+ 	size_t compute_num_packets(const void *meta, size_t packet_boundary, size_t padding_space) const;
+ 	size_t compute_num_critical_packets(int bands, const void *meta, size_t packet_boundary, size_t padding_space) const;
+@@ -175,6 +176,16 @@ float Encoder::Impl::get_noise_power_normalized_quant_resolution(int level, int
+ 	return float(1 << bits);
+ }
+ 
++// PUNKTFUNK (patch 0025): Mesa's Intel driver clears and copies a buffer as a surface of at most
++// 16384 x 16384 elements of 4 bytes or more, and finds the sides by trial division on the CPU. 64 KiB
++// is one row of 4-byte elements, so a multiple of it has sides that fit. Other drivers keep `size`.
++VkDeviceSize Encoder::Impl::whole_buffer_size(VkDeviceSize size) const
++{
++	if (device->get_device_features().driver_id != VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)
++		return size;
++	return (size + 0xffff) & ~VkDeviceSize(0xffff);
++}
++
+ // PUNKTFUNK (patch 0016): false on a null buffer.
+ bool Encoder::Impl::init_block_meta()
+ {
+@@ -208,7 +219,7 @@ bool Encoder::Impl::init_block_meta()
+ 		return false;
+ 	device->set_name(*payload_data, "payload-data");
+ 
+-	info.size = block_count_32x32 * sizeof(uint32_t);
++	info.size = whole_buffer_size(block_count_32x32 * sizeof(uint32_t));
+ 	quant_buffer = device->create_buffer(info);
+ 	if (!quant_buffer)
+ 		return false;
+@@ -218,6 +229,7 @@ bool Encoder::Impl::init_block_meta()
+ 	info.size += NumRDOBuckets * BlockSpaceSubdivision * sizeof(uint32_t);
+ 	info.size += NumRDOBuckets * compute_block_count_per_subdivision(block_count_32x32) *
+ 	             BlockSpaceSubdivision * sizeof(RDOperation);
++	info.size = whole_buffer_size(info.size);
+ 	bucket_buffer = device->create_buffer(info);
+ 	if (!bucket_buffer)
+ 		return false;
+@@ -1331,6 +1343,11 @@ uint64_t Encoder::get_meta_required_size() const
+ 	return impl->block_count_32x32 * sizeof(BitstreamPacket);
+ }
+ 
++uint64_t Encoder::whole_buffer_size(uint64_t size) const
++{
++	return impl->whole_buffer_size(size);
++}
++
+ size_t Encoder::get_num_active_blocks(int bands) const
+ {
+ 	return impl->get_num_active_blocks(bands);
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.hpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.hpp
+index fd70340dc1..c9e12ff5fc 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.hpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.hpp
+@@ -49,6 +49,9 @@ public:
+ 	//
+ 
+ 	uint64_t get_meta_required_size() const;
++	// PUNKTFUNK LOCAL PATCH (patches/0025-whole-buffer-sizes.patch), not upstream: the size to give a
++	// buffer that each frame clears or copies whole and that needs `size` bytes.
++	uint64_t whole_buffer_size(uint64_t size) const;
+ 
+ 	struct Packet
+ 	{

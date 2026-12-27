@@ -20,6 +20,7 @@ use axum::extract::Request;
 use axum::http::{header, Method};
 use axum::middleware::Next;
 use axum::Extension;
+use punktfunk_core::age_rating::AgeRating;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -242,7 +243,9 @@ impl AsProfile {
     /// and one the asking device may not open are 404 before it touches a path.
     pub(crate) async fn scope(&self, st: &MgmtState) -> Result<Scoped, Response> {
         use crate::library::{Reach, View};
-        let Some(id) = self.profile.as_deref().filter(|p| !p.is_empty()) else {
+        let landed = self.limited_default(st);
+        let named = self.profile.as_deref().filter(|p| !p.is_empty());
+        let Some(id) = named.or(landed.as_deref()) else {
             return Ok(Scoped {
                 view: View::here(),
                 whose: Whose::Here,
@@ -250,8 +253,8 @@ impl AsProfile {
             });
         };
         let opens = |store: &crate::profiles::Profiles| match self.device.as_deref() {
-            Some(fp) => store.opens(id, Some(fp)) == crate::profiles::Opens::Yes,
-            None => true,
+            Some(fp) if named.is_some() => store.opens(id, Some(fp)) == crate::profiles::Opens::Yes,
+            _ => true,
         };
         let found = st
             .app
@@ -263,7 +266,8 @@ impl AsProfile {
         let Some((profile, owner)) = found else {
             return Err(profile_unknown());
         };
-        let mine = Some(id.to_string());
+        // A landed profile may be locked: its limit narrows the library, its play stays its own.
+        let mine = named.map(str::to_string);
         let (whose, reach) = if pf_paths::seat::role().follows_contract() {
             (Whose::Here, Reach::here())
         } else if owner.as_deref() == Some(id) {
@@ -283,6 +287,19 @@ impl AsProfile {
 }
 
 impl AsProfile {
+    /// The profile a device that names none lands in, when that profile has an age limit: the
+    /// device then reads that library, not the box's whole one.
+    fn limited_default(&self, st: &MgmtState) -> Option<String> {
+        if self.profile.as_deref().is_some_and(|p| !p.is_empty()) {
+            return None;
+        }
+        let fp = self.device.as_deref()?;
+        let lands = st.app.profiles.get()?.pick(Some(fp), None).ok()?;
+        let view = crate::library::View::session(&lands);
+        let limited = crate::library::AgeLimit::load(&view).limit.is_some();
+        limited.then_some(lands.id)
+    }
+
     /// The asking device is the person of the profile this call names ([`super::person::check`]).
     async fn person(&self, st: &MgmtState) -> bool {
         let Some(fp) = self.device.as_deref() else {
@@ -401,7 +418,10 @@ pub(crate) async fn get_library(
             }
             return Json(rows).into_response();
         }
-        let mut games = crate::library::all_games_for(view);
+        let mut games = match lane {
+            AuthLane::Plugin => crate::library::all_games_for_plugins(view),
+            _ => crate::library::all_games_for(view),
+        };
         games.retain(|g| matches_query(g, &q));
         crate::library::downloads::fill_free(games.iter_mut());
         scoped.fill(games.iter_mut());
@@ -453,6 +473,8 @@ pub(crate) struct LibraryPageQuery {
     role: Option<String>,
     id: Option<String>,
     install: Option<String>,
+    /// A rating, `none` or `held`.
+    age: Option<String>,
     /// `true` narrows to hidden titles, for a caller that sees them; any other value is ignored.
     hidden: Option<String>,
     limit: Option<u32>,
@@ -482,6 +504,15 @@ pub(crate) struct LibraryPage {
     #[serde(skip_serializing_if = "is_zero")]
     #[schema(required = false)]
     not_installed: usize,
+    /// The ratings worth narrowing by (`age`) among the titles matching every other filter: each
+    /// board that rated one, mildest first. Absent when no title has a rating.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(value_type = Vec<String>, required = false, example = json!(["PEGI 3", "PEGI 7"]))]
+    age_limits: Vec<AgeRating>,
+    /// The age limit of the profile in view, on the operator's lane. Absent: none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = String, required = false, example = "PEGI 12")]
+    age_limit: Option<AgeRating>,
     /// The newest event seq when this page was built: pass it as `since` to
     /// `GET /library/changes` to hear every later change. Absent from an older host.
     #[schema(required = false)]
@@ -518,7 +549,9 @@ fn decode_cursor(cursor: &str) -> Option<(String, String)> {
 /// an offset: a title added or removed between two pages neither repeats nor skips one.
 /// `q` matches inside the title, any case. `provider`, `platform`, `role` (`game`,
 /// `launcher`) and `install` (`installed`, `missing`) narrow, and `id` names one title, for a
-/// caller that needs only that entry. Lanes see what `GET /library` shows them, `as`
+/// caller that needs only that entry. `age` names a rating (`PEGI 12`) and keeps the titles rated
+/// up to it, as that age limit would; `none` keeps the titles with no rating, and `held`, on the
+/// operator's lane, the ones the profile's age limit holds back. Lanes see what `GET /library` shows them, `as`
 /// included. `hidden=true` lists only hidden titles: every one on the operator's lane, and to
 /// a device that is the person of the profile `as` names, the titles that profile hides. Any
 /// other caller gets the page it would get without it. `event_seq` is where
@@ -537,12 +570,13 @@ fn decode_cursor(cursor: &str) -> Option<(String, String)> {
         ("role" = Option<String>, Query, description = "`game` or `launcher`"),
         ("id" = Option<String>, Query, description = "Only the entry with this library id"),
         ("install" = Option<String>, Query, description = "`installed` (on this host) or `missing` (not installed)"),
+        ("age" = Option<String>, Query, description = "A rating such as `PEGI 12`: only titles rated up to it. `none`: only titles with no rating. `held`: only titles the profile's age limit holds back, for the operator"),
         ("hidden" = Option<String>, Query, description = "`true`: only hidden titles, each `hidden: true`. The operator's lane sees every one; a device that is the person of the profile `as` names sees the titles that profile hides. Ignored for any other caller"),
         ("as" = Option<String>, Query, description = "Profile id: the library as that profile plays it, its own play stats in `stats.mine`"),
     ),
     responses(
         (status = OK, description = "One page, the total and the platform counts", body = LibraryPage),
-        (status = BAD_REQUEST, description = "The cursor isn't one this host issued", body = ApiError),
+        (status = BAD_REQUEST, description = "The cursor isn't one this host issued, or `age` is no rating it knows", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
         (status = NOT_FOUND, description = "`as` names no profile on this host", body = ApiError),
     )
@@ -561,6 +595,13 @@ pub(crate) async fn get_library_page(
             None => return api_error_coded(StatusCode::BAD_REQUEST, "library_page_marker_invalid"),
         },
     };
+    let age = match q.age.as_deref().filter(|a| !a.is_empty()) {
+        None => None,
+        Some(a) => match AgeFilter::parse(a) {
+            Some(filter) => Some(filter),
+            None => return api_error_coded(StatusCode::BAD_REQUEST, "age_rating_unknown"),
+        },
+    };
     let limit = q.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX) as usize;
     let only_hidden = q.hidden.as_deref() == Some("true")
         && (lane.is_operator() || (scoped.view.layer().is_some() && who.person(&st).await));
@@ -571,7 +612,8 @@ pub(crate) async fn get_library_page(
         let event_seq = crate::events::bus().newest();
         // Rows borrow the kept list: only the titles of this page are copied out of it.
         let library = crate::library::sorted_games_for(view);
-        let (by_box, by_profile) = crate::library::hidden_layers(view);
+        let held = crate::library::Withheld::load(view);
+        let sees_all = lane.is_operator() || lane == AuthLane::Plugin;
         let needle = punktfunk_core::search::fold(q.q.as_deref().map(str::trim).unwrap_or(""));
         let narrow = LibraryQuery {
             provider: q.provider.clone(),
@@ -580,8 +622,12 @@ pub(crate) async fn get_library_page(
         let mut rows: Vec<(&crate::library::GameEntry, bool)> = library
             .iter()
             // A profile's view leaves out what the box hides; only the box brings it back.
-            .filter(|g| view.layer().is_none() || !by_box.contains(&g.id))
-            .map(|g| (g, by_box.contains(&g.id) || by_profile.contains(&g.id)))
+            .filter(|g| view.layer().is_none() || !held.by_box.contains(&g.id))
+            // Only the operator's lane sees a title the profile's age limit holds back.
+            .filter(|g| lane.is_operator() || !held.age.holds(g))
+            // A plugin's art and details serve every profile, whichever accounts this one chose.
+            .filter(|g| sees_all || held.accounts.of(g).is_none())
+            .map(|g| (g, held.hides(&g.id)))
             // Only the operator's lane sees a hidden title, and a person the ones its profile hides.
             .filter(|(_, hidden)| match only_hidden {
                 true => *hidden,
@@ -624,6 +670,11 @@ pub(crate) async fn get_library_page(
             Some("installed") => rows.retain(|(g, _)| !missing(g)),
             _ => {}
         }
+        let rated = rows.iter().flat_map(|(g, _)| &g.meta.age_ratings);
+        let age_limits = AgeRating::limits(rated.copied());
+        if let Some(age) = age {
+            rows.retain(|(g, _)| age.keeps(g, &held.age));
+        }
         let total = rows.len();
         // The library arrives sorted by `sort_key` and the filters keep that order.
         let start = after.map_or(0, |key| rows.partition_point(|(g, _)| sort_key(g) <= key));
@@ -641,6 +692,12 @@ pub(crate) async fn get_library_page(
                 entry: g.clone(),
                 hidden,
                 profile: own.of(&g.id),
+                age_limit: lane.is_operator().then(|| held.age.standing(g)).flatten(),
+                by_account: held.accounts.of(g).filter(|_| lane.is_operator()),
+                accounts: match lane.is_operator() {
+                    true => held.accounts.names(g),
+                    false => Vec::new(),
+                },
             })
             .collect();
         let next_cursor = more
@@ -658,12 +715,40 @@ pub(crate) async fn get_library_page(
             total,
             platforms,
             not_installed,
+            age_limits,
+            age_limit: held.age.limit.filter(|_| lane.is_operator()),
             event_seq,
         })
         .into_response()
     })
     .await
     .unwrap_or_else(|stopped| stopped)
+}
+
+/// What `age` narrows a page to.
+#[derive(Clone, Copy)]
+enum AgeFilter {
+    UpTo(AgeRating),
+    Unrated,
+    Held,
+}
+
+impl AgeFilter {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(Self::Unrated),
+            "held" => Some(Self::Held),
+            rating => AgeRating::parse(rating).map(Self::UpTo),
+        }
+    }
+
+    fn keeps(self, g: &crate::library::GameEntry, limit: &crate::library::AgeLimit) -> bool {
+        match self {
+            Self::UpTo(rating) => rating.admits(&g.meta.age_ratings) == Some(true),
+            Self::Unrated => g.meta.age_ratings.is_empty(),
+            Self::Held => limit.holds(g),
+        }
+    }
 }
 
 /// Shared by both `get_library` arms so the filters cannot drift.
@@ -748,6 +833,234 @@ pub(crate) async fn set_library_entry_hidden(
     }
 }
 
+/// The age limit of the profile a call names; the owner and the box's own view have none.
+fn no_age_limit() -> Response {
+    api_error_coded(StatusCode::CONFLICT, "age_limit_needs_profile")
+}
+
+fn age_limit_answer(changed: anyhow::Result<Option<crate::library::AgeLimit>>) -> Response {
+    match changed {
+        Ok(Some(limit)) => Json(limit).into_response(),
+        Ok(None) => no_age_limit(),
+        Err(e) => host_error("age limit change refused", &e),
+    }
+}
+
+/// A profile's age limit
+///
+/// The strictest rating the profile's library shows, and the titles the operator allows past it.
+/// The operator's alone.
+#[utoipa::path(
+    get,
+    path = "/library/age-limit",
+    tag = "library",
+    operation_id = "getAgeLimit",
+    params(("as" = String, Query, description = "Profile id")),
+    responses(
+        (status = OK, description = "The limit; without `limit`, none is set", body = crate::library::AgeLimit),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "`as` names no profile on this host", body = ApiError),
+        (status = CONFLICT, description = "No profile named, or the owner", body = ApiError),
+    )
+)]
+pub(crate) async fn get_age_limit(State(st): State<Arc<MgmtState>>, who: AsProfile) -> Response {
+    let scoped = scoped!(who, st);
+    if scoped.view.layer().is_none() {
+        return no_age_limit();
+    }
+    Json(crate::library::AgeLimit::load(&scoped.view)).into_response()
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct AgeLimitInput {
+    /// The strictest rating to show, such as `PEGI 12`. `null` lifts the limit; leaving it out
+    /// is refused.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(example = "PEGI 12")]
+    limit: Option<String>,
+}
+
+/// Set a profile's age limit
+///
+/// The profile's library then lists and starts only titles rated up to `limit`. The limit's own
+/// board decides where it rated a title, else the strictest age another board gave. A title with
+/// no known rating, a launcher and a title of the profile's own are held back until allowed
+/// (`PUT /library/allowed/{id}`). It limits the library, not what the profile's desktop reaches.
+/// The operator's alone. Emits `library.changed` on a real change.
+#[utoipa::path(
+    put,
+    path = "/library/age-limit",
+    tag = "library",
+    operation_id = "setAgeLimit",
+    params(("as" = String, Query, description = "Profile id")),
+    request_body = AgeLimitInput,
+    responses(
+        (status = OK, description = "Stored", body = crate::library::AgeLimit),
+        (status = BAD_REQUEST, description = "A rating this host doesn't know", body = ApiError),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "`as` names no profile on this host", body = ApiError),
+        (status = CONFLICT, description = "No profile named, or the owner", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "Couldn't save the limit", body = ApiError),
+    )
+)]
+pub(crate) async fn set_age_limit(
+    State(st): State<Arc<MgmtState>>,
+    who: AsProfile,
+    ApiJson(input): ApiJson<AgeLimitInput>,
+) -> Response {
+    let scoped = scoped!(who, st);
+    let limit = match input.limit.as_deref().map(AgeRating::parse) {
+        Some(None) => return api_error_coded(StatusCode::BAD_REQUEST, "age_rating_unknown"),
+        Some(known) => known,
+        None => None,
+    };
+    let changed = crate::library::set_age_limit(&scoped.view, limit);
+    let name = limit.map(AgeRating::name);
+    tracing::info!(
+        profile = scoped.view.layer(),
+        limit = name,
+        "management API: age limit set"
+    );
+    age_limit_answer(changed)
+}
+
+/// Launcher accounts, and the ones a profile plays as
+///
+/// Each source whose plugin reported accounts, with the ones `as` chose; no `as` is the owner's.
+/// Empty for a profile with a desktop of its own, whose own sign-in is its account. The
+/// operator's alone.
+#[utoipa::path(
+    get,
+    path = "/library/accounts",
+    tag = "library",
+    operation_id = "getLibraryAccounts",
+    params(("as" = Option<String>, Query, description = "Profile id; absent for the owner")),
+    responses(
+        (status = OK, description = "The sources with accounts", body = Vec<crate::library::SourceAccounts>),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "`as` names no profile on this host", body = ApiError),
+    )
+)]
+pub(crate) async fn get_library_accounts(
+    State(st): State<Arc<MgmtState>>,
+    who: AsProfile,
+) -> Response {
+    let scoped = scoped!(who, st);
+    Json(match has_own_sign_in(&scoped) {
+        true => Vec::new(),
+        false => crate::library::source_accounts(&scoped.view),
+    })
+    .into_response()
+}
+
+/// Whether the profile plays on a seat's desktop, signed in to launchers of its own.
+fn has_own_sign_in(scoped: &Scoped) -> bool {
+    matches!(scoped.whose, Whose::Seat { .. }) || scoped.view.reach.own_host
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct AccountChoice {
+    /// The account ids to play as; empty shows every account's titles.
+    chosen: std::collections::BTreeSet<String>,
+}
+
+/// Choose the accounts a profile plays as
+///
+/// The profile's library then lists and starts the titles of `chosen`, and those every account
+/// has. The owner's choice also says which non-Steam games a seat gets. It never narrows another
+/// profile's library. The operator's alone. Emits `library.changed` on a real change.
+#[utoipa::path(
+    put,
+    path = "/library/accounts/{source}",
+    tag = "library",
+    operation_id = "chooseLibraryAccounts",
+    params(
+        ("source" = String, Path, description = "The source, as `GET /library/accounts` names it"),
+        ("as" = Option<String>, Query, description = "Profile id; absent for the owner"),
+    ),
+    request_body = AccountChoice,
+    responses(
+        (status = OK, description = "Stored: every source, as `GET /library/accounts` answers", body = Vec<crate::library::SourceAccounts>),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "`as` names no profile, or the source no such account", body = ApiError),
+        (status = CONFLICT, description = "The profile has a desktop of its own", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "Couldn't save the choice", body = ApiError),
+    )
+)]
+pub(crate) async fn choose_library_accounts(
+    State(st): State<Arc<MgmtState>>,
+    Path(source): Path<String>,
+    who: AsProfile,
+    ApiJson(input): ApiJson<AccountChoice>,
+) -> Response {
+    use crate::library::Chose;
+    let scoped = scoped!(who, st);
+    if has_own_sign_in(&scoped) {
+        return api_error_coded(StatusCode::CONFLICT, "library_accounts_own_desktop");
+    }
+    match crate::library::choose_accounts(&scoped.view, &source, input.chosen) {
+        Ok(Chose::Done(all)) => {
+            tracing::info!(
+                profile = scoped.view.layer(),
+                source,
+                "management API: launcher accounts chosen"
+            );
+            Json(all).into_response()
+        }
+        Ok(Chose::Unknown) => api_error_coded(StatusCode::NOT_FOUND, "library_account_unknown"),
+        Err(e) => host_error("account choice refused", &e),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct AllowedToggle {
+    allowed: bool,
+}
+
+/// Allow one title past a profile's age limit
+///
+/// The profile's library shows and starts it whatever its rating. Kept while the profile has no
+/// limit. The id is not required to exist now. The operator's alone. Emits `library.changed` on a
+/// real change.
+#[utoipa::path(
+    put,
+    path = "/library/allowed/{id}",
+    tag = "library",
+    operation_id = "setAgeAllowed",
+    params(
+        ("id" = String, Path, description = "The library entry id (e.g. `steam:70`)"),
+        ("as" = String, Query, description = "Profile id"),
+    ),
+    request_body = AllowedToggle,
+    responses(
+        (status = OK, description = "Stored", body = crate::library::AgeLimit),
+        (status = BAD_REQUEST, description = "Empty entry id", body = ApiError),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = NOT_FOUND, description = "`as` names no profile on this host", body = ApiError),
+        (status = CONFLICT, description = "No profile named, or the owner", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "Couldn't save the limit", body = ApiError),
+    )
+)]
+pub(crate) async fn set_age_allowed(
+    State(st): State<Arc<MgmtState>>,
+    Path(id): Path<String>,
+    who: AsProfile,
+    ApiJson(toggle): ApiJson<AllowedToggle>,
+) -> Response {
+    if id.trim().is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "entry id must not be empty");
+    }
+    let scoped = scoped!(who, st);
+    let changed = crate::library::set_age_allowed(&scoped.view, &id, toggle.allowed);
+    tracing::info!(
+        profile = scoped.view.layer(),
+        entry = %id,
+        allowed = toggle.allowed,
+        "management API: title allowed past the age limit"
+    );
+    age_limit_answer(changed)
+}
+
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct ScannerToggle {
     enabled: bool,
@@ -830,8 +1143,8 @@ pub(crate) async fn set_library_scanner(
 ///
 /// A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is
 /// that host's own title, under an `own:` id, kept in its own config folder and run as its
-/// account; the box lists its name and picture for the seat's profile. On a profile that uses an
-/// existing account only that person adds one, from their own session.
+/// account; the box lists its name, details and picture for the seat's profile. On a profile that
+/// uses an existing account only that person adds one, from their own session.
 #[utoipa::path(
     post,
     path = "/library/custom",
@@ -1033,8 +1346,9 @@ fn not_the_plugins_row(
 /// A seat host's own titles, as the box may see them
 ///
 /// The custom entries this seat host keeps in its own config folder, each by its `own:` id,
-/// title, platform and art: never how it starts. A cover on its disk goes as this host's art path
-/// for it, never the file's. The box asks when the seat's library changes and when the seat comes
+/// title, art and details such as its publisher and age ratings: never how it starts. A cover on
+/// its disk goes as this host's art path for it, never the file's. An answer over 2 MiB leaves the
+/// descriptions out. The box asks when the seat's library changes and when the seat comes
 /// up, and lists them for the seat's profile. A host that keeps none answers an empty list.
 #[utoipa::path(
     get,
@@ -1055,7 +1369,7 @@ pub(crate) async fn list_own_titles() -> Json<Vec<crate::library::OwnTitle>> {
 /// What a seat host's `GET /library/own` answered, for the profile `as` names, on the host that
 /// writes the library: the door hands it here, and a Windows box stores its seats' itself. Rows
 /// are checked as an Art & Metadata source's are: a row with a bad id or title, a cover that is
-/// neither `http(s)` nor the seat's art path for that slot, and a bad platform are dropped. An
+/// neither `http(s)` nor the seat's art path for that slot, and a bad detail are dropped. An
 /// answer that isn't a list, lists more than 500 or names an id twice is refused, and the stored
 /// titles stay. Emits `library.changed` on a change.
 #[utoipa::path(
@@ -1293,6 +1607,43 @@ pub(crate) struct ProviderRunningInput {
     /// Complete running set, not a delta: anything absent is reported as stopped.
     #[serde(default)]
     pub running: Vec<RunningTitle>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct ProviderAccountsInput {
+    /// Every account the launcher knows on this host. At most 32; a row with a bad or repeated id
+    /// is dropped.
+    accounts: Vec<crate::library::LauncherAccount>,
+}
+
+/// Report a launcher's accounts
+///
+/// The whole list, not a delta. The console offers them per profile, and an entry of `PUT
+/// /library/provider/{provider}` names the ones it belongs to in `accounts` and the ones that
+/// hide it in `hidden_by`. Send it before the entries. Emits `library.changed` on a change.
+#[utoipa::path(
+    put,
+    path = "/library/provider/{provider}/accounts",
+    tag = "library",
+    operation_id = "reportProviderAccounts",
+    params(("provider" = String, Path, description = "The provider id ([a-z0-9._-], `manual` reserved)")),
+    request_body = ProviderAccountsInput,
+    responses(
+        (status = NO_CONTENT, description = "Stored"),
+        (status = BAD_REQUEST, description = "Invalid provider id or payload", body = ApiError),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = FORBIDDEN, description = "A plugin reported another plugin's accounts", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "Couldn't save the catalog", body = ApiError),
+    )
+)]
+pub(crate) async fn report_provider_accounts(
+    OwnedId(provider, _): OwnedId<ProviderId>,
+    ApiJson(input): ApiJson<ProviderAccountsInput>,
+) -> Response {
+    match crate::library::report_accounts(&provider, input.accounts) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => host_error("library change refused", &e),
+    }
 }
 
 #[derive(Serialize, ToSchema)]

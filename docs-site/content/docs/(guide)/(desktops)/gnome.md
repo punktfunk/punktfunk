@@ -1,94 +1,95 @@
 ---
-title: GNOME (Mutter)
-description: Stream a GNOME desktop, keep it unlocked for an always-on host, and fix the NVIDIA and lock-screen traps.
+title: GNOME
+description: Stream a GNOME desktop, what it needs, and how to fix it when it doesn't work.
 ---
 
-Stream a GNOME desktop, or keep one up for an always-on host. Install the host first:
-[Ubuntu](/docs/ubuntu), [Fedora](/docs/fedora) or [Arch](/docs/arch).
+The host can stream a GNOME desktop. It needs **GNOME 48 or newer** in a **Wayland** session, which
+you pick on the login screen. Your version is under **Settings** → **System** → **About** →
+**System Details**.
 
 ## What works
 
-- Each client gets its own virtual display at its exact mode, with no permission dialog.
-- Input works on a headless box too.
-- A display scale you set for a client comes back on its next connect.
+- Each device gets a virtual display of its own, at that device's resolution and refresh rate.
+- Keyboard, mouse and touch work without a permission dialog, also on a PC with no monitor.
+- When you change the display scale while you stream, the same scale comes back the next time that
+  device connects.
 
-It needs GNOME 48 or newer on a **Wayland** session.
+## Set it up [#start-the-host]
 
-## host.env
+1. Install the host: [Ubuntu](/docs/ubuntu), [Debian](/docs/debian), [Fedora](/docs/fedora) or
+   [Arch](/docs/arch).
+2. Turn off the lock screen. GNOME doesn't allow streaming while the screen is locked:
 
-Nothing is required: the host finds Mutter on every connect.
+   ```sh
+   gsettings set org.gnome.desktop.screensaver lock-enabled false
+   gsettings set org.gnome.desktop.session idle-delay 0
+   ```
 
-Don't set `PUNKTFUNK_COMPOSITOR`, `WAYLAND_DISPLAY` or `XDG_CURRENT_DESKTOP`. A pinned compositor
-turns off detection and session following, and stale session values point the host at dead
-sockets. Every other option is in [Configuration](/docs/configuration).
+3. Start the host from a terminal inside your GNOME session:
 
-## Start the host
+   ```sh
+   systemctl --user enable --now punktfunk-host
+   ```
 
-Turn off the lock screen first: a locked session blocks capture, and an always-on host has nobody
-to unlock it.
+4. Set the host to [restart with your desktop](/docs/running-as-a-service#restart-the-host-with-your-desktop).
+   Without this, every stream fails after GNOME restarts, until you restart the host yourself.
+5. Open the [web console](/docs/web-console) and [pair a device](/docs/pairing).
 
-```sh
-gsettings set org.gnome.desktop.screensaver lock-enabled false
-gsettings set org.gnome.desktop.session idle-delay 0
-```
+You don't have to change `host.env`, the host's settings file. Leave `PUNKTFUNK_COMPOSITOR`,
+`WAYLAND_DISPLAY` and `XDG_CURRENT_DESKTOP` out of it. With a desktop set there, the host no longer
+finds your desktop by itself, and a stream ends when you switch to another desktop or to Game Mode.
 
-Then, from inside your GNOME session:
+## Known limits
 
-```sh
-systemctl --user enable --now punktfunk-host
-journalctl --user -u punktfunk-host -f    # watch it start and print its fingerprint
-```
-
-Add the drop-in from
-[Restart the host with your desktop](/docs/running-as-a-service#restart-the-host-with-your-desktop),
-or restarting GNOME Shell leaves the host tied to a Mutter that is gone.
-
-Open [the web console](/docs/web-console) to pair a [client](/docs/clients). To serve Moonlight
-too, see [What the unit starts](/docs/running-as-a-service#what-the-unit-starts).
+- **HDR:** the desktop streams in SDR. A game that you start from the app's library can stream in HDR:
+  [HDR](/docs/hdr#linux--gamescope). Moonlight can also show a real HDR monitor of a GNOME 50 PC:
+  [HDR on GNOME](/docs/hdr#linux--gnome).
+- **X11:** a GNOME session on X11 can't stream.
 
 ## Headless session
 
-With no monitor and no one logging in, keep a GNOME session up through GDM autologin:
+On a PC with no monitor, let GNOME log you in by itself when the PC starts. Turn off the lock screen
+as in [Set it up](#start-the-host), then add these lines to the file of your system:
+
+- **Ubuntu:** `/etc/gdm3/custom.conf`
+- **Debian:** `/etc/gdm3/daemon.conf`
+- **Fedora, Arch:** `/etc/gdm/custom.conf`
 
 ```ini
-# /etc/gdm3/custom.conf (Ubuntu, Debian) · /etc/gdm/custom.conf (Fedora, Arch)
 [daemon]
 AutomaticLoginEnable = true
 AutomaticLogin = your-user
 ```
 
-Turn off the lock screen as above, enable the host, and let it run without a login:
+Start the host with the PC, then restart the computer:
 
 ```sh
 systemctl --user enable --now punktfunk-host
 sudo loginctl enable-linger "$USER"
 ```
 
-Reboot, and the host comes up on the autologin session. Full setup:
-[Running as a Service](/docs/running-as-a-service).
-
-## Known limits
-
-- The virtual display streams SDR: Mutter records virtual displays in 8-bit. GNOME 50 can stream
-  a real monitor in HDR to Moonlight clients — see
-  [HDR → Linux + GNOME](/docs/hdr#linux--gnome).
-- X11 sessions can't stream.
+The rest of the setup is under
+[A headless, always-on host](/docs/running-as-a-service#a-headless-always-on-host).
 
 ## Troubleshooting
 
 ### Capture fails: "Session creation inhibited" [#do-not-lock-the-session]
 
-The session is locked. Unlock it, and turn the lock screen off as in
-[Start the host](#start-the-host).
+The GNOME session is locked. Unlock it, then turn off the lock screen as in
+[Set it up](#start-the-host).
 
 ### gnome-shell won't start, or its log says "GPU … not supported by EGL" [#the-glegl-userspace]
 
-The NVIDIA GL and EGL libraries are missing: the base driver package doesn't always install them.
-On Ubuntu, install `libnvidia-gl-<version>` for your driver version; on Fedora and Arch they come
-with the driver package. Then check that the vendor file exists:
+NVIDIA's graphics libraries are missing. The driver package doesn't always install them.
+
+- **Ubuntu:** install `libnvidia-gl-<version>`, with the version number of your driver.
+- **Fedora, Arch:** they come with the driver package. Install it again.
+
+This file has to exist afterwards:
 
 ```sh
 ls /usr/share/glvnd/egl_vendor.d/10_nvidia.json
 ```
 
-More fixes — black screen, discovery, pairing — in [Troubleshooting](/docs/troubleshooting).
+For a black picture, a host that doesn't show up, or a pairing that fails, see
+[Troubleshooting](/docs/troubleshooting).

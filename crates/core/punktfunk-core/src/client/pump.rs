@@ -120,7 +120,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
     let handshake::HandshakeOut {
         conn,
         ep,
-        session,
+        media,
         ctrl_send,
         ctrl_recv,
         negotiated,
@@ -140,6 +140,8 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         ctrl_rx,
         ctrl_tx,
         clip_cmd_rx,
+        file_cmd_rx,
+        file_cmd_tx,
         ready_tx,
     } = args;
     let negotiated_codec = welcome.codec;
@@ -276,7 +278,12 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
     // event converted once at the outbound seam instead.
     let normalized_scroll = welcome.host_caps2 & crate::quic::HOST_CAP2_SCROLL != 0;
     let scroll_axis_units = negotiated.scroll_axis_units;
-    let _ = ready_tx.send(Ok(negotiated));
+    // Nobody takes the session: the caller gave up, so its pin goes to the keep hook.
+    if let Err(std::sync::mpsc::SendError(Ok(lost))) = ready_tx.send(Ok(negotiated)) {
+        if let (Some(pin), Some(keep)) = (lost.pq_pin, &params.on_pq_pin) {
+            keep(pin);
+        }
+    }
 
     // Snapshots only toward GAMEPAD_STATE. Flags 8/9 only toward PAD_AUDIO — an
     // older host reads the whole flags word as the pad index.
@@ -361,6 +368,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
             shared: shared.clone(),
             events: events_tx.clone(),
             clip_event_tx: planes.clip_event.clone(),
+            file_event_tx: planes.file_event.clone(),
             cursor_shape_tx: planes.cursor_shape,
             access_tx: planes.access,
             follows_caps,
@@ -383,6 +391,23 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         (*conn).clone(),
         planes.clip_event,
         clip_cmd_rx,
+        file_cmd_tx,
+    ));
+    // What the video lost, for a send to slow down by. A dropped frame weighs as 16
+    // recovered shards, so one shows over a link's usual loss.
+    let video_loss = {
+        let shared = shared.clone();
+        move || {
+            shared.fec_recovered.load(Ordering::Relaxed)
+                + 16 * shared.frames_dropped.load(Ordering::Relaxed)
+        }
+    };
+    tokio::spawn(crate::files::run(
+        (*conn).clone(),
+        ep.clone(),
+        planes.file_event,
+        file_cmd_rx,
+        Arc::new(video_loss),
     ));
 
     // Connection close: classify, then shutdown. A lost `punktfunk/2` session is kept for the
@@ -415,6 +440,17 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         });
     }
 
+    // A pad session has no media to pump. It lasts until either end closes it, and holds the
+    // media side of its socket until then.
+    let session = match media {
+        handshake::Media::Stream(session) => *session,
+        handshake::Media::Pad(socket) => {
+            while !shared.shutdown.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            return close(&conn, &ep, &shared, socket).await;
+        }
+    };
     let pump = data::DataPump {
         session,
         shared: shared.clone(),
@@ -442,7 +478,11 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         held_since: None,
     };
     let _ = tokio::task::spawn_blocking(move || pump.run()).await;
+    close(&conn, &ep, &shared, ()).await;
+}
 
+/// The client's close of a session that ended, `held` kept until the close has left.
+async fn close<T>(conn: &ClientConn, ep: &quinn::Endpoint, shared: &ClientShared, held: T) {
     // Quit code: host skips keep-alive linger. Close 0: host lingers for reconnect.
     let close_code = if shared.quit.load(Ordering::SeqCst) {
         crate::quic::QUIT_CLOSE_CODE
@@ -454,4 +494,5 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
     // or the driver never runs and a quit is silence. Bounded so a gone host
     // does not delay exit.
     let _ = tokio::time::timeout(std::time::Duration::from_millis(300), ep.wait_idle()).await;
+    drop(held);
 }

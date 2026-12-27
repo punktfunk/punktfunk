@@ -6,6 +6,7 @@
 #include <openvr_driver.h>
 
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,6 +28,8 @@ struct PfPose {
 struct PfDisplay {
     uint32_t eye_width;
     uint32_t eye_height;
+    uint32_t named_width; // the size SteamVR gives a game for an eye's picture
+    uint32_t named_height;
     float projection[2][4]; // per eye: left, right, top, bottom
 };
 
@@ -52,6 +55,8 @@ struct PfCalls {
     void (*activate_controller)(uint32_t n, uint32_t id, uint64_t container);
     void (*deactivate_controller)(uint32_t n);
     void (*haptic)(uint64_t component, float seconds, float hertz, float amplitude);
+    void (*dashboard)(bool open);
+    void (*process)(uint32_t event, uint32_t pid, bool forced, bool lost);
 };
 
 // Set by the factory call, before vrserver can call anything else.
@@ -59,12 +64,12 @@ static const PfCalls *pf;
 
 // The layouts Rust mirrors in `ffi.rs`.
 static_assert(sizeof(PfPose) == 120, "PfPose layout");
-static_assert(sizeof(PfDisplay) == 40, "PfDisplay layout");
+static_assert(sizeof(PfDisplay) == 48, "PfDisplay layout");
 static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSetDesc_t) == 16, "desc layout");
 static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSet_t) == 32, "set layout");
 static_assert(sizeof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t) == 152, "layer layout");
 static_assert(offsetof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t, mHmdPose) == 96, "pose offset");
-static_assert(sizeof(PfCalls) == 18 * sizeof(void *), "calls layout");
+static_assert(sizeof(PfCalls) == 20 * sizeof(void *), "calls layout");
 
 // A pure virtual call can only come from a broken vtable; the C++ runtime is not linked.
 extern "C" void __cxa_pure_virtual() { abort(); }
@@ -126,8 +131,8 @@ public:
     void GetRecommendedRenderTargetSize(uint32_t *width, uint32_t *height) override {
         PfDisplay d;
         pf->display(&d);
-        *width = d.eye_width;
-        *height = d.eye_height;
+        *width = d.named_width;
+        *height = d.named_height;
     }
     void GetEyeOutputViewport(EVREye eye, uint32_t *x, uint32_t *y, uint32_t *width, uint32_t *height) override {
         PfDisplay d;
@@ -224,9 +229,18 @@ public:
         VREvent_t event;
         while (host && host->PollNextEvent(&event, sizeof event)) {
             if (event.eventType == VREvent_SceneApplicationUsingWrongGraphicsAdapter) pf->wrong_adapter(event.data.process.pid);
+            if (event.eventType == VREvent_DashboardActivated) pf->dashboard(true);
+            if (event.eventType == VREvent_DashboardDeactivated) pf->dashboard(false);
             if (event.eventType == VREvent_Input_HapticVibration) {
                 const VREvent_HapticVibration_t &h = event.data.hapticVibration;
                 pf->haptic(h.componentHandle, h.fDurationSeconds, h.fFrequency, h.fAmplitude);
+            }
+            if (event.eventType == VREvent_ProcessConnected || event.eventType == VREvent_ProcessDisconnected ||
+                event.eventType == VREvent_ProcessQuit || event.eventType == VREvent_Quit) {
+                const VREvent_Process_t &p = event.data.process;
+                // Only a disconnect fills the two flags.
+                const bool gone = event.eventType == VREvent_ProcessDisconnected;
+                pf->process(event.eventType, p.pid, gone && p.bForced, gone && p.bConnectionLost);
             }
         }
         pf->run_frame();
@@ -237,7 +251,7 @@ public:
 };
 
 static Hmd g_hmd;
-static Controller g_controllers[6] = {Controller(0), Controller(1), Controller(2), Controller(3), Controller(4), Controller(5)};
+static Controller g_controllers[4] = {Controller(0), Controller(1), Controller(2), Controller(3)};
 static Provider g_provider;
 
 // Whether vrserver's interfaces can be asked for: between `Init` and `Cleanup`.
@@ -264,7 +278,7 @@ bool pf_shim_add_hmd(const char *serial) {
 }
 
 bool pf_shim_add_controller(uint32_t n, const char *serial) {
-    if (!live() || n > 5) return false;
+    if (!live() || n > 3) return false;
     IVRServerDriverHost *host = VRServerDriverHost();
     return host && host->TrackedDeviceAdded(serial, TrackedDeviceClass_Controller, &g_controllers[n]);
 }
@@ -286,7 +300,7 @@ void pf_shim_display(uint32_t id, const PfDisplay *d) {
         eyes[i].vBottomRight.v[1] = d->projection[i][3];
     }
     host->SetDisplayProjectionRaw(id, eyes[0], eyes[1]);
-    host->SetRecommendedRenderTargetSize(id, d->eye_width, d->eye_height);
+    host->SetRecommendedRenderTargetSize(id, d->named_width, d->named_height);
 }
 
 // A vsync of the driver's own timer, now: there is no panel. vrserver times its frames and
@@ -369,6 +383,15 @@ uint64_t pf_shim_component(uint64_t c, const char *path, uint32_t kind) {
     case 1: e = input->CreateScalarComponent(c, path, &handle, VRScalarType_Absolute, VRScalarUnits_NormalizedOneSided); break;
     case 2: e = input->CreateScalarComponent(c, path, &handle, VRScalarType_Absolute, VRScalarUnits_NormalizedTwoSided); break;
     case 3: e = input->CreateHapticComponent(c, path, &handle); break;
+    case 4:
+        e = input->CreateEyeTrackingComponent(c, path, &handle);
+        // The number names the reason: 19 is VRInputError_PermissionDenied.
+        if (e != VRInputError_None) {
+            char line[64];
+            snprintf(line, sizeof line, "eye tracking refused by vrserver: input error %d", (int)e);
+            pf_shim_log(line);
+        }
+        break;
     }
     return e == VRInputError_None ? handle : 0;
 }
@@ -381,6 +404,21 @@ void pf_shim_button(uint64_t component, bool on, double offset_s) {
 void pf_shim_scalar(uint64_t component, float v, double offset_s) {
     if (!live()) return;
     if (IVRDriverInput *input = VRDriverInput()) input->UpdateScalarComponent(component, v, offset_s);
+}
+
+// Tells vrserver that the player looks from the middle of the head at the point x, y, z, and
+// returns its EVRInputError. Valve's header names no space for the two points: that they are in
+// head space is assumed. Not active, it is not known where the player looks.
+int32_t pf_shim_gaze(uint64_t component, bool active, float x, float y, float z, double offset_s) {
+    IVRDriverInput *input = live() ? VRDriverInput() : nullptr;
+    if (!input) return VRInputError_InvalidHandle;
+    VREyeTrackingData_t d;
+    memset(&d, 0, sizeof d);
+    d.bActive = d.bValid = d.bTracked = active;
+    d.vGazeTarget.v[0] = x;
+    d.vGazeTarget.v[1] = y;
+    d.vGazeTarget.v[2] = z;
+    return input->UpdateEyeTrackingComponent(component, &d, offset_s);
 }
 
 bool pf_shim_new_image(uint32_t format, uint32_t width, uint32_t height, uint32_t usage, SharedTextureHandle_t *out) {

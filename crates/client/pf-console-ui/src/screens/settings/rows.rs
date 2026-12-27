@@ -9,6 +9,7 @@ use crate::store::PresetEntry;
 use crate::widgets::RowSpec;
 use pf_client_core::audio_format::{surround_over_limit, AUDIO_FORMATS, AUDIO_FORMAT_OPUS};
 use pf_client_core::display_targets::{host_screen_choices, HostScreenChoice, Targets};
+use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::presets::SettingsOverlay;
 use pf_client_core::settings::Label;
 use pf_client_core::start;
@@ -159,7 +160,7 @@ pub enum RowId {
     Controllers,
     /// Action row: opens `LicensesScreen`, which asks the host for its sections.
     Licenses,
-    /// Action row: the Games tab's sections, in `CustomizeScreen`.
+    /// Action row: the Games tab's sections, in `library::Customize`.
     LibrarySections,
     /// This build's version. Nothing to change.
     Version,
@@ -286,9 +287,10 @@ impl RowId {
         const FALLBACK_UI: &[Platform] = &[Android, WebOS, Apple];
         // Apps a phone or TV can put in the background; `row_applies` drops the Mac.
         const BACKGROUND: &[Platform] = &[Android, Apple];
-        // The clients whose overlays place and size the statistics by these keys, and draw the
-        // exit hint.
+        // The clients whose overlays place and size the statistics by these keys.
         const OVERLAY: &[Platform] = &[Desktop, Android, Apple, WebOS];
+        // The clients that say how to leave when a stream starts.
+        const EXIT_HINT: &[Platform] = &[Desktop, Android, Apple, WebOS, Ps5];
         // The clients that size the console and its stream chrome by the screen's height. Apple
         // and Android follow the OS's own text size.
         const SIZED: &[Platform] = &[Desktop, WebOS, Ps5];
@@ -314,7 +316,6 @@ impl RowId {
             RowId::Refresh => preset("refresh-cw", "refresh_hz"),
             RowId::RenderScale => RowFacts {
                 advanced: true,
-                on: SESSION,
                 ..preset("maximize", "render_scale")
             },
             RowId::VideoFit => RowFacts {
@@ -673,11 +674,11 @@ impl RowId {
             RowId::StatsSize => RowFacts {
                 advanced: true,
                 on: OVERLAY,
-                ..setting("chart-column", "stats_scale_pct")
+                ..preset("chart-column", "stats_scale_pct")
             },
             RowId::ExitHint => RowFacts {
                 advanced: true,
-                on: OVERLAY,
+                on: EXIT_HINT,
                 store: flag(|s| s.exit_hint, |s| &mut s.exit_hint),
                 ..setting("log-out", "exit_hint")
             },
@@ -711,8 +712,6 @@ pub(crate) mod device_keys {
     pub const REDUCE_UI_RES: &str = "android.reduce_ui_resolution";
     /// The player's yes to HDR on a display with no headroom for it.
     pub const HDR_WITHOUT_HEADROOM: &str = "android.hdr_without_headroom";
-    /// The console asked once whether to keep the Wi-Fi on one access point.
-    pub const WIFI_LOCK_ASKED: &str = "desktop.wifi_lock_asked";
     /// With `width`/`height` 0: Native narrowed to clear the cutout. Kotlin's `-2`
     /// sentinel, which an unsigned size cannot carry.
     pub const SAFE_AREA_MODE: &str = "android.safe_area_mode";
@@ -806,22 +805,6 @@ pub(super) fn extra_bool(s: &pf_client_core::trust::Settings, key: &str, default
 pub(crate) fn set_extra_bool(s: &mut pf_client_core::trust::Settings, key: &str, value: bool) {
     s.extra
         .insert(key.to_string(), serde_json::Value::Bool(value));
-}
-
-/// The console offers to keep the Wi-Fi on one access point: this device can, the setting is
-/// off, and the console has not asked before.
-pub(crate) fn wifi_lock_asks(device: &crate::screens::Device, s: &Settings) -> bool {
-    device.wifi_lock && !s.wifi_lock && !extra_bool(s, device_keys::WIFI_LOCK_ASKED, false)
-}
-
-/// The player's answer to [`wifi_lock_asks`]. The device keeps either one, so the question
-/// comes once; the row stays for a change of mind.
-pub(crate) fn answer_wifi_lock(yes: bool, ctx: &mut Ctx) {
-    ctx.write(|c| {
-        set_extra_bool(c.settings, device_keys::WIFI_LOCK_ASKED, true);
-        c.settings.wifi_lock |= yes;
-        true
-    });
 }
 
 /// The HDR row asks before it turns on: this display has no headroom, where HDR comes out
@@ -1326,6 +1309,10 @@ pub(crate) const CODECS_WEBOS: &[(&str, Label)] = CODECS.split_at(4).0;
 /// measured on one.
 pub(crate) const CODECS_TIZEN: &[(&str, Label)] = CODECS.split_at(3).0;
 
+/// A CoreELEC box takes H.264 and HEVC. Its newer chips decode AV1 too, which the client does
+/// not feed them yet.
+pub(crate) const CODECS_KODI: &[(&str, Label)] = CODECS.split_at(3).0;
+
 /// The codecs this platform decodes.
 pub(super) fn codecs(platform: crate::platform::Platform) -> &'static [(&'static str, Label)] {
     platform.facts().codecs
@@ -1484,10 +1471,13 @@ pub fn changed(ids: &[RowId], ctx: &Ctx) -> Vec<RowId> {
     let under = Ctx {
         hosts: ctx.hosts,
         library: ctx.library,
+        console: ctx.console,
         settings: &mut fresh,
         store: ctx.store,
         pads: ctx.pads,
         streaming: ctx.streaming,
+        bluetooth_off: ctx.bluetooth_off,
+        keyboard: ctx.keyboard,
         device: ctx.device,
         t: ctx.t,
         profiles: ctx.profiles,
@@ -1568,10 +1558,13 @@ pub fn row_spec(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         let under = Ctx {
             hosts: ctx.hosts,
             library: ctx.library,
+            console: ctx.console,
             settings: &mut resolved,
             store: ctx.store,
             pads: ctx.pads,
             streaming: ctx.streaming,
+            bluetooth_off: ctx.bluetooth_off,
+            keyboard: ctx.keyboard,
             device: ctx.device,
             t: ctx.t,
             profiles: ctx.profiles,
@@ -2294,7 +2287,7 @@ fn audio_format_label(value: &str) -> &'static str {
 
 /// Step (`wrap=false`, clamp; `None` = boundary) or cycle (`wrap=true`).
 /// Toggles: left = off, right = on. A no-op is a boundary. An action row acts in
-/// `SettingsScreen::apply_row`, so here it is a boundary too.
+/// `SettingsScreen::act`, so here it is a boundary too.
 pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
     // The HDR yes comes through the question, never a step: `allow_hdr_without_headroom`.
     if !row_enabled(id, ctx.settings) || (id == RowId::Hdr && hdr_asks_first(ctx)) {
@@ -2549,6 +2542,30 @@ pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
         _ => unreachable!("{id:?} has no step"),
     }
     .is_some()
+}
+
+/// The cue of the step row `id` just took: a switch's new state, or how far along its choices
+/// the value now stands. It counts the steps left either way on a copy of the settings.
+pub(crate) fn step_cue(id: RowId, ctx: &Ctx) -> MenuPulse {
+    // More than any row has choices, so a row that never ends still answers.
+    const MOST: usize = 200;
+    let left = |delta| {
+        let mut settings = ctx.settings.clone();
+        let mut ctx = Ctx {
+            settings: &mut settings,
+            ..*ctx
+        };
+        (0..MOST)
+            .take_while(|_| adjust(id, delta, false, &mut ctx))
+            .count()
+    };
+    let (below, above) = (left(-1), left(1));
+    let switch = matches!(id.extra(), Some(Extra::Bool(..) | Extra::Flag(..)))
+        || matches!(id, RowId::PadSpeaker | RowId::ReduceUiResolution);
+    match switch {
+        true => MenuPulse::Toggle(below > 0),
+        false => MenuPulse::Adjust((100 * below / (below + above).max(1)) as u8),
+    }
 }
 
 /// Clamp when adjusting, wrap when cycling. Unknown current value snaps to first.

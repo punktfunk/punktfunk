@@ -238,8 +238,13 @@ public struct ClientLog: Sendable {
         note("ERROR", message.text)
     }
 
+    /// Hears each line that goes into the ring, with its category, on the thread that logged it.
+    /// Set by `VrRecording`, only when the developer's switch asks for one.
+    static let tap = OSAllocatedUnfairLock<(@Sendable (String, String) -> Void)?>(initialState: nil)
+
     private func note(_ level: String, _ text: String) {
         ClientLogRing.note("\(ClientLogRing.stamp()) \(level.padding(toLength: 5, withPad: " ", startingAt: 0)) \(category) \(text)")
+        Self.tap.withLock { $0 }?(category, text)
     }
 }
 

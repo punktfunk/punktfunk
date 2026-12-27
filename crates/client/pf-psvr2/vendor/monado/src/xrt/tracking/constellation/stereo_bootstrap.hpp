@@ -66,6 +66,7 @@ struct StereoBootstrapResult
 	uint32_t hypotheses{0};
 	//! The accepted (or last attempted) refinement.
 	JointSolveResult refined{};
+	Refused refused{};
 };
 
 /*!

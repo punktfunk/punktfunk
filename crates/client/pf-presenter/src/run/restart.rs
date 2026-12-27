@@ -10,6 +10,7 @@
 
 use super::session::WAKE_SETTLE;
 use super::{Redial, SessionEvent, StreamState};
+use punktfunk_core::error::InviteError;
 use std::time::{Duration, Instant};
 
 /// How the stream's host is dialled again.
@@ -86,6 +87,10 @@ pub(crate) fn restart_for<'a>(ev: &'a SessionEvent, f: &RestartFacts) -> Option<
         | SessionEvent::Failed {
             trust_rejected: false,
             refused: None,
+            ..
+        }
+        | SessionEvent::JoinFailed {
+            why: InviteError::ServerUnreachable | InviteError::Gone | InviteError::NoPath,
             ..
         } if !f.canceled => {
             let lost = matches!(ev, SessionEvent::Lost(_));
@@ -215,6 +220,11 @@ mod tests {
         let dial_failed = failed(false, None);
         let trust = failed(true, None);
         let refused = failed(false, Some(RejectReason::ProfileUnknown));
+        let join = |why| SessionEvent::JoinFailed {
+            msg: "No way to the host".into(),
+            why,
+        };
+        let (away, over) = (join(InviteError::Gone), join(InviteError::Ended));
         let not_ready = SessionEvent::HostNotReady("capture is not up yet".into());
         let codec = SessionEvent::CodecFallback {
             exclude_codecs: 0b010,
@@ -264,6 +274,14 @@ mod tests {
             ),
             ("a trust-rejected redial ends", &trust, at(1), None),
             ("a refused redial ends", &refused, at(1), None),
+            ("a host away at the first join ends", &away, at(0), None),
+            (
+                "a host that dropped off its invite server is joined again",
+                &away,
+                at(1),
+                redial(1, 2, false),
+            ),
+            ("an ended invite is not joined again", &over, at(1), None),
             (
                 "a host that ended the session is not redialled",
                 &ended,

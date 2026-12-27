@@ -136,6 +136,8 @@ pub(crate) struct ClientShared {
     pub(crate) live_bitrate_kbps: AtomicU32,
     /// The newest [`RateLine`](crate::quic::RateLine) of a host that decides the rate.
     pub(crate) rate_line: Mutex<Option<crate::quic::RateLine>>,
+    /// The host's newest report of its load. A host that sends none leaves both figures unset.
+    pub(crate) host_load: Mutex<crate::quic::HostLoad>,
     /// [`crate::hud::RateCut`] code the pump publishes each window; `0` = no standing cut.
     pub(crate) rate_cut: AtomicU8,
     /// Automatic PyroWave's floor (kbps) while the session is held there; `0` = not held.
@@ -236,6 +238,7 @@ impl ClientShared {
             audio_out: Mutex::default(),
             live_bitrate_kbps: AtomicU32::new(0),
             rate_line: Mutex::default(),
+            host_load: Mutex::default(),
             rate_cut: AtomicU8::new(0),
             quality_floor_kbps: AtomicU32::new(0),
             recent_rfis: Mutex::default(),
@@ -328,7 +331,7 @@ impl ClientShared {
         &self,
         ev: super::RecoveryEvent,
         report: bool,
-    ) -> super::recovery::RecoveryStep {
+    ) -> super::RecoveryStep {
         use crate::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR as ANCHOR};
         let restart = matches!(ev, super::RecoveryEvent::Decoded(d)
             if d.keyframe || d.flags & (u32::from(FLAG_SOF) | ANCHOR) != 0);
@@ -419,6 +422,13 @@ impl ClientShared {
     }
 }
 
+/// Returns once `shutdown` is set.
+pub(crate) async fn cancelled(shutdown: &AtomicBool) {
+    while !shutdown.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Sends one feedback datagram ([`ClientShared::feedback_tx`]).
 pub(crate) type FeedbackTx = Box<dyn Fn(&crate::quic::v2::dgram::Feedback) + Send + Sync>;
 
@@ -439,6 +449,9 @@ pub(crate) struct WorkerArgs {
     pub(crate) ctrl_rx: tokio::sync::mpsc::Receiver<CtrlRequest>,
     pub(crate) ctrl_tx: tokio::sync::mpsc::Sender<CtrlRequest>,
     pub(crate) clip_cmd_rx: tokio::sync::mpsc::UnboundedReceiver<ClipCommand>,
+    pub(crate) file_cmd_rx: tokio::sync::mpsc::UnboundedReceiver<crate::files::FileCommand>,
+    /// For the clipboard task: what the host asks about copied files goes to the file task.
+    pub(crate) file_cmd_tx: tokio::sync::mpsc::UnboundedSender<crate::files::FileCommand>,
     pub(crate) ready_tx: std::sync::mpsc::Sender<Result<Negotiated>>,
 }
 

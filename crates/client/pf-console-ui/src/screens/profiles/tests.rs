@@ -1,7 +1,14 @@
+use super::view::{Places, AIR, CAPTION, CAPTION_AIR, FACE, LINE_H, REMEMBER_AIR};
 use super::*;
+use crate::pointer::PointerKind;
 use crate::screens::Nav;
+use crate::testbed::Testbed;
+use pf_client_core::menu_nav::{MenuDir, MenuEvent};
 use pf_client_core::profiles::{Seat, SeatState};
 use pf_client_core::trust::Settings;
+use skia_safe::{Point, Rect};
+
+type Bed = Testbed<Hosted<ProfilesScreen>>;
 
 fn profile(id: &str, name: &str) -> ListedProfile {
     ListedProfile {
@@ -31,35 +38,63 @@ fn listed() -> Vec<ListedProfile> {
     vec![profile("own", "Ben"), profile("kid", "Kid")]
 }
 
-fn with_ctx<R>(hosts: &[HostRow], book: &ProfileBook, f: impl FnOnce(&mut Ctx) -> R) -> R {
-    let mut settings = Settings::default();
-    let library = crate::library::LibraryShared::default();
-    let mut ctx = Ctx {
-        hosts,
-        profiles: book,
-        ..Ctx::test(&mut settings, &library)
-    };
-    f(&mut ctx)
+/// The picker a connect to `h` waits on.
+fn before(h: &HostRow, listed: Vec<ListedProfile>, gone: Option<&str>) -> ProfilesScreen {
+    let intent = ConnectIntent::to_host(h, None);
+    let ask = intent.ask.clone().expect("a paired card asks");
+    ProfilesScreen::before(intent, ask, listed, gone.map(String::from), None)
 }
 
-fn press(s: &mut ProfilesScreen, ev: MenuEvent, hosts: &[HostRow]) -> Outbox {
-    let mut fx = Outbox::default();
-    with_ctx(hosts, &NO_PROFILES, |ctx| s.menu(ev, ctx, &mut fx));
-    fx
+fn bed(state: ProfilesScreen, hosts: &[HostRow]) -> Bed {
+    let mut bed = Testbed::new(Hosted::of(state), hosts);
+    bed.frames(60);
+    bed
+}
+
+/// The host answers, and a frame shows it.
+fn answer(bed: &mut Bed, answer: ProfilesAnswer) {
+    tell(bed, Msg::Answer(answer));
+    bed.frames(1);
+}
+
+fn tell(bed: &mut Bed, msg: Msg) {
+    bed.with(|s, ctx, fx| s.tell(msg, ctx, fx));
+}
+
+/// What the screen asked for since the last time, once it has had `ev`.
+fn press(bed: &mut Bed, ev: MenuEvent) -> Outbox {
+    bed.pad(ev);
+    std::mem::take(&mut bed.fx)
+}
+
+/// Goes `dir` until the node `id` has focus.
+fn go_to(bed: &mut Bed, dir: MenuDir, id: &str) {
+    for _ in 0..40 {
+        if bed.focus().as_deref() == Some(id) {
+            return;
+        }
+        bed.go(dir);
+        bed.frames(1);
+    }
+    panic!("{id} is not {dir:?} of {:?}", bed.focus());
 }
 
 /// The remembered pick leads and wears the ring; OK remembers the focused one and says so.
 #[test]
 fn switch_leads_with_the_remembered_pick_and_remembers_the_choice() {
     let s = ProfilesScreen::switch(&host(Some(pick("kid", "Kid", true))), &NO_PROFILES);
-    let mut s = s.expect("a paired host");
-    assert!(s.waiting());
-    s.set_answer(ProfilesAnswer::Listed(listed()));
-    assert_eq!(s.listed()[0].id, "kid");
-    let say = with_ctx(&[], &NO_PROFILES, |ctx| s.announcement(ctx));
-    assert_eq!(say.as_deref(), Some("Kid, selected"));
-    s.focus = Focus::Face(1);
-    let fx = press(&mut s, MenuEvent::Confirm, &[]);
+    let mut bed = bed(s.expect("a paired host"), &[]);
+    assert!(bed.screen.waiting());
+    assert_eq!(bed.hints(), [HintKey::Back], "nothing to pick yet");
+    assert!(matches!(
+        bed.pad(MenuEvent::Confirm),
+        Some(MenuPulse::Boundary)
+    ));
+    answer(&mut bed, ProfilesAnswer::Listed(listed()));
+    assert_eq!(bed.screen.listed()[0].id, "kid");
+    assert_eq!(bed.spoken().as_deref(), Some("Kid, selected"));
+    go_to(&mut bed, MenuDir::Right, "face 1");
+    let fx = press(&mut bed, MenuEvent::Confirm);
     assert_eq!(
         fx.cmds,
         vec![ConsoleCmd::SetProfile {
@@ -77,17 +112,17 @@ fn switch_leads_with_the_remembered_pick_and_remembers_the_choice() {
 #[test]
 fn ask_every_time_forgets_the_pick() {
     let book = ProfileBook::with("aa", listed());
-    let mut s = ProfilesScreen::switch(&host(Some(pick("kid", "Kid", false))), &book).unwrap();
+    let s = ProfilesScreen::switch(&host(Some(pick("kid", "Kid", false))), &book).unwrap();
     assert!(!s.waiting(), "the book's list shows at once");
     assert_eq!(
         s.listed()[0].id,
         "own",
         "an unremembered pick does not lead"
     );
-    s.focus = Focus::Face(2);
-    let say = with_ctx(&[], &book, |ctx| s.announcement(ctx));
-    assert_eq!(say.as_deref(), Some("Always ask, selected"));
-    let fx = press(&mut s, MenuEvent::Confirm, &[]);
+    let mut bed = bed(s, &[]);
+    go_to(&mut bed, MenuDir::Right, "face 2");
+    assert_eq!(bed.spoken().as_deref(), Some("Always ask, selected"));
+    let fx = press(&mut bed, MenuEvent::Confirm);
     assert_eq!(
         fx.cmds,
         vec![ConsoleCmd::SetProfile {
@@ -107,20 +142,25 @@ fn ask_every_time_forgets_the_pick() {
 fn a_pick_continues_the_waiting_connect_remembered_only_when_asked() {
     for remember in [false, true] {
         let h = host(Some(pick("gone", "Kid", true)));
-        let intent = ConnectIntent::to_host(&h, None);
-        let ask = intent.ask.clone().expect("a paired card asks");
-        let mut s = ProfilesScreen::before(intent, ask, listed(), Some("Kid".into()), None);
-        assert_eq!(s.line().as_deref(), Some("Kid is no longer on this host."));
+        let mut bed = bed(before(&h, listed(), Some("Kid")), &[]);
+        let line = bed.screen.line();
+        assert_eq!(line.as_deref(), Some("Kid is no longer on this host."));
         if remember {
-            s.focus = Focus::Remember;
-            let fx = press(&mut s, MenuEvent::Confirm, &[]);
+            go_to(&mut bed, MenuDir::Down, "remember");
+            let says = [
+                pf_l10n::console::console_profile_remember_off_a11y(),
+                pf_l10n::console::console_profile_remember_on_a11y(),
+            ];
+            assert_eq!(bed.spoken().as_deref(), Some(says[0]));
+            let fx = press(&mut bed, MenuEvent::Confirm);
             assert!(
                 fx.nav.is_none() && fx.connect.is_none(),
                 "the switch only flips"
             );
-            s.focus = Focus::Face(0);
+            assert_eq!(bed.spoken().as_deref(), Some(says[1]));
+            go_to(&mut bed, MenuDir::Up, "face 0");
         }
-        let fx = press(&mut s, MenuEvent::Confirm, &[]);
+        let fx = press(&mut bed, MenuEvent::Confirm);
         let go = fx.connect.expect("the connect goes on");
         assert_eq!(go.profile.as_deref(), Some("own"));
         assert!(go.ask.is_none());
@@ -140,14 +180,17 @@ fn a_pick_continues_the_waiting_connect_remembered_only_when_asked() {
 /// Nothing saved and Remember off: the pick plays and nothing is written.
 #[test]
 fn an_unremembered_pick_writes_nothing() {
-    let h = host(None);
-    let intent = ConnectIntent::to_host(&h, None);
+    let intent = ConnectIntent::to_host(&host(None), None);
     let ask = intent.ask.clone().unwrap();
-    let mut s = ProfilesScreen::before(intent, ask, listed(), None, Some("kid".into()));
+    let s = ProfilesScreen::before(intent, ask, listed(), None, Some("kid".into()));
     assert_eq!(s.listed()[0].id, "kid", "the lead goes first");
-    let say = with_ctx(&[], &NO_PROFILES, |ctx| s.announcement(ctx));
-    assert_eq!(say.as_deref(), Some("Kid"), "no ring before a connect");
-    let fx = press(&mut s, MenuEvent::Confirm, &[]);
+    let mut bed = bed(s, &[]);
+    assert_eq!(
+        bed.spoken().as_deref(),
+        Some("Kid"),
+        "no ring before a connect"
+    );
+    let fx = press(&mut bed, MenuEvent::Confirm);
     assert!(fx.cmds.is_empty());
     assert_eq!(fx.connect.and_then(|c| c.profile).as_deref(), Some("kid"));
 }
@@ -155,11 +198,8 @@ fn an_unremembered_pick_writes_nothing() {
 /// Back keeps the saved pick and drops a waiting connect.
 #[test]
 fn back_saves_nothing() {
-    let h = host(None);
-    let intent = ConnectIntent::to_host(&h, None);
-    let ask = intent.ask.clone().unwrap();
-    let mut s = ProfilesScreen::before(intent, ask, listed(), None, None);
-    let fx = press(&mut s, MenuEvent::Back, &[]);
+    let mut bed = bed(before(&host(None), listed(), None), &[]);
+    let fx = press(&mut bed, MenuEvent::Back);
     assert!(fx.cmds.is_empty() && fx.connect.is_none());
     assert!(matches!(fx.nav, Some(Nav::Pop)));
 }
@@ -167,7 +207,8 @@ fn back_saves_nothing() {
 /// The one line under a card is the shared core's; an empty, lone or missing list says so.
 #[test]
 fn notes_and_empty_states_read_as_one_line() {
-    let mut s = ProfilesScreen::switch(&host(None), &NO_PROFILES).unwrap();
+    let s = ProfilesScreen::switch(&host(None), &NO_PROFILES).unwrap();
+    let mut bed = bed(s, &[]);
     let busy = ListedProfile {
         seat: Some(Seat {
             state: SeatState::Occupied,
@@ -176,40 +217,55 @@ fn notes_and_empty_states_read_as_one_line() {
         }),
         ..profile("kid", "Kid")
     };
-    s.set_answer(ProfilesAnswer::Listed(vec![busy, profile("own", "Ben")]));
-    let say = with_ctx(&[], &NO_PROFILES, |ctx| s.announcement(ctx));
-    assert_eq!(say.as_deref(), Some("Kid, In use by Ben's Apple TV"));
-    s.set_answer(ProfilesAnswer::Listed(vec![profile("own", "Ben")]));
-    assert_eq!(s.line().as_deref(), Some("Everyone on Desk plays as Ben."));
-    s.set_answer(ProfilesAnswer::NoProfiles);
-    assert_eq!(s.line().as_deref(), Some(pf_l10n::client::profile_none()));
-    let fx = press(&mut s, MenuEvent::Confirm, &[]);
+    let two = vec![busy, profile("own", "Ben")];
+    answer(&mut bed, ProfilesAnswer::Listed(two));
+    let says = bed.spoken();
+    assert_eq!(says.as_deref(), Some("Kid, In use by Ben's Apple TV"));
+    let one = vec![profile("own", "Ben")];
+    answer(&mut bed, ProfilesAnswer::Listed(one));
+    let line = bed.screen.line();
+    assert_eq!(line.as_deref(), Some("Everyone on Desk plays as Ben."));
+    answer(&mut bed, ProfilesAnswer::NoProfiles);
+    let line = bed.screen.line();
+    assert_eq!(line.as_deref(), Some(pf_l10n::client::profile_none()));
+    let fx = press(&mut bed, MenuEvent::Confirm);
     assert!(fx.cmds.is_empty(), "nothing to pick");
-    s.set_answer(ProfilesAnswer::Failed("the host refused it (500)".into()));
-    assert_eq!(
-        s.line().as_deref(),
-        Some("Couldn't load the profiles \u{2014} the host refused it (500)")
-    );
 }
 
-/// A host that did not answer offers Retry, and OK on it asks the host again and waits.
+/// A host that did not answer offers Retry, and OK on it asks the host again and waits. The circles
+/// get focus once they come, though a host's tab has kept it from them before.
 #[test]
 fn a_failed_answer_offers_retry() {
     let h = host(None);
     let hosts = [h.clone()];
-    let mut s = ProfilesScreen::switch(&h, &NO_PROFILES).unwrap();
-    s.set_answer(ProfilesAnswer::Failed("the host isn't answering".into()));
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 700)).unwrap();
-    let rect = Rect::from_xywh(0.0, 0.0, 900.0, 700.0);
-    with_ctx(&hosts, &NO_PROFILES, |ctx| {
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
-        let ok = s.hints(ctx).into_iter().find(|h| h.key == HintKey::Confirm);
-        assert_eq!(ok.map(|h| h.label).as_deref(), Some("Retry"));
-    });
-    let fx = press(&mut s, MenuEvent::Confirm, &hosts);
-    assert_eq!(fx.cmds, vec![ProfilesScreen::fetch(&h)]);
-    assert!(s.waiting());
+    let failed = || ProfilesAnswer::Failed("the host refused it (500)".into());
+    for games in [false, true] {
+        let s = match games {
+            true => ProfilesScreen::games(&h, &hosts, &NO_PROFILES),
+            false => ProfilesScreen::switch(&h, &NO_PROFILES).unwrap(),
+        };
+        let mut bed = bed(s, &hosts);
+        crate::textprobe::begin();
+        answer(&mut bed, failed());
+        let said: Vec<String> = (crate::textprobe::end().into_iter())
+            .map(|r| r.text)
+            .collect();
+        let line = "Couldn't load the profiles \u{2014} the host refused it (500)";
+        assert!(said.contains(&line.to_string()), "{said:?}");
+        if games {
+            assert_eq!(bed.focus().as_deref(), Some("host aa"), "it stays there");
+            bed.settle();
+            bed.go(MenuDir::Down);
+        }
+        let ok = bed.with(|s, ctx, _| s.hints(ctx)).remove(0);
+        assert_eq!((ok.key, ok.label.as_ref()), (HintKey::Confirm, "Retry"));
+        let fx = press(&mut bed, MenuEvent::Confirm);
+        assert_eq!(fx.cmds, vec![ProfilesScreen::fetch(&h)]);
+        assert!(bed.screen.waiting());
+        bed.frames(1);
+        answer(&mut bed, ProfilesAnswer::Listed(listed()));
+        assert_eq!(bed.focus().as_deref(), Some("face 0"));
+    }
 }
 
 #[test]
@@ -221,36 +277,40 @@ fn an_unpaired_card_has_no_profiles_to_switch() {
     assert!(ProfilesScreen::switch(&h, &NO_PROFILES).is_none());
 }
 
-/// The Games tab's chooser: focus starts on the shelf's host; another host's circles come
-/// from the book or a fetch; OK on a host shows its games; a circle remembers and shows.
-#[test]
-fn the_games_chooser_follows_the_focused_host() {
-    let desk = host(None);
+/// Two paired hosts, Desk and Attic.
+fn desk_and_attic() -> [HostRow; 2] {
     let attic = HostRow {
         addr: "10.0.0.7".into(),
         ..HostRow::fixture("bb", "Attic")
     };
-    let hosts = [desk.clone(), attic.clone()];
+    [host(None), attic]
+}
+
+/// The Games tab's chooser: focus starts on the shelf's host; another host's circles come
+/// from the book or a fetch; OK on a host shows its games; a circle remembers and shows.
+#[test]
+fn the_games_chooser_follows_the_focused_host() {
+    let hosts = desk_and_attic();
     let book = ProfileBook::with("aa", listed());
-    let mut s = ProfilesScreen::games(&desk, &hosts, &book);
-    assert_eq!(s.title(), "Host and profile");
-    assert_eq!(s.focus, Focus::Host(0));
-    assert_eq!(s.faces().len(), 2);
-    let mut fx = Outbox::default();
-    with_ctx(&hosts, &book, |ctx| {
-        s.focus_on(Focus::Host(1), ctx, &mut fx)
-    });
-    assert!(s.waiting(), "Attic is not in the book");
-    assert_eq!(fx.cmds, vec![ProfilesScreen::fetch(&attic)]);
-    s.set_answer(ProfilesAnswer::Listed(vec![
-        profile("x", "Xan"),
-        profile("y", "Yu"),
-    ]));
-    s.focus = Focus::Face(1);
-    let mut fx = Outbox::default();
-    with_ctx(&hosts, &book, |ctx| {
-        s.menu(MenuEvent::Confirm, ctx, &mut fx)
-    });
+    let chooser = || {
+        let mut bed = bed(ProfilesScreen::games(&hosts[0], &hosts, &book), &hosts);
+        bed.profiles = ProfileBook::with("aa", listed());
+        bed
+    };
+    let mut bed = chooser();
+    assert_eq!(bed.screen.title(), "Host and profile");
+    assert_eq!(bed.focus().as_deref(), Some("host aa"));
+    assert_eq!(bed.screen.faces().len(), 2);
+    let fx = press(&mut bed, MenuEvent::Move(MenuDir::Right));
+    assert!(bed.screen.waiting(), "Attic is not in the book");
+    assert_eq!(fx.cmds, vec![ProfilesScreen::fetch(&hosts[1])]);
+    let two = vec![profile("x", "Xan"), profile("y", "Yu")];
+    answer(&mut bed, ProfilesAnswer::Listed(two));
+    bed.settle();
+    bed.go(MenuDir::Down);
+    go_to(&mut bed, MenuDir::Left, "face 0");
+    go_to(&mut bed, MenuDir::Right, "face 1");
+    let fx = press(&mut bed, MenuEvent::Confirm);
     assert_eq!(
         fx.cmds,
         vec![ConsoleCmd::SetProfile {
@@ -260,15 +320,166 @@ fn the_games_chooser_follows_the_focused_host() {
     );
     assert_eq!(fx.shelf.map(|h| h.key).as_deref(), Some("bb"));
 
-    let mut s = ProfilesScreen::games(&desk, &hosts, &book);
-    s.focus = Focus::Host(1);
-    let mut fx = Outbox::default();
-    with_ctx(&hosts, &book, |ctx| {
-        s.menu(MenuEvent::Confirm, ctx, &mut fx)
-    });
+    let mut bed = chooser();
+    press(&mut bed, MenuEvent::Move(MenuDir::Right));
+    let fx = press(&mut bed, MenuEvent::Confirm);
     assert!(fx.cmds.is_empty());
     assert_eq!(fx.shelf.map(|h| h.key).as_deref(), Some("bb"));
     assert!(matches!(fx.nav, Some(Nav::Pop)));
+}
+
+/// Left and Right end at the ends of the hosts and of a row of circles: a step past them would show
+/// another host.
+#[test]
+fn left_and_right_never_change_between_hosts_and_circles() {
+    let hosts = desk_and_attic();
+    let book = ProfileBook::with("aa", listed());
+    let mut bed = Testbed::new(
+        Hosted::of(ProfilesScreen::games(&hosts[0], &hosts, &book)),
+        &hosts,
+    );
+    // One column of circles.
+    bed.rect.right = 360.0;
+    bed.settle();
+    let refuses = |bed: &mut Bed, dir, id: &str| {
+        assert!(matches!(bed.go(dir), Some(MenuPulse::Boundary)));
+        assert_eq!(bed.focus().as_deref(), Some(id));
+    };
+    refuses(&mut bed, MenuDir::Left, "host aa");
+    go_to(&mut bed, MenuDir::Down, "face 1");
+    for dir in [MenuDir::Left, MenuDir::Right] {
+        refuses(&mut bed, dir, "face 1");
+    }
+}
+
+/// Focus goes to the tab that takes its place, and that host's profiles show: it is asked for them,
+/// once.
+#[test]
+fn a_host_that_goes_leaves_its_place_to_the_next() {
+    let hosts = desk_and_attic();
+    let book = ProfileBook::with("aa", listed());
+    let mut bed = bed(ProfilesScreen::games(&hosts[0], &hosts, &book), &hosts);
+    bed.hosts.remove(0);
+    bed.frames(60);
+    assert_eq!(bed.focus().as_deref(), Some("host bb"));
+    assert_eq!(bed.spoken().as_deref(), Some("Attic"));
+    assert_eq!(bed.fx.cmds, [ProfilesScreen::fetch(&hosts[1])]);
+    answer(&mut bed, ProfilesAnswer::Listed(listed()));
+    let fx = press(&mut bed, MenuEvent::Move(MenuDir::Down));
+    assert_eq!(fx.cmds.len(), 1, "and no other");
+    let on = bed.focus();
+    assert!(on.is_some_and(|on| on.starts_with("face")), "they show");
+}
+
+/// Where the room ends right under a circle's caption, the edge goes no further up than to it.
+#[test]
+fn an_edge_ends_under_the_circles() {
+    let row = FACE / 2.0 + CAPTION_AIR + CAPTION;
+    for left in [0.25, 0.0] {
+        let p = Places::of((1000.0, AIR + row + left), 40);
+        assert!((p.soft - left).abs() < 1e-9, "{}", p.soft);
+    }
+}
+
+/// Nine circles on each of two hosts, in a room that shows two rows of them.
+fn two_long_grids() -> Bed {
+    let hosts = desk_and_attic();
+    let nine = || (0..9).map(|i| profile(&i.to_string(), "Ben")).collect();
+    let mut book = ProfileBook::with("aa", nine());
+    book.learn("bb", &ProfilesAnswer::Listed(nine()));
+    let screen = ProfilesScreen::games(&hosts[0], &hosts, &book);
+    let mut bed = Testbed::new(Hosted::of(screen), &hosts);
+    (bed.profiles, bed.rect) = (book, Rect::from_wh(700.0, 480.0));
+    bed.settle();
+    bed
+}
+
+/// A pointer that takes focus up to the hosts moves no circle.
+#[test]
+fn the_circles_stay_where_they_are_under_the_hosts() {
+    let mut bed = two_long_grids();
+    let first = bed.place("face 0").top;
+    go_to(&mut bed, MenuDir::Down, "face 6");
+    bed.settle();
+    let there = bed.place("face 0").top;
+    assert!(there < first, "it scrolled");
+    let tab = bed.place("host aa");
+    let tab = Point::new(tab.center_x(), tab.center_y());
+    bed.point(tab, PointerKind::Move);
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("host aa"));
+    assert_eq!(bed.place("face 0").top, there);
+}
+
+/// A wheel scrolls the circles by 80 dp a notch, as far as they go, wherever the pointer is. Focus
+/// stays, also where no circles are.
+#[test]
+fn a_wheel_scrolls_the_circles_and_leaves_focus() {
+    let mut bed = two_long_grids();
+    bed.k = 1.25;
+    bed.settle();
+    let tab = bed.place("host bb").center();
+    let turn = |bed: &mut Bed, up| {
+        assert!(bed.point(tab, PointerKind::Scroll { up }));
+        bed.frames(1);
+        let soon = bed.place("face 0").top;
+        bed.settle();
+        assert_eq!(bed.focus().as_deref(), Some("host aa"));
+        (soon, bed.place("face 0").top)
+    };
+    let first = bed.place("face 0").top;
+    let (soon, there) = turn(&mut bed, false);
+    assert_eq!(first - there, 100.0);
+    assert!(soon > there && soon < first, "it goes there: {soon}");
+    turn(&mut bed, true);
+    assert_eq!(turn(&mut bed, true).1, first, "it is at its start");
+    for _ in 0..20 {
+        turn(&mut bed, false);
+    }
+    let end = turn(&mut bed, false).1;
+    assert_eq!(turn(&mut bed, true).1 - end, 100.0);
+    go_to(&mut bed, MenuDir::Down, "face 8");
+    bed.settle();
+    assert_eq!(bed.place("face 0").top, end, "it follows focus again");
+
+    let (failed, hosts) = (ProfilesAnswer::Failed("down".into()), desk_and_attic());
+    let screen = ProfilesScreen::games(&hosts[0], &hosts, &NO_PROFILES);
+    let mut bed = Testbed::new(Hosted::of(screen), &hosts);
+    for ask in [false, true] {
+        if ask {
+            answer(&mut bed, failed.clone());
+        }
+        bed.frames(60);
+        for up in [false, true] {
+            assert!(bed.point(tab, PointerKind::Scroll { up }));
+            assert_eq!(bed.focus().as_deref(), Some("host aa"));
+        }
+    }
+}
+
+/// Down on another host goes to the circle that had focus last, also where that host has yet to list
+/// its profiles.
+#[test]
+fn down_goes_back_to_the_circle_it_left_on_any_host() {
+    for known in [true, false] {
+        let mut bed = two_long_grids();
+        if !known {
+            bed.profiles = ProfileBook::default();
+        }
+        go_to(&mut bed, MenuDir::Down, "face 0");
+        bed.settle();
+        bed.go(MenuDir::Up);
+        bed.go(MenuDir::Right);
+        bed.frames(3);
+        if !known {
+            assert!(bed.screen.waiting());
+            let nine = (0..9).map(|i| profile(&i.to_string(), "Kid")).collect();
+            answer(&mut bed, ProfilesAnswer::Listed(nine));
+        }
+        bed.settle();
+        bed.go(MenuDir::Down);
+        assert_eq!(bed.focus().as_deref(), Some("face 0"), "known: {known}");
+    }
 }
 
 /// A shell that never asks: the Games chooser shows its hosts and waits on no list, and a
@@ -276,148 +487,110 @@ fn the_games_chooser_follows_the_focused_host() {
 #[test]
 fn a_shell_that_never_asks_never_waits_on_profiles() {
     let desk = host(Some(pick("kid", "Kid", true)));
-    let attic = HostRow {
-        addr: "10.0.0.7".into(),
-        ..HostRow::fixture("bb", "Attic")
-    };
-    let hosts = [desk.clone(), attic];
+    let hosts = [desk.clone(), desk_and_attic()[1].clone()];
     let book = ProfileBook::new(false);
     assert!(!book.choice(&desk));
     let mut fx = Outbox::default();
-    let Screen::Profiles(mut s) =
-        ProfilesScreen::games(&desk, &hosts, &book).opened(&desk, &mut fx)
+    let Screen::Profiles(s) = ProfilesScreen::games(&desk, &hosts, &book).opened(&desk, &mut fx)
     else {
         unreachable!()
     };
-    assert!(!s.waiting());
-    assert_eq!(s.line(), None);
-    with_ctx(&hosts, &book, |ctx| {
-        s.focus_on(Focus::Host(1), ctx, &mut fx)
-    });
-    assert!(!s.waiting());
-    assert!(fx.cmds.is_empty(), "{:?}", fx.cmds);
+    let mut bed = Testbed::new(s, &hosts);
+    bed.profiles = book;
+    bed.settle();
+    assert!(!bed.screen.waiting());
+    assert_eq!(bed.screen.line(), None);
+    let more = press(&mut bed, MenuEvent::Move(MenuDir::Right));
+    assert_eq!(bed.focus().as_deref(), Some("host bb"));
+    assert!(!bed.screen.waiting());
+    assert!(fx.cmds.is_empty() && more.cmds.is_empty());
 }
 
-/// The circles stop at their grid's top: a circle scrolled up past it is not drawn, and a
-/// hover or a press where it was laid out moves nothing.
+/// A finger focuses a host or a circle and then picks it, and turns the switch at once.
 #[test]
-fn a_circle_scrolled_out_of_view_takes_no_pointer() {
-    let names: Vec<String> = (0..30).map(|i| format!("P{i}")).collect();
-    let many: Vec<ListedProfile> = names.iter().map(|n| profile(n, n)).collect();
-    let book = ProfileBook::with("aa", many);
-    let mut s = ProfilesScreen::switch(&host(None), &book).unwrap();
-    let last = Focus::Face(29);
-    s.focus = last;
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 1200)).unwrap();
-    let rect = Rect::from_xywh(0.0, 800.0, 900.0, 300.0);
-    with_ctx(&[], &book, |ctx| {
-        for _ in 0..120 {
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
-        }
-        let hidden = (0..29)
-            .filter_map(|i| s.tree.rect(card_id(i)))
-            .find(|r| r.top >= 0.0 && r.bottom < rect.top)
-            .expect("a circle laid out above the grid");
-        let mut fx = Outbox::default();
-        for kind in [PointerKind::Move, PointerKind::Press] {
-            let p = Pointer {
-                x: f64::from(hidden.center_x()),
-                y: f64::from(hidden.center_y()),
-                kind,
-            };
-            assert!(!s.pointer(p, ctx, &mut fx), "{kind:?}");
-        }
-    });
-    assert_eq!(s.focus, last);
+fn a_finger_picks_with_its_second_press() {
+    let mut bed = bed(before(&host(None), listed(), None), &[]);
+    let at = |bed: &mut Bed, id: &str| {
+        let r = bed.place(id);
+        Point::new(r.center_x(), r.center_y())
+    };
+    let (own, kid) = (at(&mut bed, "face 0"), at(&mut bed, "face 1"));
+    bed.point(kid, PointerKind::Press);
+    assert_eq!(bed.focus().as_deref(), Some("face 1"));
+    assert!(bed.fx.connect.is_none());
+    let switch = at(&mut bed, "remember");
+    bed.point(switch, PointerKind::Press);
+    assert!(bed.screen.remember);
+    bed.point(own, PointerKind::Press);
+    assert!(bed.fx.connect.is_none());
+    bed.point(own, PointerKind::Press);
+    let go = bed.fx.connect.take().expect("the connect goes on");
+    assert_eq!(go.profile.as_deref(), Some("own"));
 }
 
-/// In a 444 dp side (270 dp between the bands) a circle's name and note end above
-/// Remember's switch: the faces shrink instead.
+/// Retry takes a second press too, where focus is on a host.
 #[test]
-fn a_short_side_keeps_the_captions_above_remember() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((711, 400)).unwrap();
-    let rect = Rect::from_xywh(0.0, 88.0, 711.0, 270.0);
-    let h = host(None);
-    let intent = ConnectIntent::to_host(&h, None);
-    let ask = intent.ask.clone().unwrap();
-    let mut s = ProfilesScreen::before(intent, ask, listed(), None, None);
-    with_ctx(&[], &NO_PROFILES, |ctx| {
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx)
-    });
-    let face = s.tree.rect(card_id(0)).expect("a circle");
-    let switch = s.tree.rect(remember_id()).expect("the switch");
-    let caption = face.bottom + 14.0 + 52.0;
-    assert!(caption <= switch.top, "{caption} over {}", switch.top);
-    assert!(face.width() < 132.0, "the face gave way: {}", face.width());
-}
-
-/// In a side 640 dp wide the circles take three rows: every face with its caption stands
-/// above Remember's switch, so none is cut and the grid does not scroll.
-#[test]
-fn a_narrow_side_keeps_every_row_above_remember() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 800)).unwrap();
-    let rect = Rect::from_xywh(0.0, 88.0, 640.0, 626.0);
-    let names = ["Ben", "Kid", "Anna", "Mia", "Leo"];
-    let five: Vec<ListedProfile> = names.iter().map(|n| profile(n, n)).collect();
-    let h = host(None);
-    let intent = ConnectIntent::to_host(&h, None);
-    let ask = intent.ask.clone().unwrap();
-    let mut s = ProfilesScreen::before(intent, ask, five, None, None);
-    with_ctx(&[], &NO_PROFILES, |ctx| {
-        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx)
-    });
-    let switch = s.tree.rect(remember_id()).expect("the switch");
-    let faces: Vec<Rect> = (0..6).filter_map(|i| s.tree.rect(card_id(i))).collect();
-    assert!(faces.len() >= 5, "a circle each: {faces:?}");
-    assert!(
-        faces.last().unwrap().top > faces[0].bottom,
-        "more than one row"
+fn a_finger_retries_with_its_second_press() {
+    let hosts = desk_and_attic();
+    let mut bed = bed(
+        ProfilesScreen::games(&hosts[0], &hosts, &NO_PROFILES),
+        &hosts,
     );
-    for f in &faces {
-        assert!(f.top >= rect.top, "{f:?} runs over the grid's top");
-        assert!(f.bottom + 66.0 <= switch.top, "{f:?} over {}", switch.top);
-        assert!(f.width() >= 66.0, "under the floor: {f:?}");
-    }
+    answer(&mut bed, ProfilesAnswer::Failed("down".into()));
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some("host aa"));
+    let retry = bed.with(|s, _, _| s.tree().target_rect(2)).unwrap();
+    let retry = Point::new(retry.center_x(), retry.center_y());
+    bed.point(retry, PointerKind::Press);
+    assert_eq!(bed.screen.on, On::Retry);
+    assert!(bed.fx.cmds.is_empty());
+    bed.point(retry, PointerKind::Press);
+    assert_eq!(bed.fx.cmds, [ProfilesScreen::fetch(&hosts[0])]);
 }
 
-/// Remember's switch glides as a row's does: part way after a frame, on once it lands, and
-/// on at once under Reduce Motion.
+/// Focus goes down a grid that scrolls, onto Remember and back, and along the hosts while their
+/// circles come and go.
 #[test]
-fn the_remember_switch_glides_unless_motion_is_reduced() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 700)).unwrap();
-    let rect = Rect::from_xywh(0.0, 0.0, 900.0, 700.0);
-    for reduce in [false, true] {
-        let h = host(None);
-        let intent = ConnectIntent::to_host(&h, None);
-        let ask = intent.ask.clone().unwrap();
-        let mut s = ProfilesScreen::before(intent, ask, listed(), None, None);
-        s.focus = Focus::Remember;
-        press(&mut s, MenuEvent::Confirm, &[]);
-        let ui = Frame {
-            reduce_motion: reduce,
-            ..Frame::default()
-        };
-        let mut settings = Settings::default();
-        let library = crate::library::LibraryShared::default();
-        let mut ctx = Ctx {
-            ui: &ui,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let mut frame = |s: &mut ProfilesScreen| {
-            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
-            s.knob
-        };
-        let first = frame(&mut s);
-        match reduce {
-            true => assert_eq!(first, 1.0, "no glide under Reduce Motion"),
-            false => assert!(first > 0.0 && first < 1.0, "part way: {first}"),
-        }
-        let last = (0..60).fold(first, |_, _| frame(&mut s));
-        assert_eq!(last, 1.0, "lands on");
+fn it_moves_by_the_rules() {
+    let grid = || {
+        let nine = (0..9).map(|i| profile(&i.to_string(), "Ben")).collect();
+        let mut bed = Testbed::new(Hosted::of(before(&host(None), nine, None)), &[]);
+        bed.rect = Rect::from_wh(700.0, 420.0);
+        bed
+    };
+    let turn = |bed: &mut Bed| {
+        let up = PointerKind::Scroll { up: false };
+        _ = bed.point(Point::new(350.0, 100.0), up);
+    };
+    let over: [fn(&mut Bed); 9] = [
+        turn,
+        |bed| _ = bed.go(MenuDir::Down),
+        |bed| _ = bed.go(MenuDir::Right),
+        |bed| _ = bed.go(MenuDir::Down),
+        |bed| _ = bed.go(MenuDir::Down),
+        |bed| tell(bed, Msg::Remember),
+        |bed| _ = bed.go(MenuDir::Up),
+        turn,
+        |bed| _ = bed.go(MenuDir::Left),
+    ];
+    let hosts = || {
+        let (hosts, book) = (desk_and_attic(), ProfileBook::with("aa", listed()));
+        let screen = ProfilesScreen::games(&hosts[0], &hosts, &book);
+        let mut bed = Testbed::new(Hosted::of(screen), &hosts);
+        bed.profiles = book;
+        bed
+    };
+    let along: [fn(&mut Bed); 6] = [
+        |bed| _ = bed.go(MenuDir::Right),
+        |bed| tell(bed, Msg::Answer(ProfilesAnswer::Failed("down".into()))),
+        |bed| _ = bed.go(MenuDir::Down),
+        |bed| tell(bed, Msg::Retry),
+        |bed| tell(bed, Msg::Answer(ProfilesAnswer::Listed(listed()))),
+        |bed| _ = bed.go(MenuDir::Up),
+    ];
+    for ms in [50, 100, 200, 300] {
+        Testbed::walk(grid, ms, &over);
+        Testbed::walk(hosts, ms, &along);
     }
 }
 
@@ -446,8 +619,8 @@ fn the_book_learns_and_keeps_what_it_knew() {
 #[ignore]
 fn dump_people_states() {
     use crate::model::{ConsoleBus, ConsoleShared};
-    use crate::screens::bind_preset::BindPresetScreen;
-    use crate::screens::pin_hosts::PinHostsScreen;
+    use crate::screens::bind_preset::BindPreset;
+    use crate::screens::pin_hosts::PinHosts;
     use crate::shell::{ConsoleOptions, Shell};
     let d = crate::dump::Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
@@ -470,21 +643,84 @@ fn dump_people_states() {
     };
     let desk = || vec![host(None)];
     let who = || ProfilesScreen::switch(&host(None), &NO_PROFILES).unwrap();
-    shoot(desk(), Screen::Profiles(who()), "12e-profiles-loading");
+    shoot(
+        desk(),
+        Screen::Profiles(Hosted::of(who())),
+        "12e-profiles-loading",
+    );
     let mut failed = who();
     failed.set_answer(ProfilesAnswer::Failed("the host isn't answering".into()));
-    shoot(desk(), Screen::Profiles(failed), "12f-profiles-failed");
+    shoot(
+        desk(),
+        Screen::Profiles(Hosted::of(failed)),
+        "12f-profiles-failed",
+    );
     let mut none = who();
     none.set_answer(ProfilesAnswer::NoProfiles);
-    shoot(desk(), Screen::Profiles(none), "12g-profiles-none");
-    let bind = BindPresetScreen::new("aa".into(), "Desk".into(), Vec::new());
+    shoot(
+        desk(),
+        Screen::Profiles(Hosted::of(none)),
+        "12g-profiles-none",
+    );
+    let bind = BindPreset::new("aa".into(), "Desk".into(), Vec::new());
+    let bind = Hosted::of(bind);
     shoot(desk(), Screen::BindPreset(bind), "15-bind-preset-empty");
-    let pin = PinHostsScreen::new("p1".into(), "Work".into());
+    let pin = Hosted::of(PinHosts::new("p1".into(), "Work".into()));
     shoot(Vec::new(), Screen::PinHosts(pin), "16-pin-hosts-empty");
-    let test = crate::screens::input_test::InputTestScreen::new(None);
+    let test = crate::screens::input_test::InputTestScreen::new("7", Default::default());
+    let test = Hosted::of(test);
     shoot(desk(), Screen::InputTest(test), "17-input-test");
     let licenses = crate::screens::licenses::LicensesScreen::new(&mut Outbox::default());
+    let licenses = Hosted::of(licenses);
     shoot(desk(), Screen::Licenses(licenses), "18-licenses");
+}
+
+/// The picker over `n` circles in a side of the screen that is `w` by `h` px, between the shell's
+/// bands.
+fn side(w: f32, h: f32, n: usize, gone: Option<&str>) -> Bed {
+    let k = crate::theme::SIDE_FLOOR;
+    let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
+    let some = names[..n].iter().map(|m| profile(m, m)).collect();
+    let mut bed = Testbed::new(Hosted::of(before(&host(None), some, gone)), &[]);
+    let kf = k as f32;
+    (bed.rect, bed.k) = (Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf), k);
+    bed.settle();
+    bed
+}
+
+fn faces(bed: &mut Bed, n: usize) -> Vec<Rect> {
+    (0..n).map(|i| bed.place(&format!("face {i}"))).collect()
+}
+
+/// Where the circles show: from under the line to over Remember.
+fn view(bed: &mut Bed) -> Rect {
+    let line = bed.screen.line().map_or(0.0, |_| LINE_H) * bed.k;
+    let (top, foot) = (bed.rect.top + line as f32, bed.place("remember").top);
+    let foot = foot - (REMEMBER_AIR[0] * bed.k) as f32;
+    Rect::from_ltrb(bed.rect.left, top, bed.rect.right, foot)
+}
+
+/// In a side with little room a circle's name and note end above Remember: the circles give way.
+#[test]
+fn every_caption_stands_above_remember() {
+    let five = ["Ben", "Kid", "Anna", "Mia", "Leo"].map(|n| profile(n, n));
+    let sides = [
+        (Rect::from_xywh(0.0, 88.0, 711.0, 270.0), listed()),
+        // Three rows.
+        (Rect::from_xywh(0.0, 88.0, 640.0, 626.0), five.to_vec()),
+    ];
+    for (rect, all) in sides {
+        let n = all.len();
+        let mut bed = Testbed::new(Hosted::of(before(&host(None), all, None)), &[]);
+        bed.rect = rect;
+        bed.settle();
+        let switch = bed.place("remember");
+        for f in faces(&mut bed, n) {
+            assert!(f.top >= rect.top, "{f:?} runs over the top");
+            assert!(f.bottom + 66.0 <= switch.top, "{f:?} over {}", switch.top);
+            assert!((66.0..132.0).contains(&f.width()), "it gave way: {f:?}");
+        }
+    }
 }
 
 /// Down from the first row of faces walks every row of faces before it reaches Remember, also
@@ -492,45 +728,18 @@ fn dump_people_states() {
 /// 444, 500 and 600 dp, a line over the circles taking its room.
 #[test]
 fn down_walks_every_row_of_faces_before_remember() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
-    for (w, h) in [(640.0f32, 400.0f32), (534.0, 450.0), (960.0, 540.0)] {
+    for (w, h) in [(640.0, 400.0), (534.0, 450.0), (960.0, 540.0)] {
         for n in 3..=8 {
-            let k = crate::theme::SIDE_FLOOR;
-            let kf = k as f32;
-            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf);
-            let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
-            let some = names[..n].iter().map(|m| profile(m, m)).collect();
-            let hh = host(None);
-            let intent = ConnectIntent::to_host(&hh, None);
-            let ask = intent.ask.clone().unwrap();
-            let mut s = ProfilesScreen::before(intent, ask, some, Some("Theo".into()), None);
-            let mut draw = |s: &mut ProfilesScreen| {
-                for _ in 0..30 {
-                    with_ctx(&[], &NO_PROFILES, |ctx| {
-                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, ctx)
-                    });
-                }
-            };
-            draw(&mut s);
-            let row_of =
-                |s: &ProfilesScreen, i: usize| s.tree.rect(card_id(i)).map(|r| r.top as i32);
-            let mut tops: Vec<i32> = (0..n).filter_map(|i| row_of(&s, i)).collect();
+            let mut bed = side(w, h, n, Some("Theo"));
+            let mut tops: Vec<i32> = (faces(&mut bed, n).iter()).map(|r| r.top as i32).collect();
             tops.dedup();
-            let mut seen = Vec::new();
-            for _ in 0..tops.len() + 1 {
-                if let Focus::Face(i) = s.focus {
-                    seen.push(row_of(&s, i));
-                }
-                press(&mut s, MenuEvent::Move(MenuDir::Down), &[]);
-                draw(&mut s);
+            for row in 0..tops.len() {
+                let on = bed.focus().unwrap();
+                assert!(on.starts_with("face"), "{h} with {n}: {on} in row {row}");
+                bed.go(MenuDir::Down);
+                bed.settle();
             }
-            assert_eq!(s.focus, Focus::Remember, "{h} with {n}: {seen:?}");
-            assert_eq!(
-                seen.len(),
-                tops.len(),
-                "{h} with {n}: rows {tops:?}, walked {seen:?}"
-            );
+            assert_eq!(bed.focus().as_deref(), Some("remember"), "{h} with {n}");
         }
     }
 }
@@ -540,34 +749,18 @@ fn down_walks_every_row_of_faces_before_remember() {
 /// without a line over the circles, resting on the first face and on the last.
 #[test]
 fn a_hidden_row_of_faces_peeks_at_its_end() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 540)).unwrap();
-    let k = crate::theme::SIDE_FLOOR;
-    let kf = k as f32;
-    let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
-    for (w, h) in [640.0f32, 534.0]
-        .into_iter()
-        .flat_map(|w| [400.0, 450.0, 540.0].map(|h| (w, h)))
-    {
-        for (n, gone) in (3..=8).flat_map(|n| [(n, None), (n, Some("Theo".to_string()))]) {
-            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf);
-            let some = names[..n].iter().map(|m| profile(m, m)).collect();
-            let hh = host(None);
-            let intent = ConnectIntent::to_host(&hh, None);
-            let ask = intent.ask.clone().unwrap();
-            let mut s = ProfilesScreen::before(intent, ask, some, gone.clone(), None);
-            for (end, focus) in [("foot", 0), ("top", n - 1)] {
-                s.focus = Focus::Face(focus);
-                for _ in 0..90 {
-                    with_ctx(&[], &NO_PROFILES, |ctx| {
-                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, ctx)
-                    });
-                }
+    let sides = [640.0f32, 534.0].map(|w| [400.0f32, 450.0, 540.0].map(|h| (w, h)));
+    for (w, h) in sides.into_iter().flatten() {
+        for (n, gone) in (3..=8).flat_map(|n| [(n, None), (n, Some("Theo"))]) {
+            let mut bed = side(w, h, n, gone);
+            for (end, id) in [("foot", 0), ("top", n - 1)] {
+                bed.with(|s, _, _| s.tree().focus_on(&format!("face {id}"), &mut |_, _| false));
+                bed.settle();
                 let at = format!("{w}x{h}, {n} faces, {gone:?}, at the {end}");
-                let view = s.tree.visible(Id::new(GRID, 0)).expect("the grid");
-                let faces: Vec<Rect> = (0..n).filter_map(|i| s.tree.rect(card_id(i))).collect();
+                let (view, faces) = (view(&mut bed), faces(&mut bed, n));
                 // A row's span: its circle and the caption under it.
-                let span = |f: &Rect| (f.top, f.bottom + ((14.0 + 52.0) * k) as f32);
+                let under = ((CAPTION_AIR + CAPTION) * bed.k) as f32;
+                let span = |f: &Rect| (f.top, f.bottom + under);
                 let seen = |f: &Rect| {
                     let (a, b) = span(f);
                     (b.min(view.bottom) - a.max(view.top)).max(0.0) / (b - a)
@@ -577,16 +770,12 @@ fn a_hidden_row_of_faces_peeks_at_its_end() {
                     _ => span(f).1 <= view.top,
                 };
                 if faces.iter().any(past) {
-                    let part = faces.iter().any(|f| (0.05..0.99).contains(&seen(f)));
                     let shares: Vec<f32> = faces.iter().map(seen).collect();
+                    let part = shares.iter().any(|s| (0.05..0.99).contains(s));
                     assert!(part, "{at}: a row hides with none part drawn: {shares:?}");
                 }
-                for f in &faces {
-                    assert!(
-                        f.width() >= (FACE * k / 2.0) as f32 - 0.5,
-                        "{at}: under the floor"
-                    );
-                }
+                let floor = (FACE * bed.k / 2.0) as f32 - 1.0;
+                assert!(faces.iter().all(|f| f.width() >= floor), "{at}");
             }
         }
     }
@@ -598,76 +787,65 @@ fn a_hidden_row_of_faces_peeks_at_its_end() {
 /// 500 and 600 dp, with and without a line over the circles.
 #[test]
 fn the_grid_rests_with_the_focused_cell_whole() {
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
-    let k = crate::theme::SIDE_FLOOR;
-    let kf = k as f32;
-    let names = ["Ben", "Mia", "Kid", "Guest", "Ana", "Leo", "Ida", "Max"];
-    // Remember's plate: its outset, and its shadow's reach above it (blur less offset).
-    let plate = (crate::el::PLATE_OUTSET + 14.0) * kf;
-    for (w, h) in [(640.0f32, 400.0f32), (534.0, 450.0), (960.0, 540.0)] {
-        for (n, gone) in (3..=8).flat_map(|n| [(n, None), (n, Some("Theo".to_string()))]) {
-            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w, h - 86.0 * kf);
-            let some = names[..n].iter().map(|m| profile(m, m)).collect();
-            let hh = host(None);
-            let intent = ConnectIntent::to_host(&hh, None);
-            let ask = intent.ask.clone().unwrap();
-            let mut s = ProfilesScreen::before(intent, ask, some, gone.clone(), None);
-            let mut rest = |s: &mut ProfilesScreen, f: Focus| {
-                s.focus = f;
-                for _ in 0..90 {
-                    with_ctx(&[], &NO_PROFILES, |ctx| {
-                        s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, ctx)
-                    });
-                }
-            };
+    for (w, h) in [(640.0, 400.0), (534.0, 450.0), (960.0, 540.0)] {
+        for (n, gone) in (3..=8).flat_map(|n| [(n, None), (n, Some("Theo"))]) {
+            let mut bed = side(w, h, n, gone);
+            let k = bed.k;
+            // Remember's plate: its outset, and its shadow's reach above it (blur less offset).
+            let plate = (crate::render::PLATE_OUTSET + 14.0) * k as f32;
             // A cell's ink: its circle, then its name and its note, whose baseline lies 42 dp
             // down the caption and whose descent is under a third of its 14 dp.
-            let cell = |f: Rect| (f.top, f.bottom + ((14.0 + 42.0 + 14.0 / 3.0) * k) as f32);
-            let caption = |f: Rect| (f.bottom + (14.0 * k) as f32, cell(f).1);
+            let cell = |f: Rect| {
+                let ink = (CAPTION_AIR + 42.0 + 14.0 / 3.0) * k;
+                (f.top, f.bottom + ink as f32)
+            };
+            let caption = |f: Rect| (f.bottom + (CAPTION_AIR * k) as f32, cell(f).1);
+            let at = format!("{w}x{h}, {n} faces, {gone:?}");
             // Remember last, reached from the first face.
-            let walk = (0..n)
-                .map(Focus::Face)
-                .chain([Focus::Face(0), Focus::Remember]);
-            for focus in walk {
-                let at = format!("{w}x{h}, {n} faces, {gone:?}");
-                rest(&mut s, focus);
-                let grid = Id::new(GRID, 0);
-                let view = s.tree.visible(grid).expect("the grid");
-                let faces: Vec<Rect> = (0..n).filter_map(|j| s.tree.rect(card_id(j))).collect();
-                let (top, foot) = (view.top + s.fades.0, view.bottom - s.fades.1);
-                if let Focus::Face(i) = focus {
-                    let (a, b) = cell(faces[i]);
+            let walk = (0..n).map(|i| format!("face {i}"));
+            for on in walk.chain(["face 0".into(), "remember".into()]) {
+                bed.with(|s, _, _| s.tree().focus_on(&on, &mut |_, _| false));
+                bed.settle();
+                let (view, faces) = (view(&mut bed), faces(&mut bed, n));
+                let wide = f64::from(w) / k - 2.0 * bed.ui.edge(k) / k;
+                let p = Places::of((wide, f64::from(view.height()) / k), n);
+                let soft = (p.soft * k) as f32;
+                // An end fades while the grid goes on past it.
+                let air = (AIR * k) as f32;
+                let low = faces.last().unwrap();
+                let last = low.bottom + ((CAPTION_AIR + CAPTION) * k) as f32 + air;
+                let fades = |more: f32| if more > 1.0 { soft } else { 0.0 };
+                let top = view.top + fades(view.top - (faces[0].top - air));
+                let foot = view.bottom - fades(last - view.bottom);
+                if let Some(i) = on.strip_prefix("face ") {
+                    let (a, b) = cell(faces[i.parse::<usize>().unwrap()]);
                     assert!(
-                        a >= top - 0.5 && b <= foot + 0.5,
-                        "{at}: face {i} spans {a}..{b}, clear {top}..{foot}"
+                        a >= top - 1.0 && b <= foot + 1.0,
+                        "{at}: {on} spans {a}..{b}, clear {top}..{foot}"
                     );
                     continue;
                 }
-                let r = s.tree.rect(remember_id()).expect("Remember");
-                let low = faces.iter().map(|f| f.top).fold(0.0, f32::max);
-                for f in faces.iter().filter(|f| f.top >= low - 0.5) {
+                let r = bed.place("remember");
+                for f in faces.iter().filter(|f| f.top >= low.top - 0.5) {
                     let (a, b) = cell(*f);
                     assert!(
-                        a >= top - 0.5 && b <= foot + 0.5 && b <= r.top - plate + 0.5,
+                        a >= top - 1.0 && b <= foot + 1.0 && b <= r.top - plate + 1.0,
                         "{at}, on Remember: the last row spans {a}..{b}, clear {top}..{foot}, \
                          plate from {}",
                         r.top - plate
                     );
                 }
-                for f in faces.iter() {
+                for f in &faces {
                     let (a, b) = cell(*f);
-                    if a >= view.top - 0.5 && b <= view.bottom + 0.5 {
+                    if a >= view.top - 1.0 && b <= view.bottom + 1.0 {
                         continue;
                     }
-                    let (ca, cb) = caption(*f);
-                    let (ca, cb) = (ca.max(view.top), cb.min(view.bottom));
-                    let soft_top = view.top + s.fades.0;
-                    let soft_foot = view.bottom - s.fades.1;
+                    let (a, b) = caption(*f);
+                    let (a, b) = (a.max(view.top), b.min(view.bottom));
                     assert!(
-                        cb <= ca || cb <= soft_top + 0.5 || ca >= soft_foot - 0.5,
-                        "{at}, on Remember: a part-hidden caption shows at {ca}..{cb}, \
-                         fading only above {soft_top} and below {soft_foot}"
+                        b <= a || b <= top + 1.0 || a >= foot - 1.0,
+                        "{at}, on Remember: a part-hidden caption shows at {a}..{b}, \
+                         fading only above {top} and below {foot}"
                     );
                 }
             }

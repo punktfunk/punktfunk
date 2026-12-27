@@ -1,4 +1,4 @@
-crates/client/pf-console-ui/src/screens/licenses.rs	Apache License 2.0
+crates/client/pf-console-ui/src/screens/licenses/view.rs	Apache License 2.0
 crates/client/pf-console-ui/src/screens/settings/rows.rs	Alt+Tab, Super, …
 crates/client/pf-console-ui/src/screens/settings/rows.rs	Steam Controller 2
 crates/client/pf-console-ui/src/screens/settings/rows.rs	Vulkan Video

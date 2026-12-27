@@ -25,7 +25,8 @@ import { saveOnPause } from "./saveOnPause";
 export type ControlProps = {
 	row: SettingState;
 	disabled: boolean;
-	onSet: (value: unknown) => void;
+	/** Resolves `false` when the operator took the change back in a question it raised. */
+	onSet: (value: unknown) => unknown;
 	/** App names playing audio on the host right now, for the voice-chat list. */
 	playingApps?: string[];
 };
@@ -155,6 +156,11 @@ const TextControl: FC<ControlProps> = ({ row, disabled, onSet }) => {
 	const committed = String(row.value ?? "");
 	const [draft, setDraft] = useState(committed);
 	useEffect(() => setDraft(committed), [committed]);
+	const commit = async () => {
+		const next = draft.trim();
+		if (next !== committed && (await onSet(next)) === false)
+			setDraft(committed);
+	};
 	return (
 		<Input
 			className="w-56"
@@ -163,7 +169,7 @@ const TextControl: FC<ControlProps> = ({ row, disabled, onSet }) => {
 			maxLength={row.max_len ?? undefined}
 			disabled={disabled}
 			onChange={(e) => setDraft(e.target.value)}
-			onBlur={() => draft.trim() !== committed && onSet(draft.trim())}
+			onBlur={() => void commit()}
 			onKeyDown={(e) =>
 				e.key === "Enter" && !isImeEvent(e) && e.currentTarget.blur()
 			}

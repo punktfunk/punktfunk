@@ -1,5 +1,5 @@
 {
-  "$comment": "Single source for the install/port facts that used to drift across four surfaces (docs-and-onboarding-overhaul WP1). Consumers: docs-site install pages (<Install platform=…/> and <Ports/> in docs-site/src/components/platforms.tsx, reading the byte-identical snapshot docs-site/src/data/platforms.json that check-docs-drift.sh gates), the website download page (WP3), the guided install script (WP4). A port number, repo URL or install command lives HERE and nowhere else — pages quote it, they don't restate it. `install` is the shell snippet that puts the package on the box (lines, in order); `url` is a download/store link — the canonical download when a platform ships one, with or without an `install` snippet beside it; `floor` is the one-line minimum system that platform's package runs on, as a person reads it — the download page quotes it under every install action. Validated by scripts/ci/check-docs-drift.sh (parse + snapshot sync; ponytail: cross-check against code literals when a consumer exists).",
+  "$comment": "Single source for the install/port facts that used to drift across four surfaces (docs-and-onboarding-overhaul WP1). Consumers: docs-site install pages (<Install platform=…/> and <Ports/> in docs-site/src/components/platforms.tsx, reading the byte-identical snapshot docs-site/src/data/platforms.json that check-docs-drift.sh gates), the website download page (WP3), the guided install script (WP4). A port number, repo URL or install command lives HERE and nowhere else — pages quote it, they don't restate it. `install` is the shell snippet that puts the package on the box (lines, in order); `url` is a download/store link — the canonical download when a platform ships one, with or without an `install` snippet beside it; `floor` is the one-line minimum system that platform's package runs on, as a person reads it — the download page quotes it under every install action. `floorDe` is the same line in German, for the website's German install page. Validated by scripts/ci/check-docs-drift.sh (parse + snapshot sync; ponytail: cross-check against code literals when a consumer exists).",
 
   "ports": {
     "mgmt": {
@@ -76,6 +76,7 @@
       "packageManager": "apt",
       "docs": "/docs/debian",
       "floor": "Debian 13 or newer; Ubuntu 26.04 or newer",
+      "floorDe": "Debian 13 oder neuer; Ubuntu 26.04 oder neuer",
       "repo": "https://git.unom.io/api/packages/unom/debian",
       "install": [
         "sudo install -d -m 0755 /etc/apt/keyrings",
@@ -92,6 +93,7 @@
       "packageManager": "pacman",
       "docs": "/docs/arch",
       "floor": "Current Arch Linux or CachyOS",
+      "floorDe": "Aktuelles Arch Linux oder CachyOS",
       "repo": "https://git.unom.io/api/packages/unom/arch",
       "install": [
         "curl -fsS https://git.unom.io/api/packages/unom/arch/repository.key | sudo pacman-key --add -",
@@ -108,6 +110,7 @@
       "packageManager": "pacman",
       "docs": "/docs/omarchy",
       "floor": "Current Omarchy",
+      "floorDe": "Aktuelles Omarchy",
       "repo": "https://git.unom.io/api/packages/unom/arch",
       "install": [
         "curl -fsS https://git.unom.io/api/packages/unom/arch/repository.key | sudo pacman-key --add -",
@@ -125,6 +128,7 @@
       "packageManager": "dnf",
       "docs": "/docs/fedora",
       "floor": "Fedora 43 or newer",
+      "floorDe": "Fedora 43 oder neuer",
       "repo": "https://git.unom.io/api/packages/unom/rpm/fedora-44",
       "install": [
         "sudo tee /etc/yum.repos.d/punktfunk.repo >/dev/null <<'REPO'",
@@ -149,6 +153,7 @@
       "packageManager": "zypper",
       "docs": "/docs/opensuse",
       "floor": "Current openSUSE Tumbleweed",
+      "floorDe": "Aktuelles openSUSE Tumbleweed",
       "repo": "https://git.unom.io/api/packages/unom/rpm/opensuse-tumbleweed",
       "install": [
         "sudo rpm --import https://git.unom.io/api/packages/unom/generic/punktfunk-keys/1/RPM-GPG-KEY-punktfunk",
@@ -174,6 +179,7 @@
       "packageManager": "sysext",
       "docs": "/docs/bazzite",
       "floor": "Current Bazzite; Fedora Atomic 43 or newer",
+      "floorDe": "Aktuelles Bazzite; Fedora Atomic 43 oder neuer",
       "install": [
         "curl -fsSLO https://git.unom.io/unom/punktfunk/raw/branch/main/packaging/bazzite/punktfunk-sysext.sh",
         "sudo bash punktfunk-sysext.sh install"
@@ -186,6 +192,7 @@
       "packageManager": "nix",
       "docs": "/docs/nixos",
       "floor": "NixOS with flakes",
+      "floorDe": "NixOS mit Flakes",
       "install": [
         "# flake input: inputs.punktfunk.url = \"git+https://git.unom.io/unom/punktfunk?ref=nix-stable\";",
         "# then: imports = [ punktfunk.nixosModules.default ]; services.punktfunk.host.enable = true;"
@@ -198,6 +205,7 @@
       "packageManager": "script",
       "docs": "/docs/steamos-host",
       "floor": "SteamOS 3",
+      "floorDe": "SteamOS 3",
       "install": [
         "git clone --branch stable https://git.unom.io/unom/punktfunk ~/punktfunk",
         "bash ~/punktfunk/scripts/steamdeck/install.sh"
@@ -210,6 +218,7 @@
       "packageManager": "installer",
       "docs": "/docs/windows-host",
       "floor": "Windows 11 22H2 (build 22621) or newer, x64",
+      "floorDe": "Windows 11 22H2 (Build 22621) oder neuer, auf Intel- und AMD-PCs",
       "url": "https://git.unom.io/api/packages/unom/generic/punktfunk-host-windows/latest/punktfunk-host-setup.exe",
       "install": [
         "winget source add -n punktfunk https://winget.punktfunk.unom.io -t Microsoft.Rest",
@@ -223,6 +232,7 @@
       "packageManager": "dmg",
       "docs": "/docs/macos-host",
       "floor": "macOS 15 or newer, Apple silicon",
+      "floorDe": "macOS 15 oder neuer, Mac mit Apple-Chip",
       "url": "https://git.unom.io/api/packages/unom/generic/punktfunk-host-macos/latest/Punktfunk-Host.dmg"
     },
     {
@@ -232,6 +242,7 @@
       "packageManager": "flatpak",
       "docs": "/docs/install-client#linux-desktop-flatpak",
       "floor": "Any distro with Flatpak; native packages on Ubuntu 26.04, Fedora 43, openSUSE Tumbleweed and Arch, or newer",
+      "floorDe": "Jede Distribution mit Flatpak; native Pakete für Ubuntu 26.04, Fedora 43, openSUSE Tumbleweed und Arch oder neuer",
       "install": [
         "flatpak install --user https://flatpak.unom.io/io.unom.punktfunk.flatpakref"
       ]
@@ -242,7 +253,8 @@
       "installs": "client",
       "packageManager": "decky",
       "docs": "/docs/steam-deck",
-      "floor": "SteamOS 3 with Decky Loader"
+      "floor": "SteamOS 3 with Decky Loader",
+      "floorDe": "SteamOS 3 mit Decky Loader"
     },
     {
       "id": "windows-client",
@@ -251,6 +263,7 @@
       "packageManager": "installer",
       "docs": "/docs/install-client#windows",
       "floor": "Windows 10 or newer, x64 and Arm64",
+      "floorDe": "Windows 10 oder neuer, auf Intel-, AMD- und Arm-PCs",
       "url": "https://git.unom.io/api/packages/unom/generic/punktfunk-client-windows/latest/punktfunk-client-setup_x64.exe",
       "urlArm64": "https://git.unom.io/api/packages/unom/generic/punktfunk-client-windows/latest/punktfunk-client-setup_arm64.exe",
       "install": [
@@ -265,6 +278,7 @@
       "packageManager": "dmg",
       "docs": "/docs/install-client#macos",
       "floor": "macOS 14 or newer",
+      "floorDe": "macOS 14 oder neuer",
       "url": "https://git.unom.io/unom/punktfunk/releases"
     },
     {
@@ -274,6 +288,7 @@
       "packageManager": "appstore",
       "docs": "/docs/install-client#ios-ipados-apple-tv",
       "floor": "iOS, iPadOS and tvOS 17 or newer",
+      "floorDe": "iOS, iPadOS und tvOS 17 oder neuer",
       "url": "https://apps.apple.com/app/id6779991756",
       "testflight": "https://testflight.apple.com/join/Qr7uSemk"
     },
@@ -284,6 +299,7 @@
       "packageManager": "play",
       "docs": "/docs/install-client#android",
       "floor": "Android 9 or newer",
+      "floorDe": "Android 9 oder neuer",
       "url": "https://play.google.com/store/apps/details?id=io.unom.punktfunk",
       "amazon": "https://www.amazon.com/dp/B0HVK5DJX7",
       "apk": "https://git.unom.io/api/packages/unom/generic/punktfunk-android/latest/punktfunk-android.apk"

@@ -51,4 +51,7 @@ pub enum Client {
     /// The Switch title: Nintendo's A sits east, so its wire bit is `b`; Minus is Select, Plus
     /// is Start, L/R are the shoulders.
     Switch,
+    /// The Kodi add-on on a CoreELEC box: a TV remote, and a pad or a keyboard where one is
+    /// plugged in.
+    Kodi,
 }

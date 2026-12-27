@@ -27,6 +27,12 @@ impl AppModel {
         {
             return self.unlock_prompt(req, fp_hex, row.clone(), redial, error, sender);
         }
+        // With no row, as when the list came late, only the saved pick can name the profile.
+        let saved = (self.store.hosts().find_by_fp(&fp_hex)).and_then(|h| h.profile.clone());
+        let name = match row {
+            Some(row) => Some(row.display_name.clone()),
+            None => (saved.filter(|p| Some(&p.id) == id.as_ref())).map(|p| p.display_name),
+        };
         sender.input(AppMsg::StartSession {
             key: req.card_key(),
             fp_hex,
@@ -36,6 +42,7 @@ impl AppModel {
                 redial,
                 ..WhoPlays::default()
             },
+            name,
         });
     }
 
@@ -51,9 +58,16 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         let key = req.card_key();
-        self.flights.hold(&key);
-        self.hosts
-            .emit(HostsMsg::SetSession(key, Some(Phase::Connecting)));
+        if !self.flights.hold(&key) {
+            return self
+                .hosts
+                .emit(HostsMsg::ShowError(error.unwrap_or_else(|| {
+                    trust::connect_reject_message(
+                        punktfunk_core::reject::RejectReason::ProfileLocked,
+                    )
+                })));
+        }
+        self.show_card(&key);
         self.fetch_profiles(req, fp_hex, sender, move |req, fp_hex, listed| {
             AppMsg::UnlockReasked {
                 req,
@@ -82,7 +96,7 @@ impl AppModel {
     ) {
         let key = req.card_key();
         self.flights.release(&key);
-        self.hosts.emit(HostsMsg::SetSession(key, None));
+        self.show_card(&key);
         match profiles::relist(&id, || listed) {
             Relisted::Listed(row) => {
                 let error = match unlock::after_refusal(row.unlock, None, sent, error) {
@@ -92,6 +106,7 @@ impl AppModel {
                 self.unlock_prompt(req, fp_hex, *row, false, error, sender)
             }
             Relisted::Gone | Relisted::Unknown => {
+                self.flights.of(&key).connect = None;
                 self.hosts
                     .emit(HostsMsg::ShowError(error.unwrap_or_else(|| {
                         trust::connect_reject_message(
@@ -120,6 +135,10 @@ impl AppModel {
             entry,
             stay,
         } = prompt((&row.display_name, &req.host.name), pin, error.as_deref());
+        let (out_cancel, key_cancel) = (sender.input_sender().clone(), req.card_key());
+        dialog.connect_response(Some("cancel"), move |_, _| {
+            let _ = out_cancel.send(AppMsg::ConnectCancelled(key_cancel.clone()));
+        });
         let out = sender.input_sender().clone();
         dialog.connect_response(Some("unlock"), move |_, _| {
             let typed = take_password(&entry);
@@ -137,6 +156,7 @@ impl AppModel {
                         redial,
                         unlock: Some(u),
                     },
+                    name: Some(row.display_name.clone()),
                 },
                 Err(line) => AppMsg::UnlockPrompt {
                     req: req.clone(),

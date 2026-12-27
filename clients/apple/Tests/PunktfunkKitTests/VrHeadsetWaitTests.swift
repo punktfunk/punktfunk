@@ -43,6 +43,56 @@ final class VrHeadsetWaitTests: XCTestCase {
         XCTAssertEqual(wait.step(at: 20 + settled), .open)
     }
 
+    func testAPortIsStuckWithASuperSpeedLinkAndNoDevice() {
+        let cases: [(Int, Bool, Bool)] = [
+            (0x1400, false, true), (0x1405, false, true),  // USB-A, USB-C
+            (0x1400, true, false), (0x1300, false, false), (0, false, false),
+            (0x0400, false, false), (0x1C00, false, false),  // not enabled, resetting
+        ]
+        for (status, hasDevice, stuck) in cases {
+            XCTAssertEqual(UsbPort(status: status, hasDevice: hasDevice).stuck, stuck, String(status, radix: 16))
+        }
+    }
+
+    /// What this Mac sees, with one stuck port among healthy ones.
+    private func stuck(usb: Bool = false, _ display: VrDisplay.Place) -> VrHeadsetFacts {
+        var facts = VrHeadsetFacts(usb: usb, display: display)
+        facts.look { [UsbPort(status: 0x1300, hasDevice: true), UsbPort(status: 0x1400, hasDevice: false)] }
+        return facts
+    }
+
+    func testAStuckPortCountsOnlyForADisplayWithoutUsb() {
+        XCTAssertEqual(stuck(.desktop).missing, .port)
+        XCTAssertEqual(stuck(.offDesktop).missing, .port)
+        XCTAssertEqual(stuck(.nowhere), off)
+        for display in [VrDisplay.Place.nowhere, .offDesktop, .desktop] {
+            XCTAssertEqual(stuck(usb: true, display), VrHeadsetFacts(usb: true, display: display))
+        }
+
+        var facts = stuck(.desktop)
+        facts.look { [UsbPort(status: 0x1400, hasDevice: true), UsbPort(status: 0, hasDevice: false)] }
+        XCTAssertEqual(facts.missing, .usb, "the port made its device")
+        XCTAssertEqual(
+            VrHeadsetMissing.port.message,
+            "The USB port didn't connect the headset. Unplug the device in the port next to it, or unplug "
+                + "the headset and plug it back in.")
+    }
+
+    /// Every port that a device is plugged into looks stuck for a moment: only one that stays so is
+    /// told, and the headset opens once its USB is there.
+    func testAStuckPortIsToldOnceItStaysStuck() {
+        var wait = VrHeadsetWait()
+        wait.note(VrHeadsetFacts(display: .desktop), at: 0)
+        wait.begin()
+        XCTAssertEqual(wait.step(at: 9), .wait(.usb))
+        wait.note(stuck(.desktop), at: 10)
+        XCTAssertEqual(wait.step(at: 9.9 + settled), .wait(.usb))
+        XCTAssertEqual(wait.step(at: 10 + settled), .wait(.port))
+        wait.note(stuck(usb: true, .desktop), at: 20)
+        XCTAssertEqual(wait.step(at: 21), .wait(nil))
+        XCTAssertEqual(wait.step(at: 20 + settled), .open)
+    }
+
     /// macOS takes the display off the desktop again 0.4 s after it came: nothing opens.
     func testADisplayTakenOffTheDesktopAgainDoesNotOpen() {
         var wait = VrHeadsetWait()
@@ -108,6 +158,49 @@ final class VrHeadsetWaitTests: XCTestCase {
         let again = run(&wait, from: 400)
         XCTAssertEqual(again.asks, VrHeadsetWait.asks, "after a new start")
         XCTAssertEqual(again.last, .wait(.desktop))
+    }
+
+    /// Only a taken ask of this start counts, and neither an unplug nor the advice before the end.
+    func testWhetherTheAppBroughtTheDisplay() {
+        func asked(_ answer: VrDisplay.Asked = .taken) -> VrHeadsetWait {
+            var wait = VrHeadsetWait()
+            wait.begin()
+            wait.note(kept, at: 0)
+            XCTAssertFalse(wait.broughtDisplay)
+            XCTAssertEqual(wait.step(at: settled), .ask)
+            wait.askReturned(answer, at: settled)
+            wait.note(answer == .taken ? up : kept, at: 3)
+            return wait
+        }
+        XCTAssertTrue(asked().broughtDisplay)
+        XCTAssertFalse(asked(.refused).broughtDisplay)
+        XCTAssertFalse(asked(.unavailable).broughtDisplay)
+
+        var wait = asked()
+        wait.note(VrHeadsetFacts(display: .desktop), at: 10)
+        XCTAssertEqual(wait.step(at: 10 + settled), .wait(.usb))
+        XCTAssertTrue(wait.broughtDisplay, "only its USB is gone")
+        wait.note(off, at: 20)
+        XCTAssertEqual(wait.step(at: 21), .wait(.usb))
+        XCTAssertTrue(wait.broughtDisplay, "a short loss")
+        XCTAssertEqual(wait.step(at: 20 + settled), .wait(.headset))
+        wait.note(up, at: 30)
+        XCTAssertEqual(wait.step(at: 30 + settled), .open)
+        XCTAssertFalse(wait.broughtDisplay, "macOS put it there at the next plug-in")
+
+        wait = asked()
+        wait.note(kept, at: 10)
+        XCTAssertEqual(run(&wait, from: 10).last, .wait(.desktop))
+        XCTAssertFalse(wait.broughtDisplay, "the player was told")
+        wait.note(off, at: 100)
+        _ = run(&wait, from: 100)
+        wait.note(kept, at: 200)
+        XCTAssertGreaterThan(run(&wait, from: 200).asks, 0)
+        XCTAssertFalse(wait.broughtDisplay, "told once in this start")
+
+        wait = asked()
+        wait.begin()
+        XCTAssertFalse(wait.broughtDisplay, "a new start")
     }
 
     /// An ask takes back the advice of an earlier missing part.

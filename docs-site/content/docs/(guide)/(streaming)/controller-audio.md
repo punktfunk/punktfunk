@@ -1,79 +1,59 @@
 ---
 title: Controller speaker and haptics
-description: Feel a game's DualSense voice-coil haptics and hear the pad's speaker on the controller in your hands — what to turn on, and how to check it.
+description: Feel a game's DualSense haptics and hear the controller's speaker while you stream, and fix it when nothing happens.
 ---
 
-A DualSense in your hands plays what the game on the host sends to the controller's voice-coil
-haptics and its built-in speaker. Nothing is sent while the pad is quiet.
+Some games play fine vibrations through a DualSense, called haptics, and sounds through its built-in
+speaker. Punktfunk sends both to the DualSense in your hands. It is on by default, so if you have
+what this page lists, start a stream and play.
 
 ## What you need
 
-- **A DualSense or DualSense Edge** on the client, plugged in over USB or paired over
-  [Bluetooth](#over-bluetooth). On Android, Bluetooth needs Android 12 to 14, Android 16 QPR2, or
-  Android 17 or newer.
-- **A Linux, Windows or Android client.** **Controller haptics** is on by default; **Controller
-  speaker** is on by default on Linux and Windows, off on Android
-  ([client settings](/docs/client-settings#input)). On Android a wired pad also needs **DualSense
-  over USB** on. The Apple clients play neither.
-- **A Linux or Windows host** with **Controller speaker** on, in the web console under
-  **Host → Audio**. It is on by default and covers the haptics too. A Mac host sends neither.
-- **On a Linux host**, a game running under **GE-Proton 11-5 or newer**. Stock Proton doesn't
-  route controller audio.
-- **On a Windows host**, Steam installed: the pad's audio device uses Steam's streaming speaker
-  driver.
+- **A DualSense or DualSense Edge**, connected to the device you play on:
 
-To make one controller's speaker quieter, open the **Controllers** tab of the controller home,
-select that DualSense's card, and set **Speaker volume**. 100 % is what the game sends.
+  | You play on | How to connect it |
+  |---|---|
+  | Linux, Windows | USB or [Bluetooth](#over-bluetooth) |
+  | Android 12 to 14, 16 QPR2, 17 and newer | USB or [Bluetooth](#over-bluetooth) |
+  | Other Android versions | USB |
+  | Mac | USB, one controller at a time |
+  | iPhone, iPad, Apple TV | Not available |
 
-## Over Bluetooth
+- **A Linux or Windows host.** A Mac host sends neither.
+- **On a Linux host**, a game that runs with **GE-Proton 11-5 or newer**. Steam's own Proton doesn't
+  pass on controller audio.
+- **On a Windows host**, Steam installed, because the controller's audio device uses a driver that
+  comes with Steam.
 
-A paired DualSense has no sound card on the client, so the client carries the speaker and the
-haptics inside the controller's own Bluetooth reports, about every 11 ms. There is no profile to
-switch and nothing to install. On Linux and Windows the client log shows
-`pad-audio output opened on the DualSense bluetooth=true`.
+## Settings
 
-- The haptics play at 3 kHz instead of 48 kHz, so the finest textures are softer than over USB.
-- The pad's headphone jack and microphone stay off.
-- On Linux the client needs access to the pad's `hidraw` node, the same access the controller's
-  gyro and lightbar already need.
-- On Android, allow the Bluetooth prompt. One controller at a time plays haptics and sound.
-- `--pad-audio-test` below checks a USB pad only.
+| Where | Setting | Default |
+|---|---|---|
+| Web console, **Host → Audio** | **Controller speaker**, for the haptics too | On |
+| [App](/docs/client-settings#input) on Linux, Windows, Android | **Controller haptics** | On |
+| App on Linux and Windows | **Controller speaker** | On |
+| App on Android | **Controller speaker** | Off |
+| App on Android, for a controller on USB | **DualSense over USB** | On |
 
-## No Pro Audio switch on the host
+On a Mac there is no separate setting. Turning off **Controller rumble** stops the haptics too.
 
-The usual Linux advice for DualSense haptics is to set the pad's **Profile** to **Pro Audio**. You
-don't need to for streaming: the controller the host gives the game already has the four-channel
-output haptics need, the same outputs a DualSense has on SteamOS. In your sound settings it shows
-as **Wireless Controller** with no profile selector.
+To make one controller's speaker quieter, open the **Controllers** tab of the [controller
+interface](/docs/clients#the-controller-interface), select the controller's card and set **Speaker
+volume**. At 100 % you hear what the game sends.
 
-A DualSense plugged into the host itself gets the same outputs from the ALSA profile the host
-packages install (rpm, deb, Arch, Bazzite sysext). Replug the pad, or restart PipeWire, after
-installing.
+## Nothing happens
 
-## Check it's working
+On Linux and Android, first [test the controller without a host](#test-the-client-without-a-host). If
+the test works, the problem is on the host or in the game.
 
-The host log shows, per pad:
+### On a Linux host
 
-```text
-pad-audio nodes minted (real-pad split: …)                  # Linux hosts
-pad audio streaming (0xD1, Opus 48 kHz, silence-gated)
-DS5 title asserted haptics-select (audio haptics) pad=0
-```
-
-The last line means the game found the controller's audio device and switched from rumble to
-haptics. If you see it and feel nothing, [test the client](#test-the-client-without-a-host). If it
-never appears, the game didn't find the device.
-
-## If a game doesn't find it
-
-On a Linux host, add GE-Proton launch options. Try this first; it opens the controller's audio
-device directly:
+Add these to the game's launch options in Steam, one line at a time, until one works. Start with the
+first:
 
 ```text
 PROTON_DUALSENSE_HAPTICS_PREFER_NON_EVENT=1 %command%
 ```
-
-Some titles also want:
 
 ```text
 PROTON_SONY_WINDOWS_DEVICE_NAMES=1 PROTON_KEEP_SONY_AUDIO_ENDPOINT_VISIBLE=1 %command%
@@ -81,51 +61,83 @@ PROTON_SONY_WINDOWS_DEVICE_NAMES=1 PROTON_KEEP_SONY_AUDIO_ENDPOINT_VISIBLE=1 %co
 
 *Death Stranding Director's Cut* needs `PROTON_DUALSENSE_SPLIT_AUDIO=1 %command%`.
 
-To see which device GE chose, add `WINEDEBUG=+pulse` and look for a line starting
-`Routing DualSense`.
+If none of them works, turn on **DualSense over USB/IP** in the web console and start a new stream.
+It is under **Host → Input** once you turn on **Show advanced**. The game then sees the DualSense as
+a USB controller with a sound card of its own, and some games play audio only on one like that. It
+needs the [`punktfunk` group](/docs/gamescope#the-punktfunk-group); without it, the controller works
+as before.
 
-## On a Linux client [#on-a-linux-client-the-pads-own-profile-matters-too]
+You don't need to set anything to **Pro Audio** on the host, as guides for a DualSense on Linux tell
+you. The controller that the game sees already has the outputs that haptics need.
 
-The voice coils are channels 3 and 4 of the pad's sound card, and most distributions present the
-pad as stereo, or as a mono speaker plus headphones, which drops them. When the pad has no
-four-channel output, the client switches its card to **Pro Audio** for the session and restores
-your profile afterwards; it never saves the switch. SteamOS already has a four-channel output.
+### On a Windows host
 
-- To manage the card yourself, set `PUNKTFUNK_PAD_AUDIO_PROFILE=0` in the client's environment
-  and pick a four-channel profile.
-- A Flatpak client may not be allowed to switch the profile. If the log says so, set the
-  controller's **Profile** to **Pro Audio** in your sound settings.
-- The switch recreates the card's microphone too. If your [microphone](/docs/client-settings#audio)
-  is the DualSense's own, that session falls back to your default one.
-- A client killed mid-stream leaves the pad on Pro Audio until you replug it, log out or reboot.
+In the web console, open **Diagnostics → Troubleshooting**. If it says **The controller speaker
+doesn't accept 4-channel audio**, update Steam and restart the host. If the message stays, open
+PowerShell as administrator and run:
 
-### Test the client without a host
+```powershell
+punktfunk-host pad-endpoint repair
+punktfunk-host service restart
+```
 
-Plug in the DualSense and run:
+A Windows host sends audio to one controller. For up to four, set `PUNKTFUNK_PAD_AUDIO_SLOTS` in
+[`host.env`](/docs/configuration).
+
+### On any host
+
+- **A DualSense plugged into the host can take the audio.** Some games find that one first. Unplug
+  it while you stream.
+- **Haptics work, but the speaker is silent.** Some games switch the controller's sound to its
+  headphone jack. To send it back to the speaker, try other values for `PUNKTFUNK_PAD_SPEAKER_PATH`
+  and `PUNKTFUNK_PAD_SPEAKER_VOLUME` on the device you play on. See [settings for the
+  apps](/docs/configuration#client-side-native-clients).
+- **To see how far it gets**, read the [host log](/docs/report-an-issue#logs-without-the-console):
+
+  | The log says | Meaning |
+  |---|---|
+  | `pad-audio nodes minted` (Linux) | The host has set up the controller's speaker |
+  | `pad audio streaming` | The host sends the game's audio to your device |
+  | `DS5 title asserted haptics-select` | The game found the controller and uses haptics instead of rumble |
+
+## Test the controller without a host [#test-the-client-without-a-host]
+
+On Android, open **Settings → Connected controllers** and tap **Test haptics**.
+
+On Linux, plug the DualSense in over USB and run this on the device you play on:
 
 ```sh
 punktfunk-session --pad-audio-test
 ```
 
-It lists the DualSense outputs it finds, names the one it picked, and plays a three-second tone
-into the voice coils. If the pad buzzes, the client works and the problem is on the host or in
-the game. Add `--speaker` to test the speaker instead, `--seconds N` to run longer.
-
-In a Flatpak install, including the Steam Deck:
+In a Flatpak install, the Steam Deck included:
 
 ```sh
 flatpak run --command=punktfunk-session io.unom.punktfunk --pad-audio-test
 ```
 
-## Known limits
+The controller should buzz for three seconds. Add `--speaker` to test its speaker, or `--seconds 10`
+to test for longer.
 
-- **The pad's speaker stays silent.** The speaker shares channel 1 with the headphone jack. The
-  client points it at the speaker when **Controller speaker** is on, but a game that sets the
-  pad's audio itself overrides that. `PUNKTFUNK_PAD_SPEAKER_PATH` and `PUNKTFUNK_PAD_SPEAKER_VOLUME`
-  ([client-side settings](/docs/configuration#client-side-native-clients)) try other values.
-- **A real DualSense plugged into the host can take the audio.** Some titles find it first. Unplug
-  it while you stream.
-- **Titles that match the pad by container ID** don't recognise it on a Linux host. Titles that
-  match by name or USB ids work.
-- **A Windows host gives one pad controller audio by default.** `PUNKTFUNK_PAD_AUDIO_SLOTS` raises
-  it to four ([Configuration](/docs/configuration)).
+## Over Bluetooth
+
+There is nothing to install or switch. A few things differ from USB:
+
+- Haptics feel a little softer.
+- The controller's headphone jack and microphone stay off.
+- On Android, allow the Bluetooth request. One controller at a time plays haptics and sound.
+
+## The app on Linux [#on-a-linux-client-the-pads-own-profile-matters-too]
+
+Most Linux systems treat a DualSense on USB as a stereo speaker, which leaves out the haptics. So
+during a stream the app switches the controller's sound card to the **Pro Audio** profile, and
+switches it back afterwards. SteamOS doesn't need this.
+
+- **If the haptics stay off in the Flatpak app**, it may not be allowed to switch the profile. Set
+  the controller's **Profile** to **Pro Audio** in your sound settings.
+- **If you use the DualSense's own microphone**, the switch interrupts it, and that stream uses your
+  default [microphone](/docs/client-settings#audio) instead.
+- **If the app was killed during a stream**, the controller stays on Pro Audio until you plug it in
+  again or restart.
+- **To choose the profile yourself**, set `PUNKTFUNK_PAD_AUDIO_PROFILE=0` for the app and pick a
+  profile with four channels.

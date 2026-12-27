@@ -1,9 +1,10 @@
-//! Host-side shared clipboard.
+//! Host-side shared clipboard and file receive.
 //!
 //! Wire protocol and the client half live in `punktfunk-core`
 //! (`punktfunk_core::quic` + `punktfunk_core::clipboard`). This crate opens the
 //! per-OS backends in [`host`] and bridges them to the QUIC clipboard plane
-//! through [`host::session`].
+//! through [`host::session`]. A file a device sends goes to [`receive`], on a
+//! connection of its own, with or without a clipboard.
 //!
 //! The orchestrator uses only this portable facade so its control loop compiles
 //! on every host platform; the OS split is behind [`start`]. Evidence:
@@ -20,6 +21,35 @@ use punktfunk_core::quic::{ClipOffer, GRANT_CLIPBOARD};
 pub fn sync_permitted(grants: &AtomicU32, enabled: &AtomicBool) -> bool {
     grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 && enabled.load(Ordering::SeqCst)
 }
+
+pub mod copies;
+#[cfg(target_os = "linux")]
+pub mod dragout;
+pub mod landing;
+
+/// A host with no covers to map: every ask about a drag is answered with no files.
+#[cfg(not(target_os = "linux"))]
+pub mod dragout {
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Seen {
+        Mapped,
+        Files(Vec<u8>),
+        Settled,
+    }
+
+    pub struct Covers {
+        pub seen: tokio::sync::mpsc::UnboundedReceiver<Seen>,
+    }
+
+    impl Covers {
+        pub fn map() -> std::io::Result<Covers> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
+        pub fn end(&mut self, _end: u8) {}
+    }
+}
+pub mod receive;
 
 /// Per-OS backends and the backend-agnostic [`host::session`] coordinator.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -41,6 +71,11 @@ pub fn enabled() -> bool {
     policy().is_some()
 }
 
+/// Whether the host's setting takes files a device sends.
+pub fn takes_files() -> bool {
+    policy().is_some_and(|p| p & punktfunk_core::quic::CLIP_POLICY_FILES != 0)
+}
+
 /// Linux still advertises when the compositor has no data-control; enable then
 /// returns `BACKEND_UNAVAILABLE` so the client can say why.
 pub fn cap_advertised() -> bool {
@@ -58,6 +93,8 @@ pub enum ClipCoordCmd {
     /// Sync toggle. On: (re)announce the current host clipboard. Off: drop any
     /// selection this session owns and stop forwarding host copies.
     SetEnabled(bool),
+    /// Whether the device asked for files with its clipboard. It goes before the toggle.
+    WantsFiles(bool),
     /// Client copy: install the offered wire MIMEs as a lazy host selection
     /// (empty = clear). Ignored while sync is off.
     RemoteOffer { seq: u32, mimes: Vec<String> },
@@ -72,6 +109,17 @@ pub struct ClipCoord {
     pub available: tokio::sync::watch::Receiver<bool>,
     pub cmd_tx: tokio::sync::mpsc::UnboundedSender<ClipCoordCmd>,
     pub offer_rx: tokio::sync::mpsc::UnboundedReceiver<ClipOffer>,
+    /// On a session whose desktop can show the device a drag. `None` on every other.
+    pub drags: Option<Drags>,
+}
+
+/// What a session needs to answer a device that asks what is dragged on this host.
+#[derive(Clone)]
+pub struct Drags {
+    /// Where the dragged files are kept for the device.
+    pub plane: Arc<copies::Plane>,
+    /// Puts the covers up: [`dragout::Covers::map`], or a test's stand-in.
+    pub map: fn() -> std::io::Result<dragout::Covers>,
 }
 
 /// Where a session's clipboard lives.
@@ -94,6 +142,7 @@ impl ClipCoord {
             available: tokio::sync::watch::channel(false).1,
             cmd_tx: tokio::sync::mpsc::unbounded_channel().0,
             offer_rx: tokio::sync::mpsc::unbounded_channel().1,
+            drags: None,
         }
     }
 }
@@ -122,21 +171,23 @@ impl GamescopeXwayland {
 /// Open the backend `target` names and spawn [`host::session`], which runs on without one when it
 /// does not open. `None` for [`ClipTarget::None`] and while the operator has the clipboard off:
 /// nothing runs, so the caller declines fetches ([`spawn_decline_loop`]). `grants` is the
-/// session's live grant mask, read by [`sync_permitted`].
+/// session's live grant mask, read by [`sync_permitted`]. `files` is the session's copied
+/// files, which its device's file connection shares ([`receive::Receiver::plane`]).
 pub async fn start(
     conn: quinn::Connection,
     clip_enabled: Arc<AtomicBool>,
     grants: Arc<AtomicU32>,
     target: ClipTarget,
+    files: Arc<copies::Plane>,
 ) -> Option<ClipCoord> {
     if matches!(target, ClipTarget::None) || !enabled() {
         return None;
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    return Some(host::session::start(conn, clip_enabled, grants, target).await);
+    return Some(host::session::start(conn, clip_enabled, grants, target, files).await);
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
-        let _ = (conn, clip_enabled, grants);
+        let _ = (conn, clip_enabled, grants, files);
         None
     }
 }

@@ -42,7 +42,8 @@ public struct ConnectOffer: Equatable, Sendable {
     /// The offer for `effective` at `mode`. The decoder probes are lazy: PyroWave's runs only for
     /// the PyroWave codec, the 10-bit 4:4:4 one only for a 10-bit offer. The caller keeps them off
     /// the main actor. `mac` picks the client caps: the Mac draws the host cursor itself in the
-    /// desktop mouse model.
+    /// desktop mouse model, and plays pad audio, offered whether or not a DualSense is attached
+    /// yet: one may be plugged in mid-stream.
     public static func resolve(
         _ effective: EffectiveSettings,
         mode: (width: UInt32, height: UInt32, hz: UInt32),
@@ -60,9 +61,9 @@ public struct ConnectOffer: Equatable, Sendable {
         let pyroWave = preferredCodec == PunktfunkConnection.codecPyroWave && pyroWaveDecodes()
         let hdr = effective.hdrEnabled && displayHDR
         let tenBit = Self.tenBit(effective, displayHDR: displayHDR)
-        // 4:4:4 needs a real-time decoder: PyroWave's Metal one, or hardware HEVC 4:4:4 at both
-        // depths when 10-bit is asked for, since the host may still send 8-bit.
-        let decode444 = pyroWave || (hw444EightBit() && (!tenBit || hw444TenBit()))
+        // HEVC needs hardware 4:4:4 at both depths when 10-bit is asked for.
+        let hevc444 = effective.enable444 && hw444EightBit() && (!tenBit || hw444TenBit())
+        let pyro444 = effective.enable444 && pyroWave
         // VideoToolbox has no software AV1 decoder (macOS 27), so AV1 is offered only on hardware.
         var videoCodecs = PunktfunkConnection.codecH264 | PunktfunkConnection.codecHEVC
         if av1() { videoCodecs |= PunktfunkConnection.codecAV1 }
@@ -82,22 +83,28 @@ public struct ConnectOffer: Equatable, Sendable {
             audioRateHz: audioRateHz, audioBits: audioBits,
             hdr: hdr, tenBit: tenBit, want444: effective.enable444,
             videoCaps: PunktfunkConnection.videoCaps(
-                tenBit: tenBit, hdr: hdr, chroma444: effective.enable444 && decode444),
+                tenBit: tenBit, hdr: hdr, chroma444: hevc444 || pyro444),
             videoCodecs: videoCodecs, preferredCodec: preferredCodec,
             clientCaps: presentCaps
-                | (output.hostPlays ? PunktfunkConnection.clientCapKeepHostAudio : 0),
+                | (mac ? PunktfunkConnection.clientCapPadAudio : 0)
+                | (output.hostPlays ? PunktfunkConnection.clientCapKeepHostAudio : 0)
+                | (pyro444 && !hevc444 ? PunktfunkConnection.clientCapPyroWaveOnly444 : 0),
             videoFit: VideoFit(name: effective.videoFit).wire)
     }
 
     /// What the user reads when a dial to `hostName` fails; nil when the caller takes the failure
     /// over (`callerRecovers`, the wake wait). A host that answered states its own reason and is
-    /// never woken. A delegated-approval dial always explains the approval step.
+    /// never woken. A delegated-approval dial always explains the approval step. An invite's own
+    /// sentence stands alone; one that a lost network explains is the caller's too.
     public static func failureMessage(
         _ error: Error, hostName: String, pinned: Bool, requestAccess: Bool,
         callerRecovers: Bool
     ) -> String? {
         if case PunktfunkClientError.rejected(let rejection, let said) = error {
             return L10n.dialHostReason(host: hostName, reason: said ?? rejection.userMessage)
+        }
+        if case PunktfunkClientError.invite(let why) = error, !(callerRecovers && why.isPassing) {
+            return why.userMessage
         }
         if callerRecovers, !requestAccess { return nil }
         if requestAccess { return String(localized: L10n.errorRequestFailed) }

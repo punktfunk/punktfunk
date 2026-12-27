@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import io.unom.punktfunk.StatsPanel
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,6 +34,8 @@ class ScreenshotTest {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val out = "build/outputs/roborazzi"
+
+    private val lowBattery = StatsPanel.Battery(18, low = true)
 
     // Pausing the animation clock before composing (then advancing once past the entrance animation
     // and freezing) is what makes a text-field-bearing scene capturable: a focused field blinks its
@@ -107,6 +110,31 @@ class ScreenshotTest {
     @Test
     @Config(sdk = [36], qualifiers = "w800dp-h360dp-xxhdpi")
     fun streamNormal() = shootRoot("stream-normal", statusBar = false) { StreamScene(io.unom.punktfunk.StatsVerbosity.NORMAL) }
+
+    // The Advanced vocabulary with a preset and a battery about to run out.
+    @Test
+    @Config(sdk = [36], qualifiers = "w800dp-h360dp-xxhdpi")
+    fun streamAdvanced() = shootRoot("stream-advanced", statusBar = false) {
+        StreamScene(io.unom.punktfunk.StatsVerbosity.DETAILED, advanced = true, battery = lowBattery)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w800dp-h360dp-xxhdpi")
+    fun streamNormalAdvanced() = shootRoot("stream-normal-advanced", statusBar = false) {
+        StreamScene(io.unom.punktfunk.StatsVerbosity.NORMAL, advanced = true, battery = lowBattery)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w800dp-h360dp-xxhdpi")
+    fun streamCompactBattery() = shootRoot("stream-compact-battery", statusBar = false) {
+        StreamScene(io.unom.punktfunk.StatsVerbosity.COMPACT, battery = lowBattery)
+    }
+
+    // A phone held upright is narrower than the panel, which shrinks as a whole.
+    @Test
+    fun streamPortrait() = shootRoot("stream-portrait", statusBar = false) {
+        StreamScene(io.unom.punktfunk.StatsVerbosity.DETAILED, advanced = true)
+    }
 
     // Both banner texts, in the stream's own landscape geometry — it is bottom-centre, so the
     // aspect is load-bearing.

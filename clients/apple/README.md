@@ -47,9 +47,9 @@ PUNKTFUNK_AUTOCONNECT=<ip> PUNKTFUNK_MODE=1280x720x60 swift run PunktfunkClient
 - **Decode flow.** Every stream opens with an IDR carrying VPS/SPS/PPS in-band, and recovery
   keyframes re-send them. Refresh the format description on every IDR — there is no out-of-band
   extradata, ever.
-- **ABI threading.** One video pump thread per connection, plus optional audio and feedback drain
-  threads. `send()` is enqueue-only and safe alongside all of them; the wrapper's per-plane locks
-  make `close()` safe from anywhere.
+- **ABI threading.** One video pump thread per connection, plus optional audio, feedback and (Mac)
+  pad-audio drain threads. `send()` is enqueue-only and safe alongside all of them; the wrapper's
+  per-plane locks make `close()` safe from anywhere.
 - **DualSense motion scale** (`GamepadWire`) comes from hid-playstation's math and has not been
   live-verified. If gyro or accel feels wrong, fix the sign/scale there and `evtest` the host's
   virtual pad.

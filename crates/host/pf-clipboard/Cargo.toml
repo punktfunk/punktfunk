@@ -19,6 +19,8 @@ publish = false
 
 [dependencies]
 pf-host-config = { path = "../pf-host-config" }
+# Copied files: the list a desktop names them by, and on Linux the folder a device's show in.
+pf-filemount = { path = "../../core/pf-filemount" }
 punktfunk-core = { path = "../../core/punktfunk-core", features = ["quic"] }
 anyhow = "1"
 tracing = "0.1"
@@ -27,6 +29,10 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "m
 # CF_DIB <-> PNG conversion (winfmt) - most Windows apps paste bitmaps, not the "PNG" format.
 # Unconditional (not windows-gated) so winfmt's pure-conversion unit tests also run on Linux.
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif"] }
+
+[target.'cfg(unix)'.dependencies]
+# `statvfs`: the room on the disk a sent file lands on.
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Mutter's direct RemoteDesktop clipboard is raw D-Bus via `ashpd::zbus` — NOT the xdg
@@ -39,7 +45,11 @@ futures-util = "0.3"
 # Raw fd plumbing: `poll` on the Wayland and X sockets and on host selection reads, `fcntl`
 # un-nonblocking on Mutter's transfer fds.
 libc = "0.2"
+# `poll` and the pipe a drag's file list arrives on (`dragout`).
+rustix = { version = "1", features = ["event", "fs", "pipe"] }
 wayland-client = "0.31"
+# `zwlr_layer_shell_v1`: the surfaces that cover the screens while a device asks what is dragged.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # `staging`: `ext_data_control_v1` (the session-clipboard protocol) ships in the staging set.
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # gamescope's clipboard lives on its Xwayland as ICCCM selections; `xfixes` reports owner changes.
@@ -53,6 +63,8 @@ windows = { version = "0.62", features = [
     # `WNDCLASSW` / `RegisterClassW` exist only with the Gdi feature (`hbrBackground` is an
     # `HBRUSH`). Declared here so a standalone `cargo check -p pf-clipboard` builds.
     "Win32_Graphics_Gdi",
+    # The room on the disk a sent file lands on, and the hidden mark on the partial folder.
+    "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

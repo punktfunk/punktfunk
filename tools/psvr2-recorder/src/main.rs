@@ -139,6 +139,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// What the file holds. Its line `vr camera fit` is what the learner of the cameras' places makes of
+/// the lights; a Windows build has no learner and no such line.
 fn print_summary(file: &Path) -> Result<()> {
     let open = File::open(file).with_context(|| format!("open {}", file.display()))?;
     let mut summary = Summary::default();

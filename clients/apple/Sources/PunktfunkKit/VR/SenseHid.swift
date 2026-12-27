@@ -96,13 +96,19 @@ final class SenseHidBus: SenseBus {
 /// One controller. `open` may follow a refused one, and nothing follows `close`.
 final class SenseHidDevice: SenseDevice {
     private static let longestReport = 128
+    /// The length of a tick of `mach_absolute_time`, in which IOKit stamps each report.
+    private static let tick = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return info
+    }()
 
     let hand: SenseHand
     /// Opened for this app alone: no other gets its reports.
     private(set) var exclusive = false
     private let device: IOHIDDevice
     private let reports = DispatchQueue(label: "io.unom.punktfunk.vr-sense-in", qos: .userInteractive)
-    private var onReport: (UnsafeRawBufferPointer, Int64) -> Void = { _, _ in }
+    private var onReport: (UnsafeRawBufferPointer, Int64, Int64) -> Void = { _, _, _ in }
     /// IOKit writes each report here until the cancel handler has run.
     private var buffer: UnsafeMutablePointer<UInt8>?
     private var sendFailed = false
@@ -123,7 +129,7 @@ final class SenseHidDevice: SenseDevice {
     /// games app over the stream. The log names the mode, with IOKit's reason for each refusal:
     /// 0xe00002e2 is the App Sandbox's or Input Monitoring's, 0xe00002c5 another app that has it
     /// alone.
-    func open(onReport: @escaping (UnsafeRawBufferPointer, Int64) -> Void) -> Bool {
+    func open(onReport: @escaping (UnsafeRawBufferPointer, Int64, Int64) -> Void) -> Bool {
         let alone = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
         exclusive = alone == kIOReturnSuccess
         let who = "hand=\(hand) transport=\(transport)"
@@ -144,13 +150,16 @@ final class SenseHidDevice: SenseDevice {
         self.onReport = onReport
         let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.longestReport)
         self.buffer = buffer
-        IOHIDDeviceRegisterInputReportCallback(
+        IOHIDDeviceRegisterInputReportWithTimeStampCallback(
             device, buffer, Self.longestReport,
-            { ctx, result, _, _, _, report, length in
+            { ctx, result, _, _, _, report, length, stamp in
                 guard let ctx, result == kIOReturnSuccess else { return }
-                let arrival = Int64(Psvr2Device.now())
+                let arrival = Int64(Psvr2Device.now()), tick = SenseHidDevice.tick
+                // A stamp of 0 is none, and reads as 0 ms late.
+                let stampNs = stamp == 0 ? arrival
+                    : Int64(truncatingIfNeeded: stamp) &* Int64(tick.numer) / Int64(tick.denom)
                 Unmanaged<SenseHidDevice>.fromOpaque(ctx).takeUnretainedValue()
-                    .onReport(UnsafeRawBufferPointer(start: report, count: length), arrival)
+                    .onReport(UnsafeRawBufferPointer(start: report, count: length), arrival, arrival &- stampNs)
             }, Unmanaged.passUnretained(self).toOpaque())
         IOHIDDeviceSetDispatchQueue(device, reports)
         IOHIDDeviceActivate(device)

@@ -198,6 +198,12 @@ pub fn spec_from_command(cmd: &str) -> DetectSpec {
             ..Default::default()
         };
     }
+    // Steam runs its games below itself. Bazzite's shortcut names a script by its path, and in a
+    // gamescope that script never runs.
+    #[cfg(target_os = "linux")]
+    if crate::vdisplay::launch_is_steam(cmd) {
+        return DetectSpec::default();
+    }
     let Some(first) = shell_first_token(cmd) else {
         return DetectSpec::default();
     };

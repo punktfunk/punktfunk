@@ -33,9 +33,9 @@ final class VrLaunchHardwareTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
-        let driver = VrStreamDriver(access: VrUsbAccess.current, watches: true, defaults: defaults)
+        let driver = VrStreamDriver(watches: true, defaults: defaults)
         spin(5) { driver.canStart }
-        print("vr: USB access \(VrUsbAccess.current), headset seen \(driver.canStart), display \(VrDisplay.place())")
+        print("vr: headset seen \(driver.canStart), display \(VrDisplay.place())")
         XCTAssertTrue(driver.canStart, "the watch saw a headset")
 
         let discovery = HostDiscovery()

@@ -400,23 +400,23 @@ pub fn create_dir_with(path: &Path, sddl: &str) -> Result<()> {
         .map_err(win32_io)
 }
 
-/// Give `path` [`ADMIN_ONLY`]'s owner and protected DACL in one call: no moment between the old
-/// ACL and the new one is open. The DACL replaces the old one whole, explicit ACEs included, and
-/// what lies below re-inherits from it; a child's explicit ACE stays. An account that cannot
-/// make Administrators the owner changes nothing.
-pub fn lock_admin_only(path: &Path) -> Result<()> {
-    use windows::core::{BOOL, HSTRING};
-    use windows::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+/// [`ADMIN_ONLY`] parsed, with its owner and its DACL. Both point into the descriptor: keep it
+/// alive while they are read.
+fn admin_only() -> Result<(
+    SecurityAttributes,
+    windows::Win32::Security::PSID,
+    *mut windows::Win32::Security::ACL,
+)> {
+    use windows::core::BOOL;
     use windows::Win32::Security::{
-        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACL, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
+        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACL, PSID,
     };
 
     let parsed = SecurityAttributes::new(ADMIN_ONLY).map_err(win32_io)?;
     let (mut owner, mut dacl) = (PSID::default(), std::ptr::null_mut::<ACL>());
     let (mut present, mut defaulted) = (BOOL::default(), BOOL::default());
-    // SAFETY: `parsed` owns a valid descriptor for this whole frame; both calls only write
-    // pointers into it to live locals.
+    // SAFETY: `parsed` owns a valid descriptor, returned beside the pointers both calls write
+    // into live locals.
     unsafe {
         GetSecurityDescriptorOwner(parsed.descriptor(), &mut owner, &mut defaulted)
             .and_then(|()| {
@@ -429,7 +429,23 @@ pub fn lock_admin_only(path: &Path) -> Result<()> {
             })
             .map_err(win32_io)?;
     }
-    // SAFETY: the `HSTRING` is NUL-terminated; `owner` and `dacl` point into `parsed`, which
+    Ok((parsed, owner, dacl))
+}
+
+/// Give `path` [`ADMIN_ONLY`]'s owner and protected DACL in one call: no moment between the old
+/// ACL and the new one is open. The DACL replaces the old one whole, explicit ACEs included, and
+/// what lies below re-inherits from it; a child's explicit ACE stays. An account that cannot
+/// make Administrators the owner changes nothing. On a folder Windows rewrites the ACL of every
+/// entry below it, which takes seconds over a large tree.
+pub fn lock_admin_only(path: &Path) -> Result<()> {
+    use windows::core::HSTRING;
+    use windows::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let (_parsed, owner, dacl) = admin_only()?;
+    // SAFETY: the `HSTRING` is NUL-terminated; `owner` and `dacl` point into `_parsed`, which
     // outlives the call. The group and SACL are not passed and stay as they are.
     let status = unsafe {
         SetNamedSecurityInfoW(
@@ -448,6 +464,54 @@ pub fn lock_admin_only(path: &Path) -> Result<()> {
         return Err(std::io::Error::from_raw_os_error(status.0 as i32));
     }
     Ok(())
+}
+
+/// `path` carries what [`lock_admin_only`] writes: Administrators own it, and its DACL is
+/// protected and holds [`ADMIN_ONLY`]'s ACEs and no other. Unreadable or missing counts as not.
+pub fn is_locked_admin_only(path: &Path) -> bool {
+    use windows::Win32::Security::{EqualSid, GetSecurityDescriptorControl, SE_DACL_PROTECTED};
+
+    let read = || -> Result<bool> {
+        let (_parsed, owner, dacl) = admin_only()?;
+        let have = SecurityInfo::read(path, true)?;
+        let (mut control, mut revision) = (0u16, 0u32);
+        // SAFETY: `have` owns the descriptor it read; the out-params are live locals.
+        unsafe { GetSecurityDescriptorControl(have.sd, &mut control, &mut revision) }
+            .map_err(win32_io)?;
+        if control & SE_DACL_PROTECTED.0 == 0 || have.owner.is_invalid() || have.dacl.is_null() {
+            return Ok(false);
+        }
+        // SAFETY: both owners and both ACLs point into descriptors alive in this closure.
+        unsafe {
+            Ok(EqualSid(have.owner, owner).is_ok() && ace_bytes(dacl)? == ace_bytes(have.dacl)?)
+        }
+    };
+    read().unwrap_or(false)
+}
+
+/// The ACEs of `acl` as the bytes they take. Equal bytes are the same ACEs in the same order.
+///
+/// # Safety
+/// `acl` is a valid ACL that stays alive for as long as the slice is read.
+unsafe fn ace_bytes<'a>(acl: *const windows::Win32::Security::ACL) -> Result<&'a [u8]> {
+    use windows::Win32::Security::{
+        AclSizeInformation, GetAce, GetAclInformation, ACL, ACL_SIZE_INFORMATION,
+    };
+
+    let mut size = ACL_SIZE_INFORMATION::default();
+    let len = std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32;
+    // SAFETY: the caller keeps `acl` valid; `size` is a live out-param of the length passed.
+    unsafe { GetAclInformation(acl, (&raw mut size).cast(), len, AclSizeInformation) }
+        .map_err(win32_io)?;
+    if size.AceCount == 0 {
+        return Ok(&[]);
+    }
+    let mut first = std::ptr::null_mut();
+    // SAFETY: the ACL holds an ACE at index 0; `first` is a live out-param.
+    unsafe { GetAce(acl, 0, &mut first) }.map_err(win32_io)?;
+    let used = (size.AclBytesInUse as usize).saturating_sub(std::mem::size_of::<ACL>());
+    // SAFETY: an ACL's ACEs lie back to back behind its header, `used` bytes from the first.
+    Ok(unsafe { std::slice::from_raw_parts(first.cast::<u8>().cast_const(), used) })
 }
 
 /// `e` as the `io::Error` std makes of the same Win32 code, so `kind()` reads true.
@@ -1083,6 +1147,32 @@ mod open_acl_tests {
         assert!(icacls(&base.join("child"), &["/inheritance:d"]));
         assert!(!super::inherits_open_acl(&base.join("child")));
         assert!(super::ensure_admin_only_source(&base.join("child")).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Only the lock itself reads as locked: not a plain folder, a missing one, a folder with
+    /// the lock's DACL under another owner, or a locked one with one more grant. Not elevated,
+    /// the lock is refused and the folder stays unlocked.
+    #[test]
+    fn only_the_whole_lock_reads_as_locked() {
+        let base = std::env::temp_dir().join(format!("pf-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file"), b"").unwrap();
+        assert!(!super::is_locked_admin_only(&dir));
+        assert!(!super::is_locked_admin_only(&base.join("missing")));
+        let locked = super::lock_admin_only(&dir).is_ok();
+        assert_eq!(super::is_locked_admin_only(&dir), locked);
+        if locked {
+            let grant = std::process::Command::new("icacls")
+                .arg(&dir)
+                .args(["/grant", "*S-1-5-32-545:(R)"])
+                .stdout(std::process::Stdio::null())
+                .status();
+            assert!(grant.is_ok_and(|s| s.success()));
+            assert!(!super::is_locked_admin_only(&dir));
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

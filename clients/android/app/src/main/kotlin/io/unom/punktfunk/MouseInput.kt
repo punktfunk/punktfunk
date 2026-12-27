@@ -211,6 +211,9 @@ class MouseForwarder internal constructor(
     private val takenBack: TakenBack,
     /** Takes the captured events that are a forwarded controller's touchpad. */
     private val padTouchpad: PadTouchpad? = null,
+    /** Whether a device is a controller whose touchpad goes to its pad
+     *  ([io.unom.punktfunk.kit.GamepadRouter.takesTouch]). */
+    private val takesTouch: (deviceId: Int) -> Boolean = { false },
 ) {
     /** Capture plumbing, owned by StreamScreen (the focusable capture view). */
     var onRequestCapture: (() -> Unit)? = null
@@ -292,6 +295,7 @@ class MouseForwarder internal constructor(
                     // BUTTON_PRESS follows as its own event and is dropped in [press]; the
                     // paired BUTTON_RELEASE falls to the held-set guard.
                     engageClickAt = SystemClock.uptimeMillis()
+                    mouseGrab = true
                     onRequestCapture?.invoke()
                     return true
                 }
@@ -331,10 +335,14 @@ class MouseForwarder internal constructor(
      */
     fun onCapturedPointer(ev: MotionEvent): Boolean {
         if (padTouchpad?.onCaptured(ev) == true) return true
-        // A mouse that arrives while only a controller holds the grab points as the mode says.
-        if (padGrab && !captureWanted && ev.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
-            onReleaseCapture?.invoke()
-            return true
+        // A mouse or touchpad that moves while a controller holds the grab points as the mode says.
+        // The controller's next touch takes the grab back ([padAsPointer]).
+        if (!mouseGrab && !Gamepad.isPad(ev.device)) {
+            if (!captureWanted || !pointerGranted || suspended || userReleased) {
+                onReleaseCapture?.invoke()
+                return true
+            }
+            mouseGrab = true
         }
         // A revocation or the ring is racing the release of the grab.
         if (!pointerGranted || suspended) return true
@@ -479,11 +487,12 @@ class MouseForwarder internal constructor(
 
     /** Ctrl+Alt+Shift+Q: release the grab, or (re-)engage it — works even when auto-capture is off. */
     fun toggleCapture() {
-        if (captured) {
+        if (captured && mouseGrab) {
             userReleased = true
             onReleaseCapture?.invoke()
         } else if (pointerGranted) { // never grab a pointer whose input can't land
             userReleased = false
+            mouseGrab = true
             onRequestCapture?.invoke()
         }
     }
@@ -492,38 +501,54 @@ class MouseForwarder internal constructor(
      *  controller's touchpad. */
     fun engageFromStart() {
         if (pointerGranted && captureWanted && !captured && !userReleased && hasPhysicalMouse()) {
+            mouseGrab = true
             onRequestCapture?.invoke()
         } else {
             regrabForPad()
         }
     }
 
-    /** A forwarded controller with a touchpad is here. */
+    /** A controller whose touchpad goes to its pad is here. */
     private var padWants = false
 
-    /** The grab was taken for that controller alone. */
-    private var padGrab = false
+    /** The mouse mode or the Release input chord asked for the grab. Without it a grab is the
+     *  controller's alone, also after an earlier grab's release arrives late and clears this. */
+    private var mouseGrab = false
+
+    /** Reads the connected controllers anew: one came, left, or changed its type. */
+    fun padsChanged() = grabForPad(InputDevice.getDeviceIds().any(takesTouch))
 
     /**
-     * A forwarded controller with a touchpad came ([on]) or the last one left. Android reports a
-     * touchpad's contacts only to a window that has grabbed the pointer, so this grabs it, unless
-     * a mouse is attached: the grab would take the mouse out of desktop mode.
+     * A controller whose touchpad goes to its pad is here ([on]), or the last one left. Android
+     * makes a mouse of a touchpad unless a window has grabbed the pointer, so this grabs it. An
+     * attached mouse does not prevent that: a TV remote can declare one that never moves. A mouse
+     * that does move ends the grab ([onCapturedPointer]).
      */
     fun grabForPad(on: Boolean) {
         if (on == padWants) return
         padWants = on
         when {
             !captured -> regrabForPad()
-            padGrab && !on -> onReleaseCapture?.invoke()
+            !on && !mouseGrab -> onReleaseCapture?.invoke()
             else -> regrab() // what the grab reports follows the controller
         }
     }
 
-    /** Takes the controller's grab, at first and again after the window lost focus. */
+    /** Takes the controller's grab, at first and again after the window lost focus. It outlasts
+     *  the ring and the Release input chord, which free the mouse. */
     fun regrabForPad() {
-        if (!padWants || captured || suspended || userReleased || hasPhysicalMouse()) return
-        padGrab = true
-        onRequestCapture?.invoke()
+        if (padWants && !captured) onRequestCapture?.invoke()
+    }
+
+    /**
+     * Whether [ev] is a controller's touchpad working as the system's pointer, as it does after a
+     * mouse ended the grab. A touch takes the grab back, but not out of a mouse's drag. The event
+     * is the controller's, so the caller never sends it as a mouse's.
+     */
+    fun padAsPointer(ev: MotionEvent): Boolean {
+        if (!takesTouch(ev.deviceId)) return false
+        if (!endsPointer(ev) && heldButtons.isEmpty()) regrabForPad()
+        return true
     }
 
     /** From [android.app.Activity.onPointerCaptureChanged] — the OS is the source of truth. */
@@ -531,35 +556,36 @@ class MouseForwarder internal constructor(
         captured = has
         // Losing the grab (focus loss, chord) must not leave buttons or contacts held on the host.
         if (!has) {
-            padGrab = false
+            mouseGrab = false
             padTouchpad?.release()
             flushButtons()
         }
         if (has) announcePad()
     }
 
-    /** Grabs the pointer on [v]. From API 37 a plain grab reports a touchpad as a relative mouse,
-     *  so while its contacts go to the host's touchpad, or a controller's to its pad, the grab asks
-     *  for them absolute. */
+    /** Grabs the pointer on [v]: for contacts while they go to the host's touchpad, or a
+     *  controller's to its pad. */
     fun grab(v: View) {
-        if ((padOn() || padWants) && Build.VERSION.SDK_INT >= 37) {
-            v.requestPointerCapture(View.POINTER_CAPTURE_MODE_ABSOLUTE)
-        } else {
-            v.requestPointerCapture()
-        }
+        if (padOn() || padWants) v.grabForContacts() else v.requestPointerCapture()
     }
 
-    /** The ring opens (`true`) or closes: lift what is held, hand the pointer to it, take it back. */
+    /** The ring opens (`true`) or closes: lift what is held, hand the mouse to it, take it back.
+     *  A controller's grab stays, and [onCapturedPointer] ends it for a mouse that moves. */
     fun setSuspended(on: Boolean) {
         if (on == suspended) return
         suspended = on
         if (on) {
             flushButtons()
-            regrabAfterSuspend = captured
-            if (captured) onReleaseCapture?.invoke()
+            regrabAfterSuspend = captured && mouseGrab
+            if (regrabAfterSuspend) onReleaseCapture?.invoke()
         } else if (regrabAfterSuspend) {
             regrabAfterSuspend = false
-            if (pointerGranted) onRequestCapture?.invoke() else regrabForPad()
+            if (pointerGranted) {
+                mouseGrab = true
+                onRequestCapture?.invoke()
+            } else {
+                regrabForPad()
+            }
         } else {
             regrabForPad()
         }

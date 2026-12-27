@@ -203,9 +203,10 @@ pub(crate) fn stop_idle(sup: &dyn Supervisor, stop: &AtomicBool) {
     }
 }
 
-/// How long a new stream on a seat can stand before the box's hold does.
+/// How long a new stream on a seat can stand before the box's hold does, and a seat's changed
+/// offer of VR before the door's.
 #[cfg(target_os = "linux")]
-const PLAYED_CHECK: Duration = Duration::from_secs(10);
+const SEATS_CHECK: Duration = Duration::from_secs(10);
 
 /// Whether anyone plays on a running seat. A seat whose host doesn't answer counts, as in
 /// [`stop_idle`]. The owner's row at the desk doesn't: that host is the desktop whose idle timer
@@ -223,14 +224,16 @@ fn played(snap: &super::Snapshot, at_desk: impl Fn(&Seat) -> bool) -> bool {
         .any(|s| !(s.kind.is_owner() && at_desk(s)))
 }
 
-/// Holds the box awake while anyone plays on a seat ([`crate::sleep_inhibit`]). A supervisor
-/// that doesn't answer, as in an update, says nothing about who plays, so the hold stands.
+/// Follows what the seats' hosts say: keeps the door's offer of VR ([`super::keep_vr_offer`]), and
+/// holds the box awake while anyone plays on a seat ([`crate::sleep_inhibit`]). A supervisor that
+/// doesn't answer, as in an update, says nothing about who plays, so the hold stands.
 #[cfg(target_os = "linux")]
-fn hold_while_played() {
+fn watch_seats() {
     let mut hold = None;
     loop {
-        std::thread::sleep(PLAYED_CHECK);
+        std::thread::sleep(SEATS_CHECK);
         let snap = super::snapshot();
+        super::keep_vr_offer(&snap, &super::VR_OFFER);
         if !snap.on {
             continue;
         }
@@ -241,8 +244,8 @@ fn hold_while_played() {
     }
 }
 
-/// The door's share: waits for the supervisor, warms the seats, then watches for idle ones, and
-/// holds the box awake under anyone playing. It outlives nothing: it ends with the process.
+/// The door's share: waits for the supervisor, warms the seats, then watches for idle ones, holds
+/// the box awake under anyone playing and keeps the door's offer of VR. It ends with the process.
 #[cfg(target_os = "linux")]
 pub(crate) fn run_door() {
     let spawned = std::thread::Builder::new()
@@ -262,10 +265,10 @@ pub(crate) fn run_door() {
         tracing::warn!(%error, "door seat upkeep did not start");
     }
     let spawned = std::thread::Builder::new()
-        .name("seats-awake".into())
-        .spawn(hold_while_played);
+        .name("seats-watch".into())
+        .spawn(watch_seats);
     if let Err(error) = spawned {
-        tracing::warn!(%error, "door sleep hold did not start");
+        tracing::warn!(%error, "door seat watch did not start");
     }
 }
 

@@ -20,8 +20,9 @@ use super::rtsp_wire::{
 };
 use super::stream::{self, StreamConfig};
 use super::GsState;
-use super::{LaunchSession, AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT};
+use super::{LaunchSession, SessionKind, AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT};
 use crate::encode::Codec;
+use crate::inject::pad_kind::{resolve_pad_kind, steam_forced};
 use crate::session_plan::{No444, NoHdr};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -197,11 +198,22 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
             &[("Public", "OPTIONS DESCRIBE SETUP ANNOUNCE PLAY TEARDOWN")],
             None,
         ),
-        "DESCRIBE" => response(
-            &req.cseq,
-            &[("Content-Type", "application/sdp")],
-            Some(&describe_sdp(super::serverinfo::codec_mode_support())),
-        ),
+        "DESCRIBE" => {
+            let launch = authorized_launch(state, peer);
+            let controller_touch =
+                launch.is_some_and(|ls| takes_controller_touch(SessionKind::of_game(ls.gamepad)));
+            let codecs = super::serverinfo::codec_mode_support();
+            // A peer with no launch gets no session, so its question probes no GPU.
+            let anchors = launch.is_some_and(|ls| {
+                let encoder = super::encoder_for(ls.owner_fp.map(hex::encode).as_deref());
+                anchors_a_loss(codecs, |codec| encoder.anchors_a_loss(codec))
+            });
+            response(
+                &req.cseq,
+                &[("Content-Type", "application/sdp")],
+                Some(&describe_sdp(codecs, controller_touch, anchors)),
+            )
+        }
         "SETUP" => {
             // SETUP hands out the ping payload the media planes verify. Ungated, any
             // peer on 48010 can ask for it and win the endpoint race.
@@ -261,9 +273,10 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                 tracing::warn!(why, "RTSP ANNOUNCE — refused PyroWave");
                 return response_status("400 Bad Request", &req.cseq, &[], None);
             }
-            let app = super::apps::by_id(ls.appid);
+            let app = super::apps::by_id(ls.appid).map(super::apps::AppEntry::routed);
             match stream_config(&map, app.as_ref(), ls.owner_fp) {
                 Some(mut cfg) => {
+                    cfg.studio_asked = cfg.studio_asked.on_own_display();
                     if let Err(e) = crate::encode::validate_refresh(cfg.fps) {
                         tracing::warn!(error = %format!("{e:#}"), "RTSP ANNOUNCE — refused maxFPS");
                         return response_status("400 Bad Request", &req.cseq, &[], None);
@@ -337,7 +350,9 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
             match cfg {
                 Some(mut cfg) if !state.streaming.swap(true, Ordering::SeqCst) => {
                     cfg.joined = joined.clone();
-                    let app = super::apps::by_id(ls.appid).filter(|_| joined.is_none());
+                    let app = super::apps::by_id(ls.appid)
+                        .filter(|_| joined.is_none())
+                        .map(super::apps::AppEntry::routed);
                     tracing::info!(app = ?app.as_ref().map(|a| &a.title), joined = joined.is_some(),
                         "RTSP PLAY — starting video stream");
                     // Rikey reaches the video plane only when `SS_ENC_VIDEO` was negotiated.
@@ -367,8 +382,10 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
                             ),
                             fingerprint: ls.owner_fp.map(hex::encode),
                             profile: super::nvhttp::owner_profile(state),
+                            access: super::nvhttp::owner_access(state, ls.owner_fp),
                             owner_ip: ls.peer_ip,
                             av_ping: state.av_ping_payload(),
+                            pads: SessionKind::of_game(ls.gamepad),
                             on_game_exit: {
                                 let st = state.clone();
                                 Arc::new(move || {
@@ -429,6 +446,11 @@ fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>)
 /// moonlight-common-c `LI_FF_PEN_TOUCH_EVENTS`. Set: clients send native
 /// `SS_PEN`/`SS_TOUCH` instead of synthesizing mouse input.
 const SS_FF_PEN_TOUCH_EVENTS: u32 = 0x01;
+
+/// moonlight-common-c `LI_FF_CONTROLLER_TOUCH_EVENTS`. Set: clients send what a finger does on
+/// a controller's own touchpad, instead of moving the pointer with it, and the motion the host
+/// asks for.
+const SS_FF_CONTROLLER_TOUCH_EVENTS: u32 = 0x02;
 
 /// Moonlight V+'s mic port (Foundation Sunshine's base + 12). V+ ends the session unless
 /// `SETUP streamid=mic` answers 200, but a mic that goes nowhere only warns. Nothing listens.
@@ -619,24 +641,54 @@ fn read_sealed_message(
     Ok(Some(req))
 }
 
-/// DESCRIBE SDP: the HEVC/AV1 lines `codecs` (`ServerCodecModeSupport`) backs, surround
-/// configs, and the encryption offer. moonlight-common-c picks HEVC or AV1 from those two lines
-/// alone. Shipping modes advertise encryption as SUPPORTED, never REQUESTED.
-fn describe_sdp(codecs: u32) -> String {
-    // Advertise pen/touch only where we can inject. Else 0 so Moonlight keeps
-    // client-side mouse emulation. gamescope gets the pen as touch (`GsPointer`).
+/// Whether some pad of `session` can take a touch or motion on this host. No client has declared
+/// a pad yet: a kind this host can't build is logged once one does, not here.
+fn takes_controller_touch(session: SessionKind) -> bool {
+    use tracing::dispatcher::{with_default, Dispatch};
+    with_default(&Dispatch::none(), || {
+        session.takes_touch_or_motion(|kind| resolve_pad_kind(kind, steam_forced()))
+    })
+}
+
+/// Whether the session's encoder can answer a loss with an anchor in some codec of `codecs`, by
+/// `anchors`. The client names its codec only in the ANNOUNCE, and one line speaks for them all.
+/// In a codec the encoder can't anchor, each lost range still gets its keyframe.
+fn anchors_a_loss(codecs: u32, anchors: impl Fn(Codec) -> bool) -> bool {
+    [
+        (super::SCM_H264, Codec::H264),
+        (super::SCM_HEVC, Codec::H265),
+        (super::SCM_AV1_MAIN8, Codec::Av1),
+    ]
+    .into_iter()
+    .any(|(bit, codec)| codecs & bit != 0 && anchors(codec))
+}
+
+/// DESCRIBE SDP: the touch the host takes, the HEVC/AV1 lines `codecs` (`ServerCodecModeSupport`)
+/// backs, surround configs, the encryption offer, and with `anchors` the reference invalidation
+/// one. moonlight-common-c picks HEVC or AV1 from those two lines alone. Shipping modes advertise
+/// encryption as SUPPORTED, never REQUESTED.
+fn describe_sdp(codecs: u32, controller_touch: bool, anchors: bool) -> String {
+    // Advertise controller touch and pen/touch only where the host can inject them, so Moonlight
+    // keeps client-side mouse emulation elsewhere. gamescope gets the pen as touch (`GsPointer`).
     // `PUNKTFUNK_PEN=0` is the kill-switch inside `pen_supported`.
-    let feature_flags: u32 = if crate::inject::pen_supported() {
-        SS_FF_PEN_TOUCH_EVENTS
-    } else {
-        0
-    };
+    let mut feature_flags = 0;
+    if controller_touch {
+        feature_flags |= SS_FF_CONTROLLER_TOUCH_EVENTS;
+    }
+    if crate::inject::pen_supported() {
+        feature_flags |= SS_FF_PEN_TOUCH_EVENTS;
+    }
     let (supported, requested) = enc_flags(gs_encryption_offer());
     let mut lines: Vec<String> = vec![
         format!("a=x-ss-general.featureFlags:{feature_flags}"),
         format!("a=x-ss-general.encryptionSupported:{supported}"),
         format!("a=x-ss-general.encryptionRequested:{requested}"),
     ];
+    // moonlight-common-c looks for the name and never reads the value, so no offer is no line. A
+    // client whose decoder takes it reports a lost range (0x0301) in place of its IDR request.
+    if anchors {
+        lines.push("a=x-nv-video[0].refPicInvalidation:1".into());
+    }
     if codecs & super::SCM_HEVC != 0 {
         lines.push("sprop-parameter-sets=AAAAAU".into());
     }
@@ -731,7 +783,7 @@ fn stream_config(
         };
     // Moonlight sets `dynamicRangeMode != 0` when it saw Main10 and the user enabled HDR.
     let hdr_requested = parse_u("x-nv-video[0].dynamicRangeMode").unwrap_or(0) != 0;
-    let encoder = crate::encode::resolve();
+    let encoder = super::encoder_for(fp.as_deref());
     let overrides = crate::library::Overrides::load(&crate::library::View::here());
     let game_hdr_off = app.is_some_and(|a| a.hdr_off(&overrides));
     // The game's lines and rate under the device's cap, as `/launch` applied them.
@@ -880,7 +932,7 @@ fn follow_joined_colour(
 /// [`crate::session_launch::kept_range`] for the display PLAY opens for `app`, which `device`
 /// starts on it. `None` where the stream shows a monitor of `device`'s choice.
 #[cfg(target_os = "linux")]
-fn kept_range(
+pub(super) fn kept_range(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
     device: Option<[u8; 32]>,
@@ -1081,6 +1133,7 @@ mod tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: Some([0x5e; 32]),
+            gamepad: Default::default(),
         });
         *st.stream.lock().unwrap() = stream_config(&announce(&[]), None);
         // Already running, so PLAY opens no sound.
@@ -1361,7 +1414,7 @@ mod tests {
             icon: None,
             prep: Vec::new(),
         };
-        #[cfg_attr(windows, allow(unused_mut))]
+        #[cfg_attr(windows, allow(unused_mut, clippy::useless_vec))]
         let mut launches = vec![
             (None, None),
             (Some(app(None, None)), None),
@@ -1453,7 +1506,7 @@ mod tests {
                     && crate::session_plan::sdr10_for(
                         on,
                         route.as_ref(),
-                        false,
+                        cfg!(windows) && mirrored.is_some(),
                         widen,
                         codec,
                         &encoder,
@@ -1561,6 +1614,7 @@ mod tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: None,
+            gamepad: Default::default(),
         });
         for (fps, status, streams) in [("2000", "400", None), ("240", "200", Some(240))] {
             let body = format!(
@@ -1737,6 +1791,7 @@ mod tests {
             host_audio: false,
             peer_ip: None,
             owner_fp: None,
+            gamepad: Default::default(),
         });
         st.mint_av_ping();
         let ping = st.av_ping_payload();
@@ -1954,14 +2009,168 @@ mod tests {
         assert!(seq_of(&c) > seq_of(&b), "sequence must advance");
     }
 
+    /// DESCRIBE offers controller touch and motion only where a pad of the session can take
+    /// either: a client that isn't offered them keeps moving the pointer with the touchpad.
+    #[test]
+    fn describe_offers_controller_touch_where_a_pad_can_take_it() {
+        use punktfunk_core::config::GamepadPref::{
+            self, DualSense, Switch2Pro, SwitchPro, Xbox360,
+        };
+        let any_pad = |k: GamepadPref| k;
+        let xbox_only = |_: GamepadPref| Xbox360;
+        // Without a writable `/dev/uhid` a Switch 2 pad still attaches over usbip. No arrival
+        // declares one.
+        let switch2_only = |k: GamepadPref| if k == Switch2Pro { k } else { Xbox360 };
+        let open = SessionKind {
+            kind: Xbox360,
+            pinned: false,
+        };
+        let pinned = |kind| SessionKind { kind, pinned: true };
+        for (what, takes, want) in [
+            ("any pad", open.takes_touch_or_motion(any_pad), 0x02),
+            ("Xbox pads only", open.takes_touch_or_motion(xbox_only), 0),
+            (
+                "no declarable pad",
+                open.takes_touch_or_motion(switch2_only),
+                0,
+            ),
+            (
+                "a pinned Xbox 360",
+                pinned(Xbox360).takes_touch_or_motion(any_pad),
+                0,
+            ),
+            (
+                "a pinned Switch Pro",
+                pinned(SwitchPro).takes_touch_or_motion(any_pad),
+                0x02,
+            ),
+        ] {
+            let sdp = describe_sdp(super::super::SCM_H264, takes, false);
+            let pen = u32::from(crate::inject::pen_supported());
+            assert_eq!(feature_flags(&sdp), want | pen, "{what}");
+        }
+
+        let st = crate::gamestream::test_state();
+        let describe = Request {
+            method: "DESCRIBE".into(),
+            uri: "/".into(),
+            cseq: "2".into(),
+            head: String::new(),
+            body: String::new(),
+        };
+        for named in [Xbox360, DualSense] {
+            *st.launch.lock().unwrap() = Some(LaunchSession {
+                gcm_key: [0; 16],
+                rikeyid: 0,
+                width: 1280,
+                height: 720,
+                fps: 60,
+                appid: 1,
+                host_audio: false,
+                peer_ip: None,
+                owner_fp: None,
+                gamepad: named,
+            });
+            let takes = SessionKind::of_game(named).kind.has_motion();
+            let offered = feature_flags(&handle_request(&describe, &st, None)) & 0x02;
+            assert_eq!(
+                offered,
+                if takes { 0x02 } else { 0 },
+                "a game that names {named:?}"
+            );
+        }
+    }
+
+    /// The attribute moonlight-common-c looks for in the answer.
+    const INVALIDATION: &str = "x-nv-video[0].refPicInvalidation";
+
+    /// The invalidation line is offered for one advertised codec the encoder can anchor a loss in,
+    /// and is left out for none. PyroWave and a codec the host does not advertise count for
+    /// nothing.
+    #[test]
+    fn invalidation_is_offered_for_a_codec_that_can_anchor() {
+        use super::super::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC, SCM_PYROWAVE};
+        let all = SCM_H264 | SCM_HEVC | SCM_AV1_MAIN8 | SCM_PYROWAVE;
+        for (codecs, can, offered) in [
+            (all, Some(Codec::H264), true),
+            (all, Some(Codec::H265), true),
+            (all, Some(Codec::Av1), true),
+            (all, Some(Codec::PyroWave), false),
+            (all, None, false),
+            (SCM_H264, Some(Codec::H265), false),
+        ] {
+            let anchors = anchors_a_loss(codecs, |codec| Some(codec) == can);
+            let sdp = describe_sdp(codecs, false, anchors);
+            assert_eq!(sdp.contains(INVALIDATION), offered, "{codecs:#x} {can:?}");
+        }
+    }
+
+    /// The answer to a launched client: with the line on an AMD/Intel encoder, without on
+    /// software. A client that launched nothing gets no line.
+    #[cfg(target_os = "linux")]
+    fn describe_goes_by_the_encoder(test: &str, encoder: &str, offered: bool) {
+        use crate::session_launch::launch_rows::in_scratch_child_with;
+        if !in_scratch_child_with(module_path!(), test, &[("PUNKTFUNK_ENCODER", encoder)]) {
+            return;
+        }
+        let st = crate::gamestream::test_state();
+        let describe = Request {
+            method: "DESCRIBE".into(),
+            uri: "/".into(),
+            cseq: "2".into(),
+            head: String::new(),
+            body: String::new(),
+        };
+        let answer = || handle_request(&describe, &st, None);
+        *st.launch.lock().unwrap() = None;
+        assert!(!answer().contains(INVALIDATION), "no launch");
+        *st.launch.lock().unwrap() = Some(LaunchSession {
+            gcm_key: [0; 16],
+            rikeyid: 0,
+            width: 1280,
+            height: 720,
+            fps: 60,
+            appid: 1,
+            host_audio: false,
+            peer_ip: None,
+            owner_fp: None,
+            gamepad: Default::default(),
+        });
+        assert_eq!(answer().contains(INVALIDATION), offered, "{encoder}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_encoder_that_anchors_offers_invalidation() {
+        const TEST: &str = "an_encoder_that_anchors_offers_invalidation";
+        describe_goes_by_the_encoder(TEST, "vaapi", true);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_software_encoder_offers_no_invalidation() {
+        const TEST: &str = "a_software_encoder_offers_no_invalidation";
+        describe_goes_by_the_encoder(TEST, "software", false);
+    }
+
+    /// The host features a DESCRIBE answer offers.
+    fn feature_flags(sdp: &str) -> u32 {
+        sdp.lines()
+            .find_map(|l| l.strip_prefix("a=x-ss-general.featureFlags:"))
+            .and_then(|v| v.trim().parse().ok())
+            .expect("feature flags")
+    }
+
     /// DESCRIBE SDP: codec indicators and six Opus configs, normal before HQ
     /// per channel count.
     #[test]
     fn describe_advertises_codecs_and_surround() {
-        let h264_only = describe_sdp(super::super::SCM_H264);
+        let h264_only = describe_sdp(super::super::SCM_H264, false, false);
         assert!(!h264_only.contains("AAAAAU") && !h264_only.contains("AV1/90000"));
         let sdp = describe_sdp(
             super::super::SCM_H264 | super::super::SCM_HEVC | super::super::SCM_AV1_MAIN8,
+            false,
+            false,
         );
         // Assert against `enc_flags`, not a literal: `PUNKTFUNK_GAMESTREAM_ENCRYPT`
         // can still steer the offer.
@@ -1974,7 +2183,11 @@ mod tests {
         );
         assert!(sdp.contains("a=rtpmap:98 AV1/90000"), "AV1 indicator");
         assert!(!sdp.contains("PYROWAVE"), "no PyroWave without its bit");
-        let pw = describe_sdp(super::super::SCM_H264 | super::super::SCM_PYROWAVE);
+        let pw = describe_sdp(
+            super::super::SCM_H264 | super::super::SCM_PYROWAVE,
+            false,
+            false,
+        );
         assert!(pw.contains("a=rtpmap:99 PYROWAVE/90000"));
         assert!(pw.contains(&format!(
             "a=x-ss-pyrowave.bitstream:{}",

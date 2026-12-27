@@ -183,7 +183,7 @@ internal fun savedRow(id: String, saved: ProfilePick?): ListedProfile =
  * hosts that list two profiles or more.
  */
 internal fun KnownHost.canSwitchProfile(multi: Set<String>): Boolean =
-    paired && (remembered != null || fpHex in multi)
+    answers && (remembered != null || fpHex in multi)
 
 /** Whether [host] still lists profile [id], by a fresh answer. */
 suspend fun stillListed(identity: ClientIdentity, host: KnownHost, id: String): Boolean =
@@ -228,7 +228,7 @@ suspend fun chooseProfile(
     wait: (ProfileWait?) -> Unit,
     ask: suspend (ProfileAsk) -> Unit,
 ): ProfileChoice {
-    if (host == null || !host.paired || host.fpHex.isEmpty()) return ProfileChoice.Dial(link)
+    if (host == null || !host.answers) return ProfileChoice.Dial(link)
     val saved = store.byId(host.id)?.asProfile ?: host.asProfile
     val answer = withContext(Dispatchers.IO) {
         HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.pins, host.port)

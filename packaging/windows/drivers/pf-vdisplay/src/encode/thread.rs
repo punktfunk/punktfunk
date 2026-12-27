@@ -8,7 +8,7 @@
 
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -43,36 +43,61 @@ pub struct EncodeThread {
     worker: Option<Worker>,
     /// Cleared on detach: the thread touches neither pool nor section once this is false.
     live: Arc<AtomicBool>,
+    /// A message, or a dropped sender, once the thread left its loop. The encoder closes after.
+    left: Receiver<()>,
 }
 
 impl EncodeThread {
-    /// How long a stop waits before the thread is detached. A healthy thread is between two
+    /// How long a stop waits for the thread to leave its loop. A healthy thread is between two
     /// backend calls within one frame; ~250 ms is fifteen of them at 60 Hz.
     pub const STOP_BOUND: Duration = Duration::from_millis(250);
+    /// How long a stop then waits for the encoder's close, which frees a whole hardware session.
+    /// With [`Self::STOP_BOUND`] it keeps the slowest `SET_ENCODE`, a stop, a swap chain and an
+    /// open that all run out, at 8.5 s: inside the driver's 10 s watchdog.
+    const CLOSE_BOUND: Duration = Duration::from_millis(1500);
 
     /// Start the thread. `None` when the OS refused a thread or event; the caller replies
     /// [`wire::SET_ENCODE_THREAD`].
     pub fn spawn(ctx: ThreadCtx) -> Option<Self> {
         let live = Arc::new(AtomicBool::new(true));
         let thread_live = live.clone();
-        let worker = Worker::spawn("pf-vd-encode", move |stop| run(stop, ctx, thread_live))?;
+        let (tx, left) = channel();
+        let worker = Worker::spawn("pf-vd-encode", move |stop| run(stop, ctx, thread_live, tx))?;
         Some(Self {
             worker: Some(worker),
             live,
+            left,
         })
     }
 
-    /// Stop within [`Self::STOP_BOUND`]; a thread that does not return is detached and counted
-    /// in the section's `detached` word — the host's `DriverCycle` threshold reads it.
-    pub fn stop(mut self, section: &AuSection) {
-        let Some(worker) = self.worker.take() else {
-            return;
-        };
-        if !worker.stop_within(Self::STOP_BOUND) {
-            self.live.store(false, Ordering::Release);
+    /// Stop the thread. One still inside its loop past [`Self::STOP_BOUND`] is wedged: it is
+    /// counted in the section's `detached` word, which the host's `DriverCycle` threshold reads.
+    pub fn stop(self, section: &AuSection) {
+        if self.wedged() {
             let n = section.add_u32(offset_of!(AuHeader, detached), 1);
-            dbglog!("[pf-vd] encode: thread detached (total {n})");
+            dbglog!("[pf-vd] encode: thread detached inside a backend call (total {n})");
         }
+    }
+
+    /// Signal the thread and wait both bounds out. `true`: it never left its loop. A close past
+    /// [`Self::CLOSE_BOUND`] is only slow: that thread is detached too, and no longer awaited.
+    fn wedged(mut self) -> bool {
+        let Some(worker) = self.worker.take() else {
+            return false;
+        };
+        worker.signal();
+        let left = self.left.recv_timeout(Self::STOP_BOUND);
+        let wedged = left == Err(RecvTimeoutError::Timeout);
+        let rest = if wedged {
+            Duration::ZERO
+        } else {
+            Self::CLOSE_BOUND
+        };
+        if worker.stop_within(rest) {
+            return false;
+        }
+        self.live.store(false, Ordering::Release);
+        wedged
     }
 }
 
@@ -102,7 +127,8 @@ fn block_after() -> Option<u64> {
 /// installed on the monitor. The session opens on the pool's newest frame or the monitor's
 /// seed, and its sequence and `frames_input` are in the header before the reply. The open line
 /// names the frame path (`pool` or `bypass`), the framing when it scales, and that frame.
-fn run(stop: HANDLE, ctx: ThreadCtx, live: Arc<AtomicBool>) {
+/// `left` tells [`EncodeThread::stop`] that only the encoder's close is still to come.
+fn run(stop: HANDLE, ctx: ThreadCtx, live: Arc<AtomicBool>, left: Sender<()>) {
     let _mmcss = Mmcss::distribution("encode");
     let section = &ctx.session.section;
     let fail = |status, f| {
@@ -218,7 +244,7 @@ fn run(stop: HANDLE, ctx: ThreadCtx, live: Arc<AtomicBool>) {
         return;
     }
     let rates = Rates::off_panel(spec.fps, panel_mhz);
-    Drive::new(
+    let mut drive = Drive::new(
         enc,
         &*pool,
         &ctx.session,
@@ -227,10 +253,16 @@ fn run(stop: HANDLE, ctx: ThreadCtx, live: Arc<AtomicBool>) {
         rates,
         opened_kbps,
         block_after(),
-    )
-    .run();
+    );
+    drive.run();
+    // Before `left`: the thread that replaces this one writes the word next. Before the close:
+    // one that hangs must not hide that nothing encodes any more.
     if live.load(Ordering::Acquire) {
         section.store_u32(offset_of!(AuHeader, encoder_state), au::ENCODER_CLOSED);
+    }
+    let _ = left.send(());
+    drop(drive);
+    if live.load(Ordering::Acquire) {
         // The encoder is closed, and D3D11 frees what it released only at a flush. The pooled
         // device outlives the session and is idle after it.
         // SAFETY: a single call on the pooled device's multithread-protected context.
@@ -256,4 +288,51 @@ pub fn disable_implicit_vulkan_layers() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread::sleep;
+    use std::time::Instant;
+    use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+
+    /// A thread that is asked to stop, leaves its loop after `in_loop` and closes for `in_close`.
+    fn thread(in_loop: Duration, in_close: Duration) -> EncodeThread {
+        let (tx, left) = channel();
+        let worker = Worker::spawn("pf-vd-test", move |stop| {
+            // SAFETY: the worker's stop event, alive until the thread is joined or leaked.
+            let _ = unsafe { WaitForSingleObject(stop, INFINITE) };
+            sleep(in_loop);
+            let _ = tx.send(());
+            sleep(in_close);
+        });
+        EncodeThread {
+            worker: Some(worker.expect("a thread")),
+            live: Arc::new(AtomicBool::new(true)),
+            left,
+        }
+    }
+
+    /// Only a thread stuck in its loop counts as wedged. A slow close is waited for inside its
+    /// own bound and given up past it, and neither is a wedge.
+    #[test]
+    fn a_slow_close_is_not_a_wedged_thread() {
+        let ms = Duration::from_millis;
+        for (in_loop, in_close, wedged, joined) in [
+            (ms(0), ms(0), false, true),
+            (ms(0), ms(600), false, true),
+            (ms(0), ms(4000), false, false),
+            (ms(4000), ms(0), true, false),
+        ] {
+            let t = thread(in_loop, in_close);
+            let live = t.live.clone();
+            let from = Instant::now();
+            assert_eq!(t.wedged(), wedged, "{in_loop:?} {in_close:?}");
+            assert_eq!(live.load(Ordering::Acquire), joined);
+            let took = from.elapsed();
+            assert!(took < ms(3000), "{took:?}");
+            assert!(!joined || took >= in_close, "{took:?}");
+        }
+    }
 }

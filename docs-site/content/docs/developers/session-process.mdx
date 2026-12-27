@@ -1,0 +1,199 @@
+---
+title: Embed the player (child process)
+description: Start punktfunk-session from your own app, follow it on stdout and steer it on stdin — the JSON lines in both directions, the exit codes and an example.
+---
+
+Add Punktfunk streaming to your own launcher or tool without touching video code.
+`punktfunk-session` is the player that the Linux and Windows apps start for every stream. Start it as
+a child of your app and you get all of it: the window, the decoder, the sound and the controllers.
+
+The two talk in plain text. The player reports on stdout, and with `--ctl-stdin` it takes your
+commands on stdin while it streams. Any language that can start a program can do this. To write the
+player yourself, [link the core](/docs/developers/embedding) instead.
+
+```mermaid One JSON message a line, in both directions
+sequenceDiagram
+  participant App as Your app
+  participant Player as punktfunk-session
+  Player->>App: hello
+  Player->>App: ready
+  App->>Player: mute
+  Player->>App: state
+  App->>Player: quit
+```
+
+## Start it
+
+The Linux and Windows clients install `punktfunk-session` beside the app
+([Install the app](/docs/install-client)).
+
+Pair the device with the host first: [`punktfunk pair`](/docs/clients#scripting-the-punktfunk-cli)
+does it without a window. The player never connects to a host it holds no fingerprint for.
+
+```sh
+punktfunk-session --connect 192.168.1.20 --ctl-stdin
+```
+
+| Stream | Carries | What your app does |
+|---|---|---|
+| stdout | Messages, and nothing else | Read it line by line |
+| stdin | Your commands | Keep it open for as long as the stream should run |
+| stderr | The log | Pass it on to your own log. If you pipe it, read it, or the pipe fills up and the player stalls. |
+
+`punktfunk-session` with no arguments prints its other flags.
+
+## One line, one message
+
+Every line is one JSON object with one key. The key names the message, and its value holds the
+fields. The start of a stream, shortened:
+
+```json
+{"hello":{"version":"…","commands":["quit","mode","mute","stats","mouse","fullscreen"]}}
+{"start":{"percent":null,"stage":2}}
+{"ready":{}}
+```
+
+- Skip a message you don't know, and a field you don't know. Later versions add some of both, and
+  none changes its meaning.
+- Your commands are shorter. One with a value is `{"mute":true}`, and one without is its name alone,
+  as `"quit"`.
+
+## What the player writes
+
+| Message | When | Fields |
+|---|---|---|
+| `hello` | First, before anything else | `version`, and `commands`: the commands this build reads on stdin, empty without `--ctl-stdin` |
+| `start` | The host is preparing the first picture | `stage`, and `percent` from 0 to 100 or `null` |
+| `awaiting_approval` | The host waits for its owner to approve this device | none |
+| `ready` | The first picture is on screen, or with `--controller` the controllers play on the host | none |
+| `state` | With `--ctl-stdin`: once connected, then on each change | [What the commands set](#what-you-write) |
+| `stats` | Once a second while the statistics overlay is on, and always with `--ctl-stdin` | Every figure of the [statistics overlay](/docs/stats). The names are the fields of `StatsSnapshot` in [`hud.rs`](https://git.unom.io/unom/punktfunk/src/branch/main/crates/core/punktfunk-core/src/hud.rs). |
+| `rejected` | A line on stdin was not applied | [`line`, `reason`, `detail`](#when-a-line-is-not-applied) |
+| `error` | The session failed, and the process exits | `message`, and `trust_rejected`, `refused` or `invite` when one applies |
+| `ended` | The host ended the session, or the connection was lost | `message` |
+
+`start.stage` is a number: `0` starting, `1` closing Steam on the host's own screen, `2` starting
+Steam, `3` Steam downloads an update, `4` Steam installs it.
+
+`error.message` and `ended.message` are sentences to show the person, in their language. Decide what
+to do from the other fields: `trust_rejected` says the device must pair again, and `refused` is the
+host's reason as a word, such as `profile-locked` or `no-seat`. All those words are in
+[`reject.rs`](https://git.unom.io/unom/punktfunk/src/branch/main/crates/core/punktfunk-core/src/reject.rs).
+
+A person who closes the window gets no last message: stdout ends, and the exit code is `0`.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The session ended: someone quit it, the host ended it, or the connection was lost |
+| `2` | The connection failed |
+| `3` | The host's identity did not match, or the device is not paired |
+| `4` | The window did not start |
+
+Punktfunk's own apps pass further flags and read two more messages, `window` and `joined`.
+
+## What you write
+
+| Line | Effect |
+|---|---|
+| `"quit"` | Ends the session as closing the window does. The host is told, and the exit code is `0`. |
+| `{"mode":{"w":1920,"h":1080,"hz":60}}` | Asks the host for another mode. `hz` takes a fraction, as `59.94`. |
+| `{"mute":true}` | Silences this device's speakers. The host keeps its sound. |
+| `{"stats":"off"}` | Sets the statistics overlay to `off`, `compact`, `normal` or `detailed`. The `stats` message keeps coming. |
+| `{"mouse":"desktop"}` | Sets the mouse to `capture` or `desktop`. |
+| `{"fullscreen":true}` | Enters or leaves fullscreen. |
+
+Nothing toggles: say what you want, and you don't need to know what the player has now. The player
+answers with `state`, which holds one field for each command except `quit`, written as you would send
+it:
+
+```json
+{"state":{"mode":{"w":1920,"h":1080,"hz":60},"mute":false,"stats":"off","mouse":"capture","fullscreen":true}}
+```
+
+`state` also comes when the person changes one of these in the player, so your own buttons can always
+show the real value.
+
+A command sent before the session is connected waits and runs then. `"quit"` runs at once.
+
+<Callout type="warn">
+Closing stdin ends the session, as `"quit"` does, so a parent that crashes leaves no player
+behind. Keep the pipe open for as long as the stream should run.
+</Callout>
+
+### When a line is not applied
+
+```json
+{"rejected":{"line":"{\"volume\":3}","reason":"unknown","detail":"no command named volume in this build"}}
+```
+
+| `reason` | Meaning |
+|---|---|
+| `unknown` | This build has no such command. Read `hello.commands` before you offer a control. |
+| `invalid` | The line is not a command, or its value has the wrong form. |
+| `unavailable` | The session can't apply it: the mouse stays captured while the host is in Game Mode. |
+| `refused` | The host refused the mode. |
+
+`detail` is English, for your log. Decide from `reason`.
+
+## Controller only
+
+With `--controller` the player opens no window and streams no picture back: the device's
+controllers play on the host. See [Use a device as a controller](/docs/use-as-controller).
+
+```sh
+punktfunk-session --controller --connect 192.168.1.20 --ctl-stdin
+```
+
+- `ready` comes once the controllers play on the host. `start` and `stats` never come.
+- `"quit"` and `mute` are the commands it applies, and the ones `hello.commands` lists. Any other
+  is answered with `rejected` and the reason `unavailable`.
+- It starts muted. `{"mute":false}` also plays the host's sound on this device, and
+  `{"mute":true}` stops it. The host's own speakers keep playing. A host too old to send its sound
+  gives `rejected` with `unavailable`.
+- `--sound` starts it unmuted, with or without `--ctl-stdin`.
+- `state` holds `mute` alone, as `{"state":{"mute":true}}`. It comes only when the host can send
+  its sound, so show your sound switch once you read one.
+- Holding the leave shortcut on a controller ends it like `"quit"`: no last message, exit code `0`.
+  On Linux so do `SIGTERM` and `SIGINT`: the session closes its connection first, and the host
+  drops the controllers at once.
+- A host too old for this mode gives `error` with `refused` set to `host-needs-update`. No stream
+  starts in its place.
+- With `--redial` it connects again by itself, five seconds after a connect fails, the host ends the
+  session or the connection is lost. `ready` and `ended` then come more than once, and `error` comes
+  only when the host's identity does not match. `"quit"`, a closed stdin, a signal and the leave
+  shortcut still end it.
+
+## Example
+
+This script starts a stream, turns the overlay off, asks for 720p, and quits after thirty seconds.
+
+```python
+import json
+import subprocess
+
+player = subprocess.Popen(
+    ["punktfunk-session", "--connect", "192.168.1.20", "--ctl-stdin"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+)
+
+def send(command):
+    player.stdin.write(json.dumps(command) + "\n")
+    player.stdin.flush()
+
+seconds = 0
+for line in player.stdout:
+    (name, body), = json.loads(line).items()
+    if name == "ready":
+        send({"stats": "off"})
+        send({"mode": {"w": 1280, "h": 720, "hz": 60}})
+    elif name == "state":
+        print("mode", body["mode"], "muted", body["mute"])
+    elif name == "stats":
+        seconds += 1
+        if seconds == 30:
+            send("quit")
+    elif name in ("rejected", "error", "ended"):
+        print(name, body)
+
+print("exit code", player.wait())
+```

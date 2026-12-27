@@ -33,6 +33,58 @@ pub enum PunktfunkError {
     /// [`Self::Timeout`]) and a failed PIN ([`Self::Crypto`]).
     #[error("rejected by host: {0}")]
     Rejected(crate::reject::RejectReason, crate::quic::Refused),
+    /// A connect through an invite ended before it could dial the host. An operator who
+    /// declines or never decides is [`Self::Rejected`], as on a connect over QUIC.
+    #[error("join by invite: {0}")]
+    Invite(#[from] InviteError),
+}
+
+/// Why an invite led to no host. Each asks something else of the person who opened the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InviteError {
+    /// Its name did not resolve, or it never answered.
+    #[error("no answer from the invite server")]
+    ServerUnreachable,
+    /// The server has not known it for 30 s: the invite is closed, or its host is off.
+    #[error("no host at the invite server for this invite")]
+    Gone,
+    /// The host says the invite has ended.
+    #[error("the invite has ended")]
+    Ended,
+    /// The host says so many devices wait for approval that it takes no more.
+    #[error("too many devices wait for approval")]
+    TooManyWaiting,
+    /// The invite server speaks only newer versions: update this app.
+    #[error("the invite server needs a newer client")]
+    AppOutdated,
+    /// The invite server speaks only older versions: whoever runs it updates it.
+    #[error("the invite server runs an older version")]
+    ServerOutdated,
+    /// The host let the device in, but no packet passed between them. The approval stands.
+    #[error("no direct path to the host")]
+    NoPath,
+}
+
+impl InviteError {
+    /// Every variant with the word it crosses a process boundary or a program's output by.
+    pub const ALL: &[(InviteError, &str)] = &[
+        (InviteError::ServerUnreachable, "invite-server-unreachable"),
+        (InviteError::Gone, "invite-gone"),
+        (InviteError::Ended, "invite-ended"),
+        (InviteError::TooManyWaiting, "invite-too-many-waiting"),
+        (InviteError::AppOutdated, "invite-app-outdated"),
+        (InviteError::ServerOutdated, "invite-server-outdated"),
+        (InviteError::NoPath, "invite-no-path"),
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        let listed = Self::ALL.iter().find(|(e, _)| *e == self);
+        listed.map_or("invite", |(_, word)| word)
+    }
+
+    pub fn from_token(word: &str) -> Option<InviteError> {
+        Self::ALL.iter().find(|(_, w)| *w == word).map(|(e, _)| *e)
+    }
 }
 
 pub type Result<T> = core::result::Result<T, PunktfunkError>;
@@ -78,6 +130,14 @@ pub enum PunktfunkStatus {
     RejectedProfileLocked = -37,
     RejectedPairAgain = -38,
     RejectedHostNeedsUpdate = -39,
+    // -40..-59 are for further rejections. The -60 block mirrors `InviteError` one-to-one.
+    InviteServerUnreachable = -60,
+    InviteGone = -61,
+    InviteEnded = -62,
+    InviteTooManyWaiting = -63,
+    InviteAppOutdated = -64,
+    InviteServerOutdated = -65,
+    InviteNoPath = -66,
     Panic = -99,
 }
 
@@ -118,6 +178,15 @@ impl PunktfunkError {
                     R::HostNeedsUpdate => PunktfunkStatus::RejectedHostNeedsUpdate,
                 }
             }
+            PunktfunkError::Invite(e) => match e {
+                InviteError::ServerUnreachable => PunktfunkStatus::InviteServerUnreachable,
+                InviteError::Gone => PunktfunkStatus::InviteGone,
+                InviteError::Ended => PunktfunkStatus::InviteEnded,
+                InviteError::TooManyWaiting => PunktfunkStatus::InviteTooManyWaiting,
+                InviteError::AppOutdated => PunktfunkStatus::InviteAppOutdated,
+                InviteError::ServerOutdated => PunktfunkStatus::InviteServerOutdated,
+                InviteError::NoPath => PunktfunkStatus::InviteNoPath,
+            },
         }
     }
 }

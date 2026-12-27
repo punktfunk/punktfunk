@@ -675,6 +675,7 @@ async fn a_lock_sets_its_list_and_pin_in_one_step() {
 /// or Moonlight, signs them out and unlocks it; the file holds the PIN's hash, never the PIN.
 #[tokio::test]
 async fn the_console_locks_a_profile_for_the_devices_it_chooses() {
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
     let np = Arc::new(
         crate::native_pairing::NativePairing::load_with(
             Some(crate::test_support::scratch().join("pf-mgmt-lock-routes.json")),

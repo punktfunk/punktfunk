@@ -1,78 +1,45 @@
 ---
 title: Events & hooks
-description: Run a command or call a webhook when the host does something, or prepare the host for one game.
+description: Run a command or call a web address when a stream starts, a game exits or a device asks to pair.
 ---
 
-Make the host do something when a stream starts, a device asks to pair or a game exits: turn on
-Do-Not-Disturb, send a phone notification, pause downloads, switch the TV's HDR, open a
-[hotspot for your phone](/docs/wifi-hotspot). The host publishes an **event** for each of these,
-and you react with:
-
-- **Hooks**: run a command or call a webhook. Set them on the console's **Automation** page or in
-  `hooks.json`.
-- **Per-app prep/undo**: commands around one title's launch.
-- **The event stream**: `GET /api/v1/events`, for scripts and plugins.
-
-[Host events](/docs/host-events) lists every event, the fields it carries, and how to read the
-event stream.
-
-Hooks only observe. They can't veto or delay a connection, a stream or a pairing, and they never
-run in the streaming path. Two things wait for a hook with `hold` set: a launch
-(`game.launching`) and the machine's sleep (`host.sleeping`).
+The host can do something for you when a stream starts, a game exits or a device asks to pair: turn
+off notifications, send a message to your phone, switch the TV to HDR or open a
+[hotspot for your phone](/docs/wifi-hotspot). You set this up on the console's **Automation** page
+with a **hook**: an event on the host, and the command to run when it happens.
 
 ## Hooks
 
-In the console, open **Automation** → **Add hook**. Pick the event under **When** (a trailing `.*`
-matches every event of that group), then **Run a command** or **Call a webhook** under **Then**.
-**Only for a specific device or game** narrows it down. Saving asks for the console password.
+This example turns notifications off while you stream, on a Linux host with a GNOME desktop:
 
-The console writes `~/.config/punktfunk/hooks.json` (Windows:
-`%ProgramData%\punktfunk\hooks.json`). You can edit that file by hand or `PUT` it to
-`/api/v1/hooks`; changes apply from the next event.
+1. In the [web console](/docs/web-console), open **Automation** → **Add hook**.
+2. Under **When**, choose **Stream started**.
+3. Under **Then**, choose **Run a command** and enter
+   `gsettings set org.gnome.desktop.notifications show-banners false`.
+4. Press **Done**.
+5. Add a second hook for **Stream stopped**, with the same command and `true` at the end.
+6. Press **Save** and enter the console password.
 
-For a profile that plays on [someone's own account](/docs/own-account), the console sets no hooks,
-because they would run as that person. That profile's desktop refuses hooks from the console and
-skips any that the person didn't set up themselves.
+You can change these parts of a hook:
 
-```json
-{
-  "hooks": [
-    { "on": "stream.started", "run": "/home/me/.config/punktfunk/scripts/on-stream.sh" },
-    { "on": "client.connected",
-      "filter": { "fingerprint": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
-      "run": "kscreen-doctor output.HDMI-A-1.mode.3840x2160@60" },
-    { "on": "pairing.pending",
-      "webhook": "https://ha.local/api/webhook/punktfunk",
-      "hmac_secret_file": "/home/me/.config/punktfunk/webhook-secret" }
-  ]
-}
-```
+- **When** can also be a whole group, such as **Any game event**.
+- **Call a webhook** under **Then** sends the event to a web address instead of running a command. Use
+  it for Home Assistant, or for a service that sends messages to your phone.
+- **Only for a specific device or game** limits the hook to one device, profile, game or settings
+  preset.
 
-| Field | Meaning |
-|---|---|
-| `on` | An [event kind](/docs/host-events#the-events) (`stream.started`) or a domain (`pairing.*`). Required, with `run`, `webhook` or both. |
-| `run` | A shell command. |
-| `webhook` | A URL the event JSON is POSTed to. |
-| `filter` | Optional exact matches, all of which must hold: `fingerprint` (the device), `client` (its name), `plane` (`native`, `gamestream`, `web`, `local`), `app`, `preset` (its name or id), `profile` (its id). |
-| `timeout_s` | Seconds before the host stops the command. 1–600, default 30. |
-| `debounce_ms` | Minimum gap between firings of this hook. Default 0. |
-| `hold` | Only with `on: game.launching` or `on: host.sleeping`: the launch or the sleep waits for this hook, up to `timeout_s`. |
-| `elevated` | Windows: runs `run` as administrator. See [Run as administrator](#run-as-administrator). |
-| `hmac_secret_file` | Signs webhooks with `X-Punktfunk-Signature: sha256=<hex HMAC-SHA256 of the body>`. |
+A hook can't stop or change what triggered it. Only a game's start and the computer's sleep can wait
+for a hook: see [Hold the launch](#hold-the-launch) and
+[Before the host sleeps](#before-the-host-sleeps).
 
-Filter on `fingerprint`, not `client`: names aren't unique, and they change when a device is
-renamed. The console's device picker stores the fingerprint; `GET /api/v1/clients` lists both.
-
-A game the host starts on its own screen ([Play on this device](/docs/play-on-this-device)) has the
-plane `local` and no fingerprint, so a hook that filters on a `fingerprint` never fires for it. A
-hook on `game.*` with no filter does. Add `"plane": "local"` to run a hook only for the desk. To
-keep one off it, filter on the plane your streams use, such as `native`: see
-[A game at the desk](/docs/host-events#a-game-at-the-desk).
+Each profile with [a desktop of its own](/docs/several-people) has its own hooks. Choose the profile at
+the top of **Automation**. Your own hooks don't run for games and streams on another profile's desktop.
+On [someone's own account](/docs/own-account), only that person can set hooks, in their own console.
 
 ### Commands
 
-A command runs as the host user (`sh -c` on Linux and macOS), with the event JSON on stdin and each
-field of the event in a `PF_EVENT_*` variable:
+On Linux and macOS, a command runs in a shell (`sh -c`) as the user that the host runs as. It gets each
+field of the event in a variable, and the whole event as JSON on stdin:
 
 ```sh
 #!/bin/sh
@@ -81,47 +48,52 @@ field of the event in a `PF_EVENT_*` variable:
 [ "$PF_EVENT_KIND" = stream.started ] && makoctl mode -a do-not-disturb
 ```
 
-- **Windows:** the host service runs the command as the signed-in user, never as SYSTEM, with the
-  `PF_*` variables but no stdin. The event JSON arrives as a file path, appended as the last
-  argument.
-- **Linux and macOS:** every absolute path in the command, and each directory above it, must be
-  owned by you or root and must not be writable by the group or by everyone. Otherwise the host
-  refuses the hook and says so in its log. `~/…` paths and bare names like `makoctl` aren't
-  checked.
-- At most 8 hooks run at once; more are dropped and logged, never queued.
+The host refuses a script that another account could change. A file that the command names by its full
+path, and every folder above that file, has to belong to you or root, and other accounts must not be
+able to write to it.
+
+On Windows, a command runs as the person signed in, and not in a shell. Start a script with
+`cmd /c C:\Scripts\on-stream.bat` or `powershell -File C:\Scripts\on-stream.ps1`. It gets the same
+variables. The path of a file with the event JSON is added as the last argument.
+
+At most 8 hooks run at once. The host skips any more and says so in its log.
 
 ### Run as administrator
 
-On Windows, `"elevated": true` (**Run as administrator** in the console) runs a command with the
-signed-in user's full administrator rights, without a UAC prompt. Turn it on once per host, from
-an administrator PowerShell:
+On Windows, **Run as administrator** gives the command administrator rights without a UAC prompt. The
+person signed in has to be an administrator. Allow it once per host, in PowerShell as administrator:
 
 ```powershell
 punktfunk-host hooks elevated on
 ```
 
-Until then the console can't save an elevated hook, and the host skips one written by hand: the
-console password alone never grants administrator rights. A standard user's session can't elevate
-either; the host skips the hook and logs why. `hooks elevated off` turns it off again.
+`punktfunk-host hooks elevated off` takes it back. While it is off, the console can't save such a hook,
+and the host skips one that is already in the file.
 
-On Linux, give the script its own sudoers rule and run it with `sudo -n`, which fails at once
-instead of waiting for a password. Keep the script owned by root: whoever can edit it runs as root.
+On Linux, give the script its own sudoers rule. The script has to belong to root, because whoever can
+edit it can run anything as root:
 
 ```sh
 # sudo visudo -f /etc/sudoers.d/punktfunk
 me ALL=(root) NOPASSWD: /usr/local/bin/tv-hdr.sh
 ```
 
-The hook's `run` is then `sudo -n /usr/local/bin/tv-hdr.sh`.
+The hook's command is then `sudo -n /usr/local/bin/tv-hdr.sh`. With `-n` it fails at once instead of
+waiting for a password.
 
 ### Webhooks
 
-The host POSTs the event JSON with verified TLS, follows no redirects and sends no Punktfunk
-credentials. A webhook can't point at `localhost`, a loopback or a link-local address; use `run`
-for a receiver on the host itself. LAN addresses and hostnames are fine.
+The host sends the event as JSON in a POST request, and doesn't follow redirects.
 
-With `hmac_secret_file` set, the host signs every POST, and skips it if it can't read the file.
-`chmod 600` the file. Check the signature on the receiver:
+- An address on your home network works, such as
+  `http://homeassistant.local:8123/api/webhook/punktfunk`. `localhost` doesn't: use a command for a
+  program on the host itself.
+- An `https` address needs a certificate from a public authority. The host refuses one you signed
+  yourself.
+
+To let the receiver check that a request came from your host, put a secret in a file that only you can
+read, and enter its path under **HMAC secret file**. Every request then carries
+`X-Punktfunk-Signature: sha256=…`, which the receiver checks like this:
 
 ```python
 import hmac, hashlib
@@ -129,38 +101,33 @@ expected = "sha256=" + hmac.new(secret, body, hashlib.sha256).hexdigest()
 ok = hmac.compare_digest(request.headers["X-Punktfunk-Signature"], expected)
 ```
 
+If the host can't read the secret, it doesn't send the request.
+
 ### Hold the launch
 
-A hook on `game.launching` with `hold` set runs before the game starts, and the launch waits
-for it: the command until it exits, the webhook until it answers. Each gets `timeout_s`; past
-it, or on a failure, the game starts anyway and the log says why. Meanwhile the device shows its
-launch screen. `debounce_ms` doesn't apply, and a held hook doesn't also run as an ordinary hook.
-A launch at the desk is held the same way.
+A hook on **Game launching** can make the game wait, for example until the TV has changed its mode. Tick
+**Hold the launch until this finishes**. The game starts when the command has finished or the webhook
+has answered. If that takes longer than **Timeout**, or fails, the game starts anyway. The device shows
+its launch screen meanwhile.
 
-```json
-{ "on": "game.launching", "filter": { "preset": "Docked" }, "hold": true, "timeout_s": 20,
-  "run": "/home/me/.config/punktfunk/scripts/tv-profile.sh" }
-```
-
-Plugins hold the same stage: see [Plugin recipes](/docs/developers/writing-plugins/recipes#hold-a-launch).
+Plugins can hold a launch too: see
+[Plugin recipes](/docs/developers/writing-plugins/recipes#hold-a-launch).
 
 ### Before the host sleeps
 
-A hook on `host.sleeping` with `hold` set runs before the machine sleeps, and the sleep waits for
-it. It fires for every sleep: a power menu, a closed lid, an idle timer, or
-[Sleep host](/docs/host-power) from a device. In the console, pick **Host going to sleep** under
-**When**; **Delay sleep until this finishes** is ticked for you.
+A hook on **Host going to sleep** runs before the computer sleeps, whatever put it to sleep: the power
+menu, a closed lid, an idle timer or [Sleep host](/docs/host-power) in the app. **Delay sleep until this
+finishes** is ticked for you.
 
-This hook ends the stream and releases a display you
+On a Linux host, this command ends the stream and releases a screen you
 [kept until released](/docs/virtual-displays#keep-alive), each time the host goes to sleep:
 
-```json
-{ "on": "host.sleeping", "hold": true,
-  "run": "punktfunk-host ctl stop-session && punktfunk-host ctl display release" }
+```sh
+punktfunk-host ctl stop-session && punktfunk-host ctl display release
 ```
 
-The operating system limits the wait. Past it the machine sleeps anyway, and the hook finishes
-after the wake.
+The operating system limits how long the sleep can wait. After that the computer sleeps anyway, and the
+hook finishes when it wakes.
 
 | Host | The sleep waits |
 |---|---|
@@ -168,33 +135,60 @@ after the wake.
 | Windows | about 2 s |
 | macOS | 30 s |
 
+### Hooks in a file
+
+The console stores your hooks in `~/.config/punktfunk/hooks.json`, or
+`%ProgramData%\punktfunk\hooks.json` on Windows. You can edit that file, or `PUT` it to `/api/v1/hooks`.
+Changes count from the next event.
+
+```json
+{
+  "hooks": [
+    { "on": "stream.started", "run": "/home/me/.config/punktfunk/scripts/on-stream.sh" },
+    { "on": "pairing.pending", "webhook": "http://homeassistant.local:8123/api/webhook/punktfunk" },
+    { "on": "game.launching", "filter": { "preset": "Docked" }, "hold": true, "timeout_s": 20,
+      "run": "/home/me/.config/punktfunk/scripts/tv-profile.sh" }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `on` | The name of an [event](/docs/host-events#the-events), such as `stream.started`, or of a group, such as `pairing.*`. Required, with `run`, `webhook` or both. |
+| `run` | The command. |
+| `webhook` | The web address. |
+| `filter` | Runs the hook only if all of these match exactly: `fingerprint` (the device), `client` (the device's name), `plane` (how it connects: `native`, `gamestream`, `web` or `local`), `app` (the game's id), `preset` (its name or id), `profile` (its id). |
+| `hold` | `true` makes the launch or the sleep wait. Only for `game.launching` and `host.sleeping`. |
+| `timeout_s` | How long a command may run before the host stops it, or how long a launch or sleep waits: 1 to 600 seconds, default 30. |
+| `debounce_ms` | The shortest time between two runs of this hook. Default 0. A hook with `hold` ignores it. |
+| `disabled` | `true` switches the hook off and keeps it in the list. |
+| `elevated` | Windows: runs `run` [as administrator](#run-as-administrator). |
+| `hmac_secret_file` | The file with the secret that signs the webhook. |
+
+To choose a device, use `fingerprint`: two devices can have the same name, and names change.
+`GET /api/v1/clients` lists the fingerprints.
+
+A game that starts on the host's own screen ([Play on this device](/docs/play-on-this-device)) also
+runs your `game.*` hooks. Its `plane` is `local`, and it has no fingerprint. See
+[A game at the desk](/docs/host-events#a-game-at-the-desk).
+
 ### A hook that doesn't fire
 
-One invalid entry disables every hook: the log says `hooks.json invalid — hooks disabled until
-fixed` and names the entry. Read it on the console's **Troubleshooting** page or with
-`journalctl --user -u punktfunk-host`. Log lines name a hook by its program or the webhook's
-`scheme://host`, never its arguments or URL path. A `client` filter that never matches is logged
-with the name the event carried.
+- **No hook runs.** One wrong entry in `hooks.json` turns every hook off. The host's log then says
+  `hooks disabled until fixed` and names the problem. To read it, open **Diagnostics** →
+  **Troubleshooting** in the console.
+- **One hook doesn't run.** The log names a hook by its program or by the address of its webhook, and
+  says if the host refused or skipped it. If a `client` filter doesn't match, the log shows the name the
+  device really has.
 
-## Per-app prep/undo
+## Commands for one game [#per-app-prepundo]
 
-Attach `prep` steps to a [custom library entry](/docs/game-library#adding-a-game-by-hand) in
-`library.json`, or to a GameStream `apps.json` entry. Each `do` runs before the title launches, and
-the launch waits for it (up to 30 s per step). Each `undo` runs when the session ends, in reverse
-order, even when it ends in an error. A `do` that fails is logged, and its `undo` is skipped. The
-console's Library form keeps prep steps but can't edit them. A game started at the desk runs none,
-because prep steps belong to a stream.
+Some commands belong to one game: a frame rate limit, or HDR on the TV while it runs. These are called
+prep steps. Each step has a `do` command that runs before the game starts, and an `undo` command that
+runs when the stream ends.
 
-Every step gets the session's mode: `PF_STREAM_WIDTH`, `PF_STREAM_HEIGHT`, `PF_STREAM_REFRESH`,
-`PF_STREAM_HDR` (`1` / `0`), plus `PF_APP_ID` (a Punktfunk client's launch) or `PF_APP_TITLE`
-(Moonlight), and `PF_PRESET_ID` / `PF_PRESET_NAME` when the device streamed with a preset. `undo`
-sees the same values as its `do`, so one entry serves every device.
-
-A device names its own presets, so `PF_PRESET_ID` and `PF_PRESET_NAME` hold text the device chose.
-Quote them, and never build a command line from them. On Windows, `"elevated": true` on a step runs
-its `do` and `undo` as administrator, once you have [turned it on](#run-as-administrator).
-
-An `apps.json` entry; the `prep` array is the same in `library.json`:
+Add `prep` to a [game you added by hand](/docs/game-library#adding-a-game-by-hand) in `library.json`, or
+to an entry in GameStream's `apps.json`. The console shows the steps but can't edit them.
 
 ```json
 { "id": 2, "title": "Cyberpunk 2077", "cmd": "steam -applaunch 1091500",
@@ -204,10 +198,12 @@ An `apps.json` entry; the `prep` array is the same in `library.json`:
   ] }
 ```
 
+This `mode.sh` limits the game to the device's refresh rate with MangoHud, and turns HDR on in KDE
+Plasma if the stream has HDR:
+
 ```sh
 #!/bin/sh
-# mode.sh: cap the game at the device's refresh and light HDR only when negotiated.
-set -eu   # fails loudly if a variable is missing, which also skips the undo
+set -eu   # stops if a variable is missing, which also skips the undo
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/MangoHud/MangoHud.conf"
 case "${1:-}" in
 do)   cp -f "$CONF" "$CONF.pf-bak"
@@ -218,14 +214,34 @@ undo) mv -f "$CONF.pf-bak" "$CONF"
 esac
 ```
 
-### A launch on its own workspace
+- The game waits for each `do`, up to 30 seconds. If a `do` fails, the game still starts, and the step's
+  `undo` is skipped.
+- The `undo` commands run in reverse order, also when the stream ends in an error.
+- A game started at the desk runs no prep steps, because they belong to a stream.
+- On Windows, `"elevated": true` runs a step as administrator, once you have
+  [allowed it](#run-as-administrator).
+
+Every step gets these variables, and `undo` sees the same values as its `do`:
+
+| Variable | Value |
+|---|---|
+| `PF_STREAM_WIDTH`, `PF_STREAM_HEIGHT`, `PF_STREAM_REFRESH` | The size and refresh rate of the stream |
+| `PF_STREAM_HDR` | `1` with HDR, otherwise `0` |
+| `PF_APP_ID` | The game's id, if a Punktfunk app started it |
+| `PF_APP_TITLE` | The game's title, if Moonlight started it |
+| `PF_PRESET_ID`, `PF_PRESET_NAME` | The settings preset, if the device streams with one |
+
+The device chooses the text in `PF_PRESET_ID` and `PF_PRESET_NAME`. Put them in quotes, and never build
+a command from them.
+
+## A game on its own workspace [#a-launch-on-its-own-workspace]
 
 On Hyprland, sway, niri, Umbriel and mango, a game you start from the library opens on an empty
-workspace of the streamed screen instead of on top of your desk, and the host switches back when
-the game ends. A reconnect returns to that game's workspace. KWin, GNOME, gamescope, Windows and
-macOS open it where the screen already is.
+workspace of the streamed screen, not on top of your desktop. When the game ends, the host switches
+back. If you reconnect while it runs, you return to the game. On every other desktop, the game opens on
+what the screen already shows.
 
-Set it per entry in `library.json`, beside `prep`. The keys act once, on the game's first window:
+You can change this for a game you added by hand, in `library.json`:
 
 ```json
 { "title": "Hades", "on_window": {
@@ -233,21 +249,19 @@ Set it per entry in `library.json`, beside `prep`. The keys act once, on the gam
 } }
 ```
 
-| Key | Default | Does |
+| Key | Default | What it does |
 |---|---|---|
-| `workspace` | `own` | `own` for an empty workspace, `current` for whatever the screen shows. The host-wide default is `launch_workspace` in `display-settings.json`. |
-| `focus` | `true` | Raises the window. |
-| `fullscreen` | `false` | Makes it full-screen. Most games set their own mode. |
-| `move_to_stream_output` | `true` | Moves it to the streamed screen if it opened on one of your monitors. |
-
-A compositor that refuses a step logs one line; the game still opens. Windows applies `focus` only.
+| `workspace` | `own` | `own` opens the game on an empty workspace, `current` on the one the screen shows. `launch_workspace` in `display-settings.json` sets the default for every game. |
+| `focus` | `true` | Brings the window to the front. This key also works on Windows. |
+| `fullscreen` | `false` | Makes the window full-screen. Most games do this themselves. |
+| `move_to_stream_output` | `true` | Moves the window to the streamed screen if it opened on one of your monitors. |
 
 ## Scripts and plugins
 
-Ready-made plugins sync ROMs or a Playnite library, or hand a USB device to the host: see
-[Plugins](/docs/plugins) and the
-[controller passthrough recipe](/docs/plugin-setup#recipe-full-controller-passthrough-virtualhere). To write your own, see
-[Writing plugins](/docs/developers/writing-plugins) and the
-[TypeScript client](/docs/developers/management-api#typescript-sdk). The full API is at
-[`/api/docs`](/api) on your host. A plugin's token can't register hooks or approve pairings; a
-script that does needs the admin token ([Credentials](/docs/developers/management-api#credentials)).
+- [Plugins](/docs/plugins) are ready-made add-ons, for example to
+  [hand the host your real controller](/docs/plugin-setup#recipe-full-controller-passthrough-virtualhere).
+- A script can read every event live: see [The event stream](/docs/host-events#the-event-stream).
+- To write your own, see [Writing plugins](/docs/developers/writing-plugins) and the
+  [TypeScript client](/docs/developers/management-api#typescript-sdk). Your host shows the full API at
+  [`/api/docs`](/api). A plugin's token can't set hooks or approve devices: a script that does needs the
+  [admin token](/docs/developers/management-api#credentials).

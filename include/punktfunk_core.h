@@ -397,6 +397,43 @@
 // `PunktfunkStatus` code).
 #define PUNKTFUNK_CLIP_ERROR 6
 
+// [`PunktfunkFileEvent::kind`]: how far a send is (`send`, `sent`, `total` valid).
+#define PUNKTFUNK_FILE_PROGRESS 1
+
+// [`PunktfunkFileEvent::kind`]: a send is over (`send`, `end`, `status`, `items`, `name`,
+// `folder` valid). No further event names it.
+#define PUNKTFUNK_FILE_ENDED 2
+
+// [`PunktfunkFileEvent::kind`]: how far a pull is (`send` is the pull's id; `sent`,
+// `total` valid).
+#define PUNKTFUNK_FILE_PULLING 3
+
+// [`PunktfunkFileEvent::kind`]: a pull is over (`send` is the pull's id; `end` valid as
+// `END_DONE`, `END_CANCELLED` or `END_LOST`). Only `END_DONE` left anything at the
+// destination. No further event names it.
+#define PUNKTFUNK_FILE_PULLED 4
+
+// [`PunktfunkFileEvent::kind`]: the host's answer to a drag ask (`send` is the ask's id
+// from [`punktfunk_connection_drag_ask`]; `seq`, `items` valid). `seq` names the dragged
+// files for [`punktfunk_connection_clipboard_files_list`] and
+// [`punktfunk_connection_clipboard_files_pull`]. `seq` 0: no files are being dragged.
+#define PUNKTFUNK_FILE_DRAGGED 5
+
+// [`PunktfunkFileEvent::end`]: every file is on the host, or the pull is at its place.
+#define PUNKTFUNK_FILE_END_DONE 0
+
+// [`PunktfunkFileEvent::end`]: the send was cancelled, or the session ended.
+#define PUNKTFUNK_FILE_END_CANCELLED 1
+
+// [`PunktfunkFileEvent::end`]: the host refused a file; `status` says why.
+#define PUNKTFUNK_FILE_END_REFUSED 2
+
+// [`PunktfunkFileEvent::end`]: a file or folder couldn't be read on this device.
+#define PUNKTFUNK_FILE_END_UNREADABLE 3
+
+// [`PunktfunkFileEvent::end`]: the connection or the host stopped answering.
+#define PUNKTFUNK_FILE_END_LOST 4
+
 // [`punktfunk_connection_recovery_on_decoded`]'s `evidence`: the lane has no parser.
 #define PUNKTFUNK_ANCHOR_EVIDENCE_UNAVAILABLE 0
 
@@ -421,7 +458,8 @@
 // [`PunktfunkVrState::present`]: `right_hand` holds a pose.
 #define PUNKTFUNK_VR_STATE_RIGHT_HAND 4
 
-// [`PunktfunkVrState::present`]: `eyes` holds a reading.
+// [`PunktfunkVrState::present`]: `eyes` holds a reading. The library sends it only while the
+// newest frame's [`PunktfunkVrRenderPose::gaze_wanted`] is set.
 #define PUNKTFUNK_VR_STATE_EYES 8
 
 // [`PunktfunkVrState::present`]: `left` holds a controller.
@@ -648,7 +686,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 103
+#define PUNKTFUNK_ABI_VERSION 113
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1010,10 +1048,9 @@
 // [`VIDEO_CAP_10BIT`].
 #define PUNKTFUNK_VIDEO_CAP_HDR 2
 
-// [`Hello::video_caps`]: client can decode HEVC 4:4:4 and asked for it. The host emits
-// 4:4:4 only when this bit is set, HEVC or PyroWave won, the operator allows it, and the GPU can
-// encode 4:4:4; otherwise the session stays 4:2:0 and [`Welcome::chroma_format`] is the
-// real value. Independent of 10-bit / HDR.
+// [`Hello::video_caps`]: client asks for 4:4:4. With [`CLIENT_CAP_PYROWAVE_ONLY_444`],
+// only PyroWave can meet the ask; otherwise HEVC can too. The host and GPU must allow
+// it. [`Welcome::chroma_format`] names what it sends.
 #define PUNKTFUNK_VIDEO_CAP_444 4
 
 // [`Hello::video_caps`]: client consumes per-AU host-timing datagrams (`HOST_TIMING_MAGIC`,
@@ -1120,6 +1157,10 @@
 // `HOST_CAP` echo; an older host ignores it and still re-routes. Concurrent sessions share
 // host-global wiring, so any live session that asked wins until it ends.
 #define PUNKTFUNK_CLIENT_CAP_KEEP_HOST_AUDIO 32
+
+// [`Hello::client_caps`]: the client's [`VIDEO_CAP_444`] ask is backed only by PyroWave.
+// If HEVC wins, stream 4:2:0. Without this bit, the ask can apply to either codec.
+#define PUNKTFUNK_CLIENT_CAP_PYROWAVE_ONLY_444 128
 
 // [`Welcome::host_caps`]: the session is on the lossless audio plane
 // ([`AUDIO_PCM_MAGIC`](super::datagram::AUDIO_PCM_MAGIC), `0xD3`). A wire statement, not
@@ -1263,6 +1304,54 @@
 
 // Not a file fetch (a whole non-file format, or the file manifest).
 #define PUNKTFUNK_CLIP_FILE_INDEX_NONE UINT32_MAX
+
+// Bytes [`FilePut::name`] may have: a file's name, or its path inside a dropped folder.
+#define PUNKTFUNK_FILE_NAME_MAX 1024
+
+// Components that path may have.
+#define PUNKTFUNK_FILE_PATH_PARTS_MAX 32
+
+// Files one send may hold.
+#define PUNKTFUNK_FILE_SEND_MAX 10000
+
+// The file may come, or it landed.
+#define PUNKTFUNK_FILE_OK 0
+
+// The device does not hold the Clipboard right.
+#define PUNKTFUNK_FILE_NOT_PERMITTED 1
+
+// The host's setting does not take files.
+#define PUNKTFUNK_FILE_OFF 2
+
+// Nobody is signed in on the streamed desktop, so no folder is theirs.
+#define PUNKTFUNK_FILE_NOBODY 3
+
+// The disk has no room for the rest of the send.
+#define PUNKTFUNK_FILE_NO_ROOM 4
+
+// The name names nothing the host can create.
+#define PUNKTFUNK_FILE_BAD_NAME 5
+
+// The send holds more than [`FILE_SEND_MAX`] files.
+#define PUNKTFUNK_FILE_TOO_MANY 6
+
+// The host couldn't write the file.
+#define PUNKTFUNK_FILE_FAILED 7
+
+// The host is older than file sends. The client says it of a host; no host sends it.
+#define PUNKTFUNK_FILE_HOST_OLD 255
+
+// [`DragEnd::end`]: the pointer is back on the stream, or the client began no drag of
+// its own. The host's drag goes on as if nobody had looked.
+#define PUNKTFUNK_DRAG_BACK 0
+
+// [`DragEnd::end`]: something on the device took the files. The host's drag ends as a
+// copy that was made.
+#define PUNKTFUNK_DRAG_TAKEN 1
+
+// [`DragEnd::end`]: the device's drag ended and nothing took the files. The host's drag
+// ends with nothing copied.
+#define PUNKTFUNK_DRAG_DROPPED 2
 
 // Per-side pixel cap. A 0.43 client re-frames a shape behind a `u16` length,
 // so 120² RGBA (57 600 B) is the largest it takes. Host downscales anything larger.
@@ -1457,6 +1546,12 @@
 // The connect-options bit that dials a diagnostic session ([`ClientHello::probe_only`]): the
 // FFI `delivery_flags` and the JNI dial carry it.
 #define PUNKTFUNK_EXT_DELIVERY_PROBE_ONLY 2
+
+// The connect-options bit that dials a pad session
+// ([`ConnectParams::pad_only`](crate::client::ConnectParams::pad_only)): this device's
+// controllers play on the host, and no picture is asked for. It rides beside
+// [`EXT_DELIVERY_PROBE_ONLY`] in the FFI `delivery_flags` and the JNI dial.
+#define PUNKTFUNK_EXT_DELIVERY_PAD_ONLY 4
 
 // Entry `7` in `ClientHello`: `bpp_x100 u16`, the player's PyroWave quality in hundredths of
 // a bit per pixel. Absent or `0` leaves the host's own; the host holds it inside
@@ -1687,6 +1782,13 @@ enum PunktfunkStatus
     PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED = -37,
     PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN = -38,
     PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE = -39,
+    PUNKTFUNK_STATUS_INVITE_SERVER_UNREACHABLE = -60,
+    PUNKTFUNK_STATUS_INVITE_GONE = -61,
+    PUNKTFUNK_STATUS_INVITE_ENDED = -62,
+    PUNKTFUNK_STATUS_INVITE_TOO_MANY_WAITING = -63,
+    PUNKTFUNK_STATUS_INVITE_APP_OUTDATED = -64,
+    PUNKTFUNK_STATUS_INVITE_SERVER_OUTDATED = -65,
+    PUNKTFUNK_STATUS_INVITE_NO_PATH = -66,
     PUNKTFUNK_STATUS_PANIC = -99,
 };
 #ifndef __cplusplus
@@ -2119,7 +2221,8 @@ typedef struct {
     // `sizeof(PunktfunkConnectOpts)` as this caller was compiled. Smaller than
     // the frozen minimum is rejected; a shorter prefix defaults the tail.
     uint32_t struct_size;
-    // Required: NUL-terminated UTF-8 IP or hostname (the one non-nullable pointer here).
+    // NUL-terminated UTF-8 IP or hostname. Required, except beside `invite_server`, where it
+    // and `port` are not read.
     const char *host;
     // Library id to auto-launch, or null ([`punktfunk_connect_ex4`]).
     const char *launch_id;
@@ -2183,8 +2286,10 @@ typedef struct {
     const char *preset_name;
     // Always `0`.
     uint8_t reserved3;
-    // `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`). `0` streams,
-    // which is what a shorter prefix defaults to.
+    // `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`). `4` dials a
+    // pad session (`EXT_DELIVERY_PAD_ONLY`): controllers only, and a host that can't serve one
+    // rejects the dial with `PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE`. `0` streams, which
+    // is what a shorter prefix defaults to.
     uint8_t delivery_flags;
     // Always `0`. Fills what would otherwise be padding, as `reserved0` does.
     uint8_t reserved2[6];
@@ -2298,6 +2403,24 @@ typedef struct {
     uint8_t vr_devices;
     // Zero.
     uint8_t reserved10[2];
+    // The invite server of an invite link (`server=`), NUL-terminated `host[:port]`: the
+    // connect joins the invite's host through it. Null, which a shorter prefix defaults to,
+    // dials `host`. A join needs `invite_code`, `pq_pin_sha256` (the link's `pq=`) and the
+    // `pq_cert_pem` pair, else `INVALID_ARG`, and runs on that ML-DSA-87 pair alone: a device
+    // code shown meanwhile is its certificate's. The connect reports `pq_pin_sha256` as the
+    // host's fingerprint, the only one a join proves, and does not read `pin_sha256`.
+    // `on_pending` reports that the operator decides, which may take ten minutes.
+    const char *invite_server;
+    // The invite's code: the 32 characters of its link, NUL-terminated. It holds the invite's
+    // secret: never log it.
+    const char *invite_code;
+    // The 16-byte token [`punktfunk_connection_joined`] gave at the last connect to this host,
+    // or null. The host lets a device that has it in without asking its operator.
+    const uint8_t *invite_rejoin;
+    // The strongest shape this caller reads, for [`PunktfunkVrRenderPose::shape`]: along x and
+    // along y, each from 0 to 1, else the connect fails with `INVALID_ARG`. Zero, which a
+    // shorter prefix defaults to, asks for flat pictures. Read only with `vr_headset`.
+    float vr_strongest_shape[2];
 } PunktfunkConnectOpts;
 #endif
 
@@ -2622,8 +2745,41 @@ typedef struct {
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Facts only the embedder knows, for [`punktfunk_connection_hud_text`]. Zero-init, set
-// `struct_size = sizeof(PunktfunkHudFacts)`, then the fields you mean. Append only; bump ABI.
+// One event of this connection's sends, from [`punktfunk_connection_next_file_event`]. Flat
+// tagged struct: read the fields named in the `kind`'s doc; the rest are 0.
+typedef struct {
+    // One of `PUNKTFUNK_FILE_PROGRESS` to `PUNKTFUNK_FILE_DRAGGED`.
+    uint8_t kind;
+    // `Ended`: one of `PUNKTFUNK_FILE_END_*`.
+    uint8_t end;
+    // `Ended` as `END_REFUSED`: the host's reason, `PUNKTFUNK_FILE_NOT_PERMITTED` to
+    // `PUNKTFUNK_FILE_FAILED`.
+    uint8_t status;
+    // The id [`punktfunk_connection_send_files`] gave the send,
+    // [`punktfunk_connection_clipboard_files_pull`] the pull, or
+    // [`punktfunk_connection_drag_ask`] the ask.
+    uint32_t send;
+    // `Ended`: sent items with a file on the host. A folder counts once. `Dragged`: the
+    // items being dragged.
+    uint32_t items;
+    // `Dragged`: the number that names the dragged files, 0 for none.
+    uint32_t seq;
+    // `Progress`: bytes handed to the connection so far. `Pulling`: bytes written here.
+    uint64_t sent;
+    // `Progress`, `Pulling`: bytes of the whole send or pull.
+    uint64_t total;
+    // `Ended`: the name the first item has on the host, NUL-terminated UTF-8. Valid until the
+    // next `next_file_event` on this handle; NULL for the other kinds.
+    const char *name;
+    // `Ended`: the name of the host's folder the items are in. As `name`.
+    const char *folder;
+} PunktfunkFileEvent;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Facts only the embedder knows, for [`punktfunk_connection_hud_text`] and
+// [`punktfunk_connection_hud_panel`]. Zero-init, set `struct_size = sizeof(PunktfunkHudFacts)`,
+// then the fields you mean. Append only; bump ABI.
 typedef struct {
     // `sizeof(PunktfunkHudFacts)` as this caller was compiled.
     uint32_t struct_size;
@@ -2641,6 +2797,10 @@ typedef struct {
     const char *preset;
     // Embedder-only Advanced Detailed lines, `<role>\t<text>\n` each, or null.
     const char *extras;
+    // The decoded picture's size, `0` = not known. A picture smaller than the mode is named
+    // beside the size the host renders.
+    uint32_t picture_width;
+    uint32_t picture_height;
 } PunktfunkHudFacts;
 #endif
 
@@ -2741,8 +2901,16 @@ typedef struct {
     float orientation[4];
     // `PUNKTFUNK_VR_RANGE_*`: what the frame's picture holds.
     uint8_t range;
+    // Non-zero while the host asks for the player's gaze.
+    uint8_t gaze_wanted;
     // Zero.
-    uint8_t reserved[3];
+    uint8_t reserved[2];
+    // How strongly the frame's picture is squeezed towards its rim, along x and along y, each
+    // from 0 to 1. 0 is flat: even in tangents from one edge of the eye's window to the other. A
+    // tangent x lies in the picture where `x / sqrt(1 + shape² · x²)` lies between its values at
+    // the two edges. The library does not compare it with the connect's `vr_strongest_shape`:
+    // a caller takes a frame over that on either axis as flat.
+    float shape[2];
 } PunktfunkVrRenderPose;
 #endif
 
@@ -2839,6 +3007,10 @@ typedef struct {
     uint8_t reserved2[4];
     PunktfunkVrController left;
     PunktfunkVrController right;
+    // When the report `eyes` comes from reached this client, on the clock of `pose_ns`. 0 is no
+    // time, and a gaze without a time is no gaze. A caller whose struct ends before this field
+    // sends 0.
+    uint64_t eyes_ns;
 } PunktfunkVrState;
 #endif
 
@@ -2961,7 +3133,7 @@ typedef struct {
     PunktfunkPsvr2Eye right;
     // Both eyes together, a unit direction; zero unless `combined_valid`.
     float combined_direction[3];
-    // The headset's own microsecond stamp; its relation to the pose clock is unknown.
+    // The headset's own microsecond stamp, on the clock of its motion samples.
     uint32_t timestamp_us;
     // Non-zero when `combined_direction` is set.
     uint8_t combined_valid;
@@ -3771,6 +3943,27 @@ PunktfunkStatus punktfunk_connection_next_audio(PunktfunkConnection *c,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// `true` in a pad session (`PUNKTFUNK_EXT_DELIVERY_PAD_ONLY`) whose host sends its sound when
+// asked with [`punktfunk_connection_request_audio`]. Never in a stream.
+//
+// # Safety
+// `c` is a valid connection handle; `takes` is writable (NULL is skipped).
+PunktfunkStatus punktfunk_connection_takes_audio_asks(const PunktfunkConnection *c, bool *takes);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Ask the host of a pad session to send its sound (`true`) or to stop (`false`). The host's own
+// speakers keep playing. Packets arrive on [`punktfunk_connection_next_audio`] or
+// [`punktfunk_connection_next_audio_pcm`] a moment later. Before asking again, read what an
+// earlier ask left in the queue. `Unsupported` where
+// [`punktfunk_connection_takes_audio_asks`] is false.
+//
+// # Safety
+// `c` is a valid connection handle. Callable from any thread.
+PunktfunkStatus punktfunk_connection_request_audio(PunktfunkConnection *c, bool wanted);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Mute this client's own speakers. Local only: the host keeps encoding and a session joined
 // to the same display keeps hearing the game. Audio keeps arriving and decoding — zero only
 // what you queue for the device — so unmute lands in step instead of re-syncing. Does not
@@ -3945,6 +4138,29 @@ int32_t punktfunk_connection_next_pad_audio(PunktfunkConnection *c,
                                             uint8_t *buf,
                                             uintptr_t buf_len,
                                             uint32_t timeout_ms);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Next pad-audio sound of pad `pad`, decoded in-core to interleaved 48 kHz f32 in the pad's own
+// USB audio channel order: speaker on 0/1, voice coils on 2/3 (`channels` = 4). `kinds` is
+// `PUNKTFUNK_PAD_AUDIO_CAP_*` bits; a kind left out plays silence. Lost packets are concealed.
+// Another pad's packets are dropped. `seq` and `pts_ns` are 0.
+//
+// `haptics_live` is written on `Ok` and [`PunktfunkStatus::NoFrame`]: haptics arrived within the
+// last half second, so motor levels must not reach the pad. A rumble report mutes its coils.
+//
+// `*out` borrows until the next call. Drains the queue [`punktfunk_connection_next_pad_audio`]
+// reads: a session uses one or the other.
+//
+// # Safety
+// `c` is a valid connection handle; `out` is writable, `haptics_live` null or writable. One
+// pad-audio puller.
+PunktfunkStatus punktfunk_connection_next_pad_pcm(PunktfunkConnection *c,
+                                                  uint8_t pad,
+                                                  uint8_t kinds,
+                                                  PunktfunkAudioPcm *out,
+                                                  bool *haptics_live,
+                                                  uint32_t timeout_ms);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
@@ -4598,6 +4814,23 @@ PunktfunkStatus punktfunk_connection_pq_pin(const PunktfunkConnection *c,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// What a connect through `PunktfunkConnectOpts::invite_server` leaves to save beside the host:
+// the 16-byte token for the next join (`invite_rejoin`) into `rejoin`, and the host's own name
+// into `host_name`, at most 64 bytes and a NUL, empty when it has none. `joined` is false, and
+// nothing else is written, for a connect without an invite. The token lets its holder in:
+// store it as the invite's code is stored. `INVALID_ARG` when `cap` is too small for the name.
+//
+// # Safety
+// `c` is a valid connection handle; `joined` is null or writable; `rejoin` is null or writable
+// for 16 bytes; `host_name` is null or writable for `cap` bytes.
+PunktfunkStatus punktfunk_connection_joined(const PunktfunkConnection *c,
+                                            bool *joined,
+                                            uint8_t *rejoin,
+                                            char *host_name,
+                                            uintptr_t cap);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Host management-API port from `Welcome`. `0` = unknown (do not dial 0; fall
 // back to 47990). Prefer this over mDNS/cached after connect.
 //
@@ -4886,6 +5119,137 @@ PunktfunkStatus punktfunk_connection_clipboard_cancel(const PunktfunkConnection 
 PunktfunkStatus punktfunk_connection_next_clipboard(PunktfunkConnection *c,
                                                     PunktfunkClipEvent *out,
                                                     uint32_t timeout_ms);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Whether this session can send files now: `PUNKTFUNK_FILE_OK`, or why not as
+// `PUNKTFUNK_FILE_HOST_OLD`, `PUNKTFUNK_FILE_OFF` or `PUNKTFUNK_FILE_NOT_PERMITTED`.
+// Read live, so ask before each send and to grey out a control. A null handle reads as
+// `PUNKTFUNK_FILE_FAILED`.
+//
+// # Safety
+// `c` is a valid connection handle.
+uint8_t punktfunk_connection_file_gate(const PunktfunkConnection *c);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Send the `n` files and folders at `paths` to the host; a folder goes with what is in it.
+// The library reads them, so each path must stay readable until the send's `Ended` event.
+// Writes the send's id to `send_out`. [`PunktfunkStatus::Unsupported`] unless
+// [`punktfunk_connection_file_gate`] is open.
+//
+// # Safety
+// `c` is a valid connection handle. `paths` points to `n` NUL-terminated UTF-8 paths.
+// `send_out` is null or writable for one `u32`.
+PunktfunkStatus punktfunk_connection_send_files(const PunktfunkConnection *c,
+                                                const char *const *paths,
+                                                uintptr_t n,
+                                                uint32_t *send_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Name the `n` files and folders this device copied, for the offer `seq` that announces
+// them with the kind `application/x-punktfunk-files`. Call it before
+// [`punktfunk_connection_clipboard_offer`]. The library answers what the host asks about
+// them and reads them itself, so each path must stay readable while the copy is on the
+// clipboard. Nothing crosses until the host pastes.
+//
+// # Safety
+// `c` is a valid connection handle. `paths` points to `n` NUL-terminated UTF-8 paths.
+PunktfunkStatus punktfunk_connection_clipboard_files(const PunktfunkConnection *c,
+                                                     uint32_t seq,
+                                                     const char *const *paths,
+                                                     uintptr_t n);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// What the host's copy of offer `seq` holds at `path`: the copied items for an empty or
+// null `path`, else the entries of a folder. Blocks up to `timeout_ms`, so call it off
+// the thread that draws. Writes records to `*data_out` and their byte count to
+// `*len_out`: for each entry `f` (file) or `d` (folder), the size in decimal, a tab, the
+// name, a NUL. The records stay valid until the next call of this function on this
+// handle. [`PunktfunkStatus::Timeout`] when the host does not answer in time or no
+// longer holds the copy.
+//
+// # Safety
+// `c` is a valid connection handle. `path` is null or a NUL-terminated UTF-8 string.
+// `data_out` and `len_out` are each writable for one value.
+PunktfunkStatus punktfunk_connection_clipboard_files_list(const PunktfunkConnection *c,
+                                                          uint32_t seq,
+                                                          const char *path,
+                                                          uint32_t timeout_ms,
+                                                          const uint8_t **data_out,
+                                                          uintptr_t *len_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Copy the host's item at `path` of offer `seq` to `dest` on this device: a file, or a
+// folder with what is in it. `path` is a copied item's name, or names below one joined by
+// `/`. Writes the pull's id to `pull_out`. `PUNKTFUNK_FILE_PULLING` events say how far it
+// is and one `PUNKTFUNK_FILE_PULLED` how it ended, and
+// [`punktfunk_connection_cancel_send`] with the id stops it. Nothing is at `dest` unless
+// it ended as `PUNKTFUNK_FILE_END_DONE`, and a `dest` that exists is never replaced.
+//
+// # Safety
+// `c` is a valid connection handle. `path` and `dest` are NUL-terminated UTF-8 strings.
+// `pull_out` is null or writable for one `u32`.
+PunktfunkStatus punktfunk_connection_clipboard_files_pull(const PunktfunkConnection *c,
+                                                          uint32_t seq,
+                                                          const char *path,
+                                                          const char *dest,
+                                                          uint32_t *pull_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The pointer left the stream with a button held, at `x`, `y` of a surface `width` by
+// `height` on `screen`, as an absolute mouse motion has them. The host looks whether files are being
+// dragged there and answers with one `PUNKTFUNK_FILE_DRAGGED` event. Writes the ask's
+// id to `ask_out`. [`PunktfunkStatus::Unsupported`] when the host can't look or the
+// device lacks the Clipboard right. End every ask with
+// [`punktfunk_connection_drag_end`], before the button's release is sent.
+//
+// # Safety
+// `c` is a valid connection handle. `ask_out` is null or writable for one `u32`.
+PunktfunkStatus punktfunk_connection_drag_ask(const PunktfunkConnection *c,
+                                              uint8_t screen,
+                                              uint32_t x,
+                                              uint32_t y,
+                                              uint32_t width,
+                                              uint32_t height,
+                                              uint32_t *ask_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// What became of the drag of `ask`: `PUNKTFUNK_DRAG_BACK` when the pointer is back on
+// the stream or no drag began here, `PUNKTFUNK_DRAG_TAKEN` when something on this
+// device took the files, `PUNKTFUNK_DRAG_DROPPED` when the drag ended and nothing did.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_drag_end(const PunktfunkConnection *c,
+                                              uint32_t ask,
+                                              uint8_t end);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Stop the send or the pull `send`. Its `Ended` or `Pulled` event follows. Files of a
+// send that landed stay on the host, and a pull leaves nothing.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_cancel_send(const PunktfunkConnection *c, uint32_t send);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Pull the next event of this connection's sends into `*out`. [`PunktfunkStatus::NoFrame`]
+// on timeout, [`PunktfunkStatus::Closed`] once ended. `name`/`folder` borrow until the next
+// `next_file_event` on this handle. One thread pulls this plane.
+//
+// # Safety
+// `c` is a valid connection handle; `out` is writable for one `PunktfunkFileEvent`.
+PunktfunkStatus punktfunk_connection_next_file_event(PunktfunkConnection *c,
+                                                     PunktfunkFileEvent *out,
+                                                     uint32_t timeout_ms);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
@@ -5182,8 +5546,20 @@ PunktfunkStatus punktfunk_connection_hud_os_floor(const PunktfunkConnection *c, 
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Close the stats overlay's window, about once a second. [`punktfunk_connection_hud_text`]
-// formats what this kept as often as the tier changes.
+// Stats overlay: the charge of the device this client runs on, for every window closed from now
+// on. `on_power` = external power feeds it, also when it is full. A negative `percent` = it has
+// no battery. The core decides when the figure shows.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_hud_battery(const PunktfunkConnection *c,
+                                                 int32_t percent,
+                                                 bool on_power);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Close the stats overlay's window, about once a second. [`punktfunk_connection_hud_text`] and
+// [`punktfunk_connection_hud_panel`] read what this kept, as often as the tier changes.
 //
 // # Safety
 // `c` is a valid connection handle.
@@ -5206,6 +5582,23 @@ PunktfunkStatus punktfunk_connection_hud_text(const PunktfunkConnection *c,
                                               char *out,
                                               uintptr_t cap,
                                               uintptr_t *needed);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The last drained window as the structured overlay, with the minute before it in its charts:
+// one record per line, a tag and its tab-separated fields. The format is the comment of
+// `hud::encode_panel` in the core. Takes and answers what [`punktfunk_connection_hud_text`]
+// does and closes no window, so one drain serves both. Empty at Off and before the first drain.
+//
+// # Safety
+// As [`punktfunk_connection_hud_text`].
+PunktfunkStatus punktfunk_connection_hud_panel(const PunktfunkConnection *c,
+                                               uint32_t tier,
+                                               bool advanced,
+                                               const PunktfunkHudFacts *facts,
+                                               char *out,
+                                               uintptr_t cap,
+                                               uintptr_t *needed);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
@@ -5420,7 +5813,7 @@ void punktfunk_library_watch_close(PunktfunkLibraryWatch *w);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// The size each eye is rendered at, as the host answered the headset; `0`/`0` in a session
+// The size of an eye in the stream, as the host answered the headset; `0`/`0` in a session
 // without VR. Read once after the connect.
 //
 // # Safety

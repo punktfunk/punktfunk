@@ -1,14 +1,15 @@
+import { useBlocker } from "@tanstack/react-router";
 import Section from "@unom/ui/section";
 import { toast } from "@unom/ui/toast";
 import { Pencil, Plus, Terminal, Trash2, Webhook, Zap } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { type FC, useEffect, useMemo, useState } from "react";
+import { type FC, useContext, useEffect, useMemo, useState } from "react";
 import { useListPairedClients } from "@/api/gen/clients/clients";
 import { useGetHooks } from "@/api/gen/hooks/hooks";
 import type { HookEntry } from "@/api/gen/model/hookEntry";
 import { useListNativeClients } from "@/api/gen/native/native";
 import { hookAction, hookFilterSummary, useSaveHooks } from "@/api/hooks";
-import { useProfileView, useSeat } from "@/api/seat";
+import { SeatScopeContext, useProfileView, useSeat } from "@/api/seat";
 import { useDialogs } from "@/components/dialogs";
 import { PasswordConfirmDialog } from "@/components/password-confirm";
 import { QueryState } from "@/components/query-state";
@@ -17,6 +18,7 @@ import { ROW, ROW_EXIT, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { apiErrorMessage } from "@/lib/errors";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages";
@@ -64,7 +66,8 @@ export const AutomationHere: FC = () => {
  *
  * The whole list is written in one PUT (the host has no per-hook route), so this edits a local copy
  * and saves explicitly — no auto-save. That is deliberate for a screen whose contents are shell
- * commands: a half-typed command should never reach the host because a poll landed.
+ * commands: a half-typed command should never reach the host because a poll landed. Both ways out
+ * of the page, a navigation and a pick in its title, ask before they drop unsaved edits.
  */
 const Automation: FC = () => {
 	useLocale();
@@ -110,17 +113,45 @@ const Automation: FC = () => {
 	const dirty =
 		hooks !== null && JSON.stringify(hooks) !== JSON.stringify(server ?? []);
 
+	const mayLeave = async () =>
+		!dirty ||
+		(await confirm({
+			title: m.library_entry_leave_title(),
+			description: m.automation_leave_body(),
+			confirmLabel: m.library_entry_leave_confirm(),
+			destructive: true,
+		}));
+	useBlocker({
+		shouldBlockFn: async ({ current, next }) =>
+			current.pathname !== next.pathname && !(await mayLeave()),
+		enableBeforeUnload: () => dirty,
+	});
+	// Picking another seat remounts the page on that seat's host, with no navigation to block.
+	const scope = useContext(SeatScopeContext);
+	const guarded = scope && {
+		...scope,
+		pick: async (id: string | null) => {
+			if (await mayLeave()) scope.pick(id);
+		},
+	};
+
+	/** Puts `hook` in place of `old`, whose row key it keeps, so the row updates in place. */
+	const replace = (index: number, old: HookEntry, hook: HookEntry) => {
+		rowIds.set(hook, rowKey(old));
+		setHooks((prev) => (prev ?? []).map((h, i) => (i === index ? hook : h)));
+	};
+
 	const upsert = (hook: HookEntry) => {
 		if (!editing) return;
-		// The edited hook keeps its row's key, so the row updates in place.
-		if (editing.index >= 0) rowIds.set(hook, rowKey(editing.hook));
-		setHooks((prev) => {
-			const next = [...(prev ?? [])];
-			if (editing.index < 0) next.push(hook);
-			else next[editing.index] = hook;
-			return next;
-		});
+		if (editing.index < 0) setHooks((prev) => [...(prev ?? []), hook]);
+		else replace(editing.index, editing.hook, hook);
 		setEditing(null);
+	};
+
+	// Turned back on, the key goes: the entry then equals the stored one it came from.
+	const setOn = (index: number, old: HookEntry, on: boolean) => {
+		const { disabled: _, ...hook } = old;
+		replace(index, old, on ? hook : { ...hook, disabled: true });
 	};
 
 	const remove = async (index: number) => {
@@ -136,6 +167,14 @@ const Automation: FC = () => {
 	const commit = async (password?: string) => {
 		await save.mutateAsync({ hooks: list, password });
 		toast.success(m.automation_saved());
+		// The host writes out the defaults a new hook left off, so its list becomes the edited
+		// one: compared with the list as typed, it would read as unsaved.
+		const saved = (await query.refetch()).data?.hooks;
+		if (!saved) return;
+		saved.forEach((h, i) => {
+			if (list[i]) rowIds.set(h, rowKey(list[i]));
+		});
+		setHooks(saved);
 	};
 	// The person saves at once; a failure keeps the list as edited and says why.
 	const saveOwn = async () => {
@@ -150,7 +189,9 @@ const Automation: FC = () => {
 		<Section maxWidth={false}>
 			<div className="flex flex-col gap-card">
 				<motion.div variants={ROW} className="space-y-1">
-					<SeatTitle title={m.automation_title()} />
+					<SeatScopeContext.Provider value={guarded}>
+						<SeatTitle title={m.automation_title()} />
+					</SeatScopeContext.Provider>
 					<p className="max-w-prose text-sm text-muted-foreground">
 						{person ? m.person_automation_subtitle() : m.automation_subtitle()}
 					</p>
@@ -208,6 +249,14 @@ const Automation: FC = () => {
 													exit={ROW_EXIT}
 													className="flex items-start gap-3 rounded-lg border p-3"
 												>
+													<Checkbox
+														className="mt-0.5"
+														checked={!h.disabled}
+														aria-label={m.automation_hook_on({
+															action: hookAction(h),
+														})}
+														onCheckedChange={(on) => setOn(i, h, on === true)}
+													/>
 													{h.webhook ? (
 														<Webhook className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
 													) : (
@@ -216,6 +265,11 @@ const Automation: FC = () => {
 													<div className="min-w-0 flex-1 space-y-1">
 														<div className="flex flex-wrap items-center gap-2">
 															<Badge variant="secondary">{h.on}</Badge>
+															{h.disabled && (
+																<Badge variant="outline">
+																	{m.common_off()}
+																</Badge>
+															)}
 															{hookFilterSummary(h, deviceNames) && (
 																<Badge variant="outline">
 																	{hookFilterSummary(h, deviceNames)}

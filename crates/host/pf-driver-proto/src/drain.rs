@@ -35,10 +35,25 @@ pub enum Acquire {
 pub enum Wait {
     Wake,
     Surface,
+    /// The pool asks for the held surface: a pointer shows over a picture that has no
+    /// pointer-free copy.
+    Asked,
     /// The heartbeat interval passed with nothing signalled.
     Timeout,
     /// Anything else, with the raw wait result.
     Failed(u32),
+}
+
+/// What the pool did with an acquired surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// Read, or refused: the driver needs nothing more of it.
+    Done,
+    /// The pool has no copy of it that a pointer can be drawn on, so it stays the driver's
+    /// until the next frame.
+    Kept,
+    /// The encoder reads it in place: kept, and the next acquire waits for that read.
+    Lent,
 }
 
 /// What the shell observed since its last step.
@@ -47,11 +62,12 @@ pub enum Seen {
     Top(Flags),
     Acquired(Acquire),
     Waited(Wait),
-    /// The acquire window closed. `ok`: `FinishedProcessingFrame` succeeded. `hold`: the
-    /// encoder reads the surface in place, so it stays the driver's until the next frame.
+    /// The pool took the held surface as its still picture; `false`: it had no slot for it yet.
+    Retained(bool),
+    /// The acquire window closed. `ok`: `FinishedProcessingFrame` succeeded.
     Finished {
         ok: bool,
-        hold: bool,
+        surface: Surface,
     },
 }
 
@@ -64,7 +80,7 @@ pub enum Next {
     Acquire,
     /// Stamp the drain heartbeat, then wait for a wake, a surface or the heartbeat timeout.
     Wait,
-    /// Keep the held surface as the pool's still picture, then the loop top.
+    /// Pass the held surface to the pool as its still picture.
     Retain,
     /// The acquire window: offer the surface, then `FinishedProcessingFrame`. `queued`: no
     /// empty acquire came since the last frame, so this one was already waiting.
@@ -73,9 +89,9 @@ pub enum Next {
         number: u32,
         queued: bool,
     },
-    /// Stamp the finished frame, wait out the encoder's read when `hold`, then the loop top.
+    /// Stamp the finished frame, wait out the encoder's read when `lent`, then the loop top.
     Finish {
-        hold: bool,
+        lent: bool,
     },
     Exit(Why),
 }
@@ -127,14 +143,17 @@ pub fn step(drain: &mut Drain, seen: Seen) -> Next {
         }
         Seen::Acquired(Acquire::Lost) | Seen::Finished { ok: false, .. } => Next::Exit(Why::Lost),
         Seen::Waited(Wait::Failed(code)) => Next::Exit(Why::WaitFailed(code)),
-        Seen::Waited(Wait::Timeout) if drain.held => {
-            drain.held = false;
-            Next::Retain
-        }
+        Seen::Waited(Wait::Timeout | Wait::Asked) if drain.held => Next::Retain,
         Seen::Waited(_) => Next::Top,
-        Seen::Finished { ok: true, hold } => {
-            drain.held = hold;
-            Next::Finish { hold }
+        Seen::Retained(done) => {
+            drain.held = !done;
+            Next::Top
+        }
+        Seen::Finished { ok: true, surface } => {
+            drain.held = surface != Surface::Done;
+            Next::Finish {
+                lent: surface == Surface::Lent,
+            }
         }
     }
 }
@@ -167,8 +186,8 @@ mod tests {
         }
     }
 
-    fn finished(hold: bool) -> Seen {
-        Seen::Finished { ok: true, hold }
+    fn finished(surface: Surface) -> Seen {
+        Seen::Finished { ok: true, surface }
     }
 
     /// Drives one fresh loop through `script`, each row an observation and the action it must
@@ -186,10 +205,10 @@ mod tests {
         let burst = [
             (CLEAR, Next::Acquire),
             (FRAME, offer(true)),
-            (finished(true), Next::Finish { hold: true }),
+            (finished(Surface::Lent), Next::Finish { lent: true }),
             (CLEAR, Next::Acquire),
             (FRAME, offer(true)),
-            (finished(true), Next::Finish { hold: true }),
+            (finished(Surface::Lent), Next::Finish { lent: true }),
             (STOP, Next::Exit(Why::Terminate)),
         ];
         drive(&burst);
@@ -226,10 +245,11 @@ mod tests {
         drive(&[
             (CLEAR, Next::Acquire),
             (FRAME, offer(true)),
-            (finished(true), Next::Finish { hold: true }),
+            (finished(Surface::Lent), Next::Finish { lent: true }),
             (CLEAR, Next::Acquire),
             (PENDING, Next::Wait),
             (Seen::Waited(Wait::Timeout), Next::Retain),
+            (Seen::Retained(true), Next::Top),
             (CLEAR, Next::Acquire),
             (PENDING, Next::Wait),
             (Seen::Waited(Wait::Timeout), Next::Top),
@@ -237,18 +257,45 @@ mod tests {
     }
 
     #[test]
-    fn only_a_timeout_retains_and_only_a_held_surface() {
-        // A copied frame holds nothing.
+    fn the_pools_ask_retains_a_kept_surface_without_the_timeout() {
         drive(&[
             (FRAME, offer(true)),
-            (finished(false), Next::Finish { hold: false }),
+            (finished(Surface::Kept), Next::Finish { lent: false }),
+            (CLEAR, Next::Acquire),
+            (PENDING, Next::Wait),
+            (Seen::Waited(Wait::Asked), Next::Retain),
+            (Seen::Retained(true), Next::Top),
+            (PENDING, Next::Wait),
+            (Seen::Waited(Wait::Asked), Next::Top),
+        ]);
+    }
+
+    #[test]
+    fn a_retain_that_found_no_slot_is_tried_again() {
+        drive(&[
+            (FRAME, offer(true)),
+            (finished(Surface::Kept), Next::Finish { lent: false }),
+            (PENDING, Next::Wait),
+            (Seen::Waited(Wait::Timeout), Next::Retain),
+            (Seen::Retained(false), Next::Top),
+            (PENDING, Next::Wait),
+            (Seen::Waited(Wait::Timeout), Next::Retain),
+        ]);
+    }
+
+    #[test]
+    fn only_a_held_surface_is_retained() {
+        // A frame the driver is done with holds nothing.
+        drive(&[
+            (FRAME, offer(true)),
+            (finished(Surface::Done), Next::Finish { lent: false }),
             (PENDING, Next::Wait),
             (Seen::Waited(Wait::Timeout), Next::Top),
         ]);
         // A wake or a surface keeps the hold for a later timeout.
         drive(&[
             (FRAME, offer(true)),
-            (finished(true), Next::Finish { hold: true }),
+            (finished(Surface::Lent), Next::Finish { lent: true }),
             (PENDING, Next::Wait),
             (Seen::Waited(Wait::Wake), Next::Top),
             (PENDING, Next::Wait),
@@ -259,9 +306,9 @@ mod tests {
         // The next frame releases the held surface: nothing is left to retain.
         drive(&[
             (FRAME, offer(true)),
-            (finished(true), Next::Finish { hold: true }),
+            (finished(Surface::Lent), Next::Finish { lent: true }),
             (FRAME, offer(true)),
-            (finished(false), Next::Finish { hold: false }),
+            (finished(Surface::Done), Next::Finish { lent: false }),
             (PENDING, Next::Wait),
             (Seen::Waited(Wait::Timeout), Next::Top),
         ]);
@@ -286,7 +333,7 @@ mod tests {
         // A held surface is not retained on the way out.
         drive(&[
             (FRAME, offer(true)),
-            (finished(true), Next::Finish { hold: true }),
+            (finished(Surface::Lent), Next::Finish { lent: true }),
             (PENDING, Next::Wait),
             (
                 Seen::Waited(Wait::Failed(0x80)),
@@ -302,7 +349,7 @@ mod tests {
             (
                 Seen::Finished {
                     ok: false,
-                    hold: true,
+                    surface: Surface::Lent,
                 },
                 Next::Exit(Why::Lost),
             ),
@@ -314,21 +361,21 @@ mod tests {
         drive(&[
             // The first frame of a run counts as queued.
             (FRAME, offer(true)),
-            (finished(false), Next::Finish { hold: false }),
+            (finished(Surface::Done), Next::Finish { lent: false }),
             // Straight after a frame: queued.
             (FRAME, offer(true)),
-            (finished(false), Next::Finish { hold: false }),
+            (finished(Surface::Done), Next::Finish { lent: false }),
             // After one empty acquire, or several: waited for.
             (PENDING, Next::Wait),
             (Seen::Waited(Wait::Surface), Next::Top),
             (FRAME, offer(false)),
-            (finished(false), Next::Finish { hold: false }),
+            (finished(Surface::Done), Next::Finish { lent: false }),
             (PENDING, Next::Wait),
             (Seen::Waited(Wait::Timeout), Next::Top),
             (PENDING, Next::Wait),
             (Seen::Waited(Wait::Surface), Next::Top),
             (FRAME, offer(false)),
-            (finished(false), Next::Finish { hold: false }),
+            (finished(Surface::Done), Next::Finish { lent: false }),
             (FRAME, offer(true)),
         ]);
     }

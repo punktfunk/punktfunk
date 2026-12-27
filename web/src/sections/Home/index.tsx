@@ -53,11 +53,14 @@ import { useLocale } from "@/lib/i18n";
 import { usePerson } from "@/lib/person";
 import { m } from "@/paraglide/messages";
 import { ActivityCard } from "@/sections/Activity";
+import { useInviteFlow } from "@/sections/Devices/InviteFlow";
+import { InviteButton } from "@/sections/Devices/OpenInvites";
 import { connectLink } from "@/sections/Host/ConnectQr";
 import { CopyRow } from "@/sections/Host/CopyRow";
 import { PersonHome } from "@/sections/Person/Home";
 import { Attention } from "./Attention";
 import {
+	ControllerRowView,
 	GameRowView,
 	RecentSessionRow,
 	recordingOf,
@@ -199,7 +202,7 @@ export const gameOf = (s: RuntimeStatus, row: SessionRow) =>
 const SessionRows: FC<{
 	status: RuntimeStatus;
 	actions: SessionActions;
-	profileOf: (row: SessionRow) => AvatarProfile | undefined;
+	profileOf: (row: Pick<SessionRow, "profile">) => AvatarProfile | undefined;
 	coverOf?: (game: ActiveGame) => string | undefined;
 	seat?: boolean;
 	end?: { label: string; onEnd: () => void };
@@ -227,6 +230,15 @@ const SessionRows: FC<{
 				/>
 			);
 		})}
+		{(s.controllers ?? []).map((row) => (
+			<ControllerRowView
+				key={`controller:${row.id}`}
+				row={row}
+				profile={profileOf(row)}
+				seat={seat}
+				{...actions}
+			/>
+		))}
 	</>
 );
 
@@ -244,7 +256,7 @@ const SeatSessions: FC<{
 	});
 	const actions = useSessionActions(status.data?.active_sessions ?? 0);
 	const s = status.data;
-	if (!s || s.sessions.length === 0)
+	if (!s || s.sessions.length + (s.controllers?.length ?? 0) === 0)
 		return (
 			<SeatRowView
 				profile={profile}
@@ -304,6 +316,7 @@ const OperatorHome: FC = () => {
 		},
 	});
 	const host = useGetHostInfo();
+	const invites = useInviteFlow();
 	// A host without profiles answers 404: no names, no seats.
 	const profiles = useListProfiles({
 		query: {
@@ -350,7 +363,7 @@ const OperatorHome: FC = () => {
 	const list = profiles.data ?? [];
 	// One person, no seat words (R9).
 	const named = list.length > 1;
-	const profileOf = (row: SessionRow) =>
+	const profileOf = (row: Pick<SessionRow, "profile">) =>
 		named && row.profile
 			? (list.find((p) => p.id === row.profile?.id) ?? row.profile)
 			: undefined;
@@ -360,7 +373,11 @@ const OperatorHome: FC = () => {
 			isFullSeat(p, host.data?.os, door) &&
 			(p.seat?.state === "occupied" ||
 				p.seat?.state === "starting" ||
-				(door && !!status.data?.sessions.some((r) => r.seat === p.id))),
+				(door &&
+					!!(
+						status.data?.sessions.some((r) => r.seat === p.id) ||
+						status.data?.controllers?.some((r) => r.seat === p.id)
+					))),
 	);
 
 	/**
@@ -413,10 +430,21 @@ const OperatorHome: FC = () => {
 	const streamed = (g: ActiveGame) =>
 		s?.sessions.some((r) => gameOf(s, r) === g) ?? false;
 	const orphans = (s?.games ?? []).filter((g) => !streamed(g));
-	const live = (s?.sessions.length ?? 0) + seats.length + orphans.length > 0;
+	const live =
+		(s?.sessions.length ?? 0) +
+			(s?.controllers?.length ?? 0) +
+			seats.length +
+			orphans.length >
+		0;
 
 	return (
 		<HomeView
+			// A host that can make no invite shows no button here; the Devices page says why.
+			actions={
+				!invites.off && (
+					<InviteButton disabled={!invites.list} onClick={invites.open} />
+				)
+			}
 			attention={<Attention audio={s?.audio} />}
 			status={status}
 			live={live}

@@ -114,7 +114,8 @@ impl StreamState {
     /// capabilities, then blend, gamescope reader and both composite flags. Returns whether the
     /// display asks for a metadata cursor ([`crate::vdisplay::VirtualDisplay::set_hw_cursor`]).
     /// Shared by the capture-loss retarget and the session switch so neither keeps the old
-    /// compositor's plan.
+    /// compositor's plan. A session whose encoder drew no pointer has it painted in instead:
+    /// no metadata, no blend, and no cursor channel for a client that can be told so.
     pub(super) fn retarget_cursor_plan(
         &mut self,
         c: crate::vdisplay::Compositor,
@@ -124,27 +125,30 @@ impl StreamState {
         let captured = crate::vdisplay::GamescopeRoute::captured(route, mirrors);
         let route = captured.as_ref();
         let terms = &self.facts.terms;
+        let painted = self.display.pointer_painted && c.pointer().carries_metadata();
         // Only a Linux box moves a stream to another compositor.
         if cfg!(target_os = "linux") && terms.follows_caps {
-            self.plan.cursor_forward = super::super::handshake::cursor_forward(
-                terms.hello.client_caps,
-                Some(c),
+            self.plan.cursor_forward = !painted
+                && super::super::handshake::cursor_forward(
+                    terms.hello.client_caps,
+                    Some(c),
+                    self.plan.codec,
+                    self.plan.bit_depth,
+                    self.plan.hdr,
+                    self.display.tenure.shares_capture(),
+                    &terms.encoder,
+                );
+        }
+        self.plan.cursor_blend = !painted
+            && crate::session_plan::cursor_blend_for(
+                self.plan.cursor_forward,
+                c,
                 self.plan.codec,
                 self.plan.bit_depth,
                 self.plan.hdr,
-                self.display.tenure.shares_capture(),
+                route,
                 &terms.encoder,
             );
-        }
-        self.plan.cursor_blend = crate::session_plan::cursor_blend_for(
-            self.plan.cursor_forward,
-            c,
-            self.plan.codec,
-            self.plan.bit_depth,
-            self.plan.hdr,
-            route,
-            &terms.encoder,
-        );
         self.plan.gamescope_cursor =
             crate::session_plan::gamescope_cursor_for(c.pointer().has_own_seat(), route);
         self.plan.sdr10_native = crate::session_plan::sdr10_native_for(&self.plan, c, route);
@@ -156,7 +160,44 @@ impl StreamState {
             self.plan.cursor_forward,
             !c.pointer().carries_metadata(),
         );
-        self.plan.cursor_forward || self.display.metadata_composite
+        !painted && (self.plan.cursor_forward || self.display.metadata_composite)
+    }
+
+    /// Whether the host has to draw a pointer the running encoder can't: the display sends it
+    /// beside the picture for a blend the plan predicted. Not so while a client draws it, nor
+    /// where the portal painted it in after all.
+    #[cfg(target_os = "linux")]
+    pub(super) fn pointer_undrawn(&self) -> bool {
+        let d = &self.display;
+        let host_draws = match d.cursor_fwd {
+            Some(_) => {
+                d.no_overlay_means_off_output
+                    && !self.shared.cursor_client_draws.load(Ordering::Relaxed)
+            }
+            None => d.metadata_composite,
+        };
+        host_draws
+            && self.plan.cursor_blend
+            && !d.pointer_painted
+            && d.compositor.pointer().carries_metadata()
+            && !self.live.enc.caps().blends_cursor
+    }
+
+    /// Have the compositor paint the pointer into the picture once the encoder says it draws
+    /// none. Read every tick: an encoder can lose its blend with its first frame or later, and a
+    /// client can hand the pointer back at any time. Asked once a session.
+    #[cfg(target_os = "linux")]
+    pub(super) fn on_undrawn_pointer(&mut self) {
+        if !self.pointer_undrawn() {
+            return;
+        }
+        match self.rebuild(super::rebuild_plan::RebuildAsk::Pointer) {
+            Ok(super::rebuild::Rebuilt::Kept(e)) | Err(e) => tracing::warn!(
+                error = %format!("{e:#}"),
+                "the pointer stays out of the picture — the display that paints it did not come up"
+            ),
+            Ok(_) => tracing::info!("the compositor paints the pointer into the picture"),
+        }
     }
 
     /// Forward the pointer exactly while the plan that runs says so. A session that starts to
@@ -167,6 +208,7 @@ impl StreamState {
         if forwards == self.display.cursor_fwd.is_some() {
             return;
         }
+        (self.shared.frame_map.pointer_hidden).store(false, Ordering::Relaxed);
         if forwards {
             self.shared
                 .cursor_client_draws
@@ -207,6 +249,7 @@ impl StreamState {
                 self.forward_pointer();
                 self.live.frame.cursor = None;
             } else {
+                (self.shared.frame_map.pointer_hidden).store(false, Ordering::Relaxed);
                 #[cfg(not(target_os = "windows"))]
                 self.composite_live_cursor(
                     "host-composite active but the capture has no live cursor overlay (no \
@@ -231,8 +274,9 @@ impl StreamState {
         }
     }
 
-    /// Send a client that draws the pointer its live place: each tick, and on a move between
-    /// ticks ([`crate::send_pacing::Waited::Pointer`]).
+    /// Send a client that draws the pointer its live place, and tell the input thread whether an
+    /// app hides it: each tick, and on a move between ticks
+    /// ([`crate::send_pacing::Waited::Pointer`]).
     pub(super) fn forward_pointer(&mut self) {
         let Some(fwd) = self.display.cursor_fwd.as_mut() else {
             return;
@@ -241,13 +285,12 @@ impl StreamState {
             return;
         }
         let live = self.live.capturer.cursor().and_then(|c| c.overlay());
-        let reframe = *self
-            .shared
-            .frame_map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let overlay = live.as_ref().or(self.live.frame.cursor.as_ref());
+        let map = &self.shared.frame_map;
+        (map.pointer_hidden).store(overlay.is_some_and(|o| !o.visible), Ordering::Relaxed);
+        let reframe = *map.framing();
         fwd.tick(
-            live.as_ref().or(self.live.frame.cursor.as_ref()),
+            overlay,
             &reframe,
             &self.facts.conn,
             &self.ends.cursor_shape_tx,
@@ -295,8 +338,10 @@ impl StreamState {
         let client_steers = self.display.cursor_fwd.is_some()
             && self.shared.cursor_client_draws.load(Ordering::Relaxed);
         let unconditional = if client_steers { 1 } else { 2 };
-        let composite_starved = ((self.display.cursor_fwd.is_some() && !client_steers)
-            || self.display.metadata_composite)
+        // Without a planned blend the pointer is in the picture, and no overlay is ever due.
+        let composite_starved = self.plan.cursor_blend
+            && ((self.display.cursor_fwd.is_some() && !client_steers)
+                || self.display.metadata_composite)
             && self
                 .live
                 .capturer
@@ -328,8 +373,47 @@ impl StreamState {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "linux")]
     use super::*;
+
+    /// The input thread hears of a hide while the client draws the pointer, and only then: a
+    /// host that composites reads no hide, and a stale one would turn positions into motion.
+    #[test]
+    fn the_input_thread_hears_of_a_hidden_pointer() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.display.cursor_fwd = Some(crate::native::cursor_fwd::CursorForwarder::new());
+        for (visible, client_draws, hidden) in [
+            (true, true, false),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            let overlay = pf_frame::CursorOverlay {
+                x: 4,
+                y: 4,
+                w: 1,
+                h: 1,
+                rgba: Arc::new(vec![255; 4]),
+                serial: 1,
+                hot_x: 0,
+                hot_y: 0,
+                visible,
+            };
+            f.st.live.capturer = Box::new(pf_capture::FakeCapturer {
+                cursor: Some(pf_capture::FakeCursor {
+                    overlay: Some(overlay),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            (f.st.shared.cursor_client_draws).store(client_draws, Ordering::Relaxed);
+            f.st.tick_cursor();
+            let heard = &f.st.shared.frame_map.pointer_hidden;
+            assert_eq!(
+                heard.load(Ordering::Relaxed),
+                hidden,
+                "{visible} {client_draws}"
+            );
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

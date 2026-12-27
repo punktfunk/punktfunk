@@ -39,6 +39,21 @@ pub(crate) fn emit_display_event(ev: DisplayEvent) {
     }
 }
 
+/// What the display pool asks the host about games. Unset, keep-alive alone keeps a display.
+#[cfg(target_os = "linux")]
+pub static GAME_HOOKS: std::sync::OnceLock<GameHooks> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+pub struct GameHooks {
+    /// The settings leave a game running after its stream: one the client stopped (`true`), or one
+    /// whose connection dropped. Asked under no lock.
+    pub leaves: fn(stopped: bool) -> bool,
+    /// A game the host can follow runs in this compositor process. Reads processes.
+    pub runs_in: fn(u32) -> bool,
+    /// The host is ending the game this compositor process goes down with. Asked under no lock.
+    pub ends_in: fn(u32) -> bool,
+}
+
 /// Backend contract: [`DisplayOwnership`], [`VirtualOutput`], [`VirtualDisplay`].
 /// Re-exported so `crate::VirtualDisplay` stays the public name.
 #[path = "vdisplay/backend.rs"]
@@ -109,15 +124,18 @@ pub use routing::{
     launch_is_steam, log_silent_gamescope, pin_tablet_to_streamed_head,
     point_injector_at_game_mode, point_injector_at_managed_session, release_managed_session,
     steam_appid_from_launch, steam_in_managed_session, steam_in_spawned_gamescope, steam_owns_desk,
-    watch_steam_game_exit, GamescopeHdrContent, TabletIdentity, WorkspaceClaim,
+    steam_runs_beside, watch_steam_game_exit, GamescopeHdrContent, GamescopeHeldOnScreen,
+    TabletIdentity, WorkspaceClaim,
 };
 
 /// Each compositor's facts and how the host picks the one it drives.
 #[path = "vdisplay/compositor.rs"]
 mod compositor;
+pub use compositor::{
+    available, detect, live_compositor, to_probe, Compositor, DisplayKind, WindowList,
+};
 #[cfg(target_os = "linux")]
-pub use compositor::in_use;
-pub use compositor::{available, detect, to_probe, Compositor, DisplayKind, WindowList};
+pub use compositor::{in_use, unsupported_desktop, UnsupportedDesktop};
 
 /// Serializes this crate's process-env reads against its env writers.
 ///
@@ -177,6 +195,13 @@ pub fn screen_target(fp: Option<&str>, may_choose: bool) -> (policy::DisplayTarg
     (target.unwrap_or(policy::DisplayTarget::Own), false)
 }
 
+/// Whether nothing names a screen for the device `fp` (hex), so [`screen_target`] is its own
+/// screen for want of another: no env pin, no pick of its row that counts, no host-wide screen.
+pub fn names_no_screen(fp: Option<&str>, may_choose: bool) -> bool {
+    pf_host_config::config().capture_monitor.is_none()
+        && policy::prefs().get().screen_for(fp, may_choose).is_none()
+}
+
 /// Heads a live mirror streams now, each with the device (fingerprint hex) it streams to.
 /// `None` is a session that named no device.
 pub fn streamed_monitors() -> Vec<(String, Option<String>)> {
@@ -186,6 +211,20 @@ pub fn streamed_monitors() -> Vec<(String, Option<String>)> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     Vec::new()
+}
+
+/// The description of the monitor a live mirror streams to the device `fp` (hex); `None` names a
+/// session without a device.
+pub fn streamed_to(fp: Option<&str>) -> Option<String> {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        mirror::streamed_to(fp)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = fp;
+        None
+    }
 }
 
 /// Whether a session opened now on `target` streams that monitor instead of a virtual display:
@@ -450,12 +489,19 @@ impl DisplayAsleep {
 #[path = "vdisplay/mirror.rs"]
 mod mirror;
 
+/// The picture of the desktop session a flat game runs in, beside a VR session.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/desk.rs"]
+mod desk;
+#[cfg(target_os = "linux")]
+pub use desk::{open_desk, DeskGames};
+
 // The displays a macOS host lists, mirrors and makes.
 #[cfg(target_os = "macos")]
 #[path = "vdisplay/macos.rs"]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{creates_displays, display_hdr, hdr_displays};
+pub use macos::{creates_displays, declare_user_activity, display_hdr, hdr_displays};
 
 // The private CoreGraphics classes behind a macOS virtual display, and nothing else.
 #[cfg(target_os = "macos")]
@@ -468,6 +514,7 @@ mod macos_virtual;
 // Pure lifecycle state machine (refcount + linger + pin). Registry executes the transitions.
 #[path = "vdisplay/lifecycle.rs"]
 pub(crate) mod lifecycle;
+pub use lifecycle::{Access, QuitFlag};
 
 // What a suspend did to the keep-alive windows. Read by the lifecycle owners' linger ticks.
 #[path = "vdisplay/suspend.rs"]
@@ -617,7 +664,7 @@ fn unconfigured_topology() -> policy::Topology {
 #[path = "vdisplay/linux/gamescope.rs"]
 mod gamescope;
 #[cfg(target_os = "linux")]
-pub use gamescope::{GpuNeedsReset, NoVulkanDriver};
+pub use gamescope::{logs as gamescope_logs, GpuNeedsReset, NoVulkanDriver};
 
 /// The SteamOS takeover's restart verdict. Unconditional so its table runs without systemd.
 #[path = "vdisplay/linux/gamescope/launch.rs"]
@@ -625,11 +672,11 @@ mod gamescope_launch;
 
 /// Hidden `gamescope-splash` subcommand: X11 client backgrounded beside the
 /// nested app so the compositor composites (and PipeWire delivers) before
-/// Steam paints. Blocks for the session; gamescope's reaper tears it down.
-/// `vdisplay/linux/gamescope/splash.rs`.
+/// Steam paints. `args` follow the subcommand. Blocks for the session;
+/// gamescope's reaper tears it down. `vdisplay/linux/gamescope/splash.rs`.
 #[cfg(target_os = "linux")]
-pub fn gamescope_splash_client() -> anyhow::Result<()> {
-    gamescope::splash_run()
+pub fn gamescope_splash_client(args: &[String]) -> anyhow::Result<()> {
+    gamescope::splash_run(args)
 }
 
 /// Can a gamescope session on this host stream 10-bit BT.2020 PQ?
@@ -648,6 +695,13 @@ pub fn gamescope_hdr_available(route: Option<&GamescopeRoute>) -> bool {
         #[cfg(target_os = "linux")]
         gamescope::gamescope_hdr_capable,
     )
+}
+
+/// Does our Hyprland capture plugin answer, and now hand this host each head in the head's
+/// own colour? Without it a Hyprland capture is an sRGB copy, whatever the head is lit in.
+#[cfg(target_os = "linux")]
+pub fn hyprland_capture_keeps_head_colour() -> bool {
+    hyprland::capture_keeps_head_colour()
 }
 
 /// Will gamescope paint the pointer into its PipeWire node (no XFixes blend)?
@@ -861,7 +915,7 @@ mod gnome_windows;
 // DPMS of the box's own panels: gamescope honors `Topology::Exclusive` with
 // no desktop output. GNOME cannot (Mutter has no client DPMS). Outputs cannot
 // be disabled (KWin refuses zero enabled); DPMS-off is the translation.
-// Refcounted; `gamescope` consumes it, best-effort. `mirror` wakes its head here.
+// Refcounted; `gamescope` consumes it, best-effort. `mirror` and `desk` wake a head here.
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/panel_dpms.rs"]
 mod panel_dpms;

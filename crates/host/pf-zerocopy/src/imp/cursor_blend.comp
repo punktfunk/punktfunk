@@ -190,7 +190,9 @@ void main() {
             rmw_byte(off / 4u, off % 4u, y_of(s), s.a);
         }
     }
-    // Chroma: two UV samples covering the span's 2x2 blocks, alpha-weighted.
+    // Chroma: two UV samples covering the span's 2x2 blocks. The pointer's colour is the mean of
+    // its texels weighted by alpha, and it covers the sample by the mean alpha of every surface
+    // pixel in the block: a texel the pointer leaves clear counts as background.
     // Because py_top sits on the chroma grid, sample uvy covers exactly luma rows py_top and
     // py_top+1 — the rows averaged below. The UV plane starts at row surfH; sample (uvx, uvy)
     // lives at uv_base + uvy*pitch + uvx*2.
@@ -212,15 +214,15 @@ void main() {
                 int cx = px - pc.ox;
                 int cy = py - pc.oy;
                 if (px < 0 || py < 0 || px >= int(pc.surfW) || py >= int(pc.surfH)) continue;
+                cnt++;
                 uvec4 s = cursor_px(cx, cy);
                 if (s.a == 0u) continue;
                 ua += u_of(s) * float(s.a);
                 va += v_of(s) * float(s.a);
                 wa += float(s.a);
-                cnt++;
             }
         }
-        if (wa <= 0.0 || cnt == 0) continue;
+        if (wa <= 0.0) continue;
         uint U = uint(clamp(ua / wa + 0.5, 0.0, 255.0));
         uint V = uint(clamp(va / wa + 0.5, 0.0, 255.0));
         uint amean = uint(clamp(wa / float(cnt) + 0.5, 0.0, 255.0));

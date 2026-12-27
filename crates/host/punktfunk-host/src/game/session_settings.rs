@@ -46,6 +46,17 @@ impl GameOnSessionEnd {
             Self::Always => "always",
         }
     }
+
+    /// Whether the game runs on for good once its session is over: one the client `stopped`, or
+    /// one whose connection dropped.
+    #[cfg(target_os = "linux")]
+    pub fn leaves(self, stopped: bool) -> bool {
+        match self {
+            Self::Keep => true,
+            Self::OnQuit => !stopped,
+            Self::Always => false,
+        }
+    }
 }
 
 /// What to do with a title this client already has running when it launches a
@@ -309,6 +320,20 @@ mod tests {
         assert_eq!(s.game_on_session_end, GameOnSessionEnd::Keep);
         assert_eq!(s.disconnect_grace_seconds, 300);
         assert_eq!(s.version, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_choice_leaves_what_it_does_not_close() {
+        use GameOnSessionEnd::{Always, Keep, OnQuit};
+        assert_eq!(
+            [Keep, OnQuit, Always].map(|c| c.leaves(true)),
+            [true, false, false]
+        );
+        assert_eq!(
+            [Keep, OnQuit, Always].map(|c| c.leaves(false)),
+            [true, true, false]
+        );
     }
 
     #[test]

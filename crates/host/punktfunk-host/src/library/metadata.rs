@@ -257,7 +257,12 @@ fn sanitize_fill(f: &mut MetadataFill) -> usize {
             dropped += 1;
         }
     }
-    let m = &mut f.meta;
+    dropped + sanitize_meta(&mut f.meta)
+}
+
+/// Drop every value too long or too empty to store. Returns how many went.
+pub(super) fn sanitize_meta(m: &mut GameMeta) -> usize {
+    let mut dropped = 0;
     for (field, max) in [
         (&mut m.platform, TEXT_MAX),
         (&mut m.description, DESCRIPTION_MAX),
@@ -294,6 +299,7 @@ fn fill_is_empty(f: &MetadataFill) -> bool {
         && m.tags.is_empty()
         && m.region.is_none()
         && m.players.is_none()
+        && m.age_ratings.is_empty()
 }
 
 /// Insert `source` where a new one of its kind belongs, or update its declared matching.
@@ -569,6 +575,12 @@ fn fill_entry(g: &mut GameEntry, pick: Option<&Artwork>, found: &[Contribution])
             filled.insert("players".into(), c.source.to_string());
         }
     }
+    if m.age_ratings.is_empty() {
+        if let Some(c) = found.iter().find(|c| !c.fill.meta.age_ratings.is_empty()) {
+            m.age_ratings.clone_from(&c.fill.meta.age_ratings);
+            filled.insert("age_ratings".into(), c.source.to_string());
+        }
+    }
     filled.extend(genres.into_iter().chain(tags));
 }
 
@@ -594,6 +606,7 @@ mod tests {
             filled: BTreeMap::new(),
             install: None,
             own: false,
+            accounts: TitleAccounts::default(),
             meta: GameMeta::default(),
         }
     }

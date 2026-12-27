@@ -25,11 +25,14 @@ impl<W: Write> EmulationPrevention<W> {
         }
     }
 
+    /// Holds the last two bytes back. When both are zero and `curr_byte` is 3 or less, they go
+    /// out with an emulation prevention byte, and `curr_byte` starts the next pair: it can be a
+    /// zero itself.
     fn write_byte(&mut self, curr_byte: u8) -> std::io::Result<()> {
         if self.prev_bytes[1] == Some(0x00) && self.prev_bytes[0] == Some(0x00) && curr_byte <= 0x03
         {
-            self.out.write_all(&[0x00, 0x00, 0x03, curr_byte])?;
-            self.prev_bytes = [None; 2];
+            self.out.write_all(&[0x00, 0x00, 0x03])?;
+            self.prev_bytes = [Some(curr_byte), None];
         } else {
             if let Some(byte) = self.prev_bytes[1] {
                 self.out.write_all(&[byte])?;
@@ -307,5 +310,32 @@ mod tests {
         test(&[0x00, 0x00, 0x00, 0x01], &[0x00, 0x00, 0x03, 0x00, 0x01]);
         test(&[0x00, 0x00, 0x00, 0x02], &[0x00, 0x00, 0x03, 0x00, 0x02]);
         test(&[0x00, 0x00, 0x00, 0x03], &[0x00, 0x00, 0x03, 0x00, 0x03]);
+    }
+
+    /// A zero right after an emulation prevention byte is the first of the next pair, so a run
+    /// of zeros of any length, before any byte, never reads as a start code.
+    #[test]
+    fn a_long_run_of_zeros_holds_no_start_code() {
+        for zeros in 0..=12 {
+            for last in 0..=0xffu8 {
+                let mut input = vec![0x00; zeros];
+                input.extend([last, 0x80]);
+                let mut buf = Vec::<u8>::new();
+                {
+                    let mut writer = NaluWriter::new(&mut buf, true);
+                    for byte in &input {
+                        writer.write_f(8, *byte).unwrap();
+                    }
+                }
+                assert!(
+                    !buf.windows(3).any(|w| w[..2] == [0, 0] && w[2] <= 2),
+                    "{zeros} zeros, {last:#04x}: {buf:02x?}"
+                );
+                let mut reader = BitReader::new(&buf, true);
+                for byte in &input {
+                    assert_eq!(*byte, reader.read_bits::<u8>(8).unwrap());
+                }
+            }
+        }
     }
 }

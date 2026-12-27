@@ -247,7 +247,7 @@ thread_local! {
     /// Per-thread copy stream. `None` until first use; `Some(null)` = creation failed, use the
     /// NULL stream. Per-thread so `cuStreamSynchronize` waits only this worker's copies.
     static COPY_STREAM: std::cell::Cell<Option<CUstream>> = const { std::cell::Cell::new(None) };
-    /// The event [`copy_stream_sync_deadline`] re-records on this thread's copy stream.
+    /// The event [`copy_stream_mark`] re-records on this thread's copy stream.
     static COPY_EVENT: CopyEvent = const { CopyEvent(std::cell::Cell::new(std::ptr::null_mut())) };
 }
 
@@ -337,40 +337,59 @@ pub fn copy_stream_sync() -> Result<()> {
 
 /// [`copy_stream_sync`] with a ceiling. `cuStreamSynchronize` has no timeout, and a wait on an
 /// external semaphore whose signaller died can never be satisfied — polling an event instead
-/// costs the encode thread a bounded stall rather than the whole session. The thread's one
-/// event is re-recorded each call; a record replaces the last one, even one never reached.
+/// costs the encode thread a bounded stall rather than the whole session.
 pub fn copy_stream_sync_deadline(budget: std::time::Duration) -> Result<()> {
+    copy_stream_mark()?;
+    if !copy_stream_reach_mark(budget)? {
+        bail!(
+            "the copy stream did not drain within {:?} — the fused pass never \
+             signalled (a dead convert worker leaves its timeline value unreachable)",
+            budget
+        );
+    }
+    Ok(())
+}
+
+/// Mark this thread's copy stream behind the work queued on it so far, for
+/// [`copy_stream_reach_mark`]. A thread has one mark: a new one replaces the last, even one
+/// never reached. Context must be current.
+pub fn copy_stream_mark() -> Result<()> {
     COPY_EVENT.with(|slot| {
         let mut event = slot.0.get();
         // SAFETY: context current (doc contract). `&mut event` is a live out-param, and a new
-        // event goes into `slot`, which destroys it with the thread. `cuEventRecord` and
-        // `cuEventQuery` take it by value.
+        // event goes into `slot`, which destroys it with the thread. `cuEventRecord` takes it by
+        // value.
         unsafe {
             if event.is_null() {
                 ck(cuEventCreate(&mut event, 0), "cuEventCreate")?;
                 slot.0.set(event);
             }
-            ck(cuEventRecord(event, copy_stream()), "cuEventRecord")?;
-            let deadline = std::time::Instant::now() + budget;
-            loop {
-                let r = cuEventQuery(event);
-                if r == 0 {
-                    return Ok(());
-                }
-                if r != CUDA_ERROR_NOT_READY {
-                    return ck(r, "cuEventQuery");
-                }
-                if std::time::Instant::now() >= deadline {
-                    bail!(
-                        "the copy stream did not drain within {:?} — the fused pass never \
-                         signalled (a dead convert worker leaves its timeline value unreachable)",
-                        budget
-                    );
-                }
-                std::thread::sleep(std::time::Duration::from_micros(50));
-            }
+            ck(cuEventRecord(event, copy_stream()), "cuEventRecord")
         }
     })
+}
+
+/// Whether this thread's copy stream runs up to its last [`copy_stream_mark`] within `budget`,
+/// a CPU wait. A zero budget looks once and does not wait. A thread that set no mark has nothing
+/// to wait for. Context must be current.
+pub fn copy_stream_reach_mark(budget: std::time::Duration) -> Result<bool> {
+    let event = COPY_EVENT.with(|slot| slot.0.get());
+    if event.is_null() {
+        return Ok(true);
+    }
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        // SAFETY: context current (doc contract); `event` is this thread's live event, taken by
+        // value.
+        let r = unsafe { cuEventQuery(event) };
+        if r != CUDA_ERROR_NOT_READY {
+            return ck(r, "cuEventQuery").map(|()| true);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_micros(50));
+    }
 }
 
 /// `sync: false` carries `copy_async`'s source-lifetime contract.

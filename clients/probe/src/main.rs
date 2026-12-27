@@ -10,7 +10,8 @@
 //! Usage: `punktfunk-probe [--connect HOST:PORT] [--mode WxHxFPS] [--out FILE]
 //! [--bitrate KBPS] [--codec auto|h264|hevc|av1|pyrowave]
 //! [--input-test|--mic-test|--touch-test|--type TEXT|--pad-audio-test [--pads N]]
-//! [--pin HEX|--pair -] [--compositor NAME] [--gamepad NAME] [--trajectory FILE] |
+//! [--pin HEX|--pair -] [--compositor NAME] [--gamepad NAME]
+//! [--trajectory FILE] [--send-file PATH] |
 //! --discover [SECS]`
 #![forbid(unsafe_code)]
 
@@ -156,6 +157,14 @@ struct Args {
     /// `--link <achievable_kbps>[:<capacity_kbps>]` — what the shaped path is, for the two
     /// summary metrics a client cannot measure from inside its own session.
     link: trajectory::Link,
+    /// `--send-file PATH` — send this file or folder to the host twenty seconds in. With
+    /// `--trajectory` it prints the stream's frames, latency and round trip before and during
+    /// the send. Without, it prints how long a key press takes to reach the host.
+    send_file: Option<std::path::PathBuf>,
+    /// `--copy-file PATH --read-with COMMAND` or `--pull-copied DEST`, with `--trajectory`: a
+    /// paste of copied files beside the stream, in either direction ([`trajectory::Move`]).
+    /// `--move-nothing` prints the same table with nothing beside the stream.
+    pasted: Option<trajectory::Move>,
     /// `--profile NAME` — the row name the trajectory summary prints under.
     profile: String,
     /// `--as ID` — play as this profile. A host that places it elsewhere answers with a
@@ -235,6 +244,8 @@ type CtlRx = v2io::FrameReader<quinn::RecvStream>;
 #[derive(Clone)]
 struct Wire {
     conn: quinn::Connection,
+    /// The endpoint that dialed `conn`: a send dials its own connection from it.
+    ep: quinn::Endpoint,
 }
 
 impl Wire {
@@ -466,6 +477,16 @@ fn parse_argv(argv: Vec<String>) -> Args {
                 }
             },
         },
+        send_file: get("--send-file").map(std::path::PathBuf::from),
+        pasted: match (get("--copy-file"), get("--read-with"), get("--pull-copied")) {
+            (Some(path), Some(read_with), _) => Some(trajectory::Move::Copy {
+                path: path.into(),
+                read_with: read_with.to_string(),
+            }),
+            (_, _, Some(dest)) => Some(trajectory::Move::Pull(dest.into())),
+            _ if argv.iter().any(|a| a == "--move-nothing") => Some(trajectory::Move::Nothing),
+            _ => None,
+        },
         profile: get("--profile").unwrap_or("rig").to_string(),
         as_profile: get("--as").map(str::to_string),
         redirected: false,
@@ -585,6 +606,9 @@ fn run(args: Args) -> Result<()> {
             args.preferred_codec,
             args.launch.clone(),
             colour_caps(),
+            args.pasted
+                .clone()
+                .or_else(|| args.send_file.clone().map(trajectory::Move::Send)),
         );
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -736,7 +760,10 @@ fn follow(args: &mut Args, to: &punktfunk_core::quic::v2::msg::Redirect) -> Resu
 
 async fn session(mut args: Args) -> Result<()> {
     let (ep, quic, shared) = connect(&args).await?;
-    let conn = Wire { conn: quic.clone() };
+    let conn = Wire {
+        conn: quic.clone(),
+        ep: ep.clone(),
+    };
     let (mut send, recv) = conn.open_bi().await.context("open control stream")?;
     // Frame every read on the control stream through the resumable reader, exactly as the client
     // pump does: `clock_sync` bounds each read with a timeout, and a frame straddling two wakeups
@@ -794,7 +821,7 @@ async fn session(mut args: Args) -> Result<()> {
         loss_ppm: AtomicU32::new(u32::MAX),
         ..Counters::default()
     });
-    control_plane(&args, &conn, send, recv, &counters).await?;
+    control_plane(&args, &conn, send, recv, &counters, clock_offset_ns).await?;
     if args.input_test {
         spawn_input_test(&conn, args.mode);
     }
@@ -1181,6 +1208,7 @@ async fn control_plane(
     send: CtlTx,
     recv: CtlRx,
     counters: &Arc<Counters>,
+    clock_offset_ns: Option<i64>,
 ) -> Result<()> {
     let link_kbps = args.link_kbps.unwrap_or(0);
     if link_kbps != 0 {
@@ -1210,11 +1238,99 @@ async fn control_plane(
         );
     } else if args.cursor_watch {
         spawn_cursor_test(conn, send, recv, false, true, false);
+    } else if let Some(path) = args.send_file.clone() {
+        let offset_ns = clock_offset_ns.unwrap_or(0);
+        spawn_key_timing(
+            conn,
+            send,
+            recv,
+            offset_ns,
+            path,
+            args.seconds.unwrap_or(120),
+        );
     } else {
         spawn_loss_relay(conn.conn.clone(), send, counters, link_kbps);
         spawn_screen_log(recv);
     }
     Ok(())
+}
+
+/// `--send-file` without `--trajectory`: how long a control message takes to reach the host,
+/// before a send and during it. A key edge rides that stream, so this is a key press's delay.
+///
+/// A `ClockProbe` leaves every 20 ms and the host stamps it on arrival. The times carry the
+/// clock offset's error, the same in both columns, so read the difference between them.
+fn spawn_key_timing(
+    conn: &Wire,
+    mut send: CtlTx,
+    mut recv: CtlRx,
+    offset_ns: i64,
+    path: std::path::PathBuf,
+    seconds: u64,
+) {
+    use punktfunk_core::files::{FileCommand, FileEvent};
+    use punktfunk_core::quic::{wall_clock_ns, ClockEcho, ClockProbe};
+    let (events_tx, events) = std::sync::mpsc::channel();
+    let (commands, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let no_video_loss = Arc::new(|| 0);
+    tokio::spawn(punktfunk_core::files::run(
+        conn.conn.clone(),
+        conn.ep.clone(),
+        events_tx,
+        cmd_rx,
+        no_video_loss,
+    ));
+    tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        // The table prints before the session's own end takes this task with it.
+        let give_up = std::time::Duration::from_secs(seconds.saturating_sub(2));
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(20));
+        // Before the send, and during it.
+        let mut times: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+        let mut sending = false;
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    if !sending && started.elapsed() >= trajectory::SEND_AFTER {
+                        let paths = vec![path.clone()];
+                        let _ = commands.send(FileCommand::Send { send: 1, paths });
+                        sending = true;
+                    }
+                    if let Ok(FileEvent::Ended { report, .. }) = events.try_recv() {
+                        println!("send: {:?}, {} of {} files", report.end, report.landed, report.files);
+                        break;
+                    }
+                    if started.elapsed() >= give_up {
+                        println!("send: still going when the session ended");
+                        break;
+                    }
+                    let probe = ClockProbe { t1_ns: wall_clock_ns() };
+                    if v2io::send(&mut send, &probe).await.is_err() {
+                        break;
+                    }
+                }
+                frame = recv.read_frame() => {
+                    let Ok((ty, body)) = frame else { break };
+                    if let Ok(echo) = decode::<ClockEcho>(ty, &body) {
+                        let took = echo.t2_ns as i128 - echo.t1_ns as i128 - offset_ns as i128;
+                        if sending || started.elapsed() >= trajectory::SETTLED_AFTER {
+                            times[usize::from(sending)].push((took.max(0) / 1000) as u64);
+                        }
+                    }
+                }
+            }
+        }
+        let [before, during] = &mut times;
+        println!(
+            "{:<24}{:>10}{:>10}",
+            "key press to host", "before", "during"
+        );
+        println!("{:<24}{:>10}{:>10}", "samples", before.len(), during.len());
+        for (name, p) in [("p50 ms", 0.5), ("p95 ms", 0.95), ("max ms", 1.0)] {
+            let ms = |v: &mut Vec<u64>| format!("{:.2}", percentile(v, p) as f64 / 1000.0);
+            println!("{:<24}{:>10}{:>10}", name, ms(before), ms(during));
+        }
+    });
 }
 
 /// One line per `StreamConfig`: the stream, its epoch, the mode it delivers and the picture it

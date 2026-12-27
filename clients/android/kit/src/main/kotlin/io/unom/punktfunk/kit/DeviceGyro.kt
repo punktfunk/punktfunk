@@ -30,9 +30,9 @@ import android.view.WindowManager
  * Two properties this class enforces itself:
  *  - samples ride a dedicated [HandlerThread] with batching disabled (`maxReportLatencyUs = 0`) —
  *    sensor batching would trade the exact latency gyro aim exists to avoid;
- *  - a stand-down edge (a pad with its own motion takes pad 0, or [stop]) sends ONE zero-gyro
- *    sample, so the host's virtual pad never keeps re-emitting an angular velocity this device
- *    stopped producing.
+ *  - a stand-down edge (a pad with its own motion takes pad 0, the quick-action ring opens, or
+ *    [stop]) sends ONE zero-gyro sample, so the host's virtual pad never keeps re-emitting an
+ *    angular velocity this device stopped producing.
  *
  * Units are the wire contract, converted by [Gamepad.motionGyroWire] / [Gamepad.motionAccelWire] —
  * the same two functions [PadSensors] uses, so a scale this client ever has to correct is corrected
@@ -135,11 +135,10 @@ class DeviceGyro(
                 for (i in 0..2) lastAccel[i] = Gamepad.motionAccelWire(v[i])
             }
             Sensor.TYPE_GYROSCOPE -> {
-                // The write gate, per sample: sends must be on at all (the forwarding
-                // preference AND the session's GAMEPAD grant — an AccessUpdate can revoke it
-                // mid-session), pad 0 must exist (motion never creates a pad) and must not have
-                // a motion source of its own (its IMU is streaming).
-                val write = router.sendsEnabled() && router.padPresent(0) &&
+                // Asked per sample: an AccessUpdate can revoke the GAMEPAD grant and the ring can
+                // take the pads mid-session. Pad 0 must exist, as motion never creates a pad, and
+                // must have no motion source of its own.
+                val write = router.sendsEnabled() && !router.ringOpen && router.padPresent(0) &&
                     !router.padHasOwnMotion(0)
                 if (!write) {
                     // Stand-down edge: never leave the last angular velocity latched host-side.

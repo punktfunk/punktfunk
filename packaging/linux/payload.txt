@@ -34,7 +34,6 @@ host usr/share/alsa/ucm2/USB-Audio/Punktfunk/DualSense-PS5-Haptic.conf
 host usr/share/alsa/ucm2/USB-Audio/Punktfunk/DualSense-PS5-Haptic-HiFi.conf
 host usr/share/applications/io.unom.punktfunk.host.desktop
 host usr/share/applications/io.unom.punktfunk.starthost.desktop
-host usr/share/applications/io.unom.punktfunk.webconsole.desktop
 host usr/share/icons/hicolor/22x22/apps/punktfunk-tray.png
 host usr/share/icons/hicolor/22x22/apps/punktfunk-tray-degraded.png
 host usr/share/icons/hicolor/22x22/apps/punktfunk-tray-error.png
@@ -51,8 +50,11 @@ host usr/lib/punktfunk/steamvr/bin/linux64/driver_punktfunk.so
 host usr/lib/punktfunk/steamvr/resources/driver.vrresources
 host usr/lib/punktfunk/steamvr/resources/icons/playstation_vr2_sense_left.svg
 host usr/lib/punktfunk/steamvr/resources/icons/playstation_vr2_sense_right.svg
+host usr/lib/punktfunk/steamvr/resources/input/PROVENANCE.md
+host usr/lib/punktfunk/steamvr/resources/input/legacy_bindings_playstation_vr2_sense.json
 host usr/lib/punktfunk/steamvr/resources/input/playstation_vr2_sense_profile.json
 host usr/lib/punktfunk/steamvr/resources/input/playstation_vr2_sense_remapping.json
+host usr/lib/punktfunk/steamvr/resources/input/vrcompositor_bindings_playstation_vr2_sense.json
 host usr/lib/punktfunk/steamvr/resources/rendermodels/PROVENANCE.md
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_left/playstation_vr2_sense_left.json
 host usr/lib/punktfunk/steamvr/resources/rendermodels/playstation_vr2_sense_left/playstation_vr2_sense_left.mtl

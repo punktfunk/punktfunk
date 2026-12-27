@@ -8,7 +8,6 @@ use pf_frame::PixelFormat;
 fn in_flight_frame_owns_the_raw_source_hold() {
     let hold: pf_frame::FrameHold = std::sync::Arc::new(());
     let frame = InFlight {
-        slot: 0,
         pts_ns: 0,
         cap: 1,
         seq: 0,
@@ -16,7 +15,6 @@ fn in_flight_frame_owns_the_raw_source_hold() {
         t0: std::time::Instant::now(),
         cpu_ns: [0; 4],
         _src_hold: Some(hold.clone()),
-        src_key: None,
     };
     assert_eq!(std::sync::Arc::strong_count(&hold), 2);
     drop(frame);
@@ -215,8 +213,8 @@ fn pyrowave_smoke_cpu_rgb24() {
     }
 }
 
-/// Each slot owns only conversion images and cursor staging. The 512 MiB ceiling
-/// catches a bitstream or import cache becoming per-slot at 4K.
+/// The slot's conversion images and cursor, as the driver sizes them, stay under 512 MiB up to
+/// 4K 4:4:4.
 #[test]
 #[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
 fn slot_vram_cost_stays_bounded() {
@@ -238,24 +236,24 @@ fn slot_vram_cost_stays_bounded() {
         )
         .expect("open");
         // SAFETY: plain memory-requirement queries on images this encoder owns.
-        let per_slot: u64 = unsafe {
+        let bytes: u64 = unsafe {
             [
-                enc.slots[0].y.image,
-                enc.slots[0].uv.image,
-                enc.slots[0].cursor.img.image,
+                enc.slot.y.image,
+                enc.slot.uv.image,
+                enc.slot.cursor.img.image,
             ]
             .iter()
             .map(|&i| enc.device.get_image_memory_requirements(i).size)
             .sum::<u64>()
                 + enc
                     .device
-                    .get_buffer_memory_requirements(enc.slots[0].cursor.stage.buffer)
+                    .get_buffer_memory_requirements(enc.slot.cursor.stage.buffer)
                     .size
         };
-        assert!(per_slot > 0, "{name}: a slot must own real memory");
+        assert!(bytes > 0, "{name}: the slot must own real memory");
         assert!(
-            per_slot < 512 * 1024 * 1024,
-            "{name}: {per_slot} bytes per slot exceeds the 512 MiB ceiling"
+            bytes < 512 * 1024 * 1024,
+            "{name}: the slot's {bytes} bytes exceed the 512 MiB ceiling"
         );
     }
 }
@@ -558,7 +556,7 @@ fn a_recoloured_encoder_codes_the_other_colour() {
         &Knobs::from_env(),
     )
     .expect("open");
-    let wavelets = enc.pw_encs.clone();
+    let wavelet = enc.pw_enc;
     for (i, hdr) in [false, true, false, true, true].into_iter().enumerate() {
         if i > 0 {
             let t0 = std::time::Instant::now();
@@ -588,7 +586,7 @@ fn a_recoloured_encoder_codes_the_other_colour() {
             );
         }
     }
-    assert_eq!(enc.pw_encs, wavelets);
+    assert_eq!(enc.pw_enc, wavelet);
     assert_eq!(enc.parked.len(), 1, "the planes of the other depth");
 }
 
@@ -809,6 +807,26 @@ fn pyrowave_dump_bench_capture() {
     std::fs::write(format!("{out}.idx"), idx).expect("write index");
 }
 
+/// The offer's probe finds nothing missing on a device an open runs on.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn the_probe_offers_a_device_that_opens() {
+    let node = crate::vk_util::box_node();
+    assert_eq!(probe(&node).expect("a device answers"), [""; 0]);
+    PyroWaveEncoder::open(
+        &node,
+        256,
+        256,
+        60,
+        40_000_000,
+        crate::ChromaFormat::Yuv420,
+        8,
+        false,
+        &Knobs::from_env(),
+    )
+    .expect("open");
+}
+
 /// The open plan spells its extension names itself; a typo enables an extension no driver has.
 #[test]
 fn the_open_plan_spells_extensions_as_ash_does() {
@@ -947,32 +965,147 @@ fn pyrowave_streamed_chunks_reassemble_and_keep_the_picture() {
     }
 }
 
-/// Two `pyrowave_encoder` objects each keep a 3-bit `sequence_count`, so alternating
-/// them emits 1,1,2,2… The decoder restarts only when the value changes, so a repeat
-/// is swallowed. Patch 0007 stamps one counter. Over 20 frames (past the wrap at 8):
-/// wire +1 mod 8 per AU; one persistent decoder reports ready every AU; consecutive
-/// pictures differ (`test_card` reseeded; flat fills hide a swallowed frame).
+/// At the lowest rate a host asks for, a small picture is coded in its floor: the frame is no
+/// larger, and the card is still there after decoding, in both chroma formats.
 #[test]
 #[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
-fn wire_sequence_increments_across_alternating_handles() {
+fn a_small_picture_encodes_at_its_floor() {
+    use crate::ChromaFormat::{Yuv420, Yuv444};
+    for (w, h, chroma) in [
+        (640u32, 360u32, Yuv420),
+        (640, 360, Yuv444),
+        (1280, 720, Yuv420),
+        (1280, 720, Yuv444),
+    ] {
+        let mut enc = PyroWaveEncoder::open(
+            &crate::vk_util::box_node(),
+            w,
+            h,
+            30,
+            500_000,
+            chroma,
+            8,
+            false,
+            &Knobs::from_env(),
+        )
+        .expect("open");
+        let floor = FrameBudget::floor_for(w, h);
+        assert_eq!(enc.budget.bytes, floor);
+        let frame = test_card(w, h, 7);
+        enc.submit(&frame).expect("submit");
+        let au = enc.poll().expect("poll").expect("AU").data;
+        assert!(au.len() <= floor, "{} of {floor} bytes", au.len());
+        // SAFETY: test-only FFI into the vendored decoder with locally-owned buffers.
+        let (y, _, _) = unsafe { decode_planes_chroma(w, h, &au, chroma.is_444()) };
+        let FramePayload::Cpu(src) = &frame.payload else {
+            panic!("test card is a CPU frame")
+        };
+        let psnr = luma_psnr(src, &y);
+        eprintln!(
+            "{w}x{h} {chroma:?}: {} of {floor} bytes, {psnr:.1} dB",
+            au.len()
+        );
+        // The card averaged over 32x32 pixels is 23 dB from itself, a grey picture 12.
+        assert!(psnr > 25.0, "{w}x{h} {chroma:?}: {psnr:.1} dB");
+    }
+}
+
+/// Each frame copies the bitstream and its block table whole. Mesa's Intel driver searches for the
+/// sides of such a copy on the CPU, up to milliseconds, unless its size is a multiple of 64 KiB.
+/// Every other driver gets the bytes the frame needs and no more.
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn copied_buffers_are_rounded_on_mesas_intel_driver_only() {
+    let (w, h) = (640u32, 360u32);
+    let table_need = 8 * crate::pyrowave_wire::block_count_32x32(w, h, false) as usize;
+    for bitrate in [20_000_000u64, 61_234_567, 123_456_789] {
+        let mut enc = PyroWaveEncoder::open(
+            &crate::vk_util::box_node(),
+            w,
+            h,
+            60,
+            bitrate,
+            crate::ChromaFormat::Yuv420,
+            8,
+            false,
+            &Knobs::from_env(),
+        )
+        .expect("open");
+        enc.submit(&test_card(w, h, 7)).expect("submit");
+        enc.poll().expect("poll").expect("AU");
+        let (mut bits, mut table) = (std::ptr::null(), std::ptr::null());
+        let (mut bits_len, mut table_len) = (0usize, 0usize);
+        let mut driver = vk::PhysicalDeviceDriverProperties::default();
+        let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+        // SAFETY: the encoder coded the frame above and its GPU work is done. The first call writes two
+        // pointers and two lengths through live locals; nothing reads the pointers. The second is a
+        // query on the encoder's live instance.
+        let asked = unsafe {
+            let asked = pw::pyrowave_encoder_get_mapped_raw_bitstream(
+                enc.pw_enc,
+                &mut bits,
+                &mut bits_len,
+                &mut table,
+                &mut table_len,
+            );
+            enc.instance
+                .get_physical_device_properties2(enc.pd, &mut props);
+            asked
+        };
+        assert_eq!(asked, pw::pyrowave_result_PYROWAVE_SUCCESS);
+        let bits_need = (enc.budget.bytes & !3) + table_need;
+        let round = driver.driver_id == vk::DriverId::INTEL_OPEN_SOURCE_MESA;
+        let size = |need: usize| {
+            if round {
+                need.next_multiple_of(65536)
+            } else {
+                need
+            }
+        };
+        eprintln!(
+            "{} ({:?}): {}, bitstream {bits_len} for {bits_need}, table {table_len} for {table_need}",
+            enc.device_name(),
+            driver.driver_id,
+            if round { "rounded to 64 KiB" } else { "not rounded" },
+        );
+        assert_eq!((bits_len, table_len), (size(bits_need), size(table_need)));
+    }
+}
+
+/// The 3-bit wire sequence goes up by one per access unit over 20 frames, past its wrap at 8.
+/// A rebuild after five frames does not restart it, and half-way another encoder goes on from
+/// the first one's number. One persistent decoder gives a new picture for every AU (`test_card`
+/// is reseeded; flat fills hide a swallowed frame).
+#[test]
+#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
+fn the_wire_sequence_counts_up_per_access_unit() {
     const FRAMES: u32 = 20;
     let (w, h) = (256u32, 256u32);
-    let mut enc = PyroWaveEncoder::open(
-        &crate::vk_util::box_node(),
-        w,
-        h,
-        60,
-        40_000_000,
-        crate::ChromaFormat::Yuv420,
-        8,
-        false,
-        &Knobs::from_env(),
-    )
-    .expect("open");
-    const { assert!(SLOTS >= 2) };
+    let open = || {
+        PyroWaveEncoder::open(
+            &crate::vk_util::box_node(),
+            w,
+            h,
+            60,
+            40_000_000,
+            crate::ChromaFormat::Yuv420,
+            8,
+            false,
+            &Knobs::from_env(),
+        )
+        .expect("open")
+    };
+    let mut enc = open();
 
     let mut aus: Vec<Vec<u8>> = Vec::new();
     for i in 0..FRAMES {
+        if i == FRAMES / 4 {
+            assert!(enc.reset(), "the encoder rebuilds in place");
+        }
+        if i == FRAMES / 2 {
+            enc = open();
+            enc.set_wire_seq((i % 8) as u8);
+        }
         // Content moves every frame. Odd seeds only: `test_card` starts its LCG at
         // `seed | 1`, so 2 and 3 produce a byte-identical card.
         enc.submit(&test_card(w, h, 2 * i + 1)).expect("submit");
@@ -988,9 +1121,9 @@ fn wire_sequence_increments_across_alternating_handles() {
         assert_eq!(
             pair[1],
             (pair[0] + 1) & 7,
-            "frame {} -> {}: wire sequence went {} -> {} (all: {seqs:?}). Two encoder handles \
-             each counting alone produce repeats, which the decoder reads as more blocks of \
-             the same frame — check that patch 0007 is applied and set_next_sequence is called",
+            "frame {} -> {}: wire sequence went {} -> {} (all: {seqs:?}). An encoder object's own \
+             count starts over, and a decoder drops what is numbered behind its last frame — \
+             check that patch 0007 is applied and set_next_sequence is called",
             i,
             i + 1,
             pair[0],
@@ -1022,138 +1155,4 @@ unsafe fn decode_stream_luma(w: u32, h: u32, aus: &[Vec<u8>]) -> Vec<Vec<u8>> {
     // SAFETY: same contract as the caller.
     let planes = unsafe { oracle::decode_planes(w, h, &aus, false) };
     planes.into_iter().map(|(y, _, _)| y).collect()
-}
-
-/// PSNR (dB) between two equal-sized 8-bit planes; `f64::INFINITY` when identical.
-fn psnr(a: &[u8], b: &[u8]) -> f64 {
-    assert_eq!(a.len(), b.len());
-    let mse = a
-        .iter()
-        .zip(b)
-        .map(|(&x, &y)| {
-            let d = x as f64 - y as f64;
-            d * d
-        })
-        .sum::<f64>()
-        / a.len() as f64;
-    if mse == 0.0 {
-        f64::INFINITY
-    } else {
-        10.0 * (255.0 * 255.0 / mse).log10()
-    }
-}
-
-/// Two frames in flight at once must match the synchronous depth-1 pictures, in
-/// order. Ground truth is this encoder's own depth-1 decode: raw AU bytes are not
-/// run-to-run reproducible. Flat fills hide a torn frame. Does not cover capture:
-/// `.process` requeues the SPA buffer while encode still holds a dup'd fd. Sets
-/// `max_inflight` directly; the shipped value stays 1.
-#[test]
-#[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
-fn overlapping_two_frames_reproduces_the_synchronous_picture() {
-    const FRAMES: u32 = 16;
-    let (w, h) = (256u32, 256u32);
-    // Odd seeds: `test_card` starts its LCG at `seed | 1`, so 2 and 3 build the same card.
-    let cards: Vec<CapturedFrame> = (0..FRAMES).map(|i| test_card(w, h, 2 * i + 1)).collect();
-    let open = || {
-        PyroWaveEncoder::open(
-            &crate::vk_util::box_node(),
-            w,
-            h,
-            60,
-            40_000_000,
-            crate::ChromaFormat::Yuv420,
-            8,
-            false,
-            &Knobs::from_env(),
-        )
-        .expect("open")
-    };
-
-    let mut enc = open();
-    let sync: Vec<Vec<u8>> = cards
-        .iter()
-        .map(|c| {
-            enc.submit(c).expect("sync submit");
-            assert_eq!(
-                enc.inflight.len(),
-                1,
-                "submit must leave exactly one in flight"
-            );
-            enc.poll()
-                .expect("sync poll")
-                .expect("one AU per frame")
-                .data
-        })
-        .collect();
-    drop(enc);
-
-    let mut enc = open();
-    enc.max_inflight = SLOTS;
-    let mut overlapped: Vec<Vec<u8>> = Vec::new();
-    let mut saw_two_in_flight = false;
-    for c in &cards {
-        enc.submit(c).expect("overlapped submit");
-        saw_two_in_flight |= enc.inflight.len() == 2;
-        if enc.inflight.len() >= SLOTS {
-            overlapped.push(
-                enc.poll()
-                    .expect("overlapped poll")
-                    .expect("an AU once the pipeline is full")
-                    .data,
-            );
-        }
-    }
-    enc.flush().expect("flush drains the tail");
-    while let Some(au) = enc.poll().expect("tail poll") {
-        overlapped.push(au.data);
-    }
-    drop(enc);
-    assert!(
-        saw_two_in_flight,
-        "two frames were never actually in flight — this test proved nothing"
-    );
-    assert_eq!(
-        overlapped.len(),
-        sync.len(),
-        "the overlapped run emitted a different number of AUs — a frame was lost"
-    );
-
-    // SAFETY: test-only FFI into the vendored decoder with locally-owned buffers.
-    let (sy, oy) = unsafe {
-        (
-            decode_stream_luma(w, h, &sync),
-            decode_stream_luma(w, h, &overlapped),
-        )
-    };
-    let mut worst = f64::INFINITY;
-    for i in 0..sy.len() {
-        let p = psnr(&sy[i], &oy[i]);
-        worst = worst.min(p);
-        // 45 dB is far above "looks the same"; a torn frame from two moving cards
-        // lands in the teens. Wavelet RDO is not bit-reproducible.
-        assert!(
-            p > 45.0,
-            "frame {i}: overlapped decode is {p:.1} dB from the synchronous one — the pipelined \
-             path changed the picture"
-        );
-        // A frame one position off still scores well against a neighbour. Must match its own.
-        if i > 0 {
-            let prev = psnr(&sy[i - 1], &oy[i]);
-            assert!(
-                p > prev,
-                "frame {i} matches the PREVIOUS reference better ({prev:.1} dB) than its own \
-                 ({p:.1} dB) — the pipeline is off by one"
-            );
-        }
-    }
-    eprintln!(
-        "depth-2 vs depth-1 over {} frames: worst-case PSNR {}",
-        sy.len(),
-        if worst.is_infinite() {
-            "identical (inf)".to_string()
-        } else {
-            format!("{worst:.1} dB")
-        }
-    );
 }

@@ -42,15 +42,19 @@ pub const HEAP_MAX_BYTES: u32 = 64 * 1024 * 1024;
 /// Section page alignment ([`section_bytes`]).
 pub const SECTION_ALIGN: u32 = 4096;
 
-/// [`AuHeader::encoder_state`]: no encoder — before the first SET_ENCODE, or between
-/// sessions. The pool keeps its stashed slot; nothing is published.
+/// [`AuHeader::encoder_state`]: no encoder — before the first SET_ENCODE, between sessions, or
+/// after the encode thread left a backend it could not repair. The pool keeps its stashed slot;
+/// nothing is published.
 pub const ENCODER_CLOSED: u32 = 0;
-/// A backend is open and the encode thread is waiting on pool slots.
+/// A backend is open, or was just reset in place, and has published nothing yet.
 pub const ENCODER_OPEN: u32 = 1;
 /// Access units are flowing.
 pub const ENCODER_ENCODING: u32 = 2;
-/// A backend call has not returned. `source_seq` advances, `last_au_qpc` does not; the host
-/// answers with [`ENCODE_CTL_RESET`](super::ENCODE_CTL_RESET) and `detached` gains one.
+/// The backend failed, or has owed an access unit for 2 s, and the encode thread is resetting
+/// it in place. One that stays here has a reset that hangs or does not help: the host answers
+/// with [`ENCODE_CTL_RESET`](super::ENCODE_CTL_RESET), and `detached` gains one if the thread
+/// does not stop. A call that hangs before the 2 s are over leaves the word at
+/// [`ENCODER_ENCODING`].
 pub const ENCODER_WEDGED: u32 = 3;
 
 /// [`AuSlot::flags`], mirroring `pf_encode_core::AuChunk`: opens an access unit. AU metadata
@@ -189,7 +193,8 @@ pub struct AuSlot {
     pub offset: u32,
     /// Bytes of bitstream.
     pub len: u32,
-    /// Wire frame index the packetizer stamps.
+    /// Wire frame index the packetizer stamps. The encode thread spends one on every frame its
+    /// encoder took, so an access unit it dropped leaves a gap the client can see.
     pub wire_seq: u32,
     /// Low half of the source frame counter this AU encodes.
     pub source_seq: u32,

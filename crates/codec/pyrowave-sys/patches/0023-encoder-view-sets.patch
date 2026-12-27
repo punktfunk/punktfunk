@@ -1,0 +1,183 @@
+Keep the encoder's plane views per slot — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. The encoder kept the views of one set of planes (0010). A caller
+that hands over the slots of a ring in turn passed other images each frame, so
+every frame wrapped three images, made three views and destroyed three.
+
+WHAT IT DOES. The encoder uses the decoder's cache of four sets (0012), now one
+struct both hold: PlaneViewSets. Neither its size nor its replacement rule
+changes for the decoder.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+index 8220e3c803..8d7c11feb9 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+@@ -941,18 +941,33 @@ void pyrowave_image_destroy(pyrowave_image image)
+ 	device->next_frame_context();
+ }
+ 
++// PUNKTFUNK LOCAL PATCH (patches/0023-encoder-view-sets.patch), not upstream: plane views per
++// set of images the caller rotates through, wrapped once and kept. A set past the last slot
++// replaces the oldest. The owner holds the views, so the frame context never recycles one that a
++// later frame still binds.
++struct PlaneViewSets
++{
++	struct Set
++	{
++		ImageHandle images[3];
++		ImageViewHandle views[3];
++		pyrowave_image_view key[3] = {};
++	};
++	Set sets[4];
++	unsigned next = 0;
++
++	bool get(Device *device, const pyrowave_gpu_buffers *buffers, VkImageUsageFlags usage,
++	         ViewBuffers &views);
++};
++
+ struct pyrowave_encoder_opaque
+ {
+ 	Device *device = nullptr;
+ 	pyrowave_device pyro_device = nullptr;
+ 	Encoder encoder;
+ 
+-	// PUNKTFUNK: the plane views, wrapped once and kept while the caller passes the same
+-	// images. Otherwise every frame creates three views and defers three destroys.
+-	ImageHandle view_images[3];
+-	ImageViewHandle views[3];
+-	pyrowave_image_view view_key[3] = {};
+-	bool views_ready = false;
++	// PUNKTFUNK: the views of the caller's planes, kept across frames.
++	PlaneViewSets plane_views;
+ 	ChromaSubsampling chroma = {};
+ 	int width = 0;
+ 	int height = 0;
+@@ -1080,30 +1095,33 @@ static bool same_plane(const pyrowave_image_view &a, const pyrowave_image_view &
+ 	       a.swizzle == b.swizzle && a.layout == b.layout;
+ }
+ 
+-// PUNKTFUNK: the encoder's plane views, wrapped on the first encode of these images and
+-// reused until the caller passes different ones. Held on the encoder, so the frame
+-// context never recycles a view the next encode still binds.
+-static bool cached_plane_views(pyrowave_encoder encoder, const pyrowave_gpu_buffers *buffers,
+-                               ViewBuffers &views)
++bool PlaneViewSets::get(Device *device, const pyrowave_gpu_buffers *buffers, VkImageUsageFlags usage,
++                        ViewBuffers &views)
+ {
+-	bool same = encoder->views_ready;
+-	for (int i = 0; same && i < 3; i++)
+-		same = same_plane(encoder->view_key[i], buffers->planes[i]);
+-	if (!same)
++	Set *found = nullptr;
++	for (auto &set : sets)
++	{
++		bool same = bool(set.views[0]);
++		for (int i = 0; same && i < 3; i++)
++			same = same_plane(set.key[i], buffers->planes[i]);
++		if (same)
++			found = &set;
++	}
++	if (!found)
+ 	{
+ 		WrappedViewBuffers fresh = {};
+-		if (!fresh.wrap(encoder->device, buffers, VK_IMAGE_USAGE_SAMPLED_BIT))
++		if (!fresh.wrap(device, buffers, usage))
+ 			return false;
++		found = &sets[next++ % 4];
+ 		for (int i = 0; i < 3; i++)
+ 		{
+-			encoder->view_images[i] = std::move(fresh.wrapped_images[i]);
+-			encoder->views[i] = std::move(fresh.image_views[i]);
+-			encoder->view_key[i] = buffers->planes[i];
++			found->images[i] = std::move(fresh.wrapped_images[i]);
++			found->views[i] = std::move(fresh.image_views[i]);
++			found->key[i] = buffers->planes[i];
+ 		}
+-		encoder->views_ready = true;
+ 	}
+ 	for (int i = 0; i < 3; i++)
+-		views.planes[i] = encoder->views[i].get();
++		views.planes[i] = found->views[i].get();
+ 	return true;
+ }
+ 
+@@ -1315,7 +1333,7 @@ pyrowave_encoder_encode_gpu(pyrowave_encoder encoder,
+ {
+ 	auto *device = encoder->device;
+ 	ViewBuffers views = {};
+-	if (!cached_plane_views(encoder, buffers, views))
++	if (!encoder->plane_views.get(device, buffers, VK_IMAGE_USAGE_SAMPLED_BIT, views))
+ 		return PYROWAVE_ERROR_OUT_OF_HOST_MEMORY;
+ 	views.range_scale = encoder->ycbcr_scaling_factor;
+ 	device->next_frame_context();
+@@ -1887,17 +1905,9 @@ struct pyrowave_decoder_opaque
+ 		Fence fence;
+ 	} contexts[PYROWAVE_MAX_FRAME_CONTEXTS];
+ 
+-	// PUNKTFUNK: plane views per output set the caller rotates through, wrapped once and
+-	// kept. Stable views keep Granite's framebuffer cache hitting; fresh ones made and
+-	// destroyed a framebuffer every frame. A set past the last slot replaces the oldest.
+-	struct CachedViews
+-	{
+-		ImageHandle images[3];
+-		ImageViewHandle views[3];
+-		pyrowave_image_view key[3] = {};
+-	};
+-	CachedViews view_sets[4];
+-	unsigned next_view_set = 0;
++	// PUNKTFUNK: the views of the caller's output sets, kept across frames: stable views keep
++	// Granite's framebuffer cache hitting.
++	PlaneViewSets plane_views;
+ };
+ 
+ bool pyrowave_decoder_device_prefers_fragment_path(pyrowave_device device)
+@@ -2020,38 +2030,6 @@ bool pyrowave_decoder_decode_is_ready_with_sideband(pyrowave_decoder decoder, bo
+ 	                                        active_block_mask, word_count);
+ }
+ 
+-// PUNKTFUNK: the decoder's plane views for these planes, from the cache or wrapped now.
+-static bool cached_decoder_views(pyrowave_decoder decoder, const pyrowave_gpu_buffers *buffers,
+-                                 ViewBuffers &views)
+-{
+-	pyrowave_decoder_opaque::CachedViews *set = nullptr;
+-	for (auto &cached : decoder->view_sets)
+-	{
+-		bool same = bool(cached.views[0]);
+-		for (int i = 0; same && i < 3; i++)
+-			same = same_plane(cached.key[i], buffers->planes[i]);
+-		if (same)
+-			set = &cached;
+-	}
+-	if (!set)
+-	{
+-		WrappedViewBuffers fresh = {};
+-		if (!fresh.wrap(decoder->device, buffers,
+-		                decoder->fragment_path ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_STORAGE_BIT))
+-			return false;
+-		set = &decoder->view_sets[decoder->next_view_set++ % 4];
+-		for (int i = 0; i < 3; i++)
+-		{
+-			set->images[i] = std::move(fresh.wrapped_images[i]);
+-			set->views[i] = std::move(fresh.image_views[i]);
+-			set->key[i] = buffers->planes[i];
+-		}
+-	}
+-	for (int i = 0; i < 3; i++)
+-		views.planes[i] = set->views[i].get();
+-	return true;
+-}
+-
+ pyrowave_result
+ pyrowave_decoder_decode_gpu_buffer(pyrowave_decoder decoder,
+                                    const pyrowave_gpu_sync_operation *acquire,
+@@ -2071,7 +2049,9 @@ pyrowave_decoder_decode_gpu_buffer(pyrowave_decoder decoder,
+ 	device->next_frame_context();
+ 
+ 	ViewBuffers views = {};
+-	if (!cached_decoder_views(decoder, buffers, views))
++	if (!decoder->plane_views.get(device, buffers,
++	                              decoder->fragment_path ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_STORAGE_BIT,
++	                              views))
+ 		return PYROWAVE_ERROR_OUT_OF_HOST_MEMORY;
+ 	views.range_scale = decoder->ycbcr_scaling_factor;
+ 

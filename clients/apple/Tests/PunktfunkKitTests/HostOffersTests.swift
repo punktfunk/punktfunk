@@ -54,8 +54,36 @@ final class HostOffersTests: XCTestCase {
         XCTAssertEqual(offers(host(), vrReady: true), offers(host()))
     }
 
+    /// A join opens no connection for the library, the speed test or the logs, and nothing wakes
+    /// a host behind an invite. An ended one can't be joined at all.
+    func testAHostBehindAnInviteOffersJoiningAndItsPage() {
+        XCTAssertTrue(host().canConnect)
+        for mark in [InviteMark.active, .ended] {
+            var invited = host(pick: true)
+            invited.offersVr = true
+            invited.invite = mark
+            XCTAssertEqual(
+                offers(invited, canWake: true, profiles: 3, vrReady: true), [.details])
+            XCTAssertEqual(offers(invited, online: false, canWake: true), [.details])
+            XCTAssertEqual(offers(invited, pinned: true, vrReady: true), [])
+            XCTAssertEqual(invited.canConnect, mark == .active)
+            XCTAssertFalse(invited.hasLibrary)
+        }
+    }
+
     func testAPairedHostOffersItsPageLibraryAndDiagnostics() {
-        XCTAssertEqual(offers(host()), [.browse, .speedTest, .sendLogs, .details, .power])
+        XCTAssertEqual(
+            offers(host()), [.browse, .speedTest, .sendLogs, .details, .power, .controller])
+    }
+
+    /// A pad session dials with the pinned identity and wakes nothing. A pinned card is a
+    /// shortcut to a stream, and the demo host has no controllers to take.
+    func testUseAsControllerNeedsAPairedHostThatAnswers() {
+        XCTAssertTrue(offers(host()).contains(.controller))
+        XCTAssertFalse(offers(host(paired: false)).contains(.controller))
+        XCTAssertFalse(offers(host(), online: false, canWake: true).contains(.controller))
+        XCTAssertFalse(offers(host(), isDemo: true).contains(.controller))
+        XCTAssertFalse(offers(host(), pinned: true).contains(.controller))
     }
 
     /// The log upload needs a host that answers, as on every other client.

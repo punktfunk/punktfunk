@@ -55,6 +55,10 @@ pub const PROTOCOL_VERSION: u32 = 11;
 /// The first driver that runs a monitor at a rate that is not whole hertz.
 pub const EXACT_RATE_SINCE: u32 = 11;
 
+/// The first driver that is sure to encode studio range when asked
+/// ([`encode::SET_ENCODE_FLAG_STUDIO_RANGE`]). An older one may ignore the flag and write full.
+pub const STUDIO_RANGE_SINCE: u32 = 11;
+
 /// Oldest driver this host still drives. A v8 driver writes 32-byte slots into a table this host
 /// lays out at 48.
 pub const MIN_DRIVER_PROTOCOL_VERSION: u32 = 9;

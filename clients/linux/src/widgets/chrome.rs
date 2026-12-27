@@ -46,6 +46,7 @@ pub fn primary_menu() -> gtk::MenuButton {
     menu.append(Some(desktop::desktop_menu_about()), Some("win.about"));
     gtk::MenuButton::builder()
         .child(&crate::widgets::lucide::row_icon("menu"))
+        .css_classes([crate::widgets::lucide::IMAGE_BUTTON])
         .menu_model(&menu)
         .primary(true)
         .tooltip_text(desktop::desktop_main_menu_hint())

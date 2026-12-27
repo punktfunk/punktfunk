@@ -46,6 +46,7 @@ impl StreamState {
             cursor_chan: None,
             access: pf_client_core::access::SessionAccess::default(),
             session_notice: None,
+            sends: Vec::new(),
             limited_said: false,
             launch_told: None,
             ending_game: None,
@@ -65,6 +66,7 @@ impl StreamState {
             preset,
             clock_offset: None,
             video_e2e: None,
+            _battery: None,
             hdr: false,
             hdr_untonemapped: false,
             win: PresentWindow::new(),
@@ -80,7 +82,7 @@ impl StreamState {
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             pyro_latency_forced: false,
             health: PresentHealth::default(),
-            osd: Vec::new(),
+            osd: None,
             resize_pending: None,
             resize_sent_at: None,
             resize_requested: None,
@@ -137,6 +139,20 @@ impl StreamState {
             c.disconnect_quit();
         }
         self.handle.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Ask the host for `mode` itself. A new size is shown at it, with no view. A rate change
+    /// keeps the size, and core keeps the view of it. Without a connection it asks nothing.
+    pub(super) fn ask_mode(&mut self, mode: Mode) -> Result<()> {
+        let Some(c) = &self.connector else {
+            return Ok(());
+        };
+        let live = c.mode();
+        c.request_mode(mode)?;
+        if (live.width, live.height) != (mode.width, mode.height) {
+            self.params.view = None;
+        }
+        Ok(())
     }
 }
 
@@ -605,6 +621,7 @@ pub(super) fn ring_facts(
         fp_hex: st.fp_hex.clone(),
         host_name: opts.window_title.clone(),
         streamed_game: streamed_game(&st.fp_hex),
+        sending: !st.sends.is_empty(),
     }
 }
 
@@ -667,7 +684,9 @@ impl Shell {
                     connector,
                     mode,
                     fingerprint,
+                    at,
                 } => {
+                    (st.params.host, st.params.port) = at;
                     st.redial.streamed(Instant::now());
                     self.on_connected(id, st, connector, mode, fingerprint)
                 }
@@ -693,6 +712,18 @@ impl Shell {
                     trust_rejected,
                     refused,
                 } => return self.on_failed(side, others, msg, trust_rejected, refused),
+                SessionEvent::JoinFailed { msg, why } => {
+                    if aim::on_end(self.browse, others) == aim::End::Exit {
+                        return ControlFlow::Break(Outcome::JoinFailed { msg, why });
+                    }
+                    let end = match st.canceled {
+                        true => ConnectOutcome::Cancelled,
+                        false => ConnectOutcome::JoinFailed { msg, why },
+                    };
+                    self.capture_off_for(id);
+                    self.end_stream(side, SessionPhase::Ended(end));
+                    break;
+                }
                 SessionEvent::Ended(reason) | SessionEvent::Lost(reason) => {
                     let scans = (st.connector.as_ref()).map_or(0, |c| c.wifi_scan_stalled());
                     if let (true, Some(o)) = (scans > 0, self.overlay.as_mut()) {
@@ -920,8 +951,11 @@ impl Shell {
         // Pre-fetch the ring's host-action slots here, never when it opens.
         let host_addr = st.params.host.clone();
         let ports = (c.mgmt_port(), st.params.port);
-        pf_client_core::host_actions::refresh(&host_addr, ports.0, ports.1, &st.fp_hex);
-        pf_client_core::library::refresh_running(&host_addr, ports.0, ports.1, &st.fp_hex);
+        // A joined host has no address: its management API is out of reach.
+        if !host_addr.is_empty() {
+            pf_client_core::host_actions::refresh(&host_addr, ports.0, ports.1, &st.fp_hex);
+            pf_client_core::library::refresh_running(&host_addr, ports.0, ports.1, &st.fp_hex);
+        }
         // The resolved rate — a `0 = native` request becomes a real number
         // here, last moment before frames start arriving.
         st.source_interval_ns = frame_interval_ns(m.millihz(), self.native.millihz());
@@ -940,6 +974,7 @@ impl Shell {
         self.gamepad.attach(side, c.clone());
         st.clock_offset = Some(c.clock_offset_shared());
         st.video_e2e = Some(c.video_e2e_shared());
+        st._battery = Some(battery::BatteryWatch::start(c.hud_shared()));
         // Before the capture reads the host, so a change in between shows in `caps_tick`.
         let seq = c.caps_seq();
         let compositor = c.resolved_compositor();
@@ -1154,6 +1189,9 @@ impl Shell {
         on_action: &mut OnAction<'_>,
     ) -> ControlFlow<Outcome> {
         let (id, stream) = (side.id, &mut side.stream);
+        if let Some(feel) = self.overlay.as_mut().and_then(|o| o.take_feel(id)) {
+            self.gamepad.feel(id, feel);
+        }
         if let Some(action) = self.overlay.as_mut().and_then(|o| o.take_action(id)) {
             match action {
                 OverlayAction::CancelConnect => {
@@ -1234,7 +1272,54 @@ impl Shell {
     }
 }
 
+/// Words what the stream's file sends report into its notice line: how far one is, then
+/// where its files are or why they are not. `host` is the host's name.
+fn files_tick(st: &mut StreamState, host: &str) {
+    use punktfunk_core::files::FileEvent;
+    let Some(c) = &st.connector else { return };
+    while let Ok(event) = c.next_file_event(Duration::ZERO) {
+        let said = match event {
+            FileEvent::Progress { sent, total, .. } => {
+                pf_client_core::file_send::progress(sent, total, host)
+            }
+            FileEvent::Ended { send, report } => {
+                st.sends.retain(|running| *running != send);
+                pf_client_core::file_send::ended(&report, host)
+            }
+            // This client starts no pull and asks about no drag.
+            FileEvent::Pulling { .. } | FileEvent::Pulled { .. } | FileEvent::Dragged { .. } => {
+                continue
+            }
+        };
+        st.session_notice = Some((said, Instant::now()));
+    }
+}
+
 impl Shell {
+    /// Sends the files and folders at `paths` to `side`'s host, or says why its session
+    /// can't. The notice line carries the answer either way.
+    pub(super) fn send_files(&mut self, side: &mut Side, paths: Vec<std::path::PathBuf>) {
+        let Some(st) = side.stream.as_mut() else {
+            return;
+        };
+        let Some(c) = st.connector.as_ref().filter(|_| !paths.is_empty()) else {
+            return;
+        };
+        let host = &self.opts.window_title;
+        let said = match pf_client_core::file_send::closed(c.file_gate(), host) {
+            Some(why) => why,
+            None => match c.send_files(paths) {
+                Ok(send) => {
+                    st.sends.push(send);
+                    pf_client_core::file_send::progress(0, 1, host)
+                }
+                // The session ended under the drop: its own end message says so.
+                Err(_) => return,
+            },
+        };
+        st.session_notice = Some((said, Instant::now()));
+    }
+
     /// Per-pass upkeep of `side`'s stream: the HUD/title mode, the size it asks for
     /// ([`side_ask`]), the resize scrim's timeout and the touch long-press clock.
     pub(super) fn stream_tick(&mut self, side: SideId, st: &mut StreamState) {
@@ -1253,6 +1338,7 @@ impl Shell {
             self.presenter.set_video_fit(side, st.fit());
         }
         self.start_tick(side, st);
+        files_tick(st, &self.opts.window_title);
         // Touch long-press: a still finger raises no SDL event, so the gesture engine
         // needs the clock — SDL ticks, the millisecond base the finger timestamps use.
         if let Some(cap) = st.capture.as_mut() {
@@ -1454,10 +1540,9 @@ impl Shell {
                 let Some(c) = &st.connector else { return };
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (addr, mgmt, fp) = (st.params.host.clone(), c.mgmt_port(), st.fp_hex.clone());
-                let port = st.params.port;
-                let plays = Some((fp.as_str(), st.params.profile.as_deref()));
-                let profile = pf_client_core::sides::seat_profile(self.layout.count(), plays, &fp)
-                    .map(str::to_string);
+                // Always named: another window may stream a second profile of the same host, and
+                // an unnamed call reaches the seat this device was sent to last.
+                let (port, profile) = (st.params.port, st.params.profile.clone());
                 std::thread::Builder::new()
                     .name("punktfunk-endgame".into())
                     .spawn(move || {
@@ -1525,29 +1610,20 @@ impl Shell {
                     cap.set_touch_mode(next);
                 }
             }
-            // The ring picks the host's mode itself: a new size is shown at it, with no view. A
-            // rate pick keeps the size, and core keeps its view.
+            // The ring's own rate is the one this session connected at, fraction and all;
+            // every other rate it offers is whole hertz.
             RingCommand::RequestMode {
                 width,
                 height,
                 refresh_hz,
             } => {
-                if let Some(c) = &st.connector {
-                    let live = c.mode();
-                    // The ring's own rate is the one this session connected at, fraction and
-                    // all; every other rate it offers is whole hertz.
-                    let mhz = if refresh_hz == st.native_mode.2 {
-                        st.native_mhz
-                    } else {
-                        refresh_hz.saturating_mul(1000)
-                    };
-                    let mode = punktfunk_core::config::Mode::exact(width, height, mhz);
-                    if let Err(e) = c.request_mode(mode) {
-                        tracing::warn!(error = %e, "ring: mode request");
-                    }
-                    if (live.width, live.height) != (width, height) {
-                        st.params.view = None;
-                    }
+                let mhz = if refresh_hz == st.native_mode.2 {
+                    st.native_mhz
+                } else {
+                    refresh_hz.saturating_mul(1000)
+                };
+                if let Err(e) = st.ask_mode(Mode::exact(width, height, mhz)) {
+                    tracing::warn!(error = %e, "ring: mode request");
                 }
             }
             RingCommand::Shortcut(keys) => {
@@ -1558,6 +1634,14 @@ impl Shell {
             RingCommand::ToggleCapture => self.toggle_capture(st),
             RingCommand::ToggleMouseMode => self.toggle_mouse_mode(st),
             RingCommand::ToggleFullscreen => self.toggle_fullscreen(Some(st)),
+            // Each send answers with its own end, which `files_tick` words.
+            RingCommand::StopSend => {
+                for send in &st.sends {
+                    if let Some(c) = &st.connector {
+                        let _ = c.cancel_send(*send);
+                    }
+                }
+            }
             RingCommand::Minimize => {
                 if let Some(cap) = &mut st.capture {
                     cap.release(true);

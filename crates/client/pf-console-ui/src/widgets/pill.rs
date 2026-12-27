@@ -4,9 +4,9 @@
 //! player looks elsewhere, ringed where it lands; the dashed place for one; the keyboard's.
 //!
 //! A [`Pill`] is a value: a [`Size`], a [`Look`], a [`Lead`], a label and a [`Trail`]. It
-//! measures its width ([`Pill::measure`]), paints into a rectangle ([`Pill::paint`]) and makes a
-//! sized leaf for a tree screen ([`Pill::el`]). A pill whose capsule moves apart from its label
-//! paints the two apart: [`Pill::capsule`], [`Pill::content`].
+//! measures its width ([`Pill::measure`]) and paints into a rectangle ([`Pill::paint`]). A pill
+//! whose capsule moves apart from its label paints the two apart: [`Pill::capsule`],
+//! [`Pill::content`].
 //!
 //! Every number is a constant here, of a size, a look, a lead or a trail; a caller names them.
 //! A label alone is centred in its rectangle. With a lead or a trail it starts after the lead,
@@ -14,7 +14,6 @@
 //!
 //! The kit gallery (`gallery.rs`, `kit-pills`) draws each size, look, lead and trail.
 
-use crate::el::El;
 use crate::glyphs;
 use crate::icons::{self, Icon};
 use crate::theme::{
@@ -345,35 +344,27 @@ impl<'a> Pill<'a> {
         self.content(canvas, ui, fonts, r, k);
     }
 
-    /// The capsule alone: what lies under it and its outline. A video plate's edge lies inside
-    /// `r`.
+    /// The capsule alone: what lies under it and its outline.
     pub fn capsule(&self, canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
+        let c = match self.tagged() {
+            true => self.corner(r, k) * k as f32,
+            false => r.height() / 2.0,
+        };
         let under = match self.look {
+            Look::Video => return video_plate(canvas, ui, r, c, k),
             Look::Quiet | Look::Float => None,
             Look::Raised => Some(ui.shade(FLOAT_RAISED)),
             Look::Fill(c) => Some(c),
-            Look::Video => Some(faded(VIDEO_FILL, ui)),
         };
         let outline = match (self.look, self.size) {
             (Look::Quiet, _) => Some(PanelStroke::QUIET),
-            (Look::Video, _) | (Look::Fill(_), Size::Badge) => None,
+            (Look::Fill(_), Size::Badge) => None,
             _ => Some(PanelStroke::FLOAT),
         };
         match (outline, under) {
             (Some(line), _) => panel(canvas, ui, r, self.corner(r, k), under, line, k as f32),
             (None, Some(under)) => {
-                let c = match self.tagged() {
-                    true => self.corner(r, k) * k as f32,
-                    false => r.height() / 2.0,
-                };
                 canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(under));
-                if self.look == Look::Video {
-                    // Inside the plate, so the pill touches no pixel past its rectangle.
-                    let w = (k as f32).max(1.0);
-                    let (edge, c) = (r.with_inset((w / 2.0, w / 2.0)), c - w / 2.0);
-                    let ink = faded(VIDEO_EDGE, ui);
-                    canvas.draw_rrect(RRect::new_rect_xy(edge, c, c), &stroke(ink, w));
-                }
             }
             (None, None) => {}
         }
@@ -428,12 +419,6 @@ impl<'a> Pill<'a> {
         }
     }
 
-    /// A sized leaf for a tree screen: [`Pill::measure`] wide, [`Pill::height`] high.
-    pub fn el(self, ui: &'a Frame, fonts: &'a Fonts, k: f64) -> El<'a> {
-        let (w, h) = (self.measure(fonts, k), self.height(k));
-        El::paint(move |canvas, r| self.paint(canvas, ui, fonts, r, k)).size(w as f32, h as f32)
-    }
-
     fn look_ink(&self, ui: &Frame) -> Color4f {
         match (self.look, self.size) {
             (Look::Fill(c), _) => ui.on(c),
@@ -446,7 +431,11 @@ impl<'a> Pill<'a> {
     /// The capsule's corner, design units: half its height, or with a tag the tag's corner
     /// grown by the air round the tag, so the two curves share a centre.
     fn corner(&self, r: Rect, k: f64) -> f32 {
-        let h = f64::from(r.height()) / k;
+        self.corner_at(f64::from(r.height()) / k)
+    }
+
+    /// [`Pill::corner`] in a rectangle `h` design units high.
+    pub(crate) fn corner_at(&self, h: f64) -> f32 {
         if self.tagged() {
             let side = tag_side(h);
             return corner::nest(TAG_CORNER * side, (h - side) / 2.0) as f32;
@@ -561,6 +550,18 @@ impl<'a> Pill<'a> {
             }
         }
     }
+}
+
+/// What lies under a pill or a panel over the stream's picture, its corner `c` px. The edge lies
+/// inside `r`, so the plate touches no pixel past its rectangle.
+pub(crate) fn video_plate(canvas: &Canvas, ui: &Frame, r: Rect, c: f32, k: f64) {
+    canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(faded(VIDEO_FILL, ui)));
+    let w = (k as f32).max(1.0);
+    let (edge, c) = (r.with_inset((w / 2.0, w / 2.0)), c - w / 2.0);
+    canvas.draw_rrect(
+        RRect::new_rect_xy(edge, c, c),
+        &stroke(faded(VIDEO_EDGE, ui), w),
+    );
 }
 
 /// The tag a pill `h` design units high holds: a line's in a short pill, a stream's in a tall.

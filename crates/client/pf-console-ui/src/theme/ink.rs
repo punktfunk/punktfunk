@@ -25,7 +25,7 @@ pub(crate) fn hex_rgb(hex: &str) -> Option<Color4f> {
 
 /// Palette-derived fg, accent, glass, and scrim. Pale fields need dark text;
 /// a brand-violet wash on a copper field clashes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Ink {
     pub(super) fg: Color4f,
     pub(super) accent: Color4f,

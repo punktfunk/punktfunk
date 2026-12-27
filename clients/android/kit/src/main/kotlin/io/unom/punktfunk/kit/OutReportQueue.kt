@@ -1,33 +1,18 @@
 package io.unom.punktfunk.kit
 
 /**
- * The pending output reports for a captured controller: a bounded FIFO whose overflow policy
- * knows which reports may be thrown away and which may not. [T] is what one write carries —
- * the bytes on USB, the bytes and their characteristic on BLE.
+ * The pending output reports for a captured controller: a bounded FIFO in which a newer report
+ * replaces a pending one of the same kind. [T] is what one write carries: the bytes on USB, the
+ * bytes and their characteristic on BLE. Reports wait here because one USB transfer, or one GATT
+ * operation, is in flight at a time.
  *
- * The queue exists because a USB OUT endpoint carries one transfer at a time here, so a write that
- * arrives while one is in flight waits for it — and on BLE because Android takes one GATT
- * operation per connection at a time. It has to
- * be bounded — a stalled or unplugged device would otherwise grow it without limit — and the
- * question is what to discard when it fills.
+ * The caller names the kind by a [key][offer]. The report's id can't: every DualSense output report
+ * has the same id and differs in its valid flags, so an id would let a rumble replace a lightbar.
+ * Two reports share a key only if the newer one sets every field that the older one sets.
  *
- * Rumble is *level-styled* — the host renews it about every 120 ms, so a dropped frame is soon
- * replaced. Everything else is a **one-shot**: a lightbar colour, a player-LED mask and an
- * adaptive-trigger effect are sent on change and renewed only about once a second. Dropping one
- * leaves the pad wrong until that renewal.
- *
- * So eviction is driven by an explicit [key] supplied by the caller, not by inspecting the bytes.
- * That distinction cannot be recovered from the report itself: every DualSense output report
- * carries the *same* report id and differs only in its `valid_flag` bytes, so an id-keyed policy
- * would let a rumble supersede a lightbar.
- *
- * Two rules:
- *  - A report offered with a coalescing key **replaces** the pending report with that key, in
- *    place. A burst of rumble collapses to its latest value and never displaces anything else.
- *  - Only when the queue is full does anything get dropped, and then the oldest *coalescable*
- *    report goes first. A one-shot is discarded only if the queue is full of nothing but
- *    one-shots — which needs [cap] distinct one-shots outstanding, far beyond what a real pad
- *    produces.
+ * A report without a key ([NO_COALESCE]) is a one-shot: nothing replaces it. A full queue drops
+ * its oldest report with a key first, and a one-shot only when it holds nothing else. A captured
+ * Sony pad has fewer keys than [CAP], so its queue never fills.
  *
  * Thread-safe: offered by the feedback threads, drained by whichever thread submits the next write.
  */
@@ -37,8 +22,10 @@ internal class OutReportQueue<T>(private val cap: Int = CAP) {
     private val items = ArrayDeque<Entry<T>>()
 
     /**
-     * Queue [data] for submission. [key] is [NO_COALESCE] for a one-shot, or a caller-chosen
-     * constant identifying a level-styled stream whose newer values supersede older ones.
+     * Queue [data] for submission. [key] is [NO_COALESCE] for a one-shot, or the report's kind:
+     * [data] then takes the place of the pending report with that key. Where a later report sets
+     * some of the same fields ([sharesFields]), [data] goes to the end instead, so that its values
+     * stay the last ones written.
      *
      * Returns false only if the report had to be dropped outright — the caller can then treat the
      * write as failed rather than assuming it is on its way.
@@ -47,10 +34,13 @@ internal class OutReportQueue<T>(private val cap: Int = CAP) {
         if (key != NO_COALESCE) {
             val at = items.indexOfFirst { it.key == key }
             if (at >= 0) {
-                // Supersede in place: keeping the queue position stops a fast rumble stream from
-                // repeatedly jumping the one-shots queued ahead of it.
-                items[at] = Entry(key, data)
-                return true
+                // In place, or a kind that changes faster than the queue drains would move back
+                // each time and never go out.
+                if ((at + 1 until items.size).none { sharesFields(items[it].key, key) }) {
+                    items[at] = Entry(key, data)
+                    return true
+                }
+                items.removeAt(at)
             }
         }
         if (items.size >= cap) {
@@ -80,8 +70,33 @@ internal class OutReportQueue<T>(private val cap: Int = CAP) {
         /** This report is a one-shot: never superseded, evicted only as a last resort. */
         const val NO_COALESCE = 0
 
-        /** Motor levels — re-sent continuously, so only the newest is worth keeping. */
+        /** Motor levels. A DualShock 4's report sets the motors and the lightbar together, so
+         *  both of its kinds use this key. */
         const val KEY_RUMBLE = 1
+
+        // A DualSense's other kinds. 2 is the lizard-mode key of [Sc2BleLink].
+        const val KEY_LIGHTBAR = 3
+        const val KEY_PLAYER_LEDS = 4
+        const val KEY_MIC_LED = 5
+        private const val KEY_TRIGGER_L2 = 6
+        private const val KEY_TRIGGER_R2 = 7
+        private const val KEY_AUDIO_CTL = 0x100
+
+        /** The wire flags that name the volumes and the route an audio-control report sets. */
+        private const val AUDIO_FIELDS = 0x1E
+
+        /** The effect of one trigger, by [which] as [DsDevice.ds5TriggerReport] reads it. A report
+         *  for one side leaves the other side's effect alone. */
+        fun triggerKey(which: Int): Int = if (which == 1) KEY_TRIGGER_R2 else KEY_TRIGGER_L2
+
+        /** An audio-control report, by the fields its [flags] make valid: one that sets the route
+         *  does not replace one that sets a volume. */
+        fun audioCtlKey(flags: Int): Int = KEY_AUDIO_CTL or (flags and AUDIO_FIELDS)
+
+        /** Whether reports of two different kinds set a field in common. Only audio-control
+         *  reports do. */
+        private fun sharesFields(a: Int, b: Int): Boolean =
+            a and b and KEY_AUDIO_CTL != 0 && a and b and AUDIO_FIELDS != 0
 
         /** Deep enough to absorb a burst, small enough that a stalled device cannot bloat us. */
         const val CAP = 32

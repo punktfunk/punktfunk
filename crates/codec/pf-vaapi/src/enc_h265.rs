@@ -55,6 +55,9 @@ pub struct HevcFeatures {
     /// coded row from the surface: Intel's from Gen11. radeonsi and Gen9 iHD code on a
     /// 16-row grid and crop with our conformance window.
     pub exact_size: bool,
+    /// The driver derives a limit on the size of one picture from the sequence's level and
+    /// holds the rate to it, as iHD does.
+    pub level_limits_size: bool,
 }
 
 impl HevcFeatures {
@@ -72,6 +75,7 @@ impl HevcFeatures {
             gpb: direction != VA_ATTRIB_NOT_SUPPORTED
                 && direction & VA_PREDICTION_DIRECTION_BI_NOT_EMPTY != 0,
             exact_size: intel && !silent,
+            level_limits_size: intel,
             ..base
         }
     }
@@ -100,6 +104,7 @@ impl HevcFeatures {
             max_transform_hierarchy_depth_intra: b(14),
             gpb: false,
             exact_size: false,
+            level_limits_size: false,
         }
     }
 
@@ -122,6 +127,7 @@ impl HevcFeatures {
             max_transform_hierarchy_depth_intra: 3,
             gpb: false,
             exact_size: false,
+            level_limits_size: false,
         }
     }
 

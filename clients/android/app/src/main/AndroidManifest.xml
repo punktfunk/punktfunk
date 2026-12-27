@@ -95,10 +95,13 @@
              and the session end brings it back. `uiMode`: the dark-theme tile and Battery Saver;
              the app never follows the system theme. `smallestScreenSize`: a fold, an unfold or a
              window resize. `fontScale`, `fontWeightAdjustment`, `locale`, `layoutDirection`: the
-             font size, bold text and language settings. -->
+             font size, bold text and language settings.
+             launchMode: a link equal to the one that started the task reaches a running `standard`
+             activity by no callback at all. `singleTop` always gets it in onNewIntent. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboard|keyboardHidden|screenLayout|density|navigation|uiMode|fontScale|fontWeightAdjustment|locale|layoutDirection"
             android:theme="@style/Theme.PunktfunkAndroid">
             <intent-filter>
@@ -112,15 +115,24 @@
                  URL carries only REFERENCES to things that exist here (a host record, a settings
                  preset, a library id) — never resolution/bitrate/codec values, and never a
                  pairing route; MainActivity's router enforces the rest. BROWSABLE is what lets a
-                 browser hand it over (behind its own "Open Punktfunk?" prompt).
-                 NOTE: launchMode deliberately stays `standard` and the configChanges set above is
-                 untouched — its `keyboard` entry is what keeps an SC2 claim from killing a running
-                 stream, and neither has anything to gain from this filter. -->
+                 browser hand it over (behind its own "Open Punktfunk?" prompt). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="punktfunk" />
+            </intent-filter>
+            <!-- An invite's web address. Android opens it here only once the website's
+                 assetlinks.json names this app; otherwise it opens in the browser. The paths are
+                 the ones DeepLinks accepts. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="punktfunk.unom.io" />
+                <data android:path="/invite" />
+                <data android:pathPattern="/../invite" />
             </intent-filter>
         </activity>
 
@@ -149,8 +161,8 @@
         </service>
 
         <!-- The USB grant only persists for the activity that matches the attach filter, so it
-             cannot hang on MainActivity: launchMode is standard, and an attach would start a
-             second copy of it. This activity exists to match, and then finishes. -->
+             cannot hang on MainActivity: an attach would bring the app up over whatever the
+             player is doing. This activity exists to match, and then finishes. -->
         <activity
             android:name=".UsbGrantActivity"
             android:excludeFromRecents="true"

@@ -114,15 +114,31 @@ impl Scanner {
         out
     }
 
-    /// The launch reaper of every game Steam runs now.
-    pub fn steam_games(&self) -> Vec<ProcRef> {
+    /// The launch reaper of every game Steam runs now, but for the app `except`.
+    pub fn steam_games(&self, except: Option<u32>) -> Vec<ProcRef> {
+        let except = except.map(|appid| format!("AppId={appid}"));
+        let other = |argv: &[u8]| {
+            let excepted = except
+                .as_deref()
+                .is_some_and(|t| is_steam_game(argv, Some(t)));
+            is_steam_game(argv, None) && !excepted
+        };
         let pids = self.parents().into_iter().map(|(pid, _)| pid);
         pids.filter(|pid| {
             read_capped(&self.root.join(pid.to_string()).join("cmdline"))
-                .is_some_and(|argv| is_steam_game(&argv, None))
+                .is_some_and(|argv| other(&argv))
         })
         .filter_map(|pid| self.resolve(pid))
         .collect()
+    }
+
+    /// The app that `reaper`, one of [`Self::steam_games`], was started for. A game that is no Steam
+    /// app has a number too, longer than 32 bits.
+    pub fn steam_app(&self, reaper: ProcRef) -> Option<u64> {
+        let argv = read_capped(&self.root.join(reaper.pid.to_string()).join("cmdline"))?;
+        let mut args = argv.split(|&b| b == 0);
+        let id = args.find_map(|arg| arg.strip_prefix(b"AppId="))?;
+        std::str::from_utf8(id).ok()?.parse().ok()
     }
 
     /// Pin a pid the host just spawned to *this* process by reading its start time.
@@ -436,8 +452,8 @@ mod tests {
         assert!(s.find(&DetectSpec::default(), None).is_empty());
     }
 
-    /// Every game's reaper counts, whoever launched it. Steam itself, and the reaper around its
-    /// pre-launch work, are no game.
+    /// Every game's reaper counts, whoever launched it, but for the app left out. Steam itself, and
+    /// the reaper around its pre-launch work, are no game.
     #[test]
     fn steam_games_are_the_launch_reapers() {
         let td = fake_proc_root(
@@ -467,7 +483,14 @@ mod tests {
                 ]),
             ],
         );
-        assert_eq!(pids(scanner(td.path()).steam_games()), [21, 22]);
+        let games = |except| pids(scanner(td.path()).steam_games(except));
+        assert_eq!(games(None), [21, 22]);
+        assert_eq!(games(Some(570)), [22]);
+        assert_eq!(games(Some(57)), [21, 22], "another app's number");
+        for reaper in scanner(td.path()).steam_games(None) {
+            let want = if reaper.pid == 21 { 570 } else { 1478500 };
+            assert_eq!(scanner(td.path()).steam_app(reaper), Some(want));
+        }
     }
 
     #[test]

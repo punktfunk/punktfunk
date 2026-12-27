@@ -1,5 +1,5 @@
 // The Mac app's VR stream: whether one can start, the wait for its headset, the one that runs,
-// its window on the Mac with the stats overlay and a Disconnect button, and how it ends.
+// its window on the Mac with the mirror, the stats overlay and a Disconnect button, and how it ends.
 //
 // The Mac's mouse and keyboard are the game's while the stream runs and the headset is worn, with
 // no click: `input` captures them in the stream's window, as a flat stream's view does. Gamepads
@@ -14,6 +14,7 @@
 
 #if os(macOS)
 import AppKit
+import Combine
 import SwiftUI
 
 /// What the driver needs of a VR stream; `VrStreamSession` is one.
@@ -26,6 +27,8 @@ public protocol VrStreamControl: AnyObject {
     /// Shows `words` in the headset, nil for none.
     @MainActor func say(_ words: VrWords?)
     func stats() -> VrStreamStats
+    /// A view that shows what the wearer sees; nil until the headset shows something.
+    @MainActor func makeMirror() -> NSView?
 }
 
 extension VrStreamSession: VrStreamControl {}
@@ -41,6 +44,10 @@ public final class VrStreamStatus: ObservableObject {
     @Published public internal(set) var notice: String?
     /// What the headset says; nil when it says nothing.
     @Published public internal(set) var words: VrWords?
+    /// What the wearer sees, for as long as the headset shows anything.
+    @Published var mirror: NSView?
+    /// The stream's window is in full screen, or on its way in or out.
+    @Published var fullScreen = false
     /// Why the last stream ended, or did not start; nil when the player ended it.
     @Published public internal(set) var endMessage: String?
 }
@@ -58,7 +65,7 @@ enum VrPictures {
 @MainActor
 public final class VrStreamDriver: ObservableObject {
     public static let shared = VrStreamDriver(
-        access: VrUsbAccess.current, watches: true, askForDesktop: VrDisplay.askForDesktop)
+        watches: true, askForDesktop: VrDisplay.askForDesktop, takeOffDesktop: VrDisplay.takeOffDesktop)
 
     /// How long a quit waits for a live stream to end, as `SessionModel.quitAll` waits for its
     /// connections to close.
@@ -80,17 +87,22 @@ public final class VrStreamDriver: ObservableObject {
     @Published private var seen: Bool
     private var headset = VrHeadsetWait()
 
-    /// This build may read the headset, this Mac has seen one, and no VR stream runs or waits.
-    public var canStart: Bool { access && seen && live == nil }
+    /// This Mac has seen a headset, and no VR stream runs or waits.
+    public var canStart: Bool { seen && live == nil }
 
-    private let access: Bool
     private let windows: Bool
     private let defaults: UserDefaults
     private let askForDesktop: @MainActor () -> VrDisplay.Asked
+    private let takeOffDesktop: @MainActor () -> Void
     private let now: @MainActor () -> TimeInterval
     private let quitWaitS: Double
     private var watch: VrHeadsetWatch?
-    private var session: VrStreamControl? { didSet { holdScreen() } }
+    private var session: VrStreamControl? {
+        didSet {
+            holdScreen()
+            if session == nil { status.mirror = nil }
+        }
+    }
     /// Told whether to hold this Mac's screen awake, repeatedly; the app holds it.
     public var holdAwake: (Bool) -> Void = { _ in }
     /// Builds a session; nil once the stream may open the headset no more.
@@ -119,6 +131,9 @@ public final class VrStreamDriver: ObservableObject {
     private var timer: Timer?
     private var tier = StatsVerbosity.normal
     private var pictures = VrPictures.awaited
+    /// The presenters the session had when the mirror was last asked for. A mirror shows one presenter's
+    /// pictures, so the next presenter needs a new one.
+    private var mirrored = 0
     /// The pictures the session had received when they were last looked at.
     private var counted = 0
     /// How long the host's notice may still cover the game, and when `tick` last looked.
@@ -129,19 +144,19 @@ public final class VrStreamDriver: ObservableObject {
     private var quitReplies: [(Bool) -> Void] = []
     private var sleepObserver: NSObjectProtocol?
 
-    /// `access`: this build may read the headset (`VrUsbAccess`); without it nothing watches and
-    /// nothing starts. `watches` starts the headset watch; `windows` opens the stream's window.
-    /// `askForDesktop` changes this Mac's displays, so only the app's own driver passes the real
-    /// one. `now` is a clock in seconds.
-    init(access: Bool, watches: Bool, windows: Bool = true, defaults: UserDefaults = .standard,
+    /// `watches` starts the headset watch; `windows` opens the stream's window.
+    /// `askForDesktop` and `takeOffDesktop` change this Mac's displays, so only the app's own driver
+    /// passes the real ones. `now` is a clock in seconds.
+    init(watches: Bool, windows: Bool = true, defaults: UserDefaults = .standard,
          center: NotificationCenter = NSWorkspace.shared.notificationCenter,
          askForDesktop: @escaping @MainActor () -> VrDisplay.Asked = { .unavailable },
+         takeOffDesktop: @escaping @MainActor () -> Void = {},
          quitWaitS: Double = VrStreamDriver.quitWaitS,
          now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.access = access
         self.windows = windows
         self.defaults = defaults
         self.askForDesktop = askForDesktop
+        self.takeOffDesktop = takeOffDesktop
         self.now = now
         self.quitWaitS = quitWaitS
         seen = defaults.bool(forKey: DefaultsKey.vrHeadsetSeen)
@@ -154,7 +169,7 @@ public final class VrStreamDriver: ObservableObject {
                 self?.session?.waitForControllers()
             }
         }
-        guard access, watches else { return }
+        guard watches else { return }
         // Its first report comes a turn later, so no view sees a change while it draws.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -306,7 +321,7 @@ public final class VrStreamDriver: ObservableObject {
             pads.stop(then: {})
             if let connection {
                 input.start(connection: connection)
-                startPads(connection)
+                pads.startGamepads(on: connection, side: side) { [weak self] in self?.stop() }
             } else {
                 input.stop()
             }
@@ -317,25 +332,6 @@ public final class VrStreamDriver: ObservableObject {
         if let connection, AccessWarning.releasesCapture(captured: input.captured, grants: connection.accessGrants) {
             NotificationCenter.default.post(name: .punktfunkReleaseCapture, object: connection)
         }
-    }
-
-    /// Every gamepad on the connection, with the player's settings, and the host's rumble, lights and
-    /// triggers back on it. A Steam Controller 2 goes as an ordinary gamepad, whatever its passthrough
-    /// setting says. The pad's End stream shortcut ends the stream; its shortcut for the dial
-    /// stays with the game. The VR controllers have no gamepad profile and go another way.
-    private func startPads(_ connection: PunktfunkConnection) {
-        let settings = connection.settings
-        let feedback = GamepadFeedback(connection: connection, manager: .shared, side: side)
-        feedback.start()
-        pads.add(feedback, join: { feedback.stop() })
-        let capture = GamepadCapture(
-            connection: connection, manager: .shared, side: side,
-            padType: PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
-            forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
-        capture.onDisconnectRequest = { [weak self] in self?.stop() }
-        capture.start()
-        capture.onOwnershipChange = { [weak feedback] owned in feedback?.setSilenced(!owned) }
-        pads.add(capture, stop: capture.stop)
     }
 
     /// A shortcut of the player's in the stream's window. The others act on a flat stream's picture
@@ -362,7 +358,8 @@ public final class VrStreamDriver: ObservableObject {
         let next = tier == .off ? [] : coreLines(tier) + VrStatsLines.lines(stats, tier: tier)
         if next != status.lines { status.lines = next }
         let time = now()
-        if status.words?.overGame == true, session.worn { noticeLeftS -= time - tickedAt }
+        // Alone on its card: below a headline the notice waits with the picture.
+        if let words = status.words, words.overGame, words.headline == nil, session.worn { noticeLeftS -= time - tickedAt }
         tickedAt = time
         let notice = hostNotice()
         if notice != status.notice {
@@ -375,14 +372,17 @@ public final class VrStreamDriver: ObservableObject {
             pictures = .stopped
         }
         counted = stats.framesReceived
-        updateWords()
+        updateWords(stats.present)
     }
 
-    /// Hands the headset its words when they changed: each change is drawn once.
-    private func updateWords() {
+    /// Hands the headset its words when they changed: each change is drawn once. `present` is the
+    /// session's, when the caller has just read it.
+    private func updateWords(_ present: VrPresentStats? = nil) {
+        let present = present ?? session?.stats().present ?? VrPresentStats()
+        let roomScreen: VrPictures? = present.roomScreenWaitS == nil ? nil : present.roomScreenIsStale ? .stopped : .arriving
         let words = live.flatMap {
-            Self.words(status.state, pictures: pictures, notice: status.notice, overGame: noticeLeftS > 0,
-                       host: $0.hostName)
+            Self.words(status.state, pictures: pictures, roomScreen: roomScreen, notice: status.notice,
+                       overGame: noticeLeftS > 0, host: $0.hostName)
         }
         guard words != status.words else { return }
         status.words = words
@@ -391,9 +391,17 @@ public final class VrStreamDriver: ObservableObject {
 
     /// What the headset says; nil while no session holds it. Only the host's notice may cover pictures
     /// that arrive, while `overGame` allows it; without pictures it stands below the headline. An end
-    /// beats everything.
-    static func words(_ state: VrStreamState, pictures: VrPictures, notice: String?, overGame: Bool,
-                      host: String) -> VrWords? {
+    /// beats everything. While the room screen shows, `roomScreen` tells of its pictures: they are the
+    /// ones the player waits for, and it would hide every card that is not over it.
+    static func words(_ state: VrStreamState, pictures: VrPictures, roomScreen: VrPictures?, notice: String?,
+                      overGame: Bool, host: String) -> VrWords? {
+        var words = words(state, pictures: roomScreen ?? pictures, notice: notice, overGame: overGame, host: host)
+        if roomScreen != nil { words?.overGame = true }
+        return words
+    }
+
+    private static func words(_ state: VrStreamState, pictures: VrPictures, notice: String?, overGame: Bool,
+                              host: String) -> VrWords? {
         switch (state, pictures) {
         case (.openingHeadset, _), (.connecting, _): return VrWords(headline: L10n.dialConnectingTo(host: host))
         case (.streaming, .awaited): return VrWords(headline: String(localized: L10n.appleVrStarting), body: notice)
@@ -418,6 +426,10 @@ public final class VrStreamDriver: ObservableObject {
         }
         guard case .ended(let end) = state else {
             status.state = state
+            let presenters = session?.stats().presenters ?? 0
+            if status.mirror == nil || presenters != mirrored {
+                (status.mirror, mirrored) = (session?.makeMirror(), presenters)
+            }
             // The next link's pictures count anew. SteamVR runs already when the last link had some.
             if state == .reconnecting {
                 counted = session?.stats().framesReceived ?? 0
@@ -437,7 +449,8 @@ public final class VrStreamDriver: ObservableObject {
         finish(isEnding ? status.endMessage : end.message(host: live.hostName))
     }
 
-    /// The stream is over, for the reason `message` gives; nil when the player ended it.
+    /// The stream or the wait is over, for the reason `message` gives; nil when the player ended
+    /// it. A display that this start put on the desktop leaves it.
     private func finish(_ message: String?) {
         live = nil
         session = nil
@@ -450,6 +463,8 @@ public final class VrStreamDriver: ObservableObject {
         answerQuit()
         status.endMessage = message
         if message == nil { window?.close() }
+        // Last: it holds the main thread and moves windows.
+        if headset.broughtDisplay { takeOffDesktop() }
     }
 
     private func answerQuit() {
@@ -459,12 +474,19 @@ public final class VrStreamDriver: ObservableObject {
     }
 }
 
-/// The stream's window on the Mac: what it waits for or what runs, the stats, the button that ends
-/// it, and how it ended. Not restored at the next launch: a stream never outlives its process.
+/// The stream's window on the Mac: what it waits for or what runs, the mirror, the stats, the button
+/// that ends it, and how it ended. As large as its words until the mirror comes; then the player sizes
+/// it, up to full screen. Not restored at the next launch: a stream never outlives its process.
 @MainActor
 final class VrStreamWindow: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private weak var driver: VrStreamDriver?
+    private var mirror: AnyCancellable?
+    /// What `fit` made the window's size for.
+    private var fitsMirror = false
+    /// The mirror's first size may still come in the middle of the screen: the player has not moved the
+    /// window.
+    private var centres = true
 
     /// Off screen until `show`.
     init(driver: VrStreamDriver) {
@@ -473,10 +495,45 @@ final class VrStreamWindow: NSObject, NSWindowDelegate {
             rootView: VrStreamView(driver: driver, status: driver.status)))
         super.init()
         window.title = String(localized: L10n.appleVrWindowTitle)
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.collectionBehavior = .fullScreenNone
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.delegate = self
+        // A turn later: the content allows the new size once it has the mirror.
+        mirror = driver.status.$mirror.receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.fit() } }
+    }
+
+    /// Three quarters of the screen's height when the mirror comes, the words' own size when it goes, and
+    /// full screen only with it. The player keeps the place of a window that was moved; it moves only as
+    /// far as shows all of it. In full screen this waits until the window has left it.
+    private func fit() {
+        guard let status = driver?.status, !status.fullScreen, (status.mirror != nil) != fitsMirror,
+              let content = window.contentView, let all = (window.screen ?? .main)?.visibleFrame else { return }
+        fitsMirror.toggle()
+        window.collectionBehavior = fitsMirror ? .fullScreenPrimary : .fullScreenNone
+        content.layoutSubtreeIfNeeded()
+        let side = all.height * 0.75
+        window.setContentSize(fitsMirror ? NSSize(width: side, height: side) : content.fittingSize)
+        guard fitsMirror else { return }
+        defer { centres = false }
+        guard !centres else { return window.center() }
+        let now = window.frame
+        window.setFrameOrigin(NSPoint(x: max(all.minX, min(now.minX, all.maxX - now.width)),
+                                      y: max(all.minY, min(now.minY, all.maxY - now.height))))
+    }
+
+    /// Only a drag by the player is announced, no move by code.
+    func windowWillMove(_ notification: Notification) { centres = false }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { driver?.status.fullScreen = true }
+    func windowDidExitFullScreen(_ notification: Notification) { leftFullScreen() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { leftFullScreen() }
+
+    private func leftFullScreen() {
+        driver?.status.fullScreen = false
+        fit()
     }
 
     func show() {
@@ -501,17 +558,17 @@ final class VrStreamWindow: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         window.delegate = nil
+        driver?.status.fullScreen = false
         driver?.windowClosed()
     }
 }
 
-/// The driver's capture view, over everything in the window: SwiftUI's own text views would take a
-/// captured scroll otherwise.
-private struct VrInput: NSViewRepresentable {
-    let view: StreamLayerView
+/// A view that somebody else made and keeps.
+private struct VrHosted<Hosted: NSView>: NSViewRepresentable {
+    let view: Hosted
 
-    func makeNSView(context: Context) -> StreamLayerView { view }
-    func updateNSView(_ view: StreamLayerView, context: Context) {}
+    func makeNSView(context: Context) -> Hosted { view }
+    func updateNSView(_ view: Hosted, context: Context) {}
 }
 
 struct VrStreamView: View {
@@ -519,6 +576,31 @@ struct VrStreamView: View {
     @ObservedObject var status: VrStreamStatus
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let mirror = status.mirror {
+                VrHosted(view: mirror)
+                    .frame(minWidth: 320, maxWidth: .infinity, minHeight: 300, maxHeight: .infinity)
+                    .id(ObjectIdentifier(mirror))
+            }
+            words
+        }
+        // The window takes its largest size from this. In full screen that is the screen's, also once the
+        // mirror is gone and only the words are left.
+        .frame(maxWidth: status.fullScreen ? .infinity : nil, maxHeight: status.fullScreen ? .infinity : nil)
+        // Over everything: SwiftUI's own text views would take a captured scroll otherwise.
+        .overlay { VrHosted(view: driver.input) }
+        .font(.geist(13, relativeTo: .body))
+        .tint(.brand)
+        .alert(L10n.appleDialFailedTitle, isPresented: Binding(
+            get: { status.endMessage != nil }, set: { if !$0 { driver.dismissEnd() } })
+        ) {
+            Button(L10n.commonOk, role: .cancel) { driver.dismissEnd() }
+        } message: {
+            Text(status.endMessage ?? "")
+        }
+    }
+
+    private var words: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 if waits { ProgressView().controlSize(.small) }
@@ -549,16 +631,6 @@ struct VrStreamView: View {
         }
         .padding(20)
         .frame(minWidth: 380, alignment: .leading)
-        .overlay { VrInput(view: driver.input) }
-        .font(.geist(13, relativeTo: .body))
-        .tint(.brand)
-        .alert(L10n.appleDialFailedTitle, isPresented: Binding(
-            get: { status.endMessage != nil }, set: { if !$0 { driver.dismissEnd() } })
-        ) {
-            Button(L10n.commonOk, role: .cancel) { driver.dismissEnd() }
-        } message: {
-            Text(status.endMessage ?? "")
-        }
     }
 
     /// A fixed width: the window takes its size from its text, and would not wrap it.

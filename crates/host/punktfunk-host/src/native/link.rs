@@ -79,6 +79,9 @@ pub(crate) enum Accepted {
     /// A `punktfunk/2` connection opened for management: its first stream is a request, and
     /// no session follows.
     Management(quinn::SendStream, quinn::RecvStream),
+    /// A connection a device opened for the files it sends beside its session: its first
+    /// stream is a transfer.
+    Files(quinn::SendStream, quinn::RecvStream),
     /// A clean application close before any stream: a reachability probe, not a client.
     ProbeClose,
 }
@@ -383,7 +386,7 @@ impl SessionLink {
     /// failed. Anything else that is not a stream is the error it was.
     pub(crate) async fn accept_bi(&self) -> anyhow::Result<Accepted> {
         match self {
-            // The client's first stream must say it is the control stream or a management one.
+            // The client's first stream says what the connection is for.
             SessionLink::QuicV2(c, _) => match c.accept_bi().await {
                 Ok((send, mut recv)) => {
                     use punktfunk_core::quic::v2::{io, registry};
@@ -392,6 +395,9 @@ impl SessionLink {
                         .map_err(|e| anyhow::anyhow!("read control stream type: {e}"))?;
                     if ty == registry::STREAM_MANAGEMENT {
                         return Ok(Accepted::Management(send, recv));
+                    }
+                    if ty == registry::STREAM_TRANSFER {
+                        return Ok(Accepted::Files(send, recv));
                     }
                     anyhow::ensure!(
                         ty == registry::STREAM_CONTROL,

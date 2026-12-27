@@ -314,6 +314,13 @@ pub struct VirtualOutputOpts {
     /// Sessions may share this node's screen: an open takes its frames from the stream
     /// already on the node, since a reliable producer feeds one PipeWire link only.
     pub share: bool,
+    /// This capture gives way: it opens on no node that another capture of this host is on. An
+    /// open there that does not give way ends it first, and it reports [`CaptureTaken`]. Never
+    /// with `share`.
+    pub gives_way: bool,
+    /// This session was admitted to join the one that streams the node. With `share`, it opens
+    /// no link of its own beside that session's: it fails as [`NotShared`].
+    pub joins: bool,
     /// Capture this output directly first. Skipped without zero-copy (it delivers dmabufs
     /// only) or under `PUNKTFUNK_DIRECT_CAPTURE=0`.
     pub direct: Option<DirectOutput>,
@@ -361,6 +368,32 @@ impl std::fmt::Display for SharedCaptureTaken {
     }
 }
 
+/// Another capture of this host is on the node of one that gives way
+/// ([`VirtualOutputOpts::gives_way`]).
+#[derive(Debug)]
+pub struct CaptureTaken;
+
+impl std::fmt::Display for CaptureTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another session captures this screen")
+    }
+}
+
+impl std::error::Error for CaptureTaken {}
+
+/// The node's one stream was opened without [`VirtualOutputOpts::share`], and a reliable producer
+/// feeds no second link. Retrying cannot help while that stream runs.
+#[derive(Debug)]
+pub struct NotShared;
+
+impl std::fmt::Display for NotShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another session captures this screen and does not share it")
+    }
+}
+
+impl std::error::Error for NotShared {}
+
 /// Linux capturer for an existing virtual output, which `keepalive` owns. Direct capture goes
 /// first where it may run: the portal's re-request timer halves the rate above ~140 Hz. It
 /// fails for every reason to use the PipeWire node instead (no protocol, no output, nothing the
@@ -398,11 +431,14 @@ pub fn open_virtual_output(
             }
             Err((e, handed_back)) => {
                 keepalive = handed_back;
-                tracing::info!(
-                    output = %name,
-                    reason = %format!("{e:#}"),
-                    "no direct capture on this compositor — using the ScreenCast portal"
-                );
+                // With no node and no cast to start, the open fails below and carries the reason.
+                if node_id != 0 || remote_fd.is_some() || opts.deferred_cast.is_some() {
+                    tracing::info!(
+                        output = %name,
+                        reason = %format!("{e:#}"),
+                        "no direct capture on this compositor — using the ScreenCast portal"
+                    );
+                }
                 refused = e;
             }
         }

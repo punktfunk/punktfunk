@@ -44,18 +44,14 @@ impl ChoiceRow {
         subtitle: &str,
         options: &[&str],
     ) -> ChoiceRow {
-        let options: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(
-            options.iter().map(|s| s.to_string()).collect(),
-        ));
+        let labels = options;
+        let options: Rc<RefCell<Vec<String>>> =
+            Rc::new(RefCell::new(labels.iter().map(|s| s.to_string()).collect()));
         let selected = Rc::new(Cell::new(0u32));
         let changed: ChangedFn = Rc::new(RefCell::new(Vec::new()));
 
         if !inline {
-            let row = adw::ComboRow::builder()
-                .title(title)
-                .subtitle(subtitle)
-                .model(&string_list(&options.borrow()))
-                .build();
+            let row = crate::widgets::combo::row(title, subtitle, labels);
             let (sel, chg) = (selected.clone(), changed.clone());
             row.connect_selected_notify(move |r| {
                 if sel.replace(r.selected()) != r.selected() {

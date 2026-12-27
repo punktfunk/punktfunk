@@ -15,13 +15,6 @@
 use anyhow::{bail, Result};
 use std::ffi::{CStr, CString};
 
-/// Independent per-frame resource sets. Two: Granite's device defaults to
-/// `init_frame_contexts(2)` and `next_frame_context()` waits the context it rotates
-/// into, so frame N may not begin until N-2 completed. A third slot needs a
-/// vendored `init_frame_contexts(3)`, which is not exposed. `max_inflight` is how
-/// many are live; this is capacity only.
-pub(crate) const SLOTS: usize = 2;
-
 /// PCI vendor id of NVIDIA, whose REALTIME queues pay extra on every submit.
 pub(crate) const VENDOR_NVIDIA: u32 = 0x10de;
 
@@ -33,6 +26,8 @@ pub(crate) const EXT_PRIORITY_KHR: &CStr = c"VK_KHR_global_priority";
 pub(crate) const EXT_PRIORITY_EXT: &CStr = c"VK_EXT_global_priority";
 pub(crate) const EXT_CALIBRATED_KHR: &CStr = c"VK_KHR_calibrated_timestamps";
 pub(crate) const EXT_CALIBRATED_EXT: &CStr = c"VK_EXT_calibrated_timestamps";
+/// The extensions every open enables: they import the capturer's dmabufs.
+pub(crate) const REQUIRED: [&CStr; 3] = [EXT_MEMORY_FD, EXT_DMA_BUF, EXT_DRM_MODIFIER];
 /// The extensions the plan enables only where the device advertises them.
 pub(crate) const PROBED: [&CStr; 5] = [
     EXT_FOREIGN,
@@ -82,7 +77,7 @@ pub(crate) struct DeviceFacts<'a> {
     pub vendor_id: u32,
     /// The device's first graphics+compute queue family.
     pub family: u32,
-    /// The extensions of [`PROBED`] it advertises.
+    /// The extensions of [`REQUIRED`] and [`PROBED`] it advertises.
     pub extensions: Vec<CString>,
     pub features: Features,
     /// `PUNKTFUNK_PERF`: split each encode's time on the GPU.
@@ -175,25 +170,17 @@ pub(crate) enum OpenStep {
         family: u32,
         foreign: bool,
     },
-    /// The pyrowave device on that queue, and one encoder per slot at this size and chroma.
+    /// The pyrowave device on that queue, and its encoder at this size and chroma.
     PyroWave {
-        encoders: usize,
         width: u32,
         height: u32,
         chroma444: bool,
     },
-    /// The CSC pipeline running `shader`, and a pool of `sets` descriptor sets. Each set samples
-    /// the frame and the slot's cursor plane, and stores luma and chroma.
-    Csc {
-        shader: Shader,
-        sets: u32,
-        sampled: u32,
-        storage: u32,
-    },
-    /// The command pool, then `count` slots: each the two planes, a cursor plane, a descriptor
-    /// set, a command buffer and a fence.
-    Slots {
-        count: usize,
+    /// The CSC pipeline running this shader, and the pool its descriptor set comes from.
+    Csc(Shader),
+    /// The command pool and the slot: the two planes, a cursor plane, a descriptor set, a command
+    /// buffer and a fence.
+    Slot {
         luma: Plane,
         chroma: Plane,
     },
@@ -242,18 +229,28 @@ pub(crate) fn converts_to(chroma444: bool, ten_bit: bool, pq: bool) -> (Shader, 
     (shader, planes)
 }
 
-/// The steps an open runs, in order, or why this GPU cannot encode. The feature check follows
-/// the pick rather than steering it: a pick that skips this GPU can land on one that cannot
-/// import the capturer's buffers and trip that capture's raw-dmabuf latch. The refusal is
-/// latch-free; the session layer renegotiates.
-pub(crate) fn plan_open(f: &DeviceFacts) -> Result<Vec<OpenStep>> {
-    let missing: Vec<&str> = f
-        .features
+/// What an open requires and a device with these features and extensions lacks, by name. The
+/// host offers PyroWave only where this is empty: a session that negotiated it has no other
+/// codec to go to when the open is refused.
+pub(crate) fn missing(features: &Features, extensions: &[CString]) -> Vec<&'static str> {
+    let exts = REQUIRED
+        .into_iter()
+        .filter(|n| !extensions.iter().any(|e| e.as_c_str() == *n))
+        .filter_map(|n| n.to_str().ok());
+    features
         .required()
         .into_iter()
         .filter(|(ok, _)| !ok)
         .map(|(_, name)| name)
-        .collect();
+        .chain(exts)
+        .collect()
+}
+
+/// The steps an open runs, in order, or why this GPU cannot encode. The feature check follows
+/// the pick rather than steering it: a pick that skips this GPU can land on one that cannot
+/// import the capturer's buffers and trip that capture's raw-dmabuf latch.
+pub(crate) fn plan_open(f: &DeviceFacts) -> Result<Vec<OpenStep>> {
+    let missing = missing(&f.features, &f.extensions);
     if !missing.is_empty() {
         bail!("GPU lacks pyrowave-required Vulkan features: {missing:?}");
     }
@@ -268,7 +265,7 @@ pub(crate) fn plan_open(f: &DeviceFacts) -> Result<Vec<OpenStep>> {
     let calibrate = [EXT_CALIBRATED_KHR, EXT_CALIBRATED_EXT]
         .into_iter()
         .find(|&n| f.perf && has(n));
-    let extensions = [EXT_MEMORY_FD, EXT_DMA_BUF, EXT_DRM_MODIFIER]
+    let extensions = REQUIRED
         .into_iter()
         .chain(foreign.then_some(EXT_FOREIGN))
         .chain(priority_ext)
@@ -295,19 +292,12 @@ pub(crate) fn plan_open(f: &DeviceFacts) -> Result<Vec<OpenStep>> {
             foreign,
         },
         OpenStep::PyroWave {
-            encoders: SLOTS,
             width: w,
             height: h,
             chroma444,
         },
-        OpenStep::Csc {
-            shader,
-            sets: SLOTS as u32,
-            sampled: 2 * SLOTS as u32,
-            storage: 2 * SLOTS as u32,
-        },
-        OpenStep::Slots {
-            count: SLOTS,
+        OpenStep::Csc(shader),
+        OpenStep::Slot {
             luma: Plane {
                 format: luma,
                 width: w,
@@ -356,6 +346,9 @@ mod tests {
             family: 1,
             extensions: [
                 c"VK_KHR_swapchain",
+                EXT_MEMORY_FD,
+                EXT_DMA_BUF,
+                EXT_DRM_MODIFIER,
                 EXT_FOREIGN,
                 EXT_PRIORITY_EXT,
                 EXT_PRIORITY_KHR,
@@ -408,26 +401,12 @@ mod tests {
         }
     }
 
-    fn csc(shader: Shader) -> OpenStep {
-        Csc {
-            shader,
-            sets: 2,
-            sampled: 4,
-            storage: 4,
-        }
-    }
-
-    fn slots(luma: Plane, chroma: Plane) -> OpenStep {
-        Slots {
-            count: 2,
-            luma,
-            chroma,
-        }
+    fn slot(luma: Plane, chroma: Plane) -> OpenStep {
+        Slot { luma, chroma }
     }
 
     fn full_chroma() -> OpenStep {
         PyroWave {
-            encoders: 2,
             width: 1920,
             height: 1080,
             chroma444: true,
@@ -444,13 +423,12 @@ mod tests {
                 foreign: true,
             },
             PyroWave {
-                encoders: 2,
                 width: 1920,
                 height: 1080,
                 chroma444: false,
             },
-            csc(Shader::Sdr420),
-            slots(plane(R8, 1920, 1080), plane(Rg8, 960, 540)),
+            Csc(Shader::Sdr420),
+            slot(plane(R8, 1920, 1080), plane(Rg8, 960, 540)),
         ];
         for e in edits {
             let kind = std::mem::discriminant(&e);
@@ -473,7 +451,7 @@ mod tests {
     fn open_table() {
         let rows: Vec<Row> = vec![
             (
-                "two slots, each sampling its own cursor plane beside the frame",
+                "BT.709 4:2:0 at 8 bits, foreign acquire and KHR priority, no timer",
                 facts(|_| {}),
                 Ok(plan(vec![])),
             ),
@@ -490,6 +468,14 @@ mod tests {
                     r#""storageBuffer16BitAccess", "storageBuffer8BitAccess", "#,
                     r#""timelineSemaphore", "subgroupSizeControl", "computeFullSubgroups", "#,
                     r#""synchronization2"]"#
+                )),
+            ),
+            (
+                "refuse a device that can't import by DRM modifier",
+                facts(|f| drop_ext(f, &[EXT_DRM_MODIFIER])),
+                Err(concat!(
+                    r#"GPU lacks pyrowave-required Vulkan features: ["#,
+                    r#""VK_EXT_image_drm_format_modifier"]"#
                 )),
             ),
             (
@@ -571,16 +557,16 @@ mod tests {
                 facts(|f| f.chroma444 = true),
                 Ok(plan(vec![
                     full_chroma(),
-                    csc(Shader::Sdr444),
-                    slots(plane(R8, 1920, 1080), plane(Rg8, 1920, 1080)),
+                    Csc(Shader::Sdr444),
+                    slot(plane(R8, 1920, 1080), plane(Rg8, 1920, 1080)),
                 ])),
             ),
             (
                 "10-bit SDR widens to R16 planes under BT.709",
                 facts(|f| f.bit_depth = 10),
                 Ok(plan(vec![
-                    csc(Shader::Sdr420x10),
-                    slots(plane(R16, 1920, 1080), plane(Rg16, 960, 540)),
+                    Csc(Shader::Sdr420x10),
+                    slot(plane(R16, 1920, 1080), plane(Rg16, 960, 540)),
                 ])),
             ),
             (
@@ -590,8 +576,8 @@ mod tests {
                     f.hdr = true;
                 }),
                 Ok(plan(vec![
-                    csc(Shader::Pq420),
-                    slots(plane(R16, 1920, 1080), plane(Rg16, 960, 540)),
+                    Csc(Shader::Pq420),
+                    slot(plane(R16, 1920, 1080), plane(Rg16, 960, 540)),
                 ])),
             ),
             (
@@ -607,8 +593,8 @@ mod tests {
                 }),
                 Ok(plan(vec![
                     full_chroma(),
-                    csc(Shader::Sdr444x10),
-                    slots(plane(R16, 1920, 1080), plane(Rg16, 1920, 1080)),
+                    Csc(Shader::Sdr444x10),
+                    slot(plane(R16, 1920, 1080), plane(Rg16, 1920, 1080)),
                 ])),
             ),
             (
@@ -620,8 +606,8 @@ mod tests {
                 }),
                 Ok(plan(vec![
                     full_chroma(),
-                    csc(Shader::Pq444),
-                    slots(plane(R16, 1920, 1080), plane(Rg16, 1920, 1080)),
+                    Csc(Shader::Pq444),
+                    slot(plane(R16, 1920, 1080), plane(Rg16, 1920, 1080)),
                 ])),
             ),
         ];

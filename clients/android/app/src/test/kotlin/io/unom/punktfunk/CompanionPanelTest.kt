@@ -76,11 +76,14 @@ class CompanionPanelTest {
         page: CompanionPage,
         statsView: StatsView = StatsView.TEXT,
         onStatsView: (StatsView) -> Unit = {},
+        dark: Boolean = false,
+        onDark: (Boolean) -> Unit = {},
         onPage: (CompanionPage) -> Unit = {},
     ) {
         compose.setContent {
             CompanionPanel(
                 pages = CompanionPage.entries, page = page, onPage = onPage,
+                dark = dark, onDark = onDark,
                 header = PanelHeader("Living Room PC", "1920×1080 · 60 Hz"),
                 history = StatsHistory.demo(), stats = emptyList(),
                 statsView = statsView, onStatsView = onStatsView,
@@ -90,6 +93,26 @@ class CompanionPanelTest {
                 trackpad = {}, pad = {},
             )
         }
+    }
+
+    @Test
+    fun theRailTurnsThePanelBlack() {
+        var dark: Boolean? = null
+        show(CompanionPage.STATS, onDark = { dark = it })
+        compose.onNodeWithText("Screen off").performClick()
+        assertEquals(true, dark)
+    }
+
+    /** Nothing of the panel is drawn, and a touch brings it back without firing what lies there. */
+    @Test
+    fun aTouchWakesABlackPanel() {
+        var dark: Boolean? = null
+        show(CompanionPage.ACTIONS, dark = true, onDark = { dark = it })
+        compose.onNodeWithText("Living Room PC").assertDoesNotExist()
+        compose.onNodeWithText("Actions").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Show the panel").performClick()
+        assertEquals(false, dark)
+        assertEquals(emptyList<String>(), fired)
     }
 
     @Test

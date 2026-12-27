@@ -1,5 +1,5 @@
-//! How long AMF, QSV and Media Foundation wait for an access unit, and how far a stalled
-//! encoder's recovery escalates while none arrives. The three keep their context across a
+//! How long AMF, QSV, Media Foundation and VideoToolbox wait for an access unit, and how far a
+//! stalled encoder's recovery escalates while none arrives. The first three keep their context across a
 //! reset and rebuild in place first; a second reset with no access unit between drops the
 //! context instead, because a re-Init on the same context cannot clear a dead hardware
 //! session. Pure, so its tests run wherever this crate builds.

@@ -2,7 +2,7 @@
 //! pairing, identity generation and the pre-connect probe.
 
 #[cfg(feature = "quic")]
-use super::planes::AudioPcmState;
+use super::planes::{AudioPcmState, PadPcmState};
 #[cfg(feature = "quic")]
 use crate::*;
 
@@ -697,7 +697,8 @@ pub struct PunktfunkConnectOpts {
     /// `sizeof(PunktfunkConnectOpts)` as this caller was compiled. Smaller than
     /// the frozen minimum is rejected; a shorter prefix defaults the tail.
     pub struct_size: u32,
-    /// Required: NUL-terminated UTF-8 IP or hostname (the one non-nullable pointer here).
+    /// NUL-terminated UTF-8 IP or hostname. Required, except beside `invite_server`, where it
+    /// and `port` are not read.
     pub host: *const std::os::raw::c_char,
     /// Library id to auto-launch, or null ([`punktfunk_connect_ex4`]).
     pub launch_id: *const std::os::raw::c_char,
@@ -761,8 +762,10 @@ pub struct PunktfunkConnectOpts {
     pub preset_name: *const std::os::raw::c_char,
     /// Always `0`.
     pub reserved3: u8,
-    /// `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`). `0` streams,
-    /// which is what a shorter prefix defaults to.
+    /// `2` dials a network check's probes-only session (`EXT_DELIVERY_PROBE_ONLY`). `4` dials a
+    /// pad session (`EXT_DELIVERY_PAD_ONLY`): controllers only, and a host that can't serve one
+    /// rejects the dial with `PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE`. `0` streams, which
+    /// is what a shorter prefix defaults to.
     pub delivery_flags: u8,
     /// Always `0`. Fills what would otherwise be padding, as `reserved0` does.
     pub reserved2: [u8; 6],
@@ -876,6 +879,24 @@ pub struct PunktfunkConnectOpts {
     pub vr_devices: u8,
     /// Zero.
     pub reserved10: [u8; 2],
+    /// The invite server of an invite link (`server=`), NUL-terminated `host[:port]`: the
+    /// connect joins the invite's host through it. Null, which a shorter prefix defaults to,
+    /// dials `host`. A join needs `invite_code`, `pq_pin_sha256` (the link's `pq=`) and the
+    /// `pq_cert_pem` pair, else `INVALID_ARG`, and runs on that ML-DSA-87 pair alone: a device
+    /// code shown meanwhile is its certificate's. The connect reports `pq_pin_sha256` as the
+    /// host's fingerprint, the only one a join proves, and does not read `pin_sha256`.
+    /// `on_pending` reports that the operator decides, which may take ten minutes.
+    pub invite_server: *const std::os::raw::c_char,
+    /// The invite's code: the 32 characters of its link, NUL-terminated. It holds the invite's
+    /// secret: never log it.
+    pub invite_code: *const std::os::raw::c_char,
+    /// The 16-byte token [`punktfunk_connection_joined`] gave at the last connect to this host,
+    /// or null. The host lets a device that has it in without asking its operator.
+    pub invite_rejoin: *const u8,
+    /// The strongest shape this caller reads, for [`PunktfunkVrRenderPose::shape`]: along x and
+    /// along y, each from 0 to 1, else the connect fails with `INVALID_ARG`. Zero, which a
+    /// shorter prefix defaults to, asks for flat pictures. Read only with `vr_headset`.
+    pub vr_strongest_shape: [f32; 2],
 }
 
 /// [`PunktfunkProfileUnlock::kind`]: the account password as typed.
@@ -1069,7 +1090,7 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     #[cfg(target_pointer_width = "64")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 360
+        size_of::<PunktfunkConnectOpts>() == 392
             && offset_of!(PunktfunkConnectOpts, video_fit) == 100
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 121
             && offset_of!(PunktfunkConnectOpts, profile_id) == 128
@@ -1091,11 +1112,13 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, monitor_width_mm) == 258
             && offset_of!(PunktfunkConnectOpts, vr_projection) == 264
             && offset_of!(PunktfunkConnectOpts, vr_headset) == 356
+            && offset_of!(PunktfunkConnectOpts, invite_server) == 360
+            && offset_of!(PunktfunkConnectOpts, vr_strongest_shape) == 384
             && size_of::<PunktfunkProfileUnlock>() == 40
     );
     #[cfg(target_pointer_width = "32")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 280
+        size_of::<PunktfunkConnectOpts>() == 300
             && offset_of!(PunktfunkConnectOpts, video_fit) == 72
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 85
             && offset_of!(PunktfunkConnectOpts, profile_id) == 92
@@ -1117,6 +1140,8 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, monitor_width_mm) == 178
             && offset_of!(PunktfunkConnectOpts, vr_projection) == 184
             && offset_of!(PunktfunkConnectOpts, vr_headset) == 276
+            && offset_of!(PunktfunkConnectOpts, invite_server) == 280
+            && offset_of!(PunktfunkConnectOpts, vr_strongest_shape) == 292
             && size_of::<PunktfunkProfileUnlock>() == 24
     );
 };
@@ -1192,6 +1217,10 @@ impl Default for PunktfunkConnectOpts {
             vr_headset: 0,
             vr_devices: 0,
             reserved10: [0; 2],
+            invite_server: ptr::null(),
+            invite_code: ptr::null(),
+            invite_rejoin: ptr::null(),
+            vr_strongest_shape: [0.0; 2],
         }
     }
 }
@@ -1426,7 +1455,10 @@ unsafe fn connect_ex_impl(
                     last_screens: std::sync::Mutex::default(),
                     last_audio: std::sync::Mutex::new(None),
                     audio_pcm: std::sync::Mutex::new(AudioPcmState::default()),
+                    pad_pcm: std::sync::Mutex::new(PadPcmState::default()),
                     last_clip: std::sync::Mutex::new(None),
+                    last_file: std::sync::Mutex::new(None),
+                    last_list: std::sync::Mutex::new(None),
                     last_cursor_shape: std::sync::Mutex::new(None),
                     hud_snap: std::sync::Mutex::new(punktfunk_core::hud::StatsSnapshot::default()),
                 }))
@@ -1443,8 +1475,8 @@ unsafe fn connect_ex_impl(
     })
 }
 
-/// The dial `o` asks for. A null or non-UTF-8 `host`, half an identity and an unlock outside the
-/// wire's bounds are `InvalidArg`; a bad launch id, device name, preset or screen wish degrades
+/// The dial `o` asks for. A null or non-UTF-8 `host` without an invite, half an invite, half an
+/// identity and an unlock outside the wire's bounds are `InvalidArg`; a bad launch id, device name, preset or screen wish degrades
 /// to none (the OS name for the device).
 ///
 /// # Safety
@@ -1454,8 +1486,10 @@ unsafe fn connect_params(
     o: &PunktfunkConnectOpts,
 ) -> Result<punktfunk_core::client::ConnectParams, PunktfunkStatus> {
     // SAFETY: caller C string, NUL-terminated or null; borrowed for this call only.
-    let Ok(Some(host)) = (unsafe { opt_cstr(o.host) }) else {
-        return Err(PunktfunkStatus::InvalidArg);
+    let host = match unsafe { opt_cstr(o.host) } {
+        _ if !o.invite_server.is_null() => "",
+        Ok(Some(host)) => host,
+        _ => return Err(PunktfunkStatus::InvalidArg),
     };
     // SAFETY: as above.
     let launch = match unsafe { opt_cstr(o.launch_id) } {
@@ -1534,6 +1568,13 @@ unsafe fn connect_params(
     let unlock = unsafe { unlock_of(o.unlock) }?;
     // SAFETY: as above; `pq_pin_sha256` is null or readable for 32 bytes.
     let pq = unsafe { pq_trust_of(o) }?;
+    // SAFETY: as above; `invite_rejoin` is null or readable for 16 bytes.
+    let invite = unsafe { invite_of(o) }?;
+    // An invite's link names the host by its ML-DSA-87 certificate alone.
+    let pinned = pq.as_ref().is_some_and(|t| t.host_pin.is_some());
+    if invite.is_some() && !pinned {
+        return Err(PunktfunkStatus::InvalidArg);
+    }
     let vr = vr_headset_of(o)?;
     Ok(punktfunk_core::client::ConnectParams {
         vr,
@@ -1563,10 +1604,12 @@ unsafe fn connect_params(
         pin,
         identity,
         pq,
+        invite,
         preset,
         profile,
         screen_wish,
         probe_only: o.delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
+        pad_only: o.delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PAD_ONLY != 0,
         rebuilds_decoder: o.reformat & PUNKTFUNK_REFORMAT_VIDEO != 0,
         reopens_audio: o.reformat & PUNKTFUNK_REFORMAT_AUDIO != 0,
         follows_caps: o.reformat & PUNKTFUNK_REFORMAT_CAPS != 0,
@@ -1587,8 +1630,9 @@ unsafe fn connect_params(
     })
 }
 
-/// The headset `o` describes, or none without `vr_headset`. A value that is not finite is
-/// `InvalidArg`: the host would refuse the description and run the session plain.
+/// The headset `o` describes, or none without `vr_headset`. A value that is not finite, and a
+/// strongest shape outside 0..=1, is `InvalidArg`: the host would refuse the description and run
+/// the session plain, or read no shape in it.
 #[cfg(feature = "quic")]
 fn vr_headset_of(
     o: &PunktfunkConnectOpts,
@@ -1600,6 +1644,7 @@ fn vr_headset_of(
     if !floats
         .chain([&o.vr_peak_over_sdr_white])
         .all(|f| f.is_finite())
+        || !punktfunk_core::quic::v2::vr::is_shape(&o.vr_strongest_shape)
     {
         return Err(PunktfunkStatus::InvalidArg);
     }
@@ -1618,6 +1663,7 @@ fn vr_headset_of(
             peak => peak,
         },
         gaze: o.vr_devices & PUNKTFUNK_VR_GAZE != 0,
+        strongest_shape: o.vr_strongest_shape,
     }))
 }
 
@@ -1761,6 +1807,36 @@ unsafe fn pq_trust_of(
             host_pin: held,
         })),
         (Ok(None), Ok(None)) if held.is_none() => Ok(None),
+        _ => Err(PunktfunkStatus::InvalidArg),
+    }
+}
+
+/// The invite `o` joins its host through, or none without `invite_server`. `InvalidArg` for a
+/// code no invite link holds.
+///
+/// # Safety
+/// `o`'s `invite_server`/`invite_code` are null or NUL-terminated; `invite_rejoin` is null or
+/// readable for 16 bytes.
+#[cfg(feature = "quic")]
+unsafe fn invite_of(
+    o: &PunktfunkConnectOpts,
+) -> Result<Option<punktfunk_core::client::Invite>, PunktfunkStatus> {
+    if o.invite_server.is_null() {
+        return Ok(None);
+    }
+    let rejoin = match o.invite_rejoin.is_null() {
+        true => None,
+        // SAFETY: non-null, so readable for 16 bytes (caller contract).
+        false => unsafe { in_bytes(o.invite_rejoin, 16) }?.try_into().ok(),
+    };
+    // SAFETY: null or NUL-terminated, per this function's contract.
+    let (server, code) = unsafe { (opt_cstr(o.invite_server), opt_cstr(o.invite_code)) };
+    match (server, code) {
+        (Ok(Some(server)), Ok(Some(code))) => {
+            punktfunk_core::client::Invite::from_link(server, code, rejoin)
+                .map(Some)
+                .ok_or(PunktfunkStatus::InvalidArg)
+        }
         _ => Err(PunktfunkStatus::InvalidArg),
     }
 }
@@ -2346,6 +2422,7 @@ mod tests {
             refresh_mhz: vec![90_000, 120_000],
             peak_over_sdr_white: 1.0,
             gaze: true,
+            strongest_shape: [0.0; 2],
         };
         assert_eq!(vr(&o), Ok(Some(want.clone())));
         assert_eq!(
@@ -2362,6 +2439,36 @@ mod tests {
         assert_eq!(vr(&o), Err(PunktfunkStatus::InvalidArg));
         o.vr_peak_over_sdr_white = 4.0;
         assert_eq!(vr(&o).unwrap().unwrap().peak_over_sdr_white, 4.0);
+    }
+
+    /// The strongest shape reaches the dial. A caller whose `struct_size` ends before it, one of
+    /// ABI 107, still describes its headset and asks for flat pictures.
+    #[test]
+    fn connect_opts_carry_the_strongest_shape() {
+        let mut o = PunktfunkConnectOpts {
+            host: c"127.0.0.1".as_ptr(),
+            vr_headset: 1,
+            vr_strongest_shape: [1.0, 0.8],
+            ..Default::default()
+        };
+        let strongest = |o: &PunktfunkConnectOpts| {
+            // SAFETY: every pointer field is null or a live C-string literal.
+            let p = unsafe { connect_params(o) }?;
+            Ok(p.vr.expect("a headset").strongest_shape)
+        };
+        assert_eq!(strongest(&o), Ok([1.0, 0.8]));
+
+        o.struct_size = core::mem::offset_of!(PunktfunkConnectOpts, vr_strongest_shape) as u32;
+        // SAFETY: `o` is readable for more than the size it declares.
+        let older = unsafe { opts_prefix(&o) }.unwrap();
+        assert_eq!(strongest(&older), Ok([0.0; 2]));
+
+        for bad in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+            for shape in [[bad, 0.5], [0.5, bad]] {
+                o.vr_strongest_shape = shape;
+                assert_eq!(strongest(&o), Err(PunktfunkStatus::InvalidArg));
+            }
+        }
     }
 
     /// `profile_id` reaches the dial; one longer than the wire carries is no ask.
@@ -2666,6 +2773,50 @@ mod tests {
         );
         assert_eq!(write(c"9a3f1c2b7e40"), (PunktfunkStatus::Ok, want.unwrap()));
         assert_eq!(write(c"kid desk").0, PunktfunkStatus::InvalidArg);
+    }
+
+    /// An invite reaches the dial with the host's ML-DSA-87 pin, no P-256 one and no address.
+    /// Half of one, or one without that pin, is refused, and an older caller's prefix joins nothing.
+    #[test]
+    fn connect_opts_carry_the_invite() {
+        let (pq_pin, rejoin) = ([8u8; 32], [9u8; 16]);
+        let whole = || PunktfunkConnectOpts {
+            pq_cert_pem: c"cert".as_ptr(),
+            pq_key_pem: c"key".as_ptr(),
+            pq_pin_sha256: pq_pin.as_ptr(),
+            invite_server: c"invite.example:9770".as_ptr(),
+            invite_code: c"0123456789abcdefghjkmnpqrstvwxyz".as_ptr(),
+            invite_rejoin: rejoin.as_ptr(),
+            ..Default::default()
+        };
+        // SAFETY: every pointer field is null, a C-string literal or a live local.
+        let read = |o: &PunktfunkConnectOpts| unsafe { connect_params(o) };
+        let p = read(&whole()).unwrap();
+        let invite = p.invite.expect("the invite is carried");
+        assert_eq!((p.host.as_str(), p.pin), ("", None));
+        assert_eq!(invite.server, "invite.example:9770");
+        assert_eq!(invite.rejoin, Some(rejoin));
+        let held = p.pq.unwrap().host_pin.unwrap();
+        assert_eq!(held.fingerprint(), pq_pin);
+
+        let refused = |change: fn(&mut PunktfunkConnectOpts)| {
+            let mut bad = whole();
+            change(&mut bad);
+            assert_eq!(read(&bad).err(), Some(PunktfunkStatus::InvalidArg));
+        };
+        refused(|o| o.invite_code = std::ptr::null());
+        refused(|o| o.invite_code = c"0123456789abcdefghjkmnpqrstvwxyu".as_ptr());
+        refused(|o| o.invite_server = c"".as_ptr());
+        refused(|o| o.pq_pin_sha256 = std::ptr::null());
+
+        let old = PunktfunkConnectOpts {
+            struct_size: std::mem::offset_of!(PunktfunkConnectOpts, invite_server) as u32,
+            host: c"127.0.0.1".as_ptr(),
+            ..whole()
+        };
+        // SAFETY: `old` is readable for the prefix it declares.
+        let old = unsafe { opts_prefix(&old) }.unwrap();
+        assert!(read(&old).unwrap().invite.is_none());
     }
 
     /// Size-prefix guard: null/undersized is a status, not a read.

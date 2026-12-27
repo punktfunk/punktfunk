@@ -1,27 +1,43 @@
 ---
-title: Sway / wlroots
-description: Stream a sway or scroll session through xdg-desktop-portal-wlr, and fix portal routing and black streams.
+title: Sway
+description: Stream a sway or scroll desktop, what it needs, and how to fix it when it doesn't work.
 ---
 
-Stream a sway session, or a session on scroll, a fork of sway. Install the host first:
-[Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or [Fedora](/docs/fedora). On Hyprland, see
-[Hyprland](/docs/hyprland).
+The host can stream a sway desktop. It needs **sway 1.8 or newer**, or **scroll**, a fork of sway, and
+the package `xdg-desktop-portal-wlr`. Other desktops built on wlroots, such as River or dwl, can't
+stream.
 
 ## What works
 
-- Each client gets its own headless output at its exact mode. The host captures it straight from
-  the compositor on the GPU where it supports that, or through **xdg-desktop-portal-wlr** (xdpw).
-  No chooser appears.
-- Keyboard and mouse go in through the wlroots virtual pointer and keyboard protocols.
-- Library launches open on their own workspace on the streamed output.
+- Each device gets a virtual display of its own, at that device's resolution and refresh rate. No
+  dialog asks you which screen to share.
+- Keyboard and mouse work.
+- A game that you start from the app's library opens on a workspace of its own on the virtual
+  display.
 
-It needs sway 1.8 or newer, or scroll, and xdpw. The host creates and drives the output through
-`swaymsg` (`scrollmsg` on scroll), so other wlroots compositors, such as River or dwl, can't
-stream.
+## Set it up [#start-the-host]
 
-If another portal backend (gtk, gnome) is installed too, route ScreenCast to xdpw in
-`~/.config/xdg-desktop-portal/sway-portals.conf` (`scroll-portals.conf` on scroll), then run
-`systemctl --user restart xdg-desktop-portal`:
+1. Install the host: [Arch](/docs/arch), [Debian](/docs/debian), [Ubuntu](/docs/ubuntu) or
+   [Fedora](/docs/fedora).
+2. Install `xdg-desktop-portal-wlr` from your system's packages, if it isn't there yet. The host uses
+   it when it can't capture sway directly.
+3. Start the host from a terminal inside your sway session:
+
+   ```sh
+   systemctl --user enable --now punktfunk-host
+   ```
+
+4. Open the [web console](/docs/web-console) and [pair a device](/docs/pairing).
+
+You don't have to change `host.env`, the host's settings file. Leave `PUNKTFUNK_COMPOSITOR` out of it.
+With a desktop set there, the host no longer finds your desktop by itself, and a stream ends when you
+switch to another desktop or to Game Mode.
+
+### More than one desktop portal
+
+A desktop portal is the program that lets apps capture the screen. If you installed another one too,
+such as the one for GTK or GNOME, choose the wlroots one for screen capture. Put this in
+`~/.config/xdg-desktop-portal/sway-portals.conf` (`scroll-portals.conf` on scroll):
 
 ```ini
 [preferred]
@@ -29,47 +45,31 @@ default=gtk
 org.freedesktop.impl.portal.ScreenCast=wlr
 ```
 
-## host.env
+Then run `systemctl --user restart xdg-desktop-portal`.
 
-Nothing is required: the host finds sway on every connect, so you don't need to export
-`SWAYSOCK`.
-
-Don't set `PUNKTFUNK_COMPOSITOR`: a pin turns off detection and session following. Every other
-option is in [Configuration](/docs/configuration).
-
-The host leaves `~/.config/xdg-desktop-portal-wlr/config` alone while it captures the compositor
-directly. When it falls back to xdpw, it writes its own chooser there and restarts xdpw. When the
-host stops, it puts your previous chooser back.
-
-## Start the host
-
-From inside your sway session:
-
-```sh
-systemctl --user enable --now punktfunk-host
-journalctl --user -u punktfunk-host -f    # watch it start and print its fingerprint
-```
-
-Open [the web console](/docs/web-console) to pair a [client](/docs/clients). To serve Moonlight
-too, see [What the unit starts](/docs/running-as-a-service#what-the-unit-starts).
-
-## Headless session
-
-There is no packaged headless sway session. Log in on the box, or let your display manager log
-you in automatically, and enable lingering so the host starts at boot:
-`sudo loginctl enable-linger "$USER"`.
+While the host captures through the portal, it writes its own setting to
+`~/.config/xdg-desktop-portal-wlr/config`. It puts your setting back when it stops.
 
 ## Known limits
 
-- The streamed output is SDR. A [real monitor](/docs/stream-a-monitor) that sway shows in HDR
-  streams in HDR. For HDR on a screen of its own, use [gamescope](/docs/gamescope#hdr-on-gamescope)
-  or [Hyprland](/docs/hyprland).
+- **HDR:** the virtual display streams in SDR. A game that you start from the app's library can stream
+  in HDR: [HDR](/docs/hdr#linux--gamescope). A [real monitor](/docs/stream-a-monitor) that sway shows
+  in HDR streams in HDR too.
+- **Touch:** [Touch passthrough](/docs/input#touch-modes) doesn't work here. The app uses **Trackpad**
+  instead and says so.
+
+## Headless session
+
+Punktfunk has no sway session of its own for a PC without a monitor. Let your login manager log you in
+to sway when the PC starts, and let the host start with the PC:
+`sudo loginctl enable-linger "$USER"`. The rest of the setup is under
+[A headless, always-on host](/docs/running-as-a-service#a-headless-always-on-host).
 
 ## Troubleshooting
 
 ### "swaymsg get_outputs (is the host inside the sway session env — SWAYSOCK?)"
 
-The host found no sway to talk to: it runs outside the session, or the compositor has no sway IPC.
-Start the host from inside a sway session.
+The host can't find a running sway. Start the host from a terminal inside your sway session, as in
+[Set it up](#start-the-host).
 
-More fixes in [Troubleshooting](/docs/troubleshooting).
+More causes are in [Troubleshooting](/docs/troubleshooting).

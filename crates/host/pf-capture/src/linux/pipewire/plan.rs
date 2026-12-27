@@ -68,6 +68,7 @@ impl ImportPolicy {
 
 /// Zero-copy negotiation, resolved once and consumed by the PipeWire thread and `spawn_pipewire`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub(in crate::linux) struct NegotiationPlan {
     pub build_importer: bool,
     /// What every CUDA import of this stream does, on either thread.

@@ -1,32 +1,38 @@
-// The PS VR2 headset over USB, read with IOUSBHost. Interfaces 3, 5, 6, 7, their endpoints and the control requests
+// The PS VR2 headset over USB. Interfaces 3, 5, 6, 7, their endpoints and the control requests
 // are Halliday's (MIT, github.com/ThiagoTelho/halliday at 328ce69: `core/halliday-core/src/psvr2/`); interfaces 8, 10
 // and endpoints 0x89, 0x8B PSVR2-DriverKit's (BSL-1.0, github.com/mkooner/PSVR2-DriverKit at b7edcf3: `psvr2_protocol.h`).
-// The gaze SET is GAV PSVR2 Player's (MIT, github.com/GAVProject/gav-psvr2-player-mac at 2dea230). No code is copied.
+// The two gaze SETs are Monado's (BSL-1.0, gitlab.freedesktop.org/monado/monado:
+// `src/xrt/drivers/psvr2/psvr2_protocol.h`), the first one also GAV PSVR2 Player's (MIT,
+// github.com/GAVProject/gav-psvr2-player-mac at 2dea230). No code is copied.
 
 #if os(macOS)
 
 import Foundation
 import IOKit
-import IOUSBHost
+import IOKit.usb
 
-/// The PS VR2 headset on USB: notices it come and go, opens the report streams it is asked for with
-/// IOUSBHost and hands each report to one callback, unparsed. `pf-psvr2` parses the reports.
+private let deviceLog = ClientLog(category: "vr")
+
+/// The PS VR2 headset on USB: notices it come and go, opens the report streams it is asked for
+/// (`UsbInterface`) and hands each report to one callback, unparsed. `pf-psvr2` parses the reports.
 ///
 /// Watching costs IOKit match notifications; nothing is open until `open`. `onPresence(true)`
 /// means interfaces 3, 5 and 7 are registered, so `open` can find them. A VR session claims those
 /// three; the headset's HID, audio and display interfaces stay with macOS. The motion stream is
 /// read first, and the other streams start at its first report: a pose that an earlier reader
-/// left in the endpoint then arrives after a motion sample, and the tracker refuses it.
+/// left in the endpoint then arrives after a motion sample, and the tracker refuses it. The gaze
+/// stream alone waits for `.gazeOn` and is read until `.gazeOff`.
 ///
 /// `onPresence`, `onReport` and `onEnd` run on one private serial queue, one call at a time.
 /// `onReport` must not block: each stream has four reads queued, 8 ms of motion reports. Its
 /// bytes are valid only during the call. Its time is `CLOCK_UPTIME_RAW` in nanoseconds, taken
-/// first thing in the read's completion. A callback may call `open`, `close`, `stopGazeRearm`
-/// and release the device; `send` blocks and is refused there.
+/// first thing in the read's completion. A callback may call `open`, `close` and release the
+/// device; `send` and `gazeOff` block and are refused there.
 ///
-/// An unplug, a read that finds the device gone, or a failed read of the motion stream ends the
-/// session: every stream stops, `onEnd` fires once, and `open` works again. A failed read of
-/// another stream ends it too, or with `onLost` that stream alone. `close` ends the session without
+/// A read that finds the headset gone, or a failed read of the motion stream, ends the session:
+/// every stream stops, `onEnd` fires once, and `open` works again. Motion reads are always queued,
+/// so they notice an unplug at once. A failed read of another stream ends the session too, or with
+/// `onLost` that stream alone. `close` ends the session without
 /// `onEnd`; once it returns, no `onReport`, `onLost` or `onEnd` of that session runs. `onPresence`
 /// stops when the device is released.
 final class Psvr2Device {
@@ -36,7 +42,7 @@ final class Psvr2Device {
         /// calibration.
         case pictures, lights, calibration
 
-        /// What every VR session reads.
+        /// What every VR session claims.
         static let session: [Stream] = [.motion, .pose, .gaze]
         /// What one reads besides while the cameras place the hands (`SenseCameras`), in the order
         /// `tools/psvr2-recorder` claims them. The app drops the pictures: they are read because the
@@ -102,6 +108,8 @@ final class Psvr2Device {
     static let queuedReads = 4
     /// How long a control request may take, seconds.
     static let sendS: TimeInterval = 1
+    /// How long the headset may take to be listed again after a port reset, seconds. It takes about 0.1.
+    static let resetS: TimeInterval = 2
 
     private let queue = DispatchQueue(label: "io.unom.punktfunk.psvr2", qos: .userInteractive)
     private let queueKey = DispatchSpecificKey<Void>()
@@ -126,32 +134,59 @@ final class Psvr2Device {
     /// Claims the interfaces of `streams` and starts the motion stream. `streams` starts with
     /// `.motion` and names each stream once, else `open` throws before it claims anything. Throws
     /// `busy` while another process holds an interface: try again later. With `onLost`, a failure
-    /// of another stream than motion ends that stream alone, and `onLost` hears of it.
+    /// of another stream than motion ends that stream alone, and `onLost` hears of it. A headset
+    /// that does not answer gets its port reset once (`claimed`), which can take `resetS`.
     func open(_ streams: [Stream] = Stream.session, onReport: @escaping ReportHandler,
               onLost: ((Stream, Psvr2Error) -> Void)? = nil, onEnd: @escaping (Psvr2Error) -> Void) throws {
         try Stream.check(streams)
         try onQueue {
             if let session, !session.gate.ended { throw Psvr2Error.alreadyOpen }
-            let s = Session(queue: queue, streams: streams, onReport: onReport, onLost: onLost, onEnd: onEnd)
             do {
-                for stream in streams {
-                    let interface = try openInterface(stream, for: s)
-                    s.interfaces.append(interface)
-                    if stream.alternateSetting != 0 {
-                        try interface.selectAlternateSetting(stream.alternateSetting)
+                session = try Self.claimed(reset: Self.resetPort) {
+                    let s = Session(queue: queue, streams: streams, onReport: onReport, onLost: onLost, onEnd: onEnd)
+                    do {
+                        for stream in streams { try s.claim(stream, Self.library(for: stream)) }
+                        try s.start(.motion)
+                    } catch {
+                        s.end(nil)
+                        throw error
                     }
-                    let pipe = try interface.copyPipe(withAddress: stream.endpoint)
-                    s.reads.append(Reads(
-                        buffer: { try interface.ioData(withCapacity: $0) },
-                        queue: { try pipe.enqueueIORequest(with: $0, completionTimeout: 0, completionHandler: $1) }))
+                    return s
                 }
-                try s.start(.motion)
             } catch {
-                s.end(nil)
                 throw error as? Psvr2Error ?? .io("open psvr2 streams: \(Psvr2Error.cause(error))")
             }
-            session = s
         }
+    }
+
+    /// Runs `claim`. One that ends as not responding found a device that macOS still lists while
+    /// the headset no longer answers on that port: the port told macOS of no unplug. `reset` has
+    /// macOS find the headset again, and `claim` is tried until it works or `resetS` passed. Nobody
+    /// reads a headset that does not answer, so the reset takes it from no one.
+    static func claimed<T>(reset: () -> Bool, now: () -> UInt64 = Psvr2Device.now,
+                           pause: () -> Void = { usleep(50_000) }, _ claim: () throws -> T) throws -> T {
+        do { return try claim() } catch {
+            guard !(error is Psvr2Error), Psvr2Error.status(error) == kIOReturnNotResponding, reset() else {
+                throw error
+            }
+        }
+        let end = now() + UInt64(resetS * 1e9)
+        while true {
+            do { return try claim() } catch {
+                guard now() < end else { throw error }
+                pause()
+            }
+        }
+    }
+
+    /// Has macOS find the headset again. False without a listed headset, and when macOS refuses.
+    private static func resetPort() -> Bool {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching(interface: Stream.motion.interface))
+        guard service != 0 else { return false }
+        defer { IOObjectRelease(service) }
+        let asked = UsbInterface.resetPort(of: service)
+        deviceLog.warning("vr headset silent on usb: port reset \(asked ? "asked" : "refused")")
+        return asked
     }
 
     /// Ends the session. Safe from any thread and when nothing is open.
@@ -163,20 +198,23 @@ final class Psvr2Device {
     }
 
     /// Sends one control request and returns the reply's payload (empty for a SET). Blocks up to
-    /// a second. After `.gazeOn` the session sends it again whenever the gaze stream has been
-    /// silent for 500 ms, since a display change stops the stream.
+    /// a second; the end of the session cuts it off. After `.gazeOn` the session sends it again whenever the gaze stream has been
+    /// silent for 500 ms, since a display change stops the stream. The gaze reads start before
+    /// `.gazeOn` goes out; before `.gazeOff` they end, and so does its repeat.
     @discardableResult
     func send(_ request: Psvr2Request) throws -> [UInt8] {
         dispatchPrecondition(condition: .notOnQueue(queue))
         let (setup, bytes) = try request.transfer()
-        let (s, interface): (Session, IOUSBHostInterface) = try queue.sync {
-            guard let session, !session.gate.ended else { throw Psvr2Error.notOpen }
-            return (session, session.interfaces[0])
+        let (s, control): (Session, Session.Control) = try queue.sync {
+            guard let session, !session.gate.ended, let control = session.control else { throw Psvr2Error.notOpen }
+            if request == .gazeOn { try session.startGaze() }
+            if request == .gazeOff { session.stopGaze() }
+            return (session, control)
         }
         let data = NSMutableData(bytes: bytes, length: bytes.count)
-        var n = 0
+        let n: Int
         do {
-            try interface.__send(setup, data: data, bytesTransferred: &n, completionTimeout: Self.sendS)
+            n = try control(setup, data)
         } catch {
             throw Psvr2Error.io(
                 "send psvr2 report \(Psvr2Error.hex(request.report)): \(Psvr2Error.cause(error))")
@@ -190,23 +228,28 @@ final class Psvr2Device {
             return [UInt8](UnsafeRawBufferPointer(start: data.bytes, count: n)[8...])
         case .gazeOn:
             queue.sync { s.wantGaze(at: Psvr2Device.now()) }
-        case .brightness, .cameraMode:
+        case .gazeOff, .brightness, .cameraMode:
             break
         }
         return []
     }
 
-    /// Stops sending `.gazeOn` again. The headset has no documented gaze-off request, so the
-    /// stream runs on until a display change or the session ends.
-    func stopGazeRearm() {
-        onQueue { session?.stopGazeRearm() }
+    /// Ends what `.gazeOn` began. When the headset does not take the request, this throws: it may
+    /// report on until its display changes, and nobody reads that. False when no session is open,
+    /// so that nothing went out.
+    func gazeOff() throws -> Bool {
+        do { try send(.gazeOff) } catch Psvr2Error.notOpen { return false }
+        return true
     }
 
     /// Whether the session will send `.gazeOn` again after silence.
     var gazeRearmArmed: Bool { onQueue { session?.timer != nil } }
 
-    /// The open session, for a test's weak reference.
-    var sessionObject: AnyObject? { onQueue { session } }
+    /// The open session, for a test's weak reference. A test without a headset sets its own.
+    var sessionObject: Session? {
+        get { onQueue { session } }
+        set { onQueue { session = newValue } }
+    }
 
     static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 
@@ -222,30 +265,17 @@ final class Psvr2Device {
         return d
     }
 
-    private func openInterface(_ stream: Stream, for s: Session) throws -> IOUSBHostInterface {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, Self.matching(interface: stream.interface))
+    /// The USB library's object for the interface of `stream`, not claimed yet.
+    private static func library(for stream: Stream) throws -> UsbInterface.Library {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching(interface: stream.interface))
         guard service != 0 else { throw Psvr2Error.notFound }
         defer { IOObjectRelease(service) }
-        func property(_ key: String) -> Any? {
-            IORegistryEntryCreateCFProperty(service, key as CFString, nil, 0)?.takeRetainedValue()
-        }
+        let speed = IORegistryEntryCreateCFProperty(service, "USBSpeed" as CFString, nil, 0)?.takeRetainedValue()
         // `kIOUSBHostConnectionSpeedSuper`.
-        guard (property("USBSpeed") as? Int ?? 0) >= 4 else { throw Psvr2Error.slowLink }
-        do {
-            // The interest handler runs on IOUSBHost's own queue.
-            return try IOUSBHostInterface(__ioService: service, options: [], queue: queue) {
-                [weak s, queue] _, message, _ in
-                guard message == Self.serviceTerminated else { return }
-                queue.async { s?.end(.unplugged) }
-            }
-        } catch {
-            // A held interface and a sandbox without the exception fail with the same IOReturn.
-            throw property("UsbExclusiveOwner") != nil ? Psvr2Error.busy : Psvr2Error.refused
-        }
+        guard (speed as? Int ?? 0) >= 4 else { throw Psvr2Error.slowLink }
+        guard let library = UsbInterface.library(for: service) else { throw Psvr2Error.refused }
+        return library
     }
-
-    /// `kIOMessageServiceIsTerminated`, a macro Swift does not import.
-    private static let serviceTerminated: UInt32 = 0xE000_0010
 
     /// Match notifications for interfaces 3, 5 and 7. IOKit holds this object unretained, so it
     /// lives until `stop` has destroyed the port, on the queue after any callback in progress.
@@ -308,8 +338,10 @@ final class Psvr2Device {
         }
     }
 
-    /// One open of the headset. Everything here runs on the device's queue.
+    /// One open of the headset. Everything here runs on the device's queue, but for `control`.
     final class Session {
+        /// Sends one control request and gives the bytes moved. Blocks up to `sendS`, or to the end.
+        typealias Control = (IOUSBDeviceRequest, NSMutableData) throws -> Int
         let queue: DispatchQueue
         /// `interfaces`, `reads` and `buffers` are in this order.
         let streams: [Stream]
@@ -318,12 +350,20 @@ final class Psvr2Device {
         let onEnd: (Psvr2Error) -> Void
         var gate = Psvr2ReadGate()
         var rearm = Psvr2GazeRearm()
-        var interfaces: [IOUSBHostInterface] = []
+        var interfaces: [UsbInterface] = []
+        /// The motion interface's, until the session ends.
+        var control: Control?
         var reads: [Reads] = []
         /// Per stream, one buffer per queued read, reused.
         var buffers: [[NSMutableData]]
         var lost: Set<Stream> = []
         var timer: DispatchSourceTimer?
+        private var readsGaze = false
+        /// The next gaze report may have waited in the headset since before the reads began. It
+        /// would pass for a new one.
+        private var dropsGaze = false
+        /// The slots of the gaze reads under way. Those of a `stopGaze` last until a report comes.
+        private var gazeSlots: Set<Int> = []
 
         init(queue: DispatchQueue, streams: [Stream], onReport: @escaping ReportHandler,
              onLost: ((Stream, Psvr2Error) -> Void)?, onEnd: @escaping (Psvr2Error) -> Void) {
@@ -336,6 +376,14 @@ final class Psvr2Device {
         }
 
         private func index(_ stream: Stream) -> Int { streams.firstIndex(of: stream)! }
+
+        /// Claims the interface of `stream`, the next of `streams`. Its reads wait for `start`.
+        func claim(_ stream: Stream, _ library: UsbInterface.Library) throws {
+            let interface = try UsbInterface(library, stream, queue: queue)
+            interfaces.append(interface)
+            if stream == .motion { control = interface.send }
+            reads.append(Reads(buffer: { NSMutableData(length: $0)! }, queue: interface.read))
+        }
 
         func start(_ stream: Stream) throws {
             let i = index(stream)
@@ -350,6 +398,7 @@ final class Psvr2Device {
             try reads[i].queue(buffers[i][slot]) { [self] status, count in
                 completed(stream, slot, status, count)
             }
+            if stream == .gaze { gazeSlots.insert(slot) }
         }
 
         func completed(_ stream: Stream, _ slot: Int, _ status: IOReturn, _ count: Int) {
@@ -357,6 +406,12 @@ final class Psvr2Device {
             // A lost stream's other reads still complete, and are dropped. Its interface stays
             // claimed until the session ends.
             guard !lost.contains(stream) else { return }
+            if stream == .gaze {
+                gazeSlots.remove(slot)
+                // With gaze off the status says nothing: "off" itself may have ended the read. The
+                // motion reads notice an unplugged headset.
+                guard readsGaze else { return }
+            }
             let buffer = buffers[index(stream)][slot]
             switch gate.completed(stream, status: status, count: count, capacity: buffer.length) {
             case .drop:
@@ -366,21 +421,23 @@ final class Psvr2Device {
                 return
             case .deliver(let n, let startOthers):
                 if n > 0 {
-                    onReport(stream, UnsafeRawBufferPointer(start: buffer.bytes, count: n), now)
                     if stream == .gaze { rearm.heard(at: now) }
+                    if stream == .gaze, dropsGaze { dropsGaze = false } else {
+                        onReport(stream, UnsafeRawBufferPointer(start: buffer.bytes, count: n), now)
+                    }
                 }
                 if startOthers {
                     // A callback may have closed the session.
-                    for other in streams.dropFirst() where !gate.ended {
+                    for other in streams.dropFirst() where other != .gaze && !gate.ended {
                         do { try start(other) } catch {
-                            failed(other, .io("start psvr2 \(other) reads: \(Psvr2Error.cause(error))"))
+                            failed(other, Psvr2ReadGate.refused("start psvr2 \(other) reads", error))
                         }
                     }
                 }
             }
             guard !gate.ended else { return }
             do { try enqueue(stream, slot) } catch {
-                failed(stream, .io("queue psvr2 \(stream) read: \(Psvr2Error.cause(error))"))
+                failed(stream, Psvr2ReadGate.refused("queue psvr2 \(stream) read", error))
             }
         }
 
@@ -388,11 +445,33 @@ final class Psvr2Device {
         private func failed(_ stream: Stream, _ error: Psvr2Error) {
             guard let onLost, Psvr2ReadGate.failsAlone(stream, error), !gate.ended else { return end(error) }
             lost.insert(stream)
+            if stream == .gaze { stopGaze() }
             onLost(stream, error)
         }
 
+        /// Queues each gaze read that is not under way. Throws when one does not start, or when the
+        /// stream failed before; that ends gaze alone.
+        func startGaze() throws {
+            guard streams.contains(.gaze), !lost.contains(.gaze) else {
+                throw Psvr2Error.io("start psvr2 gaze reads: the stream is not open")
+            }
+            guard !readsGaze else { return }
+            (readsGaze, dropsGaze) = (true, true)
+            let i = index(.gaze)
+            do {
+                for slot in 0..<Psvr2Device.queuedReads where !gazeSlots.contains(slot) {
+                    if buffers[i].count == slot { buffers[i].append(try reads[i].buffer(Stream.gaze.bufferSize)) }
+                    try enqueue(.gaze, slot)
+                }
+            } catch {
+                let failure = Psvr2Error.io("start psvr2 gaze reads: \(Psvr2Error.cause(error))")
+                failed(.gaze, failure)
+                throw failure
+            }
+        }
+
         func wantGaze(at now: UInt64) {
-            guard !gate.ended else { return }
+            guard !gate.ended, !lost.contains(.gaze) else { return }
             rearm.want(at: now)
             guard timer == nil else { return }
             let t = DispatchSource.makeTimerSource(queue: queue)
@@ -402,30 +481,30 @@ final class Psvr2Device {
             timer = t
         }
 
-        func stopGazeRearm() {
+        /// No gaze read is queued again, and `.gazeOn` does not go out again.
+        func stopGaze() {
+            readsGaze = false
             rearm.stop()
             timer?.cancel()
             timer = nil
         }
 
         private func rearmIfSilent() {
-            guard !gate.ended, rearm.due(at: Psvr2Device.now()),
+            guard !gate.ended, rearm.due(at: Psvr2Device.now()), let interface = interfaces.first,
                   let (setup, bytes) = try? Psvr2Request.gazeOn.transfer()
             else { return }
-            let data = NSMutableData(bytes: bytes, length: bytes.count)
             // A failure is retried after the next 500 ms of silence; a gone headset ends the reads.
-            // The completion holds `data` until the transfer is done.
-            try? interfaces[0].__enqueue(setup, data: data, completionTimeout: 1) { _, _ in _ = data }
+            try? interface.control(setup, NSMutableData(bytes: bytes, length: bytes.count)) { _, _ in }
         }
 
-        /// Stops every stream and reports `error` to the owner, the first time only. Destroying an
-        /// interface returns at once, also inside one of its completions; each queued read then
-        /// completes as aborted, finds the gate shut, and lets go of the session.
+        /// Stops every stream and reports `error` to the owner, the first time only. Each queued read
+        /// then completes as aborted, finds the gate shut, and lets go of the session.
         func end(_ error: Psvr2Error?) {
             guard gate.end() else { return }
-            stopGazeRearm()
-            interfaces.reversed().forEach { $0.destroy() }
+            stopGaze()
+            interfaces.reversed().forEach { $0.close() }
             interfaces = []
+            control = nil
             reads = []
             if let error { onEnd(error) }
         }
@@ -458,9 +537,9 @@ enum Psvr2Error: Error, Equatable, CustomStringConvertible {
         "\(String(cString: mach_error_string(code))) (\(hex(UInt32(bitPattern: code))))"
     }
 
-    static func cause(_ error: Error) -> String {
-        text(IOReturn(truncatingIfNeeded: (error as NSError).code))
-    }
+    static func status(_ error: Error) -> IOReturn { IOReturn(truncatingIfNeeded: (error as NSError).code) }
+
+    static func cause(_ error: Error) -> String { text(status(error)) }
 }
 
 /// The only control requests the headset is sent. Other report numbers are undocumented, and a GET
@@ -468,8 +547,10 @@ enum Psvr2Error: Error, Equatable, CustomStringConvertible {
 /// SET carries the control packet the caller built (`encode_control` in `pf-psvr2`): report id,
 /// sub-command, payload length, payload. Each case allows one sub-command and payload length.
 enum Psvr2Request: Equatable {
-    /// `0C 00 01 00 00 00 00 00`: report `0x0C`, sub-command 1, no payload (GAV's `gaze_enable`).
+    /// `0C 00 01 00 00 00 00 00`: report `0x0C`, sub-command 1, no payload.
     case gazeOn
+    /// `0C 00 02 00 00 00 00 00`: the same with sub-command 2.
+    case gazeOff
     /// Sub-command 1, one byte 0 to 31 (`brightness_payload`).
     case brightness(packet: [UInt8])
     /// Sub-command 1, eight bytes: 1, then the mode, little-endian `u32`s (`set_camera_mode`).
@@ -477,11 +558,12 @@ enum Psvr2Request: Equatable {
     case lensCalibration
 
     static let gazeOnPacket: [UInt8] = [0x0C, 0, 1, 0, 0, 0, 0, 0]
+    static let gazeOffPacket: [UInt8] = [0x0C, 0, 2, 0, 0, 0, 0, 0]
 
     /// The report id, sent as `wValue` (`protocol.rs`, `mod report`).
     var report: UInt16 {
         switch self {
-        case .gazeOn: 0x0C
+        case .gazeOn, .gazeOff: 0x0C
         case .brightness: 0x12
         case .cameraMode: 0x0B
         case .lensCalibration: 0x8F
@@ -501,6 +583,7 @@ enum Psvr2Request: Equatable {
             return (IOUSBDeviceRequest(bmRequestType: 0xC2, bRequest: 0x01, wValue: report, wIndex: 0, wLength: UInt16(n)),
                     [UInt8](repeating: 0, count: n))
         case .gazeOn: (packet, payload) = (Self.gazeOnPacket, 0)
+        case .gazeOff: (packet, payload) = (Self.gazeOffPacket, 0)
         case .brightness(let p): (packet, payload) = (p, 1)
         case .cameraMode(let p): (packet, payload) = (p, 8)
         }
@@ -513,7 +596,10 @@ enum Psvr2Request: Equatable {
         guard word(0, 2) == report else {
             throw Psvr2Error.badPacket("report \(Psvr2Error.hex(word(0, 2))) in a \(Psvr2Error.hex(report)) request")
         }
-        guard word(2, 2) == 1 else { throw Psvr2Error.badPacket("sub-command \(word(2, 2)), not 1") }
+        let subcommand = self == .gazeOff ? 2 : 1
+        guard word(2, 2) == subcommand else {
+            throw Psvr2Error.badPacket("sub-command \(word(2, 2)), not \(subcommand)")
+        }
         guard word(4, 4) == payload else {
             throw Psvr2Error.badPacket("length field \(word(4, 4)), not \(payload)")
         }
@@ -528,9 +614,9 @@ enum Psvr2Request: Equatable {
     }
 }
 
-/// What one read completion does. The pose and gaze streams start at the first motion report
-/// that holds bytes; after the session ends, nothing is delivered. A length past the buffer ends
-/// the session. An aborted or gone device ends it as unplugged.
+/// What one read completion does. The other streams start at the first motion report that holds
+/// bytes; after the session ends, nothing is delivered. A length past the buffer ends the session.
+/// An aborted or gone device ends it as unplugged.
 struct Psvr2ReadGate {
     enum Step: Equatable {
         case drop
@@ -548,6 +634,12 @@ struct Psvr2ReadGate {
     }
 
     static let unplugged: Set<IOReturn> = [kIOReturnAborted, kIOReturnNoDevice, kIOReturnNotResponding, kIOReturnOffline]
+
+    /// Why a read was not queued. A report can come just before the headset is unplugged; its read
+    /// then finds the device gone here.
+    static func refused(_ what: String, _ error: Error) -> Psvr2Error {
+        unplugged.contains(Psvr2Error.status(error)) ? .unplugged : .io("\(what): \(Psvr2Error.cause(error))")
+    }
 
     mutating func completed(_ stream: Psvr2Device.Stream, status: IOReturn, count: Int, capacity: Int) -> Step {
         if ended { return .drop }
@@ -592,6 +684,40 @@ struct Psvr2GazeRearm {
         guard wanted, now >= heardAt, now - heardAt >= Self.silenceNs else { return false }
         heardAt = now
         return true
+    }
+}
+
+/// One of this Mac's USB ports, as the IO registry has it. Reading it opens nothing.
+struct UsbPort {
+    /// `port-status`: the bits of `tIOUSBHostPortStatus` (`IOUSBHostFamilyDefinitions.h`).
+    var status: Int
+    /// macOS made a device of what is plugged in: a port's only child is its device.
+    var hasDevice: Bool
+
+    /// The port has a SuperSpeed link, but macOS made no device of it. A healthy port is like this
+    /// only for a moment, so the caller waits before it says so.
+    var stuck: Bool {
+        // Of `ConnectedSpeedMask`, `Resetting` and `Enabled`, exactly `ConnectedSpeedSuper` and
+        // `Enabled`. The low bits are the port's type.
+        !hasDevice && status & 0x1F00 == 0x1400
+    }
+
+    /// Every port, hub ports included.
+    static func all() -> [UsbPort] {
+        var ports: io_iterator_t = 0
+        let matching = IOServiceMatching("AppleUSBHostPort")
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &ports) == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(ports) }
+        var all: [UsbPort] = []
+        while case let port = IOIteratorNext(ports), port != 0 {
+            defer { IOObjectRelease(port) }
+            let status = IORegistryEntryCreateCFProperty(port, "port-status" as CFString, nil, 0)?.takeRetainedValue()
+            var device: io_registry_entry_t = 0
+            let hasDevice = IORegistryEntryGetChildEntry(port, kIOServicePlane, &device) == KERN_SUCCESS
+            if hasDevice { IOObjectRelease(device) }
+            all.append(UsbPort(status: status as? Int ?? 0, hasDevice: hasDevice))
+        }
+        return all
     }
 }
 

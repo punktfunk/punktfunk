@@ -36,6 +36,8 @@ cros-codecs = { workspace = true }
 # The encode-worker protocol tests measure what an AU costs as a serde_json body — the reason the
 # access units ride a memfd instead (enc/linux/worker.rs).
 serde_json = "1"
+# The clients' H.264 planner reads back the headers the Vulkan encoder describes.
+pf-bitstream = { path = "../../codec/pf-bitstream" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The native VAAPI encoder (enc/linux/vaapi_native.rs): the libva session and its pure half.
@@ -67,6 +69,8 @@ pyrowave-sys = { path = "../../codec/pyrowave-sys", optional = true }
 # The native NVENC/AMF/QSV/Media Foundation/PyroWave backends and their SDK bindings; re-exported
 # wholesale from `lib.rs`.
 pf-encode-win = { path = "../pf-encode-win" }
+# The PyroWave probe's worker and its Vulkan environment.
+pf-driver-proto = { path = "../pf-driver-proto" }
 # The live tests' adapter walk.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -75,12 +79,6 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
 ] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-# EXPERIMENT: the pointer-smear harness runs the real capture into the encoder.
-pf-capture = { path = "../pf-capture" }
-pf-vdisplay = { path = "../pf-vdisplay" }
-objc2-core-graphics = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # VideoToolbox encode.
@@ -97,7 +95,7 @@ cros-codecs = { workspace = true }
 default = []
 # NVENC hardware encode (Linux CUDA + Windows D3D11); entry points resolved at runtime.
 nvenc = ["dep:nvidia-video-codec-sdk", "pf-encode-core/nvenc", "pf-encode-win/nvenc"]
-# Raw Vulkan-Video HEVC/AV1 encode on Linux (reuses the `ash` bindings; no new dep).
+# Raw Vulkan-Video H.264/HEVC/AV1 encode on Linux (reuses the `ash` bindings; no new dep).
 vulkan-encode = ["pf-encode-core/vulkan-encode"]
 # PyroWave — the opt-in wired-LAN intra-only wavelet codec (Linux encode backend).
 pyrowave = ["dep:pyrowave-sys", "pf-encode-core/pyrowave", "pf-encode-win/pyrowave"]

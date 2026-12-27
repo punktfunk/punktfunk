@@ -338,7 +338,8 @@ impl Shell {
                 forced,
                 scanout,
             };
-            let (pace_ms, latch_ms) = close_window(st, &self.presenter, &present, replaced);
+            let always = self.opts.control.is_some();
+            let (pace_ms, latch_ms) = close_window(st, &self.presenter, &present, replaced, always);
             // Submit → our GPU done (latch) and GPU done → glass (floor), p50 and the
             // window's worst: a hold after the present call lands in one of the two.
             let ms = |us: u32| us as f32 / 1000.0;
@@ -1537,12 +1538,14 @@ pub(super) struct PresentCounters {
 }
 
 /// Close the overlay window: the connector's snapshot plus what only the presenter knows,
-/// then the OSD and the stdout lines. Returns the display split's p50s (ms) for the log.
+/// then the OSD and the `stats` line, which `always` writes at tier Off too. Returns the
+/// display split's p50s (ms) for the log.
 pub(super) fn close_window(
     st: &mut StreamState,
     presenter: &Presenter,
     present: &PresentCounters,
     replaced: u32,
+    always: bool,
 ) -> (f32, f32) {
     let tier = st.chosen.stats;
     let Some(c) = st.connector.clone() else {
@@ -1559,16 +1562,15 @@ pub(super) fn close_window(
     snap.preset = st.preset.clone();
     snap.on_glass = presenter.present_timing_active();
     let prev = std::mem::replace(&mut st.health_seen, st.facts.health);
-    snap.extras = desktop_extras(present, st.facts.health, prev, session::codec_fallbacks());
+    // Core's own come first: the link line, and the warning at the quality floor.
+    let own = desktop_extras(present, st.facts.health, prev, session::codec_fallbacks());
+    snap.extras.extend(own);
     // The field bundle's per-second record, whatever the HUD tier: a report with no
     // stats line cannot say where its frames went.
     let text = hud::join(&hud::format(&snap, StatsVerbosity::Detailed, true), " | ");
     tracing::info!(target: "stats", "{text}");
-    if tier != StatsVerbosity::Off {
-        emit(SessionLine::Stats {
-            text: &text,
-            snap: &snap,
-        });
+    if always || tier != StatsVerbosity::Off {
+        emit(SessionLine::Stats(&snap));
     }
     let split = (
         snap.pace.p50_us as f32 / 1000.0,
@@ -1579,12 +1581,13 @@ pub(super) fn close_window(
     split
 }
 
-/// Re-render the OSD from the last closed window at `tier`.
+/// Lay the OSD out at `tier` from the last closed window and the minute up to it.
 pub(super) fn render_osd(st: &mut StreamState, tier: StatsVerbosity) {
-    st.osd = match &st.last_snap {
-        Some(s) => hud::format(s, tier, st.params.advanced_stats),
-        None => Vec::new(),
-    };
+    let window = st.last_snap.as_ref().zip(st.connector.as_ref());
+    st.osd = window.and_then(|(snap, c)| {
+        let advanced = st.params.advanced_stats;
+        hud::panel(snap, &c.hud().history(), tier, advanced)
+    });
 }
 
 /// How the stream reaches the screen. No present arm sets `untonemapped`; the tag stays

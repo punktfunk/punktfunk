@@ -579,6 +579,31 @@ pub fn header(started_unix_ms: u64, part: u16) -> [u8; HEADER_LEN] {
     h
 }
 
+/// `file` in at most `max` bytes, still readable alone: its header, the config and the rate in
+/// force at the cut, and every entry after it. One that fits stays whole.
+pub fn newest(file: &[u8], max: usize) -> Vec<u8> {
+    if file.len() <= max || file.len() < HEADER_LEN {
+        return file.to_vec();
+    }
+    let (mut at, mut config, mut rate) = (HEADER_LEN, 0..0, 0..0);
+    while HEADER_LEN + config.len() + rate.len() + file.len() - at > max {
+        let Some(head) = file.get(at..at + ENTRY_HEAD) else {
+            break;
+        };
+        let end = at + ENTRY_HEAD + usize::from(u16::from_le_bytes([head[1], head[2]]));
+        if end > file.len() {
+            break;
+        }
+        match head[0] {
+            KIND_CONFIG => config = at..end,
+            KIND_RATE => rate = at..end,
+            _ => {}
+        }
+        at = end;
+    }
+    [&file[..HEADER_LEN], &file[config], &file[rate], &file[at..]].concat()
+}
+
 /// One file, read back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -746,6 +771,41 @@ mod tests {
         let mut newer = file(&[]);
         newer[8] = 3;
         assert!(read(&newer).is_err());
+    }
+
+    /// A cut file reads alone: it opens with the config and the rate in force, and goes on whole.
+    #[test]
+    fn the_newest_part_of_a_file_reads_alone() {
+        let config = |width| {
+            Entry::Config(Config {
+                width,
+                ..Config::default()
+            })
+        };
+        let rate = Entry::Rate {
+            kbps: 9_000,
+            by: AskedBy::Host,
+        };
+        let mut all = vec![(0, config(1)), (1, rate.clone()), (2, config(2))];
+        all.extend((3..200).map(|at| (at, Entry::Missing(at as u32))));
+        let whole = file(&all);
+        let cut = newest(&whole, 500);
+        assert!((480..=500).contains(&cut.len()), "{}", cut.len());
+        let record = read(&cut).unwrap();
+        assert_eq!(
+            (record.started_unix_ms, record.part),
+            (1_766_470_000_000, 3)
+        );
+        assert_eq!(record.entries[..2], [(2, config(2)), (1, rate)]);
+        assert_eq!(
+            record.entries[2..],
+            all[all.len() + 2 - record.entries.len()..]
+        );
+        assert_eq!((record.skipped, record.cut_at), (0, None));
+        assert_eq!(newest(&whole, whole.len()), whole);
+        // A file cut off inside an entry, and one that is no record, end the walk.
+        newest(&whole[..whole.len() - 3], 60);
+        newest(&[7; 64], 30);
     }
 
     /// Version 1 has no [`SENT_STAY`] and no `lower_kbps`, and its entries read the same.

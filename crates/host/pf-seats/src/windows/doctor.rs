@@ -413,14 +413,6 @@ fn account_row(seat: &Seat, inspection: &AccountInspection, group: &str) -> Diag
                 "Punktfunk's saved password for the Windows account {account} is missing. Remove the profile and add it again."
             ))
         })
-    } else if inspection.administrator {
-        Some((
-            "seatcheck_account_administrator",
-            format!(
-                "Its Windows account {account} is an administrator, but a seat's account must be \
-             a standard user. Change it to a standard user in Windows."
-            ),
-        ))
     } else if !inspection.rdp_member || !inspection.deny_console || inspection.deny_remote {
         Some((
             "seatcheck_account_rights",
@@ -446,6 +438,15 @@ fn account_row(seat: &Seat, inspection: &AccountInspection, group: &str) -> Diag
         )
         .worded("seatcheck_account_group")
         .param("group", group),
+        None if inspection.administrator => seat_diagnostic(
+            DiagnosticLevel::Info,
+            "account",
+            format!(
+                "Its Windows account {account} is set up. It is an administrator, so its player can change this PC and open the other seats' files."
+            ),
+            seat,
+        )
+        .worded("seatcheck_account_set_up_administrator"),
         None if adopted => seat_diagnostic(
             DiagnosticLevel::Info,
             "account",
@@ -1221,8 +1222,8 @@ mod tests {
                 ..inspection()
             }),
             (
-                Error,
-                "Its Windows account pfs-one is an administrator, but a seat's account must be a standard user. Change it to a standard user in Windows."
+                Info,
+                "Its Windows account pfs-one is set up. It is an administrator, so its player can change this PC and open the other seats' files."
                     .into()
             )
         );
@@ -1321,8 +1322,8 @@ mod tests {
                 ..inspection()
             }),
             (
-                Error,
-                "Its Windows account Bärbel Ott is an administrator, but a seat's account must be a standard user. Change it to a standard user in Windows."
+                Info,
+                "Its Windows account Bärbel Ott is set up. It is an administrator, so its player can change this PC and open the other seats' files."
                     .into()
             )
         );

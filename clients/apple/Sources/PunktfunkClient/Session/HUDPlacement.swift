@@ -23,6 +23,7 @@ enum HUDPlacement: String, CaseIterable, Identifiable {
 
     /// The HUD's own stack hugs the screen edge it sits against, so its text aligns outward.
     var isTrailing: Bool { self == .topTrailing || self == .bottomTrailing }
+    var isBottom: Bool { self == .bottomLeading || self == .bottomTrailing }
 
     /// The corner as a `UnitPoint`, so a scale transition grows/shrinks the HUD out of its own
     /// corner rather than its centre.

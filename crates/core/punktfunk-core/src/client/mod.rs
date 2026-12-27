@@ -16,6 +16,7 @@
 use crate::clipboard::{ClipCommand, ClipEventCore};
 use crate::config::{CompositorPref, GamepadPref, Mode};
 use crate::error::{PunktfunkError, Result};
+use crate::files::{FileCommand, FileEvent};
 use crate::input::{InputEvent, InputKind, PadMouseMode};
 use crate::quic::v2::report::{Entry, FrameTime};
 use crate::quic::{
@@ -36,6 +37,8 @@ pub use self::feedback::FeedbackOut;
 pub(crate) mod frame_channel;
 mod frame_report;
 pub mod health;
+mod join;
+pub use self::join::{Invite, Joined};
 pub mod library_watch;
 pub mod mgmt;
 mod pad_mouse;
@@ -47,6 +50,7 @@ mod probe;
 mod pump;
 pub(crate) mod recovery;
 mod resume;
+mod rfi_log;
 /// cbindgen:ignore
 pub mod sc1_ble;
 /// cbindgen:ignore
@@ -86,10 +90,10 @@ use self::frame_channel::{DecodeLatAcc, FrameChannel, FramePop};
 use self::planes::{PlaneRx, RawRumble};
 use self::probe::ProbeState;
 use self::pump::run_pump;
-pub use self::recovery::{Arrival, Decoded, Shown};
-use self::recovery::{
-    FrameOrder, RecentRfis, RecoveryAsk, RecoveryDriver, RecoveryEvent, ShortFrames,
+pub use self::recovery::{
+    Arrival, Decoded, FrameOrder, RecoveryAsk, RecoveryDriver, RecoveryEvent, RecoveryStep, Shown,
 };
+use self::rfi_log::{RecentRfis, ShortFrames};
 pub use self::sc2::{Sc2Gate, SC2_GATE_CHORDS, SC2_GATE_MASKED, SC2_GATE_SYSTEM_LOCAL};
 use self::worker::{ClientShared, HostCaps, WorkerArgs};
 
@@ -187,23 +191,18 @@ pub(crate) fn access_deadline_from(now_ns: u64, remaining_secs: u32) -> u64 {
 
 #[cfg(feature = "quic")]
 impl From<&quinn::ConnectionError> for PunktfunkEndReason {
-    /// Map a QUIC close. Host app codes: `APP_EXITED` → GameExited, `PATH_SHRANK` → Lost
-    /// (a redial heals it), `0` → HostEnded. Any other application code is unnamed and
-    /// treated as `HostError` (visible) rather than a clean host end. Transport-level
-    /// failures are `Lost`.
+    /// The reason behind a QUIC close: this client's own is [`Self::Local`], the host's goes by
+    /// its code, and every transport failure is a lost link.
     fn from(e: &quinn::ConnectionError) -> Self {
         match e {
             quinn::ConnectionError::LocallyClosed => Self::Local,
+            // A code past 32 bits is none this protocol defines.
             quinn::ConnectionError::ApplicationClosed(ac) => {
-                match u32::try_from(u64::from(ac.error_code)) {
-                    Ok(crate::quic::APP_EXITED_CLOSE_CODE) => Self::GameExited,
-                    Ok(crate::quic::PATH_SHRANK_CLOSE_CODE) => Self::Lost,
-                    Ok(0) => Self::HostEnded,
-                    _ => Self::HostError,
-                }
+                u32::try_from(u64::from(ac.error_code))
+                    .map_or(Self::HostError, |code| Self::from_close_code(Some(code)))
             }
             // TimedOut, Reset, VersionMismatch, TransportError, CidsExhausted, peer transport close.
-            _ => Self::Lost,
+            _ => Self::from_close_code(None),
         }
     }
 }
@@ -247,6 +246,9 @@ pub struct NativeClient {
     /// Outbound fetch ids. Stay below [`crate::clipboard::INBOUND_REQ_FLAG`] or they collide
     /// with inbound serve `req_id`.
     next_xfer_id: AtomicU32,
+    file_cmd_tx: tokio::sync::mpsc::UnboundedSender<FileCommand>,
+    /// The next send's id, from 1.
+    next_send: AtomicU32,
     /// Wrapping [`crate::quic::PenBatch::seq`]; the host's reorder gate compares it.
     pen_seq: AtomicU16,
     /// The host's offer. The pub fields below are copies of it, read by embedders.
@@ -280,6 +282,9 @@ pub struct NativeClient {
     /// What this connect changed of the host's ML-DSA-87 pin ([`ConnectParams::pq`]), for the
     /// embedder to keep. `None`: nothing.
     pub pq_pin: Option<PqPin>,
+    /// What the host told a connect that joined through [`ConnectParams::invite`], for the
+    /// embedder to keep. `None` without an invite.
+    pub joined: Option<Joined>,
     /// Host-resolved virtual pad. `Auto` = older host (assume Xbox 360, no DualSense feedback).
     pub resolved_gamepad: GamepadPref,
     /// Hello ask, kept beside the host's answer. `resolved` matches a pad only when that pad
@@ -540,6 +545,14 @@ pub struct ConnectParams {
     /// IP literal or resolvable hostname.
     pub host: String,
     pub port: u16,
+    /// Reach the host through this invite: join first, then dial the address the join found,
+    /// never `host` and `port`. A redirect to a seat host is dialed from the same socket. Needs
+    /// a host pin in `pq`, which names the host in [`NativeClient::host_fingerprint`], and runs
+    /// on the ML-DSA-87 certificates alone: `pin` is not read. `on_pending` reports the
+    /// operator's decision, which may take 10 minutes; `timeout` covers the way to the host's
+    /// first answer, then each dial. A server that doesn't know the invite has 30 s to learn it.
+    /// [`NativeClient::joined`] has what to keep.
+    pub invite: Option<Invite>,
     /// Asked-for size; the host answers in [`NativeClient::mode`].
     pub mode: Mode,
     /// The size this client shows the picture at, when smaller than `mode`
@@ -631,6 +644,12 @@ pub struct ConnectParams {
     /// A diagnostic session ([`crate::quic::EXT_DELIVERY_PROBE_ONLY`]): the host serves probes
     /// from the bound data plane and never builds a pipeline.
     pub probe_only: bool,
+    /// Ask for a pad session: this device's controllers reach the host's games and nothing is
+    /// streamed back. Input, rumble and the controllers' feedback work as in a stream. No frame
+    /// arrives, and the host's sound only while [`NativeClient::request_audio`] asks for it. A
+    /// host too old for pad sessions is
+    /// [`RejectReason::HostNeedsUpdate`](crate::reject::RejectReason::HostNeedsUpdate).
+    pub pad_only: bool,
     /// The profile to play as: a host profile id. `None` lets the host choose
     /// ([`NativeClient::profile`] says which it did).
     pub profile: Option<String>,
@@ -676,7 +695,15 @@ pub struct ConnectParams {
     /// verdict, then `timeout` for a session slot; `cancel` still ends it. `None`: `timeout`
     /// stands.
     pub on_pending: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called with a host's ML-DSA-87 pin that this connect learned and can't hand back: the
+    /// connect failed after it, or the caller had given up when the session landed. A connect
+    /// that returns a client keeps the pin in [`NativeClient::pq_pin`] and never calls this.
+    /// Runs on the connect's own thread, and may run after `connect` returned.
+    pub on_pq_pin: Option<PqKeep>,
 }
+
+/// Saves a host's ML-DSA-87 pin for [`ConnectParams::on_pq_pin`].
+pub type PqKeep = Arc<dyn Fn(PqPin) + Send + Sync>;
 
 /// How long the host parks a knock for its operator (`PENDING_APPROVAL_WAIT` in punktfunk-host)
 /// before it refuses with its own timeout.
@@ -715,6 +742,7 @@ impl ConnectParams {
         ConnectParams {
             host: host.into(),
             port,
+            invite: None,
             mode,
             view: None,
             display_mm: None,
@@ -748,6 +776,7 @@ impl ConnectParams {
             pq: None,
             preset: None,
             probe_only: false,
+            pad_only: false,
             profile: None,
             screen_wish: None,
             screens: Vec::new(),
@@ -761,6 +790,7 @@ impl ConnectParams {
             timeout,
             cancel: None,
             on_pending: None,
+            on_pq_pin: None,
         }
     }
 }
@@ -789,6 +819,7 @@ impl NativeClient {
             tokio::sync::mpsc::unbounded_channel::<pad_touch::Contact>();
         let (ctrl_tx, ctrl_rx) = tokio::sync::mpsc::channel::<CtrlRequest>(CTRL_QUEUE);
         let (clip_cmd_tx, clip_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<ClipCommand>();
+        let (file_cmd_tx, file_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<FileCommand>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Negotiated>>();
         let shared = Arc::new(ClientShared::new(params.mode));
         shared
@@ -800,12 +831,17 @@ impl NativeClient {
         let (timeout, bitrate_kbps, requested_gamepad) =
             (params.timeout, params.bitrate_kbps, params.gamepad);
         let (preferred_codec, offered_codecs) = (params.preferred_codec, params.video_codecs);
+        let join_time = params
+            .invite
+            .as_ref()
+            .map_or(Duration::ZERO, |_| join::LONGEST + timeout);
         let asked_444 = params.video_caps & crate::quic::VIDEO_CAP_444 != 0;
         // RED is core-decided; HIRES is not. See `advertised_client_caps`.
         params.client_caps =
             advertised_client_caps(params.client_caps, params.audio_rate_hz, params.audio_bits);
         let shared_w = shared.clone();
         let ctrl_tx_pump = ctrl_tx.clone(); // pump sends its bitrate, probe and re-sync asks
+        let file_cmd_tx_pump = file_cmd_tx.clone();
         let worker = std::thread::Builder::new()
             .name("punktfunk-client".into())
             .spawn(move || {
@@ -835,6 +871,8 @@ impl NativeClient {
                     ctrl_rx,
                     ctrl_tx: ctrl_tx_pump,
                     clip_cmd_rx,
+                    file_cmd_rx,
+                    file_cmd_tx: file_cmd_tx_pump,
                     ready_tx,
                 }));
             })
@@ -842,7 +880,7 @@ impl NativeClient {
 
         // Poll so `cancel` can abort; a parked request-access handshake has nothing to wake on.
         const READY_POLL: Duration = Duration::from_millis(50);
-        let mut deadline = std::time::Instant::now() + timeout;
+        let mut deadline = std::time::Instant::now() + timeout + join_time;
         let mut told_pending = false;
         let negotiated = loop {
             if !told_pending && shared.pending.load(Ordering::Relaxed) {
@@ -901,6 +939,8 @@ impl NativeClient {
             ctrl_tx,
             clip_cmd_tx,
             next_xfer_id: AtomicU32::new(1),
+            file_cmd_tx,
+            next_send: AtomicU32::new(1),
             pen_seq: AtomicU16::new(0),
             welcome,
             mgmt_port: welcome.mgmt_port,
@@ -924,6 +964,7 @@ impl NativeClient {
             asked_444,
             host_fingerprint: negotiated.host_fingerprint,
             pq_pin: negotiated.pq_pin,
+            joined: negotiated.joined,
             resolved_gamepad: welcome.gamepad,
             requested_gamepad,
             resolved_bitrate_kbps: welcome.bitrate_kbps,
@@ -1012,6 +1053,13 @@ impl NativeClient {
     /// Welcome mode, until an accepted [`NativeClient::request_mode`] switches it.
     pub fn mode(&self) -> Mode {
         *self.shared.mode.lock().unwrap()
+    }
+
+    /// [`NativeClient::mode`] at the size the host encodes: what a decoder opens for. Smaller
+    /// than the mode while the host scales the picture to a [`ConnectParams::view`].
+    pub fn picture_mode(&self) -> Mode {
+        let picture = self.shared.anchor.lock().unwrap().picture();
+        picture.unwrap_or_else(|| self.mode())
     }
 
     /// Queue a live mode switch (no reconnect). Accepted: next frames open with an IDR and
@@ -1291,7 +1339,7 @@ impl NativeClient {
     }
 
     /// One embedder event through [`ClientShared::recovery_step`].
-    fn recovery_step(&self, ev: RecoveryEvent, report: bool) -> recovery::RecoveryStep {
+    fn recovery_step(&self, ev: RecoveryEvent, report: bool) -> RecoveryStep {
         self.shared.recovery_step(ev, report)
     }
 
@@ -1484,6 +1532,7 @@ impl NativeClient {
                 .unwrap()
                 .count(Instant::now()),
             pad_slots: self.pad_slots(),
+            refresh_mhz: self.mode().millihz(),
         }
     }
 
@@ -1503,6 +1552,8 @@ impl NativeClient {
             self.hud
                 .note_skipped(0, behind.min(u64::from(u32::MAX)) as u32);
         }
+        self.hud
+            .set_host_load(*self.shared.host_load.lock().unwrap());
         let mut s = self.hud.drain(&self.hud_counters());
         let m = self.mode();
         (s.width, s.height, s.refresh_hz) = (m.width, m.height, m.refresh_hz);
@@ -1927,6 +1978,26 @@ impl NativeClient {
         Ok(pkt)
     }
 
+    /// This is a pad session whose host sends its sound when asked
+    /// ([`FEATURE_PAD_SESSION_AUDIO`](crate::quic::v2::registry::FEATURE_PAD_SESSION_AUDIO)).
+    pub fn takes_audio_asks(&self) -> bool {
+        self.features()
+            .has(crate::quic::v2::registry::FEATURE_PAD_SESSION_AUDIO)
+    }
+
+    /// Ask the host of a pad session to send its sound (`true`) or to stop (`false`). The packets
+    /// arrive on [`next_audio`](Self::next_audio) in [`audio_format`](Self::audio_format), a
+    /// moment after the ask. [`PunktfunkError::Unsupported`] without
+    /// [`takes_audio_asks`](Self::takes_audio_asks).
+    pub fn request_audio(&self, wanted: bool) -> Result<()> {
+        if !self.takes_audio_asks() {
+            return Err(PunktfunkError::Unsupported("audio asks"));
+        }
+        self.ctrl_tx
+            .try_send(CtrlRequest::AudioWanted(wanted))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
     /// Mute this client's own speakers. Nothing leaves for the host: it keeps encoding, and a
     /// session joined to the same sink keeps hearing the game. Packets keep arriving and keep
     /// decoding — the embedder zeroes only what it queues for the device — so the decoder never
@@ -2023,12 +2094,21 @@ impl NativeClient {
         pull(&self.planes.hidout, timeout)
     }
 
-    /// Pad-audio Opus (haptics 5 ms / speaker 10 ms). Shared queue; fan out by `pad`/`kind`.
+    /// Pad-audio Opus (haptics 5 ms / speaker 10 ms) of every pad without a queue of its own
+    /// ([`open_pad_audio`](Self::open_pad_audio)); fan out by `pad`/`kind`.
     /// `None` on timeout and on end ([`is_session_ended`](Self::is_session_ended) distinguishes).
     /// Empty unless [`quic::CLIENT_CAP_PAD_AUDIO`] met [`quic::HOST_CAP_PAD_AUDIO`] and
     /// [`set_pad_audio_caps`](Self::set_pad_audio_caps) declared the pad.
     pub fn next_pad_audio(&self, timeout: Duration) -> Option<PadAudioFrame> {
-        pull(&self.planes.pad_audio, timeout).ok()
+        pull(&self.planes.pad_audio.shared, timeout).ok()
+    }
+
+    /// Wire pad `pad`'s pad-audio frames on a queue of their own, from this call until the
+    /// receiver is dropped, for an embedder that renders several pads at once: no renderer takes
+    /// or waits behind another pad's frames. Opening a pad again disconnects the receiver before
+    /// it. On a timeout [`is_session_ended`](Self::is_session_ended) tells whether more can come.
+    pub fn open_pad_audio(&self, pad: u8) -> Receiver<PadAudioFrame> {
+        self.planes.pad_audio.open(pad)
     }
 
     /// Pad-audio render caps: bit0 haptics, bit1 speaker. Call at attach, before arrival —
@@ -2069,9 +2149,10 @@ impl NativeClient {
     }
 
     /// Send the newest of everything the client tracks, at each refresh and each controller
-    /// report, or the controllers alone. Core numbers it. It leaves at once unless the congestion
-    /// window holds sends back; then it waits in order in the datagram send buffer, which drops
-    /// its oldest datagram when full. Its times are host time, this client's clock plus
+    /// report, or the controllers alone. Core numbers it, and sends its gaze only while the newest
+    /// frame's trailer has `gaze_wanted` set and came within the last second. It leaves at once
+    /// unless the congestion window holds sends back; then it waits in order in the datagram send buffer, which drops its oldest
+    /// datagram when full. Its times are host time, this client's clock plus
     /// [`clock_offset_now_ns`](Self::clock_offset_now_ns). `Unsupported` outside VR.
     pub fn send_vr_state(&self, state: &crate::quic::v2::vr::State) -> Result<()> {
         let vr = self
@@ -2327,7 +2408,11 @@ impl NativeClient {
 
     /// Opt-in clipboard. Nothing is announced until `enabled = true`. `flags` carries
     /// [`crate::quic::CLIP_FLAG_FILES`]. Host replies with a `State` ([`NativeClient::next_clip`]).
+    /// Turning it off also ends what [`Self::clip_files`] let the host read.
     pub fn clip_control(&self, enabled: bool, flags: u8) -> Result<()> {
+        if !enabled {
+            let _ = self.file_cmd_tx.send(FileCommand::Forget);
+        }
         self.ctrl_tx
             .try_send(CtrlRequest::ClipControl(ClipControl { enabled, flags }))
             .map_err(|_| PunktfunkError::Closed)
@@ -2338,6 +2423,16 @@ impl NativeClient {
     pub fn clip_offer(&self, seq: u32, kinds: Vec<ClipKind>) -> Result<()> {
         self.ctrl_tx
             .try_send(CtrlRequest::ClipOffer(ClipOffer { seq, kinds }))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// The files of the copy that offer `seq` announces as
+    /// [`crate::quic::CLIP_MIME_FILES`]: files, and folders with what is in them. Call it
+    /// before [`Self::clip_offer`]. Core answers what the host asks about them and reads
+    /// them itself, for as long as the copy is one of the newest few.
+    pub fn clip_files(&self, seq: u32, paths: Vec<std::path::PathBuf>) -> Result<()> {
+        self.file_cmd_tx
+            .send(FileCommand::Copied { seq, paths })
             .map_err(|_| PunktfunkError::Closed)
     }
 
@@ -2380,6 +2475,142 @@ impl NativeClient {
     /// thread onto the OS pasteboard.
     pub fn next_clip(&self, timeout: Duration) -> Result<ClipEventCore> {
         pull(&self.planes.clip, timeout)
+    }
+
+    /// Whether this session can send files now: [`crate::quic::FILE_OK`], or the reason as a
+    /// status. [`crate::quic::FILE_HOST_OLD`] for a host older than file sends,
+    /// [`crate::quic::FILE_OFF`] for one whose setting takes none,
+    /// [`crate::quic::FILE_NOT_PERMITTED`] without the Clipboard right. Read live.
+    pub fn file_gate(&self) -> u8 {
+        use crate::quic::v2::registry::{FEATURE_FILES, FEATURE_FILES_OPEN};
+        file_gate(
+            self.features().has(FEATURE_FILES),
+            self.features().has(FEATURE_FILES_OPEN),
+            self.access_grants(),
+        )
+    }
+
+    /// Send `paths` to the host: files, and folders with what is in them. Core reads them.
+    /// Returns the send's id, which every [`FileEvent`] of it carries. `Unsupported` unless
+    /// [`Self::file_gate`] is open: nothing is opened toward a host that would not answer.
+    pub fn send_files(&self, paths: Vec<std::path::PathBuf>) -> Result<u32> {
+        self.start_send(|send| FileCommand::Send { send, paths })
+    }
+
+    /// [`Self::send_files`] for files this embedder opened, each under the name beside it.
+    /// For a platform whose file picker hands out an open file and no path.
+    pub fn send_open(&self, files: Vec<(std::fs::File, String)>) -> Result<u32> {
+        self.start_send(|send| FileCommand::SendOpen { send, files })
+    }
+
+    fn start_send(&self, command: impl FnOnce(u32) -> FileCommand) -> Result<u32> {
+        if self.file_gate() != crate::quic::FILE_OK {
+            return Err(PunktfunkError::Unsupported("the host takes no files now"));
+        }
+        let send = self.next_send.fetch_add(1, Ordering::Relaxed);
+        self.file_cmd_tx
+            .send(command(send))
+            .map_err(|_| PunktfunkError::Closed)?;
+        Ok(send)
+    }
+
+    /// Stop a send or a pull. Its `Ended` or `Pulled` event follows. Files of a send that
+    /// landed stay, and a pull leaves nothing.
+    pub fn cancel_send(&self, send: u32) -> Result<()> {
+        self.file_cmd_tx
+            .send(FileCommand::Cancel { send })
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// What the host's copy of offer `seq` holds at `path`: the copied items for an empty
+    /// path, else a folder's entries. The host's offer names the copy with the kind
+    /// [`crate::quic::CLIP_MIME_FILES`]. Await the answer, or block on it off a runtime.
+    pub fn clip_files_list(
+        &self,
+        seq: u32,
+        path: String,
+    ) -> crate::files::Told<Vec<crate::quic::FileEntry>> {
+        let (told, answer) = tokio::sync::oneshot::channel();
+        let _ = self.file_cmd_tx.send(FileCommand::List { seq, path, told });
+        answer
+    }
+
+    /// The bytes of the host's file at `path` from `offset` to its end, and how many they
+    /// are. For a paste target that reads on demand.
+    pub fn clip_files_read(
+        &self,
+        seq: u32,
+        path: String,
+        offset: u64,
+    ) -> crate::files::Told<(u64, crate::files::HostBytes)> {
+        let (told, answer) = tokio::sync::oneshot::channel();
+        let read = FileCommand::Read {
+            seq,
+            path,
+            offset,
+            told,
+        };
+        let _ = self.file_cmd_tx.send(read);
+        answer
+    }
+
+    /// Copy the host's item at `path` to `dest` on this device: a file, or a folder with
+    /// what is in it. For a paste into a place the desktop names. Returns the pull's id:
+    /// [`FileEvent::Pulling`] says how far it is, [`FileEvent::Pulled`] how it ended, and
+    /// [`Self::cancel_send`] stops it. Nothing is at `dest` unless it ended well.
+    pub fn clip_files_pull(&self, seq: u32, path: String, dest: std::path::PathBuf) -> Result<u32> {
+        let pull = self.next_send.fetch_add(1, Ordering::Relaxed);
+        let command = FileCommand::Pull {
+            pull,
+            seq,
+            path,
+            dest,
+        };
+        self.file_cmd_tx
+            .send(command)
+            .map_err(|_| PunktfunkError::Closed)?;
+        Ok(pull)
+    }
+
+    /// The pointer left the stream with a button held at `x`, `y` of a surface `width` by
+    /// `height` on `screen`, as an absolute mouse motion has them. The host looks whether files are
+    /// being dragged there and answers with one [`FileEvent::Dragged`] that carries the
+    /// returned number. `Unsupported` unless the host can look and the device holds the
+    /// Clipboard right. End every ask with [`Self::drag_end`] before the button's release.
+    pub fn drag_ask(&self, screen: u8, x: u32, y: u32, width: u32, height: u32) -> Result<u32> {
+        let can = self
+            .features()
+            .has(crate::quic::v2::registry::FEATURE_FILE_DRAG);
+        if !can || self.access_grants() & crate::quic::GRANT_CLIPBOARD == 0 {
+            return Err(PunktfunkError::Unsupported("the host shows no drag now"));
+        }
+        let ask = self.next_send.fetch_add(1, Ordering::Relaxed);
+        let ask = crate::quic::DragAsk {
+            ask,
+            screen,
+            x,
+            y,
+            width,
+            height,
+        };
+        self.ctrl_tx
+            .try_send(CtrlRequest::DragAsk(ask))
+            .map_err(|_| PunktfunkError::Closed)?;
+        Ok(ask.ask)
+    }
+
+    /// What became of the drag of `ask`: [`crate::quic::DRAG_BACK`],
+    /// [`crate::quic::DRAG_TAKEN`] or [`crate::quic::DRAG_DROPPED`]. Send the button's
+    /// release after it, never before.
+    pub fn drag_end(&self, ask: u32, end: u8) -> Result<()> {
+        self.ctrl_tx
+            .try_send(CtrlRequest::DragEnd(crate::quic::DragEnd { ask, end }))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// The next event of this session's sends and pulls: progress, then how each ended.
+    pub fn next_file_event(&self, timeout: Duration) -> Result<FileEvent> {
+        pull(&self.planes.file, timeout)
     }
 
     /// Opus mic uplink (0xCB). `seq`/`pts_ns` are caller diagnostics. Best-effort; no retransmit.
@@ -2466,7 +2697,8 @@ impl NativeClient {
         self.shared.pad_mouse.live()
     }
 
-    /// Rich input (0xCC): touchpads, motion, a Steam Controller 2's raw reports. Best-effort.
+    /// Rich input (0xCC): touchpads, motion, a pad's battery and plugs, a Steam Controller 2's
+    /// raw reports. Best-effort.
     /// A raw report passes its pad's [`Sc2Gate`] first. Under controller mouse a pad's touchpads
     /// move the pointer instead, and a full-mouse pad keeps its gyro too, so it cannot aim the
     /// neutral host pad. A touch or a held button stamps [`Self::input_idle`]'s clock.
@@ -2886,6 +3118,19 @@ mod touchpad_use_tests {
         assert_eq!(touchpad_use(no_taps, false), (true, false));
         let taps_alone = FeatureSet::default().with(FEATURE_TOUCHPAD_TAPS);
         assert_eq!(touchpad_use(taps_alone, false), (false, false));
+    }
+}
+
+/// [`NativeClient::file_gate`] from the two feature bits and the live grants.
+fn file_gate(speaks: bool, open: bool, grants: u32) -> u8 {
+    if !speaks {
+        crate::quic::FILE_HOST_OLD
+    } else if !open {
+        crate::quic::FILE_OFF
+    } else if grants & crate::quic::GRANT_CLIPBOARD == 0 {
+        crate::quic::FILE_NOT_PERMITTED
+    } else {
+        crate::quic::FILE_OK
     }
 }
 

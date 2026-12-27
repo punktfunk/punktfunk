@@ -2,10 +2,12 @@
 // getting it wrong is a way of handing the admin surface to a stranger. The vector at the bottom
 // pins the message the host's `handoff_ticket` (crates/host/punktfunk-host/src/ctl.rs) signs; that
 // file's own test pins the MAC.
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createApp, toWebHandler } from "h3";
+import redeem from "../routes/_auth/handoff.get";
 import {
 	handoffMessage,
 	ownerHandoffKeys,
@@ -34,6 +36,42 @@ async function mint(key: string, ts: number, nonce: string): Promise<string> {
 		.join("");
 	return `${ts}.${nonce}.${mac}`;
 }
+
+describe("the handoff route", () => {
+	const saved = process.env.PUNKTFUNK_MGMT_TOKEN;
+	const secret = process.env.PUNKTFUNK_UI_SECRET;
+	beforeAll(() => {
+		process.env.PUNKTFUNK_MGMT_TOKEN = KEY;
+		process.env.PUNKTFUNK_UI_SECRET = "a seal key for this test, 32 or more";
+	});
+	afterAll(() => {
+		for (const [name, value] of [
+			["PUNKTFUNK_MGMT_TOKEN", saved],
+			["PUNKTFUNK_UI_SECRET", secret],
+		] as const) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	});
+
+	test("lands on a path of the console's own and nowhere else", async () => {
+		const handler = toWebHandler(createApp().use(redeem));
+		const lands = async (nonce: string, next?: string) => {
+			const t = await mint(KEY, Math.floor(Date.now() / 1000), nonce);
+			const url = new URL("http://console/_auth/handoff");
+			if (next !== undefined) url.searchParams.set("next", next);
+			url.searchParams.set("t", t);
+			const res = await handler(new Request(url));
+			expect(res.status).toBe(302);
+			return res.headers.get("location");
+		};
+		expect(await lands("a0", "/devices")).toBe("/devices");
+		expect(await lands("a1", "https://evil.example/devices")).toBe("/");
+		expect(await lands("a2", "//evil.example/devices")).toBe("/");
+		expect(await lands("a3", "/login")).toBe("/");
+		expect(await lands("a4")).toBe("/");
+	});
+});
 
 describe("verifyHandoff", () => {
 	test("accepts a ticket minted with the same key", async () => {

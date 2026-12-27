@@ -260,7 +260,9 @@ fn rows_for(known: &KnownHosts) -> String {
     out.push_str(
         "  \"punktfunk.couch\": {\"icon\":\"\u{f0eb5}\",\"label\":\"Game console\",\"description\":\"The couch UI — library, hosts, pairing\",\"action\":\"uwsm-app -- punktfunk-client --browse\"},\n",
     );
-    let mut hosts: Vec<_> = known.hosts.iter().collect();
+    // A row dials an address, which a host only ever joined through an invite has none of.
+    let dialed = |h: &&crate::trust::KnownHost| !h.addr.is_empty();
+    let mut hosts: Vec<_> = known.hosts.iter().filter(dialed).collect();
     hosts.sort_by_key(|h| std::cmp::Reverse(h.last_used.unwrap_or(0)));
     let mut taken = std::collections::HashSet::new();
     for h in hosts {
@@ -323,6 +325,7 @@ mod tests {
             added_addrs: vec![],
             profile: None,
             advert_name: String::new(),
+            invite: None,
         }
     }
 

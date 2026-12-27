@@ -12,6 +12,8 @@ pub struct AppState {
     pub profiles: std::sync::OnceLock<Arc<crate::profiles::Profiles>>,
     /// The native port clients dial, for the profile list's `seat.port`. Set once by [`serve`].
     pub native_port: std::sync::OnceLock<u16>,
+    /// The friend invites this host made. Set once by [`serve`].
+    pub invites: std::sync::OnceLock<Arc<crate::invites::Invites>>,
     /// The Moonlight plane's session. A native-only build keeps its pairing list and idle flags.
     pub gs: Arc<crate::gamestream::GsState>,
 }
@@ -22,9 +24,51 @@ impl AppState {
             host,
             profiles: std::sync::OnceLock::new(),
             native_port: std::sync::OnceLock::new(),
+            invites: std::sync::OnceLock::new(),
             gs,
         }
     }
+}
+
+/// Why a host of `role` makes, registers and answers no friend invite. The host on the box's port
+/// does, a door or a box with seats included: it lets the device in, then sends it to its seat. A
+/// seat's host leaves that to it. A host that lets devices in without pairing has no use for one.
+fn invites_refused(
+    role: pf_paths::seat::HostRole,
+    require_pairing: bool,
+) -> Option<crate::mgmt::shared::Code> {
+    use crate::mgmt::shared::Code;
+    match role.is_seat_host() {
+        true => Some(Code("invite_seats")),
+        false => (!require_pairing).then_some(Code("invite_pairing_off")),
+    }
+}
+
+/// This host's friend invites, of which some hosts make none ([`invites_refused`]).
+fn open_invites(
+    np: Arc<crate::native_pairing::NativePairing>,
+    identity: &crate::identity::NativeIdentity,
+    host_name: &str,
+    require_pairing: bool,
+) -> Result<crate::invites::Invites> {
+    let pq = punktfunk_core::quic::endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem)
+        .map(hex::encode)
+        .map_err(|e| anyhow::anyhow!("host certificate fingerprint: {e}"))?;
+    Ok(crate::invites::Invites::open(
+        pf_paths::config_dir().join("invites.json"),
+        || {
+            let row = pf_host_config::snapshot().get("invite_server");
+            let chosen = row.and_then(|r| r.value.as_str());
+            chosen.unwrap_or_default().to_string()
+        },
+        move || invites_refused(pf_paths::seat::role(), require_pairing),
+        crate::invites::LinkHost {
+            pq: &pq,
+            name: host_name,
+        },
+        np,
+        crate::vdisplay::policy::prefs(),
+    ))
 }
 
 /// Run the host (blocks).
@@ -65,6 +109,7 @@ pub fn serve(
         stats.clone(),
     );
     let state = Arc::new(AppState::new(host, Arc::new(gs)));
+    crate::bringup::host_start_step("identity");
     // Hand GameStream the grants registry so nvhttp launch and ENet resolve a Moonlight
     // fingerprint against the same mask the native plane enforces.
     #[cfg(feature = "gamestream")]
@@ -108,6 +153,13 @@ pub fn serve(
     #[cfg(feature = "gamestream")]
     let _ = state.gs.profiles.set(profiles.clone());
     let _ = state.native_port.set(native.port);
+    let invites = Arc::new(open_invites(
+        np.clone(),
+        &native_ident,
+        &state.host.hostname,
+        native.require_pairing,
+    )?);
+    let _ = state.invites.set(invites.clone());
     tracing::info!(
         hostname = %state.host.hostname,
         uniqueid = %state.host.uniqueid,
@@ -128,7 +180,9 @@ pub fn serve(
     }
     // Scan once (cached for `/local/summary`). Warn only when a clash is active;
     // a dormant leftover logs at INFO so every boot is not a warning.
+    crate::bringup::host_start_step("profiles");
     let conflicts = crate::detect::init();
+    crate::bringup::host_start_step("scanned");
     if !conflicts.is_empty() {
         let report = crate::detect::render_report(conflicts);
         if crate::detect::any_active(conflicts) {
@@ -267,6 +321,7 @@ pub fn serve(
                         stats.clone(),
                         native_ident,
                         web,
+                        Some(invites),
                     ),
                 )
                 .map(|_| ())
@@ -296,6 +351,7 @@ pub fn serve(
                     stats.clone(),
                     native_ident,
                     web,
+                    Some(invites),
                 ),
             )
             .map(|_| ())
@@ -305,4 +361,22 @@ pub fn serve(
         crate::hostsys::companions::stop();
         served
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pf_paths::seat::HostRole;
+
+    #[test]
+    fn the_host_on_the_box_s_port_makes_invites_and_a_seat_s_makes_none() {
+        for role in HostRole::ALL {
+            let refused = |pairing| invites_refused(role, pairing).map(|c| c.0);
+            let expected = match role {
+                HostRole::Plain | HostRole::Door => [None, Some("invite_pairing_off")],
+                HostRole::Seat(_) => [Some("invite_seats"); 2],
+            };
+            assert_eq!([refused(true), refused(false)], expected, "{role:?}");
+        }
+    }
 }

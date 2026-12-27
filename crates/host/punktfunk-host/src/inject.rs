@@ -10,6 +10,12 @@ pub(crate) use pf_inject::*;
 
 use punktfunk_core::input::GamepadFrame;
 
+#[cfg(test)]
+pub(crate) mod fake_pads;
+pub(crate) mod pad_backends;
+pub(crate) mod pad_kind;
+pub(crate) mod pad_router;
+
 /// The head's mode as the pointer warp's extent ([`set_stream_extent`]), in pixels. A display
 /// mode never exceeds `u16`; anything that does is not one, so it publishes nothing.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -59,7 +65,8 @@ pub(crate) fn aim_at_target(
 /// that filter (Windows Server) XInput cannot see the HID pad at all.
 ///
 /// The two backends are mutually exclusive per pad: both would be two controllers for one pair
-/// of hands. Read by both input planes (`Pads::handle` and `gamestream::control::SessionPads`).
+/// of hands. Read where a pad's kind is resolved ([`pad_kind`]) and where it is built
+/// ([`pad_backends`]).
 #[cfg(target_os = "windows")]
 pub(crate) fn windows_xbox_hid() -> bool {
     static HID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -94,6 +101,14 @@ fn xbox_backend_hid(env: Option<&str>, xinputhid: bool) -> bool {
 /// another user's desk, marked gamepad-only; Windows follows the console.
 pub(crate) fn pads_play() -> bool {
     !cfg!(target_os = "macos") || desk_is_ours()
+}
+
+/// Whether this session's virtual pads may move the pointer: its client is `granted` it, and no
+/// other user's session holds the desk, which would read a pad's touchpad as its own pointer.
+/// Only Linux marks a pad ([`pad_backends::PadBackends::set_gamepad_only`]), so only Linux asks
+/// whose desk it is.
+pub(crate) fn pads_point(granted: bool) -> bool {
+    granted && (!cfg!(target_os = "linux") || desk_is_ours())
 }
 
 /// The names of the threads that called [`raise_input_thread`], on every OS.

@@ -130,6 +130,21 @@ const PASSING: ReadonlySet<JobStep> = new Set([
 ]);
 
 /**
+ * Keeps the parent's height equal to this element's, in pixels, so a CSS transition on the parent
+ * can run: `auto` does not animate. The parent's curve is motion's default for `layout`, so the
+ * rows slide in step with the card's edge.
+ */
+const fitParent = (el: HTMLElement | null) => {
+	const parent = el?.parentElement;
+	if (!parent) return;
+	const observer = new ResizeObserver(() => {
+		parent.style.height = `${el.offsetHeight}px`;
+	});
+	observer.observe(el);
+	return () => observer.disconnect();
+};
+
+/**
  * The plugin installs and removals of this visit, one row each, newest last, after the jobs the
  * host lost. A failure or a lost job stays until dismissed, a plugin that is not running yet until
  * dismissed or running; a success or a plain Installed leaves by itself. The card is absent while
@@ -163,22 +178,26 @@ export const StoreActivity: FC<{
 			<AnimatePresence>
 				{jobs.length > 0 && (
 					<Card key="activity" exit={CARD_EXIT}>
-						<CardContent>
-							<motion.ul {...staggerProps(ROW_GAP)} className="divide-y">
-								<AnimatePresence>
-									{jobs.map((job) => (
-										<ActivityRow
-											key={job.id}
-											job={job}
-											step={lost.has(job.id) ? "lost" : jobStep(job)}
-											title={catalogEntryFor(job, entries)?.title ?? job.target}
-											onDismiss={onDismiss}
-											announce={announce}
-										/>
-									))}
-								</AnimatePresence>
-							</motion.ul>
-						</CardContent>
+						<div className="overflow-clip transition-[height] duration-[450ms] ease-[cubic-bezier(0.4,0,0.1,1)] motion-reduce:transition-none">
+							<CardContent ref={fitParent}>
+								<motion.ul {...staggerProps(ROW_GAP)} className="divide-y">
+									<AnimatePresence>
+										{jobs.map((job) => (
+											<ActivityRow
+												key={job.id}
+												job={job}
+												step={lost.has(job.id) ? "lost" : jobStep(job)}
+												title={
+													catalogEntryFor(job, entries)?.title ?? job.target
+												}
+												onDismiss={onDismiss}
+												announce={announce}
+											/>
+										))}
+									</AnimatePresence>
+								</motion.ul>
+							</CardContent>
+						</div>
 					</Card>
 				)}
 			</AnimatePresence>
@@ -231,7 +250,7 @@ const ActivityRow: FC<{
 	return (
 		<motion.li
 			ref={ref}
-			layout
+			layout="position"
 			variants={ROW}
 			exit={ROW_EXIT}
 			className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0"

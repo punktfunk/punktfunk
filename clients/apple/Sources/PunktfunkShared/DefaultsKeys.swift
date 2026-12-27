@@ -303,6 +303,15 @@ public enum DefaultsKey {
     /// macOS: this Mac has seen a PS VR2, so hosts offer Start in VR with the headset off too. An
     /// observation, not a setting: `VrStreamDriver` writes it and nothing resets it by hand.
     public static let vrHeadsetSeen = "punktfunk.vrHeadsetSeen"
+    /// macOS: a VR stream sends where the player looks while the host asks for it (cross-client
+    /// `vr_share_gaze`). Default off.
+    public static let vrShareGaze = "punktfunk.vrShareGaze"
+    /// macOS: the player has answered the question that sets `vrShareGaze`. A record beside it,
+    /// because the switch reads as off before the question too.
+    public static let vrGazeAsked = "punktfunk.vrGazeAsked"
+    /// visionOS: hosts offer Start in VR on this Vision Pro. A debug switch without a settings row, off
+    /// until VR was judged on a device.
+    public static let visionVr = "punktfunk.visionVr"
     /// Settings show their advanced rows (cross-client `show_advanced`). Default off; hiding a
     /// row keeps its value.
     public static let showAdvanced = "punktfunk.showAdvanced"
@@ -326,8 +335,8 @@ public enum DefaultsKey {
     public static let uiPalette = "punktfunk.uiPalette"
     /// The cross-client `pad_rumble` key. Off, the host's rumble never reaches a controller or
     /// this device's own motor, and the console plays no menu pulses. On by default;
-    /// `GamepadFeedback` reads it per command, so a change lands mid-stream. A device
-    /// preference, never part of a stream preset.
+    /// `GamepadFeedback` and `VrStreamSession` read it per command, so a change lands mid-stream.
+    /// A device preference, never part of a stream preset.
     public static let padRumble = "punktfunk.padRumble"
     /// The cross-client `keep_awake` key. On (default), a stream holds the screen awake for as
     /// long as it runs. Off, only while the player's input is recent
@@ -436,11 +445,12 @@ public enum SettingDefault {
     public static let hostGrouping = HostGrouping.none.rawValue
     public static let rumbleOnDevice = false
     public static let gyroFromDevice = false
+    public static let vrShareGaze = false
 
-    /// What Reset removes, so each key reads as its default again: every setting, and the
-    /// legacy overlay switch the tier migrates from. Hosts, presets, the default host, the
-    /// last pad, the last mic mute, the library's place, the muted VRR notice and the seen
-    /// headset are records and stay.
+    /// What Reset removes, so each key reads as its default again: every setting, the legacy
+    /// overlay switch the tier migrates from, and that the player was asked about gaze, so the app
+    /// asks again. Hosts, presets, the default host, the last pad, the last mic mute, the library's
+    /// place, the muted VRR notice and the seen headset are records and stay.
     public static let resetKeys: [String] = [
         DefaultsKey.streamWidth, DefaultsKey.streamHeight, DefaultsKey.streamHz,
         DefaultsKey.matchWindow, DefaultsKey.renderScale, DefaultsKey.videoFit,
@@ -467,6 +477,7 @@ public enum SettingDefault {
         DefaultsKey.uiPalette, DefaultsKey.padRumble, DefaultsKey.keepAwake,
         DefaultsKey.rumbleOnDevice, DefaultsKey.gyroFromDevice, DefaultsKey.autoWake,
         DefaultsKey.backgroundKeepAlive, DefaultsKey.backgroundTimeoutMinutes,
+        DefaultsKey.vrShareGaze, DefaultsKey.vrGazeAsked,
     ]
 
     /// Every setting back to a fresh install's value.

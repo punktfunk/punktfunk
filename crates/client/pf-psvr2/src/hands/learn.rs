@@ -1,9 +1,14 @@
 //! [`Learner`]: finds where a headset's four cameras really look, from the lights of the
 //! controllers in ordinary use. `hands/pf_hands_learn.h` says how, and what each number means.
 
+use std::fmt;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
+use super::of_headset::FactoryRig;
 use super::sys::{self, Camera, Controller, Learned, Light};
+use super::Rig;
+use crate::{CameraCalibration, LightReport};
 
 /// What a rig must pass, one bit each: the header's `PF_LEARN_*`.
 pub(crate) mod check {
@@ -96,5 +101,85 @@ impl Drop for Learner {
     fn drop(&mut self) {
         // SAFETY: the object from `pf_hands_learn_new`, freed once.
         unsafe { sys::pf_hands_learn_free(self.0.as_ptr()) }
+    }
+}
+
+/// What [`Learner`] makes of a recording, for `psvr2-recorder`. It starts from the factory's numbers
+/// and does all work on the calling thread. The app drops the exposures that come while its
+/// learner works, so its first rig may come some seconds earlier or later.
+pub(crate) struct RecordingLearner {
+    /// Or why there is none.
+    learner: Result<(Arc<Rig>, Learner), String>,
+    /// When the first rig passed, on the recording's clock.
+    learned_ns: Option<i64>,
+}
+
+impl RecordingLearner {
+    pub(crate) fn new(cameras: &CameraCalibration) -> RecordingLearner {
+        let learner = FactoryRig::new(cameras)
+            .map_err(|cause| cause.to_string())
+            .and_then(|FactoryRig { rig, .. }| {
+                let learner = Learner::new(&rig.cameras, None, &rig.controllers);
+                Ok((rig, learner.ok_or("a number no camera can have")?))
+            });
+        RecordingLearner {
+            learner,
+            learned_ns: None,
+        }
+    }
+
+    /// Takes an exposure made at `t_ns` on the headset's clock, which arrived at `at_ns` on the
+    /// recording's.
+    pub(crate) fn take(&mut self, report: &LightReport, t_ns: i64, at_ns: i64) {
+        let Ok((rig, learner)) = &mut self.learner else {
+            return;
+        };
+        let mut due = learner.add(t_ns, &rig.lights(report));
+        while due {
+            due = learner.work();
+        }
+        if self.learned_ns.is_none() && learner.result().version > 0 {
+            self.learned_ns = Some(at_ns);
+        }
+    }
+}
+
+/// One line. What the app's log says of its newest fit has the same names here (`log` in
+/// `learner_thread.rs`). `learned` holds camera 3 first, each list holds camera 0 first.
+impl fmt::Display for RecordingLearner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let r = match &self.learner {
+            Ok((_, learner)) => learner.result(),
+            Err(cause) => return write!(f, "vr camera fit: none, {cause}"),
+        };
+        let (starts, fits, refused) = (r.starts, r.fits, check::names(r.refused));
+        if fits == 0 {
+            return write!(
+                f,
+                "vr camera fit: none, starts={starts} refused={refused:?}"
+            );
+        }
+        write!(
+            f,
+            "vr camera fit: version={} learned=\"{:04b}\" refused={refused:?} poses={} cells={} \
+             turned_deg={:.2?} moved_mm={:.2?} size={:.4?} explained={:.2?} left_px={:.2} \
+             halves_px={:.2} unseen_px={:.2} stale={} starts={starts} fits={fits} first_rig_s=",
+            r.version,
+            r.learned,
+            r.poses,
+            r.cells,
+            r.turned_deg,
+            r.moved_mm,
+            r.size,
+            r.explained,
+            r.left_px,
+            r.halves_px,
+            r.unseen_px,
+            r.stale,
+        )?;
+        match self.learned_ns {
+            Some(ns) => write!(f, "{:.1}", ns as f64 * 1e-9),
+            None => f.write_str("never"),
+        }
     }
 }

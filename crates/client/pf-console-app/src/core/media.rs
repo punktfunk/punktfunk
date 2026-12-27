@@ -127,6 +127,12 @@ pub trait VideoSink: Send {
         None
     }
 
+    /// `true` once when the decoder needs a keyframe soon with nothing lost. The pump asks the
+    /// host for it.
+    fn keyframe_due(&self) -> bool {
+        false
+    }
+
     /// Decoder failed unrecoverably (no re-anchor works). Ends session if true.
     fn is_dead(&self) -> bool {
         false

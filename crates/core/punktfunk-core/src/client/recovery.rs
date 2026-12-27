@@ -1,7 +1,9 @@
-//! Client-side loss recovery: [`RecoveryDriver`] folds what the decoder reports into the
-//! freeze gate, the RFI asks and one ask window; `RfiRecovery` (the decoder's gaps and the
-//! pump's short tails), the recent-RFI count, and what the short frames an RFI names still
-//! lacked. [`FeedbackOut`](super::FeedbackOut) numbers the asks that go out.
+//! Client-side loss recovery: [`RecoveryDriver`] folds what arrives and what the decoder
+//! reports into the picture freeze, the asks for lost frames (reference invalidations, RFIs)
+//! and one window that spaces them. It takes the clock from its caller and hands back what to
+//! ask for, so it works over any transport and builds without the `quic` feature.
+//! [`FeedbackOut`](super::FeedbackOut) numbers the asks that go out.
+//! `clients/shared/recovery-driver-vectors.json` pins it, in both builds.
 
 use super::feedback::ahead_of;
 use crate::reanchor::{
@@ -58,7 +60,7 @@ const ANSWER_GRACE: Duration = Duration::from_millis(100);
 
 /// Where one AU's `frame_index` falls in receive order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrameOrder {
+pub enum FrameOrder {
     /// The first index seen, or the expected next one.
     InOrder,
     /// A forward jump over this many lost frames.
@@ -70,7 +72,7 @@ pub(crate) enum FrameOrder {
 /// Recovery request for a forward gap. Keyframe when the span exceeds
 /// [`crate::packet::RFI_MAX_RANGE`]: no encoder still holds that reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RecoveryAsk {
+pub enum RecoveryAsk {
     None,
     Rfi(u32, u32),
     Keyframe,
@@ -272,7 +274,7 @@ pub struct Shown {
 
 /// One observation for [`RecoveryDriver::step`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RecoveryEvent {
+pub enum RecoveryEvent {
     /// One AU off the wire, before decode. `decode_order` is the decoder's count so far.
     Arrived {
         index: u32,
@@ -302,25 +304,27 @@ pub(crate) enum RecoveryEvent {
 
 /// What one [`RecoveryEvent`] asks of the embedder and the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RecoveryStep {
+pub struct RecoveryStep {
     /// `Arrived`: feed the AU. `false` drops a straggler a reference decoder rewinds on, or
     /// a partial a newer frame beat.
-    pub(crate) admit: bool,
+    pub admit: bool,
     /// `Arrived`: frames lost ahead of the AU.
-    pub(crate) gap: u32,
+    pub gap: u32,
     /// The freeze is up after this event.
-    pub(crate) hold: bool,
-    pub(crate) forgive_chain: bool,
-    /// Performed by [`NativeClient`](super::NativeClient), never by an embedder.
-    pub(crate) ask: RecoveryAsk,
+    pub hold: bool,
+    pub forgive_chain: bool,
+    /// What to send the host now, through [`FeedbackOut::ask`](super::FeedbackOut::ask).
+    /// `NativeClient` sends it for its embedders.
+    pub ask: RecoveryAsk,
 }
 
 /// One place for the rules every client would otherwise rebuild: the freeze gate, the RFI asks,
 /// the one ask window, the straggler and late-partial drops and the arm watermark.
-/// Pure: `now` is passed in. [`NativeClient`](super::NativeClient) holds it behind one
-/// lock, feeds the decoder's reports and the pump's ticks, and sends what it asks for.
+/// Pure: `now` is passed in. `NativeClient` holds it behind one lock, feeds the decoder's
+/// reports and the pump's ticks, and sends what it asks for. A client that has no
+/// `NativeClient`, as the browser's has none, holds the driver itself.
 #[derive(Default)]
-pub(crate) struct RecoveryDriver {
+pub struct RecoveryDriver {
     /// `None` while no decoder reports: before the first `recovery_on_*`, after
     /// [`Self::reset`], and on a lane that keeps no freeze ([`Self::observe`]). The tick
     /// then polls nothing, so a parked decoder costs no keyframe.
@@ -338,13 +342,14 @@ pub(crate) struct RecoveryDriver {
 }
 
 impl RecoveryDriver {
-    pub(crate) fn set_all_intra(&mut self, all_intra: bool) {
+    /// Whether every AU of the stream decodes alone, as PyroWave's do.
+    pub fn set_all_intra(&mut self, all_intra: bool) {
         self.all_intra = all_intra;
     }
 
     /// The embedder reports through the driver from here on. Seeds the gate with the drop
     /// count so the first tick is not a loss.
-    pub(crate) fn engage(&mut self, frames_dropped: u64) {
+    pub fn engage(&mut self, frames_dropped: u64) {
         if self.gate.is_none() {
             self.gate = Some(ReanchorGate::new(frames_dropped));
         }
@@ -352,7 +357,7 @@ impl RecoveryDriver {
 
     /// The decoder is gone or parked: no gate until the next report starts a fresh one. The
     /// lost range an RFI still owes stays.
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.gate = None;
         self.arm_order = 0;
         self.arms_seen = 0;
@@ -360,18 +365,18 @@ impl RecoveryDriver {
     }
 
     /// The freeze is up.
-    pub(crate) fn holding(&self) -> bool {
+    pub fn holding(&self) -> bool {
         self.gate.as_ref().is_some_and(ReanchorGate::is_holding)
     }
 
     /// The pump's tick owes something by a deadline: the freeze's backstop, or a range the
     /// throttle deferred.
-    pub(crate) fn pending(&self) -> bool {
+    pub fn pending(&self) -> bool {
         self.gate.as_ref().is_some_and(ReanchorGate::is_holding) || self.rfi.pending.is_some()
     }
 
     /// The freeze's arm count; `0` with no gate.
-    pub(crate) fn arms(&self) -> u64 {
+    pub fn arms(&self) -> u64 {
         self.gate.as_ref().map_or(0, ReanchorGate::arms)
     }
 
@@ -382,7 +387,7 @@ impl RecoveryDriver {
     /// [`RecoveryAsk::StarvedKeyframe`], and its own re-arms leave a loss's freeze the
     /// loss's. With no freeze, an ask is recovery's: a lane that keeps none asks after its
     /// losses.
-    pub(crate) fn step(&mut self, ev: RecoveryEvent, now: Instant) -> RecoveryStep {
+    pub fn step(&mut self, ev: RecoveryEvent, now: Instant) -> RecoveryStep {
         let mut admit = true;
         let mut gap = 0;
         let mut forgive_chain = false;
@@ -579,90 +584,20 @@ impl RecoveryDriver {
 
     /// One AU on a lane that keeps no freeze (an all-intra decoder, a recorder): the RFI
     /// side alone.
-    pub(crate) fn observe(&mut self, index: u32, now: Instant) -> (FrameOrder, RecoveryAsk) {
+    pub fn observe(&mut self, index: u32, now: Instant) -> (FrameOrder, RecoveryAsk) {
         self.rfi.observe(index, now)
     }
 
-    pub(crate) fn anchored(&mut self, index: u32) {
+    /// The AU at `index`, a recovery anchor, goes to the decoder. Say it before that AU's
+    /// [`RecoveryEvent::Arrived`]: the gap an anchor ends asks nothing.
+    pub fn anchored(&mut self, index: u32) {
         self.rfi.anchored(index);
     }
 }
 
-/// One minute, the span of the host's `link health … rfi=` line.
-const RECENT_SPAN: Duration = Duration::from_secs(60);
-
-/// When each RFI in the last [`RECENT_SPAN`] went out, for the overlay.
-#[derive(Default)]
-pub(crate) struct RecentRfis(std::collections::VecDeque<Instant>);
-
-impl RecentRfis {
-    pub(crate) fn note(&mut self, now: Instant) {
-        self.count(now);
-        self.0.push_back(now);
-    }
-
-    /// RFIs sent in the minute before `now`. Ages out the older ones.
-    pub(crate) fn count(&mut self, now: Instant) -> u32 {
-        while self
-            .0
-            .front()
-            .is_some_and(|&t| now.duration_since(t) >= RECENT_SPAN)
-        {
-            self.0.pop_front();
-        }
-        self.0.len() as u32
-    }
-}
-
-/// Short frames remembered for the RFI log line. One stays until 16 newer short frames push
-/// it out; a gap gone by then logs without its shard counts.
-const SHORT_FRAMES: usize = 16;
-
-/// Frames the pump saw short, each with `(missing, recovery)` from
-/// [`crate::session::Session::missing_beyond_parity`]. The pump writes on a short tail
-/// or a forward gap; [`NativeClient::request_rfi`] reads the first frame of its range.
-/// Both are rare, so a lock is fine.
-///
-/// [`NativeClient::request_rfi`]: super::NativeClient::request_rfi
-#[derive(Default)]
-pub(crate) struct ShortFrames(std::collections::VecDeque<(u32, u32, u32)>);
-
-impl ShortFrames {
-    pub(crate) fn note(&mut self, frame_index: u32, missing: u32, recovery: u32) {
-        if self.0.len() == SHORT_FRAMES {
-            self.0.pop_front();
-        }
-        self.0.push_back((frame_index, missing, recovery));
-    }
-
-    /// `(missing, recovery)` for `frame_index`, if the pump saw it short.
-    pub(crate) fn get(&self, frame_index: u32) -> Option<(u32, u32)> {
-        self.0
-            .iter()
-            .rev()
-            .find(|e| e.0 == frame_index)
-            .map(|&(_, missing, recovery)| (missing, recovery))
-    }
-}
-
-/// Moves `last` to `idx` when `idx` is newer and returns the first index the jump
-/// skipped. A repeat (a later part of the same AU) and a straggler leave `last`.
-pub(crate) fn first_skipped(last: &mut Option<u32>, idx: u32) -> Option<u32> {
-    let prev = last.replace(idx)?;
-    let ahead = idx.wrapping_sub(prev);
-    if ahead == 0 || ahead >= u32::MAX / 2 {
-        *last = Some(prev);
-        return None;
-    }
-    (ahead > 1).then(|| prev.wrapping_add(1))
-}
-
 #[cfg(test)]
 mod rfi_recovery_tests {
-    use super::{
-        first_skipped, FrameOrder::*, RecentRfis, RecoveryAsk, RfiRecovery, ShortFrames,
-        RFI_THROTTLE, SHORT_FRAMES,
-    };
+    use super::{FrameOrder::*, RecoveryAsk, RfiRecovery, RFI_THROTTLE};
     use std::time::{Duration, Instant};
 
     // Offsets from this Instant model the throttle window; do not sleep.
@@ -941,45 +876,6 @@ mod rfi_recovery_tests {
             r.flush(t0 + RFI_THROTTLE),
             RecoveryAsk::Rfi(u32::MAX - 1, 0)
         );
-    }
-
-    #[test]
-    fn a_jump_names_its_first_skipped_frame_and_parts_or_stragglers_do_not() {
-        let mut last = None;
-        assert_eq!(first_skipped(&mut last, 100), None);
-        assert_eq!(first_skipped(&mut last, 101), None);
-        assert_eq!(first_skipped(&mut last, 101), None, "a later part");
-        assert_eq!(first_skipped(&mut last, 104), Some(102));
-        assert_eq!(first_skipped(&mut last, 102), None, "a straggler");
-        assert_eq!(last, Some(104));
-        let mut last = Some(u32::MAX);
-        assert_eq!(first_skipped(&mut last, 1), Some(0));
-    }
-
-    #[test]
-    fn short_frames_keep_the_newest_and_forget_the_oldest() {
-        let mut s = ShortFrames::default();
-        for i in 0..=SHORT_FRAMES as u32 {
-            s.note(i, i + 1, 2);
-        }
-        assert_eq!(s.get(0), None, "evicted");
-        assert_eq!(s.get(1), Some((2, 2)));
-        assert_eq!(s.get(SHORT_FRAMES as u32 + 1), None, "never short");
-    }
-
-    #[test]
-    fn recent_rfis_age_out_after_a_minute() {
-        let t0 = base();
-        let at = |s| t0 + Duration::from_secs(s);
-        let mut r = RecentRfis::default();
-        assert_eq!(r.count(t0), 0);
-        r.note(t0);
-        r.note(at(30));
-        assert_eq!(r.count(at(59)), 2);
-        assert_eq!(r.count(at(60)), 1);
-        r.note(at(61));
-        assert_eq!(r.count(at(89)), 2);
-        assert_eq!(r.count(at(121)), 0);
     }
 }
 

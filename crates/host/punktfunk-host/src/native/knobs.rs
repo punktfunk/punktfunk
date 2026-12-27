@@ -103,7 +103,7 @@ pub(crate) struct SessionKnobs {
     pub(crate) fec_pct: Option<u8>,
     /// `PUNKTFUNK_10BIT_SDR_WIDEN`: an 8-bit desktop may widen to 10-bit SDR.
     pub(crate) sdr10_widen: bool,
-    /// `PUNKTFUNK_STEAM_FORCE=1` keeps a virtual Deck beside the host's own Deck controller.
+    /// [`crate::inject::pad_kind::steam_forced`].
     pub(crate) steam_force: bool,
     /// `PUNKTFUNK_WIRE_MTU`; a value that is not a number is logged and ignored.
     pub(crate) wire_mtu: Option<usize>,
@@ -135,7 +135,7 @@ impl SessionKnobs {
                 .and_then(|s| s.trim().parse::<u8>().ok())
                 .map(|p| p.min(90)),
             sdr10_widen: pf_host_config::row_bool("PUNKTFUNK_10BIT_SDR_WIDEN"),
-            steam_force: pf_host_config::env_on("PUNKTFUNK_STEAM_FORCE") == Some(true),
+            steam_force: crate::inject::pad_kind::steam_forced(),
             wire_mtu: std::env::var("PUNKTFUNK_WIRE_MTU").ok().and_then(|v| {
                 let mtu = v.trim().parse::<usize>().ok();
                 if mtu.is_none() {

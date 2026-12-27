@@ -14,15 +14,16 @@
 //! back into vrserver.
 
 use crate::controller::{self, Hands};
-use crate::ffi::{self, PfDisplay, PfPose};
+use crate::ffi::{self, Component, PfDisplay, PfPose};
 use crate::gpu::Gpu;
 use crate::link::{self, Shared};
 use crate::pose;
 use crate::present::{FrameEvents, Frames};
 use pf_vr_proto::msg::SessionStart;
 use pf_vr_proto::pose::PoseSample;
+use pf_vr_proto::shape::named_size;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -36,6 +37,8 @@ const INIT_WAIT: Duration = Duration::from_millis(500);
 pub const FALLBACK_DISPLAY: PfDisplay = PfDisplay {
     eye_width: 1920,
     eye_height: 1920,
+    named_width: 1920,
+    named_height: 1920,
     projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
 };
 
@@ -81,6 +84,7 @@ pub mod prop {
     pub const AXIS0_TYPE: u32 = 3002;
     pub const CONTROLLER_ROLE_HINT: u32 = 3007;
     pub const HAS_DISPLAY_COMPONENT: u32 = 6002;
+    pub const SUPPORTS_XR_EYE_GAZE_INTERACTION: u32 = 6009;
     pub const CONTROLLER_TYPE: u32 = 7000;
 }
 
@@ -107,6 +111,7 @@ struct Driver {
     device: Mutex<Device>,
     /// The headset's device index, or [`NO_DEVICE`] before `Activate`.
     id: AtomicU32,
+    eyes: EyeTracking,
     hands: Hands,
 }
 
@@ -121,6 +126,68 @@ struct Device {
     looked: Option<Instant>,
     /// When `RunFrame` last came.
     ran: Option<Instant>,
+}
+
+/// The headset's eye tracking component, through which games learn where the player looks. The
+/// headset has it whatever the client's headset can do: vrserver asks once in a run of SteamVR,
+/// and a run can serve several clients.
+#[derive(Default)]
+pub struct EyeTracking {
+    /// The component's handle, 0 before `Activate` and when vrserver refused it.
+    component: AtomicU64,
+    /// When the reading SteamVR was told last was measured, 0 after it was told of none.
+    told_ns: AtomicU64,
+    /// Whether the log says that SteamVR took a gaze since `Activate`.
+    taken: AtomicBool,
+    /// Whether the log says that SteamVR refused an update since `Init`.
+    refused: AtomicBool,
+}
+
+impl EyeTracking {
+    /// Creates the component of the headset whose properties are `container`. When vrserver
+    /// refuses it, the shim logs the input error and the headset has no eye tracking. Nothing is
+    /// logged when vrserver has no input interface at all.
+    pub fn activate(&self, container: u64) {
+        let component = ffi::component(container, "/eyetracking", Component::Gaze);
+        let there = component != 0;
+        ffi::pf_shim_prop_bool(container, prop::SUPPORTS_XR_EYE_GAZE_INTERACTION, there);
+        self.told_ns.store(0, Ordering::Relaxed);
+        self.taken.store(false, Ordering::Relaxed);
+        self.component.store(component, Ordering::Relaxed);
+    }
+
+    /// The handle ends with the headset's properties.
+    pub fn deactivate(&self) {
+        self.component.store(0, Ordering::Relaxed);
+    }
+
+    /// Hands SteamVR the gaze of what [`Driver::sample`] read when it is a new reading, and says
+    /// once when there is none any more. A plane that no read settles on says neither: the next
+    /// good read does. The log says when SteamVR takes the first gaze and when it refuses one: a
+    /// headset with the component and neither line got no gaze from its client.
+    pub fn follow(&self, read: &Option<Option<PoseSample>>, now_ns: u64) {
+        if matches!(read, Some(None)) {
+            return;
+        }
+        let sample = read.as_ref().and_then(Option::as_ref);
+        let component = self.component.load(Ordering::Relaxed);
+        let gaze = pose::gaze(sample, now_ns);
+        let measured_ns = gaze.and(sample).map_or(0, |s| s.eyes.measured_ns);
+        let told_ns = self.told_ns.load(Ordering::Relaxed);
+        let ended = measured_ns == 0 && told_ns != 0;
+        if component != 0 && (ended || pose::newer(measured_ns, told_ns)) {
+            self.told_ns.store(measured_ns, Ordering::Relaxed);
+            let error = ffi::gaze_updated(component, gaze);
+            if error != 0 && !self.refused.swap(true, Ordering::Relaxed) {
+                ffi::log(&format!(
+                    "gaze update refused by vrserver: input error {error}"
+                ));
+            }
+            if error == 0 && gaze.is_some() && !self.taken.swap(true, Ordering::Relaxed) {
+                ffi::log("first gaze told to SteamVR");
+            }
+        }
+    }
 }
 
 /// What [`Driver::follow`] tells vrserver.
@@ -195,10 +262,6 @@ impl Driver {
         match (step, session) {
             (Step::Add, _) if !ffi::add_hmd(SERIAL) => ffi::log("headset add refused by vrserver"),
             (Step::Show(container), Some(s)) => {
-                ffi::log(&format!(
-                    "headset display for session {}: {}x{} per eye",
-                    s.session, s.eye_width, s.eye_height
-                ));
                 set_session_props(container, &s);
                 ffi::display_changed(self.id.load(Ordering::Relaxed), &display_of(&s));
             }
@@ -206,14 +269,11 @@ impl Driver {
         }
     }
 
-    fn pose(&self) -> PfPose {
+    /// The session's newest sample, `None` outside a session. The inner `None` is a pose plane
+    /// that no read settles on.
+    fn sample(&self) -> Option<Option<PoseSample>> {
         let state = self.shared.state();
-        match (&state.session, &state.poses) {
-            (Some(_), Some(poses)) => {
-                pose::head(poses.read().as_ref(), pf_vr_proto::monotonic_ns())
-            }
-            _ => pose::disconnected(),
-        }
+        state.session.and(state.poses.as_ref()).map(|p| p.read())
     }
 
     /// Hands SteamVR the controllers of the newest sample; outside a session there are none.
@@ -285,6 +345,7 @@ pub fn init(path: Option<PathBuf>) -> i32 {
         frames,
         device: Mutex::default(),
         id: AtomicU32::new(NO_DEVICE),
+        eyes: EyeTracking::default(),
         hands: Hands::new(
             std::env::var("PUNKTFUNK_VR_CONTROLLER")
                 .ok()
@@ -342,14 +403,23 @@ pub fn run_frame() {
     if due {
         look(&d.shared);
     }
+    let (sample, now_ns) = (d.sample(), pf_vr_proto::monotonic_ns());
     if id != NO_DEVICE {
-        ffi::pose_updated(id, &d.pose());
+        ffi::pose_updated(id, &headset(&sample, now_ns));
     }
+    d.eyes.follow(&sample, now_ns);
     d.follow_hands();
 }
 
+/// The headset's pose from what [`Driver::sample`] read.
+fn headset(sample: &Option<Option<PoseSample>>, now_ns: u64) -> PfPose {
+    let sample = sample.as_ref().map(Option::as_ref);
+    sample.map_or_else(pose::disconnected, |s| pose::head(s, now_ns))
+}
+
 /// Sets the headset's properties when SteamVR activates it: its names, its universe and that
-/// universe's chaperone, and the display of the session running then, if one is.
+/// universe's chaperone, its eye tracking, and the display of the session running then, if one
+/// is.
 pub fn activate(id: u32, container: u64) {
     let Some(d) = driver() else { return };
     d.id.store(id, Ordering::Relaxed);
@@ -376,6 +446,7 @@ pub fn activate(id: u32, container: u64) {
     // `PostPresent` reports each vsync of the driver's timer.
     ffi::pf_shim_prop_bool(container, prop::DRIVER_DIRECT_MODE_SENDS_VSYNC_EVENTS, true);
     ffi::pf_shim_worn(container);
+    d.eyes.activate(container);
     let (link, session) = {
         let state = d.shared.state();
         (state.link, state.session)
@@ -398,6 +469,7 @@ pub fn wrong_adapter(pid: u32) {
 pub fn deactivate() {
     if let Some(d) = driver() {
         d.id.store(NO_DEVICE, Ordering::Relaxed);
+        d.eyes.deactivate();
         d.device().container = None;
     }
 }
@@ -414,6 +486,39 @@ pub fn deactivate_controller(n: usize) {
     }
 }
 
+/// SteamVR's dashboard opened or closed. The next frame tells the host.
+pub fn dashboard(open: bool) {
+    let Some(d) = driver() else { return };
+    if d.shared.set_dashboard(open) {
+        let state = if open { "open" } else { "closed" };
+        ffi::log(&format!("dashboard {state}"));
+    }
+}
+
+/// A process joined or left SteamVR's server, or SteamVR raised a quit for one process or for
+/// itself.
+pub fn process(event: u32, pid: u32, forced: bool, lost: bool) {
+    if let Some(line) = process_line(event, pid, forced, lost) {
+        ffi::log(&line);
+    }
+}
+
+/// The log line for `event`, OpenVR's `EVREventType` by number. `forced` and `lost` are a
+/// disconnect's `bForced` and `bConnectionLost`.
+fn process_line(event: u32, pid: u32, forced: bool, lost: bool) -> Option<String> {
+    Some(match event {
+        700 => format!("steamvr quits, process {pid}"),
+        701 => format!("process {pid} quits"),
+        1306 => format!("process {pid} connected"),
+        1307 => {
+            let forced = if forced { ", forced" } else { "" };
+            let lost = if lost { ", connection lost" } else { "" };
+            format!("process {pid} left{forced}{lost}")
+        }
+        _ => return None,
+    })
+}
+
 /// A vibration SteamVR asks of `component`, on its way to the host.
 pub fn haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32) {
     let Some(d) = driver() else { return };
@@ -425,7 +530,8 @@ pub fn haptic(component: u64, seconds: f32, hertz: f32, amplitude: f32) {
 }
 
 pub fn pose() -> PfPose {
-    driver().map_or_else(pose::disconnected, |d| d.pose())
+    let sample = driver().and_then(|d| d.sample());
+    headset(&sample, pf_vr_proto::monotonic_ns())
 }
 
 pub fn display() -> PfDisplay {
@@ -434,9 +540,13 @@ pub fn display() -> PfDisplay {
 }
 
 fn display_of(s: &SessionStart) -> PfDisplay {
+    let stream = [s.eye_width, s.eye_height];
+    let [named_width, named_height] = named_size(s.projection, stream, s.strongest_shape);
     PfDisplay {
         eye_width: s.eye_width,
         eye_height: s.eye_height,
+        named_width,
+        named_height,
         projection: s.projection,
     }
 }
@@ -468,7 +578,24 @@ fn chaperone() -> String {
     )
 }
 
+/// The log's line for the display of a session that SteamVR is shown.
+fn display_line(s: &SessionStart) -> String {
+    let PfDisplay {
+        named_width,
+        named_height,
+        ..
+    } = display_of(s);
+    let [across, down] = s.strongest_shape;
+    format!(
+        "headset display for session {}: {}x{} per eye, games are told {named_width}x{named_height}, \
+         strongest shape {across:.3} {down:.3}",
+        s.session, s.eye_width, s.eye_height
+    )
+}
+
+/// Sets what a session changes of the headset's properties, and logs its display.
 fn set_session_props(container: u64, s: &SessionStart) {
+    ffi::log(&display_line(s));
     ffi::pf_shim_prop_f32(
         container,
         prop::DISPLAY_FREQUENCY,
@@ -493,7 +620,43 @@ mod tests {
             vsync_to_photons_ns: 0,
             ipd_m: 0.063,
             projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+            strongest_shape: pf_vr_proto::shape::FLAT,
         }
+    }
+
+    #[test]
+    fn each_process_event_has_its_line() {
+        let line = |event, forced, lost| process_line(event, 1234, forced, lost);
+        let is = |event, forced, lost, want: &str| {
+            assert_eq!(line(event, forced, lost).as_deref(), Some(want));
+        };
+        is(1306, false, false, "process 1234 connected");
+        is(1307, false, false, "process 1234 left");
+        is(1307, true, false, "process 1234 left, forced");
+        is(1307, false, true, "process 1234 left, connection lost");
+        is(
+            1307,
+            true,
+            true,
+            "process 1234 left, forced, connection lost",
+        );
+        is(701, false, false, "process 1234 quits");
+        is(700, false, false, "steamvr quits, process 1234");
+        assert_eq!(line(502, false, false), None);
+    }
+
+    /// The stream keeps its size. A game is told it too in a flat session, and a larger one where
+    /// the client reads a shape.
+    #[test]
+    fn a_games_size_follows_the_strongest_shape() {
+        let mut s = session(1);
+        let sizes = |s: &SessionStart| {
+            let d = display_of(s);
+            [d.eye_width, d.eye_height, d.named_width, d.named_height]
+        };
+        assert_eq!(sizes(&s), [64, 32, 64, 32]);
+        s.strongest_shape = [1.0, 0.0];
+        assert_eq!(sizes(&s), [64, 32, 74, 32]);
     }
 
     /// A headset counts by its class, and ours by its serial never does.
@@ -550,6 +713,22 @@ mod tests {
             assert_eq!(ground(&corners[2]), ground(&corners[3]));
             assert_ne!(ground(&corners[0]), ground(&corners[2]));
         }
+    }
+
+    /// The log line of a session's display names the size games are told and the strongest shape.
+    #[test]
+    fn the_log_names_a_sessions_display() {
+        let s = SessionStart {
+            eye_width: 2000,
+            eye_height: 2040,
+            strongest_shape: [0.8, 1.0],
+            ..session(3)
+        };
+        assert_eq!(
+            display_line(&s),
+            "headset display for session 3: 2000x2040 per eye, games are told 2092x2356, \
+             strongest shape 0.800 1.000"
+        );
     }
 
     /// The headset is added once, at the first session; each later session shows its display

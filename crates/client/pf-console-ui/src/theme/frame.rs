@@ -1,6 +1,6 @@
 //! [`Frame`]: what one frame draws with, built by the shell once a frame and handed down.
-//! Holds the ink, the reduced-motion and reduced-interface flags, the safe area's inset and
-//! the element layer's ledger. Holds no drawing: what paints under content is in `surface.rs`.
+//! Holds the ink, the reduced-motion and reduced-interface flags and the safe area's inset.
+//! Holds no drawing: what paints under content is in `surface.rs`.
 
 use super::ink::{Ink, DARK_INK};
 use super::tokens::{Tone, EDGE_AIR, EDGE_INSET};
@@ -8,10 +8,9 @@ use skia_safe::{Color4f, Rect};
 use std::cell::Cell;
 
 /// What one frame draws with: the palette's ink and the opacity its colours keep, whether
-/// motion and the interface are reduced, the safe area's left inset, the legend, the element
-/// layer's focus ledger, and the text an input method is composing. The shell builds one a
-/// frame with [`Frame::next`] and hands it down in [`crate::screens::Ctx`]; whatever draws
-/// takes it as `ui`. A host drawing the kit on its own makes one with [`Frame::new`].
+/// motion and the interface are reduced, the safe area's left inset, the legend, and the text
+/// an input method is composing. The shell builds one a frame and hands it down in
+/// [`crate::screens::Ctx`]; whatever draws takes it as `ui`.
 pub struct Frame {
     pub ink: Ink,
     /// The legend of the device in hand: what the hint bar draws and what a sentence calls a
@@ -32,16 +31,30 @@ pub struct Frame {
     /// The shell is painting a screen into a transition layer. A copy of the surface cannot
     /// see that layer, so a band drawn inside it would blur the field behind.
     pub(crate) in_layer: Cell<bool>,
-    pub el: crate::el::Ledger,
     /// An input method's text in progress. The field being typed into draws it at its caret,
     /// underlined; it is not in the field's value until the input method commits it.
     pub(crate) preedit: String,
     /// The field being typed into as this frame drew it, device px, and its caret's offset
     /// from the field's left. The input method's candidate window opens there.
     pub(crate) caret: Cell<Option<(Rect, f32)>>,
+    /// How much of what stands at the foot of the screen shows, 0–1: the hint bar, or on a remote
+    /// the screen's own [`Foot`](crate::widgets::Foot). It leaves for a toast.
+    pub(crate) foot: f32,
     /// The part of the surface this console draws in, device px, as the host clipped the
     /// canvas. A band's copy of the surface stays inside it. `None` is the whole surface.
     pub(crate) part: Option<skia_safe::IRect>,
+}
+
+/// What of a [`Frame`] shows in a picture at rest: its colours, how much of its own strength each
+/// keeps, the legend, and whether motion and the interface are reduced. Something that does not
+/// change looks the same in two frames that agree in this.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Finish {
+    ink: Ink,
+    opacity: f32,
+    glyphs: crate::glyphs::GlyphStyle,
+    reduce_motion: bool,
+    reduced_ui: bool,
 }
 
 impl Default for Frame {
@@ -61,19 +74,26 @@ impl Frame {
             side_inset,
             opacity: 1.0,
             in_layer: Cell::new(false),
-            el: crate::el::Ledger::default(),
             preedit: String::new(),
             caret: Cell::new(None),
+            foot: 1.0,
             part: None,
         }
     }
 
-    /// The frame after this one. Only the focus a plate gave up here carries over.
-    pub fn next(&self, ink: Ink, reduce_motion: bool, reduced_ui: bool, side_inset: f64) -> Frame {
-        Frame {
-            el: self.el.next(),
-            ..Frame::new(ink, reduce_motion, reduced_ui, side_inset)
+    pub(crate) fn finish(&self) -> Finish {
+        Finish {
+            ink: self.ink,
+            opacity: self.opacity,
+            glyphs: self.glyphs,
+            reduce_motion: self.reduce_motion,
+            reduced_ui: self.reduced_ui,
         }
+    }
+
+    /// The frame after this one, for a host that draws the kit on its own. Nothing carries over.
+    pub fn next(&self, ink: Ink, reduce_motion: bool, reduced_ui: bool, side_inset: f64) -> Frame {
+        Frame::new(ink, reduce_motion, reduced_ui, side_inset)
     }
 
     /// The foreground at `alpha`. Text takes [`Frame::ink`]; a fill or an outline names its
@@ -139,13 +159,13 @@ impl Frame {
     }
 
     /// This frame for a card at rest or held: each colour it gives keeps `by` of its opacity.
-    /// A state is the ink dimmed, never a layer. It starts the element layer's ledger empty:
-    /// paint with it, and place focus with `self`.
+    /// A state is the ink dimmed, never a layer.
     pub fn dim(&self, by: f32) -> Frame {
         Frame {
             glyphs: self.glyphs,
             opacity: self.opacity * by,
             in_layer: Cell::new(self.in_layer.get()),
+            foot: self.foot,
             ..Frame::new(
                 self.ink,
                 self.reduce_motion,
@@ -153,6 +173,18 @@ impl Frame {
                 self.side_inset,
             )
         }
+    }
+
+    /// This frame for what stands on a plate that is dark on every palette: it has the dark look's
+    /// ink. `None` where the ink is light already.
+    pub(crate) fn on_dark(&self) -> Option<Frame> {
+        let pale = self.ink.scrim.r > 0.5;
+        pale.then(|| Frame {
+            ink: DARK_INK,
+            preedit: self.preedit.clone(),
+            part: self.part,
+            ..self.dim(1.0)
+        })
     }
 
     /// The margin every screen shares, px from the layout's edge: [`EDGE_INSET`] from the

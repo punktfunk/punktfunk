@@ -1,23 +1,46 @@
-//! The trust dialogs in front of a connect: TOFU, the SPAKE2 PIN ceremony, and
-//! delegated (request-access) approval. The trust gate itself is `Connect::gate`;
-//! `AppModel::gate` opens these surfaces for it, each resolving into typed [`AppMsg`]s.
+//! The trust dialogs in front of a connect: TOFU, the SPAKE2 PIN ceremony, delegated
+//! (request-access) approval, and joining through an invite. The trust gate itself is
+//! `Connect::gate`; `AppModel::gate` opens these surfaces for it, each resolving into typed
+//! [`AppMsg`]s.
 
 use crate::app::{AppModel, AppMsg};
 use crate::hosts::ConnectRequest;
+use crate::store::Store;
 use crate::trust;
 use adw::prelude::*;
 use gtk::glib;
+use pf_client_core::connect::HostTarget;
 use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, WhoPlays, Woken};
 use pf_l10n::{client, common, desktop};
 use relm4::prelude::*;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+/// Offers to keep this device's Wi-Fi on one access point during a stream. Any answer is kept,
+/// Escape as a no, so neither this app nor the console asks again.
+pub fn wifi_lock_dialog(window: &adw::ApplicationWindow, store: Rc<Store>) {
+    let dialog = adw::AlertDialog::new(
+        Some(client::player_wifi_lock_offer_title()),
+        Some(client::player_wifi_lock_offer_body()),
+    );
+    dialog.add_responses(&[
+        ("decline", client::player_wifi_lock_offer_decline()),
+        ("lock", client::player_wifi_lock_offer_confirm()),
+    ]);
+    dialog.set_response_appearance("lock", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("lock"));
+    dialog.set_close_response("decline");
+    dialog.connect_response(None, move |_, response| {
+        store.update_settings(|s| s.answer_wifi_lock(response == "lock"));
+    });
+    dialog.present(Some(window));
+}
 
 /// The waiting dialog plus its Cancel handler. Both halves are needed to dismiss it: a bare
 /// `close()` emits the close response, so the dialog must be disconnected first or the code
 /// path that closes it fires the user's own Cancel.
-pub type WaitingSlot =
-    std::rc::Rc<std::cell::RefCell<Option<(adw::AlertDialog, glib::SignalHandlerId)>>>;
+pub type WaitingSlot = Rc<std::cell::RefCell<Option<(adw::AlertDialog, glib::SignalHandlerId)>>>;
 
 /// Wake-and-wait: the FALLBACK after a failed dial to a non-advertising saved host with a
 /// known MAC (`AppMsg::WakeConnect` dials first — mDNS absence ≠ unreachable). The wait is
@@ -127,6 +150,7 @@ pub fn tofu_dialog(
                 profile: req.profile.clone().map(Some),
                 ..WhoPlays::default()
             },
+            name: None,
         }),
         "pair" => sender.input(AppMsg::Pair(req.clone())),
         _ => {}
@@ -281,44 +305,145 @@ pub fn approval_dialog(
     dialog.present(Some(&parent));
 }
 
+/// The screen an invite link opens, before anything is sent: what joining does, who learns
+/// this device's address, and Join, which connects. The host's name is the link's text, which
+/// the dialog shows as written: it reads no markup unless told to.
+pub fn join_dialog(
+    window: &adw::ApplicationWindow,
+    sender: &ComponentSender<AppModel>,
+    req: ConnectRequest,
+) {
+    let Some(invite) = &req.host.invite else {
+        return;
+    };
+    let words = invite.join_words(&req.host.name);
+    let body = format!("{}\n\n{}", words.approval, words.address);
+    let dialog = adw::AlertDialog::new(Some(&words.title), Some(&body));
+    if let Some(label) = words.privacy_policy {
+        let link = gtk::LinkButton::with_label(trust::PRIVACY_POLICY_URL, label);
+        dialog.set_extra_child(Some(&link));
+    }
+    dialog.add_responses(&[("cancel", common::common_cancel()), ("join", words.join)]);
+    let sender = sender.clone();
+    dialog.connect_response(Some("join"), move |_, _| {
+        sender.input(AppMsg::Connect(req.clone()));
+    });
+    present_leading(window, &dialog, "join");
+}
+
+/// A join that did not get in: `msg` says why. `again` offers the same join once more.
+pub fn not_joined_dialog(
+    window: &adw::ApplicationWindow,
+    sender: &ComponentSender<AppModel>,
+    req: ConnectRequest,
+    msg: &str,
+    again: bool,
+) {
+    let title = client::join_failed_title(&req.host.name);
+    let dialog = adw::AlertDialog::new(Some(&title), Some(msg));
+    dialog.add_responses(&[("cancel", common::common_close())]);
+    if !again {
+        return present_leading(window, &dialog, "cancel");
+    }
+    dialog.add_responses(&[("retry", common::common_retry())]);
+    let sender = sender.clone();
+    dialog.connect_response(Some("retry"), move |_, _| {
+        sender.input(AppMsg::Connect(req.clone()));
+    });
+    present_leading(window, &dialog, "retry");
+}
+
+/// Presents `dialog` with `lead` as its default and focused button and Escape as "cancel".
+/// Without the focus set here, a link among the dialog's content takes it, and Enter opens the
+/// link.
+fn present_leading(window: &adw::ApplicationWindow, dialog: &adw::AlertDialog, lead: &str) {
+    if lead != "cancel" {
+        dialog.set_response_appearance(lead, adw::ResponseAppearance::Suggested);
+    }
+    dialog.set_default_response(Some(lead));
+    dialog.set_close_response("cancel");
+    dialog.set_focus(dialog.default_widget().as_ref());
+    dialog.present(Some(window));
+}
+
 /// The "Waiting for approval" dialog over `window`, filed in `waiting_slot`; its Cancel runs
 /// `on_cancel`. `close()` emits the close response, so whoever closes it disconnects the
-/// handler first ([`super::connect::Flight::close_waiting`]).
-pub(super) fn present_waiting(
+/// handler first ([`super::connect::Flight::close_waiting`]). It shows the code the host's
+/// operator sees beside this device: a small check for one who is at hand, and large with a Copy
+/// button for one who sent an invite, who has to be sent it.
+pub fn present_waiting(
     window: &adw::ApplicationWindow,
     waiting_slot: &WaitingSlot,
-    host_name: &str,
+    host: &HostTarget,
     identity: &(String, String),
     on_cancel: impl Fn() + 'static,
 ) -> adw::AlertDialog {
-    let body = client::dial_approve_no_pin(host_name);
-    let waiting = present_wait(
-        window,
-        waiting_slot,
-        client::pair_waiting_for_approval(),
-        Some(&body),
-        on_cancel,
-    );
-    // The host's console shows the same code beside this request.
-    if let Some(code) = trust::device_code(identity) {
-        let label = gtk::Label::new(Some(&client::pair_device_code(&code)));
-        label.add_css_class("monospace");
-        label.set_halign(gtk::Align::Center);
-        waiting.set_extra_child(Some(&label));
+    let words = (host.invite.as_ref()).map(|i| i.join_words(&host.name));
+    let body = match &words {
+        Some(w) => format!("{}\n\n{}", w.send_code, w.starts_itself),
+        None => client::dial_approve_no_pin(&host.name),
+    };
+    let waiting = adw::AlertDialog::new(Some(client::pair_waiting_for_approval()), Some(&body));
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    waiting.set_extra_child(Some(&content));
+    if let Some(code) = trust::approval_code(host, identity) {
+        let said = client::pair_device_code(&code);
+        let label = gtk::Label::new(Some(&said));
+        content.append(&label);
+        if let Some(words) = words {
+            label.set_text(&code);
+            label.set_css_classes(&["title-1", "numeric"]);
+            label.set_selectable(true);
+            label.update_property(&[gtk::accessible::Property::Label(&said)]);
+            let copy = gtk::Button::builder()
+                .label(words.copy_code)
+                .halign(gtk::Align::Center)
+                .css_classes(["pill"])
+                .build();
+            // The dialog dims the window's toasts, so the button itself says that it copied.
+            copy.connect_clicked(move |b| {
+                b.clipboard().set_text(&code);
+                b.set_label(words.code_copied);
+            });
+            content.append(&copy);
+            // The selectable code takes the focus otherwise, and Enter there is Cancel.
+            waiting.set_focus(Some(&copy));
+        } else {
+            label.add_css_class("monospace");
+        }
     }
-    waiting
+    content.append(&spinner());
+    present_wait(window, waiting_slot, waiting, on_cancel)
 }
 
-/// A wait dialog with `heading`, `body` and Cancel, filed in `waiting_slot` as
-/// [`present_waiting`] files its own.
+/// The "Connecting to …" dialog of a join: a host joined for the first time has no card to show
+/// the connect on.
+pub fn present_connecting(
+    window: &adw::ApplicationWindow,
+    waiting_slot: &WaitingSlot,
+    host_name: &str,
+    on_cancel: impl Fn() + 'static,
+) {
+    let line = client::dial_connecting_to(host_name);
+    let dialog = adw::AlertDialog::new(Some(&line), None);
+    dialog.set_extra_child(Some(&spinner()));
+    present_wait(window, waiting_slot, dialog, on_cancel);
+}
+
+fn spinner() -> adw::Spinner {
+    let spinner = adw::Spinner::new();
+    spinner.set_size_request(32, 32);
+    spinner
+}
+
+/// Gives the wait dialog `waiting` its Cancel, files it in `waiting_slot` as [`present_waiting`]
+/// says, and presents it.
 pub(super) fn present_wait(
     window: &adw::ApplicationWindow,
     waiting_slot: &WaitingSlot,
-    heading: &str,
-    body: Option<&str>,
+    waiting: adw::AlertDialog,
     on_cancel: impl Fn() + 'static,
 ) -> adw::AlertDialog {
-    let waiting = adw::AlertDialog::new(Some(heading), body);
     waiting.add_responses(&[("cancel", common::common_cancel())]);
     waiting.set_close_response("cancel");
     let handler = waiting.connect_response(Some("cancel"), move |_, _| on_cancel());
@@ -350,15 +475,9 @@ fn request_access(
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let waiting = {
         let cancel = cancel.clone();
-        present_waiting(
-            window,
-            &waiting_slot,
-            &req.host.name,
-            &identity,
-            move || {
-                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-            },
-        )
+        present_waiting(window, &waiting_slot, &req.host, &identity, move || {
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
     };
 
     let (tx, rx) = async_channel::bounded(1);
@@ -396,4 +515,89 @@ fn request_access(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::connect::Flight;
+
+    /// Closing the Wi-Fi offer is a no, and the no is kept. `PUNKTFUNK_CONFIG_DIR` must name a
+    /// scratch folder.
+    #[test]
+    #[ignore = "needs a Wayland/X display"]
+    fn a_closed_wifi_offer_is_a_no() {
+        assert!(gtk::init().is_ok() && adw::init().is_ok(), "no display");
+        assert!(std::env::var_os("PUNKTFUNK_CONFIG_DIR").is_some());
+        let settle = || {
+            for _ in 0..25 {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let store = Store::open();
+        store.update_settings(|s| {
+            s.reset_to_defaults();
+            s.note_wifi_scan_stall()
+        });
+        assert!(store.settings().wifi_lock_asks());
+        let window = adw::ApplicationWindow::builder()
+            .content(&gtk::Button::with_label("a host"))
+            .build();
+        window.present();
+        settle();
+        wifi_lock_dialog(&window, store.clone());
+        settle();
+        window.visible_dialog().expect("the offer is up").close();
+        settle();
+        let kept = pf_client_core::trust::Settings::load();
+        assert!(!kept.wifi_lock && !kept.wifi_lock_asks());
+    }
+
+    /// The wait on an invite follows the "Connecting…" one. It puts the focus on its Copy button,
+    /// so Enter copies the code exactly as it is displayed and the button says so.
+    #[test]
+    #[ignore = "needs a Wayland/X display"]
+    fn the_join_code_copies_as_displayed() {
+        assert!(gtk::init().is_ok() && adw::init().is_ok(), "no display");
+        // A dialog takes its focus a few frames after it is presented.
+        let settle = || {
+            for _ in 0..50 {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let content = gtk::Button::with_label("a host");
+        let window = adw::ApplicationWindow::builder().content(&content).build();
+        window.present();
+        settle();
+        let mut host = HostTarget::typed("Desk".into(), "10.0.0.2".into(), 9777);
+        host.invite = Some(Box::new(trust::HostInvite {
+            server: "a.example".into(),
+            code: [0; 20],
+            pq: [0; 32],
+            rejoin: None,
+            ended: false,
+        }));
+        let identity = (String::new(), String::new());
+        let flight = Flight::default();
+        present_connecting(&window, &flight.waiting, &host.name, || {});
+        settle();
+        flight.close_waiting();
+        let waiting = present_waiting(&window, &flight.waiting, &host, &identity, || {});
+        settle();
+
+        let button = gtk::prelude::RootExt::focus(&window)
+            .and_downcast::<gtk::Button>()
+            .expect("a button has the focus");
+        assert_eq!(button.label().as_deref(), Some(client::join_copy_code()));
+        button.emit_clicked();
+        assert_eq!(button.label().as_deref(), Some(client::join_code_copied()));
+        let copied = button.clipboard().content().expect("a copied text");
+        let copied = copied.value(glib::Type::STRING).unwrap();
+        let shown = (waiting.extra_child().unwrap().first_child())
+            .and_downcast::<gtk::Label>()
+            .expect("the code's label");
+        assert_eq!(copied.get::<String>().unwrap(), shown.text().as_str());
+    }
 }

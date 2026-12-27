@@ -113,7 +113,10 @@ internal class ConnectController(
 
     // One value, because subscribing IS what runs the browse: a pause drops this exact subscriber
     // and the resume hands back the same one.
-    private val subscriber: (List<DiscoveredHost>) -> Unit = { discovered = it }
+    private val subscriber: (List<DiscoveredHost>) -> Unit = {
+        discovered = it
+        services.discovered = it
+    }
 
     var savedHosts by mutableStateOf(knownHostStore.all())
         private set
@@ -197,7 +200,8 @@ internal class ConnectController(
     // The dial itself, identity ready, through the profile's unlock. A TOFU dial saves what the
     // host presented, unpaired. The [launch]ed title's overrides come from the catalog cached for
     // the profile the dial plays as. [onFailure] takes an unreachable dial (the wake wait),
-    // [onMismatch] a refused pin; [redial] marks the one dial a [ProfileRetry] grants.
+    // [onMismatch] a refused pin; [redial] marks the one dial a [ProfileRetry] grants; [padOnly]
+    // dials a pad session ([asPadSession]).
     private fun doConnectDirect(
         targetHost: String,
         targetPort: Int,
@@ -208,6 +212,7 @@ internal class ConnectController(
         onFailure: (() -> Unit)? = null,
         onMismatch: (() -> Unit)? = null,
         redial: Boolean = false,
+        padOnly: Boolean = false,
     ) {
         val id = requireIdentity() ?: return
         val thisAttempt = ConnectAttempt(name)
@@ -256,7 +261,7 @@ internal class ConnectController(
                 settings.effectiveFor(preset), id, targetHost, targetPort, pinHex ?: "", launch,
                 dialer = "touch/host-grid", preset = preset, profile = choice.id,
                 promptsUnlock = promptsUnlock(context), overrides = overrides,
-            )
+            ).let { if (padOnly) it.asPadSession() else it }
             // While the password prompt or the biometric sheet is up, it takes the overlay's place.
             val hooks = record?.let { r ->
                 touchUnlockHooks(context, id, r, ask = { askUnlock(thisAttempt, it) }) { up ->
@@ -300,7 +305,7 @@ internal class ConnectController(
                     linkAs = choice.id
                     doConnectDirect(
                         targetHost, targetPort, name, pinHex, preset, launch, onFailure, onMismatch,
-                        redial = true,
+                        redial = true, padOnly = padOnly,
                     )
                 } else {
                     // A typed host rejection (busy / versions differ / pairing required) means the
@@ -355,7 +360,8 @@ internal class ConnectController(
      * reach, it sends a wake packet and dials at once: a routed host (Tailscale, VPN, another
      * subnet) answers a dial it never advertised for, so presence never gates the dial. Only a
      * failed dial falls into the wake-and-wait flow, which redials once the host answers.
-     * Otherwise it dials straight through.
+     * Otherwise it dials straight through. With [padOnly] every one of these dials is a pad
+     * session's.
      */
     private fun doConnect(
         targetHost: String,
@@ -365,6 +371,7 @@ internal class ConnectController(
         oneOffPreset: String?,
         launch: String? = null,
         onMismatch: (() -> Unit)? = null,
+        padOnly: Boolean = false,
     ) {
         if (requireIdentity() == null) return
         // The record this dial's pin names. A TOFU dial is to a host not saved yet, so only a
@@ -373,45 +380,46 @@ internal class ConnectController(
         // Latched here, not per dial attempt: a wake-and-redial must stream with the same preset,
         // and the "applies from the next session" footers stay truthful.
         val preset = presetStore.resolveFor(kh, oneOffPreset, launch)
-        val macs = kh?.mac ?: emptyList()
-        // "Up" = a live advert that is THIS host — matched by fingerprint first (so it survives a DHCP
-        // address change on a cold boot), else by address:port. Returns the CURRENT advert so we can
-        // dial its live address rather than the stale saved one. A record that keeps its address has
-        // none: the wake probes and redials the saved address alone.
-        fun liveAdvert(): DiscoveredHost? =
-            if (kh != null) discovered.firstOrNull { !kh.keepAddress && kh.matches(it) }
-            else discovered.firstOrNull { it.host == targetHost && it.port == targetPort }
-        val down = kh == null || !kh.isOnline(reachable)
-        if (settings.autoWakeEnabled && macs.isNotEmpty() && down) {
+        if (settings.autoWakeEnabled && kh != null && kh.mac.isNotEmpty() && !kh.isOnline(reachable)) {
             // Fire-and-forget first packet (harmless if it's awake), then dial-first.
-            scope.launch(Dispatchers.IO) { services.sendWake(macs, targetHost) }
-            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch, onFailure = {
+            scope.launch(Dispatchers.IO) { services.sendWake(kh.mac, targetHost) }
+            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch, padOnly = padOnly, onFailure = {
                 waker.start(
                     hostName = name,
                     connectsAfter = true,
-                    macs = macs,
+                    macs = kh.mac,
                     lastIp = targetHost,
                     // A live advert would answer in milliseconds and lie (see [isOnline]); this
-                    // asks the host itself, at the address it advertises if it moved lease.
-                    isOnline = { services.answers(pinHex ?: "", targetHost, targetPort, liveAdvert(), 3_000) },
+                    // asks the host itself, at every address it is known by.
+                    isOnline = { services.find(kh) },
                     onOnline = {
-                        val live = liveAdvert()
-                        // Woke back on a new address? Re-point the saved record at it, keeping
-                        // the one it left, then dial there (no fallback on this redial — a
-                        // second failure surfaces as the plain error).
-                        if (live != null && kh != null && knownHostStore.learnAddress(kh.fpHex, live.host, live.port)) {
-                            refreshHosts()
-                        }
+                        // Where it answered is where the record points now. No fallback on this
+                        // redial: a second failure surfaces as the plain error.
+                        refreshHosts()
+                        val up = knownHostStore.byId(kh.id) ?: kh
                         doConnectDirect(
-                            live?.host ?: targetHost, live?.port ?: targetPort, name, pinHex,
-                            preset, launch, onMismatch = onMismatch,
+                            up.address, up.port, name, pinHex, preset, launch, onMismatch = onMismatch,
+                            padOnly = padOnly,
                         )
                     },
                 )
             })
         } else {
-            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch)
+            doConnectDirect(targetHost, targetPort, name, pinHex, preset, launch, onMismatch = onMismatch, padOnly = padOnly)
         }
+    }
+
+    /**
+     * This device becomes a controller for [kh]: a paired host's dial with its wake, profile and
+     * unlock, as a pad session. A refusal shows where a stream's does. It asks for no pairing,
+     * whose answer would go on to a stream.
+     */
+    fun useAsController(kh: KnownHost) {
+        if (!lnpGranted) {
+            lnpPrompt = true
+            return
+        }
+        doConnect(kh.address, kh.port, kh.name, kh.fpHex, oneOffPreset = null, padOnly = true)
     }
 
     /**
@@ -485,7 +493,7 @@ internal class ConnectController(
      *
      * A typed address with no pin saved there is first asked who answers
      * ([HostServices.joinTyped]): a saved host needs no pairing at another of its addresses.
-     * [typedAsked] marks the pass after that ask.
+     * [typedAsked] marks the pass after that ask. A host with an invite is joined ([JoinFlow]).
      */
     fun connect(
         targetHost: String,
@@ -497,6 +505,12 @@ internal class ConnectController(
         saved: KnownHost? = null,
         typedAsked: Boolean = false,
     ) {
+        // A join goes over the internet, needs no local network, and has a wait of its own.
+        if (saved?.invite != null) {
+            linkAs = null // it dials without a profile
+            JoinFlow.shared(context).join(saved, oneOffPreset, launch)
+            return
+        }
         // Every dial/pair path funnels through here — with local network access denied the connect
         // can only EPERM its way to a timeout, so ask instead of pretending to try.
         if (!lnpGranted) {
@@ -680,8 +694,8 @@ internal class ConnectController(
             connectsAfter = false,
             macs = kh.mac,
             lastIp = kh.address,
-            isOnline = { services.answers(kh, discovered.firstOrNull { kh.matches(it) }, 3_000) },
-            onOnline = {},
+            isOnline = { services.find(kh) },
+            onOnline = ::refreshHosts,
         )
     }
 }

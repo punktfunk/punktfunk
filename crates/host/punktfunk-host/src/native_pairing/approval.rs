@@ -41,6 +41,8 @@ struct Pending {
     knock_seq: u32,
     /// The profile the knock asked for, as sent. Untrusted.
     profile: Option<String>,
+    /// The ML-DSA-87 pin the latest knock offered and proved ([`ApprovalQueue::note_offer`]).
+    offered: Option<[u8; 32]>,
 }
 
 #[derive(Default)]
@@ -308,6 +310,7 @@ impl ApprovalQueue {
             p.source = source;
             p.via = via.clone();
             p.profile = profile.map(str::to_string);
+            p.offered = None;
             p.knock_seq = p.knock_seq.wrapping_add(1);
             let seq = p.knock_seq;
             drop(pending);
@@ -362,6 +365,7 @@ impl ApprovalQueue {
             parked: false,
             knock_seq: 0,
             profile: profile.map(str::to_string),
+            offered: None,
         });
         drop(pending);
         if evicted {
@@ -369,6 +373,19 @@ impl ApprovalQueue {
             self.changed.notify_waiters();
         }
         0
+    }
+
+    /// Keep the ML-DSA-87 pin that knock `knock_seq` of `fp_hex` offered, for its approval to
+    /// hold. The caller checked the offered key's signature naming `fp_hex`.
+    pub(super) fn note_offer(&self, fp_hex: &str, knock_seq: u32, pin: [u8; 32]) {
+        let mut pending = self.pending.lock().unwrap();
+        if let Some(p) = pending
+            .items
+            .iter_mut()
+            .find(|p| p.fp_hex.eq_ignore_ascii_case(fp_hex) && p.knock_seq == knock_seq)
+        {
+            p.offered = Some(pin);
+        }
     }
 
     /// Gated on `knock_seq` so a superseded waiter's Drop cannot unmark the newer waiter.
@@ -451,18 +468,18 @@ impl ApprovalQueue {
             .map(|p| (p.source, p.via.clone()))
     }
 
-    /// `(name, fingerprint)` of pending `id` without removing it. `None` if missing
+    /// Name, fingerprint and offered pin of pending `id` without removing it. `None` if missing
     /// or expired. The facade must pair in the trust store before
     /// [`Self::admit_and_clear`]; removing here first would let a waiter observe
     /// "neither pending nor paired" and treat approval as denial.
-    pub(super) fn read_entry(&self, id: u32) -> Option<(String, String)> {
+    pub(super) fn read_entry(&self, id: u32) -> Option<(String, String, Option<[u8; 32]>)> {
         let mut pending = self.pending.lock().unwrap();
         Self::expire_pending(&mut pending);
         pending
             .items
             .iter()
             .find(|p| p.id == id)
-            .map(|p| (p.name.clone(), p.fp_hex.clone()))
+            .map(|p| (p.name.clone(), p.fp_hex.clone(), p.offered))
     }
 
     /// Record which knock generation this pairing admits, clear the pending entry,

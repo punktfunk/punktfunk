@@ -51,6 +51,7 @@ fn encoder_modifiers(
     codec: Option<crate::encode::Codec>,
     bit_depth: u8,
     hdr: bool,
+    full_range: bool,
 ) -> Vec<(u32, Vec<u64>)> {
     codec.map_or_else(Vec::new, |codec| {
         let formats = if hdr {
@@ -62,7 +63,7 @@ fn encoder_modifiers(
             .into_iter()
             .filter_map(|fmt| {
                 let fourcc = pf_frame::drm_fourcc(fmt)?;
-                let mods = encoder.capture_modifiers(codec, fourcc, bit_depth, hdr);
+                let mods = encoder.capture_modifiers(codec, fourcc, bit_depth, hdr, full_range);
                 (!mods.is_empty()).then_some((fourcc, mods))
             })
             .collect()
@@ -108,6 +109,7 @@ fn zero_copy_policy(
     codec: Option<crate::encode::Codec>,
     bit_depth: u8,
     hdr: bool,
+    full_range: bool,
 ) -> pf_capture::ZeroCopyPolicy {
     let backend_is_vaapi = encoder.zero_copy_is_vaapi();
     // Raw-dmabuf passthrough serves PyroWave on any vendor: the wavelet encoder
@@ -123,7 +125,7 @@ fn zero_copy_policy(
         codec
     };
     let encoder_modifiers = if backend_is_vaapi || pyrowave_session {
-        encoder_modifiers(encoder, modifier_codec, bit_depth, hdr)
+        encoder_modifiers(encoder, modifier_codec, bit_depth, hdr, full_range)
     } else {
         Vec::new()
     };
@@ -161,20 +163,27 @@ pub fn open_portal_monitor(
     // RemoteDesktop-capable desktops (KWin/GNOME) inherit that grant headlessly.
     // wlroots/Sway has no RemoteDesktop portal, so use a plain ScreenCast session.
     let anchored = crate::inject::default_backend() == crate::inject::Backend::Libei;
+    let policy = portal_policy(encoder, want_hdr, full_range);
+    pf_capture::open_portal_monitor(anchored, want_hdr, want_metadata_cursor, full_range, policy)
+}
+
+/// The zero-copy facts of a portal monitor mirror. The mirrored head is the box compositor's: on
+/// another GPU than the encoder's its frames are copied. For a software encoder, which reads CPU
+/// frames only, they always are.
+#[cfg(target_os = "linux")]
+fn portal_policy(
+    encoder: &crate::encode::Resolved,
+    want_hdr: bool,
+    full_range: bool,
+) -> pf_capture::ZeroCopyPolicy {
+    let off_gpu = crate::session_gpu::cpu_copy_reason(None, encoder).is_some();
     // Monitor mirrors never carry the native PyroWave plane (GameStream protocol).
     // Native NV12 stays off: this path does not resolve the codec, and GNOME/KWin
     // do not produce NV12 anyway.
-    pf_capture::open_portal_monitor(
-        anchored,
-        want_hdr,
-        want_metadata_cursor,
-        full_range,
-        pf_capture::ZeroCopyPolicy {
-            // The mirrored head is the box compositor's.
-            cpu_copy: crate::session_gpu::cpu_copy_reason(None, encoder).is_some(),
-            ..zero_copy_policy(encoder, false, false, None, 8, want_hdr)
-        },
-    )
+    pf_capture::ZeroCopyPolicy {
+        cpu_copy: off_gpu || !encoder.is_gpu(),
+        ..zero_copy_policy(encoder, false, false, None, 8, want_hdr, full_range)
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -198,8 +207,8 @@ pub fn open_portal_monitor(
 /// session's screen the output shows, `0` the first: absolute input for it aims at this head.
 /// `gamescope_cursor` reads the pointer from the output's nested Xwaylands (Linux; ignored
 /// elsewhere). `mirrored` is a session that streams a host monitor, whose capture worker
-/// encodes for it (Windows). `framing` is the encoder's: a macOS mirror's stream scales the
-/// head to its fitted size.
+/// encodes for it (Windows). `gives_way` is [`Self::giving_way`]'s. `framing` is the encoder's: a
+/// macOS mirror's stream scales the head to its fitted size.
 pub(crate) struct VirtualCaptureRequest {
     output: OutputFormat,
     codec: Option<crate::encode::Codec>,
@@ -211,14 +220,67 @@ pub(crate) struct VirtualCaptureRequest {
     screen: u8,
     gamescope_cursor: bool,
     mirrored: bool,
+    #[cfg(target_os = "linux")]
+    gives_way: bool,
+    #[cfg(target_os = "linux")]
+    joins: bool,
     #[cfg(target_os = "macos")]
     framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
 }
 
+/// Whether the capture of `out`, a display of kind `shown`, is planned for an encoder that cuts
+/// or scales its picture as `framing` says. An output that names no mode counts as reframed. A
+/// capture others may join never does: its viewers share one stream only when they ask for the
+/// same frames, whatever each of them scales. An encoder that can't scale those frames has the
+/// stream rebuilt for all of them.
+pub(crate) fn reframes(
+    framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
+    out: &crate::vdisplay::VirtualOutput,
+    shown: crate::vdisplay::DisplayKind,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    if joinable(producer_of(shown)) {
+        return false;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = shown;
+    framing.is_some_and(|(fit, view)| {
+        out.preferred_mode.is_none_or(|(w, h, _)| {
+            !punktfunk_core::video_fit::Reframe::plan(fit, (w, h), view).is_full()
+        })
+    })
+}
+
+/// Whether a capture of `producer` that opens now takes a second viewer: gamescope has one stream
+/// for every session on its screen. A capture opened without this can't be joined later.
+#[cfg(target_os = "linux")]
+fn joinable(producer: pf_capture::Producer) -> bool {
+    producer == pf_capture::Producer::Gamescope
+        && (crate::vdisplay::policy::prefs().get().any_join()
+            || crate::invites::sharing_invite_open())
+}
+
 impl VirtualCaptureRequest {
+    /// This request for a display that is another's when `yes`
+    /// ([`VirtualDisplay::gives_way`](crate::vdisplay::VirtualDisplay::gives_way)).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn giving_way(self, yes: bool) -> Self {
+        VirtualCaptureRequest {
+            gives_way: yes,
+            ..self
+        }
+    }
+
+    /// This request for a session admitted to join another's display when `yes`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn joining(self, yes: bool) -> Self {
+        VirtualCaptureRequest { joins: yes, ..self }
+    }
+
     /// The request of a session's display of kind `shown`: the format, codec, capture, pointer
     /// source and mirroring `plan` names, on `encoder`, the session's resolution, at the wire
-    /// rate `stream_hz`, for the session's screen `screen`, framed as `framing`.
+    /// rate `stream_hz`, for the session's screen `screen`, framed as `framing`. `reframes` is
+    /// [`reframes`]' answer for that display.
     pub(crate) fn for_session(
         plan: &crate::session_plan::SessionPlan,
         encoder: &std::sync::Arc<crate::encode::Resolved>,
@@ -226,13 +288,14 @@ impl VirtualCaptureRequest {
         stream_hz: u32,
         screen: u8,
         framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
+        reframes: bool,
     ) -> Self {
         #[cfg(not(target_os = "linux"))]
         let _ = shown;
         #[cfg(not(target_os = "macos"))]
         let _ = framing;
         VirtualCaptureRequest {
-            output: plan.output_format(encoder),
+            output: plan.output_format(encoder, reframes),
             codec: Some(plan.codec),
             encoder: encoder.clone(),
             capture: plan.capture,
@@ -242,6 +305,10 @@ impl VirtualCaptureRequest {
             screen,
             gamescope_cursor: plan.gamescope_cursor,
             mirrored: plan.mirrored,
+            #[cfg(target_os = "linux")]
+            gives_way: false,
+            #[cfg(target_os = "linux")]
+            joins: false,
             #[cfg(target_os = "macos")]
             framing,
         }
@@ -272,6 +339,10 @@ impl VirtualCaptureRequest {
             screen: 0,
             gamescope_cursor: false,
             mirrored,
+            #[cfg(target_os = "linux")]
+            gives_way: false,
+            #[cfg(target_os = "linux")]
+            joins: false,
             #[cfg(target_os = "macos")]
             framing: None,
         }
@@ -388,6 +459,10 @@ pub fn capture_virtual_output(
     if asked::kept(&request) {
         anyhow::bail!("a test keeps the request");
     }
+    #[cfg(test)]
+    if let Some(desk) = crate::native::fake_desk::capture(&vout, request.gives_way)? {
+        return Ok(desk);
+    }
     let VirtualCaptureRequest {
         output: want,
         codec,
@@ -399,18 +474,23 @@ pub fn capture_virtual_output(
         gamescope_cursor,
         // The portal path has no capture worker.
         mirrored: _mirrored,
+        gives_way,
+        joins,
     } = request;
     // Frames stay on one GPU: a producer elsewhere, or one that did not say where, is copied.
     let cpu_copy = crate::session_gpu::cpu_copy_reason(vout.gpu.as_deref(), &encoder).is_some();
     // `want.hdr` was resolved by [`capturer_supports_hdr_for`] before the Welcome.
     // Aim absolute input at THIS head: EXTEND backends sit beside the operator's
     // screens. `None` (Mutter/gamescope) CLEARS a stale name, e.g. after a Game-Mode
-    // switch Hyprland → gamescope has removed `PF-…`.
-    crate::inject::aim_at_head(
-        screen,
-        vout.output_name.clone().or(vout.input_output.clone()),
-        vout.preferred_mode,
-    );
+    // switch Hyprland → gamescope has removed `PF-…`. The aim is the whole host's: a picture
+    // that is another's leaves it to the session whose display it is.
+    if !gives_way {
+        crate::inject::aim_at_head(
+            screen,
+            vout.output_name.clone().or(vout.input_output.clone()),
+            vout.preferred_mode,
+        );
+    }
     // The encoder modifier probe keys on bit depth: HDR and 10-bit SDR both ride
     // the packed 10-bit fourccs.
     let bit_depth = if want.hdr || want.ten_bit_sdr { 10 } else { 8 };
@@ -434,7 +514,7 @@ pub fn capture_virtual_output(
     };
     // Direct capture's modifier lists come from the session codec, PipeWire's from
     // `modifier_codec`.
-    let (pyrowave, hdr) = (want.pyrowave, want.hdr);
+    let (pyrowave, hdr, full_range) = (want.pyrowave, want.hdr, want.full_range);
     let direct_encoder = encoder.clone();
     let direct = vout
         .output_name
@@ -449,6 +529,7 @@ pub fn capture_virtual_output(
                     codec,
                     bit_depth,
                     hdr,
+                    full_range,
                 )
             }),
         });
@@ -502,8 +583,9 @@ pub fn capture_virtual_output(
             render_request,
             on_silence,
             deferred_cast: vout.deferred_cast,
-            // gamescope has one stream for every session on its screen.
-            share: gamescope && crate::vdisplay::policy::prefs().get().any_join(),
+            share: !gives_way && joinable(producer),
+            gives_way,
+            joins,
             ..Default::default()
         },
         // No route here. A wrong "foreign" only keeps the LINEAR offer.
@@ -526,6 +608,7 @@ pub fn capture_virtual_output(
                     modifier_codec,
                     bit_depth,
                     hdr,
+                    full_range,
                 )
             }
         },
@@ -581,7 +664,9 @@ pub fn capturer_supports_hdr_for(
 /// Direct capture's HDR answer. A pinned head must already be lit in BT.2020 PQ (its
 /// `wp_color_management_v1` description); a headless output is in HDR where the row says
 /// its backend makes it so (Hyprland). Needs an encoder that reads packed 10-bit RGB off a
-/// dmabuf, and no virtual-output latch from a rule or offer that did not take.
+/// dmabuf, and no virtual-output latch from a rule or offer that did not take. Where the
+/// row says so (Hyprland), it also needs our capture plugin, asked last: the ask changes
+/// what this host's captures receive.
 ///
 /// The compositor must advertise the globals an HDR capture binds: the portal a failed
 /// open falls back to is SDR, and the client already renders by the Welcome's colour.
@@ -600,10 +685,19 @@ fn direct_capture_hdr(
     if !ingests_rgb10 || !pf_capture::direct_hdr_globals() {
         return false;
     }
-    match pf_vdisplay::capture_monitor() {
+    let lit_in_pq = match pf_vdisplay::capture_monitor() {
         Some(head) => pf_capture::output_hdr(&head) == Some(true),
         None => compositor.hdr().headless_in_pq(),
+    };
+    if !lit_in_pq {
+        return false;
     }
+    if compositor.hdr().needs_capture_plugin() && !pf_vdisplay::hyprland_capture_keeps_head_colour()
+    {
+        tracing::info!("hyprland capture plugin did not answer, so the session is SDR");
+        return false;
+    }
+    true
 }
 
 /// Does the source composite 10-bit SDR itself? As the row says: our own gamescope build from
@@ -698,6 +792,70 @@ fn capture_size(
 mod tests {
     use super::capture_size;
     use punktfunk_core::video_fit::{Reframe, VideoFit};
+
+    /// A software encoder reads CPU frames only, so a portal mirror hands it no GPU frame.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_portal_mirror_copies_for_a_software_encoder() {
+        use crate::session_launch::launch_rows::in_scratch_child_with;
+        const TEST: &str = "a_portal_mirror_copies_for_a_software_encoder";
+        if in_scratch_child_with(module_path!(), TEST, &[("PUNKTFUNK_ENCODER", "software")]) {
+            let encoder = crate::encode::resolve();
+            assert!(!encoder.is_gpu(), "the child runs on the software row");
+            assert!(super::portal_policy(&encoder, false, false).cpu_copy);
+        }
+    }
+
+    /// A view the display's picture fits in unscaled leaves the capture its planar frames. An
+    /// output that names no mode is not trusted to.
+    #[test]
+    fn a_view_of_the_displays_own_size_reframes_nothing() {
+        let out = |mode| crate::vdisplay::VirtualOutput::owned(1, mode, Box::new(()));
+        let fhd = Some((1920, 1080, 60));
+        let view = |w, h| Some((VideoFit::Fit, (w, h)));
+        for (framing, mode, want) in [
+            (None, fhd, false),
+            (None, None, false),
+            (view(1920, 1080), fhd, false),
+            (view(3840, 2160), fhd, false),
+            (view(1280, 720), fhd, true),
+            (Some((VideoFit::Crop, (1080, 1080))), fhd, true),
+            (view(1920, 1080), None, true),
+        ] {
+            let got = super::reframes(
+                framing,
+                &out(mode),
+                crate::vdisplay::Compositor::Kwin.into(),
+            );
+            assert_eq!(got, want, "{framing:?} on {mode:?}");
+        }
+    }
+
+    /// Two viewers of one gamescope stream ask for the same frames whatever size each has, or
+    /// the second one is refused. A compositor with a cast per session is asked for each.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_capture_others_may_join_is_planned_alike_at_every_size() {
+        use crate::vdisplay::policy::{prefs, ClientOverlay, ModeConflict};
+        use crate::vdisplay::{Compositor, VirtualOutput};
+        const TEST: &str = "a_capture_others_may_join_is_planned_alike_at_every_size";
+        if !crate::session_launch::launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let out = VirtualOutput::owned(1, Some((1920, 1080, 60)), Box::new(()));
+        let small = Some((VideoFit::Fit, (1280, 720)));
+        let reframes = |c: Compositor| super::reframes(small, &out, c.into());
+        assert!(reframes(Compositor::Gamescope), "nobody may join");
+        let mut joins = ClientOverlay::default();
+        joins.mode_conflict = Some(ModeConflict::Join);
+        let stored = prefs().update(|p| {
+            p.clients.insert("ab".repeat(32), joins.clone());
+            true
+        });
+        stored.expect("the console's write");
+        assert!(!reframes(Compositor::Gamescope));
+        assert!(reframes(Compositor::Kwin));
+    }
 
     /// A mirror of a 1080p head is captured at the picture the encoder sends, the head whole
     /// and unstretched, so the encoder frames nothing more; a view wider or taller than the

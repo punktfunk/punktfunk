@@ -141,6 +141,58 @@ async fn the_update_action_follows_the_manage_grant() {
     );
 }
 
+/// `display.release` follows the manage grant too, and answers 200 with nothing kept, which is
+/// also when it has no row.
+#[tokio::test]
+async fn the_release_action_follows_the_manage_grant() {
+    use punktfunk_core::quic::{GRANT_DISPLAY, GRANT_GAMEPAD, GRANT_MANAGE_GAMES};
+    let np = Arc::new(
+        crate::native_pairing::NativePairing::load_with(
+            Some(crate::test_support::scratch().join("pf-mgmt-release-action.json")),
+            None,
+            false,
+        )
+        .unwrap(),
+    );
+    let (picker_fp, manager_fp) = ("aaaa00000031", "bbbb00000032");
+    for (name, fp, grants) in [
+        ("picker", picker_fp, GRANT_GAMEPAD | GRANT_DISPLAY),
+        ("manager", manager_fp, GRANT_GAMEPAD | GRANT_MANAGE_GAMES),
+    ] {
+        let access = crate::native_pairing::Access {
+            grants,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        np.add_with_access(name, fp, Some(access)).unwrap();
+    }
+    let app = test_app_native(test_state(), np);
+    let as_device = |mut req: axum::http::Request<Body>, fp: &str| {
+        req.extensions_mut()
+            .insert(PeerCertFingerprint(Some(fp.to_string())));
+        req
+    };
+    let release = || {
+        axum::http::Request::post("/api/v1/actions/display.release")
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let (status, body) = send(&app, as_device(release(), picker_fp)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["code"], "device_not_allowed_to_manage_host", "{body}");
+
+    let (status, body) = send(&app, as_device(release(), manager_fp)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (_, body) = send(&app, as_device(get_req("/api/v1/actions"), manager_fp)).await;
+    let rows = body["actions"].as_array().unwrap();
+    assert!(
+        rows.iter().all(|a| a["id"] != "display.release"),
+        "nothing kept, no row: {body}"
+    );
+}
+
 /// Pause and remove need the manage-games bit on the cert lane; a stored pre-manage Full
 /// still carries it. `/status` tells each device its own grants and the operator none.
 #[tokio::test]

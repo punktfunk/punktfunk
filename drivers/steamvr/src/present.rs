@@ -1,5 +1,6 @@
 //! Direct mode: SteamVR's compositor hands each finished frame to the driver as layers in shared
-//! textures, and the driver blends them, both eyes side by side, into a buffer the host lent.
+//! textures, and the driver blends them, both eyes side by side, into a buffer the host lent. It
+//! squeezes them on the way there, with the shape that `squeeze.rs` picks.
 //!
 //! `Present` has 5 ms before the compositor gives up on it, so it only records the copy. A
 //! submit thread waits, bounded, for SteamVR's per-texture semaphores, then submits the copy with
@@ -14,14 +15,18 @@
 //! its slot, for good.
 
 use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
+use crate::fov;
 use crate::gpu::{Gpu, FORMATS};
 use crate::link::{Events, Shared};
+use crate::squeeze::{Scene, Shapes, Squeeze, View};
 use crate::sync::State;
 use ash::vk;
-use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool};
+use pf_vr_proto::msg::{range, semaphore, FormatModifier, FrameReady, Pool, SessionStart};
 use pf_vr_proto::pose::Pose;
-use std::collections::HashMap;
+use pf_vr_proto::shape::Shape;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -93,10 +98,17 @@ struct Texture {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    size: [f32; 2],
     format: vk::Format,
     srgb_codes: bool,
+    /// Its process is SteamVR's own ([`steamvrs_own`]), and no VR game.
+    steamvrs: bool,
     wait: Mutex<Wait>,
 }
+
+/// One layer of a frame: for each eye its texture and the region of it (uMin, vMin, uMax, vMax)
+/// that fills the eye's window.
+type Eyes = [(Arc<Texture>, [f32; 4]); 2];
 
 /// What ends SteamVR's writes into a texture, as far as the resolver thread got.
 #[derive(Debug, PartialEq)]
@@ -176,6 +188,9 @@ struct Semaphore {
 /// The lent pool, imported as colour attachments.
 struct Targets {
     gpu: Arc<Gpu>,
+    /// The view of the session that lent the pool. A frame takes its windows and its strongest
+    /// shape from here, so they belong to the session that its buffer belongs to.
+    view: View,
     generation: u32,
     fourcc: u32,
     width: u32,
@@ -425,6 +440,8 @@ struct Counts {
     stuck: AtomicU64,
     /// `PostPresent` skipped its sleep because the compositor ran a frame ahead.
     resynced: AtomicU64,
+    /// The left eye's pixels of the last scene, and the shape that frame got.
+    scene: Mutex<([f32; 2], Shape)>,
 }
 
 /// `PostPresent`'s pacing: the virtual vsync, when it last returned, how many presents in a row
@@ -476,6 +493,7 @@ pub struct Frames {
     submitted: Mutex<Submitted>,
     ring: Mutex<Ring>,
     held: Mutex<Option<Held>>,
+    shapes: Mutex<Shapes>,
     pace: Mutex<Pace>,
     frame: AtomicU64,
     counts: Arc<Counts>,
@@ -483,10 +501,19 @@ pub struct Frames {
     ahead_logged: AtomicBool,
     /// The scene layer's format in the last frame: a change is logged.
     scene_logged: AtomicI32,
-    /// The last process that drew the scene in float ([`hdr_game`]); 0 before the first.
+    /// The last process that drew the scene in float ([`float_scene`]); 0 before the first.
     float_pid: AtomicU32,
     /// Whether an HDR game ran in the last frame: a change is logged.
     hdr_logged: AtomicBool,
+    /// The last VR game that drew the scene ([`game_scene`]); 0 before the first.
+    game_pid: AtomicU32,
+    /// Whether a VR game drew in the last frame: a change is logged.
+    game_logged: AtomicBool,
+    /// Whether each process that asked for textures is SteamVR's own, as last logged.
+    judged: Mutex<HashMap<u32, bool>>,
+    /// Each process, the kind of its layer, and what its field of view was found to be, once
+    /// logged.
+    placed_logged: Mutex<HashSet<(u32, &'static str, &'static str)>>,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -533,6 +560,7 @@ impl Frames {
             submitted: Mutex::default(),
             ring: Mutex::new(ring),
             held: Mutex::default(),
+            shapes: Mutex::default(),
             pace: Mutex::default(),
             frame: AtomicU64::new(0),
             counts,
@@ -541,6 +569,10 @@ impl Frames {
             scene_logged: AtomicI32::new(0),
             float_pid: AtomicU32::new(0),
             hdr_logged: AtomicBool::new(false),
+            game_pid: AtomicU32::new(0),
+            game_logged: AtomicBool::new(false),
+            judged: Mutex::default(),
+            placed_logged: Mutex::default(),
             jobs: Mutex::new(Some(tx)),
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
@@ -591,6 +623,19 @@ impl Frames {
             }
         }
         let set = [0, 1, 2].map(|i| made.get(i).map_or(0, |m| m.0));
+        let (program, steamvrs) = steamvrs_own(Path::new("/proc"), pid);
+        if lock(&self.judged).insert(pid, steamvrs) != Some(steamvrs) {
+            let whose = if steamvrs {
+                "steamvr's own"
+            } else {
+                "a game's"
+            };
+            let program = program.unwrap_or_else(|| "can't be read".into());
+            ffi::log(&format!(
+                "process {pid} is {whose}, program {}",
+                program.display()
+            ));
+        }
         let textures: Vec<_> = made
             .into_iter()
             .map(|(handle, image, memory, view)| {
@@ -602,8 +647,10 @@ impl Frames {
                     image,
                     memory,
                     view,
+                    size: [desc.width as f32, desc.height as f32],
                     format,
                     srgb_codes,
+                    steamvrs,
                     wait: Mutex::default(),
                 })
             })
@@ -778,13 +825,10 @@ impl Frames {
     /// `began`: when `Present` did. `marks`: when the buffer was taken, the waits found, the copy
     /// recorded.
     fn render(&self, frame: Submitted, began: Instant, marks: &mut [Instant; 3]) {
-        if frame.layers.is_empty() || self.shared.state().session.is_none() {
-            return;
-        }
         let Some(targets) = lock(&self.targets).clone() else {
             return;
         };
-        let layers = self.layers(&frame.layers);
+        let layers = self.layers(&frame.layers, &targets.view.eyes);
         let Some(scene) = layers.first().map(|eyes| eyes[0].0.format) else {
             return;
         };
@@ -792,18 +836,25 @@ impl Frames {
             ffi::log(&format!("scene layer format {scene:?}"));
         }
         let drawn = float_scene(&layers, |(t, _)| (t.pid, t.format));
-        let hdr = {
+        let game = game_scene(&layers, |(t, _)| (t.pid, t.steamvrs));
+        let (hdr, vr_pid) = {
             let map = lock(&self.textures);
-            hdr_game(
-                &self.float_pid,
-                drawn,
-                map.values().map(|t| (t.pid, t.format)),
+            let float = map.values().filter(|t| t.format == FLOAT).map(|t| t.pid);
+            (
+                still_holds(&self.float_pid, drawn, float),
+                drawing_pid(&self.game_pid, game, map.values().map(|t| t.pid)),
             )
         };
+        let vr_game = vr_pid != 0;
         if self.hdr_logged.swap(hdr, Ordering::Relaxed) != hdr {
             let pid = self.float_pid.load(Ordering::Relaxed);
             let state = if hdr { "holds" } else { "let go of its" };
             ffi::log(&format!("process {pid} {state} float textures"));
+        }
+        if self.game_logged.swap(vr_game, Ordering::Relaxed) != vr_game {
+            let pid = self.game_pid.load(Ordering::Relaxed);
+            let state = if vr_game { "draws" } else { "stopped drawing" };
+            ffi::log(&format!("process {pid} {state} in vr"));
         }
         let textures = unique(&layers);
         // Every texture is looked at, so each one not looked up yet is asked for this frame.
@@ -848,9 +899,10 @@ impl Frames {
         }
         let pq = targets.fourcc == pf_vr_proto::XB30;
         marks[1] = Instant::now();
+        let (shape, squeeze) = self.squeeze(&targets.view, &layers, began);
         // SAFETY: the slot is idle, so this thread alone uses its command pool, which `free`
         // reset; every handle below is live and held by the job until the fence signals.
-        let recorded = unsafe { self.record(&slot, &targets, index, &layers, pq) };
+        let recorded = unsafe { self.record(&slot, &targets, index, &layers, pq, &squeeze) };
         if let Err(e) = recorded {
             ffi::log(&format!("frame copy: {e}"));
             self.abandon(&slot, generation, index);
@@ -874,8 +926,10 @@ impl Frames {
                 index,
                 range: if pq { range::PQ } else { range::SDR },
                 hdr_game: hdr.into(),
-                reserved: 0,
+                dashboard: self.shared.dashboard(),
+                vr_pid,
                 pose: frame.pose,
+                shape,
             },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
             submitted: None,
@@ -895,6 +949,24 @@ impl Frames {
         }
     }
 
+    /// The frame's shape, by the pixels its scene has in the headset's window, and what the shader
+    /// needs to draw it. `layers` is not empty.
+    fn squeeze(&self, view: &View, layers: &[Eyes], now: Instant) -> (Shape, Squeeze) {
+        let eyes = &layers[0];
+        let pid = eyes[0].0.pid;
+        let scene = Scene::of([0, 1].map(|e| (eyes[e].0.size, eyes[e].1)));
+        let (shape, moved) = lock(&self.shapes).of(*view, pid, scene, now);
+        let [[width, height], _] = scene.pixels;
+        if moved {
+            ffi::log(&format!(
+                "process {pid} draws {width:.0}x{height:.0} for the left eye: shape {:.3} {:.3}",
+                shape[0], shape[1]
+            ));
+        }
+        *lock(&self.counts.scene) = ([width, height], shape);
+        (shape, view.squeeze(shape))
+    }
+
     /// Undoes a copy that never reached the submit thread: its buffer goes back and its slot is
     /// reset and freed.
     fn abandon(&self, slot: &Slot, generation: u32, index: u32) {
@@ -904,10 +976,13 @@ impl Frames {
         free(&self.gpu, slot);
     }
 
-    /// The layers whose textures are known and whose bounds are sane; none without the scene.
-    fn layers(&self, submitted: &[[LayerEye; 2]]) -> Vec<[(Arc<Texture>, [f32; 4]); 2]> {
+    /// The layers whose textures are known and whose bounds are sane, each with the region to
+    /// show; none without the scene. A game's scene is placed by its own field of view. SteamVR's
+    /// own scene and every overlay are not: no public text says what their matrices describe.
+    fn layers(&self, submitted: &[[LayerEye; 2]], headset: &[[f32; 4]; 2]) -> Vec<Eyes> {
         let map = lock(&self.textures);
         let mut out = Vec::new();
+        let mut lines = Vec::new();
         for (n, layer) in submitted.iter().enumerate() {
             let eye = |e: &LayerEye| {
                 let b = e.bounds;
@@ -915,12 +990,33 @@ impl Frames {
                     b.iter().all(|v| (0.0..=1.0).contains(v)) && b[0] != b[2] && b[1] != b[3];
                 Some((map.get(&e.texture)?.clone(), b)).filter(|_| sane)
             };
-            match (eye(&layer[0]), eye(&layer[1])) {
-                (Some(l), Some(r)) => out.push([l, r]),
+            let mut pair = match (eye(&layer[0]), eye(&layer[1])) {
+                (Some(l), Some(r)) => [l, r],
                 _ if n == 0 => return Vec::new(),
-                _ => {}
+                _ => continue,
+            };
+            let steamvrs = pair.iter().any(|(t, _)| t.steamvrs);
+            let own = [0, 1].map(|i| fov::place(&layer[i].projection, headset[i], pair[i].1));
+            let (regions, how) = fov::pair(own, [pair[0].1, pair[1].1]);
+            let what = match (n, steamvrs) {
+                (0, false) => {
+                    (pair[0].1, pair[1].1) = (regions[0], regions[1]);
+                    "scene"
+                }
+                (0, true) => "steamvr's own scene, left as it is",
+                _ => "overlay, left as it is",
+            };
+            let pid = pair[0].0.pid;
+            if lock(&self.placed_logged).insert((pid, what, how)) {
+                let [l, r] = [0, 1].map(|i| sight(&layer[i]));
+                lines.push(format!(
+                    "process {pid} {what}: its field of view {how}; left {l}; right {r}"
+                ));
             }
+            out.push(pair);
         }
+        drop(map);
+        lines.iter().for_each(|l| ffi::log(l));
         out
     }
 
@@ -981,8 +1077,9 @@ impl Frames {
         slot: &Slot,
         targets: &Targets,
         index: u32,
-        layers: &[[(Arc<Texture>, [f32; 4]); 2]],
+        layers: &[Eyes],
         pq: bool,
+        squeeze: &Squeeze,
     ) -> Result<(), vk::Result> {
         let dev = &self.gpu.dev;
         let (family, foreign) = (self.gpu.family, self.gpu.foreign);
@@ -1046,10 +1143,20 @@ impl Frames {
                     .image_layout(read)
             })
             .collect();
-        let writes = [vk::WriteDescriptorSet::default()
-            .dst_set(slot.set)
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .image_info(&infos)];
+        let block = squeeze.bytes();
+        let mut inline = vk::WriteDescriptorSetInlineUniformBlock::default().data(&block);
+        let writes = [
+            vk::WriteDescriptorSet::default()
+                .dst_set(slot.set)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(&infos),
+            vk::WriteDescriptorSet::default()
+                .dst_set(slot.set)
+                .dst_binding(1)
+                .descriptor_type(vk::DescriptorType::INLINE_UNIFORM_BLOCK)
+                .descriptor_count(block.len() as u32)
+                .push_next(&mut inline),
+        ];
         let srgb_mask = layers
             .iter()
             .enumerate()
@@ -1171,8 +1278,12 @@ impl FrameEvents {
 
 impl Events for FrameEvents {
     fn pool(&mut self, pool: Pool, fds: Vec<OwnedFd>) {
-        // SAFETY: a fresh import on the live device; the result owns what it makes.
-        let targets = unsafe { import_pool(&self.0.gpu, &pool, fds) };
+        // The thread that calls this set the session, before its pool.
+        let session = self.0.shared.state().session;
+        let targets = session.ok_or("no session".into()).and_then(|s| {
+            // SAFETY: a fresh import on the live device; the result owns what it makes.
+            unsafe { import_pool(&self.0.gpu, &s, &pool, fds) }
+        });
         match targets {
             Ok(t) => {
                 ffi::log(&format!(
@@ -1374,7 +1485,7 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
         }
         if Instant::now() >= report_at {
             report_at = Instant::now() + REPORT_EVERY;
-            report(shared, counts);
+            report(shared, counts).iter().for_each(|l| ffi::log(l));
         }
         let job = match next {
             Ok(job) => job,
@@ -1443,18 +1554,20 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
     }
 }
 
-/// The frame counts and [`Runs::line`], every [`REPORT_EVERY`]. The presents, the worst and
-/// everything from `steamvr` on are since the last line; the other counts are since the driver
-/// started. Each line stays under 500 characters, the longest that is known to reach SteamVR's log
-/// whole.
-fn report(shared: &Shared, counts: &Counts) {
+/// What the log gets every [`REPORT_EVERY`]: the frame counts, the times of the frame path's own
+/// calls, and [`Runs::line`]. The presents, the scene, the worst and every time are since the last
+/// lines; the other counts are since the driver started. The scene is the last frame's, by its
+/// left eye, and 0x0 when none came. Each line stays under 500 characters, the longest that is
+/// known to reach SteamVR's log whole.
+fn report(shared: &Shared, counts: &Counts) -> [String; 3] {
     let times = |t: &Times| spread(&t.take());
     let copy = counts.copy.take();
-    ffi::log(&format!(
-        "frames: {} presents, worst {} us, {} over 5 ms, {} dropped, {} held out, \
+    let ([width, height], [across, down]) = std::mem::take(&mut *lock(&counts.scene));
+    let frames = format!(
+        "frames: {} presents, scene {width:.0}x{height:.0} shape {across:.3} {down:.3}, \
+         worst {} us, {} over 5 ms, {} dropped, {} held out, \
          {} overwritten, {} unreached, {} stuck, {} resynced, semaphore waits {} of {}, \
-         steamvr {}, writes {}, copy {}, {} of {} copies over half a refresh, \
-         submit {}, handover {}, postpresent {}",
+         steamvr {}, writes {}, copy {}, {} of {} copies over half a refresh",
         counts.presents.swap(0, Ordering::Relaxed),
         counts.worst_ns.swap(0, Ordering::Relaxed) / 1000,
         shared.stats.presents_late.load(Ordering::Relaxed),
@@ -1471,11 +1584,14 @@ fn report(shared: &Shared, counts: &Counts) {
         spread(&copy),
         long(&copy, refresh(shared)),
         copy.len(),
+    );
+    let calls = format!(
+        "frame calls: submit {}, handover {}, postpresent {}",
         times(&counts.submit),
         times(&counts.handover),
         times(&counts.post),
-    ));
-    ffi::log(&counts.runs.line());
+    );
+    [frames, calls, counts.runs.line()]
 }
 
 /// Hands a finished copy's buffer to the host and frees its slot.
@@ -1518,23 +1634,58 @@ fn float_scene<T>(layers: &[[T; 2]], of: impl Fn(&T) -> (u32, vk::Format)) -> Op
     Some(pid)
 }
 
-/// Whether an HDR game runs: the last process that drew the scene in float still holds a float
-/// texture. The layer drawn now can't tell: while the dashboard is open, SteamVR hands over one
-/// 8-bit layer of its own in place of the game's. `textures`: each one's process and format.
-fn hdr_game(
-    last: &AtomicU32,
-    drawn: Option<u32>,
-    mut textures: impl Iterator<Item = (u32, vk::Format)>,
-) -> bool {
+/// The VR game that drew the scene, the first layer. `of`: a texture's process, and whether that
+/// process is SteamVR's own.
+fn game_scene<T>(layers: &[[T; 2]], of: impl Fn(&T) -> (u32, bool)) -> Option<u32> {
+    let (pid, _) = layers.first()?.iter().map(of).find(|(_, own)| !own)?;
+    Some(pid)
+}
+
+/// Whether the last process that `drawn` named still holds a texture of the kind it was named
+/// for. The layer drawn now can't tell: while the dashboard is open, SteamVR hands over one 8-bit
+/// layer of its own in place of the game's. `held`: the process of each texture of that kind.
+fn still_holds(last: &AtomicU32, drawn: Option<u32>, mut held: impl Iterator<Item = u32>) -> bool {
     if let Some(pid) = drawn {
         last.store(pid, Ordering::Relaxed);
     }
     let game = last.load(Ordering::Relaxed);
-    textures.any(|t| t == (game, FLOAT))
+    held.any(|pid| pid == game)
+}
+
+/// The process of the VR game that draws, or 0 once the last one that `drawn` named holds no
+/// texture ([`still_holds`]). `last` keeps naming a game that left.
+fn drawing_pid(last: &AtomicU32, drawn: Option<u32>, held: impl Iterator<Item = u32>) -> u32 {
+    if still_holds(last, drawn, held) {
+        last.load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
+/// The program of process `pid`, and whether it is one in SteamVR's own folder, as its compositor
+/// and SteamVR Home are. The folder is three above this process's own program,
+/// `bin/linux64/vrserver`. The compositor holds a file capability, so its `exe` link reads for
+/// nobody and its command line answers. That names the path as it was typed, `/home/…` where the
+/// kernel says `/var/home/…`, so links are resolved on both sides. A process that can't be read is
+/// a game's.
+fn steamvrs_own(proc: &Path, pid: u32) -> (Option<PathBuf>, bool) {
+    let link = |pid: &str| std::fs::read_link(proc.join(pid).join("exe")).ok();
+    let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let folder = link("self").and_then(|exe| Some(resolved(exe.ancestors().nth(3)?)));
+    let pid = pid.to_string();
+    let first = || {
+        use std::os::unix::ffi::OsStrExt;
+        let argv = std::fs::read(proc.join(&pid).join("cmdline")).ok()?;
+        let arg = argv.split(|b| *b == 0).next()?;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(arg)))
+    };
+    let program = link(&pid).or_else(first).map(|exe| resolved(&exe));
+    let own = matches!((&program, &folder), (Some(p), Some(f)) if p.starts_with(f));
+    (program, own)
 }
 
 /// Each texture once, in layer order.
-fn unique(layers: &[[(Arc<Texture>, [f32; 4]); 2]]) -> Vec<Arc<Texture>> {
+fn unique(layers: &[Eyes]) -> Vec<Arc<Texture>> {
     let mut out: Vec<Arc<Texture>> = Vec::new();
     for t in layers.iter().flatten().map(|(t, _)| t) {
         if !out.iter().any(|o| o.handle == t.handle) {
@@ -1623,11 +1774,16 @@ unsafe fn import_texture(
     unsafe { bind_import(gpu, &info, fd, opaque, format, None) }
 }
 
-/// The lent pool's buffers as colour attachments, each from its dmabuf.
+/// The buffers of `session`'s lent pool as colour attachments, each from its dmabuf.
 ///
 /// # Safety
 /// The device is live; the caller owns what comes back.
-unsafe fn import_pool(gpu: &Arc<Gpu>, pool: &Pool, fds: Vec<OwnedFd>) -> Result<Targets, String> {
+unsafe fn import_pool(
+    gpu: &Arc<Gpu>,
+    session: &SessionStart,
+    pool: &Pool,
+    fds: Vec<OwnedFd>,
+) -> Result<Targets, String> {
     let sizes: Vec<u64> = fds
         .iter()
         .map(|fd| rustix::fs::seek(fd, rustix::fs::SeekFrom::End(0)).unwrap_or(0))
@@ -1637,6 +1793,7 @@ unsafe fn import_pool(gpu: &Arc<Gpu>, pool: &Pool, fds: Vec<OwnedFd>) -> Result<
     let format = pool_format(pool, &gpu.caps, &sizes, limits.max_image_dimension2_d)?;
     let mut targets = Targets {
         gpu: gpu.clone(),
+        view: View::of(session, [pool.width / 2, pool.height]),
         generation: pool.generation,
         fourcc: pool.fourcc,
         width: pool.width,
@@ -1852,6 +2009,16 @@ unsafe fn import_semaphore(gpu: &Gpu, handle: u64) -> Result<vk::Semaphore, Stri
     }
 }
 
+/// What a layer says of its field of view, for the log.
+fn sight(e: &LayerEye) -> String {
+    let [x, y, _, w] = &e.projection;
+    let depth = if e.depth == 0 { "no" } else { "yes" };
+    format!(
+        "rows {x:?} {y:?} last {w:?} bounds {:?} depth {depth}",
+        e.bounds
+    )
+}
+
 /// The blend's objects and the ring of copy slots. A failure leaves what it made: the driver
 /// then fails to load.
 ///
@@ -1880,10 +2047,20 @@ unsafe fn build(gpu: &Gpu) -> Result<(Blend, Ring), String> {
                 None,
             )
             .map_err(err("sampler"))?;
-        let bindings = [vk::DescriptorSetLayoutBinding::default()
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .descriptor_count(count)
-            .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+        // An inline block's count is its bytes. It lives in the set, so the frame that writes the
+        // set writes it too, and there is no buffer to keep in step.
+        let block = Squeeze::SIZE as u32;
+        let bindings = [
+            vk::DescriptorSetLayoutBinding::default()
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(count)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(1)
+                .descriptor_type(vk::DescriptorType::INLINE_UNIFORM_BLOCK)
+                .descriptor_count(block)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+        ];
         let set_layout = dev
             .create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
@@ -1962,14 +2139,22 @@ unsafe fn build(gpu: &Gpu) -> Result<(Blend, Ring), String> {
         if let Some(e) = failed {
             return Err(format!("blend pipeline: {e}"));
         }
-        let sizes = [vk::DescriptorPoolSize::default()
-            .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .descriptor_count(count * SLOTS as u32)];
+        let sizes = [
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .descriptor_count(count * SLOTS as u32),
+            vk::DescriptorPoolSize::default()
+                .ty(vk::DescriptorType::INLINE_UNIFORM_BLOCK)
+                .descriptor_count(block * SLOTS as u32),
+        ];
+        let mut inline = vk::DescriptorPoolInlineUniformBlockCreateInfo::default()
+            .max_inline_uniform_block_bindings(SLOTS as u32);
         let descriptors = dev
             .create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
                     .max_sets(SLOTS as u32)
-                    .pool_sizes(&sizes),
+                    .pool_sizes(&sizes)
+                    .push_next(&mut inline),
                 None,
             )
             .map_err(err("descriptor pool"))?;
@@ -2025,8 +2210,12 @@ unsafe fn build(gpu: &Gpu) -> Result<(Blend, Ring), String> {
 }
 
 #[cfg(test)]
+mod on_gpu;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use pf_vr_proto::shape::FLAT;
 
     fn close(a: [f32; 4], b: [f32; 4]) -> bool {
         // q and -q are one rotation.
@@ -2047,6 +2236,7 @@ mod tests {
             vsync_to_photons_ns: 0,
             ipd_m: 0.063,
             projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+            strongest_shape: FLAT,
         };
         assert_eq!(refresh(&shared), Duration::from_nanos(11_111_111));
         for (mhz, ns) in [
@@ -2170,6 +2360,58 @@ mod tests {
         );
     }
 
+    /// SteamVR's log takes each line whole, with times of 100 ms and more and the counts of weeks.
+    /// The scene stands near the front, and is gone once no frame came since the last lines.
+    #[test]
+    fn the_log_takes_each_line_whole() {
+        let (shared, counts) = (Shared::default(), Counts::default());
+        for n in [
+            &counts.waited,
+            &counts.held_out,
+            &counts.overwritten,
+            &counts.unreached,
+            &counts.stuck,
+            &counts.resynced,
+            &shared.stats.frames_dropped,
+        ] {
+            n.store(9_999_999, Ordering::Relaxed);
+        }
+        let late = &shared.stats.presents_late;
+        late.store(9_999_999, Ordering::Relaxed);
+        counts.presents.store(1440, Ordering::Relaxed);
+        counts.runs.calls.store(1440, Ordering::Relaxed);
+        counts.worst_ns.store(999_999_000, Ordering::Relaxed);
+        *lock(&counts.scene) = ([4362.0, 4152.0], [0.9964, 1.0]);
+        let Counts { runs, .. } = &counts;
+        for t in [
+            &counts.steamvr,
+            &counts.writes,
+            &counts.copy,
+            &counts.submit,
+            &counts.handover,
+            &counts.post,
+            &runs.gaps,
+            &runs.hands,
+            &runs.ahead,
+        ] {
+            (0..1440).for_each(|_| t.add(Duration::from_micros(999_999)));
+        }
+        let lines = report(&shared, &counts);
+        for line in &lines {
+            println!("{} characters: {line}", line.len());
+            assert!(line.len() < 500, "{line}");
+        }
+        let front = "frames: 1440 presents, scene 4362x4152 shape 0.996 1.000, worst 999999 us, ";
+        assert!(lines[0].starts_with(front), "{}", lines[0]);
+        let [frames, calls, _] = report(&shared, &counts);
+        assert!(frames.starts_with("frames: 0 presents, scene 0x0 shape 0.000 0.000, worst 0 us, "));
+        assert_eq!(
+            calls,
+            "frame calls: submit p50 0 p99 0 max 0 us, handover p50 0 p99 0 max 0 us, \
+             postpresent p50 0 p99 0 max 0 us"
+        );
+    }
+
     /// Each line's times are its own: an interval with no frame, with one, with a hundred, one
     /// that passes the end of the ring and one longer than it.
     #[test]
@@ -2263,7 +2505,10 @@ mod tests {
         const CODES: vk::Format = vk::Format::R8G8B8A8_SRGB;
         let (steamvr, game, other) = ((1, CODES), (7, FLOAT), (8, FLOAT));
         let last = AtomicU32::new(0);
-        let hdr = |drawn, held: &[_]| hdr_game(&last, drawn, held.iter().copied());
+        let hdr = |drawn, held: &[(u32, vk::Format)]| {
+            let float = held.iter().filter(|t| t.1 == FLOAT).map(|t| t.0);
+            still_holds(&last, drawn, float)
+        };
         assert!(!hdr(None, &[steamvr, game]), "nothing drawn in float yet");
         assert!(hdr(Some(7), &[steamvr, game]));
         assert!(hdr(None, &[steamvr, game]), "the dashboard is open");
@@ -2271,6 +2516,95 @@ mod tests {
         assert!(hdr(None, &[steamvr, (7, CODES), game]), "it made another");
         assert!(!hdr(None, &[steamvr, other]), "it left");
         assert!(hdr(Some(8), &[steamvr, other]), "the next game");
+    }
+
+    /// A VR game draws from its first scene until it holds no texture: not while only SteamVR
+    /// has drawn, and on under the dashboard, whose scene is SteamVR's.
+    #[test]
+    fn a_vr_game_draws_as_long_as_it_holds_textures() {
+        const STEAMVR: (u32, bool) = (1, true);
+        const GAME: (u32, bool) = (7, false);
+        let scene = |layers: &[[(u32, bool); 2]]| game_scene(layers, |t| *t);
+        assert_eq!(scene(&[]), None);
+        assert_eq!(scene(&[[STEAMVR; 2]]), None);
+        assert_eq!(scene(&[[GAME; 2], [STEAMVR; 2]]), Some(7));
+        assert_eq!(scene(&[[STEAMVR, GAME]]), Some(7), "one eye");
+        assert_eq!(scene(&[[STEAMVR; 2], [GAME; 2]]), None, "its overlay");
+        let last = AtomicU32::new(0);
+        let draws = |scene_of: (u32, bool), held: &[u32]| {
+            drawing_pid(&last, scene(&[[scene_of; 2]]), held.iter().copied())
+        };
+        assert_eq!(draws(STEAMVR, &[1, 7]), 0, "it has drawn nothing yet");
+        assert_eq!(draws(GAME, &[1, 7]), 7);
+        assert_eq!(draws(STEAMVR, &[1, 7]), 7, "the dashboard is open");
+        assert_eq!(draws(STEAMVR, &[1]), 0, "it left");
+        assert_eq!(draws((8, false), &[1, 8]), 8, "the next game");
+    }
+
+    /// A process of a made-up `/proc`: its number, where its `exe` link leads if it reads, and its
+    /// command line.
+    fn add_process(proc: &Path, pid: &str, exe: Option<String>, argv: &str) {
+        let dir = proc.join(pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cmdline"), argv).unwrap();
+        if let Some(exe) = exe {
+            std::os::unix::fs::symlink(exe, dir.join("exe")).unwrap();
+        }
+    }
+
+    /// Bazzite's `/home` leads to `/var/home`. The compositor is SteamVR's own whichever of the
+    /// two names it and this process, and a game beside SteamVR is a game's.
+    #[test]
+    fn steamvrs_own_programs_are_found_through_a_linked_home() {
+        let root = std::env::temp_dir().join(format!("pf-vr-home-{}", std::process::id()));
+        for program in ["SteamVR/bin/linux64/vrcompositor", "Game/bin/game"] {
+            let program = root.join("var/home").join(program);
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(program, "").unwrap();
+        }
+        std::os::unix::fs::symlink("var/home", root.join("home")).unwrap();
+        let own = [("var/home", "home"), ("home", "var/home")].map(|(this, typed)| {
+            let at = |home: &str, program: &str| format!("{}/{home}/{program}", root.display());
+            let proc = root.join(format!("proc-{}", typed.len()));
+            let vrserver = at(this, "SteamVR/bin/linux64/vrserver");
+            add_process(&proc, "self", Some(vrserver), "");
+            let vrcompositor = at(typed, "SteamVR/bin/linux64/vrcompositor");
+            add_process(&proc, "2", None, &format!("{vrcompositor}\0--x"));
+            add_process(&proc, "3", None, &at(typed, "Game/bin/game"));
+            [2, 3].map(|pid| steamvrs_own(&proc, pid).1)
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(own, [[true, false]; 2]);
+    }
+
+    /// SteamVR's own are the programs in its folder: the compositor by its command line, as its
+    /// link can't be read, and Home by its link. A game beside that folder and a process that
+    /// can't be read are not.
+    #[test]
+    fn steamvrs_own_programs_are_the_ones_in_its_folder() {
+        let proc = std::env::temp_dir().join(format!("pf-vr-own-{}", std::process::id()));
+        let folder = "/lib/steamapps/common/SteamVR";
+        let add = |pid: &str, exe, argv: &str| add_process(&proc, pid, exe, argv);
+        add("self", Some(format!("{folder}/bin/linux64/vrserver")), "");
+        add(
+            "2",
+            None,
+            &format!("{folder}/bin/linux64/vrcompositor\0--x"),
+        );
+        add(
+            "3",
+            Some(format!("{folder}/tools/home/steamtours")),
+            "home\0",
+        );
+        add("4", Some(format!("{folder} Game/game")), "game\0");
+        add("5", None, "");
+        let own = [2, 3, 4, 5, 6].map(|pid| steamvrs_own(&proc, pid));
+        let _ = std::fs::remove_dir_all(&proc);
+        assert_eq!(
+            own.each_ref().map(|o| o.1),
+            [true, true, false, false, false]
+        );
+        assert_eq!(own[4].0, None, "no such process");
     }
 
     /// A copy is clean while no texture got a newer write; without a semaphore, while
@@ -2439,6 +2773,7 @@ mod tests {
                     vsync_to_photons_ns: 10_000_000,
                     ipd_m: 0.063,
                     projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+                    strongest_shape: FLAT,
                 },
                 fourcc,
                 pool: PoolKind::Gbm {
@@ -2466,10 +2801,12 @@ mod tests {
                     gpu: gpu.clone(),
                     handle,
                     pid: 1,
+                    steamvrs: false,
                     set: [handle; 3],
                     image,
                     memory,
                     view,
+                    size: [64.0, 32.0],
                     format,
                     srgb_codes,
                     wait: Mutex::new(Wait::Missing),
@@ -2487,6 +2824,9 @@ mod tests {
                 ],
                 prediction_s: 0.01,
             };
+            if n > 0 {
+                shared.set_dashboard(n == 2);
+            }
             frames.submit_layer(&[eye, eye]);
             frames.present();
             frames.post_present();
@@ -2498,7 +2838,8 @@ mod tests {
             };
             let meta = cap.control().frame(frame.pts_ns).unwrap();
             let float = format == vk::Format::R16G16B16A16_SFLOAT;
-            assert_eq!(meta.hdr_game, float, "case {n}");
+            assert_eq!((meta.hdr_game, meta.vr_pid), (float, 1), "case {n}");
+            assert_eq!(usize::from(meta.dashboard), n);
             // SAFETY: the device is live; the frame's hold keeps the buffer from the driver.
             let got = unsafe { read_back(&gpu, d, format_of(fourcc), frame.width, frame.height) };
             for (e, px) in got.into_iter().enumerate() {
@@ -2530,7 +2871,7 @@ mod tests {
     ///
     /// # Safety
     /// The device is live; `record` records only into the buffer it is given.
-    unsafe fn run_once(gpu: &Gpu, record: impl FnOnce(vk::CommandBuffer)) {
+    pub unsafe fn run_once(gpu: &Gpu, record: impl FnOnce(vk::CommandBuffer)) {
         let dev = &gpu.dev;
         // SAFETY: per the contract; everything made here is destroyed before the return.
         unsafe {
@@ -2557,7 +2898,7 @@ mod tests {
         }
     }
 
-    fn colour_range() -> vk::ImageSubresourceRange {
+    pub fn colour_range() -> vk::ImageSubresourceRange {
         vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)

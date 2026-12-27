@@ -23,8 +23,8 @@ import kotlin.math.sin
  * link claims that interface alone, and the gamepad stays an [InputDevice].
  *
  * The coils play 4 kHz stereo PCM, 12 frames to a report, so a report is due every 3 ms.
- * [rumble] sets one tone per coil; the writer thread renders and paces them, and sleeps while
- * both are silent.
+ * [rumble] sets one tone per coil and [play] hands over PCM; the writer thread renders and paces
+ * them, and sleeps while both are silent.
  */
 class KishiCoils(context: Context) {
     private val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -32,6 +32,9 @@ class KishiCoils(context: Context) {
     private var iface: UsbInterface? = null
     @Volatile private var writer: Thread? = null
     private val tones = RumbleTones()
+
+    /** The cue [play] was last given. While it lasts it plays in place of the tones. */
+    @Volatile private var cue = CoilCue(ShortArray(0))
 
     /** The Kishi this link drives, or null while it drives none. */
     @Volatile private var device: UsbDevice? = null
@@ -48,6 +51,11 @@ class KishiCoils(context: Context) {
         coilEndpoint(dev) != null && InputDevice.getDeviceIds().any { id ->
             InputDevice.getDevice(id)?.let { it.isPad() && it.isSameUsbDevice(dev) } == true
         }
+    }
+
+    /** [pad]'s device when it is a Kishi this app may open already. Never asks for the permission. */
+    fun grantedFor(pad: InputDevice): UsbDevice? = usb.deviceList.values.firstOrNull { dev ->
+        coilEndpoint(dev) != null && pad.isSameUsbDevice(dev) && usb.hasPermission(dev)
     }
 
     /** Claim [dev]'s coil interface and switch the coils on. USB permission is already granted. */
@@ -86,6 +94,12 @@ class KishiCoils(context: Context) {
         LockSupport.unpark(writer)
     }
 
+    /** Play [pcm], interleaved stereo at [RATE], in place of a cue still playing. Empty stops one. */
+    fun play(pcm: ShortArray) {
+        cue = CoilCue(pcm)
+        LockSupport.unpark(writer)
+    }
+
     /** Idempotent. Silences the coils and hands the interface back to the kernel. */
     fun stop() {
         running = false
@@ -112,12 +126,13 @@ class KishiCoils(context: Context) {
         var failed = 0
         while (running && failed < MAX_FAILED) {
             synchronized(tones) { if (System.nanoTime() - until >= 0) tones.silence() }
-            if (tones.silent) {
+            val playing = cue
+            if (playing.done && tones.silent) {
                 LockSupport.parkNanos(IDLE_WAIT_NS)
                 due = System.nanoTime()
                 continue
             }
-            tones.render(left, right)
+            if (playing.done) tones.render(left, right) else playing.render(left, right)
             KishiFrame.write(report, left, right)
             val wait = due - System.nanoTime()
             // Late by more than the coils can have buffered: start the clock again from now.
@@ -139,22 +154,25 @@ class KishiCoils(context: Context) {
             c.controlTransfer(0x21, 0x09, 0x0300, f.id, report, report.size, WRITE_TIMEOUT_MS) == report.size
         }
 
-    private companion object {
-        const val TAG = "pf.kishi"
-        const val COIL_OFF = 0x00
-        const val COIL_ON = 0x01
+    companion object {
+        /** The coils' sample rate, in Hz. */
+        const val RATE = 4000
+
+        private const val TAG = "pf.kishi"
+        private const val COIL_OFF = 0x00
+        private const val COIL_ON = 0x01
 
         /** The firmware's own top strength step: 100. */
-        const val COIL_FULL = 0x64
+        private const val COIL_FULL = 0x64
 
-        /** 12 frames at 4 kHz. */
-        const val PERIOD_NS = 3_000_000L
-        const val LATE_NS = 30_000_000L
-        const val WRITE_TIMEOUT_MS = 100
-        const val IDLE_WAIT_NS = 500_000_000L
+        /** 12 frames at [RATE]. */
+        private const val PERIOD_NS = 3_000_000L
+        private const val LATE_NS = 30_000_000L
+        private const val WRITE_TIMEOUT_MS = 100
+        private const val IDLE_WAIT_NS = 500_000_000L
 
         /** Eight reports in a row, 24 ms of rumble, before the link counts as unplugged. */
-        const val MAX_FAILED = 8
+        private const val MAX_FAILED = 8
     }
 }
 
@@ -214,6 +232,24 @@ internal object KishiFrame {
     }
 }
 
+/** One cue's PCM, interleaved stereo at full scale, on its way to the coils. */
+internal class CoilCue(private val pcm: ShortArray) {
+    private var at = 0
+
+    val done: Boolean get() = at >= pcm.size
+
+    /** The next samples, [left] and [right] alike in length, then silence. */
+    fun render(left: ShortArray, right: ShortArray) {
+        for (i in left.indices) {
+            left[i] = next()
+            right[i] = next()
+        }
+    }
+
+    // Half scale, where a full-power rumble peaks too.
+    private fun next(): Short = if (done) 0 else (pcm[at++] / 2).toShort()
+}
+
 /**
  * Two sine tones standing in for a pad's two rumble motors: the heavy motor on the left coil, the
  * light one on the right, where an Xbox pad carries them. Targets come from any thread;
@@ -258,7 +294,7 @@ internal class RumbleTones {
     }
 
     companion object {
-        const val SAMPLE_RATE = 4000.0
+        const val SAMPLE_RATE = KishiCoils.RATE.toDouble()
         const val TURN = 2 * PI
 
         // A pad's heavy motor turns near 60 Hz at full power, its light one near 180 Hz.

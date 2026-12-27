@@ -92,7 +92,7 @@ data class ConnectRequest(
     val presetId: String? = null,
     /** That preset's name, for people. */
     val presetName: String? = null,
-    /** `2` dials a network check's probes-only session; `0` streams. */
+    /** `2` dials a network check's probes-only session, `4` a pad session; `0` streams. */
     val deliveryFlags: Int = 0,
     /** The host profile to play as (its id); `null` sends none. Rides the Hello as `profile`. */
     val profile: String? = null,
@@ -126,7 +126,17 @@ data class ConnectRequest(
     val pqPinHex: String = "",
     /** The saved pin was confirmed: a connect on it that fails does not fall back to [pinHex]. */
     val pqPinConfirmed: Boolean = false,
+    /** The invite server to join the host through, `host[:port]`: [host], [port] and [pinHex] are
+     *  then read for nothing, and [pqPinHex] and the ML-DSA-87 identity are needed. */
+    val inviteServer: String = "",
+    /** The invite's code as its link writes it, 32 characters: it holds a secret. */
+    val inviteCode: String = "",
+    /** The token [NativeBridge.nativeJoined] gave at the last join, 32 hex, or empty: a secret. */
+    val inviteRejoinHex: String = "",
 ) {
+    /** Private keys and an invite's secrets are among the fields, so no field is written. */
+    override fun toString() = "ConnectRequest"
+
     fun toJson(): String = JSONObject()
         .put("host", host)
         .put("port", port)
@@ -171,6 +181,10 @@ data class ConnectRequest(
         .put("view_height", viewHeight)
         .put("host_screen", hostScreen)
         .apply {
+            if (inviteServer.isNotEmpty()) {
+                put("invite_server", inviteServer).put("invite_code", inviteCode)
+                put("invite_rejoin_hex", inviteRejoinHex)
+            }
             if (displayWidthMm > 0 && displayHeightMm > 0) {
                 put("display_width_mm", displayWidthMm).put("display_height_mm", displayHeightMm)
             }

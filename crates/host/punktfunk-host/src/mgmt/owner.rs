@@ -38,8 +38,11 @@ pub(crate) const DOOR: &[(&str, &str)] = &[
     ("GET", "status"),
     ("GET", "diagnostics"),
     ("POST", "diagnostics/refresh"),
+    ("GET", "diagnostics/export"),
     // Pairing, placement and the box's files.
     ("*", "native/*"),
+    ("*", "invites"),
+    ("*", "invites/*"),
     ("*", "profiles"),
     ("*", "profiles/*"),
     // Power is the box's; the door restarts the owner's host with its own.

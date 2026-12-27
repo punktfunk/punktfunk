@@ -1,140 +1,127 @@
 ---
 title: PyroWave (wired-LAN codec)
-description: The wavelet codec for wired links — near-zero codec latency for a bitrate you set in bits per pixel.
+description: Stream with almost no codec delay over a wired network, and choose how much of the network the picture may use.
 ---
 
-PyroWave is an opt-in video codec for wired links. Every frame is a complete picture, compressed
-with a wavelet transform in Vulkan compute ([upstream](https://github.com/Themaister/pyrowave)).
-It encodes and decodes in a fraction of a millisecond, and pays for that with far more bandwidth
-than HEVC or AV1.
+PyroWave is a video codec for wired networks. It compresses and decompresses a picture in a fraction
+of a millisecond, and needs far more bandwidth than HEVC or AV1 in return: about 200 Mbit/s for
+1080p at 60 Hz. The codec is [an open project](https://github.com/Themaister/pyrowave) of its own.
 
-Punktfunk never picks it for you. It runs when you choose it on the client and the host supports
-it; otherwise the session uses the normal codecs. Setting the host's **Encoder** to **PyroWave**
-chooses it for every client whose **Video codec** is on automatic and that can decode it.
+Punktfunk never picks it for you. Use it when both devices are on a cable and you want the lowest
+delay.
 
 ## Why use it
 
-- **Codec latency almost disappears.** Encode takes ~0.15 ms and decode ~0.07 ms at 1080p on an
-  RTX 5070 Ti. Hardware HEVC takes one to several milliseconds on each side.
-- **A lost packet blurs a small patch of one frame.** No frame depends on another, so there is no
-  keyframe request and no stutter while the stream recovers.
-- **Every frame is the same size.** The network sees a steady load instead of keyframe bursts.
+- **The codec adds almost no delay.** At 1080p on an RTX 5070 Ti, a frame takes about 0.15 ms to
+  encode and 0.07 ms to decode. HEVC in hardware takes one to several milliseconds on each side.
+- **A lost packet blurs a small part of one frame.** Every frame is a complete picture that depends on
+  no other, so the stream doesn't stutter while it recovers.
+- **Every frame has the same size**, so the network carries a steady load.
 
-## Setting it up
+## Turn it on [#setting-it-up]
 
-**Host:** Linux hosts (AMD, Intel and NVIDIA) and x64 Windows hosts support it with nothing to
-install. Windows on Arm hosts and Mac hosts don't.
+In the app's settings, set **Video codec** to **PyroWave (wired LAN)**. The
+[stats overlay](/docs/stats) names `PyroWave` as the codec while it runs. If the host or your device
+can't use it, the stream runs in HEVC instead.
 
-**Client:** set **Video codec** to **PyroWave (wired LAN)**.
+**Host:** Linux with an AMD, Intel or NVIDIA graphics card, or Windows on an x64 PC. There is nothing to
+install. Mac hosts and Windows on Arm hosts can't encode it.
 
-| Client | Needs |
+**Device:**
+
+| App | Needs |
 |---|---|
-| Linux (desktop app, controller UI, Steam Deck) | — |
-| Windows | x64 |
-| Mac, iPhone, iPad, Apple TV | Apple silicon, or A13 and newer |
-| Android | 64-bit, Vulkan 1.3 GPU |
+| Linux, Steam Deck, PS5 | Nothing more |
+| Windows | An x64 PC |
+| Mac, iPhone, iPad, Apple TV | Apple silicon, or an A13 chip or newer |
+| Android | Most devices whose graphics chip supports Vulkan 1.1 or newer |
 
-The Apple and Android apps and the controller UI list it only when the device can decode it.
-A session whose host or device can't run it falls back to HEVC. The
-[stats overlay](/docs/stats) names `PyroWave` as the codec while it runs.
+The Apple and Android apps and the controller interface list PyroWave only on a device that can decode
+it.
 
-## From a Moonlight client
+To use it for every app whose **Video codec** is on **Automatic**, set the **Encoder** of a Linux host to
+**PyroWave**, in the web console under **Host** → **Video**.
 
-A host that supports PyroWave also offers it to Moonlight forks that support it: pick it in the
+### From a Moonlight client
+
+A host that can encode PyroWave also offers it to Moonlight forks that support it. Pick it in the
 fork's codec setting.
 
-- The fork's bitrate sets the rate, up to the largest frame a Moonlight stream can carry. That
-  limit binds at 60 fps and high bitrates.
-- 4:4:4 needs **Full color 4:4:4** on in the
-  [host settings](/docs/configuration#settings-in-the-web-console). The host refuses a 4:4:4
-  request it can't serve, 8K-class modes included, because the fork can't decode 4:2:0 instead.
+- The fork's own bitrate sets the rate, up to the largest frame that a Moonlight stream can carry.
+- 4:4:4 needs **Full color 4:4:4** on in the host's
+  [settings](/docs/configuration#settings-in-the-web-console). The host refuses a 4:4:4 stream it
+  can't encode, for example at 8K.
 
-## Bits per pixel
+## How much bandwidth it uses [#bits-per-pixel]
 
-PyroWave has no quality setting of its own: its encoder fills each frame's byte budget exactly.
-Punktfunk sets that budget in **bits per pixel**, so one number means the same picture at every
-resolution and frame rate.
+PyroWave gives every frame the same number of bytes. You set that number in **bits per pixel**, so one
+value looks the same at every resolution and refresh rate.
 
-Set it on the client under **PyroWave quality**, 0.5 to 2, shown as the rate it needs at your
-stream's mode ([Client settings](/docs/client-settings)). For a client without that row, set the
-host's value in the web console under **Host → Video → PyroWave quality**, or
-with `PUNKTFUNK_PYROWAVE_BPP` in `host.env`: 0.25 to 4, from the next session. The client's
-**Bitrate** then offers **Automatic** or **Fixed** (on the Apple apps, the **Automatic bitrate**
-switch): Fixed streams at the quality, and with **Automatic** the quality is the most a session
-uses ([Fitting the link](#fitting-the-link)).
+Set **PyroWave quality** in the app, from 0.5 to 2. The slider shows the rate your stream then needs.
+The default is **1.6**. At that value, the codec's author
+[couldn't see compression artifacts](https://themaister.net/blog/2025/06/16/i-designed-my-own-ridiculously-fast-game-streaming-video-codec-pyrowave/)
+without comparing two pictures side by side and zooming in.
 
-The default is **1.6**, the codec author's clean point: at 200 Mbps for 1080p60 he
-[could not spot compression artifacts](https://themaister.net/blog/2025/06/16/i-designed-my-own-ridiculously-fast-game-streaming-video-codec-pyrowave/)
-without comparing side by side and zooming in.
-
-| Mode (4:2:0, 8-bit) | At 1.6 bits/pixel |
+| Stream | At 1.6 bits per pixel |
 |---|---|
-| 1280×800 @ 60 (Steam Deck) | ≈ 100 Mbps |
-| 1920×1080 @ 60 | ≈ 200 Mbps |
-| 1920×1080 @ 120 | ≈ 400 Mbps |
-| 2560×1440 @ 120 | ≈ 710 Mbps |
-| 3840×2160 @ 60 | ≈ 800 Mbps |
-| 3840×2160 @ 120 | ≈ 1.6 Gbps |
+| 1280×800 at 60 Hz (Steam Deck) | about 100 Mbit/s |
+| 1920×1080 at 60 Hz | about 200 Mbit/s |
+| 1920×1080 at 120 Hz | about 400 Mbit/s |
+| 2560×1440 at 120 Hz | about 710 Mbit/s |
+| 3840×2160 at 60 Hz | about 800 Mbit/s |
+| 3840×2160 at 120 Hz | about 1.6 Gbit/s |
 
-These are what the link carries, recovery data and packet headers included.
-
-Lower values work and look softer: fewer bits never break the stream. PyroWave sends every frame
-whole and keeps its coding simple for speed, which
-[costs the most at low bitrates](https://github.com/Themaister/pyrowave#trivial-entropy-coding).
-Text, thin UI lines and texture go soft first, and hard edges ring. For scale, Steam Remote Play's
-PyroWave [tops out at 500 Mbit/s](https://steamcommunity.com/groups/homestream/discussions/0/564794422009744473),
-which at 4K120 is 0.5 bits per pixel.
+A lower value never interrupts the stream. It only makes the picture softer: text, thin lines and
+fine texture lose detail first, and hard edges get faint ripples beside them. For comparison, Steam
+Remote Play's PyroWave
+[stops at 500 Mbit/s](https://steamcommunity.com/groups/homestream/discussions/0/564794422009744473),
+which is 0.5 bits per pixel at 4K and 120 Hz.
 
 <BitrateCalculator />
 
+An app that has no **PyroWave quality** setting uses the host's: **Host** → **Video** → **PyroWave
+quality** in the web console, or `PUNKTFUNK_PYROWAVE_BPP` in `host.env`, from 0.25 to 4.
+
 ### 4:4:4 and HDR
 
-Both follow the client's settings, as with HEVC and AV1, and scale your bits per pixel:
+Both follow the app's settings, as they do with HEVC and AV1, and both need more bandwidth:
 
-- **4:4:4** (full chroma, sharp coloured text): ×1.625, so 2.6 at the default.
-- **10-bit and HDR** (BT.2020 PQ): +15 %. On Linux, HDR needs a
-  [`punktfunk-gamescope` session](/docs/hdr#linux--gamescope).
+- **Full chroma (4:4:4)**, which keeps colored text sharp, needs 1.6 times as much.
+- **10-bit and HDR** need 15 % more. The host has to deliver HDR too: see [HDR](/docs/hdr#per-host).
 
-Together, 4:4:4 HDR at the default is ~3.0 bits per pixel.
+## When the network can't carry it [#fitting-the-link]
 
-## Fitting the link
+**Bitrate** in the app decides what happens:
 
-With the client's bitrate on **Automatic**, the default, PyroWave adapts like the other codecs: bits
-per pixel follow what the link, the host's encoder and your device's decoder carry, between 0.5 and
-**PyroWave quality**. The host sizes the first frame by what the link showed just before it, so
-4K120 on Gigabit still streams at fewer bits per pixel. A link too weak for 0.5 keeps the stream
-at 0.5, and the [stats overlay](/docs/stats#what-sets-the-bitrate) says
-`the link carries less than this mode needs`. HEVC looks better on such a link.
+- **Automatic** (the default): the quality follows what the network, the host and your device can
+  handle, between 0.5 bits per pixel and **PyroWave quality**. So 4K at 120 Hz still streams over
+  Gigabit, only softer. On a network too weak for 0.5 bits per pixel, the
+  [advanced statistics](/docs/stats-advanced#what-sets-the-bitrate) say
+  `the link carries less than this mode needs`. HEVC looks better there.
+- **Fixed**: the stream always uses **PyroWave quality**. A network that can't carry it drops frames,
+  so lower the quality or choose **Automatic**. A bitrate you set earlier for another codec also counts
+  as **Fixed**.
 
-With an older app or host, or **New Automatic bitrate** off, the
-[previous Automatic](/docs/configuration#bitrate) runs. The client tests the link before the first
-frame and starts at 70 % of what it delivered when the full rate doesn't fit with room to spare.
-Bits per pixel stay in the same range. When a session stays at 0.5 for
-three seconds, the stats overlay says the network is weak and that HEVC would look better on this
-link.
+On the Apple apps, the **Automatic bitrate** switch does the same.
 
-With **Bitrate** on **Fixed** the session streams at **PyroWave quality** whatever the link carries.
-A link that can't carry it drops frames; lower the quality, or pick **Automatic**. A bitrate you
-set for another codec counts as **Fixed** here, so the session streams at full quality until you
-set **Bitrate** back to **Automatic**.
+To keep every PyroWave stream of a host under one rate, set **PyroWave bitrate cap** in the web console
+(under **Show advanced**, `PUNKTFUNK_PYROWAVE_MAX_MBPS`). `0` means no cap.
 
-To hold every session under a fixed rate, set **PyroWave bitrate cap** (under **Show advanced**,
-`PUNKTFUNK_PYROWAVE_MAX_MBPS`, 0 for no cap).
+## Check that a Linux host doesn't copy frames [#checking-a-linux-host-is-zero-copy]
 
-## Checking a Linux host is zero-copy
-
-The host logs which capture path a session took, once:
+A Linux host should hand each picture to the encoder without copying it. It writes to its log once per
+stream how it does that:
 
 ```
 capture pipeline resolved: dmabuf-passthrough → pyrowave
 ```
 
-`dmabuf-passthrough` is zero-copy. `cpu` means every frame is copied, which lowers the frame-rate
-ceiling and raises CPU use; the warning after it names the cause, such as `PUNKTFUNK_ZEROCOPY` set
-to `0` or a compositor that would not hand over a dmabuf.
+`dmabuf-passthrough` means that nothing is copied. `cpu` means that every frame is copied, which costs
+processor time and limits the frame rate. The warning after that line names the cause, such as
+`PUNKTFUNK_ZEROCOPY` set to `0`.
 
 ## Limits
 
-- Wired links only. Wi-Fi can't carry these rates; use HEVC or AV1 there.
-- No decoder in the Windows ARM64 client or the 32-bit Android build.
-- The host accepts up to 8 Gbps, so 2.5, 5 and 10 GbE links get used.
+- **Wired networks only.** Wi-Fi can't carry these rates. Use HEVC or AV1 there.
+- The Windows app on Arm and the 32-bit Android app can't decode it.
+- A host sends at most 8 Gbit/s.

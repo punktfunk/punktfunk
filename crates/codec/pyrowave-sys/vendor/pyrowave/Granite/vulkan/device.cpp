@@ -1413,6 +1413,14 @@ void Device::submit_external(CommandBuffer::Type type)
 	data.need_fence = true;
 }
 
+VkResult Device::take_submit_error()
+{
+	LOCK();
+	VkResult result = submit_error;
+	submit_error = VK_SUCCESS;
+	return result;
+}
+
 void Device::submit_empty(CommandBuffer::Type type, Fence *fence, SemaphoreHolder *semaphore)
 {
 	VK_ASSERT(!semaphore || !semaphore->is_proxy_timeline());
@@ -1478,7 +1486,12 @@ void Device::submit_empty_inner(QueueIndices physical_type, InternalFence *fence
 	emit_implicit_sync_to_queues(physical_type);
 
 	if (result != VK_SUCCESS)
+	{
 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
+		// PUNKTFUNK (patch 0022): kept for take_submit_error().
+		if (submit_error == VK_SUCCESS)
+			submit_error = result;
+	}
 
 	if (result == VK_ERROR_DEVICE_LOST)
 		managers.breadcrumbs.notify_device_hung();
@@ -1976,7 +1989,12 @@ void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
 	register_time_interval_nolock("CPU", std::move(start_ts), std::move(end_ts), "submit");
 
 	if (result != VK_SUCCESS)
+	{
 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
+		// PUNKTFUNK (patch 0022): kept for take_submit_error().
+		if (submit_error == VK_SUCCESS)
+			submit_error = result;
+	}
 
 	if (result == VK_ERROR_DEVICE_LOST)
 		managers.breadcrumbs.notify_device_hung();

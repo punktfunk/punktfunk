@@ -37,7 +37,7 @@ int main(void) {
      * status, not a read. Only the `cargo test --test c_abi` build defines
      * PUNKTFUNK_FEATURE_QUIC; run.sh builds default features and skips this block. */
 #ifdef PUNKTFUNK_FEATURE_QUIC
-    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 360u : 280u)
+    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 392u : 300u)
         || offsetof(PunktfunkConnectOpts, video_fit) != (sizeof(void *) == 8 ? 100u : 72u)
         || offsetof(PunktfunkConnectOpts, delivery_flags) != (sizeof(void *) == 8 ? 121u : 85u)
         || offsetof(PunktfunkConnectOpts, profile_id) != (sizeof(void *) == 8 ? 128u : 92u)
@@ -57,13 +57,18 @@ int main(void) {
         || offsetof(PunktfunkConnectOpts, monitor_width_mm) != (sizeof(void *) == 8 ? 258u : 178u)
         || offsetof(PunktfunkConnectOpts, vr_projection) != (sizeof(void *) == 8 ? 264u : 184u)
         || offsetof(PunktfunkConnectOpts, vr_headset) != (sizeof(void *) == 8 ? 356u : 276u)
-        || sizeof(PunktfunkVrState) != 328u || offsetof(PunktfunkVrState, head) != 24u
+        || offsetof(PunktfunkConnectOpts, invite_server) != (sizeof(void *) == 8 ? 360u : 280u)
+        || offsetof(PunktfunkConnectOpts, vr_strongest_shape) != (sizeof(void *) == 8 ? 384u : 292u)
+        || sizeof(PunktfunkVrState) != 336u || offsetof(PunktfunkVrState, head) != 24u
         || offsetof(PunktfunkVrState, eyes) != 192u || offsetof(PunktfunkVrState, left) != 232u
+        || offsetof(PunktfunkVrState, eyes_ns) != 328u
+        || offsetof(PunktfunkVrRenderPose, gaze_wanted) != 37u
         || sizeof(PunktfunkVrController) != 48u
         || offsetof(PunktfunkVrController, reported_ns) != 16u
         || sizeof(PunktfunkVrOutput) != 32u || offsetof(PunktfunkVrOutput, trigger_effect) != 20u
         || sizeof(PunktfunkPsvr2Report) != 88u || offsetof(PunktfunkPsvr2Report, due_ns) != 80u
-        || sizeof(PunktfunkVrRenderPose) != 40u || sizeof(PunktfunkPsvr2Pose) != 72u
+        || sizeof(PunktfunkVrRenderPose) != 48u || offsetof(PunktfunkVrRenderPose, shape) != 40u
+        || sizeof(PunktfunkPsvr2Pose) != 72u
         || sizeof(PunktfunkPsvr2Gaze) != 84u || sizeof(PunktfunkPsvr2Distortion) != 36u
         || sizeof(PunktfunkProfileUnlock) != (sizeof(void *) == 8 ? 40u : 24u)
         || sizeof(PunktfunkScreen) != 24u || sizeof(PunktfunkScreenView) != 8u
@@ -119,6 +124,13 @@ int main(void) {
                                                       179, 929, 392)
         != PUNKTFUNK_STATUS_NULL_POINTER) {
         fprintf(stderr, "FAIL: punktfunk_connection_request_mode_on_monitor on a null connection\n");
+        return 1;
+    }
+    /* And for the statistics panel and the battery it shows. */
+    if (punktfunk_connection_hud_battery(NULL, -1, false) != PUNKTFUNK_STATUS_NULL_POINTER
+        || punktfunk_connection_hud_panel(NULL, 2, false, NULL, NULL, 0, NULL)
+            != PUNKTFUNK_STATUS_NULL_POINTER) {
+        fprintf(stderr, "FAIL: a statistics panel call on a null connection\n");
         return 1;
     }
     if (punktfunk_connection_request_screens_view(NULL, NULL, NULL, 0)

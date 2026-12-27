@@ -1344,8 +1344,8 @@ static REFUSED: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// The next converge checks every folder ACE on the folder itself and places any it lacks, tries
-/// a refused folder again, and places every key ACE again. The service asks at start: it runs as
-/// SYSTEM, which may edit a folder like `WindowsApps` that an admin's CLI may not.
+/// a refused folder again, and places every key ACE its key lacks. The service asks at start: it
+/// runs as SYSTEM, which may edit a folder like `WindowsApps` that an admin's CLI may not.
 pub(super) fn recheck_next() {
     RECHECK.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1490,7 +1490,11 @@ pub(super) fn converge_runner_roots(
             new.keys.difference(&old.keys).collect()
         };
         for key in keys {
-            match crate::windows::registry_ace::grant_read(key, sid) {
+            let grant = match crate::windows::registry_ace::holds_read(key, sid) {
+                true => Ok(()),
+                false => crate::windows::registry_ace::grant_read(key, sid),
+            };
+            match grant {
                 Ok(()) => {
                     placed
                         .grantees

@@ -11,8 +11,8 @@
 //! sleep or a lost link it connects as it always did. The reconnect takes about eight seconds
 //! without network, and the saved profile is never written.
 //!
-//! The player turns it on: the `wifi_lock` setting, which the console also offers once after a
-//! stream that a scan stalled.
+//! The player turns it on: the `wifi_lock` setting, which the console and the desktop app also
+//! offer once after a stream that a scan stalled.
 
 use anyhow::{bail, ensure, Context};
 use punktfunk_core::transport::{ifinfo, IFACE_KIND_WIFI};
@@ -230,6 +230,18 @@ pub fn offered() -> bool {
     let wifi =
         |d: &OwnedObjectPath| prop(&bus, d.as_str(), DEVICE, "DeviceType") == Some(TYPE_WIFI);
     devices.iter().any(wifi) && permitted(&bus)
+}
+
+/// Note in the settings that a scan stalled a stream, so the next interface the player sees
+/// offers the lock. On its own thread: the caller feeds the decoder and the write may wait.
+pub fn note_stall() {
+    let write = || drop(crate::trust::Settings::update(|s| s.note_wifi_scan_stall()));
+    let spawned = std::thread::Builder::new()
+        .name("pf-wifi-scan".into())
+        .spawn(write);
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "wifi scan note not written");
+    }
 }
 
 /// Keep the Wi-Fi interface `iface` on the access point it is on. Blocks for the reconnect,

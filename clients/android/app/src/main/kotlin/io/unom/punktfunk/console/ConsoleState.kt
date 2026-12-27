@@ -2,6 +2,7 @@ package io.unom.punktfunk.console
 
 import io.unom.punktfunk.HostServices
 import io.unom.punktfunk.Settings
+import io.unom.punktfunk.kit.Feel
 import io.unom.punktfunk.models.ActiveSession
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
@@ -41,7 +42,7 @@ internal class ConsoleState {
     var onSettingsChange: ((Settings) -> Unit)? = null
     var onQuit: (() -> Unit)? = null
     var onPadAction: ((org.json.JSONObject) -> Unit)? = null
-    var onPulse: ((String) -> Unit)? = null
+    var onFeel: ((Feel) -> Unit)? = null
 
     /** The console's focus, in words, whenever it changes — the shell speaks it to TalkBack. */
     var onAnnounce: ((String) -> Unit)? = null
@@ -63,7 +64,10 @@ internal class ConsoleState {
      */
     var pendingSession: ActiveSession? = null
 
-    /** The driving pad's reading while the console's input test is on (`ConsoleCmd::PadTest`). */
+    /** The pad session the console asked for last, until its job ends. */
+    var padSession: ConsolePad? = null
+
+    /** The input test's reading while it is on (`ConsoleCmd::PadTest`). */
     var padTest: PadTestReading? = null
 
     /** The link [SkiaConsole.ensure] routed: [SkiaConsole.handleDeepLink] skips it once. */

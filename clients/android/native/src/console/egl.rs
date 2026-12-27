@@ -91,6 +91,33 @@ unsafe extern "C" {
     fn eglGetError() -> EGLint;
 }
 
+#[link(name = "GLESv2")]
+unsafe extern "C" {
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    fn glClear(mask: u32);
+}
+
+const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+
+/// Queue one opaque black frame of the window's own size on `window`, so a decoder's last
+/// frame leaves the screen. The decode thread calls it between two decoders. The context
+/// lives for this call, and the window is left with no producer attached: a decoder can
+/// render into it after, which a frame drawn by the CPU rules out.
+pub(crate) fn post_black_frame(window: &ndk::native_window::NativeWindow) -> Result<()> {
+    let egl = EglContext::new(false)?;
+    let surface = egl.window_surface(window)?;
+    // SAFETY: `window_surface` made the context current on this thread, with `surface` as its
+    // framebuffer. Both calls take plain values.
+    unsafe {
+        glClearColor(0.0, 0.0, 0.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    let swapped = surface.swap();
+    // Before `surface` drops: a surface destroyed while current keeps the window attached.
+    egl.release_current();
+    swapped
+}
+
 /// The GL client version the context was created for — Skia's `Interface::new_native()`
 /// discovers the rest itself, but the SkSL mesh backdrop compiles under ES2 restrictions on
 /// a 2.0 context, and the host wants to know which world it is in.

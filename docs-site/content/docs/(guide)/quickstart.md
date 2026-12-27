@@ -1,10 +1,11 @@
 ---
-title: Quick Start
+title: Quick start
 description: From nothing to streaming in five steps — install a host, open its console, pair a device, play.
 ---
 
-Five steps take you from a fresh computer to a stream on your other device. Keep the host on your
-home network, or reach it over a VPN ([Security](/docs/security)).
+Five steps take you from a fresh computer to a stream on your other device. The **host** is the
+computer your games run on. Keep it on your home network; to play from somewhere else, see
+[Away from home](/docs/away-from-home).
 
 ## 1. Install the host
 
@@ -14,8 +15,8 @@ On the computer you stream *from*, follow the page for its system:
 |---|---|---|
 | [Ubuntu](/docs/ubuntu) · [Debian](/docs/debian) · [Fedora](/docs/fedora) · [openSUSE](/docs/opensuse) · [Arch / CachyOS](/docs/arch) · [Omarchy](/docs/omarchy) · [Bazzite](/docs/bazzite) · [SteamOS](/docs/steamos-host) · [NixOS](/docs/nixos) | [Windows 11](/docs/windows-host) | [macOS](/docs/macos-host) |
 
-If your computer is older or unusual, check [Requirements](/docs/requirements) first. On Linux, the
-[guided installer](/docs/install#guided-install) does the same in one command.
+On Linux, the [guided installer](/docs/install#guided-install) does the same with one command. If
+your computer is older or unusual, check [Requirements](/docs/requirements) first.
 
 ## 2. Start it
 
@@ -31,22 +32,46 @@ up for a first stream.
 
 ## 3. Open the web console
 
-In a browser, open **`https://<host-ip>:47992`**. The host signs its own certificate, so the
-browser warns you once: continue anyway. Sign in with the console password:
+The web console is the host's own page in a browser. There you let devices in and change settings.
+
+### On the host itself
+
+- **Windows and Linux:** right-click the status icon beside the clock and choose **Open web
+  console**. No icon? Open `https://127.0.0.1:47992` in a browser.
+- **Mac:** choose **Open Web Console** in the menu bar item. It signs you in, so go on to step 4.
+
+### From another device
+
+Use a phone or laptop on the same network, for example when the host is in Game Mode and shows no
+browser. Open **`https://<address>:47992`**, and put the host's address in place of `<address>`,
+such as `192.168.1.50`. You can find the address in any of these places:
+
+- The guided installer prints the whole link on its last screen.
+- The Punktfunk app from step 4 shows it under **On this network**, on the card of a host you haven't
+  paired yet, as `192.168.1.50:9777`. Leave out `:9777`.
+- On a Windows host, run `ipconfig` and take the **IPv4 Address**.
+- On a Linux host, run `ip route get 1.1.1.1` and take the address after `src`.
+- Your router lists the address of every device on your network.
+
+### Sign in
+
+The browser warns you about the certificate, because the host made it itself. Continue anyway, then
+sign in with the console password:
 
 | Host | Password |
 |---|---|
 | Linux | The one you typed in the guided installer. Otherwise print the generated one: `sed -n 's/^PUNKTFUNK_UI_PASSWORD=//p' ~/.config/punktfunk/web-password` |
 | SteamOS | `sed -n 's/^PUNKTFUNK_UI_PASSWORD=//p' ~/.config/punktfunk/web.env` |
-| Windows | The one you set in the installer, or run `punktfunk-host web password` in an elevated PowerShell |
-| macOS | The last page of the setup window shows it. **Open Web Console** in the menu bar opens the console already signed in. |
+| Windows | The installer's last page shows it. Or run `punktfunk-host web password` in PowerShell opened as administrator. |
+| macOS | The last page of the setup window shows it. You need it only from another device. |
 
-Copy the password before you sign in: after the first sign-in the console keeps only a hash of
-it, and these commands can't show it again. Lost it? [Reset it](/docs/forgot-password).
+Copy the password before you sign in. After the first sign-in the host no longer keeps it in
+readable form, so these commands can't show it again. Lost it?
+[Reset it](/docs/forgot-password).
 
-## 4. Install a client and pair it
+## 4. Install the app and pair it
 
-On the device you stream *to*, install the app from [Install a Client](/docs/install-client).
+On the device you want to play on, [install the app](/docs/install-client).
 Moonlight works too once you [turn GameStream on](/docs/moonlight).
 
 1. Open the app. Your host is in its list, under **On this network**.
@@ -61,13 +86,23 @@ Moonlight works too once you [turn GameStream on](/docs/moonlight).
 4. Click **Approve**, enter your console password and click **Approve** again.
 
 A device pairs once and connects on its own after that. To pair with a PIN instead, or to give a
-device less than full control: [Pairing & Trust](/docs/pairing).
+device less than full control: [Pair a device](/docs/pairing).
+
+**The host isn't in the list?** [Add it by its address](/docs/pairing#add-a-host-by-its-address).
+With a phone, you can also open **Host** in the console, click **Show QR code** and scan it.
 
 ## 5. Stream
 
-Select the host and start streaming. The host creates a display at your device's resolution and
-refresh rate. A desktop app captures your mouse and keyboard; **Ctrl+Alt+Shift+Q** (⌃⌥⇧Q on a
-Mac) releases them.
+Select the host and start streaming. The host makes a screen for your device, at that device's
+resolution and refresh rate.
+
+A desktop app captures your mouse and keyboard. **Ctrl+Alt+Shift+Q** (⌃⌥⇧Q on a Mac) releases them.
+
+**The host's own monitors turn off while a device streams**, and they come back when the stream
+ends. On a Mac host they show the stream's picture instead. To keep them as they are, open
+**Displays** in the console and pick the **Desk PC** preset. The stream is then an extra, empty
+screen beside your monitors. To have your apps open on the device instead, set
+[Your monitors while streaming](/docs/virtual-displays#topology) to **Stay on, stream is main**.
 
 ## Next
 
@@ -75,6 +110,8 @@ Mac) releases them.
   [plugins](/docs/plugins).
 - Set resolution, bitrate, codec and HDR for each device: [Client settings](/docs/client-settings).
   Its **Start in** setting can open the app straight into this host.
-- Stream with nobody logged in: [Running as a service](/docs/running-as-a-service).
+- Several people on one host: [Which way fits you](/docs/several-people).
+- Stream with nobody logged in, or start the host only when you need it:
+  [Keep the host running](/docs/running-as-a-service).
 - Coming from Sunshine or Apollo: [Switching from Sunshine](/docs/switching-from-sunshine).
 - Something wrong: [Troubleshooting](/docs/troubleshooting).

@@ -549,6 +549,7 @@ pub static SETTINGS: &[Setting] = &[
     row("dualsense_usbip", "PUNKTFUNK_DUALSENSE_USBIP", Kind::Bool, D::Bool(false), Input, NextSession, "DualSense over USB/IP", "controller-audio").advanced().only(LINUX),
     // --- Game Mode
     row("gamescope_hdr", "PUNKTFUNK_GAMESCOPE_HDR", Kind::Bool, D::Bool(true), GameMode, NextSession, "Game Mode HDR", "gamescope").only(LINUX),
+    row("vr_game_on_screen", "PUNKTFUNK_VR_GAME_ON_SCREEN", Kind::Bool, D::Bool(false), GameMode, Now, "VR game on the host's screen", "gamescope").only(LINUX),
     row("gamescope_managed", "PUNKTFUNK_GAMESCOPE_MANAGED", Kind::Bool, D::Bool(false), GameMode, NextSession, "Force managed mode", "gamescope").advanced().only(LINUX),
     row("gamescope_vrr", "PUNKTFUNK_GAMESCOPE_VRR", Kind::Bool, D::Bool(true), GameMode, NextSession, "Adaptive sync", "gamescope").advanced().only(LINUX),
     row("gamescope_sdr_nits", "PUNKTFUNK_GAMESCOPE_SDR_NITS", Kind::Int { min: 1, max: 10_000, unit: "nits" }, D::Int(203), GameMode, NextSession, "SDR brightness", "hdr").advanced().only(LINUX),
@@ -569,6 +570,8 @@ pub static SETTINGS: &[Setting] = &[
     // Default OFF: without NAT a router decides who reaches an IPv6 listener.
     row("ipv6", "PUNKTFUNK_IPV6", Kind::Bool, D::Bool(false), Network, Restart, "IPv6", "ports").advanced(),
     row("idle_timeout_ms", "PUNKTFUNK_IDLE_TIMEOUT_MS", Kind::Int { min: 1_000, max: 120_000, unit: "ms" }, D::Int(8_000), Network, Restart, "Disconnect timeout", "configuration").advanced(),
+    // `host` or `host:port`. Empty is no server chosen: the host contacts none and makes no invite.
+    row("invite_server", "PUNKTFUNK_INVITE_SERVER", Kind::Text { max_len: 260 }, D::Str(""), Network, Now, "Invite server", "configuration"),
     // --- Seats: what every seat shares (design/web-console-structure-2026-10.md §2.1)
     // The most seats the box holds. On Windows each takes a display connector from the console
     // host (`pf_paths::seat::seat_slots`).

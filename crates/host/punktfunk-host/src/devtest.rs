@@ -305,7 +305,8 @@ pub fn touchpad_spike() -> Result<()> {
 }
 
 /// What decides HDR on this box: the monitor's colour mode, gamescope's PQ capture and
-/// knob, the encoder's 10-bit profiles, and the verdict for each plane.
+/// knob, the encoder's 10-bit profiles, our capture plugin on Hyprland, and the verdict for
+/// each plane.
 #[cfg(target_os = "linux")]
 pub fn hdr_probe() -> Result<()> {
     let monitor_hdr = pf_capture::gnome_hdr_monitor_active();
@@ -326,6 +327,12 @@ pub fn hdr_probe() -> Result<()> {
     );
     println!("encoder Main10 (HEVC): {hevc10}");
     println!("encoder 10-bit (AV1):  {av110}");
+    if compositor.is_some_and(|c| c.hdr().needs_capture_plugin()) {
+        println!(
+            "Hyprland capture plugin answers:      {}",
+            pf_vdisplay::hyprland_capture_keeps_head_colour()
+        );
+    }
     println!(
         "native-plane HDR on the resolved compositor ({}): {}",
         compositor.map_or("none".to_string(), |c| format!("{c:?}")),

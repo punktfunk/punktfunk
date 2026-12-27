@@ -38,9 +38,11 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi_Common",
     # The Media Foundation encoder backend (`mf.rs`): the MFTs themselves, plus MTA init and
     # the VARIANT `ICodecAPI::SetValue` takes. windows-rs types that property as a VARIANT,
-    # not the PROPVARIANT the C headers imply — hence Ole/Variant, not StructuredStorage.
+    # not the PROPVARIANT the C headers imply. `IMFMediaEventGenerator::QueueEvent` does take a
+    # PROPVARIANT, which is what StructuredStorage is for.
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_Variant",
     # SECURITY_ATTRIBUTES — the PyroWave backend's IDXGIResource1::CreateSharedHandle signature.

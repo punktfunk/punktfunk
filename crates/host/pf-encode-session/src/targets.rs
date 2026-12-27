@@ -12,12 +12,14 @@
 //! [`Targets::framed`] scales: the scale pass runs where the converter would, before it, so a
 //! composed slot is no longer its own scratch and the pointer lands at source size first.
 
+use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+use pf_driver_proto::cursor::{CURSOR_SHAPE_MAX, clip_rect};
 use pf_driver_proto::encode::{EncodeInput, Framing};
 use pf_encode_win::convert::{
-    BgraToYuvPlanes, CursorBlendPass, HdrP010Converter, HdrRgb10Converter, ReframePass,
+    BgraToYuvPlanes, CursorBlendPass, HdrP010Converter, HdrRgb10Converter, Inversion, ReframePass,
     VideoConverter,
 };
 use pf_frame::dxgi::{D3d11Frame, PyroFrameShare};
@@ -26,15 +28,35 @@ use windows::Win32::Graphics::Direct3D11 as d3d;
 use windows::Win32::Graphics::Dxgi::Common as dxgi;
 use windows::core::{Interface as _, PCWSTR};
 
-use crate::{Fail, lock};
+use crate::Fail;
 
-/// Sources on one adapter can share a device's immediate context, and
-/// `SetMultithreadProtected` serialises single calls, not the draw sequences a pass issues.
-/// Held for each pass, always after the source's own state lock.
-static CTX: Mutex<()> = Mutex::new(());
+/// The device's own multithread lock, held for one pass. The immediate context is shared with the
+/// other sources on the device and with the vendor runtimes' threads, whose single calls would
+/// otherwise land between the pass's draws.
+///
+/// Order: the source's state lock, then this one. A runtime takes this lock while it holds locks
+/// of its own, so no encoder call and no wait runs under a `PassLock`.
+struct PassLock(d3d::ID3D11Multithread, PhantomData<*const ()>);
+
+impl PassLock {
+    fn enter(mt: &d3d::ID3D11Multithread) -> Self {
+        // SAFETY: a plain call on a live interface; `drop` leaves on this same thread, since the
+        // raw-pointer marker keeps the guard from being sent to another.
+        unsafe { mt.Enter() };
+        Self(mt.clone(), PhantomData)
+    }
+}
+
+impl Drop for PassLock {
+    fn drop(&mut self) {
+        // SAFETY: pairs the `Enter` in `enter`, on the thread that made it.
+        unsafe { self.0.Leave() };
+    }
+}
 
 /// The pointer a source blends: straight-alpha RGBA at its frame-relative top-left, negative
-/// past the frame's own. `serial` is the OS shape id.
+/// past the frame's own. `invert` is the colour the inverting pixels XOR the screen with
+/// ([`pf_driver_proto::cursor::ShapeRgba`]). `serial` is the OS shape id.
 #[derive(Clone)]
 pub struct CursorImage {
     pub x: i32,
@@ -44,6 +66,7 @@ pub struct CursorImage {
     pub hot_x: u32,
     pub hot_y: u32,
     pub rgba: Arc<Vec<u8>>,
+    pub invert: Arc<Vec<u8>>,
     pub serial: u32,
     pub visible: bool,
 }
@@ -51,6 +74,8 @@ pub struct CursorImage {
 type Tex = d3d::ID3D11Texture2D;
 type Rtv = d3d::ID3D11RenderTargetView;
 type Srv = d3d::ID3D11ShaderResourceView;
+type VideoIn = d3d::ID3D11VideoProcessorInputView;
+type VideoOut = d3d::ID3D11VideoProcessorOutputView;
 
 /// One default-usage texture on `dev` with the given bind and misc flags.
 pub fn make_tex(
@@ -105,6 +130,13 @@ fn srv(dev: &d3d::ID3D11Device, t: &Tex) -> Result<Srv, Fail> {
         (-2, "srv")
     })?;
     v.ok_or((-2, "srv"))
+}
+
+/// What a pass reads a picture through: a shader, or the video engine. A view keeps its texture
+/// alive, so only a texture made here keeps one; a source surface's is dropped inside the pass.
+enum View {
+    Shader(Srv),
+    Video(VideoIn),
 }
 
 /// A shared D3D11 fence, its NT handle and the context that signals it — PyroWave's
@@ -191,20 +223,15 @@ pub fn source_format(kind: InputKind) -> dxgi::DXGI_FORMAT {
 
 enum Planes {
     /// BGRA or FP16: the slot holds the source's own format and the backend converts.
-    Composed(Vec<Tex>),
-    Nv12 {
+    Composed(Vec<(Tex, Rtv)>),
+    /// The video engine's BGRA→BT.709 YUV in the session's range: NV12, or P010 for 10-bit SDR.
+    Video {
         conv: VideoConverter,
-        out: Vec<Tex>,
+        out: Vec<(Tex, VideoOut)>,
     },
     P010 {
         conv: HdrP010Converter,
         out: Vec<(Tex, Rtv, Rtv)>,
-    },
-    /// 10-bit SDR: the same video-engine BGRA→YUV as [`Self::Nv12`], but a P010 target — the
-    /// VideoProcessor writes BT.709 at ten bits, in the session's range.
-    P010Sdr {
-        conv: VideoConverter,
-        out: Vec<Tex>,
     },
     Rgb10 {
         conv: HdrRgb10Converter,
@@ -231,8 +258,9 @@ struct Scale {
 enum ScaleTarget {
     /// A composed kind's slots, which the pass writes directly.
     Slots(Vec<Rtv>),
-    /// The encode-size picture, in the source format, that a converter kind's converter reads.
-    Picture(Tex, Srv, Rtv),
+    /// The encode-size picture, in the source format: the pass writes it through the first view,
+    /// a converter kind's converter reads it through the second.
+    Picture(Rtv, View),
 }
 
 /// The per-slot input targets for one backend, built once from the slot count.
@@ -245,25 +273,29 @@ pub struct Targets {
     kind: InputKind,
     dev: d3d::ID3D11Device,
     ctx: d3d::ID3D11DeviceContext,
+    /// `ctx`'s multithread lock, switched on in [`Self::new`]. See [`PassLock`].
+    mt: d3d::ID3D11Multithread,
     width: u32,
     height: u32,
     planes: Planes,
     /// Per slot: the source copy a deferred pass left for [`Self::frame`], in the source
-    /// format with render-target and shader-resource binds. Made on first use.
-    rgb: Vec<Option<(Tex, Srv)>>,
+    /// format, with the views the pointer is drawn and the next pass reads through. Made on
+    /// first use.
+    rgb: Vec<Option<(Tex, Rtv, View)>>,
     /// Per slot: `rgb` holds the frame and the converter has not run yet.
     deferred: Vec<bool>,
     /// Per slot: `rgb` holds this slot's picture. Unlike [`Self::deferred`] this survives the
     /// convert in [`Self::frame`], because the scratch keeps the pixels — which is what lets a
     /// cursor-only re-encode restore and re-blend without a compose.
     scratch_holds_frame: Vec<bool>,
-    /// The cursor quad, built on first use; `None` after a build failure, logged once.
-    blend: Option<CursorBlendPass>,
+    /// The cursor quad and the patch: what the last blend covered, before it drew,
+    /// `CURSOR_SHAPE_MAX` square, source format, and its view, which an inverting pointer reads.
+    /// One option, so no pointer is drawn that could not be lifted off again. `None` when either
+    /// did not build: no pointer at all.
+    pointer: Option<(CursorBlendPass, Tex, Srv)>,
+    /// A cursor draw did not work, and the log has said so.
     blend_failed: bool,
-    /// What the last cursor blend covered, before it drew: `CURSOR_SHAPE_MAX` square, source
-    /// format, copies only. Made on first blend.
-    patch: Option<Tex>,
-    /// Which slot [`Self::patch`] belongs to and the clipped rectangle it holds. One patch, one
+    /// Which slot the patch belongs to and the clipped rectangle it holds. One patch, one
     /// owner: a blend on another slot replaces it, and only the newest blended slot is ever
     /// restored — it is the pool's stash.
     under: Option<(usize, (u32, u32, u32, u32))>,
@@ -274,7 +306,8 @@ pub struct Targets {
 impl Targets {
     /// `full_range` is the range the session advertised, which the YUV converters write, HDR
     /// included. The PyroWave converters write full range, the only range the host advertises
-    /// for them.
+    /// for them. Everything a frame needs is built here, the pointer included; only a deferred
+    /// pass's scratch waits for its first use.
     pub fn new(
         kind: InputKind,
         dev: &d3d::ID3D11Device,
@@ -287,31 +320,40 @@ impl Targets {
             tracing::warn!("encode: converter build failed: {e:#}");
             (-2, "convert")
         };
+        let mt: d3d::ID3D11Multithread = ctx.cast().map_err(|e| {
+            tracing::warn!("encode: ID3D11Multithread failed: {e:?}");
+            (-2, "multithread")
+        })?;
+        // SAFETY: a device-wide flag on a live context. With it on, every other thread's call on
+        // the context waits for a `PassLock`.
+        let _ = unsafe { mt.SetMultithreadProtected(true) };
         let rt = d3d::D3D11_BIND_RENDER_TARGET.0 as u32;
         let planes = match kind {
             InputKind::Bgra | InputKind::Fp16 => {
                 let bind = rt | d3d::D3D11_BIND_SHADER_RESOURCE.0 as u32;
-                let slots = (0..slots)
-                    .map(|_| make_tex(dev, (w, h), source_format(kind), bind, 0))
-                    .collect::<Result<_, _>>()?;
-                Planes::Composed(slots)
+                let mut out = Vec::with_capacity(slots);
+                for _ in 0..slots {
+                    let t = make_tex(dev, (w, h), source_format(kind), bind, 0)?;
+                    let v = rtv(dev, &t)?;
+                    out.push((t, v));
+                }
+                Planes::Composed(out)
             }
-            InputKind::Nv12 => {
+            InputKind::Nv12 | InputKind::P010Sdr => {
+                let format = if kind == InputKind::Nv12 {
+                    dxgi::DXGI_FORMAT_NV12
+                } else {
+                    dxgi::DXGI_FORMAT_P010
+                };
                 let conv =
-                    VideoConverter::new(dev, ctx, w, h, false, full_range).map_err(convert_err)?;
-                let out = (0..slots)
-                    .map(|_| make_tex(dev, (w, h), dxgi::DXGI_FORMAT_NV12, rt, 0))
-                    .collect::<Result<_, _>>()?;
-                Planes::Nv12 { conv, out }
-            }
-            InputKind::P010Sdr => {
-                // 8-bit BGRA in, P010 out: the video engine writes BT.709 at ten bits.
-                let conv =
-                    VideoConverter::new(dev, ctx, w, h, false, full_range).map_err(convert_err)?;
-                let out = (0..slots)
-                    .map(|_| make_tex(dev, (w, h), dxgi::DXGI_FORMAT_P010, rt, 0))
-                    .collect::<Result<_, _>>()?;
-                Planes::P010Sdr { conv, out }
+                    VideoConverter::new(dev, ctx, w, h, format, full_range).map_err(convert_err)?;
+                let mut out = Vec::with_capacity(slots);
+                for _ in 0..slots {
+                    let t = make_tex(dev, (w, h), format, rt, 0)?;
+                    let v = conv.output_view(&t).map_err(convert_err)?;
+                    out.push((t, v));
+                }
+                Planes::Video { conv, out }
             }
             InputKind::P010 | InputKind::P010Wcg => {
                 let conv = if kind == InputKind::P010 {
@@ -379,19 +421,29 @@ impl Targets {
                 }
             }
         };
+        let pointer = CursorBlendPass::new(dev)
+            .map_err(|e| tracing::warn!("encode: cursor blend pass did not build: {e:#}"))
+            .ok()
+            .and_then(|pass| {
+                let size = (CURSOR_SHAPE_MAX, CURSOR_SHAPE_MAX);
+                let read = d3d::D3D11_BIND_SHADER_RESOURCE.0 as u32;
+                let patch = make_tex(dev, size, source_format(kind), read, 0).ok()?;
+                let view = srv(dev, &patch).ok()?;
+                Some((pass, patch, view))
+            });
         Ok(Self {
             kind,
             dev: dev.clone(),
             ctx: ctx.clone(),
+            mt,
             width: w,
             height: h,
             planes,
             rgb: (0..slots).map(|_| None).collect(),
             deferred: vec![false; slots],
             scratch_holds_frame: vec![false; slots],
-            blend: None,
+            pointer,
             blend_failed: false,
-            patch: None,
             under: None,
             scale: None,
         })
@@ -415,18 +467,14 @@ impl Targets {
         let fp16 = source_format(self.kind) == dxgi::DXGI_FORMAT_R16G16B16A16_FLOAT;
         let pass = ReframePass::new(&self.dev, framing.crop, size, fp16).map_err(fail)?;
         let target = match &self.planes {
-            Planes::Composed(slots) => ScaleTarget::Slots(
-                slots
-                    .iter()
-                    .map(|t| rtv(&self.dev, t))
-                    .collect::<Result<_, _>>()?,
-            ),
+            Planes::Composed(slots) => {
+                ScaleTarget::Slots(slots.iter().map(|(_, r)| r.clone()).collect())
+            }
             _ => {
                 let bind =
                     (d3d::D3D11_BIND_RENDER_TARGET.0 | d3d::D3D11_BIND_SHADER_RESOURCE.0) as u32;
                 let t = make_tex(&self.dev, size, source_format(self.kind), bind, 0)?;
-                let (v, r) = (srv(&self.dev, &t)?, rtv(&self.dev, &t)?);
-                ScaleTarget::Picture(t, v, r)
+                ScaleTarget::Picture(rtv(&self.dev, &t)?, self.converter_view(&t)?)
             }
         };
         self.scale = Some(Scale {
@@ -449,12 +497,38 @@ impl Targets {
         matches!(self.planes, Planes::Composed(_)) && self.scale.is_none()
     }
 
+    /// Whether slot `i` has a picture a pointer can be drawn on: it is its own scratch, or its
+    /// pass kept a copy before the converter.
+    pub fn plated(&self, i: usize) -> bool {
+        self.slot_is_scratch() || self.scratch_holds_frame[i]
+    }
+
     /// The picture slot `i`'s pointer is drawn on: the slot when it is its own scratch, else
     /// its RGB scratch.
-    fn blend_target(&self, i: usize) -> Option<Tex> {
+    fn blend_target(&self, i: usize) -> Option<(Tex, Rtv)> {
         match &self.planes {
             Planes::Composed(slots) if self.scale.is_none() => Some(slots[i].clone()),
-            _ => self.rgb[i].as_ref().map(|(t, _)| t.clone()),
+            _ => (self.rgb[i].as_ref()).map(|(t, r, _)| (t.clone(), r.clone())),
+        }
+    }
+
+    /// The view this kind's converter reads `t` through.
+    fn converter_view(&self, t: &Tex) -> Result<View, Fail> {
+        match &self.planes {
+            Planes::Video { conv, .. } => conv.input_view(t).map(View::Video).map_err(|e| {
+                tracing::warn!("encode: {e:#}");
+                (-2, "view")
+            }),
+            _ => srv(&self.dev, t).map(View::Shader),
+        }
+    }
+
+    /// The view [`Self::convert`] reads `t`, a source-size picture, through: the scale pass's
+    /// when framed, else the converter's.
+    fn source_view(&self, t: &Tex) -> Result<View, Fail> {
+        match self.scale {
+            Some(_) => srv(&self.dev, t).map(View::Shader),
+            None => self.converter_view(t),
         }
     }
 
@@ -462,20 +536,18 @@ impl Targets {
     /// pointer-free picture instead of piling onto the old one. Nothing saved means nothing to
     /// put back — a slot no blend has touched is already clean.
     ///
-    /// `Err` when a slot that is not its own scratch has no frame in its RGB scratch: blending
-    /// began after the pass that filled the slot, so there is nothing to re-blend until the
-    /// next compose. An unframed composed slot is its own scratch and is always restorable.
+    /// `Err` when the slot has no picture to blend on ([`Self::plated`]).
     pub fn restore_under(&mut self, i: usize) -> Result<(), Fail> {
         let converter = !self.slot_is_scratch();
-        if converter && !self.scratch_holds_frame[i] {
+        if !self.plated(i) {
             return Err((-2, "scratch"));
         }
-        let _ctx = lock(&CTX);
+        let _pass = PassLock::enter(&self.mt);
         if let Some((owner, (x, y, w, h))) = self.under
             && owner == i
         {
-            let dst = self.blend_target(i).ok_or((-2, "scratch"))?;
-            let patch = self.patch.as_ref().ok_or((-2, "patch"))?;
+            let (dst, _) = self.blend_target(i).ok_or((-2, "scratch"))?;
+            let (_, patch, _) = self.pointer.as_ref().ok_or((-2, "patch"))?;
             let region = d3d::D3D11_BOX {
                 left: 0,
                 top: 0,
@@ -486,7 +558,7 @@ impl Targets {
             };
             // SAFETY: `dst` is this slot's live RGB image and `patch` holds exactly `w`×`h` of
             // it, saved at `(x, y)` from the same texture in `save_under`. Same device, whose
-            // immediate context is multithread-protected by whoever made it.
+            // immediate context `_pass` holds.
             unsafe {
                 self.ctx
                     .CopySubresourceRegion(&dst, 0, x, y, 0, patch, 0, Some(&region));
@@ -505,10 +577,11 @@ impl Targets {
     /// composed kinds, the video engine for NV12, a draw for P010 and the planar pair, each
     /// after the scale pass when framed. With `defer` every slot that is not its own scratch
     /// copies into its RGB scratch instead and converts in [`Self::frame`], after the cursor
-    /// blend. `src` needs no bind flags beyond what the shader passes read through an SRV
-    /// created per call.
+    /// blend. `src` needs no bind flags beyond what a shader or video-processor view asks for.
+    /// That view is made here and gone on return: a swap chain takes its surface back right after
+    /// the pass, and a reference still held would leak the chain's surfaces.
     pub fn pass(&mut self, src: &Tex, i: usize, defer: bool) -> Result<(), Fail> {
-        let _ctx = lock(&CTX);
+        let _pass = PassLock::enter(&self.mt);
         self.deferred[i] = false;
         self.scratch_holds_frame[i] = false;
         // Fresh pixels: whatever the last blend on this slot covered is gone with them.
@@ -517,12 +590,12 @@ impl Targets {
         }
         if let (Planes::Composed(slots), None) = (&self.planes, &self.scale) {
             // SAFETY: `src` and the slot are live same-size textures on the same device, whose
-            // immediate context is multithread-protected by whoever made it.
-            unsafe { self.ctx.CopyResource(&slots[i], src) };
+            // immediate context `_pass` holds.
+            unsafe { self.ctx.CopyResource(&slots[i].0, src) };
             return Ok(());
         }
         if !defer {
-            return self.convert(src, None, i);
+            return self.convert(&self.source_view(src)?, i);
         }
         if self.rgb[i].is_none() {
             let bind = (d3d::D3D11_BIND_RENDER_TARGET.0 | d3d::D3D11_BIND_SHADER_RESOURCE.0) as u32;
@@ -533,10 +606,10 @@ impl Targets {
                 bind,
                 0,
             )?;
-            let v = srv(&self.dev, &t)?;
-            self.rgb[i] = Some((t, v));
+            let (target, view) = (rtv(&self.dev, &t)?, self.source_view(&t)?);
+            self.rgb[i] = Some((t, target, view));
         }
-        let (scratch, _) = self.rgb[i].as_ref().ok_or((-2, "scratch"))?;
+        let (scratch, ..) = self.rgb[i].as_ref().ok_or((-2, "scratch"))?;
         // SAFETY: as the BGRA copy — same size and format by construction, same device.
         unsafe { self.ctx.CopyResource(scratch, src) };
         self.deferred[i] = true;
@@ -546,10 +619,9 @@ impl Targets {
 
     /// Keep what the cursor quad is about to cover, so a later pointer move can put the picture
     /// back without a full-frame copy. At most `CURSOR_SHAPE_MAX` square, clipped to the target
-    /// ([`pf_driver_proto::cursor::clip_rect`]) — a pointer half off an edge saves only the half
-    /// the blend will actually write. Failure leaves nothing recorded, so no wrong restore.
+    /// ([`clip_rect`]) — a pointer half off an edge saves only the half the blend will actually
+    /// write, and one wholly outside writes nothing and saves nothing.
     fn save_under(&mut self, i: usize, dst: &Tex, cursor: &CursorImage) {
-        use pf_driver_proto::cursor::{CURSOR_SHAPE_MAX, clip_rect};
         self.under = None;
         // The shape came through `shape_rgba`, which clamps to the declared max; the patch is
         // built for exactly that, so this is what keeps the copy inside it.
@@ -558,20 +630,10 @@ impl Targets {
             cursor.h.min(CURSOR_SHAPE_MAX),
         );
         let (sw, sh) = self.source_size();
-        let Some(rect) = clip_rect(cursor.x, cursor.y, w, h, sw, sh) else {
+        let Some((_, patch, _)) = &self.pointer else {
             return;
         };
-        if self.patch.is_none() {
-            self.patch = make_tex(
-                &self.dev,
-                (CURSOR_SHAPE_MAX, CURSOR_SHAPE_MAX),
-                source_format(self.kind),
-                0,
-                0,
-            )
-            .ok();
-        }
-        let Some(patch) = self.patch.as_ref() else {
+        let Some(rect) = clip_rect(cursor.x, cursor.y, w, h, sw, sh) else {
             return;
         };
         let (x, y, w, h) = rect;
@@ -584,8 +646,8 @@ impl Targets {
             back: 1,
         };
         // SAFETY: `dst` is the slot's live RGB image at this target's size and format; `region`
-        // is clipped to it and no wider than the patch. Same device, whose immediate context is
-        // multithread-protected by whoever made it.
+        // is clipped to it and no wider than the patch. Same device, whose immediate context the
+        // caller's `PassLock` holds.
         unsafe {
             self.ctx
                 .CopySubresourceRegion(patch, 0, 0, 0, 0, dst, 0, Some(&region));
@@ -593,65 +655,44 @@ impl Targets {
         self.under = Some((i, rect));
     }
 
-    /// The scale pass when framed, then the converter, for slot `i` from `src`; `view` is its
-    /// cached SRV, else one is made. Unframed, this is [`Self::convert_from`] alone.
-    fn convert(&self, src: &Tex, view: Option<&Srv>, i: usize) -> Result<(), Fail> {
+    /// The scale pass when framed, then the converter, for slot `i` from a [`Self::source_view`].
+    /// Unframed, this is [`Self::convert_from`] alone.
+    fn convert(&self, view: &View, i: usize) -> Result<(), Fail> {
         let Some(scale) = &self.scale else {
-            return self.convert_from(src, view, i);
+            return self.convert_from(view, i);
         };
-        let view = match view {
-            Some(v) => v.clone(),
-            None => srv(&self.dev, src)?,
+        let View::Shader(src) = view else {
+            return Err((-2, "view"));
         };
         match &scale.target {
-            ScaleTarget::Slots(rtvs) => scale.pass.scale(&self.ctx, &view, &rtvs[i]),
-            ScaleTarget::Picture(t, v, r) => {
-                scale.pass.scale(&self.ctx, &view, r);
-                return self.convert_from(t, Some(v), i);
+            ScaleTarget::Slots(rtvs) => scale.pass.scale(&self.ctx, src, &rtvs[i]),
+            ScaleTarget::Picture(target, picture) => {
+                scale.pass.scale(&self.ctx, src, target);
+                return self.convert_from(picture, i);
             }
         }
         Ok(())
     }
 
-    /// The converter for slot `i` from `src`; `view` is its cached SRV, else one is made.
-    fn convert_from(&self, src: &Tex, view: Option<&Srv>, i: usize) -> Result<(), Fail> {
-        let convert_err = |e: anyhow::Error| {
+    /// The converter for slot `i` from a [`Self::converter_view`].
+    fn convert_from(&self, view: &View, i: usize) -> Result<(), Fail> {
+        let (ctx, w, h) = (&self.ctx, self.width, self.height);
+        match (&self.planes, view) {
+            (Planes::Composed(_), _) => Ok(()),
+            (Planes::Video { conv, out }, View::Video(v)) => conv.blt(v, &out[i].1),
+            (Planes::P010 { conv, out }, View::Shader(v)) => {
+                conv.convert(ctx, v, &out[i].1, &out[i].2, w, h)
+            }
+            (Planes::Rgb10 { conv, out }, View::Shader(v)) => conv.convert(ctx, v, &out[i].1, w, h),
+            (Planes::Planar { conv, y, cbcr, .. }, View::Shader(v)) => {
+                conv.convert(ctx, v, &y[i].1, &cbcr[i].1, w, h)
+            }
+            _ => return Err((-2, "view")),
+        }
+        .map_err(|e| {
             tracing::warn!("encode: convert failed: {e:#}");
             (-2, "convert")
-        };
-        let view = || match view {
-            Some(v) => Ok(v.clone()),
-            None => srv(&self.dev, src),
-        };
-        match &self.planes {
-            Planes::Composed(_) => {}
-            Planes::Nv12 { conv, out } => conv.convert(src, &out[i]).map_err(convert_err)?,
-            Planes::P010Sdr { conv, out } => conv.convert(src, &out[i]).map_err(convert_err)?,
-            Planes::P010 { conv, out } => conv
-                .convert(
-                    &self.ctx,
-                    &view()?,
-                    &out[i].1,
-                    &out[i].2,
-                    self.width,
-                    self.height,
-                )
-                .map_err(convert_err)?,
-            Planes::Rgb10 { conv, out } => conv
-                .convert(&self.ctx, &view()?, &out[i].1, self.width, self.height)
-                .map_err(convert_err)?,
-            Planes::Planar { conv, y, cbcr, .. } => conv
-                .convert(
-                    &self.ctx,
-                    &view()?,
-                    &y[i].1,
-                    &cbcr[i].1,
-                    self.width,
-                    self.height,
-                )
-                .map_err(convert_err)?,
-        }
-        Ok(())
+        })
     }
 
     /// Draw `cursor` over slot `i`'s RGB image at source size — the slot itself when it is its
@@ -662,24 +703,14 @@ impl Targets {
         if !self.slot_is_scratch() && !self.deferred[i] {
             return;
         }
-        let Some(dst) = self.blend_target(i) else {
+        let Some((dst, target)) = self.blend_target(i) else {
             return;
         };
-        if self.blend.is_none() && !self.blend_failed {
-            match CursorBlendPass::new(&self.dev) {
-                Ok(p) => self.blend = Some(p),
-                Err(e) => {
-                    self.blend_failed = true;
-                    tracing::warn!("encode: cursor blend pass did not build: {e:#}");
-                }
-            }
-        }
-        if self.blend.is_none() {
-            return;
-        }
         // Before the draw: what the quad covers is only recoverable now.
         self.save_under(i, &dst, cursor);
-        let pass = self.blend.as_mut().expect("checked just above");
+        let Some((pass, _, under)) = &mut self.pointer else {
+            return;
+        };
         let overlay = CursorOverlay {
             x: cursor.x,
             y: cursor.y,
@@ -692,8 +723,19 @@ impl Targets {
             visible: true,
         };
         let linear_scale = if fp16 { scale } else { 0.0 };
-        if let Err(e) = pass.blend(&self.dev, &self.ctx, &dst, &overlay, linear_scale)
-            && !self.blend_failed
+        let invert = Inversion {
+            xor: &cursor.invert,
+            under,
+            at: self.under.map_or((0, 0), |(_, (x, y, ..))| (x, y)),
+        };
+        if let Err(e) = pass.blend(
+            &self.dev,
+            &self.ctx,
+            &target,
+            &overlay,
+            &invert,
+            linear_scale,
+        ) && !self.blend_failed
         {
             self.blend_failed = true;
             tracing::warn!("encode: cursor blend draw failed: {e:#}");
@@ -728,19 +770,18 @@ impl Targets {
         pts_ns: u64,
         cursor: Option<(CursorImage, f32)>,
     ) -> Result<CapturedFrame, Fail> {
-        let _ctx = lock(&CTX);
+        let _pass = PassLock::enter(&self.mt);
         if let Some((image, scale)) = cursor {
             self.blend(i, &image, scale);
         }
         if self.deferred[i] {
             self.deferred[i] = false;
-            let (t, v) = self.rgb[i].clone().ok_or((-2, "scratch"))?;
-            self.convert(&t, Some(&v), i)?;
+            let (_, _, view) = self.rgb[i].as_ref().ok_or((-2, "scratch"))?;
+            self.convert(view, i)?;
         }
         let (texture, pyro) = match &mut self.planes {
-            Planes::Composed(slots) => (slots[i].clone(), None),
-            Planes::Nv12 { out, .. } => (out[i].clone(), None),
-            Planes::P010Sdr { out, .. } => (out[i].clone(), None),
+            Planes::Composed(slots) => (slots[i].0.clone(), None),
+            Planes::Video { out, .. } => (out[i].0.clone(), None),
             Planes::P010 { out, .. } => (out[i].0.clone(), None),
             Planes::Rgb10 { out, .. } => (out[i].0.clone(), None),
             Planes::Planar {
@@ -790,10 +831,8 @@ impl Drop for Targets {
     fn drop(&mut self) {
         self.planes = Planes::Composed(Vec::new());
         self.rgb.clear();
-        self.patch = None;
-        self.blend = None;
+        self.pointer = None;
         self.scale = None;
-        let _ctx = lock(&CTX);
         // SAFETY: a single call on the device's multithread-protected context.
         unsafe { self.ctx.Flush() };
     }
@@ -872,7 +911,7 @@ mod tests {
             panic!("BGRA targets only")
         };
         let format = dxgi::DXGI_FORMAT_B8G8R8A8_UNORM;
-        let (bytes, pitch) = staged(&t.dev, ctx, &slots[0], (w, h), format);
+        let (bytes, pitch) = staged(&t.dev, ctx, &slots[0].0, (w, h), format);
         bytes
             .chunks(pitch)
             .flat_map(|row| &row[..(w * 4) as usize])
@@ -958,6 +997,7 @@ mod tests {
             hot_x: 0,
             hot_y: 0,
             rgba: Arc::new(vec![0xFF; 16 * 16 * 4]),
+            invert: Arc::default(),
             serial: 1,
             visible: true,
         }
@@ -984,6 +1024,123 @@ mod tests {
 
         t.restore_under(0).expect("restore");
         assert_eq!(read_back(&t, &ctx, w, h), clean, "restore left the pointer");
+    }
+
+    /// A pointer whose left half inverts and whose right half is the transparent field.
+    fn beam(x: i32, y: i32) -> CursorImage {
+        let layer = |inverted: [u8; 4]| -> Arc<Vec<u8>> {
+            let px = |i| if i % 16 < 8 { inverted } else { [0; 4] };
+            Arc::new((0..256).flat_map(px).collect())
+        };
+        CursorImage {
+            rgba: layer(pf_driver_proto::cursor::INVERT_RGBA),
+            invert: layer([0xFF; 4]),
+            ..pointer(x, y)
+        }
+    }
+
+    /// An I-beam's pixels show as the opposite of what is under them, on any background, and its
+    /// other pixels leave the picture alone, also where it hangs off an edge.
+    #[test]
+    fn an_inverting_pointer_shows_the_opposite_of_the_picture() {
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let (w, h) = (64u32, 64u32);
+        let mut t = Targets::new(InputKind::Bgra, &dev, &ctx, (w, h), 1, true).expect("targets");
+        t.pass(&source(&dev, w, h), 0, true).expect("pass");
+        let clean = read_back(&t, &ctx, w, h);
+
+        for (left, top) in [(8, 8), (-4, 56)] {
+            t.blend(0, &beam(left, top), 0.0);
+            let drawn = read_back(&t, &ctx, w, h);
+            for (i, (was, is)) in clean.chunks(4).zip(drawn.chunks(4)).enumerate() {
+                let (x, y) = (i as i32 % w as i32, i as i32 / w as i32);
+                let want = if (left..left + 8).contains(&x) && (top..top + 16).contains(&y) {
+                    [255 - was[0], 255 - was[1], 255 - was[2]]
+                } else {
+                    [was[0], was[1], was[2]]
+                };
+                let off = (0..3).map(|c| want[c].abs_diff(is[c])).max();
+                assert!(off <= Some(1), "({x},{y}): {was:?} became {is:?}");
+            }
+            t.restore_under(0).expect("restore");
+            assert_eq!(read_back(&t, &ctx, w, h), clean, "restore left the pointer");
+        }
+    }
+
+    /// On an HDR desktop SDR content ends at the desktop's SDR white, not at 1.0, and that is
+    /// what a pixel inverts against. Content brighter than that turns black.
+    #[test]
+    fn an_inverting_pointer_on_an_hdr_desktop_uses_its_sdr_white() {
+        const WHITE: f32 = 3.0;
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let linear = |code: f32| match code / 255.0 {
+            v if v <= 0.04045 => v / 12.92,
+            v => ((v + 0.055) / 1.055).powf(2.4),
+        };
+        // Zero and positive normal values are all this holds.
+        let half = |v: f32| match v.to_bits() {
+            0 => 0u16,
+            b => ((b >> 13) - (112 << 10)) as u16,
+        };
+        let float = |h: u16| match h {
+            0 => 0.0,
+            h => f32::from_bits((u32::from(h) + (112 << 10)) << 13),
+        };
+        // One gray per row; the last two are HDR highlights.
+        let rows: Vec<f32> = (0..16)
+            .map(|y| match y {
+                14.. => WHITE * (y - 12) as f32,
+                y => WHITE * linear(y as f32 * 255.0 / 13.0),
+            })
+            .collect();
+        let px: Vec<u8> = (rows.iter())
+            .flat_map(|&v| [half(v), half(v), half(v), half(1.0)].repeat(16))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let (kind, size) = (InputKind::Rgb10, (16u32, 16u32));
+        let mut t = Targets::new(kind, &dev, &ctx, size, 1, true).expect("targets");
+        let src = upload(&dev, size, source_format(kind), &px);
+        t.pass(&src, 0, true).expect("pass");
+        t.blend(0, &beam(0, 0), WHITE);
+
+        let scratch = t.rgb[0].as_ref().expect("scratch").0.clone();
+        let (bytes, pitch) = staged(&dev, &ctx, &scratch, size, source_format(kind));
+        for (y, &was) in rows.iter().enumerate() {
+            let red = |x: usize| {
+                let at = y * pitch + x * 8;
+                float(u16::from_le_bytes([bytes[at], bytes[at + 1]]))
+            };
+            let want = WHITE * linear((13 - y.min(13)) as f32 * 255.0 / 13.0);
+            assert!(
+                (red(3) - want).abs() < 0.02,
+                "row {y}: {was} became {}",
+                red(3)
+            );
+            assert!((red(12) - was).abs() < 0.02, "row {y}: the field changed");
+        }
+    }
+
+    /// A pass with no pointer to draw keeps no copy, and the slot says so.
+    #[test]
+    fn only_a_deferred_pass_leaves_a_picture_to_draw_on() {
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let (kind, size) = (InputKind::Rgb10, (64u32, 64u32));
+        let mut t = Targets::new(kind, &dev, &ctx, size, 1, true).expect("targets");
+        let src = bands(&dev, kind, size);
+        t.pass(&src, 0, false).expect("pass");
+        assert!(!t.plated(0) && t.restore_under(0).is_err());
+        assert!(t.rgb[0].is_none(), "a hidden pointer costs no copy");
+        t.pass(&src, 0, true).expect("pass");
+        assert!(t.plated(0) && t.restore_under(0).is_ok());
     }
 
     /// A pointer hanging off the edge saves only the part the blend can write, and the restore
@@ -1013,6 +1170,54 @@ mod tests {
         t.blend(0, &pointer(200, 200), 0.0);
         t.restore_under(0).expect("restore");
         assert_eq!(read_back(&t, &ctx, w, h), clean);
+    }
+
+    /// The quad and the patch are built with the slots. A device that made neither sends the
+    /// frame without a pointer, and the slot stays clean for the next pointer move.
+    #[test]
+    fn a_pointer_that_cannot_be_lifted_off_is_not_drawn() {
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let (w, h) = (64u32, 64u32);
+        let mut t = Targets::new(InputKind::Bgra, &dev, &ctx, (w, h), 1, true).expect("targets");
+        assert!(
+            t.pointer.is_some(),
+            "the first pointer would build its pass"
+        );
+        t.pass(&source(&dev, w, h), 0, true).expect("pass");
+        let clean = read_back(&t, &ctx, w, h);
+
+        t.pointer = None;
+        t.frame(0, 0, Some((pointer(8, 8), 0.0))).expect("frame");
+        assert_eq!(read_back(&t, &ctx, w, h), clean);
+        t.restore_under(0).expect("nothing to lift off");
+    }
+
+    /// Another thread's call on the context waits for the whole pass, not for one draw.
+    #[test]
+    fn a_pass_keeps_other_threads_off_the_context() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let Some((dev, ctx)) = device() else {
+            eprintln!("no D3D11 device (not even WARP) — skipping");
+            return;
+        };
+        let t = Targets::new(InputKind::Bgra, &dev, &ctx, (64, 64), 1, true).expect("targets");
+        let done = Arc::new(AtomicBool::new(false));
+        let pass = PassLock::enter(&t.mt);
+        let other = std::thread::spawn({
+            let done = done.clone();
+            move || {
+                // SAFETY: a single call on the live, multithread-protected context.
+                unsafe { ctx.Flush() };
+                done.store(true, Ordering::SeqCst);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!done.load(Ordering::SeqCst), "a call landed inside a pass");
+        drop(pass);
+        other.join().expect("join");
     }
 
     /// A framed slot holds the source scaled to the encode size, and a pointer blended at
@@ -1061,8 +1266,9 @@ mod tests {
 
     /// Each YUV converter writes the range it was built for. In 10-bit codes, black's Y, white's
     /// Y and blue's Cb are 0, 1023, 1023 at full range and 64, 940, 960 at studio. HDR checks
-    /// luma only: BT.709 blue is not BT.2020 blue. The video-engine kinds need a video device,
-    /// which WARP lacks.
+    /// luma only: BT.709 blue is not BT.2020 blue. Each runs from the source and from a deferred
+    /// copy, unframed and scaled to half. The video-engine kinds need a video device, which WARP
+    /// lacks.
     #[test]
     fn the_converters_write_the_advertised_range() {
         let Some((dev, ctx)) = device() else {
@@ -1081,12 +1287,24 @@ mod tests {
                 eprintln!("{kind:?}: no video device — skipping");
                 continue;
             }
-            for full_range in [true, false] {
-                let mut t = Targets::new(kind, &dev, &ctx, (w, h), 1, full_range).expect("targets");
-                t.pass(&bands(&dev, kind, (w, h)), 0, false).expect("pass");
+            for case in 0..8u32 {
+                let (full_range, defer, by) = (case & 1 == 0, case & 2 != 0, 1 + (case >> 2));
+                let source = (w * by, h * by);
+                let framing = Framing {
+                    source,
+                    crop: [0, 0, source.0, source.1],
+                    encode: (w, h),
+                };
+                let mut t = Targets::new(kind, &dev, &ctx, (w, h), 1, full_range)
+                    .and_then(|t| t.framed(&framing))
+                    .expect("targets");
+                t.pass(&bands(&dev, kind, source), 0, defer).expect("pass");
+                t.frame(0, 0, None).expect("frame");
                 let (tex, format) = match &t.planes {
-                    Planes::Nv12 { out, .. } => (&out[0], dxgi::DXGI_FORMAT_NV12),
-                    Planes::P010Sdr { out, .. } => (&out[0], dxgi::DXGI_FORMAT_P010),
+                    Planes::Video { out, .. } if kind == InputKind::Nv12 => {
+                        (&out[0].0, dxgi::DXGI_FORMAT_NV12)
+                    }
+                    Planes::Video { out, .. } => (&out[0].0, dxgi::DXGI_FORMAT_P010),
                     Planes::P010 { out, .. } => (&out[0].0, dxgi::DXGI_FORMAT_P010),
                     _ => unreachable!("{kind:?} is a YUV kind"),
                 };
@@ -1118,7 +1336,7 @@ mod tests {
                         .zip(want)
                         .take(checked)
                         .all(|(g, e)| g.abs_diff(e) <= 4),
-                    "{kind:?} full_range {full_range}: {got:?}, want {want:?}"
+                    "{kind:?} full_range {full_range} defer {defer} 1/{by}: {got:?}, want {want:?}"
                 );
             }
         }

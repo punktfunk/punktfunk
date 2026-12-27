@@ -1,6 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { ComponentProps, ReactNode } from "react";
+import { userEvent, within } from "storybook/test";
 import type { SessionSettingsState } from "@/api/gen/model/sessionSettingsState";
+import { m } from "@/paraglide/messages";
+import { AccountsView } from "@/sections/Profiles/accounts";
+import { AgeLimitView } from "@/sections/Profiles/ageLimit";
 import { GameExitFixed, GameExitView } from "@/sections/Profiles/session";
 import {
 	AddProfileDialog,
@@ -319,17 +323,23 @@ const exit = (
 	settings: { session_on_game_exit: end },
 });
 
-/** The pencil's dialog for `name` of the Windows box, with `exit` under the name. */
-const edit = (name: string, exit?: ReactNode) => {
+/** **Edit profile** for `name` of the Windows box, with `exit` under the colour. */
+const edit = (
+	name: string,
+	exit?: ReactNode,
+	more: Partial<ComponentProps<typeof EditProfileDialog>> = {},
+) => {
 	const profile = profilesWindows.find((p) => p.display_name === name);
 	return (
 		<>
 			{profile && (
 				<EditProfileDialog
 					profile={profile}
-					exit={exit}
-					onRename={noop}
+					parts={exit}
+					isPending={false}
+					onSave={noop}
 					onClose={noop}
+					{...more}
 				/>
 			)}
 		</>
@@ -350,6 +360,50 @@ const exitView = (
 		{...more}
 	/>
 );
+
+/** **Age limit** in the edit dialog, over what a game's exit does. */
+export const EditAgeLimit: Story = {
+	render: () =>
+		edit(
+			"Kid",
+			<>
+				<AgeLimitView
+					name="Kid"
+					value="PEGI 12"
+					error={null}
+					onRetry={noop}
+					busy={false}
+					onPick={noop}
+				/>
+				{exitView(exit(false, true))}
+			</>,
+		),
+};
+
+/** **Launcher accounts** in the edit dialog: two Steam accounts on the host, one of them picked. */
+export const EditAccounts: Story = {
+	render: () =>
+		edit(
+			"Anna",
+			<AccountsView
+				sources={[
+					{
+						source: "steam",
+						label: "Steam",
+						accounts: [
+							{ id: "1", name: "Anna" },
+							{ id: "2", name: "Leon" },
+						],
+						chosen: ["1"],
+					},
+				]}
+				error={null}
+				onRetry={noop}
+				busy={false}
+				onChoose={noop}
+			/>,
+		),
+};
 
 /** Kid's seat follows the host, which ends the session. */
 export const EditFollowsHost: Story = {
@@ -384,9 +438,37 @@ export const EditOwnLinuxAccount: Story = {
 	render: () => edit("Oma", <GameExitFixed name="Oma" />),
 };
 
-/** Anna shares the owner's desktop: the pencil only renames. */
+/** Anna shares the owner's desktop: her name and her colour. */
 export const EditShared: Story = {
 	render: () => edit("Anna"),
+};
+
+/** A desktop of its own on Linux also asks what the stream opens. */
+export const EditOwnLinuxDesktop: Story = {
+	render: () => edit("Kid", exitView(exit(false, true)), { asksHome: true }),
+};
+
+/** Kid is the default. The open ⋯ menu of another profile offers to take its place. */
+export const AnotherDefault: Story = {
+	args: {
+		onMakeDefault: noop,
+		profiles: {
+			data: profilesEvery.map((p) => ({
+				...p,
+				default: p.display_name === "Kid",
+			})),
+			isLoading: false,
+			error: null,
+		},
+	},
+	play: async ({ canvasElement }) => {
+		const [, anna] = await within(canvasElement).findAllByRole("button", {
+			name: m.common_more_actions(),
+		});
+		if (anna) await userEvent.click(anna);
+		const menu = await within(document.body).findByRole("menu");
+		await Promise.all(menu.getAnimations().map((a) => a.finished));
+	},
 };
 
 /** **Remove** a Windows seat profile: no choice to keep its account, and the password. */

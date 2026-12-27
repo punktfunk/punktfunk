@@ -3,10 +3,11 @@
 //! The cameras expose for an instant, 60 times a second, and a flash beside that instant is not
 //! seen. The headset's clock comes from its motion packets: a light report arrives the later the
 //! more lights it holds. The **delay** to add to an exposure is not known, as Bluetooth takes an
-//! unknown time. A **search** tries one delay after the other until the headset counts more
-//! lights, then half a step to each side, and keeps the middle. Each hand has its own delay. Once
-//! the solver placed the hand by it, it is **proven**, and the first try of that hand's later
-//! searches.
+//! unknown time. A **search** tries one delay after the other until the headset counts more lights,
+//! then half a step to each side, and keeps the middle. Each hand has its own delay. Once the
+//! solver placed the hand by it, it is **proven**, and the first try of that hand's later searches.
+//! From then on the flash stays beside the exposure where the hand was found, runs on with the two
+//! devices' clocks, and looks around that place for a hand that is placed no more.
 //!
 //! LEDs that got many commands, long flashes and a changing cycle have stayed lit until the
 //! controller was switched off (Mac port of Monado, `macos-pssense-6dof-integration.md`). Here a
@@ -88,6 +89,37 @@ const MOVED_NS: i64 = MS / 2;
 /// How long the place of a flash that was seen counts. Two devices' clocks run 0.2 ms apart
 /// meanwhile.
 const GOOD_NS: i64 = 30_000 * MS;
+/// A controller's clock and the headset's are compared this often, for the last 20 minutes, and
+/// each value with those of the last six minutes. With less, the link's own changes count more.
+/// With more, one step of the link bends the line for longer.
+const LINE_EACH_NS: i64 = 15_000 * MS;
+const LINE_VALUES: usize = 80;
+/// A clock's rate changes slowly, as it warms. The one of the line is that of the middle of its
+/// time.
+const LINE_HALF_NS: i64 = LINE_VALUES as i64 * LINE_EACH_NS / 2;
+const LINE_PAIR_NS: i64 = 360_000 * MS;
+/// How fast they run apart counts half after this time, and nearly whole after 5 minutes. In two
+/// sessions it was off by 4 millionths on average after 2 minutes, by 1.3 after 5, by 0.5 after 8.
+const LINE_S: f64 = 60.0;
+/// The same if a connection of this time or more told it before. It was within 2.4 millionths from
+/// one connection of a controller to the next. One that is 5 off is no better than none.
+const LINE_AGAIN_S: f64 = 200.0;
+/// How fast a flash's place moves at most, in a millionth. The clocks of 12 connections ran 10
+/// apart at most, and the place has to make up for the first minutes.
+const PLACE_MOST: f64 = 25.0;
+/// Commands in a row that do not place a hand before its flash looks elsewhere. A glance away keeps
+/// the flash where it is.
+const AWAY: u32 = 3;
+/// After a pause a controller's own clock went on by no more than the pause, and this for a report
+/// that was late before it. One that started anew reads anything.
+const PAUSE_LATE_NS: i64 = 300 * MS;
+/// A longer pause drops the delay: by then two clocks can have run 0.6 ms apart, and a flash has
+/// little light 1.1 ms beside its best place.
+const PAUSE_MOST_NS: i64 = 60_000 * MS;
+/// A look counts as placed if it placed the hand in more than this part of its second's exposures.
+/// With 0.5 to 0.7 hands get the same light. With less, one that the solver misses in dim light
+/// ends up where it is dim.
+const LOOK_PLACES: f32 = 0.6;
 /// A controller's clock in thirds of a microsecond, about 52 days. One that counts further starts
 /// again, so that the sums on its time stay far from the ends of an `i64`.
 const FAR_TICKS: i64 = 3 * (1 << 52) / 1000;
@@ -184,6 +216,65 @@ impl Clock {
     }
 }
 
+/// How a controller's clock runs away from the headset's: steadily, on a straight line. The
+/// Bluetooth link puts the values beside that line, in steps too, so the slope is the median of the
+/// slopes between pairs of them. Few of those pairs are across the same step, as none is longer
+/// than [`LINE_PAIR_NS`].
+#[derive(Default)]
+struct Line {
+    /// When the clocks were compared, and how far apart they were.
+    at: VecDeque<(i64, i64)>,
+    /// In a millionth.
+    slope: f64,
+    /// [`Self::rate`] of the connection before this one, if that was long enough to tell.
+    before: Option<f64>,
+}
+
+impl Line {
+    fn take(&mut self, now_ns: i64, apart_ns: i64) {
+        if (self.at.back()).is_some_and(|last| now_ns < last.0 + LINE_EACH_NS) {
+            return;
+        }
+        if self.at.len() == LINE_VALUES {
+            self.at.pop_front();
+        }
+        self.at.push_back((now_ns, apart_ns));
+        let mut slopes = Vec::new();
+        for (n, b) in self.at.iter().enumerate() {
+            let pairs = self.at.iter().take(n).map(|a| (b.0 - a.0, b.1 - a.1));
+            let near = pairs.filter(|(ns, _)| *ns <= LINE_PAIR_NS);
+            slopes.extend(near.map(|(ns, apart_ns)| apart_ns as f64 * 1e6 / ns as f64));
+        }
+        let half = slopes.len() / 2;
+        if !slopes.is_empty() {
+            self.slope = *slopes.select_nth_unstable_by(half, f64::total_cmp).1;
+        }
+    }
+
+    /// The time it is known for, in seconds.
+    fn span_s(&self) -> f64 {
+        let span = self.at.back().zip(self.at.front()).map(|(b, a)| b.0 - a.0);
+        span.map_or(0.0, |ns| ns as f64 / 1e9)
+    }
+
+    /// How fast they run apart, in a millionth, as far as that is known.
+    fn rate(&self) -> f64 {
+        let (before, half_s) = self.before.map_or((0.0, LINE_S), |r| (r, LINE_AGAIN_S));
+        let known = 1.0 / (1.0 + (half_s / self.span_s().max(1.0)).powi(3));
+        before + (self.slope - before) * known
+    }
+
+    /// The line of the same two devices with a new connection, or a new clock. Another controller
+    /// for that hand can run at another rate, and has less light until its own is known.
+    fn again(&self) -> Self {
+        let long = self.span_s() >= LINE_AGAIN_S;
+        Self {
+            before: if long { Some(self.rate()) } else { self.before },
+            ..Self::default()
+        }
+    }
+}
+
 /// Tells a new connection's burst from its later reports, by either of the controller's clocks.
 #[derive(Default)]
 pub(crate) struct Burst {
@@ -229,16 +320,19 @@ impl Default for Exposures {
 }
 
 impl Exposures {
-    fn motion(&mut self, time_us: u32, arrival_ns: i64) {
+    /// Whether the headset's clock goes on. If it does not, no earlier time means anything.
+    fn motion(&mut self, time_us: u32, arrival_ns: i64) -> bool {
         let on = |(us, ns)| (ns, i64::from(time_us.wrapping_sub(us) as i32) * 1000);
         let (mut last_ns, mut step_ns) = self.motion.map_or((0, 0), on);
-        if step_ns.abs() > 1_000 * MS {
+        let goes_on = step_ns.abs() <= 1_000 * MS;
+        if !goes_on {
             *self = Exposures::default();
             (last_ns, step_ns) = (0, 0);
         }
         let ns = last_ns + step_ns;
         self.motion = Some((time_us, ns));
         self.clock.take(ns, arrival_ns);
+        goes_on
     }
 
     fn take(&mut self, time_us: u32, arrival_ns: i64) {
@@ -295,17 +389,22 @@ impl Count {
 #[derive(Default)]
 struct Hand {
     clock: Clock,
+    /// That clock against the headset's, since the later one of the two started.
+    line: Line,
     /// The controller is connected: it was heard, and not said to be gone since. Only one that is
     /// can take an "off".
     here: bool,
-    /// The controller's clock in thirds of a microsecond, without its wraps. `None` while silent.
+    /// The controller's clock in thirds of a microsecond, without its wraps. `None` while silent,
+    /// but for a pause that a proven delay outlasts.
     ticks: Option<i64>,
     since_ns: i64,
     burst: Burst,
+    /// Its reports pause, and its delay is proven. It may flash on.
+    paused: bool,
     /// The delay it flashes at, by its own [`Clock`]. `None` until a search found it.
     delay: Option<i64>,
-    /// What the solver said of that delay. `None` once it is proven: then it stays, however long
-    /// the hand is out of view.
+    /// What the solver said of that delay. `None` once it is proven: then no search asks about it,
+    /// and [`Timing::hold`] keeps it, however long the hand is out of view.
     proof: Option<Proof>,
     /// The unproven delay it had before this one. It comes back if this one is not proven either.
     old: Option<i64>,
@@ -321,10 +420,31 @@ struct Hand {
     good: Option<(i64, f32, i64)>,
     /// The second before this one had its light.
     seen: bool,
-    /// For the log, never set back: the lights at its delay, how often [`Timing::step_back`]
-    /// moved it, and [`HandLight::searches`].
+    /// Exposures solved since the last flash command of a proven delay, but for a pause, and those
+    /// that placed the hand.
+    solved: u32,
+    placed: u32,
+    /// Where a flash was beside the exposure as its delay was proven, or moved.
+    held: Option<i64>,
+    /// How far the two devices' clocks had run on from then to a moment, and that moment: the one
+    /// their rate is measured round.
+    ran: (i64, i64),
+    /// How far the flash's place is from `held` now, a look aside.
+    run: i64,
+    /// Commands in a row that did not place the hand. Once a look placed it twice: those since.
+    lost: u32,
+    /// Where its delay alone puts the flash beside the exposure, at the last command.
+    linked: Option<i64>,
+    /// How far from its place the last command looked for it.
+    look: i64,
+    /// A look placed it: the place before the look, and the one of the look. The next commands tell
+    /// in which one it has its light. Whether the look's one placed it twice.
+    found: Option<(i64, i64, bool)>,
+    /// For the log, never set back: the lights at its delay, [`HandLight::steps_back`],
+    /// [`HandLight::looks`] and [`HandLight::searches`].
     all: Count,
     steps_back: u32,
+    looks: [u32; 2],
     ended: u32,
     /// The delay it had last, by a clock that is not late. This and all below outlive a connection.
     known: Option<i64>,
@@ -371,6 +491,40 @@ impl Hand {
             ..Proof::default()
         });
         (self.good, self.seen, self.lights) = (None, false, Count::default());
+        (self.held, self.run, self.lost) = (None, 0, 0);
+        (self.linked, self.look, self.found) = (None, 0, None);
+    }
+
+    /// One of the two devices' clocks is a new one, so no place by them means anything.
+    fn new_clock(&mut self) {
+        (self.good, self.held, self.run) = (None, None, 0);
+        self.line = self.line.again();
+        (self.linked, self.look, self.found) = (None, 0, None);
+        self.ignore_flash();
+    }
+
+    /// What the cameras see until the next command tells nothing of the delay. The last command
+    /// does not count as taken, nor when it is later: by then the number is another. A hand without
+    /// a delay gets no command before its next search needs that one.
+    fn ignore_flash(&mut self) {
+        if self.delay.is_some() && self.flashes {
+            (self.solved, self.placed, self.taken_ns) = (0, 0, None);
+            self.sequence = self.sequence.wrapping_add(1);
+        }
+    }
+
+    fn proven(&self) -> bool {
+        self.delay.is_some() && self.proof.is_none()
+    }
+
+    /// Whether a report after a pause is of the clock that ran before it.
+    fn clock_goes_on(&self, device_ticks: u32, arrival_ns: i64) -> bool {
+        let (Some(ticks), Some((_, heard_ns))) = (self.ticks, self.clock.heard_ns) else {
+            return false;
+        };
+        let on_ns = i64::from(device_ticks.wrapping_sub(ticks as u32) as i32) * 1000 / 3;
+        let pause_ns = arrival_ns - heard_ns;
+        pause_ns <= PAUSE_MOST_NS && (0..=pause_ns + PAUSE_LATE_NS).contains(&on_ns)
     }
 
     /// Whether reports that arrive now show the last command.
@@ -388,12 +542,25 @@ pub struct HandLight {
     pub found: bool,
     /// The lights an exposure held when its last search saw nothing of it.
     pub dark: f32,
-    /// The lights of all cameras in the exposures it flashed for, and how many those were. The
-    /// other controller's lights and the room's are among them.
+    /// The lights of all cameras in the exposures it flashed for at its delay, and how many those
+    /// were. The other controller's lights and the room's are among them.
     pub lights: usize,
     pub exposures: u32,
-    /// How often the flash went back to where it was last seen.
+    /// How often the flash went back to where it was last seen, or was put where a lost hand was
+    /// found.
     pub steps_back: u32,
+    /// Commands that looked for the hand beside its place, and those of them that placed it in one
+    /// exposure or more.
+    pub looks: [u32; 2],
+    /// The flash's place now less the one where the hand was found: how far it ran on with the two
+    /// clocks, and a look. `None` before its delay is proven, and while the other hand is searched
+    /// for.
+    pub moved_ns: Option<i64>,
+    /// Where its delay alone would put the flash, less that same place: what the clocks and the
+    /// Bluetooth link did since the find. Less [`Self::moved_ns`] it is the link alone.
+    pub link_ns: Option<i64>,
+    /// How fast its clock runs away from the headset's, in a millionth, as far as that is known.
+    pub clock_ppm: f64,
     /// Counts what changed its delay, for a line in the log: a search that found one, the first
     /// search in a row that did not, and an unproven delay that gave way to the one before it.
     pub searches: u32,
@@ -423,6 +590,9 @@ struct Search {
     seen: Vec<(i64, f32)>,
     /// It goes on from the one try that showed the hand in the search before.
     goes_on: bool,
+    /// The first try and its lights, if the controller may have flashed there already before it:
+    /// then the count before the first try holds its light too.
+    first: Option<(i64, f32)>,
     story: String,
 }
 
@@ -450,6 +620,27 @@ pub struct Timing {
     finishing: bool,
     misfit: bool,
     news: Vec<String>,
+}
+
+/// So much further than the look that placed a hand is where its flash moves. The looks go outward
+/// by half steps, and the one before had too little light, so the best place is further out.
+const BEYOND_NS: i64 = TRY_NS * 3 / 8;
+
+/// Where to look for a hand that `lost` commands in a row did not place, in half steps of a search
+/// from its place. Every other command is for that place: a hand can be hard to place in its best
+/// light too. A solver that needs most of a hand's light places it only at the nearest half step,
+/// so none is left out. The far ones have one round in four, until the whole cycle had its turn.
+fn beside(lost: u32) -> i64 {
+    let Some(n) = lost.checked_sub(AWAY + 1) else {
+        return 0;
+    };
+    let round = n / 8;
+    let far = match round % 4 {
+        0 | 2 => 2,
+        1 => 3,
+        _ => 4 + i64::from(round / 4 % 8),
+    };
+    [1, 0, -1, 0, far, 0, -far, 0][n as usize % 8]
 }
 
 /// The way from one place in the cycle to another, the shorter one round.
@@ -480,7 +671,9 @@ impl Timing {
 
     /// Takes the newest sample's time of a motion packet.
     pub fn motion(&mut self, time_us: u32, arrival_ns: i64) {
-        self.exposures.motion(time_us, arrival_ns);
+        if !self.exposures.motion(time_us, arrival_ns) {
+            self.hands.iter_mut().for_each(Hand::new_clock);
+        }
     }
 
     /// Takes a light report: how many lights all cameras saw, and the headset's time.
@@ -488,7 +681,8 @@ impl Timing {
         self.exposures.take(time_us, arrival_ns);
         let Some(search) = &mut self.search else {
             for hand in &mut self.hands {
-                if hand.delay.is_some() && !hand.aside && hand.settled(arrival_ns) {
+                let own = hand.delay.is_some() && !hand.aside && hand.look == 0;
+                if own && hand.settled(arrival_ns) {
                     hand.lights.add(lights);
                     hand.all.add(lights);
                 }
@@ -533,6 +727,9 @@ impl Timing {
                     (proof.places, proof.within) = (0, 0);
                 }
                 self.prove(side);
+            } else if hand.proven() && !hand.paused {
+                hand.solved += 1;
+                hand.placed += placed;
             }
         }
     }
@@ -586,8 +783,13 @@ impl Timing {
     /// Takes an input report's `device_ticks`.
     pub fn heard(&mut self, side: Side, device_ticks: u32, arrival_ns: i64) {
         let hand = &mut self.hands[side as usize];
+        if std::mem::take(&mut hand.paused) && !hand.clock_goes_on(device_ticks, arrival_ns) {
+            self.forget(side);
+        }
+        let hand = &mut self.hands[side as usize];
         if hand.ticks.is_some_and(|t| t.abs() > FAR_TICKS) {
             (hand.ticks, hand.clock) = (None, Clock::default());
+            hand.new_clock();
         }
         hand.here = true;
         let ticks = match hand.ticks {
@@ -607,13 +809,24 @@ impl Timing {
 
     /// The controller is not connected any more. It gets no "off" until it is heard again.
     pub fn gone(&mut self, side: Side) {
-        self.silent(side);
+        self.forget(side);
         self.hands[side as usize].here = false;
     }
 
-    /// Nothing comes from the controller. Its clock, its delay and its search are dropped. It may
-    /// still take reports, so a lit one still gets its "off" at the end, which needs no clock.
+    /// Nothing comes from the controller. It may still take reports, so a lit one still gets its
+    /// "off" at the end. It may flash on as well, and a search would take that for the room's
+    /// light: a proven delay stays until the next report tells whether the controller's clock went
+    /// on.
     pub fn silent(&mut self, side: Side) {
+        let hand = &mut self.hands[side as usize];
+        hand.paused = hand.proven();
+        if !hand.paused {
+            self.forget(side);
+        }
+    }
+
+    /// Drops the controller's clock, its delay and its search.
+    fn forget(&mut self, side: Side) {
         let late = self.late(side);
         let hand = &mut self.hands[side as usize];
         let known = (hand.old.or(hand.delay)).map(|d| (d - late).rem_euclid(CYCLE_NS));
@@ -624,7 +837,7 @@ impl Timing {
         // One that nothing proved is better than none, but no better than one that was proven.
         hand.known = hand.known.or(known);
         (hand.proof, hand.old, hand.asked) = (None, None, 0);
-        hand.good = None;
+        (hand.good, hand.paused, hand.line) = (None, false, hand.line.again());
         (hand.clock, hand.ticks, hand.delay) = (Clock::default(), None, None);
         (hand.flashes, hand.aside) = (false, false);
         hand.rest_until_ns = 0;
@@ -655,8 +868,7 @@ impl Timing {
     /// Whether the solver proved the delay `side` flashes at.
     #[cfg(all(test, feature = "hands"))]
     pub(crate) fn proven(&self, side: Side) -> bool {
-        let hand = &self.hands[side as usize];
-        hand.delay.is_some() && hand.proof.is_none()
+        self.hands[side as usize].proven()
     }
 
     /// Whether more than the first search looked for `side` since its last proven delay.
@@ -673,13 +885,15 @@ impl Timing {
         self.known(side).map(|ns| around(ns) as f64 / MS as f64)
     }
 
-    /// How the light of the controller in `side` goes. `None` while nothing comes from it.
+    /// How the light of the controller in `side` goes. `None` while nothing comes from it, but for
+    /// a pause that its delay outlasts.
     pub fn light(&self, side: Side) -> Option<HandLight> {
         let hand = &self.hands[side as usize];
         hand.ticks?;
         let clocks = [&hand.clock, &self.exposures.clock];
         // The burst's own way ends with the window it is in.
         let known = hand.clock.age() > HAND_WINDOW_NS + SLOT_NS && clocks[1].offset.is_some();
+        let held = hand.held.filter(|_| hand.proven() && !hand.aside);
         Some(HandLight {
             delay_ns: self.known(side).map(around),
             found: hand.delay.is_some(),
@@ -687,9 +901,21 @@ impl Timing {
             lights: hand.all.lights,
             exposures: hand.all.exposures,
             steps_back: hand.steps_back,
+            looks: hand.looks,
+            moved_ns: held.map(|held| hand.place - held),
+            clock_ppm: hand.line.rate(),
+            link_ns: held.and_then(|held| Some(hand.linked? - held)),
             searches: hand.ended,
             way_ns: known.then(|| clocks[0].least() - clocks[1].least()),
         })
+    }
+
+    /// Whether the lights that arrive now were taken while the hand's flash looked beside its place.
+    /// `None` while a search runs, before a delay is found, and until the last command shows.
+    pub fn at_look(&self, side: Side, arrival_ns: i64) -> Option<bool> {
+        let hand = &self.hands[side as usize];
+        let flashes = self.search.is_none() && hand.delay.is_some() && !hand.aside;
+        (flashes && hand.settled(arrival_ns)).then_some(hand.look != 0)
     }
 
     /// From now on [`Self::due`] gives only each controller's last command, "off".
@@ -739,14 +965,8 @@ impl Timing {
         }
         if !self.fits(now_ns) {
             if let Some(search) = self.search.take() {
-                // The last try's flash says nothing of the delay the hand has. So its command
-                // does not count as taken, nor when it is later: by then the number is another.
-                // A hand without a delay gets no command before its next search needs this one.
-                let hand = &mut self.hands[search.side as usize];
-                if hand.delay.is_some() {
-                    hand.taken_ns = None;
-                    hand.sequence = hand.sequence.wrapping_add(1);
-                }
+                // The last try's flash says nothing of the delay the hand has.
+                self.hands[search.side as usize].ignore_flash();
             }
             return due;
         }
@@ -770,6 +990,7 @@ impl Timing {
                 hit_ns: None,
                 seen: Vec::new(),
                 goes_on: false,
+                first: None,
                 story: String::new(),
             });
         }
@@ -783,9 +1004,13 @@ impl Timing {
                     continue;
                 }
                 let aside = searched.is_some();
+                // It may take none of them while its reports pause, or all at once after it.
+                if self.hands[side as usize].paused && self.hands[side as usize].aside == aside {
+                    continue;
+                }
                 let delay = match aside {
                     true => delay + CYCLE_NS / 2,
-                    false => delay + self.step_back(side, now_ns),
+                    false => self.hold(side, delay, now_ns),
                 };
                 if let Some(blink) = self.flash(side, delay, now_ns) {
                     self.hands[side as usize].aside = aside;
@@ -824,6 +1049,10 @@ impl Timing {
                 return None;
             }
             s.tries = self.tries(side);
+            s.first = (hand.delay.is_none() && hand.lit)
+                .then_some(hand.known)
+                .flatten()
+                .map(|_| (s.tries[0], 0.0));
             s.least = s.dark.mean();
             s.story = format!("dark:{:.1}", s.least);
             // A hand that was seen in one try only is in that try's light again if it adds to the
@@ -865,6 +1094,16 @@ impl Timing {
                 s.tries = [TRY_NS / 2, -TRY_NS / 2].map(|d| tried + d).into();
             } else {
                 s.places = 0;
+                match &mut s.first {
+                    Some((delay, first)) if *delay == tried => *first = lights,
+                    // This one is darker than the first, so that one showed the hand.
+                    Some((delay, first)) if *first >= s.least + CONTRAST => {
+                        s.hit_ns = self.hands[side as usize].told_ns;
+                        s.tries = [TRY_NS / 2, -TRY_NS / 2].map(|d| *delay + d).into();
+                        s.seen.push((*delay, *first));
+                    }
+                    _ => {}
+                }
             }
         }
         if let Some(delay) = s.tries.pop_front() {
@@ -941,9 +1180,109 @@ impl Timing {
         now.or(hand.known)
     }
 
-    /// What to add to a controller's delay. When the flash moved and lights were lost with it, it
-    /// goes back to where it was last seen. Lights that are lost without a move left the view, or
-    /// are too close; then, and while nothing is seen, the delay stays.
+    /// The delay for the next flash of a hand that has `delay`. A proven one goes by what the
+    /// solver made of this hand alone: the flash stays beside the exposure where the hand was
+    /// found, and runs on from there with the two devices' clocks. What the reports' fastest way
+    /// moves it more is the Bluetooth link.
+    ///
+    /// Nothing tells a hand out of view from one that lost its light. So the flash of one that is
+    /// placed no more looks [`beside`] that place, which costs the other hand nothing. A look that
+    /// places the hand does not prove that it lost its light: it may be back in view, or be put on
+    /// the other hand's lights. So the look is repeated, and then the old place and the new one
+    /// have a command each. The delay moves if the new one placed the hand each time and the old
+    /// one did not. After the second time a few misses do not end that, as a view can be shorter.
+    fn hold(&mut self, side: Side, mut delay: i64, now_ns: i64) -> i64 {
+        let ours = self.exposures.clock.offset;
+        let hand = &mut self.hands[side as usize];
+        let clocks = ours.zip(hand.clock.offset);
+        if let Some((ours, theirs)) = clocks {
+            hand.line.take(now_ns, ours - theirs);
+        }
+        if !hand.proven() {
+            return delay + self.step_back(side, now_ns);
+        }
+        let (Some((ours, theirs)), Some(told_ns)) = (clocks, hand.told_ns) else {
+            return delay;
+        };
+        // Where a flash at `delay` is beside the exposure, as in `Self::flash`.
+        let linked = ours + delay - theirs;
+        hand.linked = Some(linked);
+        let from = *hand.held.get_or_insert_with(|| {
+            hand.ran = (0, now_ns);
+            linked
+        });
+        let share = hand.placed as f32 / hand.solved.max(1) as f32;
+        let placed = hand.placed >= ENOUGH && (hand.look == 0 || share > LOOK_PLACES);
+        let missed = !placed && hand.solved >= ENOUGH;
+        let look = (hand.look, hand.found);
+        if hand.look != 0 && hand.solved > 0 {
+            hand.looks[0] += 1;
+            hand.looks[1] += u32::from(hand.placed > 0);
+        }
+        match hand.found {
+            None if placed && hand.look != 0 => {
+                hand.found = Some((hand.place - hand.look, hand.place, false));
+            }
+            Some((old, new, _)) if missed && hand.look == 0 => hand.look = new - old,
+            Some((old, new, false)) if placed && hand.look != 0 => {
+                hand.found = Some((old, new, true));
+                (hand.look, hand.lost) = (0, 0);
+            }
+            // It lost its light, and has it here.
+            Some((old, new, true)) if placed && hand.look != 0 => {
+                let new = new + (new - old).signum() * BEYOND_NS;
+                delay += new - linked;
+                (hand.delay, hand.linked) = (Some(delay), Some(new));
+                (hand.held, hand.look, hand.found) = (Some(new), 0, None);
+                (hand.ran, hand.run, hand.lost) = ((0, told_ns), 0, 0);
+                hand.steps_back += 1;
+                return delay;
+            }
+            // As a rule it left the view for a moment.
+            Some(_) if missed && hand.lost < AWAY => {
+                hand.lost += 1;
+                hand.look = 0;
+            }
+            Some(_) if placed || missed => hand.found = None,
+            _ => {}
+        }
+        if look != (0, None) && hand.placed > 0 {
+            let step = match look {
+                (_, None) => "look",
+                (0, _) => "old",
+                _ => "again",
+            };
+            self.news.push(format!(
+                "light hand={side:?} step={step} look_us={} placed={} of={} moved={}",
+                look.0 / 1000,
+                hand.placed,
+                hand.solved,
+                u8::from(look.0 != 0 && look.1.is_some_and(|f| f.2) && placed)
+            ));
+        }
+        if let Some((old, ..)) = hand.found {
+            return delay + old + hand.look - linked;
+        }
+        if placed {
+            hand.lost = 0;
+        } else if missed {
+            hand.lost += 1;
+        }
+        let ran = |rate: f64, ns: i64| (rate * ns as f64 / 1e6) as i64;
+        let (rate, (run, at_ns)) = (hand.line.rate(), hand.ran);
+        // The rate of now says nothing of what is longer ago.
+        let sure_ns = at_ns.max(now_ns - LINE_HALF_NS);
+        hand.ran = (run + ran(rate, sure_ns - at_ns), sure_ns);
+        let most = ran(PLACE_MOST, now_ns - told_ns);
+        let run = hand.ran.0 + ran(rate, now_ns - sure_ns);
+        hand.run += (run - hand.run).clamp(-most, most);
+        hand.look = beside(hand.lost) * TRY_NS / 2;
+        delay + from + hand.run + hand.look - linked
+    }
+
+    /// What to add to a delay that is not proven. When the flash moved and lights were lost with
+    /// it, it goes back to where it was last seen. Lights that are lost without a move left the
+    /// view, or are too close; then, and while nothing is seen, the delay stays.
     fn step_back(&mut self, side: Side, now_ns: i64) -> i64 {
         let hand = &mut self.hands[side as usize];
         let count = std::mem::take(&mut hand.lights);
@@ -1002,6 +1341,7 @@ impl Timing {
             let hand = &mut self.hands[side as usize];
             (hand.aside, hand.place) = (false, at_ns - exposed_ns);
             hand.lights = Count::default();
+            (hand.solved, hand.placed) = (0, 0);
         }
         blink
     }
@@ -1071,6 +1411,9 @@ mod tests {
         /// From one exposure to the next.
         period: i64,
         slower: [f64; 3],
+        /// From this moment on the two controllers' rates change by so many millionths, evenly over
+        /// half an hour.
+        warms: (i64, f64),
         ways: [Vec<(i64, i64)>; 2],
         /// Per hand: the next report in `ways` and when it is sent, and what every report takes
         /// on top.
@@ -1088,6 +1431,8 @@ mod tests {
         one_camera: [bool; 2],
         /// Per hand: the solver puts it on the other one's ring whenever that one is lit.
         on_other: [bool; 2],
+        /// Per hand: its reports pause while its lights flash on.
+        quiet: [bool; 2],
         /// Lights of the room that the cameras count.
         room: f64,
         /// Per hand: it does not lie still.
@@ -1101,12 +1446,19 @@ mod tests {
         follows: [Option<LedBlink>; 2],
         told: [Option<i64>; 2],
         offs: [u32; 2],
+        /// The solver misses a hand the more the less light it has: at 0.68 of its light it is
+        /// placed in 0.6 of the exposures to this power. 0: in each one, down to 0.2 of its light.
+        dim: i32,
+        /// While the solver takes one hand's lights for the other's, it does not place the first.
+        takes: bool,
         /// Per hand: it takes no command.
         deaf: [bool; 2],
         arriving: Vec<(i64, Arrival)>,
         exposures: i64,
         /// How far the flash was from its best place at most.
         worst: [i64; 2],
+        /// The part of its full light that a hand in view had in the last run.
+        light: [f64; 2],
     }
 
     enum Arrival {
@@ -1129,6 +1481,7 @@ mod tests {
                 seed,
                 period,
                 slower: SLOWER,
+                warms: (0, 0.0),
                 ways: ways(),
                 next: [(0, 0); 2],
                 longer: [0; 2],
@@ -1138,11 +1491,14 @@ mod tests {
                 view: [1.0; 2],
                 one_camera: [false; 2],
                 on_other: [false; 2],
+                quiet: [false; 2],
                 room: 3.0,
                 moves: [true; 2],
                 mute: false,
                 solver: true,
                 second_solve: false,
+                dim: 0,
+                takes: false,
                 placed: [false; 2],
                 follows: [None; 2],
                 told: [None; 2],
@@ -1151,6 +1507,7 @@ mod tests {
                 arriving: Vec::new(),
                 exposures: 0,
                 worst: [0; 2],
+                light: [0.0; 2],
             };
             for h in 0..2 {
                 w.next[h] = (w.random(w.ways[h].len() as i64) as usize, w.now);
@@ -1168,7 +1525,12 @@ mod tests {
         }
 
         fn device(&self, which: usize, ns: i64) -> f64 {
-            ns as f64 * (1.0 - self.slower[which] * 1e-6) / 1000.0
+            let (from, ppm) = self.warms;
+            let s = (ns - from).max(0) as f64 / 1e9;
+            // How long the whole change would have taken for the same.
+            let whole_s = s.min(1_800.0).powi(2) / 3_600.0 + (s - 1_800.0).max(0.0);
+            let more = if which < 2 { ppm * whole_s * 1e3 } else { 0.0 };
+            (ns as f64 * (1.0 - self.slower[which] * 1e-6) - more) / 1000.0
         }
 
         /// The left one's counter wraps during a long test.
@@ -1192,6 +1554,7 @@ mod tests {
         /// exposures each hand could be seen. Every command must keep the rules.
         fn run(&mut self, ms: i64) -> [f64; 2] {
             let mut lit = [0; 2];
+            let mut full = [0.0; 2];
             let mut all = 0;
             for half in 0..ms * 2 {
                 self.now += MS / 2;
@@ -1206,6 +1569,10 @@ mod tests {
                     if exposed + self.period > now {
                         let mut lights = self.room;
                         let mut placed = [false; 2];
+                        let often = [0, 1].map(|_| match self.dim {
+                            0 => 0.0,
+                            _ => self.random(1_000_000) as f64 / 1e6,
+                        });
                         for h in (0..2).filter(|&h| self.on[h]) {
                             let Some(off) = self.off_by(h, exposed) else {
                                 continue;
@@ -1215,14 +1582,18 @@ mod tests {
                             let seen = if self.one_camera[h] { 10.0 } else { 50.0 };
                             lights += seen * self.view[h] * part.max(0.0);
                             lit[h] += usize::from(part > 0.2);
-                            placed[h] = part * self.view[h] > 0.2 && !self.one_camera[h];
+                            full[h] += part.max(0.0);
+                            placed[h] =
+                                part * self.view[h] > 0.2 && !self.one_camera[h] && !self.quiet[h];
+                            placed[h] &= often[h] <= ((part - 0.2) / 0.8).max(0.0).powi(self.dim);
                             self.worst[h] = self.worst[h].max(off.abs());
                         }
                         all += 1;
                         // A report takes longer the more lights it holds.
                         let at = now + 6 * MS + lights as i64 * 11_000;
                         let ring = [0, 1].map(|h| self.on_other[h] && placed[1 - h]);
-                        let now_placed = [0, 1].map(|h| placed[h] || ring[h]);
+                        let now_placed =
+                            [0, 1].map(|h| ring[h] || placed[h] && !(self.takes && ring[1 - h]));
                         let before = std::mem::replace(&mut self.placed, now_placed);
                         let placed = if self.second_solve {
                             before
@@ -1241,7 +1612,7 @@ mod tests {
                         let (_, way) = self.ways[h][n];
                         let burst = self.burst.filter(|_| sent < self.burst_until[h]);
                         let way = burst.map_or(way, |faster| -faster);
-                        if self.on[h] {
+                        if self.on[h] && !self.quiet[h] {
                             let report = Arrival::Report(h, self.ticks(h, sent) as u32);
                             (self.arriving).push((sent + way + self.longer[h], report));
                         }
@@ -1284,6 +1655,7 @@ mod tests {
                     }
                 }
             }
+            self.light = full.map(|f| f / f64::from(all.max(1)));
             lit.map(|l| f64::from(l as u32) / f64::from(all.max(1)))
         }
 
@@ -1356,8 +1728,7 @@ mod tests {
             all[10] / 1000,
             all[19] / 1000
         );
-        // 0.1 ms past the full light costs an eighth of a controller's lights.
-        assert!(all[10] < 300_000 && all[19] < FULL_NS + 100_000, "{all:?}");
+        assert!(all[19] < FULL_NS, "{all:?}");
     }
 
     #[test]
@@ -1412,21 +1783,117 @@ mod tests {
         assert!(worst.iter().all(|&us| us < 800), "{worst:?}");
     }
 
+    /// Without a solver the lights of all cameras bring the flash back. With one a link that takes
+    /// longer does not move the flash.
     #[test]
     fn lights_that_fall_bring_the_flash_back_to_where_it_was_good() {
-        let mut w = World::new(KNOWN);
-        w.held(40_000);
-        // From now on every report takes 0.9 ms more. The window forgets the fast ones 30 s later.
-        w.longer = [900_000, 0];
-        w.run(28_000);
-        let mut dim = 0;
-        for _ in 0..20 {
-            w.worst = [0; 2];
-            w.run(1_000);
-            dim += usize::from(w.worst[0] > 800_000);
+        for (solver, dims) in [(false, 1..=3), (true, 0..=0)] {
+            let mut w = World::new(KNOWN);
+            w.solver = solver;
+            w.held(40_000);
+            // From now on every report takes 0.9 ms more. The window forgets the fast ones 30 s
+            // later.
+            w.longer = [900_000, 0];
+            w.run(28_000);
+            let mut dim = 0;
+            for _ in 0..20 {
+                w.worst = [0; 2];
+                w.run(1_000);
+                dim += usize::from(w.worst[0] > 800_000);
+            }
+            assert!(dims.contains(&dim), "solver {solver}: {dim} of 20 s");
+            assert!(w.worst[0] < 650_000, "{:?}", w.worst);
         }
-        assert!((1..=3).contains(&dim), "{dim} of 20 s");
-        assert!(w.worst[0] < 650_000, "{:?}", w.worst);
+    }
+
+    /// In view, a link that takes more or less time for good after ten minutes. The solver places
+    /// the hand down to a fifth of its light, so nothing would look for a better place.
+    #[test]
+    fn a_link_that_changes_for_good_does_not_take_the_light_of_a_hand_in_view() {
+        for us in [-1_000, 1_500] {
+            let mut w = World::new(KNOWN);
+            w.longer[0] = 1_500_000;
+            w.held(600_000);
+            w.longer[0] += us * 1_000;
+            let light: Vec<f64> = (0..15).map(|_| (w.run(60_000), w.light[0]).1).collect();
+            println!("link {us} us: light per minute {light:.2?}");
+            assert!(light.iter().all(|&l| l > 0.95), "{light:?}");
+            // The log tells how far the link is from the flash's place.
+            let light = w.timing.light(Side::Left).unwrap();
+            let off = light.link_ns.unwrap() - light.moved_ns.unwrap();
+            assert!((off + us * 1_000).abs() < 500_000, "{us}: {off}");
+        }
+    }
+
+    /// The same on top of what a real link does. That bends the clocks' line towards the step, so a
+    /// part of the step stays for good.
+    #[test]
+    fn a_link_that_changes_for_good_costs_little_light_on_a_real_link() {
+        let light = std::thread::scope(|scope| {
+            let one = |line: usize| {
+                let mut w = World::with(CYCLE_NS, KNOWN, 2 * 7919 + 9);
+                w.slower = [-10.0, -10.0, 0.0];
+                let mut lit = 0.0;
+                for second in 0..1_800 {
+                    let (s, step) = (second + 314, second / 600 * MS);
+                    let at = |m: i64| link_at(line, m, 2);
+                    let way = at(s / 60) + (at(s / 60 + 1) - at(s / 60)) * (s % 60) / 60;
+                    w.longer[0] = 2_000_000 + way + step.min(MS);
+                    if second == 0 {
+                        w.held(8_000);
+                    }
+                    w.run(1_000);
+                    lit += if second < 600 {
+                        0.0
+                    } else {
+                        w.light[0] / 1_200.0
+                    };
+                }
+                println!("line {line}: light {lit:.2} in the 20 minutes after the step");
+                lit
+            };
+            let all: Vec<_> = (0..4).map(|line| scope.spawn(move || one(line))).collect();
+            all.into_iter()
+                .map(|l| l.join().unwrap() / 4.0)
+                .sum::<f64>()
+        });
+        assert!(light > 0.8, "{light}");
+    }
+
+    /// A controller connects anew after ten minutes, and its hand comes and goes from the first
+    /// minute on. Its link is one of a real session, which tells a wrong rate for minutes.
+    #[test]
+    fn a_new_connection_goes_on_with_the_clocks_rate() {
+        let mut light = 0.0;
+        for seed in 16..24 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 3);
+            let (line, start) = (seed as usize % 2 * 2, i64::from(seed / 2));
+            let ppm = [10.0, -10.0][seed as usize / 2 % 2];
+            w.slower = [ppm, ppm, 0.0];
+            w.longer[0] = 2_000_000;
+            w.held(600_000);
+            w.quiet[0] = true;
+            w.timing.gone(Side::Left);
+            w.run(2_000);
+            w.quiet[0] = false;
+            w.run(10_000);
+            assert!(w.timing.found(Side::Left));
+            let rate = w.timing.light(Side::Left).unwrap().clock_ppm;
+            assert!((rate + ppm).abs() < 0.5 && w.timing.hands[0].line.at.len() < 2);
+            let mut one = 0.0;
+            for n in 0..30 {
+                w.longer[0] = 2_000_000 + link_at(line, start + n / 7, seed);
+                w.view[0] = 0.0;
+                w.run(4_000);
+                w.view[0] = 1.0;
+                w.run(4_000);
+                one += w.light[0] / 30.0;
+            }
+            println!("second connection {seed}: light {one:.2}");
+            light += one / 8.0;
+        }
+        println!("light in the first minutes of a second connection: {light:.3}");
+        assert!(light > 0.88, "{light}");
     }
 
     /// The headset is carried around the controllers, comes close, where a camera sees a part of
@@ -2178,7 +2645,966 @@ mod tests {
             assert!(lit.iter().all(|&l| l > 0.9), "{n}: {lit:?}");
             n += 1;
         }
-        assert_eq!(w.timing.news(), Vec::<String>::new());
+        // Some looks see it as it comes back. None of them moves it, and nothing searches.
+        let news = w.timing.news();
+        assert!(news.iter().all(|n| n.ends_with(" moved=0")), "{news:?}");
+    }
+
+    /// The left controller's reports pause for `ms`, and the timing is told as in the app.
+    fn pause_of(w: &mut World, ms: i64) {
+        w.quiet[0] = true;
+        w.run(500);
+        w.timing.silent(Side::Left);
+        w.run(ms - 500);
+        w.quiet[0] = false;
+    }
+
+    /// The Bluetooth link of the left controller gets slower or faster while that hand is out of
+    /// view. The cameras go on seeing the right one, so the lights of all cameras tell nothing.
+    #[test]
+    fn a_hand_whose_link_changed_out_of_view_gets_its_light_back() {
+        let mut waits = Vec::new();
+        for (seed, us) in (0..).zip([-1_500, -1_000, -800, 800, 1_000, 1_500]) {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 3);
+            w.held(32_000);
+            w.view[0] = 0.0;
+            w.longer[0] = us * 1_000;
+            let right = w.run(60_000)[1];
+            w.view[0] = 1.0;
+            let lit = until_lit(&mut w, 120).unwrap_or(999.0);
+            println!("link {us} us: right lit {right:.3}, left after {lit} s");
+            assert!(w.timing.found(Side::Left));
+            assert_eq!([right, w.run(5_000)[1]], [1.0; 2], "{us}");
+            waits.push(lit);
+        }
+        assert!(waits.iter().all(|&s| s < 6.0), "{waits:?}");
+    }
+
+    /// Four steps of the link to one side and four back, twice, after five minutes: as far as it
+    /// goes in a session. In a connection's first minutes it looks like a clock that runs away.
+    #[test]
+    fn small_changes_of_the_link_do_not_add_up() {
+        for step in [-250_000, 250_000] {
+            let mut w = World::new(KNOWN);
+            w.longer[0] = 1_500_000;
+            w.held(300_000);
+            let mut light = [0.0; 2];
+            for n in 0..16 {
+                w.longer[0] += if n / 4 % 2 == 0 { step } else { -step };
+                w.run(35_000);
+                light = [0, 1].map(|h| light[h] + w.light[h] / 16.0);
+            }
+            println!("steps of {step} ns: light {light:.3?}");
+            assert!(light[0] > 0.85 && light[1] > 0.99, "{light:?}");
+        }
+    }
+
+    /// Ten minutes of play like those of a session's log: the right hand in view, the left one in
+    /// and out of it, and each link's fastest way another one, up to 2.5 ms longer, every 20 to
+    /// 60 s.
+    #[test]
+    fn a_hand_that_comes_and_goes_is_lit_when_it_is_in_view() {
+        let (mut away, mut longest) = ([0.0, 0.0], 0.0f64);
+        for seed in 0..4 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 1);
+            w.slower = [0.5, -1.5, 8.5];
+            w.held(32_000);
+            let (mut link, mut turn, mut dark) = ([w.now; 2], w.now, 0.0f64);
+            for minute in 0..10 {
+                let (mut lit, mut of) = ([0.0; 2], 0.0);
+                for _ in 0..240 {
+                    for (h, at) in link.iter_mut().enumerate() {
+                        if w.now >= *at {
+                            w.longer[h] = w.random(2_500_000);
+                            *at = w.now + (20_000 + w.random(40_000)) * MS;
+                        }
+                    }
+                    if w.now >= turn {
+                        w.view[0] = 1.0 - w.view[0];
+                        turn = w.now + (5_000 + w.random(35_000)) * MS;
+                        dark = 0.0;
+                    }
+                    let now = w.run(250);
+                    let seen = w.view[0];
+                    lit = [lit[0] + now[0] * seen, lit[1] + now[1]];
+                    of += seen;
+                    dark = if now[0] < 0.1 { dark + seen / 4.0 } else { 0.0 };
+                    longest = longest.max(dark);
+                }
+                let light = w.timing.light(Side::Left).unwrap();
+                println!(
+                    "seed {seed} minute {minute}: left lit {:.0} of {:.0} s in view, right {:.0} \
+                     of 60, delay {} us, steps back {}, way {} us",
+                    lit[0] / 4.0,
+                    of / 4.0,
+                    lit[1] / 4.0,
+                    light.delay_ns.unwrap() / 1000,
+                    light.steps_back,
+                    light.way_ns.unwrap() / 1000,
+                );
+                assert!(w.timing.found(Side::Left) && w.timing.search.is_none());
+                away = [away[0] + of - lit[0], away[1] + 240.0 - lit[1]];
+            }
+        }
+        println!(
+            "dark in view: {:?} s of 40 min, {longest} s at once",
+            away.map(|a| a / 4.0)
+        );
+        assert!(longest < 6.0 && away[0] < 200.0 && away[1] < 240.0);
+    }
+
+    /// The reports of the left controller pause, and its lights flash on in plain view. They are
+    /// not the room's, and the right hand loses none of its own.
+    #[test]
+    fn a_pause_in_the_reports_costs_neither_hand_its_light() {
+        let mut all = Vec::new();
+        for (seed, ms) in (0..).zip([500, 3_000, 3_800, 20_000, 21_000]) {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919);
+            w.held(10_000);
+            pause_of(&mut w, ms);
+            let lit = w.run(15_000);
+            println!("pause {ms} ms: lit {lit:?} in the 15 s after it");
+            assert_eq!(w.timing.hands[0].steps_back, 0, "{ms}");
+            all.extend(lit);
+        }
+        assert!(all.iter().all(|&l| l > 0.99), "{all:?}");
+    }
+
+    /// The same with a connection that is lost and made anew: the controller flashes on without
+    /// one, and the search that follows does not take its lights for the room's.
+    #[test]
+    fn a_new_connection_finds_the_lights_that_still_flash() {
+        let mut waits = Vec::new();
+        for seed in 0..24 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919);
+            w.held(10_000 + i64::from(seed) * 7);
+            w.quiet[0] = true;
+            w.run(1_000);
+            w.timing.gone(Side::Left);
+            w.run(1_000);
+            w.quiet[0] = false;
+            let from = w.now;
+            while !w.timing.found(Side::Left) && w.now < from + 60_000 * MS {
+                w.run(100);
+            }
+            waits.push((w.now - from) / MS);
+        }
+        waits.sort_unstable();
+        println!("found after, ms: {waits:?}");
+        assert!(waits[23] < 7_000, "{waits:?}");
+    }
+
+    /// A hand is out of view for minutes, and now and then the solver puts it on the other one's
+    /// lights: often, or after so long that its flash looks far away. That does not move it there.
+    #[test]
+    fn false_places_do_not_move_the_flash_of_a_hand_out_of_view() {
+        let mut all = Vec::new();
+        for (ms, least, most) in [
+            (200, 1_000, 5_000),
+            (400, 1_000, 5_000),
+            (800, 1_000, 5_000),
+            (3_000, 1_000, 20_000),
+            (5_000, 28_000, 40_000),
+        ] {
+            let mut waits = Vec::new();
+            for seed in 0..4 {
+                let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 5);
+                w.held(32_000);
+                w.view[0] = 0.0;
+                let until = w.now + 300_000 * MS;
+                while w.now < until {
+                    w.on_other[0] = true;
+                    w.run(ms);
+                    w.on_other[0] = false;
+                    let rest = least + w.random(most);
+                    w.run(rest);
+                }
+                w.view[0] = 1.0;
+                w.run(10_000);
+                w.run(1_000);
+                waits.push((w.light[0], w.timing.light(Side::Left).unwrap().steps_back));
+            }
+            println!("false for {ms} ms: light 10 s after the return and moves {waits:.2?}");
+            all.extend(waits);
+        }
+        let moved = all.iter().filter(|a| a.0 < 0.95 || a.1 > 0).count();
+        assert!(moved == 0, "{all:?}");
+    }
+
+    /// The left hand comes into view and goes for `secs`: `[least, more]` seconds each time.
+    /// Returns the part of its full light it had in view, the seconds it was dark there, and of how
+    /// many.
+    fn views(w: &mut World, away: [i64; 2], seen: [i64; 2], secs: i64) -> (f64, f64, f64) {
+        let (end, mut light, mut dark, mut of) = (w.now + secs * 1_000 * MS, 0.0, 0.0, 0.0);
+        while w.now < end {
+            w.view[0] = 1.0;
+            for _ in 0..4 * (seen[0] + w.random(seen[1] + 1)) {
+                let lit = w.run(250)[0];
+                (light, of) = (light + w.light[0], of + 1.0);
+                dark += f64::from(u8::from(lit < 0.1));
+            }
+            w.view[0] = 0.0;
+            let gone = away[0] * 1_000 + w.random(away[1] * 1_000);
+            w.run(gone);
+        }
+        w.view[0] = 1.0;
+        (light / of, dark / 4.0, of / 4.0)
+    }
+
+    /// A hand that is really 2.4 ms off, as its link changed out of view, is found though it is in
+    /// view for some seconds only.
+    #[test]
+    fn a_hand_that_lost_its_light_is_found_in_short_views() {
+        let mut all = [0.0; 2];
+        for seed in 0..8 {
+            let us = if seed % 2 == 0 { 1_700 } else { -1_700 };
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 3);
+            w.held(32_000);
+            w.dim = 2;
+            w.view[0] = 0.0;
+            w.run(20_000);
+            w.longer[0] = us * 1_000;
+            w.run(60_000);
+            let (light, dark, of) = views(&mut w, [2, 2], [4, 4], 300);
+            println!("really off by {us} us: light {light:.2}, dark {dark} of {of} s");
+            all = [all[0] + light / 8.0, all[1] + dark / 8.0];
+        }
+        assert!(all[0] > 0.85 && all[1] < 5.0, "{all:?}");
+    }
+
+    /// The link changed once and came back. From then on a glance away does not move the flash of a
+    /// hand that has its light.
+    #[test]
+    fn a_glance_away_does_not_move_a_flash_that_is_right() {
+        for seed in 0..4 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 3);
+            w.held(32_000);
+            w.longer[0] = 1_500_000;
+            w.run(45_000);
+            w.longer[0] = 0;
+            w.run(30_000);
+            let before = w.timing.light(Side::Left).unwrap().steps_back;
+            let (light, dark, _) = views(&mut w, [1, 2], [5, 15], 300);
+            let moves = w.timing.light(Side::Left).unwrap().steps_back - before;
+            println!("glances of 1 to 3 s: light {light:.2}, dark {dark} s, moves {moves}");
+            assert!(light > 0.95 && moves == 0, "{light} {moves}");
+        }
+    }
+
+    /// The link changes by more than a look's half step while the hand is out of view for minutes.
+    #[test]
+    fn a_link_that_jumps_after_minutes_out_of_view_costs_no_light() {
+        for seed in 0..3 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919 + 3);
+            w.held(32_000);
+            w.view[0] = 0.0;
+            w.run(180_000);
+            w.longer[0] = 2_400_000;
+            w.run(45_000);
+            w.view[0] = 1.0;
+            let wait = until_lit(&mut w, 200).unwrap_or(999.0);
+            println!("a jump after three minutes: lit after {wait} s");
+            assert!(wait < 5.0, "{wait}");
+        }
+    }
+
+    /// How far the Bluetooth links of two sessions were from a straight line, a value a minute in
+    /// microseconds: left and right of the first, then of the second.
+    const LINKS: [&[i64]; 4] = [
+        &[242, -80, -856, 338, -140, 294, 218, 663, -335, -33, -311],
+        &[-203, 117, -299, 194, 725, -326, 5, -309, -406, 1012, -509],
+        &[
+            156, -88, 104, -400, -61, 208, 11, -248, 564, 108, -237, -244, 127,
+        ],
+        &[
+            470, 457, -181, -59, -150, 80, -618, -71, 4, -554, -1052, 120, 1553,
+        ],
+    ];
+
+    /// One of [`LINKS`] in that minute, in ns. Past its end it goes on with five minutes at a time
+    /// from both sessions of that hand, in an order that `seed` draws. A series that starts again,
+    /// or goes back, would tell the clocks' rate nearly exactly.
+    fn link_at(line: usize, minute: i64, seed: u32) -> i64 {
+        let own = LINKS[line];
+        let more = match minute - own.len() as i64 {
+            n if n < 0 => return own[minute as usize] * 1_000,
+            n => n as usize,
+        };
+        let block = more / 5 * 31 + seed as usize * 17 + line * 7 + 1;
+        let drawn = (block * 2_654_435_761) >> 7;
+        let from = LINKS[(line + drawn % 2 * 2) % 4];
+        from[drawn / 2 % (from.len() - 4) + more % 5] * 1_000
+    }
+
+    /// A session: both hands are in view for `age` seconds, then the left one goes and comes back.
+    /// In odd ones the clocks run apart the other way. In two of four the right hand goes with the
+    /// left one, if nothing takes it for that.
+    #[derive(Clone, Copy, Debug)]
+    struct Session {
+        age: i64,
+        /// Seconds away, seconds in view after it, and how often.
+        gone: (i64, i64, i64),
+        /// What the links do: `still`, a `jump` of 2.4 ms or `slow` steps while the hand is away,
+        /// or what [`link_at`] says, in a line or in `steps` from minute to minute, or with a
+        /// `shift` by 1 ms for good on top.
+        link: &'static str,
+        ppm: f64,
+        /// How long the solver takes the other hand's lights for this one's, 1 to 6 s apart. From
+        /// 3001 on that hand is not placed meanwhile.
+        wrong_ms: i64,
+        dim: i32,
+        seed: u32,
+    }
+
+    /// What came of it. Light is the part of the full light that a hand in view had.
+    #[derive(Default, Debug)]
+    struct Outcome {
+        /// Of the left hand's returns: the longest wait for any light in seconds, how many had
+        /// none, and the light 10 s after the longer ones.
+        wait: f64,
+        never: u32,
+        later: f64,
+        /// Per hand: its light, its seconds without any, and its light before the first absence.
+        light: [f64; 2],
+        dark: [f64; 2],
+        before: [f64; 2],
+        moves: u32,
+    }
+
+    impl Session {
+        /// How much longer a report of `h` takes. `part`: which quarter of the absences it is.
+        fn link(&self, w: &World, from: i64, part: i64, gone_ms: i64, h: usize) -> i64 {
+            let to = if part % 2 == 0 { 2_700_000 } else { 300_000 };
+            let (now, ms) = (w.longer[h], (w.now - from) / MS);
+            match self.link {
+                "still" => 1_500_000,
+                "jump" if gone_ms >= self.gone.0 * 500 => to,
+                "slow" if gone_ms > 0 && ms % 10_000 == 0 => {
+                    now + (to - now).clamp(-200_000, 200_000)
+                }
+                "jump" | "slow" => now,
+                _ => {
+                    let second = match self.link {
+                        "real1" => false,
+                        "shift" => self.seed / 2 % 2 == 1,
+                        _ => true,
+                    };
+                    let s = ms / 1_000 + i64::from(self.seed) * 157;
+                    let at = |m: i64| link_at(usize::from(second) * 2 + h, m, self.seed);
+                    let part = if self.link == "steps" { 0 } else { s % 60 };
+                    let shift = match self.link {
+                        "shift" if ms > self.age * 500 => [1, -1][(self.seed as usize + h) % 2],
+                        _ => 0,
+                    };
+                    let way = at(s / 60) + (at(s / 60 + 1) - at(s / 60)) * part / 60;
+                    2_000_000 + way + shift * MS
+                }
+            }
+        }
+
+        fn play(&self) -> Outcome {
+            let mut w = World::with(CYCLE_NS, KNOWN, self.seed * 7919 + 9);
+            let ppm = if self.seed % 2 == 0 {
+                self.ppm
+            } else {
+                -self.ppm
+            };
+            w.slower = [ppm, ppm, 0.0];
+            let from = w.now;
+            w.longer = [300_000; 2];
+            w.longer = [0, 1].map(|h| self.link(&w, from, 0, 0, h));
+            w.held(8_000);
+            (w.dim, w.takes) = (self.dim, self.wrong_ms == 3_001);
+            let (mut out, mut half) = (Outcome::default(), 0.0);
+            while w.now < from + self.age * 1_000 * MS {
+                w.longer = [0, 1].map(|h| self.link(&w, from, 0, 0, h));
+                w.run(1_000);
+                if w.now - from > self.age * 500 * MS {
+                    out.before = [0, 1].map(|h| out.before[h] + w.light[h]);
+                    half += 1.0;
+                }
+            }
+            let moves = |w: &World| w.timing.light(Side::Left).map_or(0, |l| l.steps_back);
+            let (first, mut next, mut seen, mut late) = (moves(&w), w.now, [0.0; 2], 0.0);
+            let (away, view, times) = self.gone;
+            for n in 0..times {
+                let mut wait = None;
+                for tenth in -away * 10..view * 10 {
+                    let both = self.seed % 4 > 1 && self.wrong_ms == 0;
+                    w.view = [tenth >= 0, tenth >= 0 || !both].map(|v| f64::from(u8::from(v)));
+                    if tenth % 10 == 0 {
+                        let gone_ms = if tenth < 0 {
+                            (away * 10 + tenth) * 100
+                        } else {
+                            0
+                        };
+                        w.longer = [0, 1].map(|h| self.link(&w, from, n * 4 / times, gone_ms, h));
+                    }
+                    if self.wrong_ms > 0 && w.now >= next {
+                        w.on_other[0] ^= true;
+                        let rest = 1_000 + w.random(5_000);
+                        next = w.now + if w.on_other[0] { self.wrong_ms } else { rest } * MS;
+                    }
+                    w.on_other[0] &= tenth < 0;
+                    let lit = w.run(100);
+                    for h in (0..2).filter(|&h| w.view[h] > 0.0) {
+                        out.dark[h] += (1.0 - lit[h]) / 10.0;
+                        out.light[h] += w.light[h];
+                        seen[h] += 1.0;
+                    }
+                    if (100..110).contains(&tenth) {
+                        out.later += w.light[0];
+                        late += 1.0;
+                    }
+                    if tenth >= 0 && lit[0] > 0.9 {
+                        wait = wait.or(Some(tenth as f64 / 10.0));
+                    }
+                }
+                out.never += u32::from(wait.is_none());
+                out.wait = out.wait.max(wait.unwrap_or(view as f64));
+            }
+            out.later /= f64::max(late, 1.0);
+            out.light = [0, 1].map(|h| out.light[h] / seen[h]);
+            out.before = out.before.map(|l| l / half);
+            out.moves = moves(&w) - first;
+            out
+        }
+    }
+
+    /// 90 minutes: the right hand in view all the time, the left one for 20 to 120 s and then away
+    /// for 1 to 9 s, each eighth time for 40 s. The clocks' rates change by `warms` millionths from
+    /// the start on, in every other pair of seeds from half an hour on. Returns the light of each
+    /// ten minutes, per hand.
+    fn long(s: Session, warms: f64) -> [Vec<f64>; 2] {
+        let mut w = World::with(CYCLE_NS, KNOWN, s.seed * 7919 + 9);
+        let ppm = if s.seed % 2 == 0 { s.ppm } else { -s.ppm };
+        w.slower = [ppm, ppm, 0.0];
+        let from = w.now;
+        w.warms = (from + i64::from(s.seed / 2 % 2) * 1_800_000 * MS, warms);
+        w.longer = [0, 1].map(|h| s.link(&w, from, 0, 0, h));
+        w.held(8_000);
+        w.dim = s.dim;
+        let (mut turn, mut turns, mut wrong) = (w.now, 0, w.now);
+        let mut all = [Vec::new(), Vec::new()];
+        while w.now < from + 5_400_000 * MS {
+            let (mut light, mut of) = ([0.0; 2], [0.0; 2]);
+            let until = from + (all[0].len() as i64 + 1) * 600_000 * MS;
+            while w.now < until {
+                w.longer = [0, 1].map(|h| s.link(&w, from, 0, 0, h));
+                if w.now >= turn {
+                    turns += 1;
+                    w.view[0] = f64::from(u8::from(turns % 2 == 1));
+                    let secs = match turns % 16 {
+                        0 => 40,
+                        n if n % 2 == 0 => 1 + w.random(9),
+                        _ => 20 + w.random(101),
+                    };
+                    turn = w.now + secs * 1_000 * MS;
+                }
+                if s.wrong_ms > 0 && w.now >= wrong {
+                    w.on_other[0] ^= true;
+                    let rest = 1_000 + w.random(5_000);
+                    wrong = w.now + if w.on_other[0] { s.wrong_ms } else { rest } * MS;
+                }
+                w.on_other[0] &= w.view[0] == 0.0;
+                w.run(500);
+                for h in (0..2).filter(|&h| w.view[h] > 0.0) {
+                    light[h] += w.light[h];
+                    of[h] += 1.0;
+                }
+            }
+            for h in 0..2 {
+                all[h].push(light[h] / of[h]);
+            }
+        }
+        all
+    }
+
+    /// Every session is played, on three threads.
+    fn play(sessions: &[Session]) -> Vec<(Session, Outcome)> {
+        let play = |part: &[Session]| part.iter().map(|s| (*s, s.play())).collect::<Vec<_>>();
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = (sessions.chunks(sessions.len().div_ceil(3)))
+                .map(|part| scope.spawn(move || play(part)))
+                .collect();
+            parts.into_iter().flat_map(|p| p.join().unwrap()).collect()
+        })
+    }
+
+    /// Every combination of these.
+    fn sessions(
+        (ages, all_gone): (&[i64], &[(i64, i64, i64)]),
+        (links, ppms): (&[&'static str], &[f64]),
+        (wrong, dims, seeds): (&[i64], &[i32], u32),
+    ) -> Vec<Session> {
+        let mut all = Vec::new();
+        for (&age, &gone) in ages
+            .iter()
+            .flat_map(|a| all_gone.iter().map(move |b| (a, b)))
+        {
+            for (&link, &ppm) in links.iter().flat_map(|a| ppms.iter().map(move |b| (a, b))) {
+                for (&wrong_ms, &dim) in wrong.iter().flat_map(|a| dims.iter().map(move |b| (a, b)))
+                {
+                    all.extend((0..seeds).map(|seed| Session {
+                        age,
+                        gone,
+                        link,
+                        ppm,
+                        wrong_ms,
+                        dim,
+                        seed,
+                    }));
+                }
+            }
+        }
+        all
+    }
+
+    /// A change of the rules in [`Timing::hold`] is judged on all of these, against the rules
+    /// before it. `cargo test -p pf-psvr2 grid -- --ignored --nocapture` prints a line for each.
+    #[test]
+    #[ignore = "16128 sessions, 14 minutes; prints them"]
+    fn grid() {
+        let gone = [(4, 4, 30), (10, 30, 4), (40, 30, 4), (160, 30, 4)];
+        let links = ["still", "shift", "jump", "slow", "real1", "real2", "steps"];
+        let ppms = [0.0, 7.0, 10.0, 15.0];
+        let wrong = [0, 200, 400, 800, 3_000, 3_001];
+        let all = sessions(
+            (&[30, 600], &gone),
+            (&links, &ppms),
+            (&wrong, &[0, 1, 3], 4),
+        );
+        for (s, out) in play(&all) {
+            println!("{s:?} {out:.3?}");
+        }
+    }
+
+    /// Long sessions, as [`grid`] for shorter ones.
+    #[test]
+    #[ignore = "160 sessions of 90 minutes, 2 minutes; prints them"]
+    fn long_grid() {
+        let links = ["real1", "real2", "steps", "shift"];
+        let mut all = Vec::new();
+        for (wrong, dim) in [(0, 0), (800, 2)] {
+            let one = sessions(
+                (&[5_400], &[(0, 0, 0)]),
+                (&links, &[10.0]),
+                (&[wrong], &[dim], 4),
+            );
+            let warms = [0.0, 1.0, -1.0, 2.0, -2.0];
+            all.extend(one.iter().flat_map(|&s| warms.map(|w| (s, w))));
+        }
+        std::thread::scope(|scope| {
+            for part in all.chunks(all.len().div_ceil(3)) {
+                scope.spawn(move || {
+                    for &(s, warms) in part {
+                        let [left, right] = long(s, warms);
+                        println!(
+                            "Long {} warms {warms} dim {} seed {}: L {left:.3?} R {right:.3?}",
+                            s.link, s.dim, s.seed
+                        );
+                    }
+                });
+            }
+        });
+    }
+
+    /// Links and clocks as in two sessions, a solver that errs and one that misses dim hands.
+    #[test]
+    fn hands_have_their_light_in_sessions_like_the_real_ones() {
+        let gone = [(4, 4, 30), (160, 30, 4)];
+        let all = sessions(
+            (&[30, 300], &gone),
+            (&["real1", "real2"], &[10.0]),
+            (&[800, 3_001], &[2], 2),
+        );
+        let (mut light, mut never) = ([0.0; 2], 0);
+        for (s, out) in play(&all) {
+            assert!(out.light.iter().all(|&l| l > 0.3), "{s:?} {out:.2?}");
+            light = [0, 1].map(|h| light[h] + out.light[h] / all.len() as f64);
+            never += out.never;
+        }
+        println!("light {light:.3?}, {never} returns without any");
+        assert!(
+            light[0] > 0.88 && light[1] > 0.94 && never < 5,
+            "{light:?} {never}"
+        );
+    }
+
+    /// The two devices' clocks do not run apart at the same rate for 90 minutes: a controller warms
+    /// in the hand. Both hands keep their light in each ten minutes of it.
+    #[test]
+    fn a_clock_whose_rate_changes_keeps_its_hands_light_in_a_long_session() {
+        let (gone, ppm, wrong_ms, dim) = ((0, 0, 0), 10.0, 0, 0);
+        std::thread::scope(|scope| {
+            for (link, warms) in [("real1", 2.0), ("real2", -2.0)] {
+                scope.spawn(move || {
+                    let session = Session {
+                        age: 5_400,
+                        gone,
+                        link,
+                        ppm,
+                        wrong_ms,
+                        dim,
+                        seed: 1,
+                    };
+                    let light = long(session, warms);
+                    println!("{link} warms {warms}: {light:.2?}");
+                    let mut late = light.iter().flat_map(|l| &l[1..]);
+                    assert!(late.all(|&l| l > 0.7), "{link} {warms}: {light:.2?}");
+                });
+            }
+        });
+    }
+
+    /// The link jumps in a connection's first minutes, while the hand is out of view. For a while
+    /// that looks like a clock that runs away, and the flash has not gone far when it does no more.
+    #[test]
+    fn a_jump_in_the_first_minutes_does_not_carry_the_flash_away() {
+        for (gone, seed) in [((160, 30, 4), 0), ((4, 4, 30), 2)] {
+            let session = Session {
+                age: 30,
+                gone,
+                link: "jump",
+                ppm: 10.0,
+                wrong_ms: 0,
+                dim: 0,
+                seed,
+            };
+            let out = session.play();
+            println!("{gone:?}: {out:.2?}");
+            assert!(out.light[0] > 0.9, "{out:.2?}");
+        }
+    }
+
+    /// A hand is back while its flash looks half a step beside its place, and a solver that misses
+    /// dim hands places it there now and then. That is no reason to stay.
+    #[test]
+    fn a_hand_that_a_look_places_now_and_then_gets_its_place_back() {
+        for (seed, dim) in (0..16).flat_map(|seed| [(seed, 2), (seed, 3)]) {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919);
+            w.held(32_000);
+            w.dim = dim;
+            w.view[0] = 0.0;
+            w.run(8_000 + i64::from(seed) * 230);
+            w.view[0] = 1.0;
+            w.run(3_000);
+            w.run(5_000);
+            assert!(w.light[0] > 0.95, "{seed} {dim}: {}", w.light[0]);
+        }
+    }
+
+    /// The link of two sessions, on clocks that run apart by a rate that is known here.
+    #[test]
+    fn the_rate_of_two_clocks_is_found_through_the_links_changes() {
+        for (line, ppm) in (0..4).flat_map(|l| [-10.0, 0.0, 7.0].map(|p| (l, p))) {
+            for start in 0..LINKS[line].len() as i64 {
+                let mut clocks = Line::default();
+                for s in 0..3_600 {
+                    let link = link_at(line, start + s / 60, start as u32);
+                    let apart = (ppm * 1_000.0 * s as f64) as i64 + link;
+                    clocks.take(s * 1_000 * MS, apart);
+                    let most = match s {
+                        900.. => 1.5,
+                        600.. => 2.0,
+                        300.. => 7.5,
+                        _ => 20.0 + ppm.abs(),
+                    };
+                    let rate = clocks.rate();
+                    assert!((rate - ppm).abs() < most, "{ppm} {start} {s}: {rate}");
+                }
+                assert!((clocks.rate() - ppm).abs() < 1.0 && clocks.at.len() == LINE_VALUES);
+                // The same controller, with a new connection.
+                let again = clocks.again();
+                assert!((again.rate() - ppm).abs() < 1.0 && again.at.is_empty());
+                assert_eq!(again.again().before, again.before);
+            }
+        }
+    }
+
+    /// Runs for some seconds. Every two of them the link of the left hand jumps by 2 ms, forth and
+    /// back. Returns the share of each second that had light, and where the hand was looked for.
+    fn shaken(w: &mut World, seconds: i64) -> (Vec<f64>, Vec<i64>) {
+        let mut all = (Vec::new(), Vec::new());
+        for second in 0..seconds {
+            let hand = &mut w.timing.hands[0];
+            let jump = [1, 0, -2, 0, 2][usize::from(second > 0) * (1 + second as usize % 4)];
+            hand.delay = hand.delay.map(|d| d + jump * MS);
+            all.0.push(w.run(1_000)[0]);
+            all.1.push(w.timing.hands[0].look * 2 / TRY_NS);
+        }
+        all
+    }
+
+    /// A proven delay is some steps beside the light. The hand is found in the end, and has its
+    /// light from then on, whatever its link does while the new place is not sure.
+    #[test]
+    fn a_hand_far_from_its_last_place_is_found_and_stays_lit() {
+        for (seed, steps) in (0..).zip([3, -3, 5, -5]) {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919);
+            w.held(32_000);
+            let hand = &mut w.timing.hands[0];
+            let delay = hand.delay.unwrap() + steps * TRY_NS / 2;
+            hand.go_to(delay, PLACES);
+            hand.proof = None;
+            hand.ignore_flash();
+            w.run(1_100);
+            assert!(w.run(100)[0] < 0.1);
+            let wait = until_lit(&mut w, 120).unwrap_or(999.0);
+            let (lit, looks) = shaken(&mut w, 30);
+            println!("{steps} half steps away: lit after {wait} s, then {lit:.1?} {looks:?}");
+            assert!(wait < 75.0, "{steps}: {wait}");
+            assert!(lit[4..].iter().all(|&l| l > 0.99), "{steps}: {lit:?}");
+        }
+    }
+
+    /// The best place is seldom where a look is. The flash does not stay at the edge of the light
+    /// that a look found, be the solver one that places a dim hand or one that misses it.
+    #[test]
+    fn a_flash_that_moves_gets_nearly_its_whole_light() {
+        for dim in [0, 3] {
+            for us in [1_350, -1_350, 1_600, -1_600, 1_800, -1_800, 2_900, -2_900] {
+                let mut w = World::new(KNOWN);
+                w.held(32_000);
+                w.dim = dim;
+                let hand = &mut w.timing.hands[0];
+                let delay = hand.delay.unwrap() + us * 1_000;
+                hand.go_to(delay, PLACES);
+                hand.proof = None;
+                hand.ignore_flash();
+                w.run(1_100);
+                w.run(55_000);
+                w.run(10_000);
+                println!("{us} us away, dim {dim}: {:.2} of the light", w.light[0]);
+                assert!(w.light[0] > 0.8, "{us} {dim}: {:?}", w.light);
+                // The next connection starts from there.
+                let left = w.timing.hands[0].delay.unwrap() - (delay - us * 1_000);
+                assert!(left.abs() < MS, "{us} {dim}: {left}");
+            }
+        }
+    }
+
+    /// Two looks have placed a lost hand, and it leaves the view for two seconds. The two places are
+    /// still compared when it is back, and its flash moves.
+    #[test]
+    fn a_glance_away_does_not_end_the_comparison_of_two_places() {
+        let mut w = World::new(KNOWN);
+        w.held(32_000);
+        let hand = &mut w.timing.hands[0];
+        let delay = hand.delay.unwrap() + 1_600_000;
+        hand.go_to(delay, PLACES);
+        hand.proof = None;
+        hand.ignore_flash();
+        let moves = |w: &World| w.timing.light(Side::Left).unwrap().steps_back;
+        let before = moves(&w);
+        for _ in 0..60 {
+            if !w.timing.hands[0].found.is_some_and(|f| f.2) {
+                w.run(500);
+            }
+        }
+        w.view[0] = 0.0;
+        w.run(2_000);
+        assert!(w.timing.hands[0].found.is_some() && moves(&w) == before);
+        w.view[0] = 1.0;
+        w.run(5_000);
+        assert_eq!(moves(&w), before + 1);
+    }
+
+    /// The link's jumps do not make a hand out of view be looked for on one side only.
+    #[test]
+    fn a_hand_out_of_view_is_looked_for_on_both_sides() {
+        for seed in 0..8 {
+            let mut w = World::with(CYCLE_NS, KNOWN, seed * 7919);
+            w.held(32_000);
+            w.view[0] = 0.0;
+            w.run(1_000 + i64::from(seed) * 230);
+            let (_, looks) = shaken(&mut w, 24);
+            println!("looks {looks:?}");
+            let first = looks.iter().position(|&n| n != 0).unwrap();
+            assert_eq!(looks[first..first + 8], [1, 0, -1, 0, 2, 0, -2, 0]);
+        }
+    }
+
+    /// A hand that is out of view for less than three seconds comes back to its flash.
+    #[test]
+    fn a_glance_away_is_no_reason_to_look_elsewhere() {
+        let mut w = World::new(KNOWN);
+        w.held(32_000);
+        for _ in 0..40 {
+            w.view[0] = 0.0;
+            for _ in 0..5 {
+                w.run(500);
+                assert_eq!(w.timing.hands[0].look, 0);
+            }
+            w.view[0] = 1.0;
+            assert_eq!(w.run(3_000)[0], 1.0);
+        }
+    }
+
+    /// The exposures in which a hand's flash looks for it beside its place are not its lit ones.
+    #[test]
+    fn a_look_beside_the_place_does_not_count_as_lit() {
+        let mut w = World::new(KNOWN);
+        w.held(32_000);
+        w.view[0] = 0.0;
+        let lit = |w: &World| w.timing.hands.each_ref().map(|h| h.all.exposures);
+        let looks = |w: &World| [Side::Left, Side::Right].map(|s| w.timing.light(s).unwrap().looks);
+        let before = lit(&w);
+        w.run(60_000);
+        let lit = [0, 1].map(|h| lit(&w)[h] - before[h]);
+        println!(
+            "out of view for a minute: lit {lit:?}, looks {:?}",
+            looks(&w)
+        );
+        assert!(
+            (1_500..2_200).contains(&lit[0]) && lit[1] > 3_300,
+            "{lit:?}"
+        );
+        // Every other command is a look, once three did not place it. None finds anything.
+        let [[ran, 0], [0, 0]] = looks(&w) else {
+            panic!("{:?}", looks(&w));
+        };
+        assert!((25..30).contains(&ran), "{ran}");
+        // The hand is back, half a step from its flash's place: the looks to one side have it.
+        let hand = &mut w.timing.hands[0];
+        hand.held = hand.held.map(|held| held + TRY_NS);
+        w.view[0] = 1.0;
+        w.run(12_000);
+        let [_, found] = looks(&w)[0];
+        assert!((2..=3).contains(&found), "{:?}", looks(&w));
+    }
+
+    /// Lights count for the place a flash has or for a look, never for both, and for neither while
+    /// a hand's delay is searched for or a new command is not yet seen.
+    #[test]
+    fn the_log_knows_whether_a_flash_is_at_a_look() {
+        let mut w = World::new(KNOWN);
+        let at = |w: &World| [Side::Left, Side::Right].map(|s| w.timing.at_look(s, w.now));
+        assert_eq!(at(&w), [None; 2]);
+        w.held(32_000);
+        w.view[0] = 0.0;
+        let mut count = [[0; 3]; 2];
+        for _ in 0..3_000 {
+            w.run(20);
+            for (count, at) in count.iter_mut().zip(at(&w)) {
+                count[at.map_or(2, usize::from)] += 1;
+            }
+        }
+        println!("at its place, at a look, neither: {count:?}");
+        let [[place, look, unsure], [own, 0, _]] = count else {
+            panic!("{count:?}");
+        };
+        assert!(place > 1_400 && look > 1_200 && own > 2_700, "{count:?}");
+        // About 70 ms of each second: the command's way and the lights'.
+        assert!((150..300).contains(&unsure), "{count:?}");
+        // The other hand is searched for, and this one's flash is beside the exposures.
+        w.timing.hands[1].delay = None;
+        w.run(500);
+        assert_eq!(at(&w), [None; 2]);
+        // It stays there after the search, until its next command.
+        while w.timing.search.is_some() {
+            w.run(1);
+        }
+        let hand = &w.timing.hands[0];
+        assert!(hand.aside && hand.settled(w.now));
+        assert_eq!(at(&w)[0], None);
+    }
+
+    /// What a report after a pause tells of the controller's clock: its time less the one it had if
+    /// it took no longer than the last one before the pause.
+    #[test]
+    fn a_pause_keeps_the_delay_only_of_a_clock_that_went_on() {
+        for (what, pause, ms, keeps) in [
+            ("on time", 1_000, 0, true),
+            ("the last one before the pause was late", 1_000, 200, true),
+            ("held up during the pause", 3_000, -2_900, true),
+            ("a new clock, ahead", 1_000, 30_000, false),
+            ("a new clock, behind", 1_000, -2_000, false),
+            ("a new clock, a little ahead", 1_000, 450, false),
+            ("a pause of 50 s", 50_000, 0, true),
+            ("a pause of 70 s", 70_000, 0, false),
+        ] {
+            let mut w = World::new(KNOWN);
+            w.held(10_000);
+            pause_of(&mut w, pause);
+            let ticks = w.ticks(0, w.now) + ms * 3_000;
+            w.timing.heard(Side::Left, ticks as u32, w.now + 2 * MS);
+            assert_eq!(w.timing.found(Side::Left), keeps, "{what}");
+            if ms == 0 && keeps {
+                w.run(15_000);
+                assert!(w.light[0] > 0.9, "{what}: {}", w.light[0]);
+            }
+        }
+    }
+
+    /// A controller that leaves after its reports paused has no delay when it is back.
+    #[test]
+    fn a_controller_that_left_during_a_pause_is_searched_for() {
+        let mut w = World::new(KNOWN);
+        w.held(10_000);
+        pause_of(&mut w, 1_000);
+        w.timing.gone(Side::Left);
+        assert!(!w.timing.found(Side::Left) && !w.timing.hands[0].here);
+        w.run(100);
+        assert!(!w.timing.found(Side::Left));
+    }
+
+    /// The controller may take no command while its reports pause, and all of them at once later.
+    /// The one that makes room for a search of the other hand still goes.
+    #[test]
+    fn a_controller_whose_reports_pause_gets_no_commands() {
+        let mut w = World::new(KNOWN);
+        w.held(10_000);
+        w.quiet[0] = true;
+        w.run(500);
+        w.timing.silent(Side::Left);
+        let last = w.told[0];
+        let count = |w: &World| [w.timing.hands[0].solved, w.timing.hands[0].placed];
+        let counted = count(&w);
+        w.run(20_000);
+        assert_eq!((w.told[0], count(&w)), (last, counted));
+        w.on[1] = false;
+        w.run(100);
+        w.timing.gone(Side::Right);
+        w.run(2_000);
+        assert_eq!(w.told[0], last);
+        w.switch_on(1);
+        w.run(3_000);
+        let after = w.told[0];
+        assert!(after > last && !w.timing.hands[0].aside);
+        w.run(5_000);
+        assert_eq!(w.told[0], after);
+        w.quiet[0] = false;
+        assert_eq!(w.run(3_000), [1.0; 2]);
+    }
+
+    /// The headset's clock starts anew. What was learnt by the one before says nothing.
+    #[test]
+    fn a_new_headset_clock_keeps_no_place() {
+        let mut w = World::new(KNOWN);
+        w.held(40_000);
+        assert!(w.timing.light(Side::Left).unwrap().moved_ns.is_some());
+        let us = w.vts(w.now).wrapping_add(500_000_000);
+        w.timing.motion(us, w.now);
+        assert!(w
+            .timing
+            .hands
+            .iter()
+            .all(|h| h.held.is_none() && h.solved == 0 && h.line.at.is_empty()));
+    }
+
+    /// Where a lost hand is looked for: at its last place each other time, near it first, and in
+    /// the end in the whole cycle.
+    #[test]
+    fn a_lost_hand_is_looked_for_near_first_and_then_everywhere() {
+        assert!((0..=AWAY).all(|lost| super::beside(lost) == 0));
+        let all: Vec<i64> = (0..256).map(|n| super::beside(AWAY + 1 + n)).collect();
+        assert_eq!(all[..8], [1, 0, -1, 0, 2, 0, -2, 0]);
+        assert_eq!(all[8..16], [1, 0, -1, 0, 3, 0, -3, 0]);
+        assert!(all.iter().skip(1).step_by(2).all(|&n| n == 0), "{all:?}");
+        for place in -TRIES..=TRIES {
+            assert!(all.contains(&place), "{place}: {all:?}");
+        }
     }
 
     /// Without a solver, as in the recorder, nothing tells: the delay stays, for the next

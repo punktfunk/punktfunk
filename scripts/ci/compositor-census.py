@@ -31,7 +31,7 @@ Not counted:
               CompositorPref in crates/core/punktfunk-core/src/config.rs, found by its markers.
   a backend   its own files, listed in BACKEND below. A file shared by several backends, such as
               vdisplay/linux/panel_dpms.rs, is counted.
-  test double crates/host/pf-vdisplay/src/vdisplay/fake.rs, which builds under cfg(test) only.
+  test double the files listed in TEST_DOUBLES below, which build under cfg(test) only.
 """
 import json
 import os
@@ -48,7 +48,10 @@ ROW = DISPLAY + "compositor.rs"
 CORE_ROWS = "crates/core/punktfunk-core/src/config.rs"
 CORE_ROWS_FROM = "macro_rules! compositor_names {"
 CORE_ROWS_INVOKED = "compositor_names! {"
-TEST_DOUBLE = DISPLAY + "fake.rs"
+TEST_DOUBLES = (
+    DISPLAY + "fake.rs",
+    "crates/host/punktfunk-host/src/native/stream/fake_desk.rs",
+)
 # A path ending in `/` is a folder.
 BACKEND = (
     DISPLAY + "linux/gamescope/",
@@ -198,7 +201,7 @@ def is_test_file(path):
 
 
 def is_row_or_backend(path):
-    if path in (ROW, TEST_DOUBLE):
+    if path == ROW or path in TEST_DOUBLES:
         return True
     return any(path.startswith(b) if b.endswith("/") else path == b for b in BACKEND)
 

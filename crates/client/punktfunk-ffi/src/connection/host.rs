@@ -47,6 +47,56 @@ pub unsafe extern "C" fn punktfunk_connection_pq_pin(
     })
 }
 
+/// What a connect through `PunktfunkConnectOpts::invite_server` leaves to save beside the host:
+/// the 16-byte token for the next join (`invite_rejoin`) into `rejoin`, and the host's own name
+/// into `host_name`, at most 64 bytes and a NUL, empty when it has none. `joined` is false, and
+/// nothing else is written, for a connect without an invite. The token lets its holder in:
+/// store it as the invite's code is stored. `INVALID_ARG` when `cap` is too small for the name.
+///
+/// # Safety
+/// `c` is a valid connection handle; `joined` is null or writable; `rejoin` is null or writable
+/// for 16 bytes; `host_name` is null or writable for `cap` bytes.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_joined(
+    c: *const PunktfunkConnection,
+    joined: *mut bool,
+    rejoin: *mut u8,
+    host_name: *mut std::os::raw::c_char,
+    cap: usize,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        // SAFETY: this function's contract is `joined_into`'s.
+        unsafe { joined_into(c.inner.joined.as_ref(), joined, rejoin, (host_name, cap)) }
+    })
+}
+
+/// `told` into [`punktfunk_connection_joined`]'s outs.
+///
+/// # Safety
+/// As [`punktfunk_connection_joined`]'s, for each out.
+#[cfg(feature = "quic")]
+unsafe fn joined_into(
+    told: Option<&punktfunk_core::client::Joined>,
+    joined: *mut bool,
+    rejoin: *mut u8,
+    (host_name, cap): (*mut std::os::raw::c_char, usize),
+) -> PunktfunkStatus {
+    // SAFETY: `joined` is null or writable for one bool, `rejoin` null or for 16 bytes, and
+    // `host_name` null or for `cap` (contract). A byte array has alignment 1.
+    unsafe {
+        put(joined, told.is_some());
+        let Some(told) = told else {
+            return PunktfunkStatus::Ok;
+        };
+        put(rejoin.cast(), told.rejoin);
+        match host_name.is_null() || crate::write_cstr(host_name, cap, &told.host_name) {
+            true => PunktfunkStatus::Ok,
+            false => PunktfunkStatus::InvalidArg,
+        }
+    }
+}
+
 /// Host management-API port from `Welcome`. `0` = unknown (do not dial 0; fall
 /// back to 47990). Prefer this over mDNS/cached after connect.
 ///
@@ -497,8 +547,34 @@ pub unsafe extern "C" fn punktfunk_connection_end_reject(
 
 #[cfg(all(test, feature = "quic"))]
 mod tests {
-    use super::{launch_message_lines, refusal_lines};
+    use super::{joined_into, launch_message_lines, refusal_lines, PunktfunkStatus};
     use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind, Refused, StartStage};
+
+    /// A join's token and name reach the caller; a connect without an invite writes neither.
+    #[test]
+    fn a_joined_host_is_handed_out_once_it_joined() {
+        let write = |told: Option<&punktfunk_core::client::Joined>, cap: usize| {
+            let (mut joined, mut rejoin) = (true, [1u8; 16]);
+            let mut name = [b'x' as std::os::raw::c_char; 65];
+            // SAFETY: each out is a live local, `name` longer than any `cap` passed.
+            let out = unsafe {
+                let name = (name.as_mut_ptr(), cap);
+                joined_into(told, &mut joined, rejoin.as_mut_ptr(), name)
+            };
+            (out, joined, rejoin, name.map(|c| c.to_ne_bytes()[0]))
+        };
+        let told = punktfunk_core::client::Joined {
+            rejoin: [9; 16],
+            host_name: "Desk".into(),
+        };
+        let (status, joined, rejoin, name) = write(Some(&told), 65);
+        assert_eq!((status, joined), (PunktfunkStatus::Ok, true));
+        assert_eq!((rejoin, &name[..5]), ([9; 16], &b"Desk\0"[..]));
+        assert_eq!(write(Some(&told), 4).0, PunktfunkStatus::InvalidArg);
+        let (status, joined, rejoin, name) = write(None, 65);
+        assert_eq!((status, joined), (PunktfunkStatus::Ok, false));
+        assert_eq!((rejoin, name[0]), ([1; 16], b'x'));
+    }
 
     /// Each `PUNKTFUNK_START_*` stage is the wire byte of the stage it names. The `match` has no
     /// wildcard, so a stage without a constant stops the build.

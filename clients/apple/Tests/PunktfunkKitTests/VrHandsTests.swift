@@ -361,27 +361,52 @@ final class VrHandsTests: XCTestCase {
     func testThePicturesReachNothingAndAreNotMissed() throws {
         let rig = try rig()
         _ = try streaming(rig)
-        let cameras = try XCTUnwrap(rig.headset.cameras)
+        let cameras = try XCTUnwrap(rig.headset.cameras), real = try XCTUnwrap(Psvr2Headset())
         func give(_ stream: Psvr2Device.Stream, at ns: Int64) {
             [0].withUnsafeBytes { Psvr2Headset.pass(stream, $0, at: ns, to: cameras) }
         }
         let error = Psvr2Error.io("read psvr2 pictures stream: overrun")
         give(.pictures, at: 1)
-        XCTAssertTrue(Psvr2Headset.goesOn(without: .pictures, error, cameras))
+        XCTAssertTrue(real.goesOn(without: .pictures, error, cameras))
         give(.calibration, at: 2)
         give(.lights, at: 3)
         try rig.waitFor { self.library.now.fed.count == 2 }
         XCTAssertEqual(library.now.fed.map(\.ns), [2, 3])
         XCTAssertFalse(steps.contains("hands end"))
         XCTAssertEqual(logged("read psvr2 pictures stream: overrun"), 1)
-        for needed in Psvr2Device.Stream.session {
-            XCTAssertFalse(Psvr2Headset.goesOn(without: needed, error, cameras))
+        for needed in [Psvr2Device.Stream.motion, .pose] {
+            XCTAssertFalse(real.goesOn(without: needed, error, cameras))
+            XCTAssertFalse(real.goesOn(without: needed, error, nil))
         }
-        XCTAssertTrue(Psvr2Headset.goesOn(without: .lights, .io("read psvr2 lights stream: overrun"), cameras))
+        XCTAssertTrue(real.goesOn(without: .lights, .io("read psvr2 lights stream: overrun"), cameras))
         try rig.waitFor { self.events.all.contains("cameras 0") }
         rig.session.stop()
         try rig.waitForEnd()
         XCTAssertEqual(logged("vr hands go back beside the head: read psvr2 lights stream: overrun"), 1)
+    }
+
+    /// The stream and the hands go on without the gaze reports, also where no camera places a hand. The
+    /// headset gives no old gaze then, and says that its stream is lost.
+    func testALostGazeStreamEndsNothingElse() throws {
+        let rig = try rig(), real = try XCTUnwrap(Psvr2Headset())
+        _ = try streaming(rig)
+        XCTAssertThrowsError(try real.setGaze(true), "no USB session is open")
+        var report = Data(count: 328)
+        report.replaceSubrange(0..<2, with: Data("GS".utf8))
+        report.withUnsafeBytes { real.take(gaze: $0, at: 1) }
+        XCTAssertNotNil(real.gaze)
+        XCTAssertFalse(real.gazeLost)
+        let error = Psvr2Error.io("read psvr2 gaze stream: overrun")
+        XCTAssertTrue(real.goesOn(without: .gaze, error, try XCTUnwrap(rig.headset.cameras)))
+        XCTAssertTrue(real.goesOn(without: .gaze, error, nil))
+        XCTAssertTrue(real.gazeLost)
+        XCTAssertNil(real.gaze)
+        XCTAssertEqual(logged("vr gaze ended, the stream goes on: read psvr2 gaze stream: overrun"), 2)
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertFalse(steps.contains("hands end"))
+        XCTAssertEqual(rig.states.last, .streaming)
+        rig.session.stop()
+        try rig.waitForEnd()
     }
 
     func testAnotherHeadsetThanTheFilesEndsThePlacing() throws {
@@ -583,6 +608,36 @@ final class VrHandsTests: XCTestCase {
         let stop = try XCTUnwrap(sent[runs...].first { $0.bytes[5] == 0 })
         XCTAssertNotEqual(stop.bytes[1], HandLibrary.offMark)
         XCTAssertTrue(sent.contains { $0.bytes[1] == HandLibrary.offMark })
+    }
+
+    /// Controller rumble off, in the middle of a pulse: the controller gets one report that stops the
+    /// motor and keeps the trigger's effect, and from there every light command and no vibration.
+    func testControllerRumbleOffKeepsTheLightCommands() throws {
+        setControllerRumble(true)
+        let rig = try rig()
+        let (left, _) = try streaming(rig)
+        var o = PunktfunkVrOutput.silence(.left)
+        (o.frequency_hz, o.amplitude, o.remaining_us, o.trigger_effect.0) = (160, 1, 10_000_000, 0x21)
+        func play(_ pulse: UInt8) {
+            o.pulse = pulse
+            rig.link(0).outputs = [o]
+        }
+        play(1)
+        try rig.waitFor { left.amplitudes.last == 255 }
+        let before = left.sent.count
+        setControllerRumble(false)
+        try rig.waitFor { left.sent.count == before + 1 }
+        XCTAssertEqual(left.amplitudes.last, 0)
+        XCTAssertEqual(left.effects.last?.first, 0x21)
+        for n in 1...3 {
+            play(UInt8(n + 1))
+            library.set { $0.waiting = [.left] }
+            try rig.waitFor { left.sent.count == before + 1 + n }
+        }
+        // The library's light command, whole: the fake makes it of zeros.
+        XCTAssertEqual(left.sent.suffix(3).map(\.bytes), Array(repeating: [UInt8](repeating: 0, count: 78), count: 3))
+        rig.session.stop()
+        try rig.waitForEnd()
     }
 
     /// Sleep waits on the main thread, for the lights and the cameras too, past `releaseWaitS`.

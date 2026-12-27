@@ -11,6 +11,7 @@ import {
 	Pencil,
 	Plus,
 	RotateCw,
+	Star,
 	Trash2,
 	TriangleAlert,
 	UserPlus,
@@ -19,8 +20,10 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { type FC, type ReactNode, useEffect, useRef, useState } from "react";
+import type { Home } from "@/api/gen/model/home";
 import type { ProfileAdmin } from "@/api/gen/model/profileAdmin";
 import type { ProfileCreate } from "@/api/gen/model/profileCreate";
+import type { ProfileUpdate } from "@/api/gen/model/profileUpdate";
 import type { SeatCheck } from "@/api/gen/model/seatCheck";
 import type { Seating } from "@/api/gen/model/seating";
 import type { SeatState } from "@/api/gen/model/seatState";
@@ -50,6 +53,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MenuItem, MenuSeparator, RowMenu } from "@/components/ui/menu";
+import { Segmented } from "@/components/ui/segmented";
 import {
 	Select,
 	SelectContent,
@@ -158,7 +162,10 @@ export type DoorControl = {
 export const ProfilesView: FC<{
 	profiles: Loadable<ProfileAdmin[]>;
 	onAdd: () => void;
+	/** Opens **Edit profile**. */
 	onRename: (p: ProfileAdmin) => void;
+	/** Makes a profile the one a device plays as when it names none. */
+	onMakeDefault?: (p: ProfileAdmin) => void;
 	onPicture: (p: ProfileAdmin, file: File) => void;
 	onRemovePicture: (p: ProfileAdmin) => void;
 	onRemove: (p: ProfileAdmin) => void;
@@ -169,6 +176,8 @@ export const ProfilesView: FC<{
 	door?: DoorControl;
 	/** A Linux door: the signed-in devices of a profile on a person's own account. */
 	devices?: (p: ProfileAdmin) => ReactNode;
+	/** A profile's age limit, beside its name. */
+	ageLimit?: (p: ProfileAdmin) => ReactNode;
 	/** Opens the lock dialog of `holder`, the profile whose lock a card shows. */
 	onLock?: (holder: string, locked: boolean) => void;
 	/** A host that can give a controller to a profile, with one plugged in: **Controllers on this host**. */
@@ -177,6 +186,7 @@ export const ProfilesView: FC<{
 	profiles,
 	onAdd,
 	onRename,
+	onMakeDefault,
 	onPicture,
 	onRemovePicture,
 	onRemove,
@@ -184,11 +194,15 @@ export const ProfilesView: FC<{
 	seats,
 	door,
 	devices,
+	ageLimit,
 	onLock,
 	pads,
 }) => {
 	const list = profiles.data ?? [];
 	const ownerName = list.find((p) => p.owner)?.display_name ?? "";
+	// One profile alone is always the default, and an older host doesn't say which one is.
+	const marksDefault =
+		list.length > 1 && list.some((p) => p.default !== undefined);
 	const lockOf = (p: ProfileAdmin): LockCard | undefined => {
 		const lock = lockCard(p, list);
 		return lock && onLock
@@ -237,9 +251,16 @@ export const ProfilesView: FC<{
 												seats={seats}
 												linux={door !== undefined}
 												devices={p.seat?.account ? devices?.(p) : undefined}
+												ageLimit={ageLimit?.(p)}
 												lock={lockOf(p)}
 												busy={busyId === p.id}
-												onRename={() => onRename(p)}
+												isDefault={marksDefault && p.default}
+												onEdit={() => onRename(p)}
+												onMakeDefault={
+													marksDefault && !p.default && onMakeDefault
+														? () => onMakeDefault(p)
+														: undefined
+												}
 												onPicture={(f) => onPicture(p, f)}
 												onRemovePicture={() => onRemovePicture(p)}
 												onRemove={() => onRemove(p)}
@@ -271,7 +292,8 @@ const DoorRow: FC<{ door: DoorControl }> = ({ door }) => (
 				{m.profiles_door()}
 			</Label>
 			<p className="text-sm text-muted-foreground">
-				{m.profiles_door_hint()} <DocsLink path="profiles#on-linux" />
+				{m.profiles_door_hint()}{" "}
+				<DocsLink path="linux-seats#reachable-without-logging-in" />
 			</p>
 			{door.on && !door.unfinished && (
 				<p className="text-sm text-muted-foreground">
@@ -322,7 +344,7 @@ export const DoorDialog: FC<{
 		body={
 			<>
 				{turningOn ? m.profiles_door_hint() : m.profiles_door_off_hint()}{" "}
-				<DocsLink path="profiles#on-linux" />
+				<DocsLink path="linux-seats#reachable-without-logging-in" />
 			</>
 		}
 		submitLabel={turningOn ? m.profiles_door_on() : m.profiles_door_off()}
@@ -340,9 +362,14 @@ const ProfileRow: FC<{
 	linux: boolean;
 	/** Below the row: the profile's signed-in devices. */
 	devices?: ReactNode;
+	ageLimit?: ReactNode;
 	lock?: LockCard;
 	busy: boolean;
-	onRename: () => void;
+	/** Its **Default** badge: a device that names no profile plays as this one. */
+	isDefault: boolean;
+	onEdit: () => void;
+	/** Absent on the default itself, and where the page marks none. */
+	onMakeDefault?: () => void;
 	onPicture: (file: File) => void;
 	onRemovePicture: () => void;
 	onRemove: () => void;
@@ -352,9 +379,12 @@ const ProfileRow: FC<{
 	seats,
 	linux,
 	devices,
+	ageLimit,
 	lock,
 	busy,
-	onRename,
+	isDefault,
+	onEdit,
+	onMakeDefault,
 	onPicture,
 	onRemovePicture,
 	onRemove,
@@ -388,6 +418,11 @@ const ProfileRow: FC<{
 					<div className="flex flex-wrap items-center gap-2">
 						<span className="truncate font-medium">{p.display_name}</span>
 						{p.owner && <Badge variant="secondary">{m.profiles_owner()}</Badge>}
+						{isDefault && (
+							<Badge variant="outline" title={m.profiles_default_hint()}>
+								{m.profiles_default()}
+							</Badge>
+						)}
 						{p.seat && (
 							<Badge
 								variant={
@@ -398,6 +433,7 @@ const ProfileRow: FC<{
 							</Badge>
 						)}
 						{lock && <LockChip lock={lock} />}
+						{ageLimit}
 					</div>
 					<p className="text-sm text-muted-foreground">{facts.join(" · ")}</p>
 					{p.seat?.account && (
@@ -456,10 +492,16 @@ const ProfileRow: FC<{
 					}}
 				/>
 				<RowMenu label={m.common_more_actions()} disabled={busy}>
-					<MenuItem onSelect={onRename}>
+					<MenuItem onSelect={onEdit}>
 						<Pencil />
-						{m.common_rename()}
+						{m.common_edit()}
 					</MenuItem>
+					{onMakeDefault && (
+						<MenuItem onSelect={onMakeDefault}>
+							<Star />
+							{m.profiles_make_default()}
+						</MenuItem>
+					)}
 					<MenuItem onSelect={() => file.current?.click()}>
 						<ImagePlus />
 						{m.profiles_picture_set()}
@@ -951,54 +993,102 @@ export const SeatPasswordDialog: FC<{
 	);
 };
 
+/** What an edit changed of `p`, and nothing else; `null` when it changed nothing. */
+export function profileChange(
+	p: ProfileAdmin,
+	next: { name: string; accent: string; home: Home },
+): ProfileUpdate | null {
+	const name = next.name.trim();
+	const change: ProfileUpdate = {
+		...(name && name !== p.display_name ? { display_name: name } : {}),
+		...(next.accent !== (p.accent ?? "") ? { accent: next.accent } : {}),
+		...(next.home !== p.home ? { home: next.home } : {}),
+	};
+	return Object.keys(change).length > 0 ? change : null;
+}
+
 /**
- * The pencil: **Rename profile**, or for a profile whose seat has a host of its own **Edit
- * profile**, with `exit` under the name. That part saves on its own and loads and fails alone.
+ * **Edit profile**: its name and colour, and with `asksHome` what its stream opens. **Save** sends
+ * what changed. `parts` follow: the age limit, and what a game's exit does on a seat with a host
+ * of its own. Each part saves on its own and loads and fails alone.
  */
 export const EditProfileDialog: FC<{
 	profile: ProfileAdmin;
-	exit?: ReactNode;
-	onRename: (name: string) => void;
+	/** This host opens the profile's home when it connects. */
+	asksHome?: boolean;
+	parts?: ReactNode;
+	isPending: boolean;
+	onSave: (change: ProfileUpdate) => void;
 	onClose: () => void;
-}> = ({ profile, exit, onRename, onClose }) => {
+}> = ({ profile, asksHome = false, parts, isPending, onSave, onClose }) => {
 	const [name, setName] = useState(profile.display_name);
+	const [accent, setAccent] = useState(profile.accent ?? "");
+	const [home, setHome] = useState(profile.home);
 	const submit = () => {
-		const next = name.trim();
-		if (next && next !== profile.display_name) onRename(next);
-		onClose();
+		if (!name.trim() || isPending) return;
+		const change = profileChange(profile, { name, accent, home });
+		if (change) onSave(change);
+		else onClose();
 	};
 	return (
 		<Dialog open onOpenChange={(o) => !o && onClose()}>
 			<DialogContent className="max-w-md">
 				<DialogHeader>
-					<DialogTitle>
-						{exit ? m.profiles_edit_title() : m.profiles_rename_title()}
-					</DialogTitle>
+					<DialogTitle>{m.profiles_edit_title()}</DialogTitle>
 				</DialogHeader>
 				<form
 					id="profile-edit"
-					className="space-y-2"
+					className="space-y-4"
 					onSubmit={(e) => {
 						e.preventDefault();
 						submit();
 					}}
 				>
-					<Label htmlFor="profile-name">{m.profiles_name()}</Label>
-					<Input
-						id="profile-name"
-						autoFocus
-						autoComplete="off"
-						value={name}
-						onChange={(e) => setName(e.target.value)}
-					/>
+					<div className="space-y-2">
+						<Label htmlFor="profile-name">{m.profiles_name()}</Label>
+						<Input
+							id="profile-name"
+							autoFocus
+							autoComplete="off"
+							maxLength={32}
+							value={name}
+							onChange={(e) => setName(e.target.value)}
+						/>
+					</div>
+					<AccentPicker colours={ACCENTS} value={accent} onChange={setAccent} />
 				</form>
-				{exit}
+				{asksHome && (
+					<div className="space-y-2">
+						<h3 className="text-sm font-medium">
+							{m.profiles_home({ name: profile.display_name })}
+						</h3>
+						<Segmented<Home>
+							label={m.profiles_home({ name: profile.display_name })}
+							value={home}
+							options={[
+								["desktop", m.profiles_home_desktop()],
+								["bigpicture", m.profiles_home_bigpicture()],
+							]}
+							onPick={setHome}
+						/>
+					</div>
+				)}
+				{parts && <div className="space-y-4 empty:hidden">{parts}</div>}
 				<DialogFooter>
-					<Button type="button" variant="outline" onClick={onClose}>
+					<Button
+						type="button"
+						variant="outline"
+						onClick={onClose}
+						disabled={isPending}
+					>
 						{m.common_cancel()}
 					</Button>
-					<Button type="submit" form="profile-edit">
-						{exit ? m.common_save() : m.common_rename()}
+					<Button
+						type="submit"
+						form="profile-edit"
+						disabled={isPending || !name.trim()}
+					>
+						{m.common_save()}
 					</Button>
 				</DialogFooter>
 			</DialogContent>

@@ -60,6 +60,12 @@ pub(crate) trait Rung {
         None
     }
 
+    /// Whether an intra-refresh wave heals this rung. `false` where it can't take the
+    /// wave's pictures.
+    fn wave_heals(&self) -> bool {
+        true
+    }
+
     /// Drop the planner's damaged-chain marks. A rung with no planner has none.
     fn forgive_unclean(&mut self) {}
 
@@ -104,6 +110,10 @@ impl Rung for NativeVulkanDecoder {
 
     fn name(&self) -> &'static str {
         NativeRung::Vulkan.name()
+    }
+
+    fn wave_heals(&self) -> bool {
+        Self::wave_heals(self)
     }
 
     fn decode(&mut self, au: &[u8], _: u32, _: bool) -> Result<Option<DecodedImage>> {

@@ -33,7 +33,7 @@ import { OsMark } from "../os-icon";
 import { launchGamepadUi } from "../steam/launch";
 import { startStream } from "../stream";
 import { TrustSheet } from "../trust/trust";
-import { actionLabel, pickHostScreen, runHostAction, screenLabel, wakeHost } from "./actions";
+import { actionConfirmBody, actionLabel, pickHostScreen, runHostAction, screenLabel, wakeHost } from "./actions";
 import { rowMenu, rowStatus, screenPress } from "./model";
 
 const ELLIPSIS: CSSProperties = {
@@ -194,7 +194,7 @@ function actionItem(host: HostView, a: HostAction): ReactNode {
     showModal(
       <ConfirmModal
         strTitle={t("host_power_confirm_title", { action: label })}
-        strDescription={t("hostcard_action_confirm_body", { host: host.name })}
+        strDescription={actionConfirmBody(host, a)}
         strOKButtonText={label}
         onOK={run}
       />,

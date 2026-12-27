@@ -11,9 +11,9 @@
 //! Skia-free build.
 
 use ash::vk;
-use pf_client_core::gamepad::{MenuEvent, MenuPulse};
-use pf_client_core::overlay_actions::SlotId;
-use pf_client_core::shortcuts::{Action, Client, Device, Shortcuts};
+use pf_client_core::gamepad::MenuEvent;
+use pf_client_core::haptics::Feel;
+use pf_client_core::shortcuts::{Client, Device, Shortcuts};
 use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
 use punktfunk_core::config::GamepadPref;
 
@@ -61,8 +61,8 @@ pub struct FrameCtx<'a> {
     /// ([`pf_client_core::gamescope::steam_ui_scale`]). `Some` only under gamescope, where the
     /// chrome takes the console's size for the height in place of a display scale.
     pub game_mode: Option<f32>,
-    /// Stats overlay lines, painted by role. `None` = overlay off.
-    pub stats: Option<&'a [HudLine]>,
+    /// What the stats overlay shows ([`punktfunk_core::hud::panel`]). `None` = overlay off.
+    pub stats: Option<&'a punktfunk_core::hud::Panel>,
     /// The stats panel's corner, and its size on top of [`Self::scale`].
     pub stats_corner: punktfunk_core::hud::HudCorner,
     pub stats_scale: f32,
@@ -169,21 +169,11 @@ impl OverlayFrame {
 // console keep the `pf_presenter::overlay::…` path.
 pub use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 pub use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
-pub use punktfunk_core::hud::{HudLine, Role};
 
-/// How to leave a stream from `device`, in one line: its first End stream trigger, "Hold L1 +
-/// R1 + Start + Select to leave". `None` when nothing on `device` ends the stream.
+/// How to leave a stream from `device`, in one line of the desktop's button names. `None` when
+/// nothing on `device` ends the stream.
 pub fn leave_line(shortcuts: &Shortcuts, device: Device) -> Option<String> {
-    let end = Action::Slot(SlotId::EndStream);
-    let b = shortcuts
-        .bindings
-        .iter()
-        .find(|b| b.action == end && b.trigger.device() == device)?;
-    let keys = b.trigger.chord(Client::Desktop);
-    Some(match b.trigger.hold() {
-        true => pf_l10n::client::notice_exit_hold(keys),
-        false => pf_l10n::client::notice_exit_keys(keys),
-    })
+    shortcuts.leave_line(device, Client::Desktop)
 }
 
 /// Console-UI side. The session binary passes `Option<Box<dyn Overlay>>`;
@@ -202,8 +192,14 @@ pub trait Overlay {
     /// side; keys and text reach `side`, the one the keyboard is on.
     fn handle_event(&mut self, side: SideId, event: &sdl3::event::Event) -> bool;
 
-    /// Browse-mode gamepad menu nav. The run loop drains the service channel.
-    fn handle_menu(&mut self, _side: SideId, _event: MenuEvent) -> Option<MenuPulse> {
+    /// Browse-mode gamepad menu nav, and the cue the event raised for the pad that sent it.
+    /// The run loop drains the service channel.
+    fn handle_menu(&mut self, _side: SideId, _event: MenuEvent) -> Option<Feel> {
+        None
+    }
+
+    /// Drain one cue of `side` that no menu event returned. Once per loop iteration.
+    fn take_feel(&mut self, _side: SideId) -> Option<Feel> {
         None
     }
 
@@ -233,6 +229,10 @@ pub trait Overlay {
     /// The stream presented its first picture. Browse mode drops its connect card here, not
     /// at [`SessionPhase::Streaming`], which comes when the host answers.
     fn first_picture(&mut self, _side: SideId) {}
+
+    /// The End stream shortcut fired on `side` with no stream there. Browse mode leaves the
+    /// pad session its console holds, if any.
+    fn leave_pad_session(&mut self, _side: SideId) {}
 
     /// A text field is being edited. The run loop starts and stops SDL text
     /// input (IME / `Event::TextInput`) from this.

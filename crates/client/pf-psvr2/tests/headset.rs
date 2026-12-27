@@ -133,6 +133,30 @@ fn parsers_read_the_captured_packets() {
     }
 }
 
+/// A gaze report's stamp runs on the clock of the motion samples: it lies within 10 ms, about one
+/// gaze report, of the newest sample that came before it.
+#[test]
+fn a_gaze_stamp_is_on_the_motion_samples_clock() {
+    let mut newest = None;
+    let mut gazes = 0;
+    for r in records(STILL) {
+        match r.stream {
+            Stream::Status => {
+                newest = StatusReport::parse(&r.data).unwrap().imu.last().copied();
+            }
+            Stream::Gaze => {
+                let sample = newest.expect("a motion sample before each gaze").vts_us;
+                let gaze = parse_gaze(&r.data).unwrap().timestamp_us;
+                let apart_us = gaze.wrapping_sub(sample) as i32;
+                assert!(apart_us.abs() < 10_000, "{apart_us} µs apart");
+                gazes += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(gazes, 30);
+}
+
 #[test]
 fn a_still_headset_holds_its_pose() {
     let (drift, sd, worst, n, refused) = stillness(&records(STILL));

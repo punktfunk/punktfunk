@@ -7,7 +7,8 @@
 //! Two ground-truth clocks decide, both from the driver's AU-section header: the drain worker's
 //! heartbeat, and encode progress — the pool's source counter against the last published access
 //! unit. A stale heartbeat convicts the worker; a source frame no access unit has answered for
-//! the stall floor ([`AuDebt`]) convicts the encoder; both moving while the OS present stamp
+//! the stall floor ([`AuDebt`]), or an encoder that says it is down, convicts the encoder, the
+//! second over a still desktop too; both clocks moving while the OS present stamp
 //! ages past [`Thresholds::arrival_late`] is a late frame — reported, never a rung. A gap with
 //! no activity evidence at all is IDLE: a static desktop composes nothing, and that is healthy.
 
@@ -165,6 +166,9 @@ pub struct Snapshot {
     pub source_seq: u64,
     /// Since when the encoder owes an access unit ([`AuDebt::sample`]); `None` while it owes none.
     pub au_owed_since: Option<Instant>,
+    /// The encoder's own state word ([`EncoderTelemetry::state`]) says it encodes nothing more
+    /// until it is reset. It is evidence by itself: a still desktop owes no access unit.
+    pub encoder_down: bool,
     /// [`EncoderTelemetry::present_to_arrival`] for the newest access unit.
     pub present_to_arrival: Option<Duration>,
     /// The strongest activity evidence newer than `last_source` ([`Activity::strongest_since`]).
@@ -271,8 +275,9 @@ pub struct Verdict {
     pub late: bool,
 }
 
-/// The stateless core: name `snap`'s class from the two driver clocks. `start` stands in for a
-/// source frame that never came. Recovery hysteresis lives in [`Classifier`].
+/// The stateless core: name `snap`'s class from the two driver clocks and the encoder's own
+/// word. `start` stands in for a source frame that never came. Recovery hysteresis lives in
+/// [`Classifier`].
 pub fn classify(th: &Thresholds, snap: &Snapshot, start: Instant) -> Verdict {
     let anchor = snap.last_source.unwrap_or(start);
     let source_gap = snap.now.saturating_duration_since(anchor);
@@ -302,6 +307,9 @@ pub fn classify(th: &Thresholds, snap: &Snapshot, start: Instant) -> Verdict {
             StallClass::Encoder
         }
     };
+    if snap.encoder_down {
+        return verdict(HealthClass::Stalled(encode_class()), false);
+    }
     let heartbeat_stale = snap
         .drain_heartbeat
         .is_none_or(|t| snap.now.saturating_duration_since(t) >= th.heartbeat_stale);
@@ -429,6 +437,7 @@ mod tests {
             last_source: None,
             source_seq: 0,
             au_owed_since: None,
+            encoder_down: false,
             present_to_arrival: None,
             activity: None,
             topology_in_transaction: false,
@@ -463,6 +472,43 @@ mod tests {
     }
 
     const S: Duration = Duration::from_secs(1);
+
+    /// An encoder that says it is down is convicted at once, over a still desktop that owes no
+    /// access unit. A secure desktop and a display transaction still hold the verdict, and two
+    /// detached threads still go to the driver.
+    #[test]
+    fn a_down_encoder_convicts_over_a_still_desktop() {
+        let th = Thresholds::default();
+        let start = t0();
+        let down = Snapshot {
+            last_source: Some(start),
+            encoder_down: true,
+            ..quiet(start)
+        }
+        .at(start + 5 * S);
+        let class = |snap: Snapshot| classify(&th, &snap, start).class;
+        assert_eq!(class(down), HealthClass::Stalled(StallClass::Encoder));
+        let up = Snapshot {
+            encoder_down: false,
+            ..down
+        };
+        assert_eq!(class(up), HealthClass::Idle);
+        let twice = Snapshot {
+            encoder_detached: 2,
+            ..down
+        };
+        assert_eq!(class(twice), HealthClass::Stalled(StallClass::Driver));
+        let uac = Snapshot {
+            secure_desktop: true,
+            ..down
+        };
+        assert_eq!(class(uac), HealthClass::SecureDesktop);
+        let held = Snapshot {
+            topology_in_transaction: true,
+            ..down
+        };
+        assert_eq!(class(held), HealthClass::Rebuilding);
+    }
 
     /// A wedged encode thread must read as `Stalled(Encoder)`, not as an idle desktop.
     ///

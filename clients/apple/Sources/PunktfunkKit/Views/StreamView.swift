@@ -8,7 +8,8 @@
 // be a title-bar drag or a resize — warping the cursor there is exactly the intrusiveness
 // this design removes). While released, nothing is forwarded to the host and the local
 // cursor is free. Captured in the capture model toward a touchpad host, the trackpad's fingers
-// also reach the host's touchpad as contacts (TouchpadContacts.swift).
+// also reach the host's touchpad as contacts (TouchpadContacts.swift). Captured in either model
+// toward a host that takes touch, a touchscreen's fingers are contacts there (HostFingers.swift).
 //
 // StreamViewIOS.swift is the twin for the touch platforms, a UIViewControllerRepresentable.
 
@@ -59,10 +60,22 @@ private final class CursorCapture {
             park(in: view)
             guard CGAssociateMouseAndMouseCursorPosition(0) == .success else { return false }
             NSCursor.hide()
+            hideAgain()
         }
         captured = true
         disassociated = disassociate
         return true
+    }
+
+    /// Hides the cursor once more after a warp. A warp off the Dock hands the cursor to this app
+    /// about 30 ms later, and macOS 27.3 can drop the hide on the way. A frozen cursor then stays
+    /// on screen until the release. The `unhide` keeps the count at one for `release()`.
+    private func hideAgain() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard self?.disassociated == true else { return }
+            NSCursor.unhide()
+            NSCursor.hide()
+        }
     }
 
     /// The view moved under a frozen cursor (a resize, leaving fullscreen): park it mid-view
@@ -72,6 +85,7 @@ private final class CursorCapture {
         guard disassociated, let window = view.window else { return }
         if window.convertToScreen(view.convert(view.bounds, to: nil)) != parkedRect {
             park(in: view)
+            hideAgain()
         }
     }
 
@@ -275,6 +289,8 @@ public final class StreamLayerView: NSView {
     private(set) var desktopMouse = false
     /// Wire buttons whose press reached the host; only their releases follow. Main-thread only.
     private var pressedButtons = Set<UInt32>()
+    /// Drags files out of the host onto the Mac, in the desktop mouse model. Main-thread only.
+    private var dragOut: DragOutSource?
     /// The view's touch types before the trackpad's fingers became the host touchpad's contacts
     /// (captured, capture model, touchpad host); nil while they are not. Main-thread only.
     private var touchTypesBeforeContacts: NSTouch.TouchTypeMask?
@@ -284,6 +300,10 @@ public final class StreamLayerView: NSView {
     private var lastTrackpadID: UInt64 = 0
     private var trackpadDmm: (width: UInt16, height: UInt16) = (0, 0)
     private var trackpadGate = TrackpadContactGate()
+    /// The touchscreen's fingers on this session's pictures, and the window whose gestures of
+    /// three and more fingers the host gets meanwhile. Main-thread only.
+    private var fingers = HostFingers()
+    private weak var fingerWindow: NSWindow?
     /// The host's forwarded pointer, on while the host offers `HOST_CAP_CURSOR` (only a session
     /// that advertised the client cap gets it). Main-thread only.
     private var cursorChannel = CursorChannel<HostCursorShape>()
@@ -372,6 +392,9 @@ public final class StreamLayerView: NSView {
             displayLayer.videoGravity = .resizeAspect
             layer = displayLayer // layer-hosting: assign before wantsLayer
             wantsLayer = true
+            addGestureRecognizer(fingerRecognizer { [weak self] inView in
+                self?.hostPoint(at: inView).map { (0, $0.x, $0.y, $0.w, $0.h) }
+            })
         }
         // Focus loss releases capture. A fullscreen window takes it back on return
         // (`resumeCaptureOnReturn`), and so does an input-only view. A windowed one waits for a
@@ -687,6 +710,8 @@ public final class StreamLayerView: NSView {
             }
             return // consume even unmapped keys while captured (no beep)
         }
+        // AppKit leaves fullscreen on Esc, so a key stays here while the return poll runs.
+        if returnCaptureWork != nil { return }
         super.keyDown(with: event)
     }
     public override func keyUp(with event: NSEvent) {
@@ -809,10 +834,17 @@ public final class StreamLayerView: NSView {
     /// when the cursor grab is refused, and while the switch's own ⌘ or ⌃ is still down.
     /// 150 ms first, so a click that brought the window back reaches `mouseDown` before this.
     private func resumeCaptureOnReturn() {
-        guard captureOwedOnReturn, !captured else { return }
+        guard captureOwedOnReturn, !captured, canTakeCapture else { return }
         returnCaptureDeadline = ProcessInfo.processInfo.systemUptime + 5
         guard returnCaptureWork == nil else { return }
         scheduleReturnCapture(after: 0.15)
+    }
+
+    /// Whether `engageCapture` could take capture at all. A poll that never can would only hold
+    /// back the keys, Esc included.
+    private var canTakeCapture: Bool {
+        guard captureEnabled else { return false }
+        return connection.map { $0.canSendPointer || $0.canSendKeyboard } ?? true
     }
 
     private func scheduleReturnCapture(after delay: TimeInterval) {
@@ -864,13 +896,10 @@ public final class StreamLayerView: NSView {
         // mid-session re-grant makes the next click work; the revoke direction is released
         // by the session model's access tick.
         guard connection.canSendPointer || connection.canSendKeyboard else { return }
-        // If the cursor grab is refused (e.g. the reactivating click arrives before the app is
-        // frontmost), stay released so the NEXT click retries — never latch captured=true over
-        // a free cursor, which would make mouseDown's `!captured` guard reject every later click.
-        // In the desktop mouse model there is no grab (the pointer stays free) — capture
-        // always engages and the monitor forwards absolute positions instead. A session
-        // whose grants exclude POINTER also keeps its cursor free (keyboard-only capture):
-        // freezing a pointer whose motion cannot land would just trap the user's mouse.
+        // A refused grab (the reactivating click can arrive before the app is frontmost) leaves
+        // the view released, so the next click retries. The desktop model grabs nothing, and
+        // neither does a session without the pointer grant: a frozen pointer whose motion cannot
+        // land would trap the user's mouse.
         guard cursorCapture.capture(
             in: self, disassociate: !desktopMouse && connection.canSendPointer)
         else { return }
@@ -883,6 +912,7 @@ public final class StreamLayerView: NSView {
         captured = true
         setTrackpadContacts(TrackpadContactGate.engages(
             hostPresentsTouchpad: connection.hostPresentsTouchpad, desktopMouse: desktopMouse))
+        followFingers()
         window?.makeFirstResponder(self)
         window?.invalidateCursorRects(for: self) // desktop model: hide-over-view engages
         notifyCaptureChange(true)
@@ -896,6 +926,7 @@ public final class StreamLayerView: NSView {
         cursorCapture.release()
         inputCapture?.setForwarding(false)
         captured = false
+        followFingers()
         window?.invalidateCursorRects(for: self)
         notifyCaptureChange(false)
         reconcileCursorRender() // released ⇒ the host composites the pointer again
@@ -979,6 +1010,7 @@ public final class StreamLayerView: NSView {
             setTrackpadContacts(TrackpadContactGate.engages(
                 hostPresentsTouchpad: connection.hostPresentsTouchpad, desktopMouse: desktopMouse))
         }
+        followFingers()
         reconcileCursorRender()
         window?.invalidateCursorRects(for: self)
         if compositor != seenCompositor {
@@ -1157,12 +1189,16 @@ public final class StreamLayerView: NSView {
                     // Desktop mouse model: forward the ABSOLUTE position (mapped through the
                     // aspect-fit letterbox into host pixels), the same path the iPad pointer
                     // fallback uses. Events in the letterbox bars are dropped (nil host point).
+                    var at: DragOutSource.Point?
                     if event.type != .mouseMoved, let s = self.furtherPoint(of: event) {
-                        ic.sendMouseAbs(
-                            x: s.x, y: s.y, surfaceWidth: s.width, surfaceHeight: s.height,
-                            screen: s.screen)
+                        at = .init(screen: s.screen, x: s.x, y: s.y, width: s.width, height: s.height)
                     } else if let p = self.hostPoint(from: event) {
-                        ic.sendMouseAbs(x: p.x, y: p.y, surfaceWidth: p.w, surfaceHeight: p.h)
+                        at = .init(x: p.x, y: p.y, width: p.w, height: p.h)
+                    }
+                    if let at { self.sendMouseAbs(at) }
+                    // Off the picture with the left button held, a drag may be leaving the host.
+                    if event.type == .leftMouseDragged, self.pressedButtons.contains(1) {
+                        self.dragOut?.held(event, at: at)
                     }
                 } else if !self.trackpadGate.forwarding {
                     let counts = Self.rawMotion(of: event)
@@ -1174,6 +1210,9 @@ public final class StreamLayerView: NSView {
                     // the local UI's. One on the video lands where it was pressed.
                     guard let p = self.hostPoint(from: event) else { break }
                     ic.sendMouseAbs(x: p.x, y: p.y, surfaceWidth: p.w, surfaceHeight: p.h)
+                    if event.type == .leftMouseDown {
+                        self.dragOut?.held(event, at: .init(x: p.x, y: p.y, width: p.w, height: p.h))
+                    }
                 }
                 let button = Self.wireButton(for: event)
                 self.pressedButtons.insert(button)
@@ -1182,6 +1221,11 @@ public final class StreamLayerView: NSView {
             case .leftMouseUp, .rightMouseUp, .otherMouseUp:
                 // Only the release of a press the host saw.
                 let button = Self.wireButton(for: event)
+                if button == 1, let dragOut = self.dragOut {
+                    // The Mac's drag of the host's files sends this release itself, at its end.
+                    if dragOut.dragging { break }
+                    dragOut.released()
+                }
                 if self.pressedButtons.remove(button) != nil {
                     ic.sendMouseButton(button, pressed: false)
                     if self.inputOnly { return nil }
@@ -1277,6 +1321,39 @@ public final class StreamLayerView: NSView {
         }
     }
 
+    /// A touchscreen's fingers are the host's as the mouse is: only while captured. Released, or
+    /// toward a host that takes no touch, macOS makes clicks and scroll of them, so a tap on the
+    /// picture captures.
+    private var takesFingers: Bool {
+        guard captured, let connection else { return false }
+        return connection.hostSupportsTouch && connection.canSendPointer
+    }
+
+    /// The recognizer for one view of this session, whose picture `point` finds from a point in
+    /// that view.
+    private func fingerRecognizer(
+        _ point: @escaping (_ inView: NSPoint) -> HostFingers.Point?
+    ) -> FingerRecognizer {
+        FingerRecognizer(
+            takes: { [weak self] in self?.takesFingers == true },
+            report: { [weak self] finger, phase, inView in
+                guard let self,
+                      let event = self.fingers.event(finger, phase, at: point(inView))
+                else { return }
+                self.connection?.send(event)
+            })
+    }
+
+    /// Capture or the host's capabilities changed. No contact stays down on a host that takes no
+    /// more fingers, and macOS has its gestures back.
+    private func followFingers() {
+        let takes = takesFingers
+        if !takes { fingers.liftAll().forEach { connection?.send($0) } }
+        fingerWindow?.setTouchSystemGestures(true)
+        fingerWindow = takes ? window : nil
+        fingerWindow?.setTouchSystemGestures(false)
+    }
+
     /// `event` over one of the further screens' windows, as a pixel of that screen's picture.
     /// nil over any other window, and with no further screens.
     private func furtherPoint(of event: NSEvent)
@@ -1292,6 +1369,35 @@ public final class StreamLayerView: NSView {
     /// rescales against (surface == host mode, so the host applies no extra scaling).
     private struct HostPoint { let x: Int32; let y: Int32; let w: UInt32; let h: UInt32 }
 
+    private func sendMouseAbs(_ at: DragOutSource.Point) {
+        inputCapture?.sendMouseAbs(
+            x: at.x, y: at.y, surfaceWidth: at.width, surfaceHeight: at.height, screen: at.screen)
+    }
+
+    /// The picture pixel under `onScreen`, a point of the Mac's screens: a further screen's,
+    /// or this view's. nil off every picture.
+    private func picturePoint(atScreen onScreen: NSPoint) -> DragOutSource.Point? {
+        if let s = screenWindows?.picturePoint(atScreen: onScreen) {
+            return .init(screen: s.screen, x: s.x, y: s.y, width: s.width, height: s.height)
+        }
+        guard let window else { return nil }
+        let p = hostPoint(at: convert(window.convertPoint(fromScreen: onScreen), from: nil))
+        return p.map { .init(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
+    }
+
+    /// The source of drags out of the host for `connection`, on a view that shows its picture.
+    private func dragOutSource(_ connection: PunktfunkConnection) -> DragOutSource? {
+        guard !inputOnly else { return nil }
+        return DragOutSource(
+            connection: connection, view: self,
+            pictureAt: { [weak self] in self?.picturePoint(atScreen: $0) },
+            move: { [weak self] in self?.sendMouseAbs($0) },
+            release: { [weak self] in
+                guard let self, self.pressedButtons.remove(1) != nil else { return }
+                self.inputCapture?.sendMouseButton(1, pressed: false)
+            })
+    }
+
     /// Map an NSEvent's cursor location into host-mode pixels for the client-side-cursor
     /// (absolute) path. The location (window space, origin BOTTOM-left, +y up) is converted to
     /// this view's space, y FLIPPED to the host's top-left (+y down) convention, then
@@ -1300,12 +1406,17 @@ public final class StreamLayerView: NSView {
     /// the letterbox bars (outside the video rect) so the host's cursor isn't dragged onto a
     /// black edge, and until a mode is negotiated.
     private func hostPoint(from event: NSEvent) -> HostPoint? {
-        guard let window, connection != nil, let inWindow = Self.location(in: window, of: event)
-        else { return nil }
+        guard let window, let inWindow = Self.location(in: window, of: event) else { return nil }
+        return hostPoint(at: convert(inWindow, from: nil))
+    }
+
+    /// `inView`, a point in this view, as a pixel of the host's picture. nil in the bars, with no
+    /// session and until a mode is negotiated.
+    private func hostPoint(at inView: NSPoint) -> HostPoint? {
+        guard let window, connection != nil else { return nil }
         let content = hostContentSize()
         guard let p = Self.picturePoint(
-            convert(inWindow, from: nil), bounds: bounds, scale: window.backingScaleFactor,
-            content: content, fit: fit)
+            inView, bounds: bounds, scale: window.backingScaleFactor, content: content, fit: fit)
         else { return nil }
         return HostPoint(x: p.x, y: p.y, w: content.width, h: content.height)
     }
@@ -1421,6 +1532,7 @@ public final class StreamLayerView: NSView {
         }
         capture.start()
         inputCapture = capture
+        dragOut = dragOutSource(connection)
 
         // The mouse model and who draws the pointer, from the saved setting and the host's
         // compositor and capabilities. `.punktfunkCapsChanged` runs the same step again.
@@ -1479,7 +1591,8 @@ public final class StreamLayerView: NSView {
     }
 
     /// A window on each further display. Their pointer, buttons and scroll reach the host only
-    /// as this view's do: captured, in the desktop model, where the pointer is absolute.
+    /// as this view's do: captured, in the desktop model, where the pointer is absolute. A
+    /// touchscreen's fingers do in either model.
     private func startScreenWindows(_ connection: PunktfunkConnection) {
         let screens = ScreenWindows(connection: connection)
         screens.onPointer = { [weak self] screen, x, y, w, h in
@@ -1493,6 +1606,13 @@ public final class StreamLayerView: NSView {
         screens.onScroll = { [weak self] event in
             guard let self, self.captured, self.desktopMouse else { return }
             self.scrollWheel(with: event)
+        }
+        screens.fingers = { [weak self] view in
+            self?.fingerRecognizer { [weak view] inView in
+                guard let view, let p = view.picturePoint(view.convert(inView, to: nil))
+                else { return nil }
+                return (view.screen, p.x, p.y, p.width, p.height)
+            }
         }
         screens.start { [weak self] in self?.window?.screen ?? NSScreen.main }
         screenWindows = screens
@@ -1681,6 +1801,7 @@ public final class StreamLayerView: NSView {
         removeMouseMonitor() // belt-and-suspenders: releaseCapture no-ops if not captured
         inputCapture?.stop()
         inputCapture = nil
+        dragOut = nil
         screenWindows?.stop()
         screenWindows = nil
         presenter.stop()

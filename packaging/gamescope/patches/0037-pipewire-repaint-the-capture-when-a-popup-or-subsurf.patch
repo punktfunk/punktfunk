@@ -22,7 +22,7 @@ and a client that never signals its point would stop the compositor.
  1 file changed, 48 insertions(+)
 
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index 6dc112ee..26864571 100644
+index 1fb9cf1b..3f590ca4 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
 @@ -2635,6 +2635,9 @@ namespace PaintWindowFlag
@@ -35,8 +35,8 @@ index 6dc112ee..26864571 100644
  wlserver_vk_swapchain_feedback* steamcompmgr_get_base_layer_swapchain_feedback()
  {
  	global_focus_t *pFocus = GetCurrentFocus();
-@@ -3137,10 +3140,49 @@ struct PipewirePaint_t
- 	uint64_t ulLastExternalOverlayState = 0;
+@@ -3139,10 +3142,49 @@ struct PipewirePaint_t
+ 	uint64_t ulLastPushNs = 0;
  	uint64_t ulLastOverlayCommitId = 0;
  	uint32_t uLastOverlayOpacity = 0;
 +	uint64_t ulLastSurfaceTreeId = 0;
@@ -85,33 +85,33 @@ index 6dc112ee..26864571 100644
  static void paint_pipewire( PipewireStream eStream )
  {
  	PipewirePaint_t &paint = s_PipewirePaint[ (size_t) eStream ];
-@@ -3318,6 +3360,9 @@ static void paint_pipewire( PipewireStream eStream )
+@@ -3324,6 +3366,9 @@ static void paint_pipewire( PipewireStream eStream )
  		}
  	}
  
 +	// So do the focus window's popups and subsurfaces: a menu opens over a still window.
 +	const uint64_t ulSurfaceTreeId = window_surface_tree_id( pFocus->focusWindow );
 +
- 	if ( ulFocusCommitId == s_ulLastFocusCommitId &&
- 	     ulOverrideCommitId == s_ulLastOverrideCommitId &&
- 	     ulUnderlayCommitId == s_ulLastUnderlayCommitId &&
-@@ -3325,6 +3370,7 @@ static void paint_pipewire( PipewireStream eStream )
- 	     ulExternalOverlayState == s_ulLastExternalOverlayState &&
+ 	// An X11 overlay's redraw goes out with the next frame of the picture behind it. A frame of its own
+ 	// for each would double the game's rate. Over a still picture it is pushed after 100 ms, so any
+ 	// game above 10 fps carries the overlay and a readout never freezes on an old number.
+@@ -3338,6 +3383,7 @@ static void paint_pipewire( PipewireStream eStream )
+ 	     !bOverlayRedrawDue &&
  	     ulOverlayCommitId == s_ulLastOverlayCommitId &&
  	     uOverlayOpacity == s_uLastOverlayOpacity &&
 +	     ulSurfaceTreeId == paint.ulLastSurfaceTreeId &&
  	     bDrawCursor == s_bLastCursorDrawn &&
  	     nCursorX == s_nLastCursorX && nCursorY == s_nLastCursorY &&
  	     ulCursorImage == s_ulLastCursorImage )
-@@ -3355,6 +3401,7 @@ static void paint_pipewire( PipewireStream eStream )
- 	s_ulLastExternalOverlayState = ulExternalOverlayState;
+@@ -3370,6 +3416,7 @@ static void paint_pipewire( PipewireStream eStream )
+ 	s_ulLastPushNs = get_time_in_nanos();
  	s_ulLastOverlayCommitId = ulOverlayCommitId;
  	s_uLastOverlayOpacity = uOverlayOpacity;
 +	paint.ulLastSurfaceTreeId = ulSurfaceTreeId;
  	s_bLastCursorDrawn = bDrawCursor;
  	s_nLastCursorX = nCursorX;
  	s_nLastCursorY = nCursorY;
-@@ -9959,6 +10006,7 @@ static void check_new_non_toplevel_res()
+@@ -9974,6 +10021,7 @@ static void check_new_non_toplevel_res()
  		return;
  
  	hasRepaint = true;

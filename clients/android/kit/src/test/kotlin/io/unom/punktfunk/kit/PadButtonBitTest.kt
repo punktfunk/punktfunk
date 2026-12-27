@@ -1,5 +1,6 @@
 package io.unom.punktfunk.kit
 
+import android.view.InputDevice
 import android.view.KeyEvent
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -83,5 +84,26 @@ class PadButtonBitTest {
         }
         // And BACK is genuinely a new row, not one buttonBit already had.
         assertEquals(0, Gamepad.buttonBit(KeyEvent.KEYCODE_BACK))
+    }
+
+    /** A Sony pad with no kernel driver clicks its touchpad as `BUTTON_1`; a flight stick's trigger
+     *  is that key too, and stays its own. */
+    @Test
+    fun `a sony pad's BUTTON_1 is its touchpad`() {
+        val key = Gamepad.sonyTouchpadKey(0x054C, 0x13d, KeyEvent.KEYCODE_BUTTON_1)
+        assertEquals(Gamepad.BTN_TOUCHPAD, Gamepad.buttonBit(key!!))
+        assertEquals(null, Gamepad.sonyTouchpadKey(0x046D, 0x13d, KeyEvent.KEYCODE_BUTTON_1))
+        assertEquals(null, Gamepad.sonyTouchpadKey(0x054C, 0x13d, KeyEvent.KEYCODE_BUTTON_THUMBL))
+    }
+
+    /** Before the grab an older Android calls a Sony pad's touchpad a mouse. */
+    @Test
+    fun `a sony pad that is also a mouse has a touchpad`() {
+        val pad = InputDevice.SOURCE_GAMEPAD or InputDevice.SOURCE_JOYSTICK
+        assertEquals(true, Gamepad.hasTouchpad(pad or InputDevice.SOURCE_MOUSE, 0x054C))
+        assertEquals(true, Gamepad.hasTouchpad(pad or InputDevice.SOURCE_TOUCHPAD, 0x28DE))
+        assertEquals(false, Gamepad.hasTouchpad(pad or InputDevice.SOURCE_MOUSE, 0x2DC8))
+        assertEquals(false, Gamepad.hasTouchpad(pad, 0x054C))
+        assertEquals(false, Gamepad.hasTouchpad(InputDevice.SOURCE_MOUSE, 0x054C))
     }
 }

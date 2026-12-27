@@ -37,6 +37,13 @@ enum ShotScenes {
             ShotScene(name: "03b-unlock-pin", orientation: .natural, colorScheme: .dark) {
                 AnyView(ShotUnlockPin())
             },
+            // Who is playing, as a connect asks, then as Switch profile does.
+            ShotScene(name: "03d-profile-picker", orientation: .natural, colorScheme: .dark) {
+                AnyView(ShotProfilePicker())
+            },
+            ShotScene(name: "03e-profile-switch", orientation: .natural, colorScheme: .dark) {
+                AnyView(ShotProfilePicker(switching: true))
+            },
             ShotScene(name: "04-trust", orientation: .landscape, colorScheme: .dark) {
                 AnyView(ShotTrust())
             },
@@ -434,7 +441,7 @@ private struct ShotHome: View {
                 store: store, model: model, discovery: discovery,
                 showAddHost: .constant(false), pairingTarget: .constant(nil),
                 speedTestTarget: .constant(nil), libraryTarget: .constant(nil),
-                connect: { _, _ in }, connectDiscovered: { _ in },
+                connect: { _, _ in }, useAsController: { _ in }, connectDiscovered: { _ in },
                 onPaired: { _, _ in }, onLaunchTitle: { _, _ in }, onConnectShelf: { _ in },
                 wake: { _ in }),
             onLaunch: { _, _ in }, onConnectShelf: { _ in }, onConnectHost: { _ in })
@@ -451,7 +458,7 @@ private struct ShotHome: View {
             store: store, model: model, discovery: discovery,
             showAddHost: .constant(false), pairingTarget: .constant(nil),
             speedTestTarget: .constant(nil), libraryTarget: .constant(nil),
-            connect: { _, _ in }, connectDiscovered: { _ in },
+            connect: { _, _ in }, useAsController: { _ in }, connectDiscovered: { _ in },
             onPaired: { _, _ in }, onLaunchTitle: { _, _ in }, onConnectShelf: { _ in },
             wake: { _ in })
     }
@@ -871,6 +878,34 @@ private struct ShotPair: View {
 
 // MARK: - Unlock (a locked profile's PIN)
 
+/// The profile picker over the hosts: a locked profile, a seat in use and a profile without a
+/// colour. `switching`: Switch profile's, with the remembered pick ringed and Ask every time.
+private struct ShotProfilePicker: View {
+    var switching = false
+
+    private var ask: ProfileAsk {
+        let rows = [
+            ListedProfile(id: "mia", displayName: "Mia", accent: "#ff4f9a", unlock: .pin),
+            ListedProfile(id: "ben", displayName: "Ben", accent: "#3b82f6", owner: true),
+            ListedProfile(
+                id: "kid", displayName: "Kid", accent: "#f97316",
+                seat: ProfileSeat(state: .occupied, occupant: "iPad")),
+            ListedProfile(id: "guest", displayName: "Guest"),
+        ]
+        return ProfileAsk(
+            host: ShotMock.host,
+            content: .choose(rows, saved: switching ? "ben" : nil, gone: nil),
+            connects: !switching, pick: { _ in })
+    }
+
+    /// Real state, so the sheet's own way out works and a Mac window can close after it.
+    @State private var shown = true
+
+    var body: some View {
+        ShotHome().sheet(isPresented: $shown) { ProfilePickerView(ask: ask) }
+    }
+}
+
 private struct ShotUnlockPin: View {
     /// Digits on the TV's pad; with none, the line a wrong shape leaves.
     var typed = 0
@@ -956,9 +991,8 @@ private struct ShotStreamHero: View {
     }
 }
 
-/// A faithful copy of StreamHUDView's overlay (which needs a live PunktfunkConnection for the
-/// mode line), reusing the app's real `.glassBackground`. The mode line is the capturing
-/// display's own pixel size and max refresh rate.
+/// The stream's own statistics panel with a fixed second in it, since a scene has no live session.
+/// The mode is the capturing display's own pixel size and max refresh rate.
 private struct ShotHUD: View {
     let width: Int
     let height: Int
@@ -982,35 +1016,30 @@ private struct ShotHUD: View {
         #endif
     }
 
-    private var modeLine: String {
+    private var panel: StatsPanel {
         let mbps = Double(width * height * fps) * Self.bitsPerPixelFrame / 1_000_000
-        return "\(width)×\(height)@\(fps)  \(fps) fps  " + String(format: "%.1f Mb/s", mbps)
+        func row(_ label: LocalizedStringResource, _ value: String, _ unit: String = "") -> StatsPanel.Row {
+            .init(String(localized: label), value, unit: unit)
+        }
+        return StatsPanel(layout: .grid(.init(
+            mode: "\(width)×\(height) · \(fps) Hz", facts: ["HEVC 10-bit", "HDR"],
+            columns: [
+                [.init(title: String(localized: L10n.overlaySectionFrames), note: "fps", rows: [
+                    row(L10n.overlayLabelReceived, "\(fps)"), row(L10n.overlayLabelPresented, "\(fps)"),
+                ])],
+                [.init(
+                    title: String(localized: L10n.overlaySectionLatency),
+                    note: "ms · " + String(localized: L10n.overlayCaptureToOnGlass),
+                    rows: [row(L10n.overlayLabelEndToEnd, "2.9"), .init("p95", "3.8")])],
+                [.init(title: String(localized: L10n.overlaySectionLink), rows: [
+                    row(L10n.overlayLabelBitrate, String(format: "%.1f", mbps), "Mb/s"),
+                    row(L10n.overlayLabelLost, "0.0", "%"),
+                ])],
+            ])))
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            HStack(spacing: 6) {
-                Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-                Text(modeLine)
-                    .font(.system(.caption, design: .monospaced))
-            }
-            Text("end-to-end 2.9 ms p50 · 3.8 p95 · capture→on-glass")
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(.secondary)
-            Text("= host+network 1.3 + decode 0.7 + display 0.9")
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(.secondary)
-            #if os(macOS)
-            Text("⌘⎋ releases the mouse")
-                .font(.geist(11, relativeTo: .caption2)).foregroundStyle(.secondary)
-            #elseif os(tvOS)
-            Text("Press Menu to disconnect")
-                .font(.geist(12, relativeTo: .caption)).foregroundStyle(.secondary)
-            #endif
-        }
-        .padding(10)
-        .glassBackground(RoundedRectangle(cornerRadius: 10))
-        .padding(10)
+        StatsPanelView(panel, trailing: true, bottom: false).padding(10)
     }
 }
 

@@ -11,7 +11,19 @@ final class LibraryShelfModel {
     /// The host and profile this shelf belongs to (`shelf(for:)`).
     let key: String
     /// The titles, where they came from, and what the host runs: `LibraryShelf.reduce` fills it.
-    private(set) var shelf = LibraryShelf.State()
+    private(set) var shelf = LibraryShelf.State() {
+        didSet {
+            let limits = AgeRating.limits(shelf.games.lazy.flatMap { $0.ageRatings?.known ?? [] })
+            if limits != ageLimits { ageLimits = limits }
+        }
+    }
+    /// The limits the age filter offers for these titles; empty offers no filter.
+    private(set) var ageLimits: [AgeRating] = []
+    /// The name of the limit picked in the age filter, "" for any rating. Lives as long as this
+    /// model, so it is still set after a stream; never stored.
+    var agePick = ""
+    /// The picked limit, or nil once the titles no longer offer it.
+    var ageLimit: AgeRating? { ageLimits.first { $0.name == agePick } }
     /// The profile this shelf plays as, while the host lets this device hide its titles
     /// (`HideForMe.offer`). nil offers nothing.
     private(set) var hidesFor: ListedProfile?

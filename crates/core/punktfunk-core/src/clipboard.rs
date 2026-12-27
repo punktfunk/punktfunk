@@ -13,10 +13,12 @@ use std::collections::HashMap;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
 use crate::error::PunktfunkStatus;
+use crate::files::FileCommand;
+use crate::quic::v2::{io as v2io, msg};
 use crate::quic::{
     clipstream, ClipFetch, ClipFetchHdr, ClipKind, CLIP_FETCH_DENIED, CLIP_FETCH_OK,
     CLIP_FETCH_STALE, CLIP_FETCH_UNAVAILABLE,
@@ -108,11 +110,13 @@ fn fetch_status_to_code(status: u8) -> i32 {
 }
 
 /// Per-session clipboard task. Runs until the connection closes or the command sender
-/// is dropped. Owns no clipboard content — the embedder supplies bytes on demand.
+/// is dropped. Owns no clipboard content: the embedder supplies bytes on demand, and what
+/// the host asks about copied files goes to the file task through `files`.
 pub async fn run(
     conn: quinn::Connection,
     events: SyncSender<ClipEventCore>,
     mut cmd_rx: UnboundedReceiver<ClipCommand>,
+    files: UnboundedSender<FileCommand>,
 ) {
     // req_id → oneshot: `Some(bytes)` serves, `None` denies/cancels.
     let serve_waiters: ServeWaiters = Arc::new(Mutex::new(HashMap::new()));
@@ -131,7 +135,8 @@ pub async fn run(
                 }
                 let events = events.clone();
                 let waiters = serve_waiters.clone();
-                tokio::spawn(serve_inbound(send, recv, req_id, events, waiters));
+                let files = files.clone();
+                tokio::spawn(serve_inbound(send, recv, req_id, events, waiters, files));
             }
             cmd = cmd_rx.recv() => {
                 let Some(cmd) = cmd else { break }; // NativeClient dropped
@@ -198,15 +203,23 @@ async fn serve_inbound(
     req_id: u32,
     events: SyncSender<ClipEventCore>,
     waiters: ServeWaiters,
+    files: UnboundedSender<FileCommand>,
 ) {
     let _ = send.set_priority(-1);
     if clipstream::read_stream_header(&mut recv).await.is_err() {
         let _ = send.reset(clipstream::cancelled_code());
         return;
     }
-    let req = match clipstream::read_fetch(&mut recv).await {
-        Ok(r) => r,
-        Err(_) => return,
+    let Ok((ty, body)) = v2io::read_one_frame(&mut recv).await else {
+        return;
+    };
+    // An ask about copied files is answered on the file task's connection, not here.
+    if let Some(ask) = crate::copied::asked(ty, &body) {
+        let _ = files.send(FileCommand::Ask(ask));
+        return;
+    }
+    let Ok(req) = msg::decode::<ClipFetch>(ty, &body) else {
+        return;
     };
 
     // Waiter first — an immediate `clip_serve` must not race the insert.
@@ -342,7 +355,8 @@ mod tests {
         let (_s, _c, host_conn, client_conn) = connect_pair().await;
         let (ev_tx, ev_rx) = std::sync::mpsc::sync_channel(16);
         let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(run(client_conn, ev_tx, cmd_rx));
+        let (files, _asks) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(run(client_conn, ev_tx, cmd_rx, files));
 
         let req = ClipFetch {
             seq: 1,

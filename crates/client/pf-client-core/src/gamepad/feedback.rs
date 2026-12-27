@@ -4,7 +4,7 @@
 //!
 //! No SDL type, so the table tests below run on the Mac and pin every row.
 
-use super::ds5::Ds5Feedback;
+use crate::ds5::Ds5Feedback;
 use crate::switch_rumble;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::quic::{HidOutput, HID_RAW_FEATURE, HID_RAW_OUTPUT};

@@ -26,6 +26,8 @@ struct HomeView: View {
     /// Start a session with this host, using the given preset selection — `.inherit` for a plain
     /// card tap (the host's binding), an explicit pick from "Connect with ▸" or a pinned card.
     let connect: (StoredHost, PresetSelection) -> Void
+    /// Make this device a controller for this host.
+    let useAsController: (StoredHost) -> Void
     let connectDiscovered: (DiscoveredHost) -> Void
     /// Pairing succeeded (tvOS PairSheet route) — pin it (ContentView guards staleness).
     let onPaired: (StoredHost, PairedHost) -> Void
@@ -45,6 +47,10 @@ struct HomeView: View {
     #else
     /// The host whose page is pushed.
     @State private var detailTarget: StoredHost.ID?
+    #endif
+    #if os(visionOS)
+    /// A VR stream's start and end change a card's menu.
+    @ObservedObject private var vr = VisionVrLauncher.shared
     #endif
     #if os(iOS) || os(visionOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -76,6 +82,8 @@ struct HomeView: View {
     @State private var hostActionResult: (ok: Bool, message: String)?
     /// "Link copied", a moment over the screen's foot (`DoneLine`).
     @State private var linkCopied: String?
+    /// A VR start that waits for the answer about gaze (`VrGazeQuestion`).
+    @State private var vrGazeAsk: VrGazeAsk?
     // How this device shows its own list. The sort defaults to `.added`, so an update never
     // rearranges anyone's hosts.
     @AppStorage(DefaultsKey.hostSort) private var sortRaw = SettingDefault.hostSort
@@ -253,9 +261,9 @@ struct HomeView: View {
         ) {
             Button(L10n.commonOk, role: .cancel) {}
         }
-        // A destructive host action asks first: restart and shut down lose whatever is running
-        // on that machine, and a mis-tap on a phone must not be able to do that. Sleep is
-        // reversible from the same menu ("Wake Host"), so it never reaches here.
+        // A host action that loses something running on that machine asks first: a mis-tap on a
+        // phone must not be able to do that. Sleep is reversible from the same menu
+        // ("Wake Host"), so it never reaches here.
         .alert(
             confirmHostAction.map { L10n.hostPowerConfirmTitle(action: $0.action.label) } ?? "",
             isPresented: Binding(
@@ -272,7 +280,7 @@ struct HomeView: View {
         } message: {
             Text(
                 confirmHostAction.map {
-                    L10n.hostcardActionConfirmBody(host: $0.host.displayName)
+                    SlotId.hostConfirmBody($0.action.id, host: $0.host.displayName)
                 } ?? "")
         }
         .alert(
@@ -287,6 +295,7 @@ struct HomeView: View {
             Text(hostActionResult?.message ?? "")
         }
         .modifier(DoneLine(line: $linkCopied))
+        .modifier(VrGazeQuestion(ask: $vrGazeAsk))
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 360)
         #endif
@@ -388,8 +397,9 @@ struct HomeView: View {
                 runPower: { hostAction($0, on: host) },
                 switchProfile: { profileSwitch.start(host, store: store) },
                 screenRefused: { hostActionResult = (false, $0) },
-                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }
-            ).startingVr(host))
+                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) },
+                useAsController: { useAsController(host) }
+            ).startingVr(host, asking: $vrGazeAsk))
     }
 
     /// The host page: its own window on the Mac, a sheet of sections on the iPad, pushed on the
@@ -416,6 +426,7 @@ struct HomeView: View {
         case .browse: libraryTarget = LibraryTarget(host: host)
         case .wake: wake(host)
         case .pair: if !model.isBusy { pairingTarget = host }
+        case .controller: useAsController(host)
         }
     }
     #endif

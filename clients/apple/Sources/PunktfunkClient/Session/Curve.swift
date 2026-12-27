@@ -153,7 +153,6 @@ private struct CurveScreen: View {
     let connection: PunktfunkConnection
     @AppStorage(DefaultsKey.screen) private var screen = SettingDefault.screen
     @AppStorage(DefaultsKey.hudPlacement) private var hudPlacement = HUDPlacement.topTrailing.rawValue
-    @AppStorage(DefaultsKey.statsScalePct) private var statsScalePct = 100
     @Environment(\.physicalMetrics) private var metrics
     /// What the screen's mesh and material were last built for, and the pinch in progress.
     @State private var state = CurveState()
@@ -256,7 +255,7 @@ private struct CurveScreen: View {
                         StreamHUDView(
                             model: model, connection: connection, placement: placement,
                             verbosity: model.statsVerbosity,
-                            scale: Double(min(max(statsScalePct, 75), 200)) / 100)
+                            scale: Double(min(max(model.settings.statsScalePct, 75), 200)) / 100)
                             .measured { sizes[.hud] = $0 }
                     }
                 }

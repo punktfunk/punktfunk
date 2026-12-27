@@ -654,27 +654,6 @@ pub fn nvidia_present() -> bool {
     std::path::Path::new("/dev/nvidiactl").exists() || std::path::Path::new("/dev/nvidia0").exists()
 }
 
-/// Cache key for pf-encode's per-GPU probes (`Resolved::can_encode_444`, `Resolved::advertised`).
-/// Changes when the *selection* changes, preference edits included.
-pub fn selection_key() -> String {
-    match selected_gpu() {
-        Some(sel) => {
-            #[cfg(target_os = "windows")]
-            {
-                format!(
-                    "{}:{:08x}{:08x}",
-                    sel.info.id, sel.info.handle.luid_high as u32, sel.info.handle.luid_low
-                )
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                sel.info.id
-            }
-        }
-        None => String::new(),
-    }
-}
-
 // --- Live "in use" record ---
 
 #[derive(Clone, Debug)]

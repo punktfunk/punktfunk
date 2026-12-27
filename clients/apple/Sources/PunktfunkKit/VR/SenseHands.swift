@@ -75,10 +75,19 @@ final class SenseHands {
     }
 
     /// Takes the hands that are free, and while macOS refuses one, tries again after each of `waits`.
+    /// The log names a hand that is still free after the last one.
     private func openSpares(waits: ArraySlice<Double>) {
         attempt += 1
         seat()
-        guard let wait = waits.first, spare.contains(where: { held[$0.hand] == nil }) else { return }
+        let refused = Set(spare.map(\.hand)).filter { held[$0] == nil }
+        guard !refused.isEmpty else { return }
+        guard let wait = waits.first else {
+            for hand in refused {
+                handsLog.warning(
+                    "sense controller stays closed hand=\(hand) tries=\(openWaitsS.count + 1): macOS refused each")
+            }
+            return
+        }
         let attempt = attempt
         queue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.attempt == attempt else { return }

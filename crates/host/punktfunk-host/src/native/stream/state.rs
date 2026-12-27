@@ -25,8 +25,8 @@ use super::*;
 use crate::native::bitrate::{pyrowave_mode_kbps, EncDerive};
 use crate::session_status::pack_mode;
 
-/// (capture_ns, submit_ns) per frame handed to the encoder and not yet polled.
-pub(super) type Inflight = std::collections::VecDeque<(u64, u64)>;
+/// (capture_ns, submit_ns, repeat) per frame handed to the encoder and not yet polled.
+pub(super) type Inflight = std::collections::VecDeque<(u64, u64, bool)>;
 
 /// What one tick's capture phase hands to its encode phase.
 #[derive(Clone, Copy)]
@@ -304,6 +304,9 @@ pub(super) struct DisplayRequest {
     pub(super) cursor_client_drew: bool,
     pub(super) gamescope_composite: bool,
     pub(super) metadata_composite: bool,
+    /// An encoder of this session drew no pointer: every display after it paints the pointer
+    /// into the picture, on a compositor that would else send it beside the picture.
+    pub(super) pointer_painted: bool,
     #[cfg(target_os = "linux")]
     pub(super) no_overlay_means_off_output: bool,
     /// What every display of this session opens with. Bring-up's launch rides it; a rebuild
@@ -328,6 +331,7 @@ pub(super) struct StreamState {
     /// Survives in-loop rebuilds: a rebuild must not reopen the overshoot.
     pub(super) pace: CaptureCredit,
     pub(super) clock: AuClock,
+    /// Capture losses since a source frame was last delivered and encoded.
     pub(super) capture_rebuilds: u32,
     /// Topology re-assert generation this loop last saw. Only Windows IDD-push moves it.
     pub(super) seen_reassert_gen: u64,
@@ -376,6 +380,8 @@ pub(super) struct StreamState {
     /// This encoder has ended a tick wait with a finished access unit. Until it has, a wait
     /// counts on no ring.
     pub(super) au_rings: bool,
+    /// When the live capture last delivered a source frame. `None` until it delivers one past
+    /// the frame its pipeline was built on.
     pub(super) last_real_cap: Option<std::time::Instant>,
 
     // ---- teardown order, which is field order: the send thread before the registration, so
@@ -467,10 +473,14 @@ impl StreamState {
     }
 
     /// Follow the further screens: the client's list, their layout, and the first screen's
-    /// share of the video at the size it encodes, which its encoder retargets to in place.
+    /// share of the video at the size it encodes, which its encoder retargets to in place. A VR
+    /// session's shows only while a flat game does.
     pub(super) fn on_screens(&mut self) {
         let g = &self.live.geometry;
         if let Some(set) = self.screens.as_mut() {
+            if let Some(vr) = &self.vr {
+                set.show(vr.room_screen_shows(set.wanted()));
+            }
             set.poll(g.delivered(), g.picture());
         }
         let share = self
@@ -520,7 +530,9 @@ impl StreamState {
             send,
             tell,
             wire: self.shared.screen_wire.clone(),
+            counters: self.facts.counters.clone(),
             life: self.facts.life.clone(),
+            desk: self.vr.as_ref().map(super::vr::VrSession::desk),
         };
         super::screens::ScreenSet::new(base, rx, asked)
     }
@@ -686,7 +698,7 @@ impl StreamState {
                 .expect("the Virtual source resolves a compositor during the handshake"),
         };
         let mut plan = session_plan(&ctx, compositor, vr.is_some());
-        let (cursor, mut vd_params) = display_request(&ctx, &plan, compositor);
+        let (cursor, mut vd_params) = display_request(&ctx, &plan, compositor, vr.is_some());
         let (streamed_wire, slice_wire) = wire_request(&ctx);
         let (intent, bitrate_kbps, adopted) = settle_mode(&ctx, &plan, prepared.is_some());
         // A mode queued meanwhile brings what it says of the glass its picture is on.
@@ -723,6 +735,12 @@ impl StreamState {
         let pipe = match (pipe, vr.as_mut()) {
             (Some(pipe), _) => pipe,
             (None, Some(vr)) => {
+                let asked = ctx.screens.as_deref().unwrap_or_default();
+                let room =
+                    super::screens::room_mode(asked, intent.mode(), &ctx.terms.encoder, plan.codec);
+                if let Some(room) = room {
+                    vr.size_kept_display(room);
+                }
                 let req = first_request(
                     &display,
                     &facts,
@@ -949,7 +967,7 @@ impl StreamState {
         result
     }
 
-    fn tick_loop(&mut self) -> Result<()> {
+    pub(super) fn tick_loop(&mut self) -> Result<()> {
         while !self.facts.life.stopping() && std::time::Instant::now() < self.facts.deadline {
             self.on_session_switch();
             self.on_mode_switch();
@@ -960,6 +978,8 @@ impl StreamState {
             self.on_fec_moved();
             self.on_bitrate_request();
             self.on_recovery_requests();
+            #[cfg(target_os = "linux")]
+            self.on_undrawn_pointer();
             let Some(tick) = self.capture_tick()? else {
                 break;
             };
@@ -1072,11 +1092,14 @@ type CursorPlan = (
 /// The display request: the cursor plan, and what every display of this session opens with.
 /// Bring-up's launch rides the params; a rebuild swaps in its own cursor and route, and drops
 /// the launch. `hdr` is the display's HDR verdict, not the depth or what the stream carries:
-/// a 10-bit SDR session leaves the output SDR, and SDR content leaves it lit in HDR.
+/// a 10-bit SDR session leaves the output SDR, and SDR content leaves it lit in HDR. The screens
+/// the client asks for are noted, unless the session is `vr`: its room screen makes no display to
+/// arrange.
 fn display_request(
     ctx: &SessionContext,
     plan: &crate::session_plan::SessionPlan,
     compositor: crate::vdisplay::Compositor,
+    vr: bool,
 ) -> (CursorPlan, crate::vdisplay::SessionParams) {
     let terms = &ctx.terms;
     let cursor_fwd = terms
@@ -1100,9 +1123,20 @@ fn display_request(
              compositor never embeds a pointer on a virtual stream)"
         );
     }
-    if let Some(fp) = ctx.conn.peer_fingerprint() {
+    if let Some(fp) = ctx.conn.peer_fingerprint().filter(|_| !vr) {
         super::screens::note_screens(fp, ctx.screens.as_deref().unwrap_or_default());
     }
+    let game_kept = terms.kept_hdr.is_some();
+    // With a launch only this look counts: the game the connect found can have quit since.
+    #[cfg(target_os = "linux")]
+    let game_kept = match ctx.launch.command() {
+        Some(_) => {
+            let isolation = ctx.isolation.as_ref().map(|i| i.key());
+            let (route, mode) = (terms.gamescope_route.as_ref(), terms.intent.mode());
+            (ctx.launch).finds_a_kept_game(compositor, route, isolation, mode)
+        }
+        None => game_kept,
+    };
     let params = crate::vdisplay::SessionParams {
         screen: terms.wanted.clone(),
         topology: terms.topology,
@@ -1114,8 +1148,9 @@ fn display_request(
         hdr: terms.verdict.display_hdr,
         hw_cursor: terms.caps.cursor_forward || metadata_composite,
         join_live: terms.tenure.join_live(),
-        quit: ctx.common.life.quit_flag().clone(),
+        quit: ctx.common.life.lease_quit(),
         launch: ctx.launch.command().map(str::to_owned),
+        game_kept,
         route: terms.gamescope_route.clone(),
         #[cfg(target_os = "linux")]
         isolation: ctx.isolation.clone(),
@@ -1306,6 +1341,7 @@ fn display(
         cursor_client_drew: true,
         gamescope_composite,
         metadata_composite,
+        pointer_painted: false,
         // Settled against the portal once the first pipeline is up.
         #[cfg(target_os = "linux")]
         no_overlay_means_off_output: false,
@@ -1346,7 +1382,7 @@ fn build_first(
     build_pipeline_with_retry(
         &mut display.vd,
         &req,
-        facts.life.quit_flag(),
+        &facts.life.lease_quit(),
         facts.life.stop_flag(),
         None,
         1..=8,
@@ -1407,7 +1443,7 @@ fn first_live(
         #[cfg(target_os = "linux")]
         lease,
     } = pipe;
-    *shared.frame_map.lock().unwrap_or_else(|e| e.into_inner()) = geometry.reframe();
+    *shared.frame_map.framing() = geometry.reframe();
     #[cfg(target_os = "linux")]
     {
         publish_gamescope_xwayland(&shared.gamescope_xwayland, lease.as_ref());
@@ -1566,8 +1602,8 @@ fn register_session(
 /// Start the session's launch on the display it just opened (generation `cur_display_gen`): the
 /// verdict goes to the client's launch channel `outcome`, the lease watches the game's window on
 /// the head capture published and looks for it under this session's gamescope, and a dedicated
-/// Steam title ends on gamescope's atoms. Returns the lease's shared view for the registry and
-/// the guard that ends it with the session.
+/// Steam title ends on gamescope's atoms where gamescope sets them. Returns the lease's shared
+/// view for the registry and the guard that ends it with the session.
 fn start_launch(
     launch: crate::session_launch::SessionLaunch,
     display: &DisplayRequest,
@@ -1670,6 +1706,7 @@ mod tests {
             SwapReason::SourceMode,
             SwapReason::Bitrate,
             SwapReason::Format,
+            SwapReason::Pointer,
         ] {
             let mut f = super::super::swap::tests::fake();
             let wire = &f.st.shared.screen_wire;
@@ -1867,6 +1904,7 @@ mod tests {
                     width: w.mode.width,
                     height: w.mode.height,
                 },
+                nests: false,
                 prep: Vec::new(),
                 prep_env: Vec::new(),
             },
@@ -2201,7 +2239,8 @@ mod tests {
     }
 
     /// U14: a seat's session opens on the route its handshake picked, the seat's own gamescope
-    /// in Game Mode or its KWin desktop, and a joiner of the seat's screen asks to join. The
+    /// in Game Mode or its KWin desktop, a joiner of the seat's screen asks to join, and a game
+    /// that runs in the kept gamescope is told to the display. The
     /// pick (`session_switch::connect_route`) reads the host's role and sets the input backend,
     /// and a joiner takes the owner's route inside the handshake: neither runs here.
     #[test]
@@ -2221,22 +2260,83 @@ mod tests {
             Tenure::of(None, false),
             Tenure::of(Some((Default::default(), (1920, 1080))), false),
         );
-        for (compositor, route, tenure) in [
-            (Gamescope, Some(Spawn), own),
-            (Kwin, None, own),
-            (Gamescope, Some(Spawn), joiner),
+        for (compositor, route, tenure, kept_hdr) in [
+            (Gamescope, Some(Spawn), own, None),
+            (Gamescope, Some(Spawn), own, Some(false)),
+            (Kwin, None, own, None),
+            (Gamescope, Some(Spawn), joiner, None),
         ] {
             let f = super::super::swap::tests::fake();
             let mut ctx = context(&f, w, &[]);
             let terms = Arc::get_mut(&mut ctx.terms).expect("the context's own terms");
             (terms.compositor, terms.gamescope_route) = (Some(compositor), route.clone());
-            terms.tenure = tenure;
+            (terms.tenure, terms.kept_hdr) = (tenure, kept_hdr);
             let plan = session_plan(&ctx, compositor, false);
-            let (_, params) = display_request(&ctx, &plan, compositor);
-            let opens = (params.route, params.join_live);
-            let want = (route, tenure.join_live());
+            let (_, params) = display_request(&ctx, &plan, compositor, false);
+            let opens = (params.route, params.join_live, params.game_kept);
+            let want = (route, tenure.join_live(), kept_hdr.is_some());
             assert_eq!(opens, want, "{compositor:?} ({verdict:?})");
         }
+    }
+
+    /// The game a connect found in the kept gamescope quits before the display opens. A launch
+    /// then gets a display of its own kind. A session without one keeps the connect's answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_looks_for_the_kept_game_again() {
+        let f = super::super::swap::tests::fake();
+        let w = Welcomed {
+            mode: mode(1920, 1080, 60),
+            kbps: 20_000,
+            codec: crate::encode::Codec::H265,
+            auto: true,
+            view: None,
+        };
+        let mut ctx = context(&f, w, &[]);
+        let gamescope = crate::vdisplay::Compositor::Gamescope;
+        let terms = Arc::get_mut(&mut ctx.terms).expect("the context's own terms");
+        terms.compositor = Some(gamescope);
+        terms.gamescope_route = Some(crate::vdisplay::GamescopeRoute::Spawn);
+        terms.kept_hdr = Some(false);
+        let plan = session_plan(&ctx, gamescope, false);
+        let game_kept = |ctx: &SessionContext| {
+            let (_, params) = display_request(ctx, &plan, gamescope, false);
+            params.game_kept
+        };
+        assert!(game_kept(&ctx), "it launches nothing");
+        let target = crate::library::LaunchTarget {
+            game: crate::gamelease::GameRef {
+                id: None,
+                store: None,
+                title: "Steam".into(),
+            },
+            launcher: true,
+            detect: Default::default(),
+            command: Some("steam steam://open/main".into()),
+            own_workspace: false,
+            on_window: Default::default(),
+        };
+        let (launch, ..) = crate::session_launch::SessionLaunch::prepare(
+            crate::session_launch::LaunchAsk {
+                target: Some(target),
+                client: String::new(),
+                plane: crate::events::Plane::Native,
+                pads: crate::session_launch::PadsAsk::Fixed(Default::default()),
+                screen: hermir::Size {
+                    width: w.mode.width,
+                    height: w.mode.height,
+                },
+                nests: false,
+                prep: Vec::new(),
+                prep_env: Vec::new(),
+            },
+            &ctx.common.controls,
+            &ctx.common.life,
+            &|| false,
+            Arc::new(|| {}),
+        );
+        ctx.launch = launch;
+        assert!(!game_kept(&ctx), "no gamescope is kept any more");
     }
 
     /// A seat's session as it starts to follow the seat's switches, built on `built`: whether

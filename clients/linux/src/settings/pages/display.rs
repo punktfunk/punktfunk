@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 pub fn display(b: &mut Build) {
-    let mut p = b.page(Page::Display, "video-display-symbolic");
+    let mut p = b.page(Page::Display, "monitor");
     let size = p.group(client::prefs_group_resolution(), "");
     let res = resolution(b);
     b.put(&mut p, Some(&size), res);
@@ -170,7 +170,7 @@ pub fn display(b: &mut Build) {
 fn host_screen_row(b: &Build) -> Field {
     let known = b.store.hosts().hosts.clone();
     let mut answers = Vec::new();
-    for k in known.iter().filter(|k| k.paired && !k.fp_hex.is_empty()) {
+    for k in known.iter().filter(|k| k.answers() && !k.fp_hex.is_empty()) {
         let mgmt = k
             .mgmt_port
             .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
@@ -537,7 +537,7 @@ fn pyrowave_quality_row(b: &Build) -> (Field, Rc<dyn Fn(bool)>) {
         .css_classes(["warning"])
         .visible(false)
         .build();
-    warning.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+    warning.add_prefix(&crate::widgets::lucide::row_icon("triangle-alert"));
     let shown = Rc::new(Cell::new(false));
     // Weak: the store outlives the dialog and keeps its listeners.
     let refresh: Rc<dyn Fn()> = {

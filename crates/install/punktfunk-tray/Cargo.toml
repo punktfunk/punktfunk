@@ -69,6 +69,8 @@ windows = { version = "0.62", features = [
 # is a plain-threads poller, so the blocking API over the small async-io executor (`blocking`
 # alone is just the wrapper — zbus still needs an executor; no tokio runtime in a tray icon).
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+# The desktop notification a launch on a desktop with no tray shows. The zbus ksni already pulls.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 # Build-time icon embedding (exe icon + the status-variant tray icons), host-gated like the
 # Windows client's build.rs — cross-builds from Linux CI runners skip it.

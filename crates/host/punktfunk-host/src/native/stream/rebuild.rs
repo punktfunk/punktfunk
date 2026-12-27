@@ -1,7 +1,7 @@
 //! Everything that swaps the pipeline under a running stream: a Gaming↔Desktop session switch,
-//! a client mode switch, a codec ask, content that turned HDR or SDR, the Windows topology
-//! re-assert, capture loss, a source that changed size with no client Reconfigure, and a rate
-//! the encoder cannot take in place.
+//! a client mode switch, a codec ask, content that turned HDR or SDR, a pointer the encoder
+//! can't draw, the Windows topology re-assert, capture loss, a source that changed size with no
+//! client Reconfigure, and a rate the encoder cannot take in place.
 //! Each site drains its ask into [`StreamState::rebuild`], the one performer: it plans the
 //! rebuild ([`rebuild_plan::plan`]), prepares, builds, then commits through
 //! [`StreamState::swap_pipeline`] and the plan's epilogue, or rolls back.
@@ -69,7 +69,7 @@ impl CaptureLossRebuild for StreamState {
         build_pipeline_with_retry(
             &mut self.display.vd,
             &req,
-            self.facts.life.quit_flag(),
+            &self.facts.life.lease_quit(),
             self.facts.life.stop_flag(),
             self.live.cur_display_gen,
             // A later pass is attempt 2: the capturer's own first-frame wait, not the short one.
@@ -120,7 +120,7 @@ fn build_on(
     build: &Build,
     trace: Option<&crate::bringup::Trace>,
 ) -> Result<Pipeline> {
-    let quit = life.quit_flag();
+    let quit = &life.lease_quit();
     match build {
         Build::Retry(attempts) => build_pipeline_with_retry(
             vd,
@@ -276,9 +276,9 @@ impl StreamState {
     /// Snapshot what the plan changes, take the ask's payload — the framing of the intent the
     /// plan builds goes into the session plan — and apply its display change:
     /// a joiner that stops joining, a switch's env, route, format and cursor plan, a codec's
-    /// or an HDR ask's (refused where it would relight a display another session is on), or the
-    /// format of content that turned HDR or SDR. An HDR ask is refused outright on a session
-    /// that does not follow its source.
+    /// or an HDR ask's (refused where it would relight a display another session is on), the
+    /// format of content that turned HDR or SDR, or the pointer painted in. An HDR ask is refused
+    /// outright on a session that does not follow its source.
     fn prepare(&mut self, plan: &RebuildPlan, ask: RebuildAsk) -> Prepared {
         let d = &self.display;
         let mut prep = Prepared {
@@ -336,6 +336,9 @@ impl StreamState {
                     "an HDR ask on a session that does not follow its source"
                 ));
             }
+            // Not put back by a failed build: the next display paints the pointer in, and no
+            // tick asks again.
+            RebuildAsk::Pointer => self.display.pointer_painted = true,
             RebuildAsk::Format(_) | RebuildAsk::SourceMode(_) | RebuildAsk::Bitrate(_) => {}
         }
 
@@ -355,9 +358,19 @@ impl StreamState {
                 }
                 let hdr = self.follow_to(to, route.as_ref(), plan.intent.mode());
                 let hw_cursor = self.retarget_cursor_plan(to, route.as_ref());
+                // Asked again: what is kept now is not what was kept at the connect.
+                #[cfg(target_os = "linux")]
+                let game_kept = {
+                    let isolation = (self.display.vd_params.isolation.as_ref()).map(|i| i.key());
+                    let (route, mode) = (route.as_ref(), plan.intent.mode());
+                    crate::session_launch::kept_range(to, route, isolation, mode, None, || None)
+                        .is_some()
+                };
                 prep.params = Some(crate::vdisplay::SessionParams {
                     hdr,
                     hw_cursor,
+                    #[cfg(target_os = "linux")]
+                    game_kept,
                     route,
                     ..self.display.vd_params.clone()
                 });
@@ -393,6 +406,12 @@ impl StreamState {
                     bit_depth = v.bit_depth,
                     hdr = v.hdr,
                     "the content's HDR state moved — rebuilding in its range"
+                );
+            }
+            Some(DisplayChange::Pointer) => {
+                self.show(self.display.vd_params.hdr, &mut prep);
+                tracing::info!(
+                    "the encoder draws no pointer — rebuilding with the compositor's in the picture"
                 );
             }
             None => {}
@@ -556,7 +575,8 @@ impl StreamState {
     /// plan's rate as [`Self::pricing`] holds it. Its geometry is the live one reframed. Where
     /// only the content's range moved, the running encoder hands over what it can: every device
     /// and process opened anew is a frozen picture. One that has sent nothing in its range hands
-    /// nothing over, since what made it fail may be one of them.
+    /// nothing over, since what made it fail may be one of them. At a new rate a software encoder
+    /// hands over the mode its content put it in.
     fn build_encoder(
         &mut self,
         plan: &RebuildPlan,
@@ -570,6 +590,8 @@ impl StreamState {
         let (intent, live, price) = (plan.intent, self.live.geometry, self.pricing(plan));
         let ranged = matches!(plan.display, Some(DisplayChange::Content(_)))
             && self.vr.as_ref().is_none_or(|vr| !vr.opening());
+        let hands_over = ranged
+            || (plan.reason == super::swap::SwapReason::Bitrate && !self.plan.encoder.is_gpu());
         let running = &mut self.live.enc;
         let (enc, framing) = open_session_encoder_with(
             &self.facts.terms.encoder,
@@ -582,7 +604,7 @@ impl StreamState {
             self.bit_depth,
             self.facts.terms.client_hdr(),
             wire_seq_base,
-            |encoder, p| match ranged.then(|| running.hand_over(&p)).flatten() {
+            |encoder, p| match hands_over.then(|| running.hand_over(&p)).flatten() {
                 Some(enc) => Ok(enc),
                 None => open_video(encoder, p),
             },
@@ -658,6 +680,7 @@ impl StreamState {
         // both, and the new encoder numbered its first AU past it.
         self.close_open_frame();
         self.swap_pipeline(built.next, plan.reason);
+        let reopened = built.vd.is_some();
         if let Some(vd) = built.vd {
             self.display.vd = vd;
         }
@@ -675,9 +698,13 @@ impl StreamState {
         // A capture loss retargets in its build, with no switch in the plan: compare, not ask.
         let moved = self.display.compositor != prep.before.compositor;
         let moved_or_rerouted = moved || self.display.vd_params.route != prep.before.params.route;
-        if moved_or_rerouted {
+        if moved_or_rerouted || reopened {
             let d = &self.display;
             let mirrors = d.vd.kind().mirrors();
+            // A monitor wanted, else the main display a macOS session without its own streams.
+            let wanted = d.vd_params.screen.clone();
+            let wanted = wanted.and_then(crate::vdisplay::policy::DisplayTarget::into_monitor);
+            let monitor = wanted.or_else(|| self.facts.terms.mirrored().map(str::to_owned));
             let route = d.vd_params.route.as_ref();
             crate::vdisplay::admission::publish_display(
                 self.facts.life.stop_flag(),
@@ -685,6 +712,7 @@ impl StreamState {
                 crate::vdisplay::GamescopeRoute::captured(route, mirrors),
                 d.vd_params.hdr,
                 format,
+                monitor.filter(|_| mirrors),
             );
         }
         if e.input {
@@ -770,7 +798,8 @@ impl StreamState {
     }
 
     /// Put back what prepare changed, a joiner's tenure among it, then announce the stall and
-    /// tell what still runs, as the plan's rollback says.
+    /// tell what still runs, as the plan's rollback says. The kept encoder was not polled while
+    /// the build ran, so its stall watch starts again; the frames it owes stay owed.
     fn roll_back(&mut self, plan: &RebuildPlan, prep: Prepared, t0: std::time::Instant) {
         let Before {
             plan: old_plan,
@@ -793,6 +822,7 @@ impl StreamState {
             d.vd.set_join_live(params.join_live);
         }
         (d.vd_params, d.tenure) = (params, tenure);
+        self.clock.watchdog.restart();
         if plan.rollback.gap {
             announce_gap_since(&self.ends.gap_tx, t0);
         }
@@ -1987,6 +2017,55 @@ pub(crate) mod tests {
         assert_eq!(opened.last(), Some(&((1920, 1080), enc_bps)));
     }
 
+    /// At a new rate the running software encoder makes the next one. A GPU's is opened anew.
+    #[test]
+    fn a_software_encoder_hands_over_at_a_new_rate() {
+        use crate::encode::{EncodedFrame, Encoder, OpenParams};
+        use crate::native::stream::swap::tests::NullEnc;
+        use crate::session_plan::EncoderBackend::{PlatformAuto, Software};
+        use std::sync::Mutex;
+        struct Hands(Arc<Mutex<Vec<u64>>>);
+        impl Encoder for Hands {
+            fn submit(&mut self, _: &crate::capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> Result<Option<EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn hand_over(&mut self, p: &OpenParams) -> Option<Box<dyn Encoder>> {
+                self.0.lock().unwrap().push(p.bitrate_bps);
+                Some(Box::new(NullEnc))
+            }
+        }
+        for (backend, hands) in [(Software, true), (PlatformAuto, false)] {
+            let mut f = super::super::swap::tests::fake();
+            let handed = Arc::new(Mutex::new(Vec::new()));
+            f.st.plan.encoder = backend;
+            f.st.live.enc = Box::new(Hands(handed.clone()));
+            let ask = RebuildAsk::Bitrate(10_000);
+            let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a rebuild");
+            let bps = u64::from(f.st.enc_now().enc_kbps(10_000)) * 1000;
+            let mut opened = Vec::new();
+            let built = f.st.perform(plan, ask, |st, plan, _, _| {
+                st.build_encoder(plan, |_, p| {
+                    opened.push(p.bitrate_bps);
+                    Ok(Box::new(NullEnc))
+                })
+            });
+            assert!(matches!(built, Ok(Rebuilt::Built)), "{backend:?}");
+            let (by_hand, by_open) = if hands {
+                (vec![bps], vec![])
+            } else {
+                (vec![], vec![bps])
+            };
+            assert_eq!(*handed.lock().unwrap(), by_hand, "{backend:?}: handed over");
+            assert_eq!(opened, by_open, "{backend:?}: opened");
+        }
+    }
+
     /// How a scripted `open_video` answers a framed open.
     #[derive(Clone, Copy, Debug)]
     enum Open {
@@ -2131,7 +2210,7 @@ pub(crate) mod tests {
             });
             assert!(matches!(built, Ok(Rebuilt::Built)), "{name}");
             assert_eq!(opened.into_inner().unwrap(), r.opened, "{name}: opens");
-            let encoded = f.st.shared.frame_map.lock().unwrap().out;
+            let encoded = f.st.shared.frame_map.framing().out;
             assert_eq!(encoded, r.encoded, "{name}: framing");
             assert_eq!(f.st.live.bitrate_kbps, r.rate_kbps, "{name}: rate");
             let told = heard(&mut f).last().map(|&(m, e, _)| (m, e));
@@ -2214,7 +2293,7 @@ pub(crate) mod tests {
             });
             assert!(matches!(built, Ok(Rebuilt::Built)), "{name}");
             assert_eq!(
-                *f.st.shared.frame_map.lock().unwrap(),
+                *f.st.shared.frame_map.framing(),
                 framing(),
                 "{name}: frame map"
             );
@@ -2418,6 +2497,180 @@ pub(crate) mod tests {
             assert!(!moves(&mut f, Gamescope, by_loss, Script::Fails));
             assert_eq!(heard_caps(&mut f), []);
         }
+    }
+
+    /// An encoder that draws the pointer while the flag says so.
+    #[cfg(target_os = "linux")]
+    struct Draws(Arc<AtomicBool>);
+
+    #[cfg(target_os = "linux")]
+    impl crate::encode::Encoder for Draws {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self) -> Result<Option<crate::encode::EncodedFrame>> {
+            Ok(None)
+        }
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn caps(&self) -> crate::encode::EncoderCaps {
+            crate::encode::EncoderCaps {
+                blends_cursor: self.0.load(Ordering::Relaxed),
+                ..Default::default()
+            }
+        }
+    }
+
+    /// The fake on `c`, its display sending the pointer beside the picture for the encoder to
+    /// draw, with a cursor channel or without. Its encoder draws while the flag says so.
+    #[cfg(target_os = "linux")]
+    fn metadata_pointer(c: Compositor, channel: bool, follows: bool) -> (Session, Arc<AtomicBool>) {
+        let mut f = super::super::swap::tests::fake();
+        let terms = Arc::get_mut(&mut f.st.facts.terms).expect("the fake's own terms");
+        terms.follows_caps = follows;
+        if channel {
+            terms.hello.client_caps = punktfunk_core::quic::CLIENT_CAP_CURSOR;
+        }
+        // PyroWave blends a pointer on every box.
+        f.st.plan.codec = crate::encode::Codec::PyroWave;
+        (f.st.plan.cursor_forward, f.st.plan.cursor_blend) = (channel, true);
+        let draws = Arc::new(AtomicBool::new(true));
+        f.st.live.enc = Box::new(Draws(draws.clone()));
+        let d = &mut f.st.display;
+        d.compositor = c;
+        d.cursor_fwd = channel.then(crate::native::cursor_fwd::CursorForwarder::new);
+        (d.metadata_composite, d.vd_params.hw_cursor) = (!channel, true);
+        d.no_overlay_means_off_output = true;
+        (f, draws)
+    }
+
+    /// The tick's own check, its rebuild performed over `how`. `None`: nothing was asked.
+    #[cfg(target_os = "linux")]
+    fn paints(f: &mut Session, how: Script) -> Option<bool> {
+        if !f.st.pointer_undrawn() {
+            return None;
+        }
+        let ask = RebuildAsk::Pointer;
+        let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a rebuild");
+        let built = f.st.perform(plan, ask, |_, plan, _, _| {
+            script(how, plan, &Default::default())
+        });
+        Some(matches!(built, Ok(Rebuilt::Built)))
+    }
+
+    /// The pointer is in the picture: the display paints it, nothing blends it, and no tick asks
+    /// for more. The plan of a later mode on the same compositor says the same.
+    #[cfg(target_os = "linux")]
+    fn painted(f: &mut Session, name: &str) {
+        for again in [false, true] {
+            if again {
+                let (c, route) = (f.st.display.compositor, None);
+                assert!(!f.st.retarget_cursor_plan(c, route), "{name}: metadata");
+            }
+            assert!(!f.st.plan.cursor_blend, "{name}: blend");
+            assert!(!f.st.display.metadata_composite, "{name}: composite");
+            assert_eq!(paints(f, BUILDS), None, "{name}: asked again");
+        }
+        assert!(!f.st.display.vd_params.hw_cursor, "{name}: request");
+        let shown = f.display.lock().unwrap().hw_cursor;
+        assert_eq!(shown, Some(false), "{name}: the display's cursor mode");
+    }
+
+    /// An encoder that was to draw the pointer and can't, from its open or from a later frame
+    /// on, has the compositor paint it: with no cursor channel, and with one whose client left
+    /// the pointer to the host. A client that can be told loses the channel; the channel of one
+    /// that can't stays.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pointer_the_encoder_cannot_draw_is_painted_into_the_picture() {
+        use Compositor::{Hyprland, Kwin, Mutter};
+        for (c, channel, follows) in [
+            (Mutter, false, true),
+            (Mutter, false, false),
+            (Kwin, true, true),
+            (Kwin, true, false),
+            (Hyprland, true, true),
+        ] {
+            let name = format!("{c:?}, channel: {channel}, follows: {follows}");
+            let (mut f, draws) = metadata_pointer(c, channel, follows);
+            assert_eq!(paints(&mut f, BUILDS), None, "{name}: the encoder draws it");
+            draws.store(false, Ordering::Relaxed);
+            assert_eq!(paints(&mut f, BUILDS), Some(true), "{name}");
+            painted(&mut f, &name);
+            let keeps = channel && !follows;
+            assert_eq!(f.st.plan.cursor_forward, keeps, "{name}: channel");
+            assert_eq!(f.st.display.cursor_fwd.is_some(), keeps, "{name}");
+            let heard = heard_caps(&mut f);
+            let gone = [(Some(c), false)];
+            assert_eq!(heard, gone[usize::from(channel == keeps)..], "{name}");
+        }
+    }
+
+    /// Who draws the pointer decides: a client that draws it keeps its channel until it hands
+    /// the pointer back. gamescope paints none, so no display of its own is asked for one, and
+    /// a portal that painted the pointer in after all is left alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pointer_somebody_draws_rebuilds_nothing() {
+        let (mut f, draws) = metadata_pointer(Compositor::Kwin, true, true);
+        draws.store(false, Ordering::Relaxed);
+        let client = f.st.shared.cursor_client_draws.clone();
+        client.store(true, Ordering::Relaxed);
+        assert_eq!(paints(&mut f, BUILDS), None, "the client draws it");
+        assert!(f.st.display.cursor_fwd.is_some());
+        client.store(false, Ordering::Relaxed);
+        assert_eq!(paints(&mut f, BUILDS), Some(true), "handed back");
+        drop(f);
+
+        let (mut f, draws) = metadata_pointer(Compositor::Hyprland, true, true);
+        draws.store(false, Ordering::Relaxed);
+        f.st.display.no_overlay_means_off_output = false;
+        assert_eq!(paints(&mut f, BUILDS), None, "the portal painted it in");
+        drop(f);
+
+        let (mut f, draws) = metadata_pointer(Compositor::Gamescope, false, true);
+        draws.store(false, Ordering::Relaxed);
+        assert_eq!(paints(&mut f, BUILDS), None, "gamescope paints none");
+    }
+
+    /// A display that never comes up leaves the stream on what it runs, and is asked for once.
+    /// The next display the session opens on that compositor paints the pointer in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_pointer_rebuild_keeps_the_stream_and_is_not_repeated() {
+        let (mut f, draws) = metadata_pointer(Compositor::Kwin, true, true);
+        draws.store(false, Ordering::Relaxed);
+        let before = format!("{:?}", f.st.plan);
+        assert_eq!(paints(&mut f, Script::Fails), Some(false));
+        assert_eq!(format!("{:?}", f.st.plan), before);
+        assert!(f.st.display.vd_params.hw_cursor && f.st.display.cursor_fwd.is_some());
+        assert_eq!(f.display.lock().unwrap().hw_cursor, Some(true));
+        assert_eq!(heard_caps(&mut f), []);
+        assert_eq!(paints(&mut f, BUILDS), None, "asked once");
+
+        assert!(moves(&mut f, Compositor::Gamescope, false, BUILDS));
+        assert!(moves(&mut f, Compositor::Kwin, false, BUILDS));
+        assert!(!f.st.display.vd_params.hw_cursor && !f.st.plan.cursor_blend);
+    }
+
+    /// The loop asks before it takes a frame.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_loop_has_an_undrawn_pointer_painted() {
+        let (mut f, draws) = metadata_pointer(Compositor::Mutter, false, true);
+        draws.store(false, Ordering::Relaxed);
+        let life = f.st.facts.life.clone();
+        std::thread::scope(|s| {
+            // The fake's display never comes up: a stop ends the attempts, then the loop.
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                life.end(crate::events::SessionEndReason::HostError);
+            });
+            f.st.tick_loop().expect("the session goes on");
+        });
+        assert!(f.st.display.pointer_painted);
+        assert!(f.display.lock().unwrap().creates >= 1);
     }
 
     /// U13: a switch into gamescope that runs the format rule for it again builds framed at the
@@ -2782,6 +3035,46 @@ pub(crate) mod tests {
         }
     }
 
+    /// A rebuild that opens another display tells the next joiner whether that is a monitor, also
+    /// where the compositor stays.
+    #[test]
+    fn a_joiner_reads_the_monitor_a_rebuild_moved_to() {
+        use crate::vdisplay::{admission, policy::DisplayTarget, DisplayKind};
+        struct Shows(DisplayKind);
+        impl crate::vdisplay::VirtualDisplay for Shows {
+            fn kind(&self) -> DisplayKind {
+                self.0
+            }
+            fn create(
+                &mut self,
+                _: &crate::vdisplay::Screen,
+            ) -> Result<crate::vdisplay::VirtualOutput> {
+                anyhow::bail!("the test opens no display")
+            }
+        }
+        let mut f = super::super::swap::tests::fake();
+        let on = DisplayTarget::Monitor("DP-1".into());
+        f.st.display.vd_params.screen = Some(on.clone());
+        let stop = f.st.facts.life.stop_flag().clone();
+        let at = (SMALL.0, SMALL.1, 60);
+        let _row = admission::register(None, at, stop, "o".into(), Default::default(), None);
+        let kwin = crate::vdisplay::Compositor::Kwin;
+        for (kind, reads) in [
+            (DisplayKind::Mirror(kwin), on),
+            (DisplayKind::Own(kwin), DisplayTarget::Own),
+        ] {
+            let ask = RebuildAsk::Format(crate::encode::Codec::H264);
+            let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a rebuild");
+            let _ = f.st.perform(plan, ask, |_, plan, _, _| {
+                let built = script(Script::Pipeline(SMALL, 20_000), plan, &Arc::default())?;
+                let vd = Some(Box::new(Shows(kind)) as Box<_>);
+                Ok(Built { vd, ..built })
+            });
+            let (_, read) = admission::join_target(&Arc::default()).expect("the owner's row");
+            assert_eq!(read.screen(), reads);
+        }
+    }
+
     /// A mode ask whose picture changed size on the glass makes that the display's size, the
     /// newest one winning, and glass of no known size clears it. The monitor's size goes the
     /// same way, by itself. Any other ask leaves the sizes the session holds.
@@ -2887,6 +3180,31 @@ pub(crate) mod tests {
                 "{codec:?} ({verdict:?})"
             );
         }
+    }
+
+    /// A failed build can outlast the stall window, and nothing polls the encoder meanwhile. The
+    /// kept encoder still owes its frames and is judged by the time after the build alone.
+    #[test]
+    fn a_kept_encoder_is_not_stalled_by_the_failed_builds_time() {
+        let mut f = super::super::swap::tests::fake();
+        let owed = f.st.clock.inflight.len();
+        assert!(owed > 0);
+        let (interval, long) = (
+            f.st.live.geometry.interval(),
+            std::time::Duration::from_secs(3),
+        );
+        let ask = RebuildAsk::Mode(ask(mode(WIDE, 60), None));
+        let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a rebuild");
+        let kept = f.st.perform(plan, ask, |st, _, _, _| {
+            st.clock.watchdog.age(long);
+            Err(anyhow::anyhow!("no output came up"))
+        });
+        assert!(matches!(kept, Ok(Rebuilt::Kept(_))));
+        let clock = &mut f.st.clock;
+        assert_eq!(clock.inflight.len(), owed);
+        assert_eq!(clock.watchdog.stalled(owed, 1, interval), None);
+        clock.watchdog.age(long);
+        assert!(clock.watchdog.stalled(owed, 1, interval).is_some());
     }
 
     /// U17: a mode build that loses its capture keeps the mode and view that ran and corrects
@@ -3226,7 +3544,7 @@ pub(crate) mod tests {
             f.st.swap_pipeline(built.next, plan.reason);
             let name = format!("{:?} ({verdict:?})", plan.reason);
             assert_eq!(f.st.live.geometry, installs, "{name}");
-            let map = *f.st.shared.frame_map.lock().unwrap();
+            let map = *f.st.shared.frame_map.framing();
             assert_eq!((map, installs.reframe()), (framing(), framing()), "{name}");
         }
     }

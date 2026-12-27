@@ -1,216 +1,198 @@
 ---
 title: HDR
-description: What an HDR10 stream needs from the host, the codec and your client, and how to find the missing link when you get SDR.
+description: Which hosts and devices stream in HDR, what to set up on each, and what to check when the picture arrives in SDR.
 ---
 
-You get a 10-bit HDR10 (BT.2020 PQ) stream when every link below holds; otherwise the session
-streams SDR. The host reads the settings on this page when you connect, so reconnect after
-changing one. During a session the stream follows the host's picture between HDR and SDR — see
-[Per host](#per-host).
+Punktfunk streams in HDR when the host, the game and your device all support it. HDR is on by default
+on both ends, so on a Windows or Mac host there is nothing to set up.
 
-## The chain
+| Host | What streams in HDR | To set up |
+|---|---|---|
+| Windows | The desktop and games | Nothing |
+| Mac | The desktop and games, with HEVC | Nothing |
+| Steam's Game Mode (SteamOS, Bazzite) | Games that show HDR | [`punktfunk-gamescope`](#linux--gamescope), which the host's packages install |
+| Linux desktop, such as KDE or GNOME | Games you start from the library. The desktop itself is SDR | The same |
+| Linux with Hyprland | The desktop and games | [Punktfunk's capture plugin](#linux--hyprland) |
 
-1. **The host allows it.** **Host → Video → 10-bit and HDR** (`PUNKTFUNK_10BIT`), on
-   by default.
-2. **The source delivers 10-bit PQ.** This is the link that fails most — see [Per host](#per-host).
-3. **The codec has a 10-bit path:** HEVC, AV1 or [PyroWave](/docs/pyrowave). H.264 has none, so
-   pinning H.264 on the client pins SDR.
-4. **The host GPU encodes 10-bit** for that codec.
-5. **The client asks for HDR** with its HDR setting — see [Per client](#per-client).
+If your stream is in SDR and shouldn't be, go to [Check it](#check-it).
+
+## What an HDR stream needs [#the-chain]
+
+All five must be true. If one isn't, the stream is SDR. The host reads its settings when a device
+connects, so reconnect after you change one.
+
+1. **The host allows it:** **Host** → **Video** → **10-bit and HDR** in the web console is on, as it is by
+   default (`PUNKTFUNK_10BIT`).
+2. **The host captures an HDR picture.** This is what is missing most often: see [Per host](#per-host).
+3. **The codec can carry it:** HEVC, AV1 or [PyroWave](/docs/pyrowave). If you set **Video codec** to
+   H.264, the stream is always SDR.
+4. **The host's graphics card can encode 10-bit** in that codec.
+5. **The app asks for it:** see [Per device](#per-client).
 
 ## Per host
 
 ### Windows
 
-Nothing to set. The host turns HDR on for the session's virtual display when the session is HDR,
-and forces it off for an SDR session; Windows' own **Use HDR** switch doesn't matter.
+The host turns HDR on for the stream's own screen, whatever **Use HDR** in the Windows settings says.
 
-- The encoder must be NVENC, AMF, QSV or PyroWave. A Windows on Arm host (Media Foundation) or
-  a software-encoding host streams SDR.
-- If Windows refuses to turn HDR on, the host logs an error and streams SDR although the client
-  was told HDR. This is the one case where the client's `HDR` label is wrong.
-- Switching HDR off on the virtual display during a session (**Win+Alt+B** on the host) turns
-  the stream SDR until HDR is back on.
-- On a [Windows seat](/docs/windows-seats), resizing the stream mid-session turns it SDR until
-  the next connect.
-- Vulkan games need the installer's **HDR Vulkan layer** (on by default); see
+- Pressing **Win+Alt+B** during a stream turns HDR off for that screen, and on again.
+- A Windows on Arm host, or one that encodes on the processor, streams SDR.
+- Vulkan games need the installer's **HDR Vulkan layer**, which is on by default. See
   [the troubleshooting entry](#a-vulkan-game-on-windows-says-hdr-isnt-supported).
+- On a [Windows seat](/docs/windows-seats), changing the stream's size turns it SDR until you connect
+  again.
 
 ### macOS
 
-Nothing to set. Each session's own display is HDR when the client asks for HDR. When the host
-[streams a real monitor](/docs/stream-a-monitor) instead, the stream is HDR if that monitor has
-HDR on when you connect.
-
-- Only HEVC carries HDR from a Mac host. It encodes neither AV1 nor PyroWave.
-- An HDR stream from a Mac host is 4:2:0, even with [Full chroma](/docs/client-settings#video) on.
+Each device gets an HDR screen of its own. When the host
+[streams a real monitor](/docs/stream-a-monitor) instead, HDR must be on for that monitor before you
+connect. Only HEVC carries HDR from a Mac host.
 
 ### Linux + gamescope
 
-This is how a KDE or GNOME host streams HDR, and how every Linux host does in Game Mode. On KDE
-and GNOME, start the game from the client's library: it opens in its own gamescope
-([Dedicated game sessions](/docs/virtual-displays#dedicated-game-sessions), the default). A
-desktop stream stays SDR.
+gamescope is the program that Steam's Game Mode runs in. On a desktop, the host opens one for each game
+you start from the library ([Dedicated game sessions](/docs/virtual-displays#dedicated-game-sessions)).
+HDR needs Punktfunk's build of it, `punktfunk-gamescope`:
 
-1. Have **`punktfunk-gamescope`**; stock gamescope captures 8-bit. The host packages install it;
-   [HDR on gamescope](/docs/gamescope#hdr-on-gamescope) covers every distro.
-2. Restart the host. It reads what the gamescope build can do once, at startup.
-3. Let the host start the gamescope session, which is the default. A session it attaches to
-   instead streams SDR: under **Displays**, click **Streamed to devices** to clear it, and delete
-   any `PUNKTFUNK_GAMESCOPE_ATTACH` line from `host.env`.
-4. For Steam's own HDR setting to be available, the build must be `+pfhdr14` or newer. Check with
-   `punktfunk-gamescope --version`.
+1. The host's packages install it. If yours doesn't have it, see
+   [HDR on gamescope](/docs/gamescope#hdr-on-gamescope). Restart the host after you add it.
+2. Turn HDR on in the game. In Game Mode, Steam shows its own HDR setting only with `+pfhdr14` or newer,
+   which `punktfunk-gamescope --version` tells you.
 
-The stream is HDR while a game shows HDR and SDR the rest of the time: the Steam UI and SDR
-games stream as SDR, and the picture pauses for a moment when a game turns HDR on or off. The
-Steam UI over a running HDR game stays HDR.
+The stream is HDR while a game shows HDR, and SDR the rest of the time. Steam's own menus and SDR games
+stream as SDR. The picture stops for a moment when a game turns HDR on or off.
 
-A session from a client that can't switch during a session stays HDR from connect to disconnect
-instead. On a host that lets devices [share one screen](/docs/play-together), the stream is HDR
-for as long as a second device is connected, and switches again once one device is left.
-
-SDR content in an HDR picture (the Steam overlay, or everything in a session that stays HDR)
-shows at **Host → Game Mode → SDR brightness** (advanced, `PUNKTFUNK_GAMESCOPE_SDR_NITS`), by
-default 203 nits, the level the clients expect. Steam's SDR brightness setting moves it during the
-session. Builds older than `+pfhdr16` ignore both and show SDR content oversaturated.
-
-Turn off **Game Mode HDR** (`PUNKTFUNK_GAMESCOPE_HDR`) on the same page to keep gamescope
-sessions SDR.
-
-A session that follows the switch between Game Mode and the desktop streams SDR on the desktop
-and HDR in Game Mode again, whichever of the two it started in.
+- **Game Mode HDR** under **Host** → **Game Mode** (`PUNKTFUNK_GAMESCOPE_HDR`) turns it off for this host.
+- **SDR brightness** (advanced, `PUNKTFUNK_GAMESCOPE_SDR_NITS`) on the same page sets how bright SDR
+  content looks inside an HDR stream, such as Steam's overlay over a game. The default is 203 nits.
+  Steam's own SDR brightness setting changes it during the stream. Both need `+pfhdr16` or newer.
+- An app that can't switch between HDR and SDR during a stream gets HDR from start to end. So does a
+  screen that [two devices share](/docs/play-together).
+- The host must start gamescope itself, as it does by default. A gamescope that was already running and
+  that the host only joins streams SDR. To let the host start its own, open **Displays**, click
+  **Streamed to devices** to clear it, and remove `PUNKTFUNK_GAMESCOPE_ATTACH` from `host.env`.
 
 ### Linux + GNOME
 
-GNOME HDR reaches [Moonlight](/docs/moonlight) only, by mirroring a real monitor (GNOME 50+).
-A Punktfunk app connecting to a GNOME host gets SDR.
+Games from the library stream in HDR as above. The GNOME desktop itself streams in HDR only to
+[Moonlight](/docs/moonlight), from a real monitor and with GNOME 50 or newer:
 
 1. Add `PUNKTFUNK_VIDEO_SOURCE=portal` to [`host.env`](/docs/configuration) and restart the host.
-2. Put the monitor in HDR mode in GNOME **Settings → Displays**.
+2. Turn HDR on for the monitor in GNOME's **Settings → Displays**.
 3. Connect with HDR on in Moonlight.
 
-With `PUNKTFUNK_CAPTURE_MONITOR=<connector>` set, only that monitor's HDR mode counts. If no
-monitor is in HDR mode, the session streams SDR and says so in the host log.
+With `PUNKTFUNK_CAPTURE_MONITOR=<connector>` set, HDR must be on for that monitor.
 
 ### Linux + Hyprland
 
-The host makes the virtual display 10-bit HDR when the client asks for HDR. SDR content inside
-it shows at **SDR brightness** (the Game Mode setting, by default 203 nits). If Hyprland is too old
-to make the display HDR, the session streams SDR until the host restarts.
+Hyprland gives screen capture an SDR copy of every screen. Punktfunk's capture plugin gives the host the
+real picture, so the desktop and games stream in HDR. To install it, follow
+[HDR on Hyprland](/docs/hyprland#hdr-on-hyprland), then reconnect.
 
-HDR needs Hyprland's colour management, which is on by default. With `render:cm_enabled = false`
-the session streams SDR.
-
-**Streaming a physical monitor** on Hyprland is HDR when that monitor is in HDR mode. Nothing
-to set on the host.
+- SDR windows beside an HDR one show at **SDR brightness**, the setting described under
+  [gamescope](#linux--gamescope).
+- A real monitor streams in HDR when HDR is on for it.
+- Hyprland's color management must be on, as it is by default (`render:cm_enabled`).
 
 ### Other Linux desktops
 
-These stream SDR. KDE and GNOME's virtual displays capture 8-bit, and so does streaming a
-physical monitor on KDE to a Punktfunk app. No setting changes this.
+The desktop streams in SDR, and no setting changes that. On Sway and scroll,
+[a real monitor](/docs/stream-a-monitor) streams in HDR when HDR is on for it.
 
-On Sway and scroll, streaming a physical monitor is HDR when that monitor is in HDR mode, as on
-Hyprland. Their virtual displays are SDR.
+## Per device [#per-client]
 
-## Per client
+The setting is **10-bit HDR** in the app's [video settings](/docs/client-settings#video). It is on by
+default, and each [preset](/docs/presets-and-links) can have its own.
 
-The setting is **10-bit HDR**, **on by default** in every client, and can differ per
-[preset](/docs/presets-and-links). It sits with the other
-[video settings](/docs/client-settings#video).
-
-| Client | Asks for HDR when |
+| App | You see HDR when the setting is on and |
 |---|---|
-| Linux, Steam Deck | the setting is on. Shows HDR10 where the display offers it, otherwise tone-maps to SDR |
-| Windows | the setting is on **and** Windows HDR is on for the monitor the stream window is on |
-| macOS, iPhone, iPad | the setting is on **and** the display is HDR-capable |
-| Apple Vision Pro | the setting is on |
-| Apple TV | the setting is on **and** the TV is HDR-capable. The TV switches to HDR10 only with tvOS **Match Content** on; otherwise the stream is tone-mapped to SDR |
-| Android, Android TV | the setting is on. It is greyed out on a panel without HDR10. Where Android reports no extra brightness for HDR, it starts off and asks once before it turns on: the whole picture is dimmed to fit the highlights in, and may look darker than SDR |
-| Moonlight | its own HDR toggle is on. The toggle appears when the host offers a 10-bit codec |
+| Linux, Steam Deck | the display offers HDR10. Otherwise the app converts the picture to SDR |
+| Windows | HDR is on in Windows for the monitor the stream is on |
+| Mac, iPhone, iPad | the display can show HDR |
+| Apple Vision Pro | always |
+| Apple TV | the TV can show HDR, and **Match Content** is on in the Apple TV's settings |
+| Android, Android TV | the screen has HDR10. Otherwise the setting is grayed out |
+| LG TV | the TV can show HDR and has webOS 5 or newer. You can [calibrate it](/docs/lg-tv#calibrate-hdr) |
+| PS5 | the TV shows HDR |
+| Browser | the screen shows HDR and the browser has WebGPU |
+| Moonlight | its own HDR setting is on. The setting appears when the host can encode 10-bit |
+
+The Samsung TV and Nintendo Switch apps stream in SDR.
+
+If an Android screen reports no extra brightness for HDR, the setting starts off and asks before it turns
+on: the whole picture is then dimmed, and may look darker than SDR.
 
 ## 10-bit SDR
 
-The client's **10-bit SDR** setting asks for a 10-bit stream without HDR. Moonlight has no such
-setting: with its HDR toggle on, a stream that can't be HDR asks for it.
+10-bit SDR makes color gradients smoother without HDR. Turn on **10-bit SDR** in the app. Moonlight has
+no such setting: with its HDR on, it asks for 10-bit SDR when the stream can't be HDR.
 
-A Windows 11 24H2 (or later) host composes the virtual display in wide colour for that session,
-at some GPU cost, and Windows shows it as a 10-bit display. A gamescope session on
-`punktfunk-gamescope` `+pfhdr26` or newer captures 10-bit SDR too. The stream then carries the
-desktop's own bits past 8, wherever a game or app renders them.
-
-Other desktops hand the host only 8 bits of SDR, so the host could only widen each frame:
-smoother gradients after the encoder, one more colour pass on the GPU, no detail the desktop
-didn't have. There the host streams 8-bit SDR unless **Host → Video → Allow 10-bit
-SDR** (`PUNKTFUNK_10BIT_SDR_WIDEN`, advanced, off by default) is on. On a Mac host, it
-widens HEVC only.
-
-With [full chroma](/docs/client-settings#video) on a Linux host, gamescope's 10-bit SDR stays
-10-bit. Other desktops stream SDR in 4:4:4 HEVC at 8 bits, even with **Allow 10-bit SDR** on.
+- **Real 10-bit** comes from a host with Windows 11 24H2 or newer, and from `punktfunk-gamescope`
+  `+pfhdr26` or newer (`punktfunk-gamescope --version` shows it).
+- **Every other host** has only an 8-bit desktop to capture and streams 8-bit. With **Host** → **Video** →
+  **Allow 10-bit SDR** on (advanced, `PUNKTFUNK_10BIT_SDR_WIDEN`), it converts the picture to 10-bit
+  before encoding it. Gradients get smoother, no detail is added, and it costs some GPU work. A Mac host
+  does this for HEVC only. With [full chroma](/docs/client-settings#video) in HEVC, the stream stays 8-bit.
 
 ## HDR and 4:4:4
 
-[Full chroma](/docs/client-settings#video) and HDR work together on Windows and Linux hosts,
-with HEVC on an NVIDIA GPU or with PyroWave. A Mac host streams HDR in 4:2:0, and AV1 is always
-4:2:0.
+[Full chroma](/docs/client-settings#video) and HDR work together in HEVC on a host with an NVIDIA graphics
+card or on a Mac host, and in PyroWave on any graphics card. AV1 has no full chroma.
 
 ## HDR on a shared screen
 
-Devices that [share one screen](/docs/play-together) share its HDR or SDR too. A device that joins
-a screen in HDR must ask for HDR ([Per client](#per-client)), or it is told it can't join. A screen
-in SDR streams SDR to every device, an HDR TV included.
+Devices that [share one screen](/docs/play-together) all get HDR, or all get SDR. A device joins a screen in
+HDR only if its app asks for HDR ([Per device](#per-client)). A screen in SDR stays SDR on an HDR TV too.
 
 ## Check it
 
-**On the client**, set the [stats overlay](/docs/stats) to **Detailed**. Its first line names the
-codec and depth, then `HDR` for an HDR stream on an HDR display, or `HDR→SDR` when the Linux or
-Windows client tone-maps it because the display offers no HDR10.
+**On your device**, set the [stats overlay](/docs/stats) to **Detailed**. The first line says `HDR` for an
+HDR stream on an HDR screen. `HDR→SDR` means that the stream is HDR and your screen isn't. Neither means
+that the host sends SDR.
 
-**On a Linux host**, one command checks every link:
-
-```bash
-punktfunk-host hdr-probe
-```
-
-It reports the monitor's HDR mode, whether the gamescope build offers 10-bit capture, the Game
-Mode HDR setting, the encoder's 10-bit answer for HEVC and AV1, and whether the resolved compositor
-and the GameStream side can do HDR. The service reads `host.env` and your shell doesn't, so load it
-first, or the answers describe your shell:
+**On a Linux host**, run this in a terminal. It loads the host's settings and reports, one line each, what
+the monitor, gamescope, the encoder and the Hyprland plugin can do:
 
 ```bash
 set -a; . ~/.config/punktfunk/host.env; set +a
 punktfunk-host hdr-probe
 ```
 
-On Windows, [`hdr-p010-selftest`](/docs/host-cli#hdr-probe-and-probe-compositor) checks the GPU's
-HDR colour conversion instead.
-
 ## Troubleshooting
 
 ### The stream is SDR
 
-The host logs an `encode bit depth` line per session, and again each time the stream switches.
-`display_hdr=true` with `content_hdr=Some(false)` is a gamescope session with no game showing
-HDR: nothing is missing. Otherwise the first `false` among `host_wants_10bit`,
-`capture_supports_hdr`, `client_wants_hdr` and `gpu_can_10bit` names the missing link of
-[the chain](#the-chain): the host setting, the source, the client, or the codec and GPU.
+In the web console, open **Diagnostics** → **Troubleshooting** and look for `encode bit depth` in the
+log. The host writes this line when a stream starts. The first of these that is `false` tells you what is missing:
+
+| In the log | What to do |
+|---|---|
+| `host_wants_10bit` | Turn **10-bit and HDR** on. |
+| `client_wants_hdr` | Check [your device](#per-client). |
+| `capture_supports_hdr` | Check [your host](#per-host). On Hyprland, `hyprctl punktfunk-capture` answers `unknown request` when the plugin isn't loaded. |
+| `gpu_can_10bit` | The codec or the graphics card can't encode 10-bit. Set **Video codec** to **Automatic**. |
+
+`content_hdr=Some(false)` means that nothing is wrong, and the game doesn't show HDR yet.
+
+### The app says HDR, but the picture is SDR
+
+This happens when Windows refuses to turn HDR on for the stream's screen. The host logs an error.
 
 ### HDR stopped working on a Linux host
 
-The log says `HDR capture negotiation failed`. After that the host offers SDR: on gamescope until
-that display closes, on the GNOME monitor mirror until the host restarts. Fix the cause (usually
-a gamescope that isn't the Punktfunk build, or a monitor out of HDR mode), then reconnect or
-restart.
+- On Hyprland, an update of Hyprland switches the plugin off. Run `hyprpm update`, then reconnect.
+- With `HDR capture negotiation failed` in the log, the host streams SDR until that game's screen closes, or
+  on a GNOME monitor until you restart the host. Usually the gamescope in use isn't Punktfunk's build, or
+  HDR is off for the monitor.
 
 ### A Vulkan game on Windows says HDR isn't supported
 
-NVIDIA and AMD Vulkan drivers hide HDR from games on a virtual display. The installer's **HDR
-Vulkan layer** option (`VK_LAYER_PUNKTFUNK_hdr_inject`) shows it to them again; re-run the
-installer with it ticked. The layer does nothing in an SDR session or on a physical monitor, and
-skips a built-in list of anti-cheat titles. To turn it off for one game, set `DISABLE_PF_VKHDR=1`
-in its environment, or list executables in `PF_VKHDR_EXCLUDE=foo.exe,bar.exe`. D3D11 and D3D12
-games don't need it.
+NVIDIA and AMD drivers hide HDR from Vulkan games on a virtual display. Run the installer again, click
+**Reconfigure** and turn on **HDR Vulkan layer**, which shows it to them. It skips some games with
+anti-cheat. To turn it off for one game, set `DISABLE_PF_VKHDR=1` in the game's environment, or list
+its program in `PF_VKHDR_EXCLUDE=foo.exe,bar.exe`. Direct3D games don't need it.
 
-### An HDR stream is green on a Windows client with an AMD GPU
+### An HDR stream is green on a Windows computer with an AMD graphics card
 
-AMD drivers older than AMD Software 25.9.1 draw HDR wrong on the Vulkan decoder; the client warns
-about it. Update the driver, or set **Video decoder** to **Direct3D 11**.
+AMD drivers older than AMD Software 25.9.1 draw HDR wrong. Update the driver, or set **Video decoder** in
+the app to **Direct3D 11**.

@@ -113,7 +113,8 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         "streaming" => {
             let _ = hosts.send(HostsMsg::Probed(mock_online(ctx)));
             if let Some(k) = ctx.store.hosts().hosts.first() {
-                sender.input(crate::app::AppMsg::SessionReady(k.card_key()));
+                let phase = Some(crate::hosts::Phase::Streaming);
+                let _ = hosts.send(HostsMsg::SetSession(k.card_key(), phase));
             }
         }
         "about" | "08-about" => {
@@ -169,6 +170,31 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         "pair" | "05-pair" => {
             crate::app::gate::pin_dialog(&ctx.window, sender, ctx.identity.clone(), mock_req())
         }
+        "join-connecting" => {
+            let slot = crate::app::gate::WaitingSlot::default();
+            let host = mock_req().host;
+            crate::app::gate::present_connecting(&ctx.window, &slot, &host.name, || {});
+        }
+        // The wait for the operator of a host joined through an invite, and of a saved one.
+        "join-code" | "approval" => {
+            let mut host = mock_req().host;
+            if scene == "join-code" {
+                host.invite = Some(Box::new(crate::trust::HostInvite {
+                    server: "invite.example".into(),
+                    code: [0; 20],
+                    pq: [0; 32],
+                    rejoin: None,
+                    ended: false,
+                }));
+            }
+            let slot = crate::app::gate::WaitingSlot::default();
+            // The window takes its first focus after this callback, and that clears the one a
+            // dialog presented before it asks for.
+            let (window, identity) = (ctx.window.clone(), ctx.identity.clone());
+            glib::idle_add_local_once(move || {
+                crate::app::gate::present_waiting(&window, &slot, &host, &identity, || {});
+            });
+        }
         "addhost" | "06-addhost" => {
             let _ = hosts.send(HostsMsg::ShowAddHost);
         }
@@ -184,6 +210,17 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             let _ = ctx
                 .library
                 .send(crate::library::LibraryMsg::Mock(games, art));
+        }
+        // The details of the mock title that has a poster.
+        "title" => {
+            let (games, art) = mock_library();
+            ctx.views.set_visible_child_name("library");
+            for msg in [
+                crate::library::LibraryMsg::Mock(games, art),
+                crate::library::LibraryMsg::Details("steam:570".into()),
+            ] {
+                let _ = ctx.library.send(msg);
+            }
         }
         // A 10 000-title shelf scrolled top to bottom a page a frame; prints `PF_BENCH`.
         "library-bench" => {
@@ -257,6 +294,7 @@ fn mock_library() -> (
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            age_ratings: Vec::new(),
             role: None,
             icon: None,
             stats: (played > 0).then_some(pf_client_core::library::GameStats {
@@ -313,6 +351,7 @@ fn bench_library(n: usize) -> Vec<pf_client_core::library::GameEntry> {
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            age_ratings: Vec::new(),
             role: (i < 5).then(|| "launcher".to_string()),
             icon: None,
             stats: (i % 50 == 0).then(|| pf_client_core::library::GameStats {

@@ -30,6 +30,12 @@ pub(crate) fn grant_read(key: &str, sid: &str) -> Result<()> {
     )
 }
 
+/// Whether `key`'s own DACL already gives `sid` what [`grant_read`] places: one descriptor read,
+/// where placing it again rewrites the DACL of every key under `key`.
+pub(crate) fn holds_read(key: &str, sid: &str) -> bool {
+    rights(key, SE_REGISTRY_KEY, sid).is_ok_and(|mask| mask & KEY_READ.0 == KEY_READ.0)
+}
+
 /// `sid` gets `mask` on the folder `path`, inherited by every file and folder in it. The SID needs
 /// no account: icacls looks each SID up and refuses one that names nobody. Windows carries the
 /// ACE down to what is already there, except where a file's own DACL is protected.

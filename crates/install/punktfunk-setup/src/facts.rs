@@ -152,6 +152,7 @@ pub enum FloorCause {
     DebianOld(String),
     UbuntuOld(String),
     MintOld(String),
+    PopOld(String),
     FedoraNoGroup(String),
 }
 
@@ -170,6 +171,7 @@ impl Floor {
                 format!("{DOCS}/requirements#the-floor-for-a-working-host"),
                 crate::platform::floor("debian"),
             ),
+            FloorCause::PopOld(version) => t::setup_floor_pop(version, format!("{DOCS}/cosmic")),
             FloorCause::MintOld(version) => t::setup_floor_mint(
                 version,
                 format!("{DOCS}/requirements#cinnamon-linux-mint-and-lmde"),
@@ -472,6 +474,9 @@ pub fn floors(os: &OsRelease, family: Family) -> (Option<String>, Option<Floor>)
         "linuxmint" if (20..=22).contains(&os.major()) => {
             Some(Floor::Confirm(FloorCause::MintOld(os.version_id.clone())))
         }
+        "pop" if (20..=25).contains(&os.major()) => {
+            Some(Floor::Confirm(FloorCause::PopOld(os.version_id.clone())))
+        }
         _ => None,
     };
     if family != Family::Dnf {
@@ -762,6 +767,12 @@ mod tests {
         let (_, floor) = floors(&os("ubuntu", "debian", "24.04"), Family::Apt);
         assert!(matches!(floor, Some(Floor::Confirm(_))));
         let (_, floor) = floors(&os("ubuntu", "debian", "26.04"), Family::Apt);
+        assert!(floor.is_none());
+        let (_, floor) = floors(&os("pop", "ubuntu debian", "24.04"), Family::Apt);
+        let said = floor.expect("Pop!_OS 24.04 asks").message();
+        assert!(said.contains("Pop!_OS 24.04"), "{said}");
+        assert!(said.contains("/docs/cosmic"), "{said}");
+        let (_, floor) = floors(&os("pop", "ubuntu debian", "26.04"), Family::Apt);
         assert!(floor.is_none());
     }
 

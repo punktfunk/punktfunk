@@ -15,6 +15,7 @@
 //! SteamVR ([`Quit`]).
 
 use crate::pose::Pose;
+use crate::shape::{is_shape, Shape};
 use crate::{MAX_POOL, XB24, XB30};
 use bytemuck::{Pod, Zeroable};
 
@@ -173,7 +174,7 @@ pub mod session {
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct SessionStart {
     pub session: u32,
-    /// The size each eye renders at; the pool's buffers hold both eyes side by side.
+    /// The size of an eye in the stream; the pool's buffers hold both eyes side by side.
     pub eye_width: u32,
     pub eye_height: u32,
     /// The panel's refresh in millihertz.
@@ -187,7 +188,11 @@ pub struct SessionStart {
     /// Per eye, the tangents of its field of view: left, right, top, bottom, as OpenVR's
     /// `GetProjectionRaw` returns them. Index 0 is the left eye.
     pub projection: [[f32; 4]; 2],
+    /// The strongest shape the client reads, on each axis; [`FLAT`](crate::shape::FLAT) is none.
+    pub strongest_shape: Shape,
 }
+
+const _: () = assert!(size_of::<SessionStart>() == 68);
 
 /// Host to driver: the session ended and its pool is retired.
 #[repr(C)]
@@ -232,6 +237,14 @@ pub mod range {
     pub const PQ: u32 = 1;
 }
 
+/// [`FrameReady::dashboard`]: SteamVR's own menu, which opens in front of the scene.
+pub mod dashboard {
+    /// SteamVR has told the driver nothing of it yet.
+    pub const UNKNOWN: u16 = 0;
+    pub const CLOSED: u16 = 1;
+    pub const OPEN: u16 = 2;
+}
+
 /// Driver to host: buffer `index` holds a finished frame. Sent only once the GPU is done with it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -247,12 +260,21 @@ pub struct FrameReady {
     /// 1 while an HDR game runs: one that drew its picture in float, so with light above SDR
     /// white, and holds a float texture still. This frame may be in 8 bits, as under the
     /// dashboard. Else 0. It says nothing of the `range` the driver wrote the frame in.
-    pub hdr_game: u32,
-    /// Zero.
-    pub reserved: u32,
+    pub hdr_game: u16,
+    /// A [`dashboard`] code, as the driver knew it when it drew this frame.
+    pub dashboard: u16,
+    /// The process of the VR game that draws: one that is not SteamVR's own drew the scene and
+    /// holds its textures still. SteamVR's own are its compositor and its Home. The scene of this
+    /// frame may be SteamVR's, as under the dashboard. 0 while no VR game draws.
+    pub vr_pid: u32,
     /// The head pose the game rendered for.
     pub pose: Pose,
+    /// How the driver squeezed this frame, two numbers from 0 to 1. The host refuses a driver whose
+    /// frame is over its session's [`SessionStart::strongest_shape`] on either axis.
+    pub shape: Shape,
 }
+
+const _: () = assert!(size_of::<FrameReady>() == 72);
 
 /// [`Haptic::device`].
 pub mod device {
@@ -529,7 +551,8 @@ pub fn check_session(m: &SessionStart) -> Result<(), ProtoError> {
         m.ipd_m.is_finite() && m.ipd_m > 0.0 && m.ipd_m < 0.5,
         "session ipd",
     )?;
-    check(finite(m.projection.as_flattened()), "session projection")
+    check(finite(m.projection.as_flattened()), "session projection")?;
+    check(is_shape(&m.strongest_shape), "session strongest shape")
 }
 
 fn validate(msg: &Msg) -> Result<(), ProtoError> {
@@ -584,9 +607,13 @@ fn validate(msg: &Msg) -> Result<(), ProtoError> {
         Msg::FrameReady(m) => {
             check(m.generation != 0, "ready generation")?;
             check(m.range == range::SDR || m.range == range::PQ, "ready range")?;
-            check(m.hdr_game <= 1 && m.reserved == 0, "ready scene")?;
+            check(
+                m.hdr_game <= 1 && m.dashboard <= dashboard::OPEN && m.vr_pid <= i32::MAX as u32,
+                "ready scene",
+            )?;
             check(m.target_ns != 0, "ready target time")?;
-            check(m.pose.is_finite(), "ready pose")
+            check(m.pose.is_finite(), "ready pose")?;
+            check(is_shape(&m.shape), "ready shape")
         }
         Msg::Haptic(m) => {
             check(
@@ -649,6 +676,7 @@ pub(crate) mod tests {
                 vsync_to_photons_ns: 11_000_000,
                 ipd_m: 0.063,
                 projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
+                strongest_shape: [1.0, 0.8],
             }),
             Msg::SessionEnd(SessionEnd { session: 3 }),
             Msg::Pool(pool),
@@ -663,8 +691,10 @@ pub(crate) mod tests {
                 index: 1,
                 range: range::PQ,
                 hdr_game: 1,
-                reserved: 0,
+                dashboard: dashboard::OPEN,
+                vr_pid: 883_031,
                 pose: Pose::IDENTITY,
+                shape: [0.487, 0.565],
             }),
             Msg::Haptic(Haptic {
                 device: device::RIGHT,
@@ -717,7 +747,7 @@ pub(crate) mod tests {
     fn the_frozen_records_keep_their_bytes() {
         let mut out = [0u8; MAX_MSG];
         let n = Msg::Hello(Hello::ours()).encode(&mut out);
-        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x03\0\0\0");
+        assert_eq!(&out[..n], b"\x01\0\0\0\0\0\0\0PFVR\x07\0\0\0");
         let refuse = Msg::Refuse(Refuse {
             reason: refuse::BUSY,
             host_version: 7,
@@ -737,6 +767,15 @@ pub(crate) mod tests {
             };
             f(&mut r);
             Msg::FrameReady(r)
+        };
+        let start = |strongest_shape| {
+            let Msg::SessionStart(s) = every_kind()[4] else {
+                unreachable!()
+            };
+            Msg::SessionStart(SessionStart {
+                strongest_shape,
+                ..s
+            })
         };
         let haptic = |frequency_hz, duration_s| {
             Msg::Haptic(Haptic {
@@ -768,7 +807,7 @@ pub(crate) mod tests {
             decode(&out[..n], 0, Sender::Driver),
             Err(ProtoError::UnknownKind(99))
         );
-        let rows: [(Msg, &str); 11] = [
+        let rows: [(Msg, &str); 16] = [
             (Msg::Quit(Quit { reserved: 1 }), "quit reserved"),
             (
                 Msg::OtherHeadset(OtherHeadset { active: 2 }),
@@ -776,8 +815,13 @@ pub(crate) mod tests {
             ),
             (ready(&|r| r.range = 2), "ready range"),
             (ready(&|r| r.hdr_game = 2), "ready scene"),
-            (ready(&|r| r.reserved = 1), "ready scene"),
+            (ready(&|r| r.dashboard = 3), "ready scene"),
+            (ready(&|r| r.vr_pid = 1 << 31), "ready scene"),
             (ready(&|r| r.pose.orientation[3] = f32::NAN), "ready pose"),
+            (ready(&|r| r.shape = [f32::NAN, 0.0]), "ready shape"),
+            (ready(&|r| r.shape = [0.0, 1.01]), "ready shape"),
+            (start([-0.01, 0.0]), "session strongest shape"),
+            (start([1.0, f32::INFINITY]), "session strongest shape"),
             (ready(&|r| r.generation = 0), "ready generation"),
             (ready(&|r| r.target_ns = 0), "ready target time"),
             (haptic(15.0, 0.1), "haptic range"),

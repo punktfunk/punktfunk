@@ -35,6 +35,81 @@ const MB: u32 = 16;
 /// in coding, and the gap placeholder.
 pub const H264_MIN_DPB_FRAMES: u64 = 5;
 
+/// The H.264 level (Table A-1) a stream states, and how many reference slots its pool holds beside
+/// the gap placeholder, 8 at most. It is the smallest from 4.1 to `highest`, a `level_idc`, that
+/// holds the coded size, the macroblock rate and [`H264_MIN_DPB_FRAMES`]: a decoder sizes its
+/// pool and its throughput from the level, or refuses one above its own.
+///
+/// The bitrate is no part of the choice, for [`hevc_level`]'s reason. A stream that no level up to
+/// `highest` holds states `highest`.
+pub fn h264_level(width: u32, height: u32, fps_num: u32, fps_den: u32, highest: u8) -> (Level, u8) {
+    // MaxFS, MaxMBPS, MaxDpbMbs.
+    const LEVELS: [(Level, u64, u64, u64); 8] = [
+        (Level::L4_1, 8_192, 245_760, 32_768),
+        (Level::L4_2, 8_704, 522_240, 34_816),
+        (Level::L5, 22_080, 589_824, 110_400),
+        (Level::L5_1, 36_864, 983_040, 184_320),
+        (Level::L5_2, 36_864, 2_073_600, 184_320),
+        (Level::L6, 139_264, 4_177_920, 696_320),
+        (Level::L6_1, 139_264, 8_355_840, 696_320),
+        (Level::L6_2, 139_264, 16_711_680, 696_320),
+    ];
+    let mbs = u64::from(width.div_ceil(MB)) * u64::from(height.div_ceil(MB));
+    let rate = mbs * u64::from(fps_num) / u64::from(fps_den.max(1));
+    let within = LEVELS.partition_point(|l| l.0 as u8 <= highest).max(1);
+    let holds =
+        |l: &&(Level, u64, u64, u64)| mbs <= l.1 && rate <= l.2 && l.3 / mbs >= H264_MIN_DPB_FRAMES;
+    let &(level, _, _, pool) = LEVELS[..within]
+        .iter()
+        .find(holds)
+        .unwrap_or(&LEVELS[within - 1]);
+    let frames = (pool / mbs).min(16) as u8;
+    (level, frames.saturating_sub(1).clamp(1, 8))
+}
+
+/// The pool an HEVC level is picked for, in pictures. The Vulkan encoder keeps the same number,
+/// so both encoders state one level for one session.
+pub const HEVC_DPB_PICTURES: u32 = 8;
+
+/// The HEVC level (Tables A.8 and A.9) a Main tier stream states, as `general_level_idc`, and
+/// `MaxDpbSize`, the pictures of this size its pool holds. It is the smallest from 4.0 to 6.0
+/// that holds the coded size, the frame rate and `pictures`: a decoder may size its pool from
+/// the level or refuse one above its own.
+///
+/// No level holds 8 pictures of an 8K stream, so that stream takes the smallest level that holds
+/// the rest. The bitrate is no part of the choice: decoders do not enforce the level's limit on
+/// it, and a higher level is one that fewer of them accept. A stream past 6.0's frame rate
+/// states 6.0 for the same reason.
+pub fn hevc_level(width: u32, height: u32, fps_num: u32, fps_den: u32, pictures: u32) -> (u8, u8) {
+    // general_level_idc, MaxLumaPs, MaxLumaSr.
+    const LEVELS: [(u8, u64, u64); 6] = [
+        (120, 2_228_224, 66_846_720),
+        (123, 2_228_224, 133_693_440),
+        (150, 8_912_896, 267_386_880),
+        (153, 8_912_896, 534_773_760),
+        (156, 8_912_896, 1_069_547_520),
+        (180, 35_651_584, 1_069_547_520),
+    ];
+    let luma = u64::from(width) * u64::from(height);
+    let rate = luma * u64::from(fps_num) / u64::from(fps_den.max(1));
+    // A.4.2.
+    let pool = |max: u64| match luma {
+        n if n <= max / 4 => 16,
+        n if n <= max / 2 => 12,
+        n if n <= max / 4 * 3 => 8,
+        _ => 6,
+    };
+    // No side is longer than the square root of eight times `MaxLumaPs`.
+    let side = u64::from(width.max(height));
+    let fits = |l: &&(u8, u64, u64)| luma <= l.1 && rate <= l.2 && side * side <= 8 * l.1;
+    let &(level, max, _) = LEVELS
+        .iter()
+        .find(|l| fits(l) && pictures <= u32::from(pool(l.1)))
+        .or_else(|| LEVELS.iter().find(fits))
+        .unwrap_or(&LEVELS[5]);
+    (level, pool(max))
+}
+
 /// What a session is. Everything below is derived from this and nothing else.
 #[derive(Clone, Copy, Debug)]
 pub struct SessionParams {
@@ -123,97 +198,45 @@ impl SessionParams {
         sps
     }
 
-    /// The smallest level from 4.1 up whose frame size and macroblock rate hold
-    /// this stream and whose DPB holds [`H264_MIN_DPB_FRAMES`] (A.3.1): 5.0 for
-    /// 1080p60, 5.1 for 4K30, 5.2 for 4K60, 6.0 for 4K120. A decoder that trusts
-    /// the level sizes its DPB and its throughput from it.
+    /// The level [`h264_level`] picks: 5.0 for 1080p60, 5.1 for 4K30, 5.2 for 4K60, 6.0 for
+    /// 4K120.
     pub fn h264_level(&self) -> Level {
+        self.h264_row().0
+    }
+
+    /// The most slots this level's DPB holds beside the gap placeholder: 8 at 1080p and 1440p,
+    /// 4 at 4K60. The kept pair sits in this ring, so it is the anchor's reach.
+    pub fn h264_max_slots(&self) -> u8 {
         self.h264_row().1
     }
 
-    /// The most slots this level's DPB holds beside the gap placeholder (A.3.1
-    /// `MaxDpbMbs`): 8 at 1080p and 1440p, 4 at 4K60. The kept pair sits in this
-    /// ring, so it is the anchor's reach.
-    pub fn h264_max_slots(&self) -> u8 {
-        let frames = (self.h264_row().0 / u64::from(self.mbs_per_picture())).min(16) as u8;
-        frames.saturating_sub(1).clamp(1, 8)
+    fn h264_row(&self) -> (Level, u8) {
+        let highest = Level::L6_2 as u8;
+        h264_level(self.width, self.height, self.fps_num, self.fps_den, highest)
     }
 
-    /// `MaxDpbMbs` and the level [`Self::h264_level`] picks, from Table A-1. Levels
-    /// 5.1 and 5.2 share `MaxFS` and `MaxDpbMbs`, as do 6.0 to 6.2, so the frame rate
-    /// picks among them and the DPB is the same for each.
-    fn h264_row(&self) -> (u64, Level) {
-        let mbs = u64::from(self.mbs_per_picture());
-        let rate = mbs * u64::from(self.fps_num) / u64::from(self.fps_den.max(1));
-        // MaxFS, MaxMBPS, MaxDpbMbs.
-        let ladder = [
-            (8_192, 245_760, 32_768, Level::L4_1),
-            (8_704, 522_240, 34_816, Level::L4_2),
-            (22_080, 589_824, 110_400, Level::L5),
-            (36_864, 983_040, 184_320, Level::L5_1),
-            (36_864, 2_073_600, 184_320, Level::L5_2),
-            (139_264, 4_177_920, 696_320, Level::L6),
-            (139_264, 8_355_840, 696_320, Level::L6_1),
-        ];
-        ladder
-            .into_iter()
-            .find(|&(max_fs, max_mbps, max_dpb, _)| {
-                mbs <= max_fs && rate <= max_mbps && max_dpb / mbs >= H264_MIN_DPB_FRAMES
-            })
-            .map_or((696_320, Level::L6_2), |(_, _, max_dpb, level)| {
-                (max_dpb, level)
-            })
-    }
-
-    /// Coded luma samples per picture: the size the level ladders are read at.
-    fn coded_luma(&self) -> u64 {
-        u64::from(self.width_in_mbs())
-            * u64::from(self.height_in_mbs())
-            * u64::from(MB)
-            * u64::from(MB)
-    }
-
-    /// The smallest HEVC level from 4.1 up (A.4) whose luma picture size and sample
-    /// rate hold this stream: 4.1 for 1080p60, 5.0 for 1080p120, 1440p60 and 4K30,
-    /// 5.1 for 4K60. Above 5.1 the ladder goes to 6.1: 5.2's `MaxLumaPs` would cut
-    /// 4K120's DPB, and so the recovery anchor's reach, to 5 slots.
-    /// Bitrate is not read, so the level's `MaxBR` can sit below the session's rate.
+    /// The level [`hevc_level`] picks: 5.0 for 1080p60 and 1440p60, 5.1 for 1440p120, 6.0
+    /// for 4K60 and above.
     pub fn hevc_level_idc(&self) -> u8 {
-        let luma = self.coded_luma();
-        let rate = luma * u64::from(self.fps_num) / u64::from(self.fps_den.max(1));
-        if luma <= 2_228_224 && rate <= 133_693_440 {
-            123
-        } else if luma <= 8_912_896 && rate <= 267_386_880 {
-            150
-        } else if luma <= 8_912_896 && rate <= 534_773_760 {
-            153
-        } else {
-            183
-        }
+        self.hevc_row().0
     }
 
-    /// The most slots this HEVC level's DPB holds beside the current picture
-    /// (A.4.2 `MaxDpbSize`, `maxDpbPicBuf` = 6): 5 at 1080p60, 4K30 and 4K60, 11 at
-    /// 1440p up to 144 Hz. Levels 5.0 and 5.1 share `MaxLumaPs`, so the choice
-    /// between them does not change the slot count. The ceiling is how far back a
-    /// recovery anchor can reach.
+    /// The most slots this HEVC level's DPB holds beside the current picture: 11 at
+    /// 1440p, 15 at 1080p60 and 4K, 7 at 3440x1440, 5 at 8K. The ceiling is how far back
+    /// a recovery anchor can reach.
     pub fn hevc_max_slots(&self) -> u8 {
-        let luma = self.coded_luma();
-        let max_luma_ps: u64 = match self.hevc_level_idc() {
-            123 => 2_228_224,
-            150 | 153 => 8_912_896,
-            _ => 35_651_584,
-        };
-        let dpb: u8 = if luma <= max_luma_ps >> 2 {
-            16
-        } else if luma <= max_luma_ps >> 1 {
-            12
-        } else if luma <= (3 * max_luma_ps) >> 2 {
-            8
-        } else {
-            6
-        };
-        dpb - 1
+        self.hevc_row().1 - 1
+    }
+
+    /// Read at the 16-sample grid, the largest coded size a driver's blocks give.
+    fn hevc_row(&self) -> (u8, u8) {
+        hevc_level(
+            u32::from(self.width_in_mbs()) * MB,
+            u32::from(self.height_in_mbs()) * MB,
+            self.fps_num,
+            self.fps_den,
+            HEVC_DPB_PICTURES,
+        )
     }
 
     /// The PPS: CABAC and the 8x8 transform, as High allows and ffmpeg's VAAPI encoder asks of
@@ -399,15 +422,15 @@ pub struct PictureSlice {
     pub reference_slot: Option<u8>,
 }
 
-/// A packed slice header over 15 bytes without its emulation prevention, and its bit count,
-/// when the picture is cut into more than one of `slices`. `None` for any other, which goes to
-/// the driver as it is: a one-slice picture is sent the same way on every driver.
+/// A packed slice header over 15 bytes without its emulation prevention, and its bit count.
+/// `None` for a shorter one, which goes to the driver as it is. A later slice's address makes a
+/// header long, and so do held pictures that lie far apart after losses, in the only slice too.
 ///
 /// iHD takes an escaped slice header's length as the count of bytes to leave alone, in a
 /// four-bit field: 16 reads as 0, and an emulation byte lands inside the start code. For an
 /// unescaped header it counts the start code alone, and the hardware escapes the rest.
-pub fn unescaped_long_header(slices: usize, header: &[u8], bits: u32) -> Option<(Vec<u8>, u32)> {
-    if slices <= 1 || header.len() <= 15 {
+pub fn unescaped_long_header(header: &[u8], bits: u32) -> Option<(Vec<u8>, u32)> {
+    if header.len() <= 15 {
         return None;
     }
     let raw = pf_bitstream::sei::strip_emulation_prevention(header);
@@ -566,47 +589,35 @@ mod tests {
         };
         assert_eq!(small.h264_level() as u8, Level::L4_1 as u8);
         assert_eq!(small.sps().level_idc as u8, Level::L4_1 as u8);
+        // A driver that stops at 5.2 gets its level, with the pool that level has.
+        let (level, slots) = h264_level(3840, 2160, 120, 1, 52);
+        assert_eq!((level as u8, slots), (52, 4));
     }
 
-    /// The anchor's reach is the level's DPB. 4K60 sits just over `MaxLumaPs * 3/4`,
-    /// where the level allows five, and asking for eight there would write a
-    /// non-conforming SPS. Levels 5.0 and 5.1 share `MaxLumaPs`, so each size the
-    /// loop puts at 5.0 keeps the slots 5.1 would give it.
+    /// Eight pictures set the level at 1080p and at 4K, the frame rate elsewhere, and
+    /// the anchor's reach is the level's DPB: more slots than it holds would write a
+    /// non-conforming SPS.
     #[test]
-    fn the_dpb_ceiling_follows_the_level() {
-        let qhd = SessionParams {
-            width: 2560,
-            height: 1440,
-            fps_num: 100,
-            ..params()
-        };
-        assert_eq!(qhd.hevc_level_idc(), 153, "1440p100 is level 5.1");
-        assert_eq!(qhd.hevc_max_slots(), 11);
-        assert_eq!(qhd.h264_max_slots(), 8, "clamped to the ring we ask for");
-
-        let uhd60 = SessionParams {
-            width: 3840,
-            height: 2160,
-            ..params()
-        };
-        assert_eq!(uhd60.hevc_level_idc(), 153, "4K60 is level 5.1");
-        assert_eq!(uhd60.hevc_max_slots(), 5);
-
-        let uhd120 = SessionParams {
-            fps_num: 120,
-            ..uhd60
-        };
-        assert_eq!(uhd120.hevc_level_idc(), 183, "4K120 is level 6.1");
-        assert_eq!(uhd120.hevc_max_slots(), 15);
-
-        assert_eq!(params().hevc_level_idc(), 123, "1080p60 is level 4.1");
-        assert_eq!(params().hevc_max_slots(), 5);
-
-        for (width, height, fps_num, slots) in [
-            (1920, 1080, 120, 15),
-            (2560, 1440, 60, 11),
-            (2400, 1080, 60, 11),
-            (3840, 2160, 30, 5),
+    fn an_hevc_stream_states_the_level_it_needs() {
+        for (width, height, fps_num, level, slots) in [
+            (1280, 720, 60, 120, 11),
+            (1280, 720, 120, 123, 11),
+            (1920, 1080, 60, 150, 15),
+            (1920, 1080, 120, 150, 15),
+            (2560, 1440, 60, 150, 11),
+            (2560, 1440, 100, 153, 11),
+            (2560, 1440, 165, 156, 11),
+            (3440, 1440, 100, 153, 7),
+            (3840, 2160, 30, 180, 15),
+            (3840, 2160, 60, 180, 15),
+            (3840, 2160, 120, 180, 15),
+            // 8K holds six pictures at every level.
+            (7680, 4320, 30, 180, 5),
+            // Past the frame rate of 6.0.
+            (3840, 2160, 240, 180, 15),
+            (7680, 4320, 60, 180, 5),
+            // A side over 4.1's 4222 samples.
+            (6400, 320, 30, 150, 15),
         ] {
             let p = SessionParams {
                 width,
@@ -614,9 +625,12 @@ mod tests {
                 fps_num,
                 ..params()
             };
-            assert_eq!(p.hevc_level_idc(), 150, "{width}x{height}@{fps_num}");
+            assert_eq!(p.hevc_level_idc(), level, "{width}x{height}@{fps_num}");
             assert_eq!(p.hevc_max_slots(), slots, "{width}x{height}@{fps_num}");
         }
+        assert_eq!(hevc_level(1280, 720, 120, 2, HEVC_DPB_PICTURES).0, 120);
+        // A smaller pool needs no 5.0.
+        assert_eq!(hevc_level(1920, 1088, 60, 1, 6), (123, 6));
     }
 
     /// A one-frame VBV at 60 fps is a sixtieth of the rate, and the frame rate
@@ -820,15 +834,14 @@ mod tests {
         assert_ne!(bits % 8, 0, "this header is not byte-aligned, by design");
     }
 
-    /// 15 bytes is the longest escaped header iHD can count. In a cut picture a longer one loses
-    /// its emulation bytes, and the bits they took. A one-slice picture's never does.
+    /// 15 bytes is the longest escaped header iHD can count. A longer one loses its emulation
+    /// bytes, and the bits they took.
     #[test]
     fn a_long_slice_header_goes_unescaped() {
-        assert!(unescaped_long_header(4, &[0x41; 15], 117).is_none());
+        assert!(unescaped_long_header(&[0x41; 15], 117).is_none());
         let mut header = vec![0, 0, 0, 1, 0x41, 0, 0, 3, 1];
         header.resize(17, 0x55);
-        assert!(unescaped_long_header(1, &header, 131).is_none());
-        let (raw, bits) = unescaped_long_header(4, &header, 131).unwrap();
+        let (raw, bits) = unescaped_long_header(&header, 131).unwrap();
         assert_eq!(raw[..8], [0, 0, 0, 1, 0x41, 0, 0, 1]);
         assert_eq!((raw.len(), bits), (16, 123));
     }

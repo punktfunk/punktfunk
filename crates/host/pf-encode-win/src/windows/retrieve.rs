@@ -81,7 +81,8 @@ pub struct Out<P, X = ()> {
     pub pending: VecDeque<P>,
     /// Finished AUs waiting for `poll`.
     pub ready: VecDeque<EncodedFrame>,
-    /// The source's first failure. `poll` surfaces it so the caller resets.
+    /// The source's first failure. [`AuQueue::pop_ready`] takes it, so `poll` reports it once and
+    /// the caller resets.
     pub err: Option<String>,
     /// Backend state that must change under the same lock.
     pub extra: X,
@@ -153,17 +154,18 @@ impl<P, X> AuQueue<P, X> {
         self.delivered.store(false, Ordering::Relaxed);
     }
 
-    /// The oldest finished AU, or the source's failure. Clears the signal as the queue empties.
+    /// The source's failure, or else the oldest finished AU. Either way the signal clears once no
+    /// AU is left: a caller that parks on it would spin on a failure it already took.
     pub fn pop_ready(&self) -> Result<Option<EncodedFrame>> {
         let mut g = self.lock();
-        if let Some(e) = g.err.take() {
-            bail!("{e}");
-        }
-        let au = g.ready.pop_front();
+        let next = match g.err.take() {
+            Some(e) => Err(anyhow!(e)),
+            None => Ok(g.ready.pop_front()),
+        };
         if g.ready.is_empty() {
             self.have.clear();
         }
-        Ok(au)
+        next
     }
 
     /// Whether [`Self::take_ready`] has handed out an AU since the open or the last
@@ -196,7 +198,8 @@ impl<P, X> AuQueue<P, X> {
     }
 
     /// Wait until `ready` holds, the source fails, or `budget` passes. The source makes the
-    /// progress; this only watches for it. `what` names the stall, e.g. `"AMF output"`.
+    /// progress; this only watches for it, and leaves a failure for `poll`, whose caller drops
+    /// the owed frame. `what` names the stall, e.g. `"AMF output"`.
     pub fn wait_until(
         &self,
         budget: Duration,
@@ -206,11 +209,11 @@ impl<P, X> AuQueue<P, X> {
         let deadline = Instant::now() + budget;
         loop {
             {
-                let mut g = self.lock();
+                let g = self.lock();
                 if ready(&g) {
                     return Ok(());
                 }
-                if let Some(e) = g.err.take() {
+                if let Some(e) = &g.err {
                     bail!("{e}");
                 }
                 if Instant::now() >= deadline {
@@ -305,7 +308,22 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_that_is_already_met_leaves_the_failure_for_poll() {
+    fn a_failure_clears_the_signal_unless_an_au_is_left() {
+        let q: AuQueue<u32> = AuQueue::new("test").unwrap();
+        q.fail(&mut q.lock(), || "boom".into());
+        assert!(q.have.wait(0));
+        assert!(matches!(q.pop_ready(), Err(e) if e.to_string() == "boom"));
+        assert!(!q.have.wait(0));
+        q.publish(&mut q.lock(), au());
+        q.fail(&mut q.lock(), || "boom".into());
+        assert!(q.pop_ready().is_err());
+        assert!(q.have.wait(0), "the AU before the failure is still queued");
+        assert!(q.pop_ready().unwrap().is_some());
+        assert!(!q.have.wait(0));
+    }
+
+    #[test]
+    fn a_wait_leaves_the_failure_for_poll() {
         let q: AuQueue<u32> = AuQueue::new("test").unwrap();
         q.fail(&mut q.lock(), || "boom".into());
         q.wait_until(Duration::ZERO, "test", |o| o.pending.is_empty())
@@ -313,6 +331,7 @@ mod tests {
         q.lock().pending.push_back(1);
         let e = q.wait_until(Duration::ZERO, "test", |o| o.pending.is_empty());
         assert_eq!(e.unwrap_err().to_string(), "boom");
+        assert!(matches!(q.pop_ready(), Err(e) if e.to_string() == "boom"));
         let e = q.wait_until(Duration::ZERO, "test", |o| o.pending.is_empty());
         assert!(e
             .unwrap_err()

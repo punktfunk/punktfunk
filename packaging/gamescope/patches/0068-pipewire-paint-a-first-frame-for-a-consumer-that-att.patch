@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maxime Imperatori <2396555-mimperatori@users.noreply.gitlab.com>
+Date: Fri, 25 Dec 2026 14:15:57 +0100
+Subject: [PATCH] pipewire: paint a first frame for a consumer that attaches
+ again
+
+The capture pushes a frame when a commit it shows has changed since the
+last push. That memory outlives the consumer. One that attaches after
+another left gets nothing until some window commits, so over an app that
+stands still it waits forever, with its format negotiated and the stream
+in the streaming state.
+
+Count each time a stream starts, and repaint when the count has moved.
+A focus window that has committed nothing yet still pushes no frame.
+---
+ src/pipewire.cpp     |  6 ++++++
+ src/pipewire.hpp     |  3 +++
+ src/steamcompmgr.cpp | 10 +++++++++-
+ 3 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/src/pipewire.cpp b/src/pipewire.cpp
+index f8902ad0..25c8923b 100644
+--- a/src/pipewire.cpp
++++ b/src/pipewire.cpp
+@@ -542,6 +542,7 @@ static void stream_handle_state_changed(void *data, enum pw_stream_state old_str
+ 		state->seq = 0;
+ 		break;
+ 	case PW_STREAM_STATE_STREAMING:
++		state->starts++;
+ 		state->streaming = true;
+ 		break;
+ 	case PW_STREAM_STATE_ERROR:
+@@ -1125,6 +1126,11 @@ bool pipewire_is_streaming(PipewireStream stream)
+ 	return stream_state(stream)->streaming;
+ }
+ 
++uint64_t pipewire_stream_starts(PipewireStream stream)
++{
++	return stream_state(stream)->starts;
++}
++
+ struct pipewire_buffer *dequeue_pipewire_buffer(PipewireStream stream)
+ {
+ 	struct pipewire_state *state = stream_state(stream);
+diff --git a/src/pipewire.hpp b/src/pipewire.hpp
+index 6ea4e3db..9bbe2fae 100644
+--- a/src/pipewire.hpp
++++ b/src/pipewire.hpp
+@@ -30,6 +30,8 @@ struct pipewire_state {
+ 	struct pw_stream *stream;
+ 	uint32_t stream_node_id;
+ 	std::atomic<bool> streaming;
++	// Counts the times this stream began streaming. The consumer may hold no frame yet.
++	std::atomic<uint64_t> starts;
+ 	struct spa_video_info_raw video_info;
+ 	struct spa_gamescope gamescope_info;
+ 	uint64_t focus_appid;
+@@ -101,6 +103,7 @@ bool init_pipewire(void);
+ uint32_t get_pipewire_stream_node_id(void);
+ struct pipewire_buffer *dequeue_pipewire_buffer(PipewireStream stream);
+ bool pipewire_is_streaming(PipewireStream stream);
++uint64_t pipewire_stream_starts(PipewireStream stream);
+ void pipewire_destroy_buffer(struct pipewire_buffer *buffer);
+ // Destroy textures queued by the PipeWire thread. Must run on steamcompmgr —
+ // CVulkanTexture's dtor talks to the Vulkan device.
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index fe8d23a0..bccace22 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -3143,6 +3143,7 @@ struct PipewirePaint_t
+ 	uint64_t ulLastOverlayCommitId = 0;
+ 	uint32_t uLastOverlayOpacity = 0;
+ 	uint64_t ulLastSurfaceTreeId = 0;
++	uint64_t ulLastStreamStart = 0;
+ 	uint64_t ulNextPushNs = 0;
+ 	uint64_t ulNextRephaseNs = 0;
+ };
+@@ -3190,6 +3191,8 @@ static void paint_pipewire( PipewireStream eStream )
+ {
+ 	PipewirePaint_t &paint = s_PipewirePaint[ (size_t) eStream ];
+ 	struct pipewire_buffer *&s_pPipewireBuffer = paint.pBuffer;
++	// Read before the buffer: a stream that restarts during this paint is painted again.
++	const uint64_t ulStreamStart = pipewire_stream_starts( eStream );
+ 
+ 	// If the stream stopped/changed, and the underlying pw_buffer was thus
+ 	// destroyed, then destroy this buffer and grab a new one.
+@@ -3376,7 +3379,11 @@ static void paint_pipewire( PipewireStream eStream )
+ 	const bool bOverlayRedrawDue = ulOverlayRedrawId != s_ulLastOverlayRedrawId &&
+ 		get_time_in_nanos() - s_ulLastPushNs >= 100'000'000ul;
+ 
+-	if ( ulFocusCommitId == s_ulLastFocusCommitId &&
++	// A new consumer has none of the frames pushed before it, and a still window commits no other.
++	const bool bNewConsumer = ulStreamStart != paint.ulLastStreamStart && ulFocusCommitId;
++
++	if ( !bNewConsumer &&
++	     ulFocusCommitId == s_ulLastFocusCommitId &&
+ 	     ulOverrideCommitId == s_ulLastOverrideCommitId &&
+ 	     ulUnderlayCommitId == s_ulLastUnderlayCommitId &&
+ 	     ulDecorationCommitId == s_ulLastDecorationCommitId &&
+@@ -3425,6 +3432,7 @@ static void paint_pipewire( PipewireStream eStream )
+ 	s_ulLastOverlayCommitId = ulOverlayCommitId;
+ 	s_uLastOverlayOpacity = uOverlayOpacity;
+ 	paint.ulLastSurfaceTreeId = ulSurfaceTreeId;
++	paint.ulLastStreamStart = ulStreamStart;
+ 	s_bLastCursorDrawn = bDrawCursor;
+ 	s_nLastCursorX = nCursorX;
+ 	s_nLastCursorY = nCursorY;
+-- 
+2.54.0 (Apple Git-157)
+

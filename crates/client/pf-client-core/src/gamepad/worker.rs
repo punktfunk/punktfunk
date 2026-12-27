@@ -8,7 +8,8 @@
 //! stream. A controller is a slot on the stream of its side, or a menu pad of its side's
 //! console.
 
-use super::ds5::Ds5Feedback;
+use super::cue::CuePad;
+use super::cue_player::{CuePlayer, SDL_SETTLE};
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
 use super::numbers::{arrival_flags, counted, flash, Lit, Numbers, Resumed};
 use super::route::{
@@ -19,7 +20,9 @@ use super::{
     is_steam_deck, set_valve_hidapi, Ctl, LinkAction, LinkHook, PadCmd, PadReading, PadsHook,
     ShortcutFired, PAD_TEST,
 };
-use crate::menu_nav::{MenuPulse, MenuSample, PadBattery, PadInfo, PadLink, MENU_DEADZONE};
+use crate::ds5::Ds5Feedback;
+use crate::haptics::{Feel, Hands};
+use crate::menu_nav::{MenuSample, PadBattery, PadInfo, PadLink, MENU_DEADZONE};
 use crate::settings::PAD_SPEAKER_VOLUME_DEFAULT;
 use crate::shortcuts::{pad_events, Binding, Phase};
 use crate::sides::{SideId, Sides};
@@ -502,6 +505,14 @@ fn env_u8(key: &str) -> Option<u8> {
     }
 }
 
+/// Puts a DualSense's sound on its own speaker: its channel 1 powers up on the headphone jack.
+pub(super) fn speaker_route_packet() -> [u8; 47] {
+    Ds5Feedback::speaker_enable_packet(
+        env_u8("PUNKTFUNK_PAD_SPEAKER_VOLUME").unwrap_or(0x64),
+        env_u8("PUNKTFUNK_PAD_SPEAKER_PATH").unwrap_or(0x20),
+    )
+}
+
 /// One forwarded controller while a stream is attached on its side. Opening grabs the hidraw
 /// node (SDL HIDAPI); idle/menu never populates slots.
 struct Slot {
@@ -616,10 +627,6 @@ impl Slot {
 /// The event a rumble update pushes to end the worker's wait; it carries nothing.
 struct RumbleWake;
 
-/// After its rumble is stopped, SDL can still write two rumble reports it queued, 30 ms apart.
-/// The first Switch rumble report waits until both are out and a gap has passed.
-const SDL_SETTLE: Duration = Duration::from_millis(90);
-
 /// SDL lists the raw Deck controller well within this once its driver is on. A stream that
 /// still plays through Steam's pad then has no grips, trackpads or gyro.
 const RAW_DECK_WAIT: Duration = Duration::from_secs(2);
@@ -655,6 +662,8 @@ pub(super) struct Worker {
     /// a second controller is otherwise dead on the console, and one left shut keeps the dark
     /// lightbar `reset_slot_feedback` gave it.
     menu_open: Vec<(u32, sdl3::gamepad::Gamepad)>,
+    /// The console's haptic cues on the menu pads.
+    cues: CuePlayer,
     /// Each side's input test and its last reading, so a test only hears changes.
     pad_test_last: Vec<(SideId, PadReading)>,
     /// On a Deck, the handle the player rules know its own controls by ([`deck_handles`]).
@@ -998,12 +1007,14 @@ impl Worker {
         self.open_menu_pads(menu, shut, menu_side);
     }
 
-    /// Closes each menu pad `keep` refuses. Answers the sides that lost one.
+    /// Closes each menu pad `keep` refuses, after what the cues opened on it: a stream can take
+    /// the pad next. Answers the sides that lost one.
     fn close_menu_pads(&mut self, keep: impl Fn(u32) -> bool) -> Vec<SideId> {
         let shut: Vec<u32> = (self.menu_open.iter())
             .map(|(id, _)| *id)
             .filter(|&id| !keep(id))
             .collect();
+        self.cues.close(&shut);
         self.menu_open.retain(|(id, _)| !shut.contains(id));
         shut.into_iter().filter_map(|id| self.side_of(id)).collect()
     }
@@ -1269,13 +1280,7 @@ impl Worker {
                 }
             }
             if slot.audio_caps & 0x02 != 0 {
-                // Channel 1 powers up on the headphone jack; see `speaker_enable_packet`.
-                let path = env_u8("PUNKTFUNK_PAD_SPEAKER_PATH").unwrap_or(0x20);
-                let volume = env_u8("PUNKTFUNK_PAD_SPEAKER_VOLUME").unwrap_or(0x64);
-                if let Err(e) = slot
-                    .pad
-                    .send_effect(&Ds5Feedback::speaker_enable_packet(volume, path))
-                {
+                if let Err(e) = slot.pad.send_effect(&speaker_route_packet()) {
                     tracing::info!(
                         index,
                         error = %e,
@@ -1375,6 +1380,7 @@ impl Worker {
         // SDL's rumble call writes nothing to a pad its own rumble left silent, so a playing
         // Switch rumble report needs its own stop.
         let _ = self.slots[i].pad.set_rumble(0, 0, 100);
+        punktfunk_core::audio::pad_bt::note_rumble(self.slots[i].index, 0, 0, 0);
         let stop_wait = self.slots[i]
             .hd
             .as_ref()
@@ -1910,7 +1916,7 @@ impl Worker {
             }
             Ctl::MenuMode(side, on) => self.on_menu_mode(side, on),
             Ctl::RingNav(side, on) => self.set_ring_nav(side, on),
-            Ctl::MenuRumble(side, pulse) => self.on_menu_rumble(side, pulse),
+            Ctl::Feel(side, feel) => self.on_feel(side, feel),
             Ctl::PadsHook(hook) => {
                 self.pads_hook = hook;
                 let count = (self.pads_out.lock().unwrap().iter())
@@ -1968,6 +1974,7 @@ impl Worker {
         };
         let (low, high, ms) = IDENTIFY_RUMBLE;
         let _ = handle.set_rumble(low, high, ms);
+        (self.cues).rumbled(pad, now + Duration::from_millis(ms.into()));
         if self.menu_open.iter().any(|(id, _)| *id == pad) {
             self.identifying = Some((pad, now, None));
         }
@@ -2177,30 +2184,53 @@ impl Worker {
         self.sync_open();
     }
 
-    /// A menu detent on `side`, dropped while a stream is attached there. It goes to the pad of
+    /// A menu cue on `side`, dropped while a stream is attached there. It goes to the pad of
     /// that side that last acted, not the newest: with two on the console it belongs in the
-    /// hands that moved the cursor.
-    fn on_menu_rumble(&mut self, side: SideId, pulse: MenuPulse) {
+    /// hands that moved the cursor. A touch acts through no pad: its cue plays on a Deck's own
+    /// controls, and on any other screen nothing under the finger can play it.
+    fn on_feel(&mut self, side: SideId, feel: Feel) {
         if self.streams_on(side) {
             return;
         }
-        let last = route::side(&self.sides, side).and_then(|s| s.menu.last);
+        let last = match feel.hands {
+            Hands::Pad => route::side(&self.sides, side).and_then(|s| s.menu.last),
+            Hands::Body => self.deck,
+        };
         let on_side: Vec<usize> = (0..self.menu_open.len())
             .filter(|&i| self.side_of(self.menu_open[i].0) == Some(side))
             .collect();
-        let i = (on_side.iter())
-            .find(|&&i| Some(self.known_as(self.menu_open[i].0)) == last)
-            .or(on_side.first())
-            .copied();
-        let Some((_, pad)) = i.and_then(|i| self.menu_open.get_mut(i)) else {
+        let acted = (on_side.iter()).find(|&&i| Some(self.known_as(self.menu_open[i].0)) == last);
+        let i = match feel.hands {
+            Hands::Pad => acted.or(on_side.first()),
+            Hands::Body => acted,
+        };
+        let Some(id) = i.map(|&i| self.menu_open[i].0) else {
             return;
         };
-        let (low, high, ms) = match pulse {
-            MenuPulse::Move => (0, 0x3000, 25),
-            MenuPulse::Confirm => (0x5000, 0x5000, 60),
-            MenuPulse::Boundary => (0x6000, 0, 60),
+        let Some(info) = self.pad_info(id) else {
+            return;
         };
-        let _ = pad.set_rumble(low, high, ms);
+        let jid = sdl3::joystick::JoystickId::new(id);
+        let what = CuePad {
+            pref: info.pref,
+            usb: (
+                self.subsystem.vendor_for_id(jid).unwrap_or(0),
+                self.subsystem.product_for_id(jid).unwrap_or(0),
+            ),
+            deck: info.steam_virtual && self.deck == Some(self.known_as(id)),
+            steam_virtual: info.steam_virtual,
+            // `CuePlayer::start` decides these from the player's settings and the pad's nodes.
+            coils: false,
+            halves: false,
+        };
+        if let Some((_, pad)) = self.menu_open.iter_mut().find(|(open, _)| *open == id) {
+            (self.cues).start(id, pad, what, &info.key, feel, Instant::now());
+        }
+    }
+
+    /// The menu cues' writes due now. Every loop that drives the worker calls it at each pass.
+    pub(super) fn feel_poll(&mut self) {
+        self.cues.poll(&mut self.menu_open, Instant::now());
     }
 
     /// Hotplug always counts, or the slot table goes stale. Every input transition goes
@@ -2512,7 +2542,7 @@ impl Worker {
     /// Apply one engine command verbatim, all four motors. `backstop_ms` is the SDL duration —
     /// a hardware net under a stalled worker; the engine emits explicit zeros at every policy
     /// stop. Trigger motors render only on a backend that has them (HIDAPI, WGI; not evdev).
-    /// A tier-A pad's level is mirrored so its Bluetooth media reports carry it.
+    /// The level is mirrored for the pad's other writes, which must carry it.
     fn issue_rumble(slot: &mut Slot, cmd: RumbleCommand) {
         let (low, high, lt, rt) = (cmd.low, cmd.high, cmd.left_trigger, cmd.right_trigger);
         let dur_ms: u32 = if (low, high) == (0, 0) {
@@ -2521,9 +2551,7 @@ impl Worker {
             // No local floor: actuator floors live in `ActuatorQuirks::min_pulse_ms`.
             cmd.backstop_ms
         };
-        if slot.audio_caps != 0 {
-            punktfunk_core::audio::pad_bt::note_rumble(slot.index, low, high, dur_ms);
-        }
+        punktfunk_core::audio::pad_bt::note_rumble(slot.index, low, high, dur_ms);
         slot.sdl_level = Some(((low, high) != (0, 0), Instant::now()));
         match slot.pad.set_rumble(low, high, dur_ms) {
             Err(e) => {
@@ -2635,7 +2663,14 @@ impl Worker {
             deck: slot.pref == GamepadPref::SteamDeck && slot.declared == GamepadPref::SteamDeck,
         };
         match hid_plan(hid, target) {
-            HidPlan::Effect(packet) => {
+            HidPlan::Effect(mut packet) => {
+                if let Some(levels) = crate::pad_audio::held_rumble(slot.index) {
+                    let improved = Ds5Feedback::improved_rumble(
+                        slot.pad.product_id(),
+                        slot.pad.firmware_version(),
+                    );
+                    Ds5Feedback::hold_rumble(&mut packet, levels, improved);
+                }
                 let _ = slot.pad.send_effect(&packet);
             }
             HidPlan::Led(r, g, b) => {
@@ -2741,6 +2776,7 @@ impl Worker {
                     .map(str::to_owned),
             ),
             menu_open: Vec::new(),
+            cues: CuePlayer::default(),
             pad_test_last: Vec::new(),
             deck: None,
             deck_stand_in: None,
@@ -2834,6 +2870,7 @@ pub(super) fn run(
         w.menu_poll();
         w.battery_poll();
         w.players_poll();
+        w.feel_poll();
         w.render_feedback();
     }
 }
@@ -3397,7 +3434,7 @@ mod ctl_tests {
                 Ctl::Mask(SideId::FIRST, false),
                 Ctl::Forwarding(SideId::FIRST, true),
                 Ctl::SystemButtons(SideId::FIRST, true),
-                Ctl::MenuRumble(SideId::FIRST, MenuPulse::Move),
+                Ctl::Feel(SideId::FIRST, Feel::pad(crate::menu_nav::MenuPulse::Move)),
                 Ctl::Rumble(SideId::FIRST, false),
             ] {
                 tx.send(msg).unwrap();

@@ -87,6 +87,11 @@ impl Tone {
     pub const THIRD: Tone = Tone(0.55);
     /// What cannot be used now.
     pub const OFF: Tone = Tone(0.30);
+
+    /// A strength that only one surface uses, as a licence's own text.
+    pub(crate) const fn of(share: f32) -> Tone {
+        Tone(share)
+    }
 }
 
 /// The accent as ink and as a mark: `ui.accent(ACCENT)`.
