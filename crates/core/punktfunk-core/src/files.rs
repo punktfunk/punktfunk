@@ -64,6 +64,9 @@ pub enum FileEvent {
     /// The pull is over. What it copied is at its destination only for [`SendEnd::Done`].
     /// Any other end is [`SendEnd::Cancelled`] or [`SendEnd::Lost`].
     Pulled { pull: u32, end: SendEnd },
+    /// The host's answer to drag ask `ask`: `count` items are being dragged there, and
+    /// `seq` names them for a list or a pull. `seq` 0: no files are dragged.
+    Dragged { ask: u32, seq: u32, count: u32 },
 }
 
 /// How a send went.

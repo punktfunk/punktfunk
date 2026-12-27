@@ -1442,6 +1442,7 @@ mod tests {
                 shared: Arc::new(ClientShared::new(mode)),
                 events: pump.events_tx.clone(),
                 clip_event_tx: planes.clip_event,
+                file_event_tx: planes.file_event,
                 cursor_shape_tx: planes.cursor_shape,
                 access_tx: planes.access,
                 follows_caps: false,

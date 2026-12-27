@@ -692,6 +692,11 @@ v2_message!(FileAsk = reg::MSG_FILE_ASK,
 v2_message!(FileTell = reg::MSG_FILE_TELL, { 1 => ask, 2 => status, 3 => size });
 v2_message!(FileEntry = reg::MSG_FILE_ENTRY, { 1 => name, 2 => kind, 3 => size, 4 => modified },
     check |m| m.name.len() <= FILE_NAME_MAX);
+v2_message!(DragAsk = reg::MSG_DRAG_ASK,
+    { 1 => ask, 2 => x, 3 => y, 4 => width, 5 => height, 6 => screen },
+    check |m| m.width <= 0xFFFF && m.height <= 0xFFFF && m.x <= m.width && m.y <= m.height);
+v2_message!(DragFiles = reg::MSG_DRAG_FILES, { 1 => ask, 2 => seq, 3 => count });
+v2_message!(DragEnd = reg::MSG_DRAG_END, { 1 => ask, 2 => end });
 
 /// The rate in force (1) and, when short of the ask, why (2). A reason this build does not
 /// know reads as none: the ack still stands.
@@ -1180,6 +1185,9 @@ macro_rules! typed_v2_messages {
             $crate::quic::FileAsk,
             $crate::quic::FileTell,
             $crate::quic::FileEntry,
+            $crate::quic::DragAsk,
+            $crate::quic::DragFiles,
+            $crate::quic::DragEnd,
             $crate::quic::PadIdentity,
             $crate::quic::PadFeature,
         );
@@ -1581,6 +1589,26 @@ mod tests {
             ..FilePut::default()
         };
         assert!(FilePut::from_body(&long.fields().into_body()).is_err());
+        let left = DragAsk {
+            ask: 3,
+            screen: 1,
+            x: 1919,
+            y: 540,
+            width: 1920,
+            height: 1080,
+        };
+        round_trip(left);
+        let outside = DragAsk { x: 1921, ..left };
+        assert!(DragAsk::from_body(&outside.fields().into_body()).is_err());
+        round_trip(DragFiles {
+            ask: 3,
+            seq: DRAG_SEQ | 7,
+            count: 2,
+        });
+        round_trip(DragEnd {
+            ask: 3,
+            end: DRAG_TAKEN,
+        });
         round_trip(StreamConfig {
             stream: 0,
             epoch: 4,

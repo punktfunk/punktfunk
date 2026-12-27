@@ -413,6 +413,12 @@
 // destination. No further event names it.
 #define PUNKTFUNK_FILE_PULLED 4
 
+// [`PunktfunkFileEvent::kind`]: the host's answer to a drag ask (`send` is the ask's id
+// from [`punktfunk_connection_drag_ask`]; `seq`, `items` valid). `seq` names the dragged
+// files for [`punktfunk_connection_clipboard_files_list`] and
+// [`punktfunk_connection_clipboard_files_pull`]. `seq` 0: no files are being dragged.
+#define PUNKTFUNK_FILE_DRAGGED 5
+
 // [`PunktfunkFileEvent::end`]: every file is on the host, or the pull is at its place.
 #define PUNKTFUNK_FILE_END_DONE 0
 
@@ -680,7 +686,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 112
+#define PUNKTFUNK_ABI_VERSION 113
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1334,6 +1340,18 @@
 
 // The host is older than file sends. The client says it of a host; no host sends it.
 #define PUNKTFUNK_FILE_HOST_OLD 255
+
+// [`DragEnd::end`]: the pointer is back on the stream, or the client began no drag of
+// its own. The host's drag goes on as if nobody had looked.
+#define PUNKTFUNK_DRAG_BACK 0
+
+// [`DragEnd::end`]: something on the device took the files. The host's drag ends as a
+// copy that was made.
+#define PUNKTFUNK_DRAG_TAKEN 1
+
+// [`DragEnd::end`]: the device's drag ended and nothing took the files. The host's drag
+// ends with nothing copied.
+#define PUNKTFUNK_DRAG_DROPPED 2
 
 // Per-side pixel cap. A 0.43 client re-frames a shape behind a `u16` length,
 // so 120² RGBA (57 600 B) is the largest it takes. Host downscales anything larger.
@@ -2729,18 +2747,22 @@ typedef struct {
 // One event of this connection's sends, from [`punktfunk_connection_next_file_event`]. Flat
 // tagged struct: read the fields named in the `kind`'s doc; the rest are 0.
 typedef struct {
-    // One of `PUNKTFUNK_FILE_PROGRESS` to `PUNKTFUNK_FILE_PULLED`.
+    // One of `PUNKTFUNK_FILE_PROGRESS` to `PUNKTFUNK_FILE_DRAGGED`.
     uint8_t kind;
     // `Ended`: one of `PUNKTFUNK_FILE_END_*`.
     uint8_t end;
     // `Ended` as `END_REFUSED`: the host's reason, `PUNKTFUNK_FILE_NOT_PERMITTED` to
     // `PUNKTFUNK_FILE_FAILED`.
     uint8_t status;
-    // The id [`punktfunk_connection_send_files`] gave the send, or
-    // [`punktfunk_connection_clipboard_files_pull`] the pull.
+    // The id [`punktfunk_connection_send_files`] gave the send,
+    // [`punktfunk_connection_clipboard_files_pull`] the pull, or
+    // [`punktfunk_connection_drag_ask`] the ask.
     uint32_t send;
-    // `Ended`: sent items with a file on the host. A folder counts once.
+    // `Ended`: sent items with a file on the host. A folder counts once. `Dragged`: the
+    // items being dragged.
     uint32_t items;
+    // `Dragged`: the number that names the dragged files, 0 for none.
+    uint32_t seq;
     // `Progress`: bytes handed to the connection so far. `Pulling`: bytes written here.
     uint64_t sent;
     // `Progress`, `Pulling`: bytes of the whole send or pull.
@@ -5175,6 +5197,37 @@ PunktfunkStatus punktfunk_connection_clipboard_files_pull(const PunktfunkConnect
                                                           const char *path,
                                                           const char *dest,
                                                           uint32_t *pull_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The pointer left the stream with a button held, at `x`, `y` of a surface `width` by
+// `height` on `screen`, as an absolute mouse motion has them. The host looks whether files are being
+// dragged there and answers with one `PUNKTFUNK_FILE_DRAGGED` event. Writes the ask's
+// id to `ask_out`. [`PunktfunkStatus::Unsupported`] when the host can't look or the
+// device lacks the Clipboard right. End every ask with
+// [`punktfunk_connection_drag_end`], before the button's release is sent.
+//
+// # Safety
+// `c` is a valid connection handle. `ask_out` is null or writable for one `u32`.
+PunktfunkStatus punktfunk_connection_drag_ask(const PunktfunkConnection *c,
+                                              uint8_t screen,
+                                              uint32_t x,
+                                              uint32_t y,
+                                              uint32_t width,
+                                              uint32_t height,
+                                              uint32_t *ask_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// What became of the drag of `ask`: `PUNKTFUNK_DRAG_BACK` when the pointer is back on
+// the stream or no drag began here, `PUNKTFUNK_DRAG_TAKEN` when something on this
+// device took the files, `PUNKTFUNK_DRAG_DROPPED` when the drag ended and nothing did.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_drag_end(const PunktfunkConnection *c,
+                                              uint32_t ask,
+                                              uint8_t end);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

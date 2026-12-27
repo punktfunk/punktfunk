@@ -2565,6 +2565,42 @@ impl NativeClient {
         Ok(pull)
     }
 
+    /// The pointer left the stream with a button held at `x`, `y` of a surface `width` by
+    /// `height` on `screen`, as an absolute mouse motion has them. The host looks whether files are
+    /// being dragged there and answers with one [`FileEvent::Dragged`] that carries the
+    /// returned number. `Unsupported` unless the host can look and the device holds the
+    /// Clipboard right. End every ask with [`Self::drag_end`] before the button's release.
+    pub fn drag_ask(&self, screen: u8, x: u32, y: u32, width: u32, height: u32) -> Result<u32> {
+        let can = self
+            .features()
+            .has(crate::quic::v2::registry::FEATURE_FILE_DRAG);
+        if !can || self.access_grants() & crate::quic::GRANT_CLIPBOARD == 0 {
+            return Err(PunktfunkError::Unsupported("the host shows no drag now"));
+        }
+        let ask = self.next_send.fetch_add(1, Ordering::Relaxed);
+        let ask = crate::quic::DragAsk {
+            ask,
+            screen,
+            x,
+            y,
+            width,
+            height,
+        };
+        self.ctrl_tx
+            .try_send(CtrlRequest::DragAsk(ask))
+            .map_err(|_| PunktfunkError::Closed)?;
+        Ok(ask.ask)
+    }
+
+    /// What became of the drag of `ask`: [`crate::quic::DRAG_BACK`],
+    /// [`crate::quic::DRAG_TAKEN`] or [`crate::quic::DRAG_DROPPED`]. Send the button's
+    /// release after it, never before.
+    pub fn drag_end(&self, ask: u32, end: u8) -> Result<()> {
+        self.ctrl_tx
+            .try_send(CtrlRequest::DragEnd(crate::quic::DragEnd { ask, end }))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
     /// The next event of this session's sends and pulls: progress, then how each ended.
     pub fn next_file_event(&self, timeout: Duration) -> Result<FileEvent> {
         pull(&self.planes.file, timeout)
@@ -3078,7 +3114,6 @@ mod touchpad_use_tests {
     }
 }
 
-/// A plane's timeout is [`PunktfunkError::NoFrame`]; a dropped worker is `Closed`.
 /// [`NativeClient::file_gate`] from the two feature bits and the live grants.
 fn file_gate(speaks: bool, open: bool, grants: u32) -> u8 {
     if !speaks {
@@ -3092,6 +3127,7 @@ fn file_gate(speaks: bool, open: bool, grants: u32) -> u8 {
     }
 }
 
+/// A plane's timeout is [`PunktfunkError::NoFrame`]; a dropped worker is `Closed`.
 fn plane_err(e: RecvTimeoutError) -> PunktfunkError {
     match e {
         RecvTimeoutError::Timeout => PunktfunkError::NoFrame,
