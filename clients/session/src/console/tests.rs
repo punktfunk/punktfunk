@@ -756,7 +756,7 @@ fn an_approval_wait_shows_the_code_of_the_certificate_the_dial_presents() {
         let joined = trust::KnownHost {
             invite: Some(Box::new(trust::HostInvite {
                 server: "a.example".into(),
-                secret: [7; 10],
+                code: [7; 20],
                 pq,
                 rejoin: Some([1; 16]),
                 ended: false,

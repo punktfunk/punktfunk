@@ -181,7 +181,7 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             if scene == "join-code" {
                 host.invite = Some(Box::new(crate::trust::HostInvite {
                     server: "invite.example".into(),
-                    secret: [0; 10],
+                    code: [0; 20],
                     pq: [0; 32],
                     rejoin: None,
                     ended: false,

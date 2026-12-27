@@ -1403,7 +1403,7 @@ mod tests {
             let mut k = host(true, true, true);
             k.invite = Some(Box::new(pf_client_core::trust::HostInvite {
                 server: "a.example".into(),
-                secret: [0; 10],
+                code: [0; 20],
                 pq: [0; 32],
                 rejoin: None,
                 ended,
