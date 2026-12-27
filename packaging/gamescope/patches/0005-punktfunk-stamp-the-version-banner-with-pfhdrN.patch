@@ -29,7 +29,7 @@ diff --git a/src/meson.build b/src/meson.build
 index 00c74536..b9b5658f 100644
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -196,7 +196,67 @@ compiler_version = cc.version()
+@@ -196,7 +196,68 @@ compiler_version = cc.version()
  
  vcs_tag_cmd = ['git', 'describe', '--always', '--tags', '--dirty=+']
  vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
@@ -94,7 +94,8 @@ index 00c74536..b9b5658f 100644
 +#   +pfhdr54 — …and mangoapp's redraws no longer add frames to the capture
 +#   +pfhdr55 — …and a picture larger than the capture is filtered down, not sampled once per pixel
 +#   +pfhdr56 — …and a client keeps the X keyboard focus on its own menu
-+version_tag = vcs_tag + '+pfhdr56' + ' (' + compiler_name + ' ' + compiler_version + ')'
++#   +pfhdr57 — …and a capture that attaches again gets a frame of a window that stands still
++version_tag = vcs_tag + '+pfhdr57' + ' (' + compiler_name + ' ' + compiler_version + ')'
  
  gamescope_version_conf = configuration_data()
  gamescope_version_conf.set('VCS_TAG', version_tag)
