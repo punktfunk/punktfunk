@@ -77,8 +77,8 @@ struct SpatialButtons: Sendable {
     /// Longer than a tap of a menu button takes, and short enough that a player who holds it for the
     /// dashboard does not let go first.
     static let longPressNs: Int64 = 1_000_000_000
-    /// Both axes of a stick at rest are nearer to 0 than this. A hold with the stick is the flat game's
-    /// D-pad. The host counts a stick as let go below the same number.
+    /// A stick at rest is pushed less far than this, in any direction. The host judges a stick that was
+    /// let go by the same length.
     static let stickRest: Float = 0.25
 
     let hasLongPress: Bool
@@ -110,7 +110,7 @@ struct SpatialButtons: Sendable {
     /// The right stick is at `stick` from `ns` on, and pressed in or not.
     mutating func take(rightStick stick: SIMD2<Float>, isPressed: Bool = false, at ns: Int64) {
         look(at: ns)
-        isStickAtRest = !isPressed && abs(stick.x) < Self.stickRest && abs(stick.y) < Self.stickRest
+        isStickAtRest = !isPressed && simd_length(stick) < Self.stickRest
         if !isStickAtRest { menuSinceNs = nil }
     }
 

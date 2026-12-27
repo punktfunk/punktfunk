@@ -180,9 +180,10 @@ final class SpatialRulesTests: XCTestCase {
         XCTAssertEqual(menuAndSystem(b), [5, 1], "the next hold is a new one")
     }
 
-    func testAStickIsAtRestUnderAQuarterOnBothAxes() {
+    func testAStickIsAtRestUnderAQuarterOfItsWayInAnyDirection() {
         for (stick, system) in [
-            (SIMD2<Float>(0.24, -0.24), UInt8(1)), (SIMD2(0.25, 0), 0), (SIMD2(-0.25, 0), 0),
+            (SIMD2<Float>(0.24, 0), UInt8(1)), (SIMD2(0, -0.24), 1), (SIMD2(-0.17, 0.17), 1),
+            (SIMD2(0.18, -0.18), 0), (SIMD2(0.25, 0), 0), (SIMD2(-0.25, 0), 0),
             (SIMD2(0, 0.25), 0), (SIMD2(0, -0.25), 0), (SIMD2(.nan, 0), 0),
         ] {
             var b = menuHeld()
