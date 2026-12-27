@@ -23,19 +23,21 @@ public protocol VisionVrStream: AnyObject {
 
 extension VisionVrSession: VisionVrStream {}
 
-/// What a run does to the app's scenes.
+/// What a run does to the app's scenes and to the headset's display.
 @MainActor
 public struct VisionVrScenes {
     let openSpace: @MainActor () async -> VrStreamEnd?
     let dismissSpace: @MainActor () async -> Void
     let openWindow: @MainActor () -> Void
     let dismissWindow: @MainActor () -> Void
+    let holdAwake: @MainActor (Bool) -> Void
 
     /// `openSpace` answers nil once the space is open, else why it is not.
     public init(openSpace: @escaping @MainActor () async -> VrStreamEnd?, dismissSpace: @escaping @MainActor () async -> Void,
-                openWindow: @escaping @MainActor () -> Void, dismissWindow: @escaping @MainActor () -> Void) {
+                openWindow: @escaping @MainActor () -> Void, dismissWindow: @escaping @MainActor () -> Void,
+                holdAwake: @escaping @MainActor (Bool) -> Void) {
         (self.openSpace, self.dismissSpace, self.openWindow) = (openSpace, dismissSpace, openWindow)
-        self.dismissWindow = dismissWindow
+        (self.dismissWindow, self.holdAwake) = (dismissWindow, holdAwake)
     }
 }
 
@@ -56,6 +58,7 @@ public final class VisionVrRun<Layer> {
 
     private var state = State.opening
     private let scenes: VisionVrScenes
+    private let keepAwake: Bool
     private var isActive: Bool
     private let makeStream: @MainActor (Layer, @escaping @MainActor (VrStreamEnd) async -> Void) -> VisionVrStream?
     private let pause: @MainActor (Duration) async -> Void
@@ -65,19 +68,20 @@ public final class VisionVrRun<Layer> {
     /// The app's windows were closed for the stream, and none has come since.
     private var windowIsGone = false
 
-    /// `makeStream` makes the stream that draws into the layer
+    /// `keepAwake` is the player's "Keep screen awake". `makeStream` makes the stream that draws into the layer
     /// and calls its second argument once at its end; nil when it can't draw. `onOver` runs once the space is
     /// gone: the next run may start then.
-    public init(scenes: VisionVrScenes, isActive: Bool,
+    public init(scenes: VisionVrScenes, keepAwake: Bool, isActive: Bool,
                 makeStream: @escaping @MainActor (Layer, @escaping @MainActor (VrStreamEnd) async -> Void) -> VisionVrStream?,
                 pause: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
                 onOver: @escaping @MainActor (VrStreamEnd) -> Void) {
-        (self.scenes, self.isActive) = (scenes, isActive)
+        (self.scenes, self.keepAwake, self.isActive) = (scenes, keepAwake, isActive)
         (self.makeStream, self.pause, self.onOver) = (makeStream, pause, onOver)
     }
 
     /// Asks for the space. Once, before any event.
     public func open() {
+        holdScreen()
         let answer = Task { await scenes.openSpace() }
         self.answer = answer
         Task { await answered(await answer.value) }
@@ -130,6 +134,7 @@ public final class VisionVrRun<Layer> {
     /// space, so the stream stays. Another app takes the space away, which the stream hears from its presenter.
     public func setActive(_ isActive: Bool) {
         self.isActive = isActive
+        holdScreen()
         if case .streaming(let stream) = state { stream.setActive(isActive) }
     }
 
@@ -139,6 +144,7 @@ public final class VisionVrRun<Layer> {
     private func end(_ how: VrStreamEnd) -> Task<Void, Never>? {
         if case .ended = state { return nil }
         state = .ended
+        holdScreen()
         return Task {
             // A space that is still opening can't be dismissed.
             _ = await answer?.value
@@ -150,6 +156,13 @@ public final class VisionVrRun<Layer> {
             await scenes.dismissSpace()
             onOver(how)
         }
+    }
+
+    /// The Mac's rule: with "Keep screen awake" off, only while the headset is worn. A Vision Pro tells no app
+    /// that, and an app in a headset that is taken off is not active.
+    private func holdScreen() {
+        if case .ended = state { return scenes.holdAwake(false) }
+        scenes.holdAwake(keepAwake || isActive)
     }
 }
 #endif

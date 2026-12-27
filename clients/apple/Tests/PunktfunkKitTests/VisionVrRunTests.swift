@@ -109,6 +109,23 @@ final class VisionVrRunTests: XCTestCase {
         XCTAssertEqual(rig.log, log)
     }
 
+    /// Without the setting only while the wearer is there, and never past the end.
+    func testTheDisplayIsHeldAwakeAsTheSettingSays() async {
+        for keepAwake in [true, false] {
+            let rig = RunRig(keepAwake: keepAwake)
+            await rig.send(.opened, .layer)
+            XCTAssertEqual(rig.isAwake, true)
+            rig.run.setActive(false)
+            XCTAssertEqual(rig.isAwake, keepAwake)
+            rig.run.setActive(true)
+            XCTAssertEqual(rig.isAwake, true)
+            await rig.send(.streamEnds)
+            XCTAssertEqual(rig.isAwake, false)
+            rig.run.setActive(true)
+            XCTAssertEqual(rig.isAwake, false)
+        }
+    }
+
     /// Whatever the order, a run ends once, the wearer has the window or the space at every moment, and what
     /// comes late does nothing. The events come one by one, and at each place in the order two in one go.
     func testEveryOrderOfTheEvents() async {
@@ -120,6 +137,7 @@ final class VisionVrRunTests: XCTestCase {
                 await rig.send(.limit, .streamEnds)
                 XCTAssertEqual(rig.ends.count, 1, "\(order)")
                 XCTAssertTrue(rig.hasWindow, "\(order)")
+                XCTAssertEqual(rig.isAwake, false, "\(order)")
                 XCTAssertEqual(rig.log.suffix(2), ["space.dismiss", "over"], "\(order)")
                 XCTAssertEqual(rig.log.filter { $0 == "space.dismiss" }.count, 1, "\(order)")
                 XCTAssertEqual(rig.problems, [], "\(order)")
@@ -159,6 +177,7 @@ private final class RunRig {
     private(set) var ends: [VrStreamEnd] = []
     private(set) var problems: [String] = []
     private(set) var hasWindow = true
+    private(set) var isAwake: Bool?
     private(set) var shortPauses = 0
     private(set) var run: VisionVrRun<Int>!
     /// How the stream tells the run of its end.
@@ -169,7 +188,7 @@ private final class RunRig {
     private var answer: UnsafeContinuation<VrStreamEnd?, Never>?
     private var limit: UnsafeContinuation<Void, Never>?
 
-    init(isActive: Bool = true, makes: Bool = true, windowComes: Bool = true) {
+    init(keepAwake: Bool = true, isActive: Bool = true, makes: Bool = true, windowComes: Bool = true) {
         self.windowComes = windowComes
         run = VisionVrRun<Int>(
             scenes: VisionVrScenes(
@@ -194,8 +213,9 @@ private final class RunRig {
                     log.append("window.dismiss")
                     hasWindow = false
                     check()
-                }),
-            isActive: isActive,
+                },
+                holdAwake: { [unowned self] in isAwake = $0 }),
+            keepAwake: keepAwake, isActive: isActive,
             makeStream: { [unowned self] _, onEnd in
                 self.onEnd = onEnd
                 guard makes else { return nil }

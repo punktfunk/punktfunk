@@ -64,17 +64,17 @@ final class VisionVrLauncher: ObservableObject {
                 },
                 dismissSpace: { await scenes.dismissSpace() },
                 openWindow: { scenes.openWindow(id: PunktfunkClientApp.mainSceneID) },
-                dismissWindow: { scenes.dismissWindow(id: PunktfunkClientApp.mainSceneID) }),
+                dismissWindow: { scenes.dismissWindow(id: PunktfunkClientApp.mainSceneID) },
+                holdAwake: { [screen] in $0 ? screen.acquire() : screen.release() }),
+            keepAwake: UserDefaults.standard.object(forKey: DefaultsKey.keepAwake) as? Bool ?? SettingDefault.keepAwake,
             isActive: isActive,
             makeStream: { layer, onEnd in VisionVrSession(host: name, layer: layer, dial: dial, onEnd: onEnd) },
             onOver: { [weak self] end in
                 self?.run = nil
-                self?.screen.release()
                 self?.endTitle = end.alertTitle
                 self?.endMessage = end.message(host: name)
             })
         self.run = run
-        screen.acquire()
         run.open()
     }
 
