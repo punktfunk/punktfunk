@@ -108,7 +108,8 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         // Host only: the host plays, and this device stays silent, as in a window session.
         if connection.settings.audioOutputChoice == .host { connection.setAudioMuted(true) }
         // Headset audio routing goes here: the headset output's UID in place of the default.
-        audio.start(speakerUID: "", micUID: "", micChannel: 0, micEnabled: false, echoCancel: false)
+        // The game made this sound for the head as it turns. visionOS would turn it by the head once more.
+        audio.start(speakerUID: "", micUID: "", micChannel: 0, micEnabled: false, echoCancel: false, spatialAudio: false)
         self.pipeline = pipeline
         self.audio = audio
         return true
