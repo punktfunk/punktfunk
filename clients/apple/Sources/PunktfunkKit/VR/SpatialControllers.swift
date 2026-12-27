@@ -55,6 +55,8 @@ final class SpatialControllers: @unchecked Sendable {
         /// Nil until the first ones came.
         var inputs: SpatialInputs?
         var buttons: SpatialButtons
+        /// Both hands pause together.
+        var isPaused = false
     }
 
     private struct Known {
@@ -138,6 +140,32 @@ final class SpatialControllers: @unchecked Sendable {
         }
     }
 
+    /// For the session, while its scene is not active: the system's own overlays may have the controllers
+    /// then. From the return of `pause` on every state has them with no button down, and both motors
+    /// stop. They stay the stream's and stay tracked. `resume` ends it; a button that is held through
+    /// it goes down with the next change of its controller. A pause outlasts `close` and `open`.
+    func pause() {
+        let ns = now()
+        hands.withLockUnchecked { hands in
+            for n in hands.indices {
+                hands[n].isPaused = true
+                hands[n].inputs = hands[n].inputs?.released
+                hands[n].buttons.letGo()
+            }
+            hands[0].buttons.take(rightStick: .zero, at: ns)
+        }
+        queue.async { [self] in
+            pulses = pulses.map { _ in SpatialPulses() }
+            for hand in SenseHand.allCases { device(of: hand)?.play(.stop) }
+        }
+    }
+
+    func resume() {
+        hands.withLockUnchecked { hands in
+            for n in hands.indices { hands[n].isPaused = false }
+        }
+    }
+
     /// GameController tells of a change and of a disconnect, and of nothing between. So a controller
     /// that is connected reports in every state: the host lets go of one silent for half a second.
     func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64) {
@@ -167,6 +195,7 @@ final class SpatialControllers: @unchecked Sendable {
     }
 
     func play(_ output: PunktfunkVrOutput) {
+        guard !hands.withLockUnchecked({ $0[0].isPaused }) else { return }
         let ns = now()
         queue.async { [self] in
             guard isOpen, let hand = SenseHand(rawValue: output.hand),
@@ -265,6 +294,7 @@ final class SpatialControllers: @unchecked Sendable {
         return hands.withLockUnchecked { hands in
             let n = Int(hand.rawValue)
             guard hands[n].device === device else { return false }
+            let inputs = hands[n].isPaused ? inputs.released : inputs
             hands[n].inputs = inputs
             hands[n].buttons.take(inputs.pressed, at: ns)
             // The left hand's long press asks for the right stick.

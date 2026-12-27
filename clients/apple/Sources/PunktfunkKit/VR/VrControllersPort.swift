@@ -26,8 +26,9 @@ protocol VrControllersPort: AnyObject, Sendable {
     /// the cameras are off too. Safe when not open.
     func close(in released: DispatchGroup)
     /// Adds both to `state` as they are at `ns` on `CLOCK_UPTIME_RAW`, with the poses of their
-    /// hands. One that is off or silent is left out. `toHostNs` turns a time on that clock into
-    /// host time.
+    /// hands. One that is off is left out, and on a PS VR2 one that is silent too. A Vision Pro's system
+    /// reports changes alone, so there a controller has a fresh report in every state until the system
+    /// says that it is gone. `toHostNs` turns a time on that clock into host time.
     func add(to state: inout PunktfunkVrState, at ns: Int64, toHostNs: Int64)
     /// Plays what the host wants from now, also on a controller that connects later.
     func play(_ output: PunktfunkVrOutput)

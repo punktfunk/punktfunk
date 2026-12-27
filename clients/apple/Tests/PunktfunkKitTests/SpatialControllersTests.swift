@@ -179,6 +179,62 @@ final class SpatialControllersTests: XCTestCase {
         XCTAssertEqual(state().left.edges.3, 3)
     }
 
+    func testAHoldGoesOnWhenTheRightControllerLeavesAtRestAndIsNoneWhenItLeavesPushed() {
+        let left = taken(.left)
+        for (stick, system) in [(SIMD2<Float>.zero, UInt8(1)), (SIMD2(1, 0), 2)] {
+            let right = taken(.right)
+            left.send(SpatialInputs(pressed: .menu))
+            pass(400 * ms)
+            right.send(SpatialInputs(stick: stick))
+            self.system.disconnect(right)
+            wait { !right.isOpen }
+            pass(600 * ms)
+            XCTAssertEqual(state().left.edges.3, system, "\(stick)")
+            left.send(SpatialInputs())
+        }
+    }
+
+    func testAPauseLetsGoOfEverythingAndStopsTheMotors() {
+        let left = taken(.left), right = taken(.right)
+        system.place(left, x: 1)
+        left.send(SpatialInputs(pressed: [.menu, .trigger], touched: .stick, trigger: 1, charge: 0.5))
+        right.send(SpatialInputs(pressed: .grip, stick: SIMD2(1, 0)))
+        spatial.play(pulse(1, .right))
+        wait { right.steps.count == 1 }
+        pass(2000 * ms)
+        spatial.pause()
+        let s = state()
+        XCTAssertEqual([s.left.edges.0, s.left.edges.4, s.right.edges.1], [2, 2, 2])
+        XCTAssertEqual(s.left.edges.3, 0, "and presses no system button on the way")
+        XCTAssertEqual([s.left.trigger, s.right.grip, s.right.stick.0], [0, 0, 0])
+        XCTAssertEqual([s.left.touched, s.left.charge], [0, 50])
+        XCTAssertTrue(has(s, PUNKTFUNK_VR_STATE_LEFT_HAND), "still tracked")
+        wait { right.steps == [vibration(0.2), .stop] }
+
+        left.send(SpatialInputs(pressed: .trigger, trigger: 1))
+        spatial.play(pulse(2, .right))
+        XCTAssertEqual([state().left.edges.0, UInt8(state().left.trigger)], [2, 0], "nothing goes out")
+        spatial.resume()
+        spatial.play(pulse(3, .right, amplitude: 1))
+        wait { right.steps.count == 3 }
+        XCTAssertEqual(right.steps[2], .start(SpatialVibration(intensity: 1, sharpness: 0.5, seconds: 0.2)))
+        left.send(SpatialInputs(pressed: [.trigger, .grip], trigger: 1))
+        XCTAssertEqual([state().left.edges.0, state().left.edges.1], [3, 1])
+    }
+
+    func testAPauseEndsTheHoldAndForgetsTheStick() {
+        let left = taken(.left), right = taken(.right)
+        left.send(SpatialInputs(pressed: .menu))
+        right.send(SpatialInputs(stick: SIMD2(1, 0)))
+        spatial.pause()
+        spatial.resume()
+        pass(5000 * ms)
+        XCTAssertEqual(state().left.edges.3, 0)
+        left.send(SpatialInputs(pressed: .menu))
+        pass(1000 * ms)
+        XCTAssertEqual(state().left.edges.3, 1)
+    }
+
     // MARK: Controllers that come and leave
 
     func testAControllerThatLeavesIsGoneAndHoldsNothing() {

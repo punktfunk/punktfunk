@@ -38,6 +38,9 @@ struct SpatialInputs: Equatable, Sendable {
     var charge: Float = 0
     var power = Power.unknown
 
+    /// The same controller with every finger off it.
+    var released: SpatialInputs { SpatialInputs(charge: charge, power: power) }
+
     /// Adds what one of GameController's names for `button` says. A button can go by more than one name:
     /// it is down when any of them is.
     mutating func add(_ button: VrButtons, isPressed: Bool, isTouched: Bool) {
