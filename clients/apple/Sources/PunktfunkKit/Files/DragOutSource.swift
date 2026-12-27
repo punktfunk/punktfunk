@@ -26,7 +26,7 @@ final class DragOutSource: NSObject, NSDraggingSource, NSFilePromiseProviderDele
     /// One promised item: what to pull, and from which drag.
     private struct Promise {
         let seq: UInt32
-        let item: PunktfunkConnection.DraggedItem
+        let item: CopiedItem
     }
 
     /// A promise's completion, which AppKit takes on any thread.
@@ -111,12 +111,12 @@ final class DragOutSource: NSObject, NSDraggingSource, NSFilePromiseProviderDele
     private func list(_ seq: UInt32) {
         let connection = connection
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let items = connection.draggedItems(seq: seq) ?? []
+            let items = connection.copiedItems(seq: seq) ?? []
             DispatchQueue.main.async { self?.drag(seq, items) }
         }
     }
 
-    private func drag(_ seq: UInt32, _ items: [PunktfunkConnection.DraggedItem]) {
+    private func drag(_ seq: UInt32, _ items: [CopiedItem]) {
         // A drag begun after the button went up would never end.
         guard out.begins(seq), !items.isEmpty, let view, let event,
               NSEvent.pressedMouseButtons & 1 != 0

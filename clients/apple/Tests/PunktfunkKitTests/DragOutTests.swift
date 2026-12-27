@@ -103,12 +103,12 @@ final class DragOutTests: XCTestCase {
     func testTheHostsNamesArePlainOrLeftOut() {
         let records = "f12\ta b.txt\0d0\tPhotos\0f3\t../up\0f3\tin/side\0x1\todd\0f\tno size\0f7\t..\0"
         XCTAssertEqual(
-            PunktfunkConnection.draggedItems(records: Data(records.utf8)),
+            PunktfunkConnection.copiedItems(records: Data(records.utf8)),
             [
                 .init(name: "a b.txt", folder: false, size: 12),
                 .init(name: "Photos", folder: true, size: 0),
             ])
-        XCTAssertEqual(PunktfunkConnection.draggedItems(records: Data()), [])
+        XCTAssertEqual(PunktfunkConnection.copiedItems(records: Data()), [])
     }
 
     func testACopyFromTheHostSaysHowFarItIsAndHowItStopped() {

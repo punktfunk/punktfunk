@@ -61,11 +61,29 @@ protocol ClipboardWire: AnyObject {
 
 extension PunktfunkConnection: ClipboardWire {}
 
+/// Whether this device shows the files of a host copy.
+enum ShownFiles: Sendable {
+    /// Where the copied files are on this device. Their bytes come from the host at the first read.
+    case files([URL])
+    /// The system doesn't allow it until the person turns it on.
+    case off
+}
+
+/// Shows the host's copied files on this device, so a paste gets files. Tests stand in for the
+/// system here.
+protocol CopyShow: AnyObject {
+    /// Shows the files of host copy `seq`. `shown` runs on any thread, never when they can't be
+    /// shown, and a second time when the person turns an `.off` on.
+    func show(_ seq: UInt32, _ shown: @escaping @Sendable (ShownFiles) -> Void)
+    /// Takes every copy away. Nothing is shown after it.
+    func stop()
+}
+
 /// One live session's clipboard bridge. Created by the session model when streaming begins on a
 /// host that advertises `HOST_CAP_CLIPBOARD` and whose per-host toggle is on; `stop()` before the
 /// connection closes. All wire traffic runs on one dedicated drain thread, plus the OS-owned
 /// threads that fulfil a paste.
-public final class ClipboardSync: NSObject {
+public final class ClipboardSync: NSObject, @unchecked Sendable {
     /// How long a paste waits for the host's bytes before giving up and providing nothing (§5.2).
     /// Enforced here, so an adapter that has to block a thread can treat it as a guarantee.
     static let fetchTimeout: TimeInterval = 10
@@ -88,11 +106,16 @@ public final class ClipboardSync: NSObject {
 
     private let connection: any ClipboardWire
     private let pasteboard: any ClipboardPasteboard
+    /// Nil on a device that shows no files.
+    private let copies: (any CopyShow)?
     /// The host's last answer. Drain thread only.
     private var wish = ClipboardWish()
 
     /// Host `.state` updates, delivered on the main queue — drives the toggle/footnote UI.
     public var onState: ((_ enabled: Bool, _ policy: UInt8, _ reason: UInt8) -> Void)?
+    /// Files were copied on the host, and the system doesn't let this app show them until the
+    /// person turns it on. On the main queue.
+    public var onFilesOff: (() -> Void)?
 
     // MARK: Offer bookkeeping
     //
@@ -112,6 +135,9 @@ public final class ClipboardSync: NSObject {
     private var ownedChangeCount = -1
     /// The host offer currently placed on the local pasteboard (nil = none).
     private var installedRemote: (seq: UInt32, kinds: [PunktfunkConnection.ClipKind])?
+    /// The newest host offer, and the pasteboard's changeCount once it was placed: its files may
+    /// be shown later, and only then replace what is there.
+    private var newestRemote: (seq: UInt32, count: Int)?
     /// The offer already pulled down to concrete bytes, so teardown neither re-fetches it nor
     /// takes it back off the pasteboard.
     private var resolvedSeq: UInt32?
@@ -169,13 +195,22 @@ public final class ClipboardSync: NSObject {
     private let drainDone = DispatchSemaphore(value: 0)
     private var started = false
 
-    public convenience init(connection: PunktfunkConnection) {
-        self.init(wire: connection, pasteboard: SystemPasteboard())
+    /// `host` is the host's name, as the person sees it.
+    public convenience init(connection: PunktfunkConnection, host: String) {
+        #if os(macOS)
+        let copies = ShownCopies(connection: connection, host: host)
+        #else
+        let copies: (any CopyShow)? = nil
+        #endif
+        self.init(wire: connection, pasteboard: SystemPasteboard(), copies: copies)
     }
 
-    init(wire: any ClipboardWire, pasteboard: any ClipboardPasteboard) {
+    init(
+        wire: any ClipboardWire, pasteboard: any ClipboardPasteboard, copies: (any CopyShow)? = nil
+    ) {
         self.connection = wire
         self.pasteboard = pasteboard
+        self.copies = copies
         super.init()
     }
 
@@ -240,6 +275,7 @@ public final class ClipboardSync: NSObject {
         if ownsUnresolvedOffer {
             _ = pasteboard.clear()
         }
+        copies?.stop()
     }
 
     private func drain() {
@@ -364,24 +400,60 @@ public final class ClipboardSync: NSObject {
 
     // MARK: - Host copy → local (lazy placement + paste-time fetch)
 
-    /// Place a pasteboard item advertising the host's formats, each backed by a lazy provider —
-    /// bytes cross only when a local app pastes. Empty `kinds` = the host cleared its clipboard:
-    /// drop our item if it's still current.
+    /// Place the host's offer. Copied files follow once the system shows them; until then a paste
+    /// gets the offer's other formats.
     private func installRemoteOffer(seq: UInt32, kinds: [PunktfunkConnection.ClipKind]) {
+        let count = placeFormats(seq: seq, kinds: kinds)
+        stateLock.withLock { newestRemote = (seq, count) }
+        guard kinds.contains(where: { $0.mime == ClipboardFormats.files }) else { return }
+        copies?.show(seq) { [weak self] shown in
+            guard let self else { return }
+            switch shown {
+            case .files(let urls): placeFiles(urls, seq: seq, kinds: kinds)
+            case .off: DispatchQueue.main.async { self.onFilesOff?() }
+            }
+        }
+    }
+
+    /// Place the files of host offer `seq`, unless either side has copied something since.
+    private func placeFiles(_ urls: [URL], seq: UInt32, kinds: [PunktfunkConnection.ClipKind]) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let before = pasteboard.changeCount
+        guard !urls.isEmpty, !stopped.isRaised, !held.withLock({ $0 }),
+            let newest = newestRemote, newest == (seq, before)
+        else { return }
+        let after = pasteboard.installFiles(urls)
+        guard after != before else { return }
+        installedRemote = (seq, kinds)
+        resolvedSeq = nil
+        own(after)
+    }
+
+    /// Note the pasteboard write that led to change count `count` as this app's. Under `stateLock`.
+    private func own(_ count: Int) {
+        ownedChangeCount = count
+        lastSeenChangeCount = count
+        Self.hostWrite.withLock { $0 = count }
+    }
+
+    /// Place a pasteboard item advertising the host's formats, each backed by a lazy provider —
+    /// bytes cross only when a local app pastes. Without a format to place, as when the host
+    /// cleared its clipboard, drop our item if it's still current. Returns the change count that
+    /// stands for this offer.
+    private func placeFormats(seq: UInt32, kinds: [PunktfunkConnection.ClipKind]) -> Int {
         let utis = ClipboardFormats.placeableUtis(for: kinds)
         guard !utis.isEmpty else {
             stateLock.lock()
-            let owned = installedRemote != nil && pasteboard.changeCount == ownedChangeCount
+            defer { stateLock.unlock() }
+            let count = pasteboard.changeCount
+            let owned = installedRemote != nil && count == ownedChangeCount
             installedRemote = nil
             resolvedSeq = nil
-            if owned {
-                let after = pasteboard.clear()
-                ownedChangeCount = after
-                lastSeenChangeCount = after
-                Self.hostWrite.withLock { $0 = after }
-            }
-            stateLock.unlock()
-            return
+            guard owned else { return count }
+            let after = pasteboard.clear()
+            own(after)
+            return after
         }
         let fetch: ClipboardFetch = { [weak self] wire, done in
             guard let self else {
@@ -398,12 +470,9 @@ public final class ClipboardSync: NSObject {
         // Only claim the pasteboard if the write actually landed. Recording a change count we did
         // not cause is the one bookkeeping mistake with no recovery: the announce poll would read
         // the user's own next copy as our echo and never tell the host about it again.
-        if after != before {
-            ownedChangeCount = after
-            lastSeenChangeCount = after
-            Self.hostWrite.withLock { $0 = after }
-        }
+        if after != before { own(after) }
         stateLock.unlock()
+        return after
     }
 
     /// Start pulling one wire format of host offer `seq`. `completion` runs exactly once — with
@@ -494,9 +563,7 @@ public final class ClipboardSync: NSObject {
         // teardown should still take it back rather than believing these bytes are on the board.
         guard after != before else { return }
         resolvedSeq = offer.seq
-        ownedChangeCount = after
-        lastSeenChangeCount = after
-        Self.hostWrite.withLock { $0 = after }
+        own(after)
     }
 
     // MARK: - Host paste of our data (serve)

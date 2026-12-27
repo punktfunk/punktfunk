@@ -204,6 +204,8 @@
 	"apple_sc2_refused": "Impossible de transmettre la Steam Controller à l’hôte — macOS a refusé l’accès. Dans Confidentialité et sécurité → Surveillance de l’entrée, activez Punktfunk, ou désactivez-le puis réactivez-le.",
 	"apple_vrr_warning": "macOS 26 saccade quand la fréquence de rafraîchissement variable (ProMotion) est activée. Désactivez-la dans Réglages Système → Moniteurs, ou mettez macOS à jour.",
 	"apple_vrr_dont_warn": "Ne plus avertir",
+	"apple_files_off": "Pour coller des fichiers de {host}, activez Punktfunk dans Réglages Système → Fournisseurs de fichiers.",
+	"apple_files_off_open": "Ouvrir Réglages Système",
 	"apple_motion_unreachable_a11y": "Les mouvements de cette manette ne parviendront pas au jeu. Réglez « Type de manette » sur DualSense pour les transmettre.",
 	"apple_sc2_passing_through": "Steam Controller en transmission directe",
 	"apple_sc2_passing_through_a11y": "Steam Controller connectée. L’hôte la voit comme une Steam Controller.",

@@ -99,7 +99,7 @@ other.
 |---|---|
 | Mac | Linux host |
 | Linux, Steam Deck | Linux host |
-| Linux host | Linux, Steam Deck |
+| Linux host | Linux, Steam Deck, Mac |
 
 All three switches of [Turn it on](#turn-it-on) must be on, with the host's **Shared
 clipboard** set to **Text and files**.
@@ -110,9 +110,23 @@ clipboard** set to **Text and files**.
   be there, and the stream must still be running.
 - **Folders** arrive whole, except for links inside them.
 - **Speed:** a paste gives way to the stream, as [sending files](#send-files-to-the-host) does.
-- **FUSE:** the side you paste on needs the `fuse3` package, which most Linux desktops install.
+- **Mac:** macOS asks for one more switch before the first paste: see
+  [Allow pasting on a Mac](#allow-pasting-on-a-mac).
+- **FUSE:** a Linux side you paste on needs the `fuse3` package, which most Linux desktops install.
   Without it, the files' paths arrive as text.
 - **A [gamescope](/docs/gamescope) screen** takes no files. Its clipboard holds plain text only.
+
+### Allow pasting on a Mac
+
+macOS keeps files of other apps out of the Finder until you allow the app that brings them. The
+first time you copy files on the host, a line over the stream says so. To allow it:
+
+1. Choose **Open System Settings** in that line. Or open **System Settings → General → Login
+   Items & Extensions** and choose ⓘ beside **File Providers**.
+2. Turn on **Punktfunk**.
+
+The files you copied paste right away. You do this once for each Mac. Until then, a paste gets the
+files' paths as text, and you can still [drag files out of the host](#drag-files-out-of-the-host).
 
 ## Drag files out of the host
 

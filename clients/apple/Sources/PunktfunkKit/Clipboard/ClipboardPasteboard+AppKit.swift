@@ -62,6 +62,13 @@ final class AppKitPasteboard: ClipboardPasteboard {
         return pb.changeCount
     }
 
+    func installFiles(_ urls: [URL]) -> Int {
+        pb.clearContents()
+        pb.writeObjects(urls.map { $0 as NSURL })
+        provider = nil
+        return pb.changeCount
+    }
+
     /// Unused on macOS — a promise here outlives any paste that might come, so there is never
     /// cause to resolve one early. Implemented anyway so the seam has no platform-shaped hole.
     func installResolved(_ items: [(uti: String, data: Data)]) -> Int {

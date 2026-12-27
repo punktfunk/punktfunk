@@ -38,7 +38,7 @@ import sys
 SURFACES = {
     "kit": ["crates/client/pf-console-ui/src"],
     "core": ["crates/client/pf-client-core/src"],
-    "apple": ["clients/apple/Sources", "clients/apple/PunktfunkWidgets"],
+    "apple": ["clients/apple/Sources", "clients/apple/PunktfunkWidgets", "clients/apple/PunktfunkFiles"],
     "android": ["clients/android/app/src/main", "clients/android/kit/src/main"],
     "linux": ["clients/linux/src"],
     "windows": ["clients/windows/src"],

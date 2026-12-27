@@ -1787,13 +1787,45 @@ final class SessionModel: ObservableObject {
     /// `clipboardEnabled`, the unasked ones too, while the bridge runs on. Its stop disables sync on the wire and, on iOS,
     /// pulls an unpasted host offer down to bytes, so it joins before the connection closes.
     private func startClipboardSync(_ conn: PunktfunkConnection) {
-        let sync = ClipboardSync(connection: conn)
+        let sync = ClipboardSync(connection: conn, host: activeHost?.displayName ?? "")
         sync.hold(!clipboardShared)
         sync.onState = { [weak self] enabled, _, _ in
             Task { @MainActor in self?.clipboardEnabled = enabled }
         }
+        #if os(macOS)
+        sync.onFilesOff = { [weak self] in
+            Task { @MainActor in self?.noteFilesOff() }
+        }
+        #endif
         sync.start()
         resources.add(sync, join: { sync.stop() })
+    }
+    #endif
+
+    #if os(macOS)
+    /// Files were copied on the host, and macOS keeps them from this Mac until the person allows
+    /// the app's files extension. No app can ask macOS for that, so the stream says where it is.
+    private func noteFilesOff() {
+        let muted = UserDefaults.standard.object(forKey: DefaultsKey.filesOffMuted) as? Bool
+        guard !(muted ?? SettingDefault.filesOffMuted), !notices.filesOffSaid,
+              let host = activeHost?.displayName
+        else { return }
+        notices.filesOffSaid = true
+        flash(\.filesOff, host, for: SessionNotices.askSeconds)
+    }
+
+    /// Open the page of System Settings that allows it. The files paste as soon as it is on.
+    func openFilesSettings() {
+        notices.filesOff.clear()
+        let page = "x-apple.systempreferences:com.apple.ExtensionsPreferences"
+            + "?extensionPointIdentifier=com.apple.fileprovider-nonui"
+        if let url = URL(string: page) { NSWorkspace.shared.open(url) }
+    }
+
+    /// Take the notice about the host's files down for good.
+    func muteFilesOff() {
+        notices.filesOff.clear()
+        UserDefaults.standard.set(true, forKey: DefaultsKey.filesOffMuted)
     }
     #endif
 

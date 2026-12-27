@@ -40,6 +40,9 @@ struct PunktfunkClientApp: App {
         #if DEBUG
         if ScreenshotMode.isActive { return }
         #endif
+        #if os(macOS)
+        ShownCopies.removeLeftovers()
+        #endif
         DispatchQueue.global(qos: .utility).async {
             _ = try? ClientIdentityStore.shared.load()
             _ = try? ClientIdentityStore.postQuantum.load()

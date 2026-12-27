@@ -216,6 +216,8 @@
 	"apple_sc2_refused": "Couldn't pass the Steam Controller through to the host — macOS denied access. In Privacy & Security → Input Monitoring, turn Punktfunk on, or off and on again.",
 	"apple_vrr_warning": "macOS 26 stutters with variable refresh rate (ProMotion) on. Turn it off in System Settings → Displays, or update macOS.",
 	"apple_vrr_dont_warn": "Don't warn again",
+	"apple_files_off": "To paste files from {host}, turn on Punktfunk under File Providers in System Settings.",
+	"apple_files_off_open": "Open System Settings",
 	"apple_motion_unreachable_a11y": "This controller's motion won't reach the game. Set Controller type to DualSense to send it.",
 	"apple_sc2_passing_through": "Steam Controller passing through",
 	"apple_sc2_passing_through_a11y": "Steam Controller connected. The host sees it as a Steam Controller.",

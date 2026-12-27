@@ -49,6 +49,9 @@ protocol ClipboardPasteboard: AnyObject {
     /// the caller records so it can tell its own write apart from the user's next copy.
     func installLazy(utis: [String], fetch: @escaping ClipboardFetch) -> Int
 
+    /// Replace the pasteboard with files of this device. Returns the resulting `changeCount`.
+    func installFiles(_ urls: [URL]) -> Int
+
     /// Replace the pasteboard with concrete bytes. Only iOS needs this (see
     /// `ClipboardSync.resolvePendingOffer`); on macOS a lazy promise outlives any paste that
     /// might come, so the adapter there never has cause to call it.
@@ -109,6 +112,7 @@ final class ClipboardResultBox: @unchecked Sendable {
 extension ClipboardPasteboard {
     var offersFiles: Bool { false }
     var fileURLs: [URL] { [] }
+    func installFiles(_ urls: [URL]) -> Int { changeCount }
 
     /// The wire formats this pasteboard is currently carrying, honouring the concealed/transient
     /// markers. Nil when the pasteboard holds a secret — distinct from "holds nothing we sync",

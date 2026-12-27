@@ -3381,13 +3381,6 @@ public final class PunktfunkConnection: @unchecked Sendable {
 
     // MARK: Files dragged out of the host
 
-    /// One item of a drag on the host, by the name it has there.
-    public struct DraggedItem: Sendable, Equatable {
-        public let name: String
-        public let folder: Bool
-        public let size: UInt64
-    }
-
     /// How this device's drag of the host's files ended: `PUNKTFUNK_DRAG_*`.
     public enum DragEnd: UInt8, Sendable {
         /// The pointer is back on the stream, or no drag began here.
@@ -3439,23 +3432,26 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
-    /// The items of the host's drag `seq`. Waits up to `timeoutMs` for the host, so call it
-    /// off the main thread. nil when the host does not answer or no longer keeps them.
-    public func draggedItems(seq: UInt32, timeoutMs: UInt32 = 2000) -> [DraggedItem]? {
+    /// The items of the host's copy or drag `seq`, or those of the folder at `path` among them.
+    /// Waits up to `timeoutMs` for the host, so call it off the main thread. nil when the host
+    /// does not answer or no longer keeps them.
+    public func copiedItems(
+        seq: UInt32, path: String = "", timeoutMs: UInt32 = 2000
+    ) -> [CopiedItem]? {
         withLiveHandle(holding: listLock, or: nil) { h in
             var data: UnsafePointer<UInt8>?
             var len: UInt = 0
-            guard punktfunk_connection_clipboard_files_list(h, seq, nil, timeoutMs, &data, &len)
+            guard punktfunk_connection_clipboard_files_list(h, seq, path, timeoutMs, &data, &len)
                     == statusOK, let data
             else { return nil }
-            return Self.draggedItems(records: Data(bytes: data, count: Int(len)))
+            return Self.copiedItems(records: Data(bytes: data, count: Int(len)))
         }
     }
 
     /// The records of a list call as items: for each a kind letter, the size in decimal, a
     /// tab, the name and a NUL. A record that reads otherwise is skipped, and so is a name
     /// that is a path: this device writes a file under it.
-    static func draggedItems(records: Data) -> [DraggedItem] {
+    static func copiedItems(records: Data) -> [CopiedItem] {
         records.split(separator: 0).compactMap { record in
             let text = String(decoding: record, as: UTF8.self)
             guard let kind = text.first, kind == "f" || kind == "d",
@@ -3463,11 +3459,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
                   let size = UInt64(text[text.index(after: text.startIndex)..<tab])
             else { return nil }
             let name = String(text[text.index(after: tab)...])
-            return DragOut.plain(name) ? DraggedItem(name: name, folder: kind == "d", size: size) : nil
+            return CopiedItem.plain(name)
+                ? CopiedItem(name: name, folder: kind == "d", size: size) : nil
         }
     }
 
-    /// Copy the host's item `path` of the drag `seq` to `dest`, which must not exist: a file,
+    /// Copy the host's item `path` of the copy or drag `seq` to `dest`, which must not exist: a file,
     /// or a folder with what is in it. `progress` gets the bytes written here and the bytes of
     /// the whole pull, `done` how it ended, both on the drain thread. Nothing is at `dest`
     /// unless it ended as `.done`. Returns the pull's id for `cancelSend`, or nil when the
