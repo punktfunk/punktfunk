@@ -1044,8 +1044,8 @@ pub(crate) async fn set_library_scanner(
 ///
 /// A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is
 /// that host's own title, under an `own:` id, kept in its own config folder and run as its
-/// account; the box lists its name and picture for the seat's profile. On a profile that uses an
-/// existing account only that person adds one, from their own session.
+/// account; the box lists its name, details and picture for the seat's profile. On a profile that
+/// uses an existing account only that person adds one, from their own session.
 #[utoipa::path(
     post,
     path = "/library/custom",
@@ -1247,8 +1247,9 @@ fn not_the_plugins_row(
 /// A seat host's own titles, as the box may see them
 ///
 /// The custom entries this seat host keeps in its own config folder, each by its `own:` id,
-/// title, platform and art: never how it starts. A cover on its disk goes as this host's art path
-/// for it, never the file's. The box asks when the seat's library changes and when the seat comes
+/// title, art and details such as its publisher and age ratings: never how it starts. A cover on
+/// its disk goes as this host's art path for it, never the file's. An answer over 2 MiB leaves the
+/// descriptions out. The box asks when the seat's library changes and when the seat comes
 /// up, and lists them for the seat's profile. A host that keeps none answers an empty list.
 #[utoipa::path(
     get,
@@ -1269,7 +1270,7 @@ pub(crate) async fn list_own_titles() -> Json<Vec<crate::library::OwnTitle>> {
 /// What a seat host's `GET /library/own` answered, for the profile `as` names, on the host that
 /// writes the library: the door hands it here, and a Windows box stores its seats' itself. Rows
 /// are checked as an Art & Metadata source's are: a row with a bad id or title, a cover that is
-/// neither `http(s)` nor the seat's art path for that slot, and a bad platform are dropped. An
+/// neither `http(s)` nor the seat's art path for that slot, and a bad detail are dropped. An
 /// answer that isn't a list, lists more than 500 or names an id twice is refused, and the stored
 /// titles stay. Emits `library.changed` on a change.
 #[utoipa::path(

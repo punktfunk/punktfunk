@@ -4550,7 +4550,7 @@
           "library"
         ],
         "summary": "Create a custom title",
-        "description": "A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is\nthat host's own title, under an `own:` id, kept in its own config folder and run as its\naccount; the box lists its name and picture for the seat's profile. On a profile that uses an\nexisting account only that person adds one, from their own session.",
+        "description": "A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is\nthat host's own title, under an `own:` id, kept in its own config folder and run as its\naccount; the box lists its name, details and picture for the seat's profile. On a profile that\nuses an existing account only that person adds one, from their own session.",
         "operationId": "createCustomGame",
         "requestBody": {
           "content": {
@@ -6033,7 +6033,7 @@
           "library"
         ],
         "summary": "A seat host's own titles, as the box may see them",
-        "description": "The custom entries this seat host keeps in its own config folder, each by its `own:` id,\ntitle, platform and art: never how it starts. A cover on its disk goes as this host's art path\nfor it, never the file's. The box asks when the seat's library changes and when the seat comes\nup, and lists them for the seat's profile. A host that keeps none answers an empty list.",
+        "description": "The custom entries this seat host keeps in its own config folder, each by its `own:` id,\ntitle, art and details such as its publisher and age ratings: never how it starts. A cover on\nits disk goes as this host's art path for it, never the file's. An answer over 2 MiB leaves the\ndescriptions out. The box asks when the seat's library changes and when the seat comes\nup, and lists them for the seat's profile. A host that keeps none answers an empty list.",
         "operationId": "listOwnTitles",
         "responses": {
           "200": {
@@ -6067,7 +6067,7 @@
           "library"
         ],
         "summary": "Store a seat's own titles for its profile",
-        "description": "What a seat host's `GET /library/own` answered, for the profile `as` names, on the host that\nwrites the library: the door hands it here, and a Windows box stores its seats' itself. Rows\nare checked as an Art & Metadata source's are: a row with a bad id or title, a cover that is\nneither `http(s)` nor the seat's art path for that slot, and a bad platform are dropped. An\nanswer that isn't a list, lists more than 500 or names an id twice is refused, and the stored\ntitles stay. Emits `library.changed` on a change.",
+        "description": "What a seat host's `GET /library/own` answered, for the profile `as` names, on the host that\nwrites the library: the door hands it here, and a Windows box stores its seats' itself. Rows\nare checked as an Art & Metadata source's are: a row with a bad id or title, a cover that is\nneither `http(s)` nor the seat's art path for that slot, and a bad detail are dropped. An\nanswer that isn't a list, lists more than 500 or names an id twice is refused, and the stored\ntitles stay. Emits `library.changed` on a change.",
         "operationId": "storeOwnTitles",
         "parameters": [
           {
@@ -20000,33 +20000,33 @@
         }
       },
       "OwnTitle": {
-        "type": "object",
-        "description": "One of a profile's own titles as its seat host publishes it to the box: what a shelf shows,\nnever what starts it. Built field by field, so a field added to [`CustomEntry`] stays on the\nseat until it is added here.",
-        "required": [
-          "id",
-          "title"
-        ],
-        "properties": {
-          "art": {
-            "$ref": "#/components/schemas/Artwork",
-            "description": "An `http(s)` URL, or for a cover on the seat's disk the seat's own art path: the box asks\nthe seat's host for that one."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/GameMeta"
           },
-          "id": {
-            "type": "string",
-            "description": "`own:` and 12 lowercase hex, minted by the seat host.",
-            "example": "own:3f9a0c1b2d4e"
-          },
-          "platform": {
-            "type": [
-              "string",
-              "null"
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "title"
             ],
-            "example": "PC"
-          },
-          "title": {
-            "type": "string"
+            "properties": {
+              "art": {
+                "$ref": "#/components/schemas/Artwork",
+                "description": "An `http(s)` URL, or for a cover on the seat's disk the seat's own art path: the box asks\nthe seat's host for that one."
+              },
+              "id": {
+                "type": "string",
+                "description": "`own:` and 12 lowercase hex, minted by the seat host.",
+                "example": "own:3f9a0c1b2d4e"
+              },
+              "title": {
+                "type": "string"
+              }
+            }
           }
-        }
+        ],
+        "description": "One of a profile's own titles as its seat host publishes it to the box: what a shelf shows,\nnever what starts it. A field added to [`CustomEntry`] stays on the seat until it is added\nhere; one added to [`GameMeta`] leaves it."
       },
       "PadFrame": {
         "type": "object",

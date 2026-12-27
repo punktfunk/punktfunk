@@ -961,9 +961,9 @@ async fn box_lists(app: &Router, profile: &str) -> serde_json::Value {
 }
 
 /// [`SEAT_P`]'s seat host keeps a game with a command of its own: it lists and starts it, and
-/// tells the box its name and picture alone. The box, handed that answer, lists the row for the
-/// profile and starts none of it. On a person's own account the console adds no such game. The
-/// seat's half runs in a child, as the role is process environment.
+/// tells the box its name, details and picture, never its recipe. The box, handed that answer,
+/// lists the row for the profile and starts none of it. On a person's own account the console
+/// adds no such game. The seat's half runs in a child, as the role is process environment.
 #[tokio::test]
 async fn a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names() {
     let Some(out) = std::env::var_os(CHILD) else {
@@ -1014,6 +1014,7 @@ async fn a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names() {
     // Its own writes land; a row of the box's stays refused.
     let path = format!("/api/v1/library/custom/{id}");
     let renamed = serde_json::json!({"title": "Doom II", "platform": "PC",
+        "publisher": "id", "age_ratings": ["PEGI 16"],
         "launch": {"kind": "command", "value": "gzdoom -iwad doom2.wad"},
         "art": {"hero": "https://cdn.example/doom.jpg"}});
     let (s, j) = send(&app, json_req(Method::PUT, &path, renamed)).await;
@@ -1046,6 +1047,7 @@ async fn a_seat_host_keeps_its_own_titles_and_the_box_lists_their_names() {
     let (s, own) = send(&app, get_req("/api/v1/library/own")).await;
     assert_eq!(s, StatusCode::OK, "{own}");
     let want = serde_json::json!([{"id": id, "title": "Doom II", "platform": "PC",
+        "publisher": "id", "age_ratings": ["PEGI 16"],
         "art": {"hero": "https://cdn.example/doom.jpg"}}]);
     assert_eq!(own, want);
     std::fs::write(&out, own.to_string()).unwrap();
@@ -1111,7 +1113,10 @@ async fn run_own_titles() {
     let path = format!("/api/v1/library?as={SEAT_P}");
     let (s, json) = get_cert(&device, &path, "deadbeefcafe").await;
     assert_eq!(s, StatusCode::OK, "{json}");
-    assert_eq!(row(&json, "Doom II")["own"], true);
+    let doom = row(&json, "Doom II");
+    assert_eq!(doom["own"], true);
+    assert_eq!(doom["publisher"], "id");
+    assert_eq!(doom["age_ratings"], serde_json::json!(["PEGI 16"]));
 
     // Garbage, and a profile with no seat of its own, leave the stored titles as they were.
     let file = tmp
