@@ -88,16 +88,21 @@ final class VrSpacePresenter: VrSpaceStage, VrSpacePresenting, @unchecked Sendab
     }
 
     private func refresh() {
-        guard let frame = layer.queryNextFrame() else { return }
+        guard let frame = layer.queryNextFrame() else {
+            // No frame is free yet. Asking again at once would keep a core busy.
+            usleep(1000)
+            return
+        }
         frame.startUpdate()
         frame.endUpdate()
         guard let timing = frame.predictTiming() else { return }
         // As late as the system allows: the head and the frame are then the newest.
         LayerRenderer.Clock().wait(until: timing.optimalInputTime)
+        // Before the drawables: once they are taken they have to be presented.
+        guard let cb = renderer.queue.makeCommandBuffer() else { return }
         let now = CACurrentMediaTime()
         let drawables = frame.queryDrawables()
-        guard let own = drawables.first(where: { $0.target == .builtIn }) ?? drawables.first,
-              let cb = renderer.queue.makeCommandBuffer() else { return }
+        guard let own = drawables.first(where: { $0.target == .builtIn }) ?? drawables.first else { return }
         frame.startSubmission()
 
         // One head for all targets: a recording shows what the wearer sees.
