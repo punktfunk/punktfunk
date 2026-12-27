@@ -1701,12 +1701,12 @@ fn in_home(name: &str) -> std::path::PathBuf {
 
 const LIBRARY: &str = "bin/linux64/driver_punktfunk.so";
 
-/// Turn the driver off in the child's SteamVR settings, as SteamVR does after a crash, and
-/// return their file.
+/// Turn the driver off in the child's SteamVR settings, as the user does among SteamVR's
+/// add-ons, and return their file.
 fn block_driver() -> std::path::PathBuf {
     let config = in_home(".local/share/Steam/config");
     std::fs::create_dir_all(&config).unwrap();
-    let text = r#"{"driver_punktfunk":{"blocked_by_safe_mode":true}}"#;
+    let text = r#"{"driver_punktfunk":{"enable":false}}"#;
     let settings = config.join("steamvr.vrsettings");
     std::fs::write(&settings, text).unwrap();
     settings
@@ -1752,6 +1752,92 @@ fn a_blocked_driver_says_so() {
     assert_eq!(refused(19997).1, "close_vr_driver_blocked");
     assert!(asked.elapsed() < RETURN_WITHIN, "{:?}", asked.elapsed());
     assert_eq!(seen(&fake).0, launches);
+}
+
+/// A SteamVR in safe mode refuses nothing while it is down: the host lifts the block on its driver
+/// in SteamVR's settings, touching no other section, and the ask streams.
+#[test]
+fn a_safe_mode_block_is_lifted_and_the_ask_streams() {
+    if child("a_safe_mode_block_is_lifted_and_the_ask_streams", true).is_some() {
+        return;
+    }
+    let _fake = fake_steamvr(SteamvrSetup {
+        files: Some(steamvr_files()),
+        ..Default::default()
+    });
+    let config = in_home(".local/share/Steam/config");
+    std::fs::create_dir_all(&config).unwrap();
+    let settings = config.join("steamvr.vrsettings");
+    let written = |blocked: bool| {
+        serde_json::json!({
+            "steamvr": { "enableHomeApp": false },
+            "driver_punktfunk": { "blocked_by_safe_mode": blocked },
+        })
+    };
+    std::fs::write(&settings, written(true).to_string()).unwrap();
+    let host = host(20050, 1);
+    let client = dial(20050, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let now: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(now, written(false));
+}
+
+/// A session whose first launch comes up in safe mode gets a second one, and streams from it.
+#[test]
+fn a_session_whose_steamvr_comes_up_blocked_gets_a_second_launch() {
+    if child(
+        "a_session_whose_steamvr_comes_up_blocked_gets_a_second_launch",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        blocks: 1..2,
+        ..Default::default()
+    });
+    let host = host(20052, 1);
+    let client = dial(20052, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 2);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// A block that can't be lifted, as in read-only settings, holds no launch back. The session ends
+/// with the block's refusal once the second SteamVR comes up without the driver too.
+#[test]
+fn a_block_that_cannot_be_lifted_ends_the_session_after_two_launches() {
+    if let Some(log) = child(
+        "a_block_that_cannot_be_lifted_ends_the_session_after_two_launches",
+        true,
+    ) {
+        let line = "safe-mode block on the driver not lifted";
+        assert_eq!(log.matches(line).count(), 2, "{log}");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let fake = fake_steamvr(SteamvrSetup {
+        files: Some(steamvr_files()),
+        ..Default::default()
+    });
+    let config = in_home(".local/share/Steam/config");
+    std::fs::create_dir_all(&config).unwrap();
+    let settings = config.join("steamvr.vrsettings");
+    let text = r#"{"driver_punktfunk":{"blocked_by_safe_mode":true}}"#;
+    std::fs::write(&settings, text).unwrap();
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let _host = host(20053, 0);
+    let client = dial(20053, Some(headset()));
+    assert_eq!(ended_with(&client), "close_vr_driver_blocked");
+    assert_eq!(seen(&fake).0, 2);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
 }
 
 /// A SteamVR that can't get the Punktfunk driver refuses a VR ask with the reason: the package
@@ -4198,10 +4284,11 @@ fn home_with_steamvr() -> (tempfile::TempDir, std::path::PathBuf) {
     (home, steamvr)
 }
 
-/// The OpenXR runtime is set before the host starts SteamVR, which reads it as it starts.
+/// The host's OpenXR links are not there when it starts SteamVR, stand while the driver serves
+/// the session, and are gone once the session is.
 #[test]
-fn the_openxr_runtime_is_set_before_steamvr_starts() {
-    if child("the_openxr_runtime_is_set_before_steamvr_starts", true).is_some() {
+fn the_openxr_links_stand_only_while_the_driver_serves() {
+    if child("the_openxr_links_stand_only_while_the_driver_serves", true).is_some() {
         return;
     }
     let (home, steamvr) = home_with_steamvr();
@@ -4210,23 +4297,54 @@ fn the_openxr_runtime_is_set_before_steamvr_starts() {
         ..Default::default()
     });
     let host = host(20001, 1);
+    let active = in_config("openxr/1/active_runtime.json");
     let client = dial(20001, Some(headset()));
     trailed(&client, |n| n >= 10);
     assert_eq!(seen(&fake).0, 1);
-    let at_launch = fake.state.lock().unwrap().openxr.clone();
-    assert_eq!(at_launch, Some(steamvr.join("steamxr_linux64.json")));
+    assert_eq!(fake.state.lock().unwrap().openxr, None, "at the launch");
+    let own = steamvr.join("steamxr_linux64.json");
+    assert_eq!(active.read_link().unwrap(), own);
     client.disconnect_quit();
     drop(client);
     host.join().unwrap().unwrap();
+    assert!(wait_for(|| active.symlink_metadata().is_err()), "a link");
 }
 
-/// With no OpenXR runtime set, the host sets SteamVR's and tells nothing. A session that finds
-/// another one, or can't set SteamVR's, is told once, streams on, and leaves the files alone.
+/// The host's exit takes the OpenXR links back while its session still streams.
+#[test]
+fn the_hosts_exit_takes_the_openxr_links_back() {
+    if child("the_hosts_exit_takes_the_openxr_links_back", true).is_some() {
+        return;
+    }
+    let (home, _steamvr) = home_with_steamvr();
+    let _fake = fake_steamvr(SteamvrSetup {
+        owners: true,
+        home: Some(home.path().to_owned()),
+        ..Default::default()
+    });
+    let host = host(20051, 1);
+    let (stop, driver) = driver(0, 0);
+    let active = in_config("openxr/1/active_runtime.json");
+    let client = dial(20051, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    assert!(active.symlink_metadata().is_ok(), "no link");
+    crate::native::stream::vr::stop_launching();
+    crate::native::stream::vr::stop_on_exit();
+    assert!(active.symlink_metadata().is_err(), "a link stayed");
+    leaves(client);
+    host.join().unwrap().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    driver.join().expect("the driver");
+}
+
+/// With no OpenXR runtime set, the host sets SteamVR's for the session and tells nothing. A
+/// session that finds another one, or can't set SteamVR's, is told once, streams on, and leaves
+/// the files alone.
 #[test]
 fn openxr_games_find_steamvr_or_the_client_is_told() {
     if let Some(log) = child("openxr_games_find_steamvr_or_the_client_is_told", true) {
         for (line, times) in [
-            ("steamvr set as the account's openxr runtime", 1),
+            ("steamvr set as the account's openxr runtime", 2),
             ("openxr games may not use steamvr", 2),
             ("message_id=launch_vr_openxr_not_steamvr", 2),
             ("told the client how", 2),
@@ -4251,15 +4369,19 @@ fn openxr_games_find_steamvr_or_the_client_is_told() {
         let said = || client.launch_outcome().map(|o| o.message_id);
         trailed(&client, |n| n >= 10 && (told.is_none() || said().is_some()));
         assert_eq!(said().as_deref(), told);
+        if told.is_none() {
+            assert_eq!(active.read_link().unwrap(), own);
+        }
         leaves(client);
+        if told.is_none() {
+            assert!(wait_for(|| active.symlink_metadata().is_err()), "a link");
+        }
     };
     let not_steamvr = Some("launch_vr_openxr_not_steamvr");
 
     streams(None);
-    assert_eq!(active.read_link().unwrap(), own);
     streams(None);
 
-    std::fs::remove_file(&active).unwrap();
     std::os::unix::fs::symlink("/gone/monado.json", &active).unwrap();
     streams(not_steamvr);
     assert_eq!(
