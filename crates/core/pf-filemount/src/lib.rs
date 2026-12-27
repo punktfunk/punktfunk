@@ -55,9 +55,11 @@ pub fn is_plain_name(name: &str) -> bool {
 pub fn uri_list(paths: &[PathBuf]) -> String {
     let mut list = String::new();
     for path in paths {
-        list.push_str("file://");
+        // A Windows path becomes `file:///C%3A/…`: no slash leads it, and `\` parts it.
+        list.push_str(if cfg!(windows) { "file:///" } else { "file://" });
         for byte in path.as_os_str().as_encoded_bytes() {
             match byte {
+                b'\\' if cfg!(windows) => list.push('/'),
                 b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
                     list.push(char::from(*byte));
                 }
@@ -92,7 +94,11 @@ pub fn paths_of(uri_list: &str) -> Vec<PathBuf> {
             bytes.push(u8::from_str_radix(hex, 16).ok()?);
             rest = &rest[2..];
         }
-        let path = PathBuf::from(String::from_utf8(bytes).ok()?);
+        let path = String::from_utf8(bytes).ok()?;
+        let path = PathBuf::from(match cfg!(windows) {
+            true => path.trim_start_matches('/'),
+            false => &path,
+        });
         Some(path).filter(|path| path.is_absolute() && !path.as_os_str().is_empty())
     };
     uri_list.lines().filter_map(local).collect()
