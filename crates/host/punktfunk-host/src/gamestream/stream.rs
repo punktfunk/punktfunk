@@ -1400,13 +1400,14 @@ type SendScratch = Vec<u8>;
 
 /// Send `pkts` with as few syscalls as possible (`sendmmsg`, up to 64 per call). The socket is
 /// connected, so no per-message address. The headers are built in `scratch`; stale pointers in
-/// it are cleared before each chunk. Returns an error on the first send failure.
+/// it are cleared before each chunk. Returns how many packets the socket took, or an error on
+/// the first send failure.
 #[cfg(target_os = "linux")]
 fn sendmmsg_all(
     sock: &UdpSocket,
     pkts: &[Vec<u8>],
     (iovs, hdrs): &mut SendScratch,
-) -> std::io::Result<()> {
+) -> std::io::Result<usize> {
     use std::os::fd::AsRawFd;
     const CHUNK: usize = 64;
     let fd = sock.as_raw_fd();
@@ -1445,36 +1446,37 @@ fn sendmmsg_all(
             off += n as usize;
         }
     }
-    Ok(())
+    Ok(pkts.len())
 }
 
 /// Windows USO: equal-size packets of a paced burst go in one `WSASendMsg`, coalesced in
 /// `scratch`. Remainder (USO off, mixed sizes, or what a full buffer cut off) is a per-packet
-/// `send`. A packet the full buffer refuses is lost, and the session goes on.
+/// `send`. A packet the full buffer refuses is lost, and the session goes on. Returns how many
+/// packets the socket took.
 #[cfg(target_os = "windows")]
 fn sendmmsg_all(
     sock: &UdpSocket,
     pkts: &[Vec<u8>],
     scratch: &mut SendScratch,
-) -> std::io::Result<()> {
-    let n = super::uso::send_uso_all(sock, pkts, scratch)?;
-    for p in &pkts[n..] {
-        if let Err(e) = sock.send(p)
-            && !super::is_buffer_full(&e)
-        {
-            return Err(e);
+) -> std::io::Result<usize> {
+    let mut taken = super::uso::send_uso_all(sock, pkts, scratch)?;
+    for p in &pkts[taken..] {
+        match sock.send(p) {
+            Ok(_) => taken += 1,
+            Err(e) if super::is_buffer_full(&e) => {}
+            Err(e) => return Err(e),
         }
     }
-    Ok(())
+    Ok(taken)
 }
 
 /// One syscall per packet (non-Linux, non-Windows; GameStream hosting does not ship there).
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>], _: &mut SendScratch) -> std::io::Result<()> {
+fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>], _: &mut SendScratch) -> std::io::Result<usize> {
     for p in pkts {
         sock.send(p)?;
     }
-    Ok(())
+    Ok(pkts.len())
 }
 
 /// One encoded frame handed to the packetizer: AUs plus the 90 kHz RTP timestamp.
@@ -1585,9 +1587,9 @@ fn spawn_sender(
                 pacer.update(stream_kbps, 0, None, sp::Shape::Auto, frame_interval * 2);
                 pacer.begin(wire_bytes);
                 let r = pacer.send(&batch, |chunk| {
-                    sendmmsg_all(&sock, chunk, &mut scratch)?;
-                    sent += chunk.len() as u64;
-                    Ok::<_, std::io::Error>(chunk.len())
+                    let taken = sendmmsg_all(&sock, chunk, &mut scratch)?;
+                    sent += taken as u64;
+                    Ok::<_, std::io::Error>(taken)
                 });
                 let (stat, _) = pacer.finish();
                 match r {
