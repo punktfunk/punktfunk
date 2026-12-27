@@ -191,6 +191,8 @@ impl Shell {
             menu_rx,
             shortcut_rx,
             screen_held: true,
+            #[cfg(target_os = "linux")]
+            screen_hold: pf_client_core::screen_hold::take(),
             let_go: false,
             pump,
             gamepad,
@@ -453,7 +455,9 @@ impl Shell {
     /// SDL holds the screen saver off while the window lives, and any side can hold it. A
     /// stream whose player turned "Keep screen awake" off gives it back once their input goes
     /// quiet, so the desktop's own saver runs over a game left alone. A side with no stream
-    /// holds, unless a title plays here: the game is what holds the screen then.
+    /// holds, unless a title plays here: the game is what holds the screen then. In a flatpak
+    /// the same hold also goes to the screen saver's bus name (`screen_hold`), which SDL does
+    /// not ask there.
     fn screen_saver_tick(&mut self, sides: &[Side]) {
         let holds = |stream: Option<&StreamState>| {
             stream
@@ -465,6 +469,11 @@ impl Shell {
         let hold = !self.let_go && sides.iter().any(|side| holds(side.stream.as_ref()));
         if hold != self.screen_held {
             self.screen_held = hold;
+            #[cfg(target_os = "linux")]
+            {
+                use pf_client_core::screen_hold;
+                self.screen_hold = if hold { screen_hold::take() } else { None };
+            }
             let set = if hold {
                 self.sdl_video.disable_screen_saver()
             } else {

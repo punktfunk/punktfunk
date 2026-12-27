@@ -39,6 +39,10 @@ finish-args:
   # A stream keeps this device on its access point through NetworkManager, which otherwise
   # scans every channel each five minutes (crates/client/pf-client-core wifi_lock).
   - --system-talk-name=org.freedesktop.NetworkManager
+  # A stream holds the screen saver off. In a flatpak SDL asks only the Inhibit portal, which
+  # Steam's Game Mode does not have: Steam serves this name instead
+  # (crates/client/pf-client-core screen_hold).
+  - --talk-name=org.freedesktop.ScreenSaver
 cleanup:
   - /include
   - /lib/pkgconfig
