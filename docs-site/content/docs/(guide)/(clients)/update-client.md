@@ -5,8 +5,8 @@ description: How to get the newest Punktfunk app on each device, and how the Win
 
 Bring the Punktfunk app on your device up to date. Your saved hosts, pairing and settings stay.
 
-The app and the host don't need the same version, so you can update either one first. For the
-computer you stream from, see [Update the host](/docs/updating).
+The app and the host don't need the same version. An app on 1.0.0 or newer needs a host on 0.49.0 or
+newer, so update an older host first: [Update the host](/docs/updating).
 
 ## On your device
 

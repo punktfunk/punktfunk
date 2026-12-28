@@ -6,10 +6,12 @@ description: Update the Punktfunk host from the web console or with one command,
 The web console tells you when a newer host is out, and on most systems it installs the update for you.
 To update the app on the device you play on, see [Update the app](/docs/update-client).
 
-Host and app don't need the same version. From version 0.44 on, every host works with every app, so
-you can update one device at a time. The safe order is the host first. Paired devices stay paired.
-A device whose key is shown in amber on the **Devices** page has one thing to do before version 1.0:
-[Move a device to the new key](/docs/pairing#move-a-device-to-the-new-key).
+Host and app don't need the same version, so you can update one device at a time. The safe order is
+the host first. Paired devices stay paired.
+
+The step to 1.0.0 has two limits. A device whose key is shown in amber on the **Devices** page can't
+connect to a 1.0.0 host: [move it to the new key](/docs/pairing#move-a-device-to-the-new-key) before you
+update the host. And an app on 1.0.0 needs a host on 0.49.0 or newer.
 
 An update keeps your settings, library and console password. If you want a copy of them first, see
 [Back up or move a host](/docs/move-a-host).

@@ -468,7 +468,8 @@ feature, the stream runs without it.
 
 | What | Current | What works together |
 |---|---|---|
-| Stream protocol | `punktfunk/2` | Every host and app from 0.44 on. To an app from 0.44 on, an older host looks offline: update it. With PyroWave, an app older than 0.45 drops more pictures when the network loses packets. |
+| Stream protocol | `punktfunk/2` | Every host and app from 0.44 on, within the limits of the device key. To an app from 0.44 on, an older host looks offline: update it. With PyroWave, an app older than 0.45 drops more pictures when the network loses packets. |
+| Device key | ML-DSA-87 | A host from 1.0.0 on takes apps from 0.49 on, once the device [has the new key](/docs/pairing#move-a-device-to-the-new-key). An app from 1.0.0 on needs a host from 0.49 on, and one from 1.0.0 on for **Request access**. A browser can use a P-384 key too. |
 | Core library, for developers | `PUNKTFUNK_ABI_VERSION` in the header | An app and the library it ships with. Compare the two at start: [Embedding](/docs/developers/embedding#lifecycle). |
 | Windows display driver | Protocol 11 | The host works with a driver from protocol 9 on. With one below 11, refresh rates are whole numbers. The installer updates host and driver together. |
 | Windows controller drivers | Protocol 3 | The host and the driver have to be the same. The installer updates both together. |
