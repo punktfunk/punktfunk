@@ -42,10 +42,12 @@ pub(crate) fn waits_as(own: [Option<[u8; 32]>; 2], body: &[u8]) -> String {
         .map_or_else(String::new, |fp| crate::fp::device_code(&fp))
 }
 
-/// What a refusal of an ML-DSA-87 certificate says about the host. A host before 1.0.0 answers
-/// one it doesn't know with a plain "not armed", because it expects a P-256 knock: that host
+/// What a refusal of an ML-DSA-87 certificate says about the host, `held` being its pin on this
+/// device. A host before 1.0.0 answers a certificate it doesn't know with a plain "not armed",
+/// because it expects a P-256 knock. A device with a confirmed pin was known there by that
+/// certificate, so the host has removed it and it pairs again. For any other device the host
 /// needs an update. A later host says "not armed" in words of its own.
-pub(crate) fn older_host_refusal(e: PunktfunkError) -> PunktfunkError {
+pub(crate) fn older_host_refusal(e: PunktfunkError, held: Option<PqPin>) -> PunktfunkError {
     let reason = RejectReason::PairingNotArmed;
     match &e {
         PunktfunkError::Rejected(r, said)
@@ -53,7 +55,11 @@ pub(crate) fn older_host_refusal(e: PunktfunkError) -> PunktfunkError {
                 && said.reason.is_empty()
                 && (said.reason_id.is_empty() || said.reason_id == reason.message_id()) =>
         {
-            PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, Default::default())
+            let means = match held {
+                Some(PqPin::Confirmed(_)) => RejectReason::PairAgain,
+                _ => RejectReason::HostNeedsUpdate,
+            };
+            PunktfunkError::Rejected(means, Default::default())
         }
         _ => e,
     }
@@ -120,11 +126,11 @@ impl NativeClient {
     ///
     /// `pin` is the fingerprint that names the host: its advert's `fp`, or a link's. `pq` is
     /// this device's ML-DSA-87 identity and the host's ML-DSA-87 pin, from its record or its
-    /// advert's `pq`. With an identity the request runs on ML-DSA-87 alone. A host that has no
-    /// such certificate, or knows no device by one, is `HostNeedsUpdate`; without the host's pin
-    /// one that has is `PairAgain`. `on_pending` runs once, on this thread, when the operator is
-    /// asked, with the device code to show. Setting `cancel` withdraws the
-    /// request.
+    /// advert's `pq`. With an identity the request runs on ML-DSA-87 alone, and `pin` may be the
+    /// host's ML-DSA-87 fingerprint itself. A host that has no such certificate, or knows no
+    /// device by one, is `HostNeedsUpdate`. `PairAgain` is a host whose pin is not held, and an
+    /// older one that removed this device. `on_pending` runs once, on this thread, when the
+    /// operator is asked, with the device code to show. Setting `cancel` withdraws the request.
     #[allow(clippy::too_many_arguments)]
     pub fn request_access(
         host: &str,
@@ -145,7 +151,8 @@ impl NativeClient {
             endpoint::fingerprint_of_pem(identity.0).ok(),
             pq.and_then(|t| own_fingerprint(&t.identity)),
         ];
-        let held = pq.and_then(|t| t.host_pin).map(PqPin::fingerprint);
+        let host_pin = pq.and_then(|t| t.host_pin);
+        let held = host_pin.map(PqPin::fingerprint);
         let knock = Knock {
             identity: pq.map_or(identity, |t| (&t.identity.0, &t.identity.1)),
             pin: held.unwrap_or(pin),
@@ -164,7 +171,7 @@ impl NativeClient {
                     let pq = pq.map(|_| PqPin::Confirmed(knock.pin));
                     return Ok(PairedHost { host: pin, pq });
                 }
-                Err(e) if pq.is_some() => older_host_refusal(e),
+                Err(e) if pq.is_some() => older_host_refusal(e, host_pin),
                 Err(e) => e,
             };
             // `pin` is the host's P-256 fingerprint, and the host showed its ML-DSA-87 one.
@@ -458,7 +465,8 @@ mod tests {
     use crate::quic::Refused;
 
     /// "Not armed" without words, or under its own message id, is a host that doesn't take an
-    /// ML-DSA-87 knock. A host's worded one keeps its words, and so does any other refusal.
+    /// ML-DSA-87 knock, and to a device with a confirmed pin one that removed it. A host's worded
+    /// one keeps its words, and so does any other refusal.
     #[test]
     fn a_plain_not_armed_is_an_older_host() {
         let said = |reason: &str, reason_id: &str| Refused {
@@ -466,24 +474,31 @@ mod tests {
             reason_id: reason_id.into(),
             ..Default::default()
         };
-        let read = |r, said| match older_host_refusal(PunktfunkError::Rejected(r, said)) {
-            PunktfunkError::Rejected(r, _) => r,
-            other => panic!("{other:?}"),
-        };
-        let not_armed = RejectReason::PairingNotArmed;
-        for plain in [said("", ""), said("", "reject_not_armed")] {
-            assert_eq!(read(not_armed, plain), RejectReason::HostNeedsUpdate);
+        let (pending, confirmed) = (PqPin::Pending([7; 32]), PqPin::Confirmed([7; 32]));
+        for (held, means) in [
+            (None, RejectReason::HostNeedsUpdate),
+            (Some(pending), RejectReason::HostNeedsUpdate),
+            (Some(confirmed), RejectReason::PairAgain),
+        ] {
+            let read = |r, said| match older_host_refusal(PunktfunkError::Rejected(r, said), held) {
+                PunktfunkError::Rejected(r, _) => r,
+                other => panic!("{other:?}"),
+            };
+            let not_armed = RejectReason::PairingNotArmed;
+            for plain in [said("", ""), said("", "reject_not_armed")] {
+                assert_eq!(read(not_armed, plain), means);
+            }
+            let worded = said("Pair this device at home first.", "close_internet_pin");
+            assert_eq!(read(not_armed, worded), not_armed);
+            assert_eq!(
+                read(RejectReason::Denied, said("", "")),
+                RejectReason::Denied
+            );
+            assert!(matches!(
+                older_host_refusal(PunktfunkError::Crypto, held),
+                PunktfunkError::Crypto
+            ));
         }
-        let worded = said("Pair this device at home first.", "close_internet_pin");
-        assert_eq!(read(not_armed, worded), not_armed);
-        assert_eq!(
-            read(RejectReason::Denied, said("", "")),
-            RejectReason::Denied
-        );
-        assert!(matches!(
-            older_host_refusal(PunktfunkError::Crypto),
-            PunktfunkError::Crypto
-        ));
     }
 
     /// The code to show is the host's word only for a certificate of this device.

@@ -794,7 +794,8 @@ async fn dial(
             let pad_unanswered = p.pad_only && !greeted.load(std::sync::atomic::Ordering::Relaxed);
             Err(match reject_from_close(&conn).await {
                 Some((r, said)) if pq.is_some() && !redirected => {
-                    older_host_refusal(refusal(pad_unanswered, r, said))
+                    let held = p.pq.as_ref().and_then(|t| t.host_pin);
+                    older_host_refusal(refusal(pad_unanswered, r, said), held)
                 }
                 Some((r, said)) => refusal(pad_unanswered, r, said),
                 None => e,

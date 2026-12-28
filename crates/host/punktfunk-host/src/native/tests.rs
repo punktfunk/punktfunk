@@ -3514,11 +3514,11 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     assert_eq!(refused(None), RejectReason::PairAgain);
 
     // 5: a host that started the record over no longer knows the ML-DSA-87 certificate. It sends
-    // the older app back to P-256, which moves the device again, and the newer one, which never
-    // shows that certificate, reads a host that needs an update.
+    // the older app back to P-256, which moves the device again. The newer one never shows that
+    // certificate: with a pin this host confirmed before, it says to pair again.
     np.add_with_access("Desk", &name, None).unwrap();
     let reason = refused(Some(PqPin::Confirmed(host_pq)));
-    assert_eq!(reason, RejectReason::HostNeedsUpdate);
+    assert_eq!(reason, RejectReason::PairAgain);
     let not_armed = RejectReason::PairingNotArmed.close_code();
     assert_eq!(old_app_asks(PORT, &pq, None), (None, not_armed));
     assert_eq!(old_app_asks(PORT, &p256, offer).0, Some(host_pq));
