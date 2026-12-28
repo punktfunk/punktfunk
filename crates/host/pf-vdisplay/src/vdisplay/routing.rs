@@ -700,6 +700,13 @@ pub fn gamescope_presenting(appid: u32, seat: Option<&str>) -> bool {
     gamescope::display_presenting(appid, seat).is_some()
 }
 
+/// Show the running Steam game that `cmd` launches, on the seat's gamescope. `false` when it has
+/// no window there. Blocking: a `/proc` scan and X round trips.
+#[cfg(target_os = "linux")]
+pub fn gamescope_show_running_game(cmd: &str, seat: Option<&str>) -> bool {
+    gamescope::show_running_game(cmd, seat)
+}
+
 /// Dedicated game gone: `node_id` does not reappear shortly after capture loss.
 /// `true` ends the session cleanly instead of a capture-loss rebuild. Scoped
 /// to this session's node so a coexisting gamescope cannot mask the exit.
