@@ -58,7 +58,9 @@ fn run(args: &[&str], json: bool) -> Result<()> {
             Ok(())
         }
         "status" => {
-            let v = Client::one_shot()?.get("/api/v1/status")?;
+            let c = Client::one_shot()?;
+            let mut v = c.get("/api/v1/status")?;
+            v["fingerprint"] = c.get("/api/v1/host")?["pq_fingerprint"].take();
             out(json, &v, render_status);
             Ok(())
         }
@@ -1154,6 +1156,10 @@ fn render_status(v: &Value) {
     );
     if v["pin_pending"].as_bool().unwrap_or(false) {
         println!("pin       PENDING — run `ctl pair status` for the ceremony identity");
+    }
+    // What `punktfunk pair --request-access --fp` takes.
+    if let Some(fp) = v["fingerprint"].as_str() {
+        println!("fp        {fp}");
     }
     render_games(v);
 }

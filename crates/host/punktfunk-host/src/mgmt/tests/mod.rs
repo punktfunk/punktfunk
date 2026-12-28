@@ -186,7 +186,7 @@ fn test_app_door(
         test_client_logs_dir(),
         test_access_dir(),
         false,
-        Some([0x5a; 32]),
+        Some([[0x5a; 32], [0x5b; 32]]),
         false,
         // The door reads the box's library copy, as a seat does.
         true,
@@ -261,7 +261,7 @@ fn test_app_native(state: Arc<AppState>, np: Arc<crate::native_pairing::NativePa
         test_access_dir(),
         false,
         // A fixed binding, so a device test signs what the host will check.
-        Some([0x5a; 32]),
+        Some([[0x5a; 32], [0x5b; 32]]),
         false,
         false,
         None,

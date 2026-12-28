@@ -226,6 +226,7 @@
 	"host_codecs": "Codec",
 	"host_ports": "Porte",
 	"host_uniqueid": "ID univoco",
+	"host_fingerprint": "Impronta digitale",
 	"host_power_confirm_body": "Ogni streaming attivo termina prima. Conferma con la password della console.",
 	"host_power_sent": "{action}: richiesta inviata.",
 	"host_power_working": "Invio in corso…",

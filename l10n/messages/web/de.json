@@ -222,6 +222,7 @@
 	"host_codecs": "Codecs",
 	"host_ports": "Ports",
 	"host_uniqueid": "Eindeutige ID",
+	"host_fingerprint": "Fingerprint",
 	"host_power_confirm_body": "Alle aktiven Streams werden zuerst beendet. Mit dem Konsolen-Passwort bestätigen.",
 	"host_power_sent": "{action}: Anfrage gesendet.",
 	"host_power_working": "Wird gesendet…",

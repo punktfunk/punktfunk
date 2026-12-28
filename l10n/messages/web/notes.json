@@ -193,6 +193,7 @@
 	"host_codecs": "Fact name under 'Details' on the Host page; the values are video codec badges such as HEVC and AV1.",
 	"host_ports": "Fact name under 'Details' on the Host page; the values are badges of the network ports the host listens on.",
 	"host_uniqueid": "Fact name under 'Details' on the Host page; the value is the host's permanent identifier string.",
+	"host_fingerprint": "Fact name under 'Details' on the Host page; the value is the fingerprint of the host's certificate, 64 hex digits, which a person compares with the one an app shows, or types into an app.",
 	"host_power_confirm_body": "Body of the confirm dialog for a host power action (sleep, restart, shut down); asks for the web console password.",
 	"host_power_sent": "Toast after the host accepted a power action. action: the action's name, such as Restart or Shut down.",
 	"host_power_working": "Label of the confirm button while a power action is being sent.",

@@ -52,7 +52,7 @@ async fn host_info_publishes_the_hosts_own_fingerprint() {
         test_client_logs_dir(),
         test_access_dir(),
         false,
-        Some([0xab; 32]),
+        Some([[0xab; 32], [0xcd; 32]]),
         false,
         false,
         None,
@@ -61,11 +61,12 @@ async fn host_info_publishes_the_hosts_own_fingerprint() {
     let (status, body) = send(&app, get_req("/api/v1/host")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["fingerprint"], "ab".repeat(32));
+    assert_eq!(body["pq_fingerprint"], "cd".repeat(32));
 
     // An identity that could not be parsed says so rather than publishing a wrong pin.
     let app = test_app(test_state(), None);
     let (_, body) = send(&app, get_req("/api/v1/host")).await;
-    assert!(body["fingerprint"].is_null());
+    assert!(body["fingerprint"].is_null() && body["pq_fingerprint"].is_null());
 }
 
 #[tokio::test]

@@ -250,6 +250,7 @@
 	"host_codecs": "Codecs",
 	"host_ports": "Ports",
 	"host_uniqueid": "Unique ID",
+	"host_fingerprint": "Fingerprint",
 	"host_power_confirm_body": "Every active stream ends first. Confirm with your console password.",
 	"host_power_sent": "{action}: request sent.",
 	"host_power_working": "Sending…",

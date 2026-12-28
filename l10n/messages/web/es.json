@@ -226,6 +226,7 @@
 	"host_codecs": "Códecs",
 	"host_ports": "Puertos",
 	"host_uniqueid": "ID único",
+	"host_fingerprint": "Huella digital",
 	"host_power_confirm_body": "Todas las transmisiones activas se cerrarán primero. Confirma con la contraseña de tu consola.",
 	"host_power_sent": "{action}: solicitud enviada.",
 	"host_power_working": "Enviando…",

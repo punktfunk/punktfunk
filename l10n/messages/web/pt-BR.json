@@ -226,6 +226,7 @@
 	"host_codecs": "Codecs",
 	"host_ports": "Portas",
 	"host_uniqueid": "ID único",
+	"host_fingerprint": "Impressão digital",
 	"host_power_confirm_body": "Toda transmissão ativa é encerrada primeiro. Confirme com a senha do console.",
 	"host_power_sent": "{action}: solicitação enviada.",
 	"host_power_working": "Enviando…",

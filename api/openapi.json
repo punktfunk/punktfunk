@@ -18086,7 +18086,7 @@
               "string",
               "null"
             ],
-            "description": "Hex SHA-256 of this host's leaf certificate — what a client pins. Public by\nconstruction: every client reads it off the handshake. Carried here so a connect link\ncan name it, and a first connect over an untrusted path is verified rather than blind.\n`null` only if the identity could not be parsed.",
+            "description": "Hex SHA-256 of this host's P-256 certificate, the name its clients save it under.\nCarried here so a connect link can name the host. `null` only if the identity could not\nbe parsed.",
             "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
           },
           "gamestream": {
@@ -18120,6 +18120,14 @@
           },
           "ports": {
             "$ref": "#/components/schemas/PortMap"
+          },
+          "pq_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hex SHA-256 of this host's ML-DSA-87 certificate, which an app holds the host to on every\nconnection. Public by construction: every client reads it off the handshake. A connect\nlink carries it, so a first connect over an untrusted path is verified rather than blind.\n`null` only if the identity could not be parsed.",
+            "example": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
           },
           "uniqueid": {
             "type": "string",

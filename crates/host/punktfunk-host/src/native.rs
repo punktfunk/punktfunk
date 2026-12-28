@@ -377,7 +377,7 @@ pub(crate) async fn serve(
         port = opts.port,
         ipv6 = ?ep6.as_ref().map(|_| opts.ipv6),
         source = ?opts.source,
-        fingerprint = %hex::encode(fingerprint),
+        fingerprint = %hex::encode(pq_fingerprint),
         "punktfunk host listening (QUIC) — clients pin this fingerprint"
     );
     crate::bringup::host_start_step("listening");

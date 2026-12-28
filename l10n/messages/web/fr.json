@@ -226,6 +226,7 @@
 	"host_codecs": "Codecs",
 	"host_ports": "Ports",
 	"host_uniqueid": "ID unique",
+	"host_fingerprint": "Empreinte",
 	"host_power_confirm_body": "Tous les flux actifs s’arrêtent d’abord. Confirmez avec le mot de passe de la console.",
 	"host_power_sent": "{action} : demande envoyée.",
 	"host_power_working": "Envoi…",
