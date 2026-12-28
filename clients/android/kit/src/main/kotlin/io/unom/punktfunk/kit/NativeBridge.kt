@@ -717,6 +717,13 @@ object NativeBridge {
      */
     external fun nativeStartAudio(handle: Long, lowLatencyMode: Boolean, isTv: Boolean)
 
+    /**
+     * Find out with silence, once per app start, whether the output really plays lossless surround
+     * in more than 16 bits; sessions then open in what works. Returns at once. [channels] is the
+     * setting, the rest as in [nativeStartAudio].
+     */
+    external fun nativeTestSurround(channels: Int, lowLatencyMode: Boolean, isTv: Boolean)
+
     /** Stop + join the audio thread and close AAudio, without closing the session. No-op on `0`. */
     external fun nativeStopAudio(handle: Long)
 
