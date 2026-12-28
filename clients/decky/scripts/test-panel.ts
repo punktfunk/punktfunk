@@ -21,6 +21,7 @@ const host = (o: Partial<HostView>): HostView => ({
   port: 47989,
   fp: "ab".repeat(32),
   advertisedFp: "",
+  advertisedPq: "",
   moved: false,
   paired: true,
   online: true,
