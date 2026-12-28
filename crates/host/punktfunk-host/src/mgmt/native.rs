@@ -171,7 +171,7 @@ pub(crate) struct NativeClient {
 
 /// The algorithm of the key `c`'s device proves itself with: the one it last proved, else
 /// ML-DSA-87 once it holds a pin, else P-256, which every device paired before 0.49 holds.
-fn key_algorithm(c: &PairedClient) -> crate::https::KeyAlgorithm {
+pub(super) fn key_algorithm(c: &PairedClient) -> crate::https::KeyAlgorithm {
     use crate::https::KeyAlgorithm;
     let proved = c.key_algorithm.as_deref().and_then(KeyAlgorithm::from_id);
     proved.unwrap_or(match c.pin {

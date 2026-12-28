@@ -707,7 +707,7 @@ async fn a_device_writes_only_its_own_pick() {
         assert_eq!(send_cert(&app, put(row, body), fp).await, status, "{why}");
     }
 
-    let pick = |body| device_pick(fp, &fp.to_uppercase(), body).unwrap();
+    let pick = |body| device_pick(body).unwrap();
     let own = Some(DisplayTarget::Own);
     assert_eq!(pick(json!({"screen": "own"})), (own.clone(), None));
     let second = json!({"screen": "own", "topology": "extend"});
@@ -729,6 +729,54 @@ async fn a_device_writes_only_its_own_pick() {
     assert_eq!(row.topology, None, "a monitor drops the topology");
     assert_eq!(row.set_by, Some(SetBy::Device));
     assert_eq!(row.capture_monitor.as_deref(), Some("HDMI-A-1"));
+}
+
+/// An app names itself by its P-256 certificate, whatever its record is named by. Every name of
+/// its own reaches the body's check, and another device's stops before it.
+#[tokio::test]
+async fn a_device_names_its_own_row_by_any_name_it_has() {
+    let path = crate::test_support::scratch().join("pf-mgmt-own-row.json");
+    let _ = std::fs::remove_file(&path);
+    let np =
+        Arc::new(crate::native_pairing::NativePairing::load_with(Some(path), None, false).unwrap());
+    let id = |b: u8| hex::encode([b; 32]);
+    let [fresh, fresh_p256, moved, moved_pin, stale] = [1, 2, 3, 4, 5].map(id);
+    np.add("Fresh", &fresh).unwrap();
+    let mldsa87 = Some(crate::https::KeyAlgorithm::MlDsa87);
+    np.device_hex(&fresh, mldsa87).unwrap();
+    np.add("Moved", &moved).unwrap();
+    assert!(np.hold_pin(&[3; 32], &[4; 32]));
+    np.device_hex(&moved_pin, mldsa87).unwrap();
+    np.add("Paired before", &stale).unwrap();
+    let app = test_app_native(test_state(), np);
+
+    let (own, other) = (StatusCode::UNPROCESSABLE_ENTITY, StatusCode::FORBIDDEN);
+    let rows = [
+        (&fresh, &fresh, own, "its record's name"),
+        (
+            &fresh,
+            &fresh_p256,
+            own,
+            "the P-256 name of a device paired on ML-DSA-87",
+        ),
+        (
+            &fresh,
+            &stale,
+            own,
+            "the P-256 record it left when it paired again",
+        ),
+        (&moved_pin, &moved, own, "the name of a device that moved"),
+        (&moved_pin, &moved_pin, own, "the key it moved to"),
+        (&fresh, &moved, other, "another device's name"),
+        (&fresh, &moved_pin, other, "another device's key"),
+        (&moved_pin, &fresh, other, "another device's record"),
+    ];
+    for (cert, named, status, why) in rows {
+        let unread = serde_json::json!({"screen": "tv"});
+        let uri = format!("/api/v1/display/clients/{named}");
+        let put = json_req(Method::PUT, &uri, unread);
+        assert_eq!(send_cert(&app, put, cert).await, status, "{why}");
+    }
 }
 
 /// The console's layout is offered on Linux only where an available compositor's row places:
