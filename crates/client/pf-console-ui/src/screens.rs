@@ -127,7 +127,8 @@ pub struct Device {
     pub name: String,
     /// The code a host lists this device under, as core reports it with a wait for approval
     /// (`punktfunk_core::client::ConnectParams::on_pending`). It is shown while the request
-    /// waits; the host's web console shows the same one. `None` until a wait brings it.
+    /// waits; the host's web console shows the same one. `None` until a wait brings it: each new
+    /// dial or request starts without one.
     #[serde(rename = "device_code", default)]
     pub code: Option<String>,
     /// The version Settings and the licenses screen show, verbatim: the app's own, with its

@@ -625,7 +625,9 @@ impl Shell {
         match phase {
             SessionPhase::Connecting => {}
             SessionPhase::AwaitingApproval(code) => {
-                self.device.code = Some(code.to_string()).filter(|c| !c.is_empty());
+                if !code.is_empty() {
+                    self.device.code = Some(code.to_string());
+                }
                 self.session_awaiting_approval()
             }
             SessionPhase::Streaming => self.session_streaming(),
@@ -2161,6 +2163,7 @@ impl Shell {
             }
             // The service holds the pad session only while this slot names its request.
             ConsoleCmd::PadSession { req, host_name, .. } => {
+                self.device.code = None;
                 let status = PadSessionStatus {
                     req: req.clone(),
                     name: host_name.clone(),
@@ -2170,6 +2173,7 @@ impl Shell {
                 self.console.put_pad_session(Some(status.clone()));
                 self.pad_session = Some(status);
             }
+            ConsoleCmd::RequestAccess { .. } => self.device.code = None,
             _ => {}
         }
         self.bus.send(cmd);
