@@ -927,6 +927,7 @@ impl Shell {
             }
             Event::TitleListed(game) => self.hold_listed(&game),
             Event::LaunchRefused(why) => self.hold_step(hold::Event::Refused(why)),
+            Event::FirstPicture => self.first_picture(),
             Event::LocalLaunch(answer) => self.hold_step(hold::Event::Local(answer)),
             Event::TitleStatus(read) => self.hold_step(hold::Event::Status(read)),
             Event::Shelf => self.status_step(status::Event::Shelf),
@@ -950,6 +951,7 @@ impl Shell {
             | Timer::LaunchStall
             | Timer::LaunchNoLease
             | Timer::LaunchLimit
+            | Timer::LauncherShown
             | Timer::LaunchGone => self.hold_step(hold::Event::Due(timer)),
             Timer::SeatPoll => self.seat_step(seat::Event::PollDue),
             Timer::StatusPoll => self.status_step(status::Event::RestOver),

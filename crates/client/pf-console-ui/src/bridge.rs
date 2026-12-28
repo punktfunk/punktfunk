@@ -584,6 +584,9 @@ pub enum Push {
     /// `{"req", "phase": PadSessionPhase | null}` under the `PadSession` command's `req`: the
     /// pad session moved on, or with `null` ended.
     PadSession = 27,
+    /// Any JSON: the stream under the console has its first picture. Saying it again changes
+    /// nothing.
+    FirstPicture = 28,
 }
 
 impl Push {
@@ -617,6 +620,7 @@ impl Push {
         Push::DialEnd,
         Push::SeatWake,
         Push::PadSession,
+        Push::FirstPicture,
     ];
 
     /// The kind a host's code names; `None` past the last.
@@ -757,6 +761,10 @@ pub fn apply_push(
             Some(phase) => console.advance_pad_session(&v.req, phase),
             None => console.end_pad_session(&v.req),
         }),
+        Push::FirstPicture => {
+            console.set_first_picture();
+            Some(())
+        }
     };
     applied.map(|()| Routed::Done)
 }
@@ -794,6 +802,7 @@ pub fn slots_for_test(
         ("speed", json(c.speed().map(|s| s.phase))),
         ("notice", json(c.take_notice())),
         ("launch_refused", json(c.take_launch_refused())),
+        ("first_picture", json(c.take_first_picture())),
         ("device_code", json(c.take_device_code())),
         ("licenses", json(c.licenses().as_deref())),
         ("pad_test", json(c.take_pad_test())),

@@ -266,9 +266,8 @@ internal fun LibraryScreen(
                         // Where to come back to when this game exits: this shelf, pin and all.
                         launchedFromLibrary = true,
                         libraryPresetId = pin,
-                        // The host never tracks a launcher tile or the desktop, so there is
-                        // nothing to wait for.
-                        launchHold = game.takeUnless { it.isLauncher || it.isDesktop }?.let {
+                        // The desktop is up already: there is nothing to wait for.
+                        launchHold = game.takeUnless { it.isDesktop }?.let {
                             LaunchHold(
                                 it, target.address, target.effectiveMgmtPort, (dialed.record ?: target).pins,
                                 sourceRect = TileFrames.rect(it.id), streamPort = target.port,

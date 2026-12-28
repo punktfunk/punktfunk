@@ -561,6 +561,33 @@ async fn status_reflects_runtime_state() {
     assert!(!body.to_string().contains("gcm"));
 }
 
+/// A launcher still opening reads `launching`, which holds a client's cover over the stream. The
+/// host can't end a launcher, so not even the operator is offered it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_launcher_that_is_opening_is_not_offered_to_end() {
+    use crate::gamelease::{LauncherWindows, WindowSource};
+    let _serial = crate::session_status::tests::REGISTRY.lock().await;
+    let app = test_app(test_state(), None);
+    for launcher in [true, false] {
+        let mut req = crate::gamelease::tests::req("steam:ui", Default::default(), true);
+        req.launcher = launcher;
+        req.window = LauncherWindows::never()
+            .filter(|_| launcher)
+            .map(WindowSource::Launcher);
+        let lease = crate::gamelease::open(req, Box::new(|| {}));
+        let _session = crate::session_status::register(crate::session_status::Registration {
+            game: Some(lease.shared()),
+            ..crate::session_status::Registration::fake("test-client")
+        });
+        let (_, body) = send(&app, get_req("/api/v1/status")).await;
+        let row = &body["games"][0];
+        let state = if launcher { "launching" } else { "running" };
+        assert_eq!(row["state"], state, "{row}");
+        assert_eq!(row["endable"] == true, !launcher, "{row}");
+    }
+}
+
 #[tokio::test]
 async fn stop_session_clears_runtime_state() {
     // This route quits every live native session, a sibling test's included.

@@ -76,6 +76,7 @@ struct ConsoleHomeView: View {
                     discovery: discovery, power: .shared, nowPlaying: .shared)
             }
             .onChange(of: model.phase) { was, now in report(from: was, to: now) }
+            .onChange(of: model.pictureText) { _, _ in reportPicture() }
             .onChange(of: awaitingApproval) { _, now in
                 if now, model.phase == .connecting { console?.awaitingApproval() }
             }
@@ -189,6 +190,11 @@ struct ConsoleHomeView: View {
         shelf.pinnedPresetID.flatMap { id in presets.presets.first { $0.id == id } }
     }
 
+    /// The stream under the console has its first picture: the console's launch hold counts from it.
+    private func reportPicture() {
+        if !model.pictureText.isEmpty { console?.firstPicture() }
+    }
+
     /// Where the stream the console asked for stands, in the shell's own vocabulary. Idle is
     /// only news after a session: at launch it is where the app already is. The console hears of
     /// its own pad session through `ConsoleModel.follow`, and of no other.
@@ -196,7 +202,10 @@ struct ConsoleHomeView: View {
         guard console?.pad == nil else { return }
         switch now {
         case .connecting, .awaitingTrust: console?.session(.connecting)
-        case .streaming: console?.session(.streaming)
+        case .streaming:
+            console?.session(.streaming)
+            // One that the trust card covered decoded before this.
+            reportPicture()
         case .idle where was != .idle: console?.session(.ended)
         case .idle, .controlling: break
         }

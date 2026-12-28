@@ -3,7 +3,7 @@
 //  Punktfunk
 //
 //  The launch hold: the picked title's cover leaves its shelf tile and holds the screen until
-//  the game is actually up.
+//  the game, or the launcher the tile opens, is actually up.
 //
 
 import PunktfunkKit
@@ -246,10 +246,11 @@ struct LaunchHoldView: View {
             .joined(separator: " \u{b7} ")
     }
 
-    /// Beside the spinner: the dial, then what the host waits on, then the game.
+    /// Beside the spinner: the dial, then what the host waits on, then the game or launcher.
     private var statusLine: Text {
         if connecting { return Text(L10n.libHoldConnecting) }
         if let start { return Text(start) }
+        if entry.isLauncher { return Text(L10n.libHoldOpening(title: entry.title)) }
         return Text(windowWait ? L10n.libHoldWaitingWindow : L10n.libHoldStarting)
     }
 

@@ -775,10 +775,16 @@ object SkiaConsole {
         if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.NOTICE, JSONObject.quote(text))
     }
 
-    /** The held launch's refusal in the host's words, read on the hold's own poll: the hold says it. */
-    private fun tellRefusal() {
+    /**
+     * What the held session knows, read on the hold's own poll: that its first frame is here, which
+     * starts the hold's limits, and the host's refusal, which the hold says.
+     */
+    private fun tellHold() {
         val res = appContext?.resources ?: return
         val session = state.now { pendingSession } ?: return
+        if (NativeBridge.nativeFrameArrived(session.handle)) {
+            NativeBridge.nativeConsolePush(handle, ConsolePush.FIRST_PICTURE, "true")
+        }
         val said = HostText.message(NativeBridge.nativeLaunchRefusal(session.handle)) ?: return
         NativeBridge.nativeConsolePush(handle, ConsolePush.LAUNCH_REFUSED, JSONObject.quote(said.words(res)))
     }
@@ -1016,8 +1022,8 @@ object SkiaConsole {
                 val session = dialed.session
                     .copy(launchedFromLibrary = launchId != null, libraryPresetId = presetId)
                 // The console learns the dial landed and keeps the screen while its launch hold
-                // waits on the game; `ShowStream` releases the session. Only the shell knows
-                // whether it holds: a desktop and a launcher tile start none. A console whose
+                // waits on the title; `ShowStream` releases the session. Only the shell knows
+                // whether it holds: a desktop starts none. A console whose
                 // render thread died never sends `ShowStream`, so it holds nothing.
                 NativeBridge.nativeConsoleSessionPhase(handle, 1, "")
                 val take = onConnected
@@ -1081,7 +1087,7 @@ object SkiaConsole {
         "Probe" to { _ -> resumeDiscovery(); pushHosts() },
         "LoadLicenses" to { _ -> loadLicenses() },
         "FetchLibrary" to { c -> fetchLibrary(c, refreshOnly = false) },
-        "RefreshRunning" to { c -> tellRefusal(); fetchLibrary(c, refreshOnly = true) },
+        "RefreshRunning" to { c -> tellHold(); fetchLibrary(c, refreshOnly = true) },
         "Pair" to ::pair,
         "RequestAccess" to ::requestAccess,
         "SendLogs" to ::sendLogs,

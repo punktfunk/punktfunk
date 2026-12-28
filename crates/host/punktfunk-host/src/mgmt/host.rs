@@ -1179,7 +1179,7 @@ pub(crate) async fn get_status(
                 outcome: g.outcome.and_then(GameOutcome::of),
                 awaiting_window: g.awaiting_window,
                 grace_remaining_s: g.grace_remaining_s,
-                endable: ender.may_end(g.state, g.launched_by.as_deref()),
+                endable: g.trackable && ender.may_end(g.state, g.launched_by.as_deref()),
                 seat: None,
             })
             .collect(),

@@ -1,7 +1,8 @@
-//! What the host waits on before a session's first picture, for the waiting screen.
+//! What the host waits on before a session's first picture, and whether a frame came, for the
+//! waiting screen.
 
 use jni::objects::JObject;
-use jni::sys::{jint, jlong};
+use jni::sys::{jboolean, jint, jlong};
 use jni::EnvUnowned;
 use punktfunk_core::quic::StartStatus;
 
@@ -21,6 +22,21 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartStatus
             .get(handle)
             .and_then(|session| session.client.start_status())
             .map_or(0, packed)
+    })
+}
+
+/// `NativeBridge.nativeFrameArrived(handle): Boolean` — a whole video frame has arrived. It was
+/// received, not shown: a console's launch hold keeps the decoder away. False for a gone session.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeFrameArrived(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+) -> jboolean {
+    jni_guard(false, || {
+        SESSIONS
+            .get(handle)
+            .is_some_and(|session| session.client.frame_arrived())
     })
 }
 

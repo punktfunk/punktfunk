@@ -181,6 +181,12 @@ object NativeBridge {
     external fun nativeStartStatus(handle: Long): Int
 
     /**
+     * A whole video frame has arrived. It was received, not shown: under the console's launch hold
+     * there is no decoder. Poll it until it is true. Cheap; safe on the UI thread.
+     */
+    external fun nativeFrameArrived(handle: Long): Boolean
+
+    /**
      * Run the SPAKE2 PIN ceremony, presenting [certPem]/[keyPem] and offering the ML-DSA-87
      * identity [pqCertPem]/[pqKeyPem] when both are set. Returns the host's verified fingerprint
      * (64-hex) to persist + pin, then, when the host answered the offer, ` 1 ` (pending) or ` 2 `
@@ -1463,6 +1469,7 @@ object NativeBridge {
         const val DIAL_END = 25
         const val SEAT_WAKE = 26
         const val PAD_SESSION = 27
+        const val FIRST_PICTURE = 28
     }
 
     /**

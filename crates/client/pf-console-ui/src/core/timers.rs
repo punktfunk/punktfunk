@@ -29,6 +29,8 @@ pub(crate) enum Timer {
     LaunchNoLease,
     /// The title should be up by now.
     LaunchLimit,
+    /// A launcher the host listed has held for as long as its cover needs.
+    LauncherShown,
     /// The host has listed the title no more for long enough.
     LaunchGone,
     /// The profiles are read again for a seat that comes up.

@@ -16,6 +16,7 @@ you. If you haven't built a plugin yet, start with
 | A tab on each game's page | `serveUi({ title, game })`: [below](#a-tab-on-each-games-page) |
 | Art or details for every game | `defineMetadataPlugin`: [below](#a-source-of-art-and-details) |
 | Games that belong to one account of the launcher | `defineLibraryPlugin({ accounts })`: [below](#tell-accounts-apart) |
+| A tile that opens the launcher itself | `defineLibraryPlugin({ launchers })`: [below](#open-the-launcher-itself) |
 | Work before a game starts | `serveUi({ title, holds })`: [below](#hold-a-launch) |
 | Titles that download before they play | `serveUi({ title, install })`: [below](#install-a-title) |
 | Reacting to events only | `definePlugin({ name, main: async (pf) => … })` from `@punktfunk/host` |
@@ -161,6 +162,38 @@ export const plugin = defineLibraryPlugin({
 
 The kit reports the accounts before the titles. A host that can't store accounts answers 404, and the
 kit then leaves out every title with a `hidden_by`.
+
+## Open the launcher itself
+
+A tile for the launcher, beside its games, is an entry with `role: "launcher"`:
+
+```ts title="src/plugin.ts"
+export const plugin = defineLibraryPlugin({
+  name: "heroic",
+  configSchema: Schema.Struct({}),
+  detect: () => Effect.succeed(true),
+  scan: () => Effect.succeed([]),
+  launchers: () => [
+    {
+      external_id: "launcher",
+      title: "Heroic",
+      role: "launcher",
+      icon: "heroic",
+      launch: { kind: "launcher_ui", value: "heroic" },
+      detect: { process_name: "heroic" },
+    },
+  ],
+});
+```
+
+A client covers the stream with the tile's card and **Opening Heroic…** while the launcher opens:
+
+- `icon` names the brand mark on the card. Without it the card shows a name.
+- `detect.process_name` is the file name of the launcher's own program, without `.exe`. The card then
+  stays until that program has a new window, for up to 60 seconds. Without `detect`, or on a desktop
+  that doesn't tell the host its windows, the card stays for about 2.5 seconds.
+
+The host doesn't follow a launcher after that: closing it never ends the session.
 
 ## Hold a launch
 
