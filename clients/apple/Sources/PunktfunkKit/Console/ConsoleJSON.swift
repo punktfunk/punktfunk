@@ -631,10 +631,13 @@ public enum ConsoleJSON {
         return json.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
-    public static func libraryError(_ req: Any, title: String, body: String, canRetry: Bool)
-        -> String
-    {
-        libraryPhase(req, ["Error": ["title": title, "body": body, "can_retry": canRetry]])
+    /// `pair`: pairing the host again is what helps, and the shelf offers it.
+    public static func libraryError(
+        _ req: Any, title: String, body: String, canRetry: Bool, pair: Bool = false
+    ) -> String {
+        var error: [String: Any] = ["title": title, "body": body, "can_retry": canRetry]
+        if pair { error["pair"] = true }
+        return libraryPhase(req, ["Error": error])
     }
 
     /// `/status` games; an entry without an id has no tile.

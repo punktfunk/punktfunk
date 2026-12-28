@@ -403,7 +403,8 @@ extension ConsoleModel {
                         .libraryPhase,
                         ConsoleJSON.libraryError(
                             req, title: String(localized: L10n.libLoadFailed),
-                            body: error.errorDescription ?? "", canRetry: true))
+                            body: error.errorDescription ?? "", canRetry: true,
+                            pair: error.pairsAgain))
                 case .status(let answer):
                     pushStatus(answer, serial: serial, fp: fp)
                 }

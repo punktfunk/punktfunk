@@ -502,6 +502,11 @@ final class ConsoleJSONTests: XCTestCase {
             "PhasePush", 3,
             ConsoleJSON.libraryError(
                 fetch, title: "Not paired", body: "Pair this device first.", canRetry: false))
+        try check(
+            "PhasePush", 4,
+            ConsoleJSON.libraryError(
+                fetch, title: "Not paired", body: "Pair this device first.", canRetry: false,
+                pair: true))
         let wire = #"{"id": "steam:570", "store": "steam", "title": "Dota 2", "art": {}}"#
         let dota = try JSONDecoder().decode(GameEntry.self, from: Data(wire.utf8))
         try check("GamesPush", 0, ConsoleJSON.libraryGames(fetch, [dota]))
