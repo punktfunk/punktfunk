@@ -1004,7 +1004,7 @@ fn a_capped_vr_session_runs_at_an_even_rate() {
     use pf_vr::proto::{msg::FormatModifier, XB24};
     use punktfunk_core::quic::endpoint;
     use punktfunk_core::Mode;
-    let (cert, key) = endpoint::generate_identity().unwrap();
+    let (cert, key) = endpoint::generate_identity_mldsa87().unwrap();
     let device = hex::encode(endpoint::fingerprint_of_pem(&cert).unwrap());
     let host = host(19959, 5);
     assert!(wait_for(listening), "the host never listened for a driver");
@@ -1408,7 +1408,7 @@ fn a_reconnect_takes_its_own_vr_session_back() {
     }
     let host = host(19897, 2);
     let (stop, driver) = driver(0, 0);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -2498,7 +2498,7 @@ fn a_vr_ask_steals_the_live_vr_session_under_steal() {
     let host = host(19911, 2);
     let (stop, driver) = driver(0, 0);
     let as_new = || {
-        let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+        let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
             identity: Some((cert, key)),
@@ -2643,7 +2643,7 @@ fn bring_up_is_taken(port: u16, steal: bool) {
     // SIGTERM at the quit's bound; a stop after the keep window would send it that much later.
     let termed = by(quit + QUIT_WITHIN + MARGIN, || seen(&fake).1 == 1);
     assert!(termed, "the stop did not start at the user's quit");
-    let identity = || punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let identity = || punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let (cert, key) = identity();
     let connect = |id: (String, String)| {
         NativeClient::connect(ConnectParams {
@@ -2705,7 +2705,7 @@ fn taken_before_bring_up(port: u16, steal: bool) {
     }
     let _fake = fake_steamvr(SteamvrSetup::default());
     let host = host(port, 2);
-    let identity = || punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let identity = || punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let (cert, key) = identity();
     let fp = punktfunk_core::quic::endpoint::fingerprint_of_pem(&cert).unwrap();
     let connect = |id: (String, String)| {
@@ -2878,7 +2878,7 @@ fn a_redial_during_a_slow_start_waits_for_it() {
         ..Default::default()
     });
     let host = host(19921, 2);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -3128,7 +3128,7 @@ fn a_superseded_stop_stops_looking() {
     }
     let fake = fake_steamvr(SteamvrSetup::default());
     let host = host(19932, 4);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -3196,7 +3196,7 @@ fn a_redial_onto_a_starting_steamvr_waits_for_the_launchs_window() {
         ..Default::default()
     });
     let host = host(19928, 2);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -3752,7 +3752,7 @@ fn a_redial_while_only_the_reaper_runs_waits_for_steamvr() {
         ..Default::default()
     });
     let host = host(19946, 2);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),
@@ -4172,7 +4172,7 @@ fn an_exit_during_the_second_setup_starts_nothing() {
 fn a_redial_joins_the_start(port: u16, stage: Stage) {
     let fake = fake_steamvr(Stage::setup());
     let host = host(port, 2);
-    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
     let dial = || {
         NativeClient::connect(ConnectParams {
             vr: Some(headset()),

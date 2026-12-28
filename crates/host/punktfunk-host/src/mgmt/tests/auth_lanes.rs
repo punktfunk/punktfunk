@@ -382,10 +382,10 @@ async fn cert_auth_follows_a_moved_pin() {
     );
 }
 
-/// Once P-256 is refused (1.0.0), a certificate whose key is not ML-DSA-87 (P-256, P-384, or a
-/// key of no device type) hears `client_update_required` on the HTTPS lane, which an app that
-/// doesn't know the code shows in English. The device's ML-DSA-87 certificate passes, and so
-/// does a tunnelled request, whose key the QUIC handshake judged.
+/// A certificate whose key is not ML-DSA-87 (P-256, P-384, or a key of no device type) hears
+/// `client_update_required` on the HTTPS lane, which an app that doesn't know the code shows in
+/// English. The device's ML-DSA-87 certificate passes, and so does a tunnelled request, whose key
+/// the QUIC handshake judged.
 #[tokio::test]
 async fn a_refused_p256_certificate_is_told_to_update() {
     use crate::https::{KeyAlgorithm, PeerCertKey};
@@ -397,7 +397,6 @@ async fn a_refused_p256_certificate_is_told_to_update() {
     let (name, pin) = ([0xc1; 32], [0xd2; 32]);
     np.add("desk", &hex::encode(name)).unwrap();
     assert!(np.hold_pin(&name, &pin));
-    np.refuse_p256();
     let app = test_app_native(test_state(), np);
     let req = |fp: [u8; 32], key: Option<Option<KeyAlgorithm>>| {
         let mut req = get_req("/api/v1/host");
@@ -413,6 +412,8 @@ async fn a_refused_p256_certificate_is_told_to_update() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{key:?}");
         assert_eq!(body["code"], "client_update_required", "{body}");
     }
+    let told = crate::events::refusals(&hex::encode(name));
+    assert_eq!(told, 1, "the owner hears of the device once");
     let (status, body) = send(&app, req(pin, Some(Some(KeyAlgorithm::MlDsa87)))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = send(&app, req(pin, None)).await;

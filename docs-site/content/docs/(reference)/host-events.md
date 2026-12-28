@@ -22,6 +22,7 @@ command or call a webhook on an event, see [Events & hooks](/docs/automation#hoo
 | `pairing.completed` / `pairing.denied` | a pairing is approved / denied | name, fingerprint, plane |
 | `access.granted` / `access.changed` | you pick a device's access when pairing / edit it later | device, `grants` bits, `expires_unix` (absent: no expiry) |
 | `access.expired` | a streaming device's access runs out | device |
+| `access.refused` | a paired device tries to connect with a P-256 key, which the host no longer accepts; once per device until the host restarts | device. It [pairs again](/docs/pairing), after an app update if it needs one |
 | `invite.knock` | a device asks to join through a friend invite, once per device and invite | device, `code` (the code the device shows, to compare), `platform`, `invite` (the invite's id) and `knock` (the request's id). The device chooses the name and the platform itself |
 | `display.created` / `display.released` | a virtual display is created / kept displays are released | backend and mode / count |
 | `library.changed` | the game library changes | `source`: `manual`, a plugin's id, or `box` for the copy of the owner's library that seats on Linux share |

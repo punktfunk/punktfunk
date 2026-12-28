@@ -1252,20 +1252,30 @@ fn render_pending(v: &Value) {
     println!("\napprove with `ctl approve <ID>`, refuse with `ctl deny <ID>`");
 }
 
+/// The `clients` line of a device of the native plane. One still on a P-256 key says that the
+/// host takes it no more: pairing the device again adds a row beside this one.
+fn native_line(r: &Value) -> String {
+    format!(
+        "{:<11} {:<25} {:<12} {:<11} {}{}",
+        "native",
+        trunc(r["name"].as_str().unwrap_or("(unnamed)"), 25),
+        tail(r["fingerprint"].as_str().unwrap_or("")),
+        r["access_level"].as_str().unwrap_or("—"),
+        match r["expires_unix"].as_i64() {
+            None => "permanent".to_string(),
+            Some(t) => format!("unix {t}"),
+        },
+        match r["key_algorithm"].as_str() {
+            Some("p256") => "  no longer works: its key is P-256, pair it again",
+            _ => "",
+        }
+    )
+}
+
 fn render_clients(v: &Value) {
     println!("PLANE       NAME                      FINGERPRINT  ACCESS      EXPIRES");
     for r in v["native"].as_array().into_iter().flatten() {
-        println!(
-            "{:<11} {:<25} {:<12} {:<11} {}",
-            "native",
-            trunc(r["name"].as_str().unwrap_or("(unnamed)"), 25),
-            tail(r["fingerprint"].as_str().unwrap_or("")),
-            r["access_level"].as_str().unwrap_or("—"),
-            match r["expires_unix"].as_i64() {
-                None => "permanent".to_string(),
-                Some(t) => format!("unix {t}"),
-            }
-        );
+        println!("{}", native_line(r));
     }
     for r in v["gamestream"].as_array().into_iter().flatten() {
         // GameStream devices are pinned certificates: no grants, no expiry.
@@ -1414,6 +1424,22 @@ accepted on the command line or from the environment."#;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device this host refuses for its key says so in the list, and no other device does.
+    #[test]
+    fn a_p256_pairing_is_listed_as_dead() {
+        let line = |key: &str| {
+            native_line(&serde_json::json!({
+                "name": "Deck", "fingerprint": "ab".repeat(32), "key_algorithm": key,
+            }))
+        };
+        assert!(
+            line("p256").ends_with("permanent  no longer works: its key is P-256, pair it again")
+        );
+        for works in ["p384", "mldsa87"] {
+            assert!(line(works).ends_with("permanent"), "{works}");
+        }
+    }
 
     /// Pins the cross-language contract. The expected MAC was computed outside this code (openssl
     /// and python agree), so a change to the signed string fails here instead of silently handing

@@ -267,7 +267,8 @@ function pick(obj: unknown, key: string): string | undefined {
 function toneFor(
 	kind: string,
 ): "success" | "destructive" | "secondary" | "outline" {
-	if (kind === "pairing.denied") return "destructive";
+	if (kind === "pairing.denied" || kind === "access.refused")
+		return "destructive";
 	if (kind.endsWith(".connected") || kind.endsWith(".started"))
 		return "success";
 	if (kind === "pairing.completed") return "success";

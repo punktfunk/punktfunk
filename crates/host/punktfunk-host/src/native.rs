@@ -675,11 +675,15 @@ async fn serve_connection(
     let peer = conn.remote_address();
     // Before the wire is looked at: a `pkf1` pairing would bind a P-256 certificate too. This
     // also covers the management lane this connection may carry.
-    let presented = endpoint::peer_fingerprint(&conn).is_some();
-    if presented && host.np.refuses_cert(presented_key(&conn)) {
+    let refused =
+        endpoint::peer_fingerprint(&conn).filter(|_| host.np.refuses_cert(presented_key(&conn)));
+    if let Some(fp) = refused {
         let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
         conn.close(reason.close_code().into(), reason.to_string().as_bytes());
-        tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
+        // A device this host lists is logged by name, once.
+        if !host.np.note_refused(&hex::encode(fp)) {
+            tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
+        }
         return;
     }
     if endpoint::negotiated_alpn(&conn).as_deref() != Some(punktfunk_core::quic::v2::registry::ALPN)
@@ -1405,9 +1409,10 @@ async fn serve_session(
             np.note_mldsa87(&conn, &hex::encode(fp));
         }
         if !authorized {
-            // A certificate its record's pin retired proves nothing. A device that offers that
-            // pin lost its copy of the host's and is told to dial with it. One that offers
-            // another lost its own key and pairs again. One that offers none is an older build.
+            // A certificate its record's pin retired proves nothing. A device that offers that pin
+            // lost its copy of the host's and dials with it. One that offers another pairs again.
+            // One that offers none is an older build. Runs only while the host admits P-256,
+            // which `REFUSE_P256` ends.
             if let Some(retired) = conn.presented_fingerprint().filter(|_| fp.is_none()) {
                 use punktfunk_core::reject::RejectReason;
                 let reason = match first.rollover.as_ref().map(|o| o.pin) {
@@ -1482,8 +1487,9 @@ async fn serve_session(
         }
     }
     if access_only {
-        // A request for access is how a device moves to its ML-DSA-87 certificate without a
-        // stream: the answer comes first, the grant on the dial that follows it.
+        // A request for access moves a device to its ML-DSA-87 certificate without a stream: the
+        // answer comes first, the grant on the dial that follows it. Runs only while the host
+        // admits P-256, which `REFUSE_P256` ends.
         if let Some(host_pq) = hold_offered_pin(np, &host_pq, &conn, &first) {
             rollover(&conn, &mut send, &host_pq).await;
         }
@@ -1605,9 +1611,10 @@ fn presented_key(conn: &quinn::Connection) -> Option<crate::https::KeyAlgorithm>
     crate::https::cert_key_algorithm(certs.first()?)
 }
 
-/// A `pkf1` dial. A client that pairs over `pkf1` still reaches the PIN ceremony, in that
-/// wire's framing; every other `pkf1` dial is closed with the wire-version code, which the
-/// client shows as "update both".
+/// A `pkf1` dial, which gets here only while the host admits P-256: every such client has a P-256
+/// certificate, and `REFUSE_P256` ends that before. A client that pairs reaches the PIN ceremony,
+/// in that wire's framing. Any other dial is closed with the wire-version code, which the client
+/// shows as "update both".
 async fn serve_pkf1(
     conn: quinn::Connection,
     media_socket: Arc<std::net::UdpSocket>,
@@ -1828,7 +1835,8 @@ fn proven_offer(conn: &link::SessionLink, first: &ClientHello) -> Option<([u8; 3
 
 /// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device
 /// ([`proven_offer`]): the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired
-/// device's offer is held.
+/// device's offer is held. It holds one only while the host admits P-256, which
+/// [`REFUSE_P256`](crate::native_pairing) ends: an app offers its pin on that certificate alone.
 fn hold_offered_pin(
     np: &NativePairing,
     host_pq: &[u8; 32],

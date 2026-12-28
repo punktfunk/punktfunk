@@ -273,13 +273,11 @@ pub(crate) async fn require_auth(
     // A certificate this host refuses, paired or not, is an app too old for it. Only the HTTPS
     // listener names the key; the QUIC lane refused its certificate at the handshake.
     let key = req.extensions().get::<PeerCertKey>();
-    let refused = |n: &crate::native_pairing::NativePairing| {
-        presented.is_some() && key.is_some_and(|k| n.refuses_cert(k.0))
-    };
-    if st.native.as_ref().is_some_and(|n| refused(n)) {
+    let device = st.native.as_ref().zip(presented);
+    if let Some((n, fp)) = device.filter(|(n, _)| key.is_some_and(|k| n.refuses_cert(k.0))) {
+        n.note_refused(fp);
         return api_error_coded(StatusCode::FORBIDDEN, "client_update_required");
     }
-    let device = st.native.as_ref().zip(presented);
     if let Some((n, fp)) = device.and_then(|(n, fp)| Some((n, n.device_hex(fp, None)?))) {
         // `effective`, not `is_paired`. The expiry-blind verb answers "is this device listed"
         // (the roster). Authorizing on the listing would leave a lapsed guest on this lane

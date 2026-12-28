@@ -16527,6 +16527,25 @@
           },
           {
             "type": "object",
+            "description": "A listed device tried to connect with a P-256 key, which this host no longer accepts. Its\napp needs an update, or it pairs again. Once a device until the host restarts.",
+            "required": [
+              "device",
+              "kind"
+            ],
+            "properties": {
+              "device": {
+                "$ref": "#/components/schemas/DeviceRef"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "access.refused"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "A device asks to be let in through a friend invite, once per device and invite. Its name,\nits platform and its fingerprint are its own claims until a handshake proves them.",
             "required": [
               "device",
@@ -19744,7 +19763,7 @@
           },
           "key_algorithm": {
             "type": "string",
-            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\ndevice on `p256` moves off it on its next connect from an app or page of 0.49 or newer;\none that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none.",
+            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\nhost of 1.0 or newer refuses a device on `p256`, which pairs again. Always sent; a host\nbefore 0.49 sends none.",
             "example": "mldsa87"
           },
           "last_seen_unix": {

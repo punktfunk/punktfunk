@@ -26,7 +26,7 @@ const WRITES: &[u32] = &[registry::FEATURE_PAD_WRITES];
 
 /// A paired device's certificate, with `grants` on `np`.
 fn device(np: &NativePairing, name: &str, grants: u32) -> (String, String) {
-    let (cert, key) = endpoint::generate_identity().unwrap();
+    let (cert, key) = endpoint::generate_identity_mldsa87().unwrap();
     let access = crate::native_pairing::Access {
         grants,
         expires_unix: None,

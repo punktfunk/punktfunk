@@ -86,7 +86,6 @@ fn a_friend_joins_from_a_link_and_comes_back_until_the_invite_ends() {
     let server = FakeServer::start(true);
     let store = access_store_path("invite-join");
     let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
-    np.refuse_p256();
     let identity = crate::identity::ephemeral().unwrap();
     let host_pin = endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem).unwrap();
     let addr = server.addr.to_string();
