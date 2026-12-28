@@ -1096,6 +1096,15 @@ pub struct AudioWanted {
 
 v2_message!(AudioWanted = reg::MSG_AUDIO_WANTED, { 1 => wanted });
 
+/// `client → host`: `true` stops the video of every screen, `false` starts it again with a
+/// keyframe. The newest one counts, and a session starts with its video on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoPause {
+    pub paused: bool,
+}
+
+v2_message!(VideoPause = reg::MSG_VIDEO_PAUSE, { 1 => paused });
+
 impl FieldValue for [u8; 4] {
     fn put(&self, f: Fields, tag: u64) -> Fields {
         f.bytes(tag, self)
@@ -1167,6 +1176,7 @@ macro_rules! typed_v2_messages {
             $crate::quic::RateLine,
             $crate::quic::HostLoad,
             $crate::quic::v2::msg::AudioWanted,
+            $crate::quic::v2::msg::VideoPause,
             $crate::quic::AudioState,
             $crate::quic::LaunchOutcome,
             $crate::quic::PadSlots,
@@ -1335,6 +1345,20 @@ mod tests {
         let newer = on.fields().bytes(9, &[7; 12]).into_body();
         assert_eq!(AudioWanted::from_body(&newer).unwrap(), on);
         assert!(!AudioWanted::from_body(&[]).unwrap().wanted);
+    }
+
+    /// A field from a newer client is skipped, and a body that says nothing leaves video on.
+    #[test]
+    fn a_pause_stops_video_or_starts_it() {
+        for paused in [true, false] {
+            round_trip(VideoPause { paused });
+        }
+        let on = VideoPause { paused: true };
+        // 0x60 is past the one-byte varints.
+        assert_eq!(on.encode_v2(), [0x40, 0x60, 0x03, 0x01, 0x01, 1]);
+        let newer = on.fields().bytes(9, &[7; 12]).into_body();
+        assert_eq!(VideoPause::from_body(&newer).unwrap(), on);
+        assert!(!VideoPause::from_body(&[]).unwrap().paused);
     }
 
     #[test]
