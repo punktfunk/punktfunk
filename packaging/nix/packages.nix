@@ -101,8 +101,8 @@ let
       outputHashes = {
         "git+https://github.com/microsoft/windows-rs?rev=58217a690#58217a690d6256ee229044a174de67d72d28bc35" =
           "sha256-zarqTTlHYV0NYyBbVhe8UNHYpn8RFcfl8uBQF1T5Nqc=";
-        "git+https://github.com/unom-io/hermir?rev=3b32c2d82dd34ea511989252c69aa9ee93d6f1d8#3b32c2d82dd34ea511989252c69aa9ee93d6f1d8" =
-          "sha256-QwNlLTuWSpxn3d69eQrO4Lx/r+mRtto7Q5DD0QwWNL0=";
+        "git+https://github.com/unom-io/hermir?rev=eb27825ec4afd57be8738c6215ac7f8e61231ead#eb27825ec4afd57be8738c6215ac7f8e61231ead" =
+          "sha256-UNrtFTfTfgLjqxw0eK+K9L/+U3L9JKD2oDnrmR9m5TA=";
         "git+https://github.com/unom-io/omur?rev=18981af0cd66380b06cbf520ce340f51a195cc8c#18981af0cd66380b06cbf520ce340f51a195cc8c" =
           "sha256-RKpiC4Wod7drx9m+8Fsju8yUdcMqSpcjs4Yg6whN9kM=";
         "git+https://github.com/unom-io/usbfs-iso?rev=cb838399ad63c4c34bf47d8f1a920d9042274831#cb838399ad63c4c34bf47d8f1a920d9042274831" =
