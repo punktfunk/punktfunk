@@ -30,7 +30,8 @@ pub(super) struct GapReport {
 }
 
 pub(super) struct RxGap {
-    last_rx: Instant,
+    /// `None` while the next datagram ends no silence ([`Self::restart`]).
+    last_rx: Option<Instant>,
     last_poll: Instant,
     unpolled_max: Duration,
     seen: u64,
@@ -46,7 +47,7 @@ pub(super) struct RxGap {
 impl RxGap {
     pub(super) fn new(now: Instant) -> Self {
         Self {
-            last_rx: now,
+            last_rx: Some(now),
             last_poll: now,
             unpolled_max: Duration::ZERO,
             seen: 0,
@@ -56,6 +57,13 @@ impl RxGap {
             last_report: None,
             max_silence: Duration::ZERO,
         }
+    }
+
+    /// The client stopped the video or started it again: the silence before the next datagram is
+    /// its own doing.
+    pub(super) fn restart(&mut self) {
+        self.last_rx = None;
+        self.unpolled_max = Duration::ZERO;
     }
 
     /// The longest silence that ended since the last call. One still open is not in it yet.
@@ -82,8 +90,10 @@ impl RxGap {
         }
         self.seen = packets_received;
         self.window_count += new;
-        let silence = now.saturating_duration_since(self.last_rx);
-        self.last_rx = now;
+        let silence = self
+            .last_rx
+            .replace(now)
+            .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
         self.max_silence = self.max_silence.max(silence);
         let unpolled = std::mem::take(&mut self.unpolled_max);
         let pps = self.cadence?;
@@ -196,6 +206,20 @@ mod tests {
             count += 1;
             assert!(g.observe(t0 + ms(i * 250), count).is_none());
         }
+    }
+
+    #[test]
+    fn a_silence_the_client_asked_for_is_no_hole() {
+        let t0 = Instant::now();
+        let mut g = RxGap::new(t0);
+        let (t, mut count) = warmed(&mut g, t0);
+        g.take_max_silence();
+        g.restart();
+        count += 1;
+        assert!(g.observe(t + ms(60_000), count).is_none());
+        assert_eq!(g.take_max_silence(), Duration::ZERO);
+        count += 1;
+        assert!(g.observe(t + ms(60_300), count).is_some(), "the next is");
     }
 
     #[test]

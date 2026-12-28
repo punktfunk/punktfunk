@@ -332,8 +332,8 @@ impl Reassembler {
         done.unwrap_or_default()
     }
 
-    /// Measure the session's opening train, for [`Self::take_train`]. Needs
-    /// [`Self::set_note_arrivals`], which stamps the packets.
+    /// Measure the next opening train, for [`Self::take_train`]: the session's, or one after a
+    /// video pause. Needs [`Self::set_note_arrivals`], which stamps the packets.
     pub fn set_measure_train(&mut self, on: bool) {
         self.train = on.then(|| Box::new(Arrivals::new()));
     }
@@ -343,8 +343,8 @@ impl Reassembler {
         self.train.as_ref().is_some_and(|t| t.begun())
     }
 
-    /// How the opening train arrived, once per session: when it is complete, or at `now_us` on
-    /// the monotonic clock with what has come 100 ms after its first packet.
+    /// How the opening train arrived, once per [`Self::set_measure_train`]: when it is complete,
+    /// or at `now_us` on the monotonic clock with what has come 100 ms after its first packet.
     pub fn take_train(&mut self, now_us: u64) -> Option<crate::quic::v2::report::Arrival> {
         let train = self.train.as_mut()?;
         train.close_overdue(now_us);

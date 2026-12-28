@@ -1998,6 +1998,24 @@ impl NativeClient {
             .map_err(|_| PunktfunkError::Closed)
     }
 
+    /// Tell the host to send no video (`true`), or to send it again (`false`), for an app whose
+    /// picture nobody sees. Sound, input and the session go on. Video starts again with a
+    /// keyframe, and no frame from before it reaches [`next_frame`](Self::next_frame), so call
+    /// this with `false` once the decoder is up. The newest call counts.
+    /// [`PunktfunkError::Unsupported`] toward a host that can't: it sends on, and the embedder
+    /// drains the frames.
+    pub fn set_video_paused(&self, paused: bool) -> Result<()> {
+        let can = self
+            .features()
+            .has(crate::quic::v2::registry::FEATURE_VIDEO_PAUSE);
+        if !can {
+            return Err(PunktfunkError::Unsupported("a video pause"));
+        }
+        self.shared.video_paused.store(paused, Ordering::Release);
+        self.shared.wake_pump();
+        Ok(())
+    }
+
     /// Mute this client's own speakers. Nothing leaves for the host: it keeps encoding, and a
     /// session joined to the same sink keeps hearing the game. Packets keep arriving and keep
     /// decoding — the embedder zeroes only what it queues for the device — so the decoder never
