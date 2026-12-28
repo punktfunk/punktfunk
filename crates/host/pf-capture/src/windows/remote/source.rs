@@ -178,7 +178,9 @@ impl<T: Transport> RemoteSource<T> {
     pub(crate) fn supervise(&mut self, local: Local, rungs: &mut dyn Rungs) -> Result<()> {
         let now = (self.clocks.now)();
         let drain = self.telemetry.map_or(0, |t| t.drain_progress());
-        if drain != self.drain_seq {
+        // With no encoder open, as in a client's video pause, nothing counts the source's frames:
+        // the gap stays at zero, and the next encoder's first tick finds no old one.
+        if drain != self.drain_seq || self.telemetry.is_none() {
             self.drain_seq = drain;
             self.last_drain = now;
         }
