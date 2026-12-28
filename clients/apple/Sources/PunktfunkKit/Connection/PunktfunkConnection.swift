@@ -2953,9 +2953,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// device produced it; the core clamps to `PUNKTFUNK_HID_REPORT_MAX` and copies before
     /// returning, so the pointer may target a caller-owned REUSABLE buffer — this runs at the
     /// controller's own report rate (~66 Hz over BLE) and must not allocate per call. Best-effort
-    /// non-blocking enqueue (state reports are idempotent snapshots); pointless unless the pad
-    /// declared `.steamController2` — the host drops it elsewhere. Thread-safe; silently dropped
-    /// after close, and gated on the GAMEPAD grant like every other controller send.
+    /// non-blocking enqueue (state reports are idempotent snapshots). For a pad declared as another
+    /// kind, core sends the report's trackpads and motion typed instead. Thread-safe; silently
+    /// dropped after close, and gated on the GAMEPAD grant like every other controller send.
     public func sendHidReport(pad: UInt8, _ data: UnsafeRawBufferPointer) {
         guard let base = data.baseAddress, !data.isEmpty else { return }
         // Raw pad input rides the GAMEPAD grant (it IS controller input) — same gate as `send`.

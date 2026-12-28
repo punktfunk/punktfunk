@@ -490,7 +490,7 @@ public final class GamepadCapture {
 
     /// Emulate `type` for the rest of this stream. The host builds a pad from its arrival and
     /// never swaps a built one, so each slot whose declared kind moves is closed and reopened.
-    /// The SC2 passthrough declares its own kind and is left alone.
+    /// The SC2 passthrough does the same for its pads (`Sc2Capture.setPadType`).
     public func setPadType(_ type: PunktfunkConnection.GamepadType) {
         padType = type
         for slot in slots {
