@@ -1304,7 +1304,11 @@ mod person {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             body,
-            serde_json::json!({"challenge": "07".repeat(32), "seat": PERSON_SEAT})
+            serde_json::json!({
+                "challenge": "07".repeat(32),
+                "seat": PERSON_SEAT,
+                "device": &keyed,
+            })
         );
         let (status, body) = as_device(&app, ask(PERSON), &bare).await;
         assert_eq!(status, StatusCode::CONFLICT);

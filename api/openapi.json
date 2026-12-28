@@ -24128,13 +24128,19 @@
         "type": "object",
         "description": "`POST /profiles/{id}/unlock-challenge`: `seat` for a profile on a person's own Linux account,\n`profile` for a locked one, never both.",
         "required": [
-          "challenge"
+          "challenge",
+          "device"
         ],
         "properties": {
           "challenge": {
             "type": "string",
             "description": "32 random bytes, lowercase hex: good for one proof within two minutes.",
             "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "device": {
+            "type": "string",
+            "description": "The fingerprint this host knows the calling device by, 64 lowercase hex characters, as\nthe signed message names the device. It is that of the certificate the device paired\nwith, which isn't the one it calls with once it moved to ML-DSA-87.",
+            "example": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
           },
           "profile": {
             "type": "string",
