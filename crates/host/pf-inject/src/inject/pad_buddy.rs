@@ -187,6 +187,11 @@ impl BuddyHub {
         }
     }
 
+    /// Whether a buddy plays `slot`.
+    pub fn shared(&self, slot: u8) -> bool {
+        index(slot).is_some_and(|i| !self.lock()[i].posts.is_empty())
+    }
+
     /// Changes whenever a post on `slot` does.
     pub fn posts_gen(&self, slot: u8) -> u32 {
         index(slot).map_or(0, |i| self.posts_gen[i].load(Ordering::Acquire))

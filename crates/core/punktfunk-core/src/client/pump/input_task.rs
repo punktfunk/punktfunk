@@ -16,9 +16,9 @@
 //! key events. A touchpad-mode pad folds as usual except its touchpad click; its touchpads, like
 //! a full pad's, arrive as contacts and move the pointer.
 //!
-//! Every datagram passes the live grants ([`granted`]): what they refuse never goes out. The
-//! host drops the same classes; the gate runs after the controller-mouse fold, so those pads
-//! need only the pointer grant.
+//! Every datagram passes the live grants ([`granted`]): what they refuse never goes out. A pad's
+//! arrival and removal always go out. The host drops the same events; the gate runs after the
+//! controller-mouse fold, so those pads need only the pointer grant.
 
 use super::super::pad_mouse::{PadMouse, TICK};
 use super::super::pad_touch::Contact;
@@ -79,10 +79,10 @@ fn is_edge(kind: InputKind) -> bool {
     )
 }
 
-/// Whether the live grants cover `ev`'s [`crate::quic::classify`] class.
+/// Whether the live grants let `ev` out ([`crate::quic::input_passes`]).
 fn granted(grants: &AtomicU32, ev: InputEvent) -> bool {
     let grants = grants.load(std::sync::atomic::Ordering::Relaxed);
-    grants & crate::quic::classify(ev.kind).bit() != 0
+    crate::quic::input_passes(grants, ev.kind)
 }
 
 /// Send `ev` as a datagram when the live grants cover it.
@@ -276,7 +276,9 @@ impl TapReleases {
 }
 
 /// One seq-stamped snapshot per pad flagged in `dirty`; clears the flags. Each send replaces
-/// the pad's owed copies ([`EdgeRepeats::sent`]).
+/// the pad's owed copies ([`EdgeRepeats::sent`]). A snapshot the grants refuse takes no seq: a
+/// removal goes out without the grant, and one stamped 128 past the last snapshot the host heard
+/// reads as stale there.
 fn flush_dirty(
     conn: &ClientConn,
     grants: &AtomicU32,
@@ -289,7 +291,7 @@ fn flush_dirty(
         if !std::mem::take(&mut dirty[idx]) {
             continue;
         }
-        if let Some(snap) = pads[idx].as_mut() {
+        if let Some(snap) = pads[idx].as_mut().filter(|s| granted(grants, s.to_event())) {
             seq[idx] = seq[idx].wrapping_add(1);
             snap.seq = seq[idx];
             send_granted(conn, grants, snap.to_event());
@@ -930,6 +932,36 @@ mod tests {
         seen.sort_unstable();
         let placed = 1 | ARRIVAL_FLAG_PLACED;
         assert_eq!(seen, [3, 3, 3, placed, placed, placed]);
+        task.abort();
+    }
+
+    /// A pad swapped while the gamepad grant is away: its removal and the next pad's arrival go
+    /// out, and its state does not. The removal's seq follows the last one the host heard.
+    #[tokio::test]
+    async fn a_pad_is_declared_without_the_gamepad_grant() {
+        let (_server, _client, client_conn, host_conn) = loopback().await;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = client(crate::quic::GRANT_ALL & !crate::quic::GRANT_GAMEPAD);
+        let args = mouse_args(&client);
+        let task = tokio::spawn(run(client_conn, rx, no_touch(), true, false, args));
+        let event = |kind| InputEvent {
+            kind,
+            code: 2,
+            ..key_down(0)
+        };
+        tx.send(button(gamepad::BTN_A, 0)).unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        tx.send(event(InputKind::GamepadRemove)).unwrap();
+        tx.send(event(InputKind::GamepadArrival)).unwrap();
+        tx.send(button(gamepad::BTN_B, 0)).unwrap();
+        let first = next_event(&host_conn, &[]).await;
+        assert_eq!(first.kind, InputKind::GamepadRemove, "no state before it");
+        assert_eq!(crate::input::decode_gamepad_remove(first.flags), (0, 1));
+        // The arrival, then its two re-sends: the pressed button cancels the removal's.
+        for _ in 0..3 {
+            let next = next_event(&host_conn, &[]).await;
+            assert_eq!(next.kind, InputKind::GamepadArrival, "still no state");
+        }
         task.abort();
     }
 

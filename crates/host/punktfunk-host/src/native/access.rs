@@ -139,9 +139,9 @@ pub(super) async fn access_lifecycle(
                     close_rejected(&conn, punktfunk_core::reject::RejectReason::AccessExpired).await;
                     return;
                 }
-                // Live mask updates now; the datagram filter reads it on the next event.
-                // Wider-mask resources stay up and starve (tearing a live uinput pad is churn).
-                // Clipboard is the cheap exception: clear the flag, stop forwarding copies.
+                // Live mask updates now; the datagram filter reads it on the next event, and the
+                // input thread lets go of what a withdrawn grant covered within one poll.
+                // Clipboard has a flag of its own: clear it, stop forwarding copies.
                 controls.grants.store(st.grants, Ordering::Relaxed);
                 controls.ceiling.store(st.grants, Ordering::Relaxed);
                 if st.grants & GRANT_CLIPBOARD == 0 {

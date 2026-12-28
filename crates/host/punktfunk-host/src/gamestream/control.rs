@@ -3283,6 +3283,7 @@ mod tests {
                 Buzzing {
                     levels,
                     hidout: vec![],
+                    ..Default::default()
                 },
             );
             let case = format!("capabilities {caps:#06x}, triggers {triggers:x?}");
@@ -3308,6 +3309,7 @@ mod tests {
             let game = Buzzing {
                 levels: (0, 0, 0, 0),
                 hidout: vec![set],
+                ..Default::default()
             };
             let mut client = Playing::new(2, caps, game);
             assert_eq!(client.hears(), want, "capabilities {caps:#06x}");
@@ -3347,6 +3349,7 @@ mod tests {
                     effect(1, [0x21, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
                     effect(0, [0x26, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
                 ],
+                ..Default::default()
             };
             // Every capability but the sensors, which the client would be asked for.
             let mut client = Playing::new(kind, 0x01cf, game);
@@ -3484,6 +3487,7 @@ mod tests {
         let quiet = || Buzzing {
             levels: (0, 0, 0, 0),
             hidout: vec![],
+            ..Default::default()
         };
         // Type, length, pad, rate, sensor.
         let ask = |sensor: u8, hz: u8| vec![0x01, 0x55, 5, 0, 0, 0, hz, 0, sensor];
