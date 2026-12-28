@@ -29,7 +29,7 @@ final class ScanoutPacer: @unchecked Sendable {
     static let baseBackoff: CFTimeInterval = 2
     static let maxBackoff: CFTimeInterval = 30
     static let probeSpan: CFTimeInterval = 1
-    /// A present whose callback has not come in this long is presumed lost (`PresentGate`).
+    /// A present whose callback has not come in this long is presumed lost.
     static let staleAfter: CFTimeInterval = 0.1
 
     private struct Present {

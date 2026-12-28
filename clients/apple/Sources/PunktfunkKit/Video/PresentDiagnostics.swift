@@ -305,7 +305,7 @@ final class PresentFlight: @unchecked Sendable {
 /// histogram in panel steps (`judder` = the share outside the modal step), how far each interval
 /// strayed from the source's own spacing (`cadErrMs`), and decoded→glass (`displayMs`).
 /// Always to os_log; stdout under PUNKTFUNK_PRESENT_DEBUG=1. Lock-guarded — `presented` lands
-/// on a Metal callback thread, the tvOS video plane's on main.
+/// on a Metal callback thread.
 final class PresentDebugStats: @unchecked Sendable {
     /// The session's cadence loop, for the line's `cadence` segment — `nil` under the latency
     /// intent. `late` counts frames whose due time had already passed when they became
@@ -336,8 +336,8 @@ final class PresentDebugStats: @unchecked Sendable {
     /// and one whole refresh of the display stage lives INSIDE the link, not in our pairing.
     private var vendLeadMs: [Double] = []
     /// Presented-but-not-yet-on-glass drawables right now / the window's peak — the direct
-    /// measurement of the layer image-queue depth the stage-3 gate exists to bound (stage-2 on a
-    /// 120 Hz panel saturates this at ~maximumDrawableCount; stage-3 pegs it at the gate depth).
+    /// measurement of the layer image-queue depth (arrival pacing on a 120 Hz panel saturates
+    /// this at ~maximumDrawableCount).
     private var inFlight = 0
     private var maxInFlight = 0
     /// The session's pace name for the line's `pace=` field, read per line.
@@ -366,7 +366,7 @@ final class PresentDebugStats: @unchecked Sendable {
         self.scanoutSwitches = scanoutSwitches
     }
 
-    /// One present on arrival or glass pacing: issued through the Direct gate, synced to the
+    /// One present on arrival pacing: issued through the Direct gate, synced to the
     /// panel, both or neither.
     func issuedPresent(direct: Bool, synced: Bool) {
         lock.lock()
@@ -385,9 +385,9 @@ final class PresentDebugStats: @unchecked Sendable {
 
     func emptyWake() { lock.lock(); empty += 1; lock.unlock() }
 
-    /// A wake that found the stage-3 gate closed (a present still in flight) — the frame stays in
-    /// the ring for the handler's re-signal. Includes display-link ticks while gated; a high count
-    /// is normal, it just shows the gate working.
+    /// Arrival pacing: a wake that left the frame in the ring, because its slot already carries a
+    /// present or the Direct gate waits for one to flip. A high count is normal: it includes
+    /// display-link ticks.
     func gatedWake() { lock.lock(); gated += 1; lock.unlock() }
 
     /// Deadline pacing: a decoded frame is waiting but the link hasn't vended this interval's
@@ -481,7 +481,7 @@ final class PresentDebugStats: @unchecked Sendable {
                 sorted[sorted.count - 1])
     }
 
-    func flushIfDue(ring: FrameStore<ReadyFrame>, gate: PresentGate?) {
+    func flushIfDue(ring: FrameStore<ReadyFrame>) {
         lock.lock()
         let now = CACurrentMediaTime()
         guard now - last >= 1 else { lock.unlock(); return }
@@ -522,13 +522,13 @@ final class PresentDebugStats: @unchecked Sendable {
         let line = String(
             format: "pf-present pace=%@ linkMs=%.2f decoded=%d ok=%d fail=%d empty=%d "
                 + "gated=%d noDrawable=%d dropped=%d qDrop=%d qDry=%d maxRenderMs=%.1f "
-                + "inflightMax=%d forced=%d direct=%d synced=%d scanSwitch=%d "
+                + "inflightMax=%d direct=%d synced=%d scanSwitch=%d "
                 + "glassDeltaMs p50=%.2f max=%.2f n=%d "
                 + "latchMs p50=%.2f max=%.2f vendLeadMs p50=%.2f max=%.2f",
             pace(), linkPeriod() * 1000,
             decoded, ok, failed, empty, gated, noDrawable, dropped,
             smoothing.overflowDrops, smoothing.underflows, maxRenderMs, inflightMax,
-            gate?.drainForced() ?? 0, directPresents, syncedPresents, scanoutSwitches(),
+            directPresents, syncedPresents, scanoutSwitches(),
             p50, dMax, deltas.count, latchP50, latchMax,
             vendP50, vendMax) + glassLine + cadenceLine
         directPresents = 0; syncedPresents = 0
