@@ -12,11 +12,11 @@ final class LaunchHoldRuleTests: XCTestCase {
 
     private func step(
         _ state: String?, window: Bool = false, download: LaunchHoldRule.Download? = nil,
-        after elapsed: TimeInterval = 0
+        after elapsed: TimeInterval = 0, launcherListed: TimeInterval? = nil
     ) -> LaunchHoldRule {
         LaunchHoldRule.step(
             LaunchHoldRule.Title(state: state, awaitingWindow: window, download: download),
-            elapsed: elapsed, cap: cap, noLease: noLease)
+            elapsed: elapsed, cap: cap, noLease: noLease, launcherListed: launcherListed)
     }
 
     private let starting = LaunchHoldRule.keep(windowWait: false, download: nil)
@@ -40,6 +40,38 @@ final class LaunchHoldRuleTests: XCTestCase {
         }
         // A window wait only counts on a running game.
         XCTAssertEqual(step("window", window: true), .reveal)
+    }
+
+    /// A launcher holds for its floor whatever the host says, and past it while the host still
+    /// waits for the launcher's window.
+    func testALauncherHoldsForItsFloor() {
+        XCTAssertEqual(step("untracked", launcherListed: 0), starting)
+        XCTAssertEqual(step("untracked", after: 9, launcherListed: 2.4), starting)
+        XCTAssertEqual(step("untracked", after: 9, launcherListed: 2.5), .reveal)
+        XCTAssertEqual(step("launching", after: 60, launcherListed: 60), starting)
+        XCTAssertEqual(step("launching", after: 120, launcherListed: 120), .reveal)
+    }
+
+    /// The second at which a hold polled once a second lifts, the picture there from `picture` on.
+    private func reveals(_ state: String?, picture: Int?) -> Int? {
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        let title = LaunchHoldRule.Title(state: state)
+        var began: Date?
+        return (0...400).first { second in
+            let now = start.addingTimeInterval(TimeInterval(second))
+            began = LaunchHoldRule.capsBegan(
+                began, picture: picture.map { second >= $0 } ?? false, title: title, now: now)
+            let elapsed = began.map { now.timeIntervalSince($0) } ?? 0
+            return step(state, after: elapsed) == .reveal
+        }
+    }
+
+    /// A Steam that still starts gives neither a picture nor a row, however long. After the first
+    /// picture the host has 15 s to list the title. A row before the picture starts the caps too.
+    func testTheCapsCountFromTheFirstPictureOrTheFirstRow() {
+        XCTAssertNil(reveals(nil, picture: nil))
+        XCTAssertEqual(reveals(nil, picture: 40), 55)
+        XCTAssertEqual(reveals("launching", picture: 200), 120)
     }
 
     /// A title the host never lists holds only the short cap.

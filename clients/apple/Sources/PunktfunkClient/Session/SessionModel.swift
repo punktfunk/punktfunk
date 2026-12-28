@@ -100,7 +100,8 @@ struct SessionUI {
 
 /// How long the launch hold waits on a title the host still calls `launching`, or `running` without
 /// its window (a cold Steam boot with shader work runs to minutes), and on one the host never lists
-/// at all (the launch did not resolve; the host logs it and streams on).
+/// at all (the launch did not resolve; the host logs it and streams on). Both count from
+/// `LaunchHoldRule.capsBegan`.
 private let launchHoldMax: TimeInterval = 120
 private let launchNoLease: TimeInterval = 15
 /// The demo host's pretend start: the cover's 0.75 s flight, its details, then a beat of
@@ -574,11 +575,9 @@ final class SessionModel: ObservableObject {
         activeHost = host
         launchedTitleID = launchID
         launchedShelf = shelf
-        // The host never tracks a launcher tile, so there is nothing to wait for.
         launchSeq += 1
-        launchHold = hold ?? launchID.flatMap(LaunchedEntry.take).flatMap {
-            $0.entry.isLauncher
-                ? nil : LaunchHoldTarget(entry: $0.entry, sourceRect: $0.rect, seq: launchSeq)
+        launchHold = hold ?? launchID.flatMap(LaunchedEntry.take).map {
+            LaunchHoldTarget(entry: $0.entry, sourceRect: $0.rect, seq: launchSeq)
         }
         launchWindowWait = false
         launchDownload = nil
@@ -1621,7 +1620,8 @@ final class SessionModel: ObservableObject {
         }
         launchWatch?.cancel()
         launchWatch = Task { [weak self] in
-            var began = Date()
+            var began: Date?
+            var listed: Date?
             while !Task.isCancelled {
                 let answer = await LibraryClient.statusIfAnswered(target)
                 // A cancelled read comes back as a miss.
@@ -1629,12 +1629,16 @@ final class SessionModel: ObservableObject {
                 let title = answer.map {
                     LaunchHoldRule.Title(of: hold, games: $0.games, downloads: $0.downloads)
                 }
+                if hold.isLauncher, listed == nil, title?.state != nil { listed = Date() }
+                began = LaunchHoldRule.capsBegan(
+                    began, picture: self?.picture != nil, title: title, now: Date())
                 let step = LaunchHoldRule.step(
-                    title, elapsed: Date().timeIntervalSince(began), cap: launchHoldMax,
-                    noLease: launchNoLease)
+                    title, elapsed: began.map { Date().timeIntervalSince($0) } ?? 0,
+                    cap: launchHoldMax, noLease: launchNoLease,
+                    launcherListed: listed.map { Date().timeIntervalSince($0) })
                 switch step {
                 case .keep(let windowWait, let download):
-                    if step.restartsClock { began = Date() }
+                    if step.restartsClock, began != nil { began = Date() }
                     if self?.launchDownload != download { self?.launchDownload = download }
                     if self?.launchWindowWait != windowWait { self?.launchWindowWait = windowWait }
                 case .unchanged:

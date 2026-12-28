@@ -224,6 +224,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         bridge.phase(phase, message: message)
     }
 
+    func firstPicture() { bridge.push(.firstPicture, "true") }
+
     /// The host holds the dial for its operator.
     func awaitingApproval() {
         guard let pad else { return session(.awaitingApproval) }
