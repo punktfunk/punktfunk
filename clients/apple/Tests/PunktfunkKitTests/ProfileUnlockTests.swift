@@ -321,6 +321,35 @@ final class ProfileUnlockTests: XCTestCase {
         XCTAssertNil(UnlockChallenge(json: Data("[]".utf8)))
     }
 
+    /// The message names the device as the challenge does, by either of its own fingerprints. A
+    /// challenge for a fingerprint this device does not have shows no sheet.
+    func testAKeyProofNamesTheDeviceAsTheChallengeDoes() async throws {
+        let (p256, pq) = (device, Data(repeating: 0xab, count: 32))
+        func signs(_ named: Data?, p256: Data?) async throws -> Data? {
+            let keys = SoftwareUnlockKeys()
+            _ = try keys.create(host: box, profile: "anna")
+            let c = challenge
+            let flow = ProfileUnlocker(
+                keys: keys, host: box, device: p256, pqDevice: pq, hostName: "Desk"
+            ) { _ in UnlockChallenge(challenge: c, names: .profile("anna"), device: named) }
+            _ = await flow.before(row(.pinKey), prompt: PromptScript([nil]).prompt)
+            return keys.signed.first
+        }
+        func message(_ named: Data) -> Data? {
+            ProfileUnlock.message(challenge: challenge, profile: "anna", device: named, box: box)
+        }
+        var signed = try await signs(nil, p256: p256)
+        XCTAssertEqual(signed, message(p256), "a host before 1.0.0")
+        signed = try await signs(p256, p256: p256)
+        XCTAssertEqual(signed, message(p256))
+        signed = try await signs(pq, p256: p256)
+        XCTAssertEqual(signed, message(pq))
+        signed = try await signs(Data(repeating: 9, count: 32), p256: p256)
+        XCTAssertNil(signed)
+        signed = try await signs(nil, p256: nil)
+        XCTAssertNil(signed)
+    }
+
     func testARowSaysWhatItNeedsAndALockedSeatDials() throws {
         let raw = """
             [{"id":"a","display_name":"A","unlock":"key","seat":{"state":"stopped"}},
@@ -541,7 +570,9 @@ extension ProfileUnlockTests {
             let body = try JSONSerialization.data(withJSONObject: try XCTUnwrap(v["body"]))
             let want: UnlockChallenge.Names? = (v["seat"] as? String).map { .seat($0) }
                 ?? (v["profile"] as? String).map { .profile($0) }
-            XCTAssertEqual(UnlockChallenge(json: body)?.names, want, "\(v)")
+            let parsed = UnlockChallenge(json: body)
+            XCTAssertEqual(parsed?.names, want, "\(v)")
+            XCTAssertEqual(parsed?.device, try v["device"].map(unhex), "\(v)")
             XCTAssertEqual(want == nil, v["refused"] as? Bool == true, "\(v)")
         }
     }

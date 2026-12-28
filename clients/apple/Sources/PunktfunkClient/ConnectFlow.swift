@@ -293,6 +293,7 @@ struct ConnectFlow {
         return ProfileUnlocker(
             keys: keys, host: pin,
             device: (try? ClientIdentityStore.shared.load())?.identity.fingerprint,
+            pqDevice: (try? ClientIdentityStore.postQuantum.load())?.identity.fingerprint,
             hostName: host.displayName
         ) { id in
             try await LibraryClient.unlockChallenge(id: id, on: target)
