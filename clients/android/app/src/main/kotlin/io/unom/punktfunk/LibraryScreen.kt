@@ -45,6 +45,7 @@ import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.models.ActiveSession
 import io.unom.punktfunk.models.LaunchHold
+import io.unom.punktfunk.models.PendingTrust
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -92,7 +93,8 @@ internal sealed class LibState {
         val grants: Int? = null,
     ) : LibState()
 
-    data class Message(val text: Say) : LibState() // unauthorized / empty / error
+    /** Unauthorized, empty or failed. [pairs]: pairing the host again is what helps. */
+    data class Message(val text: Say, val pairs: Boolean = false) : LibState()
 }
 
 /**
@@ -129,6 +131,8 @@ internal fun LibraryScreen(
     desktops: List<DesktopTile> = emptyList(),
     /** Drawn over the sections: the shelf chips. */
     header: (@Composable () -> Unit)? = null,
+    /** A host was paired again here: its saved record holds a new pin. */
+    onPaired: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -159,6 +163,24 @@ internal fun LibraryScreen(
     var seatWait by remember { mutableStateOf<ProfileWait?>(null) }
     seatWait?.let { w ->
         SeatWaitDialog(w, onCancel = { w.cancelled.complete(Unit); seatWait = null })
+    }
+    // A host that has to be paired again, by the PIN it shows: opened by a launch it refused, with
+    // the sentence that says so, or from the shelf's own line.
+    var pairing by remember { mutableStateOf<PendingTrust?>(null) }
+    fun pairAgain(target: KnownHost, said: String? = null) {
+        // Where the record is now: the launch may have found the host elsewhere.
+        val at = knownHostStore.byId(target.id) ?: target
+        pairing = PendingTrust(at.address, at.port, at.name, at.fpHex.ifEmpty { null }, PendingTrust.Kind.PAIR, said = said)
+    }
+    pairing?.let { pt ->
+        val save: (HostServices.Paired.Ok) -> Unit = { paired ->
+            services.trustPaired(pt.host, pt.port, pt.name, paired)
+            pairing = null
+            Toast.makeText(context, context.getString(R.string.pair_paired, pt.name), Toast.LENGTH_SHORT).show()
+            onPaired()
+            reloadKey++
+        }
+        PairPinDialog(pt, services, IdentityHolder.shared(context).current, save) { pairing = null }
     }
     // The password prompt a launch waits on.
     var unlockAsk by remember { mutableStateOf<PasswordAsk?>(null) }
@@ -284,13 +306,10 @@ internal fun LibraryScreen(
                     launch(identity, game, choice.id, redial = true, target = target)
                     return@launch
                 }
-                Toast.makeText(
-                    context,
-                    dialed.said.ifEmpty {
-                        context.getString(ConnectErrors.connectMessage(token, requestAccess = false))
-                    },
-                    Toast.LENGTH_LONG,
-                ).show()
+                val why = dialed.said.ifEmpty {
+                    context.getString(ConnectErrors.connectMessage(token, requestAccess = false))
+                }
+                if (token == PAIR_AGAIN) pairAgain(target, why) else Toast.makeText(context, why, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -491,6 +510,7 @@ internal fun LibraryScreen(
         state = state,
         launching = launching,
         onReload = { if (hiddenOpen) hiddenReload++ else reloadKey++ },
+        onPair = { pairAgain(host) },
         layout = layout,
         onLayout = {
             layout = it
@@ -614,13 +634,12 @@ private suspend fun loadLibrary(
             } else {
                 // The fetch reports a phrase, not a sentence — this screen has no separate
                 // title to carry the frame, so it supplies one (SkiaConsole passes its own).
-                LibState.Message(
-                    when (res) {
-                        is LibraryResult.Unauthorized -> say(R.string.lib_load_failed_why, res.message)
-                        is LibraryResult.Error -> say(R.string.lib_load_failed_why, res.message)
-                        else -> say(R.string.lib_load_failed)
-                    },
-                )
+                when (res) {
+                    is LibraryResult.Unauthorized ->
+                        LibState.Message(say(R.string.lib_load_failed_why, res.message), pairs = true)
+                    is LibraryResult.Error -> LibState.Message(say(R.string.lib_load_failed_why, res.message))
+                    else -> LibState.Message(say(R.string.lib_load_failed))
+                }
             },
         )
     }
