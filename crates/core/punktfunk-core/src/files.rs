@@ -1010,7 +1010,7 @@ impl Pace {
             self.judge();
         }
         if self.due.saturating_duration_since(now) >= SLEEP_FROM {
-            tokio::time::sleep_until(self.due.into()).await;
+            sleep_until(self.due).await;
         }
     }
 
@@ -1058,6 +1058,17 @@ impl Pace {
     }
 }
 
+/// Waits until `due` on a thread of the blocking pool: the OS's sleep ends within a
+/// millisecond of `due`. The runtime's timer ends with the system tick, on Windows up to
+/// 15.6 ms late. A send woken that late writes one packet a tick, about 75 kB/s, and one that
+/// made up the whole tick at once would put its bytes in front of a key press.
+async fn sleep_until(due: Instant) {
+    let slept = tokio::task::spawn_blocking(move || {
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+    });
+    let _ = slept.await;
+}
+
 /// When the write after one of `bytes` is due at `rate`, given when that one was `due`. A
 /// timer that woke the writer late costs no rate: the next writes follow at once, up to
 /// [`LATE`] of them.
@@ -1097,6 +1108,59 @@ mod tests {
         let start = Instant::now();
         let due = due_after(start, start + Duration::from_secs(1), SEND_CHUNK, 4e6);
         assert!(due > start + Duration::from_secs(1) - LATE);
+    }
+
+    /// A connection to a loopback host, with what keeps it open.
+    async fn loopback() -> (quinn::Connection, impl Sized) {
+        use crate::quic::endpoint;
+        let host = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let local = std::net::Ipv4Addr::LOCALHOST.into();
+        let device = endpoint::client_pinned_with_identity(None, None, local);
+        let device = device.0.unwrap();
+        let (accepted, conn) = tokio::join!(
+            async { host.accept().await.unwrap().await.unwrap() },
+            async {
+                let dialing = device.connect(host.local_addr().unwrap(), "punktfunk");
+                dialing.unwrap().await.unwrap()
+            },
+        );
+        (conn, (accepted, host, device))
+    }
+
+    /// A send climbs on a runtime whose timers all end with the system tick of Windows, and
+    /// writes no more at once than one with fine timers: a key press waits behind it.
+    #[tokio::test]
+    async fn a_coarse_timer_neither_holds_a_send_down_nor_makes_it_burst() {
+        const TICK: Duration = Duration::from_micros(15_600);
+        let (conn, _open) = loopback().await;
+        // The runtime's clock stands still but for one step a tick.
+        tokio::time::pause();
+        let ticks = tokio::spawn(async {
+            loop {
+                let at = Instant::now();
+                let tick = tokio::task::spawn_blocking(|| std::thread::sleep(TICK));
+                tick.await.unwrap();
+                tokio::time::advance(at.elapsed()).await;
+            }
+        });
+        let mut pace = Pace::new(conn, Arc::new(|| 0));
+        let start = Instant::now();
+        // The last wait's end, and the time the bytes written since then take at the rate.
+        let (mut woke, mut since, mut written) = (start, Duration::ZERO, 0);
+        while written < 1_000_000 {
+            let over = start.elapsed() > Duration::from_secs(8);
+            assert!(!over, "wrote {written} bytes in eight seconds");
+            let ahead = since.saturating_sub(woke.elapsed());
+            assert!(ahead < Duration::from_millis(5), "{ahead:?} at once");
+            let (piece, rate, at) = (pace.piece(), pace.rate(), Instant::now());
+            pace.wrote(piece).await;
+            written += piece;
+            since += Duration::from_secs_f64(piece as f64 / rate);
+            if at.elapsed() >= SLEEP_FROM {
+                (woke, since) = (Instant::now(), Duration::ZERO);
+            }
+        }
+        ticks.abort();
     }
 
     /// A link the rule sends over: what it carries in bytes a second, its round trip in
