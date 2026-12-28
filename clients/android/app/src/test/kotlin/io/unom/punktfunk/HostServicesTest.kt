@@ -87,7 +87,7 @@ class HostServicesTest {
         assertEquals(R.string.reject_host_needs_update, ConnectErrors.connectMessage(refused.token, false))
     }
 
-    /** The rollover as the shell sees it: a pending pin, then a confirmed one, kept on the paired record. */
+    /** The ML-DSA-87 pin a connect ended on goes to the record, and the next connect dials on it. */
     @Test
     fun a_dial_keeps_the_mldsa87_pin_it_learned_and_offers_it_next() = runBlocking<Unit> {
         val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true)
@@ -112,7 +112,7 @@ class HostServicesTest {
         native.tokens += "io"
         assertTrue(services.dial(spec(FP), store.byId(kh.id), "Desk") is HostServices.Failed)
         assertEquals(HostPins(FP, hex, true), store.byId(kh.id)!!.pins)
-        // A pairing that gave no pin starts it over: the next connect offers this device's afresh.
+        // A pairing that gave no pin drops the saved one with the pairing it came from.
         services.trustPaired(ADDR, PORT, "Desk", HostServices.Paired.Ok(FP))
         assertEquals(HostPins(FP), store.byId(kh.id)!!.pins)
         services.dial(spec(FP), store.byId(kh.id), "Desk")
@@ -128,15 +128,52 @@ class HostServicesTest {
         assertTrue(native.specs.last().pqConfirmed)
     }
 
-    /** A host not paired keeps no ML-DSA-87 pin, whatever a connect to it learned. */
+    /** Trust on first use keeps the ML-DSA-87 pin too: without it the next connect would be refused. */
     @Test
-    fun a_host_not_paired_keeps_no_mldsa87_pin() = runBlocking<Unit> {
-        native.handles += 7L
+    fun a_host_trusted_on_first_use_reconnects_on_its_mldsa87_pin() = runBlocking<Unit> {
+        native.handles += listOf(7L, 8L)
         native.fingerprint = OTHER
-        native.pq = byteArrayOf(1) + ByteArray(32) { 0x0b }
+        native.pq = byteArrayOf(2) + ByteArray(32) { 0x0b }
         val first = services.dial(spec(), null, "Sofa") as HostServices.Connected
         assertFalse(first.record!!.paired)
-        assertEquals(HostPins(OTHER), store.getByFp(OTHER)!!.pins)
+        services.dial(spec(OTHER), store.getByFp(OTHER), "Sofa")
+        assertEquals("0b".repeat(32), native.specs.last().pqPin)
+    }
+
+    /** An advert is not proof: only a host with no record is dialed or asked on the pin it advertises. */
+    @Test
+    fun an_advertised_mldsa87_pin_never_completes_a_saved_host() = runBlocking<Unit> {
+        val advertised = "0d".repeat(32)
+        native.handles += listOf(0L, 0L)
+        services.dial(spec(OTHER).copy(pqPin = advertised), null, "Sofa")
+        assertEquals(advertised, native.specs.last().pqPin)
+        services.requestAccess(ADDR, PORT, me, OTHER, advertised, "Phone")
+        assertEquals(OTHER to advertised, native.asked.last())
+
+        val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true)
+        services.dial(spec(FP).copy(pqPin = advertised), kh, "Desk")
+        assertEquals("", native.specs.last().pqPin)
+        services.requestAccess(ADDR, PORT, me, FP, advertised, "Phone")
+        assertEquals(FP to "", native.asked.last())
+    }
+
+    /** A saved host with only its P-256 pin is refused in words, and its PIN is the way back in. */
+    @Test
+    fun a_host_to_pair_again_says_so_and_takes_the_pin() = runBlocking<Unit> {
+        val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true)
+        native.handles += 0L
+        native.tokens += PAIR_AGAIN
+        val refused = services.dial(spec(FP), kh, "Desk") as HostServices.Failed
+        assertFalse(refused.unreachable)
+        assertEquals(R.string.reject_pair_again, ConnectErrors.connectMessage(refused.token, requestAccess = false))
+        native.tokens += PAIR_AGAIN
+        assertTrue((services.requestAccess(ADDR, PORT, me, FP, "", "Phone") as HostServices.Paired.Failed).needsPin)
+        // Nothing is dropped: the host stays, and the pairing gives the same record its new pin.
+        val hex = "0b".repeat(32)
+        native.pairAnswer = "$FP 2 $hex"
+        val paired = services.pair(ADDR, PORT, me, "1234", "Phone") as HostServices.Paired.Ok
+        assertEquals(kh.id, services.trustPaired(ADDR, PORT, "Desk", paired).id)
+        assertEquals(HostPins(FP, hex, true), store.byId(kh.id)!!.pins)
     }
 
     @Test
@@ -166,13 +203,13 @@ class HostServicesTest {
         assertFalse(refused.unreachable)
         // An operator's no for a request is the same: nothing pinned.
         native.tokens += "denied"
-        assertEquals(HostServices.Paired.Failed("denied"), services.requestAccess(ADDR, PORT, me, "", "Phone"))
+        assertEquals(HostServices.Paired.Failed("denied"), services.requestAccess(ADDR, PORT, me, "", "", "Phone"))
         assertEquals(1, store.all().size)
         assertEquals(FP, store.byId(kh.id)?.fpHex)
         // A host that takes a PIN instead: its words come along, and the shell opens the PIN.
         native.tokens += "not-armed"
         native.said = "Get a PIN for this device."
-        val listed = services.requestAccess(ADDR, PORT, me, "", "Phone") as HostServices.Paired.Failed
+        val listed = services.requestAccess(ADDR, PORT, me, "", "", "Phone") as HostServices.Paired.Failed
         assertTrue(listed.needsPin)
         assertEquals("Get a PIN for this device.", listed.said)
     }
@@ -286,6 +323,27 @@ class HostServicesTest {
         assertTrue(SessionGate.take())
     }
 
+    /** A host that waits for its operator holds the call: a cancel ends it there. */
+    @Test
+    fun a_cancel_ends_the_call_that_waits_for_the_operator() = runBlocking<Unit> {
+        native.handles += 0L
+        native.holdNextConnect()
+        val dial = HostServices.Ticket()
+        val dialing = async(Dispatchers.Default) { services.dial(spec(), null, "Desk", ticket = dial) }
+        native.awaitOnWire()
+        assertEquals(0, native.cancels)
+        dial.cancel()
+        assertEquals(HostServices.Cancelled, dialing.await())
+        assertEquals(1, native.cancels)
+
+        val request = HostServices.Ticket()
+        native.askWaits = CountDownLatch(1)
+        val asking = async(Dispatchers.IO) { services.requestAccess(ADDR, PORT, me, OTHER, "", "Phone", request) }
+        request.cancel()
+        assertEquals(HostServices.Paired.Failed(""), asking.await())
+        assertEquals("the cancel ended it, not the test's own limit", 0L, native.askWaits!!.count)
+    }
+
     @Test
     fun two_dials_in_a_row_open_one_session_at_a_time() = runBlocking<Unit> {
         val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true)
@@ -376,9 +434,12 @@ class HostServicesTest {
 
         /** The dials ended from outside: one that is held returns at once. */
         @Volatile var cancels = 0
-        override fun cancelDial() {
+        override fun cancelDial(): Boolean {
+            val waits = listOfNotNull(held, askWaits).filter { it.count > 0 }
+            if (waits.isEmpty()) return false
             cancels++
-            held?.countDown()
+            waits.forEach { it.countDown() }
+            return true
         }
 
         /** What each connect carried; a copy of the secret, taken before the dial wipes it. */
@@ -423,8 +484,17 @@ class HostServicesTest {
             port: Int,
             identity: ClientIdentity,
             pinHex: String,
+            pqPin: String,
             deviceName: String,
-        ) = ""
+        ): String {
+            asked += pinHex to pqPin
+            askWaits?.await(5, TimeUnit.SECONDS)
+            return ""
+        }
+
+        /** The pins each access request was held to, and what holds the next one until it is cancelled. */
+        val asked = mutableListOf<Pair<String, String>>()
+        @Volatile var askWaits: CountDownLatch? = null
 
         /** The core's woken-host answers, in order; -1 once spent. */
         val wakeWaits = ArrayDeque<Long>()

@@ -5,7 +5,7 @@ import androidx.compose.runtime.snapshotFlow
 import io.unom.punktfunk.ConnectErrors
 import io.unom.punktfunk.DialSpec
 import io.unom.punktfunk.HostServices
-import io.unom.punktfunk.PENDING_POLL_MS
+import io.unom.punktfunk.PAIR_AGAIN
 import io.unom.punktfunk.ProfileChoice
 import io.unom.punktfunk.ProfileRetry
 import io.unom.punktfunk.SessionGate
@@ -22,7 +22,6 @@ import io.unom.punktfunk.leaving
 import io.unom.punktfunk.padSessionShortcuts
 import io.unom.punktfunk.stillListed
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 
@@ -36,7 +35,7 @@ internal class ConsolePad(val req: JSONObject) {
     /** Runs until the dial has returned and the session it opened is over. */
     var job: Job? = null
 
-    /** Leaves on purpose, as Disconnect does. A dial still out can't be stopped: it closes what it opens. */
+    /** Leaves on purpose, as Disconnect does. A dial still out ends, or closes what it opens. */
     fun leave() {
         ticket.cancel()
         if (handle == 0L) return
@@ -85,7 +84,8 @@ private fun SkiaConsole.pushPadPhase(req: JSONObject, phase: Any?) {
 /**
  * Dials [pad]'s session, hands it to the app, whose own screen covers the console, and returns
  * once it is over. Answers why there was none, for the player; null for a session that ran, which
- * says its own end, and for a dial the player cancelled.
+ * says its own end, and for a dial the player cancelled. A host that has to be paired again opens
+ * its Pair screen under that answer.
  */
 private suspend fun SkiaConsole.holdPadSession(app: Context, pad: ConsolePad, fp: String): String? {
     val kh = services.store.getByFp(fp) ?: return null
@@ -93,7 +93,7 @@ private suspend fun SkiaConsole.holdPadSession(app: Context, pad: ConsolePad, fp
     val spec = padSessionSpec(kh, id, state.now { settings }, presetStore.resolveFor(kh, null, null))
     pauseDiscovery()
     val watch = state.launch {
-        while (!NativeBridge.nativeDialPending()) delay(PENDING_POLL_MS)
+        showPendingCode()
         pushPadPhase(pad.req, "AwaitingApproval")
     }
     var dialed: HostServices.Dialed
@@ -112,6 +112,7 @@ private suspend fun SkiaConsole.holdPadSession(app: Context, pad: ConsolePad, fp
         if (pad.ticket.cancelled) return null
         resumeDiscovery()
         hostsChanged() // [ProfileRetry] may have forgotten the host's saved profile
+        if (dialed.token == PAIR_AGAIN) openPair(services.store.byId(kh.id) ?: kh)
         return dialed.said.ifEmpty { app.getString(ConnectErrors.connectMessage(dialed.token, requestAccess = false)) }
     }
     val session = (dialed as? HostServices.Connected)?.session ?: return null

@@ -605,6 +605,7 @@ fun ConnectScreen(
         onConfirmLinkConnect = ctl::confirmLinkConnect,
         onDismissLinkConnect = { ctl.pendingLinkConnect = null },
         awaitingHostName = ctl.awaitingHostName,
+        awaitingCode = ctl.awaitingCode,
         onCancelApproval = ctl::cancelApproval,
         speedTest = speedTest,
         speedTestTarget = speedTestTarget,

@@ -184,8 +184,8 @@ fun LinkConnectPrompt(
 
 /**
  * The no-PIN "request access" wait: the connect is parked on the host until the operator approves
- * this device. Cancel returns the UI immediately — the caller trips the per-attempt flag so a late
- * approval is dropped silently (see ConnectController.requestAccess) and resumes discovery.
+ * this device. [deviceCode] is null until the host asks them. Cancel withdraws the request and
+ * returns the UI at once (see ConnectController.requestAccess).
  *
  * Outside taps are ignored: a connect is parked on the host, and a stray tap beside the card is not
  * a decision to abandon it.

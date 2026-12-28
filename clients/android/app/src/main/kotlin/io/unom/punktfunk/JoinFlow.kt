@@ -4,19 +4,16 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.link.DeepLink
 import io.unom.punktfunk.kit.security.HostInvite
 import io.unom.punktfunk.kit.security.IdentityHolder
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
-import io.unom.punktfunk.kit.security.deviceCode
 import io.unom.punktfunk.models.ActiveSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -43,15 +40,15 @@ data class JoinAsk(
  * dialed again once the app is back, and one that got in is too: nobody was there to play.
  *
  * [prepare] builds the dial, `null` without an identity, for which [refused] has the words;
- * [pending] is whether the host holds the dial for its operator; [open] shows a session and
- * [close] ends one. Main thread.
+ * [pending] waits until the host asks its operator, and answers the code the operator sees;
+ * [open] shows a session and [close] ends one. Main thread.
  */
 class JoinFlow(
     private val scope: CoroutineScope,
     private val services: HostServices,
     private val prepare: suspend (JoinAsk) -> DialSpec?,
     private val refused: () -> String,
-    private val pending: () -> Boolean,
+    private val pending: suspend () -> String,
     private val open: (ActiveSession) -> Unit,
     private val close: (Long) -> Unit,
 ) {
@@ -63,7 +60,7 @@ class JoinFlow(
         data class Connecting(override val ask: JoinAsk) : Stage
 
         /** The host's operator decides. [code] is what the friend sends them. */
-        data class Waiting(override val ask: JoinAsk, val code: String?) : Stage
+        data class Waiting(override val ask: JoinAsk, val code: String) : Stage
 
         /** [token] is the native cause; [said] outranks its sentence when not empty. */
         data class NotIn(override val ask: JoinAsk, val token: String, val said: String) : Stage
@@ -158,8 +155,8 @@ class JoinFlow(
     private suspend fun dial(ask: JoinAsk, mine: HostServices.Ticket): HostServices.Dialed {
         val spec = prepare(ask) ?: return HostServices.Failed("identity", refused())
         val watch = scope.launch {
-            while (!pending()) delay(PENDING_POLL_MS)
-            if (!mine.cancelled) stage = Stage.Waiting(ask, spec.identity.deviceCode(invited = true))
+            val code = pending()
+            if (!mine.cancelled) stage = Stage.Waiting(ask, code)
         }
         return try {
             services.dial(spec, ask.host, ask.name, ticket = mine)
@@ -203,7 +200,7 @@ class JoinFlow(
                     }
                 },
                 refused = identities::blockedMessage,
-                pending = NativeBridge::nativeDialPending,
+                pending = ::awaitPendingCode,
                 open = SessionGate.owner::open,
                 close = SessionGate::close,
             )

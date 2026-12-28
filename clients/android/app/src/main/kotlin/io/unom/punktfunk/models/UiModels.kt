@@ -46,8 +46,13 @@ data class PendingTrust(
     val launch: String? = null,
     /** Opened by a link: pairing on its way continues into the link's connect. */
     val fromLink: Boolean = false,
-    /** Why a request for access came to the PIN instead: the host's words, over the PIN field. */
+    /** Why this came to the PIN: the host's words or this app's, over the PIN field. */
     val said: String? = null,
+    /**
+     * The ML-DSA-87 pin beside [advertisedFp], from the same advert or link; null when that gave
+     * none. For a host with no saved record only: a record's pin is never filled in from here.
+     */
+    val advertisedPq: String? = null,
 ) {
     enum class Kind { TRUST_NEW, FP_CHANGED, PAIR, REQUEST_ACCESS }
 }
