@@ -259,3 +259,52 @@ async fn the_age_filter_follows_the_limits_rule() {
     let (_, none) = send(&app, at("none")).await;
     assert!(titles(&none).contains(&"Zelda") && !titles(&none).contains(&"Portal"));
 }
+
+/// A title the profile's own host found counts by its rating, its plugin's or one a source on the
+/// box found. One added by hand is held back whatever rating it has.
+#[tokio::test]
+async fn a_limit_goes_by_the_rating_of_a_title_the_seat_s_plugin_found() {
+    let tmp = ConfigDirOverride::new();
+    let (app, _) = locked_box(tmp.path());
+    limit_to(&app, SEAT_P, json!("PEGI 12")).await;
+    let own = json!([
+        {"id": "own:00000000000a", "title": "Mild", "start": "0123456789abcdea", "age_ratings": ["PEGI 7"]},
+        {"id": "own:00000000000b", "title": "Mature", "start": "0123456789abcdeb", "age_ratings": ["PEGI 16"]},
+        {"id": "own:00000000000c", "title": "Unrated", "start": "0123456789abcdec"},
+        {"id": "own:00000000000d", "title": "Typed", "age_ratings": ["PEGI 3"]},
+        {"id": "own:00000000000e", "title": "Typed and filled"},
+    ]);
+    let (s, j) = send(&app, put(&format!("/api/v1/library/own?as={SEAT_P}"), own)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{j}");
+    let held = || async {
+        let path = format!("/api/v1/library/page?as={SEAT_P}&age=held");
+        let (_, rows) = send(&app, get_req(&path)).await;
+        let own = rows["items"].as_array().unwrap().iter();
+        let own = own.filter(|g| g["own"] == true);
+        own.map(|g| g["title"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        held().await,
+        ["Mature", "Typed", "Typed and filled", "Unrated"]
+    );
+
+    let found = json!({"matching": "search", "entries": [
+        {"id": "own:00000000000c", "meta": {"age_ratings": ["PEGI 12"]}},
+        {"id": "own:00000000000e", "meta": {"age_ratings": ["PEGI 3"]}},
+    ]});
+    let (s, j) = send(&app, put("/api/v1/library/metadata/igdb", found)).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert_eq!(held().await, ["Mature", "Typed", "Typed and filled"]);
+
+    let page = format!("/api/v1/library/page?as={SEAT_P}");
+    let (_, seen) = as_device(&app, get_req(&page), LISTED).await;
+    assert_eq!(titles(&seen), ["Mild", "Unrated"]);
+
+    // The box starts none of them, and names the limit only for one that it holds back.
+    let view = View::of(SEAT_P, false, Reach::default());
+    let why = |id: &str| launch_refusal(&view, id).0;
+    assert_eq!(why("own:00000000000a"), "launch_title_not_on_desktop");
+    assert_eq!(why("own:00000000000b"), "launch_title_age_limit");
+    assert_eq!(why("own:00000000000d"), "launch_title_age_limit");
+}

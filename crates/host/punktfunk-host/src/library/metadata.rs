@@ -678,6 +678,7 @@ mod tests {
             filled: BTreeMap::new(),
             install: None,
             own: false,
+            by_hand: false,
             accounts: TitleAccounts::default(),
             meta: GameMeta::default(),
         }

@@ -4348,7 +4348,7 @@
           "library"
         ],
         "summary": "Set a profile's age limit",
-        "description": "The profile's library then lists and starts only titles rated up to `limit`. The limit's own\nboard decides where it rated a title, else the strictest age another board gave. A title with\nno known rating, a launcher and a title of the profile's own are held back until allowed\n(`PUT /library/allowed/{id}`). It limits the library, not what the profile's desktop reaches.\nThe operator's alone. Emits `library.changed` on a real change.",
+        "description": "The profile's library then lists and starts only titles rated up to `limit`. The limit's own\nboard decides where it rated a title, else the strictest age another board gave. A title with\nno known rating, a launcher and a title added by hand on the profile's desktop are held back\nuntil allowed (`PUT /library/allowed/{id}`). It limits the library, not what the profile's\ndesktop reaches. The operator's alone. Emits `library.changed` on a real change.",
         "operationId": "setAgeLimit",
         "parameters": [
           {

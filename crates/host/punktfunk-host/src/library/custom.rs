@@ -171,6 +171,7 @@ impl From<CustomEntry> for GameEntry {
         let id = library_id_for(&c);
         GameEntry {
             own: is_own_id(&id),
+            by_hand: false,
             id,
             store: c.store.clone().unwrap_or_else(|| "custom".into()),
             title: c.title,
@@ -397,16 +398,20 @@ fn own_rows(view: &View) -> Vec<(Option<String>, CustomEntry)> {
 
 /// [`own_entries`] less those one of `shared`, the box's rows in `view`, lists already. The
 /// box's games are in a seat's own launcher too, so a plugin there finds them again. Both rows
-/// start on the seat's host, so an equal [`start_key`] starts the same game.
-pub(crate) fn own_beside(view: &View, shared: &[CustomEntry]) -> Vec<CustomEntry> {
+/// start on the seat's host, so an equal [`start_key`] starts the same game. A row with no key is
+/// one no plugin found ([`GameEntry::by_hand`]).
+pub(crate) fn own_beside(view: &View, shared: &[CustomEntry]) -> Vec<GameEntry> {
     let own = own_rows(view);
-    if own.iter().all(|(key, _)| key.is_none()) {
-        return own.into_iter().map(|(_, e)| e).collect();
-    }
-    let shared: HashSet<String> = shared.iter().filter_map(start_key).collect();
+    let shared: HashSet<String> = match own.iter().any(|(key, _)| key.is_some()) {
+        true => shared.iter().filter_map(start_key).collect(),
+        false => HashSet::new(),
+    };
     own.into_iter()
         .filter(|(key, _)| key.as_ref().is_none_or(|k| !shared.contains(k)))
-        .map(|(_, e)| e)
+        .map(|(key, e)| GameEntry {
+            by_hand: key.is_none(),
+            ..e.into()
+        })
         .collect()
 }
 

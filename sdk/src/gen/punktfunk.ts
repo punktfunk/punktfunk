@@ -5421,9 +5421,9 @@ readonly "getAgeLimit": {
   /**
 * The profile's library then lists and starts only titles rated up to `limit`. The limit's own
 * board decides where it rated a title, else the strictest age another board gave. A title with
-* no known rating, a launcher and a title of the profile's own are held back until allowed
-* (`PUT /library/allowed/{id}`). It limits the library, not what the profile's desktop reaches.
-* The operator's alone. Emits `library.changed` on a real change.
+* no known rating, a launcher and a title added by hand on the profile's desktop are held back
+* until allowed (`PUT /library/allowed/{id}`). It limits the library, not what the profile's
+* desktop reaches. The operator's alone. Emits `library.changed` on a real change.
 */
 readonly "setAgeLimit": {
     <Config extends OperationConfig | undefined = undefined>(options: { readonly params: typeof SetAgeLimitParams.Encoded; readonly payload: typeof SetAgeLimitRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof SetAgeLimit200.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetAgeLimit400", typeof SetAgeLimit400.Type> | PunktfunkError<"SetAgeLimit401", typeof SetAgeLimit401.Type> | PunktfunkError<"SetAgeLimit404", typeof SetAgeLimit404.Type> | PunktfunkError<"SetAgeLimit409", typeof SetAgeLimit409.Type> | PunktfunkError<"SetAgeLimit500", typeof SetAgeLimit500.Type>>;

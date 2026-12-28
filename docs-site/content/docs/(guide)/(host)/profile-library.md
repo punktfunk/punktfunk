@@ -64,8 +64,8 @@ one profile's choice changes nothing for the others.
 The profile's library then holds only games rated up to that limit, on every device, and no other game
 can be started as that profile. Your own profile can't have a limit.
 
-- **A game with no rating is held back** until you allow it. So is a game that
-  [only this profile has](#games-only-one-profile-has).
+- **A game with no rating is held back** until you allow it. So is a game that someone
+  [added by hand for this profile](#games-only-one-profile-has), whatever its rating.
 - **A game rated by another board counts by its age.** Under `PEGI 12`, a game that has only
   `ESRB E10+` shows, and one that has only `ESRB T` doesn't.
 
