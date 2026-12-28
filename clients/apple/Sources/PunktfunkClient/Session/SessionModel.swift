@@ -1007,14 +1007,16 @@ final class SessionModel: ObservableObject {
 
     // MARK: - Background keep-alive (opt-in, iOS)
 
-    /// Enter the backgrounded keep-alive state: keep audio playing, DROP video decode (no GPU work
-    /// off-screen), mute the mic (privacy), and arm a bounded auto-disconnect. The caller
-    /// (ContentView's scenePhase driver) gates this on the setting + `.streaming`; a no-op otherwise.
-    /// The video-drop seam is read by both pumps every iteration (`connection.isVideoDropped`).
+    /// Enter the backgrounded keep-alive state: keep audio playing, stop the host's video, DROP
+    /// what an older host still sends (no GPU work off-screen), mute the mic (privacy), and arm a
+    /// bounded auto-disconnect. The caller (ContentView's scenePhase driver) gates this on the
+    /// setting + `.streaming`; a no-op otherwise. The video-drop seam is read by both pumps every
+    /// iteration (`connection.isVideoDropped`).
     func enterBackground(timeoutMinutes: Int) {
         guard phase == .streaming, let conn = connection, !isBackgrounded else { return }
         isBackgrounded = true
         conn.setVideoDropped(true)
+        conn.setVideoPaused(true)
         applyMicMute() // now muted for privacy — on top of the user's own mute, not instead of it
         // Non-deliberate on fire (the host lingers), so a late return reconnects fast. At least a
         // minute. On the wall clock, as the Live Activity's countdown: the mach clock stops while
@@ -1039,9 +1041,11 @@ final class SessionModel: ObservableObject {
         resources.remove(timer)
     }
 
-    /// Return to foreground: cancel the timeout, resume mic + video, and force a clean re-anchor —
-    /// request a fresh IDR (infinite GOP: it won't come on its own) and let the pump's freeze gate
-    /// withhold the concealed frames until it lands (it auto-arms on the resumed frame-index gap).
+    /// Return to foreground: cancel the timeout, resume mic + video. A host that paused starts
+    /// again with an IDR. Any other is asked for one (infinite GOP: it won't come on its own), and
+    /// the pump's freeze gate withholds the concealed frames until it lands (it auto-arms on the
+    /// resumed frame-index gap). The pumps take video before the host is asked for it, so the IDR
+    /// is never dropped.
     func exitBackground() {
         guard isBackgrounded else { return }
         isBackgrounded = false
@@ -1050,7 +1054,7 @@ final class SessionModel: ObservableObject {
         applyMicMute() // back to the user's own choice — which may well still be "muted"
         if let conn = connection {
             conn.setVideoDropped(false)
-            conn.requestKeyframe()
+            if !conn.setVideoPaused(false) { conn.requestKeyframe() }
         }
     }
 
