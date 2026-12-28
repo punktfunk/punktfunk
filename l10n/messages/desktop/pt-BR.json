@@ -179,5 +179,9 @@
 	"desktop_shortcut_description": "Transmissão de {label}",
 	"desktop_session_identity_failed": "Não foi possível carregar a identidade deste dispositivo",
 	"desktop_session_settings_failed": "Não foi possível carregar as configurações desta transmissão",
-	"desktop_session_unlock_failed": "Não foi possível passar o login do perfil para a transmissão"
+	"desktop_session_unlock_failed": "Não foi possível passar o login do perfil para a transmissão",
+	"desktop_nvidia_flatpak_title": "Não é possível usar sua placa de vídeo NVIDIA",
+	"desktop_nvidia_flatpak_body": "O Flatpak não tem o seu driver NVIDIA ({version}), então as transmissões ficarão lentas ou não vão começar. Execute “{command}” em um terminal e abra o Punktfunk de novo.",
+	"desktop_nvidia_flatpak_later_hint": "Se o comando não encontrar nenhuma atualização, o driver ainda não está disponível. Tente de novo amanhã.",
+	"desktop_nvidia_flatpak_copy": "Copiar comando"
 }

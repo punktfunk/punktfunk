@@ -227,6 +227,8 @@ pub use pf_client_video::{video_color, video_csc_spv, video_types, video_vk};
 pub use pf_client_video::{video_d3d11, video_d3d11_native};
 
 #[cfg(all(desktop, target_os = "linux"))]
+pub mod nvidia_flatpak;
+#[cfg(all(desktop, target_os = "linux"))]
 pub mod screen_hold;
 #[cfg(all(desktop, target_os = "linux"))]
 pub mod wifi_lock;
