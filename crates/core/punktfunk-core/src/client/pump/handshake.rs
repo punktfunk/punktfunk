@@ -326,7 +326,7 @@ async fn dial_through(
 /// host: core's own controller is what stands down. Nor does the host's load: core's overlay
 /// shows it. Nor does a pad session's sound: none comes until the embedder asks for it. Nor do
 /// file sends: core reads the files. Nor does a drag out of the host: the host looks only
-/// when the embedder asks.
+/// when the embedder asks. Nor does a pause of the video: core keeps every rule of it.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     use crate::quic::v2::registry;
     let mut set = crate::quic::v2::features::FeatureSet::default()
@@ -342,7 +342,8 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
         .with(registry::FEATURE_HOST_LOAD)
         .with(registry::FEATURE_FILES)
         .with(registry::FEATURE_FILES_OPEN)
-        .with(registry::FEATURE_FILE_DRAG);
+        .with(registry::FEATURE_FILE_DRAG)
+        .with(registry::FEATURE_VIDEO_PAUSE);
     // Triage switch: `PUNKTFUNK_TOUCHPAD=0` keeps the whole touchpad plane off.
     if crate::env_on("PUNKTFUNK_TOUCHPAD") != Some(false) {
         set = set
@@ -1236,6 +1237,56 @@ mod tests {
             let packet = client.next_audio(five).unwrap();
             assert_eq!((packet.seq, packet.data), (7, vec![1, 2, 3]));
             client.request_audio(false).unwrap();
+            assert!(!asks.recv_timeout(five).unwrap());
+        }
+    }
+
+    /// A pause goes only to a host that answered the bit. Toward any other it is refused here, so
+    /// the embedder drains the video as before, and nothing is sent.
+    #[test]
+    fn a_pause_goes_only_to_a_host_that_takes_one() {
+        use crate::quic::v2::msg::{decode, VideoPause};
+        use crate::quic::v2::registry::FEATURE_VIDEO_PAUSE;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        for answered in [false, true] {
+            let (door, _media, pin) = media_box();
+            let port = door.local_addr().unwrap().port();
+            let mut hello_out = vr_hello(None);
+            hello_out.features = Default::default();
+            if answered {
+                hello_out.features = hello_out.features.with(FEATURE_VIDEO_PAUSE);
+            }
+            let (heard, asks) = std::sync::mpsc::channel();
+            rt.spawn(async move {
+                use crate::quic::v2::io;
+                let conn = door.accept().await.unwrap().await.unwrap();
+                let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+                io::read_stream_type(&mut rx).await.unwrap();
+                let mut r = io::FrameReader::new(rx);
+                r.read_frame().await.unwrap();
+                io::send(&mut tx, &hello_out).await.unwrap();
+                while let Ok((ty, body)) = r.read_frame().await {
+                    if let Ok(ask) = decode::<VideoPause>(ty, &body) {
+                        heard.send(ask.paused).unwrap();
+                    }
+                }
+            });
+            let client = crate::client::NativeClient::connect(ConnectParams {
+                pin: Some(pin),
+                ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+            })
+            .unwrap();
+            let paused = client.set_video_paused(true);
+            if !answered {
+                assert!(matches!(paused, Err(PunktfunkError::Unsupported(_))));
+                assert!(asks.recv_timeout(Duration::from_millis(200)).is_err());
+                continue;
+            }
+            paused.unwrap();
+            let five = Duration::from_secs(5);
+            assert!(asks.recv_timeout(five).unwrap());
+            client.set_video_paused(false).unwrap();
             assert!(!asks.recv_timeout(five).unwrap());
         }
     }

@@ -515,6 +515,7 @@ fn run_codec(
         state.dispatch(client, carried, &mut Pass::default());
     }
 
+    crate::session::resume_video(client, shutdown);
     // `ev_tx` moves into the feeder: from here only it and the codec callbacks keep the channel up.
     let feeder = Feeder::spawn(
         client,
@@ -633,6 +634,7 @@ fn other_codec(client: &NativeClient, shutdown: &AtomicBool) -> Option<Box<Frame
     client
         .request_codec_change(client.video_format().codec.bit())
         .ok()?;
+    crate::session::resume_video(client, shutdown); // the answer is a frame
     let deadline = Instant::now() + CODEC_ASK_WAIT;
     while Instant::now() < deadline
         && !shutdown.load(Ordering::Relaxed)

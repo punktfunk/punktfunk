@@ -686,7 +686,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 113
+#define PUNKTFUNK_ABI_VERSION 114
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -3961,6 +3961,18 @@ PunktfunkStatus punktfunk_connection_takes_audio_asks(const PunktfunkConnection 
 // # Safety
 // `c` is a valid connection handle. Callable from any thread.
 PunktfunkStatus punktfunk_connection_request_audio(PunktfunkConnection *c, bool wanted);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Stop the video (`true`) while nobody sees it, such as with the app in the background, or start
+// it again (`false`). Sound, input and the session go on, and the host encodes no screen. No
+// access unit comes in a pause, and none of the queued ones is left. The first after it is a
+// keyframe, so ask for the video again when the decoder is ready for it. The same call twice is
+// one. `Unsupported` for a host that can't pause: it sends on, and you drop its frames.
+//
+// # Safety
+// `c` is a valid connection handle. Callable from any thread.
+PunktfunkStatus punktfunk_connection_set_video_paused(PunktfunkConnection *c, bool paused);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

@@ -212,7 +212,7 @@ impl Recorder {
         self.push(Instant::now(), What::Chosen(kbps));
     }
 
-    /// The opening train left as `hand_off`.
+    /// A train left as `hand_off`.
     pub(crate) fn train(&self, hand_off: &HandOff) {
         self.left(hand_off, Sent::default(), What::Train);
     }
@@ -539,7 +539,7 @@ struct Ruled {
     told: Told,
     count: Count,
     ask: decided::Ask,
-    /// The opening train left, or video did.
+    /// A train left, or video did.
     began: bool,
     decided: Arc<Decided>,
 }
@@ -596,6 +596,7 @@ impl Ruled {
         let (host, decision) = self.feed.step(host, at_us, entry);
         *rule = host;
         match entry {
+            Entry::Train(_) => self.decided.train_told(),
             Entry::Sent(sent) => {
                 self.count.sent(sent);
                 self.ask.sent(at_us, sent, config.refresh_mhz);
@@ -734,7 +735,7 @@ impl Session {
 struct SentFrames {
     /// The newest [`SENT_KEPT`] frames sent, each with the kinds of report already taken for it.
     newest: Vec<Option<(u32, u8)>>,
-    /// The opening train left, and its report did not come yet.
+    /// A train left, and its report did not come yet.
     train_out: bool,
 }
 

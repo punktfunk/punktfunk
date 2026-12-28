@@ -1751,6 +1751,152 @@ fn the_host_decides_the_rate_of_a_whole_session() {
     s.end();
 }
 
+/// A pause stops the video of a session, and the session goes on. Video starts again with a
+/// keyframe after a second train, and so it does after pauses in quick succession. A client that
+/// leaves in a pause ends the session.
+#[test]
+fn a_pause_stops_the_video_until_the_client_wants_it() {
+    use punktfunk_core::packet::FLAG_SOF;
+    use std::time::{Duration, Instant};
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let s = decided_session(19835, 100, &Link::new(LINK_KBPS));
+    s.run(2, || ());
+    let media = || s.sent.load(Ordering::Relaxed);
+    let stops = |s: &DecidedSession| {
+        s.client.set_video_paused(true).unwrap();
+        assert!(wait_for(|| {
+            let before = media();
+            std::thread::sleep(Duration::from_millis(300));
+            media() == before
+        }));
+    };
+    for quick in [false, true] {
+        let train = s.decided.train_out().unwrap();
+        for wanted in [true, false] {
+            if quick {
+                s.client.set_video_paused(wanted).unwrap();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        stops(&s);
+        let still = media();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(media(), still, "the link carries no video");
+        let wait = Duration::from_millis(50);
+        assert!(s.client.next_frame(wait).is_err(), "none is left over");
+
+        let again = Instant::now();
+        s.client.set_video_paused(false).unwrap();
+        let first = s.client.next_frame(HANG).unwrap();
+        println!("quick {quick}: a picture after {:?}", again.elapsed());
+        assert_ne!(first.flags & u32::from(FLAG_SOF), 0, "a delta frame first");
+        assert!(s.decided.train_out().unwrap() > train, "a second train");
+        assert!(s.decided.opened(), "the client reported it");
+        s.run(1, || ());
+    }
+    stops(&s);
+    s.end();
+}
+
+/// Two clients of one host: the pause of one leaves the other's video running, and a client whose
+/// own controller asks for the rate starts again too.
+#[test]
+fn a_pause_is_the_clients_own() {
+    use punktfunk_core::client::{ConnectParams, NativeClient};
+    use std::time::Duration;
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let spawned = std::thread::spawn(|| {
+        run_ephemeral(Punktfunk1Options {
+            port: 19836,
+            source: Punktfunk1Source::SyntheticAbr(SynthAbrShape {
+                content: Content::Steady { fill_pct: 100 },
+                recovery: Duration::ZERO,
+                answer: KeyframeAnswer::Idr,
+                idr_pct: 200,
+                bringup: Duration::from_millis(50),
+                serve_ramp: false,
+            }),
+            seconds: 0,
+            frames: u32::MAX,
+            max_sessions: 2,
+            max_concurrent: 2,
+            require_pairing: false,
+            allow_pairing: false,
+            pairing_pin: None,
+            paired_store: None,
+            idle_timeout: None,
+            mdns: false,
+            ipv6: Ipv6::Off,
+        })
+    });
+    let host = up(19836, spawned);
+    let dial = || {
+        let of = crate::identity::ephemeral().unwrap();
+        let client = NativeClient::connect(ConnectParams {
+            identity: Some((of.cert_pem, of.key_pem)),
+            ..ConnectParams::new("127.0.0.1", 19836, RESIZED, HANG)
+        })
+        .expect("client connects");
+        client.next_frame(HANG).expect("it streams");
+        client
+    };
+    let (a, b) = (dial(), dial());
+    a.set_video_paused(true).unwrap();
+    let moment = Duration::from_millis(300);
+    assert!(wait_for(|| a.next_frame(moment).is_err()));
+    for _ in 0..60 {
+        b.next_frame(HANG)
+            .expect("the other client's video goes on");
+    }
+    assert!(a.next_frame(moment).is_err(), "and this one's stays off");
+    a.set_video_paused(false).unwrap();
+    a.next_frame(HANG).expect("video starts again");
+    drop((a, b));
+    host.join().unwrap().unwrap();
+}
+
+/// A host that did not offer the pause ignores the message, even from a client that offered it.
+#[test]
+fn a_pause_that_was_not_agreed_is_ignored() {
+    use punktfunk_core::quic::v2::features::FeatureSet;
+    use punktfunk_core::quic::v2::msg::{V2Message, VideoPause};
+    use punktfunk_core::quic::v2::{io as v2io, registry::FEATURE_VIDEO_PAUSE};
+    use punktfunk_core::quic::{endpoint, ClockEcho};
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let store = access_store_path("not-agreed");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let (cert, key) = endpoint::generate_identity().unwrap();
+    let fp_hex = hex::encode(endpoint::fingerprint_of_pem(&cert).unwrap());
+    np.add_with_access("Couch", &fp_hex, None).unwrap();
+    let host = up(19836, spawn_access_host(19836, 1, np));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dial = raw_dial(19836, (cert.as_str(), key.as_str())).await;
+        let offers = FeatureSet::default().with(FEATURE_VIDEO_PAUSE);
+        let (conn, mut send, mut recv, _welcome, _media) = raw_hello(dial, offers).await;
+        v2io::send(&mut send, &VideoPause { paused: true })
+            .await
+            .unwrap();
+        // The control task reads in order, so its echo comes after the pause.
+        v2io::send(&mut send, &ClockProbe { t1_ns: 1 })
+            .await
+            .unwrap();
+        let echoed = async { while recv.read_frame().await.unwrap().0 != ClockEcho::TYPE {} };
+        tokio::time::timeout(HANG, echoed).await.expect("an echo");
+        conn.close(0u32.into(), b"done");
+    });
+    assert!(!take_wired().1.screens.pause.get().on);
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
 /// What a link two sessions share carries.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const SHARED_KBPS: u32 = 20_000;

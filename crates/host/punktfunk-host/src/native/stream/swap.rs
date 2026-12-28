@@ -144,6 +144,7 @@ impl StreamState {
                 }
             }
         }
+        self.paused.closed = false;
         *self.shared.frame_map.framing() = self.live.geometry.reframe();
         self.clock.inflight.clear();
         self.clock.watchdog.on_au();
@@ -389,7 +390,7 @@ pub(super) mod tests {
     }
 
     /// An encoder alone, with the first frame of `resized` when the display was resized in place.
-    fn encoder(resized: Option<(u32, u32)>) -> Next {
+    pub(in crate::native::stream) fn encoder(resized: Option<(u32, u32)>) -> Next {
         Next::Encoder {
             enc: Box::new(NullEnc),
             geometry: geometry(resized.unwrap_or(SMALL)),
@@ -630,6 +631,7 @@ pub(super) mod tests {
                 crate::session_status::Registration::fake("swap-test"),
             ),
             screens: None,
+            paused: Default::default(),
             send: super::super::send::SendThread::new(
                 Arc::new(frame_tx),
                 std::thread::spawn(|| {}),

@@ -186,7 +186,7 @@ sequenceDiagram
 
 | Message | Carrier | Says |
 |---|---|---|
-| Opening train | Raw UDP | 32 packets before the first frame, so the host learns the link's speed. The host waits at most 250 ms for their report. |
+| Opening train | Raw UDP | 32 packets before the first frame, and again after a [pause](#while-it-streams), so the host learns the link's speed. The host waits at most 250 ms for their report. |
 | Frame report, `DGRAM_FRAME_REPORT` | QUIC datagram, client to host | When a frame's packets arrived, when the frame went into the decoder, when its picture came out. Each datagram repeats the newest three of each. |
 | `RateLine` | Control stream, host to client | The rate in force and what sets it, each time either changes. The overlay shows it. |
 | `SetBitrate` with `by_user` | Control stream, client to host | The user's own choice: a fixed rate, or 0 for Automatic. |
@@ -207,6 +207,7 @@ same facts.
 |---|---|---|
 | A new resolution or refresh rate | `Reconfigure`, `Reconfigured` | The host moves or rebuilds the display and rebuilds the encoder; the first frame in the new mode is a keyframe. A display that can't change keeps its mode, and `Reconfigured` names it. |
 | Bitrate | `RateLine`, or `SetBitrate` and `BitrateChanged` | [The host decides](#the-client-reports-the-host-decides), or the client does. |
+| The client shows no video, such as with its app in the background | `VideoPause` | The host captures on but encodes and sends no video, for any screen. Sound, input and the session go on. When the client wants video again, it starts with a keyframe, after a new opening train where the host decides the rate, and no sooner than a second after its last start. Both sides must have `FEATURE_VIDEO_PAUSE` (61). |
 | Clock sync | `ClockProbe`, `ClockEcho` | The clock offset between the two machines, which the latency figures need. Timestamps run on a per-session clock. |
 | The operator changes a device's grants | `AccessUpdate` | The client learns its new grants. The host enforces them either way. |
 | The host's load changes | `HostLoad` | The client's statistics overlay shows it |

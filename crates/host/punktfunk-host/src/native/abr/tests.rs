@@ -687,6 +687,35 @@ fn a_decided_session_acts_on_its_facts_and_replays() {
     assert_eq!(replayed, timeline(&record));
 }
 
+/// A train after a pause: no decision opens the video before the report of the new train. The send
+/// thread tells of the last frame from before the pause, and then of the train. The client's
+/// report of that frame comes before the train leaves, or after it.
+#[test]
+fn a_report_from_before_a_pause_opens_no_video() {
+    for late in [false, true] {
+        let mut s = Ruling::begin(None);
+        s.train();
+        s.frames(5);
+        assert!(s.decided.opened());
+
+        s.decided.measure_again();
+        let (last, arrival) = s.over_the_link(1_440, 20_000);
+        let (train, reported) = s.over_the_link(46_080, 1_000_000);
+        let report = What::Report(vec![report::Entry::Frame(arrival)]);
+        let mut facts = [What::Sent(last), report, What::Train(train)];
+        if late {
+            facts.swap(1, 2);
+        }
+        for fact in facts {
+            s.tell(s.at_us, fact);
+            assert!(!s.decided.opened(), "a late report: {late}");
+            s.at_us += 1_000;
+        }
+        s.tell(s.at_us, What::Report(vec![report::Entry::Train(reported)]));
+        assert!(s.decided.opened(), "the new train's report");
+    }
+}
+
 /// Two sessions to one address take turns, and one to another address is on its own.
 #[test]
 fn sessions_to_one_address_take_turns() {

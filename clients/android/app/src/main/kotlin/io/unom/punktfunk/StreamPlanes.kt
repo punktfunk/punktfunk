@@ -75,7 +75,8 @@ internal class StreamPlanes(
 
     /** Starts video on [holder]'s surface, then audio, then the mic when it is wanted and granted. */
     fun surfaceCreated(holder: SurfaceHolder, view: SurfaceView) {
-        // Ends the keep-alive's drain, if one runs: the decode thread takes the frame queue back.
+        // Ends the drain of a stream that was off screen, if one runs: the decode thread takes the
+        // frame queue back, and asks the host for video again once its decoder is up.
         NativeBridge.nativeVideoDrain(handle, false)
         // Low-latency mode ranks MediaCodecList decoders for the MIME and hands the pick to Rust,
         // which creates it by name with the per-SoC vendor keys. Off: the platform's default.
@@ -164,12 +165,12 @@ internal class StreamPlanes(
         if (!closed.get()) {
             micGen.incrementAndGet()
             stopMic()
-            // The keep-alive keeps audio running. Video stops either way, but a held session must
-            // keep popping access units, or the queue stands and the client asks the host for a
-            // keyframe every two seconds until the player is back.
+            // The keep-alive keeps audio running.
             if (!keepAlive) NativeBridge.nativeStopAudio(handle)
             NativeBridge.nativeStopVideo(handle)
-            if (keepAlive) NativeBridge.nativeVideoDrain(handle, true)
+            // The session goes on with the keep-alive, and for minutes under the file picker. The
+            // drain asks the host to send no video, and drops what an older host sends on.
+            if (keepAlive || ui.picking) NativeBridge.nativeVideoDrain(handle, true)
         }
     }
 

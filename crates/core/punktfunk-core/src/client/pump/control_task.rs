@@ -149,6 +149,7 @@ impl ControlTask {
                         CtrlRequest::AudioWanted(wanted) => {
                             v2msg::AudioWanted { wanted }.encode_v2()
                         }
+                        CtrlRequest::VideoPause(paused) => v2msg::VideoPause { paused }.encode_v2(),
                         CtrlRequest::Screens(screens) => v2msg::Screens { screens }.encode_v2(),
                         CtrlRequest::DragAsk(ask) => ask.encode_v2(),
                         CtrlRequest::DragEnd(end) => end.encode_v2(),

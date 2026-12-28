@@ -2565,21 +2565,18 @@ public final class Stage2Pipeline {
             while alive, !token.isStopped {
                 alive = autoreleasepool { () -> Bool in
                     do {
-                        // Background keep-alive: drain + discard before the Metal wavelet decode
-                        // (PyroWave is all-intra, so the resumed frame heals on its own — no IDR
-                        // request needed, just no GPU work off-screen).
-                        if connection.isVideoDropped {
-                            _ = try pull()
-                            return true
-                        }
                         // Mastering metadata (0xCE), same as the VideoToolbox pump: a PQ PyroWave
                         // session drives the same EDR machinery, and without this it tone-maps
                         // against the bare reference-white anchor with no mastering volume or
                         // content-light level for the whole session.
-                        if lends, let meta = try? connection.nextHdrMeta(timeoutMs: 0) {
+                        if lends, !connection.isVideoDropped,
+                           let meta = try? connection.nextHdrMeta(timeoutMs: 0) {
                             onHdrMeta?(meta)
                         }
-                        guard let au = try pull() else { return true }
+                        // In the background a frame is dropped before the Metal wavelet decode.
+                        // The flag is read after the wait: the frame that ends the pause can end
+                        // this pull. Every PyroWave frame is a keyframe, so none is asked for.
+                        guard let au = try pull(), !connection.isVideoDropped else { return true }
                         onFrame?(au)
                         if let newest = newestIndex,
                            Int32(bitPattern: au.frameIndex &- newest) <= 0 {

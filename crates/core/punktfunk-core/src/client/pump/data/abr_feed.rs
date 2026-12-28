@@ -108,7 +108,8 @@ impl DataPump {
         let enc = std::mem::take(&mut *self.encode_lat.lock().unwrap());
         let inputs = Inputs {
             clock_offset_ns,
-            gap_ms: events.gap_ms,
+            // A window with no video in it describes no link.
+            gap_ms: events.gap_ms.or(lp.paused.then_some(0)),
             stats: st,
             loss_positions,
             host_link,

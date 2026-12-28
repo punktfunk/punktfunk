@@ -17,6 +17,8 @@ impl ControlTask {
             self.on_pad_identity(id)
         } else if let Ok(req) = decode::<v2msg::Screens>(ty, &body) {
             self.on_screens(req)
+        } else if let Ok(req) = decode::<v2msg::VideoPause>(ty, &body) {
+            self.on_video_pause(req)
         } else if let Ok(req) = decode::<SetBitrate>(ty, &body) {
             self.on_set_bitrate(req).await
         } else if let Ok(ack) = decode::<punktfunk_core::quic::ShardPayloadAck>(ty, &body) {
@@ -224,6 +226,19 @@ impl ControlTask {
         {
             tracing::debug!("screens ask ignored: this session has no screen set");
         }
+        Ok(())
+    }
+
+    /// The client shows no video, or shows it again. The loop of each screen follows it
+    /// ([`Pause`](crate::native::wiring::Pause)). Ignored in a session that did not agree on the
+    /// feature, such as a headset's.
+    fn on_video_pause(&mut self, req: v2msg::VideoPause) -> Step {
+        if !self.task.takes_pause {
+            tracing::debug!(paused = req.paused, "video pause ignored: not agreed");
+            return Ok(());
+        }
+        tracing::info!(paused = req.paused, "client video pause");
+        self.task.shared.screens.pause.set(req.paused);
         Ok(())
     }
 

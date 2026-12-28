@@ -102,6 +102,9 @@ pub(crate) struct ClientShared {
     pub(crate) draining: AtomicBool,
     /// This dial asked for probes only ([`crate::quic::EXT_DELIVERY_PROBE_ONLY`]).
     pub(crate) probe_only: AtomicBool,
+    /// The embedder wants no video ([`super::NativeClient::set_video_paused`]). The pump follows
+    /// it.
+    pub(crate) video_paused: AtomicBool,
     /// A clone of the data socket: the same socket as the pump's, so its receive drops and
     /// buffer grant can be read on demand without touching the pump.
     pub(crate) data_sock: Mutex<Option<std::net::UdpSocket>>,
@@ -226,6 +229,7 @@ impl ClientShared {
             wake_shape: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             probe_only: AtomicBool::new(false),
+            video_paused: AtomicBool::new(false),
             data_sock: Mutex::default(),
             demux: Mutex::default(),
             local_ip: Mutex::default(),

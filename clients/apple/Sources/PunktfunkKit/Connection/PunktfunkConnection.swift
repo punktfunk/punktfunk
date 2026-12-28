@@ -1939,13 +1939,23 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// Ask the host to send no video, or to send it again. Sound, input and the session go on,
+    /// and the first AU afterwards is a keyframe. False when the host can't, or the session is
+    /// gone: a host that can't sends on.
+    @discardableResult
+    public func setVideoPaused(_ paused: Bool) -> Bool {
+        withLiveHandle(or: false) { h in
+            punktfunk_connection_set_video_paused(h, paused) == statusOK
+        }
+    }
+
     /// Background-keep-alive video drop (opt-in). While true, both video pumps keep DRAINING
-    /// `nextAU()` (so QUIC flow control and host pacing stay healthy) but DISCARD each AU before any
-    /// VideoToolbox/Metal decode or render — the crash/jetsam-safe way to hold a backgrounded
-    /// session (audio keeps rendering; no GPU work off-screen). Set on `SessionModel.enterBackground`,
-    /// cleared on `exitBackground` (which then requests a fresh IDR; the core's freeze arms on
-    /// the resumed frame-index gap). Its own tiny lock — read on the pump thread every
-    /// iteration, written on the main actor; never contends the ABI/plane locks.
+    /// `nextAU()` but DISCARD each AU before any VideoToolbox/Metal decode or render — the
+    /// crash/jetsam-safe way to hold a backgrounded session (audio keeps rendering; no GPU work
+    /// off-screen). A host that takes a pause (`setVideoPaused`) sends none. Set on
+    /// `SessionModel.enterBackground`, cleared on `exitBackground`. Its own tiny lock — read on
+    /// the pump thread every iteration, written on the main actor; never contends the ABI/plane
+    /// locks.
     private let videoDropLock = NSLock()
     private var videoDropped = false
     public var isVideoDropped: Bool {

@@ -7,8 +7,8 @@
 //! quinn through the [`ClientSocket`] it returns; media from the host's address goes to the
 //! session through [`ClientMedia`], a bounded queue. Video never enters an async runtime.
 //! On Apple the socket connects to the host once it is known ([`ClientMedia::set_host`]), and
-//! again after a second of silence, and [`SETTLE`] after a refused send or a path change
-//! ([`ClientMedia::reconnector`]).
+//! again after a silence that reads as a dead path ([`Silence`]), and [`SETTLE`] after a refused
+//! send or a path change ([`ClientMedia::reconnector`]).
 //!
 //! Host: [`MediaSender`] sends media on a clone of the endpoint's socket, toward the
 //! connection's current address and from the address the client dialed. quinn moves that
@@ -54,6 +54,9 @@ const WAIT: Duration = Duration::from_millis(100);
 /// Empty waits in a row that read as a dead path: one second. A live host sends media, audio
 /// or a keep-alive well inside it.
 const SILENT_WAITS: u32 = 10;
+/// The same while the client asked for no video: five seconds. A keep-alive may then be all that
+/// comes, one every four seconds, and QUIC gives up on a dead path only after eight.
+const QUIET_WAITS: u32 = 50;
 /// How long a reconnect waits after a refused send or a path change. A VPN applying its
 /// settings leaves the tunnel's routes out for milliseconds, and a connect inside that gap
 /// takes its source address from the default route.
@@ -65,6 +68,8 @@ pub struct SharedStats {
     stop: AtomicBool,
     /// The socket refused a QUIC send as its buffer was full: the next send waits.
     full: AtomicBool,
+    /// The client asked for no video ([`Self::expect_quiet`]).
+    quiet: AtomicBool,
     host: Mutex<Option<SocketAddr>>,
     /// Media packets handed to the session.
     pub media: AtomicU64,
@@ -122,6 +127,11 @@ impl SharedStats {
         }
     }
 
+    /// The client asked for no video, or for video again: how long a silence may last follows.
+    pub(crate) fn expect_quiet(&self, quiet: bool) {
+        self.quiet.store(quiet, Ordering::Relaxed);
+    }
+
     /// Accept media from `host` only. Until it is set, every media packet is foreign.
     fn set_host(&self, host: SocketAddr) {
         *self.host.lock().unwrap_or_else(|e| e.into_inner()) = Some(canonical(host));
@@ -138,8 +148,9 @@ impl SharedStats {
             .is_some()
     }
 
-    /// One line per silent second. Failed calls beside it mean a dead socket; none means
-    /// nothing reached it. `local` is the socket's source address, which a stale pick shows.
+    /// One line per silent stretch that reconnected. Failed calls beside it mean a dead socket;
+    /// none means nothing reached it. `local` is the socket's source address, which a stale pick
+    /// shows.
     fn log_silence(&self, silent_s: u32, local: &str) {
         tracing::warn!(
             silent_s,
@@ -433,6 +444,30 @@ pub(crate) fn client_socket_on(
     ))
 }
 
+/// The empty waits in a row, and whether video was due in them.
+#[derive(Default)]
+struct Silence {
+    waits: u32,
+    quiet: bool,
+}
+
+impl Silence {
+    /// One more empty wait. Its seconds once the silence reads as a dead path, and the count
+    /// starts over. The silence of a pause is not held against the video that follows it.
+    fn waited(&mut self, quiet: bool) -> Option<u32> {
+        if std::mem::replace(&mut self.quiet, quiet) != quiet {
+            self.waits = 0;
+        }
+        self.waits += 1;
+        let limit = if quiet { QUIET_WAITS } else { SILENT_WAITS };
+        let dead = self.waits == limit;
+        if dead {
+            self.waits = 0;
+        }
+        dead.then_some(limit / SILENT_WAITS)
+    }
+}
+
 struct Reader {
     socket: Arc<UdpSocket>,
     state: Arc<UdpSocketState>,
@@ -444,10 +479,10 @@ struct Reader {
 }
 
 impl Reader {
-    /// Reads until stopped. A second of silence from a known host reconnects the socket,
-    /// since on Apple an interface that stays up but carries nothing never fails a send. A
-    /// requested reconnect runs once due, then the session's nudge. Each silent second and
-    /// each refused call is logged.
+    /// Reads until stopped. A silence from a known host that reads as a dead path ([`Silence`])
+    /// reconnects the socket, since on Apple an interface that stays up but carries nothing never
+    /// fails a send. A requested reconnect runs once due, then the session's nudge. Each such
+    /// silence and each refused call is logged.
     fn run(self) {
         let mut bufs: Vec<Vec<u8>> = (0..BATCH)
             .map(|_| {
@@ -457,7 +492,7 @@ impl Reader {
             })
             .collect();
         let mut meta = [RecvMeta::default(); BATCH];
-        let mut silent = 0u32;
+        let mut silent = Silence::default();
         let mut silent_s = 0u32;
         let mut read = ReadStamp::default();
         while !self.stats.stop.load(Ordering::Relaxed) {
@@ -470,16 +505,15 @@ impl Reader {
                     if silent_s > 0 {
                         tracing::info!(silent_s, "shared socket readable again");
                     }
-                    silent = 0;
+                    silent.waits = 0;
                     silent_s = 0;
                 }
                 Ok(false) => {
-                    silent += 1;
-                    if silent == SILENT_WAITS {
+                    let quiet = self.stats.quiet.load(Ordering::Relaxed);
+                    if let Some(seconds) = silent.waited(quiet) {
                         reconnect(&self.socket, &self.peer, &self.stats);
-                        silent = 0;
                         if self.stats.host_known() {
-                            silent_s += 1;
+                            silent_s += seconds;
                             let local = self.socket.local_addr();
                             let local = local.map_or_else(|_| "-".into(), |a| a.to_string());
                             self.stats.log_silence(silent_s, &local);
@@ -1288,6 +1322,20 @@ mod tests {
         assert!(!ready());
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(ready() && ready());
+    }
+
+    /// With video due a second of silence is a dead path. In a pause five are, and what the
+    /// pause counted does not carry over.
+    #[test]
+    fn a_pause_may_be_silent_between_two_keep_alives() {
+        let mut s = Silence::default();
+        let mut dead_after =
+            |quiet| (1..=60).find_map(|waits| s.waited(quiet).map(|seconds| (waits, seconds)));
+        assert_eq!(dead_after(false), Some((10, 1)));
+        assert_eq!(dead_after(true), Some((50, 5)));
+        assert!((0..45).all(|_| s.waited(true).is_none()));
+        assert!((0..9).all(|_| s.waited(false).is_none()), "a new count");
+        assert_eq!(s.waited(false), Some(1));
     }
 
     #[test]

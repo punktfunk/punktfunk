@@ -602,6 +602,39 @@ pub(crate) mod sessions {
         );
     }
 
+    /// A video pause closes the encoder. The source is no suspect in it, however long it lasts
+    /// and whatever moves on the desktop, nor when the next encoder opens.
+    #[test]
+    fn a_source_without_an_encoder_is_no_suspect() {
+        let hd = geometry(1920, 1080, PixelFormat::Nv12);
+        let mut s = Loop::new(EncoderSite::Driver, Supervision::Ladder, hd);
+        let moves = |s: &mut Loop, ticks: u32| {
+            for tick in 0..ticks {
+                clock::advance(STEP);
+                let local = Local {
+                    cursor_gap_px: 10_000,
+                    ..Local::default()
+                };
+                s.run(|src| src.tick(Some(hd), local, &mut NoRungs))
+                    .unwrap();
+                assert_eq!(s.class(), "healthy", "tick {tick}");
+                assert!(s.events().is_empty(), "tick {tick}");
+            }
+        };
+        s.open(hd);
+        s.far().frame(true);
+        moves(&mut s, 1);
+        s.enc = None;
+        assert_eq!(
+            s.far().open_generation(),
+            None,
+            "the far side encodes nothing"
+        );
+        moves(&mut s, 240);
+        s.open(hd);
+        moves(&mut s, 2);
+    }
+
     /// A mirrored monitor's session with one access unit read.
     fn worker_session() -> Loop {
         let hd = geometry(1920, 1080, PixelFormat::Nv12);

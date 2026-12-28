@@ -2463,6 +2463,7 @@ fn spawn_control(
         load: features
             .has(punktfunk_core::quic::v2::registry::FEATURE_HOST_LOAD)
             .then(crate::telemetry::host_load::subscribe),
+        takes_pause: features.has(punktfunk_core::quic::v2::registry::FEATURE_VIDEO_PAUSE),
         peer: conn.remote_address().ip(),
         plane: conn.plane(),
         counters: who.counters.clone(),
