@@ -1930,7 +1930,7 @@
 	"profiles_pads_rename_failed": "Não foi possível renomear o controle. Tente novamente em instantes.",
 	"display_preset_default_hint": "Bom para a maioria dos casos. Você vê a área de trabalho inteira, reconecta rápido e espectadores extras ganham uma tela própria.",
 	"display_preset_gaming_rig_hint": "Para um host sem monitor: o jogo continua quando você sai e quem conectar depois assume.",
-	"display_preset_hotdesk_hint": "Uma pessoa por vez, trocando de dispositivo com reconexões instantâneas. Os demais são avisados de que o host está ocupado.",
+	"display_preset_hotdesk_hint": "Uma pessoa por vez, trocando de dispositivo com reconexões instantâneas. Um segundo dispositivo assume o lugar do primeiro.",
 	"display_preset_shared_desktop_hint": "Para um host que você também usa em pessoa: seus monitores continuam ligados e espectadores extras ganham uma tela própria.",
 	"display_preset_workstation_hint": "Para o trabalho diário em várias telas: elas voltam para onde você as colocou e os monitores do host desligam.",
 	"display_preset_play_together_hint": "Para jogar ou assistir com amigos: todos veem e usam uma só tela, dimensionada para quem conectar primeiro.",

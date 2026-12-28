@@ -2094,7 +2094,7 @@
 	"profiles_pads_rename_failed": "Couldn't rename the controller. Try again in a moment.",
 	"display_preset_default_hint": "Suits most setups. You see the whole desktop, reconnects are quick, and extra viewers get their own screen.",
 	"display_preset_gaming_rig_hint": "For a host with no monitor: the game keeps running when you leave, and whoever connects next takes over.",
-	"display_preset_hotdesk_hint": "One person at a time, switching devices with instant reconnects. Anyone else is told the host is busy.",
+	"display_preset_hotdesk_hint": "One person at a time, switching devices with instant reconnects. A second device takes over.",
 	"display_preset_shared_desktop_hint": "For a host you also use in person: your monitors stay on, and extra viewers get their own screen.",
 	"display_preset_workstation_hint": "For daily work across several screens: they return where you placed them, and the host's monitors turn off.",
 	"display_preset_play_together_hint": "For playing or watching with friends: everyone sees and uses one screen, sized for the first to connect.",

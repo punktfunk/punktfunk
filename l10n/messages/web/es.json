@@ -1942,7 +1942,7 @@
 	"profiles_pads_rename_failed": "No se pudo renombrar el mando. Inténtalo de nuevo en un momento.",
 	"display_preset_default_hint": "Sirve para casi todo. Ves el escritorio entero, la reconexión es rápida y cada espectador extra tiene su propia pantalla.",
 	"display_preset_gaming_rig_hint": "Para un host sin monitor: el juego sigue al salir y quien se conecte después toma el relevo.",
-	"display_preset_hotdesk_hint": "Una persona a la vez, que cambia de dispositivo y se reconecta al instante. A los demás se les avisa de que el host está ocupado.",
+	"display_preset_hotdesk_hint": "Una persona a la vez, que cambia de dispositivo y se reconecta al instante. Un segundo dispositivo toma el control.",
 	"display_preset_shared_desktop_hint": "Para un host que también usas en persona: tus monitores siguen encendidos y cada espectador extra tiene su pantalla.",
 	"display_preset_workstation_hint": "Para el trabajo diario con varias pantallas: cada pantalla vuelve a donde la pusiste y los monitores del host se apagan.",
 	"display_preset_play_together_hint": "Para jugar o mirar con amigos: todos ven y usan la misma pantalla, con el tamaño del primero que se conecte.",

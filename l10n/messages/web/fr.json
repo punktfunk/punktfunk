@@ -1930,7 +1930,7 @@
 	"profiles_pads_rename_failed": "Impossible de renommer la manette. Réessayez dans un instant.",
 	"display_preset_default_hint": "Convient à la plupart des cas. Vous voyez tout le bureau, les reconnexions sont rapides et les autres spectateurs ont leur écran.",
 	"display_preset_gaming_rig_hint": "Pour un hôte sans moniteur : le jeu continue quand vous partez, et le prochain à se connecter prend la main.",
-	"display_preset_hotdesk_hint": "Une personne à la fois, qui change d’appareil avec une reconnexion instantanée. Les autres sont informés que l’hôte est occupé.",
+	"display_preset_hotdesk_hint": "Une personne à la fois, qui change d’appareil avec une reconnexion instantanée. Un deuxième appareil prend la main.",
 	"display_preset_shared_desktop_hint": "Pour un hôte que vous utilisez aussi sur place : vos moniteurs restent allumés, les autres spectateurs ont leur écran.",
 	"display_preset_workstation_hint": "Pour le travail quotidien sur plusieurs écrans : ils reviennent là où vous les avez placés, et les moniteurs de l’hôte s’éteignent.",
 	"display_preset_play_together_hint": "Pour jouer ou regarder entre amis : tous voient et utilisent le même écran, à la taille du premier appareil connecté.",

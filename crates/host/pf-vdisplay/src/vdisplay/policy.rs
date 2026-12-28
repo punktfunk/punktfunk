@@ -277,7 +277,7 @@ pub enum Preset {
     GamingRig,
     /// Physical desktop: never blank real monitors, never linger virtuals.
     SharedDesktop,
-    /// One user at a time with fast reattach; a second user is refused.
+    /// One user moving between devices, with fast reattach: a second device takes over.
     Hotdesk,
     /// Multi-monitor: manual arrangement, per-client identity, exclusive.
     Workstation,
@@ -895,7 +895,7 @@ pub fn preset_fields(preset: Preset) -> Option<EffectivePolicy> {
         Preset::Hotdesk => base(
             KeepAlive::Duration { seconds: 300 },
             Topology::Exclusive,
-            ModeConflict::Reject,
+            ModeConflict::Steal,
             Identity::PerClientMode,
             LayoutMode::AutoRow,
         ),
@@ -1975,6 +1975,9 @@ mod tests {
             assert!(preset_fields(preset).is_some(), "{preset:?} must expand");
         }
         assert!(preset_fields(Preset::Custom).is_none());
+        // One person's next device must not be turned away by their last one.
+        let hotdesk = preset_fields(Preset::Hotdesk).unwrap();
+        assert_eq!(hotdesk.mode_conflict, ModeConflict::Steal);
     }
 
     #[test]
