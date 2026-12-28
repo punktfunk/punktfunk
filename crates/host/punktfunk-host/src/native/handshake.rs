@@ -1405,6 +1405,15 @@ fn server_hello(
     if t.host_decides {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_HOST_DECIDES);
     }
+    // Where the video loop follows a pause ([`Pause`](super::wiring::Pause)). A headset draws
+    // the video for as long as it is worn, and a browser asks for no pause.
+    let pauses = matches!(
+        n.source,
+        Punktfunk1Source::Virtual | Punktfunk1Source::SyntheticAbr(_)
+    );
+    if pauses && n.conn.as_quic().is_some() && vr.is_none() && !n.first.probe_only {
+        offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_VIDEO_PAUSE);
+    }
     // The bit the audio plane resolved on ([`pcm_parts`]): the sender reads it back.
     if !n.conn.is_web() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS);

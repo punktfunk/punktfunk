@@ -342,6 +342,8 @@ pub(super) struct Task {
     /// The host's load, for a client that shows it (`FEATURE_HOST_LOAD`). Holding a receiver is
     /// what keeps the host measuring.
     pub(super) load: Option<tokio::sync::watch::Receiver<Option<HostLoad>>>,
+    /// Both ends agreed on pauses of the video (`FEATURE_VIDEO_PAUSE`).
+    pub(super) takes_pause: bool,
     /// Named on the per-minute `link health` line, so a journal sorts by client.
     pub(super) peer: std::net::IpAddr,
     /// Which plane carries this session; named on grant-drop warnings.

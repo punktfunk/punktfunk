@@ -50,11 +50,13 @@ pub(super) struct FrameMsg {
 }
 
 /// Whole AU, one slice-boundary chunk of a streamed AU (seal/pace while the encoder still
-/// runs), or a doorbell for the NACKs waiting in [`ResendAsks`].
+/// runs), a doorbell for the NACKs waiting in [`ResendAsks`], or the ask for a train after a
+/// pause ([`super::train::again`]).
 pub(super) enum SendMsg {
     Frame(FrameMsg),
     Chunk(ChunkMsg),
     Resend,
+    Train,
 }
 
 /// The client's NACKs for the send thread, which sends them before its next message: one per
@@ -700,6 +702,11 @@ impl SendLoop {
         }
         let send_msg = match send_msg {
             SendMsg::Resend => return true,
+            SendMsg::Train => {
+                let (record, decided) = (&self.stats.record, &self.stats.decided);
+                super::train::send(&mut self.session, record.as_ref(), decided.as_deref());
+                return true;
+            }
             SendMsg::Frame(f) if f.meta.stream != 0 && self.streamed.is_some() => {
                 if defer(&mut self.deferred, f) {
                     tracing::debug!(
@@ -717,7 +724,7 @@ impl SendLoop {
         let opens = match &send_msg {
             SendMsg::Frame(f) => Some(f.meta),
             SendMsg::Chunk(c) if c.first => Some(c.meta),
-            SendMsg::Chunk(_) | SendMsg::Resend => None,
+            SendMsg::Chunk(_) | SendMsg::Resend | SendMsg::Train => None,
         };
         if let Some(m) = opens {
             self.queued = self.waited;
@@ -758,7 +765,7 @@ impl SendLoop {
                 &mut self.pacer,
                 &mut self.ring,
             ),
-            SendMsg::Resend => Ok(None),
+            SendMsg::Resend | SendMsg::Train => Ok(None),
         };
         match outcome {
             Ok(None) => {}

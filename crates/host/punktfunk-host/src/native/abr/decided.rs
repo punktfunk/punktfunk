@@ -10,7 +10,7 @@ use punktfunk_core::abr::record::Sent;
 use punktfunk_core::quic::{RateLine, RateReason};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -18,10 +18,13 @@ use tokio::sync::watch;
 pub(crate) struct Decided {
     /// `ask << 32 | pace`, both kbps. Zero for one that is not known yet.
     rates: AtomicU64,
-    /// When the opening train left.
-    train: OnceLock<Instant>,
-    /// Video may leave: the rule knows the link, or its wait for the opening train is over.
+    /// When the last train left: the opening one, or the one after a pause.
+    train: Mutex<Option<Instant>>,
+    /// Video may leave: the rule knows the link, or its wait for the train is over.
     opened: AtomicBool,
+    /// A train is due after a pause, and the rule was not told of it yet. What it decides
+    /// meanwhile rests on the link from before the pause.
+    train_due: AtomicBool,
     /// `sent << 32 | arrived`: packets of the frames whose fate is known, both counts wrapping.
     packets: AtomicU64,
     /// The most bytes of a frame one turn covers.
@@ -40,8 +43,9 @@ impl Default for Decided {
     fn default() -> Decided {
         Decided {
             rates: AtomicU64::new(0),
-            train: OnceLock::new(),
+            train: Mutex::new(None),
             opened: AtomicBool::new(false),
+            train_due: AtomicBool::new(false),
             packets: AtomicU64::new(0),
             turn_bytes: AtomicUsize::new(0),
             turns: OnceLock::new(),
@@ -68,16 +72,30 @@ impl Decided {
     }
 
     pub(crate) fn train_left(&self, at: Instant) {
-        let _ = self.train.set(at);
+        *self.train.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
     }
 
-    /// When the opening train left. `None` before, and for good if it could not be sent.
+    /// When the last train left. `None` before the opening one, and for good if that could not
+    /// be sent.
     pub(crate) fn train_out(&self) -> Option<Instant> {
-        self.train.get().copied()
+        *self.train.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Another train leaves about now, and no video until the rule has decided on its report.
+    pub(crate) fn measure_again(&self) {
+        self.train_due.store(true, Ordering::Release);
+        self.train_left(Instant::now());
+    }
+
+    /// The rule was told of a train, so the video waits for what it decides next. The thread that
+    /// steps the rule calls this, so no decision from before the train opens the video after it.
+    pub(super) fn train_told(&self) {
+        self.opened.store(false, Ordering::Release);
+        self.train_due.store(false, Ordering::Release);
     }
 
     pub(crate) fn opened(&self) -> bool {
-        self.opened.load(Ordering::Acquire)
+        !self.train_due.load(Ordering::Acquire) && self.opened.load(Ordering::Acquire)
     }
 
     /// The rate in force and what sets it, each time either changes.

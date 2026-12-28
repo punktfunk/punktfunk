@@ -19,6 +19,7 @@ mod encode;
 mod facts;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod fake_desk;
+mod pause;
 mod pipeline;
 mod ramp;
 mod rebuild;

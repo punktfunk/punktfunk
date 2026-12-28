@@ -268,6 +268,7 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
                         refuted,
                         record,
                         decided,
+                        screens,
                         ..
                     },
                 bitrate_kbps,
@@ -442,9 +443,23 @@ pub(crate) fn synthetic_abr_stream(ctx: SynthAbrContext) -> Result<()> {
     let mut idr_due: Option<std::time::Instant> = Some(started);
     // `recovery.rs`'s gate, so a burst of asks costs what it costs a real host.
     let (mut kf_gate, mut last_idr) = (KeyframeGate::new(refuted), None);
+    let mut paused = super::pause::Paused::default();
     while !life.stopping() {
         if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             break;
+        }
+        let pause = screens.pause.get();
+        if paused.holds(pause) {
+            if let Some(wait) = paused.waits(pause) {
+                screens.pause.wait(pause, wait);
+                continue;
+            }
+            paused.ends(pause);
+            train::again(decided.as_deref(), life.stop_flag(), || {
+                frame_tx.send(SendMsg::Train).is_ok()
+            });
+            due = std::time::Instant::now();
+            idr_due = Some(due);
         }
         // Latest ask wins: the client re-targets faster than a frame only while it is probing.
         let mut want = target();
