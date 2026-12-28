@@ -175,6 +175,8 @@ pub(crate) struct ClientShared {
     pub(crate) end_reject_code: AtomicU32,
     /// What the host said with that close. Set once, only when it said something.
     pub(crate) end_reject_said: std::sync::OnceLock<crate::quic::Refused>,
+    /// A whole video frame arrived, whether or not a decoder exists.
+    pub(crate) frame_arrived: AtomicBool,
     /// A frame reached the embedder: the host got as far as streaming.
     pub(crate) streamed: AtomicBool,
     /// AU memory the embedder installed and the pump has not yet handed its session
@@ -256,6 +258,7 @@ impl ClientShared {
             host_caps: Mutex::default(),
             end_reject_code: AtomicU32::new(0),
             end_reject_said: std::sync::OnceLock::new(),
+            frame_arrived: AtomicBool::new(false),
             streamed: AtomicBool::new(false),
             au_memory: Mutex::default(),
             screens: Default::default(),

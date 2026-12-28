@@ -2046,6 +2046,12 @@ impl NativeClient {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether a whole video frame has arrived. Received, not shown: nothing need have decoded
+    /// it, and a decoder may not exist yet, as under a console that keeps the stream back.
+    pub fn frame_arrived(&self) -> bool {
+        self.shared.frame_arrived.load(Ordering::Relaxed)
+    }
+
     /// `(pad, low, high)`; TTL of a v2 envelope is dropped. Use
     /// [`NativeClient::next_rumble_ttl`] to honor it. `(0, 0)` = stop.
     pub fn next_rumble(&self, timeout: Duration) -> Result<(u16, u16, u16)> {

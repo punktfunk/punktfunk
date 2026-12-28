@@ -376,6 +376,7 @@ impl DataPump {
         // detector are per-AU; parts would bias OWD low and reset the staleness run.
         let is_au = frame.complete;
         if is_au {
+            self.shared.frame_arrived.store(true, Ordering::Relaxed);
             self.on_anchors = frame.flags & crate::packet::USER_FLAG_RECOVERY_ANCHOR != 0;
             // Repeats are the host's idle keepalive, not new content.
             if let Some(feed) = &mut lp.feed {
@@ -386,7 +387,7 @@ impl DataPump {
                 perf.note_au(Instant::now());
             }
         }
-        // No decoder yet (a console launch hold delays it up to 15 s). Hold the
+        // No decoder yet (a console launch hold keeps it away). Hold the
         // opening GOP so a prompt decoder starts on the stream's own IDR; past
         // PREROLL_AUS drop it, ask for one keyframe once something pops and hand
         // on nothing before it. A queue nobody drains is not link distress, so
@@ -995,11 +996,13 @@ mod tests {
             }
         };
         let (idr, p) = (FLAG_PIC | FLAG_SOF, FLAG_PIC);
+        assert!(!shared.frame_arrived.load(Ordering::Relaxed));
         send(idr);
         for _ in 0..super::super::frame_channel::PREROLL_AUS + 4 {
             send(p);
         }
         std::thread::sleep(Duration::from_millis(200));
+        assert!(shared.frame_arrived.load(Ordering::Relaxed));
         // The decoder attaches with the opening GOP already dropped.
         assert!(matches!(
             shared.frames.pop(Duration::ZERO),
