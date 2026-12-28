@@ -785,11 +785,11 @@ struct ContentView: View {
             flow.connect(
                 host, launchID: link.launch, preset: selection,
                 profile: .ask(link: link.asProfile), fromLink: true)
-        case .pair(let host, let selection, let fingerprint):
+        case .pair(let host, let selection, let pins):
             // Never on first use, whatever an advert allows: a link establishes no trust.
             flow.connect(
                 host, launchID: link.launch, preset: selection, allowTofu: false,
-                profile: .ask(link: link.asProfile), fromLink: true, linkFingerprint: fingerprint)
+                profile: .ask(link: link.asProfile), fromLink: true, linkPins: pins)
         case .join(let host, let invite):
             side.join = InviteJoin(host: host, link: invite)
         }
@@ -908,7 +908,8 @@ struct ContentView: View {
     }
     #else
     /// Hosts, Library and Settings as the TV's top tab bar: one swipe up reaches it from anywhere,
-    /// and Menu inside a tab returns to it.
+    /// and Menu inside a tab returns to it. The Hosts tab pushes the Pair screen, whichever tab or
+    /// prompt asked for it.
     private var touchTabs: some View {
         TabView(selection: $touchTab) {
             touchHome
@@ -921,6 +922,9 @@ struct ContentView: View {
                 .tvPushSlide()
                 .tabItem { Label(L10n.hostsTabSettings, systemImage: "gearshape") }
                 .tag(TouchTab.settings)
+        }
+        .onChange(of: side.pairingTarget?.id) { _, asked in
+            if asked != nil { touchTab = .hosts }
         }
     }
     #endif

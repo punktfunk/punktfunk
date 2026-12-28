@@ -11,20 +11,21 @@ public enum ConnectPlan {
         case dial(allowTofu: Bool, asksProfile: Bool)
         /// Request access or PIN pairing, never a silent connect (rule 3b). `resumes`: a link's
         /// connect runs again once the host is pinned.
-        case approvalChoice(advertisedFingerprint: Data?, resumes: Bool)
+        case approvalChoice(pins: HostPins?, resumes: Bool)
     }
 
     /// A pinned host dials on its stored fingerprint. An unpinned one may trust on first use when
     /// the caller's `allowTofu` says so, or, without one, when a live advert says `pair=optional`
-    /// (`advertsTofu`). Only a pinned host other than the demo, which has no management API, is
-    /// asked for its profiles.
+    /// (`advertsTofu`). It also needs `pins`, an advert's or a link's: a dial without them would
+    /// save the host under a fingerprint that no advert matches. Only a pinned host other than the
+    /// demo, which has no management API, is asked for its profiles.
     public static func door(
-        pinned: Bool, allowTofu: Bool?, advertsTofu: Bool, advertisedFingerprint: Data?,
+        pinned: Bool, allowTofu: Bool?, advertsTofu: Bool, pins: HostPins?,
         fromLink: Bool, isDemo: Bool
     ) -> Door {
         if pinned { return .dial(allowTofu: false, asksProfile: !isDemo) }
-        guard allowTofu ?? advertsTofu else {
-            return .approvalChoice(advertisedFingerprint: advertisedFingerprint, resumes: fromLink)
+        guard allowTofu ?? advertsTofu, pins != nil else {
+            return .approvalChoice(pins: pins, resumes: fromLink)
         }
         return .dial(allowTofu: true, asksProfile: false)
     }
@@ -62,9 +63,10 @@ public enum ConnectPlan {
         return .pick(rows, saved: rows.first { $0.id == saved?.id }?.id, gone: d.gone)
     }
 
-    /// The host the connect takeover names, nil while it is down: the dial in flight, the profile
-    /// ask before it once past its grace (`asking`), or a lost session's redial between dials.
-    /// The approval wait and a launch hold are takeovers of their own.
+    /// The host the connect takeover names, nil while it is down: the dial in flight, what is asked
+    /// of the host without one (`asking`: its profiles once past the grace, or access before its
+    /// operator hears of it), or a lost session's redial between dials. The approval wait and a
+    /// launch hold are takeovers of their own.
     public static func takeover(
         phase: SessionPhase, dialing: String?, asking: String?, redialing: String?,
         approvalWait: Bool, launchHold: Bool

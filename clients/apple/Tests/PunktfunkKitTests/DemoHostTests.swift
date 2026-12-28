@@ -29,6 +29,42 @@ final class DemoHostTests: XCTestCase {
         XCTAssertEqual(Int(dims.height), 720)
     }
 
+    /// A device shows its ML-DSA-87 certificate alone. It gets in on the host's ML-DSA-87 pin, and
+    /// is told to pair again when it holds only the P-256 one.
+    func testADialIsHeldToTheHostsMLDSA87Pin() throws {
+        let host = try XCTUnwrap(DemoHost(titles: [:]))
+        defer { host.stop() }
+        let (p256, own) = (try generateIdentity(), try generateIdentityMLDSA87())
+        func dial(_ name: Data?, _ pin: PQPin?) throws -> (name: Data, learned: PQPin?) {
+            let connection = try PunktfunkConnection(
+                host: "127.0.0.1", port: host.port, width: 1280, height: 720, refreshHz: 60,
+                pinSHA256: name, identity: p256, pq: PQTrust(identity: own, hostPin: pin),
+                videoCodecs: PunktfunkConnection.codecH264)
+            defer { connection.close() }
+            return (connection.hostFingerprint, connection.pqPin)
+        }
+
+        // Named by nothing, the host is whoever answers.
+        let first = try dial(nil, nil)
+        var pin = try XCTUnwrap(first.learned)
+        XCTAssertEqual(first.name, pin.sha256)
+        XCTAssertNotEqual(first.name, host.fingerprint)
+
+        // A record or an advert has both. The name stays the P-256 one.
+        pin.confirmed = false
+        let second = try dial(host.fingerprint, pin)
+        XCTAssertEqual(second.name, host.fingerprint)
+        XCTAssertEqual(second.learned, PQPin(sha256: pin.sha256, confirmed: true))
+
+        XCTAssertThrowsError(try dial(host.fingerprint, nil)) {
+            XCTAssertEqual(($0 as? PunktfunkClientError)?.pairsAgain, true, "\($0)")
+        }
+        let another = PQPin(sha256: Data(repeating: 7, count: 32), confirmed: true)
+        XCTAssertThrowsError(try dial(host.fingerprint, another)) {
+            guard case PunktfunkClientError.connectFailed = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
     /// The picture names a scroll by its axis, from either scroll kind.
     func testTheSceneNamesTheScrollAxis() {
         let scene = DemoScene()

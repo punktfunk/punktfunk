@@ -53,6 +53,14 @@ public indirect enum DialRecovery: Equatable {
     }
 }
 
+public extension PunktfunkClientError {
+    /// Whether a new PIN pairing is the way out, so what shows the error offers it.
+    var pairsAgain: Bool {
+        if case .rejected(.pairAgain, _) = self { return true }
+        return false
+    }
+}
+
 public extension StoredHost {
     /// The record a redial of this dial dials: the store's `current` one, so an address or a port
     /// that moved since the first dial is followed, else this copy. `pin` replaces the record's

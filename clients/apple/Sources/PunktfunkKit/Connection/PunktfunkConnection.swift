@@ -281,11 +281,11 @@ public enum HostRejection: Sendable {
     /// this connect sent. A close with no sentence means the password is needed; one with a
     /// sentence is the refusal.
     case profileLocked
-    /// The keys this device and the host hold for each other no longer match. Only a PIN
-    /// pairing starts them over.
+    /// The host shows an ML-DSA-87 certificate and this device's record of it has only the
+    /// P-256 one, or the host no longer knows this device's. Only a PIN pairing starts them over.
     case pairAgain
-    /// The core's own verdict: this device holds the host's ML-DSA-87 pin and the host has no
-    /// such certificate, so the host runs a version older than 0.49.
+    /// The host has no ML-DSA-87 certificate, or takes none from a device: it runs too old a
+    /// version for this app.
     case hostNeedsUpdate
     /// Another device took the profile over, which ended this stream.
     case takenOver
@@ -409,10 +409,24 @@ private func withInvite<R>(
     }
 }
 
-/// A connect's `onPending`, carried through the C callback's context pointer.
-private final class PendingCallback {
-    let call: @Sendable () -> Void
-    init(_ call: @escaping @Sendable () -> Void) { self.call = call }
+/// Called once when a host asks its operator about this device, with the device code the host
+/// lists it under. That is the only code to show, and there is none to show before this call.
+public typealias OnPending = @Sendable (_ deviceCode: String) -> Void
+
+/// `body` with `onPending` as C takes it: the callback and its context, both nil for none. The C
+/// call runs inside `body`, so the context only has to outlive that. The code is copied in the
+/// callback, because the core frees it after.
+func withPending<R>(
+    _ onPending: OnPending?, _ body: (PunktfunkOnPending?, UnsafeMutableRawPointer?) -> R
+) -> R {
+    guard var call = onPending else { return body(nil, nil) }
+    return withUnsafeMutablePointer(to: &call) { call in
+        body(
+            { ctx, code in
+                ctx?.assumingMemoryBound(to: OnPending.self)
+                    .pointee(code.map { String(cString: $0) } ?? "")
+            }, call)
+    }
 }
 
 public extension PunktfunkConnection {
@@ -558,13 +572,13 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// display's 59.94 Hz, the whole rate from a host that takes no fraction.
     public private(set) var refreshMilliHz: UInt32 = 0
 
-    /// SHA-256 fingerprint of the certificate the host presented (32 bytes). After a
-    /// trust-on-first-use connect, persist this and pass it as `pinSHA256` next time.
+    /// The host's name, 32 bytes: the `pinSHA256` this connect was given, else the fingerprint of
+    /// the certificate the host showed. Only a connect on `pinSHA256` alone proves it; one with an
+    /// ML-DSA-87 pin beside it proves that pin (`pqPin`).
     public private(set) var hostFingerprint: Data = Data()
 
-    /// The host's ML-DSA-87 pin this connect learned, or nil when it learned none and the saved
-    /// one stands. Pending: the host holds this device's offer, and the next connect dials it.
-    /// Confirmed: this connect ran on it. Keep it beside the saved host.
+    /// The ML-DSA-87 pin the host proved in this connect, or nil when the pin dialed was
+    /// confirmed before and stands. Keep it beside the saved host.
     public private(set) var pqPin: PQPin?
 
     /// What a join leaves to save: the invite with the token for the next join, and the host's
@@ -1440,14 +1454,13 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Connect and start a session at the requested mode: the host makes a virtual output at
     /// exactly that size and refresh. Blocks up to `timeoutMs`.
     ///
-    /// `pinSHA256` is the host's certificate fingerprint, exactly 32 bytes or `invalidPin`; nil
-    /// trusts on first use (read `hostFingerprint` after). A pinned mismatch throws. `identity`
-    /// is this client's stored identity, so a paired host knows it; nil is anonymous.
-    ///
-    /// `pq` is this device's ML-DSA-87 identity and the host's ML-DSA-87 pin, if saved: the
-    /// connect dials that pin first and reads the one it learned back as `pqPin`. A host whose
-    /// pin is confirmed refuses a connect without it. An `invite` is joined on `pq` alone, and
-    /// `host` isn't dialed.
+    /// `pinSHA256` is the P-256 fingerprint the host goes by, exactly 32 bytes or `invalidPin`:
+    /// the saved one, or its advert's (`HostPins`). `pq` is this device's ML-DSA-87 identity, the
+    /// only one the host is shown, and the ML-DSA-87 pin the host must prove. Without that pin a
+    /// host that has one refuses as `pairAgain`, unless `pinSHA256` is nil too, which takes
+    /// whatever host answers. `identity` then only tells the core the P-256 fingerprint a host
+    /// may list this device under. Without `pq` the connect runs on `identity`, which a host may
+    /// refuse. An `invite` is joined on `pq` alone, and `host` isn't dialed.
     ///
     /// `compositor`, `gamepad` and `bitrateKbps` default to the host's choice; read the
     /// `resolved…` values after. `audioRateHz`/`audioBits` ask for a format: 48 000/16 is the
@@ -1497,9 +1510,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         unlock: ProfileUnlock? = nil,
         // The headset this session streams to; nil is a plain session. Read `vrEyeSize` after.
         vrHeadset: VrHeadset? = nil,
-        // Called once, on this thread, when the host answers that its operator is deciding about
-        // this device; the connect then waits for that verdict instead of `timeoutMs`.
-        onPending: (@Sendable () -> Void)? = nil
+        // On this thread; the connect then waits for the operator's verdict, not `timeoutMs`.
+        onPending: OnPending? = nil
     ) throws {
         defer { unlock?.secret.wipe() }
         self.settings = settings
@@ -1569,17 +1581,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
         opts.prompts_unlock = 1
         opts.timeout_ms = timeoutMs
         vrHeadset?.apply(to: &opts)
-        // The callback runs inside the connect call below, so the box only has to outlive it.
-        let pending = onPending.map(PendingCallback.init)
-        if let pending {
-            opts.on_pending = { ctx in
-                guard let ctx else { return }
-                Unmanaged<PendingCallback>.fromOpaque(ctx).takeUnretainedValue().call()
-            }
-            opts.on_pending_ctx = Unmanaged.passUnretained(pending).toOpaque()
-        }
-        let dialed = withExtendedLifetime(pending) { host.withCString { cs in
-            withInvite(invite) { inviteServer, inviteCode, rejoin in
+        let dialed = withPending(onPending) { pending, context in host.withCString { cs in
+            (opts.on_pending, opts.on_pending_ctx) = (pending, context)
+            return withInvite(invite) { inviteServer, inviteCode, rejoin in
             withPEMs(identity) { cert, key in
                 withPEMs(pq?.identity) { pqCert, pqKey in
                     withOptionalCString(launchID) { launch in
@@ -1592,7 +1596,6 @@ public final class PunktfunkConnection: @unchecked Sendable {
                                             opts.host = cs
                                             opts.client_cert_pem = cert
                                             opts.client_key_pem = key
-                                            // Offered on every connect; the saved pin is dialed first.
                                             opts.pq_cert_pem = pqCert
                                             opts.pq_key_pem = pqKey
                                             opts.pq_pin_confirmed = pq?.hostPin?.confirmed == true ? 1 : 0

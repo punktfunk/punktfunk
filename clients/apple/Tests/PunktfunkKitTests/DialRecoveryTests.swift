@@ -51,6 +51,20 @@ final class DialRecoveryTests: XCTestCase {
             reason(HostRejection.busy.userMessage))
     }
 
+    /// A host moved to ML-DSA-87 that this device knows by its P-256 pin alone says so, and the
+    /// alert offers the pairing. No other refusal does.
+    func testAHostThatMovedAsksToPairAgain() {
+        let error = PunktfunkClientError.rejected(.pairAgain)
+        XCTAssertEqual(
+            decide(error, callerRecovers: true), reason(String(localized: L10n.rejectPairAgain)))
+        XCTAssertTrue(error.pairsAgain)
+        for other in [
+            PunktfunkClientError.rejected(.hostNeedsUpdate), .rejected(.denied), .connectFailed,
+        ] {
+            XCTAssertFalse(other.pairsAgain, "\(other)")
+        }
+    }
+
     /// An unreachable host goes to the caller's wake wait; without one, the alert says so.
     func testAnUnreachableHostGoesToTheCaller() {
         XCTAssertEqual(decide(PunktfunkClientError.connectFailed, callerRecovers: true), .handBack)

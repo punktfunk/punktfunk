@@ -55,9 +55,9 @@ struct SideView<Shell: View>: View {
             : (StatsVerbosity(rawValue: statsVerbosityRaw) ?? .normal)
     }
 
-    /// This device's code as a paragraph under the approval wait's message.
-    private var deviceCodeLine: String {
-        guard let code = ClientIdentityStore.waitingCode(byInvite: false) else { return "" }
+    /// The code the host's operator sees, as a paragraph under the approval wait's message.
+    private static func codeLine(_ req: ApprovalRequest) -> String {
+        guard let code = req.deviceCode, !code.isEmpty else { return "" }
         return "\n\n" + L10n.pairDeviceCode(code: code)
     }
 
@@ -76,8 +76,8 @@ struct SideView<Shell: View>: View {
                 isPresented: approvalChoicePresented,
                 presenting: side.approvalChoice
             ) { req in
-                // A request names the fingerprint the host must show. A typed host has none.
-                if req.advertisedFingerprint != nil {
+                // A request names the certificate the host must show. A typed host has none.
+                if req.pins != nil {
                     Button(L10n.pairRequestAccess) {
                         DispatchQueue.main.async { flow.requestAccess(req) }
                     }
@@ -94,18 +94,25 @@ struct SideView<Shell: View>: View {
                 Text(
                     req.said ?? L10n.pairRequiredBody(host: req.host.displayName) + "\n\n"
                         + String(
-                            localized: req.advertisedFingerprint == nil
+                            localized: req.pins == nil
                                 ? L10n.pairIntroPinOnly : L10n.pairIntro))
             }
             // One "Connection failed" surface for every home screen (touch grid, gamepad launcher)
             // and platform — SessionModel funnels all connect/session errors into `errorMessage`.
+            // One that asks for a new pairing opens it from here.
             .alert(L10n.appleDialFailedTitle, isPresented: connectionErrorPresented) {
+                if let host = model.pairAgain {
+                    Button(L10n.appleHostcardPairAgainWithPin) {
+                        DispatchQueue.main.async { side.pairingTarget = host }
+                    }
+                }
                 Button(L10n.commonOk, role: .cancel) {}
             } message: {
                 Text(model.errorMessage ?? "")
             }
             // The delegated-approval wait: the host holds the request until the operator approves
             // it. Cancel returns the UI at once and ends a dial the host parked (`cancelApproval`).
+            // Up only with the code in hand: an alert keeps the text it came up with.
             .alert(
                 L10n.pairWaitingForApproval,
                 isPresented: awaitingApprovalPresented,
@@ -113,7 +120,7 @@ struct SideView<Shell: View>: View {
             ) { req in
                 Button(L10n.commonCancel, role: .cancel) { flow.cancelApproval(req) }
             } message: { req in
-                Text(L10n.dialApproveNoPin(host: req.host.displayName) + deviceCodeLine)
+                Text(L10n.dialApproveNoPin(host: req.host.displayName) + Self.codeLine(req))
             }
             // Who is playing: shown by a connect when its host lists several profiles.
             .sheet(item: $side.profileAsk) { ProfilePickerView(ask: $0) }
@@ -164,15 +171,15 @@ struct SideView<Shell: View>: View {
             flowLife.open()
             // A plain connect the host parked for its operator gets the request-access wait.
             // Weak: the model holds this hook for its whole life, and the side holds the model.
-            // A joined host's wait shows the join's own code instead, for a redial too.
-            model.onAwaitingApproval = { [weak side = side] host in
+            // A joined host's wait shows the code on the join's sheet instead, for a redial too.
+            model.onAwaitingApproval = { [weak side = side] host, code in
                 guard let side else { return }
                 if host.invite != nil {
-                    if side.join == nil { side.join = InviteJoin(waitingFor: host) }
-                    side.join?.waiting()
+                    if side.join == nil { side.join = InviteJoin(waitingFor: host, code: code) }
+                    side.join?.waiting(code: code)
                 } else if side.awaitingApproval == nil {
                     side.awaitingApproval = ApprovalRequest(
-                        host: host, advertisedFingerprint: nil, viaDial: true)
+                        host: host, pins: nil, viaDial: true, deviceCode: code)
                 }
             }
             model.onJoinFailed = { [weak side = side] error in
@@ -293,7 +300,7 @@ struct SideView<Shell: View>: View {
 
     private var awaitingApprovalPresented: Binding<Bool> {
         Binding(
-            get: { side.awaitingApproval != nil && !owner.consoleOwnsScreen },
+            get: { side.awaitingApproval?.deviceCode != nil && !owner.consoleOwnsScreen },
             set: { if !$0 { side.awaitingApproval = nil } })
     }
 
@@ -344,9 +351,10 @@ struct SideView<Shell: View>: View {
     private var connectingOverlayName: String? {
         ConnectPlan.takeover(
             phase: model.phase, dialing: model.activeHost?.displayName,
-            asking: flowLife.asking.flatMap { $0.late ? $0.hostName : nil },
+            asking: flowLife.asking.flatMap { $0.late ? $0.hostName : nil }
+                ?? side.awaitingApproval?.host.displayName,
             redialing: model.redial?.host.displayName,
-            approvalWait: side.awaitingApproval != nil || side.join?.isShown == true,
+            approvalWait: side.awaitingApproval?.deviceCode != nil || side.join?.isShown == true,
             launchHold: model.launchHold != nil)
     }
 
@@ -366,7 +374,7 @@ struct SideView<Shell: View>: View {
             wakeOnly: { flow.wakeOnly($0) }, cancelConnect: { flow.cancelConnect() },
             useAsController: { flow.connect($0, profile: $1, controller: true) },
             onQuit: Self.quitApp,
-            awaitingApproval: side.awaitingApproval != nil, sides: sides)
+            approvalCode: side.awaitingApproval?.deviceCode, sides: sides)
     }
 
     /// The console's exit question was answered yes. Only a Mac asks it: no other Apple app
@@ -430,7 +438,7 @@ struct SideView<Shell: View>: View {
                         onCancel: { model.rejectTrust() },
                         onTrust: {
                             if let fp = model.confirmTrust(), let host = model.activeHost {
-                                store.pin(host.id, fingerprint: fp)
+                                store.pin(host.id, fingerprint: fp, pqPin: model.connection?.pqPin)
                             }
                         },
                         onPairInstead: {

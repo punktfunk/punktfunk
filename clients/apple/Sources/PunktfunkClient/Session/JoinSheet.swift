@@ -19,9 +19,6 @@ struct JoinSheet: View {
     @State private var doneLine: String?
     #endif
 
-    /// This device's code, shown and sent as one and the same text.
-    private var deviceCode: String? { ClientIdentityStore.waitingCode(byInvite: true) }
-
     var body: some View {
         VStack(spacing: 0) {
             // A phone on its side, or a large text size, scrolls; the buttons stay in place.
@@ -51,7 +48,7 @@ struct JoinSheet: View {
             switch join.step {
             case .ask: question
             case .joining: ProgressView().controlSize(.large).padding(.vertical, 12)
-            case .waiting: code
+            case .waiting(let code): waiting(code)
             case .failed(let why, _):
                 Text(verbatim: why)
                     .font(.geist(16, relativeTo: .callout))
@@ -78,9 +75,10 @@ struct JoinSheet: View {
         .foregroundStyle(.secondary)
     }
 
-    @ViewBuilder private var code: some View {
-        if let deviceCode {
-            Text(verbatim: deviceCode)
+    /// The code the host's operator sees this device as, shown and sent as one and the same text.
+    @ViewBuilder private func waiting(_ code: String) -> some View {
+        if !code.isEmpty {
+            Text(verbatim: code)
                 .font(.system(.title, design: .monospaced).weight(.semibold))
                 // Every digit is the check: a narrow phone wraps the groups, never cuts them.
                 .fixedSize(horizontal: false, vertical: true)
@@ -104,7 +102,7 @@ struct JoinSheet: View {
             Spacer()
             switch join.step {
             case .ask: primary(L10n.joinAction, action: onJoin)
-            case .waiting: if let deviceCode { send(deviceCode) }
+            case .waiting(let code): if !code.isEmpty { send(code) }
             case .failed(_, retry: true): primary(L10n.commonRetry, action: onJoin)
             case .joining, .failed: EmptyView()
             }

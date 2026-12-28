@@ -5,9 +5,8 @@ import CryptoKit
 import Foundation
 import PunktfunkCore
 
-/// This client's persistent self-signed identity. Generate ONCE with `generateIdentity()`,
-/// store both PEMs (Keychain), present on every connect — the certificate's fingerprint is
-/// how hosts recognize this client after pairing.
+/// A persistent self-signed identity of this client. Generate each kind ONCE and store both PEMs
+/// (Keychain). Hosts recognize this client by the ML-DSA-87 one, the only one they are shown.
 public struct ClientIdentity: Sendable {
     public let certPEM: String
     public let keyPEM: String
@@ -16,7 +15,8 @@ public struct ClientIdentity: Sendable {
         self.keyPEM = keyPEM
     }
 
-    /// SHA-256 of the certificate's DER: the fingerprint a host knows this device by.
+    /// SHA-256 of the certificate's DER. A host lists this device under the fingerprint of one of
+    /// its two certificates: the P-256 one when it was paired before 1.0.0.
     public var fingerprint: Data? {
         certificateDER.map { Data(SHA256.hash(data: $0)) }
     }
@@ -31,23 +31,10 @@ public struct ClientIdentity: Sendable {
             .components(separatedBy: .whitespacesAndNewlines).joined()
         return Data(base64Encoded: b64)
     }
-
-    /// The code this device shows while it waits for approval, and the host's web console
-    /// shows beside the request: the fingerprint's first 16 hex digits, upper case, in fours.
-    public var deviceCode: String? {
-        fingerprint.map { Self.deviceCode(of: $0) }
-    }
-
-    static func deviceCode(of fingerprint: Data) -> String {
-        let hex = fingerprint.prefix(8).map { String(format: "%02X", $0) }
-        return stride(from: 0, to: hex.count, by: 2)
-            .map { hex[$0...].prefix(2).joined() }
-            .joined(separator: " ")
-    }
 }
 
-/// What a connect needs of the rollover to ML-DSA-87: this device's ML-DSA-87 identity, offered
-/// on every connect, and the host's ML-DSA-87 pin once one is saved.
+/// The ML-DSA-87 side of a dial: this device's identity, the only one the host is shown, and the
+/// pin the host must prove, its record's or its advert's (`HostPins`).
 public struct PQTrust: Sendable {
     public let identity: ClientIdentity
     public let hostPin: PQPin?
@@ -63,8 +50,8 @@ public func generateIdentity() throws -> ClientIdentity {
     try mint(punktfunk_generate_identity, capacity: 4096)
 }
 
-/// Generate this device's ML-DSA-87 identity, kept beside the P-256 one and offered with it on
-/// every connect and pairing. The P-256 identity still names this device to a host.
+/// Generate this device's ML-DSA-87 identity, which every connect, pairing and management call
+/// shows the host.
 public func generateIdentityMLDSA87() throws -> ClientIdentity {
     try mint(punktfunk_generate_identity_mldsa87, capacity: 16384)
 }
@@ -83,16 +70,16 @@ private func mint(
     return ClientIdentity(certPEM: String(cString: cert), keyPEM: String(cString: key))
 }
 
-/// What pairing gave this device: the host's fingerprint, which names the host, and the host's
-/// ML-DSA-87 pin when this device offered its own identity. Save both with the pairing.
+/// What pairing gave this device: the host's P-256 fingerprint, which names the host, and the
+/// ML-DSA-87 pin the host proved. Save both with the pairing.
 public struct PairedHost: Sendable {
     public let fingerprint: Data
     public let pqPin: PQPin?
 }
 
-/// One pairing call with both identities, and what it gave. `pq` nil pairs on P-256 alone.
+/// One pairing call with both identities, and what it gave.
 private func paired(
-    identity: ClientIdentity, pq: ClientIdentity?,
+    identity: ClientIdentity, pq: ClientIdentity,
     _ call: (UnsafePointer<PunktfunkPairIdentity>, UnsafeMutablePointer<UInt8>,
              UnsafeMutablePointer<UInt8>, UnsafeMutablePointer<UInt8>) -> Int32
 ) -> (status: Int32, host: PairedHost) {
@@ -101,8 +88,8 @@ private func paired(
     var pqPin = [UInt8](repeating: 0, count: 32)
     let rc = identity.certPEM.withCString { cert in
         identity.keyPEM.withCString { key in
-            withOptionalCString(pq?.certPEM) { pqCert in
-                withOptionalCString(pq?.keyPEM) { pqKey in
+            pq.certPEM.withCString { pqCert in
+                pq.keyPEM.withCString { pqKey in
                     var both = PunktfunkPairIdentity(
                         cert_pem: cert, key_pem: key, pq_cert_pem: pqCert, pq_key_pem: pqKey)
                     return call(&both, &observed, &state, &pqPin)
@@ -126,14 +113,13 @@ func hostRefusalText() -> String? {
 }
 
 /// Run the PIN pairing ceremony: the host displays a 4-digit PIN (its log/UI), the user
-/// types it here. On success the host stores this client's identity and the returned
-/// fingerprint is the host's now-VERIFIED identity — persist it and pass it as `pinSHA256`
-/// to every later connect. `pq` is this device's ML-DSA-87 identity: the host moves this device
-/// to it within the ceremony and answers with its own pin. Throws `.wrongPIN` when the proof is
-/// rejected.
+/// types it here. The ceremony shows the host `pq`, this device's ML-DSA-87 identity; `identity`
+/// only tells the core the P-256 fingerprint a host may list this device under. On success the
+/// host stores this device and the returned pins are the host's now-VERIFIED identity: persist
+/// both for every later connect. Throws `.wrongPIN` when the proof is rejected.
 public func pair(
     host: String, port: UInt16 = 9777,
-    identity: ClientIdentity, pq: ClientIdentity? = nil, pin: String, name: String,
+    identity: ClientIdentity, pq: ClientIdentity, pin: String, name: String,
     timeoutMs: UInt32 = 90_000
 ) throws -> PairedHost {
     // The C header types PunktfunkStatus as a bare int32 (C17, no enum import), so the ABI
@@ -168,23 +154,29 @@ public func pair(
 }
 
 /// Request access without a PIN: blocks until the host's operator approves this device (or
-/// refuses it), then returns the host's fingerprint to persist as paired. Never streams.
-/// `pinSHA256` is the fingerprint the host must show: its advert's, or a link's. A host with
-/// none pairs by PIN. `pq` is this device's ML-DSA-87 identity: a host that grants the request
-/// moves this device to it and answers with its own pin. A refusal throws `.rejected`; an
-/// unreachable host or a mismatched fingerprint throws `.connectFailed`.
+/// refuses it), then returns the host's pins to persist as paired. Never streams.
+/// `pins` name the host and the certificate it must show: its record's, its advert's, or a
+/// link's. A host with none pairs by PIN, and one with no ML-DSA-87 pin refuses as `pairAgain`.
+/// The identities are `pair`'s. `onPending` runs once, on this thread, when the operator is
+/// asked. A refusal throws `.rejected`; an unreachable host or a mismatched pin throws
+/// `.connectFailed`.
 public func requestAccess(
     host: String, port: UInt16 = 9777,
-    identity: ClientIdentity, pq: ClientIdentity? = nil, pinSHA256: Data, name: String,
-    timeoutMs: UInt32 = 185_000
+    identity: ClientIdentity, pq: ClientIdentity, pins: HostPins, name: String,
+    timeoutMs: UInt32 = 185_000, onPending: OnPending? = nil
 ) throws -> PairedHost {
-    guard pinSHA256.count == 32 else { throw PunktfunkClientError.invalidPin }
-    let pin = [UInt8](pinSHA256)
+    guard pins.name.count == 32, pins.pq?.sha256.count ?? 32 == 32 else {
+        throw PunktfunkClientError.invalidPin
+    }
+    let (pin, held) = ([UInt8](pins.name), pins.pq.map { [UInt8]($0.sha256) })
     let (rc, result) = paired(identity: identity, pq: pq) { both, observed, state, pqPin in
-        host.withCString { cs in
-            name.withCString { n in
-                punktfunk_request_access_pq(
-                    cs, port, both, pin, n, observed, state, pqPin, timeoutMs)
+        withPending(onPending) { pending, context in
+            host.withCString { cs in
+                name.withCString { n in
+                    punktfunk_request_access_pq(
+                        cs, port, both, pin, held, n, pending, context, observed, state, pqPin,
+                        timeoutMs)
+                }
             }
         }
     }

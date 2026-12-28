@@ -69,8 +69,8 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
         /// The person hasn't agreed yet, and nothing was sent anywhere.
         case ask
         case joining
-        /// The host asked its operator: this device's code is on screen.
-        case waiting
+        /// The host asked its operator, who sees this device under `code`.
+        case waiting(code: String)
         case failed(String, retry: Bool)
     }
 
@@ -122,14 +122,19 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
     }
 
     /// A stream's own redial, which the host now holds for its operator. It dials already.
-    public init(waitingFor host: StoredHost) {
+    public init(waitingFor host: StoredHost, code: String) {
         self.init(host: host)
         dials = 0
-        step = .waiting
+        step = .waiting(code: code)
     }
 
     public var attempt: Attempt? { dials == 0 ? nil : Attempt(join: id, count: dials) }
-    public var isDialing: Bool { step == .joining || step == .waiting }
+    public var isDialing: Bool {
+        switch step {
+        case .joining, .waiting: return true
+        case .ask, .failed: return false
+        }
+    }
     /// A card's join shows the ordinary connect screen until there is something to read.
     public var isShown: Bool { step != .joining || link != nil }
 
@@ -140,8 +145,8 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
         dial()
     }
 
-    public mutating func waiting() {
-        if isDialing { step = .waiting }
+    public mutating func waiting(code: String) {
+        if isDialing { step = .waiting(code: code) }
     }
 
     /// The dial failed. One that was in the background and lost its network runs again: the
@@ -208,17 +213,5 @@ public struct InviteJoin: Identifiable, Equatable, Sendable {
         default:
             return (String(localized: L10n.errorHostTimeout), true)
         }
-    }
-}
-
-public extension ClientIdentity {
-    /// The code this device shows while a host's operator decides. A join presents the ML-DSA-87
-    /// certificate alone, so the operator sees that one's code; every other wait is about the
-    /// P-256 one.
-    static func waitingCode(
-        byInvite: Bool, p256: @autoclosure () -> ClientIdentity?,
-        mlDsa87: @autoclosure () -> ClientIdentity?
-    ) -> String? {
-        (byInvite ? mlDsa87() : p256())?.deviceCode
     }
 }

@@ -213,14 +213,6 @@ final class HostStore: ObservableObject {
         hosts[i] = host
     }
 
-    /// The ML-DSA-87 pin a connect that is not a session learned (`PunktfunkConnection.pqPin`).
-    /// Only a paired record keeps one; nil leaves the saved pin; no write when unchanged.
-    func keepPQPin(_ hostID: UUID, _ pin: PQPin?) {
-        guard let pin, let i = hosts.firstIndex(where: { $0.id == hostID }),
-              hosts[i].pinnedSHA256 != nil, hosts[i].pqPin != pin else { return }
-        hosts[i].pqPin = pin
-    }
-
     /// Is `host` reachable RIGHT NOW — the one definition of online, used by the pip, the
     /// auto-wake gate and the wake-wait alike.
     ///
@@ -395,10 +387,9 @@ final class HostStore: ObservableObject {
     }
     #endif
 
-    /// Pair, or trust, this host's certificate, with the ML-DSA-87 pin the pairing gave. One that
-    /// gave none starts the pin over, as the host does with this device's: the next connect
-    /// offers and learns it anew. A record that already holds this certificate is the same
-    /// host, so the paired record folds into it. The record that now holds the pin.
+    /// Pair, or trust, this host's certificate, with the ML-DSA-87 pin the host proved (nil when
+    /// its record has that one, confirmed). A record that already holds this certificate is the
+    /// same host, so the paired record folds into it. The record that now holds the pin.
     @discardableResult
     func pin(_ hostID: UUID, fingerprint: Data, pqPin: PQPin? = nil) -> StoredHost? {
         var all = hosts

@@ -332,6 +332,19 @@ final class ConsoleJSONTests: XCTestCase {
         XCTAssertEqual(icons, ["steam-2", "", ""])
     }
 
+    /// The Pair screen offers a request for access only on a row with a fingerprint. A host that
+    /// asked to pair again takes the PIN alone, whatever its record holds.
+    func testThePairScreenOffersARequestOnlyWithPins() throws {
+        let (saved, name) = (host(name: "Desk"), Data(repeating: 0xab, count: 32))
+        func shown(_ pins: HostPins?) throws -> String? {
+            let json = ConsoleJSON.pairEntry(saved, pins: pins, presets: [])
+            let entry = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            return (entry?["pair"] as? [String: Any])?["fp_hex"] as? String
+        }
+        XCTAssertEqual(try shown(nil), "")
+        XCTAssertEqual(try shown(HostPins(name: name, pq: nil)), name.hexLower)
+    }
+
     func testKnownHostsCarryWhatALinkNeeds() throws {
         let saved = host(name: "Desk")
         let data = try XCTUnwrap(ConsoleJSON.knownHosts([saved]).data(using: .utf8))
@@ -552,7 +565,7 @@ final class ConsoleJSONTests: XCTestCase {
         XCTAssertNil(ConsoleBridge.Push(rawValue: UInt8(codes["push"]?.count ?? 0)))
         let dialEnd = try XCTUnwrap((doc["pushes"] as? [String: Any])?["dial_end"])
         let locked = try JSONSerialization.jsonObject(
-            with: Data(ConsoleJSON.profileLocked("Wrong password.").utf8))
+            with: Data(ConsoleJSON.dialRefused("profile-locked", said: "Wrong password.").utf8))
         XCTAssertTrue((locked as AnyObject).isEqual(dialEnd), "dial_end")
         let seatWake = try XCTUnwrap((doc["pushes"] as? [String: Any])?["seat_wake"])
         let refused = try JSONSerialization.jsonObject(

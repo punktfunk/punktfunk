@@ -121,7 +121,8 @@ final class DeepLinkRouterTests: XCTestCase {
 
     func testALinkToAHostWithNoPinOffersItsPairing() throws {
         let fp = String(repeating: "cd", count: 32)
-        let parsed = try link("punktfunk://connect/203.0.113.7:9777?fp=\(fp)&name=Desk")
+        let pq = String(repeating: "ef", count: 32)
+        let parsed = try link("punktfunk://connect/203.0.113.7:9777?fp=\(fp)&pq=\(pq)&name=Desk")
         // Added by its address, so it holds no certificate: the link's one still counts.
         let typed = host(address: "203.0.113.7")
         for saved in [[], [typed]] {
@@ -130,7 +131,7 @@ final class DeepLinkRouterTests: XCTestCase {
                 browse: false)
             guard case .pair(let h, _, let named) = out else { return XCTFail("got \(out)") }
             XCTAssertEqual(h.address, "203.0.113.7")
-            XCTAssertEqual(named, fp)
+            XCTAssertEqual(named, HostPins(fp: fp, pq: pq))
             if let kept = saved.first { XCTAssertEqual(h.id, kept.id) }
         }
     }

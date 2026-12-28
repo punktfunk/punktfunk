@@ -47,10 +47,10 @@ final class VisionVrLauncher: ObservableObject {
         let settings = EffectiveSettings.resolve(host: host, selection: preset, catalog: PresetStore.shared.catalog)
         open(host.displayName) { headset, width, height, rate in
             // Blocking Keychain work on the first load; the dial runs off the main thread.
-            let identity = (try? ClientIdentityStore.shared.load())?.identity
+            let dial = try HostDial(host)
             return try VrDial.connect(
                 host: host, settings: settings, headset: headset, width: width, height: height, refreshMilliHz: rate,
-                identity: identity, pq: ClientIdentityStore.pqTrust(for: host))
+                identity: dial.identity, pq: dial.pq)
         }
     }
 
