@@ -91,7 +91,7 @@ struct LibraryView: View {
     var showHidden: Binding<Bool>?
     /// The tab's Reload presses: each change reloads the shelf.
     var reloadRequest = 0
-    /// Stream a saved host's desktop, launching nothing: the tab's Desktops section.
+    /// Stream another saved host's desktop, launching nothing: the tab's Desktops section.
     var onConnectHost: ((StoredHost) -> Void)?
     /// Drawn above the tab's sections, inside the scroll, so it moves with the title: the host
     /// filter.
@@ -678,14 +678,17 @@ struct LibraryView: View {
         }
     }
 
-    /// The Desktops row over `hosts`: a tile streams that host's desktop. Nothing with no hosts.
+    /// The Desktops row over `hosts`: a tile streams that host's desktop, and the shelf's own host
+    /// takes the shelf's preset. Nothing with no hosts.
     @ViewBuilder private func desktops(_ hosts: [StoredHost]) -> some View {
         if let onConnectHost, !hosts.isEmpty {
             row(LibrarySection.desktops.label) {
                 ForEach(hosts) { host in
                     LibraryDesktopTile(
                         host: host, isOnline: store.probedOnline.contains(host.id),
-                        action: { onConnectHost(host) })
+                        action: {
+                            if host.id == target.host.id { onConnect?() } else { onConnectHost(host) }
+                        })
                 }
             }
         }

@@ -38,7 +38,7 @@ struct LibraryTabView: View {
     @ObservedObject var store: HostStore
     let onLaunch: (LibraryTarget, String) -> Void
     let onConnectShelf: (LibraryTarget) -> Void
-    /// Stream a saved host's desktop: the Desktops section.
+    /// Stream the desktop of a saved host other than the shelf's: the Desktops section.
     let onConnectHost: (StoredHost) -> Void
     let showHosts: () -> Void
     /// The shelf's wake offer (`LibraryView.wake`).
