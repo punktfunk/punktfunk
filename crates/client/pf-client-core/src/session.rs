@@ -932,7 +932,7 @@ fn dial(
                 .take(),
             on_pending: Some({
                 let ev_tx = ev_tx.clone();
-                Arc::new(move || {
+                Arc::new(move |_| {
                     let _ = ev_tx.try_send(SessionEvent::AwaitingApproval);
                 })
             }),

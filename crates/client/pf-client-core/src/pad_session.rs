@@ -240,7 +240,7 @@ fn connect_at(
             pq: pq.flatten(),
             cancel: Some(cancel),
             unlock: dial.unlock,
-            on_pending: Some(on_pending),
+            on_pending: Some(Arc::new(move |_| on_pending())),
             on_pq_pin: held.map(crate::trust::pq_keep),
             ..ConnectParams::new(&dial.host, dial.port, mode, dial.timeout)
         };

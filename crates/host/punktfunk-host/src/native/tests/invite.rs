@@ -54,7 +54,7 @@ impl Device {
             }),
             name: Some("Anna's Deck".into()),
             probe_only,
-            on_pending: Some(Arc::new(move || {
+            on_pending: Some(Arc::new(move |_| {
                 waits.fetch_add(1, Ordering::Relaxed);
             })),
             ..ConnectParams::new("", 0, mode, HANG)

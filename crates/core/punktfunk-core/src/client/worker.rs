@@ -85,8 +85,9 @@ pub(crate) struct ClientShared {
     pub(crate) reconnect: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// Ends the data pump's wait between datagrams ([`Self::wake_pump`]). Every dial replaces it.
     pub(crate) pump_wake: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    /// The host answered `Pending`: its operator is deciding about this device.
-    pub(crate) pending: AtomicBool,
+    /// Set once the host answers `Pending`, usually because its operator is deciding about this
+    /// device: the device code to show.
+    pub(crate) pending: std::sync::OnceLock<String>,
     /// Keyframe asks sent; the pump drains them per report window as the ABR recovery signal.
     pub(crate) recovery_kf: AtomicU32,
     /// Keyframe asks no lost frame stands behind: a starved, rebuilt or shed decoder's.
@@ -221,7 +222,7 @@ impl ClientShared {
             pts_index: Mutex::default(),
             reconnect: Mutex::new(None),
             pump_wake: Mutex::new(None),
-            pending: AtomicBool::new(false),
+            pending: std::sync::OnceLock::new(),
             recovery_kf: AtomicU32::new(0),
             starved_kf: AtomicU32::new(0),
             client_link: Mutex::default(),

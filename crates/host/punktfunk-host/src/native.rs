@@ -1085,6 +1085,10 @@ pub(crate) async fn wait_for_approval(
     }
     let wait = np.wait_for_decision(fp_hex, knock_seq, PENDING_APPROVAL_WAIT);
     tokio::pin!(wait);
+    // The console shows the code of `fp_hex`, so the device shows that one too.
+    let parked = v2msg::Pending {
+        device: punktfunk_core::fp::parse_hex32(fp_hex),
+    };
     let mut pending = tokio::time::interval(PENDING_EVERY);
     let decision = loop {
         tokio::select! {
@@ -1094,7 +1098,7 @@ pub(crate) async fn wait_for_approval(
                 // Bounded: a peer that stops reading would hold this arm, and the decision and
                 // close arms with it, past every wait.
                 if let Some(w) = send.as_deref_mut() {
-                    let sent = punktfunk_core::quic::v2::io::send(w, &v2msg::Pending {});
+                    let sent = punktfunk_core::quic::v2::io::send(w, &parked);
                     if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
                         anyhow::bail!("client stopped reading while its pairing approval was pending");
                     }
@@ -1432,9 +1436,13 @@ async fn serve_session(
             let fp_hex = hex::encode(fp);
             // A host that admits P-256 names a record by that certificate, so an ML-DSA-87
             // one no record knows is sent to knock with it. A host that refuses P-256 parks
-            // this one, and the record is named by it.
+            // this one, and the record is named by it. A client that would show its P-256 code
+            // meanwhile is sent there too, and tells its user to pair again.
             let p256 = Some(crate::https::KeyAlgorithm::P256);
-            if conn.on_mldsa87() && !np.listed(&fp_hex) && !np.refuses(p256) {
+            let shows_code = first
+                .features
+                .has(punktfunk_core::quic::v2::registry::FEATURE_DEVICE_CODE);
+            if conn.on_mldsa87() && !np.listed(&fp_hex) && !(np.refuses(p256) && shows_code) {
                 let reason = punktfunk_core::reject::RejectReason::PairingNotArmed;
                 close_rejected(&conn, reason).await;
                 anyhow::bail!("an unknown ML-DSA-87 certificate refused");
@@ -3018,7 +3026,7 @@ where
             _ = conn.closed() => anyhow::bail!("client left while waiting for its seat's host"),
             _ = pending.tick() => {
                 // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
                 if !matches!(tokio::time::timeout(pending_every, sent).await, Ok(Ok(_))) {
                     anyhow::bail!("client stopped reading while waiting for its seat's host");
                 }
@@ -3074,7 +3082,7 @@ async fn start_for_dial(
             _ = conn.closed() => anyhow::bail!("client left while its seat started"),
             _ = pending.tick() => {
                 // Bounded: a peer that stops reading would hold the other arms with this one.
-                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending {});
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
                 if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
                     anyhow::bail!("client stopped reading while its seat started");
                 }

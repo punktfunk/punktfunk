@@ -950,7 +950,7 @@ from the config directory for a true factory reset."
             return UNRESOLVED;
         };
         let code = trust::invite_device_code().unwrap_or_default();
-        let waiting = move || match json {
+        let waiting = move |_| match json {
             true => println!("{}", serde_json::json!({ "waiting": true, "code": code })),
             false => {
                 eprintln!("waiting for the person who invited you to approve this device…");

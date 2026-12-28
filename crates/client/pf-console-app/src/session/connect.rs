@@ -340,8 +340,8 @@ fn core_params(
         on_pq_pin: Some(attempt.keeps_pin()),
         on_pending: params.waits_for_approval.then(|| {
             let pending = attempt.pending.clone();
-            let hook: Arc<dyn Fn() + Send + Sync> =
-                Arc::new(move || pending.store(true, Ordering::Relaxed));
+            let hook: Arc<dyn Fn(String) + Send + Sync> =
+                Arc::new(move |_| pending.store(true, Ordering::Relaxed));
             hook
         }),
         ..punktfunk_core::client::ConnectParams::new(
@@ -634,7 +634,7 @@ mod tests {
             assert_eq!(core.name.as_deref(), Some("PlayStation 5"));
             assert!(!attempt.take_pending());
             if let Some(hook) = &core.on_pending {
-                hook();
+                hook(String::new());
                 assert!(attempt.take_pending());
                 assert!(!attempt.take_pending(), "the card is told once");
             }

@@ -342,15 +342,17 @@ impl Service {
                 let wording = trust::access_error_message;
                 self.start_pair(addr, port, req, wording, move |addr, port, id| {
                     let pin = pin.ok_or(PunktfunkError::InvalidArg("fingerprint"))?;
+                    let pq = trust::pq_trust_of(store::pq_identity_or_log(), None)?;
                     NativeClient::request_access(
                         addr,
                         port,
                         (&id.0, &id.1),
-                        store::pq_offer(),
+                        pq.as_ref(),
                         pin,
                         &device_name,
                         budget::HOST_WAIT,
                         Some(cancel),
+                        None,
                     )
                 });
             }

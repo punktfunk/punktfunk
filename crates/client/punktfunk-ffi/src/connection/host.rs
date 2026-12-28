@@ -7,11 +7,11 @@ use crate::*;
 /// [`punktfunk_connection_pq_pin`]: this connect learned no ML-DSA-87 pin; keep the saved one.
 #[cfg(feature = "quic")]
 pub const PUNKTFUNK_PQ_PIN_NONE: u8 = 0;
-/// [`punktfunk_connection_pq_pin`]: the host holds this device's offered pin, and this is its
-/// own. The next connect dials it.
+/// The host stated its ML-DSA-87 pin, in its advert or to an earlier version of this app, and no
+/// connect ran on it yet. No call returns it; saved ones stay valid.
 #[cfg(feature = "quic")]
 pub const PUNKTFUNK_PQ_PIN_PENDING: u8 = 1;
-/// [`punktfunk_connection_pq_pin`]: this connect ran on the pin; the P-256 one is retired.
+/// [`punktfunk_connection_pq_pin`]: this connect ran on the pin.
 #[cfg(feature = "quic")]
 pub const PUNKTFUNK_PQ_PIN_CONFIRMED: u8 = 2;
 

@@ -467,15 +467,17 @@ fn request_access_to_host(
     device_name: &str,
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> std::result::Result<PairedHost, punktfunk_core::PunktfunkError> {
+    let pq = pq_trust(&pin)?;
     NativeClient::request_access(
         addr,
         port,
         (&identity.0, &identity.1),
-        pq_offer(),
+        pq.as_ref(),
         pin,
         device_name,
         REQUEST_ACCESS_TIMEOUT,
         cancel,
+        None,
     )
 }
 
