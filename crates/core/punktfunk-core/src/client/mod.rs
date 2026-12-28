@@ -2089,9 +2089,31 @@ impl NativeClient {
 
     /// Pad HID output ([`HidOutput`]): DualSense lightbar / LEDs / adaptive triggers, the raw
     /// reports a Steam Controller backend sends back for passthrough, and a virtual Switch Pro's
-    /// rumble reports.
+    /// rumble reports. A Steam Controller whose IMU stopped gets the host's own setting for it
+    /// again here ([`sc2::ImuOn`]).
     pub fn next_hidout(&self, timeout: Duration) -> Result<HidOutput> {
-        pull(&self.planes.hidout, timeout)
+        let owed = |(pad, f): (usize, &mut sc2::Filter)| Some((pad as u8, f.imu_on.take_owed()?));
+        let again = (self.sc2.lock().unwrap().iter_mut().enumerate()).find_map(owed);
+        if let Some((pad, data)) = again {
+            tracing::debug!(pad, "steam controller IMU stopped — asking for it again");
+            return Ok(HidOutput::HidRaw {
+                pad,
+                kind: crate::quic::HID_RAW_FEATURE,
+                data,
+            });
+        }
+        let out = pull(&self.planes.hidout, timeout)?;
+        if let HidOutput::HidRaw {
+            pad,
+            kind: crate::quic::HID_RAW_FEATURE,
+            data,
+        } = &out
+        {
+            if let Some(f) = self.sc2.lock().unwrap().get_mut(usize::from(*pad)) {
+                f.imu_on.host_set(data);
+            }
+        }
+        Ok(out)
     }
 
     /// Pad-audio Opus (haptics 5 ms / speaker 10 ms) of every pad without a queue of its own
