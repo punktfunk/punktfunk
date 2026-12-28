@@ -1916,7 +1916,7 @@
 	"profiles_pads_rename_failed": "Der Controller konnte nicht umbenannt werden. Versuch es gleich noch einmal.",
 	"display_preset_default_hint": "Passt zu den meisten Setups: der ganze Desktop, schnelles Wiederverbinden und ein eigener Bildschirm für weitere Zuschauer.",
 	"display_preset_gaming_rig_hint": "Für einen Host ohne Monitor: Das Spiel läuft weiter, wenn du gehst, und wer sich als Nächstes verbindet, übernimmt.",
-	"display_preset_hotdesk_hint": "Immer nur eine Person, die beim Gerätewechsel sofort wieder verbunden ist. Alle anderen erfahren, dass der Host belegt ist.",
+	"display_preset_hotdesk_hint": "Immer nur eine Person, die beim Gerätewechsel sofort wieder verbunden ist. Ein zweites Gerät übernimmt.",
 	"display_preset_shared_desktop_hint": "Für einen Host, an dem du auch selbst sitzt: Deine Monitore bleiben an, und weitere Zuschauer bekommen einen eigenen Bildschirm.",
 	"display_preset_workstation_hint": "Für den Arbeitsalltag mit mehreren Bildschirmen: Jeder Bildschirm kehrt an seinen Platz zurück. Die Monitore des Hosts gehen aus.",
 	"display_preset_play_together_hint": "Zum gemeinsamen Spielen oder Zuschauen: Alle sehen und bedienen denselben Bildschirm, dessen Größe das erste Gerät festlegt.",

@@ -1930,7 +1930,7 @@
 	"profiles_pads_rename_failed": "Impossibile rinominare il controller. Riprova tra un momento.",
 	"display_preset_default_hint": "Adatto a quasi tutti i casi. Vedi tutto il desktop, ti riconnetti in fretta e gli spettatori in più hanno uno schermo proprio.",
 	"display_preset_gaming_rig_hint": "Per un host senza monitor: il gioco continua quando te ne vai e chi si connette dopo subentra.",
-	"display_preset_hotdesk_hint": "Una persona alla volta, con riconnessioni immediate quando cambi dispositivo. Agli altri l’host risulta occupato.",
+	"display_preset_hotdesk_hint": "Una persona alla volta, con riconnessioni immediate quando cambi dispositivo. Un secondo dispositivo subentra al primo.",
 	"display_preset_shared_desktop_hint": "Per un host che usi anche di persona: i tuoi monitor restano accesi e gli spettatori in più ricevono uno schermo proprio.",
 	"display_preset_workstation_hint": "Per il lavoro di tutti i giorni su più schermi: tornano dove li hai messi e i monitor dell’host si spengono.",
 	"display_preset_play_together_hint": "Per giocare o guardare con gli amici: tutti vedono e usano uno schermo solo, dimensionato sul primo che si connette.",
