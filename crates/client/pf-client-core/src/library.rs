@@ -1395,11 +1395,13 @@ impl GameEnd {
         }
     }
 
-    /// [`Self::from_status`], except a `403` whose body says the host's door refused the
-    /// profile the call named: that is the host's own sentence, not an expired access.
+    /// [`Self::from_status`], except a `403` whose body names another reason than an expired
+    /// access: that is the host's own sentence. A `403` with no reason is an older host's
+    /// expired access.
     pub fn from_reply(code: u16, body: &[u8]) -> GameEnd {
-        let coded = serde_json::from_slice::<serde_json::Value>(body);
-        if code == 403 && coded.is_ok_and(|v| v["code"] == "profile_change_not_allowed") {
+        let coded = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+        let why = coded["code"].as_str().unwrap_or("device_access_expired");
+        if code == 403 && why != "device_access_expired" {
             let said = crate::host_text::api_error(&String::from_utf8_lossy(body));
             return GameEnd::Failed(
                 said.unwrap_or_else(|| pf_l10n::client::error_mgmt_refused(code)),
@@ -3002,8 +3004,16 @@ mod tests {
         let refused = br#"{"error":"x","code":"profile_change_not_allowed"}"#;
         let said = pf_l10n::host::apierr_profile_change_not_allowed().to_string();
         assert_eq!(GameEnd::from_reply(403, refused), GameEnd::Failed(said));
-        let expired = br#"{"error":"x","code":"device_access_expired"}"#;
-        assert_eq!(GameEnd::from_reply(403, expired), GameEnd::Expired);
+        let refused = br#"{"error":"x","code":"client_update_required"}"#;
+        let said = pf_l10n::host::apierr_client_update_required().to_string();
+        assert_eq!(GameEnd::from_reply(403, refused), GameEnd::Failed(said));
+        for expired in [
+            br#"{"error":"x","code":"device_access_expired"}"#.as_slice(),
+            br#"{"error":"x"}"#,
+            b"",
+        ] {
+            assert_eq!(GameEnd::from_reply(403, expired), GameEnd::Expired);
+        }
         // How a split side names its profile; the door's test sends this path.
         let path = named("/api/v1/game/end", Some("a1b2c3d4e5f6"));
         assert_eq!(path, "/api/v1/game/end?as=a1b2c3d4e5f6");
