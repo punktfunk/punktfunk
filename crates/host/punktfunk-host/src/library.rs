@@ -319,6 +319,11 @@ pub struct GameEntry {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schema(required = false)]
     pub own: bool,
+    /// An `own` title that no plugin found: its person may have typed its name and rating, so an
+    /// age limit counts it as not rated. Never serialized.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub by_hand: bool,
     /// Whose the title is among its launcher's accounts. Never serialized: the operator's row
     /// names them ([`OperatorGameEntry::accounts`]).
     #[serde(skip)]
@@ -648,8 +653,8 @@ fn collect_games(view: &View) -> Vec<GameEntry> {
     let own = own_beside(view, &rows);
     let mut games: Vec<GameEntry> = rows
         .into_iter()
-        .chain(own)
         .map(GameEntry::from)
+        .chain(own)
         .filter(|g| !synced_away(&g.id, &synced))
         .collect();
     for g in &mut games {
@@ -697,6 +702,7 @@ pub(crate) fn game_mode_entry(gamescope_session: bool, contract_seat: bool) -> O
         filled: BTreeMap::new(),
         install: None,
         own: false,
+        by_hand: false,
         accounts: TitleAccounts::default(),
         meta: GameMeta::default(),
     })
@@ -788,6 +794,7 @@ mod tests {
             filled: BTreeMap::new(),
             install: None,
             own: false,
+            by_hand: false,
             accounts: TitleAccounts::default(),
             meta: GameMeta::default(),
         }

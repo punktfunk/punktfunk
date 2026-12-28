@@ -252,8 +252,9 @@ fill these titles as they fill the box's, so a seat needs no source of its own:
   title that the profile hides isn't among them.
 - The host that writes the library keeps the result as `own-metadata.json` in that profile's layer.
   On Linux, no other seat gets that file.
-- An age limit still counts an own title as not rated. The seat names the title, so a rating found
-  by that name proves nothing.
+- An age limit goes by the rating of an own title that a plugin on the seat found, whether the
+  plugin or a source on the box gave the rating. A title without `start` was added by hand, so the
+  limit counts it as not rated: the person may have typed its name and its rating.
 
 ## A path for an invited device
 
