@@ -342,6 +342,15 @@ pub fn run(target: Option<&str>) -> u8 {
         pads.0.clone(),
         pairing,
     );
+    #[cfg(target_os = "linux")]
+    if let Some(version) = pf_client_core::nvidia_flatpak::missing() {
+        handles
+            .console
+            .set_notice(pf_l10n::desktop::desktop_nvidia_flatpak_body(
+                version,
+                pf_client_core::nvidia_flatpak::FIX,
+            ));
+    }
     // A side opened later gets a console of its own, which the service and the launcher
     // answer from then on.
     let consoles: SideConsoles = std::rc::Rc::new(std::cell::RefCell::new(vec![(

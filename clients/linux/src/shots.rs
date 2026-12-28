@@ -195,6 +195,7 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
                 crate::app::gate::present_waiting(&window, &slot, &host, &identity, || {});
             });
         }
+        "nvidia-driver" => crate::app::driver::present_missing(&ctx.window, "535.161.07"),
         "addhost" | "06-addhost" => {
             let _ = hosts.send(HostsMsg::ShowAddHost);
         }

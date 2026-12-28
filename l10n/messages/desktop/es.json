@@ -179,5 +179,9 @@
 	"desktop_shortcut_description": "Transmitir desde {label}",
 	"desktop_session_identity_failed": "No se pudo cargar la identidad de este dispositivo",
 	"desktop_session_settings_failed": "No se pudieron cargar los ajustes de esta transmisión",
-	"desktop_session_unlock_failed": "No se pudo pasar el inicio de sesión del perfil a la transmisión"
+	"desktop_session_unlock_failed": "No se pudo pasar el inicio de sesión del perfil a la transmisión",
+	"desktop_nvidia_flatpak_title": "No se puede usar tu tarjeta gráfica NVIDIA",
+	"desktop_nvidia_flatpak_body": "Flatpak no tiene tu controlador de NVIDIA ({version}), así que las transmisiones irán lentas o no empezarán. Ejecuta «{command}» en un terminal y vuelve a abrir Punktfunk.",
+	"desktop_nvidia_flatpak_later_hint": "Si el comando no encuentra ninguna actualización, el controlador aún no está disponible. Inténtalo de nuevo mañana.",
+	"desktop_nvidia_flatpak_copy": "Copiar comando"
 }

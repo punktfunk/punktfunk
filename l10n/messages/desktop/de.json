@@ -192,5 +192,9 @@
 	"desktop_shortcut_description": "Von {label} streamen",
 	"desktop_session_identity_failed": "Die Identität dieses Geräts konnte nicht geladen werden",
 	"desktop_session_settings_failed": "Die Einstellungen dieses Streams konnten nicht geladen werden",
-	"desktop_session_unlock_failed": "Die Anmeldung des Profils konnte nicht an den Stream übergeben werden"
+	"desktop_session_unlock_failed": "Die Anmeldung des Profils konnte nicht an den Stream übergeben werden",
+	"desktop_nvidia_flatpak_title": "Deine NVIDIA-Grafikkarte lässt sich nicht nutzen",
+	"desktop_nvidia_flatpak_body": "Flatpak hat deinen NVIDIA-Treiber ({version}) noch nicht. Streams laufen deshalb langsam oder starten gar nicht. Führ „{command}“ in einem Terminal aus und öffne Punktfunk dann neu.",
+	"desktop_nvidia_flatpak_later_hint": "Findet der Befehl kein Update, ist der Treiber dort noch nicht verfügbar. Versuch es morgen noch einmal.",
+	"desktop_nvidia_flatpak_copy": "Befehl kopieren"
 }

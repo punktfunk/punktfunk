@@ -7,6 +7,7 @@
 //! shell never touches video.
 
 mod connect;
+pub mod driver;
 pub mod gate;
 mod host_ops;
 mod profile;
@@ -237,6 +238,8 @@ pub enum AppMsg {
 
 pub struct AppInit {
     pub gamepad: crate::gamepad::GamepadService,
+    /// The NVIDIA driver version this Flatpak has no copy of.
+    pub missing_driver: Option<String>,
 }
 
 pub struct AppWidgets {}
@@ -472,6 +475,9 @@ impl SimpleComponent for AppModel {
         }
         window.present();
         model.apply_fullscreen();
+        if let Some(version) = &init.missing_driver {
+            driver::present_missing(&model.window, version);
+        }
         if crate::shots::shot_scene().is_none() {
             model.update_startup();
         }
@@ -871,6 +877,10 @@ pub fn run() -> glib::ExitCode {
         return crate::cli::exec_session();
     }
     set_language();
+    let missing_driver = pf_client_core::nvidia_flatpak::missing();
+    if missing_driver.is_some() {
+        driver::draw_without_gpu();
+    }
     // X11's WM_CLASS is the program name; a desktop entry matches the window by it.
     glib::set_prgname(Some(APP_ID));
 
@@ -917,7 +927,10 @@ pub fn run() -> glib::ExitCode {
     glib::idle_add_once(|| {
         glib::timeout_add_once(std::time::Duration::from_millis(50), || {});
     });
-    app.run::<AppModel>(AppInit { gamepad });
+    app.run::<AppModel>(AppInit {
+        gamepad,
+        missing_driver,
+    });
     glib::ExitCode::SUCCESS
 }
 
