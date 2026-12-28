@@ -44,20 +44,25 @@ extension SettingsView {
     @ViewBuilder var resolutionSection: some View {
         Section(L10n.prefsGroupResolution) {
             #if os(iOS) || os(visionOS) || os(macOS)
-            // Match window follows the window, renegotiating the host mode on a resize; off, the
-            // mode below. Its marker sits under the size control: the toggle, width and height
-            // are one override.
+            // Match window streams the window's size, never a picked one, so the size rows show
+            // only while it is off. The toggle, width and height are one override: its marker
+            // sits under the size control, or here while that is hidden.
             described(effective.matchWindow
                 ? L10n.appleMatchWindowOnHint
-                : L10n.appleMatchWindowOffHint) {
+                : L10n.appleMatchWindowOffHint,
+                field: effective.matchWindow ? OverlayField.resolution : nil) {
                 Toggle(L10n.appleMatchWindow, isOn: scoped(SettingsFields.matchWindow))
             }
             #endif
             #if os(iOS) || os(visionOS)
-            iosResolutionWheel
-            overrideMarker([OverlayField.resolution])
+            if !effective.matchWindow {
+                iosResolutionWheel
+                overrideMarker([OverlayField.resolution])
+            }
             iosRefreshRows
-            Button(L10n.appleUseDisplayMode) { fillFromMainScreen() }
+            if !effective.matchWindow {
+                Button(L10n.appleUseDisplayMode) { fillFromMainScreen() }
+            }
             #elseif os(macOS)
             macResolutionRows
             #elseif os(tvOS)
@@ -132,9 +137,10 @@ extension SettingsView {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    /// Custom W×H(+Hz) fields, a segmented refresh picker, or a static single-rate row.
+    /// Custom W×H(+Hz) fields, a segmented refresh picker, or a static single-rate row. Match
+    /// window has a rate and no size, so it never shows the fields.
     @ViewBuilder private var iosRefreshRows: some View {
-        if isCustomResolution {
+        if isCustomResolution, !effective.matchWindow {
             // Arbitrary entry: type the exact width × height (and refresh) the host should drive.
             HStack {
                 TextField(L10n.playerResolutionWidth, value: customSide(width: true),
@@ -182,27 +188,30 @@ extension SettingsView {
     #if os(macOS)
     /// The desktop layout, as on Linux and Windows: the aspect switch over Native, this display's
     /// notch-safe mode, the family's sizes and Custom…, which shows the typed width and height.
+    /// Match window leaves only the rate.
     @ViewBuilder private var macResolutionRows: some View {
-        Picker(L10n.playerResolutionAspect, selection: aspectSelection) {
-            ForEach(Array(SettingsOptions.families().enumerated()), id: \.offset) { i, family in
-                Text(family.label).tag(i)
-            }
-        }
-        described(L10n.playerResolutionHint, field: OverlayField.resolution) {
-            Picker(L10n.playerResolution, selection: resolutionSelection) {
-                ForEach(resolutionChoices, id: \.tag) { choice in
-                    Text(choice.label).tag(choice.tag)
+        if !effective.matchWindow {
+            Picker(L10n.playerResolutionAspect, selection: aspectSelection) {
+                ForEach(Array(SettingsOptions.families().enumerated()), id: \.offset) { i, family in
+                    Text(family.label).tag(i)
                 }
             }
-        }
-        if isCustomResolution {
-            HStack {
-                TextField(L10n.playerResolutionWidth, value: customSide(width: true),
-                          format: .number.grouping(.never))
-                Text("×")
-                TextField(L10n.playerResolutionHeight, value: customSide(width: false),
-                          format: .number.grouping(.never))
-                    .labelsHidden()
+            described(L10n.playerResolutionHint, field: OverlayField.resolution) {
+                Picker(L10n.playerResolution, selection: resolutionSelection) {
+                    ForEach(resolutionChoices, id: \.tag) { choice in
+                        Text(choice.label).tag(choice.tag)
+                    }
+                }
+            }
+            if isCustomResolution {
+                HStack {
+                    TextField(L10n.playerResolutionWidth, value: customSide(width: true),
+                              format: .number.grouping(.never))
+                    Text("×")
+                    TextField(L10n.playerResolutionHeight, value: customSide(width: false),
+                              format: .number.grouping(.never))
+                        .labelsHidden()
+                }
             }
         }
         described(L10n.playerRefreshHzHint, field: "refresh_hz") {
@@ -212,8 +221,10 @@ extension SettingsView {
                 }
             }
         }
-        LabeledContent("") {
-            displayModeControl
+        if !effective.matchWindow {
+            LabeledContent("") {
+                displayModeControl
+            }
         }
     }
     #endif

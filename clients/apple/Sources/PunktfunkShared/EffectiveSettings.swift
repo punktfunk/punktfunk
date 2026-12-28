@@ -282,11 +282,15 @@ public struct EffectiveSettings: Equatable, Sendable {
                 return (catalog ?? PresetCatalog.load()).binding(for: host, launch: launch)
             }
         }()
-        guard let preset else { return base }
-        var out = base.applying(preset.overrides)
-        out.presetID = preset.id
-        out.presetName = preset.name
-        out.presetAccent = preset.accent
+        var out = base
+        if let preset {
+            out = base.applying(preset.overrides)
+            out.presetID = preset.id
+            out.presetName = preset.name
+            out.presetAccent = preset.accent
+        }
+        // Settings hides the picked size under Match window, so a connect never asks for it.
+        if out.matchWindow { (out.width, out.height) = (0, 0) }
         return out
     }
 }
@@ -446,7 +450,8 @@ extension EffectiveSettings {
 
     /// These settings with the size a session starts at. Match window starts at `window`'s
     /// pixels, the size `MatchWindowFollower` keeps from there: a host that can't resize a
-    /// running stream shows no other. nil, a picture off the window, keeps the picked size.
+    /// running stream shows no other. nil, a picture off the window, changes nothing: `resolve`
+    /// left the size at Native.
     public func starting(in window: (width: Int, height: Int)?) -> EffectiveSettings {
         guard matchWindow, let window, window.width > 0, window.height > 0 else { return self }
         var s = self
