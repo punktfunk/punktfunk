@@ -704,6 +704,12 @@ pub(crate) fn is_available() -> bool {
     .unwrap_or(false)
 }
 
+/// Whether the gamescope this host starts is installed. Starts no process, unlike [`is_available`].
+pub(crate) fn is_installed() -> bool {
+    // An absolute `gamescope_bin` replaces each `PATH` entry it is joined to.
+    which_in_path(gamescope_bin()).is_some()
+}
+
 /// An absolute path when one resolves, since the session-plus wrapper and the SteamOS PATH shim
 /// run outside this `PATH`. Rungs: `PUNKTFUNK_GAMESCOPE_BIN` (taken as given) →
 /// `punktfunk-gamescope` on `PATH`, then beside the host → stock `gamescope` on `PATH`, else the

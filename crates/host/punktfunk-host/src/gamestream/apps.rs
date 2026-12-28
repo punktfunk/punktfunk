@@ -201,7 +201,7 @@ fn base_catalog() -> Vec<AppEntry> {
         icon: Some("monitor".into()),
         prep: Vec::new(),
     }];
-    if which("gamescope") {
+    if crate::vdisplay::gamescope_installed() {
         if which("steam") {
             apps.push(AppEntry {
                 id: 2,
@@ -376,6 +376,30 @@ mod tests {
     fn default_catalog_has_desktop() {
         let apps = catalog();
         assert!(apps.iter().any(|a| a.id == 1 && a.title == "Desktop"));
+    }
+
+    /// Debian 13 has no `gamescope` of its own: Steam is listed on a box with only ours.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn steam_is_listed_with_only_our_gamescope_installed() {
+        use crate::session_launch::launch_rows::in_scratch_child_with;
+        use std::os::unix::fs::PermissionsExt;
+        const TEST: &str = "steam_is_listed_with_only_our_gamescope_installed";
+        let bin = tempfile::tempdir().unwrap();
+        for name in ["steam", "punktfunk-gamescope"] {
+            let program = bin.path().join(name);
+            std::fs::write(&program, "").unwrap();
+            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let path = [("PATH", bin.path().to_str().unwrap())];
+        if !in_scratch_child_with(module_path!(), TEST, &path) {
+            return;
+        }
+        let steam = base_catalog().into_iter().find(|a| a.title == "Steam");
+        assert_eq!(
+            steam.and_then(|a| a.compositor),
+            Some(crate::vdisplay::Compositor::Gamescope)
+        );
     }
 
     #[test]
