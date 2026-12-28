@@ -23,9 +23,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod exit;
+#[cfg(any(target_os = "linux", windows))]
+mod launcher;
 mod terminate;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use exit::{Presence, Sighting, Verdict};
+#[cfg(any(target_os = "linux", windows))]
+pub use launcher::LauncherWindows;
 #[cfg(target_os = "linux")]
 pub use terminate::others_a_launch_ends;
 pub use terminate::{end_others_for_new_launch, end_previous_launch, terminate};
@@ -112,7 +116,8 @@ pub enum GameState {
     Exited = 2,
     /// [`LeaseKind::Untracked`]: never observes start or stop. Terminal.
     /// Distinct from [`Running`](Self::Running) — that would claim liveness
-    /// the host cannot back up, and `session_on_game_exit` can never fire.
+    /// the host cannot back up, and `session_on_game_exit` can never fire. A launcher the host
+    /// can see opening is [`Launching`](Self::Launching) first, until its window is up.
     Untracked = 3,
     /// The game's own window is on screen. Follows
     /// [`Running`](Self::Running), often far later: the process is up while
@@ -369,7 +374,8 @@ pub struct LeaseRequest {
     ///
     /// A launcher has no exit to detect (Big Picture is a mode of Steam, not
     /// a process). Without the flag, "Steam was already running" vs not
-    /// would pick `Child` vs shim-untracked for the same tile.
+    /// would pick `Child` vs shim-untracked for the same tile. With
+    /// [`WindowSource::Launcher`] its row still says `launching` until its window is up.
     pub launcher: bool,
     /// Host-spawned child and whether it leads its process group
     /// ([`OwnedChild::group_leader`]).
@@ -431,6 +437,9 @@ pub enum WindowSource {
     /// The interactive desktop's top-level windows. `raise` puts the first one in front.
     #[cfg(windows)]
     Desktop { raise: bool },
+    /// The windows of a launcher ([`LeaseRequest::launcher`]), the only source its lease reads.
+    #[cfg(any(target_os = "linux", windows))]
+    Launcher(LauncherWindows),
 }
 
 /// Process-start-timeline seconds for adopt-against ([`crate::procscan::launch_stamp`]).
@@ -607,8 +616,15 @@ pub fn open(req: LeaseRequest, on_exit: OnExit) -> GameLease {
     // Set before the watcher runs, so a window it finds on its first tick stays found.
     shared
         .awaiting_window
-        .store(window.is_some(), Ordering::Relaxed);
-    let watcher = spawn_watcher(shared.clone(), child, procs, on_exit, window, started_at);
+        .store(window.is_some() && !launcher, Ordering::Relaxed);
+    let watcher = match window {
+        #[cfg(any(target_os = "linux", windows))]
+        Some(WindowSource::Launcher(windows)) if launcher => {
+            reap_later(child, &shared);
+            launcher::wait(shared.clone(), windows, started_at)
+        }
+        window => spawn_watcher(shared.clone(), child, procs, on_exit, window, started_at),
+    };
     if watcher.is_none() {
         shared.awaiting_window.store(false, Ordering::Relaxed);
         // No watcher: Nested still reports Running (gamescope node-death
@@ -742,7 +758,9 @@ impl WindowWatch {
             #[cfg(windows)]
             WindowSource::Desktop { raise } => {
                 let pids = crate::procscan::with_descendants(&roots);
-                crate::game_term::visible_window(&pids).map(|(hwnd, title)| {
+                let front =
+                    crate::game_term::visible_windows(&pids).and_then(|all| all.into_iter().next());
+                front.map(|(hwnd, title)| {
                     if *raise && !crate::game_term::raise(hwnd) {
                         tracing::warn!(
                             window = %title,
@@ -752,6 +770,8 @@ impl WindowWatch {
                     (title, String::new())
                 })
             }
+            // Only a launcher's lease has it, and that one runs no window stage.
+            WindowSource::Launcher(_) => return true,
         };
         let Some((title, class)) = found else {
             return false;
@@ -1925,12 +1945,12 @@ impl Drop for SessionGuard {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Fixture. Unique `id`: the grace registry is process-wide and tests
     /// run in parallel.
-    fn req(id: &str, spec: DetectSpec, nested: bool) -> LeaseRequest {
+    pub(crate) fn req(id: &str, spec: DetectSpec, nested: bool) -> LeaseRequest {
         LeaseRequest {
             game: GameRef {
                 id: Some(id.to_string()),
@@ -2010,6 +2030,34 @@ mod tests {
         );
         assert!(matches!(plain.shared().kind, LeaseKind::Matched));
         assert!(plain.shared().is_trackable());
+    }
+
+    /// A launcher whose window the host can see is `launching` until a new one is up. The lease
+    /// stays untracked throughout: nothing ends it, and its launcher's exit ends nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launcher_s_row_says_launching_until_its_window_is_up() {
+        let open_now = Arc::new(Mutex::new(vec!["desktop client".to_string()]));
+        let seen = open_now.clone();
+        let windows = LauncherWindows::seen_by(Box::new(move || {
+            let windows = seen.lock().unwrap().clone();
+            launcher::Seen {
+                runs: true,
+                windows: Some(windows),
+            }
+        }));
+        let mut r = req("steam:big-picture-3", DetectSpec::default(), false);
+        r.launcher = true;
+        r.window = windows.map(WindowSource::Launcher);
+        let lease = open(r, Box::new(|| panic!("a launcher has no exit")));
+        let shared = lease.shared();
+        // Two looks at the windows that were there already.
+        std::thread::sleep(POLL * 2);
+        assert_eq!(shared.state(), GameState::Launching);
+        assert!(!shared.is_trackable() && !shared.awaits_window());
+        open_now.lock().unwrap().push("big picture".into());
+        std::thread::sleep(POLL * 2);
+        assert_eq!(shared.state(), GameState::Untracked);
     }
 
     fn is_pending(id: &str) -> bool {

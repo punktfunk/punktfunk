@@ -136,6 +136,19 @@ impl SessionLaunch {
     /// atoms of a gamescope that runs with `--steam` instead. Nothing without a title.
     pub(crate) fn start(self, at: &Landed, extras: LeaseExtras) -> Started {
         let (owner, claim) = (&self.owner, self.claim);
+        #[cfg(any(target_os = "linux", windows))]
+        let opens = (self.target.as_ref())
+            .filter(|t| t.launcher && extras.window)
+            .and_then(|t| {
+                crate::gamelease::LauncherWindows::before_launch(
+                    #[cfg(target_os = "linux")]
+                    at.compositor,
+                    &t.detect,
+                )
+            })
+            .map(crate::gamelease::WindowSource::Launcher);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let opens = None;
         let spawned = spawn(
             self.target.as_ref(),
             owner,
@@ -195,7 +208,7 @@ impl SessionLaunch {
         };
         // Gamescope names the app it shows only with `--steam`. A gamescope with a Steam beside it
         // runs without: a wait for the window would keep the client's cover over the game.
-        let window = (extras.window && !beside).then(|| {
+        let window = (extras.window && !beside && !target.launcher).then(|| {
             window_source(
                 #[cfg(target_os = "linux")]
                 at.compositor,
@@ -212,7 +225,7 @@ impl SessionLaunch {
             scope_pid: scope_pid.flatten(),
             #[cfg(target_os = "linux")]
             gamescope: at.pid.filter(|_| at.nests),
-            window: window.flatten(),
+            window: window.flatten().or(opens),
             outcome: extras.outcome,
         };
         let lease = lease(
@@ -484,6 +497,7 @@ fn await_files(
         plane: owner.plane,
         state: "launching",
         awaiting_window: false,
+        trackable: true,
         grace_remaining_s: None,
         launched_by: owner.fingerprint.clone(),
         outcome: None,
@@ -1606,6 +1620,55 @@ mod tests {
         let exited = Some(crate::events::SessionEndReason::GameExited);
         assert_eq!(start(false), (None, exited));
     }
+
+    /// The launch hands its lease a launcher's window to wait for, where the entry names what to
+    /// recognize the launcher by.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launcher_s_lease_waits_for_its_window() {
+        const TEST: &str = "a_launcher_s_lease_waits_for_its_window";
+        if !launch_rows::in_scratch_child(module_path!(), TEST) {
+            return;
+        }
+        let window = |detect| {
+            let launch = SessionLaunch {
+                owner: owner("fp-launcher"),
+                target: Some(LaunchTarget {
+                    launcher: true,
+                    detect,
+                    ..target("custom:launcher")
+                }),
+                claim: None,
+                stamp: None,
+                life: crate::lifecycle::Lifecycle::new(),
+                after_exit: Arc::new(|| {}),
+            };
+            let at = Landed {
+                // Its list reads as empty where none runs.
+                compositor: crate::vdisplay::Compositor::Hyprland,
+                nests: true,
+                spawned_here: true,
+                seat: None,
+                pid: None,
+                names_steam_game: false,
+                joined: false,
+            };
+            let extras = LeaseExtras {
+                window: true,
+                ..LeaseExtras::default()
+            };
+            seen::take();
+            let _lease = launch.start(&at, extras).expect("a lease");
+            let steps = seen::take().into_iter();
+            steps.last().and_then(|step| match step {
+                seen::Step::Lease { window, .. } => window,
+                _ => None,
+            })
+        };
+        let named = crate::library::DetectSpec::exe("/nowhere/launcher");
+        assert_eq!(window(named), Some("launcher"));
+        assert_eq!(window(crate::library::DetectSpec::default()), None);
+    }
 }
 
 /// What a plane hands this layer, recorded per thread so a test reads it without a display. A
@@ -1796,6 +1859,8 @@ pub(crate) mod seen {
             crate::gamelease::WindowSource::Toplevels { .. } => "toplevels",
             #[cfg(target_os = "linux")]
             crate::gamelease::WindowSource::Gamescope { .. } => "gamescope",
+            #[cfg(target_os = "linux")]
+            crate::gamelease::WindowSource::Launcher(_) => "launcher",
         }
     }
 }

@@ -891,6 +891,7 @@ mod tests {
             plane: crate::events::Plane::Native,
             state,
             awaiting_window: false,
+            trackable: true,
             grace_remaining_s: None,
             launched_by: by.map(str::to_string),
             outcome: None,
