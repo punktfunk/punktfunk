@@ -5,7 +5,13 @@ package io.unom.punktfunk.kit.security
  * its first certificate, and the host's ML-DSA-87 pin [pq], both 64 hex. Without [pq] the host
  * has to be paired again. [pqConfirmed]: a connect ran on [pq].
  */
-data class HostPins(val name: String, val pq: String = "", val pqConfirmed: Boolean = false)
+data class HostPins(val name: String, val pq: String = "", val pqConfirmed: Boolean = false) {
+    /**
+     * The fingerprint of the certificate a connection holds the host to. A screen that shows a
+     * fingerprint to compare with the host's own shows this one: anyone can advertise a [name].
+     */
+    val heldTo: String get() = pq.ifEmpty { name }
+}
 
 /**
  * The certificate a management call goes out with, and the pin it holds the host to.
@@ -19,7 +25,7 @@ data class MgmtCerts(val certPem: String, val keyPem: String, val pinHex: String
  * so a call to a host that has one then ends as "pair again" ([pqPinned][MgmtCerts.pqPinned]).
  */
 fun ClientIdentity.mgmtCerts(pins: HostPins): MgmtCerts =
-    MgmtCerts(pqCertPem, pqKeyPem, pins.pq.ifEmpty { pins.name }, pqPinned = pins.pq.isNotEmpty())
+    MgmtCerts(pqCertPem, pqKeyPem, pins.heldTo, pqPinned = pins.pq.isNotEmpty())
 
 /**
  * Whether two fingerprints name one host, without regard to case. Null when a side has none:

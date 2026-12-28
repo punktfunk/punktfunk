@@ -54,6 +54,9 @@ data class PendingTrust(
      */
     val advertisedPq: String? = null,
 ) {
+    /** The fingerprint to compare with the host's own ([HostPins.heldTo]); null when none is known. */
+    val shownFp: String? get() = HostPins(advertisedFp.orEmpty(), advertisedPq.orEmpty()).heldTo.ifEmpty { null }
+
     enum class Kind { TRUST_NEW, FP_CHANGED, PAIR, REQUEST_ACCESS }
 }
 
