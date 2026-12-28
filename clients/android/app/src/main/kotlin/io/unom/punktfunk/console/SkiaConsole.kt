@@ -1016,8 +1016,8 @@ object SkiaConsole {
                 val session = dialed.session
                     .copy(launchedFromLibrary = launchId != null, libraryPresetId = presetId)
                 // The console learns the dial landed and keeps the screen while its launch hold
-                // waits on the game; `ShowStream` releases the session. Only the shell knows
-                // whether it holds: a desktop and a launcher tile start none. A console whose
+                // waits on the title; `ShowStream` releases the session. Only the shell knows
+                // whether it holds: a desktop starts none. A console whose
                 // render thread died never sends `ShowStream`, so it holds nothing.
                 NativeBridge.nativeConsoleSessionPhase(handle, 1, "")
                 val take = onConnected

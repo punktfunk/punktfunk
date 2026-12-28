@@ -437,19 +437,21 @@ fn hold_card(l: &Launching, start: Option<&str>) -> Card {
         Hint::new(HintKey::Back, pf_l10n::common::common_cancel())
     };
     let word = if l.window_wait {
-        pf_l10n::client::lib_hold_waiting_window()
+        pf_l10n::client::lib_hold_waiting_window().into()
     } else if let Some(start) = start {
-        start
+        start.into()
+    } else if l.launcher && l.connected {
+        pf_l10n::client::lib_hold_opening(&l.title)
     } else if l.connected || l.local {
-        pf_l10n::client::lib_hold_starting()
+        pf_l10n::client::lib_hold_starting().into()
     } else {
-        pf_l10n::client::lib_hold_connecting()
+        pf_l10n::client::lib_hold_connecting().into()
     };
     Card {
         appear: l.appear.max(l.ground),
         spinner: false,
         title: l.title.clone(),
-        body: word.into(),
+        body: word,
         keys: vec![key],
         chart: false,
         // A press anywhere is A: it shows the stream once the dial lands, and on this device it

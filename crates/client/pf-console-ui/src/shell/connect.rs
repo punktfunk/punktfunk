@@ -254,13 +254,14 @@ impl Shell {
     }
 
     /// The stream's first picture is up: the connect card goes. A launch hold stays over the
-    /// stream until its game is up.
+    /// stream until its game is up, and gives up on it no sooner than its limits after this.
     pub(crate) fn first_picture(&mut self) {
         self.start = None;
         if self.pictures && self.connect.card().is_some() {
             self.connect_step(connect::Event::CardOver);
             self.enter_stream();
         }
+        self.hold_step(hold::Event::Picture);
     }
 
     /// The host answered. The connect card goes, or with [`Shell::pictures`] stays until the
@@ -286,8 +287,7 @@ impl Shell {
         self.carry_out(effects);
     }
 
-    /// The hold for a launched title, or `None` when there is nothing to wait for: a launcher
-    /// tile (the host never tracks those), or a title the shelf no longer lists.
+    /// The hold for a launched title, or `None` for one the shelf no longer lists.
     ///
     /// Every platform, not just the desktop. The console is the launch screen wherever it is
     /// the launcher — a host that has a stream view of its own waits for
@@ -295,7 +295,7 @@ impl Shell {
     /// launch screen of its own on top of this one.
     fn launch_hold(&self, host: LaunchHost, from: Tile) -> Option<Launching> {
         let game = Events::title(&self.library, &host.id)?;
-        Launching::new(host, &game, from, self.field_up)
+        Some(Launching::new(host, &game, from, self.field_up))
     }
 
     /// The hold takes the place of the card of a title that its shelf lists only now, while the
@@ -309,9 +309,7 @@ impl Shell {
             return;
         };
         let hold = Launching::new(host.clone(), game, Tile::default(), self.field_up);
-        if let Some(hold) = hold {
-            self.hold_step(hold::Event::Raise(Some(Box::new(hold))));
-        }
+        self.hold_step(hold::Event::Raise(Some(Box::new(hold))));
     }
 
     /// The hold is down, and the stream comes through. A host that swaps to a stream view of its
@@ -556,7 +554,9 @@ impl Shell {
     }
 
     /// Ask this device's own host to start `intent`'s title, under the hold. Nothing dials. A
-    /// title off no shelf holds from where it stands; one with no title has nothing to start.
+    /// title off no shelf holds from where it stands; one with no title has nothing to start. A
+    /// launcher gets no hold: the host lists it no further than its start, so nothing would say
+    /// when it is gone and the console may take the screen back.
     /// The launch replaces any watch left by an earlier one.
     fn launch_here(&mut self, intent: ConnectIntent) {
         let Some(app_id) = intent.launch.clone() else {
@@ -581,7 +581,8 @@ impl Shell {
             fp_hex: intent.fp_hex,
             app_id,
         });
-        let hold = self.launch_hold(host, from).map(|mut hold| {
+        let hold = self.launch_hold(host, from).filter(|hold| !hold.launcher);
+        let hold = hold.map(|mut hold| {
             hold.local = true;
             Box::new(hold)
         });

@@ -1463,6 +1463,7 @@ object NativeBridge {
         const val DIAL_END = 25
         const val SEAT_WAKE = 26
         const val PAD_SESSION = 27
+        const val FIRST_PICTURE = 28
     }
 
     /**

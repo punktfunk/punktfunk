@@ -109,6 +109,10 @@
 // ended. `leave` is the line that says how a controller leaves.
 #define PUNKTFUNK_CONSOLE_PUSH_PAD_SESSION 27
 
+// Any JSON: the stream under the console has its first picture, so a launch hold's limits start.
+// Saying it again changes nothing.
+#define PUNKTFUNK_CONSOLE_PUSH_FIRST_PICTURE 28
+
 // The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
 #define PUNKTFUNK_CONSOLE_UNLOCK_MAX 512
 

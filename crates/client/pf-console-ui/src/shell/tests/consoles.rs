@@ -118,6 +118,7 @@ fn each_console_takes_only_its_own_answers() {
     a.set_device_code("1234".into());
     a.set_pad_test(PadTestState::default());
     a.set_launch_refused("no".into());
+    a.set_first_picture();
     a.set_speed(Some(SpeedStatus::new(
         "aa11".into(),
         "Living Room PC".into(),
@@ -146,6 +147,7 @@ fn each_console_takes_only_its_own_answers() {
     assert_eq!(b.take_device_code(), None);
     assert_eq!(b.take_pad_test(), None);
     assert_eq!(b.take_launch_refused(), None);
+    assert!(!b.take_first_picture() && a.take_first_picture());
     assert_eq!(b.speed(), None);
     assert!(b.take_unlock().is_none());
     assert_eq!(b.wake(), None);

@@ -395,6 +395,8 @@ struct ConsoleState {
     answered: Option<bool>,
     /// The host's sentence for the held launch it did not start, taken on the next sync.
     launch_refused: Option<String>,
+    /// The stream under the console has its first picture, taken on the next sync.
+    first_picture: bool,
     /// The answer to the last [`ConsoleCmd::LaunchLocal`], taken on the next sync.
     local_launch: Option<pf_client_core::library::LocalLaunch>,
     /// This device's code, from a host whose identity loads after the console is built.
@@ -1011,6 +1013,16 @@ impl ConsoleShared {
 
     pub(crate) fn take_launch_refused(&self) -> Option<String> {
         self.own.lock().unwrap().launch_refused.take()
+    }
+
+    /// The stream under the console has its first picture: a launch hold's limits start. Saying
+    /// it again changes nothing.
+    pub fn set_first_picture(&self) {
+        self.own.lock().unwrap().first_picture = true;
+    }
+
+    pub(crate) fn take_first_picture(&self) -> bool {
+        std::mem::take(&mut self.own.lock().unwrap().first_picture)
     }
 
     /// What the host said to [`ConsoleCmd::LaunchLocal`]. With no hold up, a refusal is a toast.

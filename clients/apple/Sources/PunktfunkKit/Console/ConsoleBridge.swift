@@ -44,6 +44,7 @@ public final class ConsoleBridge {
         case dialEnd = 25
         case seatWake = 26
         case padSession = 27
+        case firstPicture = 28
     }
 
     /// A discrete menu event, as the shell numbers them.

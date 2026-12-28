@@ -84,6 +84,8 @@ pub(crate) enum Event {
     TitleListed(Box<LibraryGame>),
     /// The host's own sentence for not starting the title of a stream.
     LaunchRefused(String),
+    /// The stream under the console has its first picture.
+    FirstPicture,
     /// What this device's host said to a launch on its own screen.
     LocalLaunch(LocalLaunch),
     /// A read of the host's status, as far as it is about the launched title.
@@ -372,6 +374,8 @@ impl Events {
         }
         let refused = now.console.take_launch_refused();
         self.queue.extend(refused.map(Event::LaunchRefused));
+        let picture = now.console.take_first_picture();
+        self.queue.extend(picture.then_some(Event::FirstPicture));
         let answer = now.console.take_local_launch();
         let answered = answer.is_some();
         self.queue.extend(answer.map(Event::LocalLaunch));
@@ -491,6 +495,7 @@ mod tests {
             Event::Stage => "Stage",
             Event::TitleListed(_) => "TitleListed",
             Event::LaunchRefused(_) => "LaunchRefused",
+            Event::FirstPicture => "FirstPicture",
             Event::LocalLaunch(_) => "LocalLaunch",
             Event::TitleStatus(_) => "TitleStatus",
             Event::Shelf => "Shelf",
@@ -503,7 +508,7 @@ mod tests {
     #[test]
     fn a_slot_is_an_event_only_when_it_holds_something_new() {
         type Write = fn(&mut Bed);
-        let rows: [(&str, Write, &[&str]); 23] = [
+        let rows: [(&str, Write, &[&str]); 24] = [
             ("nothing new", |_| {}, &[]),
             (
                 "another host list",
@@ -630,6 +635,11 @@ mod tests {
                 "the host's word for not starting a title",
                 |b| b.console.set_launch_refused("Nope".into()),
                 &["LaunchRefused"],
+            ),
+            (
+                "the first picture of the stream under the console",
+                |b| b.console.set_first_picture(),
+                &["FirstPicture"],
             ),
             (
                 "this device's answer to a launch",
