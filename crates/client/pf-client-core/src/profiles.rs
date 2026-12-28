@@ -544,11 +544,13 @@ pub fn wake(
 }
 
 /// What `unlock-challenge` answers: 32 fresh bytes, good once and only for the host's
-/// `pf_seats::unlock::CHALLENGE_LIFE`, and what the signed message names.
+/// `pf_seats::unlock::CHALLENGE_LIFE`, and what the signed message names. `device` is the
+/// fingerprint the host knows this device by; a host before 1.0.0 leaves it out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnlockChallenge {
     pub challenge: [u8; 32],
     pub names: ChallengeNames,
+    pub device: Option<[u8; 32]>,
 }
 
 /// What a key proof's message names besides the challenge and the two certificates.
@@ -562,13 +564,15 @@ pub enum ChallengeNames {
 
 impl UnlockChallenge {
     /// The host's answer, `{ "challenge": "<64 hex>", "seat": "<32 hex>" }` or
-    /// `{ "challenge": "<64 hex>", "profile": "<id>" }`. `None` for any other shape.
+    /// `{ "challenge": "<64 hex>", "profile": "<id>" }`, either with `"device": "<64 hex>"`.
+    /// `None` for any other shape.
     pub fn parse(body: &[u8]) -> Option<UnlockChallenge> {
         #[derive(Deserialize)]
         struct Wire {
             challenge: String,
             seat: Option<String>,
             profile: Option<String>,
+            device: Option<String>,
         }
         let w: Wire = serde_json::from_slice(body).ok()?;
         let lower_hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
@@ -579,10 +583,14 @@ impl UnlockChallenge {
             (None, Some(id)) if crate::unlock::is_profile_id(&id) => ChallengeNames::Profile(id),
             _ => return None,
         };
-        lower_hex(&w.challenge).then_some(())?;
+        let hash = |s: &str| lower_hex(s).then(|| crate::trust::parse_hex32(s))?;
         Some(UnlockChallenge {
-            challenge: crate::trust::parse_hex32(&w.challenge)?,
+            challenge: hash(&w.challenge)?,
             names,
+            device: match &w.device {
+                Some(device) => Some(hash(device)?),
+                None => None,
+            },
         })
     }
 }

@@ -237,15 +237,21 @@ fn secret_unlock(
 }
 
 /// The kind-2 unlock for `challenge` on profile `profile_id`: the message the challenge names,
-/// a seat's or this profile's, signed by `key`. A challenge named for another profile signs
-/// nothing. `None` sends the shell to [`after_key_failure`].
+/// a seat's or this profile's, signed by `key`. `own` is this device's P-256 fingerprint, then
+/// its ML-DSA-87 one: the message names the one the challenge does, or the first when it names
+/// none. A challenge named for another profile or another device signs nothing. `None` sends
+/// the shell to [`after_key_failure`].
 pub fn key_proof(
     (challenge, profile_id): (&UnlockChallenge, &str),
-    device_fp: &[u8; 32],
+    own: [Option<[u8; 32]>; 2],
     box_fp: &[u8; 32],
     key: &DeviceKey,
 ) -> Option<ProfileUnlock> {
     let c = &challenge.challenge;
+    let device_fp = &match challenge.device {
+        Some(named) => own.contains(&Some(named)).then_some(named)?,
+        None => own[0]?,
+    };
     let message = match &challenge.names {
         ChallengeNames::Seat(seat) => msg::unlock_signed_message(c, seat, device_fp, box_fp)
             .ok()?
@@ -278,11 +284,13 @@ pub fn key_unlock(
     key: &DeviceKey,
 ) -> Option<ProfileUnlock> {
     let box_fp = api.pin?;
-    let device_fp = punktfunk_core::quic::endpoint::fingerprint_of_pem(&api.identity.0).ok()?;
+    let fp = |id: &(String, String)| punktfunk_core::quic::endpoint::fingerprint_of_pem(&id.0).ok();
+    let pq = crate::trust::load_or_create_pq_identity().ok();
+    let own = [fp(&api.identity), pq.and_then(fp)];
     let challenge = crate::profiles::unlock_challenge(api, profile_id)
         .map_err(|e| tracing::info!(error = %e, "unlock challenge unavailable"))
         .ok()?;
-    key_proof((&challenge, profile_id), &device_fp, &box_fp, key)
+    key_proof((&challenge, profile_id), own, &box_fp, key)
 }
 
 /// `der` is one DER `RSAPublicKey` with a 2048-bit modulus and nothing after it. The host
@@ -589,9 +597,11 @@ mod tests {
         let challenge = UnlockChallenge {
             challenge: std::array::from_fn(|i| i as u8 + 1),
             names: ChallengeNames::Seat("0123456789abcdef0123456789abcdef".into()),
+            device: None,
         };
+        let own = [Some([0xaa; 32]), Some([0xab; 32])];
         let challenge = (&challenge, "9a3f1c2b7e40");
-        let proof = key_proof(challenge, &[0xaa; 32], &BOX, &key(&keys)).unwrap();
+        let proof = key_proof(challenge, own, &BOX, &key(&keys)).unwrap();
         assert_eq!(proof.kind, msg::UNLOCK_KEY_PROOF);
         assert_eq!(proof.secret.as_slice(), &[7; 256][..]);
         let signed = keys.signed.borrow();
@@ -602,13 +612,44 @@ mod tests {
         assert_eq!(calls(&keys), ["sign K"]);
 
         let cancelled = Fake::default();
-        assert!(key_proof(challenge, &[0xaa; 32], &BOX, &key(&cancelled)).is_none());
+        assert!(key_proof(challenge, own, &BOX, &key(&cancelled)).is_none());
         let other_seat = UnlockChallenge {
             names: ChallengeNames::Seat("not a seat".into()),
             ..challenge.0.clone()
         };
         let other_seat = (&other_seat, "9a3f1c2b7e40");
-        assert!(key_proof(other_seat, &[0xaa; 32], &BOX, &key(&keys)).is_none());
+        assert!(key_proof(other_seat, own, &BOX, &key(&keys)).is_none());
+    }
+
+    /// The message names the device as the challenge does, by either of its fingerprints. A
+    /// challenge for a fingerprint this device does not have shows no sheet.
+    #[test]
+    fn a_key_proof_names_the_device_as_the_challenge_does() {
+        let (p256, pq) = ([0xaa; 32], [0xab; 32]);
+        let own = [Some(p256), Some(pq)];
+        let signs = |own, device| {
+            let keys = Fake {
+                signature: Some(vec![7; 256]),
+                ..Fake::default()
+            };
+            let challenge = UnlockChallenge {
+                challenge: [1; 32],
+                names: ChallengeNames::Profile("kid".into()),
+                device,
+            };
+            key_proof((&challenge, "kid"), own, &BOX, &key(&keys));
+            let signed = keys.signed.borrow().clone();
+            (!signed.is_empty()).then_some(signed)
+        };
+        let message = |fp| {
+            let m = msg::profile_unlock_signed_message(&[1; 32], "kid", &fp, &BOX);
+            Some(m.unwrap().to_vec())
+        };
+        assert_eq!(signs(own, None), message(p256), "a host before 1.0.0");
+        assert_eq!(signs(own, Some(p256)), message(p256));
+        assert_eq!(signs(own, Some(pq)), message(pq));
+        assert_eq!(signs(own, Some([9; 32])), None);
+        assert_eq!(signs([None, Some(pq)], None), None);
     }
 
     fn vectors() -> serde_json::Value {
@@ -694,9 +735,11 @@ mod tests {
             let challenge = UnlockChallenge {
                 challenge: b32(&case["challenge"]),
                 names,
+                device: None,
             };
-            let (device, host) = (b32(&case["device"]), b32(&case["box"]));
-            let proof = key_proof((&challenge, &profile), &device, &host, &key(&keys));
+            let own = [Some(b32(&case["device"])), None];
+            let host = b32(&case["box"]);
+            let proof = key_proof((&challenge, &profile), own, &host, &key(&keys));
             assert_eq!(proof.unwrap().kind, msg::UNLOCK_KEY_PROOF);
             let signed = punktfunk_core::tls::cert_fingerprint(&keys.signed.borrow());
             assert_eq!(
@@ -713,9 +756,10 @@ mod tests {
         let other = UnlockChallenge {
             challenge: [1; 32],
             names: ChallengeNames::Profile("0123456789ab".into()),
+            device: None,
         };
         let theirs = (&other, "9a3f1c2b7e40");
-        assert!(key_proof(theirs, &[2; 32], &BOX, &key(&keys)).is_none());
+        assert!(key_proof(theirs, [Some([2; 32]), None], &BOX, &key(&keys)).is_none());
         assert!(
             calls(&keys).is_empty(),
             "no sheet for another profile's challenge"
@@ -760,7 +804,8 @@ mod tests {
         assert_eq!(calls(&keys), ["create K"]);
     }
 
-    /// Each challenge answer of the vectors names a seat, a profile, or is refused.
+    /// Each challenge answer of the vectors names a seat, a profile, or is refused, and names
+    /// the device where the host did.
     #[test]
     fn a_challenge_answer_follows_the_shared_vectors() {
         for case in vectors()["challenge_answers"].as_array().unwrap() {
@@ -770,6 +815,12 @@ mod tests {
                 (_, Some(id)) => Some(ChallengeNames::Profile(id.into())),
                 _ => None,
             };
+            let device = case["device"].as_str().map(crate::trust::parse_hex32);
+            assert_eq!(
+                parsed.as_ref().and_then(|c| c.device),
+                device.flatten(),
+                "{case}"
+            );
             assert_eq!(parsed.map(|c| c.names), names, "{case}");
         }
     }
