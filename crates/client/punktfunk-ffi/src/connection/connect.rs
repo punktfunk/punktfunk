@@ -897,6 +897,11 @@ pub struct PunktfunkConnectOpts {
     /// along y, each from 0 to 1, else the connect fails with `INVALID_ARG`. Zero, which a
     /// shorter prefix defaults to, asks for flat pictures. Read only with `vr_headset`.
     pub vr_strongest_shape: [f32; 2],
+    /// `1` takes `profile_id` over from the device that streams it: set it for one dial, after
+    /// the player said yes. `0`, which a shorter prefix defaults to, asks nothing.
+    pub take_over: u8,
+    /// Zero.
+    pub reserved11: [u8; 7],
 }
 
 /// [`PunktfunkProfileUnlock::kind`]: the account password as typed.
@@ -1090,7 +1095,7 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     #[cfg(target_pointer_width = "64")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 392
+        size_of::<PunktfunkConnectOpts>() == 400
             && offset_of!(PunktfunkConnectOpts, video_fit) == 100
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 121
             && offset_of!(PunktfunkConnectOpts, profile_id) == 128
@@ -1114,11 +1119,12 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, vr_headset) == 356
             && offset_of!(PunktfunkConnectOpts, invite_server) == 360
             && offset_of!(PunktfunkConnectOpts, vr_strongest_shape) == 384
+            && offset_of!(PunktfunkConnectOpts, take_over) == 392
             && size_of::<PunktfunkProfileUnlock>() == 40
     );
     #[cfg(target_pointer_width = "32")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 300
+        size_of::<PunktfunkConnectOpts>() == 308
             && offset_of!(PunktfunkConnectOpts, video_fit) == 72
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 85
             && offset_of!(PunktfunkConnectOpts, profile_id) == 92
@@ -1142,6 +1148,7 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, vr_headset) == 276
             && offset_of!(PunktfunkConnectOpts, invite_server) == 280
             && offset_of!(PunktfunkConnectOpts, vr_strongest_shape) == 292
+            && offset_of!(PunktfunkConnectOpts, take_over) == 300
             && size_of::<PunktfunkProfileUnlock>() == 24
     );
 };
@@ -1221,6 +1228,8 @@ impl Default for PunktfunkConnectOpts {
             invite_code: ptr::null(),
             invite_rejoin: ptr::null(),
             vr_strongest_shape: [0.0; 2],
+            take_over: 0,
+            reserved11: [0; 7],
         }
     }
 }
@@ -1607,6 +1616,7 @@ unsafe fn connect_params(
         invite,
         preset,
         profile,
+        take_over: o.take_over == 1,
         screen_wish,
         probe_only: o.delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
         pad_only: o.delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PAD_ONLY != 0,
@@ -2483,6 +2493,10 @@ mod tests {
         // SAFETY: every pointer field is null or a live C-string literal.
         let p = unsafe { connect_params(&o) }.unwrap();
         assert_eq!(p.profile.as_deref(), Some("9a3f1c2b7e40"));
+        assert!(!p.take_over);
+        o.take_over = 1;
+        // SAFETY: as above.
+        assert!(unsafe { connect_params(&o) }.unwrap().take_over);
         o.profile_id = long.as_ptr().cast();
         // SAFETY: `long` is NUL-terminated and outlives the call.
         assert_eq!(unsafe { connect_params(&o) }.unwrap().profile, None);

@@ -455,6 +455,7 @@ async fn knock_once(
         rollover: offer.cloned(),
         vr: None,
         stamp_error_us: None,
+        take_over: false,
         hello: crate::quic::Hello {
             mode: crate::config::Mode {
                 width: 1280,

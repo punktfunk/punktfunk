@@ -20,6 +20,7 @@
     {"id": "reject_seat_unavailable", "params": {}, "english": "The host's own English.", "sentence": "That profile can't play on this host right now."},
     {"id": "reject_setup_failed", "params": {}, "english": "The host's own English.", "sentence": "The host accepted the connection but couldn't start the stream. Its web console shows why, under Diagnostics → Troubleshooting."},
     {"id": "reject_superseded", "params": {}, "english": "The host's own English.", "sentence": "A newer request from this device replaced this one. Approve the newest request on the host."},
+    {"id": "reject_taken_over", "params": {}, "english": "The host's own English.", "sentence": "Another device took over this profile."},
     {"id": "reject_wire_version", "params": {}, "english": "The host's own English.", "sentence": "This app and the host run versions of Punktfunk that don't work together. Update both to the same release."},
     {"id": "close_lock_pin_wrong", "params": {}, "english": "The host's own English.", "sentence": "That isn't this profile's PIN."},
     {"id": "close_lock_pin_wait_seconds", "params": {"count": "1"}, "english": "The host's own English.", "sentence": "Too many wrong PINs. Try again in 1 second."},

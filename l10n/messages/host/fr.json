@@ -18,6 +18,7 @@
 	"reject_seat_unavailable": "Ce profil ne peut pas jouer sur cet hôte pour le moment.",
 	"reject_setup_failed": "L’hôte a accepté la connexion, mais n’a pas pu démarrer le streaming. Sa console web indique pourquoi, sous Diagnostics → Dépannage.",
 	"reject_superseded": "Une demande plus récente de cet appareil a remplacé celle-ci. Approuvez la demande la plus récente sur l’hôte.",
+	"reject_taken_over": "Un autre appareil a repris ce profil.",
 	"reject_wire_version": "Cette app et l’hôte utilisent des versions de Punktfunk incompatibles. Mettez les deux à jour vers la même version.",
 	"host_power_sleep": "Mettre l’hôte en veille",
 	"host_power_reboot": "Redémarrer l’hôte",
