@@ -3336,7 +3336,8 @@ PunktfunkStatus punktfunk_get_stats(PunktfunkSession *s, PunktfunkStats *out);
 //
 // Identity: `client_cert_pem`/`client_key_pem` (both NULL, or both NUL-terminated
 // PEM — [`punktfunk_generate_identity`]) are TLS client auth so a host can
-// recognize this client once paired ([`punktfunk_pair`]). NULL = anonymous;
+// recognize this client once paired. That is the P-256 identity alone, which a host of 1.0
+// or newer refuses: use [`punktfunk_connect_opts`]. NULL = anonymous;
 // a host that requires pairing, the default, rejects anonymous sessions.
 //
 // # Safety
@@ -3811,8 +3812,9 @@ PunktfunkStatus punktfunk_pyrowave_link_warning(uint32_t required_kbps,
 #if defined(PUNKTFUNK_FEATURE_QUIC)
 // Generate a persistent client identity: self-signed certificate + private key,
 // both PEM, NUL-terminated, written into the caller's buffers. Generate once,
-// store both, pass them to [`punktfunk_pair`] and every [`punktfunk_connect`].
-// Hosts recognize this client by the certificate fingerprint. 4096-byte buffers
+// store both, pass them to [`punktfunk_pair_pq`] and every [`punktfunk_connect_opts`], beside
+// the pair of [`punktfunk_generate_identity_mldsa87`].
+// A host may list this client by the certificate's fingerprint. 4096-byte buffers
 // are ample.
 //
 // # Safety
@@ -3826,8 +3828,8 @@ PunktfunkStatus punktfunk_generate_identity(char *cert_pem_out,
 #if defined(PUNKTFUNK_FEATURE_QUIC)
 // Generate this device's ML-DSA-87 identity, as [`punktfunk_generate_identity`] does the
 // P-256 one. Store it beside that one and pass it as `pq_cert_pem`/`pq_key_pem`, to a
-// connect and to pairing. The P-256 identity still names this device to a host. 16384-byte
-// buffers are ample.
+// connect and to pairing. A host that paired this device before 1.0 still names it by the P-256
+// one. 16384-byte buffers are ample.
 //
 // # Safety
 // `cert_pem_out` is writable for `cert_cap` bytes; `key_pem_out` for `key_cap`.
@@ -3856,29 +3858,11 @@ PunktfunkStatus punktfunk_probe(const char *host,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// PIN pairing: the host displays a PIN; pass it here. On success the host has
-// stored this client's identity and the verified host fingerprint is written to
-// `host_sha256_out` (32 bytes) — persist it as `pin_sha256` for
-// [`punktfunk_connect`]. [`PunktfunkStatus::Crypto`] for a wrong PIN. It pairs the P-256
-// identity, which a host may refuse with `REJECTED_WIRE_VERSION`: use [`punktfunk_pair_pq`].
-//
-// # Safety
-// `host`/`client_cert_pem`/`client_key_pem`/`pin`/`name` are NUL-terminated UTF-8;
-// `host_sha256_out` is writable for 32 bytes.
-PunktfunkStatus punktfunk_pair(const char *host,
-                               uint16_t port,
-                               const char *client_cert_pem,
-                               const char *client_key_pem,
-                               const char *pin,
-                               const char *name,
-                               uint8_t *host_sha256_out,
-                               uint32_t timeout_ms);
-#endif
-
-#if defined(PUNKTFUNK_FEATURE_QUIC)
-// PIN pairing on the ML-DSA-87 identity: [`punktfunk_pair`], and the host's ML-DSA-87 pin into
-// `pq_state_out` (a `PUNKTFUNK_PQ_PIN_*`) and `pq_pin_sha256_out`. Save that pin with the
-// pairing and pass it as `pq_pin_sha256`/`pq_pin_confirmed` to [`punktfunk_connect`].
+// PIN pairing: the host displays a PIN; pass it here. On success the host has stored this
+// client's identity, and its fingerprint is in `host_sha256_out`: persist it as `pin_sha256`
+// for [`punktfunk_connect_opts`]. The host's ML-DSA-87 pin goes into `pq_state_out` (a
+// `PUNKTFUNK_PQ_PIN_*`) and `pq_pin_sha256_out`: persist it too, as
+// `pq_pin_sha256`/`pq_pin_confirmed`. [`PunktfunkStatus::Crypto`]: a wrong PIN.
 // `REJECTED_HOST_NEEDS_UPDATE`: the host has no ML-DSA-87 certificate.
 //
 // # Safety
@@ -3898,13 +3882,15 @@ PunktfunkStatus punktfunk_pair_pq(const char *host,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// [`punktfunk_request_access`] on the ML-DSA-87 identity: the host's ML-DSA-87 pin comes back
-// as [`punktfunk_pair_pq`]'s does, to save the same way. `pin_sha256` names the host, its
-// advert's `fp`; `pq_pin_sha256` is its ML-DSA-87 pin, its advert's `pq`, or null when the
-// advert has none. `on_pending` is called once, on this thread, when the host asks its operator,
-// as [`PunktfunkConnectOpts::on_pending`] is. `REJECTED_HOST_NEEDS_UPDATE`: the host takes no
-// request on ML-DSA-87. `REJECTED_PAIR_AGAIN`: it has moved to ML-DSA-87 and `pq_pin_sha256`
-// is null.
+// Request access without a PIN: blocks until the host's operator approves this device or
+// refuses it, or `timeout_ms` passes, and never starts a stream. On success the host's
+// fingerprint and ML-DSA-87 pin come back as [`punktfunk_pair_pq`]'s do, to save the same way.
+// `pin_sha256` names the host, its advert's `fp` (null is refused: a host with none pairs by
+// PIN); `pq_pin_sha256` is its advert's `pq`, or null when the advert has none. `on_pending` is
+// called once, on this thread, when the host asks its operator, as
+// [`PunktfunkConnectOpts::on_pending`] is. A refusal is its `PUNKTFUNK_STATUS_REJECTED_*` code:
+// `REJECTED_HOST_NEEDS_UPDATE` from a host that takes no request on ML-DSA-87,
+// `REJECTED_PAIR_AGAIN` from one that has moved to it while `pq_pin_sha256` is null.
 //
 // # Safety
 // `host`/`name` are NUL-terminated UTF-8; `identity` is valid, its strings NUL-terminated
@@ -3924,27 +3910,6 @@ PunktfunkStatus punktfunk_request_access_pq(const char *host,
                                             uint8_t *pq_state_out,
                                             uint8_t *pq_pin_sha256_out,
                                             uint32_t timeout_ms);
-#endif
-
-#if defined(PUNKTFUNK_FEATURE_QUIC)
-// Request access without a PIN: blocks until the host's operator approves this device,
-// refuses it, or `timeout_ms` passes. Never starts a stream. On success the host fingerprint
-// is written to `host_sha256_out` — persist it as paired, like [`punktfunk_pair`]'s.
-// A refusal is its `PUNKTFUNK_STATUS_REJECTED_*` code. It asks with the P-256 identity, which
-// a host may refuse with `REJECTED_WIRE_VERSION`: use [`punktfunk_request_access_pq`].
-//
-// # Safety
-// `host`/`client_cert_pem`/`client_key_pem`/`name` are NUL-terminated UTF-8; `pin_sha256`
-// is valid for 32 bytes, the fingerprint the host must show (NULL is refused: a host with
-// none pairs by PIN); `host_sha256_out` is writable for 32 bytes.
-PunktfunkStatus punktfunk_request_access(const char *host,
-                                         uint16_t port,
-                                         const char *client_cert_pem,
-                                         const char *client_key_pem,
-                                         const uint8_t *pin_sha256,
-                                         const char *name,
-                                         uint8_t *host_sha256_out,
-                                         uint32_t timeout_ms);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

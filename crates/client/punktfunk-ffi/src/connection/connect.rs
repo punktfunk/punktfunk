@@ -13,7 +13,8 @@ use crate::*;
 ///
 /// Identity: `client_cert_pem`/`client_key_pem` (both NULL, or both NUL-terminated
 /// PEM — [`punktfunk_generate_identity`]) are TLS client auth so a host can
-/// recognize this client once paired ([`punktfunk_pair`]). NULL = anonymous;
+/// recognize this client once paired. That is the P-256 identity alone, which a host of 1.0
+/// or newer refuses: use [`punktfunk_connect_opts`]. NULL = anonymous;
 /// a host that requires pairing, the default, rejects anonymous sessions.
 ///
 /// # Safety
@@ -1876,8 +1877,9 @@ unsafe fn invite_of(
 
 /// Generate a persistent client identity: self-signed certificate + private key,
 /// both PEM, NUL-terminated, written into the caller's buffers. Generate once,
-/// store both, pass them to [`punktfunk_pair`] and every [`punktfunk_connect`].
-/// Hosts recognize this client by the certificate fingerprint. 4096-byte buffers
+/// store both, pass them to [`punktfunk_pair_pq`] and every [`punktfunk_connect_opts`], beside
+/// the pair of [`punktfunk_generate_identity_mldsa87`].
+/// A host may list this client by the certificate's fingerprint. 4096-byte buffers
 /// are ample.
 ///
 /// # Safety
@@ -1897,8 +1899,8 @@ pub unsafe extern "C" fn punktfunk_generate_identity(
 
 /// Generate this device's ML-DSA-87 identity, as [`punktfunk_generate_identity`] does the
 /// P-256 one. Store it beside that one and pass it as `pq_cert_pem`/`pq_key_pem`, to a
-/// connect and to pairing. The P-256 identity still names this device to a host. 16384-byte
-/// buffers are ample.
+/// connect and to pairing. A host that paired this device before 1.0 still names it by the P-256
+/// one. 16384-byte buffers are ample.
 ///
 /// # Safety
 /// `cert_pem_out` is writable for `cert_cap` bytes; `key_pem_out` for `key_cap`.
@@ -1985,50 +1987,6 @@ pub unsafe extern "C" fn punktfunk_probe(
     })
 }
 
-/// PIN pairing: the host displays a PIN; pass it here. On success the host has
-/// stored this client's identity and the verified host fingerprint is written to
-/// `host_sha256_out` (32 bytes) — persist it as `pin_sha256` for
-/// [`punktfunk_connect`]. [`PunktfunkStatus::Crypto`] for a wrong PIN. It pairs the P-256
-/// identity, which a host may refuse with `REJECTED_WIRE_VERSION`: use [`punktfunk_pair_pq`].
-///
-/// # Safety
-/// `host`/`client_cert_pem`/`client_key_pem`/`pin`/`name` are NUL-terminated UTF-8;
-/// `host_sha256_out` is writable for 32 bytes.
-#[cfg(feature = "quic")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn punktfunk_pair(
-    host: *const std::os::raw::c_char,
-    port: u16,
-    client_cert_pem: *const std::os::raw::c_char,
-    client_key_pem: *const std::os::raw::c_char,
-    pin: *const std::os::raw::c_char,
-    name: *const std::os::raw::c_char,
-    host_sha256_out: *mut u8,
-    timeout_ms: u32,
-) -> PunktfunkStatus {
-    let none = std::ptr::null_mut();
-    let identity = PunktfunkPairIdentity {
-        cert_pem: client_cert_pem,
-        key_pem: client_key_pem,
-        pq_cert_pem: std::ptr::null(),
-        pq_key_pem: std::ptr::null(),
-    };
-    // SAFETY: this function's contract is `punktfunk_pair_pq`'s with no ML-DSA-87 identity.
-    unsafe {
-        punktfunk_pair_pq(
-            host,
-            port,
-            &identity,
-            pin,
-            name,
-            host_sha256_out,
-            none,
-            none,
-            timeout_ms,
-        )
-    }
-}
-
 /// This device's two identities. A pairing call presents the ML-DSA-87 pair
 /// ([`punktfunk_generate_identity_mldsa87`]) alone when it is set; the P-256 pair then only tells
 /// the fingerprint a host may list this device under. The ML-DSA-87 pair is both null or both
@@ -2106,9 +2064,11 @@ unsafe fn put_paired(
     }
 }
 
-/// PIN pairing on the ML-DSA-87 identity: [`punktfunk_pair`], and the host's ML-DSA-87 pin into
-/// `pq_state_out` (a `PUNKTFUNK_PQ_PIN_*`) and `pq_pin_sha256_out`. Save that pin with the
-/// pairing and pass it as `pq_pin_sha256`/`pq_pin_confirmed` to [`punktfunk_connect`].
+/// PIN pairing: the host displays a PIN; pass it here. On success the host has stored this
+/// client's identity, and its fingerprint is in `host_sha256_out`: persist it as `pin_sha256`
+/// for [`punktfunk_connect_opts`]. The host's ML-DSA-87 pin goes into `pq_state_out` (a
+/// `PUNKTFUNK_PQ_PIN_*`) and `pq_pin_sha256_out`: persist it too, as
+/// `pq_pin_sha256`/`pq_pin_confirmed`. [`PunktfunkStatus::Crypto`]: a wrong PIN.
 /// `REJECTED_HOST_NEEDS_UPDATE`: the host has no ML-DSA-87 certificate.
 ///
 /// # Safety
@@ -2168,13 +2128,15 @@ pub unsafe extern "C" fn punktfunk_pair_pq(
     })
 }
 
-/// [`punktfunk_request_access`] on the ML-DSA-87 identity: the host's ML-DSA-87 pin comes back
-/// as [`punktfunk_pair_pq`]'s does, to save the same way. `pin_sha256` names the host, its
-/// advert's `fp`; `pq_pin_sha256` is its ML-DSA-87 pin, its advert's `pq`, or null when the
-/// advert has none. `on_pending` is called once, on this thread, when the host asks its operator,
-/// as [`PunktfunkConnectOpts::on_pending`] is. `REJECTED_HOST_NEEDS_UPDATE`: the host takes no
-/// request on ML-DSA-87. `REJECTED_PAIR_AGAIN`: it has moved to ML-DSA-87 and `pq_pin_sha256`
-/// is null.
+/// Request access without a PIN: blocks until the host's operator approves this device or
+/// refuses it, or `timeout_ms` passes, and never starts a stream. On success the host's
+/// fingerprint and ML-DSA-87 pin come back as [`punktfunk_pair_pq`]'s do, to save the same way.
+/// `pin_sha256` names the host, its advert's `fp` (null is refused: a host with none pairs by
+/// PIN); `pq_pin_sha256` is its advert's `pq`, or null when the advert has none. `on_pending` is
+/// called once, on this thread, when the host asks its operator, as
+/// [`PunktfunkConnectOpts::on_pending`] is. A refusal is its `PUNKTFUNK_STATUS_REJECTED_*` code:
+/// `REJECTED_HOST_NEEDS_UPDATE` from a host that takes no request on ML-DSA-87,
+/// `REJECTED_PAIR_AGAIN` from one that has moved to it while `pq_pin_sha256` is null.
 ///
 /// # Safety
 /// `host`/`name` are NUL-terminated UTF-8; `identity` is valid, its strings NUL-terminated
@@ -2245,55 +2207,6 @@ pub unsafe extern "C" fn punktfunk_request_access_pq(
             Err(e) => refused(&e),
         }
     })
-}
-
-/// Request access without a PIN: blocks until the host's operator approves this device,
-/// refuses it, or `timeout_ms` passes. Never starts a stream. On success the host fingerprint
-/// is written to `host_sha256_out` — persist it as paired, like [`punktfunk_pair`]'s.
-/// A refusal is its `PUNKTFUNK_STATUS_REJECTED_*` code. It asks with the P-256 identity, which
-/// a host may refuse with `REJECTED_WIRE_VERSION`: use [`punktfunk_request_access_pq`].
-///
-/// # Safety
-/// `host`/`client_cert_pem`/`client_key_pem`/`name` are NUL-terminated UTF-8; `pin_sha256`
-/// is valid for 32 bytes, the fingerprint the host must show (NULL is refused: a host with
-/// none pairs by PIN); `host_sha256_out` is writable for 32 bytes.
-#[cfg(feature = "quic")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn punktfunk_request_access(
-    host: *const std::os::raw::c_char,
-    port: u16,
-    client_cert_pem: *const std::os::raw::c_char,
-    client_key_pem: *const std::os::raw::c_char,
-    pin_sha256: *const u8,
-    name: *const std::os::raw::c_char,
-    host_sha256_out: *mut u8,
-    timeout_ms: u32,
-) -> PunktfunkStatus {
-    let none = std::ptr::null_mut::<u8>();
-    let identity = PunktfunkPairIdentity {
-        cert_pem: client_cert_pem,
-        key_pem: client_key_pem,
-        pq_cert_pem: std::ptr::null(),
-        pq_key_pem: std::ptr::null(),
-    };
-    // SAFETY: this function's contract is `punktfunk_request_access_pq`'s with no ML-DSA-87
-    // identity.
-    unsafe {
-        punktfunk_request_access_pq(
-            host,
-            port,
-            &identity,
-            pin_sha256,
-            std::ptr::null(),
-            name,
-            None,
-            none.cast(),
-            host_sha256_out,
-            none,
-            none,
-            timeout_ms,
-        )
-    }
 }
 
 #[cfg(all(test, feature = "quic"))]
