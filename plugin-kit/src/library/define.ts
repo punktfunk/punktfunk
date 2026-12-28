@@ -98,6 +98,9 @@ export interface LibraryPluginDef<S extends Schema.Top> {
 	 * Give each one an `icon` too — the token for its brand mark (`ProviderEntry.icon`). Without it
 	 * the tile falls back to the launcher's name on a flat accent face, which is legible but is the
 	 * blandest thing in the grid.
+	 *
+	 * Name the launcher's program in `detect.process_name`: a client's opening screen then lasts
+	 * until its window is up, instead of a fixed moment.
 	 */
 	readonly launchers?: (cfg: S["Type"]) => ReadonlyArray<ProviderEntry>;
 	/** Launcher data dirs to watch, so a newly installed game appears without waiting for a poll. */
