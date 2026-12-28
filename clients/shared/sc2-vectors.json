@@ -1,5 +1,5 @@
 {
-  "$comment": "Steam Controller 2 byte bookkeeping, hand-written. out_report_len: each output report's wire length with the id byte (pf_driver_proto::triton::out_report_len; the Apple and Android strippedOutputLen is one less), null = undeclared, sent whole. imu_trace: reports fed in order through one fresh IMU gate (punktfunk-core client::sc2, which gates every client's raw reports); the report carries ts as a little-endian u32 at byte 30 with non-zero IMU bytes after it, and pass means the IMU bytes leave unchanged, else they are zeroed. buttons: a state-report button bit (sc2, SDL TritonButtons) and the punktfunk wire bit it means (punktfunk_core::input gamepad BTN_*); the host fallback (triton_proto::from_gamepad), Swift wireMap and Kotlin WIRE_MAP replay it. 0x40 is Start (menu) and 0x4000 is Select (view), as SDL's mapping and hid-steam have them; SDL's enum names are the other way round.",
+  "$comment": "Steam Controller 2 byte bookkeeping, hand-written. out_report_len: each output report's wire length with the id byte (pf_driver_proto::triton::out_report_len; the Apple and Android strippedOutputLen is one less), null = undeclared, sent whole. imu_trace: reports fed in order through one fresh IMU gate (punktfunk-core client::sc2, which gates every client's raw reports); the report carries ts as a little-endian u32 at byte 30 with non-zero IMU bytes after it, and pass means the IMU bytes leave unchanged, else they are zeroed. buttons: a state-report button bit (sc2, SDL TritonButtons) and the punktfunk wire bit it means (punktfunk_core::input gamepad BTN_*); the host fallback (triton_proto::from_gamepad), Swift wireMap and Kotlin WIRE_MAP replay it. 0x40 is Start (menu) and 0x4000 is Select (view), as SDL's mapping and hid-steam have them; SDL's enum names are the other way round. reads_raw: whether a host pad declared as one GamepadPref byte reads the raw reports of a captured pad whose own kind is another; the reports go out typed when not.",
   "out_report_len": [
     {"id": 128, "len": 10},
     {"id": 129, "len": 8},
@@ -58,5 +58,25 @@
     {"name": "paddle3", "sc2": 256, "wire": 262144},
     {"name": "paddle4", "sc2": 262144, "wire": 524288},
     {"name": "touchpad", "sc2": 4194304, "wire": 1048576}
+  ],
+  "reads_raw": [
+    {"own": 5, "declared": 1, "raw": false},
+    {"own": 5, "declared": 2, "raw": false},
+    {"own": 5, "declared": 5, "raw": true},
+    {"own": 5, "declared": 6, "raw": false},
+    {"own": 5, "declared": 9, "raw": false},
+    {"own": 5, "declared": 10, "raw": false},
+    {"own": 9, "declared": 1, "raw": false},
+    {"own": 9, "declared": 2, "raw": false},
+    {"own": 9, "declared": 5, "raw": false},
+    {"own": 9, "declared": 6, "raw": false},
+    {"own": 9, "declared": 9, "raw": true},
+    {"own": 9, "declared": 10, "raw": true},
+    {"own": 10, "declared": 1, "raw": false},
+    {"own": 10, "declared": 2, "raw": false},
+    {"own": 10, "declared": 5, "raw": false},
+    {"own": 10, "declared": 6, "raw": false},
+    {"own": 10, "declared": 9, "raw": true},
+    {"own": 10, "declared": 10, "raw": true}
   ]
 }
