@@ -7,10 +7,13 @@ use std::sync::OnceLock;
 
 use anyhow::Result;
 use pf_client_core::trust;
-use punktfunk_core::client::PqPin;
+use punktfunk_core::client::{PqPin, PqTrust};
 
-/// The P-256 identity in the app folder ([`trust::load_or_create_identity_in`]).
+/// The P-256 identity in the app folder ([`trust::load_or_create_identity_in`]), which names this
+/// console on a host that knew it before ML-DSA-87. The ML-DSA-87 one is loaded or made with it
+/// ([`pq_identity`]), and this fails when it can't be: no host takes the console without it.
 pub fn load_or_create_identity() -> Result<(String, String)> {
+    load_or_create_pq_identity()?;
     trust::load_or_create_identity_in(&super::app_dir())
 }
 
@@ -26,36 +29,32 @@ pub fn load_or_create_pq_identity() -> Result<&'static (String, String)> {
     Ok(PQ.get_or_init(|| pq))
 }
 
-/// The ML-DSA-87 identity if this process already holds it. Never reads or makes the files, so a
-/// menu-thread caller doesn't stall after a failed load.
-pub fn pq_identity_loaded() -> Option<&'static (String, String)> {
-    PQ.get()
+/// The ML-DSA-87 identity this console shows every host. [`load_or_create_identity`] loads it
+/// before the menu starts, so this never reads a file. A test gets one that is on no disk.
+pub fn pq_identity() -> &'static (String, String) {
+    #[cfg(test)]
+    PQ.get_or_init(|| punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap());
+    PQ.get().expect("the identity loads before any call")
 }
 
-/// [`load_or_create_pq_identity`], with a failure logged and read as no identity: the caller
-/// stays on P-256.
-pub fn pq_identity_or_log() -> Option<&'static (String, String)> {
-    load_or_create_pq_identity()
-        .inspect_err(
-            |e| tracing::warn!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable"),
-        )
-        .ok()
+/// [`pq_identity`] as a pairing offers it.
+pub fn pq_offer() -> (&'static str, &'static str) {
+    let (cert, key) = pq_identity();
+    (cert, key)
 }
 
-/// The ML-DSA-87 identity as a pairing offers it, or `None`: the pairing stays on P-256.
-pub fn pq_offer() -> Option<(&'static str, &'static str)> {
-    pq_identity_or_log().map(|(cert, key)| (cert.as_str(), key.as_str()))
+/// What a dial trusts and presents ([`punktfunk_core::client::ConnectParams::pq`]):
+/// [`pq_identity`], and `held`, the ML-DSA-87 pin of the host's record.
+pub fn pq_trust(held: Option<PqPin>) -> PqTrust {
+    PqTrust {
+        identity: pq_identity().clone(),
+        host_pin: held,
+    }
 }
 
 /// The identity and pin a management call to the host named `name` goes out with, `held` being
-/// the ML-DSA-87 pin its record holds: this client's ML-DSA-87 identity, once this process holds
-/// it, and that pin once one is held, else `p256` and the name ([`trust::mgmt_certs_of`]). A
-/// pending pin counts: the host drops P-256 the moment it sees ML-DSA-87.
-pub fn mgmt_certs(
-    p256: &(String, String),
-    name: [u8; 32],
-    held: Option<PqPin>,
-) -> (&(String, String), [u8; 32]) {
-    let pq = held.and_then(|_| pq_identity_loaded());
-    trust::mgmt_certs_of(p256, pq, name, held)
+/// the ML-DSA-87 pin its record holds: [`pq_identity`] and that pin. Without one the pin is
+/// `name`, which only a host paired under its ML-DSA-87 fingerprint shows.
+pub fn mgmt_certs(name: [u8; 32], held: Option<PqPin>) -> (&'static (String, String), [u8; 32]) {
+    (pq_identity(), held.map_or(name, PqPin::fingerprint))
 }

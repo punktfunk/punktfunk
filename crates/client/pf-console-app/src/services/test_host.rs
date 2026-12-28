@@ -7,7 +7,7 @@ use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use punktfunk_core::quic::endpoint::{fingerprint_of_pem, generate_identity};
+use punktfunk_core::quic::endpoint::{fingerprint_of_pem, generate_identity_mldsa87};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -61,7 +61,8 @@ impl TestHost {
     /// answer: the connection stays open.
     pub(crate) fn start(answer: impl Fn(&Asked) -> Vec<u8> + Send + 'static) -> TestHost {
         punktfunk_core::tls::install_default_provider();
-        let (cert, key) = generate_identity().expect("a host identity");
+        // The certificate a host shows every app that presents its own ML-DSA-87 one.
+        let (cert, key) = generate_identity_mldsa87().expect("a host identity");
         let leaf = CertificateDer::from_pem_slice(cert.as_bytes()).expect("its certificate");
         let secret = PrivateKeyDer::from_pem_slice(key.as_bytes()).expect("its key");
         let tls = rustls::ServerConfig::builder()

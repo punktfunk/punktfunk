@@ -148,6 +148,8 @@ pub struct PadDial {
     pub port: u16,
     /// The host's pinned fingerprint. A pad session never dials a host without one.
     pub pin: [u8; 32],
+    /// [`crate::session::SessionParams::advert_pq`].
+    pub advert_pq: Option<[u8; 32]>,
     pub identity: (String, String),
     /// The profile whose seat gets the controllers. `None` names none and the host picks.
     pub profile: Option<String>,
@@ -188,11 +190,12 @@ pub struct Failed {
 
 /// Dial `dial` and return the pad session. Blocking: call it off the UI thread. `cancel` ends
 /// a dial that has not landed, and `on_pending` runs once when the host asks its operator
-/// about this device. A host silent at its saved address is dialed where it answers.
+/// about this device, with the code that operator sees. A host silent at its saved address is
+/// dialed where it answers.
 pub fn connect(
     mut dial: PadDial,
     cancel: Arc<AtomicBool>,
-    on_pending: impl Fn() + Send + Sync + 'static,
+    on_pending: impl Fn(String) + Send + Sync + 'static,
 ) -> Result<Arc<NativeClient>, Failed> {
     let on_pending = Arc::new(on_pending);
     let (dialed, _) = crate::trust::dial_where_it_answers(
@@ -216,11 +219,11 @@ pub fn connect(
 fn connect_at(
     dial: PadDial,
     cancel: Arc<AtomicBool>,
-    on_pending: Arc<dyn Fn() + Send + Sync>,
+    on_pending: Arc<dyn Fn(String) + Send + Sync>,
 ) -> Result<Arc<NativeClient>, Failed> {
     // A join brings the host's ML-DSA-87 pin itself.
     let held = Some(dial.pin).filter(|_| dial.join.is_none());
-    let pq = held.map(|name| crate::trust::pq_trust(&name)).transpose();
+    let pq = held.map(|name| crate::trust::pq_trust(&name, dial.advert_pq));
     // The host answers with this mode and builds nothing from it.
     let mode = Mode {
         width: 1280,
@@ -228,41 +231,42 @@ fn connect_at(
         refresh_hz: 60,
         refresh_mhz: 0,
     };
-    pq.and_then(|pq| {
-        let params = ConnectParams {
-            pad_only: true,
-            gamepad: dial.gamepad,
-            client_caps: dial.sound.client_caps(),
-            profile: dial.profile,
-            name: Some(crate::trust::device_name()),
-            pin: Some(dial.pin),
-            identity: Some(dial.identity),
-            pq: pq.flatten(),
-            cancel: Some(cancel),
-            unlock: dial.unlock,
-            on_pending: Some(Arc::new(move |_| on_pending())),
-            on_pq_pin: held.map(crate::trust::pq_keep),
-            ..ConnectParams::new(&dial.host, dial.port, mode, dial.timeout)
-        };
-        match &dial.join {
-            Some(join) => join.connect(params),
-            None => NativeClient::connect(params),
-        }
-    })
-    .inspect(|c| {
-        if let (Some(name), Some(pin)) = (held, c.pq_pin) {
-            crate::trust::keep_pq_pin(&name, pin);
-        }
-    })
-    .map(Arc::new)
-    .map_err(|e| Failed {
-        trust_rejected: matches!(e, PunktfunkError::Crypto),
-        refused: match &e {
-            PunktfunkError::Rejected(reason, _) => Some(*reason),
-            _ => None,
-        },
-        msg: dial_message(e),
-    })
+    pq.transpose()
+        .and_then(|pq| {
+            let params = ConnectParams {
+                pad_only: true,
+                gamepad: dial.gamepad,
+                client_caps: dial.sound.client_caps(),
+                profile: dial.profile,
+                name: Some(crate::trust::device_name()),
+                pin: Some(dial.pin),
+                identity: Some(dial.identity),
+                pq,
+                cancel: Some(cancel),
+                unlock: dial.unlock,
+                on_pending: Some(on_pending),
+                on_pq_pin: held.map(crate::trust::pq_keep),
+                ..ConnectParams::new(&dial.host, dial.port, mode, dial.timeout)
+            };
+            match &dial.join {
+                Some(join) => join.connect(params),
+                None => NativeClient::connect(params),
+            }
+        })
+        .inspect(|c| {
+            if let (Some(name), Some(pin)) = (held, c.pq_pin) {
+                crate::trust::keep_pq_pin(&name, pin);
+            }
+        })
+        .map(Arc::new)
+        .map_err(|e| Failed {
+            trust_rejected: matches!(e, PunktfunkError::Crypto),
+            refused: match &e {
+                PunktfunkError::Rejected(reason, _) => Some(*reason),
+                _ => None,
+            },
+            msg: dial_message(e),
+        })
 }
 
 /// The shortcuts a pad session reads: `blob`'s (the `shortcuts` setting), or the defaults

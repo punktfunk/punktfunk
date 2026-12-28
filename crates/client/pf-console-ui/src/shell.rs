@@ -619,12 +619,15 @@ impl Shell {
                 self.start = None;
             }
             SessionPhase::Connecting
-            | SessionPhase::AwaitingApproval
+            | SessionPhase::AwaitingApproval(_)
             | SessionPhase::LaunchRefused(_) => {}
         }
         match phase {
             SessionPhase::Connecting => {}
-            SessionPhase::AwaitingApproval => self.session_awaiting_approval(),
+            SessionPhase::AwaitingApproval(code) => {
+                self.device.code = Some(code.to_string()).filter(|c| !c.is_empty());
+                self.session_awaiting_approval()
+            }
             SessionPhase::Streaming => self.session_streaming(),
             SessionPhase::Ended(outcome) => self.session_ended(outcome),
             SessionPhase::Reconnecting(msg) => self.session_reconnecting(msg),
@@ -875,7 +878,7 @@ impl Shell {
                 }
                 self.show_toast(text);
             }
-            Event::DeviceCode(code) => self.device.code = Some(code),
+            Event::DeviceCode(code) => self.device.code = Some(code).filter(|c| !c.is_empty()),
             Event::Update(update) => self.device.update = Some(*update),
             Event::Testing { on, pad } => {
                 self.events.clear(Timer::TestLeave);

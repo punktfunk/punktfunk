@@ -282,10 +282,11 @@ fn parse_mode(m: &str) -> Option<Mode> {
     (hz.is_finite() && hz >= 0.0).then(|| Mode::exact(width, height, (hz * 1000.0).round() as u32))
 }
 
-/// This probe's identity. The same files as the desktop client, including
-/// `PUNKTFUNK_CONFIG_DIR`.
+/// This probe's ML-DSA-87 identity, the only kind a host takes. The same files as the desktop
+/// client, including `PUNKTFUNK_CONFIG_DIR`. The host then shows its ML-DSA-87 certificate, so
+/// `--pin` is that one's fingerprint.
 fn load_or_create_identity() -> Result<(String, String)> {
-    pf_client_core::trust::load_or_create_identity()
+    pf_client_core::trust::load_or_create_pq_identity().cloned()
 }
 
 fn parse_args() -> Args {
@@ -570,17 +571,18 @@ fn run(args: Args) -> Result<()> {
         let pin = pin.trim();
         anyhow::ensure!(!pin.is_empty(), "no PIN on stdin");
         let identity = load_or_create_identity()?;
-        let fp = punktfunk_core::client::NativeClient::pair(
+        let identity = (identity.0.as_str(), identity.1.as_str());
+        let paired = punktfunk_core::client::NativeClient::pair(
             host,
             port.parse().context("port")?,
-            (&identity.0, &identity.1),
-            None,
+            identity,
+            Some(identity),
             pin,
             &args.name,
             std::time::Duration::from_secs(90),
         )
-        .map_err(|e| anyhow!("pairing failed: {e:?} (wrong PIN?)"))?
-        .host;
+        .map_err(|e| anyhow!("pairing failed: {e:?} (wrong PIN?)"))?;
+        let fp = paired.pq.map_or(paired.host, |pin| pin.fingerprint());
         tracing::info!(
             fingerprint = %hex(&fp),
             "PAIRED — connect with --pin {} from now on",

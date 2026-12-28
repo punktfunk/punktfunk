@@ -854,6 +854,19 @@ fn only_a_joins_wait_asks_for_the_code_to_be_sent() {
     assert_eq!(wait(None), format!("{approve}\n{code}"));
 }
 
+/// A dial that has no code yet clears the last one: the next screen shows no host's old code.
+#[test]
+fn an_empty_code_clears_the_last_one() {
+    let (mut s, console, _bus, _row) = super::unlock_gate::shell_for(None, true);
+    let mut after = |code: &str| {
+        console.set_device_code(code.into());
+        s.sync();
+        s.device.code.clone()
+    };
+    assert_eq!(after("1234").as_deref(), Some("1234"));
+    assert_eq!(after(""), None);
+}
+
 /// Live, a pad's buttons are the game's: while a controller drives, the card names no key. A
 /// press on the card still turns the sound on.
 #[test]

@@ -674,10 +674,10 @@ impl Shell {
             match ev {
                 // The host parked the dial for its operator: the parent shell and the console
                 // both show the approval wait.
-                SessionEvent::AwaitingApproval => {
-                    emit(SessionLine::AwaitingApproval);
+                SessionEvent::AwaitingApproval(code) => {
+                    emit(SessionLine::AwaitingApproval(&code));
                     if let Some(o) = self.overlay.as_mut() {
-                        o.session_phase(id, SessionPhase::AwaitingApproval);
+                        o.session_phase(id, SessionPhase::AwaitingApproval(&code));
                     }
                 }
                 SessionEvent::Connected {
@@ -2043,6 +2043,7 @@ mod tests {
             host: "192.168.1.50".into(),
             port: 9777,
             pin: [7; 32],
+            advert_pq: None,
             launch: None,
             profile: None,
             connect_timeout: Duration::from_secs(5),

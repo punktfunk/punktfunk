@@ -78,9 +78,7 @@ fn start_probe(svc: &Svc) {
         .name("pf-speedtest".into())
         .spawn(move || {
             let outcome = pf_client_core::speed::run_network_check_with(
-                &target.host.addr,
-                target.host.port,
-                target.host.pin(),
+                &target.host,
                 identity,
                 pf_client_core::video::decodable_codecs(),
                 |_| {},

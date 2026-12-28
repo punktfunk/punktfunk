@@ -17,7 +17,7 @@ pub(super) fn console_waits(screen: &Screen, picker: bool, seat: bool) -> bool {
             Screen::Stream
                 | Screen::Connecting
                 | Screen::Waking
-                | Screen::RequestAccess
+                | Screen::RequestAccess { .. }
                 | Screen::Pair
                 | Screen::Trust
                 | Screen::SpeedTest
@@ -42,7 +42,7 @@ pub(super) enum LinkGate {
 pub(super) fn gate_link(url: &str, screen: &Screen, session_running: bool) -> LinkGate {
     let busy = matches!(
         screen,
-        Screen::Stream | Screen::Connecting | Screen::Waking | Screen::RequestAccess
+        Screen::Stream | Screen::Connecting | Screen::Waking | Screen::RequestAccess { .. }
     ) || session_running;
     match deeplink::parse(url) {
         Err(e) if busy => LinkGate::Hold(e.message()),
@@ -146,11 +146,15 @@ mod tests {
         again: true,
     };
 
+    const WAITING: Screen = Screen::RequestAccess {
+        code: String::new(),
+    };
+
     const ALL: [Screen; 13] = [
         Screen::Trust,
         Screen::Home,
         Screen::Connecting,
-        Screen::RequestAccess,
+        WAITING,
         Screen::Waking,
         Screen::WakeParked,
         NOT_JOINED,
@@ -166,7 +170,7 @@ mod tests {
     fn the_console_waits_on_a_connect_a_pairing_or_a_question() {
         let waits = [
             Screen::Connecting,
-            Screen::RequestAccess,
+            WAITING,
             Screen::Waking,
             Screen::Stream,
             Screen::Pair,
@@ -190,12 +194,7 @@ mod tests {
 
     #[test]
     fn a_link_dials_from_an_idle_screen_and_holds_on_a_session() {
-        let busy = [
-            Screen::Stream,
-            Screen::Connecting,
-            Screen::Waking,
-            Screen::RequestAccess,
-        ];
+        let busy = [Screen::Stream, Screen::Connecting, Screen::Waking, WAITING];
         let parsed = deeplink::parse(VALID).unwrap();
         for s in ALL {
             let want = if busy.contains(&s) {
@@ -252,12 +251,7 @@ mod tests {
     #[test]
     fn a_bad_link_during_a_connect_leaves_the_screen() {
         let msg = deeplink::parse("punktfunk://pair").unwrap_err().message();
-        for s in [
-            Screen::Stream,
-            Screen::Connecting,
-            Screen::Waking,
-            Screen::RequestAccess,
-        ] {
+        for s in [Screen::Stream, Screen::Connecting, Screen::Waking, WAITING] {
             assert_eq!(
                 gate_link("punktfunk://pair", &s, false),
                 LinkGate::Hold(msg.clone())

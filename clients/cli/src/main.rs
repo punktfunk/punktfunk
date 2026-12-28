@@ -69,10 +69,10 @@ mod cli {
 punktfunk — the Punktfunk client, headless
 
   punktfunk discover [--json] [--timeout SECS]
-  punktfunk pair <host[:port]> [--pin -] [--name LABEL] [--json]
+  punktfunk pair <host[:port]> [--pin - | --request-access] [--name LABEL] [--json]
   punktfunk join <-|--link-file FILE|punktfunk://invite/…> [--name LABEL] [--json]
   punktfunk hosts list [--probe] [--json]
-  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]
+  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX [--pq HEX]]
   punktfunk hosts forget <host-ref>
   punktfunk default-host [<host-ref>] [--clear]
   punktfunk wake <host-ref> [--wait]
@@ -113,8 +113,9 @@ second — the same rule every other surface joins the two lists by.
 
   --timeout SECS  how long to browse (default 3, capped at 30) — a bounded
                   call, so a panel can wait for it
-  --json          {\"hosts\":[{\"name\",\"addr\",\"port\",\"fp\",\"pair\",\"id\",\"mgmt\",
-                  \"os\",\"saved\",\"paired\"}]}
+  --json          {\"hosts\":[{\"name\",\"addr\",\"port\",\"fp\",\"pq\",\"pair\",\"id\",
+                  \"mgmt\",\"os\",\"saved\",\"paired\"}]}. pq is the host's ML-DSA-87
+                  fingerprint
 
 Nothing answering is an answer, not a failure: an empty list exits 0. A host
 mDNS never sees (Tailscale, another subnet) will not appear here — save it by
@@ -129,11 +130,17 @@ punktfunk pair <host[:port]> [--json] — enrol this device with a host (PIN cer
   --request-access
                 no PIN: wait (up to ~185 s) for somebody to approve this device
                 in the host's console or web UI. Needs the host's fingerprint:
-                --fp, or the one saved for it (`hosts add --fp`). Never streams
-  --fp HEX      with --request-access: the fingerprint the host must show.
-                Without it the one saved for this address is used — the newest
-                when the address names two hosts, as a dual-boot box does. With
-                neither the command refuses (exit 5): pair with the PIN
+                --fp, or the one saved for it. Prints this device's code once
+                the host holds the request. Never streams
+  --fp HEX      with --request-access: the host's ML-DSA-87 fingerprint, which
+                it must show. The host's web console and `punktfunk-host ctl
+                status` print it. Without it the one saved for this address is
+                used — the newest when the address names two hosts, as a
+                dual-boot box does. With neither the command refuses (exit 5):
+                pair with the PIN
+  --pq HEX      the ML-DSA-87 fingerprint, when --fp is the P-256 one that names
+                the host (`discover --json` prints both as pq and fp, as the
+                network announces them). A saved host is held to its own
   --name LABEL  the label the host files this device under
                 (default: this machine's name)
   --json        stdout is one object: {\"ok\":true,\"addr\",\"port\",\"fp\"}, or
@@ -184,10 +191,12 @@ punktfunk hosts — the saved-hosts store (shared with the desktop client)
       too); --json emits one object with per-host detail, presets included,
       and \"local\": true for this device's own host.
 
-  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]
+  punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX [--pq HEX]]
       Save a host by address — the door for a box mDNS never sees (Tailscale,
       another subnet). Without --fp it is a placeholder to pair later; with a
-      64-hex fingerprint it is pinned immediately (still unpaired).
+      64-hex fingerprint it is pinned immediately (still unpaired). A connect
+      holds the host to its ML-DSA-87 fingerprint: give it as --fp, or as --pq
+      beside the P-256 one. A host pinned to its P-256 one alone pairs by PIN.
 
       Idempotent, and keyed on the FINGERPRINT once there is one: re-running it
       for a host already saved is a no-op, and giving a known fingerprint a new
@@ -311,10 +320,10 @@ host (`punktfunk default-host`), and exits 5 when there is none.
                  approves it in its console or web UI (up to ~185 s), then
                  admits it and the stream starts by itself; the host is
                  recorded as paired once that happens, so later streams are
-                 silent. Needs the host's fingerprint pinned already
-                 (`punktfunk hosts add <addr> --fp <hex>`), and cannot be
-                 combined with --exec — under --exec there is no process
-                 left to record the approval.
+                 silent. Needs the host's ML-DSA-87 fingerprint pinned already
+                 (`punktfunk hosts add <addr> --fp <hex>`), and
+                 cannot be combined with --exec — under --exec there is no
+                 process left to record the approval.
 
 Exit 0 when the stream ends cleanly, 2 connect failed, 3 the host no longer
 trusts this device (re-pair), 4 the renderer could not start.
@@ -463,6 +472,7 @@ from the config directory for a true factory reset."
                 | "--link-file"
                 | "--name"
                 | "--fp"
+                | "--pq"
                 | "--game"
                 | "--preset"
                 | "--profile"
@@ -814,6 +824,18 @@ from the config directory for a true factory reset."
         }
     }
 
+    /// `--pq`: the host's ML-DSA-87 fingerprint, `None` without the flag. `Err` is the exit
+    /// code for a value that is no fingerprint, its reason already printed.
+    fn pq_arg(args: &[String]) -> Result<Option<[u8; 32]>, u8> {
+        let pq = value(args, "--pq");
+        let parsed = pq.as_deref().and_then(trust::parse_hex32);
+        if lacks_value(args, "--pq") || pq.is_some() != parsed.is_some() {
+            eprintln!("--pq takes the host's 64-hex-digit ML-DSA-87 fingerprint");
+            return Err(UNRESOLVED);
+        }
+        Ok(parsed)
+    }
+
     /// `pair --request-access`: wait for the host's operator, pinned by [`access_pin`]. With no
     /// usable `--fp` and no saved fingerprint it refuses: it never trusts the first certificate.
     fn request_access(args: &[String], addr: &str, port: u16) -> u8 {
@@ -826,12 +848,17 @@ from the config directory for a true factory reset."
             eprintln!("--fp takes the host's 64-hex-digit fingerprint");
             return UNRESOLVED;
         }
-        let Some(pin) = access_pin(&KnownHosts::load(), fp.as_deref(), addr, port) else {
+        let known = KnownHosts::load();
+        let Some(pin) = access_pin(&known, fp.as_deref(), addr, port) else {
             eprintln!(
-                "no fingerprint for {addr}: pass --fp HEX from the host's console, or pair \
-                 with its PIN — punktfunk pair {addr}"
+                "no fingerprint for {addr}: pass --fp from the host's web console, \
+                 or pair with its PIN — punktfunk pair {addr}"
             );
             return UNRESOLVED;
+        };
+        let pq = match pq_arg(args) {
+            Ok(pq) => pq,
+            Err(code) => return code,
         };
         let identity = match trust::load_or_create_identity() {
             Ok(i) => i,
@@ -841,19 +868,35 @@ from the config directory for a true factory reset."
             }
         };
         let name = value(args, "--name").unwrap_or_else(trust::device_name);
-        eprintln!("waiting for {addr} to approve this device…");
+        eprintln!("asking {addr} for access…");
+        let fp = trust::hex(&pin);
+        let mut host = HostTarget::typed(addr.into(), addr.into(), port).dialing(&fp);
+        host.pq = pq;
+        // Only a typed fingerprint can be the host's P-256 one, which a request can't hold it to.
+        let typed = pq.is_none() && known.find_by_fp(&fp).is_none();
         // The host's console shows the same code beside this request.
-        if let Some(code) = trust::device_code(&identity) {
-            eprintln!("device code: {code}");
-        }
-        let host = HostTarget::typed(addr.into(), addr.into(), port).dialing(&trust::hex(&pin));
-        let paired = trust::request_access_and_save(&host, &identity, &name, None);
+        let held = |code| eprintln!("waiting for approval — device code: {code}");
+        let paired = trust::request_access_and_save(&host, &identity, &name, None, held);
         report_paired(
             addr,
             port,
-            paired.map_err(|e| PairFailure::new(&e, trust::access_error_message(&e))),
+            paired.map_err(|e| PairFailure::new(&e, access_refusal(&e, typed, addr))),
             has(args, "--json"),
         )
+    }
+
+    /// What a refused access request says. A host that shows another certificate than the one
+    /// `--fp` names, `typed` for a host with no record, is no host to pair with again: the
+    /// person passed its P-256 fingerprint, or another host's.
+    fn access_refusal(e: &punktfunk_core::PunktfunkError, typed: bool, addr: &str) -> String {
+        use punktfunk_core::{reject::RejectReason, PunktfunkError as E};
+        match e {
+            E::Rejected(RejectReason::PairAgain, _) if typed => format!(
+                "--fp is not the ML-DSA-87 fingerprint of {addr}. Its web console shows that one \
+                 under Host, Details. Or pair with the host's PIN: punktfunk pair {addr}"
+            ),
+            e => trust::access_error_message(e),
+        }
     }
 
     /// Why a pairing did not happen: the sentence for a person, what kind of failure it was, and
@@ -949,8 +992,7 @@ from the config directory for a true factory reset."
         let Some(join) = Join::saved(host.clone()) else {
             return UNRESOLVED;
         };
-        let code = trust::invite_device_code().unwrap_or_default();
-        let waiting = move |_| match json {
+        let waiting = move |code| match json {
             true => println!("{}", serde_json::json!({ "waiting": true, "code": code })),
             false => {
                 eprintln!("waiting for the person who invited you to approve this device…");
@@ -1129,10 +1171,13 @@ from the config directory for a true factory reset."
         })
     }
 
-    /// `hosts add <host[:port]> [--name LABEL] [--fp HEX]`: save a host without dialing it.
+    /// `hosts add <host[:port]> [--name LABEL] [--fp HEX [--pq HEX]]`: save a host without
+    /// dialing it.
     fn hosts_add(args: &[String]) -> u8 {
         let Some(target) = positional(args, 1) else {
-            eprintln!("usage: punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX]");
+            eprintln!(
+                "usage: punktfunk hosts add <host[:port]> [--name LABEL] [--fp HEX [--pq HEX]]"
+            );
             return UNRESOLVED;
         };
         let (addr, port) = split_host_port(&target);
@@ -1141,11 +1186,16 @@ from the config directory for a true factory reset."
             eprintln!("--fp takes the host's 64-hex-digit fingerprint");
             return UNRESOLVED;
         }
+        let pq = match pq_arg(args) {
+            Ok(pq) => pq,
+            Err(code) => return code,
+        };
         let edit = HostEdit {
             name: value(args, "--name"),
             addr: Some(addr.clone()),
             port: Some(port),
             fp: Some(fp),
+            pq,
             ..Default::default()
         };
         let mut added = Ok(AddOutcome::Unchanged);
@@ -2006,8 +2056,8 @@ from the config directory for a true factory reset."
         let mut failure: Option<orchestrate::SessionError> = None;
         while let Ok(ev) = rx.recv() {
             match ev {
-                SessionEvent::AwaitingApproval => {
-                    eprintln!("waiting for the host's operator to approve this device")
+                SessionEvent::AwaitingApproval(code) => {
+                    eprintln!("waiting for approval — device code: {}", shown(&code))
                 }
                 SessionEvent::Start(status) => {
                     if let Some(line) = pf_client_core::connect::start_line(status) {
@@ -2111,16 +2161,15 @@ from the config directory for a true factory reset."
                 return Err(CONNECT_FAILED);
             }
         };
-        let pq = trust::pq_trust(&pin).map_err(|e| {
-            eprintln!("connect: {e:?}");
+        let pq = trust::pq_trust(&pin, None).map_err(|e| {
+            eprintln!("client identity: {e}");
             CONNECT_FAILED
         })?;
         let params = ConnectParams {
             name: Some(punktfunk_core::client::device_name()),
             pin: Some(pin),
             identity: Some(identity),
-            // A host this device moved on takes only its ML-DSA-87 certificate.
-            pq,
+            pq: Some(pq),
             probe_only,
             on_pq_pin: Some(trust::pq_keep(pin)),
             ..ConnectParams::new(&host.addr, host.port, PROBE_MODE, Duration::from_secs(15))
@@ -2136,7 +2185,7 @@ from the config directory for a true factory reset."
                 }
             })
             .map_err(|e| {
-                eprintln!("connect: {e:?}");
+                eprintln!("{}", shown(&pf_client_core::session::dial_message(e)));
                 CONNECT_FAILED
             })
     }
@@ -2363,17 +2412,18 @@ from the config directory for a true factory reset."
         }
     }
 
-    /// `device-code`: the code a waiting request shows, which the host's console shows beside
-    /// it. A first run makes the identity, so the code is the one the request will carry.
+    /// `device-code`: the code of this device's ML-DSA-87 certificate, the one every request
+    /// for access presents, so the host's console shows it beside the request. A first run
+    /// makes the identity.
     fn device_code(args: &[String]) -> u8 {
-        let identity = match trust::load_or_create_identity() {
+        let identity = match trust::load_or_create_pq_identity() {
             Ok(i) => i,
             Err(e) => {
                 eprintln!("client identity: {e:#}");
                 return CONNECT_FAILED;
             }
         };
-        let Some(code) = trust::device_code(&identity) else {
+        let Some(code) = trust::device_code(identity) else {
             eprintln!("client identity: the certificate does not parse");
             return CONNECT_FAILED;
         };
@@ -2514,6 +2564,31 @@ from the config directory for a true factory reset."
             assert_eq!(pin(None), trust::parse_hex32(&linux));
             // Nothing saved there: no pin, and the request refuses.
             assert_eq!(access_pin(&known, None, "192.168.1.20", 9777), None);
+        }
+
+        /// A typed fingerprint that isn't the ML-DSA-87 one gets the way to that one. A host
+        /// with a record, or any other refusal, gets the sentence every app shows.
+        #[test]
+        fn a_refused_request_says_which_fingerprint_it_takes() {
+            use punktfunk_core::{reject::RejectReason, PunktfunkError as E};
+            let said = |reason, typed| {
+                let e = E::Rejected(reason, Default::default());
+                (
+                    access_refusal(&e, typed, "desk"),
+                    trust::access_error_message(&e),
+                )
+            };
+            let (typed, sentence) = said(RejectReason::PairAgain, true);
+            assert_ne!(typed, sentence);
+            assert!(typed.contains("ML-DSA-87 fingerprint of desk"), "{typed}");
+            assert!(typed.contains("punktfunk pair desk"), "{typed}");
+            for (reason, typed) in [
+                (RejectReason::PairAgain, false),
+                (RejectReason::HostNeedsUpdate, true),
+            ] {
+                let (said, sentence) = said(reason, typed);
+                assert_eq!(said, sentence);
+            }
         }
 
         fn argv(v: &[&str]) -> Vec<String> {

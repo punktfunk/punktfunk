@@ -743,14 +743,12 @@ fn slot(handles: &ConsoleHandles, name: &str) -> serde_json::Value {
     serde_json::from_str(&slots[name]).unwrap()
 }
 
-/// A host can park a join for its operator again, and the console then shows the code of the
-/// certificate that join presents, as the operator's side does. Every other dial presents the
-/// P-256 certificate, also one after a join.
+/// Only the host knows which name it lists this device under, so no dial shows a code before the
+/// host reports one: a launch, a launch of a host known by its invite, or a request for access.
 #[cfg(unix)]
 #[test]
-fn an_approval_wait_shows_the_code_of_the_certificate_the_dial_presents() {
-    let test =
-        "console::tests::an_approval_wait_shows_the_code_of_the_certificate_the_dial_presents";
+fn no_dial_shows_a_code_the_host_did_not_report() {
+    let test = "console::tests::no_dial_shows_a_code_the_host_did_not_report";
     common::in_scratch_home(test, "PF_SESSION_CODE_TEST_HOME", |_| {
         let pq = [0xb1; 32];
         let joined = trust::KnownHost {
@@ -799,18 +797,11 @@ fn an_approval_wait_shows_the_code_of_the_certificate_the_dial_presents() {
                 _ => panic!("the launch started nothing"),
             }
         };
-        let (own, invited) = (
-            trust::device_code(&svc.identity).unwrap(),
-            trust::invite_device_code().unwrap(),
-        );
-        assert_ne!(own, invited);
+        let none = serde_json::Value::Null;
         assert!(launch(&rows[0]));
-        assert_eq!(slot(&handles, "device_code"), invited);
+        assert_eq!(slot(&handles, "device_code"), none);
         assert!(!launch(&rows[1]));
-        assert_eq!(slot(&handles, "device_code"), own);
-
-        // A request for access after a join.
-        assert!(launch(&rows[0]));
+        assert_eq!(slot(&handles, "device_code"), none);
         let ask = ConsoleCmd::RequestAccess {
             addr: "127.0.0.1".into(),
             port: 1,
@@ -822,7 +813,7 @@ fn an_approval_wait_shows_the_code_of_the_certificate_the_dial_presents() {
             },
         };
         svc.handle(0, ask);
-        assert_eq!(slot(&handles, "device_code"), own);
+        assert_eq!(slot(&handles, "device_code"), none);
     });
 }
 

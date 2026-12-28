@@ -52,6 +52,8 @@ mod trust;
 mod version;
 
 #[cfg(windows)]
+use pf_client_core::connect::HostTarget;
+#[cfg(windows)]
 use pf_client_core::host_text::shown;
 #[cfg(windows)]
 use pf_client_core::wol;
@@ -196,14 +198,17 @@ fn run_headless_cli(args: &[String], identity: (String, String)) {
     let (host, port) = pf_client_core::deeplink::parse_addr_port(&target)
         .unwrap_or_else(|| (target.clone(), pf_client_core::deeplink::DEFAULT_PORT));
 
-    // Speed test: measure the path over the real data plane, print the outcome, exit. The saved
-    // fingerprint for this address (if any) pins the connect, like the GUI's per-host test.
+    // Speed test: measure the path over the real data plane, print the outcome, exit. The host
+    // saved at this address pins the connect, like the GUI's per-host test. With none saved
+    // there is no fingerprint to hold the host to, and the test fails.
     if flag("--speed-test") {
-        let fp = trust::KnownHosts::load()
-            .find_by_addr(&host, port)
-            .map(|k| k.fp_hex.clone());
+        let known = trust::KnownHosts::load();
+        let target = match known.find_by_addr(&host, port) {
+            Some(saved) => HostTarget::from(saved),
+            None => HostTarget::typed(host.clone(), host, port),
+        };
         let codecs = pf_client_core::video::decodable_codecs();
-        match pf_client_core::speed::run_speed_probe(&host, port, fp.as_deref(), identity, codecs) {
+        match pf_client_core::speed::run_speed_probe(&target, identity, codecs) {
             Ok(r) => {
                 let mbps = f64::from(r.ceiling_kbps) / 1000.0;
                 let recommended =

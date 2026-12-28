@@ -230,8 +230,9 @@ pub enum AppMsg {
     Toast(String),
     /// A title left a shelf of the Library: the line, with Undo for that title on that shelf.
     Hidden(String, Box<HiddenTitle>),
-    /// A plain connect the host parked for its operator: show the session's waiting dialog.
-    AwaitingApproval(connect::SessionKey),
+    /// A plain connect the host parked for its operator: show the session's waiting dialog,
+    /// with the code that operator sees.
+    AwaitingApproval(connect::SessionKey, String),
     /// The app's own update.
     Update(updates::UpdateMsg),
 }
@@ -696,7 +697,7 @@ impl SimpleComponent for AppModel {
                 });
                 self.toasts.add_toast(toast);
             }
-            AppMsg::AwaitingApproval(key) => {
+            AppMsg::AwaitingApproval(key, code) => {
                 let Some(flight) = self.flights.sessions.get(&key) else {
                     return;
                 };
@@ -725,7 +726,7 @@ impl SimpleComponent for AppModel {
                                     &self.window,
                                     &flight.waiting,
                                     host,
-                                    &self.identity,
+                                    Some(code),
                                     cancel,
                                 );
                             }
