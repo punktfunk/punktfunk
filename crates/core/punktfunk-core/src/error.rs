@@ -130,7 +130,8 @@ pub enum PunktfunkStatus {
     RejectedProfileLocked = -37,
     RejectedPairAgain = -38,
     RejectedHostNeedsUpdate = -39,
-    // -40..-59 are for further rejections. The -60 block mirrors `InviteError` one-to-one.
+    RejectedTakenOver = -40,
+    // -41..-59 are for further rejections. The -60 block mirrors `InviteError` one-to-one.
     InviteServerUnreachable = -60,
     InviteGone = -61,
     InviteEnded = -62,
@@ -176,6 +177,7 @@ impl PunktfunkError {
                     R::ProfileLocked => PunktfunkStatus::RejectedProfileLocked,
                     R::PairAgain => PunktfunkStatus::RejectedPairAgain,
                     R::HostNeedsUpdate => PunktfunkStatus::RejectedHostNeedsUpdate,
+                    R::TakenOver => PunktfunkStatus::RejectedTakenOver,
                 }
             }
             PunktfunkError::Invite(e) => match e {

@@ -51,6 +51,7 @@ pub fn connect_reject_message(reason: punktfunk_core::reject::RejectReason) -> S
         R::ProfileLocked => m::reject_profile_locked(),
         R::PairAgain => m::reject_pair_again(),
         R::HostNeedsUpdate => m::reject_host_needs_update(),
+        R::TakenOver => m::reject_taken_over(),
     }
     .into()
 }

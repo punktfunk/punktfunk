@@ -1096,6 +1096,7 @@ async fn handshake(
         rollover: None,
         vr: None,
         stamp_error_us: None,
+        take_over: false,
     };
     v2io::send(send, &hello).await?;
     // `Pending` repeats while the host asks its console about this probe.

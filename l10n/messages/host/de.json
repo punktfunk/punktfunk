@@ -18,6 +18,7 @@
 	"reject_seat_unavailable": "Mit diesem Profil kann auf diesem Host gerade niemand spielen.",
 	"reject_setup_failed": "Der Host hat die Verbindung angenommen, konnte den Stream aber nicht starten. Den Grund zeigt seine Web-Konsole unter Diagnose → Fehlersuche.",
 	"reject_superseded": "Eine neuere Anfrage dieses Geräts hat diese ersetzt. Gib auf dem Host die neueste Anfrage frei.",
+	"reject_taken_over": "Ein anderes Gerät hat dieses Profil übernommen.",
 	"reject_wire_version": "Diese App und der Host nutzen Punktfunk-Versionen, die nicht zusammenpassen. Aktualisiere beide auf dieselbe Version.",
 	"host_power_sleep": "Host schlafen legen",
 	"host_power_reboot": "Host neu starten",

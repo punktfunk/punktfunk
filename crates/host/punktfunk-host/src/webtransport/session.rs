@@ -483,6 +483,7 @@ mod tests {
             rollover: None,
             vr: None,
             stamp_error_us: None,
+            take_over: false,
             hello,
             client_label: None,
             abr_features: 0,

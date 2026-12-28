@@ -287,6 +287,8 @@ public enum HostRejection: Sendable {
     /// The core's own verdict: this device holds the host's ML-DSA-87 pin and the host has no
     /// such certificate, so the host runs a version older than 0.49.
     case hostNeedsUpdate
+    /// Another device took the profile over, which ended this stream.
+    case takenOver
 
     init?(status: Int32) {
         switch status {
@@ -310,6 +312,7 @@ public enum HostRejection: Sendable {
         case PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED.rawValue: self = .profileLocked
         case PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN.rawValue: self = .pairAgain
         case PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE.rawValue: self = .hostNeedsUpdate
+        case PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER.rawValue: self = .takenOver
         default: return nil
         }
     }
@@ -337,6 +340,7 @@ public enum HostRejection: Sendable {
         case .profileLocked: return PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED.rawValue
         case .pairAgain: return PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN.rawValue
         case .hostNeedsUpdate: return PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE.rawValue
+        case .takenOver: return PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER.rawValue
         }
     }
 
@@ -363,6 +367,7 @@ public enum HostRejection: Sendable {
         case .profileLocked: return String(localized: L10n.rejectProfileLocked)
         case .pairAgain: return String(localized: L10n.rejectPairAgain)
         case .hostNeedsUpdate: return String(localized: L10n.rejectHostNeedsUpdate)
+        case .takenOver: return String(localized: L10n.rejectTakenOver)
         }
     }
 }

@@ -18,6 +18,7 @@
 	"reject_seat_unavailable": "Quel profilo non può giocare su questo host in questo momento.",
 	"reject_setup_failed": "L’host ha accettato la connessione ma non è riuscito ad avviare lo streaming. Il motivo è nella console web dell’host, in Diagnostica → Risoluzione problemi.",
 	"reject_superseded": "Una richiesta più recente di questo dispositivo ha sostituito questa. Approva sull’host la richiesta più recente.",
+	"reject_taken_over": "Un altro dispositivo ha preso il controllo di questo profilo.",
 	"reject_wire_version": "Questa app e l’host usano versioni di Punktfunk non compatibili tra loro. Aggiorna entrambi alla stessa versione.",
 	"host_power_sleep": "Sospendi host",
 	"host_power_reboot": "Riavvia host",

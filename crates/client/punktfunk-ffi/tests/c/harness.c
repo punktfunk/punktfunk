@@ -37,7 +37,7 @@ int main(void) {
      * status, not a read. Only the `cargo test --test c_abi` build defines
      * PUNKTFUNK_FEATURE_QUIC; run.sh builds default features and skips this block. */
 #ifdef PUNKTFUNK_FEATURE_QUIC
-    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 392u : 300u)
+    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 400u : 308u)
         || offsetof(PunktfunkConnectOpts, video_fit) != (sizeof(void *) == 8 ? 100u : 72u)
         || offsetof(PunktfunkConnectOpts, delivery_flags) != (sizeof(void *) == 8 ? 121u : 85u)
         || offsetof(PunktfunkConnectOpts, profile_id) != (sizeof(void *) == 8 ? 128u : 92u)
@@ -59,6 +59,7 @@ int main(void) {
         || offsetof(PunktfunkConnectOpts, vr_headset) != (sizeof(void *) == 8 ? 356u : 276u)
         || offsetof(PunktfunkConnectOpts, invite_server) != (sizeof(void *) == 8 ? 360u : 280u)
         || offsetof(PunktfunkConnectOpts, vr_strongest_shape) != (sizeof(void *) == 8 ? 384u : 292u)
+        || offsetof(PunktfunkConnectOpts, take_over) != (sizeof(void *) == 8 ? 392u : 300u)
         || sizeof(PunktfunkVrState) != 336u || offsetof(PunktfunkVrState, head) != 24u
         || offsetof(PunktfunkVrState, eyes) != 192u || offsetof(PunktfunkVrState, left) != 232u
         || offsetof(PunktfunkVrState, eyes_ns) != 328u

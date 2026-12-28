@@ -16,6 +16,7 @@
 	"reject_seat_unavailable": "Shown when the host refuses a connection or pairing with the token \"seat-unavailable\"; replaced by the host's own sentence when it sends one.",
 	"reject_setup_failed": "Shown when the host refuses a connection or pairing with the token \"setup-failed\"; replaced by the host's own sentence when it sends one.",
 	"reject_superseded": "Shown when the host refuses a connection or pairing with the token \"superseded\"; replaced by the host's own sentence when it sends one.",
+	"reject_taken_over": "Shown when the host refuses a connection or pairing with the token \"taken-over\"; replaced by the host's own sentence when it sends one.",
 	"reject_wire_version": "Shown when the host refuses a connection or pairing with the token \"wire-version\"; replaced by the host's own sentence when it sends one.",
 	"host_power_sleep": "Host action: put the host computer to sleep.",
 	"host_power_reboot": "Host action: restart the host computer.",

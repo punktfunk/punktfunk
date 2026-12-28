@@ -686,7 +686,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 114
+#define PUNKTFUNK_ABI_VERSION 115
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1721,6 +1721,10 @@
 // that holds an ML-DSA-87 pin for it. A pin the host never confirmed tries P-256 first.
 #define PUNKTFUNK_HOST_NEEDS_UPDATE_CLOSE_CODE 118
 
+// The host ends this device's stream because another device took the profile over. Reason
+// bytes carry the sentence, which names that device.
+#define PUNKTFUNK_TAKEN_OVER_CLOSE_CODE 119
+
 // Under-render floor; presenter upscales.
 #define PUNKTFUNK_MIN_SCALE 0.5
 
@@ -1782,6 +1786,7 @@ enum PunktfunkStatus
     PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED = -37,
     PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN = -38,
     PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE = -39,
+    PUNKTFUNK_STATUS_REJECTED_TAKEN_OVER = -40,
     PUNKTFUNK_STATUS_INVITE_SERVER_UNREACHABLE = -60,
     PUNKTFUNK_STATUS_INVITE_GONE = -61,
     PUNKTFUNK_STATUS_INVITE_ENDED = -62,
@@ -2421,6 +2426,11 @@ typedef struct {
     // along y, each from 0 to 1, else the connect fails with `INVALID_ARG`. Zero, which a
     // shorter prefix defaults to, asks for flat pictures. Read only with `vr_headset`.
     float vr_strongest_shape[2];
+    // `1` takes `profile_id` over from the device that streams it: set it for one dial, after
+    // the player said yes. `0`, which a shorter prefix defaults to, asks nothing.
+    uint8_t take_over;
+    // Zero.
+    uint8_t reserved11[7];
 } PunktfunkConnectOpts;
 #endif
 

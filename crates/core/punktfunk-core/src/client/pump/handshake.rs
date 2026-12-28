@@ -343,7 +343,8 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
         .with(registry::FEATURE_FILES)
         .with(registry::FEATURE_FILES_OPEN)
         .with(registry::FEATURE_FILE_DRAG)
-        .with(registry::FEATURE_VIDEO_PAUSE);
+        .with(registry::FEATURE_VIDEO_PAUSE)
+        .with(registry::FEATURE_TAKEN_OVER);
     // Triage switch: `PUNKTFUNK_TOUCHPAD=0` keeps the whole touchpad plane off.
     if crate::env_on("PUNKTFUNK_TOUCHPAD") != Some(false) {
         set = set
@@ -688,6 +689,7 @@ async fn dial(
             },
             profile: p.profile.clone(),
             access_only: false,
+            take_over: p.take_over,
             screens: p.screens.clone(),
             view: p.view,
             screen_wish: p.screen_wish.clone(),
@@ -1120,6 +1122,14 @@ mod tests {
             (host.as_str(), port, pin),
             ("10.0.0.5", 9779, Some([0xab; 32]))
         );
+    }
+
+    /// Every dial says this build names a `TakenOver` close, whatever the app asked for.
+    #[test]
+    fn every_client_offers_to_name_a_takeover() {
+        use crate::quic::v2::registry::FEATURE_TAKEN_OVER;
+        let p = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        assert!(client_features(&p).has(FEATURE_TAKEN_OVER));
     }
 
     /// Screens are offered on the embedder's promise or its Hello ask, never without either.

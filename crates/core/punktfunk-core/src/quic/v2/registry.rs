@@ -550,6 +550,9 @@ pub const FEATURE_FILE_DRAG: u32 = 60;
 /// input and the session go on. Video starts again with a keyframe, after an opening train
 /// where the host decides the rate.
 pub const FEATURE_VIDEO_PAUSE: u32 = 61;
+/// Client: this build names a `TakenOver` close. A host sends that close only to a client that
+/// sets it, any other gets a plain end.
+pub const FEATURE_TAKEN_OVER: u32 = 62;
 
 #[cfg(test)]
 mod tests {
@@ -616,6 +619,7 @@ mod tests {
         ("FEATURE_FILES_OPEN", FEATURE_FILES_OPEN),
         ("FEATURE_FILE_DRAG", FEATURE_FILE_DRAG),
         ("FEATURE_VIDEO_PAUSE", FEATURE_VIDEO_PAUSE),
+        ("FEATURE_TAKEN_OVER", FEATURE_TAKEN_OVER),
     ];
 
     const VR_MODELS: &[(&str, u16)] = &[

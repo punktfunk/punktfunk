@@ -653,6 +653,9 @@ pub struct ConnectParams {
     /// The profile to play as: a host profile id. `None` lets the host choose
     /// ([`NativeClient::profile`] says which it did).
     pub profile: Option<String>,
+    /// Take [`Self::profile`] over from the device that streams it. Set it for one dial, after
+    /// the player said yes.
+    pub take_over: bool,
     /// The screen this dial's preset asks for. `None` leaves it to the host card's pick;
     /// [`NativeClient::role`] says what the session got.
     pub screen_wish: Option<crate::quic::v2::hello::ScreenWish>,
@@ -778,6 +781,7 @@ impl ConnectParams {
             probe_only: false,
             pad_only: false,
             profile: None,
+            take_over: false,
             screen_wish: None,
             screens: Vec::new(),
             shows_screens: false,
