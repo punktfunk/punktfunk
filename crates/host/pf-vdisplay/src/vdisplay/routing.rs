@@ -804,6 +804,18 @@ pub fn managed_session_available() -> bool {
     false
 }
 
+/// Whether the gamescope the host starts is installed, ours or the distro's. Starts no process,
+/// so a catalog build can ask. Always `false` off Linux.
+#[cfg(target_os = "linux")]
+pub fn gamescope_installed() -> bool {
+    gamescope::is_installed()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn gamescope_installed() -> bool {
+    false
+}
+
 /// Schedule a debounced TV restore after a managed takeover session ends.
 /// A reconnect inside the window reuses the warm session (no per-connect
 /// gamescope stop/relaunch). No-op when nothing was taken. Needs
