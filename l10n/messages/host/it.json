@@ -419,6 +419,7 @@
 	"close_path_changed": "La rete è cambiata, quindi non è stato possibile ridimensionare lo streaming.",
 	"close_path_too_small": "I pacchetti dello streaming sono troppo grandi per questa rete.",
 	"close_profile_removed": "Il tuo profilo è stato rimosso dal proprietario dell’host.",
+	"close_steam_still_running": "Steam non si è chiuso sul desktop dell’host, quindi questo streaming non può iniziare. Chiudi Steam sull’host, poi riprova.",
 	"close_umbriel_mismatch": "L’host non riesce a comunicare con questa versione di Umbriel. Aggiorna Punktfunk sull’host.",
 	"close_umbriel_no_capture": "L’host non può trasmettere questa sessione Umbriel senza un encoder GPU.",
 	"close_unlock_needs_direct": "Questo profilo si apre solo con una connessione diretta all’host o nell’app Punktfunk.",

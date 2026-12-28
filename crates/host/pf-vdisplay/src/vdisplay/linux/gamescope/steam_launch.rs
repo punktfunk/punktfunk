@@ -81,7 +81,7 @@ fn make_way_for_steam(cmd: &str, seat: &str) -> Result<bool> {
     // The host does not recognise every desktop. When it finds none, only a gamescope it did not
     // spawn means Game Mode.
     let desktop = crate::session::is_desktop_kind(crate::detect_active_session().kind);
-    if (desktop || !foreign_gamescope_running()) && free_desktop_steam()? {
+    if (desktop || !foreign_gamescope_running()) && free_desktop_steam(None)? {
         let away = DesktopSteamAway::begin();
         let kept = on_live_spawn(seat, |spawn| spawn.desktop_steam = Some(away.clone()));
         // The kept app can quit while Steam closes. Its gamescope is gone then, and `away` gives
@@ -198,8 +198,9 @@ fn cmdline(pid: u32) -> Vec<u8> {
 /// instance, and stopping the autologin session does not reach it. One that is only starting is
 /// stopped too ([`stop_starting_desktop_steam`]). The host's own Steam is exempt.
 /// `true` when one was closed: the caller starts the desktop's Steam again later
-/// ([`restart_swallowed_desktop_steam`]). A timeout is an error the user can act on.
-pub(super) fn free_desktop_steam() -> Result<bool> {
+/// ([`restart_swallowed_desktop_steam`]). `report` hears that Steam is closing. A timeout is a
+/// [`SteamStillRunning`].
+pub(super) fn free_desktop_steam(report: Option<&crate::StartReport>) -> Result<bool> {
     let Some(pid) = desktop_steam_pid() else {
         return Ok(spawned_steam_pid().is_none() && stop_starting_desktop_steam());
     };
@@ -208,15 +209,40 @@ pub(super) fn free_desktop_steam() -> Result<bool> {
         update_window = is_update_window(pid),
         "freeing Steam: a desktop-session Steam holds the single instance — asking it to quit"
     );
+    say(report, StartStage::ClosingSteam);
     if shut_steam_down(pid, STEAM_SHUTDOWN_WAIT) {
         tracing::info!(pid, "desktop Steam exited — single instance free");
         return Ok(true);
     }
-    bail!(
-        "stop the desktop session's Steam (pid {pid}): still running {}s after being asked to \
-         quit — close Steam on the host, then launch again",
-        STEAM_SHUTDOWN_WAIT.as_secs()
-    )
+    Err(SteamStillRunning { pid }.into())
+}
+
+/// The desktop's Steam did not quit within [`STEAM_SHUTDOWN_WAIT`] of being asked.
+#[derive(Debug)]
+pub struct SteamStillRunning {
+    pub pid: u32,
+}
+
+impl std::fmt::Display for SteamStillRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "stop the desktop session's Steam (pid {}): still running {}s after being asked to \
+             quit — close Steam on the host, then launch again",
+            self.pid,
+            STEAM_SHUTDOWN_WAIT.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for SteamStillRunning {}
+
+impl SteamStillRunning {
+    /// The sentence the client shows.
+    pub fn user_message(&self) -> &'static str {
+        "Steam on the host's desktop didn't close, so this stream can't start. Close Steam \
+         there, then try again."
+    }
 }
 
 /// The Steam client `home` runs, from its `.steam/steam.pid`. `None` once that pid is not Steam.
@@ -747,6 +773,7 @@ pub(super) fn hand_launch_to_steam_when_up(uri: String, runs_in: u32) {
 mod tests {
     use super::*;
     use crate::gamescope::tests::steam_pipe;
+    use punktfunk_core::quic::StartStatus;
 
     /// Only an autostart that ran and is gone is started again, however it exited: one still
     /// running is the desktop's Steam, one that never ran is the desktop's to start, a missing
@@ -829,14 +856,14 @@ mod tests {
                 "LoadState=loaded\nActiveState=active\nMainPID=0\n",
             ] {
                 show(left_alone);
-                assert!(!free_desktop_steam().unwrap(), "{left_alone}");
+                assert!(!free_desktop_steam(None).unwrap(), "{left_alone}");
             }
             assert_eq!(stops(), 0);
             let queued = "LoadState=loaded\nActiveState=inactive\nMainPID=0\nJob=812\n";
             let running = "LoadState=loaded\nActiveState=active\nMainPID=4711\n";
             for (n, starting) in [queued, running].into_iter().enumerate() {
                 show(starting);
-                assert!(free_desktop_steam().unwrap(), "{starting}");
+                assert!(free_desktop_steam(None).unwrap(), "{starting}");
                 assert_eq!(stops(), n + 1, "{starting}");
             }
 
@@ -847,7 +874,7 @@ mod tests {
                 assert!(Instant::now() < until, "no Steam at {}", own.id());
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(!free_desktop_steam().unwrap(), "the host's own runs");
+            assert!(!free_desktop_steam(None).unwrap(), "the host's own runs");
             assert_eq!(stops(), 2);
             drop(own.stdin.take());
             own.wait().unwrap();
@@ -903,7 +930,11 @@ kill "$(cat "$HOME/desktop-steam")"
                 std::fs::write(home.join("desktop-steam"), pid.to_string()).unwrap();
                 seen(pid);
                 assert_eq!(desktop_steam_pid(), Some(pid), "{arg}");
-                assert!(free_desktop_steam().unwrap(), "{arg}");
+                let (tx, said) = std::sync::mpsc::channel();
+                let report: crate::StartReport =
+                    std::sync::Arc::new(move |s: StartStatus| tx.send(s.stage).unwrap());
+                assert!(free_desktop_steam(Some(&report)).unwrap(), "{arg}");
+                assert_eq!(said.try_recv(), Ok(StartStage::ClosingSteam), "{arg}");
                 assert!(!crate::proc::pid_alive(pid), "{arg}");
                 let calls = crate::fake::home_lines("steam-calls");
                 assert_eq!(!calls.is_empty(), asked, "{arg}");
@@ -1192,7 +1223,7 @@ esac
                     std::io::Write::write_all(&mut writer, b"go\n").unwrap();
                     wait_for("hands-over");
                 }
-                assert!(free_desktop_steam().unwrap());
+                assert!(free_desktop_steam(None).unwrap());
                 assert_eq!(desktop_steam_pid(), None);
                 assert_eq!(crate::fake::home_lines("steam-calls"), calls);
             }
