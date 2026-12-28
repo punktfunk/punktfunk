@@ -629,9 +629,9 @@ object NativeBridge {
     external fun nativeVideoNoPicture(handle: Long): Int
 
     /**
-     * The background keep-alive's video drain: pop access units and discard them while no decode
-     * thread runs. Without it the frame queue stands, the client jumps to live and asks the host
-     * for a keyframe every two seconds for as long as the app is away. Idempotent; no-op on `0`.
+     * The video drain of a stream that is off screen, for while no decode thread runs: ask the
+     * host to send no video, then pop and discard what an older host sends all the same. The pause
+     * ends when the next [nativeStartVideo] has its decoder up. Idempotent; no-op on `0`.
      */
     external fun nativeVideoDrain(handle: Long, on: Boolean)
 

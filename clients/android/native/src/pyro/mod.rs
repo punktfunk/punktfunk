@@ -350,6 +350,7 @@ mod imp {
         client.register_hot_thread();
         let mut hint: Option<crate::adpf::HintSession> = None;
         let mut hint_tried = false;
+        crate::session::resume_video(client, shutdown);
 
         while !shutdown.load(Ordering::Relaxed) {
             // Live mode switch (`NativeClient::request_mode`, or the host's own resize): the

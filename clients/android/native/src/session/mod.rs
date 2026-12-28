@@ -318,9 +318,23 @@ pub(crate) fn drain_frames<T>(
     }
 }
 
+/// The decoder is ready for the host's video: end the pause [`SessionHandle::start_drain`] asked
+/// for, if one runs. A video thread that `shutdown` ended says nothing. One that was stuck in a
+/// codec call can outlive the next drain's start.
+#[cfg(target_os = "android")]
+pub(crate) fn resume_video(client: &punktfunk_core::client::NativeClient, shutdown: &AtomicBool) {
+    if !shutdown.load(Ordering::SeqCst) {
+        let _ = client.set_video_paused(false);
+    }
+}
+
 impl SessionHandle {
-    /// Run the keep-alive AU drain ([`drain_frames`]), replacing any already running.
+    /// No decoder will show the video: ask the host to send none, and run the AU drain
+    /// ([`drain_frames`]) for what still comes, replacing any already running. A host that can't
+    /// pause sends on, so the drain is then what keeps the queue from standing. The next decoder
+    /// ends the pause ([`resume_video`]).
     pub(crate) fn start_drain(&self) {
+        let _ = self.client.set_video_paused(true);
         let client = self.client.clone();
         self.drain.replace(|| {
             let spawned = VideoThread::spawn("pf-video-drain", move |sd| {
