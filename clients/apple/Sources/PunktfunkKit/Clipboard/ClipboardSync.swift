@@ -67,8 +67,12 @@ extension PunktfunkConnection: ClipboardWire {}
 /// threads that fulfil a paste.
 public final class ClipboardSync: NSObject {
     /// How long a paste waits for the host's bytes before giving up and providing nothing (§5.2).
-    /// Enforced here, so an adapter that has to block a thread can treat it as a guarantee.
+    /// On a Mac this limits the transfer alone. The paste blocks the main thread, so it waits for
+    /// `blockedWait`, and bytes that come later are kept for the next paste.
     static let fetchTimeout: TimeInterval = 10
+    #if os(macOS)
+    static let blockedWait: TimeInterval = 2
+    #endif
     /// Serve chunk size for host-side pastes of our data (bounds the per-call ABI copy).
     private static let serveChunk = 4 << 20
     /// Announce poll interval — how stale a local copy may be before the host hears about it.
@@ -121,12 +125,28 @@ public final class ClipboardSync: NSObject {
     // Appended by whichever thread starts a fetch, completed by the drain thread as `.data`
     // arrives. Guarded by `fetchLock`, which is never held while a completion runs.
     private final class PendingFetch {
+        let seq: UInt32
+        let wire: String
         var buffer = Data()
-        let completion: (Data?) -> Void
-        init(completion: @escaping (Data?) -> Void) { self.completion = completion }
+        /// Nil once a Mac paste has stopped waiting, while its transfer still runs.
+        var completion: ((Data?) -> Void)?
+        init(seq: UInt32, wire: String, completion: @escaping (Data?) -> Void) {
+            (self.seq, self.wire, self.completion) = (seq, wire, completion)
+        }
     }
     private let fetchLock = NSLock()
     private var pendingFetches: [UInt32: PendingFetch] = [:]
+    /// Finished transfers whose paste had stopped waiting. The next paste of the same host offer
+    /// takes their bytes; they go when that offer does.
+    private var late: [PendingFetch] = []
+    /// The host offer to place again at the next poll (0 = none).
+    private var missedSeq: UInt32 = 0
+    /// The newest offer placed again without any bytes for it (0 = none).
+    private var placedAgain: UInt32 = 0
+    #if os(macOS)
+    /// When a paste's wait last ran out (system uptime).
+    private var missedAt = -TimeInterval.infinity
+    #endif
     /// Fires the deadline that keeps a blocked paste from waiting forever on a host that went
     /// quiet mid-transfer.
     private let deadlines = DispatchQueue(label: "io.unom.punktfunk.clipboard.deadline")
@@ -264,6 +284,7 @@ public final class ClipboardSync: NSObject {
                 now - lastAnnounceCheck >= Self.announceInterval || checkNow.take()
             {
                 lastAnnounceCheck = now
+                placeAgain()
                 announceIfChanged()
             }
         }
@@ -347,15 +368,16 @@ public final class ClipboardSync: NSObject {
             // Past the ceiling this is not a clipboard item any more — drop it rather than let
             // the host decide how much of this device's memory to take.
             let finished = (last || overrun) ? pendingFetches.removeValue(forKey: xferId) : nil
+            if let finished { noteMiss(finished, complete: !overrun) }
             fetchLock.unlock()
             if overrun {
                 connection.clipCancel(id: xferId)
-                finished?.completion(nil)
+                finished?.completion?(nil)
                 return
             }
             // Outside the lock: a completion may start the next fetch (or wake a thread that will).
             if let finished {
-                finished.completion(finished.buffer)
+                finished.completion?(finished.buffer)
             }
         case let .cancelled(id), let .error(id, _):
             settle(id, nil)
@@ -407,9 +429,31 @@ public final class ClipboardSync: NSObject {
     }
 
     /// Start pulling one wire format of host offer `seq`. `completion` runs exactly once — with
-    /// the bytes, or with nil on a stale offer, a timeout, a cancel, or a closing session.
+    /// the bytes, or with nil on a stale offer, a timeout, a cancel, or a closing session. On a Mac
+    /// no format is pulled twice at once, nor again when its bytes came too late for their paste.
     private func fetch(seq: UInt32, wire: String, completion: @escaping (Data?) -> Void) {
         fetchLock.lock()
+        #if os(macOS)
+        if let kept = late.first(where: { $0.seq == seq && $0.wire == wire }) {
+            fetchLock.unlock()
+            completion(kept.buffer)
+            return
+        }
+        // macOS asks for a missed format again only once the offer is placed again. When another
+        // format's end caused that, the transfer of this one can still run.
+        if let (xferId, running) = pendingFetches
+            .first(where: { $0.value.seq == seq && $0.value.wire == wire })
+        {
+            let earlier = running.completion
+            running.completion = {
+                earlier?($0)
+                completion($0)
+            }
+            fetchLock.unlock()
+            limitWait(for: xferId)
+            return
+        }
+        #endif
         guard !stopped.isRaised,
             let xferId = connection.clipFetch(seq: seq, mime: wire, fileIndex: .max)
         else {
@@ -417,12 +461,69 @@ public final class ClipboardSync: NSObject {
             completion(nil)
             return
         }
-        pendingFetches[xferId] = PendingFetch(completion: completion)
+        pendingFetches[xferId] = PendingFetch(seq: seq, wire: wire, completion: completion)
         fetchLock.unlock()
+        #if os(macOS)
+        limitWait(for: xferId)
+        #endif
         deadlines.asyncAfter(deadline: .now() + Self.fetchTimeout) { [weak self] in
             guard let self, self.settle(xferId, nil) else { return }
             self.connection.clipCancel(id: xferId)
         }
+    }
+
+    #if os(macOS)
+    /// End a paste's wait after `blockedWait`. The transfer runs on. An app that got nothing asks
+    /// for its next format within milliseconds: the same paste, so that ask gets a short wait,
+    /// enough for a host that answers.
+    private func limitWait(for xferId: UInt32) {
+        let sinceMiss = ProcessInfo.processInfo.systemUptime - fetchLock.withLock { missedAt }
+        let limit = sinceMiss > 0.5 ? Self.blockedWait : 0.25
+        deadlines.asyncAfter(deadline: .now() + limit) { [weak self] in
+            guard let self else { return }
+            let waiting = self.fetchLock.withLock {
+                let running = self.pendingFetches[xferId]
+                defer { running?.completion = nil }
+                if running?.completion != nil {
+                    self.missedAt = ProcessInfo.processInfo.systemUptime
+                }
+                return running?.completion
+            }
+            waiting?(nil)
+        }
+    }
+    #endif
+
+    /// Have the offer of `ended` placed again if its paste had stopped waiting: with the bytes of
+    /// a `complete` transfer, or once per offer without any. A clipboard manager reads every new
+    /// pasteboard at once, and each read of a stalled host blocks the main thread. Under
+    /// `fetchLock`.
+    private func noteMiss(_ ended: PendingFetch, complete: Bool) {
+        guard ended.completion == nil, complete || ended.seq > placedAgain else { return }
+        if complete { late.append(ended) } else { placedAgain = ended.seq }
+        missedSeq = max(missedSeq, ended.seq)
+    }
+
+    /// Place an offer again after a paste of it ran out of time. macOS never asks again for a
+    /// format that gave a paste nothing, so without this the same copy stays dead. An offer that
+    /// a newer copy replaced is left alone, and its late bytes are freed. Waits for a paste that
+    /// is still being answered.
+    private func placeAgain() {
+        fetchLock.lock()
+        let busy = pendingFetches.values.contains { $0.completion != nil }
+        guard !busy, missedSeq != 0 || !late.isEmpty else {
+            fetchLock.unlock()
+            return
+        }
+        let missed = missedSeq
+        missedSeq = 0
+        fetchLock.unlock()
+        let offer = stateLock.withLock {
+            pasteboard.changeCount == ownedChangeCount ? installedRemote : nil
+        }
+        fetchLock.withLock { late.removeAll { $0.seq != offer?.seq } }
+        guard let offer, offer.seq == missed else { return }
+        installRemoteOffer(seq: offer.seq, kinds: offer.kinds)
     }
 
     /// Complete one pending fetch if it hasn't been already. Returns whether this call is the one
@@ -431,8 +532,9 @@ public final class ClipboardSync: NSObject {
     private func settle(_ xferId: UInt32, _ data: Data?) -> Bool {
         fetchLock.lock()
         let pending = pendingFetches.removeValue(forKey: xferId)
+        if let pending { noteMiss(pending, complete: false) }
         fetchLock.unlock()
-        pending?.completion(data)
+        pending?.completion?(data)
         return pending != nil
     }
 
@@ -440,9 +542,10 @@ public final class ClipboardSync: NSObject {
         fetchLock.lock()
         let all = pendingFetches
         pendingFetches.removeAll()
+        late.removeAll()
         fetchLock.unlock()
         for (_, pending) in all {
-            pending.completion(data)
+            pending.completion?(data)
         }
     }
 

@@ -51,19 +51,16 @@ struct WedgePolicy {
 
 /// Selects a session's presentation mechanism.
 ///
-/// Stage-2/3/4 share explicit decode and the Metal renderer, using arrival, on-glass-gated, or
-/// CAMetalDisplayLink pacing. `decoded` keeps explicit decode but sends its IOSurface directly to
-/// the system video renderer, an env-only A/B on iOS and tvOS. Stage-1 sends compressed samples
-/// to that renderer and remains a debug diagnostic because its internal decoder reports no
-/// per-frame decode result for recovery or decode metering.
+/// Stage-2 and stage-4 share explicit decode and the Metal renderer, using arrival or
+/// CAMetalDisplayLink pacing. Stage-1 sends compressed samples to the system video renderer and
+/// remains a debug diagnostic because its internal decoder reports no per-frame decode result
+/// for recovery or decode metering.
 ///
 /// Internal rather than private for resolution tests.
 enum PresenterChoice: Equatable {
     case stage1
     case stage2
-    case stage3
     case stage4
-    case decoded
 
     /// Resolve from the `PUNKTFUNK_PRESENTER` env override (an A/B lever, no setting); anything
     /// unknown, or an empty env var, falls back to the platform default.
@@ -74,25 +71,16 @@ enum PresenterChoice: Equatable {
     /// Resolve an explicit diagnostic override, or nil for no supported selection.
     ///
     /// Stage-2 remains a faithful arrival-pacing A/B. Stage-4 is refused on macOS, whose
-    /// path has separate synchronization constraints. `decoded` (the video-plane A/B) needs
-    /// iOS/tvOS 17.4 for its displayed-IOSurface metering.
+    /// path has separate synchronization constraints.
     static func explicit(env: String?) -> PresenterChoice? {
         switch env {
         case "stage1": return .stage1
         case "stage2": return .stage2
-        case "stage3": return .stage3
         case "stage4":
             #if os(macOS)
             return nil
             #else
             return .stage4
-            #endif
-        case "decoded":
-            #if os(tvOS) || os(iOS)
-            if #available(iOS 17.4, tvOS 17.4, *) { return .decoded }
-            return nil
-            #else
-            return nil
             #endif
         default: return nil
         }
@@ -102,8 +90,7 @@ enum PresenterChoice: Equatable {
     ///
     /// The deadline link presents each drawable as late as its deadline allows
     /// (`DeadlinePacer`). Filmed at 240 fps on a 60 Hz Apple TV, a late pick answered controller
-    /// presses 9 ms sooner than the decoded video plane, whose displayed-surface metric reads
-    /// about a refresh early. `decoded` stays an explicit A/B on iOS and tvOS 17.4+.
+    /// presses 9 ms sooner than decoded frames sent straight to the system video renderer.
     static var platformDefault: PresenterChoice {
         #if os(macOS)
         return .stage2
@@ -115,9 +102,8 @@ enum PresenterChoice: Equatable {
 
 /// The user's presentation INTENT. Two intents, one engine per platform:
 ///
-/// - `.latency` (the default): no deliberate app buffer. Metal keeps the newest frame or two;
-///   the `decoded` A/B submits directly and drops on renderer backpressure. Jitter becomes a
-///   repeat or drop rather than standing latency.
+/// - `.latency` (the default): no deliberate app buffer. Metal keeps the newest frame or two.
+///   Jitter becomes a repeat or drop rather than standing latency.
 /// - `.smooth(buffer:)`: a small deliberate jitter buffer (`FrameStorePolicy.fifo`) evens the present
 ///   cadence at the cost of `buffer` refresh intervals of added display latency — which the HUD
 ///   SHOWS (only the OS floor is shaved, never the user's chosen buffer). `buffer` ∈ 1…3;
@@ -151,26 +137,10 @@ enum PresentPriority: Equatable {
 
 @MainActor
 final class SessionPresenter {
-    /// Map a presenter choice and codec to its execution path.
-    ///
-    /// The decoded path requires a CVPixelBuffer, so PyroWave retains deadline-paced Metal.
-    /// Stage-3 and stage-4 map directly to glass and deadline pacing; stage-2 is arrival for every
-    /// codec. Glass gating waits for the previous frame's on-glass callback, about a refresh per
-    /// frame.
-    nonisolated static func pacing(for choice: PresenterChoice, codec: VideoCodec) -> PresentPacing {
-        if choice == .decoded { return codec == .pyrowave ? .deadline : .decoded }
-        if choice == .stage4 { return .deadline }
-        if choice == .stage3 { return .glass }
-        return .arrival
-    }
-
-    /// `decoded` is reached only through `PUNKTFUNK_PRESENTER=decoded`. Its sink is zero-buffer
-    /// and was only tried with biplanar 4:2:0, so Smoothness and 4:4:4 keep deadline Metal.
-    nonisolated static func effectivePacing(
-        _ selected: PresentPacing, priority: PresentPriority, videoLayerCompatible: Bool = true
-    ) -> PresentPacing {
-        if selected == .decoded, priority != .latency || !videoLayerCompatible { return .deadline }
-        return selected
+    /// The pacing a presenter choice runs, the same for every codec: deadline for stage-4,
+    /// arrival for stage-2. Stage-1 has none; its layer paces itself.
+    nonisolated static func pacing(for choice: PresenterChoice) -> PresentPacing {
+        choice == .stage4 ? .deadline : .arrival
     }
 
     #if os(macOS)
@@ -184,25 +154,6 @@ final class SessionPresenter {
         adaptiveSync && priority == .latency && pacing == .arrival
     }
     #endif
-
-    /// The glass gate's in-flight present budget (`PresentGate` capacity): 1 everywhere.
-    ///
-    /// Any second gate slot becomes a STANDING queue: a burst fills it, presents and latches
-    /// then run at the same rate, so the occupancy never returns to zero and every frame rides
-    /// one extra refresh per slot. Low latency needs a path that cannot build that queue
-    /// (deadline pacing, the decoded video plane), not a deeper gate.
-    ///
-    /// `PUNKTFUNK_GATE_DEPTH` (1…3) overrides off macOS so the standing-queue ladder
-    /// stays reproducible on-device; macOS is pinned to 1, env ignored. Internal (not private)
-    /// for unit tests.
-    nonisolated static func gateDepth(env: String?) -> Int {
-        #if os(macOS)
-        return 1
-        #else
-        if let env, let depth = Int(env), (1...3).contains(depth) { return depth }
-        return 1
-        #endif
-    }
 
     /// The ordinary display link's frame-rate hint for a stream of `hz` (see `syncFrameRate`).
     /// macOS spans 24…`hz` with VRR on and fixes min = max at `hz` with it off. Elsewhere this
@@ -290,10 +241,9 @@ final class SessionPresenter {
 
     /// Start the resolved presenter for `connection`.
     ///
-    /// Stage-1 sends compressed samples to `baseLayer`; the decoded path sends it VideoToolbox
-    /// output. Metal paths leave that layer idle and overlay their own CAMetalLayer. The supplied
-    /// display-link factory tracks the hosting display for ordinary pacing and decoded-frame
-    /// metering; deadline pacing owns a CAMetalDisplayLink instead.
+    /// Stage-1 sends compressed samples to `baseLayer`. Metal paths leave that layer idle and
+    /// overlay their own CAMetalLayer. The supplied display-link factory tracks the hosting
+    /// display for arrival pacing; deadline pacing owns a CAMetalDisplayLink instead.
     ///
     /// Call `layout(in:contentsScale:)` after start so any Metal sublayer has valid geometry.
     /// `adaptiveSync` reads the hosting screen's fixed-vs-adaptive verdict on macOS, once per build.
@@ -330,19 +280,14 @@ final class SessionPresenter {
         // the Metal-missing fallback.
         let choice = PresenterChoice.resolve(
             env: ProcessInfo.processInfo.environment["PUNKTFUNK_PRESENTER"])
-        let selectedPacing = Self.pacing(for: choice, codec: connection.videoCodec)
         let priority = PresentPriority.resolve(
             setting: connection.settings.presentPriority,
             bufferSetting: connection.settings.smoothBuffer)
-        // Direct video presentation is the zero-buffer latency path. A user who asks for a
-        // smoothness buffer keeps the existing deadline engine, where FrameStore owns that buffer.
-        let effective = Self.effectivePacing(
-            selectedPacing, priority: priority, videoLayerCompatible: !connection.isChroma444)
         #if os(visionOS)
         // The curve's queue vends its own drawables: frames draw on arrival.
-        let pacing = curve != nil ? PresentPacing.arrival : effective
+        let pacing = curve != nil ? PresentPacing.arrival : Self.pacing(for: choice)
         #else
-        let pacing = effective
+        let pacing = Self.pacing(for: choice)
         #endif
         #if os(macOS)
         let vsyncPaced = priority != .latency && pacing == .arrival
@@ -355,10 +300,7 @@ final class SessionPresenter {
         if choice != .stage1,
            let pipeline = Stage2Pipeline(
                endToEndMeter: endToEndMeter,
-               videoRenderer: pacing == .decoded ? baseLayer.sampleBufferRenderer : nil,
                pacing: pacing,
-               gateDepth: Self.gateDepth(
-                   env: ProcessInfo.processInfo.environment["PUNKTFUNK_GATE_DEPTH"]),
                storePolicy: priority.storePolicy,
                vsyncPaced: vsyncPaced,
                adaptiveSlotPaced: adaptiveSlotPaced) {
@@ -370,26 +312,21 @@ final class SessionPresenter {
                 }
             }
             let metal = pipeline.layer
-            // Metal pacing overlays the idle video layer. The decoded path leaves the backing
-            // video layer exposed and submits VideoToolbox output directly to its renderer.
-            if pacing != .decoded {
-                baseLayer.addSublayer(metal)
-                metalLayer = metal
-            }
+            baseLayer.addSublayer(metal) // over the idle video layer
+            metalLayer = metal
             stage2 = pipeline
             if let directPossible { pipeline.setDirectPossible(directPossible) }
             pipeline.setWindowVisible(windowVisible)
             #if os(visionOS)
             pipeline.setCurve(curve)
             #endif
-            // The ordinary link supplies the vsync grid, retries transient Metal drawable misses,
-            // and polls which decoded IOSurface reached glass. Frame arrival remains the render
-            // trigger. Deadline pacing owns its drawable-vending CAMetalDisplayLink instead.
+            // The ordinary link supplies the vsync grid and retries transient Metal drawable
+            // misses. Frame arrival remains the render trigger. Deadline pacing owns its
+            // drawable-vending CAMetalDisplayLink instead.
             if pacing != .deadline {
                 let proxy = DisplayLinkProxy { [weak self] link in
                     self?.stage2?.renderTick(
                         targetMediaTime: link.targetTimestamp,
-                        displayedMediaTime: link.timestamp,
                         period: link.targetTimestamp - link.timestamp)
                 }
                 let link = makeDisplayLink(proxy, #selector(DisplayLinkProxy.tick(_:)))
@@ -435,7 +372,7 @@ final class SessionPresenter {
         guard hz > 0 else { return }
         // Deadline pacing: the hint goes to the pipeline's CAMetalDisplayLink instead (staged;
         // applied from the link's own thread — see Stage2Pipeline.setFrameRateHint). A no-op
-        // under arrival/glass pacing, where the CADisplayLink below is the one hinted link.
+        // under arrival pacing, where the CADisplayLink below is the one hinted link.
         // The exact stream rate: its interval bounds the cadence cushion, 16.68 ms at 59.94 Hz.
         let exact = connection?.currentRefreshMilliHz() ?? 0
         stage2?.setFrameRateHint(hz: exact > 0 ? Float(exact) / 1000 : Float(hz))
@@ -457,8 +394,8 @@ final class SessionPresenter {
         #endif
     }
 
-    /// The system scaler's closest match to `fit`, for the AVSampleBufferDisplayLayer paths
-    /// (stage 1, the decoded plane). It does not snap like the placement does.
+    /// The system scaler's closest match to `fit`, for the AVSampleBufferDisplayLayer path
+    /// (stage 1). It does not snap like the placement does.
     nonisolated static func gravity(_ fit: VideoFit) -> AVLayerVideoGravity {
         switch fit {
         case .fit: return .resizeAspect
@@ -469,10 +406,10 @@ final class SessionPresenter {
 
     /// Refresh display timing and position a Metal presentation layer.
     ///
-    /// Every explicit-decode path updates its display link after reconfiguration, including the
-    /// decoded video plane. Metal paths then place their sublayer and size its drawable in backing
-    /// pixels so the shader owns scaling. The video layer uses `videoGravity` (see
-    /// `SessionPresenter.gravity(_:)`) and needs no geometry here.
+    /// Every explicit-decode path updates its display link after reconfiguration, then places its
+    /// Metal sublayer and sizes the drawable in backing pixels so the shader owns scaling. The
+    /// video layer uses `videoGravity` (see `SessionPresenter.gravity(_:)`) and needs no geometry
+    /// here.
     ///
     /// No-op before a connection starts and for stage-1 beyond the harmless timing update.
     func layout(in bounds: CGRect, contentsScale: CGFloat) {

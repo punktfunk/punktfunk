@@ -44,7 +44,7 @@ struct CadenceTuning: Equatable {
 
     /// For callers that snap the due time onto a display grid afterwards: the snap-up itself
     /// carries roughly half a refresh of implicit slack, so the cushion can be small. Every Apple
-    /// present snaps — onto `VsyncClock.nextVsync` under arrival/glass pacing, onto the
+    /// present snaps — onto `VsyncClock.nextVsync` under arrival pacing, onto the
     /// CAMetalDisplayLink's own vend under deadline pacing — so this is the one this client runs.
     static func snapping() -> CadenceTuning {
         CadenceTuning(
