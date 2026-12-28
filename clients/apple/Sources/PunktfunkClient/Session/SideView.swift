@@ -389,7 +389,7 @@ struct SideView<Shell: View>: View {
 
     private var sessionView: some View {
         let pendingFingerprint: Data? = {
-            if case .awaitingTrust(let fp) = model.phase { return fp }
+            if case .awaitingTrust(let pins) = model.phase { return pins.certificate }
             return nil
         }()
         return ZStack {
@@ -437,8 +437,8 @@ struct SideView<Shell: View>: View {
                         fingerprint: fp,
                         onCancel: { model.rejectTrust() },
                         onTrust: {
-                            if let fp = model.confirmTrust(), let host = model.activeHost {
-                                store.pin(host.id, fingerprint: fp, pqPin: model.connection?.pqPin)
+                            if let pins = model.confirmTrust(), let host = model.activeHost {
+                                store.pin(host.id, fingerprint: pins.name, pqPin: pins.pq)
                             }
                         },
                         onPairInstead: {

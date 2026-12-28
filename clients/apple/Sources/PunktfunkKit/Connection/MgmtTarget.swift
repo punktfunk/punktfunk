@@ -38,7 +38,7 @@ public struct MgmtTarget: Sendable {
         guard let own = pqIdentity.fingerprint else { return .failure(.keychain) }
         let mgmt = port.flatMap { $0 > 0 ? $0 : nil } ?? host.effectiveMgmtPort
         return .success(MgmtTarget(
-            address: host.address, port: mgmt, pin: pins.pq?.sha256 ?? pins.name, name: pins.name,
+            address: host.address, port: mgmt, pin: pins.certificate, name: pins.name,
             devices: [identity?.fingerprint, own].compactMap { $0 }, streamPort: host.port,
             certPEM: pqIdentity.certPEM, keyPEM: pqIdentity.keyPEM))
     }

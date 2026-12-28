@@ -9,9 +9,8 @@
 // A borrowed pointer is valid only until the next call of the same kind, so every puller
 // copies into an owned value.
 //
-// Trust: pass the host's pinned certificate fingerprint (the host logs it at startup, and
-// `hostFingerprint` reports what a trust-on-first-use connect observed — persist it, e.g.
-// in UserDefaults keyed by host, and pin it from then on).
+// Trust: pass the pins the host is known by. `hostPins` reports what a connect held it to: show a
+// person its `certificate` to compare, and once they agree save both pins for every later connect.
 //
 // close() is safe from any thread: it flags the pullers to exit at their next poll
 // boundary, then takes the per-plane locks (each held across its blocking C poll), so the
@@ -580,6 +579,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// The ML-DSA-87 pin the host proved in this connect, or nil when the pin dialed was
     /// confirmed before and stands. Keep it beside the saved host.
     public private(set) var pqPin: PQPin?
+
+    /// What this connect held the host to: its name, and the ML-DSA-87 pin it proved, learned
+    /// here or confirmed before.
+    public private(set) var hostPins = HostPins(name: Data(), pq: nil)
 
     /// What a join leaves to save: the invite with the token for the next join, and the host's
     /// own name, which may be empty. nil for a connect without an invite.
@@ -1677,6 +1680,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
             pqPin = PQPin(
                 sha256: Data(learnedPin), confirmed: learned == UInt8(PUNKTFUNK_PQ_PIN_CONFIRMED))
         }
+        hostPins = HostPins(name: hostFingerprint, pq: pqPin ?? pq?.hostPin)
         joined = invite.flatMap { Self.readJoined(opened, through: $0) }
         var w: UInt32 = 0, h: UInt32 = 0, hz: UInt32 = 0
         _ = punktfunk_connection_mode(opened, &w, &h, &hz)

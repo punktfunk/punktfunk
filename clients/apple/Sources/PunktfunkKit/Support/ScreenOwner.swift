@@ -10,8 +10,9 @@ public enum SessionPhase: Equatable {
     case idle
     case connecting
     /// Connected to an unpinned host: the stream is live (and pumping — the opening IDR must not
-    /// be missed) but input and cursor capture wait for the user to confirm the fingerprint.
-    case awaitingTrust(fingerprint: Data)
+    /// be missed) but input and cursor capture wait for the user. They compare the pins'
+    /// `certificate`; both pins are saved once they agree.
+    case awaitingTrust(HostPins)
     case streaming
     /// A pad session: this device is a controller for the host, with no picture or sound.
     case controlling

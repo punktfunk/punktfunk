@@ -378,8 +378,8 @@ struct HostDetailView: View {
                 String(localized: L10n.appleHostcardPairStatus),
                 value: String(
                     localized: paired ? L10n.hostcardPaired : L10n.hostcardStatusNotPaired))
-            if let pin = host.pinnedSHA256 {
-                let hex = pin.hexLower
+            if let pins = store.hosts.pins(for: host) {
+                let hex = pins.certificate.hexLower
                 LabeledContent(
                     String(localized: L10n.appleHostcardFingerprint),
                     value: "\(hex.prefix(8))…\(hex.suffix(4))")

@@ -2,8 +2,8 @@
 // per use over its side's model, prompts and `Life`, and the window's stores; the prompts' state
 // stays in the `Side`.
 //
-// Ways to establish trust on first contact: the TOFU prompt (host fingerprint over the
-// live-but-blurred stream, compared with the host's log; only for a host advertising pair=optional),
+// Ways to establish trust on first contact: the TOFU prompt (the certificate's fingerprint over the
+// live-but-blurred stream, compared with the host's; only for a host advertising pair=optional),
 // the PIN pairing ceremony (verifies both sides at once), or — for a host that requires pairing —
 // delegated approval ("Request Access": a plain identified connect the host parks until the operator
 // approves this device in its console, no PIN). Once pinned, reconnects are silent and a changed

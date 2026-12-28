@@ -11,6 +11,10 @@ public struct HostPins: Equatable, Sendable {
 
     public init(name: Data, pq: PQPin?) { (self.name, self.pq) = (name, pq) }
 
+    /// The fingerprint of the certificate the host is held to, and the one to show a person who
+    /// compares it with the host's. Beside `pq`, `name` is only a claim: any host can state it.
+    public var certificate: Data { pq?.sha256 ?? name }
+
     /// From an advert's or a link's hex; nil without a readable `fp`.
     public init?(fp: String?, pq: String?) {
         func pin(_ hex: String?) -> Data? {

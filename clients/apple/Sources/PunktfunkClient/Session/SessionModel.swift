@@ -991,7 +991,7 @@ final class SessionModel: ObservableObject {
             noteTouchFallback(conn)
             noteScreen(conn)
             startStatsTimer()
-            phase = .awaitingTrust(fingerprint: conn.hostFingerprint)
+            phase = .awaitingTrust(conn.hostPins)
         } else {
             Task.detached { conn.close() } // joins Rust threads — off-main
             phase = .idle
@@ -1363,11 +1363,11 @@ final class SessionModel: ObservableObject {
     /// The controllers follow this side's window now.
     func claimControllers() { GamepadManager.shared.bringToFront(side: side) }
 
-    /// The user confirmed the fingerprint: returns it for pinning and enters streaming.
-    func confirmTrust() -> Data? {
-        guard case .awaitingTrust(let fingerprint) = phase else { return nil }
+    /// The user confirmed the host's certificate: returns the pins to save and enters streaming.
+    func confirmTrust() -> HostPins? {
+        guard case .awaitingTrust(let pins) = phase else { return nil }
         beginStreaming()
-        return fingerprint
+        return pins
     }
 
     /// Drops the session the trust card asked about; a no-op once the choice is made.

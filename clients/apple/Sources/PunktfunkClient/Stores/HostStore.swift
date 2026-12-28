@@ -1,12 +1,12 @@
 // Saved hosts + their pinned identities, persisted as JSON in UserDefaults.
 //
-// Trust model (client side of punktfunk/1): the host serves a persistent certificate and
-// logs its SHA-256 fingerprint at startup. The pin lands here one of two ways — the
-// trust-on-first-use prompt (user compares the observed fingerprint against the host's
-// log) or the SPAKE2 PIN pairing ceremony (PairSheet; mutually verified, and the host
-// stores our identity from ClientIdentityStore in return). Every later connect passes
-// the pin into punktfunk-core, which refuses a host whose identity changed. A host admits only
-// paired clients unless started with --open, so for it pairing is the only way in.
+// Trust model (client side of punktfunk/1): a record holds the host's name, its P-256
+// fingerprint, and the pin of its ML-DSA-87 certificate (`HostPins`). They land here through the
+// trust-on-first-use prompt (the user compares the certificate's fingerprint with the host's),
+// the SPAKE2 PIN pairing ceremony (PairSheet; mutually verified, and the host stores this
+// device's identity from ClientIdentityStore in return), or an approved request for access. Every
+// later connect passes both into punktfunk-core, which refuses a host whose identity changed. A
+// host admits only paired clients unless started with --open.
 
 import Foundation
 import PunktfunkKit
