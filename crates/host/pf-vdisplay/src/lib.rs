@@ -938,8 +938,8 @@ mod kwin_windows;
 mod gnome_windows;
 
 // DPMS of the box's own panels: gamescope honors `Topology::Exclusive` with
-// no desktop output. GNOME cannot (Mutter has no client DPMS). Outputs cannot
-// be disabled (KWin refuses zero enabled); DPMS-off is the translation.
+// no desktop output. GNOME cannot (Mutter has no client DPMS). KWin refuses zero enabled
+// outputs, so there a stand-in output of ours takes the desktop; elsewhere it is DPMS-off.
 // Refcounted; `gamescope` consumes it, best-effort. `mirror` and `desk` wake a head here.
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/panel_dpms.rs"]

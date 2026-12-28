@@ -11,7 +11,7 @@
 //! barrier), the topology plan over the outputs it reads.
 
 use super::mgmt::{self, TopologyKind};
-use super::{kscreen, MANAGED_PREFIX};
+use super::{kscreen, stand_in, MANAGED_PREFIX};
 use crate::layout::{Placement, Rect};
 use std::fmt;
 
@@ -182,7 +182,8 @@ impl Plan {
 /// the outputs that stay lit: KWin parks a new output right of the row and never
 /// re-normalizes, and Plasma places popups off a lone screen whose origin is not zero.
 /// Beside a sibling the registry places the group ([`crate::arrangement`]): no origin. Rows
-/// without ours (an unreadable `kscreen-doctor -j`) place nothing.
+/// without ours (an unreadable `kscreen-doctor -j`) place nothing. The [`stand_in`] is nobody's
+/// sibling, and as ours it takes primary only where nothing else is lit.
 pub(crate) fn plan(rows: &[Row], kind: TopologyKind, keep: &[String]) -> Plan {
     let ours = rows.iter().find(|r| r.ours);
     let our_name = ours.and_then(|r| r.name.as_deref());
@@ -191,7 +192,11 @@ pub(crate) fn plan(rows: &[Row], kind: TopologyKind, keep: &[String]) -> Plan {
             .as_deref()
             .is_some_and(|n| n.starts_with(MANAGED_PREFIX))
     };
-    let sibling = |r: &Row| r.enabled && !r.ours && r.name.as_deref() != our_name && managed(r);
+    let stands_in = |name: Option<&str>| name == Some(stand_in::SHOWN);
+    let sibling = |r: &Row| {
+        let name = r.name.as_deref();
+        r.enabled && !r.ours && name != our_name && managed(r) && !stands_in(name)
+    };
     let sibling_is_primary = rows.iter().any(|r| sibling(r) && r.priority == Some(1));
     let disable: Vec<usize> = match kind {
         TopologyKind::Exclusive => (0..rows.len())
@@ -212,7 +217,9 @@ pub(crate) fn plan(rows: &[Row], kind: TopologyKind, keep: &[String]) -> Plan {
     let mut others: Vec<usize> = (0..rows.len()).filter(|&i| !rows[i].ours).collect();
     others.sort_by_key(|&i| (dark(i), rows[i].priority.unwrap_or(u32::MAX)));
     Plan {
-        take_primary: kind != TopologyKind::Extend && !sibling_is_primary,
+        take_primary: kind != TopologyKind::Extend
+            && !sibling_is_primary
+            && (lit.is_empty() || !stands_in(our_name)),
         origin: (ours.filter(|_| !rows.iter().any(sibling)))
             .and_then(|r| crate::layout::origin_for(&lit, r.rect)),
         disable,
@@ -511,6 +518,28 @@ mod tests {
             assert_eq!(names, dark, "{row}");
             assert_eq!(plan.origin, origin, "{row}");
         }
+    }
+
+    /// The stand-in takes primary only where nothing else is lit, and a desktop stream that
+    /// replaces it takes primary from it.
+    #[test]
+    fn the_stand_in_holds_primary_for_nobody() {
+        let desk = head("eDP-1", true, 1, 0);
+        let stand_in = head(stand_in::SHOWN, true, 1, 1920);
+        let raised = Row {
+            ours: true,
+            ..stand_in.clone()
+        };
+        let primary =
+            |rows: &[Row], keep: &[String]| plan(rows, TopologyKind::Exclusive, keep).take_primary;
+        let kept = ["eDP-1".to_string()];
+        assert!(primary(&[desk.clone(), raised.clone()], &[]));
+        assert!(!primary(&[desk, raised.clone()], &kept));
+        assert!(!primary(
+            &[head("Virtual-punktfunk-7", true, 1, 0), raised],
+            &[]
+        ));
+        assert!(primary(&[stand_in, ours_at(1920)], &[]));
     }
 
     /// Priorities from 2 go to the lit outputs in their order, then the dark ones: KWin

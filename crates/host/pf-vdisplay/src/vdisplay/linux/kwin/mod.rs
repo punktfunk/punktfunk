@@ -17,7 +17,7 @@ use crate::proc::StopFlag;
 use crate::topology_journal::{self as journal, Head, Undo};
 use crate::wl_pump::{pump_until, sync_barrier, Pumped, SyncDone};
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -38,6 +38,7 @@ pub(crate) use kscreen::kscreen_verdict;
 
 // The seam: which half answers each output operation.
 pub(crate) mod outputs;
+pub(crate) mod stand_in;
 mod tablet;
 use mgmt::TopologyKind;
 use outputs::Resolved;
@@ -109,11 +110,19 @@ pub struct KwinDisplay {
     /// `wl_output.name` of the last `create` (`Virtual-<name>`): what a joiner streams and
     /// what the registry's arrangement pass moves.
     join_name: Option<String>,
+    /// This display is the [`stand_in`]: a name of its own, no device and no saved scale.
+    stand_in: bool,
+    /// Outputs that the next `create` replaces. They go once ours is up, before the topology.
+    gives_way: Vec<Box<dyn Send>>,
+    /// The last `create` found the monitors off for a game stream, so it is exclusive whatever
+    /// the session asked for: the first stream decides, and the last one to end turns them on.
+    keeps_dark: bool,
 }
 
 impl Drop for KwinDisplay {
     fn drop(&mut self) {
         let seqs = std::mem::take(&mut self.pending_undo);
+        let seqs = crate::panel_dpms::inherit(self.name(), seqs, &mut self.gives_way);
         journal::apply(&seqs, self);
     }
 }
@@ -121,6 +130,29 @@ impl Drop for KwinDisplay {
 impl KwinDisplay {
     pub fn new() -> Result<Self> {
         Ok(KwinDisplay::default())
+    }
+
+    /// A game stream's stand-in gives way to a desktop stream, or the pointer and new windows
+    /// could leave the streamed screen for it.
+    fn take_over_stand_in(&mut self) {
+        if self.stand_in {
+            return;
+        }
+        let (kept_off, up) = crate::panel_dpms::take_stand_in();
+        // Not with a monitor lit for a stream that shows it.
+        self.keeps_dark = kept_off && stand_in::to_darken(enabled_physicals()).is_empty();
+        if let Some((seqs, output)) = up.map(|s| s.hand_over()) {
+            self.pending_undo.extend(seqs);
+            self.gives_way.push(Box::new(output));
+        }
+    }
+
+    /// The topology `create` makes: the session's, else this display's device's.
+    fn wanted(&self) -> crate::policy::Topology {
+        match self.keeps_dark {
+            true => crate::policy::Topology::Exclusive,
+            false => crate::create_topology(self.topology, self.client_fp),
+        }
     }
 
     /// Apply topology for the just-created output `our_prefix` (size `dims`) through the
@@ -143,8 +175,7 @@ impl KwinDisplay {
         asleep: &[String],
     ) {
         use crate::policy::Topology;
-        // The session's topology, else this display's device's: both are set before `create`.
-        let kind = match crate::create_topology(self.topology, self.client_fp) {
+        let kind = match self.wanted() {
             Topology::Exclusive => TopologyKind::Exclusive,
             Topology::Primary => TopologyKind::Primary,
             Topology::Extend | Topology::Auto => TopologyKind::Extend,
@@ -188,7 +219,7 @@ impl VirtualDisplay for KwinDisplay {
     }
 
     fn topology(&self) -> Option<crate::policy::Topology> {
-        Some(crate::create_topology(self.topology, self.client_fp))
+        Some(self.wanted())
     }
 
     fn accepts_kept(&self, identity_slot: Option<u32>, _output_name: Option<&str>) -> bool {
@@ -277,18 +308,30 @@ impl VirtualDisplay for KwinDisplay {
         // One create at a time: a shared identity names every device's screen 0
         // `Virtual-punktfunk`, and resolving by name and size would otherwise hand a concurrent
         // sibling's output to us.
-        let _create = CREATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _create = loop {
+            // Before the lock: a stand-in is raised under its own lock first, this one second.
+            self.take_over_stand_in();
+            let lock = CREATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            // One can go up while this waits, and is taken over in the next round.
+            if self.stand_in || !stand_in::UP.load(Ordering::Relaxed) {
+                break lock;
+            }
+        };
+        let exclusive = self.wanted() == crate::policy::Topology::Exclusive;
         // Per-slot name: a resolved identity becomes `punktfunk-<id>` (KWin exposes
         // `Virtual-punktfunk-<id>` and keys config by name). Shared/anonymous stays
         // `punktfunk` for screen 0 and `punktfunk-s<index>` for a further screen, so the
         // arrangement tells a device's screens apart. Two concurrent sessions must not share
         // one name.
-        let slot = crate::identity::resolve_slot(self.client_fp, (mode.width, mode.height));
+        let slot = (!self.stand_in)
+            .then(|| crate::identity::resolve_slot(self.client_fp, (mode.width, mode.height)))
+            .flatten();
         self.last_slot = slot;
         let name = match (
             slot,
             crate::identity::screen_of(crate::policy::fp_hex(self.client_fp)),
         ) {
+            _ if self.stand_in => stand_in::NAME.to_string(),
             (Some(id), _) => format!("{VOUT_NAME}-{id}"),
             (None, Some((_, k))) if k != 0 => format!("{VOUT_NAME}-s{k}"),
             (None, _) => VOUT_NAME.to_string(),
@@ -345,9 +388,12 @@ impl VirtualDisplay for KwinDisplay {
         // Snapshot enabled physicals before our output exists: create changes the
         // monitor set and KWin may disable them. Later reads can already be polluted.
         let pre_enabled = enabled_physicals();
+        // An exclusive desktop turned them off while this waited for the lock.
+        let nothing_dark = self.stand_in && self.pending_undo.is_empty();
+        if nothing_dark && stand_in::to_darken(pre_enabled.clone()).is_empty() {
+            bail!("an exclusive desktop stream has the monitors off");
+        }
         // KWin lights every screen when a new output appears, so the power state is read here.
-        let exclusive = crate::create_topology(self.topology, self.client_fp)
-            == crate::policy::Topology::Exclusive;
         let asleep = if exclusive {
             crate::panel_dpms::kwin_dark_heads()
         } else {
@@ -445,7 +491,21 @@ impl VirtualDisplay for KwinDisplay {
             (dims, exact, mode.refresh_hz, ran.unwrap_or(BIRTH_MHZ))
         };
         // Before the topology: it places outputs by their scaled size.
-        fit_scale(mgmt.as_mut(), &our_prefix, final_dims, screen);
+        if !self.stand_in {
+            fit_scale(mgmt.as_mut(), &our_prefix, final_dims, screen);
+        }
+        // Also before it: KWin applies the setup it keeps for the monitors that are left, which
+        // can turn them on, and the topology is what turns them off.
+        if !self.gives_way.is_empty() {
+            self.gives_way.clear();
+            // A stand-in replaces every desktop output, a desktop only the stand-in.
+            let ours_too = |n: &str| n.starts_with(MANAGED_PREFIX) && n != stand_in::SHOWN;
+            let replaced = |n: &str| match self.stand_in {
+                true => ours_too(n),
+                false => n == stand_in::SHOWN,
+            };
+            mgmt::await_gone(mgmt.as_mut(), replaced);
+        }
         self.apply_topology(
             mgmt.as_mut(),
             &name,
@@ -463,6 +523,9 @@ impl VirtualDisplay for KwinDisplay {
         out.refresh_mhz = Some(ran_mhz);
         out.expect_exact_dims = expect_exact_dims;
         out.input_output = Some(our_prefix);
+        if self.stand_in {
+            stand_in::UP.store(true, Ordering::Relaxed);
+        }
         Ok(out)
     }
 }
@@ -545,19 +608,20 @@ fn reenable_later(expected: Vec<(String, String)>, wave: &'static str, abort_if_
         .ok();
 }
 
-/// Heads an `Exclusive` create holds dark, from its journal step until its `undo`.
-/// A sibling's re-enable pass, [`STRAND_RECHECK_DELAY`] late, would light them.
-static HELD_DARK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Heads an `Exclusive` create holds dark, each with its journaled mode, from its journal step
+/// until its `undo`. A sibling's re-enable pass, [`STRAND_RECHECK_DELAY`] late, would light them.
+static HELD_DARK: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-/// Journal the `exclusive` restore list ([`union_restore`] of `plan` and `pre_enabled`), each
-/// head at the mode KWin puts back and marked if it is one of `asleep`, before the disable,
-/// and hold those heads dark ([`HELD_DARK`]). `None` when there is nothing to restore.
+/// Journal the `exclusive` restore list ([`to_restore`]), each head at the mode KWin puts back
+/// and marked if it is one of `asleep`, before the disable, and hold those heads dark
+/// ([`HELD_DARK`]). `None` when there is nothing to restore.
 fn journal_heads(
     plan: &[(String, String)],
     pre_enabled: &[(String, String)],
     asleep: &[String],
 ) -> Option<u64> {
-    let heads: Vec<Head> = union_restore(plan.to_vec(), pre_enabled)
+    let mut held = HELD_DARK.lock().unwrap_or_else(|e| e.into_inner());
+    let heads: Vec<Head> = to_restore(plan, pre_enabled, &held)
         .into_iter()
         .map(|(name, mode)| Head {
             asleep: asleep.contains(&name),
@@ -566,8 +630,7 @@ fn journal_heads(
             at: None,
         })
         .collect();
-    let mut held = HELD_DARK.lock().unwrap_or_else(|e| e.into_inner());
-    held.extend(heads.iter().map(|h| h.name.clone()));
+    held.extend((heads.iter()).map(|h| (h.name.clone(), h.mode.clone().unwrap_or_default())));
     drop(held);
     (!heads.is_empty())
         .then(|| journal::push(crate::Compositor::Kwin.id(), Undo::EnableHeads { heads }))
@@ -577,11 +640,11 @@ fn journal_heads(
 fn to_relight(
     expected: &[(String, String)],
     dark: &[&str],
-    held: &BTreeSet<String>,
+    held: &BTreeMap<String, String>,
 ) -> Vec<(String, String)> {
     expected
         .iter()
-        .filter(|(name, _)| dark.contains(&name.as_str()) && !held.contains(name))
+        .filter(|(name, _)| dark.contains(&name.as_str()) && !held.contains_key(name))
         .cloned()
         .collect()
 }
@@ -616,19 +679,28 @@ fn reenable_pass(expected: &[(String, String)], wave: &'static str, abort_if_man
     outputs::reenable(&dark);
 }
 
-/// Exclusive restore list: what this apply disabled, plus every `pre_enabled` output
-/// not already in it. KWin may disable physicals in the create window before the apply
-/// enumerates them. Re-enabling an already-enabled output is a no-op.
-fn union_restore(
-    mut disabled: Vec<(String, String)>,
+/// Exclusive restore list: the outputs that were on before our output appeared (`pre_enabled`),
+/// and those of `plan` that another display of ours holds dark. KWin may disable some in the
+/// create window, before `plan` reads them. It may also turn on one the user has off, from the
+/// setup it stored with our output beside it: that one is turned off with the rest and not
+/// brought back. With neither list to tell them apart, the whole plan.
+fn to_restore(
+    plan: &[(String, String)],
     pre_enabled: &[(String, String)],
+    held: &BTreeMap<String, String>,
 ) -> Vec<(String, String)> {
+    if pre_enabled.is_empty() && held.is_empty() {
+        return plan.to_vec();
+    }
+    let was_on = |name: &str| pre_enabled.iter().any(|(n, _)| n == name);
+    let planned = |(name, _): &&(String, String)| was_on(name) || held.contains_key(name);
+    let mut heads: Vec<_> = plan.iter().filter(planned).cloned().collect();
     for (name, spec) in pre_enabled {
-        if !disabled.iter().any(|(n, _)| n == name) {
-            disabled.push((name.clone(), spec.clone()));
+        if !heads.iter().any(|(n, _)| n == name) {
+            heads.push((name.clone(), spec.clone()));
         }
     }
-    disabled
+    heads
 }
 
 /// Re-enable `heads` (`(name, "WxH@Hz")`) through the seam. This runs under the monitor set
@@ -1376,7 +1448,8 @@ fn await_created(
 
 #[cfg(test)]
 mod tests {
-    use super::{mode_satisfies, to_relight, union_restore, MANAGED_PREFIX};
+    use super::{mode_satisfies, to_relight, to_restore, MANAGED_PREFIX};
+    use std::collections::BTreeMap;
 
     /// KWin's stored setup can disable physicals between create and the exclusive
     /// apply's enumeration. The pre-create snapshot must reach the restore list;
@@ -1389,14 +1462,29 @@ mod tests {
             ("DP-3".to_string(), "1920x1080@60".to_string()),
         ];
         // Apply enumerated nothing enabled.
-        assert_eq!(union_restore(Vec::new(), &pre), pre);
+        let none = BTreeMap::new();
+        assert_eq!(to_restore(&[], &pre, &none), pre);
         // Apply's own capture wins for outputs it saw; the snapshot fills the gaps.
         let seen = vec![("DP-1".to_string(), "2560x1440@120".to_string())];
-        let merged = union_restore(seen, &pre);
+        let merged = to_restore(&seen, &pre, &none);
         assert_eq!(merged.len(), 3);
         assert_eq!(merged[0], ("DP-1".to_string(), "2560x1440@120".to_string()));
         assert!(merged.contains(&("DP-2".to_string(), "2560x1440@60".to_string())));
         assert!(merged.contains(&("DP-3".to_string(), "1920x1080@60".to_string())));
+    }
+
+    /// KWin's stored setup can turn on a monitor the user has off. The apply turns it off with
+    /// the rest, and no teardown turns it on. One a sibling holds dark is restored by either.
+    #[test]
+    fn a_monitor_the_user_has_off_is_not_restored() {
+        let head = |name: &str| (name.to_string(), "2560x1440@60".to_string());
+        let plan = [head("DP-1"), head("DP-2")];
+        let held = BTreeMap::from([head("DP-2")]);
+        let none = BTreeMap::new();
+        assert_eq!(to_restore(&plan, &[head("DP-1")], &none), [head("DP-1")]);
+        assert_eq!(to_restore(&plan, &[], &held), [head("DP-2")]);
+        assert_eq!(to_restore(&plan, &[head("DP-1")], &held), plan);
+        assert_eq!(to_restore(&plan, &[], &none), plan, "neither list was read");
     }
 
     /// An Extend create's delayed pass runs after an Exclusive sibling darkened DP-1: it
@@ -1408,7 +1496,7 @@ mod tests {
             ("DP-2".to_string(), "1920x1080@60".to_string()),
             ("HDMI-A-1".to_string(), "1920x1080@60".to_string()),
         ];
-        let held = ["DP-1".to_string()].into_iter().collect();
+        let held = [("DP-1".to_string(), String::new())].into_iter().collect();
         let got = to_relight(&expected, &["DP-1", "DP-2"], &held);
         assert_eq!(got, vec![expected[1].clone()]);
         assert!(to_relight(&expected, &[], &held).is_empty(), "nothing dark");

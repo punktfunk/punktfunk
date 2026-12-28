@@ -166,15 +166,19 @@ pub(crate) fn desk(compositor: Option<Compositor>, read_heads: bool) -> bool {
 }
 
 /// What a device that joins the desk streams while nobody does: the desk's main monitor while it
-/// is on, else the first that is. Its own screen off the desk ([`on_the_desk`]) and with every
-/// monitor off.
+/// is on, else the first that is, else the main one a game stream has `off`. Its own screen off
+/// the desk ([`on_the_desk`]) and with every monitor off.
 fn desk_target(
     seat: bool,
     compositor: Option<Compositor>,
     heads: &[PhysicalMonitor],
+    off: Option<&str>,
 ) -> DisplayTarget {
     let on = || heads.iter().filter(|m| m.enabled && !m.managed);
-    let main = on().find(|m| m.primary).or_else(|| on().next());
+    let held = || heads.iter().find(|m| Some(m.connector.as_str()) == off);
+    let main = (on().find(|m| m.primary))
+        .or_else(|| on().next())
+        .or_else(held);
     match main.filter(|_| on_the_desk(seat, compositor, Some(true))) {
         Some(m) => DisplayTarget::Monitor(m.connector.clone()),
         None => DisplayTarget::Own,
@@ -194,7 +198,8 @@ pub(crate) fn set_screen(
     }
     let seat = pf_paths::seat::role().runs_seat_session();
     let heads = heads(compositor).unwrap_or_default();
-    (desk_target(seat, compositor, &heads), false)
+    let off = registry::main_monitor_off();
+    (desk_target(seat, compositor, &heads, off.as_deref()), false)
 }
 
 /// The mirrors in `streamed` that keep their monitor from the device `me`. A device that shares a
@@ -229,7 +234,7 @@ pub(crate) fn shared_screen() -> SharedScreen {
     let heads = heads(compositor).unwrap_or_default();
     let target = if names_no_screen(None, false) {
         let seat = pf_paths::seat::role().runs_seat_session();
-        desk_target(seat, compositor, &heads)
+        desk_target(seat, compositor, &heads, None)
     } else {
         screen_target(None, false).0
     };
@@ -498,21 +503,23 @@ mod tests {
         let dark = [ours.clone(), main("DP-2", false), head("DP-3", true)];
         let off = [ours, main("DP-2", false)];
         let monitor = |c: &str| DisplayTarget::Monitor(c.into());
-        for (heads, seat, want) in [
-            (&desk[..], false, monitor("DP-2")),
-            (&dark[..], false, monitor("DP-3")),
-            (&off[..], false, DisplayTarget::Own),
-            (&[][..], false, DisplayTarget::Own),
-            (&desk[..], true, DisplayTarget::Own),
+        for (heads, seat, held, want) in [
+            (&desk[..], false, None, monitor("DP-2")),
+            (&dark[..], false, Some("DP-2"), monitor("DP-3")),
+            (&off[..], false, None, DisplayTarget::Own),
+            (&off[..], false, Some("DP-2"), monitor("DP-2")),
+            (&off[..], false, Some("DP-9"), DisplayTarget::Own),
+            (&[][..], false, None, DisplayTarget::Own),
+            (&desk[..], true, None, DisplayTarget::Own),
         ] {
-            assert_eq!(desk_target(seat, None, heads), want, "{heads:?}");
+            assert_eq!(desk_target(seat, None, heads, held), want, "{heads:?}");
         }
         #[cfg(target_os = "linux")]
         for (compositor, want) in [
             (Compositor::Kwin, monitor("DP-2")),
             (Compositor::Gamescope, DisplayTarget::Own),
         ] {
-            assert_eq!(desk_target(false, Some(compositor), &desk), want);
+            assert_eq!(desk_target(false, Some(compositor), &desk, None), want);
         }
     }
 
@@ -567,7 +574,7 @@ mod tests {
         let tv = DisplayTarget::Monitor("HDMI-A-9".into());
         set(None, None);
         // A Linux test reads no monitors; macOS lists the ones it has.
-        let desk = desk_target(false, None, &heads(None).unwrap_or_default());
+        let desk = desk_target(false, None, &heads(None).unwrap_or_default(), None);
         assert_eq!(
             (target("friend"), target("second")),
             (desk, DisplayTarget::Own)

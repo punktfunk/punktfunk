@@ -570,7 +570,8 @@ impl GamescopeDisplay {
         );
         // After spawn succeeds, so a failed create never blanks the screen. Refcounted in
         // `panel_dpms`: every spawn is its own group, so a group-float would re-light when the
-        // first of two concurrent spawns ends. KWin refuses zero enabled outputs, so DPMS-off.
+        // first of two concurrent spawns ends. What turns them off depends on the
+        // desktop: a stand-in output on KWin, DPMS elsewhere.
         if exclusive {
             self.pending_restore = Some(darken_for_stream());
         }

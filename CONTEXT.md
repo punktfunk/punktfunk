@@ -128,6 +128,10 @@ level "Controller only", which limits what a device may send in any session.
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
 
+**Stand-in**: a virtual output that nobody streams. The host puts one up on KWin while a game
+stream keeps every monitor off, because KWin never disables its last output and wakes a monitor
+that only sleeps at any local input.
+
 ## Files
 
 **Send**: the files and folders a device gives the host in one go, such as one drop. Each file

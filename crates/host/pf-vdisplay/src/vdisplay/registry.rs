@@ -315,17 +315,35 @@ pub fn release(slot: Option<u64>) -> usize {
 /// Release the displays kept for `device` that keep the host's monitor `connector` off, which
 /// lights it again ([`crate::lifecycle::frees_monitor`]). `false` when nothing was released: a
 /// session uses one of them, or the host did not turn that monitor off. Blocks for the teardown.
-/// Only Windows records which monitors a display turned off; elsewhere this is `false`.
+/// On KWin it lights the one monitor a game stream has off, whoever plays. Elsewhere `false`: no
+/// record says which monitors a display turned off.
 pub fn relight(connector: &str, device: Option<[u8; 32]>) -> bool {
     #[cfg(target_os = "windows")]
     {
         super::manager::relight(connector, device)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = device;
+        crate::panel_dpms::enable_held(connector).unwrap_or_else(|e| {
+            tracing::error!(connector, error = %format!("{e:#}"), "monitor did not light again");
+            false
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (connector, device);
         false
     }
+}
+
+/// The desk's main monitor while a game stream has every monitor off on KWin. [`relight`] turns
+/// it on.
+pub fn main_monitor_off() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return crate::panel_dpms::held_main();
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 /// Host stopping: run every display's topology restore and drop every output, active ones
@@ -2194,12 +2212,12 @@ mod linux {
         /// Run the restores, then drop the entries: outside the pool lock (a keepalive `Drop`
         /// can block), restore first so the compositor never sees zero outputs. Returns the
         /// count torn down.
-        fn finish(self, why: &str) -> usize {
+        fn finish(mut self, why: &str) -> usize {
             for restore in self.restores {
                 restore();
             }
-            for (backend, seqs) in &self.undos {
-                run_undo(backend, seqs);
+            for (backend, seqs) in self.undos {
+                run_undo(backend, seqs, &mut self.entries);
             }
             let n = self.entries.len();
             for e in self.entries {
@@ -2214,12 +2232,19 @@ mod linux {
 
     /// Run an emptied group's journaled undos through a fresh backend of its kind, before its
     /// output drops. No backend to open (the compositor is gone) leaves them in the journal
-    /// for a later reclaim. Heads that were asleep before the stream go back to sleep once
-    /// that output is gone ([`crate::topology_journal::sleep_later`]).
-    fn run_undo(backend: &'static str, seqs: &[u64]) {
+    /// for a later reclaim, and a game stream that still wants the monitors off takes them over,
+    /// with the outputs of the group's `leaving` displays ([`crate::panel_dpms::inherit`]). Heads
+    /// that were asleep before the stream go back to sleep once that output is gone
+    /// ([`crate::topology_journal::sleep_later`]).
+    fn run_undo(backend: &'static str, seqs: Vec<u64>, leaving: &mut [Entry]) {
         if seqs.is_empty() {
             return;
         }
+        let mut outputs: Vec<Box<dyn Send>> = (leaving.iter_mut())
+            .filter(|e| e.backend == backend)
+            .map(|e| std::mem::replace(&mut e.keepalive, Box::new(())))
+            .collect();
+        let seqs = &crate::panel_dpms::inherit(backend, seqs, &mut outputs)[..];
         match crate::backend_by_id(backend) {
             Some(mut b) => {
                 let asleep = crate::topology_journal::apply(seqs, &mut *b);
@@ -3044,7 +3069,7 @@ mod linux {
         let Some(r) = REG.get() else { return };
         let mut undo = Vec::new();
         let game = leaves_game(generation, force_immediate, access);
-        let (torn_down, restore, idle) = {
+        let (mut torn_down, restore, idle) = {
             let mut es = r.entries.lock().unwrap();
             let Some(idx) = es.iter().position(|e| e.generation == generation) else {
                 return; // stale lease (entry reused + re-stamped, or already gone) — no-op
@@ -3130,8 +3155,8 @@ mod linux {
         if let Some(restore) = restore {
             restore();
         }
-        if let Some(e) = &torn_down {
-            run_undo(e.backend, &undo);
+        if let Some(e) = &mut torn_down {
+            run_undo(e.backend, undo, std::slice::from_mut(e));
         }
         if let Some(e) = torn_down {
             if force_immediate {
@@ -3367,7 +3392,7 @@ mod linux {
     /// outside the lock. Idempotent (already gone → no-op).
     pub(super) fn mark_failed(generation: u64) {
         let Some(r) = REG.get() else { return };
-        let (torn, restore, undo) = {
+        let (mut torn, restore, undo) = {
             let mut es = r.entries.lock().unwrap();
             let Some(idx) = es.iter().position(|e| e.generation == generation) else {
                 return; // already gone — the subsequent stale-generation lease drop no-ops too
@@ -3385,7 +3410,7 @@ mod linux {
         if let Some(rst) = restore {
             rst(); // outside the lock, before the keepalive drops
         }
-        run_undo(torn.backend, &undo);
+        run_undo(torn.backend, undo, std::slice::from_mut(&mut torn));
         tracing::warn!(
             backend = torn.backend,
             "virtual display: reused kept display was dead on first frame — torn down"

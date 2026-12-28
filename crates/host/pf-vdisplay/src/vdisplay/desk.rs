@@ -125,14 +125,23 @@ impl Monitors {
         Some(monitors)
     }
 
-    /// Every monitor the compositor lists, or `None` when it does not answer.
+    /// Every monitor the compositor lists, or `None` when it does not answer. A game stream that
+    /// has all of them disabled on KWin gives them back first.
     fn heads(&self) -> Option<Vec<PhysicalMonitor>> {
-        monitors::list(self.compositor)
-            .inspect_err(|e| {
-                let compositor = self.compositor.id();
-                tracing::debug!(compositor, error = %format!("{e:#}"), "no monitor list");
-            })
-            .ok()
+        let list = || {
+            monitors::list(self.compositor)
+                .inspect_err(|e| {
+                    let compositor = self.compositor.id();
+                    tracing::debug!(compositor, error = %format!("{e:#}"), "no monitor list");
+                })
+                .ok()
+        };
+        let heads = list()?;
+        let on = heads.iter().any(|m| m.enabled && !m.managed);
+        if !on && crate::panel_dpms::give_monitors_back() {
+            return list();
+        }
+        Some(heads)
     }
 
     /// The monitor to show now ([`choose`]). `shown` is the monitor on screen now. `None` when
