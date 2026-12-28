@@ -335,6 +335,10 @@ struct Shell {
     shortcut_rx: async_channel::Receiver<ShortcutFired>,
     /// SDL's screen saver hold as last set. SDL holds it from start, so this begins `true`.
     screen_held: bool,
+    /// The same hold on the screen saver's bus name, for a flatpak, where SDL's reaches no
+    /// Steam Game Mode. Held exactly while `screen_held` is.
+    #[cfg(target_os = "linux")]
+    screen_hold: Option<pf_client_core::screen_hold::ScreenHold>,
     /// A title this device's own host started plays on every side: the console draws nothing
     /// and holds no screen saver ([`Overlay::playing_here`]). Each side lets its pads go on
     /// its own ([`Side::let_go`]).

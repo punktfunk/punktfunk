@@ -141,6 +141,10 @@ finish-args:
   #     otherwise scans every channel each five minutes (crates/client/pf-client-core
   #     wifi_lock). NetworkManager's own polkit rules decide whether it may. ---
   - --system-talk-name=org.freedesktop.NetworkManager
+  # --- screen saver: a stream holds it off. In a flatpak SDL asks only the Inhibit portal,
+  #     which Steam's Game Mode does not have: Steam serves this name instead
+  #     (crates/client/pf-client-core screen_hold). ---
+  - --talk-name=org.freedesktop.ScreenSaver
 
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm20/bin
