@@ -226,6 +226,7 @@ pub(super) fn box_snapshot(device: Option<&str>) -> Snapshot {
         seats: vec![seat(OWNER_SEAT, true, 47991), seat(KID_SEAT, false, 47992)],
         occupants,
         statuses,
+        failed_lately: Default::default(),
     }
 }
 

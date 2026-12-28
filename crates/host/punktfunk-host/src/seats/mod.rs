@@ -19,7 +19,7 @@ pub(crate) mod wake;
 use crate::profiles::OsAccount;
 use hosts::{Answer, Forwarded, Target};
 use pf_seats::ipc::{ApiError, Command, CommandResult, ErrorCode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -100,6 +100,8 @@ pub(crate) struct Snapshot {
     pub occupants: BTreeMap<String, Vec<Occupant>>,
     /// Seat id → its host's `/status` as it answered, for the same seats.
     pub statuses: BTreeMap<String, serde_json::Value>,
+    /// The seats that failed within [`FAILURE_SHOWS`].
+    pub failed_lately: BTreeSet<String>,
 }
 
 impl Snapshot {
@@ -214,6 +216,46 @@ static LAST: Mutex<Cache> = Mutex::new(Cache {
 /// Held while one caller reads the seats afresh.
 static READING: Mutex<()> = Mutex::new(());
 
+/// How long a failed seat lists as one that can't play. An app that waits for the seat reads the
+/// list every 2 s and ends its wait on that line. After it the seat lists as stopped, so the next
+/// pick starts it again.
+const FAILURE_SHOWS: Duration = Duration::from_secs(30);
+
+/// Seat id → when [`ledger`] first read it as failed. The seat events thread reads the ledger
+/// every 3 s, so this is close to when the seat failed.
+static FAILED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+/// The failed ones of `seats` whose failure is younger than [`FAILURE_SHOWS`] at `now`. `since`
+/// gains the newly failed and loses every other seat.
+fn failed_lately(
+    since: &mut BTreeMap<String, Instant>,
+    seats: &[pf_seats::Seat],
+    now: Instant,
+) -> BTreeSet<String> {
+    let failed: BTreeMap<String, Instant> = seats
+        .iter()
+        .filter(|s| s.runtime.state == pf_seats::RuntimeState::Failed)
+        .map(|s| {
+            let id = s.id.as_str();
+            (id.to_string(), since.get(id).copied().unwrap_or(now))
+        })
+        .collect();
+    *since = failed;
+    since
+        .iter()
+        .filter(|(_, at)| now.saturating_duration_since(**at) < FAILURE_SHOWS)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// A start of `id` returned: if it failed again, that failure is a new one. Called after the
+/// start, never before: a start can queue behind another seat's for a minute, and the seat still
+/// reads as failed meanwhile.
+pub(crate) fn start_returned(id: &str) {
+    FAILED.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    invalidate();
+}
+
 /// The ledger and whether seats are on, with no seat host asked who plays there.
 pub(crate) fn ledger() -> Snapshot {
     if !has_supervisor() {
@@ -230,12 +272,18 @@ pub(crate) fn ledger() -> Snapshot {
         tracing::debug!(code = ?e.code, "seats ledger did not load: {}", e.message);
         Vec::new()
     });
+    let failed_lately = failed_lately(
+        &mut FAILED.lock().unwrap_or_else(|e| e.into_inner()),
+        &seats,
+        Instant::now(),
+    );
     Snapshot {
         on,
         single_session: single_session(),
         seats,
         occupants: BTreeMap::new(),
         statuses: BTreeMap::new(),
+        failed_lately,
     }
 }
 
@@ -732,6 +780,29 @@ fn tail_body(mut body: Box<dyn std::io::Read + Send>) -> axum::body::Body {
 mod tests {
     use super::{seen_on, Occupant};
     use std::collections::BTreeMap;
+
+    /// A failure shows for [`super::FAILURE_SHOWS`] from when it was first read. A seat that
+    /// leaves the failed state and fails again starts anew.
+    #[test]
+    fn a_failure_shows_for_a_while_and_anew_after_a_retry() {
+        use super::{failed_lately, FAILURE_SHOWS};
+        let seat = |state: &str| -> Vec<pf_seats::Seat> {
+            let row = serde_json::json!({
+                "id": "a".repeat(32), "name": "Kid", "account": "a", "display_slot": 12,
+                "native_port": 9778, "mgmt_port": 47992, "runtime": { "state": state },
+            });
+            vec![serde_json::from_value(row).unwrap()]
+        };
+        let (mut since, start) = (BTreeMap::new(), std::time::Instant::now());
+        let mut shows = |state: &str, at| !failed_lately(&mut since, &seat(state), at).is_empty();
+        assert!(!shows("stopped", start));
+        assert!(shows("failed", start));
+        assert!(shows("failed", start + FAILURE_SHOWS / 2));
+        let old = start + FAILURE_SHOWS;
+        assert!(!shows("failed", old));
+        assert!(!shows("starting", old));
+        assert!(shows("failed", old), "the retry failed too");
+    }
 
     /// A yes from any seat's host, the owner's or another, is the door's at once. A no needs an
     /// answer of every running seat: one that is silent, and seats that are off, change nothing.

@@ -442,7 +442,9 @@ fn seat_line(st: &MgmtState, p: &Profile, seats: &Snapshot, operator: bool) -> S
 }
 
 /// A seat's line: its ledger row, who plays there, and its host's pin. Why a seat failed is the
-/// supervisor's own text (unit, account, ports): only the `operator` reads it.
+/// supervisor's own text (unit, account, ports): only the `operator` reads it. To a device a
+/// failed seat is `unavailable` while the failure is new ([`Snapshot::failed_lately`]) and
+/// `stopped` after that, because an app starts a stopped seat and never dials an unavailable one.
 fn seated(seats: &Snapshot, id: &str, operator: bool) -> SeatPublic {
     let line = |state, port, detail: Option<(&str, &str)>| SeatPublic {
         state,
@@ -505,14 +507,15 @@ fn seated(seats: &Snapshot, id: &str, operator: bool) -> SeatPublic {
         RuntimeState::Failed if operator && seat.runtime.detail.is_some() => {
             said(SeatState::Unavailable)
         }
-        RuntimeState::Failed => line(
+        RuntimeState::Failed if operator || seats.failed_lately.contains(id) => line(
             SeatState::Unavailable,
             port,
             Some(("seatline_not_started", "This seat didn't start.")),
         ),
-        RuntimeState::Stopping | RuntimeState::Stopped | RuntimeState::Unknown => {
-            line(SeatState::Stopped, port, None)
-        }
+        RuntimeState::Failed
+        | RuntimeState::Stopping
+        | RuntimeState::Stopped
+        | RuntimeState::Unknown => line(SeatState::Stopped, port, None),
     };
     out.pin = seat.fingerprint.clone();
     out
@@ -1968,6 +1971,7 @@ mod tests {
             seats: vec![seat],
             occupants,
             statuses: Default::default(),
+            failed_lately: Default::default(),
         }
     }
 
@@ -2088,9 +2092,21 @@ mod tests {
         let mut failed = snap(true, RuntimeState::Failed, false);
         failed.seats[0].runtime.detail =
             Some("systemctl_failed: systemctl start punktfunk-seat@pf-seat-2".into());
+        failed.failed_lately.insert(ID.into());
         let detail = |operator| seated(&failed, ID, operator).detail;
         assert_eq!(detail(false).as_deref(), Some("This seat didn't start."));
         assert!(detail(true).unwrap().starts_with("systemctl_failed"));
+    }
+
+    /// A device may start a seat again once its failure is old. The console keeps the failure.
+    #[test]
+    fn an_old_failure_lists_as_stopped_to_a_device() {
+        let mut failed = snap(true, RuntimeState::Failed, false);
+        let state = |snap: &Snapshot, operator| seated(snap, ID, operator).state;
+        assert_eq!(state(&failed, false), SeatState::Stopped);
+        assert_eq!(state(&failed, true), SeatState::Unavailable);
+        failed.failed_lately.insert(ID.into());
+        assert_eq!(state(&failed, false), SeatState::Unavailable);
     }
 
     #[test]
@@ -2105,7 +2121,6 @@ mod tests {
         let state = |on, s| seated(&snap(on, s, false), ID, false).state;
         assert_eq!(state(true, RuntimeState::Starting), SeatState::Starting);
         assert_eq!(state(true, RuntimeState::Stopped), SeatState::Stopped);
-        assert_eq!(state(true, RuntimeState::Failed), SeatState::Unavailable);
         assert_eq!(state(false, RuntimeState::Running), SeatState::Unavailable);
         let gone = seated(
             &snap(true, RuntimeState::Running, false),
