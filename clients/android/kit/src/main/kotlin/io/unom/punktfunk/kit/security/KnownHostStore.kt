@@ -112,13 +112,13 @@ data class KnownHost(
      */
     val keepAddress: Boolean = false,
     /**
-     * The host's ML-DSA-87 pin: the SHA-256 of its ML-DSA-87 certificate, 64 lowercase hex, as
-     * the host answered this device's offer. Empty before. [fpHex] stays the record's name for
-     * good, and this is what the host must show once [pqConfirmed]. Paired records only.
+     * The host's ML-DSA-87 pin: the SHA-256 of its ML-DSA-87 certificate, 64 lowercase hex, and
+     * what the host must show. [fpHex] stays the record's name for good. Empty on a record saved
+     * before the host gave one: that host has to be paired again, and an advert never fills this.
      * Mirrors the Rust `KnownHost.pq_pin`.
      */
     val pqPin: String = "",
-    /** A connect succeeded on [pqPin]: the host is dialed on nothing else. */
+    /** A connect succeeded on [pqPin]. */
     val pqConfirmed: Boolean = false,
     /**
      * The invite this host is joined through. A host that has one is never dialed at [address],
@@ -149,8 +149,8 @@ data class KnownHost(
 
     /**
      * This record after a trust decision at [address]:[port] ([KnownHostStore.trust] says what
-     * stays). Pairing again starts the host's ML-DSA-87 pin over, as the host starts over with
-     * this device's, so [paired] clears [pqPin] and [pqConfirmed].
+     * stays). A new pairing brings the host's ML-DSA-87 pin itself, so [paired] clears [pqPin]
+     * and [pqConfirmed].
      */
     internal fun trusted(address: String, port: Int, name: String, fpHex: String, paired: Boolean) =
         (if (keepAddress) this else movedTo(address, port)).copy(
@@ -161,9 +161,11 @@ data class KnownHost(
             pqConfirmed = !paired && pqConfirmed,
         )
 
-    /** This record holding [learned] as the host's ML-DSA-87 pin. A record not paired stays as it is. */
-    fun learning(learned: LearnedPin): KnownHost =
-        if (paired) copy(pqPin = learned.hex, pqConfirmed = learned.confirmed) else this
+    /**
+     * This record holding [learned] as the host's ML-DSA-87 pin, paired or trusted on first use:
+     * without it the next connect asks for a new pairing.
+     */
+    fun learning(learned: LearnedPin): KnownHost = copy(pqPin = learned.hex, pqConfirmed = learned.confirmed)
 
     /**
      * Whether a host showing [fp], its name, and [pq], its ML-DSA-87 fingerprint, is this record:
@@ -401,9 +403,8 @@ class KnownHostStore(context: Context, secrets: SecretText = IdentityStore(conte
      * answers at one lease with one MAC and a certificate per OS, so trusting the second OS
      * would otherwise overwrite the first one's record.
      *
-     * Pairing again starts the host's ML-DSA-87 pin over, as the host starts over with this
-     * device's: [paired] clears [KnownHost.pqPin] and [KnownHost.pqConfirmed]. The next connect
-     * offers this device's pin again.
+     * A new pairing clears [KnownHost.pqPin] and [KnownHost.pqConfirmed]: the caller saves the
+     * ML-DSA-87 pin it brought with [learnPqPin].
      */
     fun trust(address: String, port: Int, name: String, fpHex: String, paired: Boolean): KnownHost {
         val pinned = getByFp(fpHex)
