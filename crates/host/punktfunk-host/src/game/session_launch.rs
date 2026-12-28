@@ -854,7 +854,7 @@ pub(in crate::game) fn spawn(
                 .and_then(|c| c.workspace())
                 .and_then(|ws| crate::library::adopt_launch_workspace(at.compositor, ws));
             // Several games can run in one gamescope, and it shows the last one started.
-            if at.compositor == crate::vdisplay::Compositor::Gamescope {
+            if at.compositor.session().is_nested() {
                 let shown = crate::vdisplay::gamescope_show_running_game(cmd, at.seat);
                 tracing::info!(title = %t.game.title, shown, "running title asked onto the screen");
             }
