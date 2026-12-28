@@ -839,7 +839,7 @@ struct ContentView: View {
                 onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) }),
             onLaunch: launchTitle, onConnectShelf: connectFromShelf,
             onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
-            wake: { flow.wakeOnly($0, onOnline: $1) })
+            wake: { flow.wakeOnly($0, onOnline: $1) }, pair: { side.pairingTarget = $0 })
         // On appear too: `returnToLibrary` writes the shelf while the stream is still up.
         .onAppear(perform: showShelfInSidebar)
         .onChange(of: libraryTarget) { _, _ in showShelfInSidebar() }
@@ -935,6 +935,7 @@ struct ContentView: View {
             store: store, onLaunch: launchTitle, onConnectShelf: connectFromShelf,
             onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
             showHosts: { touchTab = .hosts }, wake: { flow.wakeOnly($0, onOnline: $1) },
+            pair: { side.pairingTarget = $0 },
             search: search)
     }
     #endif

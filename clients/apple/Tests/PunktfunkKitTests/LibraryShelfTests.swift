@@ -241,6 +241,17 @@ final class LibraryShelfTests: XCTestCase {
         let failed = reduce(loading, [.failed(.unauthorized, hadCache: false)])
         XCTAssertEqual(failed.errorText, LibraryLoad.failure(.unauthorized))
         XCTAssertNil(reduce(failed, [.fetched([entry("a", "Alpha")], seq: nil)]).errorText)
+        XCTAssertFalse(failed.pairsAgain)
+    }
+
+    /// The offer stands and falls with the sentence that asks for it.
+    func testAShelfThatAsksToPairAgainOffersIt() {
+        var state = reduce(loading, [.failed(.pairAgain, hadCache: false)])
+        XCTAssertEqual(state.errorText, String(localized: L10n.rejectPairAgain))
+        XCTAssertTrue(state.pairsAgain)
+        XCTAssertFalse(reduce(state, [.fetched([], seq: nil)]).pairsAgain)
+        state.errorText = nil
+        XCTAssertFalse(state.pairsAgain)
     }
 
     func testOnlyAnUnreachableHostWithAutoWakeOffIsOfferedAWake() {

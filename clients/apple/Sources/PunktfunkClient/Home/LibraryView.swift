@@ -102,6 +102,8 @@ struct LibraryView: View {
     /// Wake the host and wait for it (the Waking… overlay), then run the closure. Offered when
     /// auto-wake is off and the host didn't answer; nil offers nothing.
     var wake: ((StoredHost, @escaping () -> Void) -> Void)?
+    /// Opens the PIN pairing. Offered when the load failed for what only a new pairing gets past.
+    var pair: ((StoredHost) -> Void)?
     #if DEBUG
     /// Shot harness: a canned phase in place of the fetch (`ShotGallery.swift`).
     var shotPhase: ShotLibraryPhase?
@@ -1196,7 +1198,8 @@ struct LibraryView: View {
         [GridItem(.adaptive(minimum: gridMetrics.minimum), spacing: gridMetrics.spacing, alignment: .top)]
     }
 
-    /// A load that failed with no titles to show: why, then Wake when it is offered, and Retry.
+    /// A load that failed with no titles to show: why, then Wake or Pair again when it is
+    /// offered, and Retry.
     /// `text` is a whole sentence of what went wrong, so it stands under the symbol with no
     /// headline over it.
     private func errorState(_ text: String) -> some View {
@@ -1207,10 +1210,18 @@ struct LibraryView: View {
         } actions: {
             HStack(spacing: 12) {
                 wakeButton
+                if shelf.pairsAgain, let pair {
+                    Button(L10n.libPairAgain) {
+                        pair(store.hosts.first { $0.id == host.id } ?? host)
+                    }
+                    .buttonStyle(.bordered)
+                }
                 Button(L10n.commonRetry) { reload() }
                     .glassProminentButtonStyle()
             }
         }
+        // Paired again: the titles come without another press.
+        .onChange(of: store.hosts.first { $0.id == host.id }?.pqPin) { _, _ in reload() }
     }
 
     /// The wake offer: the explicit wake, then a reload once the host answers.

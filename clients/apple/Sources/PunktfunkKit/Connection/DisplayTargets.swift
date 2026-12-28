@@ -468,19 +468,36 @@ public struct HostScreenChoice: Hashable, Sendable {
 }
 
 extension LibraryClient {
-    /// `PUT /api/v1/display/clients/{this device's name}`, the P-256 fingerprint the host keys it
-    /// by, with a row's ``ScreenPick``. `profile` names a split side's profile. The caller
-    /// fetches the rows again: the host's answer is the pick.
+    /// `PUT /api/v1/display/clients/{this device's name}` with a row's ``ScreenPick``. The host
+    /// takes a device's pick under the name it lists it by and answers any other with a bare 403,
+    /// so this device's own two names are tried in turn. `profile` names a split side's profile.
+    /// The caller fetches the rows again: the host's answer is the pick.
     public static func setScreen(
         _ pick: ScreenPick, as profile: String? = nil, on target: MgmtTarget
     ) async throws {
         let body = try JSONEncoder().encode(pick)
-        let response = try await send(
-            named("/api/v1/display/clients/\(MgmtTransport.hex(target.device))", as: profile),
-            to: target, method: "PUT", body: (body, "application/json"))
+        let response = try await underOwnName(target.devices) { device in
+            try await send(
+                named("/api/v1/display/clients/\(MgmtTransport.hex(device))", as: profile),
+                to: target, method: "PUT", body: (body, "application/json"))
+        }
         if ![200, 204, 401].contains(response.status), let why = hostReason(response.body) {
             throw HostRefused(reason: why)
         }
         try expectOK(response, [200, 204])
+    }
+
+    /// `put` under each of `devices` until the host knows one: a 403 with no code is for a name
+    /// that is not this device's there. The last answer stands.
+    static func underOwnName(
+        _ devices: [Data], _ put: (Data) async throws -> HTTPResponse
+    ) async throws -> HTTPResponse {
+        var answer = HTTPResponse(status: 403, body: Data())
+        for device in devices {
+            answer = try await put(device)
+            let code = (try? JSONDecoder().decode(Coded.self, from: answer.body))?.code
+            guard answer.status == 403, code == nil else { break }
+        }
+        return answer
     }
 }
