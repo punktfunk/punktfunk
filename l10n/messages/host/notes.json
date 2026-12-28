@@ -216,6 +216,7 @@
 	"seatcheck_shortcuts_no_account": "Seat check about one seat: its Steam had no signed-in account when the seat started, so the host put none of the owner's non-Steam games in it. Signing in, then a stop and start of the seat, brings them over.",
 	"seatcheck_steam_elsewhere": "Seat check. {path} is Steam's folder; the second path is literal.",
 	"seatcheck_steam_installed": "Seat check. {path} is Steam's folder.",
+	"seatcheck_steam_older": "Seat check. Links are steam:// links.",
 	"seatcheck_tools_missing": "Seat check. {tools} lists program names (useradd, setfacl, …) joined with commas.",
 	"seatcheck_windows_build_ok": "Seat check. {build} is the Windows build number.",
 	"seatcheck_windows_build_old": "Seat check. {build} is the Windows build number.",

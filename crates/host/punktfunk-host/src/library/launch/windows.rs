@@ -335,33 +335,25 @@ fn seat_steam_missing() -> bool {
 }
 
 /// `steam.exe` with `uri`, else `explorer.exe` for the `steam://` handler in the user's hive. A
-/// Windows seat starts only its own copy under its own IPC name ([`pf_seats::steam`]): any other
-/// Steam closes the one running in another session. `None` on a seat until that copy exists.
+/// Windows seat starts only its own copy ([`pf_seats::steam`]). `None` on a seat until that copy
+/// exists.
 fn steam_cmdline(uri: &str) -> Option<String> {
-    if !pf_paths::seat::role().is_seat_host() {
-        return Some(match steam_exe() {
-            Some(exe) => format!("\"{}\" \"{uri}\"", exe.display()),
-            None => format!("explorer.exe \"{uri}\""),
-        });
-    }
-    let exe = pf_paths::seat::seat_steam().filter(|exe| exe.is_file());
-    match (exe, pf_paths::seat::seat_id().ok().flatten()) {
-        (Some(exe), Some(id)) => Some(seat_steam_cmdline(&exe, &id, uri)),
-        _ => {
+    let seat = pf_paths::seat::role().is_seat_host();
+    let exe = if seat {
+        pf_paths::seat::seat_steam().filter(|exe| exe.is_file())
+    } else {
+        steam_exe()
+    };
+    match exe {
+        Some(exe) => Some(format!("\"{}\" \"{uri}\"", exe.display())),
+        None if seat => {
             tracing::warn!(
                 "this seat has no Steam client of its own yet; its Steam titles don't start"
             );
             None
         }
+        None => Some(format!("explorer.exe \"{uri}\"")),
     }
-}
-
-fn seat_steam_cmdline(exe: &std::path::Path, seat_id: &str, uri: &str) -> String {
-    format!(
-        "\"{}\" -master_ipc_name_override {} \"{uri}\"",
-        exe.display(),
-        pf_seats::steam::ipc_name(seat_id)
-    )
 }
 
 /// Heroic's link as `Heroic.exe`'s argv, which a cold or a running Heroic both read, so no
@@ -1239,19 +1231,6 @@ mod tests {
         );
         // No `_` → nothing to reduce; must not invent a hash.
         assert!(pfn_from_full("NoUnderscore", "NoUnderscore").is_none());
-    }
-
-    #[test]
-    fn a_seat_starts_its_own_steam_under_its_own_name() {
-        let line = seat_steam_cmdline(
-            std::path::Path::new(r"C:\Users\pf_seat1\Steam\steam.exe"),
-            "0123456789abcdef0123456789abcdef",
-            "steam://rungameid/570",
-        );
-        assert_eq!(
-            line,
-            r#""C:\Users\pf_seat1\Steam\steam.exe" -master_ipc_name_override pfseat0123456789abcdef0123456789abcdef "steam://rungameid/570""#
-        );
     }
 
     #[test]

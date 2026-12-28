@@ -39,6 +39,8 @@ mod rdp;
 mod seat_listener;
 #[cfg(windows)]
 mod steam;
+#[cfg(windows)]
+mod steam_sessions;
 pub(crate) mod step;
 #[cfg(windows)]
 mod supervisor;

@@ -788,6 +788,7 @@
 	"seatcheck_steam_installed": "Steam è installato in {path}. Ogni postazione ne riceve una copia propria.",
 	"seatcheck_steam_libraries_unreachable": "Su questa postazione Steam non riesce ad aprire le librerie di giochi dell’host, quindi quei giochi mancano. Riavvia la postazione. Se mancano ancora, segnala un bug.",
 	"seatcheck_steam_none": "Steam non è installato, quindi le postazioni non hanno Steam.",
+	"seatcheck_steam_older": "Steam era già aperto su questo PC quando le postazioni sono state attivate, quindi link e avvii di giochi non raggiungono uno Steam aperto su una postazione. Chiudi Steam una volta sul PC e sulle postazioni, poi riaprilo.",
 	"seatcheck_steam_sandboxed": "Su questa postazione Steam è un’app Flatpak o Snap, quindi non vede le librerie di giochi dell’host. Per avere quei giochi qui, installa sull’host il pacchetto Steam della tua distribuzione.",
 	"seatcheck_systemd_missing": "Questo host non esegue systemd, che le postazioni richiedono.",
 	"seatcheck_systemd_ok": "Questo host esegue systemd",

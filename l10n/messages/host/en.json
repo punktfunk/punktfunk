@@ -867,6 +867,7 @@
 	"seatcheck_steam_installed": "Steam is installed in {path}. Each seat gets a copy of its own.",
 	"seatcheck_steam_libraries_unreachable": "Its Steam can't open the host's game libraries, so those games are missing on this seat. Restart the seat. If they're still missing, report a bug.",
 	"seatcheck_steam_none": "Steam isn't installed, so seats have no Steam.",
+	"seatcheck_steam_older": "Steam was already open on this PC when seats came on, so links and game starts don't reach a Steam that is open on a seat. Quit Steam once on the PC and on the seats, then open it again.",
 	"seatcheck_steam_sandboxed": "Its Steam is a Flatpak or Snap app, so it can't see the host's game libraries. To get those games on this seat, install your distribution's Steam package on the host.",
 	"seatcheck_systemd_missing": "This host doesn't run systemd, which seats need.",
 	"seatcheck_systemd_ok": "This host runs systemd",

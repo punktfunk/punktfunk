@@ -788,6 +788,7 @@
 	"seatcheck_steam_installed": "O Steam está instalado em {path}. Cada posto recebe uma cópia própria.",
 	"seatcheck_steam_libraries_unreachable": "O Steam do posto não consegue abrir as bibliotecas de jogos do host, então esses jogos não aparecem neste posto. Reinicie o posto. Se eles continuarem sem aparecer, relate um bug.",
 	"seatcheck_steam_none": "O Steam não está instalado, então os postos ficam sem Steam.",
+	"seatcheck_steam_older": "O Steam já estava aberto neste PC quando os postos foram ativados, então links e inícios de jogos não chegam a um Steam aberto em um posto. Feche o Steam uma vez no PC e nos postos e abra-o de novo.",
 	"seatcheck_steam_sandboxed": "O Steam do posto é um app Flatpak ou Snap, então não enxerga as bibliotecas de jogos do host. Para ter esses jogos neste posto, instale no host o pacote do Steam da sua distribuição.",
 	"seatcheck_systemd_missing": "Este host não executa o systemd, que os postos exigem.",
 	"seatcheck_systemd_ok": "Este host usa o systemd",
