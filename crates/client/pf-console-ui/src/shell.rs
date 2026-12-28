@@ -1144,10 +1144,16 @@ impl Shell {
     }
 
     /// A pairing ended. Its answer reaches the Pair screen on top only when that screen sent the
-    /// request.
+    /// request. A list that waited for this host's pairing is asked for again.
     fn paired(&mut self, answer: PairStatus) {
         let req = &answer.req;
         let asked = matches!(self.stack.last(), Some(Screen::Pair(p)) if p.sent(req));
+        let waiting = Events::wants_pairing(&self.library);
+        let refetch = (self.hosts.iter()).find(|h| {
+            let paired = matches!(&answer.phase, PairPhase::Paired { key } if *key == h.key);
+            paired && waiting.as_ref() == Some(&h.fp_hex)
+        });
+        let refetch = refetch.map(ConsoleCmd::fetch_library);
         self.pair_step(match answer.phase {
             PairPhase::Idle | PairPhase::Busy => return,
             PairPhase::Failed(why) => pair::Event::Failed { why, asked },
@@ -1161,6 +1167,9 @@ impl Shell {
             },
         });
         self.pair_moved();
+        if let Some(fetch) = refetch {
+            self.send_cmd(fetch);
+        }
     }
 
     fn pair_moved(&mut self) {

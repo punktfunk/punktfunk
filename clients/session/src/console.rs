@@ -2399,6 +2399,7 @@ fn spawn_fetch(
                             title: pf_l10n::client::lib_load_failed().into(),
                             body: e.to_string(),
                             can_retry: e.can_retry(),
+                            pair: e.needs_pairing(),
                         };
                         shared.set_phase(&req, error);
                     }

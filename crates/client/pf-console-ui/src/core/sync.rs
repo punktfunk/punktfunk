@@ -10,7 +10,7 @@
 
 use super::hold::TitleStatus;
 use super::timers::{Timer, Timers};
-use crate::library::{LibraryGame, LibraryShared};
+use crate::library::{LibraryGame, LibraryPhase, LibraryShared};
 use crate::model::{
     AppUpdate, BtAdapter, ConsoleShared, HiddenAnswer, HideAnswer, HostRow, LicenseSection,
     PadSessionStatus, PadTestState, PairStatus, ProfilesAnswer, SeatWake, SpeedStatus, WakeStatus,
@@ -292,6 +292,12 @@ impl Events {
     /// The host whose titles the shared list holds, or is being sent.
     pub(crate) fn fetched_host(library: &LibraryShared) -> String {
         library.req().host
+    }
+
+    /// The host whose titles the shared list lacks until this device pairs with it again.
+    pub(crate) fn wants_pairing(library: &LibraryShared) -> Option<String> {
+        let shelf = library.snapshot();
+        matches!(shelf.phase, LibraryPhase::Error { pair: true, .. }).then_some(shelf.host)
     }
 
     /// The title `id` as the shelf lists it.

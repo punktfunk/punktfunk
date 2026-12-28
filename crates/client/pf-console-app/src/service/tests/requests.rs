@@ -124,6 +124,7 @@ impl Paired {
                     title,
                     body,
                     can_retry,
+                    ..
                 } => Some((title, body, can_retry)),
                 _ => None,
             }
@@ -560,18 +561,21 @@ fn each_failure_kind_has_its_sentence() {
     for (kind, sentence, retry) in kinds {
         let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
         let why = format!("{kind:?}");
+        let pairs = matches!(kind, LibraryError::NotPaired | LibraryError::PinMismatch);
         run.load_library(PIN, Err(kind));
         let (phase, _) = run.handles.library.shelf_for_test();
         let LibraryPhase::Error {
             title,
             body,
             can_retry,
+            pair,
         } = phase
         else {
             panic!("{why} is not an error");
         };
         assert_eq!(title, client::lib_load_failed(), "{why}");
         assert_eq!((body.as_str(), can_retry), (sentence, retry), "{why}");
+        assert_eq!(pair, pairs, "{why}");
     }
 }
 

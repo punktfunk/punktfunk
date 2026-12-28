@@ -716,6 +716,7 @@ fn shelf_error(e: &LibraryError) -> LibraryPhase {
         title: pf_l10n::client::lib_load_failed().into(),
         body: sentence(e),
         can_retry: e.can_retry(),
+        pair: e.needs_pairing(),
     }
 }
 
