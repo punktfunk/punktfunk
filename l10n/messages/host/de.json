@@ -843,6 +843,7 @@
 	"seatcheck_steam_installed": "Steam ist in {path} installiert. Jeder Seat bekommt eine eigene Kopie.",
 	"seatcheck_steam_libraries_unreachable": "Sein Steam kann die Spielbibliotheken des Hosts nicht öffnen, deshalb fehlen diese Spiele auf diesem Seat. Starte den Seat neu. Fehlen sie danach noch, melde einen Fehler.",
 	"seatcheck_steam_none": "Steam ist nicht installiert, deshalb haben Seats kein Steam.",
+	"seatcheck_steam_older": "Steam war auf diesem PC schon offen, als die Seats eingeschaltet wurden. Deshalb kommen Links und Spielstarts nicht in einem Steam an, das auf einem Seat offen ist. Beende Steam einmal auf dem PC und auf den Seats und öffne es dann wieder.",
 	"seatcheck_steam_sandboxed": "Sein Steam ist eine Flatpak- oder Snap-App und sieht deshalb die Spielbibliotheken des Hosts nicht. Damit diese Spiele auf diesem Seat erscheinen, installiere auf dem Host das Steam-Paket deiner Distribution.",
 	"seatcheck_systemd_missing": "Dieser Host nutzt kein systemd, das Seats aber brauchen.",
 	"seatcheck_systemd_ok": "Auf diesem Host läuft systemd",

@@ -1,9 +1,8 @@
 //! A seat's own Steam client: what it copies from the box's install, and how it starts.
 //!
-//! On Windows, one Steam runs per IPC name on a machine. A second start under the default name
-//! closes the Steam that runs under it, in any session and from any folder. So each Windows seat
-//! gets a copy of the box's client in its own profile and starts it only under [`ipc_name`].
-//! The box keeps the default name.
+//! Each Windows seat gets a copy of the box's client in its own profile: two Steams in one folder
+//! overwrite each other's sign-ins and settings. `windows::steam_sessions` lets the copies run
+//! beside the box's.
 //!
 //! The games stay the box's: the copy lists the box's library folders after its own.
 
@@ -40,39 +39,28 @@ pub fn skipped(name: &str) -> bool {
         || name == "clientregistry.blob"
 }
 
-/// The `-master_ipc_name_override` every start of seat `seat_id`'s copy carries.
-pub fn ipc_name(seat_id: &str) -> String {
-    format!("pfseat{seat_id}")
-}
-
-/// The arguments that start a seat's copy under its own name.
-pub fn ipc_args(ipc: &str) -> String {
-    format!("-master_ipc_name_override {ipc}")
-}
-
-/// A Windows command line that starts `exe` under `ipc`, then `rest`.
-pub fn seat_command(exe: &str, ipc: &str, rest: &str) -> String {
-    let rest = rest.trim();
-    let mut line = format!("\"{exe}\" {}", ipc_args(ipc));
-    if !rest.is_empty() {
-        line.push(' ');
-        line.push_str(rest);
-    }
-    line
-}
-
-/// Steam's autostart line pointed at the seat's copy under `ipc`, its other switches kept. Steam
-/// writes `"<its steam.exe>" -silent`, which would start the copy under the box's name.
-pub fn autostart_line(line: &str, exe: &str, ipc: &str) -> String {
+/// What follows the program in a Windows command line.
+pub fn arguments(line: &str) -> &str {
     let line = line.trim();
-    let rest = match line.strip_prefix('"') {
+    match line.strip_prefix('"') {
         Some(quoted) => quoted.split_once('"').map_or("", |(_, rest)| rest),
         None => line
             .split_once(char::is_whitespace)
             .map_or("", |(_, rest)| rest),
-    };
+    }
+    .trim()
+}
+
+/// A Windows command line that starts `exe` with `rest`.
+pub fn seat_command(exe: &str, rest: &str) -> String {
+    format!("\"{exe}\" {rest}").trim_end().to_owned()
+}
+
+/// Steam's autostart line pointed at the seat's copy, its switches kept. The IPC name that an
+/// older host gave the copy goes: a Steam started under one takes no links.
+pub fn autostart_line(line: &str, exe: &str) -> String {
     let mut kept = Vec::new();
-    let mut words = rest.split_whitespace();
+    let mut words = arguments(line).split_whitespace();
     while let Some(word) = words.next() {
         if word.eq_ignore_ascii_case("-master_ipc_name_override") {
             words.next();
@@ -80,7 +68,7 @@ pub fn autostart_line(line: &str, exe: &str, ipc: &str) -> String {
             kept.push(word);
         }
     }
-    seat_command(exe, ipc, &kept.join(" "))
+    seat_command(exe, &kept.join(" "))
 }
 
 /// Copies `src` to `dst` without the [`skipped`] entries. The copy lands in `<dst>.partial` and
@@ -422,31 +410,37 @@ mod tests {
     const EXE: &str = r"C:\Users\pf_seat1\Steam\steam.exe";
 
     #[test]
-    fn a_seat_command_names_the_copy_and_its_ipc_name() {
-        assert_eq!(
-            seat_command(EXE, "pfseatab", r#"-- "%1""#),
-            r#""C:\Users\pf_seat1\Steam\steam.exe" -master_ipc_name_override pfseatab -- "%1""#
-        );
-        assert_eq!(
-            seat_command(EXE, "pfseatab", " "),
-            r#""C:\Users\pf_seat1\Steam\steam.exe" -master_ipc_name_override pfseatab"#
-        );
+    fn a_start_keeps_its_arguments_when_the_copy_takes_it_over() {
+        for (line, want) in [
+            (
+                r#""C:\Program Files (x86)\Steam\steam.exe" -- "steam://rungameid/570""#,
+                r#""C:\Users\pf_seat1\Steam\steam.exe" -- "steam://rungameid/570""#,
+            ),
+            (
+                r"C:\Steam\steam.exe -silent",
+                r#""C:\Users\pf_seat1\Steam\steam.exe" -silent"#,
+            ),
+            (
+                r"C:\Steam\steam.exe",
+                r#""C:\Users\pf_seat1\Steam\steam.exe""#,
+            ),
+        ] {
+            assert_eq!(seat_command(EXE, arguments(line)), want, "{line}");
+        }
     }
 
-    /// Steam's own line, the box's install, a bare path and our own line all come out as one
-    /// start of the copy under the seat's name, with `-silent` kept.
+    /// Steam's own line, the box's install, a bare path and a line of an older host all come out
+    /// as one plain start of the copy, with `-silent` kept.
     #[test]
-    fn an_autostart_line_starts_the_copy_under_the_seats_name() {
-        let want =
-            r#""C:\Users\pf_seat1\Steam\steam.exe" -master_ipc_name_override pfseatab -silent"#;
+    fn an_autostart_line_starts_the_copy() {
+        let want = r#""C:\Users\pf_seat1\Steam\steam.exe" -silent"#;
         for line in [
-            r#""C:\Users\pf_seat1\Steam\steam.exe" -silent"#,
+            want,
             r#""C:\Program Files (x86)\Steam\steam.exe" -silent"#,
             r#"C:\Users\pf_seat1\Steam\steam.exe -silent"#,
-            want,
             r#""C:\Users\pf_seat1\Steam\steam.exe" -master_ipc_name_override pfseatold -silent"#,
         ] {
-            assert_eq!(autostart_line(line, EXE, "pfseatab"), want, "{line}");
+            assert_eq!(autostart_line(line, EXE), want, "{line}");
         }
     }
 
@@ -717,13 +711,5 @@ mod tests {
         // Steam spells a folder its own way: the same folder is not listed twice.
         let respelled = healed.replace("Program Files", "PROGRAM FILES");
         assert_eq!(seat_library_list(Some(&respelled), own, &shared), respelled);
-    }
-
-    #[test]
-    fn each_seat_has_its_own_ipc_name() {
-        assert_eq!(
-            ipc_name("0123456789abcdef0123456789abcdef"),
-            "pfseat0123456789abcdef0123456789abcdef"
-        );
     }
 }

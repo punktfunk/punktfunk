@@ -75,6 +75,13 @@ impl SeatsSlot {
                 };
             }
         };
+        let (steams, steams_stop) = (backend.clone(), Arc::clone(&stop));
+        let spawned = std::thread::Builder::new()
+            .name("seats-steam".into())
+            .spawn(move || steams.keep_steams_apart(&steams_stop));
+        if let Err(error) = spawned {
+            tracing::error!("seat steam thread did not start: {error}");
+        }
         backend.equip_pads(Arc::new(DeskPads), &service.ledger());
         let loop_stop = Arc::clone(&stop);
         let loop_backend = backend.clone();
