@@ -276,6 +276,12 @@ pub(crate) fn grown(size: i32, step: i32, cap: i32) -> i32 {
     (size + step).min(cap)
 }
 
+/// Whether an output took more sound in `elapsed_ms` than any device plays: that time, plus half
+/// a second for the buffers it fills. Such an output discards what it takes.
+pub(crate) fn outruns_the_clock(frames: u64, elapsed_ms: u64, rate_hz: u32) -> bool {
+    frames * 1000 > (elapsed_ms + 500) * u64::from(rate_hz)
+}
+
 /// When the newest frame written plays, ns on the timestamp's clock: the timestamp's time plus
 /// the frames written past its position, at `rate_hz`.
 pub(crate) fn heard_at(at_ns: i64, position: i64, written: i64, rate_hz: u32) -> i64 {
@@ -674,6 +680,18 @@ mod tests {
         for (row, size, step, cap, want) in rows {
             assert_eq!(grown(size, step, cap), want, "{row}");
         }
+    }
+
+    /// Frames a second as measured on a Xiaomi MiTV-AFMU1, 7.1 at 48 kHz: 48 000 in 16-bit,
+    /// which it plays, and at least 63 000 in float, which stays silent.
+    #[test]
+    fn only_an_output_that_discards_its_sound_outruns_the_clock() {
+        let caught = |per_s: u64, buffered: u64| {
+            (0..=2_000).any(|ms| outruns_the_clock(buffered + per_s * ms / 1000, ms, 48_000))
+        };
+        assert!(!caught(48_000, 4_100), "16-bit, its buffer filled at once");
+        assert!(!caught(48_100, 20_000), "a fast clock and a 400 ms buffer");
+        assert!(caught(63_000, 0), "float");
     }
 
     #[test]

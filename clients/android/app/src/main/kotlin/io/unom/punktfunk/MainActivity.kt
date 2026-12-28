@@ -377,6 +377,14 @@ class MainActivity : FragmentActivity() {
      */
     private var sc2MoveFocus: ((androidx.compose.ui.focus.FocusDirection) -> Boolean)? = null
 
+    /** Only for settings that ask for lossless surround, since it takes the TV's surround output. */
+    private fun testSurroundAtStart() {
+        val s = SettingsStore(this).load()
+        if (s.audioChannels <= 2 || s.audioFormatWire() == AUDIO_FORMAT_WIRE_UNSPECIFIED) return
+        val isTv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        NativeBridge.nativeTestSurround(s.audioChannels, s.lowLatencyMode, isTv)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashLog.install(applicationContext)
         super.onCreate(savedInstanceState)
@@ -398,6 +406,7 @@ class MainActivity : FragmentActivity() {
         }
         StreamKeepAliveService.renameChannel(this)
         readVendorKeysAtStart()
+        testSurroundAtStart()
         pendingDeepLink = link
         // The friend was sending the device's code when the system ended the app: wait again.
         val joining = savedInstanceState?.getString(JOINING_LINK)

@@ -14,8 +14,8 @@
 
 use crate::audio_format::{surround_format, DeviceFormat};
 use crate::audio_policy::{
-    grant_matches, grown, heard_at, ladder_for, sent, DecodeExit, Next, NoDevice, OpenRung, Perf,
-    Sharing, Supervisor, XrunGrowth, REOPEN_ATTEMPTS,
+    grant_matches, grown, heard_at, ladder_for, outruns_the_clock, sent, DecodeExit, Next,
+    NoDevice, OpenRung, Perf, Sharing, Supervisor, XrunGrowth, REOPEN_ATTEMPTS,
 };
 use crate::sys::sysprop;
 use ndk::audio::{
@@ -30,8 +30,8 @@ use std::collections::VecDeque;
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// What one playback open attempt yields: the output, plus both halves of the PCM hand-off — the
 /// sender the decode thread fills and the receiver that returns drained buffers for refill.
@@ -141,6 +141,8 @@ struct Counters {
     /// start watchdog in [`arm`] needs: a device that is pulling but un-primed still ticks this,
     /// a stream that opened into the void ticks nothing at all.
     callbacks: AtomicU64,
+    /// Frames the device asked for, silence included, for [`outruns_the_clock`].
+    frames_pulled: AtomicU64,
 }
 
 /// Whether the A/V sync loop runs this session. `false` leaves `JitterPolicy`'s sync target at
@@ -292,6 +294,8 @@ fn with_layout(builder: AudioStreamBuilder, channels: u8) -> AudioStreamBuilder 
 /// the host-resolved layout does not exist until `Welcome`. It carries playback's speaker mask:
 /// a 5.1 mask can route to another output than a bare count, at another rate.
 pub fn output_rate_is_openable(rate_hz: u32, channels: u8) -> bool {
+    // A running [`discards_surround`] test holds the output this asks about.
+    drop(DISCARDS.lock());
     let built = AudioStreamBuilder::new().map(|b| {
         let channels = punktfunk_core::audio::normalize_channels(channels);
         with_layout(b.direction(AudioDirection::Output), channels)
@@ -591,24 +595,7 @@ fn supervise_format(
     // consumes the target), the decode thread owns the timestamps (so it computes the target).
     // Atomics (`AudioSyncCell`), because the callback must not block on the thread that decodes.
     let sync: Arc<punktfunk_core::audio::AudioSyncCell> = Arc::default();
-    // API 29–31 open surround as channel indices with no mask to fix it, so an `AudioTrack`
-    // plays it. API 28 still derives the speakers from the count.
-    let no_mask =
-        fmt.channels > 2 && crate::sys::sdk_int() >= 29 && set_channel_mask_fn().is_none();
-    let track = no_mask && crate::audio_track::available();
-    if no_mask && !track {
-        log::warn!("audio: no Java VM for an AudioTrack — surround opens as channel indices");
-    }
-    // Either signal counts. Kotlin's `FEATURE_LEANBACK` is the authoritative one; the sysprop
-    // catches a device reached through some path that did not pass the flag, and neither answering
-    // simply keeps the phone ladder.
-    let ladder = ladder_for(
-        is_tv || is_tv_device(),
-        fmt.rate_hz,
-        track,
-        sysprop(c"debug.punktfunk.audio_sharing").as_deref(),
-        sysprop(c"debug.punktfunk.audio_perf").as_deref(),
-    );
+    let ladder = open_ladder(fmt, is_tv);
     // The one line that says what this session actually resolved — the `Welcome`'s answer, not the
     // request. A report of "hi-res is on but it sounds the same" is triaged from here: `codec=0`
     // means the host declined and the session is ordinary Opus, and the host's own log says why.
@@ -636,7 +623,7 @@ fn supervise_format(
         let disconnected = Arc::new(AtomicBool::new(false));
         // Asked per open: the sink can change between two, and its formats with it.
         let format = if fmt.channels > 2 {
-            device_surround_format(fmt, game_audio)
+            device_surround_format(fmt, game_audio, is_tv, shutdown)
         } else {
             DeviceFormat::Float
         };
@@ -713,11 +700,116 @@ fn supervise_format(
     carry.filter(|pkt| pkt.new_format.is_some())
 }
 
-/// [`surround_format`] for the current sink, with the device's answers logged.
+/// [`ladder_for`] on this device.
+fn open_ladder(fmt: PlaneFormat, is_tv: bool) -> Vec<OpenRung> {
+    // API 29–31 open surround as channel indices with no mask to fix it, so an `AudioTrack`
+    // plays it. API 28 still derives the speakers from the count.
+    let no_mask =
+        fmt.channels > 2 && crate::sys::sdk_int() >= 29 && set_channel_mask_fn().is_none();
+    let track = no_mask && crate::audio_track::available();
+    if no_mask && !track {
+        log::warn!("audio: no Java VM for an AudioTrack — surround opens as channel indices");
+    }
+    // Either signal counts. Kotlin's `FEATURE_LEANBACK` is the authoritative one; the sysprop
+    // catches a device reached through some path that did not pass the flag, and neither answering
+    // simply keeps the phone ladder.
+    ladder_for(
+        is_tv || is_tv_device(),
+        fmt.rate_hz,
+        track,
+        sysprop(c"debug.punktfunk.audio_sharing").as_deref(),
+        sysprop(c"debug.punktfunk.audio_perf").as_deref(),
+    )
+}
+
+/// How long [`discards_surround`] listens to an output that keeps real time.
+const DISCARD_TEST: Duration = Duration::from_secs(2);
+
+/// [`discards_surround`]'s answer, kept until the app restarts. Locked while the test runs, so a
+/// session that starts meanwhile waits for the output and the answer.
+static DISCARDS: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Test surround ahead of the first session, on a thread of its own. `channels` is the setting.
+pub fn test_surround(channels: u8, game_audio: bool, is_tv: bool) {
+    let fmt = PlaneFormat::from_welcome(
+        punktfunk_core::quic::AUDIO_CODEC_PCM,
+        punktfunk_core::audio::SAMPLE_RATE_HZ,
+        24,
+        channels,
+        0,
+        0,
+    );
+    let test = move || device_surround_format(fmt, game_audio, is_tv, &AtomicBool::new(false));
+    let thread = std::thread::Builder::new().name("pf-audio-test".into());
+    if let Err(e) = thread.spawn(test) {
+        log::warn!("audio: surround test did not start ({e})");
+    }
+}
+
+/// Whether the output accepts surround in `format` and then discards it, which its list of
+/// formats does not say. Plays silence, since the pace shows without sound. `None` when no output
+/// opened or it went away, so the next session asks again.
+fn discards_surround(
+    fmt: PlaneFormat,
+    format: DeviceFormat,
+    game_audio: bool,
+    is_tv: bool,
+    shutdown: &AtomicBool,
+) -> Option<bool> {
+    let playout = AudioPlayout {
+        tuning: punktfunk_core::audio::JitterTuning::AAUDIO,
+        format: fmt,
+    };
+    let (counters, disconnected) = (Arc::<Counters>::default(), Arc::<AtomicBool>::default());
+    let ctx = OpenCtx {
+        fmt,
+        playout,
+        hard_cap_max: fmt.ms_samples(playout.tuning.hard_cap_ms),
+        game_audio,
+        format,
+        counters: &counters,
+        sync: &Arc::default(),
+        disconnected: &disconnected,
+        shutdown,
+    };
+    let live = open_any(&open_ladder(fmt, is_tv), &ctx)?;
+    let (started, before) = (
+        Instant::now(),
+        counters.frames_pulled.load(Ordering::Relaxed),
+    );
+    let answer = loop {
+        nap(shutdown, 50);
+        let frames = counters.frames_pulled.load(Ordering::Relaxed) - before;
+        let elapsed = started.elapsed();
+        if outruns_the_clock(frames, elapsed.as_millis() as u64, fmt.rate_hz) {
+            break Some(true);
+        }
+        if shutdown.load(Ordering::Relaxed) || disconnected.load(Ordering::Relaxed) {
+            break None;
+        }
+        if elapsed >= DISCARD_TEST {
+            break Some(false);
+        }
+    };
+    live.output.stop();
+    drop(live);
+    log::info!("audio: silent {format:?} surround test — discarded: {answer:?}");
+    // Some devices hand a stream opened right after a close to the stereo mixer.
+    nap(shutdown, REOPEN_SETTLE_MS);
+    answer
+}
+
+/// [`surround_format`] for the current sink, with the device's answers logged. A format deeper
+/// than 16 bits must pass [`discards_surround`] once per app start.
 ///
 /// 24- and 32-bit are asked only where AAudio plays surround: [`crate::audio_track`] writes
 /// neither, and Android has no name for them below API 31.
-fn device_surround_format(fmt: PlaneFormat, game_audio: bool) -> DeviceFormat {
+fn device_surround_format(
+    fmt: PlaneFormat,
+    game_audio: bool,
+    is_tv: bool,
+    shutdown: &AtomicBool,
+) -> DeviceFormat {
     use DeviceFormat::{Float, Pcm16, Pcm24, Pcm32};
     let deep = set_channel_mask_fn().is_some();
     let listed: Vec<DeviceFormat> = [Pcm32, Pcm24, Pcm16, Float]
@@ -733,9 +825,19 @@ fn device_surround_format(fmt: PlaneFormat, game_audio: bool) -> DeviceFormat {
             })
         })
         .collect();
-    let format = surround_format(fmt.bits, |f| listed.contains(&f));
+    let lists = |f| listed.contains(&f);
+    let mut format = surround_format(fmt.bits, lists);
+    if format != Pcm16 && lists(format) && lists(Pcm16) {
+        let mut answer = DISCARDS.lock().unwrap_or_else(PoisonError::into_inner);
+        if answer.is_none() {
+            *answer = discards_surround(fmt, format, game_audio, is_tv, shutdown);
+        }
+        if *answer == Some(true) {
+            format = Pcm16;
+        }
+    }
     log::info!(
-        "audio: {} ch multichannel output takes {listed:?} — opening {format:?}",
+        "audio: {} ch multichannel output takes {listed:?} — using {format:?}",
         fmt.channels
     );
     format
@@ -874,6 +976,9 @@ impl Render {
 
     /// Drain the decoded chunks into the ring, run the jitter policy, and hand AAudio `out`.
     fn fill(&mut self, out: &mut [f32], num_frames: i32) {
+        self.counters
+            .frames_pulled
+            .fetch_add(num_frames as u64, Ordering::Relaxed);
         // Drain WITHOUT freeing on the RT thread: `drain(..)` empties each Vec but keeps its
         // capacity, then the empty buffer is handed back for reuse. The only RT-thread free is
         // the rare case where the recycle channel is momentarily full.

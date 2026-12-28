@@ -714,6 +714,22 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartAudio(
     })
 }
 
+/// `NativeBridge.nativeTestSurround(channels, lowLatencyMode, isTv)` — see
+/// [`crate::audio::test_surround`]. Returns at once.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeTestSurround(
+    _env: EnvUnowned,
+    _this: JObject,
+    channels: jint,
+    low_latency_mode: jboolean,
+    is_tv: jboolean,
+) {
+    jni_guard((), || {
+        crate::audio::test_surround(channels as u8, low_latency_mode, is_tv);
+    })
+}
+
 /// `NativeBridge.nativeStopAudio(handle)` — stop + join the audio thread and close AAudio (without
 /// closing the session). No-op on `0`.
 #[cfg(target_os = "android")]
