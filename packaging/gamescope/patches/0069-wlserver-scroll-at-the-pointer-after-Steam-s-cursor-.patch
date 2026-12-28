@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: enricobuehler <buehler@unom.io>
+Date: Mon, 28 Dec 2026 08:46:16 +0000
+Subject: [PATCH] wlserver: scroll at the pointer after Steam's cursor hid
+
+When the cursor hides over Steam, checkSuspension tells Steam the
+pointer is in the corner of its window, so that nothing there looks
+hovered. A wheel turn then scrolls whatever is in that corner: scrolling
+a page without moving the pointer stops working after the hide delay.
+
+Remember which surface was told the fake position. A wheel turn over it
+sends a zero motion first, which gives Steam the real position and shows
+the cursor. A game is told no fake position, so its hidden cursor stays
+hidden.
+
+A wheel turn also restarts the hide delay of a cursor that shows, so it
+does not hide and come back while a page scrolls.
+---
+ src/wlserver.cpp | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/wlserver.cpp b/src/wlserver.cpp
+index eb86c4fe..8045c192 100644
+--- a/src/wlserver.cpp
++++ b/src/wlserver.cpp
+@@ -4126,6 +4126,10 @@ static bool wlserver_apply_constraint( double *dx, double *dy )
+ 	return true;
+ }
+ 
++// The surface whose client was told a pointer position other than the real one, until the next
++// real motion. See wlserver_fake_mouse_pos.
++static struct wlr_surface *s_pFakePosSurface = nullptr;
++
+ void wlserver_mousemotion( double dx, double dy, uint32_t time )
+ {
+ 	assert( wlserver_is_lock_held() );
+@@ -4163,6 +4167,7 @@ void wlserver_mousemotion( double dx, double dy, uint32_t time )
+ 	if ( !pConstraint || pConstraint == pOldConstraint || pConstraint->type != WLR_POINTER_CONSTRAINT_V1_LOCKED )
+ 		wlr_seat_pointer_notify_motion( wlserver.wlr.seat, time, sx, sy );
+ 	wlr_seat_pointer_notify_frame( wlserver.wlr.seat );
++	s_pFakePosSurface = nullptr;
+ }
+ 
+ void wlserver_mousewarp( double x, double y, uint32_t time, bool bSynthetic )
+@@ -4192,6 +4197,7 @@ void wlserver_mousewarp( double x, double y, uint32_t time, bool bSynthetic )
+ 	if ( !pConstraint || pConstraint == pOldConstraint || pConstraint->type != WLR_POINTER_CONSTRAINT_V1_LOCKED )
+ 		wlr_seat_pointer_notify_motion( wlserver.wlr.seat, time, sx, sy );
+ 	wlr_seat_pointer_notify_frame( wlserver.wlr.seat );
++	s_pFakePosSurface = nullptr;
+ }
+ 
+ void wlserver_fake_mouse_pos( double x, double y )
+@@ -4199,6 +4205,7 @@ void wlserver_fake_mouse_pos( double x, double y )
+ 	// Fake a pos for eg. hiding true cursor state from Steam.
+ 	wlr_seat_pointer_notify_motion( wlserver.wlr.seat, 0, x, y );
+ 	wlr_seat_pointer_notify_frame( wlserver.wlr.seat );
++	s_pFakePosSurface = wlserver.wlr.seat->pointer_state.focused_surface;
+ }
+ 
+ void wlserver_mousebutton( int button, bool press, uint32_t time )
+@@ -4225,6 +4232,15 @@ void wlserver_mousewheel( double flX, double flY, uint32_t time )
+ {
+ 	assert( wlserver_is_lock_held() );
+ 
++	// A client scrolls what is under the pointer. Steam was told the pointer is in its corner when
++	// the cursor hid, so a zero motion tells it the real place and shows the cursor again. A game
++	// is told no such place, and its hidden cursor stays hidden. Scrolling keeps a cursor that is
++	// visible from hiding.
++	if ( s_pFakePosSurface && s_pFakePosSurface == wlserver.wlr.seat->pointer_state.focused_surface )
++		wlserver_mousemotion( 0.0, 0.0, time );
++	else if ( !wlserver.bCursorHidden )
++		wlserver.ulLastMovedCursorTime = get_time_in_nanos();
++
+ 	wlr_seat_pointer_notify_axis( wlserver.wlr.seat, time, WL_POINTER_AXIS_HORIZONTAL_SCROLL, flX, flX * WLR_POINTER_AXIS_DISCRETE_STEP, WL_POINTER_AXIS_SOURCE_WHEEL, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL );
+ 	wlr_seat_pointer_notify_axis( wlserver.wlr.seat, time, WL_POINTER_AXIS_VERTICAL_SCROLL, flY, flY * WLR_POINTER_AXIS_DISCRETE_STEP, WL_POINTER_AXIS_SOURCE_WHEEL, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL );
+ 	wlr_seat_pointer_notify_frame( wlserver.wlr.seat );
+-- 
+2.56.1
+

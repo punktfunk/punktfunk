@@ -59,6 +59,7 @@ The patches here add the missing half, and nothing else. See
 | `0066-rendervulkan-filter-a-picture-larger-than-the-captur.patch` | A game that renders above the output size, through Steam's per-game resolution or `-w`/`-h`, goes through two Lanczos-3 passes in the capture, the kernel the host's encoders and the clients shrink with. The blit takes one tap per pixel, so at half size it shows one texel of four, with jagged lines and text. Automatic; the Nearest and Pixel filters keep hard texels | **Yes** — but `vulkan_composite`, which paints a real screen, would need it too |
 | `0067-steamcompmgr-let-a-client-keep-the-X-focus-on-its-ow.patch` | The FocusOut handler takes the X focus back when it leaves the keyboard target's window, and counts a menu of that same window as elsewhere. Steam's desktop client focuses each menu as it maps and closes one that loses focus, so its menus closed at once. The focus now stays on an override-redirect window of the same app and is taken back when the menu closes. Overlays, `GAMESCOPE_NO_FOCUS` windows (`0008`) and Proton's windows (`_WINE_HWND_STYLE`) keep upstream's rule | **Yes** — any client that focuses its own menus is affected |
 | `0068-pipewire-paint-a-first-frame-for-a-consumer-that-att.patch` | The capture pushes a frame when a commit it shows changed since its last push, whoever that push went to. A host that came back to a kept session whose app stood still got no frame, took the display for dead and closed it, and the app with it. Each start of a stream now repaints once | **Yes** — upstream keeps the same memory across consumers |
+| `0069-wlserver-scroll-at-the-pointer-after-Steam-s-cursor-.patch` | gamescope tells Steam the pointer is in the corner of its window when the cursor hides, so a scroll without a motion landed there and moved nothing. A wheel turn over Steam now gives it the real position first and shows the cursor, and scrolling keeps a visible cursor from hiding. A cursor hidden over a game stays hidden | **Yes** — upstream sends the wheel to that corner too |
 
 ### Why the headless patch matters
 
@@ -192,10 +193,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr55` | …and a game that renders above the output size is filtered down in the capture; `+pfhdr54` takes one sample per pixel, with jagged lines and text (no new capability) |
 | `+pfhdr56` | …and a client keeps the X keyboard focus on its own menu; on `+pfhdr55` the menus of Steam's desktop window close as they open (no new capability) |
 | `+pfhdr57` | …and a capture that attaches again gets a frame of a window that stands still; on `+pfhdr56` a host coming back to a kept display could close the app in it (no new capability) |
+| `+pfhdr58` | …and a scroll over Steam's interface reaches the page under the pointer after the cursor hid; on `+pfhdr57` it stops until the pointer moves (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.3.pfhdr57-1`; its build checks the complete upstream version and capability level.
+`3.17.3.pfhdr58-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 The stamp is in `0005` alone: edit its `version_tag` line and add the level's comment line there.
@@ -479,6 +481,22 @@ the child of a headless gamescope:
 "$STAGE/usr/bin/punktfunk-gamescope" --backend headless -W 1280 -H 720 -- \
     python3 "$PF/packaging/gamescope/check-capture-reattach.py"
 ```
+
+### Scroll after the cursor hid
+
+`check-scroll-hidden-cursor.py` scrolls over a window with Steam's app id, and over one with a game's,
+without moving the pointer: first past the hide delay, then once after the cursor hid. Its last line
+is `FAIL` when a wheel turn arrives anywhere else than under the pointer, when a visible cursor hides
+meanwhile, or when the scroll brings back a cursor that was hidden over the game. It needs libei and
+python-xlib, and runs as the child of a headless gamescope:
+
+```sh
+PATH="$STAGE/usr/lib/punktfunk/gamescope:$PATH" "$STAGE/usr/bin/punktfunk-gamescope" \
+    --backend headless -W 1280 -H 720 --hide-cursor-delay 1000 -- \
+    python3 "$PF/packaging/gamescope/check-scroll-hidden-cursor.py"
+```
+
+`+pfhdr57`, and Bazzite's own gamescope, send the wheel to (1279, 719).
 
 ## Rebase policy
 
