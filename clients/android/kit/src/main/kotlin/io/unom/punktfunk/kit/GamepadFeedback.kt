@@ -90,8 +90,9 @@ class GamepadFeedback(
     }
 
     /**
-     * The capture links' sinks ([DsCapture], [DsBluetooth]); the first that owns a pad renders it.
-     * Wired by StreamPeripherals alongside [onHidRaw]; cleared before the poll threads stop.
+     * The capture links' sinks ([DsCapture], [DsBluetooth], [Sc2Capture]); the first that owns a
+     * pad renders it. Wired by StreamPeripherals alongside [onHidRaw]; cleared before the poll
+     * threads stop.
      */
     @Volatile
     var sinks: List<PadFeedbackSink> = emptyList()

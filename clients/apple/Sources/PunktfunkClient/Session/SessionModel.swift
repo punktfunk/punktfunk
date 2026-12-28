@@ -407,12 +407,14 @@ final class SessionModel: ObservableObject {
     var padType: PunktfunkConnection.GamepadType { gamepadCapture?.padType ?? .auto }
 
     var padTypeAvailable: Bool {
-        virtualPadAvailable && gamepadCapture?.hasForwardedPads == true
+        virtualPadAvailable
+            && (gamepadCapture?.hasForwardedPads == true || sc2Capture?.hasPads == true)
     }
 
     func cyclePadType() {
         guard let capture = gamepadCapture else { return }
         capture.setPadType(capture.padType.nextInRing)
+        sc2Capture?.setPadType(capture.padType)
         // A redial of this session keeps it.
         lastDial?.effective.gamepadType = Int(capture.padType.rawValue)
     }
@@ -1729,12 +1731,13 @@ final class SessionModel: ObservableObject {
     /// This side's controllers to the host, in a stream or a pad session. The Steam Controller 2
     /// starts before the capture and so stops after it (`beginStreaming`).
     private func startCapture(_ conn: PunktfunkConnection, feedback: GamepadFeedback) {
+        let padType = PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto
         // Steam Controller 2 as-is passthrough (opt-in, gated like Android and on the controller
         // grant): its raw reports go to the host, and Steam's writes come back through the
-        // feedback's hidRaw sink. The wire slot is claimed on the first state report.
+        // feedback. The wire slot is claimed on the first state report.
         if settings.sc2Capture, settings.gamepadForwarding, conn.canSendGamepad {
             Sc2Capture.holdTwins(manager: .shared) // before GamepadCapture forwards a twin
-            let sc2 = Sc2Capture(connection: conn, manager: .shared, side: side)
+            let sc2 = Sc2Capture(connection: conn, manager: .shared, side: side, padType: padType)
             // A captured SC2's raw feed bypasses GC, so it brings its own escape chord.
             sc2.onDisconnectRequest = { [weak self] in self?.disconnect() }
             // The shortcuts and the ring's pad path, the same hooks GamepadCapture gets below.
@@ -1743,17 +1746,17 @@ final class SessionModel: ObservableObject {
             sc2.ringOpen = consoleNav != nil
             // Claim/release → the bottom-stack badge (the capture's only UI surface).
             sc2.onPhaseChange = { [weak self] phase in self?.noteSc2Phase(phase) }
-            feedback.setHidRawSink(sc2.onHidRaw)
+            sc2.onMotionUnreachable = { [weak self] kind in self?.flash(\.motionUnreachable, kind) }
+            feedback.setSc2(sc2)
             sc2.start()
-            // The sink goes first: no raw replay onto a dying capture.
-            resources.add(sc2, stop: { feedback.setHidRawSink(nil); sc2.stop() })
+            // The feedback lets go first: no raw replay onto a dying capture.
+            resources.add(sc2, stop: { feedback.setSc2(nil); sc2.stop() })
         }
         // Every controller on this side, each on its own wire pad. With forwarding off the host
         // gets the pads elsewhere: capture still runs the shortcuts.
         let capture = GamepadCapture(
             connection: conn, manager: .shared, side: side,
-            padType: PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
-            forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
+            padType: padType, forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
         // End stream (by default L1+R1+Start+Select held 1 s) — on tvOS the only controller way
         // out of a stream (B/Menu is swallowed during sessions; see SideView).
         capture.onDisconnectRequest = { [weak self] in self?.disconnect() }

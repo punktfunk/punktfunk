@@ -184,10 +184,9 @@ class GamepadRouter(
     }
 
     /**
-     * A capture link that parses its pad ([DsCapture]): its buttons, axes, touches and motion all
-     * go out typed, so the host may build the pad as any kind and the Controller type applies to
-     * it as to a framework controller. The Steam Controller links forward raw reports that only
-     * their own kind can read, and never are one.
+     * A capture link's pad ([DsCapture], [Sc2Capture]): its buttons, axes, touches and motion can
+     * all go out typed, so the host may build the pad as any kind and the Controller type applies
+     * to it as to a framework controller.
      */
     class TypedLink(
         /** The physical pad's own kind, declared on Automatic. */
@@ -778,8 +777,7 @@ class GamepadRouter(
      * kept was built as, else the one the Controller type names. Without, it declares [pref].
      *
      * [ownMotion] says whether the pad has an IMU at all ([padHasOwnMotion]): true for every
-     * capture link (the Steam Controller 2's rides in its passthrough report), false only for
-     * the on-screen pad, which the phone's own gyro may then drive.
+     * capture link, false only for the on-screen pad, which the phone's own gyro may then drive.
      */
     fun openExternal(pref: Int, typed: TypedLink? = null, ownMotion: Boolean = true): ExternalPad? {
         // Synthetic ids live below any real InputDevice id (those are positive), so they can't
@@ -798,8 +796,8 @@ class GamepadRouter(
         val placed = PlayerNumbers.board.card(id)?.placed == true
         if (forwardingSetting) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, placed))
         // Asked off the kind this pad just DECLARED — not off the session's resolved backend,
-        // which under Automatic answers for whichever pad happened to be active at dial time. A
-        // Steam Controller's motion rides in its raw report, so only a typed link gets the notice.
+        // which under Automatic answers for whichever pad happened to be active at dial time. The
+        // on-screen pad is no typed link and gets no notice.
         val motionReaches = NativeBridge.nativePadMotionReaches(handle, pref)
         if (forwarding && typed != null && !motionReaches) onMotionUnreachable?.invoke()
         slots[id] = Slot(

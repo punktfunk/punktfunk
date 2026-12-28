@@ -14,7 +14,7 @@
 #![allow(unsafe_code)]
 
 use crate::clipboard::{ClipCommand, ClipEventCore};
-use crate::config::{CompositorPref, GamepadPref, Mode};
+use crate::config::{pad_motion_reaches, CompositorPref, GamepadPref, Mode};
 use crate::error::{PunktfunkError, Result};
 use crate::files::{FileCommand, FileEvent};
 use crate::input::{InputEvent, InputKind, PadMouseMode};
@@ -2267,8 +2267,8 @@ impl NativeClient {
     }
 
     /// Queue one event. The input task drops a class the live grants refuse; the host
-    /// enforces the same mask. A pad's arrival or removal restarts its SC2 filter. Player
-    /// input stamps [`Self::input_idle`]'s clock. A move of a mouse's own counts
+    /// enforces the same mask. A pad's arrival or removal restarts its SC2 filter with the kind it
+    /// declares. Player input stamps [`Self::input_idle`]'s clock. A move of a mouse's own counts
     /// ([`crate::input::MOUSE_MOVE_COUNTS`]) gets its capture time here unless it brought one.
     pub fn send_input(&self, ev: &InputEvent) -> Result<()> {
         let ev = &ev.with_counts_time(self.born.elapsed().as_micros() as u64);
@@ -2279,13 +2279,16 @@ impl NativeClient {
             ev.kind,
             InputKind::GamepadArrival | InputKind::GamepadRemove
         ) {
-            if let Some(f) = self
-                .sc2
-                .lock()
-                .unwrap()
-                .get_mut(usize::from(ev.flags as u8))
-            {
-                f.reset();
+            let pad = ev.flags as u8;
+            let kind =
+                (ev.kind == InputKind::GamepadArrival).then(|| GamepadPref::from_u8(ev.code as u8));
+            let motion = kind.is_some_and(|k| {
+                pad_motion_reaches(k, self.requested_gamepad, self.resolved_gamepad)
+            });
+            let was_typed = (self.sc2.lock().unwrap().get_mut(usize::from(pad)))
+                .is_some_and(|f| f.declare(kind, motion));
+            if was_typed {
+                self.set_rumble_quirks(u16::from(pad), ActuatorQuirks::default());
             }
         }
         let ev = if self.input_masked() {
@@ -2726,11 +2729,11 @@ impl NativeClient {
     }
 
     /// Rich input (0xCC): touchpads, motion, a pad's battery and plugs, a Steam Controller 2's
-    /// raw reports. Best-effort.
-    /// A raw report passes its pad's [`Sc2Gate`] first. Under controller mouse a pad's touchpads
-    /// move the pointer instead, and a full-mouse pad keeps its gyro too, so it cannot aim the
-    /// neutral host pad. A touch or a held button stamps [`Self::input_idle`]'s clock.
+    /// raw reports. Best-effort. A raw report passes its pad's [`Sc2Gate`] first. When the pad
+    /// was declared as another kind than its own, the report's trackpads and motion go out typed
+    /// in its place. A touch or a held button stamps [`Self::input_idle`]'s clock.
     pub fn send_rich_input(&self, mut rich: RichInput) -> Result<()> {
+        let mut typed = None;
         if let RichInput::HidReport { pad, len, data } = &mut rich {
             let n = usize::from(*len).min(data.len());
             let mut filters = self.sc2.lock().unwrap();
@@ -2738,6 +2741,7 @@ impl NativeClient {
                 if !f.apply(&mut data[..n], self.input_masked()) {
                     return Ok(());
                 }
+                typed = f.typed(*pad, &data[..n]);
             }
         }
         if match &rich {
@@ -2750,6 +2754,27 @@ impl NativeClient {
         } {
             self.stamp_input();
         }
+        let Some((first, events)) = typed else {
+            return self.queue_rich(rich);
+        };
+        // The pad's motors stop about 50 ms after a write (SDL resends every 40 ms). A host pad of
+        // its own kind has Steam to repeat them.
+        if first {
+            let quirks = ActuatorQuirks {
+                keepalive_ms: 40,
+                ..ActuatorQuirks::default()
+            };
+            self.set_rumble_quirks(u16::from(rich.pad()), quirks);
+        }
+        events
+            .into_iter()
+            .flatten()
+            .try_for_each(|e| self.queue_rich(e))
+    }
+
+    /// One rich event to the host. Under controller mouse a pad's touchpads move the pointer
+    /// instead, and a full-mouse pad keeps its gyro too, so it cannot aim the neutral host pad.
+    fn queue_rich(&self, mut rich: RichInput) -> Result<()> {
         if self.input_masked() {
             match rich.masked() {
                 Some(at_rest) => rich = at_rest,
