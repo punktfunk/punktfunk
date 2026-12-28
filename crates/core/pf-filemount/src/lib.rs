@@ -108,39 +108,46 @@ pub fn paths_of(uri_list: &str) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    /// Where an absolute path starts, and the same in a `text/uri-list`.
+    const ROOT: (&str, &str) = if cfg!(windows) {
+        ("C:\\", "/C%3A/")
+    } else {
+        ("/", "/")
+    };
+
     #[test]
     fn a_path_survives_the_uri_list_and_back() {
+        let (root, in_uri) = ROOT;
         let paths = [
-            PathBuf::from("/run/user/1000/punktfunk/files/3/Über uns (1).pdf"),
-            PathBuf::from("/tmp/a%b#c?d"),
+            PathBuf::from(format!("{root}run")).join("Über uns (1).pdf"),
+            PathBuf::from(format!("{root}a%b#c?d")),
         ];
         let list = uri_list(&paths);
         assert_eq!(
             list,
-            "file:///run/user/1000/punktfunk/files/3/%C3%9Cber%20uns%20%281%29.pdf\r\n\
-             file:///tmp/a%25b%23c%3Fd\r\n"
+            format!(
+                "file://{in_uri}run/%C3%9Cber%20uns%20%281%29.pdf\r\n\
+                 file://{in_uri}a%25b%23c%3Fd\r\n"
+            )
         );
         assert_eq!(paths_of(&list), paths);
     }
 
     #[test]
     fn only_this_machines_files_are_read_from_a_uri_list() {
-        let list = "# a comment\r\n\
-                    file:///home/ada/a.txt\r\n\
-                    \r\n\
-                    file://localhost/home/ada/b.txt\n\
-                    file://nas/share/c.txt\r\n\
-                    https://example.org/d.txt\r\n\
-                    file:///home/ada/%zz.txt\r\n\
-                    file://\r\n";
-        let paths = paths_of(list);
-        assert_eq!(
-            paths,
-            [
-                PathBuf::from("/home/ada/a.txt"),
-                PathBuf::from("/home/ada/b.txt")
-            ]
+        let (root, in_uri) = ROOT;
+        let list = format!(
+            "# a comment\r\n\
+             file://{in_uri}ada/a.txt\r\n\
+             \r\n\
+             file://localhost{in_uri}ada/b.txt\n\
+             file://nas/share/c.txt\r\n\
+             https://example.org/d.txt\r\n\
+             file://{in_uri}ada/%zz.txt\r\n\
+             file://\r\n"
         );
+        let paths = ["a.txt", "b.txt"].map(|name| PathBuf::from(format!("{root}ada/{name}")));
+        assert_eq!(paths_of(&list), paths);
     }
 
     #[test]

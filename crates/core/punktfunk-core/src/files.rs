@@ -1356,9 +1356,13 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         read_file(source, size, &tx);
         assert_eq!(rx.try_recv().unwrap().unwrap(), b"12345");
-        let folder = std::fs::File::open(&scratch.0).unwrap();
-        let end = gather(&[], vec![(folder, "folder".into())]).err();
-        assert_eq!(end, Some(SendEnd::Unreadable));
+        // Windows opens no folder as a file, so none is handed in there.
+        let folder = std::fs::File::open(&scratch.0);
+        assert_eq!(folder.is_ok(), cfg!(unix));
+        if let Ok(folder) = folder {
+            let end = gather(&[], vec![(folder, "folder".into())]).err();
+            assert_eq!(end, Some(SendEnd::Unreadable));
+        }
     }
 
     #[test]
