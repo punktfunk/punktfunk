@@ -67,8 +67,13 @@ extension PunktfunkConnection: ClipboardWire {}
 /// threads that fulfil a paste.
 public final class ClipboardSync: NSObject {
     /// How long a paste waits for the host's bytes before giving up and providing nothing (§5.2).
-    /// Enforced here, so an adapter that has to block a thread can treat it as a guarantee.
+    /// Bytes that come later are cancelled. A Mac paste blocks the main thread, so it waits for
+    /// less than an iOS paste, which blocks nothing.
+    #if os(macOS)
+    static let fetchTimeout: TimeInterval = 2
+    #else
     static let fetchTimeout: TimeInterval = 10
+    #endif
     /// Serve chunk size for host-side pastes of our data (bounds the per-call ABI copy).
     private static let serveChunk = 4 << 20
     /// Announce poll interval — how stale a local copy may be before the host hears about it.
@@ -166,6 +171,11 @@ public final class ClipboardSync: NSObject {
     /// Raised by the activation observer, taken by the drain loop: the user may have copied
     /// elsewhere and is coming back to paste — announce now rather than waiting out the poll.
     private let checkNow = Flag()
+    /// The host offer a Mac paste last ran out of time on, until `placeAgain` takes it. Under
+    /// `stateLock`.
+    private var missedSeq: UInt32?
+    /// The newest offer that `placeAgain` placed. Drain thread only.
+    private var placedAgain: UInt32?
     private let drainDone = DispatchSemaphore(value: 0)
     private var started = false
 
@@ -264,6 +274,7 @@ public final class ClipboardSync: NSObject {
                 now - lastAnnounceCheck >= Self.announceInterval || checkNow.take()
             {
                 lastAnnounceCheck = now
+                placeAgain()
                 announceIfChanged()
             }
         }
@@ -422,7 +433,26 @@ public final class ClipboardSync: NSObject {
         deadlines.asyncAfter(deadline: .now() + Self.fetchTimeout) { [weak self] in
             guard let self, self.settle(xferId, nil) else { return }
             self.connection.clipCancel(id: xferId)
+            #if os(macOS)
+            self.stateLock.withLock { self.missedSeq = seq }
+            #endif
         }
+    }
+
+    /// Place an offer once more after a paste of it ran out of time. macOS never asks again for a
+    /// format that gave a paste nothing, so without this the same copy stays dead. Once per
+    /// offer: a clipboard manager reads every new pasteboard at once, and each read of a stalled
+    /// host blocks the main thread.
+    private func placeAgain() {
+        stateLock.lock()
+        let missed = missedSeq
+        missedSeq = nil
+        let current = missed != nil && pasteboard.changeCount == ownedChangeCount
+        let offer = current ? installedRemote : nil
+        stateLock.unlock()
+        guard let offer, offer.seq == missed, offer.seq != placedAgain else { return }
+        placedAgain = offer.seq
+        installRemoteOffer(seq: offer.seq, kinds: offer.kinds)
     }
 
     /// Complete one pending fetch if it hasn't been already. Returns whether this call is the one

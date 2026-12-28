@@ -106,6 +106,8 @@ final class AppKitPasteboard: ClipboardPasteboard {
 /// nothing, so the paste inserts nothing rather than hanging.
 private final class BlockingOfferProvider: NSObject, NSPasteboardItemDataProvider {
     private let fetch: ClipboardFetch
+    /// When a fetch last ran out of time (system uptime).
+    private var missedAt = -TimeInterval.infinity
 
     init(fetch: @escaping ClipboardFetch) {
         self.fetch = fetch
@@ -116,11 +118,19 @@ private final class BlockingOfferProvider: NSObject, NSPasteboardItemDataProvide
         provideDataForType type: NSPasteboard.PasteboardType
     ) {
         guard let wire = ClipboardFormats.wire(forUti: type.rawValue) else { return }
+        let asked = ProcessInfo.processInfo.systemUptime
+        // An app that got nothing asks for its next format within milliseconds. That is still the
+        // same paste, and it has had its wait.
+        guard asked - missedAt > 0.5 else { return }
         let box = ClipboardResultBox()
         fetch(wire) { box.settle($0) }
         // The fetch enforces its own deadline and always completes; this is only a backstop
         // against a lost completion wedging an AppKit thread forever.
-        guard let data = box.wait(timeout: ClipboardSync.fetchTimeout + 2) else { return }
+        guard let data = box.wait(timeout: ClipboardSync.fetchTimeout + 0.5) else {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - asked >= ClipboardSync.fetchTimeout { missedAt = now }
+            return
+        }
         item.setData(data, forType: type)
     }
 }
