@@ -492,7 +492,8 @@ pub(crate) fn build_with_retry<T>(
             }
             Err(e) => {
                 let chain = format!("{e:#}");
-                let permanent = is_permanent_build_error(&chain) && !cycled_driver_for(&e);
+                let permanent = steam_wont_quit(&e, attempt)
+                    || is_permanent_build_error(&chain) && !cycled_driver_for(&e);
                 // A display whose app still starts is blank for that reason, not for a fault.
                 let starting = !permanent && vd.first_frame_wait().is_some();
                 if permanent || (attempt == last && !starting) {
@@ -606,6 +607,18 @@ fn cycled_driver_for(e: &anyhow::Error) -> bool {
 
 #[cfg(not(target_os = "windows"))]
 fn cycled_driver_for(_: &anyhow::Error) -> bool {
+    false
+}
+
+/// The desktop's Steam ignored a second request to quit. After the first it may still be
+/// closing a game, so that one is retried.
+#[cfg(target_os = "linux")]
+fn steam_wont_quit(e: &anyhow::Error, attempt: u32) -> bool {
+    attempt > 1 && e.is::<pf_vdisplay::SteamStillRunning>()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn steam_wont_quit(_: &anyhow::Error, _: u32) -> bool {
     false
 }
 
@@ -1286,6 +1299,18 @@ pub(crate) mod tests {
             let chain = format!("{:#}", e.context("create virtual output"));
             assert!(is_permanent_build_error(&chain), "{chain}");
         }
+    }
+
+    /// A Steam that is slow to close its game gets a second request, one that ignores both ends
+    /// the build. Reads the error under the contexts it travels in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_steam_that_wont_quit_is_asked_twice() {
+        let e = anyhow::Error::new(pf_vdisplay::SteamStillRunning { pid: 7 })
+            .context("create virtual output");
+        assert!(!is_permanent_build_error(&format!("{e:#}")));
+        assert_eq!([1, 2].map(|n| steam_wont_quit(&e, n)), [false, true]);
+        assert!(!steam_wont_quit(&anyhow::anyhow!("first frame"), 2));
     }
 
     #[cfg(target_os = "windows")]

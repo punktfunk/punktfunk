@@ -175,6 +175,9 @@ class GamepadRouter(
         /** Button bits down on the host (Gamepad.BTN_*): what [releaseHeld] lifts. */
         var held = 0
 
+        /** Where this pad's left stick aims the open ring. */
+        val ringAim = RingAim()
+
         /** When this slot's [PadStatus] goes out. A pad plugged in again on the index is a new
          *  pad to the host, so it starts over. */
         val statusGate = PadStatusGate()
@@ -283,9 +286,6 @@ class GamepadRouter(
     var ringOpen = false
         private set
 
-    /** The ring sector the left stick last resolved to — see [ringSector]. */
-    private var stickSector: Int? = null
-
     /**
      * The ring is up: everything held is released on the host NOW (a held sprint must not
      * survive a menu), touch contacts and rotation included. Until the ring closes every forwarded
@@ -296,7 +296,7 @@ class GamepadRouter(
     fun setRingOpen(open: Boolean) {
         if (ringOpen == open) return
         ringOpen = open
-        stickSector = null
+        slots.values.forEach { it.ringAim.reset() }
         if (open) slots.values.forEach { releaseHeld(it) }
         pushSc2Gate()
     }
@@ -550,22 +550,16 @@ class GamepadRouter(
         // A resting controller's drift opens nothing; past half its travel it is a press.
         val slot = slotFor(dev, press = pastHalf(event)) ?: return true
         if (ringOpen) {
-            // The left stick AIMS: its sector is the slot, so the ring follows the thumb the way
-            // a weapon wheel does. Sent on every sector change, neutral included — the D-pad is
-            // what steps disc by disc.
-            val sector = ringSector(
-                event.getAxisValue(MotionEvent.AXIS_X),
-                event.getAxisValue(MotionEvent.AXIS_Y),
-                stickSector,
-            )
-            if (sector != stickSector) {
-                stickSector = sector
-                onRingNav?.invoke(RingNav.Sector(sector))
-            }
+            aimRing(slot, event.getAxisValue(MotionEvent.AXIS_X), event.getAxisValue(MotionEvent.AXIS_Y))
             return true
         }
         if (forwarding) slot.mapper.onMotion(event)
         return true
+    }
+
+    /** [slot]'s left stick over the open ring, [x] and [y] in -1..1 with +y down. */
+    private fun aimRing(slot: Slot, x: Float, y: Float) {
+        slot.ringAim.to(x, y)?.let { onRingNav?.invoke(it) }
     }
 
     /**
@@ -714,6 +708,11 @@ class GamepadRouter(
          */
         fun axis(id: Int, value: Int) {
             if (forwarding && !ringOpen) slot?.mapper?.sendAxis(id, value)
+        }
+
+        /** The left stick of one report, in [axis]'s units: it aims the ring while that is open. */
+        fun aim(x: Int, y: Int) {
+            if (ringOpen) slot?.let { aimRing(it, x / 32767f, -y / 32767f) }
         }
 
         /** The pad's identity, for the host's virtual pad ([NativeBridge.nativeSendPadIdentity]). */

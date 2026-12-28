@@ -153,6 +153,7 @@ pub(crate) struct Filter {
     pub(crate) gate: Sc2Gate,
     ring: RingGate,
     imu: ImuGate,
+    pub(crate) imu_on: ImuOn,
 }
 
 /// Whether a state report has a button held or a pad touched, for the keep-awake rule. A raw
@@ -177,6 +178,7 @@ impl Filter {
                 masked: self.gate.masked || input_masked,
                 ..self.gate
             };
+            self.imu_on.watch(r, gate.masked);
             let held = l.read(r);
             let mut b = self.ring.apply(held & l.buttons, gate, l) | (held & !l.buttons);
             if gate.masked {
@@ -196,6 +198,7 @@ impl Filter {
     pub(crate) fn reset(&mut self) {
         self.ring = RingGate::default();
         self.imu = ImuGate::default();
+        self.imu_on = ImuOn::default();
     }
 }
 
@@ -262,9 +265,162 @@ impl ImuGate {
     }
 }
 
+/// Keeps the IMU as the host's Steam set it. A Steam on the client's own machine switches the
+/// IMU off each time its overlay closes, unless its own layout binds the gyro, and the host's
+/// Steam does not write the setting again.
+#[derive(Default)]
+pub(crate) struct ImuOn {
+    /// The feature frame that sets the host's mode and nothing else. `None` while that is off.
+    frame: Option<Vec<u8>>,
+    /// The IMU clock of the last report, and how many reports in a row left it standing.
+    clock: Option<u32>,
+    still: u8,
+    owed: bool,
+}
+
+impl ImuOn {
+    /// `ID_SET_SETTINGS_VALUES`: a length, then a {u8 number, u16 value} for each setting.
+    const SET_SETTINGS: u8 = 0x87;
+    const IMU_MODE: u8 = 0x30;
+    /// About 250 ms of reports on a cable. A write shows in the reports within 10 ms.
+    const ASK_AFTER: u8 = 64;
+
+    /// A feature frame on its way from the host to the pad, with its report id or without.
+    pub(crate) fn host_set(&mut self, frame: &[u8]) {
+        let id = usize::from(frame.first().is_some_and(|&b| b < 0x80));
+        let Some(&[Self::SET_SETTINGS, len, ref body @ ..]) = frame.get(id..) else {
+            return;
+        };
+        let settings = body[..usize::from(len).min(body.len())].chunks_exact(3);
+        let Some(mode) = settings.rev().find(|s| s[0] == Self::IMU_MODE) else {
+            return;
+        };
+        *self = Self::default();
+        if mode[1..] != [0, 0] {
+            let mut on = vec![0; frame.len()];
+            on[..id].copy_from_slice(&frame[..id]);
+            on[id..id + 2].copy_from_slice(&[Self::SET_SETTINGS, 3]);
+            on[id + 2..id + 5].copy_from_slice(mode);
+            self.frame = Some(on);
+        }
+    }
+
+    /// One state report, before the gate. A masked pad is in the hands of that overlay.
+    fn watch(&mut self, r: &[u8], masked: bool) {
+        if self.frame.is_none() {
+            return;
+        }
+        let clock = Self::clock(r);
+        let still = !masked && clock.is_some() && clock == self.clock;
+        self.clock = clock;
+        self.still = if still { self.still + 1 } else { 0 };
+        if self.still == Self::ASK_AFTER {
+            self.still = 0;
+            self.owed = true;
+        }
+    }
+
+    /// The IMU timestamp. A 2015 pad sends none: its accelerometer, gyro and orientation stand
+    /// in, which all read zero only while the IMU is off.
+    fn clock(r: &[u8]) -> Option<u32> {
+        let u16_at = |o: usize| Some(u32::from(u16::from_le_bytes([*r.get(o)?, *r.get(o + 1)?])));
+        match r[0] {
+            ID_STATE | ID_STATE_BLE => Some(u16_at(30)? | u16_at(32)? << 16),
+            ID_STATE_TIMESTAMP => u16_at(32),
+            _ => (r.get(28..48)? == [0; 20]).then_some(0),
+        }
+    }
+
+    /// The frame to write to the pad now, once for each time it is due.
+    pub(crate) fn take_owed(&mut self) -> Option<Vec<u8>> {
+        std::mem::take(&mut self.owed)
+            .then(|| self.frame.clone())
+            .flatten()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Steam beside the client stops the IMU: the host's mode is written again, alone, until
+    /// the reports move. Never under a mask, and never once the host turned it off.
+    #[test]
+    fn a_stopped_imu_is_asked_back_as_the_host_set_it() {
+        // Trackpad mode 7 rides along; the IMU mode is the second setting.
+        let host = |id: &[u8], mode: u8| {
+            let mut f = [id, &[0x87, 6, 8, 7, 0, 0x30, mode, 0]].concat();
+            f.resize(64, 0);
+            f
+        };
+        let frozen = |id: u8| {
+            let mut r = state(100, 0);
+            r[0] = id;
+            r
+        };
+        let feed = |f: &mut Filter, r: &[u8], n: u8| {
+            for _ in 0..n {
+                f.apply(&mut r.to_vec(), false);
+            }
+            f.imu_on.take_owed()
+        };
+        const DUE: u8 = ImuOn::ASK_AFTER + 1; // the first report only sets the clock
+        for id in [ID_STATE, ID_STATE_BLE, ID_STATE_TIMESTAMP] {
+            let mut f = filter(OPEN);
+            assert_eq!(
+                feed(&mut f, &frozen(id), DUE),
+                None,
+                "the host asked nothing"
+            );
+            f.imu_on.host_set(&host(&[1], 0x18));
+            assert_eq!(feed(&mut f, &frozen(id), DUE - 1), None);
+            let on = feed(&mut f, &frozen(id), 1).expect("due");
+            assert_eq!(on[..6], [1, 0x87, 3, 0x30, 0x18, 0]);
+            assert!(on.len() == 64 && on[6..].iter().all(|&b| b == 0));
+            assert!(feed(&mut f, &frozen(id), DUE).is_some(), "and again");
+            f.imu_on.host_set(&host(&[1], 0));
+            assert_eq!(
+                feed(&mut f, &frozen(id), DUE),
+                None,
+                "the host turned it off"
+            );
+        }
+
+        let mut f = filter(OPEN);
+        f.imu_on.host_set(&host(&[], 0x18));
+        for ts in 0..u32::from(DUE) * 2 {
+            f.apply(&mut state(ts, 0), false);
+        }
+        assert_eq!(f.imu_on.take_owed(), None, "a moving clock");
+        f.gate.masked = true;
+        assert_eq!(feed(&mut f, &frozen(ID_STATE), DUE), None, "masked");
+        f.gate.masked = false;
+        let on = feed(&mut f, &frozen(ID_STATE), DUE).expect("the overlay closed");
+        assert_eq!(
+            on[..5],
+            [0x87, 3, 0x30, 0x18, 0],
+            "no id came, none goes out"
+        );
+        f.imu_on.host_set(&host(&[1], 0x18));
+        f.reset();
+        assert_eq!(feed(&mut f, &frozen(ID_STATE), DUE), None, "another pad");
+    }
+
+    /// A 2015 pad's reports have no IMU clock: motion fields all at zero mean it is off.
+    #[test]
+    fn a_2015_pads_imu_is_asked_back_while_it_reads_zero() {
+        let mut f = filter(OPEN);
+        f.imu_on.host_set(&[0, 0x87, 3, 0x30, 0x18, 0]);
+        let mut live = classic(0);
+        live[33] = 0x40; // gravity
+        for r in [live, classic(0)] {
+            for _ in 0..=ImuOn::ASK_AFTER {
+                f.apply(&mut r.clone(), false);
+            }
+            let on = f.imu_on.take_owed();
+            assert_eq!(on.is_some(), r[33] == 0);
+        }
+    }
 
     /// A raw report is play only with a button held: the IMU fills every one.
     #[test]

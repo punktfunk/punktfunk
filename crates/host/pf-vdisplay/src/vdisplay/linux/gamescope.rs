@@ -59,6 +59,7 @@ pub(crate) use heads::list_monitors;
 pub(crate) use spawn::log_silent_spawn;
 pub use spawn::{logs, GpuNeedsReset, NoVulkanDriver};
 pub(crate) use splash::run as splash_run;
+pub use steam_launch::SteamStillRunning;
 pub(crate) use steam_launch::{
     flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,
 };
@@ -491,7 +492,9 @@ impl GamescopeDisplay {
             // so that any Steam left is the desktop's.
             end_kept_steam();
             // Desktop Steam holds the instance too; autologin stop cannot see it.
-            desktop_steam = if free_desktop_steam()? {
+            let report = self.start_report.as_ref();
+            desktop_steam = if free_desktop_steam(report)? {
+                say(report, StartStage::StartingSteam);
                 Some(DesktopSteamAway::begin())
             } else {
                 DesktopSteamAway::held()
@@ -750,7 +753,7 @@ fn create_managed_session(
     // First, so that any Steam left is the desktop's.
     free_spawned_steam()?;
     // Desktop Steam also holds the instance; SESSION_UNIT's own Steam is exempt via cgroup.
-    free_desktop_steam()?;
+    free_desktop_steam(report)?;
     // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
     let gpu = pf_gpu::session::session_gpu(true);
     let pin = gpu.as_ref().map(|g| g.node());

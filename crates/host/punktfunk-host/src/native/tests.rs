@@ -407,10 +407,11 @@ fn stock_niri_reaches_the_client_in_words() {
     assert!(said.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
 }
 
-/// A GPU gamescope can't open is named to the player, whatever the retry loop wrapped it in.
+/// What keeps a gamescope from starting is named to the player, whatever the retry loop wrapped
+/// it in.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_gpu_gamescope_cannot_open_reaches_the_client_in_words() {
+fn a_gamescope_that_cannot_start_reaches_the_client_in_words() {
     for (e, id) in [
         (
             anyhow::Error::new(pf_vdisplay::NoVulkanDriver),
@@ -419,6 +420,10 @@ fn a_gpu_gamescope_cannot_open_reaches_the_client_in_words() {
         (
             anyhow::Error::new(pf_vdisplay::GpuNeedsReset),
             "close_gamescope_gpu_reset",
+        ),
+        (
+            anyhow::Error::new(pf_vdisplay::SteamStillRunning { pid: 7 }),
+            "close_steam_still_running",
         ),
     ] {
         let buried = e

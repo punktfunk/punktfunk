@@ -60,4 +60,18 @@ class RingSectorTest {
         assertNull(GamepadRouter.ringSector(wx, wy, null))
         assertEquals(0, GamepadRouter.ringSector(wx, wy, 0))
     }
+
+    /** The ring hears each sector once, and neutral when the thumb lets go. A pad at rest beside
+     *  the one that aims says nothing. */
+    @Test
+    fun `each pad aims with its own stick`() {
+        val (thumb, resting) = RingAim() to RingAim()
+        assertEquals(RingNav.Sector(3), thumb.to(0f, 1f))
+        assertNull(resting.to(0.01f, 0f))
+        assertNull(thumb.to(0.02f, 0.98f))
+        assertEquals(RingNav.Sector(null), thumb.to(0f, 0f))
+        thumb.to(0f, -1f)
+        thumb.reset()
+        assertEquals(RingNav.Sector(0), thumb.to(0f, -1f))
+    }
 }
