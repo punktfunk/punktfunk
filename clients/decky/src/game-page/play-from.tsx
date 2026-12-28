@@ -11,7 +11,7 @@
 // Steam draws the ▾ only while a second Steam client has the title, so where a Punktfunk host
 // has it and Steam left the ▾ out, it is drawn here. No ▾, no re-dressed button: the menu's
 // "This device" row is the only way back to Steam's Play.
-import { findClassModule, Menu, MenuItem, MenuSeparator, showContextMenu } from "@decky/ui";
+import { appActionButtonClasses, Menu, MenuItem, MenuSeparator, showContextMenu } from "@decky/ui";
 import { cloneElement, createElement } from "react";
 import { FaCheck } from "react-icons/fa";
 import { hostsForApp, subscribeCatalog } from "../hosts/catalog";
@@ -121,20 +121,12 @@ function localize(token: string, fallback: string, arg?: string): string {
   return arg == null ? s : s.replace(/%1\$s|%s/, arg);
 }
 
-interface MenuClasses {
-  StreamingContextMenuItem?: string;
-  CheckContainer?: string;
-  StreamingTargetLabel?: string;
-  StreamingSelector?: string;
-  ButtonChild?: string;
-  ShowingStreaming?: string;
-}
+/** Steam's class names for the Play button and its menu, as the loader knows them. Steam's UI does
+ *  not always ship the names, so they can't be searched for here. Empty when the loader has none. */
+const cls: Partial<typeof appActionButtonClasses> = appActionButtonClasses ?? {};
 
-let menuClasses: MenuClasses | null = null;
-function classes(): MenuClasses {
-  menuClasses ??= (findClassModule((m) => m.StreamingContextMenuItem) as MenuClasses | undefined) ?? {};
-  return menuClasses;
-}
+/** The check column of a row in Steam's menu. The loader's table has no name for its class. */
+const CHECK_COLUMN = { width: "18px", height: "18px" };
 
 // ---- The menu -------------------------------------------------------------------------------
 
@@ -143,7 +135,6 @@ export function openPlayFromMenu(overview: Overview, anchor?: EventTarget): void
   const game = gameOf(overview);
   const hosts = hostsForApp(game.appId, getHostStore().views);
   const ours = selectedHost(game.appId, hosts);
-  const cls = classes();
   const items = [];
   for (const client of overview.per_client_data ?? []) {
     const local = !!overview.BIsPerClientDataLocal?.(client);
@@ -162,7 +153,7 @@ export function openPlayFromMenu(overview: Overview, anchor?: EventTarget): void
           SteamClient.Apps.SetStreamingClientForApp(game.appId, client.clientid);
         }}
       >
-        <span className={cls.CheckContainer}>{selected && <FaCheck style={{ color: "#1a9fff" }} />}</span>
+        <span style={CHECK_COLUMN}>{selected && <FaCheck style={{ color: "#1a9fff" }} />}</span>
         <span className={cls.StreamingTargetLabel}>{label}</span>
       </MenuItem>,
     );
@@ -181,7 +172,7 @@ export function openPlayFromMenu(overview: Overview, anchor?: EventTarget): void
         {...{ className: cls.StreamingContextMenuItem }}
         onSelected={() => setPlayFromSelection(game.appId, host.ref)}
       >
-        <span className={cls.CheckContainer}>{selected && <FaCheck style={{ color: "#1a9fff" }} />}</span>
+        <span style={CHECK_COLUMN}>{selected && <FaCheck style={{ color: "#1a9fff" }} />}</span>
         <span className={cls.StreamingTargetLabel}>
           {localize("#StreamingClient_StreamFrom", "Stream from: %s", host.name)}
           {!host.online && <span style={{ opacity: 0.6 }}> · {t("decky_host_asleep")}</span>}
@@ -203,7 +194,6 @@ const DROPDOWN_KEY = "punktfunk-play-from";
  *  classes, in Steam's place after the button and before the explainer. False when the output
  *  has another shape. */
 function addDropdown(out: any, main: any, onClick: (e: any) => void): boolean {
-  const cls = classes();
   const group = collectElements(
     out,
     (x) => Array.isArray(x?.props?.children) && x.props.children.includes(main),
