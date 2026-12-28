@@ -120,12 +120,12 @@ class GamepadRouter(
      * Whether this session's access includes the GAMEPAD grant ([SessionAccess.GAMEPAD]) —
      * seeded from the Welcome and kept live by the stream's access poll, which calls
      * `StreamPeripherals.applyAccess` (an `AccessUpdate` can revoke or restore it mid-session,
-     * latest-wins). Gates exactly what the forwarding
-     * preference gates: the wire sends, never the slots — the shortcuts must keep working on a
+     * latest-wins). Gates the wire sends, never the slots — the shortcuts must keep working on a
      * Controller-less access level too (they are local controls that happen to be read off pad
-     * buttons). The host enforces regardless; this stops the client paying to send
-     * events that will be dropped. Volatile: the sensor and USB-capture threads read it per
-     * sample through [forwarding].
+     * buttons). A controller's arrival and removal go out without it: the host records them, so
+     * a controller swapped meanwhile is the right one once the grant is back. The host enforces
+     * regardless; this stops the client paying to send events that will be dropped. Volatile:
+     * the sensor and USB-capture threads read it per sample through [forwarding].
      */
     @Volatile
     var gamepadGranted: Boolean = true
@@ -210,7 +210,7 @@ class GamepadRouter(
     /** A hold that ends sends its index's remove now, before any arrival takes the index. */
     private val onBoard: (PlayerNumbers.Board) -> Unit = { b ->
         for (n in b.removed) {
-            if (held.remove(n - 1) != null && forwarding) NativeBridge.nativeSendGamepadRemove(handle, n - 1)
+            if (held.remove(n - 1) != null && forwardingSetting) NativeBridge.nativeSendGamepadRemove(handle, n - 1)
         }
     }
 
@@ -796,7 +796,7 @@ class GamepadRouter(
     /** Declare a synthetic pad to the host as kind [pref] and put its slot in the table. */
     private fun plugExternal(id: Int, index: Int, pref: Int, typed: TypedLink?, ownMotion: Boolean) {
         val placed = PlayerNumbers.board.card(id)?.placed == true
-        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, placed))
+        if (forwardingSetting) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, placed))
         // Asked off the kind this pad just DECLARED — not off the session's resolved backend,
         // which under Automatic answers for whichever pad happened to be active at dial time. A
         // Steam Controller's motion rides in its raw report, so only a typed link gets the notice.
@@ -910,7 +910,7 @@ class GamepadRouter(
         val index = (card.number ?: return null) - 1
         if (slots.values.any { it.index == index }) return null
         val pref = held.remove(index) ?: declaredFor(dev)
-        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, card.placed))
+        if (forwardingSetting) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, card.placed))
         // The bundle names the device behind each wire pad. No native library in a JVM test.
         runCatching {
             NativeBridge.nativeLogCaps(
@@ -953,7 +953,7 @@ class GamepadRouter(
         releaseHeld(slot)
         if (leaves && PlayerNumbers.gone(deviceId).holds(slot.index)) {
             held[slot.index] = slot.declared
-        } else if (forwarding) {
+        } else if (forwardingSetting) {
             NativeBridge.nativeSendGamepadRemove(handle, slot.index)
         }
         settle()

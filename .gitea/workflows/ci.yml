@@ -381,6 +381,11 @@ jobs:
           cargo clippy -p pf-psvr2 --locked --all-targets --features hands -- -D warnings
           cargo test -p pf-psvr2 --locked --features hands
 
+      # The core as the browser client gets it, without `quic`. The workspace test turns `quic` on
+      # for every member, so code that only this build has is tested nowhere else.
+      - name: Test the core without QUIC
+        run: cargo test -p punktfunk-core --locked --features pake
+
       # The browser client (punktfunk/client-web) builds these three for wasm; nothing else here
       # compiles that target, so this is where a native-only import into them fails.
       - name: Clippy the browser client's crates on wasm

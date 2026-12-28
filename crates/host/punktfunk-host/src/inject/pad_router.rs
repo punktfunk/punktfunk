@@ -54,6 +54,11 @@ pub(crate) struct PadRouter {
     /// The kind of the device each wire pad has, `None` with no device. It stays when `kinds`
     /// moves, so a pad never has two devices and its removal reaches the one it has.
     pub(crate) owner: [Option<GamepadPref>; MAX_PADS],
+    /// Wire pads kept for the buddies of their slot while their own client may not play, one bit
+    /// each ([`Self::keep`]). Nothing a game writes to them reaches that client.
+    kept: u16,
+    /// Wire pads whose client plays again ([`Self::resume`]) and is owed what the slot plays now.
+    resumed: u16,
     /// This session in the buddy table: its devices fold buddy posts in and post rumble out.
     pub(crate) buddy: BuddyMember,
 }
@@ -68,6 +73,8 @@ impl PadRouter {
             slots,
             kinds: [session; MAX_PADS],
             owner: [None; MAX_PADS],
+            kept: 0,
+            resumed: 0,
             buddy: BuddyMember::new(super::pad_buddy::global()),
         }
     }
@@ -95,18 +102,92 @@ impl PadRouter {
             .or_else(|| self.kinds.get(idx).copied())
     }
 
+    /// The session lost its gamepad grant: whether wire pad `idx` stays anyway, for the buddies
+    /// that play its slot. A person who shares a player with this client must not lose the
+    /// controller. It stays until [`Self::resume`] or [`Self::buddies_left`].
+    pub(crate) fn keep(&mut self, idx: usize) -> bool {
+        self.resumed &= !(1 << idx);
+        if self.owner[idx].is_some() && self.is_shared(idx) {
+            self.kept |= 1 << idx;
+        }
+        self.is_kept(idx)
+    }
+
+    /// Whether a buddy plays the slot of wire pad `idx`.
+    fn is_shared(&self, idx: usize) -> bool {
+        let slot = self.slots.slot_of(idx);
+        slot.is_some_and(|slot| self.buddy.hub().shared(slot))
+    }
+
+    /// Whether wire pad `idx` is kept for its buddies ([`Self::keep`]).
+    pub(crate) fn is_kept(&self, idx: usize) -> bool {
+        idx < MAX_PADS && self.kept & (1 << idx) != 0
+    }
+
+    /// Whether any pad is ([`Self::is_kept`]).
+    pub(crate) fn keeps_any(&self) -> bool {
+        self.kept != 0
+    }
+
+    /// The client of wire pad `idx` plays it again, under a new grant. A game writes a level
+    /// once, so the next [`Self::pump`] sends the client what the slot plays now.
+    pub(crate) fn resume(&mut self, idx: usize) {
+        if self.is_kept(idx) {
+            self.kept &= !(1 << idx);
+            self.resumed |= 1 << idx;
+        }
+    }
+
+    /// Whether the last buddy left kept wire pad `idx`. It is kept no longer: the caller
+    /// unplugs it.
+    pub(crate) fn buddies_left(&mut self, idx: usize) -> bool {
+        let left = self.is_kept(idx) && !self.is_shared(idx);
+        if left {
+            self.kept &= !(1 << idx);
+        }
+        left
+    }
+
+    /// Follows whether the pads may move the pointer: the pointer grant in `grants` and whose
+    /// desk it is ([`crate::inject::pads_point`]). Returns whether that changed, which takes the
+    /// pads with a touchpad down on Linux ([`PadBackends::set_gamepad_only`]). A kept pad's
+    /// client moves nothing, so until its gamepad grant is back the pointer grant doesn't count:
+    /// its buddies would lose the device.
+    pub(crate) fn follow_pointer(&mut self, grants: u32) -> bool {
+        use punktfunk_core::quic::{GRANT_GAMEPAD, GRANT_POINTER};
+        let granted = if self.keeps_any() && grants & GRANT_GAMEPAD == 0 {
+            !self.backends.gamepad_only
+        } else {
+            grants & GRANT_POINTER != 0
+        };
+        let gamepad_only = !super::pads_point(granted);
+        let changed = gamepad_only != self.backends.gamepad_only;
+        self.backends.set_gamepad_only(gamepad_only);
+        changed
+    }
+
     /// Seats the wire pad of `ev` in its OS slot and picks the device that takes `ev`. A present
     /// state carries the slot's buddy posts too ([`super::pad_buddy::merge`]). A removal starts
     /// the slot's grace and never claims one: the slot follows the device out, not the frame.
-    /// `None` = no such pad, no slot free, or the removal of a pad that holds none.
+    /// No frame unplugs a kept pad ([`Self::keep`]), its own removal included. `None` = no such
+    /// pad, no slot free, or the removal of a kept pad or of one that holds no slot.
     pub(crate) fn place(&mut self, ev: &GamepadEvent, now: Instant) -> Option<Placed> {
         let (idx, present) = subject(ev)?;
+        if !present && self.is_kept(idx) {
+            return None;
+        }
         let slot = self.slots.seat(idx, present, now)?;
         let (kind, owner) = route_decision(self.owner[idx], self.kinds[idx], present);
         self.owner[idx] = owner;
         let ev = match self.slots.to_slot(ev, slot) {
-            GamepadEvent::State(f) if present => {
-                GamepadEvent::State(self.buddy.hub().merge_into(slot, f))
+            GamepadEvent::State(mut f) => {
+                f.active_mask |= self.slots.os_mask(self.kept);
+                if present {
+                    f = self.buddy.hub().merge_into(slot, f);
+                } else {
+                    self.resumed &= !(1 << idx);
+                }
+                GamepadEvent::State(f)
             }
             ev => ev,
         };
@@ -183,7 +264,9 @@ impl PadRouter {
     /// device's report has no field for them ([`super::uhid_manager::PadFeedback::rumble`]).
     ///
     /// With `forward` false the managers still pump, so a game's handshakes are answered, but
-    /// no feedback reaches the client or the buddies.
+    /// no feedback reaches the client or the buddies. The same holds for a device in its unplug
+    /// grace: its pad is gone, and no later write would stop a rumble started there. What a kept
+    /// pad plays reaches its buddies alone ([`Self::keep`]).
     pub(crate) fn pump(
         &mut self,
         forward: bool,
@@ -195,15 +278,36 @@ impl PadRouter {
         // a slot with no wire index here is not this session's and is dropped.
         let mut wire_of = [None; MAX_PADS];
         for (slot, wire) in wire_of.iter_mut().enumerate() {
-            *wire = self.slots.wire_of(slot as u8).filter(|_| forward);
+            let plays = |w: &usize| forward && self.owner[*w].is_some();
+            *wire = self.slots.wire_of(slot as u8).filter(plays);
         }
+        let resumed = if forward {
+            std::mem::take(&mut self.resumed)
+        } else {
+            0
+        };
+        for wire in (0..MAX_PADS).filter(|wire| resumed & (1 << wire) != 0) {
+            let Some(slot) = self.slots.slot_of(wire) else {
+                continue;
+            };
+            let hub = self.buddy.hub();
+            if let Some((low, high, lt, rt)) = hub.rumble_since(slot, &mut None) {
+                rumble(wire as u16, low, high, lt, rt);
+            }
+            for h in hub.outputs_since(slot, &mut None).into_iter().flatten() {
+                hidout(h.with_pad(wire as u16));
+            }
+        }
+        let kept = self.kept;
         // Shared output is stored after the pump, since only one closure may hold `buddy`.
         let buddy = &mut self.buddy;
         let mut shared_out = Vec::new();
         let mut rumble = |slot: u16, low, high, lt, rt| {
             if let Some(wire) = wire_of.get(slot as usize).copied().flatten() {
                 buddy.lead_rumble(slot as u8, (low, high, lt, rt));
-                rumble(wire as u16, low, high, lt, rt);
+                if kept & (1 << wire) == 0 {
+                    rumble(wire as u16, low, high, lt, rt);
+                }
             }
         };
         let mut hidout = |h: HidOutput| {
@@ -211,7 +315,9 @@ impl PadRouter {
                 if BuddyHub::shares_output(&h) {
                     shared_out.push(h.clone());
                 }
-                hidout(h.with_pad(wire as u16));
+                if kept & (1 << wire) == 0 {
+                    hidout(h.with_pad(wire as u16));
+                }
             }
         };
         if let Some(m) = &mut self.xbox360 {
@@ -225,8 +331,14 @@ impl PadRouter {
 
     /// Every pass: a paced pad's reports go out from here, on its slots, and a held-steady
     /// UHID/UMDF pad's reports are re-emitted so kernel/SDL do not drop it. Xbox evdev holds
-    /// last-known state — no heartbeat. Cadence is each manager's gap timer.
+    /// last-known state — no heartbeat. Cadence is each manager's gap timer. A kept pad's client
+    /// is quiet, so its proof of life comes from here ([`Self::heard`]).
     pub(crate) fn heartbeat(&mut self) {
+        for idx in 0..MAX_PADS {
+            if self.is_kept(idx) {
+                self.heard(idx);
+            }
+        }
         self.backends.heartbeat();
     }
 }

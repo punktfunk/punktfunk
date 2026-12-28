@@ -5601,8 +5601,8 @@ fn a_flat_game_gets_the_controllers_as_a_gamepad() {
     hands.until("a press", |h| h.cross() == (true, false));
     let grants = hands.session.grants.load(Ordering::Relaxed);
     hands.session.set_grants(0);
-    // The host's input thread rests the pad by itself, maybe before the reader took a state.
-    hands.until("the pad rests with no controller there", |h| {
+    // The host's input thread unplugs the pad by itself, maybe before the reader took a state.
+    hands.until("the pad lets go with no controller there", |h| {
         h.cross() == (false, false) && h.steamvr.lock().unwrap()[1].reported_ns == 0
     });
     hands.session.set_grants(grants);
@@ -5655,7 +5655,7 @@ fn what_a_flat_game_plays_on_the_gamepad_reaches_both_hands() {
     assert_eq!(hands.declared(), Some("xboxone"));
 
     // The test holds the player's slot and shares it, so it can write what a game would.
-    let slot = crate::inject::pad_pool::global().claim(1);
+    let slot = crate::inject::pad_pool::global().claim(1, None);
     let slot = slot.expect("a free slot");
     hands.session.shared_pad_slot.store(slot, Ordering::Relaxed);
     hands.until("the pads share the slot", |h| {

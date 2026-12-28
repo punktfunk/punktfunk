@@ -94,6 +94,10 @@ that number the next time it connects.
 For example, pair a friend with **Controller only**, set the stream to **View only** while it is your
 turn, and set it back when it is theirs.
 
+When a device loses **Controller**, its controllers disconnect from the game, and some games pause
+then. They come back with the same player numbers. While another device
+[shares the player](/docs/play-together#what-everyone-gets), the game keeps that controller.
+
 It can't give a device more than it was paired with. For that, change the device's access on
 **Devices**.
 

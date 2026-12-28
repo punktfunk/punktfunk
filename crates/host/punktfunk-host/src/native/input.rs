@@ -256,11 +256,12 @@ impl Pads {
     }
 
     /// Whether a raw report from wire pad `idx` stands for its first frame: a Steam Controller
-    /// declared since its last removal, with no device. Its raw reports are its state, and a
-    /// pad at rest, or driven only by trackpads and gyro, sends no typed frame to build it.
+    /// declared since its last removal, with no device or with one kept for its buddies. Its raw
+    /// reports are its state, and a pad at rest, or driven only by trackpads and gyro, sends no
+    /// typed frame to build it.
     fn raw_builds(&self, idx: usize) -> bool {
         idx < MAX_WIRE_PADS
-            && self.router.owner[idx].is_none()
+            && (self.router.owner[idx].is_none() || self.router.is_kept(idx))
             && self.raw_armed[idx]
             && takes_identity(self.router.kinds[idx])
     }
@@ -1126,8 +1127,8 @@ impl WirePads {
         Snapshot::Moved(idx)
     }
 
-    /// Every attached pad back to rest, still attached. A withdrawn gamepad grant filters out
-    /// the releases that would have got it there. The pads whose state changed.
+    /// Every attached pad back to rest, still attached: the client's own releases no longer reach
+    /// it. The pads whose state changed.
     fn rest_all(&mut self) -> Vec<usize> {
         let moved: Vec<usize> = self
             .attached()
@@ -1149,12 +1150,17 @@ impl WirePads {
             return None;
         }
         self.seq[idx] = Some(seq);
+        Some(self.detach(idx))
+    }
+
+    /// Pad `idx` leaves the mask, its state cleared. Whether it was attached.
+    fn detach(&mut self, idx: usize) -> bool {
         let attached = self.mask & (1 << idx) != 0;
         if attached {
             self.mask &= !(1 << idx);
             self.state[idx] = Default::default();
         }
-        Some(attached)
+        attached
     }
 }
 
@@ -1220,12 +1226,12 @@ fn declare_pad(
 
 /// The session's one `read_datagram` loop (two would race): 0xCB mic, 0xCC rich, pen and
 /// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
-/// is offered, and a full queue drops rather than block the mic and this reader. The client's
-/// feedback goes to the control task, and its frame report to `record`. A VR session's state
-/// goes into the pose plane here, its hands and controllers only under the gamepad grant, and
-/// what the controllers do as a gamepad goes into the input queue; any other session drops it. A
-/// 0xCC datagram no decoder takes warns once with its bytes and is counted at the end. Ends with
-/// the connection.
+/// is offered, a pad's arrival and removal excepted ([`punktfunk_core::quic::input_passes`]), and
+/// a full queue drops rather than block the mic and this reader. The client's feedback goes to
+/// the control task, and its frame report to `record`. A VR session's state goes into the pose
+/// plane here, its hands and controllers only under the gamepad grant, and what the controllers
+/// do as a gamepad goes into the input queue; any other session drops it. A 0xCC datagram no
+/// decoder takes warns once with its bytes and is counted at the end. Ends with the connection.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_datagram_reader(
     conn: super::link::SessionLink,
@@ -1327,7 +1333,8 @@ pub(super) fn spawn_datagram_reader(
                     break;
                 }
             } else if let Some(mut ev) = InputEvent::decode(&d) {
-                if !denied.permitted(mask, classify(ev.kind)) {
+                if !punktfunk_core::quic::input_passes(mask, ev.kind) {
+                    denied.note(classify(ev.kind));
                     continue;
                 }
                 n.input_events.fetch_add(1, Ordering::Relaxed);
@@ -1405,6 +1412,9 @@ struct InputLoop {
     motion_cadence: super::motion_cadence::MotionCadence,
     pad_uplink: super::pad_uplink::PadUplink,
     wire: WirePads,
+    /// Each pad's last arrival, until its removal: a client declares a pad once, and a gamepad
+    /// grant that comes back declares it from this ([`Self::on_arrival`]).
+    arrivals: [Option<InputEvent>; MAX_WIRE_PADS],
     rumble: RumbleLeases,
     /// Its route is the injector every pointer and key goes to.
     held: Held,
@@ -1476,12 +1486,51 @@ impl InputLoop {
         }
     }
 
+    /// Wire pad `idx` is gone: its device or buddy post, its slot, its roster entry and its
+    /// streamer go. `attached` is what [`WirePads::detach`] said.
+    fn unplug(&mut self, idx: usize, attached: bool) {
+        self.pad_uplink.forget(idx);
+        if attached {
+            self.apply(idx);
+            tracing::info!(pad = idx, "gamepad unplugged (native detach)");
+        } else {
+            self.pads.release_unbuilt(idx);
+        }
+        self.pads.note(idx, false, &self.pad_feed);
+        self.pad_streams.stop(idx);
+    }
+
+    /// The gamepad grant is gone. Each pad comes to rest first, since its device lingers for the
+    /// unplug grace, then stops playing on the client and unplugs. One that buddies play stays
+    /// attached, at rest, for them ([`PadRouter::keep`]). What a pad declared stays: the client
+    /// still has it plugged in, and its next frame under a new grant builds it again.
+    fn withdraw_pads(&mut self) {
+        self.rest_pads();
+        for idx in 0..MAX_WIRE_PADS {
+            if self.wire.mask & (1 << idx) != 0 {
+                self.let_go(idx);
+            }
+            if self.pads.router.keep(idx) {
+                tracing::info!(
+                    pad = idx,
+                    "gamepad stays for the sessions that share its player"
+                );
+                self.pad_uplink.forget(idx);
+                self.pad_streams.stop(idx);
+                continue;
+            }
+            let attached = self.wire.detach(idx);
+            self.unplug(idx, attached);
+        }
+    }
+
     /// Follow the share pick. Pads post into a slot another session holds; with no one
     /// there they build their own device on it, so the next buddy has a lead. Leaving a
     /// share stops the pads' rumble and releases their trigger effects. While the pads rest
-    /// off the console the pick waits: leaving would build this session's own devices.
+    /// off the console the pick waits: leaving would build this session's own devices. It also
+    /// waits while a pad is kept for its buddies, who would lose the device.
     fn on_shared(&mut self) {
-        if !self.desk {
+        if !self.desk || self.pads.router.keeps_any() {
             return;
         }
         let target = match self.shared.load(Ordering::Relaxed) {
@@ -1523,8 +1572,10 @@ impl InputLoop {
 
     /// Wire pad `idx`'s state to the device it plays: its own, or the shared slot's. Its own
     /// device's first build comes after the placed pads below it ([`Pads::fill_below`]); a
-    /// shared slot builds nothing, so it fills nothing.
+    /// shared slot builds nothing, so it fills nothing. A pad kept for its buddies is its
+    /// client's again from here ([`PadRouter::resume`]).
     fn apply(&mut self, idx: usize) {
+        self.pads.router.resume(idx);
         let Some(slot) = self.joined else {
             let feed = &self.pad_feed;
             let fill = |pads: &mut Pads, wire: &WirePads, j| pads.apply_wire(wire, j, feed);
@@ -1550,7 +1601,8 @@ impl InputLoop {
         });
     }
 
-    /// Lead side: a buddy moved a slot one of this session's devices is on. Write it again.
+    /// Lead side: a buddy moved a slot one of this session's devices is on. Write it again. A
+    /// pad kept for its buddies unplugs with the last of them.
     fn follow_buddies(&mut self) {
         let hub = self.pads.router.buddy.hub();
         for idx in self.wire.attached() {
@@ -1564,14 +1616,25 @@ impl InputLoop {
                 self.pads.apply_wire(&self.wire, idx, &self.pad_feed);
             }
         }
+        for idx in 0..MAX_WIRE_PADS {
+            if self.pads.router.buddies_left(idx) {
+                self.wire.detach(idx);
+                self.unplug(idx, true);
+            }
+        }
     }
 
     /// Buddy side: the shared slot's rumble plays on every pad of this session, unless the pads
-    /// rest off the console.
+    /// rest off the console. With no pad attached the stamp is forgotten, so the next pad hears
+    /// the level a game still holds.
     fn play_shared_rumble(&mut self) {
         let Some(slot) = self.joined.filter(|_| self.desk) else {
             return;
         };
+        if self.wire.mask == 0 {
+            self.rumble_seen = None;
+            return;
+        }
         let hub = self.pads.router.buddy.hub();
         let Some(lv) = hub.rumble_since(slot, &mut self.rumble_seen) else {
             return;
@@ -1583,12 +1646,16 @@ impl InputLoop {
     }
 
     /// Buddy side: the lead's light bar, player LEDs and trigger effects show on every pad
-    /// of this session, unless the pads rest off the console. A client drops what its pad can't
-    /// render.
+    /// of this session, unless the pads rest off the console. With no pad attached the stamp is
+    /// forgotten, so the next pad gets them all. A client drops what its pad can't render.
     fn play_shared_output(&mut self) {
         let Some(slot) = self.joined.filter(|_| self.desk) else {
             return;
         };
+        if self.wire.mask == 0 {
+            self.out_seen = None;
+            return;
+        }
         let hub = self.pads.router.buddy.hub();
         let Some(out) = hub.outputs_since(slot, &mut self.out_seen) else {
             return;
@@ -1602,12 +1669,14 @@ impl InputLoop {
     }
 
     /// A grant withdrawn mid-session filters that class's releases from here on: let go of
-    /// what it holds now, or a key, button or stick stays down for the session. A regained
-    /// gamepad or pointer grant opens that class's seq gates: the client stamps seqs while its
-    /// sends are filtered. The held set first follows a moved route. Pads are marked
-    /// gamepad-only without the pointer grant or while another user's session holds the desk.
-    /// Runs before the first input and on every wake, so a session builds marked pads from the
-    /// start and rebuilds them when the desk changes hands.
+    /// what it holds now, or a key or button stays down for the session. Without the gamepad
+    /// grant the pads unplug ([`Self::withdraw_pads`]). A regained gamepad or pointer grant opens
+    /// that class's seq gates: a client may stamp seqs while its sends are filtered. Each pad's
+    /// arrival is then heard again ([`Self::on_arrival`]). The held set first follows a moved
+    /// route. Pads are marked gamepad-only without the pointer grant or while another user's
+    /// session holds the desk ([`PadRouter::follow_pointer`]). Runs before the first input and on
+    /// every wake, so a session builds marked pads from the start and rebuilds them when the desk
+    /// changes hands.
     fn on_grants(&mut self) {
         use punktfunk_core::quic::{GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER};
         let now_granted = self.grants.load(Ordering::Relaxed);
@@ -1616,6 +1685,9 @@ impl InputLoop {
         self.granted = now_granted;
         if gained & GRANT_GAMEPAD != 0 {
             self.wire.forget_seqs();
+            for arrival in self.arrivals.into_iter().flatten() {
+                self.on_arrival(&arrival);
+            }
         }
         if gained & GRANT_POINTER != 0 {
             self.pen.sink.restart();
@@ -1631,7 +1703,7 @@ impl InputLoop {
                 self.held.send(ev);
             }
             if lost & GRANT_GAMEPAD != 0 {
-                self.rest_pads();
+                self.withdraw_pads();
             } else if lost & GRANT_POINTER != 0 && self.joined.is_some() {
                 for idx in self.wire.attached().collect::<Vec<_>>() {
                     self.apply(idx);
@@ -1639,8 +1711,7 @@ impl InputLoop {
             }
         }
         // After the rest above: a pad that rest reaches is not rebuilt only to be rested.
-        let pointer = crate::inject::pads_point(now_granted & GRANT_POINTER != 0);
-        self.pads.router.backends.set_gamepad_only(!pointer);
+        self.pads.router.follow_pointer(now_granted);
     }
 
     /// Follows which of the pen and the touchpad the client may drive. The control task moves
@@ -1689,8 +1760,10 @@ impl InputLoop {
     /// One item off the datagram reader. A person acting drops a standing suspend veto before
     /// the grant tests: a denied event still means someone is here. The guards repeat
     /// dispatch's grant test: an arm that creates a virtual pad, tablet, touchpad or pad-audio
-    /// streamer stays unreachable if an upstream filter regresses. A missed grant drops the item,
-    /// and so does a pad's rich input while the pads rest off the console ([`Self::on_desk`]).
+    /// streamer stays unreachable if an upstream filter regresses. An arrival or a removal passes
+    /// without the grant ([`punktfunk_core::quic::input_passes`]) and only moves what the client
+    /// declared ([`Self::on_arrival`]). Any other missed grant drops the item, and so does a pad's
+    /// rich input while the pads rest off the console ([`Self::on_desk`]).
     fn on_input(&mut self, input: ClientInput) {
         use punktfunk_core::quic::{GRANT_GAMEPAD, GRANT_POINTER};
         if is_activity(&input) {
@@ -1708,7 +1781,7 @@ impl InputLoop {
             ClientInput::Touchpad(frame) if mask & GRANT_POINTER != 0 => {
                 self.touchpad.apply(&frame)
             }
-            ClientInput::Event(ev) if mask & punktfunk_core::quic::classify(ev.kind).bit() != 0 => {
+            ClientInput::Event(ev) if punktfunk_core::quic::input_passes(mask, ev.kind) => {
                 self.on_event(ev)
             }
             _ => {}
@@ -1751,25 +1824,37 @@ impl InputLoop {
             }
             InputKind::GamepadState => self.on_snapshot(&ev),
             InputKind::GamepadRemove => self.on_remove(&ev),
-            // A buddy's pad has no device of its own to stream audio to.
-            InputKind::GamepadArrival => {
-                declare_pad(
-                    &mut self.pads,
-                    &mut self.pad_streams,
-                    &self.conn,
-                    &ev,
-                    self.pad_audio_on && self.joined.is_none(),
-                );
-                let (pad, _) = punktfunk_core::input::decode_gamepad_arrival(ev.flags);
-                self.pads.note(usize::from(pad), true, &self.pad_feed);
-            }
+            InputKind::GamepadArrival => self.on_arrival(&ev),
             _ => self.inject(ev),
         }
     }
 
+    /// A pad says what it is ([`declare_pad`]). Without the gamepad grant that is only recorded:
+    /// no slot, no streamer and no roster entry until [`Self::on_grants`] hears the grant and
+    /// brings it here again. A buddy's pad has no device of its own to stream audio to.
+    fn on_arrival(&mut self, ev: &InputEvent) {
+        let (pad, _) = punktfunk_core::input::decode_gamepad_arrival(ev.flags);
+        if let Some(last) = self.arrivals.get_mut(usize::from(pad)) {
+            *last = Some(*ev);
+        }
+        let granted = self.grants.load(Ordering::Relaxed) & self.granted;
+        if granted & punktfunk_core::quic::GRANT_GAMEPAD == 0 {
+            return;
+        }
+        declare_pad(
+            &mut self.pads,
+            &mut self.pad_streams,
+            &self.conn,
+            ev,
+            self.pad_audio_on && self.joined.is_none(),
+        );
+        self.pads.note(usize::from(pad), true, &self.pad_feed);
+    }
+
     /// A pad's whole state. The uplink counts it as it arrived; it holds off the suspend veto
     /// only when it moves the pad ([`WirePads::changes`]). While the pads rest off the console
-    /// it is counted and dropped.
+    /// it is counted and dropped. A pad kept for its buddies counts as not built, so a refresh
+    /// that changes nothing gives it back to its client.
     fn on_snapshot(&mut self, ev: &InputEvent) {
         let Some(snap) = punktfunk_core::input::GamepadSnapshot::from_event(ev) else {
             return;
@@ -1796,7 +1881,8 @@ impl InputLoop {
             .router
             .owner
             .get(snap.pad as usize)
-            .is_some_and(Option::is_some);
+            .is_some_and(Option::is_some)
+            && !self.pads.router.is_kept(snap.pad as usize);
         match self.wire.snapshot(snap, built) {
             Snapshot::Moved(idx) => {
                 self.pad_uplink.note_change(idx);
@@ -1809,23 +1895,21 @@ impl InputLoop {
 
     /// A hot-unplug. Its device or buddy post, rumble lease, streamer and declaration go with
     /// it, on every re-sent removal too; the seq gate keeps a stale removal off a re-plugged pad.
+    /// A pad kept for its buddies ([`PadRouter::keep`]) loses only what it declared.
     fn on_remove(&mut self, ev: &InputEvent) {
         let (pad, seq) = punktfunk_core::input::decode_gamepad_remove(ev.flags);
         let idx = pad as usize;
         let Some(attached) = self.wire.remove(pad, seq) else {
             return;
         };
-        self.pad_uplink.forget(idx);
-        if attached {
-            self.apply(idx);
-            tracing::info!(pad = idx, "gamepad unplugged (native detach)");
+        if self.pads.router.is_kept(idx) {
+            self.wire.attach_at_rest(idx);
         } else {
-            self.pads.release_unbuilt(idx);
-            self.pads.note(idx, false, &self.pad_feed);
+            self.unplug(idx, attached);
         }
         self.rumble.clear(idx);
-        self.pad_streams.stop(idx);
         self.pads.forget_declaration(idx);
+        self.arrivals[idx] = None;
     }
 
     /// Pointer and keyboard, noted in the held set first so a mid-press disconnect is undone,
@@ -2015,6 +2099,7 @@ pub(super) fn input_thread(
         motion_cadence: super::motion_cadence::MotionCadence::new(),
         pad_uplink: super::pad_uplink::PadUplink::new(std::time::Instant::now()),
         wire: WirePads::default(),
+        arrivals: [None; MAX_WIRE_PADS],
         rumble: RumbleLeases::with_ttl(knobs.rumble_ttl_ms),
         held: Held {
             held: crate::inject::held::HeldInput::default(),
@@ -3025,7 +3110,7 @@ mod tests {
 
     /// What a game writes to a device goes out once, on the wire pad its OS slot belongs to:
     /// the rumble as one 0xCA datagram, the light bar beside it. A session whose pads rest
-    /// sends neither.
+    /// sends neither, and neither does a device that lingers after its pad unplugged.
     #[test]
     fn what_a_game_writes_goes_out_on_the_wire_pad() {
         use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
@@ -3071,6 +3156,9 @@ mod tests {
         assert_eq!(sent(&mut pads, true), (vec![rumble], vec![led]));
         assert_eq!(sent(&mut pads, true), (vec![], vec![]), "held, sent once");
         assert_eq!(sent(&mut buzzing(), false), (vec![], vec![]), "at rest");
+        let mut pads = buzzing();
+        pads.unplug_all(&WirePads::default());
+        assert_eq!(sent(&mut pads, true), (vec![], vec![]), "unplugged");
     }
 
     /// A pad's battery and plugs reach the device built after them, and end with the pad.
