@@ -219,7 +219,9 @@ sealed class LibraryResult {
      */
     data class Ok(val games: List<GameEntry>, val profile: String? = null, val seq: Long? = null) : LibraryResult()
     data class Unauthorized(val message: Say) : LibraryResult()
-    data class Error(val message: Say) : LibraryResult()
+
+    /** [settled]: asking again gives the same answer. */
+    data class Error(val message: Say, val settled: Boolean = false) : LibraryResult()
 
     /**
      * Is this the "can't reach it" failure — the only one worth waiting out?
@@ -229,7 +231,7 @@ sealed class LibraryResult {
      * Lives here rather than at the call site so the retry loop and the error copy can never
      * disagree about which failures are transient.
      */
-    val isTransient: Boolean get() = this is Error
+    val isTransient: Boolean get() = this is Error && !settled
 }
 
 /** `GET /api/v1/status`, the slice a client reads. */
@@ -671,6 +673,8 @@ object LibraryClient {
         }
         return try {
             catalog(profile, base, get)
+        } catch (e: HostRefused) {
+            e.result
         } catch (e: SSLPeerUnverifiedException) {
             Log.w(TAG, "library fetch from $base", e)
             LibraryResult.Error(say(R.string.android_lib_error_tls))
@@ -754,7 +758,7 @@ object LibraryClient {
             }
         ) {
             is MgmtReply.Answer -> GameEnd.fromStatus(reply.code)
-            MgmtReply.Unreachable -> GameEnd.Failed(reply.why)
+            is MgmtReply.Refused, MgmtReply.Unreachable -> GameEnd.Failed(reply.why)
         }
     }
 
@@ -786,7 +790,7 @@ object LibraryClient {
             }
         ) {
             is MgmtReply.Answer -> InstallOutcome.fromReply(reply.code, reply.apiError)
-            MgmtReply.Unreachable -> InstallOutcome.Failed(reply.why)
+            is MgmtReply.Refused, MgmtReply.Unreachable -> InstallOutcome.Failed(reply.why)
         }
     }
 
@@ -973,6 +977,9 @@ sealed interface MgmtReply {
         }
     }
 
+    /** The host and this device don't fit each other: [why] names the next move ([HostRefused]). */
+    data class Refused(override val why: Say) : MgmtReply
+
     /** No answer: the connection, the TLS pin or the request itself failed. The cause is logged. */
     data object Unreachable : MgmtReply {
         override val why: Say get() = say(R.string.android_mgmt_unreachable)
@@ -997,9 +1004,28 @@ fun mgmtCall(
     var client = mtlsHttpClient(id, addr, pins, streamPort)
     if (callTimeoutMs > 0) client = client.newBuilder().callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS).build()
     client.newCall(build(mgmtBase(addr, mgmtPort))).execute().use { MgmtReply.Answer.of(it.code, it.body.string()) }
+} catch (e: HostRefused) {
+    MgmtReply.Refused(e.why)
 } catch (e: Exception) {
     Log.w("pf.mgmt", "mgmt call to $addr", e)
     MgmtReply.Unreachable
+}
+
+/**
+ * A request ended at the certificates, and only the player can change that. [NeedsUpdate]: the
+ * host has no ML-DSA-87 certificate. [PairAgain]: it has one, and this device holds no pin for it.
+ */
+internal sealed class HostRefused(val why: Say) : IOException("host refused at the certificates") {
+    /** This refusal as a library's outcome. A device to pair again is not paired. */
+    abstract val result: LibraryResult
+
+    class NeedsUpdate : HostRefused(say(R.string.reject_host_needs_update)) {
+        override val result get() = LibraryResult.Error(why, settled = true)
+    }
+
+    class PairAgain : HostRefused(say(R.string.reject_pair_again)) {
+        override val result get() = LibraryResult.Unauthorized(why)
+    }
 }
 
 /**
@@ -1052,8 +1078,9 @@ internal typealias Wire = (
  * stands, except 401, 403 and 405: a stream port that doesn't stamp the client certificate
  * refuses the paired certificate, and one without PUT or PATCH answers 405. That refusal stands
  * only when HTTPS can't be reached either.
- * HTTPS that finds another host than the pinned one fails the call with an
- * [SSLPeerUnverifiedException]. Any other origin passes straight through.
+ * A host this device can't talk to until the player acts fails the call with [HostRefused], and
+ * HTTPS is not asked after the stream port said so. Another host than the pinned one fails it
+ * with an [SSLPeerUnverifiedException]. Any other origin passes straight through.
  */
 internal class HostLanes(
     private val host: String,
@@ -1072,7 +1099,7 @@ internal class HostLanes(
         val contentType = req.body?.contentType()?.toString().orEmpty()
         fun send(wire: Wire, port: Int, wait: Int) =
             wire(host, port, certs.certPem, certs.keyPem, certs.pinHex, req.method, path, contentType, body, wait)
-                ?.let(::nativeReply)
+                ?.let(::nativeReply)?.also { (code, _) -> refusal(code)?.let { throw it } }
         val tunnelled = if (streamPort > 0) {
             send(tunnel, streamPort, STREAM_WAIT_MS)?.let { (code, bytes) -> answer(req, code, bytes) }
         } else {
@@ -1080,16 +1107,21 @@ internal class HostLanes(
         }
         if (tunnelled != null && tunnelled.code !in setOf(401, 403, 405)) return tunnelled
         val reply = send(https, req.url.port, dialMs(chain))
-        if (reply != null && reply.first > 0) {
-            tunnelled?.close()
-            return answer(req, reply.first, reply.second)
-        }
-        // Status 0 is core's "not the pinned host"; no reply at all is a host that did not answer.
-        return tunnelled ?: throw if (reply == null) {
-            IOException("no answer from the host")
-        } else {
-            SSLPeerUnverifiedException("not the host this device pinned")
-        }
+            ?: return tunnelled ?: throw IOException("no answer from the host")
+        tunnelled?.close()
+        return answer(req, reply.first, reply.second)
+    }
+
+    /**
+     * What core's two statuses below HTTP's own mean: `1` is a host with no ML-DSA-87
+     * certificate, `0` one that is not what [certs] pins. Pinned by its name alone, that is every
+     * host with an ML-DSA-87 certificate.
+     */
+    private fun refusal(code: Int): IOException? = when {
+        code == HOST_NEEDS_UPDATE -> HostRefused.NeedsUpdate()
+        code != NOT_THE_PINNED_HOST -> null
+        certs.pqPinned -> SSLPeerUnverifiedException("not the host this device pinned")
+        else -> HostRefused.PairAgain()
     }
 
     /** The connect timeout, or the whole call's when that is shorter. */
@@ -1106,11 +1138,18 @@ internal class HostLanes(
 
 /**
  * A [NativeBridge.nativeMgmtRequest] or [NativeBridge.nativeHttpsRequest] reply: two bytes of
- * big-endian status, then the body. Status `0` is core's "not the pinned host".
+ * big-endian status, then the body. Two statuses are core's own: [NOT_THE_PINNED_HOST] and
+ * [HOST_NEEDS_UPDATE].
  */
 internal fun nativeReply(reply: ByteArray): Pair<Int, ByteArray>? =
     if (reply.size < 2) null
     else (((reply[0].toInt() and 0xff) shl 8) or (reply[1].toInt() and 0xff)) to reply.copyOfRange(2, reply.size)
+
+/** A [nativeReply] status: the host's certificate is not the pinned one. */
+private const val NOT_THE_PINNED_HOST = 0
+
+/** A [nativeReply] status: the host has no ML-DSA-87 certificate. */
+private const val HOST_NEEDS_UPDATE = 1
 
 /** 16 MiB, the reply cap of the Rust and Apple management clients. */
 internal const val MAX_REPLY_BYTES = 16L shl 20

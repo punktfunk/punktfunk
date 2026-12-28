@@ -66,7 +66,7 @@ object Hide {
         }
         return when (reply) {
             is MgmtReply.Answer -> HideOutcome.fromReply(reply.code, reply.apiError)
-            MgmtReply.Unreachable -> HideOutcome.Failed(reply.why)
+            is MgmtReply.Refused, MgmtReply.Unreachable -> HideOutcome.Failed(reply.why)
         }
     }
 
@@ -86,6 +86,8 @@ object Hide {
             hiddenList(profile, base) { path ->
                 client.newCall(Request.Builder().url(base + path).build()).execute().use { it.code to it.body.string() }
             }
+        } catch (e: HostRefused) {
+            e.result
         } catch (e: Exception) {
             Log.w(TAG, "hidden titles from $base", e)
             LibraryResult.Error(say(R.string.android_lib_error_unreachable))
