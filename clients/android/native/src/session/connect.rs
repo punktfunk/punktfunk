@@ -23,11 +23,17 @@ static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 /// What the host said with that failure's refusal, beside its token, as [`refusal_json`]
 /// writes it; empty when it said nothing.
 static LAST_REFUSAL: Mutex<String> = Mutex::new(String::new());
-/// The device code to show while the host's operator decides about the `nativeConnect` or
-/// `nativeRequestAccess` in flight; empty until the host asks its operator.
-static PENDING_CODE: Mutex<String> = Mutex::new(String::new());
-/// Ends the dial `nativeConnect` is blocked on once set. `None` while it is blocked on none.
-static DIAL_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+/// The newest `nativeConnect` or `nativeRequestAccess` in flight, until it returns or
+/// [`cancel_waiting`] ends it.
+static WAITING: Mutex<Option<Waiting>> = Mutex::new(None);
+
+/// A call that may wait for the host's operator.
+struct Waiting {
+    /// Ends the call once set.
+    cancel: Arc<AtomicBool>,
+    /// The device code to show, empty until the host asks its operator.
+    code: String,
+}
 
 /// The stable token and what the host said for a failed pair or connect, matched by Kotlin
 /// (`ConnectErrors.kt`). A typed host rejection gives its `RejectReason::as_str()` token
@@ -84,37 +90,64 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeTakeLastRef
         .resolve::<LogErrorAndDefault>()
 }
 
-/// `NativeBridge.nativePendingCode(): String` — the device code to show ([`PENDING_CODE`]),
-/// empty until the host asks its operator. The call in flight then waits for that verdict.
+/// `NativeBridge.nativePendingCode(): String` — the device code to show ([`pending_code`]). The
+/// call in flight then waits for the operator's verdict.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePendingCode<'local>(
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
 ) -> JString<'local> {
-    let code = lock_recover(&PENDING_CODE).clone();
+    let code = pending_code();
     env.with_env(|env| env.new_string(code))
         .resolve::<LogErrorAndDefault>()
 }
 
-/// Runs `call`, a dial that may wait for the host's operator, with [`PENDING_CODE`] empty before
-/// and after it. The hook it is handed sets the code.
-fn while_pending<T>(call: impl FnOnce(fn(String)) -> T) -> T {
-    lock_recover(&PENDING_CODE).clear();
-    let out = call(|code| *lock_recover(&PENDING_CODE) = code);
-    lock_recover(&PENDING_CODE).clear();
+/// The device code of the call in [`WAITING`]: empty with none, and until its host asks.
+fn pending_code() -> String {
+    let waiting = lock_recover(&WAITING);
+    waiting.as_ref().map(|w| w.code.clone()).unwrap_or_default()
+}
+
+/// Ends the call in [`WAITING`] and forgets its code, though the call takes a moment to return.
+/// `false` with none to end.
+fn cancel_waiting() -> bool {
+    let ended = lock_recover(&WAITING).take();
+    if let Some(call) = &ended {
+        call.cancel.store(true, Ordering::SeqCst);
+    }
+    ended.is_some()
+}
+
+/// Runs `call` as the one in [`WAITING`], handing it the flag that ends it and the hook that sets
+/// its code. A call that outlives its cancel changes nothing of a newer one's.
+fn while_waiting<T>(
+    call: impl FnOnce(Arc<AtomicBool>, Arc<dyn Fn(String) + Send + Sync>) -> T,
+) -> T {
+    let mine = Arc::new(AtomicBool::new(false));
+    *lock_recover(&WAITING) = Some(Waiting {
+        cancel: mine.clone(),
+        code: String::new(),
+    });
+    let own = mine.clone();
+    let told = Arc::new(move |code| {
+        let mut waiting = lock_recover(&WAITING);
+        if let Some(w) = waiting.as_mut().filter(|w| Arc::ptr_eq(&w.cancel, &own)) {
+            w.code = code;
+        }
+    });
+    let out = call(mine.clone(), told);
+    lock_recover(&WAITING).take_if(|w| Arc::ptr_eq(&w.cancel, &mine));
     out
 }
 
-/// `NativeBridge.nativeCancelDial()` — end the dial `nativeConnect` is blocked on, which then
-/// fails with the token "timeout". No effect with none in flight.
+/// `NativeBridge.nativeCancelDial(): Boolean` — end the `nativeConnect` or `nativeRequestAccess`
+/// in flight, which then fails with the token "timeout". `false` with none to end.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeCancelDial(
     _env: EnvUnowned,
     _this: JObject,
-) {
-    if let Some(cancel) = &*lock_recover(&DIAL_CANCEL) {
-        cancel.store(true, Ordering::SeqCst);
-    }
+) -> jboolean {
+    cancel_waiting()
 }
 
 /// `NativeBridge.nativeTakeLastError(): String` — the machine token of the most recent failed
@@ -921,7 +954,6 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
     // playback.
     let (audio_rate_hz, audio_bits) =
         resolve_requested_audio_format(audio_rate_hz, audio_bits, audio_channels);
-    let cancel = Arc::<AtomicBool>::default();
     let mut params = ConnectParams {
         probe_only: delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PROBE_ONLY != 0,
         pad_only: delivery_flags & punktfunk_core::quic::EXT_DELIVERY_PAD_ONLY != 0,
@@ -977,21 +1009,17 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
             .then_some((display_width_mm, display_height_mm)),
         monitor_mm: (monitor_width_mm > 0 && monitor_height_mm > 0)
             .then_some((monitor_width_mm, monitor_height_mm)),
-        // Handshake budget from Kotlin: `CONNECT_TIMEOUT_MS`, or `REQUEST_ACCESS_TIMEOUT_MS` for
-        // "request access" (the host parks the connection until the operator approves the device).
-        // Kotlin ends a join the player cancels, whose operator has ten minutes, and a dial at a
-        // silent address once the host answers at another. No other dial starts before it ends.
-        cancel: Some(cancel.clone()),
         prompts_unlock,
         unlock,
         ..ConnectParams::new(&host, port, mode, Duration::from_millis(timeout_ms))
     };
-    *lock_recover(&DIAL_CANCEL) = Some(cancel);
-    let dialed = while_pending(|told| {
-        params.on_pending = Some(Arc::new(told));
+    // Kotlin ends a dial the player cancels, and one at a silent address once the host answers at
+    // another. No other dial starts before it ends.
+    let dialed = while_waiting(|cancel, told| {
+        params.cancel = Some(cancel);
+        params.on_pending = Some(told);
         NativeClient::connect(params)
     });
-    *lock_recover(&DIAL_CANCEL) = None;
     match dialed {
         Ok(client) => {
             let client = Arc::new(client);
@@ -1490,7 +1518,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAcce
             log::error!("nativeRequestAccess: missing host/identity");
             String::new()
         } else if let (Some(pin), Some(pq)) = (pin, pq) {
-            let asked = while_pending(|told| {
+            let asked = while_waiting(|cancel, told| {
                 NativeClient::request_access(
                     &host,
                     port as u16,
@@ -1499,8 +1527,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAcce
                     pin,
                     &name,
                     pf_client_core::trust::REQUEST_ACCESS_TIMEOUT,
-                    None,
-                    Some(&told),
+                    Some(cancel),
+                    Some(&*told),
                 )
             });
             match asked {
@@ -1861,6 +1889,29 @@ mod decoder_tests {
             let taken = RejectReason::ALL.iter().any(|r| r.as_str() == want);
             assert!(!taken && !TRANSPORT_TOKENS.contains(&want), "{want}");
         }
+    }
+
+    /// The one test that uses `WAITING`. A cancelled call can run on for a while: its code goes
+    /// at once, and neither its host's answer nor its end touches the call that followed.
+    #[test]
+    fn a_cancelled_wait_leaves_the_next_ones_code_alone() {
+        while_waiting(|cancelled, told_first| {
+            assert_eq!(pending_code(), "");
+            told_first("4F2A 91C3".into());
+            assert_eq!(pending_code(), "4F2A 91C3");
+            assert!(cancel_waiting());
+            assert!(cancelled.load(Ordering::SeqCst));
+            assert!(!cancel_waiting());
+            assert_eq!(pending_code(), "");
+            while_waiting(|next, told_next| {
+                told_first("4F2A 91C3".into());
+                assert_eq!(pending_code(), "");
+                told_next("07BE D512".into());
+                assert_eq!(pending_code(), "07BE D512");
+                assert!(!next.load(Ordering::SeqCst));
+            });
+        });
+        assert_eq!(pending_code(), "");
     }
 
     /// The one test that writes `LAST_ERROR` and `LAST_REFUSAL`, so it cannot race another.

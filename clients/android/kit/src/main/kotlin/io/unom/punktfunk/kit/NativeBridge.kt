@@ -73,16 +73,16 @@ object NativeBridge {
 
     /**
      * The device code to show while the host's operator decides about the [nativeConnect] or
-     * [nativeRequestAccess] in flight, `""` until the host asks. The host lists this device under
-     * that code: show no other one, and none before.
+     * [nativeRequestAccess] in flight, `""` until the host asks and once [nativeCancelDial] ended
+     * it. The host lists this device under that code: show no other one, and none before.
      */
     external fun nativePendingCode(): String
 
     /**
-     * Ends the dial [nativeConnect] is blocked on, which then fails with "timeout". No effect
-     * with none in flight.
+     * Ends the [nativeConnect] or [nativeRequestAccess] in flight, which then fails with
+     * "timeout". `false` with none to end.
      */
-    external fun nativeCancelDial()
+    external fun nativeCancelDial(): Boolean
 
     /**
      * What the host on [handle] told this device as it let it in through an invite:
