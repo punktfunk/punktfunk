@@ -241,6 +241,11 @@ counter to show.
 `punktfunk_connection_request_mode` switches resolution or refresh mid-session. When the host
 accepts, the next AU is an IDR: rebuild the decoder from it.
 
+`punktfunk_connection_set_video_paused` stops the video while nobody sees it, such as with your app in
+the background, and starts it again. The first AU afterwards is an IDR, so ask for the video once your
+decoder is ready. An older host answers `PUNKTFUNK_STATUS_UNSUPPORTED` and sends on: drain its AUs
+undecoded, and ask for a keyframe when you decode again.
+
 ### Automatic bitrate and the statistics overlay
 
 Automatic bitrate has to know when your decoder falls behind. If
