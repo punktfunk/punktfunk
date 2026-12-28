@@ -51,8 +51,8 @@ pub(crate) use discovery::{
     gamescope_captures_sdr10, gamescope_hdr_capable, gamescope_offers_tiled_capture,
     gamescope_offers_tiled_planar_capture, gamescope_planar_capture_in_vram,
     gamescope_resizes_under_a_stream, gamescope_runs_exact_rates, is_available,
-    release_left_on_screen, steam_appid_from_launch, steam_owns_desk, wait_for_steam_game_exit,
-    xwayland_cursor_targets, SteamGameWatch,
+    release_left_on_screen, show_running_game, steam_appid_from_launch, steam_owns_desk,
+    wait_for_steam_game_exit, xwayland_cursor_targets, SteamGameWatch,
 };
 pub use discovery::{HdrContent, HeldOnScreen};
 pub(crate) use heads::list_monitors;

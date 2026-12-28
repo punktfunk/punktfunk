@@ -849,10 +849,15 @@ pub(in crate::game) fn spawn(
     match t.command.as_deref() {
         // The claim belongs to the launch, not to us: go back to the game's workspace rather
         // than opening an empty one beside it.
-        Some(_) if adopt => {
+        Some(cmd) if adopt => {
             out.workspace = claim
                 .and_then(|c| c.workspace())
                 .and_then(|ws| crate::library::adopt_launch_workspace(at.compositor, ws));
+            // Several games can run in one gamescope, and it shows the last one started.
+            if at.compositor == crate::vdisplay::Compositor::Gamescope {
+                let shown = crate::vdisplay::gamescope_show_running_game(cmd, at.seat);
+                tracing::info!(title = %t.game.title, shown, "running title asked onto the screen");
+            }
         }
         Some(cmd) if at.nested_spawn => {
             tracing::info!(command = %cmd, "launch nested into the per-session gamescope");
