@@ -60,10 +60,10 @@ pub(crate) fn start_seat(id: &str) {
                 return;
             }
             super::invalidate();
-            if let Err(e) = super::call(Command::Start { id }) {
+            if let Err(e) = super::call(Command::Start { id: id.clone() }) {
                 tracing::warn!(code = ?e.code, "seat did not start: {}", e.message);
             }
-            super::invalidate();
+            super::start_returned(id.as_str());
         });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "seat wake thread did not start");

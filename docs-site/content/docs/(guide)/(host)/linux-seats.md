@@ -195,4 +195,6 @@ The console says `Turning this off didn't finish`. Turn the setting off once mor
 
 ### A profile shows Unavailable
 
-Its seat can't start. Click **Doctor** at the bottom of the **Profiles** page to see what is wrong.
+Its seat didn't start. Wait half a minute, then pick the profile in the app again: that starts the
+seat once more. If it fails again, click **Doctor** at the bottom of the **Profiles** page to see
+what is wrong.
