@@ -6,6 +6,7 @@
 //! writer thread fills each chunk from the same jitter ring [`crate::audio`] drains, and blocks in
 //! `write` until the track takes it.
 
+use crate::audio_format::{code16, DeviceFormat};
 use crate::audio_policy::{grown, heard_at, XrunGrowth};
 use jni::errors::Result as JniResult;
 use jni::objects::{JObject, JValue};
@@ -17,9 +18,6 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-/// `AudioFormat.ENCODING_PCM_16BIT` and `ENCODING_PCM_FLOAT`.
-const ENCODING_PCM_16BIT: i32 = 2;
-const ENCODING_PCM_FLOAT: i32 = 4;
 /// `AudioTrack.MODE_STREAM`.
 const MODE_STREAM: i32 = 1;
 /// `AudioTrack.PERFORMANCE_MODE_LOW_LATENCY` (API 26).
@@ -45,8 +43,8 @@ pub(crate) struct TrackConfig {
     pub channels: u8,
     pub low_latency: bool,
     pub game_audio: bool,
-    /// 16-bit samples; else float.
-    pub pcm16: bool,
+    /// [`Track`] writes only 16-bit and float; [`plays_direct`] may ask for any.
+    pub format: DeviceFormat,
 }
 
 /// What the track granted, read back after `build`.
@@ -136,7 +134,7 @@ impl Track {
         let mut writer = Writer {
             fill,
             buf: vec![0.0; chunk_frames * usize::from(cfg.channels)],
-            pcm16: cfg.pcm16,
+            pcm16: cfg.format == DeviceFormat::Pcm16,
             channels: i64::from(cfg.channels),
             rate_hz: cfg.rate_hz,
             chunk_frames: chunk_frames as i32,
@@ -224,7 +222,9 @@ impl Writer {
         while !self.stop.load(Ordering::Relaxed) {
             (self.fill)(&mut self.buf);
             let (samples, sig): (&JObject, _) = if self.pcm16 {
-                crate::audio_format::write_pcm16(&self.buf, &mut codes);
+                for (code, s) in codes.iter_mut().zip(&self.buf) {
+                    *code = code16(*s);
+                }
                 shorts.set_region(env, 0, &codes)?;
                 (&shorts, jni_sig!("([SIII)I"))
             } else {
@@ -311,18 +311,13 @@ fn timestamp(env: &mut Env, track: &JObject, ts: &JObject) -> JniResult<Option<(
 /// `new AudioFormat.Builder()…build()` for `cfg`: its sample format, the wire's speaker mask.
 fn java_format<'local>(env: &mut Env<'local>, cfg: &TrackConfig) -> JniResult<JObject<'local>> {
     let mask = crate::audio_format::java_channel_mask(cfg.channels);
-    let encoding = if cfg.pcm16 {
-        ENCODING_PCM_16BIT
-    } else {
-        ENCODING_PCM_FLOAT
-    };
     let fb = env.new_object(
         jni_str!("android/media/AudioFormat$Builder"),
         jni_sig!("()V"),
         &[],
     )?;
     for (setter, value) in [
-        (jni_str!("setEncoding"), encoding),
+        (jni_str!("setEncoding"), cfg.format.java_encoding()),
         (jni_str!("setSampleRate"), cfg.rate_hz as i32),
         (jni_str!("setChannelMask"), mask),
     ] {
