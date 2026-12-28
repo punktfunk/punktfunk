@@ -107,9 +107,9 @@ fn waking_dialog(
     (waiting, cancel)
 }
 
-/// First contact with a discovered host that opted into TOFU: show the advertised
-/// fingerprint and let the user trust it, run the PIN ceremony instead, or walk away.
-/// Trusting starts a session pinned to the advertised fp; it persists once the child
+/// First contact with a discovered host that opted into TOFU: show the fingerprint the dial
+/// holds the host to and let the user trust it, run the PIN ceremony instead, or walk away.
+/// Trusting starts a session pinned to the advertised fingerprints; it persists once the child
 /// proves the host holds that identity (`AppMsg::SessionReady` with `tofu`).
 pub fn tofu_dialog(
     window: &adw::ApplicationWindow,
@@ -125,7 +125,7 @@ pub fn tofu_dialog(
             client::trust_explain()
         )),
     );
-    let fp_label = gtk::Label::new(Some(&trust::grouped(&fp)));
+    let fp_label = gtk::Label::new(Some(&trust::grouped(&req.host.shown_fp())));
     fp_label.add_css_class("monospace");
     fp_label.set_selectable(true);
     fp_label.set_justify(gtk::Justification::Center);

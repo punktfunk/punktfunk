@@ -592,9 +592,9 @@ fn cancel_wait(ctx: &Arc<AppCtx>, set_screen: &AsyncSetState<Screen>) -> View {
         .into()
 }
 
-/// First connect to a host that takes new devices: its advertised fingerprint, to compare with
-/// the one the host logs. Trust dials the connect the page holds and pins it; the PIN ceremony
-/// is the other way in.
+/// First connect to a host that takes new devices: the fingerprint the dial holds it to, to compare
+/// with the one the host shows. Trust dials the connect the page holds and pins it; the PIN
+/// ceremony is the other way in.
 pub(crate) fn trust_page(
     pal: &Palette,
     ctx: &Arc<AppCtx>,
@@ -603,7 +603,7 @@ pub(crate) fn trust_page(
 ) -> View {
     let target = ctx.shared.target.lock().unwrap().clone();
     let address = format!("{}:{}", target.host.addr, target.host.port);
-    let fingerprint = text(trust::grouped(target.host.pin_or_empty()))
+    let fingerprint = text(trust::grouped(&target.host.shown_fp()))
         .font_size(16.0)
         .font_weight(FontWeight::SEMI_BOLD)
         .horizontal_alignment(HorizontalAlignment::Center);

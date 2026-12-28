@@ -224,6 +224,16 @@ impl HostTarget {
         self.pin().unwrap_or_default()
     }
 
+    /// The fingerprint a person compares with the one the host shows: that of the certificate a
+    /// connect holds this host to, its ML-DSA-87 one, else the P-256 one that names it. An advert
+    /// can carry another host's name beside its own pin, so the name proves nothing.
+    pub fn shown_fp(&self) -> String {
+        match &self.pq {
+            Some(pq) => crate::trust::hex(pq),
+            None => self.pin_or_empty().to_string(),
+        }
+    }
+
     /// This host's management API as `identity`.
     #[cfg(fetch)]
     pub fn api(&self, identity: &(String, String)) -> crate::library::HostApi {
@@ -1499,6 +1509,26 @@ pub(crate) mod tests {
             };
             assert_eq!(attempt.on_exit(&host, &locked, Some("log")), want);
         }
+    }
+
+    /// The fingerprint to compare is that of the certificate the dial holds the host to. A forged
+    /// advert with a genuine host's name shows its own.
+    #[test]
+    fn the_shown_fingerprint_is_the_held_one() {
+        let (name, pq) = ("ab".repeat(32), "09".repeat(32));
+        let advert = |pq: &str| {
+            HostTarget::advert(&DiscoveredHost {
+                fp_hex: name.clone(),
+                pq_hex: pq.into(),
+                ..crate::host_list::tests::host("den", "den.local.", "10.0.0.9")
+            })
+        };
+        assert_eq!(advert(&pq).shown_fp(), pq);
+        assert_eq!(advert("").shown_fp(), name);
+        let mut saved = host("Desk", "10.0.0.2", "1", &name);
+        assert_eq!(HostTarget::from(&saved).shown_fp(), name);
+        saved.pq_pin = "07".repeat(32);
+        assert_eq!(HostTarget::from(&saved).shown_fp(), saved.pq_pin);
     }
 
     /// One connect from its click to its exit: a row per start, gate, pairing, exit and

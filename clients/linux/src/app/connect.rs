@@ -501,9 +501,11 @@ impl AppModel {
             let saved = orchestrate::persist_on_ready(&host, fp_hex, false);
             self.store.reload(Changed::Hosts);
             match saved {
-                Ok(()) => self.toast(&desktop::desktop_trust_trusted_toast(
-                    &fp_hex[..16.min(fp_hex.len())],
-                )),
+                Ok(()) => {
+                    let shown = host.shown_fp();
+                    let start = &shown[..16.min(shown.len())];
+                    self.toast(&desktop::desktop_trust_trusted_toast(start))
+                }
                 Err(e) => self.toast(&desktop::desktop_trust_saved_failed(format!("{e:#}"))),
             }
         }
