@@ -1,5 +1,5 @@
 //! The device's own power menu, which Back at the root opens where the device can sleep, restart
-//! or shut down: those, sleep together with the default host, and the way out of the app.
+//! or shut down: those, sleep together with the host in use, and the way out of the app.
 //!
 //! Sleep and Exit act on one press. Restart and Shut down arm on the first press and act on the
 //! second. A verb the system refuses keeps its row, disabled, with the reason under it.
@@ -22,7 +22,7 @@ const HOST_SLEEP: &str = "power.sleep";
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
     Device(DeviceAction),
-    /// The default host, then this device.
+    /// The host in use ([`in_use`]), then this device.
     SleepBoth(Box<HostRow>),
     Exit,
 }

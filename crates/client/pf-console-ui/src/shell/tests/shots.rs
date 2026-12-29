@@ -870,7 +870,7 @@ fn dump_title_details() {
 }
 
 /// The device's power menu over Home, at `PF_DUMP_SIZE` (1280x800 when unset) and
-/// `PF_DUMP_SCALE`: with a default host that sleeps too and a refused restart, then with Shut
+/// `PF_DUMP_SCALE`: with a host in use that sleeps too and a refused restart, then with Shut
 /// down armed.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_power`.
 #[test]

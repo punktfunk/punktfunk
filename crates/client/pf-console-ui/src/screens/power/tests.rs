@@ -16,7 +16,7 @@ pub(crate) fn actions_for_test() -> Vec<DeviceAction> {
     .into()
 }
 
-/// The only paired host, so the default one, which grants its sleep.
+/// The only paired host, so the one in use, which grants its sleep.
 fn host() -> HostRow {
     HostRow {
         actions: vec![HostAction {
@@ -61,7 +61,7 @@ fn the_rows_stand_in_order_and_exit_is_last() {
     assert_eq!(labels(&menu(host())), want);
 }
 
-/// The row for both needs a default host that is up, is not this machine and grants its sleep,
+/// The row for both needs a host in use that is up, is not this machine and grants its sleep,
 /// and a device that may sleep itself.
 #[test]
 fn the_row_for_both_needs_a_host_that_can_sleep() {
@@ -87,9 +87,18 @@ fn the_row_for_both_needs_a_host_that_can_sleep() {
     for h in without {
         assert!(!has(&menu(h.clone())), "{h:?}");
     }
-    let two = [host(), HostRow::fixture("bb22", "Mara's PC")];
-    let none_default = PowerMenu::new(actions_for_test(), &two, &Settings::default());
-    assert!(!has(&none_default), "two hosts, and neither is the default");
+    let other = HostRow {
+        id: Some("other".into()),
+        ..HostRow::fixture("bb22", "Mara's PC")
+    };
+    let stored = |id: Option<&str>| Settings {
+        default_host: id.map(Into::into),
+        ..Settings::default()
+    };
+    let two = [host(), other];
+    let on = |settings| PowerMenu::new(actions_for_test(), &two, &settings);
+    assert!(has(&on(stored(None))), "the first paired one is in use");
+    assert!(!has(&on(stored(Some("other")))), "that one can't sleep");
     let awake = vec![DeviceAction {
         verb: DeviceVerb::Sleep,
         refused: Some("no".into()),
