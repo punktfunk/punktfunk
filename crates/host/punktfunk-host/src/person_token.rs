@@ -8,7 +8,7 @@
 //! (`windows::person_pipe`).
 
 use hmac::{Hmac, KeyInit, Mac};
-use pf_paths::seat::{HostRole, SeatRole};
+use pf_paths::seat::HostRole;
 #[cfg(unix)]
 use std::path::Path;
 
@@ -22,7 +22,7 @@ pub(crate) const TICKET_TTL_SECS: u64 = 60;
 /// Whether a host in `role` mints one: a seat host of its own, made for its seat or on a
 /// person's own account, on Linux or Windows. Never the owner's row, the door or a plain host.
 pub(crate) fn mints(role: HostRole) -> bool {
-    cfg!(any(target_os = "linux", windows)) && role == HostRole::Seat(SeatRole::Contract)
+    cfg!(any(target_os = "linux", windows)) && role.follows_contract()
 }
 
 /// The process at the other end of a Windows seat host's person pipe, as its token says.
@@ -185,6 +185,7 @@ impl Ticket<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pf_paths::seat::SeatRole;
 
     const TOKEN: &str = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
     const NONCE: &str = "00112233445566778899aabbccddeeff";
@@ -271,7 +272,8 @@ mod tests {
     fn only_a_seat_host_of_its_own_mints_one() {
         for role in HostRole::ALL {
             let here = cfg!(any(target_os = "linux", windows));
-            let want = here && role == HostRole::Seat(SeatRole::Contract);
+            let own = [SeatRole::Contract, SeatRole::PersonDesk].map(HostRole::Seat);
+            let want = here && own.contains(&role);
             assert_eq!(mints(role), want, "{role:?}");
         }
     }
