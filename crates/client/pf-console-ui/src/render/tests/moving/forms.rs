@@ -1,5 +1,5 @@
-//! How the focus plate stands to its target ([`focus::Form`](crate::render::Form)): where it lies, what of it is drawn, and how
-//! it goes from one form to another.
+//! How the focus plate stands to its target ([`Form`](crate::render::Form)): where it lies, what of it
+//! is drawn, and how it goes from one form to another.
 
 use super::*;
 use crate::render::focus::RIM;
@@ -11,13 +11,13 @@ use crate::view::Host;
 const CORNER: f32 = 14.0;
 
 /// What a target asks for: its name, its outset, whether it is flush and whether it is outlined. Last,
-/// how far past it the middle of the plate's rim then is.
+/// how far past it the outer edge of the plate then is.
 const FORMS: [(&str, Option<f32>, bool, bool, f32); 5] = [
-    ("free", None, false, false, PLATE_OUTSET),
-    ("nearer", Some(5.0), false, false, 5.0),
-    ("edge", None, true, false, -RIM / 2.0),
-    ("line", None, false, true, -RIM / 2.0),
-    ("all", Some(5.0), true, true, -RIM / 2.0),
+    ("free", None, false, false, PLATE_OUTSET + RIM / 2.0),
+    ("nearer", Some(5.0), false, false, 5.0 + RIM / 2.0),
+    ("edge", None, true, false, 0.0),
+    ("line", None, false, true, 0.0),
+    ("all", Some(5.0), true, true, 0.0),
 ];
 
 /// A target 200 wide and 40 high for each of [`FORMS`], with nothing drawn in any of them.
@@ -58,7 +58,7 @@ fn a_plate_stands_as_its_target_asks() {
                 panic!("one plate on {name}");
             };
             let (k, target) = (k as f32, tree.rect(name).unwrap());
-            let edge = (past + RIM / 2.0) * k;
+            let edge = past * k;
             assert_eq!(drawn.rect, target, "{name}");
             assert_eq!(drawn.plate, target.with_outset((edge, edge)), "{name}");
             assert_eq!(drawn.round, CORNER * k + edge, "{name}");
