@@ -66,7 +66,7 @@ again.
 | Layer | One profile's own choices on top of the box's library, such as hidden titles. |
 | Runner | The process that runs plugins, `punktfunk-scripting`. The box has one, and a seat's account can have its own. |
 | Pad, virtual pad | A *pad* is a controller. A *virtual pad* is the device that a host creates for a client's controller. |
-| Lent pad | A real controller that is plugged into the box and given to one seat. While that seat is stopped the pad is *parked*, open to nobody. |
+| Lent pad | A real controller that is attached to the box, by USB or Bluetooth, and given to one seat. While that seat is stopped the pad is *parked*, open to nobody. |
 
 The full glossary is
 [`CONTEXT.md`](https://git.unom.io/unom/punktfunk/src/branch/main/CONTEXT.md).
@@ -129,7 +129,7 @@ contract pages state.
 | Plugins on a person's own account | Their seat's own runner. Only the person switches it and installs into it, in their session. | The same |
 | The box's titles on its seat | Steam and emulator titles it can start as its own user | Every title except those from sources that belong to one account |
 | Emulators | Installed for the whole box. Settings and saves are the account's. | The box's copies. Saves and firmware go through the box's host, with `?profile=`. |
-| A controller plugged into the box | The desk's, or [lent](/docs/developers/multi-seat-contract/linux#lent-controllers) to one profile's seat | The desk's, or [lent](/docs/developers/multi-seat-contract/windows#lent-controllers) to one profile's seat |
+| A controller attached to the box | The desk's, or [lent](/docs/developers/multi-seat-contract/linux#lent-controllers) to one profile's seat | The desk's, or [lent](/docs/developers/multi-seat-contract/windows#lent-controllers) to one profile's seat |
 | A seat on an existing account | Yes. A device opens it with the account's password or an enrolled key. | Yes. The supervisor stores the account's password and signs it in. |
 
 A plugin's page can come from a listener that the plugin opens itself. On a Windows seat no plugin has

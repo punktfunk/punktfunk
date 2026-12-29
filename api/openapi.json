@@ -9311,7 +9311,7 @@
           "profiles"
         ],
         "summary": "List the controllers plugged into this PC",
-        "description": "Every game controller plugged into the PC that can be given to a profile, and every one a\nprofile holds, plugged in or not. A keyboard, a mouse or any other device is never listed.\nA host that can't give controllers away answers `supported: false`. Admin lane only.",
+        "description": "Every game controller plugged into the PC or connected to it over Bluetooth that can be given\nto a profile, and every one a profile holds, connected or not. A keyboard, a mouse or any\nother device is never listed.\nA host that can't give controllers away answers `supported: false`. Admin lane only.",
         "operationId": "listDeskPads",
         "responses": {
           "200": {
@@ -9354,7 +9354,7 @@
           "profiles"
         ],
         "summary": "Give a controller to a profile, or back to this PC",
-        "description": "With a profile: only that profile's seat sees the controller, from its next start or at once\nwhen it runs, and this PC's own desktop and every other seat stop seeing it. With `null`: it\nplays at this PC's desktop again. Either way the controller reconnects once. A controller a\nprofile holds stays that profile's while it is unplugged; giving one away needs it plugged\nin. Answers the list as it is after. Admin lane only.",
+        "description": "With a profile: only that profile's seat sees the controller, from its next start or at once\nwhen it runs, and this PC's own desktop and every other seat stop seeing it. With `null`: it\nplays at this PC's desktop again. Either way the controller reconnects once. A controller a\nprofile holds stays that profile's while it is unplugged or off; giving one away needs it\nplugged in or connected. Answers the list as it is after. Admin lane only.",
         "operationId": "setDeskPadHolder",
         "parameters": [
           {
@@ -15250,16 +15250,21 @@
       },
       "DeskPad": {
         "type": "object",
-        "description": "A game controller plugged into this PC, or one a profile holds.",
+        "description": "A game controller plugged into this PC or connected over Bluetooth, or one a profile holds.",
         "required": [
           "key",
           "name",
           "vendor_id",
           "product_id",
+          "bluetooth",
           "present",
           "state"
         ],
         "properties": {
+          "bluetooth": {
+            "type": "boolean",
+            "description": "Connected over Bluetooth, with no cable or receiver."
+          },
           "key": {
             "type": "string",
             "description": "Names the controller in `PUT /profiles/pads/{key}`. Stable across a replug and a restart.",
@@ -15280,7 +15285,7 @@
           },
           "present": {
             "type": "boolean",
-            "description": "Plugged in now. A controller a profile holds stays listed while it is unplugged."
+            "description": "Plugged in or connected now. A controller a profile holds stays listed while it isn't."
           },
           "product_id": {
             "type": "integer",

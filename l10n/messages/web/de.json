@@ -1912,6 +1912,7 @@
 	"profiles_pads_used_by": "Genutzt von",
 	"profiles_pads_desk": "Dieser Host",
 	"profiles_pads_absent": "Nicht angeschlossen",
+	"profiles_pads_absent_bluetooth": "Nicht verbunden",
 	"profiles_pads_parked": "Funktioniert, sobald der Desktop von {name} startet.",
 	"profiles_pads_failed": "Der Controller ließ sich nicht zuordnen. Versuch es gleich noch einmal.",
 	"profiles_pads_rename_title": "Controller umbenennen",

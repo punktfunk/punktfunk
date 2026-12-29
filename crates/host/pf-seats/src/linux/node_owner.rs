@@ -199,12 +199,13 @@ impl InputId {
 /// The verdict from the lend records for the node at `devpath`. `sys` is sysfs. `records` holds
 /// the lend records, or is `None` when they can't be trusted.
 ///
-/// - A node on a real USB bus goes to the live holder's account when a record names its device
-///   by either of the device's keys, and the device is not a twin of the recorded one.
+/// - A node on a real USB bus, or of a Bluetooth HID device, goes to the live holder's account
+///   when a record names its device by one of the device's keys, and the device is not a twin of
+///   the recorded one.
 /// - A parked pad's node is root's alone.
 /// - A keyboard or mouse node of any lent pad is root's alone. That is a boot keyboard or boot
-///   mouse interface, or an input node that udev classes as keyboard or mouse and not as
-///   joystick.
+///   mouse interface, an input node that udev classes as keyboard or mouse and not as
+///   joystick, or the hidraw node of a Bluetooth pad that types ([`lent::Attached::types`]).
 /// - The device's own node is root's alone too. It speaks raw USB, and through it the holder
 ///   could take a keyboard interface from the kernel.
 pub fn judge_lent(sys: &Path, records: Option<&Path>, devpath: &str, input: InputId) -> Verdict {
@@ -220,7 +221,8 @@ pub fn judge_lent(sys: &Path, records: Option<&Path>, devpath: &str, input: Inpu
     let Some(class) = interface else {
         return Verdict::Refused;
     };
-    let desk_input = lent::boot_input(class) || input.desk();
+    let typed = || devpath.contains("/hidraw/") && device.types();
+    let desk_input = lent::boot_input(class) || input.desk() || typed();
     match plain(&holder) {
         Some(account) if holder != lent::PARKED && !desk_input => Verdict::Seat(account),
         _ => Verdict::Refused,
@@ -554,7 +556,7 @@ mod tests {
             "punktfunk-seat:pf-seat-1/dualsense/0",
         );
         assert_eq!(tree.judge(&old), Verdict::Refused);
-        let [bluetooth, _] = tree.uhid("0005:054C:0CE6.0003", "a0:b1:c2:d3:e4:f5");
+        let [bluetooth, _] = tree.uhid("0005:054C:0CE6.0003", "a0:b0:c0:00:00:01");
         assert_eq!(tree.judge(&bluetooth), Verdict::Nobody);
         assert!(made_devices::is_token(record.mark()));
     }
@@ -724,12 +726,69 @@ mod tests {
         );
     }
 
-    /// The shipped rule runs the helper on USB nodes only while lend records exist, and makes a
-    /// refused node of every kind a seat's line hands over root's.
+    /// A lent Bluetooth pad has one hidraw node for everything it sends. The holder gets it,
+    /// unless someone could type on the pad: then the holder gets the joystick alone. A Steam
+    /// Controller's keyboard is its desktop mode, and its hidraw node is all that Steam reads.
+    #[test]
+    fn a_lent_bluetooth_pads_nodes_go_as_its_record_says() {
+        let desk = lent::fake::Desk::new();
+        let connect = |ids, last: &str, inputs: &[&str]| {
+            let named = ["a0:b0:c0:00:00:01", &format!("a0:b1:c2:00:00:{last}")];
+            desk.connect("virtual/misc/uhid", ids, named, inputs)
+        };
+        let pad = connect((0x054c, 0x0ce6), "01", &["JOYSTICK"]);
+        let typing = connect((0x2dc8, 0x6012), "02", &["KEYBOARD", "JOYSTICK"]);
+        let steam = connect((0x28de, 0x1303), "03", &["KEYBOARD", "MOUSE"]);
+        let parked = connect((0x054c, 0x0ce6), "04", &["JOYSTICK"]);
+        let desks = connect((0x054c, 0x0ce6), "05", &["JOYSTICK"]);
+        let records = desk.records();
+        std::fs::create_dir_all(records).unwrap();
+        for (key, holder) in [
+            ("bt-054c-0ce6-a0b1c2000001", "pf-seat-1"),
+            ("bt-2dc8-6012-a0b1c2000002", "pf-seat-1"),
+            ("bt-28de-1303-a0b1c2000003", "pf-seat-1"),
+            ("bt-054c-0ce6-a0b1c2000004", lent::PARKED),
+        ] {
+            std::fs::write(records.join(key), holder).unwrap();
+        }
+        let none = InputId::default();
+        let joystick = InputId {
+            joystick: true,
+            ..none
+        };
+        let keyboard = InputId {
+            keyboard: true,
+            ..none
+        };
+        let theirs = || seat("pf-seat-1");
+        for (node, input, want, what) in [
+            (&pad.hidraw[0], none, theirs(), "a pad's hidraw"),
+            (&pad.event[0], joystick, theirs(), "a pad's joystick"),
+            (&typing.hidraw[0], none, Verdict::Refused, "keystrokes"),
+            (&typing.event[0], keyboard, Verdict::Refused, "its keyboard"),
+            (&typing.event[1], joystick, theirs(), "its joystick"),
+            (&steam.hidraw[0], none, theirs(), "a Steam Controller"),
+            (&steam.event[0], keyboard, Verdict::Refused, "desktop mode"),
+            (&parked.hidraw[0], none, Verdict::Refused, "parked"),
+            (&desks.hidraw[0], none, Verdict::Nobody, "the desk's"),
+        ] {
+            let verdict = judge_lent(&desk.sys(), Some(records), node, input);
+            assert_eq!(verdict, want, "{what}");
+        }
+    }
+
+    /// The shipped rule runs the helper on USB and Bluetooth nodes only while lend records exist,
+    /// and makes a refused node of every kind a seat's line hands over root's. The supervisor's
+    /// unit may unbind both kinds of device.
     #[test]
     fn the_shipped_rule_gates_on_the_lend_records() {
         let rules = include_str!("../../../../../packaging/linux/65-punktfunk-seats.rules");
         assert!(rules.contains(&format!("TEST==\"{}\"", lent::DIR)));
+        assert!(rules.contains("SUBSYSTEMS==\"usb|bluetooth\""));
+        let unit = include_str!("../../../../../packaging/linux/punktfunk-seats.service");
+        for drivers in ["/sys/bus/usb/drivers/usb", "/sys/bus/hid/drivers"] {
+            assert!(unit.contains(&format!("-{drivers} ")), "{drivers}");
+        }
         assert!(rules
             .contains("SUBSYSTEM==\"input|hidraw|usb|sound|tty\", ENV{PF_SEAT_REFUSED}==\"1\""));
     }

@@ -2090,6 +2090,7 @@
 	"profiles_pads_used_by": "Used by",
 	"profiles_pads_desk": "This host",
 	"profiles_pads_absent": "Not plugged in",
+	"profiles_pads_absent_bluetooth": "Not connected",
 	"profiles_pads_parked": "Works once {name}'s desktop starts.",
 	"profiles_pads_failed": "Couldn't change who uses this controller. Try again in a moment.",
 	"profiles_pads_rename_title": "Rename controller",

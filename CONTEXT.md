@@ -94,8 +94,8 @@ host (`pf_paths::seat`).
 **Box library**: root's copy of the owner's game library, for the door and for each seat.
 
 **Pad**: a game controller. A **virtual pad** is one the supervisor makes for a seat's client.
-A **lent pad** is a real controller plugged into the box and given to one seat; it is
-**parked**, open to nobody, while that seat is down.
+A **lent pad** is a real controller attached to the box, by USB or Bluetooth, and given to one
+seat; it is **parked**, open to nobody, while that seat is down.
 
 **Pad broker**: the supervisor's socket where a seat host asks for a virtual pad.
 

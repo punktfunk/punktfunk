@@ -1938,6 +1938,7 @@
 	"profiles_pads_used_by": "Lo usa",
 	"profiles_pads_desk": "Este host",
 	"profiles_pads_absent": "No conectado",
+	"profiles_pads_absent_bluetooth": "Sin conexión",
 	"profiles_pads_parked": "Funciona en cuanto se inicia el escritorio de {name}.",
 	"profiles_pads_failed": "No se pudo cambiar quién usa el mando. Inténtalo de nuevo en un momento.",
 	"profiles_pads_rename_title": "Renombrar mando",

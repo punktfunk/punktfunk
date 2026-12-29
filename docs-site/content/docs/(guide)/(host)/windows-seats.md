@@ -234,10 +234,12 @@ seats, but it doesn't block them. So a few things differ from Linux:
   DirectInput or GameInput there, don't list it.
 - **Xbox controllers.** Games on the PC's desktop that use Windows.Gaming.Input still list a given
   Xbox controller.
+- **Bluetooth.** A Bluetooth controller disconnects when you change who uses it, and when its seat
+  stops. If it doesn't reconnect by itself, turn it back on.
 - **Sound.** The controller's own sound device stays with the PC. A DualSense's speaker and audio
   haptics don't work on the seat.
-- **Right after you plug it in,** the PC's desktop can list the controller for a moment. An app that
-  opens it in that moment keeps it until you unplug the controller or give it to someone else.
+- **Right after you connect it,** the PC's desktop can list the controller for a moment. An app that
+  opens it in that moment keeps it until you disconnect the controller or give it to someone else.
 
 ### A seat has no sound
 

@@ -92,10 +92,10 @@ Check these in order:
 
 1. The profile's seat runs. While it is stopped, nobody can use the controller. Start the seat from
    the profile's card on **Profiles**.
-2. The controller is in the USB port it was in when you gave it. A controller without a serial number
-   is recognized by its port.
-3. The controller is connected by cable or by its own USB receiver. Controllers paired to the PC over
-   Bluetooth can't be given to a profile.
+2. A controller with a cable is in the USB port it was in when you gave it. A controller without a
+   serial number is recognized by its port.
+3. The controller is connected the way it was when you gave it. One that you gave over Bluetooth has to
+   be given again when you use it with a cable, and the other way round.
 4. On a Linux host, run `sudo punktfunk-seats doctor`. If it says that the installed seat rule can't
    give controllers to profiles, reinstall the `punktfunk-seats` package.
 

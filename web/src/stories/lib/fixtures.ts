@@ -932,7 +932,7 @@ export const profilesDoor: ProfileAdmin[] = [
 
 /**
  * Controllers on a Windows box (`profilesWindows`): one at this PC and a twin of it Leon plays
- * with, a DualSense parked on Oma's stopped seat, Kid's Deck live, and Oma's Pro Controller
+ * with, a Bluetooth DualSense parked on Oma's stopped seat, Kid's Deck live, and Oma's Pro Controller
  * unplugged.
  */
 export const deskPads: DeskPad[] = [
@@ -941,6 +941,7 @@ export const deskPads: DeskPad[] = [
 		name: "Xbox Wireless Controller",
 		vendor_id: 0x045e,
 		product_id: 0x0b13,
+		bluetooth: false,
 		present: true,
 		state: "desk",
 	},
@@ -949,15 +950,17 @@ export const deskPads: DeskPad[] = [
 		name: "Xbox Wireless Controller",
 		vendor_id: 0x045e,
 		product_id: 0x0b13,
+		bluetooth: false,
 		present: true,
 		state: "live",
 		profile: "7e1f3b5d9a2c",
 	},
 	{
-		key: "usb-054c-0ce6-s-94C2D1",
+		key: "bt-054c-0ce6-a0b0c0000094",
 		name: "DualSense Wireless Controller",
 		vendor_id: 0x054c,
 		product_id: 0x0ce6,
+		bluetooth: true,
 		present: true,
 		state: "parked",
 		profile: "3d5f7b9a1c3e",
@@ -967,6 +970,7 @@ export const deskPads: DeskPad[] = [
 		name: "Steam Deck Controller",
 		vendor_id: 0x28de,
 		product_id: 0x1205,
+		bluetooth: false,
 		present: true,
 		state: "live",
 		profile: "9a3f1c2b7e40",
@@ -976,6 +980,7 @@ export const deskPads: DeskPad[] = [
 		name: "Pro Controller",
 		vendor_id: 0x057e,
 		product_id: 0x2009,
+		bluetooth: false,
 		present: false,
 		state: "parked",
 		profile: "3d5f7b9a1c3e",

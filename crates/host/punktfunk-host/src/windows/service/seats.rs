@@ -9,7 +9,7 @@
 //! the service.
 
 use super::*;
-use pf_seats::windows::lent::{Hardware, Holder, UsbPad};
+use pf_seats::windows::lent::{Attached, Hardware, Holder};
 use pf_seats::windows::pipe::{wake, PipeServer};
 use pf_seats::{SeatService, WindowsBackend};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,22 +23,22 @@ pub(super) struct SeatsSlot {
     backend: Option<WindowsBackend>,
 }
 
-/// The box's USB devices and the desk fence over them, for the pads a seat is lent.
+/// The box's USB and Bluetooth devices and the desk fence over them, for the pads a seat is lent.
 struct DeskPads;
 
 impl Hardware for DeskPads {
-    fn present(&self) -> Vec<UsbPad> {
-        let pad = |usb: pf_inject::desk_fence::UsbDevice| UsbPad {
-            instance: usb.instance,
-            vendor_id: usb.vendor_id,
-            product_id: usb.product_id,
-            name: usb.name,
-            interfaces: usb.interfaces,
-            controller: usb.controller,
+    fn present(&self) -> Vec<Attached> {
+        let attached = |device: pf_inject::desk_fence::AttachedDevice| Attached {
+            instance: device.instance,
+            vendor_id: device.vendor_id,
+            product_id: device.product_id,
+            name: device.name,
+            interfaces: device.interfaces,
+            controller: device.controller,
         };
-        pf_inject::desk_fence::usb_devices()
+        pf_inject::desk_fence::attached_devices()
             .into_iter()
-            .map(pad)
+            .map(attached)
             .collect()
     }
 
