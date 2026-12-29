@@ -89,7 +89,8 @@ impl InjectorService {
     }
 }
 
-/// 2 s between reopen attempts after open/worker death, so a dead portal is not hit once per event.
+/// At least 2 s from one open to the next, so a dead portal is not hit once per event. An
+/// injector that dies later than that after its open is reopened for the event it failed on.
 const INJECTOR_REOPEN_BACKOFF: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How often an idle service checks whether the session that switched a lock on has ended.
@@ -103,8 +104,8 @@ struct InjectorSlot {
     injector: Option<Box<dyn InputInjector>>,
     /// Backend of the last open. `None` while pinned or after a failure.
     open_backend: Option<Backend>,
-    /// Last open or inject failure. The next open waits [`INJECTOR_REOPEN_BACKOFF`] from it.
-    last_failed: Option<std::time::Instant>,
+    /// Last open, done or failed. The next one waits [`INJECTOR_REOPEN_BACKOFF`] from it.
+    last_open: Option<std::time::Instant>,
     /// Every lock ([`InputInjector::locks`]) a session switched on and nobody switched off
     /// since, with that session's end flag.
     locks: Vec<(u32, Arc<AtomicBool>)>,
@@ -176,12 +177,11 @@ impl InjectorSlot {
         true
     }
 
-    /// Drop a dead injector (portal or EIS worker gone). The next open waits out the backoff.
+    /// Drop a dead injector (portal or EIS worker gone).
     fn fail(&mut self, e: &anyhow::Error) {
         tracing::warn!(error = %format!("{e:#}"), "inject failed — reopening injector");
         self.injector = None;
         self.open_backend = None;
-        self.last_failed = Some(std::time::Instant::now());
     }
 
     /// Unpinned: drop an injector serving another backend than `want`, so input follows the
@@ -194,11 +194,11 @@ impl InjectorSlot {
                 "input: backend changed — reopening injector for the active session"
             );
             self.injector = None;
-            self.last_failed = None;
+            self.last_open = None;
         }
     }
 
-    /// Open with `open` when closed and the backoff since the last failure has run out. Events
+    /// Open with `open` when closed and the backoff since the last open has run out. Events
     /// that arrive inside the backoff drop; input is lossy.
     fn ensure_open(
         &mut self,
@@ -206,7 +206,7 @@ impl InjectorSlot {
         open: impl FnOnce() -> Result<Box<dyn InputInjector>>,
     ) {
         let backing_off = self
-            .last_failed
+            .last_open
             .is_some_and(|t| t.elapsed() < INJECTOR_REOPEN_BACKOFF);
         if self.injector.is_some() || backing_off {
             return;
@@ -215,13 +215,12 @@ impl InjectorSlot {
             Ok(i) => {
                 self.injector = Some(i);
                 self.open_backend = want;
-                self.last_failed = None;
             }
             Err(e) => {
                 tracing::warn!(error = %format!("{e:#}"), "pointer/keyboard injection unavailable — will retry");
-                self.last_failed = Some(std::time::Instant::now());
             }
         }
+        self.last_open = Some(std::time::Instant::now());
     }
 
     /// Clear the locks that ended sessions switched on. A lock another session switched on, and
@@ -245,25 +244,26 @@ impl InjectorSlot {
 
     /// Inject in order, each event tested again right before it goes, so a session that ends
     /// mid-batch stops typing there. An ended session's locks go first, so a session that
-    /// follows it types without them; a lock an event switches on is noted for its session. A
-    /// failure drops the injector and the rest of the batch, which is stale by the time a later
-    /// event reopens it.
-    fn inject_batch(&mut self, batch: &[Queued]) {
+    /// follows it types without them; a lock an event switches on is noted for its session.
+    /// Without an injector ([`Self::deliver`]) the rest of the batch drops.
+    fn inject_batch(
+        &mut self,
+        batch: &[Queued],
+        want: Option<Backend>,
+        open: &dyn Fn() -> Result<Box<dyn InputInjector>>,
+    ) {
         self.clear_ended_locks();
-        let Some(inj) = self.injector.as_mut() else {
-            return;
-        };
         for q in batch.iter().filter(|q| q.admitted()) {
-            let before = inj.locks();
+            let Some(inj) = self.injector.as_mut() else {
+                return;
+            };
             let q = &Queued {
                 ev: self.by_character.place(q.ev, || inj.typed_keys()),
                 ended: q.ended.clone(),
             };
-            if let Err(e) = inj.inject_queued(q) {
-                self.fail(&e);
+            let Some((before, after)) = self.deliver(q, want, open) else {
                 return;
-            }
-            let after = inj.locks();
+            };
             if after == before {
                 continue;
             }
@@ -275,6 +275,27 @@ impl InjectorSlot {
                 self.locks.push((on, ended.clone()));
             }
         }
+    }
+
+    /// Inject `q`, once more on a new injector when this one turns out dead: a backend that
+    /// queues says so only when it refuses an event. The locks before and after it; `None` when
+    /// it did not go.
+    fn deliver(
+        &mut self,
+        q: &Queued,
+        want: Option<Backend>,
+        open: &dyn Fn() -> Result<Box<dyn InputInjector>>,
+    ) -> Option<(u32, u32)> {
+        for _ in 0..2 {
+            self.ensure_open(want, open);
+            let inj = self.injector.as_mut()?;
+            let before = inj.locks();
+            match inj.inject_queued(q) {
+                Ok(()) => return Some((before, inj.locks())),
+                Err(e) => self.fail(&e),
+            }
+        }
+        None
     }
 }
 
@@ -299,7 +320,7 @@ fn injector_service_thread(rx: std::sync::mpsc::Receiver<Queued>, pin: Option<st
         }
         // Lazy open also covers pin ordering: the service is created before gamescope, and the
         // relay exists by the first event (the libei worker polls it).
-        slot.ensure_open(want, || {
+        let open_wanted = || {
             let opened = match (&pin, want) {
                 #[cfg(target_os = "linux")]
                 (Some(relay), _) => crate::open_gamescope_at(relay.clone()),
@@ -314,12 +335,13 @@ fn injector_service_thread(rx: std::sync::mpsc::Receiver<Queued>, pin: Option<st
                 None => tracing::info!(backend = ?want, "input injector ready (host-lifetime)"),
             }
             Ok(opened)
-        });
+        };
+        slot.ensure_open(want, open_wanted);
         if let Some(reports) = slot.injector.as_ref().map(|i| i.motion_reports()) {
             let (generation, extent) = crate::aim_head();
             coalesce(&batch, reports, &mut out);
             warp_onto_stream_head(&mut out, generation, &mut warped_gen, extent);
-            slot.inject_batch(&out);
+            slot.inject_batch(&out, want, &open_wanted);
         }
     }
     tracing::debug!("injector service stopped (host shutting down)");
@@ -693,7 +715,12 @@ mod tests {
 
     fn press(slot: &mut InjectorSlot, session: &Arc<AtomicBool>, code: u32) {
         let ev = mk(InputKind::KeyDown, code, 0, 0);
-        slot.inject_batch(&[Queued::of_session(ev, session)]);
+        inject(slot, &[Queued::of_session(ev, session)]);
+    }
+
+    /// Inject `batch` where no reopen is due.
+    fn inject(slot: &mut InjectorSlot, batch: &[Queued]) {
+        slot.inject_batch(batch, None, &|| panic!("nothing to reopen for"));
     }
 
     /// Of two sessions on one injector, the one that ends takes only the locks it switched on
@@ -723,7 +750,7 @@ mod tests {
             for &(who, code) in presses {
                 match who {
                     Some(i) => press(&mut slot, &sessions[i], code),
-                    None => slot.inject_batch(&keys(&[code])),
+                    None => inject(&mut slot, &keys(&[code])),
                 }
             }
             sessions[0].store(true, Ordering::SeqCst);
@@ -832,7 +859,7 @@ mod tests {
             mk(InputKind::KeyUp, 3, 0, 0),
         ]
         .map(|ev| Queued::of_session(ev, &ended));
-        slot.inject_batch(&batch);
+        inject(&mut slot, &batch);
         assert_eq!(*log.borrow(), [1, 3]);
     }
 
@@ -886,27 +913,87 @@ mod tests {
             });
         }
         assert_eq!(opens, 1);
-        slot.last_failed = std::time::Instant::now().checked_sub(INJECTOR_REOPEN_BACKOFF);
+        slot.last_open = std::time::Instant::now().checked_sub(INJECTOR_REOPEN_BACKOFF);
         let log = Rc::default();
         slot.ensure_open(None, || fake(&log, None));
-        assert!(slot.injector.is_some() && slot.last_failed.is_none());
+        assert!(slot.injector.is_some());
     }
 
-    /// A dead worker takes the stale rest of its batch with it, and the reopen backs off.
+    /// A slot whose injector, opened a backoff ago, dies on `fail_on`.
+    fn dying(log: &Rc<RefCell<Vec<u32>>>, fail_on: u32) -> InjectorSlot {
+        let mut slot = InjectorSlot::default();
+        slot.ensure_open(None, || fake(log, Some(fail_on)));
+        slot.last_open = std::time::Instant::now().checked_sub(INJECTOR_REOPEN_BACKOFF);
+        slot
+    }
+
+    /// The event that finds the injector dead and the rest of its batch go to a new one, each
+    /// once and in order.
     #[test]
-    fn an_inject_failure_drops_the_rest_of_the_batch() {
+    fn a_dead_injector_is_reopened_for_the_event_it_failed_on() {
+        let log = Rc::default();
+        let mut slot = dying(&log, 2);
+        slot.inject_batch(&keys(&[1, 2, 3]), None, &|| {
+            log.borrow_mut().push(0);
+            fake(&log, None)
+        });
+        assert_eq!(*log.borrow(), [1, 2, 0, 2, 3]);
+        assert!(slot.injector.is_some());
+    }
+
+    /// An event that ends the new injector too is given up with the rest of its batch.
+    #[test]
+    fn an_event_is_tried_on_one_new_injector_only() {
+        let log = Rc::default();
+        let mut slot = dying(&log, 2);
+        slot.inject_batch(&keys(&[1, 2, 3]), None, &|| fake(&log, Some(2)));
+        assert_eq!(*log.borrow(), [1, 2, 2]);
+        assert!(slot.injector.is_none());
+    }
+
+    /// A release that finds the injector dead keeps the position its press took.
+    #[test]
+    fn a_reopen_keeps_the_position_of_a_key_named_by_character() {
+        let log = Rc::default();
+        let mut slot = dying(&log, 0x59);
+        slot.by_character.0.insert(0x5A, 0x59);
+        let up = Queued::without_session(mk(InputKind::KeyUp, 0x5A, 0, 0));
+        slot.inject_batch(&[up], None, &|| fake(&log, None));
+        assert_eq!(*log.borrow(), [0x59, 0x59]);
+    }
+
+    /// A lock switched on through a reopen is its session's as any other.
+    #[test]
+    fn a_lock_switched_on_through_a_reopen_ends_with_its_session() {
+        let (locks, log): (Rc<Cell<u32>>, _) = Default::default();
+        let mut slot = dying(&log, CAPS);
+        let session = Arc::new(AtomicBool::new(false));
+        let caps = Queued::of_session(mk(InputKind::KeyDown, CAPS, 0, 0), &session);
+        slot.inject_batch(&[caps], None, &|| {
+            Ok(Box::new(Fake {
+                log: Rc::default(),
+                fail_on: None,
+                ends: None,
+                locks: locks.clone(),
+            }))
+        });
+        assert_eq!(locks.get(), lock_bit(CAPS));
+        session.store(true, Ordering::SeqCst);
+        slot.clear_ended_locks();
+        assert_eq!(locks.get(), 0);
+    }
+
+    /// A worker that dies right after its open takes the rest of its batch with it, and the
+    /// reopen backs off.
+    #[test]
+    fn an_injector_that_dies_at_once_waits_out_the_backoff() {
         let log = Rc::default();
         let mut slot = InjectorSlot::default();
         slot.ensure_open(None, || fake(&log, Some(2)));
-        slot.inject_batch(&keys(&[1, 2, 3]));
+        inject(&mut slot, &keys(&[1, 2, 3]));
         assert_eq!(*log.borrow(), [1, 2]);
-        assert!(slot.injector.is_none() && slot.last_failed.is_some());
-        let mut opened = false;
-        slot.ensure_open(None, || {
-            opened = true;
-            fake(&log, None)
-        });
-        assert!(!opened);
+        slot.ensure_open(None, || panic!("opened inside the backoff"));
+        assert!(slot.injector.is_none());
     }
 
     /// Input follows the session's published backend instead of a stale EIS socket.
@@ -989,7 +1076,7 @@ mod tests {
         let log = Rc::default();
         let mut slot = InjectorSlot::default();
         slot.ensure_open(None, || fake(&log, None));
-        slot.inject_batch(&keys(&[0x41, 0x41, 0x41]));
+        inject(&mut slot, &keys(&[0x41, 0x41, 0x41]));
         assert_eq!(*log.borrow(), [0x41, 0x41, 0x41]);
     }
 }
