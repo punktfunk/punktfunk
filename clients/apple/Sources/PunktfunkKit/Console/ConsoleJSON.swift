@@ -480,6 +480,7 @@ public enum ConsoleJSON {
         ("bitrate_kbps", { $0.bitrateKbps }),
         ("pyrowave_bpp", { $0.pyrowaveBpp }),
         ("render_scale", { $0.renderScale }),
+        ("upscale", { $0.upscale }),
         ("video_fit", { $0.videoFit }),
         ("screens", { $0.screens }),
         ("host_screen", { $0.hostScreen }),

@@ -24,6 +24,7 @@ public struct EffectiveSettings: Equatable, Sendable {
     /// PyroWave quality, bits per pixel (`DefaultsKey.pyrowaveBpp`).
     public var pyrowaveBpp = SettingDefault.pyrowaveBpp
     public var renderScale = SettingDefault.renderScale
+    public var upscale = SettingDefault.upscale
     /// A `VideoFit` raw value; unknown reads as fit.
     public var videoFit = SettingDefault.videoFit
     /// `"all"`: a host screen on each display; anything else is this one.
@@ -109,6 +110,7 @@ public struct EffectiveSettings: Equatable, Sendable {
         bitrateKbps = int(DefaultsKey.bitrateKbps, bitrateKbps)
         pyrowaveBpp = dbl(DefaultsKey.pyrowaveBpp, pyrowaveBpp)
         renderScale = dbl(DefaultsKey.renderScale, renderScale)
+        upscale = bool(DefaultsKey.upscale, upscale)
         videoFit = str(DefaultsKey.videoFit, videoFit)
         screens = str(DefaultsKey.screens, screens)
         codec = str(DefaultsKey.codec, codec)
@@ -223,6 +225,7 @@ public struct EffectiveSettings: Equatable, Sendable {
         if let v = overlay.bitrateKbps { s.bitrateKbps = v }
         if let v = overlay.pyrowaveBpp { s.pyrowaveBpp = v }
         if let v = overlay.renderScale { s.renderScale = v }
+        if let v = overlay.upscale { s.upscale = v }
         if let v = overlay.videoFit { s.videoFit = v }
         if let v = overlay.screens { s.screens = v }
         if let v = overlay.hostScreen { s.hostScreen = v }

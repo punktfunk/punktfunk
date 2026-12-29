@@ -183,6 +183,19 @@ impl DirectSrc {
 }
 
 impl Presenter {
+    /// Upscale a growing picture or not, as the player's setting says. `PUNKTFUNK_UPSCALE`
+    /// stands in for the setting where it is set. On is the GPU driver's video upscaler
+    /// where the next launch finds it running, and FSR 1 elsewhere.
+    pub fn set_upscale(&mut self, on: bool) {
+        let setting = (on.then_some(crate::scale::Upscale { sharpen: true }), on);
+        let (upscale, driver) = self.upscale_knob.unwrap_or(setting);
+        self.upscale = upscale;
+        #[cfg(windows)]
+        self.upscale_link.arm(driver);
+        #[cfg(not(windows))]
+        let _ = driver;
+    }
+
     /// How a frame of another aspect fills `side`'s part of the window. Opens the side;
     /// takes effect on its next present.
     pub fn set_video_fit(&mut self, side: SideId, fit: VideoFit) {
@@ -631,7 +644,8 @@ impl Presenter {
             let whole = (p.src_x, p.src_y, p.src_w, p.src_h)
                 == (0.0, 0.0, f64::from(sent.0), f64::from(sent.1));
             let grows = sides == 1 && whole && crate::scale::upscales((p.scale_x, p.scale_y));
-            (self.drawn).set((grows && !p.is_empty()).then_some((p.dst_w, p.dst_h)));
+            let drawn = (grows && !p.is_empty()).then_some((p.dst_w, p.dst_h));
+            self.upscale_link.set_drawn(drawn);
         }
         let placement = source
             .map(|(_, w, h)| punktfunk_core::video_fit::place(side.fit, (area.w, area.h), (w, h)))

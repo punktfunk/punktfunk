@@ -645,13 +645,25 @@ pub(crate) fn native_codec(codec: Codec) -> Option<(BitstreamCodec, u32)> {
     Some((parsed, op))
 }
 
-/// Whether the GPU driver's video upscaler takes this stream: the presenter found it running
-/// ([`VulkanDecodeDevice::d3d11_upscale`]) and the stream is 8-bit 4:2:0. In-band HDR is
-/// decided per picture by the hand-off.
+/// Whether the GPU driver's video upscaler takes this stream: it is 8-bit 4:2:0, the launch
+/// wants upscaling, and the driver's upscaler runs ([`VulkanDecodeDevice::d3d11_upscale`]).
+/// In-band HDR is decided per picture by the hand-off.
 fn driver_upscales(vk: Option<&VulkanDecodeDevice>, stream: StreamFormat) -> bool {
-    vk.is_some_and(|v| v.d3d11_upscale.is_some())
-        && stream.bit_depth == 8
-        && stream.chroma_format_idc == 1
+    let takes = stream.bit_depth == 8 && stream.chroma_format_idc == 1;
+    let link = vk.and_then(|v| Some((v, v.d3d11_upscale.as_ref()?)));
+    link.is_some_and(|(v, link)| takes && link.driver_runs(|| driver_probe(v)))
+}
+
+/// Ask the GPU driver whether its video upscaler runs right now. Only the Windows drivers
+/// have one; the probe scales a picture, so it costs tens of milliseconds.
+fn driver_probe(v: &VulkanDecodeDevice) -> bool {
+    #[cfg(all(windows, feature = "d3d11va"))]
+    return crate::video_d3d11_upscale::probe(v.adapter_luid, v.vendor_id).is_some();
+    #[cfg(not(all(windows, feature = "d3d11va")))]
+    {
+        let _ = v;
+        false
+    }
 }
 
 /// Put D3D11VA's try ahead of the other tries: the driver's upscaler sits on its video
@@ -751,7 +763,12 @@ fn build_rung(
                 v.d3d11_fence,
             )?;
             let d = d.with_planar(v.d3d11_nv12, v.d3d11_p010);
-            Box::new(d.with_upscale(v.d3d11_upscale.clone(), v.vendor_id))
+            let which = crate::video_d3d11_upscale::DriverUpscaler::for_vendor(v.vendor_id)
+                .filter(|_| driver_upscales(Some(v), stream));
+            match (which, &v.d3d11_upscale) {
+                (Some(which), Some(link)) => Box::new(d.with_upscale(link.clone(), which)),
+                _ => Box::new(d),
+            }
         }
         #[cfg(target_os = "linux")]
         NativeRung::Vaapi => {
@@ -1235,7 +1252,7 @@ impl Decoder {
 mod tests {
     use super::*;
     use crate::video_caps::tests::decode_device;
-    use crate::video_upscale::DrawnSize;
+    use crate::video_upscale::UpscaleLink;
 
     /// A new format rebuilds onto a rung for its codec. One nothing here decodes leaves the
     /// decoder as it was, with the typed refusal the pump turns into a codec ask.
@@ -1271,7 +1288,10 @@ mod tests {
         lead_with_d3d11va(&mut without);
         assert_eq!(without, [Step::Pin(D3d11va), Step::Try(Vulkan)]);
 
-        let on = DrawnSize::default();
+        // A launch that wants upscaling, on a driver whose upscaler runs.
+        let on = UpscaleLink::default();
+        on.arm(true);
+        assert!(on.driver_runs(|| true));
         let device = |upscale| VulkanDecodeDevice {
             d3d11_upscale: upscale,
             ..decode_device(crate::video_vk::VENDOR_NVIDIA, "test")
@@ -1287,6 +1307,11 @@ mod tests {
         assert!(!driver_upscales(Some(&device(Some(on))), ten_bit));
         assert!(!driver_upscales(
             Some(&device(None)),
+            StreamFormat::SDR_420_8
+        ));
+        let unwanted = UpscaleLink::default();
+        assert!(!driver_upscales(
+            Some(&device(Some(unwanted))),
             StreamFormat::SDR_420_8
         ));
         assert!(!driver_upscales(None, StreamFormat::SDR_420_8));

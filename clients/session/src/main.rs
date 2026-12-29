@@ -1552,6 +1552,7 @@ mod session_main {
             present_priority: settings.present_priority(),
             vsync: settings.vsync,
             allow_vrr: settings.allow_vrr,
+            upscale: settings.upscale,
             json_status: true,
             control,
             on_connected: Some(Box::new(note_connected)),

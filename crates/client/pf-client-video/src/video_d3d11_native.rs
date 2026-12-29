@@ -48,7 +48,7 @@ use crate::video_d3d11::{
 };
 use crate::video_d3d11_upscale::DriverUpscaler;
 use crate::video_types::{display_of, AnyPlanner, DecodeHealth, StreamFormat};
-use crate::video_upscale::DrawnSize;
+use crate::video_upscale::UpscaleLink;
 
 /// Decode-pool bind flag. A pool the presenter samples adds `SHADER_RESOURCE`.
 const BIND_DECODER: u32 = 0x200;
@@ -333,10 +333,9 @@ impl NativeD3d11Decoder {
 
     /// Scale 8-bit SDR pictures to the size the presenter draws them at, with the driver's
     /// video upscaler (`HandoffRing::set_upscale`). Slice mode has no video processor.
-    pub fn with_upscale(mut self, drawn: Option<DrawnSize>, vendor_id: u32) -> Self {
-        let which = DriverUpscaler::for_vendor(vendor_id);
-        if let (Output::Ring(handoff), Some(drawn), Some(which)) = (&mut self.out, drawn, which) {
-            handoff.set_upscale(which, drawn);
+    pub fn with_upscale(mut self, link: UpscaleLink, which: DriverUpscaler) -> Self {
+        if let Output::Ring(handoff) = &mut self.out {
+            handoff.set_upscale(which, link);
         }
         self
     }

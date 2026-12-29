@@ -219,10 +219,10 @@ pub struct VulkanDecodeDevice {
     /// Presenter imports a shared D3D11 fence as a timeline semaphore, so the hand-off ring
     /// syncs by fence instead of the keyed mutex. Always `false` off Windows.
     pub d3d11_fence: bool,
-    /// Where the presenter publishes the size it draws the picture at, set when this
-    /// adapter's driver upscales video and the player wants upscaling. D3D11VA then leads
-    /// for a stream the upscaler takes, and its hand-off scales to that size. `None` off Windows.
-    pub d3d11_upscale: Option<crate::video_upscale::DrawnSize>,
+    /// What the presenter shares with a D3D11VA hand-off that can scale with the GPU
+    /// driver's video upscaler. Where that upscaler runs for a launch, D3D11VA leads for a
+    /// stream it takes. `None` off Windows, and where the presenter imports no D3D11 slot.
+    pub d3d11_upscale: Option<crate::video_upscale::UpscaleLink>,
     /// The D3D11 backend's device; the decoder decodes on it. `None` on the Vulkan backend.
     #[cfg(windows)]
     pub d3d11_device: Option<D3d11DeviceHandle>,

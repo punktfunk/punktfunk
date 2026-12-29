@@ -23,7 +23,7 @@
 use crate::video_color::ColorDesc;
 use crate::video_d3d11_upscale::DriverUpscaler;
 use crate::video_types::umd_version_parts;
-use crate::video_upscale::{driver_target, DrawnSize, ScalerBudget, SettledSize};
+use crate::video_upscale::{driver_target, ScalerBudget, SettledSize, UpscaleLink};
 use anyhow::{anyhow, Context as _, Result};
 use pf_dxvadec::SurfaceLedger;
 use std::ffi::c_void;
@@ -1265,7 +1265,7 @@ pub(crate) struct HandoffRing {
 /// presenter draws the picture at.
 struct DriverUpscale {
     which: DriverUpscaler,
-    drawn: DrawnSize,
+    link: UpscaleLink,
     settled: SettledSize,
     budget: ScalerBudget,
     /// When the frame before this one was handed over.
@@ -1322,11 +1322,11 @@ impl HandoffRing {
 
     /// Scale 8-bit SDR pictures to `drawn` with the driver's upscaler from the next frame
     /// on, through the video processor instead of a planar copy.
-    pub(crate) fn set_upscale(&mut self, which: DriverUpscaler, drawn: DrawnSize) {
+    pub(crate) fn set_upscale(&mut self, which: DriverUpscaler, link: UpscaleLink) {
         let now = Instant::now();
         self.upscale = Some(DriverUpscale {
             which,
-            drawn,
+            link,
             settled: SettledSize::new(now),
             budget: ScalerBudget::default(),
             last: now,
@@ -1465,7 +1465,7 @@ impl HandoffRing {
             // SAFETY: a COM call on the caller's live texture filling a local descriptor.
             unsafe { source.texture.GetDesc(&mut desc) };
             let eight_bit_sdr = desc.Format == DXGI_FORMAT_NV12 && !source.color.is_pq();
-            let settled = u.settled.update(u.drawn.get(), now);
+            let settled = u.settled.update(u.link.drawn(), now);
             driver_target(settled, (source.width, source.height), eight_bit_sdr)
                 .map(|size| (size, u.which))
         });

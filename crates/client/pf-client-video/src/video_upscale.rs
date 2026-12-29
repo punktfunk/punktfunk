@@ -5,10 +5,10 @@
 //! The upscale pass reads a region of the source image and fills a destination rect. The
 //! sharpen pass copies the upscaled image texel for texel into that rect.
 //!
-//! [`DrawnSize`] and [`SettledSize`] serve a decoder whose hand-off can scale instead: the
+//! [`UpscaleLink`] and [`SettledSize`] serve a decoder whose hand-off can scale instead: the
 //! presenter publishes the size it draws the picture at, and the hand-off follows it.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,20 +34,53 @@ pub fn upscales(scale: (f64, f64)) -> bool {
     scale.0 > 1.0 && scale.1 > 1.0
 }
 
-/// The size a stream's picture is drawn at, where it is drawn larger than it was sent.
-/// The presenter writes it each frame; a decoder whose hand-off can scale reads it.
+/// What a presenter shares with a decoder whose hand-off can scale with the GPU driver's
+/// video upscaler: whether the launch wants upscaling, whether the driver's upscaler was
+/// found running, and the size the picture is drawn at.
 #[derive(Clone, Debug, Default)]
-pub struct DrawnSize(Arc<AtomicU64>);
+pub struct UpscaleLink(Arc<Link>);
 
-impl DrawnSize {
-    /// `None` where the picture does not grow, or is not the only one on screen.
-    pub fn set(&self, size: Option<(u32, u32)>) {
-        let packed = size.map_or(0, |(w, h)| u64::from(w) << 32 | u64::from(h));
-        self.0.store(packed, Ordering::Relaxed);
+#[derive(Debug, Default)]
+struct Link {
+    drawn: AtomicU64,
+    driver: AtomicU8,
+}
+
+/// [`Link::driver`]: the launch wants no upscaling, wants it and has not asked the driver
+/// yet, or has asked and found its upscaler running or not.
+const UNWANTED: u8 = 0;
+const UNASKED: u8 = 1;
+const RUNS: u8 = 2;
+const ABSENT: u8 = 3;
+
+impl UpscaleLink {
+    /// The presenter, as a stream launches: whether the player wants upscaling. Every launch
+    /// asks the driver again, because the driver's own switch can change between two.
+    pub fn arm(&self, wanted: bool) {
+        let state = if wanted { UNASKED } else { UNWANTED };
+        self.0.driver.store(state, Ordering::Relaxed);
     }
 
-    pub fn get(&self) -> Option<(u32, u32)> {
-        let packed = self.0.load(Ordering::Relaxed);
+    /// The decoder, as it builds: whether the driver's upscaler runs. `probe` asks the
+    /// driver, once per launch that wants upscaling.
+    pub fn driver_runs(&self, probe: impl FnOnce() -> bool) -> bool {
+        let mut state = self.0.driver.load(Ordering::Relaxed);
+        if state == UNASKED {
+            state = if probe() { RUNS } else { ABSENT };
+            self.0.driver.store(state, Ordering::Relaxed);
+        }
+        state == RUNS
+    }
+
+    /// The presenter, each frame: the size the picture is drawn at. `None` where it does
+    /// not grow, or is not the only one on screen.
+    pub fn set_drawn(&self, size: Option<(u32, u32)>) {
+        let packed = size.map_or(0, |(w, h)| u64::from(w) << 32 | u64::from(h));
+        self.0.drawn.store(packed, Ordering::Relaxed);
+    }
+
+    pub fn drawn(&self) -> Option<(u32, u32)> {
+        let packed = self.0.drawn.load(Ordering::Relaxed);
         (packed != 0).then_some(((packed >> 32) as u32, packed as u32))
     }
 }
@@ -192,13 +225,42 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_asks_the_driver_once_and_only_when_it_wants_upscaling() {
+        let link = UpscaleLink::default();
+        let asked = std::cell::Cell::new(0);
+        let probe = |answer| {
+            asked.set(asked.get() + 1);
+            answer
+        };
+        assert!(
+            !link.driver_runs(|| probe(true)),
+            "no launch wants upscaling yet"
+        );
+        link.arm(true);
+        assert!(link.clone().driver_runs(|| probe(true)));
+        assert!(
+            link.driver_runs(|| probe(false)),
+            "the answer holds for the launch"
+        );
+        assert_eq!(asked.get(), 1);
+        link.arm(true);
+        assert!(
+            !link.driver_runs(|| probe(false)),
+            "the next launch asks again"
+        );
+        link.arm(false);
+        assert!(!link.driver_runs(|| probe(true)));
+        assert_eq!(asked.get(), 2);
+    }
+
+    #[test]
     fn a_drawn_size_counts_once_it_holds_still() {
-        let drawn = DrawnSize::default();
-        assert_eq!(drawn.get(), None);
-        drawn.set(Some((2560, 1440)));
-        assert_eq!(drawn.clone().get(), Some((2560, 1440)));
-        drawn.set(None);
-        assert_eq!(drawn.get(), None);
+        let link = UpscaleLink::default();
+        assert_eq!(link.drawn(), None);
+        link.set_drawn(Some((2560, 1440)));
+        assert_eq!(link.clone().drawn(), Some((2560, 1440)));
+        link.set_drawn(None);
+        assert_eq!(link.drawn(), None);
 
         let t = Instant::now();
         let ms = Duration::from_millis;

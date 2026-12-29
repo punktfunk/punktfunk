@@ -39,6 +39,7 @@ struct SettingsView: View {
     // or the presenter scales the picture down (supersampling for sharpness); below 1x the
     // presenter upscales (a lighter host / link). 1.0 = Native.
     @AppStorage(DefaultsKey.renderScale) var renderScale = SettingDefault.renderScale
+    @AppStorage(DefaultsKey.upscale) var upscale = SettingDefault.upscale
     @AppStorage(DefaultsKey.videoFit) var videoFit = SettingDefault.videoFit
     @AppStorage(DefaultsKey.screens) var screens = SettingDefault.screens
     @AppStorage(DefaultsKey.compositor) var compositor = SettingDefault.compositor

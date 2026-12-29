@@ -512,17 +512,22 @@ public final class MetalVideoPresenter {
         return kernel
     }()
     private var scaledLuma: MTLTexture?
-    /// `PUNKTFUNK_UPSCALE`: `on` is VideoToolbox's super resolution with MetalFX for the growth
-    /// it leaves, `vt` and `metalfx` are one of them alone. Anything else scales in the shader.
-    private static let upscaling: (superResolution: Bool, metalFX: Bool) = {
-        let value = ProcessInfo.processInfo.environment["PUNKTFUNK_UPSCALE"]
+    /// What `upscaling(env:setting:)` chose for this presenter.
+    private let upscaling: (superResolution: Bool, metalFX: Bool)
+
+    /// The scalers a growing picture goes through. With the player's `setting` on, both run:
+    /// VideoToolbox's super resolution, then MetalFX for the growth it leaves. `env` is
+    /// `PUNKTFUNK_UPSCALE` and wins over the setting: `on` is both, `vt` or `metalfx` one alone,
+    /// and any other value, `off` included, neither. Internal for tests.
+    static func upscaling(env: String?, setting: Bool) -> (superResolution: Bool, metalFX: Bool) {
+        let value = env ?? (setting ? "on" : "off")
         return (value == "on" || value == "vt", value == "on" || value == "metalfx")
-    }()
+    }
     #if !targetEnvironment(simulator)
     /// The `SuperResolver`, nil unless switched on and the OS has the scaler. `AnyObject` for
     /// the reason `latchResidency` is.
     private lazy var superResolver: AnyObject? = {
-        guard #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *), Self.upscaling.superResolution
+        guard #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *), upscaling.superResolution
         else { return nil }
         return SuperResolver()
     }()
@@ -531,7 +536,7 @@ public final class MetalVideoPresenter {
     /// MetalFX between the colour pass and the drawable while the picture grows
     /// (`upscaleTarget`). nil unless switched on and the device has a scaler.
     private lazy var upscaler: MetalUpscaler? = Self.pipelines.flatMap {
-        Self.upscaling.metalFX ? MetalUpscaler(device: device, library: $0.library) : nil
+        upscaling.metalFX ? MetalUpscaler(device: device, library: $0.library) : nil
     }
     #endif
 
@@ -735,8 +740,8 @@ public final class MetalVideoPresenter {
     public static func warm() { _ = pipelines }
 
     /// nil if Metal is unavailable (no GPU / a headless CI) or a shader fails to compile — the caller
-    /// falls back to stage-1.
-    public static func make() -> MetalVideoPresenter? {
+    /// falls back to stage-1. `upscale` is the player's setting, fixed for this presenter.
+    public static func make(upscale: Bool = false) -> MetalVideoPresenter? {
         guard let p = pipelines, let queue = p.device.makeCommandQueue() else { return nil }
         let device = p.device
         var cache: CVMetalTextureCache?
@@ -771,7 +776,9 @@ public final class MetalVideoPresenter {
             pipelineHDRToneMap: p.hdrToneMap, pipelinePlanar: p.planar,
             pipelinePlanarSDR10: p.planarSDR10,
             pipelinePlanarHDR: p.planarHDR, pipelinePlanarToneMap: p.planarToneMap,
-            textureCache: textureCache, layer: layer)
+            textureCache: textureCache, layer: layer,
+            upscaling: upscaling(
+                env: ProcessInfo.processInfo.environment["PUNKTFUNK_UPSCALE"], setting: upscale))
     }
 
     private init(
@@ -782,7 +789,8 @@ public final class MetalVideoPresenter {
         pipelinePlanarSDR10: MTLRenderPipelineState,
         pipelinePlanarHDR: MTLRenderPipelineState,
         pipelinePlanarToneMap: MTLRenderPipelineState?,
-        textureCache: CVMetalTextureCache, layer: CAMetalLayer
+        textureCache: CVMetalTextureCache, layer: CAMetalLayer,
+        upscaling: (superResolution: Bool, metalFX: Bool)
     ) {
         self.device = device
         self.queue = queue
@@ -796,6 +804,7 @@ public final class MetalVideoPresenter {
         self.pipelinePlanarToneMap = pipelinePlanarToneMap
         self.textureCache = textureCache
         self.layer = layer
+        self.upscaling = upscaling
     }
 
     /// Configure the layer + active pipeline for an SDR or HDR session. Called once at session start

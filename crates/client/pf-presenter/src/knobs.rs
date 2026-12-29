@@ -42,10 +42,10 @@ pub(crate) struct Knobs {
     pub(crate) present_backend: Option<String>,
     /// `PUNKTFUNK_PRESENTER=arrival` forces the latency drain without a rebuild.
     pub(crate) presenter_arrival: bool,
-    /// `PUNKTFUNK_UPSCALE=on|fsr1|easu`: an upscaler for a picture that grows on both axes.
+    /// `PUNKTFUNK_UPSCALE=on|fsr1|easu|off` stands in for the player's Upscaling setting.
     /// `on` is the GPU driver's video upscaler where it runs and FSR 1 where it does not,
     /// `fsr1` FSR 1 alone, `easu` FSR 1 without its sharpen pass
-    /// (`vk::setup::upscale_knob`). Unset keeps the filter ladder.
+    /// (`vk::setup::upscale_knob`). Unset leaves the setting in charge.
     pub(crate) upscale: Option<String>,
     /// `PUNKTFUNK_OSD_SCALE`: a positive factor on the display's own scale for the overlay.
     pub(crate) osd_scale: Option<f32>,

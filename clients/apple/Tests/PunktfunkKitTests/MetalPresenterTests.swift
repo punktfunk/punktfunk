@@ -111,6 +111,22 @@ final class MetalPresenterTests: XCTestCase {
             MetalVideoPresenter.grows(crop: crop, target: CGSize(width: 960, height: 540)), "smaller")
     }
 
+    /// The player's setting turns both scalers on; `PUNKTFUNK_UPSCALE` wins over it either way.
+    func testUpscalingFollowsTheSettingUnlessTheEnvironmentNamesIt() {
+        let cases: [(env: String?, setting: Bool, superResolution: Bool, metalFX: Bool)] = [
+            (nil, false, false, false), (nil, true, true, true),
+            ("on", false, true, true), ("off", true, false, false),
+            ("vt", true, true, false), ("vt", false, true, false),
+            ("metalfx", true, false, true), ("metalfx", false, false, true),
+            ("nonsense", true, false, false),
+        ]
+        for c in cases {
+            let got = MetalVideoPresenter.upscaling(env: c.env, setting: c.setting)
+            XCTAssertEqual(got.superResolution, c.superResolution, "\(c)")
+            XCTAssertEqual(got.metalFX, c.metalFX, "\(c)")
+        }
+    }
+
     /// Super resolution takes the largest factor the drawable does not shrink again.
     func testSuperResolutionFactor() {
         let hd = CGSize(width: 1280, height: 720), qhd = CGSize(width: 960, height: 540)

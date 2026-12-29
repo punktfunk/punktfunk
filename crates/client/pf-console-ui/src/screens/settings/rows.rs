@@ -37,6 +37,7 @@ pub enum RowId {
     Aspect,
     Refresh,
     RenderScale,
+    Upscale,
     /// `trust::Settings::video_fit`: bars, crop or stretch when the stream's shape differs.
     VideoFit,
     /// `trust::Settings::screens`: this monitor, or a host screen on each monitor.
@@ -392,6 +393,12 @@ impl RowId {
                 on: WINDOWED,
                 store: flag(|s| s.allow_vrr, |s| &mut s.allow_vrr),
                 ..preset("refresh-cw", "allow_vrr")
+            },
+            RowId::Upscale => RowFacts {
+                advanced: true,
+                on: WINDOWED,
+                store: flag(|s| s.upscale, |s| &mut s.upscale),
+                ..preset("maximize", "upscale")
             },
             RowId::Audio => preset("volume-2", "audio_channels"),
             RowId::AudioFormat => RowFacts {
@@ -1045,6 +1052,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::PresentPriority,
             RowId::SmoothBuffer,
             RowId::RenderScale,
+            RowId::Upscale,
             RowId::Chroma444,
             RowId::TenBitSdr,
             RowId::Vsync,
@@ -1876,6 +1884,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         ),
         RowId::Vsync => (None, "V-Sync", extra()),
         RowId::AllowVrr => (None, m::player_allow_vrr(), extra()),
+        RowId::Upscale => (None, m::player_upscale(), extra()),
         RowId::Audio => (
             None,
             m::player_audio_channels(),
@@ -2088,6 +2097,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::SmoothBuffer => m::player_smooth_buffer_hint().into(),
         RowId::Vsync => m::player_vsync_hint().into(),
         RowId::AllowVrr => m::player_allow_vrr_hint().into(),
+        RowId::Upscale => m::player_upscale_hint().into(),
         RowId::Audio => m::player_audio_channels_hint().into(),
         // The host answers Opus here; say why beside the pick.
         RowId::AudioFormat
