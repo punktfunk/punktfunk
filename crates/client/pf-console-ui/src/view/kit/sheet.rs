@@ -1,8 +1,13 @@
 //! A sheet: a card over a screen or over video, with an optional title, its content and an
-//! optional row of keys at its foot. [`crate::widgets::sheet`] draws it.
+//! optional row of keys at its foot. [`crate::widgets::sheet`] draws it. A [`Menu`] is a small one
+//! that stands beside what it belongs to.
+//!
+//! It stands in the middle, hangs at the right under the bar, starts at a point, or stands at the
+//! foot of a picture ([`Place`]). Rows go in [`Shape::Rows`] and tiles in [`Shape::Tiles`], as wide as
+//! that leaves them. Without a `height` the card is as high as what it holds.
 //!
 //! It is the last thing its screen draws, for as long as it is asked for: it fades in as it comes and
-//! out as it leaves, and over video it rises from the foot. One that is
+//! out as it leaves, and at the foot of a picture it rises. One that is
 //! [`at_once`](SheetProps::at_once) does neither. It is a
 //! [`modal`](crate::render::Attr::Modal) node, and what it holds is drawn with light ink on every
 //! palette, as its plate is dark on every one. A pointer has no buttons, so a sheet can take a press
@@ -12,17 +17,34 @@ use super::List;
 use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{fill, Fonts, Frame};
+use crate::theme::{size, space, surface, Fonts, Frame};
 use crate::view::prelude::*;
-use crate::widgets::picker::{self, PICKER_AIR, PICKER_ROW, PICKER_W};
-use crate::widgets::sheet::{self, Shape, MODAL_SHARE, SCRIM, SCRIM_REACH};
+use crate::widgets::picker::{self, PICKER_W};
+use crate::widgets::sheet::{self, Shape, MODAL_SHARE, SCRIM_REACH};
 use crate::widgets::sheet::{VIDEO_FOOT, VIDEO_RISE, VIDEO_SHARE, WIDTH_SHARE};
-use crate::widgets::{RowSpec, Tag};
+use crate::widgets::{RowSpec, Tag, HEADER_H};
 use pf_client_core::overlay_actions::CatalogueGroup;
 use skia_safe::{Canvas, Rect};
 
 /// A card as wide as its title may come out of the layout's sums a hair narrower than that, px.
 const HAIR: f64 = 0.5;
+
+/// Where a sheet stands over its screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Place {
+    /// In the middle.
+    #[default]
+    Middle,
+    /// At the right margin, right under the band that [`SheetProps::clear`] keeps in sight.
+    #[allow(dead_code)] // No screen hangs one yet, nor puts one at a point.
+    Hung,
+    /// With its top left corner at this point of the screen, design units. Where it does not fit
+    /// there it moves left, or up.
+    #[allow(dead_code)]
+    At(f64, f64),
+    /// At the foot, where it covers little of a picture and rises into its place.
+    Foot,
+}
 
 /// The sheet, last in its screen. `height` is its content's. Where the screen is too low for that,
 /// the content gets less.
@@ -38,9 +60,13 @@ pub(crate) fn Sheet(
     /// How wide the card is, up to [`WIDTH_SHARE`] of the screen. A longer title widens it as far as
     /// the screen's margins.
     width: f64,
-    height: f64,
+    height: Option<f64>,
     shape: Shape,
-    /// It stands at the foot of a picture and dims nothing.
+    #[props(default)] place: Place,
+    /// It dims the screen. A menu over a sheet leaves that to the sheet.
+    #[props(default = true)]
+    dims: bool,
+    /// It lies over a stream: it takes no colour from the palette and dims nothing.
     #[props(default)]
     video: bool,
     /// How far down a band reaches that stays in sight over the screen, as the shell's tabs. A card
@@ -68,7 +94,8 @@ pub(crate) fn Sheet(
         y: Align::Fill,
         air,
     };
-    let (share, y) = match video {
+    let foot = place == Place::Foot;
+    let (share, y) = match foot {
         true => (VIDEO_SHARE, f64::from(VIDEO_RISE)),
         false => (MODAL_SHARE, 0.0),
     };
@@ -95,11 +122,19 @@ pub(crate) fn Sheet(
         }
     };
     let [screen, whole, inner] = high();
-    let wants = (whole - inner + height).min(screen * f64::from(share));
-    let under = screen > clear && (screen - wants) / 2.0 < clear;
+    let wants = height.map_or(whole, |height| whole - inner + height);
+    let wants = wants.min(screen * f64::from(share));
+    let middle = place == Place::Middle;
+    let under = screen > clear && ((screen - wants) / 2.0 < clear || place == Place::Hung);
     let left = if under { 1.0 - clear / screen } else { 1.0 };
+    // At a point, what gives way is the space before the card, so that it stays on the screen.
+    let (x, y, least) = match place {
+        Place::At(x, y) => (Some(x), Some(y), None),
+        Place::Middle | Place::Hung | Place::Foot => (None, None, Some(0.0)),
+    };
     let card = rsx! {
-        paint { pin: over(0.0), painter: Painted::new(Plate { shape, video }) }
+        // It takes the room of its shadow, which fades with it.
+        paint { pin: over(-surface::SHEET_REACH), painter: Painted::new(Plate { shape, video }) }
         column {
             cut: shape.corner(),
             dark: true,
@@ -114,8 +149,13 @@ pub(crate) fn Sheet(
                 paint { fill: true, painter: Painted::new(head) }
                 row { fill: true, height, least: 0.0, onroom: move |e| hear(2, e),
                     column { width: inset }
-                    column { grow: true,
-                        column { pin: over(0.0), {children} }
+                    // Content of a given height has no say in the card's.
+                    if height.is_some() {
+                        column { grow: true,
+                            column { pin: over(0.0), {children} }
+                        }
+                    } else {
+                        column { grow: true, least: 0.0, {children} }
                     }
                     column { width: inset }
                 }
@@ -141,28 +181,54 @@ pub(crate) fn Sheet(
     rsx! {
         column { pin: over(0.0), enter: there.map(Enter::From), exit: there,
             onroom: move |e| hear(0, e),
-            if !video {
+            if !video && dims {
                 paint { pin: over(-SCRIM_REACH), painter: Painted::new(Scrim) }
             }
             if under {
                 column { height: clear }
             }
-            column { grow: true }
-            row { fill: true, max_high: left * f64::from(share),
-                column { grow: true }
+            if place != Place::Hung {
+                column { grow: middle || foot, height: y, least: 0.0 }
+            }
+            row { fill: true, edge: place == Place::Hung, max_high: left * f64::from(share),
+                column { grow: x.is_none(), width: x, least: 0.0 }
                 // A press outside is a Back that only the modal node itself hears.
                 if stays {
-                    column { modal: true, least: 0.0, {card} }
+                    column { modal: true, least, {card} }
                 } else {
-                    column { modal: true, least: 0.0, onback: back, {card} }
+                    column { modal: true, least, onback: back, {card} }
                 }
-                column { grow: true }
+                if place != Place::Hung {
+                    column { grow: true }
+                }
             }
-            if video {
+            if foot {
                 column { height: f64::from(VIDEO_FOOT) }
             } else {
                 column { grow: true }
             }
+        }
+    }
+}
+
+/// A menu beside the thing it belongs to: a sheet of [`Row`](super::Row)s that are `low`. `place` is
+/// mostly a [`Place::At`] by that thing. One that is too long for its screen scrolls.
+#[component]
+pub(crate) fn Menu(
+    #[props(default)] place: Place,
+    /// It dims the screen. One that belongs to a row of a sheet does not.
+    #[props(default = true)]
+    dims: bool,
+    /// It lies over a stream.
+    #[props(default)]
+    video: bool,
+    #[props(default = size::MENU_W)] width: f64,
+    onclose: EventHandler<()>,
+    children: Element,
+) -> Element {
+    rsx! {
+        Sheet { width, shape: Shape::Menu, place, dims, video, onclose,
+            scroll { least: 0.0, gap: space::LIST_ROW_GAP, {children} }
         }
     }
 }
@@ -180,12 +246,14 @@ pub(crate) fn Picker(
     let rows = picker::rows(groups, &current);
     let at = rows.iter().position(|(id, _)| *id == current);
     let (ids, rows): (Vec<String>, Vec<RowSpec>) = rows.into_iter().unzip();
-    let height = rows.len() as f64 * PICKER_ROW + PICKER_AIR;
+    let heads = rows.iter().filter(|r| r.header.is_some()).count();
+    let height = rows.len() as f64 * (size::ROW_H + space::LIST_ROW_GAP) + heads as f64 * HEADER_H;
     rsx! {
         Sheet { width: PICKER_W, height, shape: Shape::Rows, onclose,
             List {
                 rows,
                 at,
+                card: true,
                 onpick: move |i: usize| onpick.call(ids[i].clone()),
             }
         }
@@ -201,12 +269,12 @@ impl Painter for Scrim {
         (0.0, 0.0)
     }
 
-    fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
-        canvas.draw_rect(rect, &fill(SCRIM));
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
+        surface::veil(canvas, ui, rect);
     }
 }
 
-/// The card itself, under all that it holds.
+/// The card itself, under all that it holds. Its node reaches as far as its shadow does.
 #[derive(PartialEq)]
 struct Plate {
     shape: Shape,
@@ -219,10 +287,11 @@ impl Painter for Plate {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let light = ui.on_dark();
+        let (reach, corner) = (surface::SHEET_REACH * k as f32, self.shape.corner());
+        let card = rect.with_inset((reach, reach));
         match self.video {
-            true => sheet::video_plate(canvas, rect, self.shape, 1.0, k),
-            false => sheet::plate(canvas, light.as_ref().unwrap_or(ui), rect, self.shape, k),
+            true => surface::neutral(canvas, ui, card, corner, k),
+            false => surface::sheet(canvas, ui, card, corner, k),
         }
     }
 }

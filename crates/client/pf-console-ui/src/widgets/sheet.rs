@@ -1,38 +1,28 @@
 //! A sheet: a modal card over a screen or over video. It holds an optional title, its content
 //! and an optional row of hints, and grows round the content by its own insets.
 //!
-//! Its [`Shape`] is one inset on every side, and the card's corner nests the block corner at
-//! that inset. The title stands at the card's top left, after a player's tag when the sheet
+//! Its [`Shape`] is one inset on every side, and the card's corner. The title stands at the card's top left, after a player's tag when the sheet
 //! asks one player, and the hints stand bare at its foot left, both on the inset words keep.
 //! A title is never cut: the card widens to it, up to the screen's margin, then it wraps.
 //!
-//! The card's plate is opaque, so a sheet hides what it covers. Over a screen ([`Look::Modal`])
-//! it scrims the whole canvas and centres the card with the card edge. Over video
-//! ([`Look::Video`]) it draws no scrim: the card with a white edge and a shadow stands at the
-//! picture's foot and rises into place. The content paints clipped
-//! to the card, and its inset holds a focus plate's outset, so no plate is cut. A list in a
-//! sheet scrolls under its own edge.
+//! Over a screen ([`Look::Modal`]) the card is the sheet surface ([`surface::sheet`]) in the
+//! middle of a dimmed canvas. Over video ([`Look::Video`]) it is the neutral one
+//! ([`surface::neutral`]), dims nothing, stands at the picture's foot and rises into place. The
+//! content paints clipped to the card, and its inset holds a focus plate's outset, so no plate is
+//! cut. A list in a sheet scrolls under its own edge.
 //!
-//! The plate is dark on every ground, so the sheet's ink is light on every ground: on a pale
-//! one its edge, title, hints and content paint with the dark look's ink.
+//! Both surfaces are dark on every palette, so what stands on them has light ink.
 
 use crate::glyphs::{hint_places, hint_row, hint_row_size, GlyphStyle, Hint, HintKey};
-use crate::render::PLATE_OUTSET;
-use crate::theme::{
-    corner, fill, panel, soft_shadow, space, stroke, Fonts, Frame, PanelStroke, Tone, Type, EDGE,
-    HALF_CAP, SHEET_FILL,
-};
+use crate::theme::{corner, space, surface, Fonts, Frame, Tone, Type, HALF_CAP};
 use crate::widgets::{tag, Tag, TAG_ON_CARD};
-use skia_safe::{Canvas, Color4f, RRect, Rect};
+use skia_safe::{Canvas, RRect, Rect};
 #[cfg(test)]
 use std::cell::RefCell;
 
-/// The content's inset in [`Shape::Rows`], dp. More than a focus plate's outset, so the plate
-/// of a row lies inside the card.
-const ROWS_INSET: f64 = 8.0;
-/// The least inset of the title and the hints from the card's edge, dp: words stand further in
-/// than rows do.
-const WORDS_INSET: f64 = 16.0;
+/// The least inset of the title and the hints from the card's edge, dp: on the edge of what the
+/// rows under them hold.
+const WORDS_INSET: f64 = 20.0;
 /// A wrapped title's line step, in the title's size.
 const TITLE_LEADING: f64 = 1.25;
 /// Air between the title and the content, and between the content and the hints, dp.
@@ -43,17 +33,12 @@ pub(crate) const WIDTH_SHARE: f32 = 0.92;
 /// above it stays in sight.
 pub(crate) const MODAL_SHARE: f32 = 0.9;
 pub(crate) const VIDEO_SHARE: f32 = 0.6;
-/// The scrim over a screen, and how far past the area it reaches, dp: the area is the
-/// content's rectangle, and the canvas may be translated for insets or a transition.
-pub(crate) const SCRIM: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.45);
+/// How far past the area the veil over a screen reaches, dp: the area is the content's
+/// rectangle, and the canvas may be translated for insets or a transition.
 pub(crate) const SCRIM_REACH: f32 = 2000.0;
-/// Over video: the card's air over the picture's foot and how far it rises into place, dp;
-/// its shadow's drop, blur and strength.
+/// Over video: the card's air over the picture's foot and how far it rises into place, dp.
 pub(crate) const VIDEO_FOOT: f32 = 16.0;
 pub(crate) const VIDEO_RISE: f32 = 28.0;
-const SHADOW_DROP: f32 = 4.0;
-const SHADOW_BLUR: f32 = 12.0;
-const SHADOW: f32 = 0.4;
 
 /// Where a sheet lies.
 #[derive(Clone, Copy)]
@@ -64,27 +49,36 @@ pub enum Look {
     Video { rise: f32 },
 }
 
-/// How far in a sheet holds its content: one inset on every side.
+/// How far in a sheet holds its content, one inset on every side, and how round it is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Shape {
-    /// Rows of the block corner, 8 in: the card's corner is [`corner::CARD`].
+    /// Rows, [`space::LIST_INSET`] in.
     Rows,
-    /// Anything else, a card's inset in ([`space::CARD_INSET`]), as a host card holds its badge.
+    /// Tiles, or a map's cells, [`space::SHEET_INSET`] in.
+    #[allow(dead_code)] // No screen has one yet.
+    Tiles,
+    /// Anything else, a card's inset in ([`space::CARD_INSET`]).
     Card,
+    /// The rows of a menu: as far in as [`Shape::Rows`], with a list card's corner.
+    Menu,
 }
 
 impl Shape {
     /// The inset, dp.
     pub(crate) fn inset(self) -> f64 {
         match self {
-            Shape::Rows => ROWS_INSET,
+            Shape::Rows | Shape::Menu => space::LIST_INSET,
+            Shape::Tiles => space::SHEET_INSET,
             Shape::Card => space::CARD_INSET,
         }
     }
 
-    /// The card's corner, dp: the block corner nested at the inset.
+    /// The card's corner, dp.
     pub fn corner(self) -> f64 {
-        corner::nest(corner::BLOCK, self.inset())
+        match self {
+            Shape::Rows | Shape::Tiles | Shape::Card => corner::SHEET,
+            Shape::Menu => corner::CARD,
+        }
     }
 
     /// The title's and the hints' inset from the card's edge, dp.
@@ -110,27 +104,21 @@ pub struct Sheet<'a> {
 }
 
 /// The card's height above its content, dp: `title` lines on the words' inset and the air under
-/// them, or [`open`].
+/// them, or the content's inset.
 pub(crate) fn top(shape: Shape, title: usize) -> f64 {
     match title {
-        0 => open(shape),
+        0 => shape.inset(),
         n => shape.words() + Type::NAME.size * (1.0 + (n - 1) as f64 * TITLE_LEADING) + AIR,
     }
 }
 
 /// The card's height below its content, px: hints `hints_h` px high on the words' inset and the
-/// air over them, or [`open`].
+/// air over them, or the content's inset.
 pub(crate) fn foot(shape: Shape, hints_h: f64, k: f64) -> f64 {
     match hints_h > 0.0 {
         true => (AIR + shape.words()) * k + hints_h,
-        false => open(shape) * k,
+        false => shape.inset() * k,
     }
-}
-
-/// An end of the card without words, dp: it holds a focus plate's outset and the rows' inset past
-/// it, so a plate there keeps the air it keeps at the sides.
-fn open(shape: Shape) -> f64 {
-    shape.inset().max(ROWS_INSET + f64::from(PLATE_OUTSET))
 }
 
 /// The card's width in `area`, px, and its title's lines. The card widens to a title wider
@@ -254,7 +242,7 @@ pub fn draw(
     k: f64,
     body: impl FnOnce(&Frame, Rect),
 ) -> (Rect, Vec<(HintKey, Rect)>) {
-    let light = ui.on_dark();
+    let (light, field) = (ui.on_dark(), ui);
     let ui = light.as_ref().unwrap_or(ui);
     let kf = k as f32;
     let (w, title) = card_w(fonts, ui, area, s, k);
@@ -265,19 +253,17 @@ pub fn draw(
     let h = height(fonts, ui, area, s, k);
     let card = match s.look {
         Look::Modal => {
-            canvas.draw_rect(
-                area.with_outset((SCRIM_REACH * kf, SCRIM_REACH * kf)),
-                &fill(SCRIM),
-            );
+            let all = area.with_outset((SCRIM_REACH * kf, SCRIM_REACH * kf));
+            surface::veil(canvas, field, all);
             let card = Rect::from_xywh(area.center_x() - w / 2.0, area.center_y() - h / 2.0, w, h);
-            plate(canvas, ui, card, s.shape, k);
+            surface::sheet(canvas, field, card, s.shape.corner(), k);
             card
         }
         Look::Video { rise } => {
             let x = area.left + (area.width() - w) / 2.0;
             let y = area.bottom - h - VIDEO_FOOT * kf + (1.0 - rise) * VIDEO_RISE * kf;
             let card = Rect::from_xywh(x, y, w, h);
-            video_plate(canvas, card, s.shape, rise, k);
+            surface::neutral(canvas, &ui.dim(rise), card, s.shape.corner(), k);
             card
         }
     };
@@ -297,24 +283,6 @@ pub fn draw(
     draw_title(canvas, ui, fonts, &title, s.tag, s.shape, at, k);
     let hints = draw_hints(canvas, ui, fonts, ui.glyphs, &rows, s.shape, card, k);
     (card, hints)
-}
-
-/// The card's plate over a screen.
-pub(crate) fn plate(canvas: &Canvas, ui: &Frame, card: Rect, shape: Shape, k: f64) {
-    let (corner, edge) = (shape.corner() as f32, PanelStroke::Edge);
-    panel(canvas, ui, card, corner, Some(SHEET_FILL), edge, k as f32);
-}
-
-/// The card's plate over video, with a shadow and a white edge, `rise` of the way there.
-pub(crate) fn video_plate(canvas: &Canvas, card: Rect, shape: Shape, rise: f32, k: f64) {
-    let (kf, r) = (k as f32, (shape.corner() * k) as f32);
-    let round = |at: Rect| RRect::new_rect_xy(at, r, r);
-    let shadow = soft_shadow(SHADOW * rise, SHADOW_BLUR * kf);
-    canvas.draw_rrect(round(card.with_offset((0.0, SHADOW_DROP * kf))), &shadow);
-    let faded = |c: Color4f, a: f32| Color4f { a: a * rise, ..c };
-    canvas.draw_rrect(round(card), &fill(faded(SHEET_FILL, SHEET_FILL.a)));
-    let edge = faded(skia_safe::colors::WHITE, EDGE);
-    canvas.draw_rrect(round(card), &stroke(edge, kf.max(1.0)));
 }
 
 /// The title's `lines` after its tag, on a card `w` px wide with its corner at `(left, top)`. A width

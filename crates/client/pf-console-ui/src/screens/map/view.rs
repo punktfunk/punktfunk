@@ -12,7 +12,7 @@ use crate::theme::{
     corner, fill, panel, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone, Type,
     ACCENT_WASH, ERROR, HALF_CAP,
 };
-use crate::view::kit::Sheet;
+use crate::view::kit::{self, Sheet};
 use crate::view::prelude::*;
 use crate::widgets::sheet::Shape;
 use crate::widgets::{dashed_tag, keyboard_tag, tag, tag_ring, Tag, TAG_ON_STREAM};
@@ -232,6 +232,7 @@ pub(super) fn View(
             height: above + full.max(need) + below,
             shape: Shape::Card,
             video: compact,
+            place: if compact { kit::Place::Foot } else { kit::Place::Middle },
             // A press opens the map, which stands at once. The compact one comes unasked, and rises.
             at_once: !compact,
             onclose: |()| send(Input::Back),
