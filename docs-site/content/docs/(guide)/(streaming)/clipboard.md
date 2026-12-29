@@ -123,7 +123,8 @@ first time you copy files on the host, a line over the stream says so. To allow 
 
 1. Choose **Open System Settings** in that line. Or open **System Settings → General → Login
    Items & Extensions** and choose ⓘ beside **File Providers**.
-2. Turn on **Punktfunk**.
+2. Turn on **Punktfunk**. It is in that list only while the stream runs and after you copied files
+   on the host.
 
 The files you copied paste right away. You do this once for each Mac. Until then, a paste gets the
 files' paths as text, and you can still [drag files out of the host](#drag-files-out-of-the-host).

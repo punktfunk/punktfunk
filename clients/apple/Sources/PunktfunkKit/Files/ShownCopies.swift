@@ -19,6 +19,12 @@ public final class ShownCopies: CopyShow, @unchecked Sendable {
     private let lock = NSLock()
     /// The oldest first. Nil once stopped.
     private var copies: [ShownCopy]? = []
+    /// An empty folder that is there while macOS has the extension off. System Settings lists an
+    /// extension only when one of its folders isn't hidden, and the copies are.
+    private let listing = NSFileProviderDomain(
+        identifier: NSFileProviderDomainIdentifier("\(getpid())-listing"), displayName: "Punktfunk")
+    private var isListed = false
+    private var listingChange: Task<Void, Never>?
 
     init(connection: PunktfunkConnection, host: String) {
         self.connection = connection
@@ -29,7 +35,10 @@ public final class ShownCopies: CopyShow, @unchecked Sendable {
         let old: ShownCopy? = lock.withLock {
             guard var all = copies else { return nil }
             let copy = ShownCopy(seq, over: connection, host: host)
-            copy.show(shown)
+            copy.show { [weak self] files in
+                if case .off = files { self?.list(true) } else { self?.list(false) }
+                shown(files)
+            }
             all.append(copy)
             let old = all.count > Self.kept ? all.removeFirst() : nil
             copies = all
@@ -44,6 +53,24 @@ public final class ShownCopies: CopyShow, @unchecked Sendable {
             return copies
         }
         all?.forEach { $0.remove() }
+        list(false)
+    }
+
+    /// Makes System Settings list the extension, or takes the folder for that away again. The
+    /// changes run one after another.
+    private func list(_ on: Bool) {
+        lock.withLock {
+            guard on != isListed, !on || copies != nil else { return }
+            isListed = on
+            listingChange = Task { [listing, before = listingChange] in
+                await before?.value
+                if on {
+                    try? await NSFileProviderManager.add(listing)
+                } else {
+                    try? await NSFileProviderManager.remove(listing)
+                }
+            }
+        }
     }
 
     /// Removes the copies of app processes that ended without a stop. Call it once, at launch.
