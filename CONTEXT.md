@@ -622,6 +622,9 @@ It can carry players' numbers, a battery and a dot for whether the host answers.
 **Title line**: what stands in the place of the tabs on a page that was opened from another one: a
 mark, the name of what the page is about, and one line of its state.
 
+**Legend**: the row at the foot of a screen that says what the buttons do there. It leaves out its last
+hints where it has no room.
+
 **Foot**: the line under a list that explains the row with focus, or the whole screen. The shell
 draws its words over the tray at the bottom, and the screen leaves room for them.
 
