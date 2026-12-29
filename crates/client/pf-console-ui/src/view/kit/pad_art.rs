@@ -35,23 +35,23 @@ pub(crate) fn PadArt(
             width,
             height: width * f64::from(art.h) / f64::from(art.w),
             opacity: strength(off),
-            painter: Painted::new(Drawn { drawing, state }),
+            painter: Painted::new(Pad { drawing, state }),
         }
     }
 }
 
-struct Drawn {
+struct Pad {
     drawing: Rc<Drawing>,
     state: PadTestState,
 }
 
-impl PartialEq for Drawn {
-    fn eq(&self, other: &Drawn) -> bool {
+impl PartialEq for Pad {
+    fn eq(&self, other: &Pad) -> bool {
         Rc::ptr_eq(&self.drawing, &other.drawing) && self.state == other.state
     }
 }
 
-impl Painter for Drawn {
+impl Painter for Pad {
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
         (0.0, 0.0)
     }
