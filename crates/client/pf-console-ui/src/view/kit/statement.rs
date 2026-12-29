@@ -1,0 +1,126 @@
+//! A page that says one thing: a sentence, a line under it, and what a person can do next.
+//!
+//! A screen writes `Statement { sentence, line, Button { first: true, large: true, … } Button {
+//! large: true, … } }`. It stands at the left of its page, or `middle` with a mark over it, as for
+//! a host that sleeps. While the page waits for something, `loading` puts a spinner before the line.
+
+use crate::render::{Look, Painted, Painter};
+use crate::theme::{size, space, spinner, Fonts, Frame, Styled, Tone, Type};
+use crate::view::prelude::*;
+use skia_safe::{Canvas, Rect};
+
+/// Between the mark, the sentence, the line and the buttons, design units.
+const MARK_GAP: f64 = 26.0;
+const LINE_GAP: f64 = 16.0;
+const BUTTON_GAP: f64 = 38.0;
+/// Between two buttons: the first action keeps more air than two quiet ones.
+const BESIDE: f64 = 28.0;
+
+#[component]
+pub(crate) fn Statement(
+    sentence: String,
+    line: Option<String>,
+    /// How large the sentence is: [`Type::DISPLAY`] on a page of its own, [`Type::HERO`] in the
+    /// room other things leave, [`Type::NAME`] under a mark.
+    #[props(default = Type::DISPLAY)]
+    style: Type,
+    #[props(default)] middle: bool,
+    #[props(default)] loading: bool,
+    /// What it is about, over the sentence, `mark_size` on every side.
+    mark: Option<Painted>,
+    #[props(default = size::SHEET_MARK)] mark_size: f64,
+    /// The buttons, in a row.
+    children: Element,
+) -> Element {
+    rsx! {
+        column { fill: true, max_width: size::STATEMENT_W, center: middle,
+            if let Some(painter) = mark {
+                paint { width: mark_size, height: mark_size, painter }
+                column { height: MARK_GAP }
+            }
+            Words { words: sentence, style, tone: Tone::FULL, middle }
+            if let Some(line) = line {
+                column { height: LINE_GAP }
+                row { fill: true, gap: space::CONTROL_GAP,
+                    if loading {
+                        paint { width: size::SPINNER, painter: Painted::new(Waits) }
+                    }
+                    Words { words: line, style: Type::LEAD, tone: Tone::SECOND, middle: middle && !loading }
+                }
+            }
+            column { height: BUTTON_GAP }
+            row { gap: BESIDE, center: true, {children} }
+        }
+    }
+}
+
+/// A paragraph in its room, from the left or in the middle of it.
+#[component]
+fn Words(words: String, style: Type, tone: Tone, middle: bool) -> Element {
+    rsx! {
+        paint {
+            fill: true,
+            grow: true,
+            least: 0.0,
+            painter: Painted::new(Paragraph { words, style, tone, middle }),
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct Paragraph {
+    words: String,
+    style: Type,
+    tone: Tone,
+    middle: bool,
+}
+
+impl Painter for Paragraph {
+    fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
+        let ink = Frame::default().ink(self.tone);
+        let font: Styled = fonts.at(self.style, k);
+        match width {
+            Some(w) => {
+                let high = font.leading_height(&self.words, ink, f64::from(w) * k);
+                (w, (high / k) as f32)
+            }
+            None => ((f64::from(font.measure(&self.words)) / k) as f32, 0.0),
+        }
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let (font, ink) = (fonts.at(self.style, k), ui.ink(self.tone));
+        let (room, y) = (look.room, f64::from(rect.top));
+        let wide = f64::from(room.width());
+        match self.middle {
+            true => font.centered(canvas, &self.words, ink, room.center_x().into(), y, wide),
+            false => {
+                font.leading(canvas, &self.words, ink, room.left.into(), y, wide);
+            }
+        }
+    }
+}
+
+/// The spinner before a line that waits, in the middle of the line's height.
+#[derive(PartialEq)]
+struct Waits;
+
+impl Painter for Waits {
+    fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
+        let ink = Frame::default().ink(Tone::SECOND);
+        let line = fonts
+            .at(Type::LEAD, k)
+            .leading_height("A", ink, f64::INFINITY);
+        (size::SPINNER as f32, (line / k) as f32)
+    }
+
+    fn reads_clock(&self, _: bool) -> bool {
+        true
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let r = size::SPINNER / 2.0 * k;
+        let (cx, cy) = (rect.center_x().into(), rect.center_y().into());
+        spinner(canvas, ui, cx, cy, r, look.t);
+    }
+}

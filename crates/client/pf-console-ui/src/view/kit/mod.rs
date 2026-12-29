@@ -5,7 +5,18 @@
 //! handler it was given, and the screen's handler [`send`](super::prelude::send)s.
 
 mod blurb;
+mod button;
+#[allow(dead_code)] // No screen draws it yet, nor any below that says so.
+mod card;
+#[allow(dead_code)]
+mod explainer;
+#[allow(dead_code)]
+mod facts;
+#[allow(dead_code)]
+mod field;
 mod foot;
+#[allow(dead_code)]
+mod heading;
 mod key_tray;
 mod keyboard;
 mod list;
@@ -13,14 +24,29 @@ mod notice;
 mod pill;
 mod prose;
 mod row;
+#[allow(dead_code)]
+mod rows;
+#[allow(dead_code)]
+mod search;
+#[allow(dead_code)]
+mod sections;
 mod sheet;
+#[allow(dead_code)]
+mod statement;
 mod status;
+#[allow(dead_code)]
+mod switch;
 mod tabs;
+#[allow(dead_code)]
+mod tag;
 #[cfg(test)]
 pub(crate) mod tests;
+#[allow(dead_code)]
+mod tile;
 mod typing;
 
 pub(crate) use blurb::Blurb;
+pub(crate) use button::Button;
 pub(crate) use foot::Foot;
 pub(crate) use key_tray::{named, KeyTray, Named};
 pub(crate) use keyboard::Keyboard;
@@ -35,3 +61,19 @@ pub(crate) use sheet::{Picker, Sheet};
 pub(crate) use status::Status;
 pub(crate) use tabs::Tabs;
 pub(crate) use typing::{Typed, Typing};
+#[allow(unused_imports)] // No screen draws one yet.
+pub(crate) use {
+    card::Card,
+    explainer::Explainer,
+    facts::{Facts, Pairs},
+    field::Field,
+    heading::Heading,
+    rows::{Divider, End, Row, SheetRow},
+    search::Search,
+    sections::{Sections, HANG},
+    sheet::{Menu, Place},
+    statement::Statement,
+    switch::Switch,
+    tag::Tag,
+    tile::Tile,
+};
