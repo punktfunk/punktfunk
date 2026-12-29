@@ -1238,6 +1238,12 @@ object NativeBridge {
     external fun nativePlayers(event: String): String
 
     /**
+     * A `punktfunk://` link's fields as JSON, or why it was refused
+     * ([io.unom.punktfunk.kit.link.DeepLinks.read]); null when [url] is no valid text.
+     */
+    external fun nativeParseLink(url: String): String?
+
+    /**
      * One raw HID input report from a client-captured controller (the as-is Steam Controller 2
      * passthrough), forwarded verbatim on the rich-input plane. [buf] is a DIRECT ByteBuffer whose
      * first [len] bytes are the report, id byte first (0x42/0x45/0x47 state, 0x43 battery, …);

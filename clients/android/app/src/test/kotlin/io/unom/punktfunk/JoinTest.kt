@@ -8,8 +8,8 @@ import io.unom.punktfunk.console.ConsoleJson
 import io.unom.punktfunk.console.dialEnd
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
-import io.unom.punktfunk.kit.link.DeepLinkResult
-import io.unom.punktfunk.kit.link.DeepLinks
+import io.unom.punktfunk.kit.link.DeepLink
+import io.unom.punktfunk.kit.link.LinkRoute
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.HostInvite
 import io.unom.punktfunk.kit.security.KnownHost
@@ -63,8 +63,7 @@ class JoinTest {
     fun releaseTheGate() = SessionGate.release()
 
     private fun link(pq: String = PQ, server: String = SERVER, code: String = CODE, name: String = "Her PC") =
-        (DeepLinks.parse("punktfunk://invite/$code?server=$server&pq=$pq&name=$name&fp=$FP") as DeepLinkResult.Parsed)
-            .link
+        DeepLink(LinkRoute.INVITE, hostRef = "", pq = pq, name = name, invite = HostInvite(server, code, pq))
 
     private fun spec(invite: HostInvite?, pin: String = "", name: String = "Her PC") = DialSpec(
         Settings(), me, "", 0, pin, launch = null, dialer = "test", invite = invite, inviteName = name,

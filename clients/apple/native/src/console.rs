@@ -1177,6 +1177,23 @@ pub unsafe extern "C" fn punktfunk_players_step(event: *const c_char) -> *mut c_
     })
 }
 
+/// Read a `punktfunk://` link, or an invite's web address: its fields as JSON, or why it was
+/// refused (`pf_client_core::deeplink::parse_json` names both). Needs no console. NULL for NULL
+/// and for text that is not UTF-8. Free with `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `url` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_link_parse(url: *const c_char) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: NULL or NUL-terminated per this function's contract.
+        match unsafe { str_arg(url) } {
+            Some(url) => out_string(pf_client_core::deeplink::parse_json(url)),
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
 /// Word the Rust side's text in the first of `languages_json` that Punktfunk ships, a JSON
 /// array of BCP-47 tags, most preferred first. `punktfunk_console_new` does this from its
 /// `languages`; call it first when the palettes or the PyroWave warning are read with no
@@ -1195,8 +1212,8 @@ pub unsafe extern "C" fn punktfunk_console_set_languages(languages_json: *const 
 }
 
 /// Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds`,
-/// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step` or a
-/// `punktfunk_sides_*` call.
+/// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step`,
+/// `punktfunk_link_parse` or a `punktfunk_sides_*` call.
 ///
 /// # Safety
 /// `s` is NULL or one of those strings, freed once.

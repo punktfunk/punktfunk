@@ -379,6 +379,14 @@ uintptr_t punktfunk_feel_speaker(const char *key, uint32_t rate, float *out, uin
 // `event` is NULL or a NUL-terminated string.
 char *punktfunk_players_step(const char *event);
 
+// Read a `punktfunk://` link, or an invite's web address: its fields as JSON, or why it was
+// refused (`pf_client_core::deeplink::parse_json` names both). Needs no console. NULL for NULL
+// and for text that is not UTF-8. Free with `punktfunk_console_string_free`.
+//
+// # Safety
+// `url` is NULL or a NUL-terminated string.
+char *punktfunk_link_parse(const char *url);
+
 // Word the Rust side's text in the first of `languages_json` that Punktfunk ships, a JSON
 // array of BCP-47 tags, most preferred first. `punktfunk_console_new` does this from its
 // `languages`; call it first when the palettes or the PyroWave warning are read with no
@@ -389,8 +397,8 @@ char *punktfunk_players_step(const char *event);
 void punktfunk_console_set_languages(const char *languages_json);
 
 // Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds`,
-// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step` or a
-// `punktfunk_sides_*` call.
+// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step`,
+// `punktfunk_link_parse` or a `punktfunk_sides_*` call.
 //
 // # Safety
 // `s` is NULL or one of those strings, freed once.
