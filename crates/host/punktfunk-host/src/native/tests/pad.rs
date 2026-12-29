@@ -39,7 +39,7 @@ fn device(np: &NativePairing, name: &str, grants: u32) -> (String, String) {
 
 /// A `PadHello` that offers `features` on a fresh dial, and what the host answers before the
 /// client's `Ready`.
-async fn pad_dial(
+pub(super) async fn pad_dial(
     port: u16,
     identity: &(String, String),
     features: &[u32],

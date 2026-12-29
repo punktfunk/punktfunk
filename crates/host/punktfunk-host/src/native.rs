@@ -1740,7 +1740,10 @@ pub(crate) async fn run_admitted(
     data_plane: DataPlane,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<Served> {
-    let (mut send, mut recv) = (send, recv);
+    let (mut send, mut recv, mut first) = (send, recv, first);
+    // The profile list offers a takeover to a paired device alone, so only its ask counts.
+    let device = conn.peer_fingerprint().map(hex::encode);
+    first.take_over &= device.is_some_and(|fp| host.np.listed(&fp));
     let admitted = admit_here(host, &conn, &mut send, &mut recv, &first, false).await?;
     let Some((mut who, resolved)) = admitted else {
         // Placed on its seat's host: the redirect was this connect's session.
@@ -2775,7 +2778,8 @@ fn display_half(
 /// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]). A
 /// browser waits for its seat's browser plane ([`await_browser_plane`]), and a relayed one is
 /// refused at a person's own Linux account. A device that came through a friend invite waits for
-/// its seat's host to open a path to it ([`path_ask`]). A `pad` session starts no seat.
+/// its seat's host to open a path to it ([`path_ask`]). A `pad` session starts no seat. Another
+/// device's stream there ends only here at the last step, once the profile is open to this one.
 /// `Some` when the session ended in a redirect, with the redirect record made once the redirect
 /// left (none for a device with no fingerprint); `None` when it plays here.
 pub(crate) async fn place_profile(
@@ -2877,27 +2881,23 @@ pub(crate) async fn place_profile(
             return Err(e);
         }
     };
-    let take_over = first.take_over;
+    let asked = first.take_over;
     let who = resolved.clone();
     // The row `place` redirects to, and the device it redirects.
     let row = snap.row_of(&resolved.os_account).map(str::to_owned);
     let device = fp.clone();
     let placed = tokio::task::spawn_blocking(move || {
-        let joins = crate::vdisplay::policy::prefs()
-            .get()
-            .effective_for(fp.as_deref())
-            .mode_conflict
-            == crate::vdisplay::policy::ModeConflict::Join;
+        let second = crate::vdisplay::policy::prefs().seat_rule(fp.as_deref(), asked);
         let asker = Asker {
             fp: fp.as_deref(),
             follows_redirects: follows,
-            joins,
+            second,
             browser,
             pq,
             by_invite,
             pad,
         };
-        if take_over {
+        if second == crate::vdisplay::policy::ModeConflict::Steal {
             place_taking_over(&who, &asker, &snap, plane, path)
         } else {
             place(&who, &asker, &snap, plane, path)

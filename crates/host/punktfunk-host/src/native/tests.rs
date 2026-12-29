@@ -5,6 +5,7 @@ use punktfunk_core::quic::v2::msg::V2Message;
 mod invite;
 mod invite_seat;
 mod pad;
+mod takeover;
 #[cfg(target_os = "linux")]
 mod vr;
 #[cfg(target_os = "linux")]
@@ -4597,6 +4598,8 @@ enum Sends {
     /// Announces an unlock, then sends another frame in its place.
     Garbled,
     Nothing,
+    /// Another of these, after a hello that asks to take the profile over.
+    TakingOver(Box<Sends>),
 }
 
 /// What it hears back: a redirect, the session starting here, the host's typed close with its
@@ -4665,13 +4668,19 @@ async fn dial_until(
         .await
         .unwrap();
     let mut recv = v2io::FrameReader::new(recv);
+    let (take_over, sends) = match sends {
+        Sends::TakingOver(sends) => (true, *sends),
+        sends => (false, sends),
+    };
     let features = match sends {
         Sends::Nothing => features,
         _ => features.with(registry::FEATURE_UNLOCK_FOLLOWS),
     };
-    v2io::send(&mut send, &plain_hello(Some(profile), features))
-        .await
-        .unwrap();
+    let hello = ClientHello {
+        take_over,
+        ..plain_hello(Some(profile), features)
+    };
+    v2io::send(&mut send, &hello).await.unwrap();
     match sends {
         Sends::Unlock(unlock) => v2io::write_frame(&mut send, &unlock.encode())
             .await
@@ -4686,6 +4695,7 @@ async fn dial_until(
         }
         Sends::Garbled => v2io::send(&mut send, &Ready {}).await.unwrap(),
         Sends::Nothing => {}
+        Sends::TakingOver(_) => unreachable!("one ask to take over"),
     }
     let mut pendings = 0;
     while let Ok((ty, body)) = recv.read_frame().await {

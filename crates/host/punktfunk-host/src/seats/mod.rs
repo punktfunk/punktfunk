@@ -554,6 +554,10 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// `seat`'s host's loopback `/status`. `None` when the seat host does not answer.
 fn status_of(seat: &pf_seats::Seat) -> Option<serde_json::Value> {
+    #[cfg(test)]
+    if let Some(answer) = placement::plane_fake::host(seat, "GET", "/api/v1/status") {
+        return answer;
+    }
     let client = crate::ctl::client::Client::seat(
         seat_pin(seat)?,
         &host_dir(seat),
@@ -628,6 +632,10 @@ fn end_sessions_for_power(seat: &pf_seats::Seat) -> bool {
 }
 
 fn stop_on(seat: &pf_seats::Seat, path: &str) -> bool {
+    #[cfg(test)]
+    if let Some(answer) = placement::plane_fake::host(seat, "DELETE", path) {
+        return answer.is_some();
+    }
     let Some(pin) = seat_pin(seat) else {
         return false;
     };
