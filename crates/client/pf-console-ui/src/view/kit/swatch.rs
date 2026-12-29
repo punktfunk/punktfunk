@@ -12,6 +12,8 @@ use skia_safe::{gradient, Canvas, Color4f, Matrix, Point, RRect, Rect, TileMode}
 /// The ink on a pale background and on a dark one, whichever the console itself has now.
 const ON_PALE: Color4f = Color4f::new(0.086, 0.075, 0.122, 1.0);
 const ON_DARK: Color4f = Color4f::new(1.0, 1.0, 1.0, 1.0);
+/// The focus plate from its sides.
+const OUTSET: f64 = 5.0;
 /// The name's place, from the left and the foot.
 const NAME: [f64; 2] = [10.0, 8.0];
 /// The circle of the chosen one, its place from the corner, and the check in it.
@@ -54,6 +56,7 @@ pub(crate) fn Swatch(
             height: size::SWATCH_H,
             opacity: strength(off),
             focusable: onpick.filter(|_| !off).map(|_| corner::BLOCK),
+            outset: OUTSET,
             autofocus: on,
             painter: Painted::new(Small { palette, name, chosen }),
             onfocus: call(onfocus),

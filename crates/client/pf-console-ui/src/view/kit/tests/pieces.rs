@@ -1,7 +1,8 @@
 //! The pieces a page is made of, as a pad and a pointer meet them.
 
 use super::*;
-use crate::view::kit::{Button, Card, End, Menu, Place, Row, Sections, Sheet, Tile};
+use crate::view::kit::{Button, Card, Chip, End, Mark, Menu, Place, Row, Sections, Sheet};
+use crate::view::kit::{Swatch, Tile};
 use crate::widgets::sheet::Shape;
 
 /// What was asked for, in the order it was.
@@ -231,4 +232,52 @@ fn a_sheet_hangs_under_its_band() {
     assert_eq!((card.width(), card.height()), (300.0, 2.0 * 46.0 + 16.0));
     bed.pad(MenuEvent::Back);
     assert_eq!(bed.screen.did, ["close"]);
+}
+
+/// What `of` draws, once the focus plate rests on `id`.
+pub(super) fn at_rest(of: fn(()) -> Element, id: &str) -> Host<()> {
+    let fonts = crate::theme::test_fonts(&[]);
+    let (ui, rect, dt) = (Frame::default(), Rect::from_wh(600.0, 600.0), 1.0 / 60.0);
+    let canvas = skia_safe::utils::new_null_canvas();
+    let mut host = Host::new(of);
+    let frames = |host: &mut Host<()>| {
+        for _ in 0..90 {
+            crate::render::frame_begins();
+            let same = |_: &mut Host<()>, (): ()| ();
+            Host::frame(host, |h| h, (), &canvas, &ui, &fonts, rect, 1.0, dt, same);
+        }
+    };
+    frames(&mut host);
+    assert!(host.tree().focus_on(id, &mut |_, _| false), "{id}");
+    frames(&mut host);
+    host
+}
+
+fn loose(_: ()) -> Element {
+    let icon = crate::icons::PLUS;
+    rsx! {
+        column { padding: 40.0, gap: 40.0,
+            Chip { id: "chip", mark: Mark::Icon(icon), label: "Mara", onpick: |()| {} }
+            Swatch { id: "swatch", palette: "paper", name: "Paper", width: 160.0, onpick: |()| {} }
+        }
+    }
+}
+
+/// How far past `id` the outer edge of its focus plate is, px.
+fn past(id: &str) -> f32 {
+    let on = at_rest(loose, id).tree().rect(id).unwrap();
+    on.left - crate::render::drawn()[0].plate.left
+}
+
+/// Half of the plate's rim lies outside of its outset.
+const RIM: f32 = 0.75;
+
+#[test]
+fn a_chips_plate_stands_as_near_as_a_persons() {
+    assert_eq!(past("chip"), space::CHIP_OUTSET as f32 + RIM);
+}
+
+#[test]
+fn a_swatchs_plate_stands_nearer_than_a_covers() {
+    assert_eq!(past("swatch"), 5.0 + RIM);
 }

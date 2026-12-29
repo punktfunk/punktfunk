@@ -168,6 +168,7 @@ pub(crate) fn Chip(
             id,
             label,
             focusable: onpick.map(|_| CHIP_CORNER),
+            outset: space::CHIP_OUTSET,
             // A long name gives way to what else the bar has.
             least: (!bare).then_some(size::CHIP_H),
             painter: Painted::new(glass),
