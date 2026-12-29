@@ -46,6 +46,9 @@ pub fn spawn_session(
     };
     let unlock = dial.who.unlock.take();
     let (mut cmd, spec) = orchestrate::session_command(&plan);
+    if dial.take_over {
+        cmd.arg(pf_client_core::profiles::TAKE_OVER_ARG);
+    }
     if let Some(name) = name {
         cmd.arg(format!("{}={name}", orchestrate::PROFILE_NAME_ARG));
     }

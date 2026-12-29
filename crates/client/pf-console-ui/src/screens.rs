@@ -397,6 +397,8 @@ pub(crate) struct ConnectIntent {
     /// The picked profile's row, for the seat check before the dial (§9.2). `None` dials as it
     /// stands.
     pub seat: Option<Seated>,
+    /// The player said yes to taking the profile over. Cleared once the host answers.
+    pub take_over: bool,
     /// The host is this device's own ([`HostRow::local`]): `launch` starts there, no dial.
     pub local: bool,
     /// The dial goes through the host's invite ([`HostRow::invite_ended`]).
@@ -453,6 +455,7 @@ impl ConnectIntent {
             profile: h.remembered().map(|p| p.id.clone()),
             ask: ProfileAsk::of(h),
             seat: None,
+            take_over: false,
             local: h.local,
             joins: h.invite_ended.is_some(),
         }

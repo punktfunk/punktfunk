@@ -9,7 +9,7 @@
 use super::style::*;
 use super::{unlock, AppCtx, AsyncSetState, ConnectRequest, Screen};
 use pf_client_core::library::HostApi;
-use pf_client_core::orchestrate::HostTarget;
+use pf_client_core::orchestrate::{Connect, HostTarget};
 use pf_client_core::profiles::{self, Ask, ListedProfile, ProfilePick, Relisted, SeatGate};
 use pf_client_core::trust::KnownHost;
 use pf_fluent::Palette;
@@ -220,14 +220,29 @@ pub(crate) fn relisted(
 /// picker's click may call this.
 pub(crate) fn seat_then(
     ctx: &Arc<AppCtx>,
-    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
     row: Option<ListedProfile>,
-    go: impl FnOnce(Option<ProfileUnlock>) + Send + 'static,
+    connect: Connect,
+    go: impl FnOnce(Connect, Option<ProfileUnlock>) + Send + 'static,
 ) {
-    let Some(row) = row else { return go(None) };
+    let Some(row) = row else {
+        return go(connect, None);
+    };
+    let target = connect.request().clone();
+    let question = connect.take_over_question(&row);
+    let set_question = ctx.shared.set_take_over.lock().unwrap().clone();
+    if let (Some(body), Some(set)) = (question, set_question) {
+        let (ctx, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
+        let take = move || {
+            let mut connect = connect;
+            connect.take_over();
+            seat_then(&ctx, pin, &ss, &st, Some(row), connect, go)
+        };
+        return set.call(Some(TakeOverAsk::new(body, take, set_screen.clone())));
+    }
+    let go = move |unlock| go(connect, unlock);
     match profiles::seat_gate(&row) {
         SeatGate::Dial => return unlock::before_dial(ctx, target, pin, row, set_screen, go),
         SeatGate::Refuse(line) => {
@@ -302,19 +317,79 @@ pub(crate) fn seat_then(
         });
 }
 
-/// Before a connect to `record`'s host: ask who plays ([`profiles::ask`]), then `go(profile id,
-/// unlock)` once that profile's seat and unlock allow it. Runs off the UI thread. The decision's
+/// What a yes runs, once.
+type Take = Box<dyn FnOnce() + Send>;
+
+/// The question "Play on this device instead?", while it is up.
+#[derive(Clone)]
+pub(crate) struct TakeOverAsk {
+    id: u64,
+    body: String,
+    take: Arc<Mutex<Option<Take>>>,
+    back: AsyncSetState<Screen>,
+}
+
+impl PartialEq for TakeOverAsk {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl TakeOverAsk {
+    fn new(
+        body: String,
+        take: impl FnOnce() + Send + 'static,
+        back: AsyncSetState<Screen>,
+    ) -> TakeOverAsk {
+        TakeOverAsk {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            body,
+            take: Arc::new(Mutex::new(Some(Box::new(take)))),
+            back,
+        }
+    }
+}
+
+/// The question's dialog, in its own root slot. Cancel is its default, and it dials nothing.
+pub(crate) fn take_over_slot(
+    ask: &Option<TakeOverAsk>,
+    set_ask: &AsyncSetState<Option<TakeOverAsk>>,
+) -> View {
+    let (pending, set) = (ask.clone(), set_ask.clone());
+    Border::new().content_dialog(
+        ContentDialog::new()
+            .title(client::profile_take_over_title())
+            .content(ask.as_ref().map(|a| a.body.clone()).unwrap_or_default())
+            .primary_button_text(client::profile_take_over_confirm())
+            .close_button_text(common::common_cancel())
+            .default_button(ContentDialogButton::Close)
+            .is_open(ask.is_some())
+            .on_closed(move |r: ContentDialogResult| {
+                set.call(None);
+                let Some(a) = &pending else { return };
+                let take = a.take.lock().unwrap().take();
+                match take.filter(|_| r == ContentDialogResult::Primary) {
+                    Some(take) => take(),
+                    None => a.back.call(Screen::Home),
+                }
+            }),
+    )
+}
+
+/// Before a connect to `record`'s host: ask who plays ([`profiles::ask`]), then `go(connect,
+/// profile id, unlock)` once that profile's seat and unlock allow it. Runs off the UI thread. The decision's
 /// saved pick is written first; the picker then saves the player's pick.
 pub(crate) fn then_connect(
     ctx: &Arc<AppCtx>,
-    target: ConnectRequest,
     record: Option<KnownHost>,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
-    go: impl FnOnce(Option<String>, Option<ProfileUnlock>) + Send + 'static,
+    connect: Connect,
+    go: impl FnOnce(Connect, Option<String>, Option<ProfileUnlock>) + Send + 'static,
 ) {
     set_screen.call(Screen::Connecting);
+    let target = connect.request().clone();
     let (ctx, set_screen, set_status) = (ctx.clone(), set_screen.clone(), set_status.clone());
     let _ = std::thread::Builder::new()
         .name("pf-profiles".into())
@@ -330,8 +405,9 @@ pub(crate) fn then_connect(
             }
             let (listed, gone) = match ask {
                 Ask::Dial { send, row } => {
-                    let go = move |unlock| go(send, unlock);
-                    return seat_then(&ctx, target, pin, &set_screen, &set_status, row, go);
+                    let go = move |connect, unlock| go(connect, send, unlock);
+                    let (ss, st) = (&set_screen, &set_status);
+                    return seat_then(&ctx, pin, ss, st, row, connect, go);
                 }
                 Ask::Pick { listed, gone } => (listed, gone),
             };
@@ -345,9 +421,8 @@ pub(crate) fn then_connect(
             let on_pick = move |p: ProfilePick| {
                 save_pick(&t.host, Some(p.clone()));
                 let row = rows.into_iter().find(|r| r.id == p.id);
-                seat_then(&ctx2, t, pin, &ss, &st, row, move |unlock| {
-                    go(Some(p.id), unlock)
-                });
+                let go = move |connect, unlock| go(connect, Some(p.id), unlock);
+                seat_then(&ctx2, pin, &ss, &st, row, connect, go);
             };
             let (listed, cancel_to) = (Some(listed), Some(set_screen));
             let ask = PickerAsk::new(&ctx, &target, listed, saved, gone, on_pick, cancel_to);
@@ -424,9 +499,9 @@ fn profile_card(
             .horizontal_alignment(HorizontalAlignment::Center)
             .into(),
     ];
-    if let Some(note) = p.note() {
+    for line in p.note().into_iter().chain(profiles::takeover(p).last_used) {
         parts.push(
-            muted(pal, note)
+            muted(pal, line)
                 .font_size(12.0)
                 .text_wrapping(TextWrapping::Wrap)
                 .horizontal_alignment(HorizontalAlignment::Center)

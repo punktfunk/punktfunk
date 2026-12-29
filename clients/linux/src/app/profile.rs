@@ -147,7 +147,7 @@ impl AppModel {
     }
 
     /// Dials as profile `id` (`None` names none). `row` is its row in the list it came from:
-    /// its seat decides between dialing, waiting for the seat and stopping, and its unlock
+    /// a profile somebody else uses is asked about first, then its seat decides between dialing, waiting for the seat and stopping, and its unlock
     /// whether the password prompt comes first. `redial` marks the one retry after a refusal.
     fn dial_profile(
         &mut self,
@@ -158,6 +158,12 @@ impl AppModel {
         redial: bool,
         sender: &ComponentSender<Self>,
     ) {
+        let connect = self.flights.of(&req.card_key()).connect.as_ref();
+        if let Some(row) = row
+            && let Some(body) = connect.and_then(|c| c.take_over_question(row))
+        {
+            return self.ask_take_over(req, fp_hex, row.clone(), &body, redial, sender);
+        }
         match row.map(|r| (r, profiles::seat_gate(r))) {
             Some((row, SeatGate::Wake)) => {
                 self.wait_for_seat(req, fp_hex, row, true, redial, sender)
@@ -173,6 +179,54 @@ impl AppModel {
                 self.dial_unlocked(req, fp_hex, id, row, redial, sender)
             }
         }
+    }
+
+    /// "Play on this device instead?", with Cancel as the default, which dials nothing.
+    fn ask_take_over(
+        &self,
+        req: ConnectRequest,
+        fp_hex: String,
+        row: ProfileRow,
+        body: &str,
+        redial: bool,
+        sender: &ComponentSender<Self>,
+    ) {
+        let dialog = adw::AlertDialog::new(Some(client::profile_take_over_title()), Some(body));
+        dialog.add_response("cancel", common::common_cancel());
+        dialog.add_response("take", client::profile_take_over_confirm());
+        dialog.set_response_appearance("take", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let (out, key) = (sender.input_sender().clone(), req.card_key());
+        dialog.connect_response(None, move |_, response| {
+            let _ = out.send(match response {
+                "take" => AppMsg::TakeOver {
+                    req: req.clone(),
+                    fp_hex: fp_hex.clone(),
+                    row: Box::new(row.clone()),
+                    redial,
+                },
+                _ => AppMsg::ConnectCancelled(key.clone()),
+            });
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// The yes: every dial of the card's connect takes the profile over.
+    pub(super) fn take_over(
+        &mut self,
+        req: ConnectRequest,
+        fp_hex: String,
+        row: ProfileRow,
+        redial: bool,
+        sender: &ComponentSender<Self>,
+    ) {
+        let Some(connect) = self.flights.of(&req.card_key()).connect.as_mut() else {
+            return;
+        };
+        connect.take_over();
+        let id = Some(row.id.clone());
+        self.dial_profile(req, fp_hex, id, Some(&row), redial, sender);
     }
 
     /// The host refused the profile the session dialed as unknown. A seat host also says so
@@ -446,10 +500,11 @@ impl AppModel {
                     .build(),
             );
             let taken = profiles::seat_taken(&p, &all_rows, &in_use);
-            if let Some(note) = card_note(&p, taken, &in_use) {
+            let used = profiles::takeover(&p).last_used.filter(|_| !taken);
+            for line in card_note(&p, taken, &in_use).into_iter().chain(used) {
                 card.append(
                     &gtk::Label::builder()
-                        .label(note)
+                        .label(line)
                         .css_classes(["caption", "dim-label"])
                         .wrap(true)
                         .max_width_chars(14)

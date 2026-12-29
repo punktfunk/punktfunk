@@ -120,6 +120,13 @@ pub enum AppMsg {
     },
     /// A circle in the picker was chosen. `connect`: it dials. `saves`: it becomes the host's
     /// saved pick, as the picker read it when it opened.
+    /// The player said yes to "Play on this device instead?".
+    TakeOver {
+        req: ConnectRequest,
+        fp_hex: String,
+        row: Box<ProfileRow>,
+        redial: bool,
+    },
     ProfilePicked {
         req: ConnectRequest,
         fp_hex: String,
@@ -560,6 +567,12 @@ impl SimpleComponent for AppModel {
                 switch,
                 listed,
             } => self.profile_asked(req, fp_hex, switch, listed, &sender),
+            AppMsg::TakeOver {
+                req,
+                fp_hex,
+                row,
+                redial,
+            } => self.take_over(req, fp_hex, *row, redial, &sender),
             AppMsg::ProfilePicked {
                 req,
                 fp_hex,

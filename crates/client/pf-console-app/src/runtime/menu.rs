@@ -235,6 +235,7 @@ pub(super) fn run(
                     title,
                     preset,
                     profile,
+                    take_over,
                 } => {
                     if SUSPENDED.load(std::sync::atomic::Ordering::Relaxed) {
                         continue;
@@ -250,6 +251,7 @@ pub(super) fn run(
                         launch,
                         preset,
                         profile,
+                        take_over,
                         overrides,
                     };
                     let what = format!("{title} on {}:{}", want.addr, want.port);

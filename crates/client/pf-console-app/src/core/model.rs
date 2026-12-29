@@ -20,6 +20,8 @@ pub struct ConnectTarget {
     pub launch: Option<String>,
     /// The host profile to play as; `None` lets the host choose.
     pub profile: Option<String>,
+    /// The dial takes the profile over. A redial of a lost link clears it.
+    pub take_over: bool,
     /// What the host set for the launched game: its size, rate, HDR and pad.
     pub overrides: Option<pf_client_core::library::GameOverrides>,
 }

@@ -147,6 +147,7 @@ pub(super) fn spawn(
                     pq: target.pq,
                     launch: target.launch,
                     profile: target.profile,
+                    take_over: target.take_over,
                     timeout: crate::services::budget::CONNECT,
                     waits_for_approval,
                     codec: settings.codec_pref(),
@@ -186,6 +187,7 @@ pub(super) struct Launch {
     pub launch: Option<String>,
     pub preset: Option<String>,
     pub profile: Option<String>,
+    pub take_over: bool,
     /// What the host set for the game, from the library it was picked in.
     pub overrides: Option<GameOverrides>,
 }
@@ -266,6 +268,7 @@ fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
         fingerprint,
         launch: want.launch,
         profile: want.profile,
+        take_over: want.take_over,
         pq: match state.named(&fingerprint) {
             Some(host) => host.pq(),
             None => want.advert_pq.map(PqPin::Pending),
@@ -323,6 +326,7 @@ mod tests {
             launch: None,
             preset: None,
             profile: None,
+            take_over: false,
             overrides: None,
         }
     }

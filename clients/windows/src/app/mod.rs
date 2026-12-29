@@ -173,6 +173,8 @@ pub(crate) struct Shared {
     pub(crate) set_picker: Mutex<Option<AsyncSetState<Option<profiles::PickerAsk>>>>,
     /// Opens the wait for a profile's seat the same way ([`profiles::seat_then`]).
     pub(crate) set_seat: Mutex<Option<AsyncSetState<Option<profiles::SeatWait>>>>,
+    /// Asks "Play on this device instead?" the same way ([`profiles::seat_then`]).
+    pub(crate) set_take_over: Mutex<Option<AsyncSetState<Option<profiles::TakeOverAsk>>>>,
     /// Opens the password prompt the same way ([`unlock::before_dial`]).
     pub(crate) set_unlock: Mutex<Option<AsyncSetState<Option<unlock::UnlockAsk>>>>,
     /// Re-renders the settings page when a device probe lands ([`settings::probe_devices`]).
@@ -333,6 +335,7 @@ pub(crate) enum Msg {
     Picker(Option<profiles::PickerAsk>),
     Seat(Option<profiles::SeatWait>),
     Unlock(Option<unlock::UnlockAsk>),
+    TakeOver(Option<profiles::TakeOverAsk>),
     /// The device probe finished: the settings page reads it from `AppCtx::probes`.
     Devices,
     /// A `punktfunk://` link, from argv or a later instance.
@@ -446,6 +449,7 @@ pub(crate) struct Shell {
     picker: Option<profiles::PickerAsk>,
     seat: Option<profiles::SeatWait>,
     unlock: Option<unlock::UnlockAsk>,
+    take_over: Option<profiles::TakeOverAsk>,
     /// A link that named its host by something guessable, awaiting "Open this link?".
     link_confirm: Option<Box<LinkStep>>,
     update: update::UpdateUi,
@@ -538,6 +542,7 @@ impl Component for Shell {
             picker: None,
             seat: None,
             unlock: None,
+            take_over: None,
             link_confirm: None,
             update: update::UpdateUi::new(),
             pads: 0,
@@ -558,6 +563,7 @@ impl Component for Shell {
         *ctx.shared.set_picker.lock().unwrap() = Some(shell.set(Msg::Picker));
         *ctx.shared.set_seat.lock().unwrap() = Some(shell.set(Msg::Seat));
         *ctx.shared.set_unlock.lock().unwrap() = Some(shell.set(Msg::Unlock));
+        *ctx.shared.set_take_over.lock().unwrap() = Some(shell.set(Msg::TakeOver));
         *ctx.shared.set_devices.lock().unwrap() = Some(shell.set(|()| Msg::Devices));
         *ctx.shared.set_hud.lock().unwrap() = Some(shell.set(|h| Msg::Hud(Box::new(h))));
         settings::probe_devices(&ctx);
@@ -749,6 +755,7 @@ impl Component for Shell {
             Msg::Picker(p) => self.picker = p,
             Msg::Seat(s) => self.seat = s,
             Msg::Unlock(u) => self.unlock = u,
+            Msg::TakeOver(t) => self.take_over = t,
             Msg::Devices => self.settings_rev += 1,
             Msg::Link(url) => route_link(
                 &self.svc(),
@@ -928,6 +935,7 @@ impl Component for Shell {
                                     &self.set(Msg::Unlock),
                                     sheet,
                                 ),
+                                profiles::take_over_slot(&self.take_over, &self.set(Msg::TakeOver)),
                             ))
                             // One dialog per view: the link's rides the root.
                             .content_dialog(update::dialog(self)),

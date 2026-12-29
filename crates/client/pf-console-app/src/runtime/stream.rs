@@ -480,6 +480,7 @@ fn redial(
         let _ = app.display.frame(&mut |_| {});
     }
     let native = super::menu::native_mode(app);
+    target.take_over = false;
     let pending = connect::spawn(app, target.clone(), settings.clone(), native, false).ok()?;
     while !pending.is_finished() {
         let _ = app.display.frame(&mut |_| {});

@@ -60,6 +60,18 @@ impl SeatKind {
     }
 }
 
+/// Who has a seat's profile, as the host lists it for this device.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InUse {
+    /// `device` or `desk`. A word this build doesn't know asks nothing.
+    pub by: Option<String>,
+    /// Seconds since the seat's last input.
+    pub last_used_s: Option<u64>,
+    /// The host would let this device take the profile over.
+    pub may_take: Option<bool>,
+}
+
 /// A profile's seat as the host lists it. Absent for one that plays on the box's own session,
 /// except on a door, which lists a seat for every profile ([`SeatKind::Shared`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +96,9 @@ pub struct Seat {
     pub occupant: Option<String>,
     /// Its Steam has no account yet. `None` where the host can't tell.
     pub steam_sign_in: Option<bool>,
+    /// Absent when nobody uses it, and on a host that doesn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_use: Option<Box<InUse>>,
 }
 
 /// What this device must send to open a profile on a person's own account or a locked one, as
@@ -177,6 +192,9 @@ impl ListedProfile {
     /// The one line under a picker card, if any (§10.2).
     pub fn note(&self) -> Option<String> {
         let seat = self.seat.as_ref()?;
+        if seat.in_use.as_ref().and_then(|u| u.by.as_deref()) == Some("desk") {
+            return Some(pf_l10n::client::profile_at_desk().into());
+        }
         match seat.state {
             SeatState::Occupied => Some(match &seat.occupant {
                 Some(device) => pf_l10n::client::profile_in_use_by(device),
@@ -431,6 +449,44 @@ pub enum SeatGate {
     Wait { detail: Option<String> },
     /// The seat can't play now; the line says why. Don't dial.
     Refuse(String),
+}
+
+/// What a picker says of a profile somebody else uses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Takeover {
+    /// The body of "Play on this device instead?". `None` asks nothing: the pick goes on as
+    /// it is, without `take_over`.
+    pub ask: Option<String>,
+    /// The card's line under its state ([`ListedProfile::note`]).
+    pub last_used: Option<String>,
+}
+
+/// Command line flag beside `--as`: this connect takes the profile over.
+pub const TAKE_OVER_ARG: &str = "--take-over";
+
+/// The one rule every desktop shell follows for `p.seat.in_use`.
+pub fn takeover(p: &ListedProfile) -> Takeover {
+    use pf_l10n::client as m;
+    let Some((seat, used)) = (p.seat.as_ref()).and_then(|s| Some((s, s.in_use.as_ref()?))) else {
+        return Takeover::default();
+    };
+    let name = &p.display_name;
+    let ask = match used.by.as_deref() {
+        _ if used.may_take != Some(true) => None,
+        Some("desk") => Some(m::profile_take_desk_body(name)),
+        Some("device") => Some(match &seat.occupant {
+            Some(device) => m::profile_take_over_body(device, name),
+            None => m::profile_take_over_body_unnamed(name),
+        }),
+        _ => None,
+    };
+    let last_used = used.last_used_s.map(|s| match s {
+        0..60 => m::profile_last_used_just_now().into(),
+        60..3600 => m::profile_last_used_minutes(s / 60),
+        3600..86400 => m::profile_last_used_hours(s / 3600),
+        _ => m::profile_last_used_days(s / 86400),
+    });
+    Takeover { ask, last_used }
 }
 
 /// How often a client re-reads the list while a seat comes up.
@@ -1044,6 +1100,74 @@ mod tests {
             },
         );
         assert_eq!(seen, vec![Ok(row("starting"))]);
+    }
+
+    /// The contract's five example profiles, then what a newer or older host may send.
+    #[test]
+    fn a_profile_in_use_asks_and_says_when() {
+        let rows: Vec<ListedProfile> = serde_json::from_str(
+            r#"[
+ {"id":"kid","display_name":"Kid","seat":{"state":"occupied","port":9778,"occupant":"iPad",
+   "in_use":{"by":"device","last_used_s":720,"may_take":true}}},
+ {"id":"kid","display_name":"Kid","seat":{"state":"occupied","port":9778,
+   "in_use":{"by":"device","last_used_s":null,"may_take":true}}},
+ {"id":"kid","display_name":"Kid","seat":{"state":"occupied","port":9778,"occupant":"iPad",
+   "in_use":{"by":"device","last_used_s":30,"may_take":false}}},
+ {"id":"ben","display_name":"Ben","unlock":"key","seat":{"state":"ready","port":9779,
+   "in_use":{"by":"desk","last_used_s":null,"may_take":true}}},
+ {"id":"ben","display_name":"Ben","unlock":"key","seat":{"state":"ready","port":9779,
+   "in_use":{"by":"desk","last_used_s":null,"may_take":false}}}
+]"#,
+        )
+        .unwrap();
+        let device = "iPad is playing as Kid. The game keeps running and moves to this device.";
+        let unnamed =
+            "Another device is playing as Kid. The game keeps running and moves to this device.";
+        let desk = "Ben's desktop is open at the host. Its monitors turn off while you play.";
+        let want = [
+            (Some(device), "In use by iPad", Some("Last used 12 min ago")),
+            (Some(unnamed), "In use", None),
+            (None, "In use by iPad", Some("Last used just now")),
+            (Some(desk), "Open at the host", None),
+            (None, "Open at the host", None),
+        ];
+        assert_eq!(rows.len(), want.len());
+        for (i, (row, (ask, note, used))) in rows.iter().zip(want).enumerate() {
+            let got = takeover(row);
+            assert_eq!(got.ask.as_deref(), ask, "row {i}");
+            assert_eq!(row.note().as_deref(), Some(note), "row {i}");
+            assert_eq!(got.last_used.as_deref(), used, "row {i}");
+        }
+
+        let row = |in_use: &str| -> ListedProfile {
+            let raw = format!(r#"{{"id":"kid","seat":{{"state":"ready"{in_use}}}}}"#);
+            serde_json::from_str(&raw).unwrap()
+        };
+        for quiet in [
+            "",
+            r#","in_use":null"#,
+            r#","in_use":{}"#,
+            r#","in_use":{"by":null,"last_used_s":null,"may_take":null}"#,
+            r#","in_use":{"by":"robot","may_take":true}"#,
+        ] {
+            assert_eq!(takeover(&row(quiet)), Takeover::default(), "{quiet}");
+            assert_eq!(row(quiet).note(), None, "{quiet}");
+        }
+        let used = |s: u64| {
+            takeover(&row(&format!(r#","in_use":{{"last_used_s":{s}}}"#)))
+                .last_used
+                .unwrap()
+        };
+        for (s, line) in [
+            (59, "Last used just now"),
+            (60, "Last used 1 min ago"),
+            (3599, "Last used 59 min ago"),
+            (3600, "Last used 1 h ago"),
+            (86399, "Last used 23 h ago"),
+            (86400, "Last used 1 d ago"),
+        ] {
+            assert_eq!(used(s), line, "{s}");
+        }
     }
 
     /// Who plays on a host for one connect: the shared picker cases through [`ask`], a list that

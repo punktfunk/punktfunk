@@ -142,6 +142,7 @@ impl Launcher {
                 title,
                 preset,
                 profile,
+                take_over,
             } => {
                 let consoles = self.consoles.borrow();
                 let console = (consoles.iter())
@@ -208,6 +209,7 @@ impl Launcher {
                 // host refuses it: the presenter reports that refusal to it.
                 params.prompts_unlock = true;
                 params.unlock = Arc::new(Mutex::new(unlock));
+                params.take_over = Arc::new(AtomicBool::new(take_over));
                 if let Some(join) = join {
                     params.join_through(join);
                 }

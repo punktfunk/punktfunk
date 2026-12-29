@@ -784,6 +784,7 @@ fn no_dial_shows_a_code_the_host_did_not_report() {
                 title: String::new(),
                 preset: None,
                 profile: None,
+                take_over: false,
             };
             let mode = punktfunk_core::config::Mode {
                 width: 1920,
