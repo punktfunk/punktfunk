@@ -44,6 +44,8 @@ pf-zerocopy = { path = "../pf-zerocopy" }
 # Shared frame/format vocabulary (CapturedFrame/PixelFormat/…), HDR metadata, thread QoS, and the
 # Windows DXGI capture identity — the leaf both capture and encode speak.
 pf-frame = { path = "../pf-frame" }
+# Sleep, reboot and shutdown of the machine (`hostsys/power.rs`).
+pf-power = { path = "../../core/pf-power" }
 # Windows display-topology helpers (CCD/GDI mode-set, PnP monitor devnodes, display-change watch).
 # Empty on non-Windows, so it lives in the main deps.
 pf-win-display = { path = "../pf-win-display" }
@@ -233,7 +235,7 @@ libc = "0.2"
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The power assertion that keeps the display awake under a stream, and `power.sleep`.
+# The power assertion that keeps the display awake under a stream.
 objc2-core-foundation = { workspace = true }
 objc2-io-kit = { workspace = true }
 # The AppKit loop on the main thread (`hostsys/app_loop.rs`).
@@ -327,11 +329,8 @@ windows = { version = "0.62", features = [
     # GetApplicationUserModelId — a packaged (UWP) game's identity, which its frame window carries
     # (src/windows/game_term.rs).
     "Win32_Storage_Packaging_Appx",
-    # The host power actions (src/hostsys/power.rs, design/host-actions.md): SetSuspendState /
-    # IsPwrSuspendAllowed (Power) and InitiateSystemShutdownExW + the SeShutdownPrivilege
-    # constants (Shutdown).
+    # Windows calls back before it suspends (src/hostsys/sleep_watch.rs).
     "Win32_System_Power",
-    "Win32_System_Shutdown",
 ] }
 # The SCM plumbing for the `service` subcommand (define_windows_service! / dispatcher / control
 # handler / ServiceManager install). Wraps the Win32 service API; the supervision loop itself uses
