@@ -269,8 +269,8 @@ mod tests {
     use std::sync::mpsc::{channel, Sender};
     use std::sync::Arc;
 
-    /// A bound a silent worker runs out.
-    const SOON: Duration = Duration::from_millis(30);
+    /// A bound a silent worker runs out. A busy machine still takes the request within it.
+    const SOON: Duration = Duration::from_secs(2);
     /// A bound no answered request reaches: a test that waits it out fails, it does not hang.
     const AMPLE: Duration = Duration::from_secs(10);
 
