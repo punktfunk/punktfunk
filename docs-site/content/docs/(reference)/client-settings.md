@@ -318,6 +318,7 @@ have fewer settings than the apps above. The ones they have do the same and are 
 | **10-bit HDR** | Yes ¹ | Yes | — | — | Yes |
 | **10-bit SDR** | Yes ¹ | Yes | — | — | — |
 | **Prioritize**, **Smoothness buffer**, **Render scale**, **Host compositor** | Yes | Yes | Yes | — | — |
+| **Sharpening** | — | — | Yes | — | — |
 | **Audio channels** | Yes ¹ | Yes | — | — | Automatic |
 | **Mouse input**, **Invert scroll direction** | Yes | — | — | — | Yes |
 | **Controller type** | Yes ² | Yes ² | Yes ² | — | — |
@@ -345,6 +346,12 @@ have fewer settings than the apps above. The ones they have do the same and are 
 - The LG app also has **Game picture mode**, **Audio processing**, **Long press to right-click**,
   **Reduce interface resolution**, **DualSense over USB**, **Controller haptics**, **Controller
   speaker**, **Speaker volume** and **Controller microphone**, all explained above.
+
+### Switch
+
+- **Sharpening**, an advanced setting under **Display**, sharpens the stream's picture. It starts
+  off, and when on, the console uses more power.
+- Docked, a stream smaller than the TV's picture is also upscaled before it is sharpened.
 
 ### Samsung TV
 
