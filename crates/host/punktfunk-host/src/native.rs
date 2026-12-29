@@ -841,6 +841,8 @@ fn install_shutdown_restore() {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let restore = tokio::task::spawn_blocking(|| {
             crate::audio::restore_audio_defaults();
+            #[cfg(target_os = "linux")]
+            crate::hostsys::desk_lock::close();
             // Monitors come back before the outputs go, and before the slower Game Mode restart.
             crate::vdisplay::registry::teardown_all();
             crate::vdisplay::restore_takeover_now();
@@ -1517,6 +1519,14 @@ async fn serve_session(
         invites,
     };
     let Some(permit) = permit else {
+        // A controller reaches a person's desk only where a stream would. As for a stream, only
+        // a paired device's ask to take it over counts.
+        #[cfg(target_os = "linux")]
+        {
+            let listed = |fp: [u8; 32]| np.listed(&hex::encode(fp));
+            let asked = first.take_over && conn.peer_fingerprint().is_some_and(listed);
+            crate::hostsys::desk_lock::check(&conn, asked).await?;
+        }
         return pad_session::run(conn, send, recv, first, &host).await;
     };
     let data_plane = DataPlane::Shared(
@@ -1762,6 +1772,8 @@ pub(crate) async fn run_admitted(
     scope.hold(permit);
     scope.hold(who.count.take());
     scope.hold(who.presence.take());
+    #[cfg(target_os = "linux")]
+    scope.hold(crate::hostsys::desk_lock::open(scope.life(), scope.conn(), &first).await?);
     spawn_end_watch(&scope);
     spawn_profile_watch(
         &scope,

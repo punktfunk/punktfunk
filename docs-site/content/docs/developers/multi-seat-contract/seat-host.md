@@ -20,6 +20,7 @@ A host decides its role once, from the environment and `--door`, in `pf_paths::s
 | Console host | None of the variables below | The machine's own, under its display settings |
 | Door | `serve --door`, without `PUNKTFUNK_SEAT_SESSION` | None: it never streams |
 | Contract seat | `PUNKTFUNK_SEAT_SESSION=1` | One virtual screen, under the seat contract below |
+| Person's row, at the desk | `PUNKTFUNK_SEAT_SESSION=1` and `PUNKTFUNK_SEAT_DESK=1` | The login that the person has [open at the desk](/docs/developers/multi-seat-contract/own-account#the-monitor-wins), on one virtual screen under the seat contract below. Game Mode and the gamescope session are the login's own |
 | Owner's row, at the desk | `PUNKTFUNK_SEAT_SESSION=1` and `PUNKTFUNK_SEAT_OWNER=1` | The owner's own, under the owner's display settings |
 | Owner's row, headless | Those two and `PUNKTFUNK_SEAT_HEADLESS=1` | A session with no monitor, whose Game Mode the host starts. The stream's screen is the only one, whatever the owner's display settings say about monitors |
 

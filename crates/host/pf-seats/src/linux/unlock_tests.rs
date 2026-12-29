@@ -3,7 +3,10 @@
 //! The backend is the real Linux one, with its device list, trust copy and box pin, wrapped in
 //! [`Warm`]. A real start writes into `/run` and waits on a port that the person's host would
 //! open. So `Warm` runs the real start only in the one case where the start refuses, at the
-//! desk. In every other case `Warm` brings the unit up itself.
+//! desk. In every other case `Warm` brings the unit up itself. [`desk_tests`] opens a row whose
+//! person has a login at the desk.
+
+mod desk_tests;
 
 use super::presence::unix_now;
 use super::sync::yield_to_the_desk;
@@ -25,6 +28,14 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 struct Machine {
     active: AtomicBool,
     at_desk: AtomicBool,
+    /// The login at the desk: its lock screen is up, and another user is in the foreground.
+    locked: AtomicBool,
+    behind: AtomicBool,
+    /// The row's host in that login, on the row's management port while it runs. It answers
+    /// nothing.
+    desk_host: Mutex<Option<std::net::TcpListener>>,
+    /// That host was killed, and its unit locks the login before it starts the next one.
+    desk_restarts: AtomicBool,
     starts: AtomicUsize,
     /// Starts handed the password they were proved with, and the password each got.
     logins: Mutex<Vec<String>>,
@@ -62,13 +73,18 @@ impl PlatformBackend for Warm {
         Ok(RuntimeStatus::running())
     }
 
-    fn start_with_password(
-        &self,
-        seat: &Seat,
-        password: &Secret,
-    ) -> Result<RuntimeStatus, BackendError> {
-        let typed = password.expose().to_owned();
-        self.machine.logins.lock().unwrap().push(typed);
+    fn open(&self, seat: &Seat, ask: Opening<'_>) -> Result<RuntimeStatus, BackendError> {
+        if !ask.proved {
+            return self.linux.open(seat, ask);
+        }
+        if let Some(password) = ask.password {
+            let typed = password.expose().to_owned();
+            self.machine.logins.lock().unwrap().push(typed);
+        }
+        if self.machine.at_desk.load(Ordering::SeqCst) {
+            self.machine.starts.fetch_add(1, Ordering::SeqCst);
+            return self.linux.open(seat, ask);
+        }
         self.start(seat)
     }
 
@@ -184,7 +200,12 @@ fn rig_for(account: &str, uid: u32, getent: Option<Getent>) -> Rig {
     let machine = Arc::new(Machine::default());
     machine.verdict("ok");
     machine.uid.store(uid, Ordering::SeqCst);
-    let answers = Arc::clone(&machine);
+    let (answers, port) = (Arc::clone(&machine), seat.mgmt_port);
+    let listen = move || {
+        let host = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        std::os::unix::fs::fchown(&host, Some(uid), None).unwrap();
+        host
+    };
     let home = home.display().to_string();
     let name = account.to_owned();
     let installed = fake::install(move |program, args| match (program, args) {
@@ -205,10 +226,46 @@ fn rig_for(account: &str, uid: u32, getent: Option<Getent>) -> Rig {
         ("loginctl", ["list-sessions", ..]) if answers.at_desk.load(Ordering::SeqCst) => {
             (0, format!("7 {uid} {name} seat0 tty2\n"))
         }
-        ("loginctl", ["show-session", ..]) => (
-            0,
-            format!("Id=7\nName={name}\nSeat=seat0\nClass=user\nRemote=no\nState=active\n"),
-        ),
+        ("loginctl", ["show-session", ..]) => {
+            let behind = answers.behind.load(Ordering::SeqCst);
+            let state = if behind { "online" } else { "active" };
+            let locked = answers.locked.load(Ordering::SeqCst);
+            let locked = if locked { "yes" } else { "no" };
+            (
+                0,
+                format!(
+                    "Id=7\nName={name}\nSeat=seat0\nClass=user\nRemote=no\nState={state}\n\
+                     LockedHint={locked}\n"
+                ),
+            )
+        }
+        ("setpriv", [.., "systemctl", "--user", verb @ ("start" | "stop"), _]) => {
+            *answers.desk_host.lock().unwrap() = (*verb == "start").then(listen);
+            (0, String::new())
+        }
+        // The process that is old enough to end.
+        ("setpriv", args) if args.contains(&"MainPID") => (0, "1\n".into()),
+        ("setpriv", args) if args.contains(&"show") => {
+            let mut host = answers.desk_host.lock().unwrap();
+            let state = match (&*host, answers.desk_restarts.swap(false, Ordering::SeqCst)) {
+                (Some(_), _) => "active",
+                (None, true) => {
+                    answers.locked.store(true, Ordering::SeqCst);
+                    *host = Some(listen());
+                    "deactivating"
+                }
+                (None, false) => "inactive",
+            };
+            (
+                0,
+                format!("ActiveState={state}\nSubState=x\nResult=success\n"),
+            )
+        }
+        ("setpriv", args) if args.contains(&"kill") => {
+            *answers.desk_host.lock().unwrap() = None;
+            answers.desk_restarts.store(true, Ordering::SeqCst);
+            (0, String::new())
+        }
         ("punktfunk-seats", ["pam-check", _]) => {
             if answers.moves_during_check.load(Ordering::SeqCst) {
                 answers.uid.store(2000, Ordering::SeqCst);
@@ -290,6 +347,7 @@ impl Rig {
             id,
             device: device.clone(),
             proof,
+            take_over: false,
         })? {
             CommandResult::Unlocked { seat, started } => Ok((seat, started)),
             other => panic!("an unlock answers unlocked: {other:?}"),
@@ -1028,6 +1086,7 @@ fn only_a_person_s_row_unlocks_and_only_a_well_formed_device() {
                 id: id.clone(),
                 device: device(1),
                 proof: Proof::None,
+                take_over: false,
             },
             Command::UnlockState {
                 id: id.clone(),
@@ -1089,6 +1148,7 @@ fn only_a_person_s_row_unlocks_and_only_a_well_formed_device() {
             id: id.clone(),
             device,
             proof: password(true, None),
+            take_over: false,
         };
         assert_eq!(rig.ask(unlock).unwrap_err().code, ErrorCode::InvalidRequest);
     }
@@ -1127,6 +1187,7 @@ fn the_audit_line_never_carries_the_secret() {
             id: id.clone(),
             device: device.clone(),
             proof: proof.clone(),
+            take_over: false,
         };
         let answer = rig.ask(command.clone());
         let line = rig.service.audit_line(&id, &device, proof.kind(), &answer);

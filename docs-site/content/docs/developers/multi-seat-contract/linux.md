@@ -110,7 +110,9 @@ account whose comment matches exactly.
 The [variables](/docs/developers/multi-seat-contract/supervisor#the-environment-a-seat-host-is-started-with)
 go into `/run/punktfunk/seats/<user>.env` (root, `0600`), which systemd reads as root. The seat's
 `mgmt-token` belongs to the `punktfunk` user, or to root when that user doesn't exist. Every seat
-user shares `punktfunk-games`, so no secret relies on group read access.
+user shares `punktfunk-games`, so no secret relies on group read access. A person's seat that streams
+[their login at the desk](/docs/developers/multi-seat-contract/own-account#the-monitor-wins) has a
+second file, `/run/punktfunk/seats/<seat id>.env`, which belongs to that person (`0400`).
 
 ## The trust copy
 
@@ -379,7 +381,8 @@ A stop first stops the seat's unit. What follows depends on whose account it is:
   left after 3 seconds. If a process of the user still runs after 10 seconds, the stop fails with
   `user_busy`. The daemon also closes every pad relay and USB/IP socket that it handed the seat.
 - **Owner's row, person's row:** nothing more happens. The account's other processes are that
-  person's.
+  person's. A person's row that streams their login at the desk stops its host there, and the login
+  stays.
 
 ## Pads
 
@@ -525,7 +528,8 @@ directory, and starts in the mode it ran last. A seat without KWin is always in 
   `steamos-session-select` and `steamos-desktop-return`, first on the seat's `PATH`, call it too.
 - A switch never reaches the box's login screen.
 - The owner may run a host at the desk beside the owner's row. Only the row's headless host does
-  any of this. The host at the desk leaves Game Mode, its bus name and its gamescope to the box.
+  any of this. The host at the desk leaves Game Mode, its bus name and its gamescope to the box. So
+  does a person's host at the desk.
 - A seat never updates the box. The supervisor binds `/run/punktfunk/seat-no-update` over each of
   `steamos-polkit-helpers/steamos-update`, `steamos-polkit-helpers/jupiter-biosupdate` and
   `jupiter-initial-firmware-update` that the box has.

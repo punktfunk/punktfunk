@@ -19,18 +19,33 @@ pub(crate) const HOST_CERT_FILE: &str = "native-cert.pem";
 /// The certificate a seat's host serves an ML-DSA-87 dial, beside [`HOST_CERT_FILE`].
 pub(crate) const HOST_MLDSA_CERT_FILE: &str = "native-mldsa87-cert.pem";
 
+/// What a device brings to a person's row it wants to play on. The default is a plain start, which
+/// no device asked for.
+#[derive(Clone, Copy, Default)]
+pub struct Opening<'a> {
+    /// The device proved just now that its person is there. Nothing starts without it.
+    pub proved: bool,
+    /// The password of that proof, when it was one. Linux may open the person's session with it;
+    /// nothing keeps it past the start.
+    pub password: Option<&'a Secret>,
+    /// The device asked to take over a desktop that is open and unlocked at the machine, and this
+    /// box allows that.
+    pub take_over: bool,
+}
+
 pub trait PlatformBackend: Send + Sync + 'static {
     fn provision(&self, seat: &Seat) -> Result<(), BackendError>;
     fn start(&self, seat: &Seat) -> Result<RuntimeStatus, BackendError>;
 
-    /// [`Self::start`] of a seat its person proved the start for with `password`. Linux may open
-    /// their session with it; nothing keeps it past the start.
-    fn start_with_password(
-        &self,
-        seat: &Seat,
-        _password: &Secret,
-    ) -> Result<RuntimeStatus, BackendError> {
-        self.start(seat)
+    /// Opens a person's row for a device: starts it on a proof, or checks that a device without
+    /// one may join it as it runs. Linux may refuse either while the person has a login open at
+    /// the machine.
+    fn open(&self, seat: &Seat, ask: Opening<'_>) -> Result<RuntimeStatus, BackendError> {
+        if ask.proved {
+            self.start(seat)
+        } else {
+            self.status(seat)
+        }
     }
 
     /// The starts the supervisor makes for itself when it comes up are over; someone asks for

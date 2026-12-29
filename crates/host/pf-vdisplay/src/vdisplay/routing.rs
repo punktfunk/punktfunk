@@ -290,7 +290,9 @@ pub fn resolve_gamescope_route(
 /// Dedicated headless gamescope for this session.
 ///
 /// A seat profile always gets one, launch or not: a second person never takes the box's own
-/// session. Otherwise it needs a launch and dedicated policy for this `client` (its overlay
+/// session. On a person's host at the desk ([`pf_paths::seat::HostRole::is_person_desk`]) the
+/// open login is that person's, so the profile gets no other session there. Otherwise it needs
+/// a launch and dedicated policy for this `client` (its overlay
 /// over the host's; `None` is the host policy). Either way gamescope must be available, else
 /// it degrades to `auto`. Handshake value, threaded into [`resolve_gamescope_route`] /
 /// [`resolve_compositor`]; no new env knob.
@@ -300,6 +302,7 @@ pub fn wants_dedicated_game_session(
     seat_profile: bool,
 ) -> bool {
     use policy::GameSession;
+    let seat_profile = seat_profile && !pf_paths::seat::role().is_person_desk();
     let session = policy::prefs()
         .get()
         .game_session_for(policy::fp_hex(client).as_deref());

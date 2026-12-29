@@ -13,13 +13,13 @@
 //! before a session falls back to the plain start ([`LOGIN_FALLBACK`], [`LOGIN_TRIPPED`]).
 
 use super::copy_lock::CopyGuard;
-use super::owner_host::{door_reader, owner_at_desk, user_host};
+use super::logind::desk_login_of;
+use super::owner_host::{door_reader, owner_at_desk, user_host, OWNER_HOST};
 use super::resources::{Order, UnitChange};
-use super::{accounts, layout, libraries, library_folder, login, login_password};
+use super::{accounts, desk, layout, libraries, library_folder, login, login_password};
 use super::{err, run, Inner, LinuxBackend, SeatAccount, START_TIMEOUT};
 use super::{session, shortcuts, silent_host, steam_home};
-use crate::backend::BackendError;
-use crate::backend::PlatformBackend as _;
+use crate::backend::{BackendError, Opening, PlatformBackend as _};
 use crate::model::{RuntimeStatus, Seat, SeatId};
 use crate::secret::Secret;
 use crate::steam::unshared::Record;
@@ -35,24 +35,28 @@ impl LinuxBackend {
     /// falls back to the plain start.
     ///
     /// When the row's user sits at the machine, before the unit starts or once the wait failed,
-    /// [`Self::start_at_desk`] ends the start. The sync thread stops the unit for that login
-    /// without counting a stop, so the wait reads the unit's end as a failure.
+    /// their login there takes the start: the owner's by [`Self::start_at_desk`], a person's by
+    /// [`Self::start_in_login`], which wants a device's proof in `ask`. The sync thread stops the
+    /// unit for that login without counting a stop, so the wait reads the unit's end as a failure.
     pub(super) fn start_row(
         &self,
         seat: &Seat,
         asked: u64,
-        password: Option<&Secret>,
+        ask: Opening<'_>,
     ) -> Result<RuntimeStatus, BackendError> {
         let kind = SeatAccount::of(&seat.kind);
+        let login = || desk_login_of(&seat.account).ok().flatten();
         let state = &self.inner.state;
         let passwd = match kind {
             SeatAccount::Made => self.ready_made_user(seat)?,
             SeatAccount::Owner => accounts::require_owner(&seat.account)?,
             SeatAccount::Person => {
                 let passwd = accounts::require_person(seat)?;
-                if owner_at_desk(&seat.account) {
-                    return self.start_at_desk(seat, asked);
+                if let Some(login) = login() {
+                    return self.start_in_login(seat, &login, asked, ask);
                 }
+                // It holds the row's ports until the sync thread sees that its login ended.
+                desk::stop(seat)?;
                 layout::ensure_person_dirs(state, &seat.id, &passwd)?;
                 passwd
             }
@@ -67,7 +71,7 @@ impl LinuxBackend {
         if kind == SeatAccount::Owner && owner_at_desk(&seat.account) {
             return self.start_at_desk(seat, asked);
         }
-        let written = self.bring_up(seat, kind, &passwd, password, asked)?;
+        let written = self.bring_up(seat, kind, &passwd, ask.password, asked)?;
         self.inner.apply_change(
             seat,
             Some(&passwd),
@@ -89,32 +93,25 @@ impl LinuxBackend {
             }
             ready => ready.map(|()| RuntimeStatus::running()),
         };
-        match started {
-            Err(_) if seat.kind.yields_to_the_desk() && owner_at_desk(&seat.account) => {
-                self.start_at_desk(seat, asked)
-            }
-            started => started,
+        let failed = match started {
+            Err(error) if seat.kind.yields_to_the_desk() => error,
+            started => return started,
+        };
+        match login() {
+            Some(_) if kind == SeatAccount::Owner => self.start_at_desk(seat, asked),
+            Some(login) => self.start_in_login(seat, &login, asked, ask),
+            None => Err(failed),
         }
     }
 
-    /// A start while the row's user sits at the machine. The owner's own login hosts the owner's
-    /// row: the headless unit stays down and the owner's user host is started. A person is
-    /// refused: their login is theirs, and a headless session would sit beside it uninvited.
+    /// A start of the owner's row while the owner sits at the machine. Their own login hosts it:
+    /// the headless unit stays down and the owner's user host is started.
     fn start_at_desk(&self, seat: &Seat, asked: u64) -> Result<RuntimeStatus, BackendError> {
-        if !seat.kind.is_owner() {
-            return Err(err(
-                "account_at_desk",
-                format!(
-                    "{} is signed in at the machine. Try again once they have signed out.",
-                    seat.account
-                ),
-            )
-            .said("account_at_desk")
-            .param("account", &seat.account));
-        }
-        self.end_silent_host(seat, asked, silent_host::end_desk_host)?;
+        self.end_silent_host(seat, asked, |seat| {
+            silent_host::end_desk_host(seat, OWNER_HOST)
+        })?;
         user_host(&seat.account, "start");
-        self.wait_port(seat, asked)?;
+        self.wait_port(seat, asked, || true)?;
         Ok(RuntimeStatus::running())
     }
 
@@ -290,14 +287,26 @@ impl LinuxBackend {
         Ok(RuntimeStatus::running())
     }
 
-    fn wait_port(&self, seat: &Seat, asked: u64) -> Result<(), BackendError> {
+    /// Waits for the row's host at the desk to answer, for as long as it is `alive`.
+    pub(super) fn wait_port(
+        &self,
+        seat: &Seat,
+        asked: u64,
+        alive: impl Fn() -> bool,
+    ) -> Result<(), BackendError> {
         let deadline = Instant::now() + START_TIMEOUT;
         while !self.serving(seat) {
             self.stopped_since(&seat.id, asked)?;
+            if !alive() {
+                return Err(err(
+                    "seat_exited",
+                    "the host at the desk ended as it started",
+                ));
+            }
             if Instant::now() >= deadline {
                 return Err(err(
                     "start_timeout",
-                    "the owner's host did not open its management port within 90 seconds",
+                    "the host at the desk did not open its management port within 90 seconds",
                 ));
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -335,7 +344,7 @@ impl LinuxBackend {
     }
 
     /// Fails when a stop of `id` has been asked since `asked`, the count its start began at.
-    fn stopped_since(&self, id: &SeatId, asked: u64) -> Result<(), BackendError> {
+    pub(super) fn stopped_since(&self, id: &SeatId, asked: u64) -> Result<(), BackendError> {
         if self.stops(id) == asked {
             return Ok(());
         }
@@ -424,9 +433,10 @@ impl LinuxBackend {
 /// after the unit is stopped ([`Order::AfterUnit`]), so the pad broker refuses the seat's user
 /// while the unit ends. Then the unit stops. For a made seat every process of its user is ended,
 /// so nothing it started under its own systemd manager survives. Last, what was started before
-/// the unit is stopped. On the owner's or a person's account nothing but the unit is stopped and
-/// no process of theirs is signalled. A unit that never started is fine. `held`: the copy lock
-/// that a delete holds across the stop.
+/// the unit is stopped. On the owner's account nothing but the unit is stopped, on a person's
+/// also the row's host in their login at the desk ([`desk::stop`]). No other process of theirs is
+/// signalled. A unit that never started is fine. `held`: the copy lock that a delete holds across
+/// the stop.
 pub(super) fn stop_unit(
     inner: &Inner,
     seat: &Seat,
@@ -448,7 +458,8 @@ pub(super) fn stop_unit(
         SeatAccount::Made => {
             accounts::refuse_foreign(account, &seat.id).and_then(|()| accounts::quiesce(account))
         }
-        SeatAccount::Owner | SeatAccount::Person => Ok(()),
+        SeatAccount::Owner => Ok(()),
+        SeatAccount::Person => desk::stop(seat),
     };
     inner.apply_change(seat, None, change, Order::BeforeUnit, held)?;
     ended

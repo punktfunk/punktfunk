@@ -72,6 +72,8 @@ pub(super) fn device_access(
 /// "expire now", unpair or a power action. Closes only this connection — the owner's stream is
 /// untouched. Each close ends `life` as an operator stop first, or the connection watcher reads
 /// the host's own close back as `lost` and the display lingers for a client that cannot return.
+/// The close that says who is at the desk ends `life` last: its words wait for the client's
+/// acknowledgement, and a session that ended would close the link under them.
 ///
 /// A pairing edit wins over a console per-session re-point: this task rewrites both the live
 /// mask and the ceiling the route clamps to.
@@ -163,6 +165,15 @@ pub(super) async fn access_lifecycle(
             }
             changed = power_rx.changed() => {
                 if changed.is_ok() && *power_rx.borrow_and_update() {
+                    #[cfg(target_os = "linux")]
+                    if let Some(words) = crate::hostsys::desk_lock::signed_in().await {
+                        // No input gets through while the words are on their way.
+                        controls.grants.store(0, Ordering::Relaxed);
+                        let reason = punktfunk_core::reject::RejectReason::SeatUnavailable;
+                        conn.refuse_said(reason.close_code(), &words).await;
+                        life.end(operator);
+                        return;
+                    }
                     life.end(operator);
                     close_rejected(&conn, punktfunk_core::reject::RejectReason::HostPower).await;
                     return;

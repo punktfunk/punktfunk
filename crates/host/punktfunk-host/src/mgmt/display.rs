@@ -1084,7 +1084,7 @@ pub(crate) async fn get_display_targets(
     })
     .await?;
     let role = screen_roles(
-        pf_paths::seat::role().runs_seat_session(),
+        pf_paths::seat::role().never_a_monitor(),
         compositor,
         heads.as_ref().ok().map(|h| h.iter().any(|m| !m.managed)),
         me.as_deref()

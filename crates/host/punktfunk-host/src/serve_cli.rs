@@ -367,7 +367,7 @@ fn mints_tray_token(role: HostRole) -> bool {
     match role {
         HostRole::Plain => true,
         HostRole::Seat(SeatRole::Owner | SeatRole::OwnerHeadless) => !cfg!(windows),
-        HostRole::Seat(SeatRole::Contract) | HostRole::Door => false,
+        HostRole::Seat(SeatRole::Contract | SeatRole::PersonDesk) | HostRole::Door => false,
     }
 }
 

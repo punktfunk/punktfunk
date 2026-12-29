@@ -1,8 +1,8 @@
-//! Who is logged in, read from `loginctl`. The supervisor uses it to tell whether the box owner
-//! sits at the machine.
+//! Who is logged in, read from `loginctl`. The supervisor uses it to tell whether a row's user
+//! sits at the machine, and whether their login there is locked ([`desk_login`]).
 //!
-//! The owner's headless session never has a logind seat. So a session of the owner's that has
-//! one is a physical login, and the physical login wins (`start.rs`, `sync.rs`).
+//! A row's headless session never has a logind seat. So a session of its user's that has one is
+//! a physical login, and the physical login wins (`start.rs`, `sync.rs`).
 
 use super::run;
 use crate::backend::BackendError;
@@ -17,6 +17,29 @@ pub(super) struct LoginSession {
     pub class: String,
     pub remote: bool,
     pub state: String,
+    pub uid: Option<u32>,
+    /// `LockedHint`, which the desktop sets while its lock screen is up.
+    pub locked: bool,
+}
+
+/// The login an account has open at the desk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeskLogin {
+    pub account: String,
+    /// Its logind session id.
+    pub session: String,
+    pub state: DeskState,
+}
+
+/// What an account's login at the desk is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeskState {
+    /// In the foreground, its lock screen up.
+    Locked,
+    /// In the foreground and unlocked.
+    Open,
+    /// Another user's session is in the foreground.
+    Background,
 }
 
 /// Parses the blank-line-separated `Key=value` blocks `loginctl show-session` prints for several
@@ -33,6 +56,8 @@ pub(super) fn parse_sessions(text: &str) -> Vec<LoginSession> {
                     Some(("Class", v)) => s.class = v.to_owned(),
                     Some(("Remote", v)) => s.remote = v == "yes",
                     Some(("State", v)) => s.state = v.to_owned(),
+                    Some(("User", v)) => s.uid = v.parse().ok(),
+                    Some(("LockedHint", v)) => s.locked = v == "yes",
                     _ => {}
                 }
             }
@@ -55,23 +80,76 @@ pub(super) fn sessions() -> Result<Vec<LoginSession>, BackendError> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut args = vec!["show-session", "-p", "Id", "-p", "Name", "-p", "Seat"];
-    args.extend(["-p", "Class", "-p", "Remote", "-p", "State"]);
+    let mut args = vec!["show-session", "-p", "Id", "-p", "Name", "-p", "User"];
+    args.extend(["-p", "Seat", "-p", "Class", "-p", "Remote", "-p", "State"]);
+    args.extend(["-p", "LockedHint"]);
     args.extend(ids);
     run("loginctl_failed", "loginctl", &args).map(|text| parse_sessions(&text))
 }
 
-/// Whether `account` has a session at the machine: a seat, the `user` class, not remote, not on
-/// its way out, and not `own`, the id of the session the owner's seat unit holds.
-pub(super) fn at_the_desk(sessions: &[LoginSession], account: &str, own: Option<&str>) -> bool {
-    sessions.iter().any(|s| {
+/// `account`'s session at the machine: a seat, the `user` class, not remote, not on its way out,
+/// and not `own`, the id of the session the account's seat unit holds. With several, one in the
+/// foreground counts first, and of those an unlocked one.
+pub(super) fn desk_login(
+    sessions: &[LoginSession],
+    account: &str,
+    own: Option<&str>,
+) -> Option<DeskLogin> {
+    let state = |s: &LoginSession| match (s.state.as_str(), s.locked) {
+        ("active", false) => DeskState::Open,
+        ("active", true) => DeskState::Locked,
+        _ => DeskState::Background,
+    };
+    let here = sessions.iter().filter(|s| {
         s.user == account
             && !s.seat.is_empty()
             && s.class == "user"
             && !s.remote
             && s.state != "closing"
             && Some(s.id.as_str()) != own
+    });
+    let login = here.min_by_key(|s| match state(s) {
+        DeskState::Open => 0,
+        DeskState::Locked => 1,
+        DeskState::Background => 2,
+    })?;
+    Some(DeskLogin {
+        account: account.to_owned(),
+        session: login.id.clone(),
+        state: state(login),
     })
+}
+
+/// [`desk_login`] of `account` now.
+pub(super) fn desk_login_of(account: &str) -> Result<Option<DeskLogin>, BackendError> {
+    let own = own_session(account);
+    Ok(desk_login(&sessions()?, account, own.as_deref()))
+}
+
+/// [`desk_login`] of each of `accounts` that has one now. None where logind doesn't answer.
+pub fn desk_logins(accounts: &[String]) -> Vec<DeskLogin> {
+    let all = sessions().unwrap_or_default();
+    let login = |account: &String| desk_login(&all, account, own_session(account).as_deref());
+    accounts.iter().filter_map(login).collect()
+}
+
+/// The login that the user of this process has open at the desk now.
+pub fn own_desk_login() -> Option<DeskLogin> {
+    let uid = rustix::process::getuid().as_raw();
+    let all = sessions().ok()?;
+    let account = &all.iter().find(|s| s.uid == Some(uid))?.user;
+    desk_login(&all, account, own_session(account).as_deref())
+}
+
+/// Asks logind to put up the lock screen of `session` (`lock`), or to lift it. The session's own
+/// user needs no other right for it.
+pub fn set_lock(session: &str, lock: bool) -> Result<(), BackendError> {
+    let verb = if lock {
+        "lock-session"
+    } else {
+        "unlock-session"
+    };
+    run("loginctl_failed", "loginctl", &[verb, session]).map(drop)
 }
 
 /// The id the seat's runner recorded for its own session, when it has one. The runner's
@@ -143,6 +221,7 @@ State=closing
     #[test]
     fn the_owner_is_at_the_desk_only_for_a_physical_login() {
         let all = parse_sessions(LISTING);
+        let at_the_desk = |all: &[_], who, own| desk_login(all, who, own).is_some();
         assert!(at_the_desk(&all, "owner", Some("9")));
         assert!(at_the_desk(&all, "owner", None));
         let headless_only: Vec<_> = all
@@ -158,6 +237,48 @@ State=closing
         );
         let physical_is_own: Vec<_> = all.iter().filter(|s| s.id == "16").cloned().collect();
         assert!(!at_the_desk(&physical_is_own, "owner", Some("16")));
+    }
+
+    /// A login's state is its foreground and its lock screen. A second login of the same user in
+    /// the foreground counts before one behind it, and an unlocked one before a locked one.
+    #[test]
+    fn a_login_at_the_desk_is_locked_open_or_behind_another_user() {
+        let login = |id: &str, state: &str, locked: &str| {
+            format!(
+                "Id={id}\nName=ben\nUser=1500\nSeat=seat0\nClass=user\nRemote=no\nState={state}\n\
+                 LockedHint={locked}\n\n"
+            )
+        };
+        let state = |listing: String| {
+            let login = desk_login(&parse_sessions(&listing), "ben", None)?;
+            Some((login.session, login.state))
+        };
+        let table = [
+            (login("3", "active", "yes"), "3", DeskState::Locked),
+            (login("3", "active", "no"), "3", DeskState::Open),
+            (login("3", "online", "no"), "3", DeskState::Background),
+            (login("3", "online", "yes"), "3", DeskState::Background),
+            (
+                login("3", "online", "yes") + &login("4", "active", "yes"),
+                "4",
+                DeskState::Locked,
+            ),
+            (
+                login("3", "active", "yes") + &login("4", "active", "no"),
+                "4",
+                DeskState::Open,
+            ),
+        ];
+        for (listing, session, want) in table {
+            assert_eq!(
+                state(listing.clone()),
+                Some((session.into(), want)),
+                "{listing}"
+            );
+        }
+        assert_eq!(state(login("3", "closing", "no")), None);
+        let all = parse_sessions(&login("3", "active", "no"));
+        assert_eq!(all[0].uid, Some(1500));
     }
 
     /// A FIFO for the runner's session file answers at once. The file lives under `/run`, so

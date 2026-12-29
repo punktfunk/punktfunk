@@ -907,6 +907,20 @@ in
         restartIfChanged = false;
       };
 
+      # A person's seat inside the login they have open at the desk: the seat's host, in their own
+      # user manager. The leading empty ExecStart clears the packaged /usr path.
+      systemd.user.services."punktfunk-seat-desk@" = {
+        path = seatPath;
+        environment.PUNKTFUNK_ENCODE_WORKER = "${config.security.wrapperDir}/punktfunk-encode-worker";
+        environment.PUNKTFUNK_GAMESCOPE_WSI_LAYER_DIR = mkIf cfg.host.gamescopeHdr
+          "${cfg.host.gamescopePackage}/lib/punktfunk/vulkan/implicit_layer.d";
+        serviceConfig.ExecStart = [
+          ""
+          "${cfg.host.package}/bin/punktfunk-host serve"
+        ];
+        restartIfChanged = false;
+      };
+
       # The door ("Reachable without logging in"). Its host and console units name /usr/bin; the
       # leading empty ExecStart clears the packaged one. The door's ExecStartPre and both helper
       # templates already name the store path.
