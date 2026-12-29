@@ -369,6 +369,42 @@ fn back_climbs_from_settings_rows_to_the_exit_question() {
     assert!(matches!(mac.take_action(), Some(OverlayAction::Quit)));
 }
 
+/// The tab's Back opens the device's power menu where the device has any action, and Exit there
+/// leaves without another question. Where it has none, the exit question comes.
+#[test]
+fn back_at_the_root_opens_the_power_menu_where_the_device_has_one() {
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.sync();
+    let to_menu = |s: &mut Shell| {
+        while s.stack.len() == 1 {
+            s.handle_menu(MenuEvent::Back);
+        }
+        finish_motion(s);
+    };
+    to_menu(&mut s);
+    assert!(matches!(s.top(), Some(Screen::Prompt(_))));
+    s.handle_menu(MenuEvent::Back);
+    finish_motion(&mut s);
+
+    console.set_device_actions(crate::screens::power::actions_for_test());
+    to_menu(&mut s);
+    assert!(matches!(s.top(), Some(Screen::Power(_))));
+    s.handle_menu(MenuEvent::Back);
+    finish_motion(&mut s);
+    assert!(s.take_action().is_none() && s.at_root(), "its Back stays");
+
+    to_menu(&mut s);
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+    let exit = pf_l10n::console::console_power_exit();
+    press_until(&mut s, MenuEvent::Move(MenuDir::Down), exit, |s| {
+        s.focus_announcement().as_deref() == Some(exit)
+    });
+    s.handle_menu(MenuEvent::Confirm);
+    assert!(matches!(s.take_action(), Some(OverlayAction::Quit)));
+}
+
 /// A tab root that places nothing to focus parks focus on its tab, where Down stays;
 /// once the root places targets, the parked focus goes back in by itself.
 #[test]
@@ -2958,6 +2994,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::Grants(_) => "Grants",
         Screen::PadMenu(_) => "PadMenu",
         Screen::Prompt(_) => "Prompt",
+        Screen::Power(_) => "Power",
         Screen::Shortcuts(_) => "Shortcuts",
         Screen::ShortcutRow(_) => "ShortcutRow",
         Screen::Licenses(_) => "Licenses",
@@ -3063,6 +3100,11 @@ fn every_screen_speaks_its_focus() {
             sc::pad_menu::Row::ALL.to_vec(),
         ))),
         Screen::Prompt(crate::view::Hosted::of(sc::prompt::Question::new(prompt))),
+        Screen::Power(Hosted::of(sc::power::PowerMenu::new(
+            sc::power::actions_for_test(),
+            &hosts(),
+            ctx.settings,
+        ))),
         Screen::Shortcuts(Hosted::of(sc::shortcuts::ShortcutsScreen::new(
             &ctx,
             Default::default(),
@@ -3108,7 +3150,7 @@ fn every_screen_speaks_its_focus() {
         ))),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
-    assert_eq!(names.len(), 31, "one of each variant");
+    assert_eq!(names.len(), 32, "one of each variant");
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     for screen in screens {

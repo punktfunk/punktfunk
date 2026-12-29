@@ -209,10 +209,11 @@ impl ScreenState for Home {
             pf_l10n::client::hosts_open_settings(),
         ));
         if ctx.device.can_quit() {
-            hints.push(Hint::new(
-                HintKey::Back,
-                pf_l10n::console::console_hint_quit(),
-            ));
+            let word = match ctx.console.device_actions().is_empty() {
+                true => pf_l10n::console::console_hint_quit(),
+                false => pf_l10n::client::hostcard_section_power(),
+            };
+            hints.push(Hint::new(HintKey::Back, word));
         }
         hints
     }

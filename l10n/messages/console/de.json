@@ -427,5 +427,12 @@
 	"console_side_moved_here": "Spieler {number} spielt jetzt auf dieser Seite",
 	"console_side_no_controller_body": "Ein anderer Spieler kann über „Geteilter Bildschirm“ hierher wechseln.",
 	"console_side_second_stream_title": "Der zweite Stream konnte nicht gestartet werden",
-	"console_side_second_stream_body": "Der andere Stream läuft weiter. Wechsle stattdessen auf eine Seite, auf der schon gespielt wird."
+	"console_side_second_stream_body": "Der andere Stream läuft weiter. Wechsle stattdessen auf eine Seite, auf der schon gespielt wird.",
+	"console_power_sleep": "Schlafen legen",
+	"console_power_sleep_both": "Dieses Gerät und {host} schlafen legen",
+	"console_power_restart": "Neu starten",
+	"console_power_shutdown": "Herunterfahren",
+	"console_power_exit": "Zurück zum Desktop",
+	"console_power_unsupported": "Dieses Gerät unterstützt das nicht",
+	"console_power_refused": "Vielleicht verhindert es ein anderer Nutzer oder eine App"
 }

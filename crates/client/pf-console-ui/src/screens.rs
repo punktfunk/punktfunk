@@ -22,6 +22,7 @@ pub(crate) mod pad_menu;
 pub(crate) mod pair;
 pub(crate) mod pin_hosts;
 pub(crate) mod players;
+pub(crate) mod power;
 pub(crate) mod preset;
 pub(crate) mod profiles;
 pub(crate) mod prompt;
@@ -618,6 +619,8 @@ screens! {
     PadMenu(Hosted<pad_menu::PadMenuScreen>),
     /// A question the app asks through the console ([`prompt::Prompt`]).
     Prompt(Hosted<prompt::Question>),
+    /// Sleep, restart or shut down this device, or leave. Raised by Back at the root.
+    Power(Hosted<power::PowerMenu>),
     /// The in-stream shortcuts. Raised by the Shortcuts settings row.
     Shortcuts(Hosted<shortcuts::ShortcutsScreen>),
     /// One shortcut: its action, buttons or keys, press or hold. Raised by a Shortcuts row.

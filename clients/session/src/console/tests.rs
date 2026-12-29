@@ -505,6 +505,8 @@ fn service_of(consoles: Vec<ConsoleHandles>) -> ServiceState {
         discovered: discovery::Adverts::default(),
         swept: Arc::default(),
         probe_inflight: Arc::default(),
+        power_asked: Arc::default(),
+        power_inflight: Arc::default(),
         last_probe: Some(Instant::now()),
         resweep: Arc::default(),
         rescan: None,

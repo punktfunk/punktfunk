@@ -4953,6 +4953,7 @@ dependencies = [
  "pf-client-core",
  "pf-console-ui",
  "pf-l10n",
+ "pf-power",
  "pf-presenter",
  "punktfunk-core",
  "serde_json",

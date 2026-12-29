@@ -553,6 +553,8 @@ impl Service {
                     discovered: discovery::Adverts::default(),
                     swept: Arc::default(),
                     probe_inflight: Arc::new(AtomicBool::new(false)),
+                    power_asked: Arc::default(),
+                    power_inflight: Arc::default(),
                     last_probe: None,
                     resweep: Arc::default(),
                     rescan: None,
@@ -649,6 +651,12 @@ struct ServiceState {
     /// Written by the sweep's thread.
     swept: Arc<Mutex<(trust::Presence, Option<CardKey>)>>,
     probe_inflight: Arc<AtomicBool>,
+    /// The system is asked what the device's power may do. Not the sweep's thread: a system that
+    /// doesn't answer holds up no host's presence.
+    power_asked: Arc<AtomicBool>,
+    /// A power action runs. Windows returns from a sleep once the device wakes, so a second
+    /// press before it slept does not send it back.
+    power_inflight: Arc<AtomicBool>,
     /// When the last sweep ran; `None` runs one on the next tick. Never an instant in the
     /// past: Windows' clock starts at boot, and subtracting past it panics.
     last_probe: Option<Instant>,
@@ -666,21 +674,21 @@ struct ServiceState {
     updater: update::Updater,
 }
 
-/// At most one sweep in flight. The flag is set while one runs and cleared when its thread
-/// ends, panics or never starts.
+/// At most one worker of a kind in flight. The flag is set while one runs and cleared when its
+/// thread ends, panics or never starts.
 struct InFlight(Arc<AtomicBool>);
 
 impl InFlight {
-    /// Run `sweep` on a thread of its own, unless another holds `flag`.
-    fn run(flag: &Arc<AtomicBool>, sweep: impl FnOnce() + Send + 'static) {
+    /// Run `work` on a thread called `name`, unless another holds `flag`.
+    fn run(flag: &Arc<AtomicBool>, name: &str, work: impl FnOnce() + Send + 'static) {
         if flag.swap(true, Ordering::SeqCst) {
             return;
         }
         let flight = InFlight(flag.clone());
-        let thread = std::thread::Builder::new().name("punktfunk-probe".into());
+        let thread = std::thread::Builder::new().name(name.into());
         let _ = thread.spawn(move || {
             let _flight = flight;
-            sweep();
+            work();
         });
     }
 }
@@ -914,6 +922,11 @@ impl ServiceState {
             self.last_probe = Some(Instant::now());
             self.sweep(&rows);
             self.refresh_host_state(&rows);
+            // The device is the process's, as the hosts are: any console's handle tells them all.
+            let console = self.consoles[0].handles.console.clone();
+            InFlight::run(&self.power_asked, "punktfunk-power", move || {
+                power::refresh(&console);
+            });
         }
         // The hosts are the process's: any console's handle lists them for all.
         self.consoles[0].handles.console.set_hosts(rows);
@@ -1015,6 +1028,12 @@ impl ServiceState {
                 self.launch_local(to, mgmt, port, fp_hex, app_id);
             }
             ConsoleCmd::AppUpdate(ask) => self.updater.ask(ask, self.any_streams()),
+            ConsoleCmd::DevicePower { verb, also_host } => {
+                let (identity, console) = (self.identity.clone(), to.console.clone());
+                InFlight::run(&self.power_inflight, "punktfunk-power", move || {
+                    power::run(verb, also_host.as_deref(), &identity, &console);
+                });
+            }
             ConsoleCmd::Install {
                 addr,
                 mgmt,
@@ -2095,7 +2114,7 @@ impl ServiceState {
         let seed = (self.seed.clone()).filter(|s| rows.iter().any(|r| r.key == s.key));
         let (known, adverts) = (trust::KnownHosts::load(), self.discovered.clone());
         let swept = self.swept.clone();
-        InFlight::run(&self.probe_inflight, move || {
+        InFlight::run(&self.probe_inflight, "punktfunk-probe", move || {
             swept.lock().unwrap().0 = trust::sweep(&known, &adverts);
             let up = seed.filter(|s| trust::probe_one(&s.addr, s.port, "", trust::PROBE_TIMEOUT));
             swept.lock().unwrap().1 = up.map(|s| CardKey::parse(&s.key));
@@ -2555,6 +2574,7 @@ fn load_fake(shared: &LibraryShared, req: &RequestKey, path: &str) {
     shared.set_games(req, to_model(&games));
 }
 
+mod power;
 mod update;
 
 #[cfg(test)]

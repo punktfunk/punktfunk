@@ -886,6 +886,50 @@ fn dump_title_details() {
     d.save(&mut surface, "title-details");
 }
 
+/// The device's power menu over Home, at `PF_DUMP_SIZE` (1280x800 when unset) and
+/// `PF_DUMP_SCALE`: with a default host that sleeps too and a refused restart, then with Shut
+/// down armed.
+/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_power`.
+#[test]
+#[ignore]
+fn dump_power() {
+    let d = Dump::from_env((1280, 800));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let mut host = hosts().remove(0);
+    host.actions = vec![crate::model::HostAction {
+        id: "power.sleep".into(),
+        label: pf_l10n::host::host_power_sleep().into(),
+        danger: false,
+        available: true,
+        unavailable_reason: String::new(),
+    }];
+    console.set_hosts(vec![host]);
+    console.set_device_actions(crate::screens::power::actions_for_test());
+    s.fake_clock = Some((0.0, 1.0 / 60.0));
+    let mut surface = d.surface();
+    let mut draw = |s: &mut Shell, name: &str| {
+        for _ in 0..40 {
+            let pad = Some("Xbox Wireless Controller");
+            let pref = Some(GamepadPref::Xbox360);
+            s.render_in(surface.canvas(), &d.viewport(), &fonts, pad, pref, &[]);
+        }
+        d.save(&mut surface, name);
+    };
+    draw(&mut s, "_home");
+    s.handle_menu(MenuEvent::Back);
+    s.handle_menu(MenuEvent::Back);
+    draw(&mut s, "power-menu");
+    press_until(&mut s, MenuEvent::Move(MenuDir::Down), "Shut down", |s| {
+        let Some(Screen::Power(menu)) = s.stack.last_mut() else {
+            return false;
+        };
+        menu.tree().focused().is_some_and(|on| on.0 == "ShutDown")
+    });
+    s.handle_menu(MenuEvent::Confirm);
+    draw(&mut s, "power-shut-down-armed");
+}
+
 /// A 2:3 poster, PNG-encoded, colour from `seed`. Real bytes: `LibraryScreen` feeds
 /// these to `Image::from_encoded`, and a decode miss looks like a tile with no cover.
 fn poster_png(seed: usize) -> Vec<u8> {
