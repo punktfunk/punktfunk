@@ -47,6 +47,10 @@ hex = "0.4"
 # dependency closure through this crate is unchanged.
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A bus-less connection pair with a stand-in for Mutter's DisplayConfig (`linux/mutter/dark.rs`).
+zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
+
 # Runs its own AppKit loop on the main thread, so it brings its own `main`.
 [[test]]
 name = "macos_displays"
@@ -63,7 +67,7 @@ pf-gpu = { path = "../pf-gpu" }
 # The Mutter backend drives D-Bus RemoteDesktop + ScreenCast.RecordVirtual via ashpd on a tokio
 # runtime; the gamescope restore worker + portal handshakes use tokio too.
 ashpd = { version = "0.13", features = ["screencast", "remote_desktop"] }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "time"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time"] }
 futures-util = "0.3"
 # KWin virtual-output creation via the privileged `zkde_screencast_unstable_v1` protocol (vendored in
 # `protocols/`); the generated interface tables reference `wayland-backend`.

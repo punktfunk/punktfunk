@@ -986,6 +986,8 @@ mod ddc;
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/mutter.rs"]
 mod mutter;
+#[cfg(target_os = "linux")]
+pub use mutter::dark::{keep_dark, DarkHeads};
 
 #[cfg(target_os = "windows")]
 #[path = "vdisplay/windows/pf_vdisplay.rs"]

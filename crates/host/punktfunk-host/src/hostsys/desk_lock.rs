@@ -7,6 +7,10 @@
 //! the same proof, so [`open`] lifts it for a stream. It goes back up once the last stream ended,
 //! before the monitors come back. A desktop that was found unlocked is left as found.
 //!
+//! On GNOME the monitors are dark before the lock goes, and stay so until the stream's layout
+//! leaves them out ([`crate::vdisplay::keep_dark`]). A stream that ends sooner locks first and
+//! powers them on after.
+//!
 //! [`open`] applies the supervisor's rule again (`pf_seats`, `linux/desk.rs`), because a device
 //! may dial this host directly: a locked desktop opens, an unlocked one only for a device that
 //! would take over a seat in use ([`takes_over`]), and one behind another user's session never.
@@ -24,18 +28,23 @@ use pf_seats::linux::{own_desk_login, set_lock, DeskLogin, DeskState};
 use punktfunk_core::quic::v2::hello::ClientHello;
 use punktfunk_core::reject::RejectReason;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// How long the desktop gets to act on logind's ask. GNOME refuses a capture until its lock
 /// screen is gone.
 const ANSWER: Duration = Duration::from_secs(2);
 
+/// Monitors kept dark over an unlock. The last holder's drop powers on those still in the layout.
+type Dark = Arc<dyn Send + Sync>;
+
 struct Desk {
     /// The streams that hold the lock screen down. One that is stopping no longer does.
     streams: Vec<Lifecycle>,
     /// The login whose lock screen this host lifted.
     lifted: Option<String>,
+    /// What the streams of that unlock hold.
+    dark: Option<Weak<dyn Send + Sync>>,
     machine: Machine,
 }
 
@@ -44,6 +53,7 @@ struct Machine {
     mark: PathBuf,
     login: fn() -> Option<DeskLogin>,
     set_lock: fn(&str, bool) -> bool,
+    keep_dark: fn() -> Option<Dark>,
 }
 
 static DESK: Mutex<Option<Desk>> = Mutex::new(None);
@@ -63,6 +73,7 @@ fn desk() -> Option<MutexGuard<'static, Option<Desk>>> {
         Desk {
             streams: Vec::new(),
             lifted: None,
+            dark: None,
             machine: Machine {
                 mark: PathBuf::from(folder).join(pf_paths::seat::DESK_LIFTED),
                 login: own_desk_login,
@@ -73,6 +84,7 @@ fn desk() -> Option<MutexGuard<'static, Option<Desk>>> {
                     }
                     done.is_ok()
                 },
+                keep_dark: || Some(crate::vdisplay::keep_dark()?),
             },
         }
     });
@@ -96,13 +108,22 @@ impl Desk {
     }
 
     /// Lets `life` stream the login, its lock screen lifted, or hands back who is at the desk.
-    fn open(&mut self, life: &Lifecycle, take_over: bool) -> Result<(), Option<DeskLogin>> {
+    /// The monitors go dark before the lock does. The caller drops its [`Dark`] only once the
+    /// lock is back.
+    fn open(
+        &mut self,
+        life: &Lifecycle,
+        take_over: bool,
+    ) -> Result<Option<Dark>, Option<DeskLogin>> {
         let login = self.admit(take_over)?;
         self.streams.push(life.clone());
-        if login.state == DeskState::Locked {
-            self.lift(&login.session);
+        if login.state != DeskState::Locked {
+            return Ok(self.dark.as_ref().and_then(Weak::upgrade));
         }
-        Ok(())
+        let dark = (self.machine.keep_dark)();
+        self.dark = dark.as_ref().map(Arc::downgrade);
+        self.lift(&login.session);
+        Ok(dark)
     }
 
     /// Without the mark a killed host would leave the desktop open, so the lock then stays.
@@ -158,12 +179,13 @@ impl Desk {
 }
 
 /// A session's hold on the lifted lock screen: it goes back up also after a session that ended
-/// before it streamed.
-pub(crate) struct Held(());
+/// before it streamed, and only then do monitors kept dark come on.
+pub(crate) struct Held(Option<Dark>);
 
 impl Drop for Held {
     fn drop(&mut self) {
         settle();
+        self.0 = None;
     }
 }
 
@@ -185,14 +207,15 @@ pub(crate) async fn open(
     let life = life.clone();
     // The hold is made on that thread, so a connect that is dropped meanwhile lets go too.
     let opened = tokio::task::spawn_blocking(move || {
-        let held = Held(());
+        let mut held = Held(None);
         let opened = desk().and_then(|mut desk| Some(desk.as_mut()?.open(&life, take_over)));
+        let opened = opened.transpose().map(|dark| held.0 = dark.flatten());
         (held, opened)
     });
     let (held, opened) = opened.await?;
     match opened {
-        Some(Err(login)) => Err(refuse(conn, login).await),
-        _ => Ok(Some(held)),
+        Err(login) => Err(refuse(conn, login).await),
+        Ok(()) => Ok(Some(held)),
     }
 }
 
@@ -340,6 +363,21 @@ mod tests {
         /// Each ask of logind, and whether the mark was there.
         static ASKED: RefCell<Vec<(bool, bool)>> = const { RefCell::new(Vec::new()) };
         static MARK: RefCell<PathBuf> = RefCell::new(PathBuf::new());
+        /// What the desk shows, step by step.
+        static STEPS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn step(what: &'static str) {
+        STEPS.with_borrow_mut(|steps| steps.push(what));
+    }
+
+    /// Monitors kept dark, as [`Dark`] has them.
+    struct Heads;
+
+    impl Drop for Heads {
+        fn drop(&mut self) {
+            step("lit");
+        }
     }
 
     /// A desk whose login is in `state` and follows each ask.
@@ -348,6 +386,7 @@ mod tests {
         let mark = folder.path().join(pf_paths::seat::DESK_LIFTED);
         LOGIN.set(Some(state));
         ASKED.take();
+        STEPS.take();
         MARK.set(mark.clone());
         let machine = Machine {
             mark,
@@ -362,6 +401,7 @@ mod tests {
                 assert_eq!(session, "7");
                 let marked = MARK.with_borrow(|mark| mark.exists());
                 ASKED.with_borrow_mut(|asked| asked.push((lock, marked)));
+                step(if lock { "lock" } else { "unlock" });
                 LOGIN.set(Some(if lock {
                     DeskState::Locked
                 } else {
@@ -369,10 +409,15 @@ mod tests {
                 }));
                 true
             },
+            keep_dark: || {
+                step("dark");
+                Some(Arc::new(Heads))
+            },
         };
         let desk = Desk {
             streams: Vec::new(),
             lifted: None,
+            dark: None,
             machine,
         };
         (folder, desk)
@@ -388,11 +433,11 @@ mod tests {
     fn a_locked_desk_opens_for_its_streams_and_locks_after_the_last() {
         let (_folder, mut desk) = desk_in(DeskState::Locked);
         let (one, two) = (Lifecycle::new(), Lifecycle::new());
-        assert_eq!(desk.open(&one, false), Ok(()));
+        assert_eq!(desk.open(&one, false).map(drop), Ok(()));
         assert_eq!(LOGIN.get(), Some(DeskState::Open));
         let mark = std::fs::read_to_string(&desk.machine.mark).unwrap();
         assert_eq!(mark.trim(), "7");
-        assert_eq!(desk.open(&two, false), Ok(()));
+        assert_eq!(desk.open(&two, false).map(drop), Ok(()));
 
         end(&one);
         desk.settle();
@@ -409,15 +454,38 @@ mod tests {
         assert!(desk.open(&Lifecycle::new(), false).is_err());
     }
 
+    /// The monitors are dark before the unlock, and come on with the last holder's end, the lock
+    /// screen back by then. A desk found unlocked has no hold.
+    #[test]
+    fn a_locked_desk_is_dark_before_its_lock_goes() {
+        let (_folder, mut desk) = desk_in(DeskState::Locked);
+        let (one, two) = (Lifecycle::new(), Lifecycle::new());
+        let first = desk.open(&one, false).unwrap();
+        let second = desk.open(&two, false).unwrap();
+        assert!(second.is_some(), "the second stream holds them too");
+        end(&one);
+        desk.settle();
+        drop(first);
+        assert_eq!(STEPS.with_borrow(Vec::clone), ["dark", "unlock"]);
+        end(&two);
+        desk.settle();
+        drop(second);
+        assert_eq!(STEPS.take(), ["dark", "unlock", "lock", "lit"]);
+
+        let (_folder, mut desk) = desk_in(DeskState::Open);
+        assert!(desk.open(&Lifecycle::new(), true).unwrap().is_none());
+        assert!(STEPS.take().is_empty());
+    }
+
     /// An unlocked desktop needs the ask, and one behind another user's session never opens. The
     /// lock of either is left alone, also after a stream.
     #[test]
     fn a_desk_found_unlocked_is_left_as_found() {
         let (_folder, mut desk) = desk_in(DeskState::Open);
-        let refused = desk.open(&Lifecycle::new(), false).unwrap_err();
+        let refused = desk.open(&Lifecycle::new(), false).map(drop).unwrap_err();
         assert_eq!(refused.unwrap().account, "ben");
         let life = Lifecycle::new();
-        assert_eq!(desk.open(&life, true), Ok(()));
+        assert_eq!(desk.open(&life, true).map(drop), Ok(()));
         assert!(
             desk.open(&Lifecycle::new(), false).is_err(),
             "found unlocked, so a second device asks too"
@@ -427,7 +495,7 @@ mod tests {
         LOGIN.set(Some(DeskState::Background));
         assert!(desk.open(&Lifecycle::new(), true).is_err());
         LOGIN.set(None);
-        assert_eq!(desk.open(&Lifecycle::new(), true), Err(None));
+        assert_eq!(desk.open(&Lifecycle::new(), true).map(drop), Err(None));
         assert!(ASKED.take().is_empty());
         assert!(!desk.machine.mark.exists());
     }
@@ -485,7 +553,7 @@ mod tests {
 
         let (_folder, mut desk) = desk_in(DeskState::Locked);
         desk.machine.mark = "/nowhere/at/all".into();
-        assert_eq!(desk.open(&Lifecycle::new(), false), Ok(()));
+        assert_eq!(desk.open(&Lifecycle::new(), false).map(drop), Ok(()));
         assert!(ASKED.take().is_empty(), "the stream shows the lock screen");
     }
 
