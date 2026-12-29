@@ -107,6 +107,10 @@ It can't give a device more than it was paired with. For that, change the device
 > sees. A guest on a shared desktop sees and hears everything, notifications included. A friend you
 > invited with **My screen** sees your monitor even while you stream nothing.
 
+- **What a device gets on a profile in use.** **View only** limits only what a device sends. What it gets
+  on a profile that another device is playing follows its **A second device connects** setting
+  ([When another device is playing](/docs/profiles#when-another-device-is-playing)). Give a device that
+  should watch along **Shares the screen**.
 - **Moonlight devices** always have full control. The console shows **Always full control**.
 - **An outdated Punktfunk app** follows the same limits but doesn't explain them: a keyboard without
   the grant does nothing. If a guest says that their keyboard doesn't work, check their access, then
