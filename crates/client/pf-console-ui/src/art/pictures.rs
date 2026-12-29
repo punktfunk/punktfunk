@@ -7,7 +7,7 @@
 //! [`TitleArt::behind`] for a page.
 
 use super::{decode_near, ArtBudget, Pic, Worker};
-use crate::library::{DecodedPoster, LibraryGame, LibraryShared};
+use crate::library::{DecodedPoster, LibraryGame, LibraryPhase, LibraryShared, Stale};
 use crate::model::RequestKey;
 use crate::theme::{art_sampling, fill, shaded};
 use pf_client_core::library::ArtKind;
@@ -137,20 +137,22 @@ struct Slot {
     /// The size [`Self::picture`] was decoded for. With no picture: the title has none.
     answered: Option<Px>,
     picture: Option<Picture>,
+    /// The shelf turned live since it was asked for, and a host that was away then may have it.
+    again: bool,
 }
 
 impl Slot {
-    /// It was never answered, or its place has grown since.
+    /// It was never answered, or its place has grown since, or it is asked for [`Self::again`].
     fn lacks(&self) -> bool {
         match self.picture {
             Some(_) => self.answered != Some(self.size),
-            None => self.answered.is_none(),
+            None => self.again || self.answered.is_none(),
         }
     }
 
     /// A sharper copy keeps the time of the one it replaces: it does not arrive again.
     fn answer(&mut self, size: Px, made: Option<Made>, t: f64) {
-        self.answered = Some(size);
+        (self.answered, self.again) = (Some(size), false);
         if let Some((image, blurred)) = made {
             self.picture = Some(Picture {
                 image: image.into_image(),
@@ -170,6 +172,8 @@ pub(crate) struct TitleArt {
     wanted: Vec<(Key, Px)>,
     /// The fetch these pictures are from.
     req: RequestKey,
+    /// The host itself answered that fetch: its titles are not the cached ones.
+    live: bool,
     worker: Worker<Job, Done>,
     /// With the worker.
     decoding: HashSet<Key>,
@@ -181,6 +185,7 @@ impl Default for TitleArt {
             titles: Vec::new(),
             wanted: Vec::new(),
             req: RequestKey::default(),
+            live: false,
             worker: Worker::new(|(key, bytes, size)| {
                 let made = decode(&bytes, key.1, size);
                 (key, size, made)
@@ -271,6 +276,7 @@ impl TitleArt {
     /// lack. Once a frame, `t` the console's clock in seconds.
     pub(crate) fn sync(&mut self, shared: &LibraryShared, budget: ArtBudget, t: f64) {
         self.follow(shared.req());
+        self.turn(shared);
         for ((id, kind), size, made) in self.worker.done() {
             let title = self.titles.iter_mut().find(|(title, _)| *title == id);
             if let Some(slot) = title.and_then(|(_, s)| s.iter_mut().find(|s| s.kind == kind)) {
@@ -289,6 +295,7 @@ impl TitleArt {
                     size,
                     answered: None,
                     picture: None,
+                    again: false,
                 }),
             }
             self.titles.insert(0, title);
@@ -306,6 +313,11 @@ impl TitleArt {
                     Some(Some(bytes)) => {
                         self.decoding.insert(key.clone());
                         self.worker.send((key, bytes, slot.size));
+                    }
+                    // The ask went out before the shelf turned live, so the answer may be old.
+                    Some(None) if slot.again && slot.answered.is_none() => {
+                        slot.again = false;
+                        lacks.push(key);
                     }
                     Some(None) => slot.answer(slot.size, None, t),
                     None => lacks.push(key),
@@ -335,6 +347,19 @@ impl TitleArt {
             slots.retain(|s| s.picture.is_some());
         }
         self.req = req;
+    }
+
+    /// A host that was away has answered: what did not load is asked for once more. Until that is
+    /// answered, a place shows what it did.
+    fn turn(&mut self, shared: &LibraryShared) {
+        let shelf = shared.snapshot();
+        let live = shelf.phase == LibraryPhase::Ready && shelf.stale == Stale::No;
+        if live && !self.live {
+            for slot in self.titles.iter_mut().flat_map(|(_, slots)| slots) {
+                slot.again = slot.picture.is_none();
+            }
+        }
+        self.live = live;
     }
 }
 
@@ -790,6 +815,59 @@ mod tests {
         frame(&mut art, &shared, &["a", "b"], 0.0);
         assert!(["a", "b"].iter().all(|id| art.get(id, Wide).is_none()));
         assert_eq!(shared.take_picture_asks().len(), 2, "asked of the new host");
+    }
+
+    /// A shelf shown from the cache has no picture of a host that is away. Once the host answers,
+    /// each that did not load is asked for once more, also one whose ask was out at that moment. A
+    /// picture that did load stays. One that still does not load waits for the next such turn.
+    #[test]
+    fn what_did_not_load_is_asked_for_again_once_the_host_answers() {
+        let (mut art, shared) = (TitleArt::default(), LibraryShared::default());
+        let bytes = png((320, 180), &[Color::RED]);
+        let req = RequestKey::new("host");
+        let ids = ["kept", "failed", "out"];
+        let games = || ids.map(|id| title(id, &[Wide])).to_vec();
+        let mut frame = || {
+            frame(&mut art, &shared, &ids, 0.0);
+            ids.map(|id| art.get(id, Wide).is_some())
+        };
+        let asks = || shared.take_picture_asks().into_iter().map(|(id, _)| id);
+        let answer = |id: &str, bytes: Option<&Vec<u8>>| {
+            shared.push_picture(id, Wide, bytes.cloned());
+        };
+
+        shared.begin(&req);
+        shared.set_games_cached(&req, games());
+        frame();
+        assert!(asks().eq(ids));
+        answer("kept", Some(&bytes));
+        answer("failed", None);
+        (0..3).for_each(|_| _ = frame());
+        assert_eq!(frame(), [true, false, false]);
+        assert_eq!(asks().count(), 0, "the host is still away");
+
+        shared.set_games(&req, games());
+        frame();
+        assert!(asks().eq(["failed"]), "the other is still out");
+        answer("failed", None);
+        answer("out", None);
+        frame();
+        assert!(asks().eq(["out"]), "asked before the host was up");
+        answer("out", Some(&bytes));
+        (0..3).for_each(|_| _ = frame());
+        assert_eq!(frame(), [true, false, true]);
+        shared.set_games(&req, games());
+        frame();
+        assert_eq!(asks().count(), 0, "a list that changes is no turn");
+
+        shared.set_games_cached(&req, games());
+        frame();
+        shared.set_games(&req, games());
+        frame();
+        assert!(asks().eq(["failed"]));
+        answer("failed", Some(&bytes));
+        (0..3).for_each(|_| _ = frame());
+        assert_eq!(frame(), [true; 3]);
     }
 
     /// A title with nothing wide: its cover, whose bytes the shelf has, gives the blurred copy.
