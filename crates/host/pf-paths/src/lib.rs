@@ -728,6 +728,17 @@ pub fn replace_users_readable_file_denying(
     replace(path, contents, Temp::UsersReadable(Some(deny)))
 }
 
+/// Runs the write it is given, once, before it returns.
+pub type AroundWrites = fn(&mut dyn FnMut());
+
+static AROUND_WRITES: std::sync::OnceLock<AroundWrites> = std::sync::OnceLock::new();
+
+/// Every replaced file is written inside `around` from now on: the write waits for the disk, for
+/// seconds on a busy one, and a caller's thread may have other work. The first call counts.
+pub fn set_around_writes(around: AroundWrites) {
+    let _ = AROUND_WRITES.set(around);
+}
+
 /// How [`replace`] makes its temp, and so the published file.
 #[derive(Clone, Copy, PartialEq)]
 enum Temp<'a> {
@@ -744,6 +755,15 @@ enum Temp<'a> {
 /// The temp is removed on every error. A crash between write and rename leaves it behind:
 /// nothing reaps `*.tmp`, since another writer may own an in-flight one.
 fn replace(path: &std::path::Path, contents: &[u8], mode: Temp) -> std::io::Result<()> {
+    let Some(around) = AROUND_WRITES.get() else {
+        return replace_here(path, contents, mode);
+    };
+    let mut written = Ok(());
+    around(&mut || written = replace_here(path, contents, mode));
+    written
+}
+
+fn replace_here(path: &std::path::Path, contents: &[u8], mode: Temp) -> std::io::Result<()> {
     let plain = matches!(mode, Temp::Plain | Temp::SameMode);
     if let Some(dir) = path.parent() {
         if plain {
@@ -873,6 +893,21 @@ fn restrict_to_system_admins(path: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_replaced_file_is_written_inside_the_set_runner() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static RAN: AtomicBool = AtomicBool::new(false);
+        super::set_around_writes(|write| {
+            write();
+            RAN.store(true, Ordering::Relaxed);
+        });
+        let path = std::env::temp_dir().join(format!("pf-around-{}", std::process::id()));
+        super::replace_file(&path, b"kept").unwrap();
+        assert!(RAN.load(Ordering::Relaxed));
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn only_a_drive_letter_path_is_on_local_disk() {
         use super::on_local_disk;
