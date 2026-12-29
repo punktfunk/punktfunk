@@ -554,6 +554,12 @@ fun ConnectScreen(
             onDismiss = { ask.answer.complete(null) },
         )
     }
+    ctl.takeoverAsk?.let { ask ->
+        TakeoverDialog(ask.question) { yes ->
+            ctl.takeoverAsk = null
+            ask.answer.complete(yes)
+        }
+    }
     ctl.seatWait?.let { w ->
         SeatWaitDialog(w, onCancel = { w.cancelled.complete(Unit); ctl.seatWait = null })
     }

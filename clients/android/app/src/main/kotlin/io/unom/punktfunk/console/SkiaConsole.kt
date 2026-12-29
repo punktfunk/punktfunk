@@ -981,6 +981,8 @@ object SkiaConsole {
             timeoutMs = CONNECT_TIMEOUT_MS,
             preset = preset,
             profile = profile,
+            // The console asks; its yes rides the launch, and the one after a password prompt.
+            takeOver = a.optBoolean("take_over"),
             // Its profiles list only at an address, so the prompt would have none to unlock.
             promptsUnlock = !joins,
             overrides = entry?.overrides,

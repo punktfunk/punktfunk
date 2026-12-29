@@ -253,10 +253,10 @@ internal fun dialRequest(
 
 /** The native dial of [request] for [spec], off the main thread. Wipes [unlock]. */
 private fun dialNative(spec: DialSpec, request: ConnectRequest, unlock: Unlock?): Long {
-    if (!spec.promptsUnlock && unlock == null) return NativeBridge.nativeConnect(request.toJson())
+    if (!spec.promptsUnlock && unlock == null) return NativeBridge.nativeConnect(request.toJson(), spec.takeOver)
     try {
         return NativeBridge.nativeConnectWithUnlock(
-            request.toJson(), spec.promptsUnlock || unlock != null, unlock?.kind ?: 0, unlock?.secret,
+            request.toJson(), spec.takeOver, spec.promptsUnlock || unlock != null, unlock?.kind ?: 0, unlock?.secret,
             unlock?.staySignedIn == true, unlock?.enrollAlg ?: 0, unlock?.enrollKey,
         )
     } finally {

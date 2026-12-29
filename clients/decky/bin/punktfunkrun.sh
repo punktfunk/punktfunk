@@ -17,6 +17,7 @@
 #   PF_GAME    store-qualified library id (steam:570) the host launches into the stream —
 #              set by a stream started from a Steam game's page          (optional)
 #   PF_AS      profile id to play as, for this stream only               (optional)
+#   PF_TAKE_OVER  when the player said yes to taking the profile over, in epoch seconds (optional)
 #   PF_BROWSE  non-empty = open the client's console home instead of streaming
 #   PF_APPID   flatpak app id                        (default io.unom.punktfunk)
 #   PF_FLATPAK override the flatpak binary path      (default: `flatpak` on PATH)
@@ -141,6 +142,14 @@ if [ -n "${PF_GAME:-}" ]; then
 fi
 if [ -n "${PF_AS:-}" ]; then
     set -- --as "$PF_AS" "$@"
+fi
+# A yes counts for this launch alone: Steam keeps the launch options, so a later Play of the
+# shortcut must ask again.
+if [ -n "${PF_TAKE_OVER:-}" ]; then
+    age=$(($(date +%s) - PF_TAKE_OVER))
+    if [ "$age" -ge 0 ] && [ "$age" -lt 60 ]; then
+        set -- --take-over "$@"
+    fi
 fi
 
 # The ordinary stream. `--exec` is the documented gamescope-wrapper mode: the CLI becomes the

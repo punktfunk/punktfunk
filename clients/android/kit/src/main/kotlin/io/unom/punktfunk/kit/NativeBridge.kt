@@ -27,8 +27,9 @@ object NativeBridge {
     /**
      * Connect as [ConnectRequest.toJson] describes. Returns an opaque session handle, or `0` on
      * failure ([nativeTakeLastError] says why). Pair with exactly one [nativeClose].
+     * [takeOver]: the player said yes to taking the profile from whoever uses it, for this dial.
      */
-    external fun nativeConnect(requestJson: String): Long
+    external fun nativeConnect(requestJson: String, takeOver: Boolean): Long
 
     /**
      * [nativeConnect] for a profile on a person's own account. [promptsUnlock]: this app asks for
@@ -39,6 +40,7 @@ object NativeBridge {
      */
     external fun nativeConnectWithUnlock(
         requestJson: String,
+        takeOver: Boolean,
         promptsUnlock: Boolean,
         kind: Int,
         secret: ByteArray?,
