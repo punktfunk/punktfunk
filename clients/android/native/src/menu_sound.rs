@@ -6,8 +6,7 @@ use jni::objects::JObject;
 use jni::Env;
 use ndk::asset::AssetManager;
 use ndk::audio::{
-    AudioContentType, AudioDirection, AudioFormat, AudioPerformanceMode, AudioSharingMode,
-    AudioStream, AudioStreamBuilder, AudioUsage,
+    AudioContentType, AudioFormat, AudioPerformanceMode, AudioSharingMode, AudioStream, AudioUsage,
 };
 use pf_client_core::menu_sound::player::{self, Output};
 use pf_client_core::menu_sound::{Font, Sink, RATE};
@@ -45,11 +44,10 @@ pub(crate) fn sink(env: &mut Env, assets: &JObject) -> Result<Sink> {
 struct Speaker(AudioStream);
 
 impl Speaker {
+    /// A stereo output on the route a session's stereo takes.
     fn open() -> Result<Speaker> {
-        let stream = AudioStreamBuilder::new()?
-            .direction(AudioDirection::Output)
+        let stream = crate::audio::output_builder(2)?
             .format(AudioFormat::PCM_Float)
-            .channel_count(2)
             .sample_rate(RATE as i32)
             .sharing_mode(AudioSharingMode::Shared)
             .performance_mode(AudioPerformanceMode::LowLatency)

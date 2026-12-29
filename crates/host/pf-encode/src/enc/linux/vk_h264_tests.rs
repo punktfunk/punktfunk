@@ -168,7 +168,7 @@ fn session(rw: u32, rh: u32, full_range: bool) -> (Vec<u8>, usize) {
         (width, height),
         (rw, rh),
         level_idc,
-        slots,
+        slots + 1,
         true,
         full_range,
     );

@@ -273,10 +273,11 @@ private fun dialNative(spec: DialSpec, request: ConnectRequest, unlock: Unlock?)
  * ([VideoDecoders.snapshot]), waits for the last session's close and the vendor key read, and
  * dials off the main thread. The dial cannot be interrupted, so it runs `NonCancellable`. [unlock]
  * crosses as byte arrays and is wiped when the native call returns. Returns the session handle, or
- * `0` on failure.
+ * `0` on failure. Native gets "Low-latency audio" first: the dial's rate check opens an output.
  */
 suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = null): Long {
     val settings = spec.settings.underHost(spec.overrides)
+    NativeBridge.nativeSetLowLatencyAudio(settings.lowLatencyAudio)
     val said = dialRequest(
         // "Automatic" resolves to a concrete pad type from the connected controller's VID/PID.
         spec, Gamepad.resolvePref(settings.gamepad), deviceName(context), appVersion(context), unlocks = unlock != null,

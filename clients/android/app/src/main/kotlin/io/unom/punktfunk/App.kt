@@ -47,6 +47,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.res.stringResource
+import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.discovery.HostDiscovery
 import io.unom.punktfunk.kit.link.DeepLinkResult
@@ -72,6 +73,8 @@ fun App(forceGamepadUi: Boolean = false) {
     val activity = context as? MainActivity
     val settingsStore = remember { SettingsStore(context) }
     var settings by remember { mutableStateOf(settingsStore.load()) }
+    // Native opens every output by this switch, the console's sounds included.
+    LaunchedEffect(settings.lowLatencyAudio) { NativeBridge.nativeSetLowLatencyAudio(settings.lowLatencyAudio) }
     // The active session (null = not streaming), held for the process: a recreated activity shows
     // the same stream. It carries the settings the connect resolved.
     val session = SessionGate.owner.session

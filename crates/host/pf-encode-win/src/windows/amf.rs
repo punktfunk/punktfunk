@@ -1360,6 +1360,8 @@ pub struct AmfEncoder {
     full_range: bool,
     /// Slices per frame the client asked for ([`Self::set_slices`]).
     slices: u32,
+    /// The client's decoder keeps one reference picture ([`Self::set_single_reference`]).
+    single_reference: bool,
     /// `Init` failed with several slices and passed with one, so every later one asks for one.
     one_slice: bool,
     /// Lazy from the first frame's device; rebuilt on capturer-device change.
@@ -1457,6 +1459,7 @@ impl AmfEncoder {
             hdr,
             full_range: true,
             slices: 1,
+            single_reference: false,
             one_slice: false,
             inner: None,
             bound_device: 0,
@@ -1487,6 +1490,12 @@ impl AmfEncoder {
     /// refuses is halved until one fits.
     pub fn set_slices(&mut self, slices: u32) {
         self.slices = slices.clamp(1, 32);
+    }
+
+    /// The client's decoder keeps one reference picture, before the first frame: no long-term
+    /// picture, and an IDR answers a loss. AV1 states no reference count, so it keeps its own.
+    pub fn set_single_reference(&mut self, single: bool) {
+        self.single_reference = single && self.codec != Codec::Av1;
     }
 
     /// VBV/HRD buffer (bits) at `bps`: ~1 frame interval, `PUNKTFUNK_VBV_FRAMES`-scaled.
@@ -1568,7 +1577,14 @@ impl AmfEncoder {
         let mut ir_active = false;
         let mut ltr_active = false;
         let mut ltr_keep = false;
-        if let Some(ltr) = p.ltr.as_ref().filter(|_| ltr_wanted()) {
+        if let Some(ltr) = p.ltr.as_ref().filter(|_| self.single_reference) {
+            let one = AmfVariant::from_i64(1);
+            if !comp.set_prop(ltr.max_num_ref_frames, one, false)? {
+                tracing::warn!("AMF kept its own reference count for a client that takes one");
+            }
+        }
+        let ltr_wanted = ltr_wanted() && !self.single_reference;
+        if let Some(ltr) = p.ltr.as_ref().filter(|_| ltr_wanted) {
             // LTR needs >1 ref frames and is mutually exclusive with intra-refresh.
             let ref_ok = comp.set_prop(
                 ltr.max_num_ref_frames,

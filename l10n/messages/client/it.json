@@ -1085,6 +1085,8 @@
 	"player_audio_output_host": "L’host",
 	"player_echo_cancel": "Cancellazione dell’eco",
 	"player_echo_cancel_hint": "Evita che il microfono capti l’audio dello streaming.",
+	"player_low_latency_audio": "Audio a bassa latenza",
+	"player_low_latency_audio_hint": "Riproduce l’audio stereo con meno ritardo. Disattivala se non senti nulla.",
 	"player_spatial_audio": "Audio spaziale",
 	"player_spatial_audio_hint": "Se attivato, il suono proviene dalla finestra. Se disattivato, senti il mix originale del gioco così com’è.",
 	"player_audio_route": "Elaborazione audio",

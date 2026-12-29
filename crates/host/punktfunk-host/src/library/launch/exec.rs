@@ -269,6 +269,7 @@ pub(crate) fn win_quote(s: &str) -> String {
 mod exec_tests {
     use super::*;
     use crate::plugins::manifest::ExecTemplate;
+    use crate::test_support::abs;
 
     fn manifest() -> PluginManifest {
         let mut exec = BTreeMap::new();
@@ -279,7 +280,7 @@ mod exec_tests {
                 args: vec![
                     "-f".into(),
                     "-L".into(),
-                    "/opt/emu/cores/{core}.so".into(),
+                    abs("/opt/emu/cores/{core}.so"),
                     "{rom}".into(),
                 ],
                 params: BTreeMap::from([
@@ -292,7 +293,7 @@ mod exec_tests {
         PluginManifest {
             schema: 1,
             id: "rom-manager".into(),
-            reads: vec!["/games".into(), "/opt/emu".into()],
+            reads: vec![abs("/games"), abs("/opt/emu")],
             exec,
             ..Default::default()
         }
@@ -307,12 +308,16 @@ mod exec_tests {
         super::build(m, template, args, false)
     }
 
+    /// A value from the root is a path of this OS ([`abs`]).
     fn args(pairs: &[(&str, &str)]) -> Vec<LaunchArg> {
         pairs
             .iter()
             .map(|(name, value)| LaunchArg {
                 name: (*name).to_string(),
-                value: (*value).to_string(),
+                value: match value.starts_with('/') {
+                    true => abs(value),
+                    false => (*value).to_string(),
+                },
             })
             .collect()
     }
@@ -334,8 +339,8 @@ mod exec_tests {
             vec![
                 "-f",
                 "-L",
-                "/opt/emu/cores/snes9x.so",
-                "/games/snes/Mario.sfc"
+                &abs("/opt/emu/cores/snes9x.so"),
+                &abs("/games/snes/Mario.sfc")
             ]
         );
     }
@@ -427,12 +432,13 @@ mod exec_tests {
             )
             .unwrap()
             .program,
-            "/games/itch/quail/quail"
+            abs("/games/itch/quail/quail")
         );
         // ...but only inside the roots the plugin may reach.
         assert!(build(&m, "game", Some(&args(&[("game", "/usr/bin/sudo")]))).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_flatpak_reads_the_root_that_holds_its_game_and_nothing_more() {
         let mut m = manifest();
@@ -498,7 +504,8 @@ mod exec_tests {
             ])),
         )
         .unwrap();
-        assert_eq!(r.args, vec!["/games/x.sfc", "--fullscreen", "--verbose"]);
+        let rom = abs("/games/x.sfc");
+        assert_eq!(r.args, vec![rom.as_str(), "--fullscreen", "--verbose"]);
         // Absent is fine for a list; absent is not fine for the rom.
         assert!(build(&m, "with-flags", Some(&args(&[("rom", "/games/x.sfc")]))).is_ok());
         assert!(build(&m, "with-flags", Some(&args(&[("extra", "--x")]))).is_err());
@@ -507,7 +514,7 @@ mod exec_tests {
     #[test]
     fn an_exe_outside_the_declared_roots_is_refused() {
         let mut m = manifest();
-        m.exec.get_mut("retroarch").unwrap().exe = "/usr/bin/sudo".into();
+        m.exec.get_mut("retroarch").unwrap().exe = abs("/usr/bin/sudo");
         assert_eq!(
             build(
                 &m,

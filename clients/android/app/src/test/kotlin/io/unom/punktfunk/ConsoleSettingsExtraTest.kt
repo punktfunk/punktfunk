@@ -69,6 +69,7 @@ class ConsoleSettingsExtraTest {
             gamepadUiEnabled = false,
             gamepadUiMode = GAMEPAD_UI_ALWAYS,
             lowLatencyMode = false,
+            lowLatencyAudio = false,
             rumbleOnPhone = true,
             gyroOnPhone = true,
             dsCapture = false,
@@ -77,6 +78,7 @@ class ConsoleSettingsExtraTest {
         assertEquals(want.gamepadUiEnabled, got.gamepadUiEnabled)
         assertEquals(want.gamepadUiMode, got.gamepadUiMode)
         assertEquals(want.lowLatencyMode, got.lowLatencyMode)
+        assertEquals(want.lowLatencyAudio, got.lowLatencyAudio)
         assertEquals(want.rumbleOnPhone, got.rumbleOnPhone)
         assertEquals(want.gyroOnPhone, got.gyroOnPhone)
         assertEquals(want.dsCapture, got.dsCapture)

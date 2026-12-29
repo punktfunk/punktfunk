@@ -204,6 +204,8 @@ h2 = "0.4"
 tempfile = "3"
 # The C ABI, driven from Rust by the native plane's connection round-trip tests (native.rs).
 punktfunk-ffi = { path = "../../client/punktfunk-ffi", features = ["quic"] }
+# Codecs to offer on a Windows box with no GPU.
+pf-encode = { path = "../pf-encode", features = ["test-support"] }
 # The scripted `FakeCapturer` the stream-loop tests drive.
 pf-capture = { path = "../pf-capture", features = ["test-support"] }
 # The invite server's logic, which the registration tests run against.

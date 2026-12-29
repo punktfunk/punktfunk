@@ -1,8 +1,8 @@
 //! The active keyboard layout, read for what a key code can't say: which of `kVK_ANSI_Grave`
-//! and `kVK_ISO_Section` it puts left of Z ([`iso_left_of_z`]), and what each key types
-//! ([`typed_keys`]).
+//! and `kVK_ISO_Section` it puts left of Z ([`iso_left_of_z`]), what each key types
+//! ([`typed_keys`]), and which key types a character ([`stroke`]).
 
-use crate::cgevent_plan::{is_iso_key, mac_key, on_layout, KVK_GRAVE};
+use crate::cgevent_plan::{is_iso_key, mac_key, on_layout, Stroke, KVK_GRAVE};
 use objc2_core_foundation::{CFData, CFRetained, CFString, CFType};
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -16,6 +16,7 @@ const MAIN_ANSWER: Duration = Duration::from_millis(100);
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+    fn TISCopyCurrentKeyboardInputSource() -> Option<NonNull<CFType>>;
     fn TISCopyCurrentKeyboardLayoutInputSource() -> Option<NonNull<CFType>>;
     fn TISGetInputSourceProperty(source: &CFType, key: &CFString) -> *const c_void;
     fn LMGetKbdType() -> u8;
@@ -48,6 +49,17 @@ pub(crate) fn typed_keys() -> Vec<(u8, char)> {
     on_main(|| Some(active()?.typed_keys())).unwrap_or_default()
 }
 
+/// The key that types `c` under the active layout. `None` for a character no single key types,
+/// and while an input method is active: it would take the key as its own spelling, and it has no
+/// key data to look `c` up in.
+pub(crate) fn stroke(c: char) -> Option<Stroke> {
+    on_main(move || {
+        // SAFETY: called on the main thread. A Copy function answers a retained object or null.
+        let source = unsafe { CFRetained::from_raw(TISCopyCurrentKeyboardInputSource()?) };
+        Layout::of(&source)?.stroke(c)
+    })
+}
+
 /// Ask on the main thread, the only one Text Input Sources answers on. `None` with no answer in
 /// [`MAIN_ANSWER`].
 fn on_main<T: Send + 'static>(ask: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
@@ -63,6 +75,24 @@ fn active() -> Option<Layout> {
     // SAFETY: called on the main thread. A Copy function answers a retained object or null.
     let source = unsafe { CFRetained::from_raw(TISCopyCurrentKeyboardLayoutInputSource()?) };
     Layout::of(&source)
+}
+
+/// Every stroke of the typing area, the fewest modifiers first, then those of the two keys only a
+/// Japanese keyboard has. The keypad is left out: a terminal reads its keys as commands.
+fn typing_strokes() -> impl Iterator<Item = Stroke> {
+    [0x00..=KVK_GRAVE, 0x5D..=0x5E]
+        .into_iter()
+        .flat_map(|codes| {
+            [(false, false), (true, false), (false, true), (true, true)]
+                .into_iter()
+                .flat_map(move |(shift, option)| {
+                    codes.clone().map(move |code| Stroke {
+                        code,
+                        shift,
+                        option,
+                    })
+                })
+        })
 }
 
 /// An input source's key data, a `UCKeyboardLayout`.
@@ -90,6 +120,17 @@ impl Layout {
             .collect()
     }
 
+    fn stroke(&self, c: char) -> Option<Stroke> {
+        // SAFETY: takes nothing and returns a byte.
+        self.stroke_on(c, unsafe { LMGetKbdType() })
+    }
+
+    /// [`Self::stroke`] on a keyboard of type `keyboard`.
+    fn stroke_on(&self, c: char, keyboard: u8) -> Option<Stroke> {
+        let wanted = c.to_string();
+        typing_strokes().find(|&key| self.press(key, keyboard, 0).as_ref() == Some(&wanted))
+    }
+
     /// What the key `code` types with no modifier; a dead key, its accent.
     fn types(&self, code: u16) -> Option<char> {
         // SAFETY: takes nothing and returns a byte.
@@ -99,17 +140,31 @@ impl Layout {
     /// [`Self::types`] on a keyboard of type `keyboard`: some layouts move the ISO key by it.
     fn types_on(&self, code: u16, keyboard: u8) -> Option<char> {
         const NO_DEAD_KEYS: u32 = 1;
+        let key = Stroke {
+            code,
+            shift: false,
+            option: false,
+        };
+        self.press(key, keyboard, NO_DEAD_KEYS)?.chars().next()
+    }
+
+    /// What `key` types alone. A dead key types nothing, unless `options` say its accent.
+    fn press(&self, key: Stroke, keyboard: u8, options: u32) -> Option<String> {
+        /// Carbon's `shiftKey` and `optionKey`, shifted right by 8 as `UCKeyTranslate` reads them.
+        const SHIFT: u32 = 0x02;
+        const OPTION: u32 = 0x08;
+        let modifiers = u32::from(key.shift) * SHIFT + u32::from(key.option) * OPTION;
         let (mut dead, mut len, mut out) = (0, 0, [0u16; 4]);
         // SAFETY: the data is a `UCKeyboardLayout` that outlives the call; the out pointers are
         // live locals and `out` has room for the 4 units it is said to hold.
         let status = unsafe {
             UCKeyTranslate(
                 self.0.byte_ptr().cast(),
-                code,
+                key.code,
                 0,
-                0,
+                modifiers,
                 keyboard.into(),
-                NO_DEAD_KEYS,
+                options,
                 &mut dead,
                 out.len(),
                 &mut len,
@@ -117,7 +172,7 @@ impl Layout {
             )
         };
         let typed = out.get(..len).filter(|_| status == 0)?;
-        char::decode_utf16(typed.iter().copied()).next()?.ok()
+        String::from_utf16(typed).ok()
     }
 }
 
@@ -131,9 +186,12 @@ mod tests {
         fn TISCreateInputSourceList(filter: &CFDictionary, all: bool) -> Option<NonNull<CFArray>>;
     }
 
-    /// A layout macOS ships, installed or not.
-    fn shipped(name: &str) -> Layout {
-        let id = CFString::from_str(&format!("com.apple.keylayout.{name}"));
+    /// The layout of an input source macOS ships, installed or not; `None` for an input method.
+    fn layout_of(name: &str) -> Option<Layout> {
+        /// Text Input Sources crashes under two threads, and tests run on several.
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let id = CFString::from_str(name);
         // SAFETY: a constant of the framework.
         let key = unsafe { kTISPropertyInputSourceID };
         let named = CFDictionary::<CFString, CFString>::from_slices(&[key], &[&id]);
@@ -143,7 +201,11 @@ mod tests {
         };
         // SAFETY: the list holds input sources, which are CFTypes.
         let found = unsafe { found.cast_unchecked::<CFType>() };
-        Layout::of(&found.get(0).expect(name)).expect(name)
+        Layout::of(&found.get(0).expect(name))
+    }
+
+    fn shipped(name: &str) -> Layout {
+        layout_of(&format!("com.apple.keylayout.{name}")).expect(name)
     }
 
     /// What macOS itself types must be what a PC keyboard prints on the key each VK names. A
@@ -186,6 +248,55 @@ mod tests {
                     "{name} VK {vk:#04x}"
                 );
             }
+        }
+    }
+
+    /// A German Mac's own keys; none for an accent behind a dead key, a composed letter or an
+    /// emoji.
+    #[test]
+    fn a_character_has_the_key_that_types_it() {
+        const ISO: u8 = 41;
+        let key = |code, shift, option| {
+            Some(Stroke {
+                code,
+                shift,
+                option,
+            })
+        };
+        let german = shipped("German");
+        for (c, want) in [
+            (' ', key(0x31, false, false)),
+            ('z', key(0x10, false, false)),
+            ('Z', key(0x10, true, false)),
+            ('ß', key(0x1B, false, false)),
+            ('<', key(KVK_GRAVE, false, false)),
+            ('@', key(0x25, false, true)),
+            ('\\', key(0x1A, true, true)),
+            ('*', key(0x1E, true, false)),
+            ('^', None),
+            ('é', None),
+            ('\u{1F600}', None),
+        ] {
+            assert_eq!(german.stroke_on(c, ISO), want, "{c:?}");
+        }
+        for name in ["US", "ABC"] {
+            let layout = shipped(name);
+            for c in ' '..='~' {
+                assert!(layout.stroke_on(c, ISO).is_some(), "{name} {c:?}");
+            }
+        }
+        assert_eq!(shipped("US").stroke_on('_', ISO), key(0x1B, true, false));
+    }
+
+    /// An input method has no key data, which is how [`stroke`] tells it from a layout.
+    #[test]
+    fn an_input_method_has_no_layout() {
+        for id in [
+            "com.apple.inputmethod.SCIM.ITABC",
+            "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese",
+            "com.apple.inputmethod.Korean.2SetKorean",
+        ] {
+            assert!(layout_of(id).is_none(), "{id}");
         }
     }
 }

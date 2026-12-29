@@ -57,7 +57,7 @@ advanced setting changed**; choose that to see it. While you edit a
 | **General** | **Interface size**, **Advanced statistics**, **Statistics position**, **Statistics size**, **Exit hint**, **Reduce interface resolution** |
 | **Display** | **Smoothness buffer**, **Render scale**, **Full chroma (4:4:4)**, **10-bit SDR**, **V-Sync**, **Follow variable refresh**, **Host compositor**, **Video decoder**, **GPU**, **Low-latency mode**, **Keep screen awake**, **Game picture mode** |
 | **Input** | **Raw mouse input** |
-| **Audio** | **Audio quality**, **Play audio on**, **Echo cancellation**, **Audio processing** |
+| **Audio** | **Audio quality**, **Play audio on**, **Echo cancellation**, **Low-latency audio**, **Audio processing** |
 | **Controllers** | **Forward controllers**, **Guide button**, **Controller haptics**, **Controller speaker**, **Controller microphone**, **DualSense over USB** |
 
 ## Screen
@@ -183,6 +183,7 @@ Windows it is called **Check network…** there.
 | **Play audio on** | This device | Where you hear the host. **This device**: the host's own speakers are silent while you stream. **This device and the host**: both play. **The host**: only the host's speakers play. With several devices connected, the host's speakers play as soon as one device asks for it. | All |
 | **Stream microphone** | Off | Sends this device's microphone to the host, for voice chat in a game. You can [mute it with a shortcut](/docs/shortcuts#muting-your-microphone). | All but Apple TV |
 | **Echo cancellation** | On | Keeps the sound from your speakers out of your microphone, so friends don't hear the game twice. Turn it off if your microphone removes echo itself. See [Why do I hear myself](/docs/echo). | All but Apple TV |
+| **Low-latency audio** | On | Plays stereo sound with less delay. Turn it off if you hear no sound. | Android |
 | **Audio processing** | Software | **Offload** lets the TV decode the sound, which saves processor time. Not every TV supports it. | LG TV |
 | **Spatial audio** | On | When on, the sound comes from the window. When off, you hear the game's own mix as it is. | Apple Vision Pro |
 | **Speaker**, **Microphone** | System default | Which speakers or headphones play the stream, and which microphone is sent. | Linux, Windows, Mac. A Mac also has **Microphone channel**. |
@@ -197,7 +198,7 @@ Windows it is called **Check network…** there.
 | Setting | Default | What it does | Where |
 |---|---|---|---|
 | **Controller type** | Automatic | Which controller games on the host see. **Automatic** matches the one you hold. An Xbox controller has no gyro: for motion controls, choose DualSense, DualShock 4 or Steam Deck. See [Controller types](/docs/controller-types). | All |
-| **Controller rumble** | On | When off, controllers never vibrate, in a stream or in the menus. A DualSense's fine haptics have a setting of their own, **Controller haptics**. On a Mac they follow this one. A Steam Controller 2 follows Steam on the host, unless you play it as another **Controller type**. | All |
+| **Controller rumble** | On | When off, controllers never vibrate, in a stream or in the menus. A DualSense's fine haptics have a setting of their own, **Controller haptics**. On a Mac and a PS5 they follow this one. A Steam Controller 2 follows Steam on the host, unless you play it as another **Controller type**. | All |
 | **Forward controllers** | On | Sends this device's controllers to the host. Turn it off if they reach the host another way, such as [USB passthrough](/docs/plugin-setup#recipe-full-controller-passthrough-virtualhere). On Linux and Windows, you then [leave a stream](/docs/shortcuts#leaving-with-a-controller) with the keyboard. | All |
 | **Guide button** | Automatic | What the Xbox, PS or Steam button does while you stream: **Send to host** opens the host's menu, **This device** your own. **Automatic** keeps it on this device only in Steam's Game Mode. See [the guide button](/docs/shortcuts#the-guide-button-xbox--ps--steam-and-quick-access). | All |
 | **Controller haptics** | On | Plays a DualSense's fine-grained haptics on the controller, over USB or Bluetooth, in games and in the menus. See [Controller audio](/docs/controller-audio). | Linux, Windows, Android, LG TV |
@@ -319,6 +320,7 @@ have fewer settings than the apps above. The ones they have do the same and are 
 | **Audio channels** | Yes ¹ | Yes | — | — | Automatic |
 | **Mouse input**, **Invert scroll direction** | Yes | — | — | — | Yes |
 | **Controller type** | Yes ² | Yes ² | Yes ² | — | — |
+| **Controller rumble** | Yes | Yes | Yes | — | — |
 | **Quick actions** | Yes | Yes | Yes | — | — |
 | **Shortcuts** | Yes | Yes | Yes | — | Yes |
 | **Statistics overlay**, **Advanced statistics** | Yes | Yes | Yes | — | Yes |

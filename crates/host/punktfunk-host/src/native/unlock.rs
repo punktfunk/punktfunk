@@ -700,7 +700,7 @@ mod tests {
     /// device while the box allows no takeover, nor one that a friend invite let in.
     #[test]
     fn an_open_desktop_goes_by_the_rule_for_a_seat_in_use() {
-        use crate::session_launch::launch_rows::in_scratch_child_with;
+        use crate::test_support::in_scratch_child_with;
         use crate::vdisplay::policy::{prefs, ClientOverlay, DisplayPolicy, ModeConflict};
         const TEST: &str = "an_open_desktop_goes_by_the_rule_for_a_seat_in_use";
         let mut in_child = false;

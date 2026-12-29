@@ -881,10 +881,17 @@ fn os_error(e: windows::core::Error) -> io::Error {
 mod tests {
     use super::*;
 
-    /// A grant's root as a canonical temp folder, so it compares as the OS resolves it.
+    /// A grant's root as a canonical temp folder, so it compares as the OS resolves it. Windows
+    /// grants network shares alone, so there it is the folder on this computer's `C$` share,
+    /// which takes an administrator.
     fn folder() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let root = {
+            let local = root.to_str().unwrap().trim_start_matches(r"\\?\");
+            PathBuf::from(format!(r"\\localhost\{}", local.replacen(':', "$", 1)))
+        };
         (dir, root)
     }
 

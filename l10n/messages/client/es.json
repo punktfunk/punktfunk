@@ -1085,6 +1085,8 @@
 	"player_audio_output_host": "El host",
 	"player_echo_cancel": "Cancelación de eco",
 	"player_echo_cancel_hint": "Evita que tu micrófono capte el sonido de la transmisión.",
+	"player_low_latency_audio": "Audio de baja latencia",
+	"player_low_latency_audio_hint": "Reproduce el sonido estéreo con menos retraso. Desactívalo si no se oye nada.",
 	"player_spatial_audio": "Audio espacial",
 	"player_spatial_audio_hint": "Activado, el sonido viene de la ventana. Desactivado, oyes la mezcla del propio juego tal cual.",
 	"player_audio_route": "Procesamiento de audio",

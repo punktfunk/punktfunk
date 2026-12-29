@@ -55,6 +55,7 @@
     { "key": "audio_format", "category": "audio", "advanced": true, "options": ["opus", "lossless441", "lossless48", "lossless882", "lossless96", "lossless1764"], "default": "opus", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "audio_output", "category": "audio", "advanced": true, "options": ["client", "both", "host"], "default": "client", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "echo_cancel", "category": "audio", "advanced": true, "default": true, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
+    { "key": "low_latency_audio", "category": "audio", "advanced": true, "default": true, "preset": false, "on": ["android"] },
     { "key": "audio_route", "category": "audio", "advanced": true, "options": ["software", "ndlopus"], "default": "software", "preset": false, "on": ["webos"] },
     { "key": "spatial_audio", "category": "audio", "advanced": false, "default": true, "preset": false, "on": ["apple"] },
 
@@ -68,7 +69,7 @@
     { "key": "cursor_gestures", "category": "input", "advanced": false, "default": false, "preset": false, "on": ["webos"] },
 
     { "key": "gamepad", "category": "controllers", "advanced": false, "options": ["auto", "xbox360", "xboxone", "dualsense", "dualshock4", "steamdeck", "steamcontroller2"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
-    { "key": "pad_rumble", "category": "controllers", "advanced": false, "default": true, "preset": false, "on": ["desktop", "android", "apple", "webos"] },
+    { "key": "pad_rumble", "category": "controllers", "advanced": false, "default": true, "preset": false, "on": ["desktop", "android", "apple", "webos", "ps5"] },
     { "key": "rumble_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gyro_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gamepad_forwarding", "category": "controllers", "advanced": true, "default": true, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },

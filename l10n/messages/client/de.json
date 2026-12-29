@@ -1147,6 +1147,8 @@
 	"player_audio_output_host": "Nur der Host",
 	"player_echo_cancel": "Echounterdrückung",
 	"player_echo_cancel_hint": "Verhindert, dass dein Mikrofon den Ton des Streams aufnimmt.",
+	"player_low_latency_audio": "Latenzarmer Ton",
+	"player_low_latency_audio_hint": "Spielt Stereoton mit weniger Verzögerung. Schalte die Option aus, wenn du keinen Ton hörst.",
 	"player_spatial_audio": "3D-Audio",
 	"player_spatial_audio_hint": "Ist es an, kommt der Ton aus dem Fenster. Ist es aus, hörst du den Mix des Spiels unverändert.",
 	"player_audio_route": "Audioverarbeitung",

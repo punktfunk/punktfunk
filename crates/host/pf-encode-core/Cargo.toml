@@ -19,6 +19,8 @@ pf-video-codec = { path = "../../core/pf-video-codec" }
 pf-driver-proto = { path = "../pf-driver-proto" }
 anyhow = "1"
 tracing = "0.1"
+# Reads the backends' streams back as a client does, in `test-support` alone.
+pf-bitstream = { path = "../../codec/pf-bitstream", optional = true }
 # `nvEncodeAPI` types for `nvenc_core`/`nvenc_status`/`nvenc_session`, which serve the Linux CUDA
 # and the Windows D3D11 backend alike. Pinned exactly here, in pf-encode and in pf-encode-win:
 # one maintainer and little use, so a new release is read before it builds into the encoder.
@@ -42,7 +44,7 @@ pyrowave = ["dep:pyrowave-sys"]
 vulkan-encode = []
 # Helpers for the backends' tests: `pyrowave_wire::unwindow`, the `pyrowave_ffi::oracle` decoder,
 # and the `smoke_pattern` drivers. Never in a shipped build.
-test-support = []
+test-support = ["dep:pf-bitstream"]
 
 [lints]
 workspace = true
