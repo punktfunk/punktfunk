@@ -103,6 +103,7 @@ impl Paired {
             mgmt: self.host.port,
             fp_hex: self.fp(),
             req,
+            profile: None,
         };
         self.run.send(cmd);
     }

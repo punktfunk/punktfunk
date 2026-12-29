@@ -3,6 +3,7 @@
 use super::*;
 use crate::model::ProfilesAnswer;
 use pf_client_core::profiles::{ListedProfile, UnlockNeed};
+use pf_client_core::sides::{SideId, Sides, Who};
 
 /// A host's people, the third behind a password.
 const PEOPLE: [(&str, &str); 4] = [
@@ -36,7 +37,16 @@ pub(super) fn console(stack: Vec<Screen>, n: usize) -> (Shell, ConsoleShared) {
         host.id = host.saved.then(|| host.key.clone());
     }
     console.set_hosts(all);
-    let mut opts = test_options();
+    over(console, test_options(), stack, n)
+}
+
+/// A console on the hosts that `console` has, whose first one has `n` people.
+fn over(
+    console: ConsoleShared,
+    mut opts: ConsoleOptions,
+    stack: Vec<Screen>,
+    n: usize,
+) -> (Shell, ConsoleShared) {
     opts.profiles = true;
     let (library, bus) = (LibraryShared::default(), ConsoleBus::default());
     let mut s = Shell::new(console.clone(), library, bus, opts, stack).unwrap();
@@ -310,6 +320,140 @@ fn a_pick_in_the_people_sheet_is_remembered() {
     open(&mut s, "person");
     press(&mut s, MenuEvent::Confirm);
     assert_eq!(picked(&mut s), ("aa11".into(), None));
+}
+
+/// A window split in two: the console of the side that was there first, and that of the new one.
+struct Two {
+    sides: Sides,
+    first: Shell,
+    new: Shell,
+    /// The hosts of both.
+    hosts: ConsoleShared,
+}
+
+impl Two {
+    fn new() -> Two {
+        let (mut first, hosts) = console(home(), 3);
+        let mut rows = hosts.hosts_snapshot().0;
+        rows[1].online = true;
+        hosts.set_hosts(rows);
+        let mut sides = Sides::new(4);
+        first.set_sides(&sides, SideId::FIRST, |_| None);
+        let side = sides.open(Who::Pad(2)).unwrap();
+        first.set_sides(&sides, SideId::FIRST, |_| None);
+        let new = Two::opened(&first, &hosts, &sides, side);
+        let mut two = Two {
+            sides,
+            first,
+            new,
+            hosts,
+        };
+        two.frame();
+        two
+    }
+
+    /// The console of `side`, new over what the device has stored.
+    fn opened(first: &Shell, hosts: &ConsoleShared, sides: &Sides, side: SideId) -> Shell {
+        let mut opts = test_options();
+        opts.store = Some(first.store.clone());
+        let (mut new, _) = over(hosts.another(), opts, home(), 3);
+        new.set_sides(sides, side, |_| None);
+        new
+    }
+
+    /// Both show what is stored by now.
+    fn frame(&mut self) {
+        settle(&mut self.first);
+        settle(&mut self.new);
+    }
+
+    /// The hosts that they are on, and the stored one.
+    fn on(&mut self) -> (String, String, Option<String>) {
+        self.frame();
+        let on = |s: &Shell| s.host_in_use().unwrap().key.clone();
+        let stored = self.first.store.load().default_host;
+        (on(&self.first), on(&self.new), stored)
+    }
+
+    /// Who plays on the first host in each.
+    fn people(&mut self) -> [Option<String>; 2] {
+        self.frame();
+        [&self.first, &self.new].map(|s| s.hosts[0].remembered().map(|p| p.id.clone()))
+    }
+}
+
+/// OK on `item` in the sheet of `chip`, and what the console asks for then.
+fn pick(s: &mut Shell, chip: &str, item: &str) -> Vec<ConsoleCmd> {
+    open(s, chip);
+    s.bus.drain();
+    assert!(s.picture.go_to(item), "{item}");
+    press(s, MenuEvent::Confirm);
+    settle(s);
+    s.bus.drain()
+}
+
+/// The library that a console asked for: its host, and whose it is.
+fn fetched(cmds: &[ConsoleCmd]) -> Option<(&str, Option<&str>)> {
+    cmds.iter().find_map(|c| match c {
+        ConsoleCmd::FetchLibrary {
+            fp_hex, profile, ..
+        } => Some((fp_hex.as_str(), profile.as_deref())),
+        _ => None,
+    })
+}
+
+/// Each side of a split window is on a host of its own. The device stores what the side picks that has
+/// been open longest, and a new side opens on that.
+#[test]
+fn a_side_has_its_own_host_in_use() {
+    let [aa, bb] = ["aa11", "bb22"].map(String::from);
+    let mut two = Two::new();
+    let asked = pick(&mut two.new, "host", "host bb22");
+    assert_eq!(fetched(&asked), Some(("bb22", None)));
+    assert_eq!(two.on(), (aa.clone(), bb.clone(), None));
+
+    let mut two = Two::new();
+    pick(&mut two.first, "host", "host bb22");
+    assert_eq!(two.on(), (bb.clone(), aa.clone(), Some(bb.clone())));
+
+    let third = two.sides.open(Who::Pad(3)).unwrap();
+    let mut third = Two::opened(&two.first, &two.hosts, &two.sides, third);
+    settle(&mut third);
+    assert_eq!(third.host_in_use().unwrap().key, bb);
+
+    // The side that is left takes over what the first one did.
+    let new = two.new.split.as_ref().unwrap().this;
+    two.sides.close(SideId::FIRST);
+    two.new.set_sides(&two.sides, new, |_| None);
+    pick(&mut two.new, "host", "host aa11");
+    assert_eq!(two.on().2, Some(aa));
+}
+
+/// Each side plays as a person of its own, and "Always ask" is for one side too. The device stores
+/// only what the side picks that has been open longest.
+#[test]
+fn a_side_has_its_own_person() {
+    let id = |id: &str| Some(id.to_owned());
+    let stores = |c: &ConsoleCmd| matches!(c, ConsoleCmd::SetProfile { .. });
+    let mut two = Two::new();
+    let asked = pick(&mut two.new, "person", "who jonas reed");
+    assert_eq!(fetched(&asked), Some(("aa11", Some("jonas reed"))));
+    assert!(!asked.iter().any(stores));
+    assert_eq!(two.people(), [None, id("jonas reed")]);
+
+    let asked = pick(&mut two.first, "person", "who mara");
+    let stored = asked.into_iter().find_map(|c| match c {
+        ConsoleCmd::SetProfile { profile, .. } => profile,
+        _ => None,
+    });
+    let mut rows = two.hosts.hosts_snapshot().0;
+    rows[0].profile = stored;
+    two.hosts.set_hosts(rows);
+    assert_eq!(two.people(), [id("mara"), id("jonas reed")]);
+
+    let asked = pick(&mut two.new, "person", "ask");
+    assert!(!asked.iter().any(stores));
+    assert_eq!(two.people(), [id("mara"), None]);
 }
 
 /// Under a sheet the page's legend is empty: the sheet's keys stand at its own foot.

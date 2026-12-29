@@ -621,7 +621,9 @@ It can carry players' numbers, a battery and a dot for whether the host answers.
 
 **Host in use**: the paired host that the console is on. The bar names it, Home and Games show its
 library, and a launch opens on it. It is the stored default host, or the first paired one while none
-is.
+is. Each side of a split window has its own: a side opens on the stored one, and only the side that
+has been open longest stores what is picked there. Who plays on a host is each side's own in the same
+way.
 
 **Home row**: one of the rows of titles on Home, named for why its titles are in it, such as Continue
 or Play again. Continue comes first. A person orders the others and hides them, and one without a

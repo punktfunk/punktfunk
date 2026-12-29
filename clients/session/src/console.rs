@@ -943,7 +943,8 @@ impl ServiceState {
                 mgmt,
                 fp_hex,
                 req,
-            } => self.fetch_library(to, addr, port, mgmt, fp_hex, req),
+                profile,
+            } => self.fetch_library(to, addr, port, mgmt, (fp_hex, profile), req),
             ConsoleCmd::RefreshRunning { addr, mgmt, fp_hex } => {
                 self.refresh_running(to, addr, mgmt, fp_hex);
             }
@@ -984,9 +985,10 @@ impl ServiceState {
                 port,
                 fp_hex,
                 host_name,
+                profile,
             } => {
                 let side = self.consoles[at].side;
-                self.pad_session(to, side, req, addr, port, fp_hex, host_name);
+                self.pad_session(to, side, req, addr, port, (fp_hex, profile), host_name);
             }
             // The pad session's worker ends it when it sees its takeover gone.
             ConsoleCmd::LeavePadSession { .. } => {}
@@ -1203,7 +1205,7 @@ impl ServiceState {
         addr: String,
         port: u16,
         mgmt: u16,
-        fp_hex: String,
+        (fp_hex, profile): (String, Option<String>),
         req: RequestKey,
     ) {
         // Opening a library is the earliest signal that somebody intends to play, so the box
@@ -1216,11 +1218,6 @@ impl ServiceState {
             .filter(|_| trust::Settings::load().auto_wake)
             .map(|h| h.mac.clone())
             .unwrap_or_default();
-        // The console plays as a remembered pick only, so its shelf is that profile's.
-        let profile = host
-            .and_then(|h| h.profile.as_ref())
-            .filter(|p| p.remember)
-            .map(|p| p.id.clone());
         spawn_fetch(
             to.library.clone(),
             addr,
@@ -1439,7 +1436,7 @@ impl ServiceState {
     /// The controllers of `side` play on a host with no picture, until the console drops the
     /// takeover of `req` or the host ends the session. A worker like the speed test's: the
     /// shell raised the takeover, and this advances it and holds the session. A refusal is a
-    /// notice. The dial follows the profile this device remembers for the host. The card's
+    /// notice. The dial is as `profile`, whom that side plays as on the host. The card's
     /// switch for the host's sound shows once the host turns out to send it.
     #[allow(clippy::too_many_arguments)]
     fn pad_session(
@@ -1449,7 +1446,7 @@ impl ServiceState {
         req: RequestKey,
         addr: String,
         port: u16,
-        fp_hex: String,
+        (fp_hex, profile): (String, Option<String>),
         host_name: String,
     ) {
         use pf_client_core::pad_session::{connect, HostSound, PadDial};
@@ -1476,9 +1473,6 @@ impl ServiceState {
             let (settings, _) = trust::effective_settings(Some(&fp_hex), &addr, port, None, None);
             let (kind, leave) = pad_session_setup(&gamepad, side, &settings);
             let sound = pf_client_core::pad_session::PadSound::of(&settings);
-            let remembered = saved
-                .and_then(|h| h.profile.as_ref())
-                .filter(|p| p.remember);
             let dial = PadDial {
                 host: addr,
                 port,
@@ -1486,7 +1480,7 @@ impl ServiceState {
                 // Only a paired card offers this, so the host has a record.
                 advert_pq: None,
                 identity,
-                profile: remembered.map(|p| p.id.clone()),
+                profile,
                 gamepad: kind,
                 sound,
                 join,

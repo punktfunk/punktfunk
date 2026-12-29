@@ -23,7 +23,7 @@ pub(crate) struct Small {
 
 impl Small {
     fn cut(&self, ctx: &Ctx) -> Option<Rc<Cut>> {
-        let host = in_use(ctx.hosts, ctx.settings)?;
+        let host = in_use(ctx.hosts, ctx.settings, ctx.split)?;
         Some(kept(&self.cut, From::of(host, 0, ctx), ctx, &self.covers))
     }
 

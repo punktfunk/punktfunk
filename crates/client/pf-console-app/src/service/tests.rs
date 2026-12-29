@@ -745,6 +745,7 @@ fn an_unpinned_row_asks_the_network_nothing() {
         mgmt: 47990,
         fp_hex: String::new(),
         req,
+        profile: None,
     });
     assert!(run.service.games.is_none(), "no fetch in flight");
     let (phase, _) = run.handles.library.shelf_for_test();

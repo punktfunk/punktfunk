@@ -194,13 +194,49 @@ impl Shell {
         self.hosts.iter().find(|h| h.key == key).cloned()
     }
 
-    /// The console is on `host` from here on, and after a restart. Games shows its shelf.
+    /// The console is on `host` from here on, and after a restart unless this side's picks are not
+    /// stored. Games shows its shelf.
     pub(super) fn use_host(&mut self, host: &HostRow) {
-        self.settings = self.store.load();
-        self.settings.default_host.clone_from(&host.id);
-        self.store.save(&self.settings);
+        let split = self.split.as_mut();
+        if split.as_ref().is_none_or(|s| s.stores()) {
+            self.settings = self.store.load();
+            self.settings.default_host.clone_from(&host.id);
+            self.store.save(&self.settings);
+        }
+        if let Some(picks) = split.and_then(|s| s.picks.as_mut()) {
+            picks.host.clone_from(&host.id);
+        }
         self.ask_who_plays();
         self.show_shelf(host);
+    }
+
+    /// Lays this side's own picks over what the device has stored. A host that the side learns of
+    /// only now starts as stored, and stays so when another side's pick is stored.
+    pub(super) fn keep_picks(&mut self) {
+        let used = self.host_in_use().and_then(|h| h.id.clone());
+        let Some(picks) = self.split.as_mut().and_then(|s| s.picks.as_mut()) else {
+            return;
+        };
+        picks.host = picks.host.take().or(used);
+        for h in self.hosts.iter_mut().filter(|h| h.paired) {
+            let person = picks.people.entry(h.fp_hex.clone());
+            h.profile
+                .clone_from(person.or_insert_with(|| h.profile.clone()));
+        }
+    }
+
+    /// Notes who plays on the host of row `key`, on a side with picks of its own. `true` where the
+    /// device is not to store it.
+    pub(super) fn keep_person(&mut self, key: &str, profile: &Option<ProfilePick>) -> bool {
+        let fp = self.hosts.iter().find(|h| h.key == key).map(|h| &h.fp_hex);
+        let Some(split) = &mut self.split else {
+            return false;
+        };
+        if let (Some(picks), Some(fp)) = (&mut split.picks, fp) {
+            picks.people.insert(fp.clone(), profile.clone());
+            self.events.read_hosts_again();
+        }
+        !split.stores()
     }
 
     /// Closes the sheet where it can't go on: under a card or a stream, on a screen that was `resized`,

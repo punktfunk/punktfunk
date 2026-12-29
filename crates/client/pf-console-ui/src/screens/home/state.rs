@@ -38,13 +38,18 @@ const UPDATE: &str = "\0update";
 /// Rows built on either side of one that shows or has focus.
 const NEAR: usize = 2;
 
-/// The host that the console is on: the stored one ([`pf_client_core::start::default_host`]) while
-/// it is paired, else the first that is.
-pub(crate) fn in_use<'h>(hosts: &'h [HostRow], settings: &Settings) -> Option<&'h HostRow> {
+/// The host that the console is on: the one its side picked for itself, else the stored one
+/// ([`pf_client_core::start::default_host`]), while it is paired, else the first that is.
+pub(crate) fn in_use<'h>(
+    hosts: &'h [HostRow],
+    settings: &Settings,
+    split: Option<&map::Split>,
+) -> Option<&'h HostRow> {
     let paired = || profiles::paired_hosts(hosts);
-    let stored = settings.default_host.as_deref();
-    let stored = stored.filter(|id| !id.is_empty());
-    let named = |h: &&HostRow| stored.is_some() && h.id.as_deref() == stored;
+    let own = split.and_then(|s| s.picks.as_ref()?.host.as_ref());
+    let on = own.or(settings.default_host.as_ref());
+    let on = on.filter(|id| !id.is_empty());
+    let named = |h: &&HostRow| on.is_some() && h.id.as_ref() == on;
     paired().find(named).or_else(|| paired().next())
 }
 
@@ -218,7 +223,8 @@ impl ScreenState for Home {
                 None
             }
             Msg::Fetch => {
-                let host = self.wants(ctx.hosts, ctx.settings, &ctx.library.req().host)?;
+                let host =
+                    self.wants(ctx.hosts, ctx.settings, ctx.split, &ctx.library.req().host)?;
                 self.asked = Some(who(host));
                 fx.cmds.push(ConsoleCmd::fetch_library(host));
                 None
@@ -354,7 +360,7 @@ fn who(h: &HostRow) -> (String, Option<String>) {
 /// The tiles before the titles of Continue: the desktop, one for each preset that is pinned to the
 /// host, and a newer version of this app.
 pub(super) fn leads(ctx: &Ctx) -> Vec<Lead> {
-    let Some(host) = in_use(ctx.hosts, ctx.settings) else {
+    let Some(host) = in_use(ctx.hosts, ctx.settings, ctx.split) else {
         return Vec::new();
     };
     let desktop = || c::lib_desktop().to_owned();
@@ -423,16 +429,17 @@ impl Home {
         &self,
         hosts: &'h [HostRow],
         settings: &Settings,
+        split: Option<&map::Split>,
         fetched: &str,
     ) -> Option<&'h HostRow> {
-        let h = in_use(hosts, settings)?;
+        let h = in_use(hosts, settings, split)?;
         let mine = |a: &(String, Option<String>)| a.0 != h.fp_hex || *a == who(h);
         let here = fetched == h.fp_hex && self.asked.as_ref().is_none_or(mine);
         ((h.online || h.local) && !here).then_some(h)
     }
 
     pub(super) fn page<'c>(&self, ctx: &'c Ctx) -> Page<'c> {
-        let Some(host) = in_use(ctx.hosts, ctx.settings) else {
+        let Some(host) = in_use(ctx.hosts, ctx.settings, ctx.split) else {
             return Page::Asks(ctx.hosts.iter().filter(|h| h.pin.is_none()).collect());
         };
         if !host.online && !host.local {
@@ -539,7 +546,7 @@ impl Home {
 
     /// What has focus in the rows of `cut`.
     fn item<'a>(&self, cut: &'a Cut, ctx: &'a Ctx) -> Option<On<'a>> {
-        let host = in_use(ctx.hosts, ctx.settings)?;
+        let host = in_use(ctx.hosts, ctx.settings, ctx.split)?;
         let leads = names(&leads(ctx));
         let (row, item) = cut.find(&self.at(ctx)?, &leads)?;
         Some(match item {
@@ -581,7 +588,7 @@ impl Home {
                         return None;
                     };
                     let of = of.get(i)?;
-                    let mut shelf = LibraryScreen::new(in_use(ctx.hosts, ctx.settings)?);
+                    let mut shelf = LibraryScreen::new(in_use(ctx.hosts, ctx.settings, ctx.split)?);
                     shelf.set_filter(of.key.clone(), of.label.clone());
                     shelf.adopt_art(self.covers.art.clone());
                     fx.push(Screen::Library(shelf));
@@ -641,7 +648,7 @@ impl Home {
     }
 
     fn act(&mut self, act: Act, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        let host = in_use(ctx.hosts, ctx.settings)?;
+        let host = in_use(ctx.hosts, ctx.settings, ctx.split)?;
         match act {
             Act::Wake => {
                 fx.cmds.push(ConsoleCmd::wake(&host.key, false));
@@ -694,7 +701,7 @@ impl Home {
     /// Takes in the pictures that are done and asks for those that are wanted, by what the last frame
     /// showed.
     fn frame(&mut self, seen: &Seen, ctx: &Ctx) {
-        let host = in_use(ctx.hosts, ctx.settings);
+        let host = in_use(ctx.hosts, ctx.settings, ctx.split);
         if self.host.as_deref() != host {
             self.host = host.cloned().map(Box::new);
         }
@@ -807,7 +814,7 @@ impl Home {
         let on = |name: &Option<String>| cut.find(name.as_ref()?, &named);
         let at = on(&self.at(ctx));
         let about = at.filter(|at| at.0 == 0).or_else(|| on(&self.big));
-        let host = || in_use(ctx.hosts, ctx.settings).map(|h| h.name.clone());
+        let host = || in_use(ctx.hosts, ctx.settings, ctx.split).map(|h| h.name.clone());
         let (name, facts) = match about {
             Some((row, Item::Title(i))) => {
                 let title = &cut.titles[row][i];

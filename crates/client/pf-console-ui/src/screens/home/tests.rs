@@ -558,7 +558,7 @@ fn home_shows_the_host_in_use() {
     bed.hosts.push(host("bb", "Office Tower"));
     bed.frames(2);
     let used = |bed: &mut Bed| {
-        bed.with(|_, ctx, _| in_use(ctx.hosts, ctx.settings).map(|h| h.name.clone()))
+        bed.with(|_, ctx, _| in_use(ctx.hosts, ctx.settings, ctx.split).map(|h| h.name.clone()))
     };
     assert_eq!(used(&mut bed).as_deref(), Some("Living Room PC"));
     bed.settings.default_host = Some("id-bb".into());

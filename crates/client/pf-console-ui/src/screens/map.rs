@@ -17,10 +17,12 @@ use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{Fonts, Frame};
 use crate::view::Host;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadInfo};
+use pf_client_core::profiles::ProfilePick;
 pub use pf_client_core::sides::MapAction;
 use pf_client_core::sides::{Rect as Part, SideId, Sides, Who};
 use pf_l10n::console as c;
 use skia_safe::{Canvas, Rect};
+use std::collections::HashMap;
 
 mod view;
 
@@ -52,11 +54,23 @@ pub(crate) struct SideFacts {
     pub plays: Option<Plays>,
 }
 
+/// The host that one side is on, and who plays on each paired host, for a side whose picks the
+/// device does not store. They start as what the device has stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Picks {
+    /// The id of the host's record. `None` until the side knows the hosts.
+    pub host: Option<String>,
+    /// By the host's fingerprint. `None` is "Always ask".
+    pub people: HashMap<String, Option<ProfilePick>>,
+}
+
 /// The sides, as the run loop tells each console, and the side this console draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Split {
     pub this: SideId,
     pub sides: Vec<SideFacts>,
+    /// What this side picked for itself. `None` where it goes by what the device has stored.
+    pub picks: Option<Picks>,
 }
 
 impl Split {
@@ -75,7 +89,17 @@ impl Split {
                 plays: plays(side),
             })
             .collect();
-        Split { this, sides }
+        Split {
+            this,
+            sides,
+            picks: None,
+        }
+    }
+
+    /// This side is the one that has been open longest. The device stores its picks and no other
+    /// side's.
+    pub(crate) fn stores(&self) -> bool {
+        self.sides.iter().all(|f| self.this <= f.side)
     }
 
     /// More than one side: the board groups and the map moves people.

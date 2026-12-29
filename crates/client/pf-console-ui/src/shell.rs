@@ -888,6 +888,7 @@ impl Shell {
             Event::Look => self.backdrop.borrow_mut().sync(&self.settings),
             Event::Hosts(hosts) => {
                 self.hosts = hosts;
+                self.keep_picks();
                 home::arrange(&mut self.hosts, &self.settings);
                 self.catch_up();
                 self.ask_who_plays();
@@ -1241,7 +1242,10 @@ impl Shell {
             return false;
         };
         let fetched = Events::fetched_host(&self.library);
-        !self.dialing() && home.wants(&self.hosts, &self.settings, &fetched).is_some()
+        !self.dialing()
+            && home
+                .wants(&self.hosts, &self.settings, self.split.as_ref(), &fetched)
+                .is_some()
     }
 
     /// Fetches those titles, and asks who plays there.
@@ -1254,7 +1258,7 @@ impl Shell {
         };
         let mut fx = Outbox::default();
         home.tell(home::Msg::Fetch, &mut ctx, &mut fx);
-        let host = home::in_use(ctx.hosts, ctx.settings);
+        let host = home::in_use(ctx.hosts, ctx.settings, ctx.split);
         let asked = host.filter(|_| !fx.cmds.is_empty());
         let Some(host) = asked.cloned() else {
             return;
@@ -1560,7 +1564,7 @@ impl Shell {
 
     /// The host that the console is on ([`home::in_use`]).
     fn host_in_use(&self) -> Option<&HostRow> {
-        home::in_use(&self.hosts, &self.settings)
+        home::in_use(&self.hosts, &self.settings, self.split.as_ref())
     }
 
     /// The card of a pinned preset that has focus on Home, while that is the page.
@@ -2108,7 +2112,7 @@ impl Shell {
         this: pf_client_core::sides::SideId,
         plays: impl Fn(pf_client_core::sides::SideId) -> Option<crate::screens::map::Plays>,
     ) {
-        let split = crate::screens::map::Split::of(sides, this, plays);
+        let mut split = crate::screens::map::Split::of(sides, this, plays);
         if let Some(map) = &mut self.map {
             map.update(sides, &split);
         }
@@ -2118,7 +2122,12 @@ impl Shell {
                 self.pad_toasts.push_back((text, n));
             }
         }
+        split.picks = self.split.as_mut().and_then(|old| old.picks.take());
+        if !split.stores() {
+            split.picks.get_or_insert_default();
+        }
         self.split = Some(split);
+        self.keep_picks();
         if self.toast.is_none() {
             self.next_pad_toast();
         }
@@ -2263,8 +2272,13 @@ impl Shell {
     /// Send `cmd`, first opening the slot its answer lands in: an answer can come back before
     /// the next line runs. A `FetchLibrary`, `Wake`, `SpeedTest` or `PadSession` must come
     /// through here. A call for a host's seat names this side's profile there while the screen
-    /// is split.
+    /// is split, and a pick of who plays that this side keeps for itself is not sent.
     pub(crate) fn send_cmd(&mut self, mut cmd: ConsoleCmd) {
+        if let ConsoleCmd::SetProfile { key, profile } = &cmd {
+            if self.keep_person(key, profile) {
+                return;
+            }
+        }
         if let ConsoleCmd::EndGame {
             fp_hex, profile, ..
         }
@@ -2520,7 +2534,7 @@ impl Shell {
         let screen = if actions.is_empty() {
             Screen::Prompt(Hosted::of(Question::exit()))
         } else {
-            let menu = PowerMenu::new(actions, &self.hosts, &self.settings);
+            let menu = PowerMenu::new(actions, &self.hosts, &self.settings, self.split.as_ref());
             Screen::Power(Hosted::of(menu))
         };
         self.apply_nav(Nav::Push(Box::new(screen)));

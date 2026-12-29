@@ -924,6 +924,7 @@ fn pushed(g: &mut Gate) {
                 crate::screens::power::actions_for_test(),
                 &hosts(),
                 ctx.settings,
+                None,
             ))),
         ),
         (

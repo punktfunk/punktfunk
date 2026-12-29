@@ -31,7 +31,7 @@ fn host() -> HostRow {
 }
 
 fn menu(host: HostRow) -> PowerMenu {
-    PowerMenu::new(actions_for_test(), &[host], &Settings::default())
+    PowerMenu::new(actions_for_test(), &[host], &Settings::default(), None)
 }
 
 fn labels(menu: &PowerMenu) -> Vec<String> {
@@ -98,7 +98,7 @@ fn the_row_for_both_needs_a_host_that_can_sleep() {
         ..Settings::default()
     };
     let two = [host(), other];
-    let on = |settings| PowerMenu::new(actions_for_test(), &two, &settings);
+    let on = |settings| PowerMenu::new(actions_for_test(), &two, &settings, None);
     assert!(has(&on(stored(None))), "the first paired one is in use");
     assert!(!has(&on(stored(Some("other")))), "that one can't sleep");
     let awake = vec![DeviceAction {
@@ -108,7 +108,8 @@ fn the_row_for_both_needs_a_host_that_can_sleep() {
     assert!(!has(&PowerMenu::new(
         awake,
         &[host()],
-        &Settings::default()
+        &Settings::default(),
+        None
     )));
 }
 

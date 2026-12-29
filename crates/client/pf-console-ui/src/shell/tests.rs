@@ -3058,6 +3058,7 @@ fn every_screen_speaks_its_focus() {
             sc::power::actions_for_test(),
             &hosts(),
             ctx.settings,
+            None,
         ))),
         Screen::Shortcuts(Hosted::of(sc::shortcuts::ShortcutsScreen::new(
             &ctx,

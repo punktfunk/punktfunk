@@ -305,6 +305,7 @@ impl Service {
                 mgmt,
                 fp_hex,
                 req,
+                ..
             } => self.fetch_library(&addr, port, mgmt, &fp_hex, req),
             ConsoleCmd::Pair {
                 addr,
