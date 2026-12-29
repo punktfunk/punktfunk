@@ -617,11 +617,12 @@ pub(crate) fn end_sessions(seat: &pf_seats::Seat) -> bool {
     stop_on(seat, "/api/v1/session")
 }
 
-/// [`end_sessions`] for a take-over: the seat host ends each session as stolen, so the desktop
-/// and its game stay for the device taking over. A seat host that predates the reason ends them
-/// plainly.
-pub(crate) fn take_sessions(seat: &pf_seats::Seat) -> bool {
-    stop_on(seat, "/api/v1/session?reason=taken")
+/// [`end_sessions`] for a take-over by the device with fingerprint `by`: the seat host ends each
+/// session as stolen, so the desktop and its game stay for that device, and names it to the ones
+/// that lose their stream. A seat host that predates the reason ends them plainly.
+pub(crate) fn take_sessions(seat: &pf_seats::Seat, by: Option<&str>) -> bool {
+    let by = by.map(|fp| format!("&by={fp}")).unwrap_or_default();
+    stop_on(seat, &format!("/api/v1/session?reason=taken{by}"))
 }
 
 /// [`end_sessions`] for a power action: the seat host closes each session as the door's own

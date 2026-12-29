@@ -11099,7 +11099,19 @@
           {
             "name": "reason",
             "in": "query",
-            "description": "Why the host stops. `power` closes every session the way a power action does, so clients\nread that the host is going down; the box's door sends it to its seat hosts. A host that\npredates it, and any other value, stop plainly.",
+            "description": "Why the host stops. `power` closes every session the way a power action does, so clients\nread that the host is going down. `taken` ends them as a steal does: another device took\nthis seat over, and the desktop and its game stay. The box's door sends both to its seat\nhosts. A host that predates them, and any other value, stop plainly.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "description": "With `taken`, the fingerprint of the device that took the seat over, absent for one that\nhas none. This host reads the device's name in its own pairing store and tells it to\neach device whose stream ends.",
             "required": false,
             "schema": {
               "type": [

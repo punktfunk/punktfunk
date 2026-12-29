@@ -2140,8 +2140,8 @@ export type WakeProfile404 = ApiError
 export const WakeProfile404 = ApiError
 export type WakeProfile409 = ApiError
 export const WakeProfile409 = ApiError
-export type StopSessionParams = { readonly "reason"?: string | null }
-export const StopSessionParams = Schema.Struct({ "reason": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])) })
+export type StopSessionParams = { readonly "reason"?: string | null, readonly "by"?: string | null }
+export const StopSessionParams = Schema.Struct({ "reason": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])), "by": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])) })
 export type StopSession401 = ApiError
 export const StopSession401 = ApiError
 export type RequestIdr401 = ApiError
@@ -4368,7 +4368,7 @@ export const make = (
     ))
   ),
     "stopSession": (options: Parameters<Punktfunk["stopSession"]>[0]) => HttpClientRequest.delete("/api/v1/session").pipe(
-      HttpClientRequest.setUrlParams({ "reason": options?.params?.["reason"] as any }),
+      HttpClientRequest.setUrlParams({ "reason": options?.params?.["reason"] as any, "by": options?.params?.["by"] as any }),
       withResponse(options?.config)(HttpClientResponse.matchStatus({
       "401": decodeError("StopSession401", StopSession401),
       "204": () => Effect.void,

@@ -478,6 +478,7 @@
 	"close_path_too_small": "The stream's packets are too large for this network.",
 	"close_profile_removed": "Your profile was removed by the host's owner.",
 	"close_steam_still_running": "Steam on the host's desktop didn't close, so this stream can't start. Close Steam there, then try again.",
+	"close_taken_over_by": "{device} took over this profile.",
 	"close_umbriel_mismatch": "The host can't talk to this version of Umbriel. Update Punktfunk on the host.",
 	"close_umbriel_no_capture": "The host can't stream this Umbriel session without a GPU encoder.",
 	"close_unlock_needs_direct": "This profile opens only over a direct connection to the host, or in the Punktfunk app.",

@@ -1817,7 +1817,7 @@ async fn admit_vr(
         return Err(refuse_vr_busy(n).await);
     }
     tracing::info!("mode-conflict: STEAL — preempting the live vr session");
-    crate::session_status::stolen(std::slice::from_ref(&live));
+    crate::session_status::taken(std::slice::from_ref(&live), fp.as_deref());
     host.steal(&live);
     Ok(())
 }
@@ -1904,9 +1904,10 @@ async fn admit_mode(
                 victims = victims.len(),
                 "mode-conflict: STEAL — preempting the live session(s)"
             );
-            // The registry names the end first; the flag alone also reaches a victim
-            // still in bring-up, and the compat plane's own flag.
-            crate::session_status::stolen(&victims);
+            // The registry names the end and this device first; the flag alone also reaches a
+            // victim still in bring-up, and the compat plane's own flag.
+            let by = crate::vdisplay::policy::fp_hex(peer_fp);
+            crate::session_status::taken(&victims, by.as_deref());
             for v in &victims {
                 v.store(true, Ordering::SeqCst);
             }

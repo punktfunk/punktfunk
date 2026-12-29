@@ -29,6 +29,10 @@ pub(crate) struct StopQuery {
     /// this seat over, and the desktop and its game stay. The box's door sends both to its seat
     /// hosts. A host that predates them, and any other value, stop plainly.
     reason: Option<String>,
+    /// With `taken`, the fingerprint of the device that took the seat over, absent for one that
+    /// has none. This host reads the device's name in its own pairing store and tells it to
+    /// each device whose stream ends.
+    by: Option<String>,
 }
 
 /// Stop the session
@@ -50,7 +54,7 @@ pub(crate) async fn stop_session(
     Query(q): Query<StopQuery>,
 ) -> StatusCode {
     if q.reason.as_deref() == Some("taken") {
-        crate::session_status::take_all();
+        crate::session_status::take_all(q.by.as_deref());
         tracing::info!("management API: sessions handed to another device");
         return StatusCode::NO_CONTENT;
     }

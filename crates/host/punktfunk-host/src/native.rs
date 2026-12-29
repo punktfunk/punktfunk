@@ -1770,6 +1770,7 @@ pub(crate) async fn run_admitted(
         who.fp_hex.clone(),
     );
     scope.life().enter(crate::lifecycle::Phase::Negotiating);
+    let counters = who.counters.clone();
     // Every phase's error returns here, so every exit reaches the one teardown.
     let result: Result<()> = async {
         let agreed = negotiate_session(
@@ -1797,8 +1798,30 @@ pub(crate) async fn run_admitted(
         stream_session(&mut scope, host, who, agreed, wired, launch, data_plane).await
     }
     .await;
+    // Before the teardown's own close, which a client without the feature gets alone: it would
+    // show the reason as an error.
+    if let Some(by) = counters.taken_by.get()
+        && scope.life().reason() == Some(crate::events::SessionEndReason::Stolen)
+        && (first.features).has(punktfunk_core::quic::v2::registry::FEATURE_TAKEN_OVER)
+        && pf_paths::seat::role().follows_contract()
+    {
+        say_taken_over(scope.conn().clone(), &host.np, by.as_deref()).await;
+    }
     scope.finish(&result).await;
     result.map(|()| Served::Session)
+}
+
+/// Closes a seat's session that device `by`, a fingerprint, took over, with that device's
+/// pairing name.
+async fn say_taken_over(conn: link::SessionLink, np: &NativePairing, by: Option<&str>) {
+    use punktfunk_core::reject::RejectReason::TakenOver;
+    let by = by.and_then(|fp| np.list().into_iter().find(|c| c.fingerprint == fp));
+    let Some(device) = by.map(|c| c.name) else {
+        return close_rejected(&conn, TakenOver).await;
+    };
+    let text = format!("{device} took over this profile.");
+    let said = Said::new("close_taken_over_by", &text).param("device", device);
+    conn.refuse_said(TakenOver.close_code(), &said).await;
 }
 
 /// What admission settled for one session. Every phase after it reads this.

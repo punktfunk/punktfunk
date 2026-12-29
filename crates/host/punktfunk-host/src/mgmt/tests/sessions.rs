@@ -669,19 +669,32 @@ async fn stop_session_for_power_closes_as_power() {
 }
 
 /// A door taking a seat over for another device ends the seat host's sessions as taken, not
-/// as a quit: the desktop and its game stay for the device taking over.
+/// as a quit: the desktop and its game stay for the device taking over. A controller's session
+/// goes on: it holds no screen.
 #[tokio::test]
 async fn stop_session_for_a_take_over_ends_as_stolen() {
     use crate::events::SessionEndReason;
+    use crate::session_status::pads;
     let _registry = crate::session_status::tests::REGISTRY.lock().await;
     let app = test_app(test_state(), None);
     let (_g, live) = crate::session_status::tests::fake_session("aabbccddeeff");
-    let del = axum::http::Request::delete("/api/v1/session?reason=taken")
+    let pad = crate::lifecycle::Lifecycle::new();
+    let _pad = pads::register(pads::PadSession {
+        id: crate::session_status::next_id(),
+        life: pad.clone(),
+        controls: crate::session_status::SessionControls::open(),
+        client: "112233445566".into(),
+        client_name: None,
+        plane: crate::events::Plane::Native,
+        started: std::time::Instant::now(),
+    });
+    let del = axum::http::Request::delete("/api/v1/session?reason=taken&by=c0ffee")
         .body(Body::empty())
         .unwrap();
     assert_eq!(send(&app, del).await.0, StatusCode::NO_CONTENT);
     assert_eq!(live.reason(), Some(SessionEndReason::Stolen));
     assert!(!live.quit_flag().load(Ordering::SeqCst));
+    assert_eq!(pad.reason(), None, "the controller stays");
 }
 
 /// A paired device with the launch grant, and its call from this machine: the rest of the

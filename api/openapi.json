@@ -11107,6 +11107,18 @@
                 "null"
               ]
             }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "description": "With `taken`, the fingerprint of the device that took the seat over, absent for one that\nhas none. This host reads the device's name in its own pairing store and tells it to\neach device whose stream ends.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {

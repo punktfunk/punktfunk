@@ -8,6 +8,7 @@ use crate::session_launch::launch_rows::in_scratch_child_with;
 use crate::session_status::pads;
 use crate::vdisplay::policy::{ClientOverlay, DisplayPolicy, ModeConflict};
 use punktfunk_core::quic::v2::features::FeatureSet;
+use punktfunk_core::quic::v2::registry::FEATURE_TAKEN_OVER;
 use punktfunk_core::quic::v2::{io as v2io, msg};
 use punktfunk_core::reject::RejectReason::{ProfileLocked, SeatOccupied};
 use serde_json::json;
@@ -25,7 +26,13 @@ fn in_use_on(seat: &str) -> (plane_fake::ArmedPlane, Arc<AtomicU32>) {
     let ended = asks.clone();
     let armed = plane_fake::arm_host(seat, move |call| {
         if call.method == "DELETE" {
-            assert_eq!(call.target, "/api/v1/session?reason=taken");
+            let by = call.target.strip_prefix("/api/v1/session?reason=taken&by=");
+            assert_eq!(
+                by.map(str::len),
+                Some(64),
+                "names the device: {}",
+                call.target
+            );
             ended.fetch_add(1, Ordering::SeqCst);
         }
         let mut streams = vec![json!({"client": "aabbccddeeff", "client_name": "TV"})];
@@ -308,6 +315,8 @@ async fn listed_streams(n: usize) {
 
 /// A device that dials the seat's own host gets what the box would answer it. A device the
 /// locked profile doesn't know takes nothing over, and no takeover ends a controller's session.
+/// The device that loses its stream reads who took the profile over, or, on an app without
+/// [`FEATURE_TAKEN_OVER`], the plain end of a stream.
 #[test]
 fn a_seat_s_host_answers_a_direct_dial_as_the_box_does() {
     const TEST: &str = "a_seat_s_host_answers_a_direct_dial_as_the_box_does";
@@ -357,11 +366,11 @@ fn a_seat_s_host_answers_a_direct_dial_as_the_box_does() {
     let profiles = crate::profiles::Profiles::load_box(trust.join("profiles.json"), Some(seat));
     let host = serving(PORT, 8, np, profiles);
     let old = FeatureSet::default();
-    let ended = (0, "done".to_string());
     let busy = (REJECT_BUSY_CODE, String::new());
 
     run(async {
-        let on_tv = dial(PORT, &tv, old, false).await.expect("a free seat");
+        let new = FeatureSet::default().with(FEATURE_TAKEN_OVER);
+        let on_tv = dial(PORT, &tv, new, false).await.expect("a free seat");
         listed_streams(1).await;
         let ((pad, mut send, _recv, _media), _) = pad_dial(PORT, &phone.identity, &[]).await;
         v2io::send(&mut send, &Ready {}).await.expect("Ready");
@@ -380,10 +389,16 @@ fn a_seat_s_host_answers_a_direct_dial_as_the_box_does() {
         assert!(on_tv.conn.close_reason().is_none(), "the TV plays on");
 
         let on_tablet = dial(PORT, &tablet, old, true).await.expect("it asked");
-        assert_eq!(close_of(&on_tv.conn).await, ended);
+        let by_name = "Tablet took over this profile.".to_string();
+        assert_eq!(close_of(&on_tv.conn).await, (0x77, by_name));
+        let said = refusal_frame(&on_tv.conn).await.expect("the close's words");
+        assert_eq!(said.reason_id, "close_taken_over_by");
+        let device = ("device".to_string(), "Tablet".to_string());
+        assert_eq!(said.reason_params, [device]);
         listed_streams(1).await;
         let on_desk = dial(PORT, &desk, old, false).await.expect("Takes over");
-        assert_eq!(close_of(&on_tablet.conn).await, ended);
+        assert_eq!(close_of(&on_tablet.conn).await, (0, "done".to_string()));
+        assert!(refusal_frame(&on_tablet.conn).await.is_none());
         assert_eq!(pads::count(), 1, "the controller stays");
         assert!(pad.close_reason().is_none(), "the controller stays");
         pad.close(QUIT_CODE.into(), b"");

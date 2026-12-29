@@ -158,7 +158,7 @@ pub(crate) fn place_taking_over(
             .is_some_and(|there| there.iter().all(|o| is_mine(asker.fp, &o.client)))
     };
     if !emptied(
-        || super::take_sessions(seat),
+        || super::take_sessions(seat, asker.fp),
         only_mine,
         TAKE_WAIT,
         TAKE_POLL,
