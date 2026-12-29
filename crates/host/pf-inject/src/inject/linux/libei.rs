@@ -17,7 +17,7 @@ use super::InputInjector;
 use crate::gamescope_text::TextPipe;
 use crate::head_pick::{self, HeadFacts, StreamTarget};
 use crate::mutter_text::{self, Bind};
-use crate::plan::{Abs, Op, Plan};
+use crate::plan::{Abs, MouseSpeed, Op, Plan};
 use crate::scroll::{mutter_axis_calls, ScrollBackend, ScrollMapper, ScrollOp};
 use crate::typed_keys::{compile, keymap_text};
 use crate::{AbsoluteAnchor, Queued};
@@ -807,6 +807,9 @@ struct EiState {
     hint_generation: u64,
     /// Connected through gamescope's relayed socket, whose EIS counts scroll in clicks.
     gamescope: bool,
+    /// gamescope only: it moves the pointer one pixel a count and has no speed to set while it
+    /// runs. Every other compositor applies its own.
+    speed: MouseSpeed,
     /// Scroll lowering; the backend inside follows the EIS source.
     scroll: ScrollMapper,
     /// Mutter only: scroll goes to the session's `NotifyPointerAxis`, never to EIS.
@@ -1006,6 +1009,7 @@ impl EiState {
             relay: None,
             hint_generation: crate::aim_generation(),
             gamescope: false,
+            speed: MouseSpeed::default(),
             scroll: ScrollMapper::new(ScrollBackend::Libei),
             mutter_axis: None,
             text_socket: None,
@@ -1433,7 +1437,19 @@ impl EiState {
         let loud = first || n <= 5 || n % 600 == 0;
         if matches!(ev.kind, InputKind::MouseScroll | InputKind::Scroll) {
             self.inject_scroll(ev, ctx, n, loud);
-        } else if let Some(op) = self.plan.step(ev) {
+            return;
+        }
+        let ev = if self.gamescope {
+            // Read for each event: a changed speed applies during the stream.
+            let percent = pf_host_config::seat_defaults::mouse_speed();
+            let Some(ev) = self.speed.scale(ev, percent) else {
+                return;
+            };
+            ev
+        } else {
+            *ev
+        };
+        if let Some(op) = self.plan.step(&ev) {
             self.send(op, ctx, n, loud);
         }
     }

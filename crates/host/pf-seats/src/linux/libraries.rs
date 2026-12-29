@@ -2962,6 +2962,7 @@ mod tests {
                 takeover: true,
                 library_writable,
                 dualsense_usbip: false,
+                mouse_speed: 100,
                 browser: false,
                 browser_origins: Vec::new(),
                 background_input: false,

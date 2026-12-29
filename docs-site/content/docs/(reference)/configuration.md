@@ -63,6 +63,7 @@ console again, remove the line or the option and restart the host.
 | DualSense over USB/IP (Linux) | `PUNKTFUNK_DUALSENSE_USBIP` | `on` · `off` | `off` | next session |
 | Game Mode HDR (Linux) | `PUNKTFUNK_GAMESCOPE_HDR` | `on` · `off` | `on` | next session |
 | VR game on the host's screen (Linux) | `PUNKTFUNK_VR_GAME_ON_SCREEN` | `on` · `off` | `off` | at once |
+| Mouse speed (Linux) | `PUNKTFUNK_GAMESCOPE_MOUSE_SPEED` | 10–500 % | `100` | at once |
 | Force managed mode (Linux) | `PUNKTFUNK_GAMESCOPE_MANAGED` | `on` · `off` | `off` | next session |
 | Adaptive sync (Linux) | `PUNKTFUNK_GAMESCOPE_VRR` | `on` · `off` | `on` | next session |
 | SDR brightness (Linux) | `PUNKTFUNK_GAMESCOPE_SDR_NITS` | 1–10000 nits | `203` | next session |

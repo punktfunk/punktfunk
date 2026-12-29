@@ -107,6 +107,7 @@ change applies from the next stream.
 |---|---|---|
 | **Game Mode HDR** | On | Turn it off to stream Game Mode in SDR always. |
 | **VR game on the host's screen** | Off | While you stream a VR game, Game Mode also shows it on the PC's TV or monitor. |
+| **Mouse speed** | 100 % | How fast a mouse moves the pointer and the camera. It takes effect at once. See [Pointer speed](/docs/input#pointer-speed). |
 | **Adaptive sync** | On | Game Mode shows each frame as soon as the game draws it. It needs `punktfunk-gamescope`. |
 | **Extra refresh rates** | None | Adds rates to Steam's menu, such as `60, 90, 120`. It needs `punktfunk-gamescope`. |
 | **Startup splash** | On | Shows a picture while a game starts. |
