@@ -87,7 +87,7 @@ graph LR
    - Call `punktfunk_pair_pq` with the PIN the host shows. `CRYPTO` means a wrong PIN.
 
    `punktfunk_pair` and `punktfunk_request_access`, which knew the P-256 pair alone, are gone since
-   ABI 114. Move to the `_pq` calls: they take both pairs in a `PunktfunkPairIdentity`.
+   ABI 116. Move to the `_pq` calls: they take both pairs in a `PunktfunkPairIdentity`.
 
    Store the host fingerprint you get back and pass it as `pin_sha256` on every later connect.
    Store the host's ML-DSA-87 pin as well, from `punktfunk_pair_pq` or
