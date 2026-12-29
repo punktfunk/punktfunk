@@ -24,6 +24,7 @@ use crate::widgets::{heading, notice, sheet, Lead, Mark, Pill, Trail};
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Color4f, Rect};
 
+mod pictures;
 mod surfaces;
 
 /// Draws one sheet at `k` and returns the right and bottom edge it reached, px.
@@ -47,11 +48,16 @@ const SAMPLE: &str = "Ready to play";
 #[test]
 #[ignore]
 fn dump_kit() {
+    dump_sheets(SHEETS, &[0.75, 1.0, 3.0], false);
+    dump_sheets(pictures::SHEETS, &[0.75, 1.0, 3.0], false);
+}
+
+fn dump_sheets(sheets: &[(&str, Sheet)], scales: &[f64], reduced: bool) {
     let fonts = test_fonts(&[]);
     let looks = ["violet", "paper"].map(crate::palette::palette);
-    let ui = |p| Frame::new(Ink::of(p), false, false, 0.0);
-    for (name, sheet) in SHEETS {
-        for k in [0.75, 1.0, 3.0] {
+    let ui = |p| Frame::new(Ink::of(p), false, reduced, 0.0);
+    for (name, sheet) in sheets {
+        for k in scales.iter().copied() {
             let mut scratch = skia_safe::surfaces::raster_n32_premul((1, 1)).unwrap();
             let (w, h) = sheet(scratch.canvas(), &ui(looks[0]), &fonts, k);
             let (w, h) = ((w + 2.0 * MARGIN * k).ceil(), (h + 2.0 * MARGIN * k).ceil());
@@ -69,7 +75,10 @@ fn dump_kit() {
                 sheet(c, &ui(p), &fonts, k);
                 c.restore();
             }
-            d.save(&mut surface, &format!("kit-{name}-k{k}"));
+            d.save(
+                &mut surface,
+                &format!("kit-{name}{}-k{k}", if reduced { "-reduced" } else { "" }),
+            );
         }
     }
 }
