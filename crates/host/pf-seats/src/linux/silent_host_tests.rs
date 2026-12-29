@@ -5,7 +5,7 @@
 //!
 //! One test needs root, because it hands the port to another user and writes under `/run`.
 
-use super::silent_host::{ask_runner, end_desk_host};
+use super::silent_host::{ask_runner, end_desk_host, REQUEST};
 use super::*;
 use crate::ipc::Command as Request;
 use crate::model::CreateSeat;
@@ -69,7 +69,7 @@ fn working_host(socket: TcpListener, silent: usize) {
                 continue;
             }
             std::thread::spawn(move || {
-                while stream.read(&mut [0; 64]).is_ok_and(|n| n > 0) {
+                while stream.read_exact(&mut [0; REQUEST.len()]).is_ok() {
                     let _ = stream.write_all(b"!");
                 }
             });
@@ -82,8 +82,10 @@ fn working_host(socket: TcpListener, silent: usize) {
 fn answered(mut stream: &TcpStream) -> bool {
     let wait = Some(Duration::from_secs(30));
     stream.set_read_timeout(wait).unwrap();
-    stream.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
-    stream.read(&mut [0; 1]).expect("an answer in 30 s") == 1
+    stream.write_all(REQUEST).unwrap();
+    let answer = stream.read_exact(&mut [0; 1]);
+    answer.expect("an answer in 30 s");
+    true
 }
 
 fn answers(port: u16) -> bool {

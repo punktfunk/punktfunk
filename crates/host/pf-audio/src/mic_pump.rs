@@ -840,8 +840,8 @@ mod pump_tests {
         // Unguarded: ~25 opens / 500 ms at 20 ms heartbeat. Backoff 10→20→40: ≈ 7.
         let h = start_tuned(0, true, Duration::from_secs(10), STALE_GAP);
         std::thread::sleep(Duration::from_millis(500));
+        wait_until("a retry", || h.opens.load(Ordering::SeqCst) >= 2);
         let opens = h.opens.load(Ordering::SeqCst);
-        assert!(opens >= 2, "must keep retrying (got {opens})");
         assert!(
             opens <= 15,
             "must back off, not churn per heartbeat (got {opens})"

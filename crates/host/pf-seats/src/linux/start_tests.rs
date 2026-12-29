@@ -48,7 +48,7 @@ fn row(account: &str, id: &str, owner: bool, adopted_uid: Option<u32>) -> Seat {
         account: account.into(),
         display_slot: 12,
         native_port: 9779,
-        mgmt_port: 48_123,
+        mgmt_port: 28_123,
         autostart: false,
         runtime: RuntimeStatus::stopped(),
         kind,
@@ -541,7 +541,7 @@ fn a_made_seat_s_cold_and_warm_start_run_exactly_these() {
          PUNKTFUNK_PAIRING=\"refused\"\n\
          PUNKTFUNK_LIBRARY_DIR=\"<state>/trust/{id}\"\n\
          PUNKTFUNK_NATIVE_PORT=\"9779\"\n\
-         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:48123\"\n\
+         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:28123\"\n\
          PUNKTFUNK_HOST_NAME=\"Desk\"\n\
          PUNKTFUNK_GAMESTREAM=\"0\"\n\
          PUNKTFUNK_MDNS=\"0\"\n\
@@ -628,7 +628,7 @@ fn the_owner_s_cold_and_warm_start_run_exactly_these() {
          PUNKTFUNK_TRUST_DIR=\"<state>/trust/{id}\"\n\
          PUNKTFUNK_PAIRING=\"refused\"\n\
          PUNKTFUNK_NATIVE_PORT=\"9779\"\n\
-         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:48123\"\n\
+         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:28123\"\n\
          PUNKTFUNK_MDNS=\"0\"\n\
          PUNKTFUNK_WEBTRANSPORT=\"0\"\n\
          PUNKTFUNK_MGMT_TOKEN=<token>\n"
@@ -707,7 +707,7 @@ fn a_person_s_cold_start_runs_exactly_these() {
          PUNKTFUNK_PAIRING=\"refused\"\n\
          PUNKTFUNK_LIBRARY_DIR=\"<state>/trust/{id}\"\n\
          PUNKTFUNK_NATIVE_PORT=\"9779\"\n\
-         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:48123\"\n\
+         PUNKTFUNK_MGMT_BIND=\"127.0.0.1:28123\"\n\
          PUNKTFUNK_HOST_NAME=\"Desk\"\n\
          PUNKTFUNK_GAMESTREAM=\"0\"\n\
          PUNKTFUNK_MDNS=\"0\"\n\

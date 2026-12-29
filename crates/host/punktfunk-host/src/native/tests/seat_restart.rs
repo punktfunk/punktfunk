@@ -235,7 +235,11 @@ fn a_person_s_own_account_gets_no_start_from_the_box() {
     let kind = pf_seats::model::RowKind::linux_person(1500);
     let rig = rig_on(kind, 20127, false, Start::Restarts, MAY_START);
     let heard = rig.dial(vec![Sends::Nothing]);
-    assert_eq!(heard, [(0, kid_seat(20127))]);
+    // The device may be told to wait while the supervisor unlocks.
+    let [(_, landed)] = heard.as_slice() else {
+        panic!("{heard:?}");
+    };
+    assert_eq!(*landed, kid_seat(20127));
     let asked = rig.sup.asked();
     let start = |c: &Command| matches!(c, Command::Start { .. });
     assert!(!asked.is_empty() && !asked.iter().any(start), "{asked:?}");

@@ -32,16 +32,19 @@ const SETTLED: Duration = Duration::from_secs(30);
 /// the last finds a host older than [`SETTLED`] whatever its age when the start began.
 const ROUNDS: u32 = 6;
 
+/// The port speaks TLS, and a TLS server answers these bytes with an alert.
+pub(super) const REQUEST: &[u8; 18] = b"GET / HTTP/1.0\r\n\r\n";
+
 /// Whether every one of [`TRIES`] requests to `port` on the loopback goes unanswered. Only a
 /// timeout is silence: a refused connect, a reset and an end are each a process that acts, or none.
+/// The end of any child process can interrupt the read, which `read_exact` then repeats.
 fn silent(port: u16) -> bool {
     let host = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    // The port speaks TLS, and a TLS server answers these bytes with an alert.
     let ask = || {
         let mut stream = TcpStream::connect_timeout(&host, TRY)?;
         stream.set_read_timeout(Some(TRY))?;
-        stream.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
-        stream.read(&mut [0; 1])
+        stream.write_all(REQUEST)?;
+        stream.read_exact(&mut [0; 1])
     };
     (0..TRIES).all(|_| {
         ask().is_err_and(|e| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
