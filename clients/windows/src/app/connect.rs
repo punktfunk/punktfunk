@@ -111,12 +111,12 @@ fn ask_then_connect(
     let (ctx2, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
     profiles::then_connect(
         ctx,
-        target,
         record,
         pin,
         set_screen,
         set_status,
-        move |profile, unlock| {
+        connect,
+        move |connect, profile, unlock| {
             let dial = WhoPlays {
                 profile: Some(profile),
                 unlock,
@@ -152,14 +152,15 @@ fn redial_profile(
                 Relisted::Unknown => return give_up(false),
             };
             let (ctx2, ss2, st2, id) = (ctx.clone(), ss.clone(), st.clone(), row.id.clone());
-            profiles::seat_then(&ctx, target, pin, &ss, &st, Some(*row), move |unlock| {
+            let go = move |connect, unlock| {
                 let dial = WhoPlays {
                     profile: Some(Some(id)),
                     redial: true,
                     unlock,
                 };
                 connect_spawn(&ctx2, connect, pin, &ss2, &st2, dial)
-            });
+            };
+            profiles::seat_then(&ctx, pin, &ss, &st, Some(*row), connect, go);
         });
 }
 

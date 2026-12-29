@@ -57,7 +57,10 @@ pub(crate) fn spawn_session(
         return Err(pf_l10n::client::error_local_nothing_to_stream().to_string());
     };
     plan.connect_timeout_secs = Some(orchestrate::DEFAULT_CONNECT_TIMEOUT_SECS);
-    let (cmd, spec_path) = orchestrate::session_command(&plan);
+    let (mut cmd, spec_path) = orchestrate::session_command(&plan);
+    if dial.take_over {
+        cmd.arg(pf_client_core::profiles::TAKE_OVER_ARG);
+    }
     let secrets = Secrets::of(&plan, dial.who.unlock);
     spawn(cmd, spec_path, &label, slot, secrets, on_event)
 }

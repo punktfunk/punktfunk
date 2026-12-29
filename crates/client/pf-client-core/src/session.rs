@@ -195,6 +195,9 @@ pub struct SessionParams {
     /// The unlock the next dial sends, taken by it. Clones share the slot, so a re-dial sends
     /// none.
     pub unlock: Arc<std::sync::Mutex<Option<punktfunk_core::quic::v2::msg::ProfileUnlock>>>,
+    /// The dial takes the profile over ([`ConnectParams::take_over`]). Cleared once a session
+    /// connects; clones share it, so a redial of a lost stream takes nothing over.
+    pub take_over: Arc<AtomicBool>,
     /// Set by [`SessionParams::join_through`]: every dial joins the host and names no address.
     pub join: Option<Join>,
 }
@@ -402,6 +405,7 @@ impl SessionParams {
             shows_screens: settings.all_screens(),
             prompts_unlock: false,
             unlock: Arc::default(),
+            take_over: Arc::default(),
             join: None,
         }
     }
@@ -939,6 +943,7 @@ fn dial(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take(),
+                take_over: params.take_over.load(Ordering::SeqCst),
                 on_pending: Some({
                     let ev_tx = ev_tx.clone();
                     Arc::new(move |code| {
@@ -1507,6 +1512,7 @@ fn pump(
             return;
         }
     };
+    params.take_over.store(false, Ordering::SeqCst);
     let _ = ev_tx.send_blocking(SessionEvent::Connected {
         connector: connector.clone(),
         mode: connector.mode(),

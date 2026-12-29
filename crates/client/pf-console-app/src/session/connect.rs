@@ -147,6 +147,9 @@ pub struct ConnectParams {
     pub pq: Option<PqPin>,
     /// Game/app handle for the host to launch once the session is up.
     pub launch: Option<String>,
+    /// Take the profile over from whoever streams it
+    /// ([`punktfunk_core::client::ConnectParams::take_over`]).
+    pub take_over: bool,
     /// Handshake budget.
     pub timeout: Duration,
     /// Wait past `timeout` for a host whose operator is deciding about this console. Only for a
@@ -329,6 +332,7 @@ fn core_params(
         name: Some(params.device_name.clone()),
         pq,
         profile: params.profile.clone(),
+        take_over: params.take_over,
         screen_wish: params.screen_wish.clone(),
         cancel: Some(attempt.cancelled.clone()),
         on_pq_pin: Some(attempt.keeps_pin()),
@@ -573,6 +577,7 @@ mod tests {
             pin: None,
             pq: None,
             launch: None,
+            take_over: false,
             timeout: Duration::from_secs(1),
             waits_for_approval: false,
             codec,

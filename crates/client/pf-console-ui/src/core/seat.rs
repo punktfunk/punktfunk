@@ -44,7 +44,8 @@ pub(crate) enum Event {
     PollDue,
 }
 
-/// The seat decides: dial, wake a stopped one, or wait for a starting one. `ready` or `occupied`
+/// A profile somebody else uses is asked about before anything is woken or dialed
+/// ([`profiles::takeover`]). Then the seat decides: dial, wake a stopped one, or wait for a starting one. `ready` or `occupied`
 /// dials. An unavailable seat, a wake that did not start it, or a list without the profile says why
 /// and stops; the card's pick stays. A failed read waits for the next. `prompts` is a console that
 /// asks for a locked profile's password before the dial.
@@ -101,6 +102,12 @@ fn picked(
     field_up: f64,
     prompts: bool,
 ) -> Vec<Effect> {
+    let asks = !intent.take_over && !intent.local;
+    let question = intent.seat.as_ref().filter(|_| asks);
+    if let Some(body) = question.and_then(|s| profiles::takeover(&s.row).ask) {
+        // The intent keeps its seat, which the yes comes back with.
+        return vec![Effect::AskTakeOver(Box::new(intent), body)];
+    }
     let Some(Seated { row, mgmt }) = intent.seat.take() else {
         return vec![Effect::Dial(Box::new(intent))];
     };
@@ -213,6 +220,32 @@ mod tests {
             detail: detail.map(str::to_string),
             appear: 0.5,
         })
+    }
+
+    /// Nothing is woken or dialed under the question, and a yes is not asked twice.
+    #[test]
+    fn a_profile_in_use_is_asked_about_first() {
+        use pf_client_core::profiles::InUse;
+        let mut used = row("kid", SeatState::Stopped);
+        used.seat.as_mut().unwrap().in_use = Some(Box::new(InUse {
+            by: Some("device".into()),
+            last_used_s: None,
+            may_take: Some(true),
+        }));
+        for yes in [false, true] {
+            let mut connect = Connect::Idle;
+            let mut event = picked(Some(used.clone()));
+            if let Event::Picked { intent, .. } = &mut event {
+                intent.take_over = yes;
+            }
+            let effects = step(&mut connect, event, true);
+            let asked = matches!(
+                &effects[..],
+                [Effect::AskTakeOver(intent, _)] if intent.seat.is_some()
+            );
+            assert_eq!(asked, !yes, "{effects:?}");
+            assert_eq!(matches!(connect, Connect::SeatWait(_)), yes);
+        }
     }
 
     #[test]

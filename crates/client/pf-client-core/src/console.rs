@@ -20,6 +20,10 @@ pub enum OverlayAction {
         /// The profile id to play as; `None` names none and the host picks.
         #[serde(default)]
         profile: Option<String>,
+        /// The player said yes to "Play on this device instead?": every dial of this connect
+        /// takes the profile over.
+        #[serde(default)]
+        take_over: bool,
     },
     /// Browse continues. A dial that already won is quit-closed.
     CancelConnect,

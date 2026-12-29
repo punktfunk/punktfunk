@@ -563,6 +563,8 @@ pub struct DialSpec {
     /// `fp_hex` is an advertised pin, saved once a ready session proves it.
     pub tofu: bool,
     pub who: WhoPlays,
+    /// The player said yes to taking the profile over ([`Connect::take_over`]).
+    pub take_over: bool,
 }
 
 /// One connect, from its click to its session's exit: the request, and the facts its exit is
@@ -574,6 +576,8 @@ pub struct Connect {
     attempt: ConnectAttempt,
     /// The request's host with the pin the last dial named.
     dialed: HostTarget,
+    /// Every dial takes the profile over, until a session is ready.
+    take_over: bool,
 }
 
 impl Connect {
@@ -591,7 +595,22 @@ impl Connect {
             req,
             attempt,
             dialed,
+            take_over: false,
         }
+    }
+
+    /// The body of the question this connect asks before it dials or wakes `row`'s seat
+    /// ([`crate::profiles::takeover`]). `None` after a yes, and for a pad session, which
+    /// holds no screen.
+    pub fn take_over_question(&self, row: &crate::profiles::ListedProfile) -> Option<String> {
+        (!self.take_over && !self.req.controller)
+            .then(|| crate::profiles::takeover(row).ask)
+            .flatten()
+    }
+
+    /// The player said yes.
+    pub fn take_over(&mut self) {
+        self.take_over = true;
     }
 
     /// The click's wake is armed: the caller sends the magic packet, then runs the gate. It
@@ -644,6 +663,7 @@ impl Connect {
             fp_hex: fp_hex.to_string(),
             tofu,
             who,
+            take_over: self.take_over,
         }
     }
 
@@ -655,6 +675,7 @@ impl Connect {
     /// The session is streaming. `Some`: the dial trusted its pin on first use, and the caller
     /// saves this host, pinned, unpaired.
     pub fn on_ready(&mut self) -> Option<HostTarget> {
+        self.take_over = false;
         self.attempt.on_ready().then(|| self.dialed.clone())
     }
 
@@ -1980,6 +2001,62 @@ pub(crate) mod tests {
             let console = ConnectOutcome::RendererFailed { code }.console_banner(None);
             assert!(console.unwrap().ends_with("Check the app's log."));
         }
+    }
+
+    /// A yes rides every dial of its connect and ends with the session that answered.
+    #[test]
+    fn a_take_over_ends_with_its_connect() {
+        let row: crate::profiles::ListedProfile = serde_json::from_value(serde_json::json!({
+            "id": "kid", "display_name": "Kid",
+            "seat": { "state": "occupied", "in_use": { "by": "device", "may_take": true } },
+        }))
+        .unwrap();
+        let mut connect = Connect::start(ConnectRequest::default(), false, false);
+        assert!(connect.take_over_question(&row).is_some());
+        assert!(!connect.dial("ab", false, WhoPlays::default()).take_over);
+        connect.take_over();
+        assert_eq!(connect.take_over_question(&row), None, "asked once");
+        for _ in 0..2 {
+            assert!(connect.dial("ab", false, WhoPlays::default()).take_over);
+        }
+        connect.on_ready();
+        assert!(!connect.dial("ab", false, WhoPlays::default()).take_over);
+
+        let pad = ConnectRequest {
+            controller: true,
+            ..ConnectRequest::default()
+        };
+        assert_eq!(
+            Connect::start(pad, false, false).take_over_question(&row),
+            None
+        );
+    }
+
+    /// The device that lost its stream reads the host's sentence, and nothing redials: the
+    /// close is not `Lost`, and its end is a banner.
+    #[test]
+    fn a_taken_over_stream_says_who_and_stays_ended() {
+        use punktfunk_core::client::{end_class, PunktfunkEndClass, PunktfunkEndReason};
+        use punktfunk_core::reject::RejectReason;
+        let said = punktfunk_core::quic::Refused {
+            code: 0x77,
+            reason: "Living room TV took over this profile.".into(),
+            reason_id: "close_taken_over_by".into(),
+            reason_params: vec![("device".into(), "Living room TV".into())],
+        };
+        let line = crate::trust::reject_message(RejectReason::TakenOver, Some(&said));
+        assert_eq!(line, "Living room TV took over this profile.");
+        for reason in [PunktfunkEndReason::Lost, PunktfunkEndReason::HostEnded] {
+            let class = end_class(reason, Some(RejectReason::TakenOver));
+            assert_eq!(class, PunktfunkEndClass::Rejected);
+        }
+        let mut attempt = ConnectAttempt::default();
+        attempt.arm_wake(&HostTarget::default());
+        let ended = ConnectOutcome::Ended(Some(line.clone()));
+        assert_eq!(
+            attempt.on_exit(&HostTarget::default(), &ended, None),
+            ExitRoute::Banner(line)
+        );
     }
 
     /// A join has no PIN to fall back on and no wake. One that never got in says so on a surface

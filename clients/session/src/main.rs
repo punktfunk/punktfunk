@@ -1186,7 +1186,7 @@ mod session_main {
             (String::new(), pf_client_core::deeplink::DEFAULT_PORT)
         } else {
             eprintln!(
-                "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--fullscreen] [--all-screens] [--ctl-stdin]\n\
+                "usage: punktfunk-session --connect host[:port] [--fp HEX] [--launch id] [--preset REF] [--as PROFILE] [--take-over] [--fullscreen] [--all-screens] [--ctl-stdin]\n\
                  \x20      punktfunk-session --controller --connect host[:port] [--fp HEX] [--as PROFILE] [--sound] [--redial] [--ctl-stdin]\n\
                  \x20      punktfunk-session --browse [host[:port]] [--mgmt PORT] [--fullscreen] [--all-screens] [--json-status] [--until-no-controller]\n\
                  \x20      punktfunk-session --pair - --connect host[:port] [--name LABEL]\n\
@@ -1197,6 +1197,7 @@ mod session_main {
                  library; --until-no-controller returns once the last controller is gone\n\
                  and no stream is up. --preset picks a preset by id or name for this session\n\
                  only (\"\" = the global defaults); without it the host's own preset applies.\n\
+                 --take-over moves the profile to this device while another one plays as it.\n\
                  --all-screens asks for a host screen per monitor, as the Screens setting does.\n\
                  --ctl-stdin takes commands as JSON lines on stdin and ends the session when\n\
                  stdin closes; the developer docs list them.\n\
@@ -1433,6 +1434,7 @@ mod session_main {
         let profile =
             arg_value("--as").map(|wanted| as_profile(&addr, known_host, &identity, pin, wanted));
         let prompts_unlock = arg_flag(orchestrate::PROMPTS_UNLOCK_ARG);
+        let take_over = arg_flag(pf_client_core::profiles::TAKE_OVER_ARG);
         // Straight into a stream: one controller plays at once, several each wait for a press.
         let pads = pf_client_core::gamepad::GamepadService::pumped(false);
         let outcome = pf_presenter::run_session(
@@ -1474,6 +1476,7 @@ mod session_main {
                 params.shows_screens |= all_screens;
                 params.prompts_unlock = prompts_unlock;
                 params.unlock = Arc::new(std::sync::Mutex::new(unlock));
+                params.take_over = Arc::new(AtomicBool::new(take_over));
                 if let Some(join) = join {
                     params.join_through(join);
                 }

@@ -998,6 +998,11 @@ impl Shell {
                 Effect::ReadsFromNow => self.events.reads_from_now(&self.library),
                 Effect::Dial(intent) => self.dial(*intent, None),
                 Effect::Prompt(intent, error) => self.prompt_unlock(*intent, error),
+                Effect::AskTakeOver(intent, body) => {
+                    let ask = crate::screens::prompt::Question::take_over(*intent, &body);
+                    let ask = crate::view::Hosted::of(ask);
+                    self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+                }
                 Effect::DropSeatWake => self.events.drop_seat_wake(&self.console),
                 Effect::DropProfiles(fp) => self.events.drop_profiles(&self.console, &fp),
                 Effect::ShowOrder if !order => {

@@ -297,7 +297,7 @@ An unreachable host lists none. Needs a paired host (exit 6 otherwise).
             "launch" => {
                 "\
 punktfunk launch [<host-ref>] [--game ID] [--preset REF] [--as PROFILE]
-                              [--request-access] [--exec] [--fullscreen]
+                              [--take-over] [--request-access] [--exec] [--fullscreen]
 
 Start a stream — waking the host first if it is asleep and its MAC is known.
 The stream runs in the punktfunk-session renderer; this command supervises it
@@ -310,6 +310,8 @@ host (`punktfunk default-host`), and exits 5 when there is none.
   --as PROFILE   play as this profile (id or name) for this connect only;
                  without it the profile saved for this host applies
                  (`punktfunk profiles`), else the host's default
+  --take-over    move the profile to this device while another one plays
+                 as it; the host refuses it where that isn't allowed
   --fullscreen   start the stream window fullscreen
   --exec         become the session process instead of supervising it — the
                  gamescope-wrapper mode, where the launched process must BE
@@ -339,7 +341,9 @@ punktfunk profiles <host-ref> [--json] [--pick PROFILE | --clear]
 
 Who plays on the host: id TAB name TAB a note (`Steam sign-in once`, `In use
 by Ben's Apple TV`), with `*` on the profile this device plays as there.
---json emits {\"profiles\":[…],\"picked\":id|null}.
+--json emits {\"profiles\":[…],\"picked\":id|null}. A profile somebody else uses
+may carry `last_used`, the card's line, and `take_over`, the question to ask
+before `launch --take-over`.
 
   --pick PROFILE  play as this profile (id or name) from now on; prints it
   --clear         forget the pick; the host's default applies again
@@ -1738,7 +1742,12 @@ from the config directory for a true factory reset."
         if let Some(wanted) = value(args, "--as") {
             plan.play_as(Some(wanted));
         }
-        run_plan(plan, exec, request_access)
+        run_plan(
+            plan,
+            exec,
+            request_access,
+            has(args, profiles::TAKE_OVER_ARG),
+        )
     }
 
     /// `launch` on this device's own host: the host starts `game` on its own screen. `--exec`
@@ -1851,6 +1860,30 @@ from the config directory for a true factory reset."
             .is_ok()
     }
 
+    /// One profile of `profiles --json`. `take_over` and `last_used` are there only when they
+    /// apply ([`profiles::takeover`]).
+    fn profile_json(p: &ListedProfile, picture: Option<String>) -> serde_json::Value {
+        let mut row = serde_json::json!({
+            "id": p.id,
+            "display_name": p.display_name,
+            "accent": p.accent,
+            "owner": p.owner,
+            "note": p.note(),
+            "legacy_seat": p.legacy_seat,
+            "picture": picture,
+        });
+        let takeover = profiles::takeover(p);
+        for (key, line) in [
+            ("take_over", takeover.ask),
+            ("last_used", takeover.last_used),
+        ] {
+            if let Some(line) = line {
+                row[key] = line.into();
+            }
+        }
+        row
+    }
+
     /// `profiles <host-ref>` — who plays on the host, and which of them this device plays as.
     fn profiles_cmd(args: &[String]) -> u8 {
         let usage = "punktfunk profiles <host-ref> [--json] [--pick PROFILE | --clear]";
@@ -1894,15 +1927,7 @@ from the config directory for a true factory reset."
                 .map(|p| {
                     let picture = api.as_ref().zip(p.avatar.as_deref());
                     let picture = picture.and_then(|(api, path)| profiles::fetch_avatar(api, path));
-                    serde_json::json!({
-                        "id": p.id,
-                        "display_name": p.display_name,
-                        "accent": p.accent,
-                        "owner": p.owner,
-                        "note": p.note(),
-                        "legacy_seat": p.legacy_seat,
-                        "picture": picture.as_deref().map(picture_url),
-                    })
+                    profile_json(p, picture.as_deref().map(picture_url))
                 })
                 .collect();
             println!(
@@ -1949,7 +1974,10 @@ from the config directory for a true factory reset."
             &trust::Settings::load(),
         );
         match outcome {
-            Ok(PlanOutcome::Connect(plan)) => run_plan(*plan, has(args, "--exec"), false),
+            Ok(PlanOutcome::Connect(plan)) => {
+                let take_over = has(args, profiles::TAKE_OVER_ARG);
+                run_plan(*plan, has(args, "--exec"), false, take_over)
+            }
             // The link named the host by something GUESSABLE — its label, its address — rather
             // than by its record id. A URL handed to us by someone else may not dial on a guess,
             // so a person says yes first. `--yes` is the scripted escape (and the only way in
@@ -1974,7 +2002,8 @@ from the config directory for a true factory reset."
                         return OK;
                     }
                 }
-                run_plan(*plan, has(args, "--exec"), false)
+                let take_over = has(args, profiles::TAKE_OVER_ARG);
+                run_plan(*plan, has(args, "--exec"), false, take_over)
             }
             // A URL may never pair or trust on its own — that is a decision for a person, at a
             // surface that can show them the fingerprint.
@@ -2009,8 +2038,8 @@ from the config directory for a true factory reset."
     /// `launch --request-access` passes true: there, the host parked the connect until an
     /// operator approved this device, so `Ready` IS the approval arriving. Every other launch
     /// records nothing, which is correct: a plain connect proves reachability, not a new trust
-    /// decision.
-    fn run_plan(mut plan: ConnectPlan, exec: bool, persist_paired: bool) -> u8 {
+    /// decision. `take_over`: the session's dial takes its profile over.
+    fn run_plan(mut plan: ConnectPlan, exec: bool, persist_paired: bool, take_over: bool) -> u8 {
         let Some(fp) = plan.host.pin().map(str::to_string) else {
             eprintln!(
                 "{} has no pinned fingerprint — punktfunk pair {}",
@@ -2041,12 +2070,21 @@ from the config directory for a true factory reset."
             eprintln!("streaming with \"{}\"", p.name);
         }
         if exec {
-            let e = orchestrate::exec_session(&plan);
+            let e = match take_over {
+                false => orchestrate::exec_session(&plan),
+                true => exec_taking_over(&plan),
+            };
             eprintln!("couldn't exec the session binary: {e}");
             return RENDERER_FAILED;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = orchestrate::spawn_session(&plan, None, move |ev| {
+        let (mut cmd, spec) = orchestrate::session_command(&plan);
+        if take_over {
+            cmd.arg(profiles::TAKE_OVER_ARG);
+        }
+        let secrets = orchestrate::Secrets::of(&plan, None);
+        let stderr = std::io::stderr();
+        let spawned = orchestrate::spawn_child_with(cmd, spec, None, stderr, secrets, move |ev| {
             let _ = tx.send(ev);
         });
         if let Err(e) = spawned {
@@ -2102,6 +2140,24 @@ from the config directory for a true factory reset."
             }
         }
         OK
+    }
+
+    /// [`orchestrate::exec_session`] with [`profiles::TAKE_OVER_ARG`] on the session's line.
+    fn exec_taking_over(plan: &ConnectPlan) -> std::io::Error {
+        let mut cmd = orchestrate::session_process();
+        cmd.args(plan.session_args()).arg(profiles::TAKE_OVER_ARG);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            cmd.exec()
+        }
+        #[cfg(not(unix))]
+        {
+            match cmd.status() {
+                Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+                Err(e) => e,
+            }
+        }
     }
 
     /// `reachable <host-ref>` — one bounded, mDNS-independent probe. Exit 0 = reachable.
@@ -2694,10 +2750,33 @@ from the config directory for a true factory reset."
         /// `--as` and `--pick` take a value, so it is never read as the host.
         #[test]
         fn a_profile_flag_is_not_the_host() {
+            let a = argv(&["--take-over", "couch"]);
+            assert_eq!(positional(&a, 0).as_deref(), Some("couch"));
             let a = argv(&["--as", "kid", "couch", "--game", "steam:570"]);
             assert_eq!(positional(&a, 0).as_deref(), Some("couch"));
             assert_eq!(value(&a, "--as").as_deref(), Some("kid"));
             assert_eq!(positional(&argv(&["--pick", "Kid"]), 0), None);
+        }
+
+        /// The Decky panel reads these two keys, and asks only where `take_over` is there.
+        #[test]
+        fn a_profile_object_asks_only_where_the_app_would() {
+            let row = |seat: serde_json::Value| -> ListedProfile {
+                let row = serde_json::json!({"id": "kid", "display_name": "Kid", "seat": seat});
+                serde_json::from_value(row).unwrap()
+            };
+            let used = row(serde_json::json!({"state": "occupied", "occupant": "iPad",
+                "in_use": {"by": "device", "last_used_s": 720, "may_take": true}}));
+            let v = profile_json(&used, None);
+            assert_eq!(v["note"], "In use by iPad");
+            assert_eq!(v["last_used"], "Last used 12 min ago");
+            assert_eq!(
+                v["take_over"],
+                "iPad is playing as Kid. The game keeps running and moves to this device."
+            );
+            let free = profile_json(&row(serde_json::json!({"state": "ready"})), None);
+            let keys = free.as_object().unwrap();
+            assert!(!keys.contains_key("take_over") && !keys.contains_key("last_used"));
         }
 
         #[test]
