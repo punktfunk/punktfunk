@@ -529,8 +529,9 @@ impl NativePairing {
         Ok(())
     }
 
-    /// Writes the record of a device that came through a friend invite and proved its key. With
-    /// `invite`, its access lasts as long as that invite, whose end is `access.expires_unix`.
+    /// Writes the record of a device that came through a friend invite and proved its key, marked
+    /// [`PairedClient::invited`]. With `invite`, its access lasts as long as that invite, whose end
+    /// is `access.expires_unix`.
     pub fn admit_invited(
         &self,
         name: &str,
@@ -538,9 +539,36 @@ impl NativePairing {
         access: Access,
         invite: Option<&str>,
     ) -> Result<()> {
-        self.store.approve(name, fp_hex, Some(access), invite)?;
+        self.store
+            .approve(name, fp_hex, Some(access), invite, true)?;
         self.paired(name, fp_hex, true);
         Ok(())
+    }
+
+    /// [`Self::admit_invited`] with full access that has no end.
+    #[cfg(test)]
+    pub(crate) fn admit_a_friend(&self, fp_hex: &str) {
+        let access = Access {
+            grants: GRANT_ALL,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        self.admit_invited("Friend", fp_hex, access, None).unwrap();
+    }
+
+    /// Whether a friend invite let in the device whose record is named `fp_hex`. A record without
+    /// [`PairedClient::invited`] tells by the invite its access lasts as long as.
+    pub fn by_invite(&self, fp_hex: &str) -> bool {
+        self.store
+            .get(fp_hex)
+            .is_some_and(|c| c.invited || c.invite.is_some())
+    }
+
+    /// Makes [`Self::by_invite`] what the second-device rule of a seat goes by
+    /// ([`pf_vdisplay::CAME_BY_INVITE`]), for the rest of the process.
+    pub fn tell_who_came_by_invite(self: &std::sync::Arc<Self>) {
+        let np = std::sync::Arc::clone(self);
+        let _ = pf_vdisplay::CAME_BY_INVITE.set(Box::new(move |fp| np.by_invite(fp)));
     }
 
     /// The friend invite `id` is gone, so the access that lasts as long as it ends: at once, or
@@ -921,7 +949,7 @@ impl NativePairing {
         };
         let name = name_override.unwrap_or(&knock_name).to_string();
         // The knock names a record, not the credential shown: a moved device keeps its pin.
-        self.store.approve(&name, &fp_hex, access, None)?;
+        self.store.approve(&name, &fp_hex, access, None, false)?;
         if let (Some(pin), Some(device)) = (offered, punktfunk_core::fp::parse_hex32(&fp_hex)) {
             self.hold_pin(&device, &pin);
         }
@@ -1969,6 +1997,53 @@ mod tests {
         drop(np);
         let np = NativePairing::load_with(Some(p.clone()), None, false).unwrap();
         assert_eq!(np.effective("aa11", now), Some(GRANT_GAMEPAD));
+    }
+
+    /// The record tells that a friend invite let the device in: after a restart, in the copy a
+    /// seat's host reads and once its access was edited, until the operator pairs or approves the
+    /// device the ordinary way. A record from before it said so tells by its invite.
+    #[test]
+    fn a_device_an_invite_let_in_is_known_until_it_is_paired_again() {
+        let (_temp, p) = temp();
+        let open = || NativePairing::load_with(Some(p.clone()), None, false).unwrap();
+        let for_a_week = Access {
+            grants: GRANT_ALL,
+            expires_unix: Some(wall_now() + 7 * 86_400),
+            until_disconnect: false,
+        };
+        let np = open();
+        np.add_with_access("TV", "aa11", None).unwrap();
+        let unmarked = std::fs::read_to_string(&p).unwrap();
+        assert!(!unmarked.contains("invited"), "{unmarked}");
+        np.admit_invited("Tom", "bb22", for_a_week, None).unwrap();
+        np.admit_invited("Ann", "cc33", for_a_week, Some("i1"))
+            .unwrap();
+        let with_no_end = Access {
+            expires_unix: None,
+            ..for_a_week
+        };
+        assert!(np.set_access("cc33", with_no_end).unwrap());
+
+        let copy = p.with_file_name("copy.json");
+        std::fs::copy(&p, &copy).unwrap();
+        let copy = store::TrustStore::at(copy, true);
+        let np = open();
+        for (fp, invited) in [("aa11", false), ("bb22", true), ("CC33", true)] {
+            assert_eq!(np.by_invite(fp), invited, "{fp}");
+            assert_eq!(copy.get(fp).unwrap().invited, invited, "{fp} in the copy");
+        }
+        assert!(!np.by_invite("dd44"), "no record");
+
+        np.add_with_access("Tom", "bb22", None).unwrap();
+        np.note_pending("Ann", "cc33", Some(LAN_KNOCK), &Via::DIRECT, None);
+        let id = np.pending()[0].id;
+        np.approve_pending(id, None, None).unwrap();
+        assert!(!np.by_invite("bb22") && !np.by_invite("cc33"));
+
+        let older = serde_json::json!({"clients": [
+            {"name": "Ann", "fingerprint": "cc33", "invite": "i1"}]});
+        std::fs::write(&p, older.to_string()).unwrap();
+        assert!(open().by_invite("cc33"));
     }
 
     #[test]

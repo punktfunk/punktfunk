@@ -2,6 +2,7 @@
 //! box's real listener asks the seat's host, and where it sends the device. The last test runs
 //! the app's connect, the box's host and the seat's host together.
 
+use super::takeover::{asking as taking_over, box_rule, in_use_on, occupied};
 use super::*;
 use crate::invites::knock_tests::{ask, asking};
 use crate::invites::tests::{
@@ -53,6 +54,11 @@ struct SeatedBox {
 
 impl SeatedBox {
     fn new(port: u16, sessions: u32) -> SeatedBox {
+        SeatedBox::granting(Grant::DEFAULT, port, sessions)
+    }
+
+    /// The invite gives the friend's device `grant`.
+    fn granting(grant: Grant, port: u16, sessions: u32) -> SeatedBox {
         let dir = crate::test_support::scratch();
         let (profiles, seat) = kid_on_a_seat(&dir, port);
         let id = seat.id.as_str().to_owned();
@@ -74,7 +80,7 @@ impl SeatedBox {
             np.clone(),
             displays(),
         ));
-        let invite = invites.create(in_an_hour(), Grant::DEFAULT).unwrap();
+        let invite = invites.create(in_an_hour(), grant).unwrap();
         ask(&invites, &invite, friend_fp);
         let knock = asking(&invites, &invite).remove(0);
         assert!(invites.approve(&invite.id, &knock));
@@ -107,9 +113,13 @@ impl SeatedBox {
 
     /// `device` dials for the kid's profile.
     fn dial(&self, device: &(Identity, String)) -> Heard {
+        self.dial_sending(device, Sends::Nothing)
+    }
+
+    fn dial_sending(&self, device: &(Identity, String), sends: Sends) -> Heard {
         let identity = (&*device.0 .0, &*device.0 .1);
         let profile = (KID_PROFILE, None);
-        let dialled = dial_person(self.port, identity, profile, offers(false), Sends::Nothing);
+        let dialled = dial_person(self.port, identity, profile, offers(false), sends);
         self.rt.block_on(dialled).1
     }
 }
@@ -184,6 +194,45 @@ fn a_friend_without_a_path_is_refused_and_holds_no_seat() {
 
     assert_eq!(on.dial(&on.kid), kid_seat(on.port));
     assert_eq!(asked.load(Ordering::Relaxed), asks);
+    on.host.join().unwrap().unwrap();
+}
+
+/// A friend with a screen of their own is told that someone plays on the seat, whatever the box's
+/// rule and whether or not their app asks to take over, and nobody's stream ends. Where the rule
+/// shares the screen they join. A paired device that asks still takes the seat over.
+#[test]
+fn a_friend_never_ends_another_device_s_stream() {
+    use crate::session_launch::launch_rows::in_scratch_child_with;
+    use crate::vdisplay::policy::ModeConflict::{Join, Reject, Separate, Steal};
+    const TEST: &str = "a_friend_never_ends_another_device_s_stream";
+    if !in_scratch_child_with(module_path!(), TEST, &[]) {
+        return;
+    }
+    let own_screen_for_a_week = Grant {
+        secs: Some(7 * 86_400),
+        with_invite: false,
+        shares_screen: false,
+        ..Grant::DEFAULT
+    };
+    let on = SeatedBox::granting(own_screen_for_a_week, 20112, 9);
+    let (_seat, asks) = in_use_on(&on.seat);
+    let path = serde_json::json!({ "addr": "31.0.0.2:9779" });
+    let _path = plane_fake::arm_call(&on.seat, move |_, _| Some(path.clone()));
+    for rule in [Separate, Steal, Reject] {
+        box_rule(rule);
+        for sends in [Sends::Nothing, taking_over(Sends::Nothing)] {
+            assert_eq!(on.dial_sending(&on.friend, sends), occupied(), "{rule:?}");
+        }
+    }
+    box_rule(Join);
+    let joined = on.dial_sending(&on.friend, taking_over(Sends::Nothing));
+    assert!(matches!(joined, Heard::Redirect { .. }), "{joined:?}");
+    assert_eq!(asks.load(Ordering::SeqCst), 0, "nobody's stream ends");
+
+    box_rule(Separate);
+    assert_eq!(on.dial(&on.kid), occupied());
+    let kid = on.dial_sending(&on.kid, taking_over(Sends::Nothing));
+    assert_eq!((kid, asks.load(Ordering::SeqCst)), (kid_seat(on.port), 1));
     on.host.join().unwrap().unwrap();
 }
 

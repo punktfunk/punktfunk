@@ -62,7 +62,7 @@ for f in punktfunk-seats.service punktfunk-seat@.service punktfunk-door.service 
 done
 sudo rm -f /etc/systemd/system/punktfunk-seat@.service.d/50-steamos.conf
 sudo rmdir /etc/systemd/system/punktfunk-seat@.service.d 2>/dev/null || true
-for f in punktfunk-scripting.service punktfunk-scripting-seat@.service; do
+for f in punktfunk-scripting.service punktfunk-scripting-seat@.service punktfunk-seat-desk@.service; do
     door_paths "$SRC/scripts/$f" | rm_same "/etc/systemd/user/$f"
 done
 # Its program is in /opt, so an edited copy goes too.

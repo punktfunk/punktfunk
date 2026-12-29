@@ -245,6 +245,10 @@ pub fn serve(
             if pf_paths::seat::role().is_seat_host() {
                 crate::seats::restart_when_replaced();
             }
+            #[cfg(target_os = "linux")]
+            if pf_paths::seat::role().is_person_desk() {
+                crate::hostsys::desk_lock::stop_when_left();
+            }
             // The Windows box host runs its seats' plugins, so their games join its bus, and
             // writes the library, so it hears what each seat lists of its own.
             #[cfg(windows)]

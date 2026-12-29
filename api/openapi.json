@@ -24539,7 +24539,8 @@
         "type": "string",
         "description": "A client that doesn't know a word reads the seat as in use and asks nothing.",
         "enum": [
-          "device"
+          "device",
+          "desk"
         ]
       },
       "WebTransportInfo": {

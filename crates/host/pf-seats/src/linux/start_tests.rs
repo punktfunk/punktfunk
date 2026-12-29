@@ -741,7 +741,7 @@ fn a_person_s_password_start_runs_exactly_these() {
     let _fake = fake::install(machine(passwd, &shows, Arc::clone(&logins)));
 
     let password = Secret::new("hunter2".into());
-    let ended = rig.backend.start_with_password(&seat, &password);
+    let ended = rig.backend.open(&seat, person_tests::proved(&password));
     let left = session::dropin_dir("pfperson").join("login.conf").exists();
     clear_run("pfperson", PERSON_UID);
     assert_eq!(ended.unwrap_err().code, "seat_exited");
@@ -1093,7 +1093,7 @@ const RESET: &str = "systemctl reset-failed punktfunk-seat@ACCOUNT.service";
 /// `loginctl`'s two questions, with one session listed.
 const SESSIONS: &str = "loginctl list-sessions --no-legend";
 const SHOW_SESSION: &str =
-    "loginctl show-session -p Id -p Name -p Seat -p Class -p Remote -p State 7";
+    "loginctl show-session -p Id -p Name -p User -p Seat -p Class -p Remote -p State -p LockedHint 7";
 /// The owner's own host, reached through their user manager: `setpriv` becomes them without a PAM
 /// session.
 const RESTART_HOST: &str = "setpriv --reuid UID --regid UID --init-groups env \
@@ -1199,7 +1199,10 @@ fn the_owner_s_start_at_the_desk_starts_its_own_host() {
 
     let asked = rig.backend.stops(&seat.id);
     rig.backend.ask_stop(&seat.id);
-    let ended = rig.backend.start_row(&seat, asked, None).unwrap_err();
+    let ended = rig
+        .backend
+        .start_row(&seat, asked, Opening::default())
+        .unwrap_err();
     let calls = calls_from(0);
     let written = session::env_path("pfowner").exists();
     clear_run("pfowner", OWNER_UID);

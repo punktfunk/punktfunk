@@ -6,6 +6,8 @@
 pub(crate) mod app_loop;
 #[cfg(target_os = "macos")]
 pub(crate) mod companions;
+#[cfg(target_os = "linux")]
+pub(crate) mod desk_lock;
 // Network-facing; same `forbid` as `mod mgmt`.
 #[forbid(unsafe_code)]
 pub(crate) mod discovery;

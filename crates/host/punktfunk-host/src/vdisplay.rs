@@ -129,8 +129,8 @@ pub(crate) fn session_topology(
 }
 
 /// Whether a session on `compositor` plays on the desk, the desktop that holds the box's
-/// monitors, where a device's own screen takes a role: not a `seat`'s own session
-/// ([`pf_paths::seat::HostRole::runs_seat_session`]), not a compositor the host starts itself
+/// monitors, where a device's own screen takes a role: not a `seat`'s
+/// ([`pf_paths::seat::HostRole::never_a_monitor`]), not a compositor the host starts itself
 /// (gamescope), not a macOS without virtual displays (its own screen is the main display), and
 /// heads that read (`physical`) list a physical monitor. Heads that cannot be read keep it.
 pub(crate) fn on_the_desk(
@@ -159,7 +159,7 @@ pub(crate) fn desk(compositor: Option<Compositor>, read_heads: bool) -> bool {
         target_os = "windows",
         target_os = "macos"
     )) && on_the_desk(
-        pf_paths::seat::role().runs_seat_session(),
+        pf_paths::seat::role().never_a_monitor(),
         compositor,
         physical,
     )
@@ -196,7 +196,7 @@ pub(crate) fn set_screen(
     if !policy::prefs().get().joins_desk(fp) || !names_no_screen(fp, may_choose) {
         return screen_target(fp, may_choose);
     }
-    let seat = pf_paths::seat::role().runs_seat_session();
+    let seat = pf_paths::seat::role().never_a_monitor();
     let heads = heads(compositor).unwrap_or_default();
     let off = registry::main_monitor_off();
     (desk_target(seat, compositor, &heads, off.as_deref()), false)
@@ -233,7 +233,7 @@ pub(crate) fn shared_screen() -> SharedScreen {
     let compositor = live_compositor();
     let heads = heads(compositor).unwrap_or_default();
     let target = if names_no_screen(None, false) {
-        let seat = pf_paths::seat::role().runs_seat_session();
+        let seat = pf_paths::seat::role().never_a_monitor();
         desk_target(seat, compositor, &heads, None)
     } else {
         screen_target(None, false).0

@@ -52,6 +52,11 @@ pub struct PairedClient {
     /// ([`super::NativePairing::admits`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invite_over: bool,
+    /// A friend invite let the device in, whatever its access lasts as long as. An edit of the
+    /// access keeps it, an ordinary pairing or approval clears it
+    /// ([`super::NativePairing::by_invite`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invited: bool,
     /// Player slot this device's pads take, 0-based, or `None` for the lazy claim.
     /// Not an authorization input: it places controllers, it never widens access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -379,7 +384,7 @@ impl TrustStore {
         fp_hex: &str,
         access: Option<Access>,
     ) -> Result<String> {
-        self.write_record(name, fp_hex, access, None, true)
+        self.write_record(name, fp_hex, access, None, true, false)
     }
 
     /// The name of the record a pairing with the credential `hex` pairs again, if any.
@@ -392,21 +397,23 @@ impl TrustStore {
     /// An operator's approval of the knock the record `fp_hex` names:
     /// [`Self::add_with_access`], with the record's pin kept. A knock is filed under the
     /// record's name whichever credential the device proved, so an approval proves no
-    /// credential again: a device that moved to its pin still shows only that. `invite` is the
-    /// friend invite `access` lasts as long as.
+    /// credential again: a device that moved to its pin still shows only that. `invited`: the
+    /// approval was of a knock at a friend invite. `invite` is the one `access` lasts as long as.
     pub(super) fn approve(
         &self,
         name: &str,
         fp_hex: &str,
         access: Option<Access>,
         invite: Option<&str>,
+        invited: bool,
     ) -> Result<()> {
-        self.write_record(name, fp_hex, access, invite, false)
+        self.write_record(name, fp_hex, access, invite, false, invited)
             .map(drop)
     }
 
     /// [`Self::add_with_access`] or [`Self::approve`], and the record's name. `paired` is a
-    /// PIN pairing with the credential `fp_hex`, which sets the record's pins over.
+    /// PIN pairing with the credential `fp_hex`, which sets the record's pins over. `invited` is
+    /// written whether or not `access` is.
     fn write_record(
         &self,
         name: &str,
@@ -414,6 +421,7 @@ impl TrustStore {
         access: Option<Access>,
         invite: Option<&str>,
         paired: bool,
+        invited: bool,
     ) -> Result<String> {
         let name = super::sanitize_device_name(name, fp_hex);
         let mut p = self.lock();
@@ -427,6 +435,7 @@ impl TrustStore {
         let record = match found.map(|i| &mut all[i]) {
             Some(existing) => {
                 existing.name = name;
+                existing.invited = invited;
                 if paired {
                     // The algorithm is the next proof's to note.
                     existing.pin = (!named(existing)).then(|| fp_hex.to_ascii_lowercase());
@@ -455,6 +464,7 @@ impl TrustStore {
                     until_disconnect: access.is_some_and(|a| a.until_disconnect),
                     invite: invite.map(str::to_string),
                     invite_over: false,
+                    invited,
                     preferred_pad_slot: None,
                     origin: None,
                     last_seen_unix: None,
@@ -738,7 +748,9 @@ mod tests {
         assert_eq!(store.device("aa", None), Device::Retired);
 
         // An approval answers a knock filed under the name, whichever credential knocked.
-        store.approve("Television", "aa", None, None).unwrap();
+        store
+            .approve("Television", "aa", None, None, false)
+            .unwrap();
         let record = store.get("aa").unwrap();
         assert_eq!(record.name, "Television");
         assert_eq!((record.pin.as_deref(), record.next_pin), (Some("rr"), None));
@@ -792,6 +804,7 @@ mod tests {
             until_disconnect: false,
             invite: None,
             invite_over: false,
+            invited: false,
             preferred_pad_slot: None,
             origin: None,
             last_seen_unix: None,

@@ -231,6 +231,8 @@ pub(crate) struct InUse {
 pub(crate) enum UsedBy {
     /// Another device streams it.
     Device,
+    /// Its person's own login is open at the host, locked or not, and no other device streams it.
+    Desk,
 }
 
 /// What a profile's seat is. A door places every profile on a seat, so a profile on the box's own
@@ -581,12 +583,53 @@ fn in_use(seats: &Snapshot, id: &str, device: Option<&str>) -> Option<InUse> {
     }
     let mine = |client: &str| device.is_some_and(|fp| crate::session_status::is_client(client, fp));
     seats.occupants.get(id)?.iter().find(|o| !mine(&o.client))?;
-    let rule = |asked| crate::vdisplay::policy::prefs().seat_rule(device, asked);
     Some(InUse {
         by: UsedBy::Device,
         last_used_s: (seats.statuses.get(id)).and_then(|status| status["last_input_s"].as_u64()),
-        may_take: device.is_some() && !row.kind.is_owner() && rule(true) != rule(false),
+        may_take: !row.kind.is_owner() && ask_takes(device),
     })
+}
+
+/// Whether the ask is what makes `device`'s connect a takeover.
+fn ask_takes(device: Option<&str>) -> bool {
+    let rule = |asked| crate::vdisplay::policy::prefs().seat_rule(device, asked);
+    device.is_some() && rule(true) != rule(false)
+}
+
+/// The use of a person's seat by their own login at the host. `open`: it is unlocked and in the
+/// foreground, so `device` may ask for it. A locked one opens without a question, and one behind
+/// another user's session for nobody.
+fn desk_use(open: bool, device: Option<&str>) -> InUse {
+    InUse {
+        by: UsedBy::Desk,
+        last_used_s: None,
+        may_take: open && ask_takes(device),
+    }
+}
+
+/// The accounts of the people in `seats` whose own login is open at the host, each with whether
+/// that login is unlocked and in the foreground. Only Linux serves such a login.
+#[cfg(target_os = "linux")]
+async fn desks(seats: &Snapshot) -> BTreeMap<String, bool> {
+    let people = seats.seats.iter().filter(|row| row.kind.starts_on_proof());
+    let people: Vec<String> = people.map(|row| row.account.clone()).collect();
+    if people.is_empty() {
+        return BTreeMap::new();
+    }
+    let logins = tokio::task::spawn_blocking(move || pf_seats::linux::desk_logins(&people));
+    by_account(logins.await.unwrap_or_default())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn desks(_: &Snapshot) -> BTreeMap<String, bool> {
+    BTreeMap::new()
+}
+
+#[cfg(target_os = "linux")]
+fn by_account(logins: Vec<pf_seats::linux::DeskLogin>) -> BTreeMap<String, bool> {
+    let open = pf_seats::linux::DeskState::Open;
+    let each = logins.into_iter().map(|l| (l.account, l.state == open));
+    each.collect()
 }
 
 /// The seats as they are now, as a door reaches them or else the supervisor; the empty snapshot
@@ -1015,6 +1058,7 @@ pub(crate) async fn enumerate_profiles(
     let operator = lane == AuthLane::Admin;
     let list = profiles.list();
     let needs = unlock_needs(&st, &seats, &list, device.as_deref()).await;
+    let desks = desks(&seats).await;
     let mut rows: Vec<ProfilePublic> = Vec::with_capacity(list.len());
     for p in &list {
         let need = needs.get(&p.id).copied().unwrap_or(UnlockNeed::None);
@@ -1032,7 +1076,7 @@ pub(crate) async fn enumerate_profiles(
                 .is_ok(),
             None => false,
         };
-        let row = public(
+        let mut row = public(
             &st,
             p,
             owner.as_deref(),
@@ -1040,6 +1084,12 @@ pub(crate) async fn enumerate_profiles(
             &seats,
             operator,
         );
+        let login = seats.person_row(&p.os_account);
+        let login = login.and_then(|person| desks.get(&person.account));
+        if let (Some(seat), Some(&open)) = (row.seat.as_mut(), login) {
+            seat.in_use
+                .get_or_insert_with(|| desk_use(open, device.as_deref()));
+        }
         rows.push(ProfilePublic {
             unlock: Some(unlock),
             person,
@@ -2047,7 +2097,8 @@ mod tests {
 
     /// A picker reads who else uses a seat, and may ask to take it over only where that ask
     /// changes the answer to its connect: takeover on, a paired device whose rule is *Gets its own
-    /// screen*, another device's stream, and a seat that is not the owner's.
+    /// screen* and that no friend invite let in, another device's stream, and a seat that is not
+    /// the owner's.
     #[test]
     fn a_seat_in_use_says_who_may_take_it_over() {
         use crate::session_launch::launch_rows::in_scratch_child_with;
@@ -2062,7 +2113,14 @@ mod tests {
             return;
         }
         let on = pf_host_config::config().seat_takeover;
-        let [own, steals, joins, busy] = ["a1", "b2", "c3", "d4"].map(|b| b.repeat(32));
+        let [own, steals, joins, busy, friend] =
+            ["a1", "b2", "c3", "d4", "e5"].map(|b| b.repeat(32));
+        let np = crate::test_support::scratch().join("paired.json");
+        let np = crate::native_pairing::NativePairing::load_with(Some(np), None, false);
+        let np = Arc::new(np.unwrap());
+        np.add_with_access("Tablet", &own, None).unwrap();
+        np.admit_a_friend(&friend);
+        np.tell_who_came_by_invite();
         let mut rules = DisplayPolicy::default();
         for (fp, rule) in [
             (&steals, ModeConflict::Steal),
@@ -2091,7 +2149,7 @@ mod tests {
         let status = serde_json::json!({"sessions": [], "last_input_s": 720});
         seats.statuses.insert(ID.into(), status);
         assert_eq!(in_use(&seats, ID, Some(&own)), used(Some(720), on));
-        for fp in [&steals, &joins, &busy] {
+        for fp in [&steals, &joins, &busy, &friend] {
             assert_eq!(in_use(&seats, ID, Some(fp)), used(Some(720), false), "{fp}");
         }
         assert_eq!(
@@ -2117,6 +2175,46 @@ mod tests {
         assert_eq!(in_use(&seats, ID, Some(&own)), None, "a controller alone");
         let free = snap(true, RuntimeState::Running, false);
         assert_eq!(in_use(&free, ID, Some(&own)), None, "nobody");
+
+        // A person's own login at the host: the same devices may ask, and only while it is open.
+        assert_eq!(
+            serde_json::to_value(desk_use(true, Some(&own))).unwrap(),
+            serde_json::json!({"by": "desk", "last_used_s": null, "may_take": on})
+        );
+        let shut = desk_use(false, Some(&own));
+        assert!(!shut.may_take, "locked, or behind another user");
+        for fp in [
+            Some(&steals),
+            Some(&joins),
+            Some(&busy),
+            Some(&friend),
+            None,
+        ] {
+            assert!(!desk_use(true, fp.map(String::as_str)).may_take, "{fp:?}");
+        }
+    }
+
+    /// A login at the host is listed in every state, and only an unlocked one in the foreground is
+    /// asked for: a locked one opens anyway, and one behind another user for nobody.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_login_at_the_host_is_listed_and_only_an_open_one_is_asked_for() {
+        use pf_seats::linux::{DeskLogin, DeskState};
+        let logins = [
+            ("ada", DeskState::Locked),
+            ("ben", DeskState::Open),
+            ("cleo", DeskState::Background),
+        ];
+        let logins = logins.map(|(account, state)| DeskLogin {
+            account: account.into(),
+            session: "7".into(),
+            state,
+        });
+        let listed = by_account(logins.into());
+        assert_eq!(
+            listed.into_iter().collect::<Vec<_>>(),
+            [("ada", false), ("ben", true), ("cleo", false)].map(|(a, open)| (a.to_owned(), open))
+        );
     }
 
     /// A seat on an existing account needs a desktop of its own and a password, and Linux takes

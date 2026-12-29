@@ -1,8 +1,9 @@
 //! Whether a stopped seat may start, and the start itself. The wake route, a dial's seat start
-//! and the door's calls to a seat host all start a seat here.
+//! and the door's calls to a seat host all start a seat here. A dial also has a running seat's
+//! silent host restarted here ([`restart_silent`]).
 
 use crate::profiles::{Opens, Profiles};
-use pf_seats::ipc::Command;
+use pf_seats::ipc::{ApiError, Command};
 use pf_seats::RuntimeState;
 
 /// Seats with a wake thread running: a second wake for one has nothing to add.
@@ -67,6 +68,39 @@ pub(crate) fn start_seat(id: &str) {
         });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "seat wake thread did not start");
+    }
+}
+
+/// How often a dial looks whether another one's restart of the same seat is over.
+const TURN_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Has the supervisor start `seat`, which runs and whose host didn't answer the door. The
+/// supervisor asks that host again itself, ends one that stays silent, and answers once the next
+/// one listens. Dials to one seat take turns, and one that waited asks only while the host is
+/// still silent. An error means the host is silent still. The caller made sure the device may
+/// start the seat. Blocking, as long as the start takes.
+pub(crate) fn restart_silent(
+    seats: &dyn super::hosts::Seats,
+    seat: &pf_seats::Seat,
+) -> Result<(), ApiError> {
+    let id = seat.id.as_str();
+    let mut waited = false;
+    let _waking = loop {
+        if let Some(waking) = Waking::claim(id) {
+            break waking;
+        }
+        waited = true;
+        std::thread::sleep(TURN_POLL);
+    };
+    if waited && super::occupants(seat).is_some() {
+        return Ok(());
+    }
+    let id = seat.id.clone();
+    let started = seats.ask(Command::Start { id });
+    super::start_returned(seat.id.as_str());
+    match started {
+        Err(error) if super::occupants(seat).is_none() => Err(error),
+        _ => Ok(()),
     }
 }
 

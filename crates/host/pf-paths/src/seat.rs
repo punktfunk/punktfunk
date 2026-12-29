@@ -43,31 +43,39 @@ pub enum SeatRole {
     /// The owner's row in the headless session the seat runner starts it in
     /// (`PUNKTFUNK_SEAT_HEADLESS=1`). Its Game Mode is the host's, as a seat's is.
     OwnerHeadless,
+    /// `PUNKTFUNK_SEAT_DESK=1`: a person's seat, served inside the login they have open at the
+    /// desk. It follows the seat contract as [`SeatRole::Contract`] does, and it runs no session
+    /// of its own: it finds the live desktop, as the owner's host at the desk does.
+    PersonDesk,
 }
 
 impl HostRole {
     /// Every role, for a test that walks a policy over all of them.
-    pub const ALL: [HostRole; 5] = [
+    pub const ALL: [HostRole; 6] = [
         HostRole::Plain,
         HostRole::Door,
         HostRole::Seat(SeatRole::Contract),
         HostRole::Seat(SeatRole::Owner),
         HostRole::Seat(SeatRole::OwnerHeadless),
+        HostRole::Seat(SeatRole::PersonDesk),
     ];
 
     /// The role these values name. Each is a variable's value, `None` when unset, and a marker
-    /// is its exact value `1`. `door_flag` is `serve --door`. The owner and headless markers
-    /// mean nothing without the seat marker, and the door means nothing with it: a host a
-    /// supervisor started on a seat is never the door.
+    /// is its exact value `1`. `door_flag` is `serve --door`. The owner, headless and desk
+    /// markers mean nothing without the seat marker, and the door means nothing with it: a host
+    /// a supervisor started on a seat is never the door. The desk marker means nothing beside
+    /// the owner or the headless one, so the owner's row never becomes a person's.
     pub fn from_env_values(
         seat_session: Option<&str>,
         seat_owner: Option<&str>,
         seat_headless: Option<&str>,
+        seat_desk: Option<&str>,
         door_flag: bool,
     ) -> HostRole {
         let on = |value: Option<&str>| value == Some("1");
         let seat = match (on(seat_session), on(seat_owner), on(seat_headless)) {
             (false, _, _) => None,
+            (true, false, false) if on(seat_desk) => Some(SeatRole::PersonDesk),
             (true, false, _) => Some(SeatRole::Contract),
             (true, true, false) => Some(SeatRole::Owner),
             (true, true, true) => Some(SeatRole::OwnerHeadless),
@@ -95,26 +103,38 @@ impl HostRole {
     pub fn is_owner_seat(self) -> bool {
         match self.seat() {
             Some(SeatRole::Owner | SeatRole::OwnerHeadless) => true,
-            Some(SeatRole::Contract) | None => false,
+            Some(SeatRole::Contract | SeatRole::PersonDesk) | None => false,
         }
     }
 
     /// Whether this is a seat host that is not the owner's, whose desktop follows the seat
-    /// contract ([`SeatRole::Contract`]).
+    /// contract ([`SeatRole::Contract`], [`SeatRole::PersonDesk`]).
     pub fn follows_contract(self) -> bool {
         match self.seat() {
-            Some(SeatRole::Contract) => true,
+            Some(SeatRole::Contract | SeatRole::PersonDesk) => true,
             Some(SeatRole::Owner | SeatRole::OwnerHeadless) | None => false,
         }
     }
 
     /// Whether this host runs a seat's own session, whose Game Mode is the host's: a seat's, or
-    /// the owner's row in its headless session. Not the owner's host at the desk.
+    /// the owner's row in its headless session. Not a host at the desk, the owner's or a
+    /// person's.
     pub fn runs_seat_session(self) -> bool {
         match self.seat() {
             Some(SeatRole::Contract | SeatRole::OwnerHeadless) => true,
-            Some(SeatRole::Owner) | None => false,
+            Some(SeatRole::Owner | SeatRole::PersonDesk) | None => false,
         }
+    }
+
+    /// Whether every device here gets a virtual screen and never a real monitor: a seat's host,
+    /// except the owner's at the desk.
+    pub fn never_a_monitor(self) -> bool {
+        self.runs_seat_session() || self.follows_contract()
+    }
+
+    /// Whether this host is a person's, inside the login they have open at the desk.
+    pub fn is_person_desk(self) -> bool {
+        self.seat() == Some(SeatRole::PersonDesk)
     }
 
     /// Whether this host is the door.
@@ -145,6 +165,7 @@ fn read(door_flag: bool) -> Resolved {
         var("PUNKTFUNK_SEAT_SESSION").as_deref(),
         var("PUNKTFUNK_SEAT_OWNER").as_deref(),
         var("PUNKTFUNK_SEAT_HEADLESS").as_deref(),
+        var("PUNKTFUNK_SEAT_DESK").as_deref(),
         door_flag,
     );
     let refused = var("PUNKTFUNK_PAIRING").as_deref() == Some("refused");
@@ -187,12 +208,13 @@ pub fn made_seat() -> bool {
 }
 
 /// Each role variable, the one value that sets its marker, and what to say of any other.
-const MARKERS: [(&str, &str, &str); 5] = [
+const MARKERS: [(&str, &str, &str); 6] = [
     ("PUNKTFUNK_SEAT_SESSION", "1", ONLY_ONE),
     ("PUNKTFUNK_SEAT_OWNER", "1", ONLY_ONE),
     ("PUNKTFUNK_SEAT_HEADLESS", "1", ONLY_ONE),
     ("PUNKTFUNK_PAIRING", "refused", ONLY_REFUSED),
     ("PUNKTFUNK_SEAT_OWN_ACCOUNT", "1", ONLY_ONE),
+    ("PUNKTFUNK_SEAT_DESK", "1", ONLY_ONE),
 ];
 const ONLY_ONE: &str = "only the value 1 sets it";
 const ONLY_REFUSED: &str = "only the value refused sets it";
@@ -200,15 +222,15 @@ const NO_SEAT_MARKER: &str = "PUNKTFUNK_SEAT_SESSION is not 1";
 const ON_A_SEAT_HOST: &str = "a seat host is never the door";
 
 /// Each seat-contract setting that is set and changes nothing, with why: a role variable whose
-/// value is not its marker; the owner, headless or own-account marker or a seat id without the
-/// seat marker; the door asked for on a seat host. `values` are the role variables' in
+/// value is not its marker; the owner, headless, own-account or desk marker or a seat id without
+/// the seat marker; the door asked for on a seat host. `values` are the role variables' in
 /// [`MARKERS`] order, `None` when unset. Naming a setting here changes no answer.
 pub fn ignored_values(
-    values: [Option<&str>; 5],
+    values: [Option<&str>; 6],
     door_flag: bool,
     seat_id_set: bool,
 ) -> Vec<(&'static str, &'static str)> {
-    let [seat_session, seat_owner, seat_headless, _, own_account] = values;
+    let [seat_session, seat_owner, seat_headless, _, own_account, seat_desk] = values;
     let mut ignored = Vec::new();
     for (value, (name, marker, why)) in values.into_iter().zip(MARKERS) {
         if value.is_some_and(|value| value != marker) {
@@ -222,6 +244,7 @@ pub fn ignored_values(
             ("PUNKTFUNK_SEAT_OWNER", seat_owner == Some("1")),
             ("PUNKTFUNK_SEAT_HEADLESS", seat_headless == Some("1")),
             ("PUNKTFUNK_SEAT_OWN_ACCOUNT", own_account == Some("1")),
+            ("PUNKTFUNK_SEAT_DESK", seat_desk == Some("1")),
             ("PUNKTFUNK_SEAT_ID", seat_id_set),
         ];
         (seat, NO_SEAT_MARKER)
@@ -351,6 +374,11 @@ pub fn pairing_refused() -> bool {
 /// copies, reads and logs nothing of that name.
 pub const PERSON_TOKEN: &str = "person-token";
 
+/// The mark in the runtime folder of `punktfunk-seat-desk@<seat id>`: the id of the login whose
+/// lock screen that host lifted and has not put back. The host writes it, as the person; the
+/// unit's `ExecStopPost=` and the seat supervisor read it.
+pub const DESK_LIFTED: &str = "lifted";
+
 /// The seat supervisor's pad broker: a seat host asks here for the pads it cannot make itself.
 pub const PADS_SOCKET: &str = "/run/punktfunk/pads.sock";
 
@@ -433,7 +461,7 @@ mod tests {
     /// `PUNKTFUNK_PAIRING=refused`, `A` `PUNKTFUNK_SEAT_OWN_ACCOUNT=1`. Answers, in [`answers`]'
     /// order: `s` seat host, `o` owner seat, `c` follows the contract, `r` runs a seat session,
     /// `d` door, `p` pairing refused, `e` a missing seat id is an error, `a` own account, `m`
-    /// made seat.
+    /// made seat. [`at_the_desk`] gives the row with `PUNKTFUNK_SEAT_DESK=1` set too.
     const TRUTH: [(&str, &str); 64] = [
         ("------", "---------"),
         ("-----A", "---------"),
@@ -501,21 +529,32 @@ mod tests {
         ("SOHDPA", "so-r-pea-"),
     ];
 
-    /// Each role variable in [`TRUTH`]'s input order: its name, the value that sets its marker,
-    /// and a value that must not.
-    const VARS: [(&str, &str, &str); 5] = [
+    /// The answers of a [`TRUTH`] row once the desk marker is set as well: a seat's host with
+    /// neither the owner nor the headless marker runs no session of its own. Any other row stays.
+    fn at_the_desk(inputs: &str, answers: &str) -> String {
+        if inputs.starts_with("S--") {
+            answers.replace('r', "-")
+        } else {
+            answers.to_owned()
+        }
+    }
+
+    /// Each role variable in [`TRUTH`]'s input order, then the desk marker: its name, the value
+    /// that sets its marker, and a value that must not.
+    const VARS: [(&str, &str, &str); 6] = [
         ("PUNKTFUNK_SEAT_SESSION", "1", "true"),
         ("PUNKTFUNK_SEAT_OWNER", "1", "0"),
         ("PUNKTFUNK_SEAT_HEADLESS", "1", "yes"),
         ("PUNKTFUNK_PAIRING", "refused", "1"),
         ("PUNKTFUNK_SEAT_OWN_ACCOUNT", "1", "true"),
+        ("PUNKTFUNK_SEAT_DESK", "1", "true"),
     ];
 
     /// Set on the child only: `flag` for a `serve --door` process.
     const CHILD: &str = "PF_ROLE_TRUTH_CHILD";
     const MARK: &str = "role-answers=";
     /// Every variable unset, set and near-missed, with and without the flag.
-    const COMBINATIONS: usize = 3 * 3 * 3 * 3 * 3 * 2;
+    const COMBINATIONS: usize = 3 * 3 * 3 * 3 * 3 * 3 * 2;
 
     fn answers() -> String {
         let role = role();
@@ -586,7 +625,7 @@ mod tests {
         let mut child = child("every_predicate_answers_its_truth_table_row");
         child.env(CHILD, if flag { "flag" } else { "none" });
         let mut digits = combination / 2;
-        let mut set = [false; 5];
+        let mut set = [false; 6];
         for (at, (name, on, near_miss)) in VARS.iter().enumerate() {
             match digits % 3 {
                 0 => child.env_remove(name),
@@ -597,17 +636,20 @@ mod tests {
             digits /= 3;
         }
         let row = |door_flag: bool| {
-            let [seat, owner, headless, pairing, own] = set;
+            let [seat, owner, headless, pairing, own, desk] = set;
             let inputs: String = "SOHDPA"
                 .chars()
                 .zip([seat, owner, headless, door_flag, pairing, own])
                 .map(|(letter, on)| if on { letter } else { '-' })
                 .collect();
             let row = TRUTH.iter().find(|(row, _)| *row == inputs);
-            row.map(|(_, answers)| *answers)
+            row.map(|(inputs, answers)| match desk {
+                true => at_the_desk(inputs, answers),
+                false => (*answers).to_owned(),
+            })
         };
         // Only `resolve` knows the flag.
-        let rows: Vec<&str> = [row(false), row(flag)].into_iter().flatten().collect();
+        let rows: Vec<String> = [row(false), row(flag)].into_iter().flatten().collect();
         assert_eq!(
             printed(&mut child),
             rows,
@@ -653,22 +695,26 @@ mod tests {
 
     #[test]
     fn a_setting_that_changes_nothing_is_named_with_why() {
-        let [seat, owner, headless, pairing, own] = VARS.map(|(name, ..)| name);
-        // A console host, a door, and the three seats a supervisor starts: nothing to say.
-        assert!(ignored_values([None; 5], false, false).is_empty());
-        assert!(ignored_values([None; 5], true, false).is_empty());
-        let row = [Some("1"), None, Some("1"), Some("refused"), None];
+        let [seat, owner, headless, pairing, own, desk] = VARS.map(|(name, ..)| name);
+        // A console host, a door, and the four seats a supervisor starts: nothing to say.
+        assert!(ignored_values([None; 6], false, false).is_empty());
+        assert!(ignored_values([None; 6], true, false).is_empty());
+        let row = [Some("1"), None, Some("1"), Some("refused"), None, None];
         assert!(ignored_values(row, false, true).is_empty());
-        let owner_row = [Some("1"), Some("1"), Some("1"), Some("refused"), None];
+        let owner_row = [Some("1"), Some("1"), Some("1"), Some("refused"), None, None];
         assert!(ignored_values(owner_row, false, true).is_empty());
-        let person_row = [Some("1"), None, Some("1"), Some("refused"), Some("1")];
+        let on = Some("1");
+        let person_row = [on, None, on, Some("refused"), on, None];
         assert!(ignored_values(person_row, false, true).is_empty());
+        let desk_row = [on, None, None, Some("refused"), on, on];
+        assert!(ignored_values(desk_row, false, true).is_empty());
 
         let near_misses = [
             Some("true"),
             Some("0"),
             Some("yes"),
             Some("1"),
+            Some("true"),
             Some("true"),
         ];
         assert_eq!(
@@ -679,20 +725,22 @@ mod tests {
                 (headless, ONLY_ONE),
                 (pairing, "only the value refused sets it"),
                 (own, ONLY_ONE),
+                (desk, ONLY_ONE),
             ]
         );
-        let stray = [None, Some("1"), Some("1"), None, Some("1")];
+        let stray = [None, on, on, None, on, on];
         assert_eq!(
             ignored_values(stray, false, true),
             [
                 (owner, NO_SEAT_MARKER),
                 (headless, NO_SEAT_MARKER),
                 (own, NO_SEAT_MARKER),
+                (desk, NO_SEAT_MARKER),
                 ("PUNKTFUNK_SEAT_ID", NO_SEAT_MARKER),
             ]
         );
         assert_eq!(
-            ignored_values([Some("1"), None, None, None, None], true, true),
+            ignored_values([on, None, None, None, None, None], true, true),
             [("--door", ON_A_SEAT_HOST)]
         );
     }
@@ -721,9 +769,10 @@ mod tests {
     #[test]
     fn all_holds_each_role_the_markers_name() {
         let mut named = Vec::new();
-        for markers in 0..16u8 {
+        for markers in 0..32u8 {
             let value = |bit: u8| (markers & bit != 0).then_some("1");
-            let role = HostRole::from_env_values(value(1), value(2), value(4), markers & 8 != 0);
+            let door = markers & 16 != 0;
+            let role = HostRole::from_env_values(value(1), value(2), value(4), value(8), door);
             if !named.contains(&role) {
                 named.push(role);
             }

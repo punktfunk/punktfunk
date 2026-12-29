@@ -330,6 +330,7 @@ pub(crate) async fn serve(
     let pq_fingerprint = endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem)
         .map_err(|e| anyhow!("ML-DSA-87 cert fingerprint: {e}"))?;
     hold_guests_kept_at_start(&np);
+    np.tell_who_came_by_invite();
     // Media leaves from the socket a connection arrived on. `pkf1` stays listed for
     // [`serve_pkf1`]: an older client still pairs there, and is told to update for anything else.
     let alpns: &[&[u8]] = &[
@@ -841,6 +842,8 @@ fn install_shutdown_restore() {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let restore = tokio::task::spawn_blocking(|| {
             crate::audio::restore_audio_defaults();
+            #[cfg(target_os = "linux")]
+            crate::hostsys::desk_lock::close();
             // Monitors come back before the outputs go, and before the slower Game Mode restart.
             crate::vdisplay::registry::teardown_all();
             crate::vdisplay::restore_takeover_now();
@@ -1517,6 +1520,14 @@ async fn serve_session(
         invites,
     };
     let Some(permit) = permit else {
+        // A controller reaches a person's desk only where a stream would. As for a stream, only
+        // a paired device's ask to take it over counts.
+        #[cfg(target_os = "linux")]
+        {
+            let listed = |fp: [u8; 32]| np.listed(&hex::encode(fp));
+            let asked = first.take_over && conn.peer_fingerprint().is_some_and(listed);
+            crate::hostsys::desk_lock::check(&conn, asked).await?;
+        }
         return pad_session::run(conn, send, recv, first, &host).await;
     };
     let data_plane = DataPlane::Shared(
@@ -1762,6 +1773,8 @@ pub(crate) async fn run_admitted(
     scope.hold(permit);
     scope.hold(who.count.take());
     scope.hold(who.presence.take());
+    #[cfg(target_os = "linux")]
+    scope.hold(crate::hostsys::desk_lock::open(scope.life(), scope.conn(), &first).await?);
     spawn_end_watch(&scope);
     spawn_profile_watch(
         &scope,
@@ -2799,6 +2812,7 @@ fn display_half(
 /// device's claim on it goes to [`unlock::watch_left`]. A made seat starts for a dial that
 /// announced an unlock ([`start_for_dial`]) when `unlocked` (that unlock opened the profile's
 /// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]). A
+/// device that may start the seat has a silent host of it restarted ([`restart_for_dial`]). A
 /// browser waits for its seat's browser plane ([`await_browser_plane`]), and a relayed one is
 /// refused at a person's own Linux account. A device that came through a friend invite waits for
 /// its seat's host to open a path to it ([`path_ask`]). A `pad` session starts no seat. Another
@@ -2847,19 +2861,18 @@ pub(crate) async fn place_profile(
         None => None,
     };
     let pq = conn.on_mldsa87();
-    // A dial with an announced unlock starts its stopped seat when that unlock opened the
-    // lock, or as a wake would.
-    if claim.is_none()
+    let may_start = claim.is_none()
         && !pad
-        && first.unlock_follows()
         && (unlocked
             || crate::seats::wake::may_wake(
                 Some(&host.np),
                 &host.profiles,
                 &resolved.id,
                 fp.as_deref(),
-            ))
-    {
+            ));
+    // A dial with an announced unlock starts its stopped seat when that unlock opened the
+    // lock, or as a wake would.
+    if may_start && first.unlock_follows() {
         let (next, started) =
             start_for_dial(conn, send, &seats, snap, &resolved.os_account, pq).await?;
         snap = next;
@@ -2873,6 +2886,15 @@ pub(crate) async fn place_profile(
         .row_of(&resolved.os_account)
         .and_then(|id| snap.seat(id))
         .filter(|(s, _)| s.runtime.state == pf_seats::RuntimeState::Running);
+    // Before placement, which would send the device to a host that doesn't answer. The Windows
+    // supervisor starts nothing for a seat that runs.
+    if let Some((seat, _)) = running
+        && may_start
+        && !seat_started
+        && !cfg!(windows)
+    {
+        seat_started = restart_for_dial(conn, send, &seats, seat).await?;
+    }
     let wait = if seat_started {
         STARTED_PLANE_WAIT
     } else {
@@ -3135,6 +3157,57 @@ async fn start_for_dial(
             }
         }
     }
+}
+
+/// How long a dial waits for the first answer of a host that was just restarted, which listens by
+/// then and answers within a second. A host that answers the supervisor and never the door costs
+/// each dial this long before it is placed, inside the 15 s a client gives a connect.
+const RESTARTED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Has `seat`'s host restarted for this dial when it doesn't answer `/status`
+/// ([`crate::seats::wake::restart_silent`]), with `Pending` to the client at once and every
+/// [`PENDING_EVERY`] until the next host answers. `false` when the host answers: nothing is asked
+/// of the supervisor and nothing sent. A host that didn't restart refuses the dial.
+async fn restart_for_dial(
+    conn: &link::SessionLink,
+    send: &mut link::CtlSend,
+    seats: &Arc<dyn crate::seats::hosts::Seats>,
+    seat: &pf_seats::Seat,
+) -> Result<bool> {
+    let of = seat.clone();
+    let there = tokio::task::spawn_blocking(move || crate::seats::occupants(&of))
+        .await
+        .context("seat host check task")?;
+    if there.is_some() {
+        return Ok(false);
+    }
+    tracing::info!(seat = %seat.id, "restarting a silent seat host for a dial");
+    let (asked, of) = (Arc::clone(seats), seat.clone());
+    let mut restart = tokio::task::spawn_blocking(move || {
+        crate::seats::wake::restart_silent(asked.as_ref(), &of)
+    });
+    let mut pending = tokio::time::interval(PENDING_EVERY);
+    let restarted = loop {
+        tokio::select! {
+            done = &mut restart => break done.context("seat restart task")?,
+            _ = conn.closed() => anyhow::bail!("client left while its seat's host restarted"),
+            _ = pending.tick() => {
+                // Bounded: a peer that stops reading would hold the other arms with this one.
+                let sent = punktfunk_core::quic::v2::io::send(&mut *send, &v2msg::Pending { device: None });
+                if !matches!(tokio::time::timeout(PENDING_EVERY, sent).await, Ok(Ok(_))) {
+                    anyhow::bail!("client stopped reading while its seat's host restarted");
+                }
+            }
+        }
+    };
+    if let Err(error) = restarted {
+        close_rejected(conn, punktfunk_core::reject::RejectReason::SeatUnavailable).await;
+        anyhow::bail!("the seat's silent host did not restart: {}", error.message);
+    }
+    let (seat, answers) = (seat.clone(), crate::seats::occupants);
+    let (wait, ask, tell) = (RESTARTED_WAIT, SEAT_ASK_EVERY, PENDING_EVERY);
+    await_seat_host(conn, send, seat, wait, ask, tell, answers).await?;
+    Ok(true)
 }
 
 /// Whether a dial stops waiting on `seat`: up with the pin of its host this dial is sent with

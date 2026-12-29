@@ -1,17 +1,20 @@
-//! A seat host that is alive and answers nothing, ended by the next start of its seat.
+//! A seat host that is alive and answers nothing, ended by the next start of its seat, or by the
+//! next device that joins a person's seat.
 //!
 //! Such a host still holds its management port, so its seat reads as running, and only a host
 //! that exits is started again. A start of a row that is up asks the host first
-//! ([`LinuxBackend::end_silent_host`]). Silence through every try of [`silent`] ends the host,
-//! and what started it starts the next one: `seat-session` for a seat's unit ([`ask_runner`]),
-//! systemd for the owner's own host at the machine ([`end_desk_host`]).
+//! ([`LinuxBackend::end_silent_host`]), and so does a device that was let onto a person's row
+//! that runs, which no start reaches ([`LinuxBackend::restart_silent_host`]). Silence through
+//! every try of [`silent`] ends the host, and what started it starts the next one:
+//! `seat-session` for a seat's unit ([`ask_runner`]), systemd for a host in the user's own login
+//! at the machine ([`end_desk_host`]).
 //!
 //! Nothing else asks: no timer, no status read, and not the starts the supervisor makes for
 //! itself when it comes up ([`crate::backend::PlatformBackend::startup_over`]).
 
-use super::{accounts, err, run, session, LinuxBackend};
-use crate::backend::BackendError;
-use crate::model::Seat;
+use super::{accounts, desk, err, run, session, LinuxBackend};
+use crate::backend::{BackendError, PlatformBackend as _};
+use crate::model::{RuntimeState, Seat};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::Ordering;
@@ -54,15 +57,15 @@ pub(super) fn ask_runner(seat: &Seat) -> Result<(), BackendError> {
     run("systemctl_failed", "systemctl", &args).map(drop)
 }
 
-/// Ends the owner's own host at the machine once it is [`SETTLED`]. It is its unit's main
-/// process, and `Restart=on-failure` starts the next. A host whose age can't be read stays.
-pub(super) fn end_desk_host(seat: &Seat) -> Result<(), BackendError> {
-    const UNIT: &str = "punktfunk-host.service";
-    let shown = user_systemctl(&seat.account, &["show", "-p", "MainPID", "--value", UNIT])?;
+/// Ends the host that is `unit` in the login of `seat`'s user at the machine, once it is
+/// [`SETTLED`]. It is its unit's main process, and `Restart=on-failure` starts the next. A host
+/// whose age can't be read stays.
+pub(super) fn end_desk_host(seat: &Seat, unit: &str) -> Result<(), BackendError> {
+    let shown = user_systemctl(&seat.account, &["show", "-p", "MainPID", "--value", unit])?;
     if age(shown.trim()).is_none_or(|age| age < SETTLED) {
         return Ok(());
     }
-    let kill = ["kill", "--kill-who=main", "--signal=KILL", UNIT];
+    let kill = ["kill", "--kill-who=main", "--signal=KILL", unit];
     user_systemctl(&seat.account, &kill).map(drop)
 }
 
@@ -91,31 +94,52 @@ impl LinuxBackend {
     /// Ends the host of `seat`, a row that is up, when it is silent, and returns once it is gone;
     /// the caller then waits for the next host as for any start. `end` asks for the end and may
     /// leave a young host be, so a host still silent is asked for again. A stop counted since
-    /// `asked` ends the wait. A listener of another user is not this row's host.
+    /// `asked` ends the wait. A listener of another user is not this row's host. `false` when no
+    /// end was asked for.
     pub(super) fn end_silent_host(
         &self,
         seat: &Seat,
         asked: u64,
         end: fn(&Seat) -> Result<(), BackendError>,
-    ) -> Result<(), BackendError> {
+    ) -> Result<bool, BackendError> {
         if !self.inner.startup_over.load(Ordering::SeqCst) {
-            return Ok(());
+            return Ok(false);
         }
         let hangs =
             || silent(seat.mgmt_port) && self.serving(seat) && self.stops(&seat.id) == asked;
         if !hangs() {
-            return Ok(());
+            return Ok(false);
         }
         for _ in 0..ROUNDS {
             tracing::warn!(account = %seat.account, port = seat.mgmt_port, "seat host answers nothing");
             end(seat)?;
             if !hangs() {
-                return Ok(());
+                return Ok(true);
             }
         }
         Err(err(
             "start_timeout",
             "the seat's host answers nothing and did not end",
         ))
+    }
+
+    /// Restarts the host of `seat`, a person's row that runs, when it is silent, and returns once
+    /// the next one listens. The caller let the device in. `false` when the host stayed. A
+    /// restart that fails stops nothing: the person's desktop is in that session.
+    pub(super) fn restart_silent_host(&self, seat: &Seat) -> Result<bool, BackendError> {
+        let asked = self.stops(&seat.id);
+        let end: fn(&Seat) -> Result<(), BackendError> = if desk::up(&seat.id) {
+            |seat| end_desk_host(seat, &desk::unit(&seat.id))
+        } else {
+            ask_runner
+        };
+        if !self.end_silent_host(seat, asked, end)? {
+            return Ok(false);
+        }
+        let up = [RuntimeState::Running, RuntimeState::Starting];
+        self.wait_port(seat, asked, || {
+            self.status(seat).is_ok_and(|s| up.contains(&s.state))
+        })?;
+        Ok(true)
     }
 }

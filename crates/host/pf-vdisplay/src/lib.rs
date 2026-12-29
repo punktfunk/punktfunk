@@ -39,6 +39,13 @@ pub(crate) fn emit_display_event(ev: DisplayEvent) {
     }
 }
 
+/// Whether a friend invite let in the device with this fingerprint.
+pub type CameByInvite = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The answer of the host's pairing list. A device an invite let in ends nobody's stream on a seat
+/// ([`policy::DisplayPolicyStore::seat_rule`]). Unset, no device came through one.
+pub static CAME_BY_INVITE: std::sync::OnceLock<CameByInvite> = std::sync::OnceLock::new();
+
 /// What the display pool asks the host about games. Unset, keep-alive alone keeps a display.
 #[cfg(target_os = "linux")]
 pub static GAME_HOOKS: std::sync::OnceLock<GameHooks> = std::sync::OnceLock::new();

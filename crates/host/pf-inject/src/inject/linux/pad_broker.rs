@@ -981,10 +981,9 @@ mod tests {
         use pf_paths::seat::{HostRole, SeatRole};
         let id = "beef0123456789abcdef0123456789ab";
         for role in HostRole::ALL {
-            let want = if role == HostRole::Seat(SeatRole::Contract) {
-                0xBEEF
-            } else {
-                0
+            let want = match role {
+                HostRole::Seat(SeatRole::Contract | SeatRole::PersonDesk) => 0xBEEF,
+                _ => 0,
             };
             assert_eq!(ps_seat_for(role, Some(id)), want, "{role:?}");
             assert_eq!(ps_seat_for(role, None), 0, "{role:?} without an id");

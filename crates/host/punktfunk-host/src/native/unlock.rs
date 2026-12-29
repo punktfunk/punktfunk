@@ -179,6 +179,16 @@ async fn relayed_refusal(
     }
 }
 
+/// Whether the device `fp` takes over a desktop that its person left open: its hello `asked` to,
+/// and its rule turns that ask into a takeover. The rule reads the box's **Allow
+/// profile takeover** ([`seat_rule`]).
+///
+/// [`seat_rule`]: crate::vdisplay::policy::DisplayPolicyStore::seat_rule
+pub(crate) fn takes_over(asked: bool, fp: Option<&str>) -> bool {
+    use crate::vdisplay::policy::{prefs, ModeConflict};
+    asked && prefs().seat_rule(fp, true) == ModeConflict::Steal
+}
+
 /// The supervisor's yes for `device` onto `row`, a person's own Linux account, with the proof
 /// `first` announced: the row as it runs, the device's claim on it, and whether the unlock
 /// started a stopped seat. Any other answer closes the connect, typed, and errs. A relayed browser
@@ -219,9 +229,16 @@ pub(super) async fn unlock(
     tracing::info!(seat = %row.id, proof = proof.kind(), "profile unlock relayed to the seat supervisor");
     let task = {
         let (seats, id) = (Arc::clone(seats), row.id.clone());
+        let take_over = takes_over(first.take_over, Some(&device.fingerprint));
         tokio::task::spawn_blocking(move || {
             let claim = Claim::take(&id, &device.fingerprint);
-            (claim, seats.ask(Command::Unlock { id, device, proof }))
+            let unlock = Command::Unlock {
+                id,
+                device,
+                proof,
+                take_over,
+            };
+            (claim, seats.ask(unlock))
         })
     };
     let (claim, answer) = answered(conn, send, task, seats).await?;
@@ -666,6 +683,52 @@ mod tests {
                 signature: "30ab".into()
             })
         );
+    }
+
+    /// An open desktop is taken over only by a device that asked and whose rule then takes over,
+    /// on a box that lets it.
+    #[test]
+    fn a_takeover_needs_the_ask_the_rule_and_the_box() {
+        use crate::session_launch::launch_rows::in_scratch_child_with;
+        use crate::vdisplay::policy::{prefs, ClientOverlay, DisplayPolicy, ModeConflict};
+        const TEST: &str = "a_takeover_needs_the_ask_the_rule_and_the_box";
+        let mut in_child = false;
+        for takeover in ["1", "0"] {
+            let vars = [("PUNKTFUNK_SEAT_TAKEOVER", takeover)];
+            in_child = in_scratch_child_with(module_path!(), TEST, &vars);
+        }
+        if !in_child {
+            return;
+        }
+        let on = pf_host_config::config().seat_takeover;
+        let rules = [
+            ("a1", ModeConflict::Separate, on),
+            ("b2", ModeConflict::Steal, on),
+            ("c3", ModeConflict::Join, false),
+            ("d4", ModeConflict::Reject, false),
+        ];
+        let mut policy = DisplayPolicy::default();
+        for (fp, rule, _) in rules {
+            let mut overlay = ClientOverlay::default();
+            overlay.mode_conflict = Some(rule);
+            policy.clients.insert(fp.repeat(32), overlay);
+        }
+        prefs().set(policy).unwrap();
+        for (fp, rule, taken) in rules {
+            let fp = fp.repeat(32);
+            let takes = |asked| takes_over(asked, Some(&fp));
+            assert_eq!((takes(true), takes(false)), (taken, false), "{rule:?} {on}");
+        }
+
+        let np = crate::test_support::scratch().join("paired.json");
+        let np = crate::native_pairing::NativePairing::load_with(Some(np), None, false);
+        let np = Arc::new(np.unwrap());
+        np.tell_who_came_by_invite();
+        for (fp, rule, _) in rules {
+            let fp = fp.repeat(32);
+            np.admit_a_friend(&fp);
+            assert!(!takes_over(true, Some(&fp)), "{rule:?}, by invite");
+        }
     }
 
     /// A client that offered the unlock reads the supervisor's sentence at its prompt, none for
