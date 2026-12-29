@@ -23,6 +23,7 @@ pub(crate) mod pictures;
 mod pieces;
 mod pill;
 mod prose;
+pub(crate) mod shapes;
 pub(crate) mod tabs;
 mod typing;
 
