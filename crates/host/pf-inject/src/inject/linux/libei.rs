@@ -45,6 +45,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::Interest;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 use xkbcommon::xkb;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,8 +67,9 @@ pub enum EiSource {
 /// to 1 s after the open. Older input is stale.
 const DEVICE_WAIT: Duration = Duration::from_secs(2);
 
-/// Whether a connection is still coming up: until its first device resumes, for [`DEVICE_WAIT`]
-/// at most. Input is held that long and no longer: from then on an event no device takes drops.
+/// Whether a connection is still coming up: until its first device has resumed and the server
+/// has made the others, for [`DEVICE_WAIT`] at most. Input is held that long and no longer: from
+/// then on an event no device takes drops.
 #[derive(Clone)]
 struct Startup {
     over: Arc<AtomicBool>,
@@ -228,6 +230,10 @@ async fn session_main(
     let resume_deadline = tokio::time::sleep(Duration::from_secs(5));
     tokio::pin!(resume_deadline);
     let mut resumed_once = false;
+    // Mutter makes all its devices in one go, the keyboard after the pointer, and reads nothing
+    // meanwhile. So its answer to a sync sent at the first resume comes after the last device.
+    let (answer, mut answered) = oneshot::channel::<()>();
+    let mut answer = Some(answer);
     // Taken off `rx` while looking for more text, and injected before anything still on it.
     let mut ahead = VecDeque::new();
     loop {
@@ -240,7 +246,9 @@ async fn session_main(
                     state.handle_ei(ev, &context);
                     if !resumed_once && state.devices.iter().any(|d| d.resumed) {
                         resumed_once = true;
-                        startup.end();
+                        let answer = answer.take();
+                        events.sync(move || drop(answer));
+                        let _ = context.flush();
                     }
                 }
                 Some(Err(e)) => { tracing::warn!(error = %e, "libei: event stream error"); break; }
@@ -259,7 +267,8 @@ async fn session_main(
                 Some(_) => {}
                 None => { tracing::info!("libei: injector closed — ending session"); break; }
             },
-            _ = tokio::time::sleep_until(startup.until.into()), if held => {}
+            _ = tokio::time::timeout_at(startup.until.into(), &mut answered), if held =>
+                startup.end(),
             // A held finger stop whose momentum never came goes out now.
             _ = tokio::time::sleep_until(scroll_due.unwrap_or_else(Instant::now).into()),
                 if scroll_due.is_some() =>
@@ -348,14 +357,11 @@ impl EisEvents {
         Some(message.and_then(|m| Ok(self.converter.handle_event(m)?)))
     }
 
-    /// Asks the server to say when it has taken everything sent so far.
-    fn sync(&mut self) -> Rc<Cell<bool>> {
-        let done = Rc::new(Cell::new(false));
+    /// Asks the server to say when it has taken everything sent so far, and runs `done` then.
+    fn sync(&mut self, done: impl FnOnce() + 'static) {
         let callback = self.converter.connection().connection().sync(1);
-        let set = done.clone();
         self.converter
-            .add_callback_handler(callback, move |_| set.set(true));
-        done
+            .add_callback_handler(callback, move |_| done());
     }
 }
 
@@ -1113,7 +1119,9 @@ impl EiState {
         let layout = self.layout;
         let serial = keymap.as_ref().map(|(serial, _)| *serial);
         let changed = async {
-            let taken = events.sync();
+            let taken = Rc::new(Cell::new(false));
+            let set = taken.clone();
+            events.sync(move || set.set(true));
             let _ = ctx.flush();
             while !taken.get() {
                 self.read_eis(events, ctx).await?;

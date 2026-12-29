@@ -137,7 +137,7 @@ impl LibeiInjector {
 }
 
 /// The server hangs up between two streams. The keys that find the worker gone are typed on the
-/// next connection, each once and in order.
+/// next connection, each once and in order, though the pointer is there before the keyboard.
 #[test]
 fn no_key_is_lost_to_a_server_that_hung_up() {
     let server = Server::new();
@@ -147,7 +147,7 @@ fn no_key_is_lost_to_a_server_that_hung_up() {
             service.sender().send(q).expect("the service runs");
         }
     };
-    let devices = [(Cap::Keyboard, 150)];
+    let devices = [(Cap::Pointer, 0), (Cap::Keyboard, 150)];
     send(VK_A);
     let (took, _) = server.serve(&devices, 2);
     assert_eq!(took, [(KEY_A, true), (KEY_A, false)]);
