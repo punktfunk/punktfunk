@@ -131,6 +131,9 @@ session of its own: it streams the desktop that is already there. Nothing enable
 
 - 10 minutes after the last device left. Then every device proves itself again, also one that stays
   signed in.
+- when another user's session comes to the foreground, within 2 seconds. Input would reach that user, so
+  every session on this host ends with `account_at_desk`: streams, controller-only sessions and speed
+  tests. The lock screen goes back up, and every device proves itself again.
 - when the person logs out, or somebody stops the seat. The login itself stays.
 
 **Its environment.** The unit runs as the person, so it can't read the seat's own environment file.

@@ -10,7 +10,8 @@
 //! [`open`] applies the supervisor's rule again (`pf_seats`, `linux/desk.rs`), because a device
 //! may dial this host directly: a locked desktop opens, an unlocked one only when the device
 //! asked to take it over, and one behind another user's session never. [`check`] applies it to a
-//! session that shows no desktop, whose input would still reach it.
+//! session that shows no desktop, whose input would still reach it. Input goes to whoever is in
+//! the foreground, so [`stop_when_left`] ends every session once that is another user.
 //!
 //! While the lock screen is lifted, a file in the unit's runtime folder names the login
 //! ([`pf_paths::seat::DESK_LIFTED`]). It is written before the lock goes and removed after the
@@ -22,7 +23,7 @@ use pf_seats::linux::{own_desk_login, set_lock, DeskLogin, DeskState};
 use punktfunk_core::quic::v2::hello::ClientHello;
 use punktfunk_core::reject::RejectReason;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long the desktop gets to act on logind's ask. GNOME refuses a capture until its lock
@@ -45,6 +46,10 @@ struct Machine {
 }
 
 static DESK: Mutex<Option<Desk>> = Mutex::new(None);
+
+/// The account whose login went behind another user's session, once [`watch`] ended this host's
+/// sessions for it.
+static BEHIND: OnceLock<String> = OnceLock::new();
 
 /// The desk of this process, `None` on a host that streams no person's desk login.
 fn desk() -> Option<MutexGuard<'static, Option<Desk>>> {
@@ -133,9 +138,12 @@ impl Desk {
         }
     }
 
+    /// Waits for the login to reach `state`. One behind another user's session shows nothing, so
+    /// nothing waits for it.
     fn wait_for(&self, state: DeskState) {
         let until = Instant::now() + ANSWER;
-        while (self.machine.login)().is_some_and(|login| login.state != state) {
+        let reached = |now: DeskState| now == state || now == DeskState::Background;
+        while (self.machine.login)().is_some_and(|login| !reached(login.state)) {
             if Instant::now() >= until {
                 tracing::warn!(
                     ?state,
@@ -233,13 +241,35 @@ pub(crate) fn close() {
     }
 }
 
-/// Stops this host [`pf_seats::unlock::GRACE_SECS`] after its last device left. Every device then
-/// proves itself again before the lock screen is lifted for it.
+/// Stops this host [`pf_seats::unlock::GRACE_SECS`] after its last device left, and at once when
+/// another user's session comes in front of the login. Every device then proves itself again
+/// before the lock screen is lifted for it.
 pub(crate) fn stop_when_left() {
-    let watch = || {
+    watch(|| {
+        let _ = crate::native::stop_self();
+    });
+}
+
+/// [`stop_when_left`], with `stop` for the host's own stop. A login behind another user's session
+/// ends every session here first, with the close [`open`] refuses with. A login that is gone is
+/// the supervisor's to act on.
+pub(crate) fn watch(stop: fn()) {
+    let watch = move || {
         let mut left = Instant::now();
         loop {
-            std::thread::sleep(Duration::from_secs(5));
+            // As often as the supervisor looks for a login at the desk (`linux/sync.rs`).
+            std::thread::sleep(Duration::from_secs(2));
+            let login = own_desk_login().filter(|login| login.state == DeskState::Background);
+            if let Some(login) = login {
+                tracing::info!("another user is in front of the login at the desk: stopping");
+                let _ = BEHIND.set(login.account);
+                crate::power::set_closing(true);
+                // Each session says its close first, which takes 300 ms at most. The stop ends
+                // the ones that are left.
+                std::thread::sleep(Duration::from_millis(500));
+                stop();
+                return;
+            }
             let streams = || {
                 desk().is_some_and(|desk| {
                     let desk = desk.as_ref();
@@ -251,7 +281,7 @@ pub(crate) fn stop_when_left() {
                 || !crate::session_status::pads::snapshot().is_empty();
             if over(&mut left, here, Instant::now()) {
                 tracing::info!("no device left at the desk: stopping");
-                let _ = crate::native::stop_self();
+                stop();
                 return;
             }
         }
@@ -262,7 +292,7 @@ pub(crate) fn stop_when_left() {
     if let Err(error) = spawned {
         // Without the watch this host would keep the login open to its devices for good.
         tracing::error!(%error, "desk watch did not start: stopping");
-        let _ = crate::native::stop_self();
+        stop();
     }
 }
 
@@ -274,9 +304,13 @@ fn over(left: &mut Instant, here: bool, now: Instant) -> bool {
     now.duration_since(*left) >= Duration::from_secs(pf_seats::unlock::GRACE_SECS as u64)
 }
 
-/// Who signed in at the desk, on a person's seat that ends for that login. `None` on every other
-/// host, and when the seat ends for another reason.
+/// Who is at the desk, as the sessions here end for it: on a person's seat, the person who signed
+/// in there, and on the host of their login at the desk, once another user came in front of it.
+/// `None` on every other host, and when this one ends for another reason.
 pub(crate) async fn signed_in() -> Option<Said> {
+    if let Some(account) = BEHIND.get() {
+        return Some(at_the_desk(account));
+    }
     let role = pf_paths::seat::role();
     if !role.runs_seat_session() || !pf_paths::seat::own_account() {
         return None;
