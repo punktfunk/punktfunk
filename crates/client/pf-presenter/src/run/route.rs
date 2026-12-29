@@ -149,6 +149,12 @@ pub(crate) fn side_pad_mask(
     window || (capture && keyboard_side) || ring_open
 }
 
+/// Whether an open map takes a controller's menu event: every one of its `opener`, and `back` from
+/// any controller while it is open for the `keyboard`. There may be no keyboard to close it.
+pub(crate) fn map_hears(opener: bool, keyboard: bool, back: bool) -> bool {
+    opener || (keyboard && back)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +300,23 @@ mod tests {
             side_pad_mask(false, false, false, true),
             "a side's ring masks its pads"
         );
+    }
+
+    /// A map hears the controller it is open for. One that is open for the keyboard, as after a click
+    /// on the chip, is closed by any controller's Back and steered by none.
+    #[test]
+    fn no_map_keeps_a_controller_in() {
+        // (opened it, open for the keyboard, Back) -> heard
+        let rows = [
+            ("its controller steers it", (true, false, false), true),
+            ("its controller closes it", (true, false, true), true),
+            ("another does not steer it", (false, false, false), false),
+            ("another does not close it", (false, false, true), false),
+            ("Back closes the keyboard's", (false, true, true), true),
+            ("nothing else steers it", (false, true, false), false),
+        ];
+        for (name, (opener, keyboard, back), want) in rows {
+            assert_eq!(map_hears(opener, keyboard, back), want, "{name}");
+        }
     }
 }

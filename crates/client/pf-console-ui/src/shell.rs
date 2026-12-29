@@ -39,6 +39,7 @@ use pf_client_core::console::OverlayAction;
 use pf_client_core::haptics::{Feel, Hands};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::menu_sound::{Font, Sink, Sound, Walk};
+use pf_client_core::sides::Who;
 use pf_client_core::start;
 use pf_client_core::trust;
 use skia_safe::{Canvas, Color4f, Image};
@@ -411,8 +412,8 @@ pub(crate) struct Shell {
     map: Option<crate::screens::map::Map>,
     /// What the map asked for, oldest first, for the run loop ([`Self::take_map_action`]).
     map_actions: VecDeque<crate::screens::map::MapAction>,
-    /// A click or a touch asked for the map, for the run loop ([`Self::map_asked`]).
-    map_asked: bool,
+    /// Who asked for the map, for the run loop ([`Self::map_asked`]).
+    map_asked: Option<Who>,
     pads: Vec<PadInfo>,
     /// The notices the controller list gives.
     pad_watch: crate::screens::players::Watch,
@@ -535,7 +536,7 @@ impl Shell {
             split: None,
             map: None,
             map_actions: VecDeque::new(),
-            map_asked: false,
+            map_asked: None,
             pads: Vec::new(),
             pad_watch: Default::default(),
             last_insets: (0.0, 0.0),
@@ -1376,7 +1377,7 @@ impl Shell {
         }
         let (pulse, hit) = self.picture.menu(ev);
         if let Some(hit) = hit {
-            return Some(self.bar_hit(hit));
+            return Some(self.bar_hit(hit, self.presses()));
         }
         if matches!(pulse, Some(MenuPulse::Move)) {
             return Some(pulse);
@@ -1390,11 +1391,11 @@ impl Shell {
         Some(Some(MenuPulse::Move))
     }
 
-    /// OK or a press on one of the bar's chips.
-    fn bar_hit(&mut self, hit: Hit) -> Option<MenuPulse> {
+    /// OK of `who` on one of the bar's chips, or a click or a touch, which are the keyboard's.
+    fn bar_hit(&mut self, hit: Hit, who: Who) -> Option<MenuPulse> {
         match hit {
             Hit::Pads => {
-                self.map_asked = true;
+                self.map_asked = Some(who);
                 Some(MenuPulse::Confirm)
             }
             Hit::Host => self.open_sheet(sheets::Open::Hosts(None)),
@@ -1985,11 +1986,13 @@ impl Shell {
                 if let Some(ev) = hint_event(key) {
                     self.tap(ev);
                 }
-                self.map_asked |= key == crate::glyphs::HintKey::Menu;
+                if key == crate::glyphs::HintKey::Menu {
+                    self.map_asked = Some(Who::Keyboard);
+                }
                 return true;
             }
             Some(hit @ (Hit::Pads | Hit::Host | Hit::Person)) => {
-                if let Some(pulse) = self.bar_hit(hit) {
+                if let Some(pulse) = self.bar_hit(hit, Who::Keyboard) {
                     self.cue(pulse);
                 }
                 return true;
@@ -2173,10 +2176,21 @@ impl Shell {
         self.map_actions.pop_front()
     }
 
-    /// A click or a touch on the chip, or on the hint tray's ☰, asked for the map: the run
-    /// loop opens it for the keyboard.
-    pub(crate) fn map_asked(&mut self) -> bool {
-        std::mem::take(&mut self.map_asked)
+    /// Who asked for the map since the last call, by OK on the chip, or by a click or a touch
+    /// there or on the hint tray's ☰: the run loop opens it for them.
+    pub(crate) fn map_asked(&mut self) -> Option<Who> {
+        self.map_asked.take()
+    }
+
+    /// Whose menu events these are: the controller's that acted last, else any that is in use,
+    /// while a controller sends them.
+    fn presses(&self) -> Who {
+        let pad = self.input_source == Some(crate::console::InputSource::Pad);
+        let in_use = |p: &&PadInfo| pad && p.number.is_some() && p.held.is_none();
+        let used = self.pads.iter().filter(in_use);
+        let acts = used.max_by_key(|p| p.acting);
+        acts.and_then(|p| p.id.parse().ok())
+            .map_or(Who::Keyboard, Who::Pad)
     }
 
     /// The map answered a press: any action but a stack closes it. The action waits for the

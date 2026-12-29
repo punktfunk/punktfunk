@@ -846,8 +846,9 @@ pub unsafe extern "C" fn punktfunk_console_map_who(
     })
 }
 
-/// What the map asked since the last call, carried out on the window's sides: a click on the
-/// chip or the hint tray's ☰ opens the map for the keyboard, and each answer acts as the
+/// What the map asked since the last call, carried out on the window's sides: OK on the chip
+/// opens the map for the controller that pressed it, a click there or on the hint tray's ☰ opens
+/// it for the keyboard, and each answer acts as the
 /// desktop's run loop acts. The board after them, as `punktfunk_sides_step` answers it, or NULL
 /// when nothing changed. A closed side's stream is the caller's to end. Free with
 /// `punktfunk_console_string_free`.
@@ -868,8 +869,8 @@ pub unsafe extern "C" fn punktfunk_console_take_map(
             return std::ptr::null_mut();
         };
         let mut inner = s.inner();
-        if shell.console.map_asked() {
-            shell.console.open_map(inner.window.sides(), Who::Keyboard);
+        if let Some(who) = shell.console.map_asked() {
+            shell.console.open_map(inner.window.sides(), who);
         }
         let mut actions: Vec<MapAction> =
             std::iter::from_fn(|| shell.console.take_map_action()).collect();

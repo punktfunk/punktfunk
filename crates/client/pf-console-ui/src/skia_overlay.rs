@@ -785,8 +785,8 @@ impl Overlay for SkiaOverlay {
         self.shell_mut(side)?.take_map_action()
     }
 
-    fn map_asked(&mut self, side: SideId) -> bool {
-        self.shell_mut(side).is_some_and(Shell::map_asked)
+    fn map_asked(&mut self, side: SideId) -> Option<Who> {
+        self.shell_mut(side)?.map_asked()
     }
 
     fn ring_asked_map(&mut self, side: SideId) -> bool {

@@ -134,6 +134,48 @@ pub(super) fn press(s: &mut Shell, ev: MenuEvent) -> Option<String> {
     s.picture.on()
 }
 
+/// OK on the controllers' chip asks for the map for the controller that pressed it. A click there and
+/// the keyboard's own OK ask for the keyboard, whatever was used before.
+#[test]
+fn the_controllers_chip_asks_for_the_map_for_who_pressed() {
+    use crate::console::InputSource;
+    use pf_client_core::sides::{Sides, Who};
+    let (mut s, _console) = console(home(), 1);
+    let sides = Sides::new(4);
+    s.set_sides(&sides, sides.keyboard(), |_| None);
+    settle(&mut s);
+    assert!(s.enter_bar() && s.picture.go_to("pads"));
+    settle(&mut s);
+    let pads = |acting: Option<u32>| {
+        let pad = |id: u32| PadInfo {
+            id: id.to_string(),
+            number: Some(id as u8),
+            acting: acting == Some(id),
+            ..pad()
+        };
+        [1, 2].map(pad).to_vec()
+    };
+    let ok = |s: &mut Shell, source| {
+        s.note_input_source(source);
+        s.handle_menu(MenuEvent::Confirm);
+        s.map_asked()
+    };
+    s.pads = pads(Some(2));
+    assert_eq!(ok(&mut s, InputSource::Pad), Some(Who::Pad(2)));
+    s.pads = pads(None);
+    let someone = ok(&mut s, InputSource::Pad);
+    assert!(matches!(someone, Some(Who::Pad(_))), "{someone:?}");
+    let at = s.picture.place("pads").expect("the chip stands");
+    s.pointer(Pointer {
+        x: f64::from(at.center_x()),
+        y: f64::from(at.center_y()),
+        kind: PointerKind::Press,
+    });
+    assert_eq!(s.map_asked(), Some(Who::Keyboard), "a click");
+    assert_eq!(ok(&mut s, InputSource::Keys), Some(Who::Keyboard));
+    assert_eq!(s.map_asked(), None, "asked once");
+}
+
 /// The sheet opened from the bar's chip called `chip`.
 fn open(s: &mut Shell, chip: &str) {
     settle(s);

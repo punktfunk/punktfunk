@@ -487,8 +487,8 @@ fn a_click_on_the_legends_menu_asks_for_the_map() {
         y: f64::from(rect.center_y()),
         kind: crate::pointer::PointerKind::Press,
     }));
-    assert!(s.map_asked());
-    assert!(!s.map_asked(), "asked once");
+    assert_eq!(s.map_asked(), Some(pf_client_core::sides::Who::Keyboard));
+    assert_eq!(s.map_asked(), None, "asked once");
 }
 
 /// The map over a console takes its menu events until it answers: OK hops to the other side,
