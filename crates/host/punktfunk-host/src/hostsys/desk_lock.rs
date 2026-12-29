@@ -118,8 +118,9 @@ impl Desk {
         }
     }
 
-    /// Puts the lock screen back once no stream is left. A lock that can't be asked for keeps
-    /// its mark, and the unit asks again as this host stops.
+    /// Puts the lock screen back once no stream is left. The mark goes only once the login was seen
+    /// locked, or is gone. Until then [`watch`] asks again, and so does the unit as this host
+    /// stops. Once it went, an unlocked desktop means that the person is back.
     fn settle(&mut self) {
         self.streams.retain(|life| !life.stopping());
         if !self.streams.is_empty() {
@@ -128,12 +129,20 @@ impl Desk {
         let Some(session) = self.lifted.clone() else {
             return;
         };
-        if !(self.machine.set_lock)(&session, true) {
-            return;
+        let asked = (self.machine.set_lock)(&session, true);
+        if asked {
+            self.wait_for(DeskState::Locked);
         }
-        self.wait_for(DeskState::Locked);
+        match (self.machine.login)() {
+            Some(now) if now.session == session && now.state == DeskState::Locked => {
+                tracing::info!(session, "lock screen back up");
+            }
+            // The person has another login by now, and logind no longer knows this one.
+            Some(now) if now.session != session && !asked => {}
+            // `None` also stands for a logind that gave no answer.
+            _ => return,
+        }
         self.lifted = None;
-        tracing::info!(session, "lock screen back up");
         if let Err(error) = std::fs::remove_file(&self.machine.mark) {
             tracing::warn!(%error, "lock screen mark not removed");
         }
@@ -255,7 +264,7 @@ pub(crate) fn stop_when_left() {
 
 /// [`stop_when_left`], with `stop` for the host's own stop. A login behind another user's session
 /// ends every session here first, with the close [`open`] refuses with. A login that is gone is
-/// the supervisor's to act on.
+/// the supervisor's to act on. A lock screen that isn't back yet is asked for again each time.
 pub(crate) fn watch(stop: fn()) {
     let watch = move || {
         let mut left = Instant::now();
@@ -273,6 +282,7 @@ pub(crate) fn watch(stop: fn()) {
                 stop();
                 return;
             }
+            settle();
             let streams = || {
                 desk().is_some_and(|desk| {
                     let desk = desk.as_ref();
@@ -487,6 +497,54 @@ mod tests {
         desk.machine.mark = "/nowhere/at/all".into();
         assert_eq!(desk.open(&Lifecycle::new(), false), Ok(()));
         assert!(ASKED.take().is_empty(), "the stream shows the lock screen");
+    }
+
+    /// A desktop that locks late, or that nobody saw lock, keeps its mark: until then it is open
+    /// because of this host, and a device gets it as it got the locked one. Once it was seen
+    /// locked, an unlocked desktop is the person's again.
+    #[test]
+    fn a_lock_that_comes_late_keeps_its_mark_until_it_is_seen() {
+        let (_folder, mut desk) = desk_in(DeskState::Locked);
+        let life = Lifecycle::new();
+        desk.open(&life, false).unwrap();
+        desk.machine.set_lock = |_, _| true;
+        end(&life);
+        for unseen in [DeskState::Open, DeskState::Background] {
+            LOGIN.set(Some(unseen));
+            desk.settle();
+            assert!(desk.machine.mark.exists(), "{unseen:?}");
+        }
+        LOGIN.set(None);
+        desk.settle();
+        assert!(desk.machine.mark.exists(), "logind gave no answer");
+        LOGIN.set(Some(DeskState::Open));
+        assert!(desk.admit(false).is_ok());
+
+        LOGIN.set(Some(DeskState::Locked));
+        desk.settle();
+        assert!(!desk.machine.mark.exists());
+        LOGIN.set(Some(DeskState::Open));
+        assert!(desk.admit(false).is_err(), "the person unlocked it");
+    }
+
+    /// The mark of a login that is gone goes too, once logind shows the person's next one.
+    #[test]
+    fn a_login_that_is_gone_takes_its_mark_with_it() {
+        let (_folder, mut desk) = desk_in(DeskState::Locked);
+        let life = Lifecycle::new();
+        desk.open(&life, false).unwrap();
+        desk.machine.set_lock = |_, _| false;
+        desk.machine.login = || {
+            Some(DeskLogin {
+                account: "ben".into(),
+                session: "8".into(),
+                state: DeskState::Open,
+            })
+        };
+        end(&life);
+        desk.settle();
+        assert!(!desk.machine.mark.exists() && desk.lifted.is_none());
+        assert!(desk.admit(false).is_err());
     }
 
     /// The refusal reads as its message does in the client's language.

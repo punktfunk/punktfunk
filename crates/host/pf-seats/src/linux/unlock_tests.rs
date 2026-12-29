@@ -31,6 +31,8 @@ struct Machine {
     /// The login at the desk: its lock screen is up, and another user is in the foreground.
     locked: AtomicBool,
     behind: AtomicBool,
+    /// The desktop there hangs: it doesn't lock when logind asks.
+    hangs: AtomicBool,
     /// The row's host, in that login or in its own session, on the row's management port while
     /// it runs. It answers nothing.
     desk_host: Mutex<Option<std::net::TcpListener>>,
@@ -248,6 +250,11 @@ fn rig_for(account: &str, uid: u32, getent: Option<Getent>) -> Rig {
                      LockedHint={locked}\n"
                 ),
             )
+        }
+        ("loginctl", ["lock-session", _]) => {
+            let locks = !answers.hangs.load(Ordering::SeqCst);
+            answers.locked.fetch_or(locks, Ordering::SeqCst);
+            (0, String::new())
         }
         ("setpriv", [.., "systemctl", "--user", verb @ ("start" | "stop"), _]) => {
             *answers.desk_host.lock().unwrap() = (*verb == "start").then(listen);

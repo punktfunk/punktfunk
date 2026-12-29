@@ -59,12 +59,13 @@ pub(super) fn ask_runner(seat: &Seat) -> Result<(), BackendError> {
 
 /// Ends the host that is `unit` in the login of `seat`'s user at the machine, once it is
 /// [`SETTLED`]. It is its unit's main process, and `Restart=on-failure` starts the next. A host
-/// whose age can't be read stays.
+/// whose age can't be read stays. A lock screen it lifted goes back up first.
 pub(super) fn end_desk_host(seat: &Seat, unit: &str) -> Result<(), BackendError> {
     let shown = user_systemctl(&seat.account, &["show", "-p", "MainPID", "--value", unit])?;
     if age(shown.trim()).is_none_or(|age| age < SETTLED) {
         return Ok(());
     }
+    desk::lock_lifted(seat);
     let kill = ["kill", "--kill-who=main", "--signal=KILL", unit];
     user_systemctl(&seat.account, &kill).map(drop)
 }

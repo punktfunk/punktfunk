@@ -18,7 +18,7 @@
 //! [`follow`] ends the host once the person logged out, and clears up behind a host that ended by
 //! itself. The login itself is never touched.
 
-use super::logind::{desk_login_of, DeskLogin, DeskState};
+use super::logind::{desk_login_of, set_lock, DeskLogin, DeskState};
 use super::owner_host::user_systemctl;
 use super::resources::{Order, UnitChange};
 use super::start::stop_unit;
@@ -30,6 +30,11 @@ use crate::persistence::LEDGER_FILE;
 use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long the desktop gets to lock before its host is killed all the same. One that works needs
+/// a fraction of a second.
+const LOCKS: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 2_000 });
 
 /// The user unit that serves the seat `id` inside its person's login.
 pub(super) fn unit(id: &SeatId) -> String {
@@ -126,6 +131,26 @@ fn lifted(uid: u32, id: &SeatId) -> Option<String> {
     let own = safe_open::dir_at(&runtime, &format!("punktfunk-seat-desk-{id}")).ok()??;
     let (mark, _) = safe_open::read_at(&own, pf_paths::seat::DESK_LIFTED, 64).ok()??;
     Some(String::from_utf8(mark).ok()?.trim().to_owned())
+}
+
+/// Puts back the lock screen that `seat`'s host lifted, and waits until it is up. This comes before
+/// a kill of that host: the desktop turns the monitors on as soon as the host is gone, before the
+/// unit has locked it. The person can write the mark, so it is only compared with the login's id.
+pub(super) fn lock_lifted(seat: &Seat) {
+    let left_open = || {
+        let mark = lifted(seat.kind.uid()?, &seat.id)?;
+        let login = desk_login_of(&seat.account).ok()??;
+        (login.state == DeskState::Open && login.session == mark).then_some(login.session)
+    };
+    let Some(session) = left_open() else { return };
+    if let Err(error) = set_lock(&session, true) {
+        tracing::warn!(account = %seat.account, %error, "login at the desk not locked");
+        return;
+    }
+    let until = Instant::now() + LOCKS;
+    while left_open().is_some() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Writes `text` at `path` for `user` alone to read, `0400`. The folder is root's, and the file
