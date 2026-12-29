@@ -1648,6 +1648,8 @@
 	"setting_seat_end_on_game_exit_hint": "Désactivé, le flux affiche le bureau du poste une fois le jeu fermé.",
 	"setting_seat_max_mode": "Mode maximal par poste",
 	"setting_seat_max_mode_hint": "Par exemple 2560x1440@120. La limite propre à un appareil prime. Laissez vide pour n’imposer aucune limite.",
+	"setting_seat_takeover": "Autoriser la reprise d’un profil",
+	"setting_seat_takeover_hint": "Permet à un appareil de reprendre un profil utilisé par un autre. Le streaming de cet autre appareil s’arrête.",
 	"setting_seat_library_writable": "Les postes mettent à jour vos jeux",
 	"setting_seat_library_writable_hint": "Désactivé, les postes peuvent jouer à vos jeux installés, mais pas les mettre à jour ni installer dans vos bibliothèques.",
 	"setting_seat_background_input": "Les joueurs gardent leurs manettes",

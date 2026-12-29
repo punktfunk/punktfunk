@@ -454,6 +454,7 @@
 	"close_path_too_small": "Die Pakete des Streams sind für dieses Netzwerk zu groß.",
 	"close_profile_removed": "Dein Profil wurde vom Besitzer des Hosts entfernt.",
 	"close_steam_still_running": "Steam auf dem Desktop des Hosts ließ sich nicht beenden, deshalb kann dieser Stream nicht starten. Beende Steam dort und versuch es dann erneut.",
+	"close_taken_over_by": "{device} hat dieses Profil übernommen.",
 	"close_umbriel_mismatch": "Der Host kann mit dieser Umbriel-Version nicht kommunizieren. Aktualisiere Punktfunk auf dem Host.",
 	"close_umbriel_no_capture": "Ohne GPU-Encoder kann der Host diese Umbriel-Sitzung nicht streamen.",
 	"close_unlock_needs_direct": "Dieses Profil lässt sich nur über eine direkte Verbindung zum Host oder in der Punktfunk-App öffnen.",

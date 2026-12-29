@@ -181,6 +181,11 @@ pub(crate) struct RuntimeStatus {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
     controllers: Vec<ControllerRow>,
+    /// Seconds since a device last sent input to this host, a stream's start counted as one.
+    /// Absent before the first, and to a paired device.
+    #[schema(value_type = u64, required = false)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_input_s: Option<u64>,
     /// GameStream launch if present, else the first live native session. `null` when idle.
     /// `session_id` says which row of `sessions` this is.
     session: Option<SessionInfo>,
@@ -1164,6 +1169,9 @@ pub(crate) async fn get_status(
                 }
             })
             .collect(),
+        last_input_s: (caller.is_none())
+            .then(crate::sleep_inhibit::last_input_s)
+            .flatten(),
         session,
         stream,
         display: display_health(),

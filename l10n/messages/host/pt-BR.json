@@ -421,6 +421,7 @@
 	"close_path_too_small": "Os pacotes da transmissão são grandes demais para esta rede.",
 	"close_profile_removed": "Seu perfil foi removido pelo proprietário do host.",
 	"close_steam_still_running": "A Steam não fechou na área de trabalho do host, então esta transmissão não pode começar. Feche a Steam no host e tente novamente.",
+	"close_taken_over_by": "{device} assumiu este perfil.",
 	"close_umbriel_mismatch": "O host não consegue se comunicar com esta versão do Umbriel. Atualize o Punktfunk no host.",
 	"close_umbriel_no_capture": "O host não consegue transmitir esta sessão do Umbriel sem um codificador de GPU.",
 	"close_unlock_needs_direct": "Este perfil só abre com uma conexão direta com o host ou no app Punktfunk.",

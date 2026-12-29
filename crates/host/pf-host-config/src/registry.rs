@@ -582,6 +582,8 @@ pub static SETTINGS: &[Setting] = &[
     row("seat_end_on_game_exit", "PUNKTFUNK_SEAT_END_ON_GAME_EXIT", Kind::Bool, D::Bool(true), Seats, NextSession, "End a seat's stream when its game exits", "profiles").only(LINUX_WINDOWS),
     // `WIDTHxHEIGHT@HZ`; empty is no cap. A device's own cap outranks it.
     row("seat_max_mode", "PUNKTFUNK_SEAT_MAX_MODE", Kind::Text { max_len: 24 }, D::Str(""), Seats, NextSession, "Highest mode per seat", "profiles").only(LINUX_WINDOWS),
+    // Off refuses a second device on a seat's one screen unless it shares it.
+    row("seat_takeover", "PUNKTFUNK_SEAT_TAKEOVER", Kind::Bool, D::Bool(true), Seats, NextSession, "Allow profile takeover", "profiles").only(LINUX_WINDOWS),
     // Off mounts the owner's Steam libraries read-only in a seat: it plays what is installed and
     // can't update or install there. The supervisor reads it at each seat start.
     row("seat_library_writable", "PUNKTFUNK_SEAT_LIBRARY_WRITABLE", Kind::Bool, D::Bool(true), Seats, NextSession, "Seats update your games", "profiles").only(LINUX),
@@ -757,6 +759,7 @@ mod tests {
             "seat_idle_stop",
             "seat_end_on_game_exit",
             "seat_max_mode",
+            "seat_takeover",
             "seat_library_writable",
         ] {
             assert_eq!(

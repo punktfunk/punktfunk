@@ -930,6 +930,7 @@ mod tests {
         let defaults = pf_host_config::seat_defaults::SeatDefaults {
             end_on_game_exit: true,
             max_mode: None,
+            takeover: true,
             library_writable: true,
             dualsense_usbip: false,
             browser: true,

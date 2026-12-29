@@ -140,6 +140,10 @@ Some hosts behave differently:
 
 A device that reconnects always gets its own stream back, whatever the answer.
 
+A [seat](/docs/profiles#what-a-seat-can-do) has only one screen. Under **Gets its own screen**, a
+second device there asks its player whether to take the profile over instead
+([When another device is playing](/docs/profiles#when-another-device-is-playing)).
+
 **Moonlight** differs in two ways, because the host streams to only one Moonlight device at a time:
 
 - A second Moonlight device takes over from the first under **Gets its own screen** and **Takes

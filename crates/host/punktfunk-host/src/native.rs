@@ -1740,7 +1740,10 @@ pub(crate) async fn run_admitted(
     data_plane: DataPlane,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<Served> {
-    let (mut send, mut recv) = (send, recv);
+    let (mut send, mut recv, mut first) = (send, recv, first);
+    // The profile list offers a takeover to a paired device alone, so only its ask counts.
+    let device = conn.peer_fingerprint().map(hex::encode);
+    first.take_over &= device.is_some_and(|fp| host.np.listed(&fp));
     let admitted = admit_here(host, &conn, &mut send, &mut recv, &first, false).await?;
     let Some((mut who, resolved)) = admitted else {
         // Placed on its seat's host: the redirect was this connect's session.
@@ -1767,6 +1770,7 @@ pub(crate) async fn run_admitted(
         who.fp_hex.clone(),
     );
     scope.life().enter(crate::lifecycle::Phase::Negotiating);
+    let counters = who.counters.clone();
     // Every phase's error returns here, so every exit reaches the one teardown.
     let result: Result<()> = async {
         let agreed = negotiate_session(
@@ -1794,8 +1798,30 @@ pub(crate) async fn run_admitted(
         stream_session(&mut scope, host, who, agreed, wired, launch, data_plane).await
     }
     .await;
+    // Before the teardown's own close, which a client without the feature gets alone: it would
+    // show the reason as an error.
+    if let Some(by) = counters.taken_by.get()
+        && scope.life().reason() == Some(crate::events::SessionEndReason::Stolen)
+        && (first.features).has(punktfunk_core::quic::v2::registry::FEATURE_TAKEN_OVER)
+        && pf_paths::seat::role().follows_contract()
+    {
+        say_taken_over(scope.conn().clone(), &host.np, by.as_deref()).await;
+    }
     scope.finish(&result).await;
     result.map(|()| Served::Session)
+}
+
+/// Closes a seat's session that device `by`, a fingerprint, took over, with that device's
+/// pairing name.
+async fn say_taken_over(conn: link::SessionLink, np: &NativePairing, by: Option<&str>) {
+    use punktfunk_core::reject::RejectReason::TakenOver;
+    let by = by.and_then(|fp| np.list().into_iter().find(|c| c.fingerprint == fp));
+    let Some(device) = by.map(|c| c.name) else {
+        return close_rejected(&conn, TakenOver).await;
+    };
+    let text = format!("{device} took over this profile.");
+    let said = Said::new("close_taken_over_by", &text).param("device", device);
+    conn.refuse_said(TakenOver.close_code(), &said).await;
 }
 
 /// What admission settled for one session. Every phase after it reads this.
@@ -2775,7 +2801,8 @@ fn display_half(
 /// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]). A
 /// browser waits for its seat's browser plane ([`await_browser_plane`]), and a relayed one is
 /// refused at a person's own Linux account. A device that came through a friend invite waits for
-/// its seat's host to open a path to it ([`path_ask`]). A `pad` session starts no seat.
+/// its seat's host to open a path to it ([`path_ask`]). A `pad` session starts no seat. Another
+/// device's stream there ends only here at the last step, once the profile is open to this one.
 /// `Some` when the session ended in a redirect, with the redirect record made once the redirect
 /// left (none for a device with no fingerprint); `None` when it plays here.
 pub(crate) async fn place_profile(
@@ -2787,7 +2814,7 @@ pub(crate) async fn place_profile(
     host: &SessionHost,
     pad: bool,
 ) -> Result<Option<Option<crate::seats::sent::Sent>>> {
-    use crate::seats::placement::{here, place, Asker, Placement};
+    use crate::seats::placement::{here, place, place_taking_over, Asker, Placement};
     if here(&resolved.os_account) {
         unlock::refuse_relayed_browser_here(conn).await?;
         return Ok(None);
@@ -2877,26 +2904,27 @@ pub(crate) async fn place_profile(
             return Err(e);
         }
     };
+    let asked = first.take_over;
     let who = resolved.clone();
     // The row `place` redirects to, and the device it redirects.
     let row = snap.row_of(&resolved.os_account).map(str::to_owned);
     let device = fp.clone();
     let placed = tokio::task::spawn_blocking(move || {
-        let joins = crate::vdisplay::policy::prefs()
-            .get()
-            .effective_for(fp.as_deref())
-            .mode_conflict
-            == crate::vdisplay::policy::ModeConflict::Join;
+        let second = crate::vdisplay::policy::prefs().seat_rule(fp.as_deref(), asked);
         let asker = Asker {
             fp: fp.as_deref(),
             follows_redirects: follows,
-            joins,
+            second,
             browser,
             pq,
             by_invite,
             pad,
         };
-        place(&who, &asker, &snap, plane, path)
+        if second == crate::vdisplay::policy::ModeConflict::Steal {
+            place_taking_over(&who, &asker, &snap, plane, path)
+        } else {
+            place(&who, &asker, &snap, plane, path)
+        }
     })
     .await
     .context("placement task")?;
