@@ -168,9 +168,9 @@ pub(crate) struct Plate {
     before: Spring,
     /// It has just passed to another scroll, and goes as fast in that one's content as on screen.
     passed: bool,
-    /// How fast the target went as the plate last went along with it ([`Plate::ride`]), px a second.
-    /// `None` until it goes along with a target it has just set out for.
-    rode: Option<(f32, f32)>,
+    /// How fast each side of the target went as the plate last went along with it ([`Plate::ride`]), px
+    /// a second. `None` until it goes along with a target it has just set out for.
+    rode: Option<[f32; 4]>,
 }
 
 /// What the plate eases of its shape, which would jolt otherwise.
@@ -254,10 +254,10 @@ impl Plate {
         self.travel(dt, true);
     }
 
-    /// The target `id` stands on `target` now and glides `speed` px a second: a plate that is on it
-    /// or on its way there goes along, and what it has left to travel stays the same. One that has
-    /// just set out for it gives up that speed of its own, and so goes on as fast as it went.
-    pub(crate) fn ride(&mut self, id: Id, target: Rect, corner: f32, speed: (f32, f32)) {
+    /// The target `id` stands on `target` now and each side of it glides `speed` px a second: a plate
+    /// that is on it or on its way there goes along, and what it has left to travel stays the same. One
+    /// that has just set out for it gives up that speed of its own, and so goes on as fast as it went.
+    pub(crate) fn ride(&mut self, id: Id, target: Rect, corner: f32, speed: [f32; 4]) {
         let (Some(edges), true) = (self.edges.as_mut(), self.to == Some(id)) else {
             return;
         };
@@ -270,25 +270,42 @@ impl Plate {
             size.pos += by[i + 2] - by[i];
         }
         if self.rode.replace(speed).is_none() {
-            self.speed_up((-speed.0, -speed.1));
+            self.speed_up(speed.map(|v| -v));
         }
     }
 
-    /// The plate goes `by` px a second faster by itself.
-    fn speed_up(&mut self, by: (f32, f32)) {
-        let edges = self.edges.iter_mut().flatten();
-        for (edge, by) in edges.zip([by.0, by.1].repeat(2)) {
+    /// Whether it is on the target `id`, or on its way there.
+    pub(crate) fn goes_to(&self, id: Id) -> bool {
+        self.to == Some(id)
+    }
+
+    /// The target `id` stands for another thing from here on: a plate on it sets out for that anew, from
+    /// where it is.
+    pub(crate) fn let_go(&mut self, id: Id) {
+        self.to = self.to.filter(|to| *to != id);
+    }
+
+    /// What it is on, or on its way to, is the target `id` from here on, in the same place.
+    pub(crate) fn stay_with(&mut self, id: Id) {
+        self.to = Some(id);
+    }
+
+    /// Each side of the plate goes `by` px a second faster by itself, and its size with that.
+    fn speed_up(&mut self, by: [f32; 4]) {
+        for (edge, by) in self.edges.iter_mut().flatten().zip(by) {
             edge.vel += f64::from(by);
         }
+        for (i, size) in self.size.iter_mut().enumerate() {
+            size.vel += f64::from(by[i + 2] - by[i]);
+        }
     }
 
-    /// All that the plate is among moved `by` px down, and the plate goes along.
-    pub(crate) fn carry(&mut self, by: f32) {
-        let by = f64::from(by);
-        for i in [1, 3] {
-            self.goal[i] += by;
+    /// All that the plate is among moved `by` px across and down, and the plate goes along.
+    pub(crate) fn carry(&mut self, by: [f64; 2]) {
+        for i in 0..4 {
+            self.goal[i] += by[i % 2];
             if let Some(edges) = self.edges.as_mut() {
-                edges[i].pos += by;
+                edges[i].pos += by[i % 2];
             }
         }
     }
@@ -331,7 +348,7 @@ impl Plate {
         if !std::mem::take(&mut self.passed) {
             return;
         }
-        self.speed_up((-speed.0, -speed.1));
+        self.speed_up([-speed.0, -speed.1, -speed.0, -speed.1]);
     }
 
     /// Has the plate stretch along `axis` from here on. The axis says which edge a stretched plate
@@ -367,7 +384,7 @@ impl Plate {
         self.soft = Soft::default();
         self.before = Spring::rest(0.0);
         self.passed = false;
-        self.rode = Some((0.0, 0.0));
+        self.rode = Some([0.0; 4]);
     }
 
     /// Whether the first plate is whole from the start under Reduce Motion too.

@@ -19,6 +19,7 @@ mod field;
 mod focus;
 mod input;
 mod motion;
+mod move_children;
 mod paint;
 pub(crate) mod places;
 mod scope;

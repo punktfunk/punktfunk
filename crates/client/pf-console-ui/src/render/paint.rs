@@ -115,7 +115,7 @@ impl Tree {
         // A plate that fades out has no focus to keep it on its row, and goes along with that.
         let off = std::mem::take(&mut self.plate_off);
         if (self.shows_focus()).is_none_or(|on| self.node(on).bare) {
-            self.plate.carry(-off);
+            self.plate.carry([0.0, f64::from(-off)]);
         }
         self.land(fire);
         // A carousel hears of a step before it moves, so that it starts in the step's own frame,
@@ -176,6 +176,7 @@ impl Tree {
     /// The first part of [`Self::draw`]: steps what moves in this scope by `dt` seconds. Each scope
     /// that this frame shows has to have this before the one around it is painted.
     pub(crate) fn advance(&mut self, k: f64, dt: f64) {
+        self.drawn_at = self.age;
         self.arrive();
         self.step(dt);
         self.run(k, dt, self.fresh);
@@ -763,7 +764,7 @@ impl<'a> Walk<'a> {
     /// ([`super::Attr::FadesWhole`]).
     fn node(&mut self, node: NodeId, view: &View, look: Look<'a>) {
         let moved = self.get(node).moved;
-        let rect = self.get(node).rect.with_offset(view.at);
+        let rect = self.get(node).drawn().with_offset(view.at);
         let place = moved.place(rect);
         if let Some(m) = &place {
             self.canvas.save();
@@ -1229,6 +1230,8 @@ impl<'a> Walk<'a> {
                     strength *= moved.opacity;
                     speed = (speed.0 + moved.glides.0, speed.1 + moved.glides.1);
                 }
+                let ((x, y), grows) = (speed, self.get(on).moved.grows);
+                let speed = [x, y, x + grows.0, y + grows.1];
                 self.plate.set_flush(self.get(on).flush);
                 self.plate.ride(id(on), to, corner, speed);
                 if self.plate.space() != space {
@@ -1277,7 +1280,7 @@ impl<'a> Walk<'a> {
             return Vec::new();
         };
         let long = |px: f32| f64::from(px) / self.k;
-        let size = (long(n.rect.width()), long(n.rect.height()));
+        let size = (long(n.drawn().width()), long(n.drawn().height()));
         p.painter.parts(self.fonts, self.k, size, look)
     }
 
