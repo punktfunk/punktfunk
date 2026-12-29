@@ -3241,9 +3241,11 @@ mod linux {
 
     /// Host stopping: every entry, active ones included. The process exits without running a
     /// destructor, so a restore or output left here stays on the box. Heads asleep under a
-    /// wake watch are woken first: no later sleep starts one, and no one would wake them.
+    /// wake watch, or kept dark for a stream that has not laid out yet, are woken first: no later
+    /// sleep starts one, and no one would wake them.
     pub(super) fn teardown_all() -> usize {
         crate::wake_watch::wake_all();
+        crate::mutter::dark::light();
         let Some(r) = REG.get() else { return 0 };
         let drained = {
             let mut es = r.entries.lock().unwrap();
