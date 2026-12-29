@@ -186,6 +186,14 @@ pub mod corner {
     }
 }
 
+/// From one line of a paragraph to the next, as a share of its size ([`Styled::pitch`]).
+pub mod pitch {
+    /// A sentence or two that explain.
+    pub const BODY: f64 = 1.45;
+    /// A sentence that is a page's headline.
+    pub const HEADLINE: f64 = 1.1;
+}
+
 /// Space two things must agree on, design units. The screen's margin is [`super::EDGE_INSET`].
 /// A pill's padding is the pill's own.
 pub mod space {

@@ -5,6 +5,7 @@
 //! What a page knows of the row beyond that stands under the words, as its children: a
 //! [`Pairs`](super::Pairs) of facts.
 
+use super::statement::Words;
 use crate::theme::{Tone, Type};
 use crate::view::prelude::*;
 
@@ -34,7 +35,7 @@ pub(crate) fn Explainer(
                         text { style: Type::NAME, tone: Tone::FULL, "{title}" }
                         column { height: TITLE_GAP }
                     }
-                    text { style, tone: Tone::SECOND, "{words}" }
+                    Words { words: words.clone(), style }
                     if !foot {
                         column { height: MORE_GAP }
                         {children.clone()}

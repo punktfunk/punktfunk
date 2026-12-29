@@ -5,7 +5,7 @@
 //! a host that sleeps. While the page waits for something, `loading` puts a spinner before the line.
 
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{size, space, spinner, Fonts, Frame, Styled, Tone, Type};
+use crate::theme::{pitch, size, space, spinner, Fonts, Frame, Styled, Tone, Type};
 use crate::view::prelude::*;
 use skia_safe::{Canvas, Rect};
 
@@ -38,14 +38,14 @@ pub(crate) fn Statement(
                 paint { width: mark_size, height: mark_size, painter }
                 column { height: MARK_GAP }
             }
-            Words { words: sentence, style, tone: Tone::FULL, middle }
+            Words { words: sentence, style, tone: Tone::FULL, pitch: pitch::HEADLINE, middle }
             if let Some(line) = line {
                 column { height: LINE_GAP }
                 row { fill: true, gap: space::CONTROL_GAP,
                     if loading {
                         paint { width: size::SPINNER, painter: Painted::new(Waits) }
                     }
-                    Words { words: line, style: Type::LEAD, tone: Tone::SECOND, middle: middle && !loading }
+                    Words { words: line, style: Type::LEAD, middle: middle && !loading }
                 }
             }
             column { height: BUTTON_GAP }
@@ -56,13 +56,21 @@ pub(crate) fn Statement(
 
 /// A paragraph in its room, from the left or in the middle of it.
 #[component]
-fn Words(words: String, style: Type, tone: Tone, middle: bool) -> Element {
+pub(super) fn Words(
+    words: String,
+    style: Type,
+    #[props(default = Tone::SECOND)] tone: Tone,
+    /// From one line to the next, a share of the style's size.
+    #[props(default = pitch::BODY)]
+    pitch: f64,
+    #[props(default)] middle: bool,
+) -> Element {
     rsx! {
         paint {
             fill: true,
             grow: true,
             least: 0.0,
-            painter: Painted::new(Paragraph { words, style, tone, middle }),
+            painter: Painted::new(Paragraph { words, style, tone, pitch, middle }),
         }
     }
 }
@@ -72,13 +80,14 @@ struct Paragraph {
     words: String,
     style: Type,
     tone: Tone,
+    pitch: f64,
     middle: bool,
 }
 
 impl Painter for Paragraph {
     fn measure(&self, fonts: &Fonts, k: f64, width: Option<f32>) -> (f32, f32) {
         let ink = Frame::default().ink(self.tone);
-        let font: Styled = fonts.at(self.style, k);
+        let font: Styled = fonts.at(self.style, k).pitch(self.pitch);
         match width {
             Some(w) => {
                 let high = font.leading_height(&self.words, ink, f64::from(w) * k);
@@ -89,7 +98,7 @@ impl Painter for Paragraph {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
-        let (font, ink) = (fonts.at(self.style, k), ui.ink(self.tone));
+        let (font, ink) = (fonts.at(self.style, k).pitch(self.pitch), ui.ink(self.tone));
         let (room, y) = (look.room, f64::from(rect.top));
         let wide = f64::from(room.width());
         match self.middle {
@@ -108,9 +117,11 @@ struct Waits;
 impl Painter for Waits {
     fn measure(&self, fonts: &Fonts, k: f64, _: Option<f32>) -> (f32, f32) {
         let ink = Frame::default().ink(Tone::SECOND);
-        let line = fonts
-            .at(Type::LEAD, k)
-            .leading_height("A", ink, f64::INFINITY);
+        let line =
+            fonts
+                .at(Type::LEAD, k)
+                .pitch(pitch::BODY)
+                .leading_height("A", ink, f64::INFINITY);
         (size::SPINNER as f32, (line / k) as f32)
     }
 
