@@ -4948,6 +4948,15 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
             ),
         ),
         (
+            "an older client at an unlocked desktop",
+            PERSON,
+            old,
+            Sends::Nothing,
+            Err(refused("account_at_desk", "jdoe is signed in.")),
+            0,
+            closed(SeatUnavailable, "jdoe is signed in."),
+        ),
+        (
             "an unlock announced and not sent",
             PERSON,
             new,
