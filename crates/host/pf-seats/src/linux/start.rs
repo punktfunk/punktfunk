@@ -287,7 +287,8 @@ impl LinuxBackend {
         Ok(RuntimeStatus::running())
     }
 
-    /// Waits for the row's host at the desk to answer, for as long as it is `alive`.
+    /// Waits for the row's host to listen, for as long as what runs it is `alive`. Stops nothing
+    /// when that fails.
     pub(super) fn wait_port(
         &self,
         seat: &Seat,
@@ -298,15 +299,12 @@ impl LinuxBackend {
         while !self.serving(seat) {
             self.stopped_since(&seat.id, asked)?;
             if !alive() {
-                return Err(err(
-                    "seat_exited",
-                    "the host at the desk ended as it started",
-                ));
+                return Err(err("seat_exited", "the seat's host ended as it started"));
             }
             if Instant::now() >= deadline {
                 return Err(err(
                     "start_timeout",
-                    "the host at the desk did not open its management port within 90 seconds",
+                    "the seat's host did not open its management port within 90 seconds",
                 ));
             }
             std::thread::sleep(Duration::from_millis(500));

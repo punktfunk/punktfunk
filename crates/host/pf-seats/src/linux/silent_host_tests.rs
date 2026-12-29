@@ -204,6 +204,58 @@ fn a_start_ends_a_silent_host_and_waits_for_the_next() {
     assert_eq!(changes(), [QUIT_TO_THE_RUNNER]);
 }
 
+/// A device that joins a person's session has its silent host restarted too, once: the next
+/// device finds a host that answers.
+#[test]
+fn a_device_that_joins_restarts_a_silent_host_once() {
+    let (host, port) = silent_host();
+    let rig = Rig::person(port);
+    let _fake = rig.machine(String::new(), restarts(&host, port, rig.uid));
+
+    for _ in 0..2 {
+        let joined = rig.backend.open(&rig.seat, Opening::default()).unwrap();
+        assert_eq!(joined, RuntimeStatus::running());
+        assert!(answers(port), "the next host listens by then");
+    }
+    assert!(!host.borrow_mut().alive());
+    assert_eq!(changes(), [QUIT_TO_THE_RUNNER]);
+}
+
+/// A join onto a silent host that never ends fails like a start and stops nothing.
+#[test]
+fn a_join_fails_when_a_silent_host_never_ends() {
+    let (host, port) = silent_host();
+    let rig = Rig::person(port);
+    let _fake = rig.machine(String::new(), || {});
+    let joined = rig.backend.open(&rig.seat, Opening::default());
+    assert_eq!(joined.unwrap_err().code, "start_timeout");
+    assert!(host.borrow_mut().alive());
+    assert_eq!(changes(), [QUIT_TO_THE_RUNNER; 6]);
+}
+
+/// A join whose session ends with the silent host fails at once and stops nothing itself.
+#[test]
+fn a_join_fails_when_no_next_host_comes() {
+    let (host, port) = silent_host();
+    let rig = Rig::person(port);
+    let ended = Rc::new(Cell::new(false));
+    let passwd = format!("pfsilent:x:{0}:{0}::/:/bin/sh\n", rig.uid);
+    let _fake = fake::install(move |program, args| match (program, args) {
+        ("getent", ["passwd", ..]) => (0, passwd.clone()),
+        ("systemctl", ["show", ..]) if ended.get() => (0, "ActiveState=failed\n".into()),
+        ("systemctl", ["show", ..]) => (0, "ActiveState=active\n".into()),
+        ("systemctl", ["kill", ..]) => {
+            host.borrow_mut().end();
+            ended.set(true);
+            (0, String::new())
+        }
+        _ => (0, String::new()),
+    });
+    let joined = rig.backend.open(&rig.seat, Opening::default());
+    assert_eq!(joined.unwrap_err().code, "seat_exited");
+    assert_eq!(changes(), [QUIT_TO_THE_RUNNER]);
+}
+
 /// The runner leaves a host under 30 seconds old alone, so the start asks again. A host that
 /// ends at the last of the six requests still makes a start that worked.
 #[test]
@@ -251,7 +303,8 @@ fn a_host_that_answers_the_last_try_is_left_alone() {
     assert_eq!(changes(), Vec::<String>::new());
 }
 
-/// Starts of a seat whose host works ask nothing of its unit, and a stream on that host goes on.
+/// Starts of a seat whose host works, and devices that join it, ask nothing of its unit, and a
+/// stream on that host goes on.
 #[test]
 fn a_start_leaves_a_working_host_and_its_stream() {
     let uid = rustix::process::getuid().as_raw();
@@ -266,6 +319,8 @@ fn a_start_leaves_a_working_host_and_its_stream() {
     for _ in 0..3 {
         let started = rig.backend.start(&rig.seat).unwrap();
         assert_eq!(started, RuntimeStatus::running());
+        let joined = rig.backend.open(&rig.seat, Opening::default()).unwrap();
+        assert_eq!(joined, RuntimeStatus::running());
         assert!(answered(&stream));
     }
     assert_eq!(changes(), Vec::<String>::new());
