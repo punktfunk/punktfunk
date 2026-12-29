@@ -1832,9 +1832,9 @@ fn a_pause_is_the_clients_own() {
     });
     let host = up(19836, spawned);
     let dial = || {
-        let of = crate::identity::ephemeral().unwrap();
+        let identity = punktfunk_core::quic::endpoint::generate_identity_mldsa87().unwrap();
         let client = NativeClient::connect(ConnectParams {
-            identity: Some((of.cert_pem, of.key_pem)),
+            identity: Some(identity),
             ..ConnectParams::new("127.0.0.1", 19836, RESIZED, HANG)
         })
         .expect("client connects");
@@ -1868,7 +1868,7 @@ fn a_pause_that_was_not_agreed_is_ignored() {
     let store = access_store_path("not-agreed");
     let _ = std::fs::remove_file(&store);
     let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
-    let (cert, key) = endpoint::generate_identity().unwrap();
+    let (cert, key) = endpoint::generate_identity_mldsa87().unwrap();
     let fp_hex = hex::encode(endpoint::fingerprint_of_pem(&cert).unwrap());
     np.add_with_access("Couch", &fp_hex, None).unwrap();
     let host = up(19836, spawn_access_host(19836, 1, np));
