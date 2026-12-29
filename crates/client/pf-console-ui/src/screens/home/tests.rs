@@ -611,11 +611,10 @@ fn only_the_rows_near_what_shows_are_built() {
     assert!(!built(&mut bed, "continue steam:0"));
 }
 
-/// A finger that throws a row of 300 titles past what is built sees the frames of covers there, and
-/// where the row stops the covers that show are built again.
+/// A finger that throws a row of 300 titles once, as fast as a hard flick, sees covers all the way and
+/// where the row stops. A shelf builds as many on each side of focus as such a throw passes.
 #[test]
-fn a_thrown_row_shows_frames_and_then_its_covers() {
-    let mut bed = full();
+fn a_thrown_row_has_covers_all_the_way() {
     let mut games = gallery::games(&[]);
     games.extend((18..318).map(|i| LibraryGame {
         id: id(i),
@@ -623,39 +622,35 @@ fn a_thrown_row_shows_frames_and_then_its_covers() {
         store: "gog".into(),
         ..Default::default()
     }));
+    let mut bed = full();
     listed(&mut bed, "aa", games);
     bed.go(MenuDir::Down);
     bed.settle();
-    let y = bed.rect.center_y() - 100.0;
-    let from = Point::new(1000.0, y);
-    let covers = |bed: &Bed| {
-        let tree = bed.screen.peek();
-        let here = |n: &&str| n.starts_with("not_played ");
-        tree.shows().filter(here).count()
-    };
-    assert!(covers(&bed) > 5);
-    bed.point(from, PointerKind::PanStart { horizontal: true });
-    bed.point(
-        from,
+    let on = bed.focus().unwrap();
+    let from = Point::new(1000.0, bed.place(&on).center_y());
+    for kind in [
+        PointerKind::PanStart { horizontal: true },
         PointerKind::Pan {
             dx: -300.0,
             dy: 0.0,
         },
-    );
-    bed.point(
-        from,
         PointerKind::Fling {
-            vx: -20_000.0,
+            vx: -8_000.0,
             vy: 0.0,
         },
-    );
-    let mut least = usize::MAX;
-    for _ in 0..600 {
-        bed.frames(1);
-        least = least.min(covers(&bed));
+    ] {
+        bed.point(from, kind);
     }
-    println!("covers built among those that show, at the least: {least}");
-    assert!(covers(&bed) > 5, "{} covers at rest", covers(&bed));
+    let covers = |bed: &Bed| -> Vec<String> {
+        let tree = bed.screen.peek();
+        let here = tree.shows().filter(|n| n.starts_with("not_played "));
+        here.map(str::to_owned).collect()
+    };
+    for _ in 0..240 {
+        bed.frames(1);
+        assert!(covers(&bed).len() > 5, "{:?}", covers(&bed));
+    }
+    assert!(!covers(&bed).contains(&on), "the row went on past focus");
 }
 
 /// Back offers Quit only where the app can close itself.

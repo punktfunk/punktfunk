@@ -3,6 +3,7 @@
 
 use crate::icons::{by_name, draw_icon};
 use crate::model::HostRow;
+use crate::os_marks::os_mark;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{
     card, corner, fill, space, surface, wash, CardState, Fonts, Frame, PanelStroke, Tone, Type,
@@ -130,8 +131,10 @@ pub(crate) struct HostCard {
     pub(super) name: String,
     pub(super) line: String,
     os: String,
+    /// A host on the network that nobody took yet, and the card that adds one, have none: their edge
+    /// and their badge's are dashed.
     badge: Option<Tile>,
-    saved: bool,
+    adds: bool,
 }
 
 /// The state of `h`, as its card, the hosts' sheet and the desktop app all name it.
@@ -153,11 +156,8 @@ impl HostCard {
                 false => pf_l10n::client::hosts_section_discovered().into(),
             },
             os: h.os.clone(),
-            badge: Some(match h.saved {
-                true => status.tile(h.paired),
-                false => Tile::Outline,
-            }),
-            saved: h.saved,
+            badge: h.saved.then(|| status.tile(h.paired)),
+            adds: false,
         }
     }
 
@@ -168,7 +168,7 @@ impl HostCard {
             line: pf_l10n::client::hosts_add_tile_hint().into(),
             os: String::new(),
             badge: None,
-            saved: false,
+            adds: true,
         }
     }
 }
@@ -178,13 +178,23 @@ impl Painter for HostCard {
         (width.unwrap_or(HOST_W as f32), HOST_H as f32)
     }
 
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let state = match self.saved {
-            true => CardState::Live,
-            false => CardState::Offered,
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, look: &Look) {
+        let state = match self.badge {
+            Some(_) => CardState::Live,
+            None => CardState::Offered,
         };
+        // The focus plate has an edge of its own.
+        let rest = ui.dim(1.0 - look.focus as f32);
         let edge = PanelStroke::QUIET;
-        card(canvas, ui, rect, HOST_CORNER as f32, edge, state, k as f32);
+        card(
+            canvas,
+            &rest,
+            rect,
+            HOST_CORNER as f32,
+            edge,
+            state,
+            k as f32,
+        );
         let inset = space::CARD_INSET * k;
         let (x, y) = (f64::from(rect.left) + inset, f64::from(rect.top) + inset);
         match self.badge {
@@ -194,10 +204,7 @@ impl Painter for HostCard {
                 let badge = Rect::from_xywh(x as f32, y as f32, side, side);
                 let edge = PanelStroke::EdgeDashed;
                 crate::theme::panel(canvas, ui, badge, BADGE_CORNER as f32, None, edge, k as f32);
-                if let Some(plus) = by_name("plus") {
-                    let (at, px) = (badge.center(), side * MARK_ICON as f32);
-                    draw_icon(canvas, plus, at.x, at.y, px, k as f32, ui.ink(Tone::SECOND));
-                }
+                self.offered(canvas, ui, fonts, badge, k);
             }
         }
         let left = x + (BADGE + WORDS_LEFT) * k;
@@ -210,5 +217,26 @@ impl Painter for HostCard {
             let font = fonts.at(style, k);
             font.draw_clipped(canvas, words, left, middle + base * k, ui.ink(tone), room);
         }
+    }
+}
+
+impl HostCard {
+    /// What stands in a dashed badge: a plus, or the host's own mark, else its initial.
+    fn offered(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, badge: Rect, k: f64) {
+        let (at, px) = (badge.center(), badge.width() * MARK_ICON as f32);
+        if let Some(plus) = by_name("plus").filter(|_| self.adds) {
+            draw_icon(canvas, plus, at.x, at.y, px, k as f32, ui.ink(Tone::SECOND));
+            return;
+        }
+        let ink = surface::accent_ink(ui);
+        let inner = Rect::from_xywh(at.x - px / 2.0, at.y - px / 2.0, px, px);
+        if let Some(mark) = os_mark(&self.os, inner) {
+            canvas.draw_path(&mark, &fill(ink));
+            return;
+        }
+        let first = self.name.trim().chars().take(1);
+        let letter: String = first.flat_map(char::to_uppercase).collect();
+        let font = fonts.at(Type::SECTION, k);
+        font.mid_centered(canvas, &letter, at.x.into(), at.y.into(), ink);
     }
 }

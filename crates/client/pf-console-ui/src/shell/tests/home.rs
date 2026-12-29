@@ -89,35 +89,69 @@ fn the_layout_of_home_is_stored() {
     assert_eq!(Layout::of(&start().settings), Layout::Picture);
 }
 
-/// Home's own frames for a look. Variables as [`Dump`] reads them.
+/// Over the gallery's titles in the picture layout.
+fn with_picture(d: &Dump, bare: &[usize]) -> (Shell, ConsoleShared) {
+    let (mut s, console) = with_titles(d, bare);
+    let extra = &mut s.settings.extra;
+    extra.insert("home_layout".into(), "picture".into());
+    (s, console)
+}
+
+fn save(s: &mut Shell, d: &Dump, name: &str) {
+    let mut surface = settle(s, d, &mut Pictures::default());
+    d.save(&mut surface, name);
+}
+
+/// Home's two layouts for a look. Variables as [`Dump`] reads them.
 #[test]
 #[ignore]
 fn dump_home() {
     let d = Dump::from_env((1280, 800));
-    let mut pictures = Pictures::default();
-    let mut save = |s: &mut Shell, name: &str| {
-        let mut surface = settle(s, &d, &mut pictures);
-        d.save(&mut surface, name);
-    };
-    let (mut s, _console) = with_titles(&d, &[]);
-    save(&mut s, "home-rows");
-    s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    save(&mut s, "home-rows-down");
+    save(&mut with_titles(&d, &[]).0, &d, "home-rows");
+    save(&mut with_picture(&d, &[]).0, &d, "home-picture");
+}
 
-    let picture = |bare: &[usize]| {
-        let (mut s, console) = with_titles(&d, bare);
-        s.settings
-            .extra
-            .insert("home_layout".into(), "picture".into());
-        (s, console)
+/// What else Home shows, and the list of its rows.
+#[test]
+#[ignore]
+fn dump_home_more() {
+    let d = Dump::from_env((1280, 800));
+    let go = |s: &mut Shell, to: MenuDir| _ = s.handle_menu(MenuEvent::Move(to));
+    let (mut s, _console) = with_titles(&d, &[]);
+    settle(&mut s, &d, &mut Pictures::default());
+    go(&mut s, MenuDir::Down);
+    go(&mut s, MenuDir::Down);
+    save(&mut s, &d, "home-rows-down");
+
+    let (mut s, _console) = with_picture(&d, &[]);
+    settle(&mut s, &d, &mut Pictures::default());
+    go(&mut s, MenuDir::Down);
+    save(&mut s, &d, "home-picture-down");
+    let (mut s, _console) = with_picture(&d, &[0]);
+    save(&mut s, &d, "home-picture-cover");
+    go(&mut s, MenuDir::Left);
+    save(&mut s, &d, "home-picture-desktop");
+
+    let (mut s, console) = console(home(), 1);
+    d.ground(&mut s.settings);
+    let found = |mut h: HostRow| {
+        (h.saved, h.paired, h.online, h.last_used) = (false, false, true, None);
+        h
     };
-    let (mut s, _console) = picture(&[]);
-    save(&mut s, "home-picture");
-    s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    save(&mut s, "home-picture-down");
-    let (mut s, _console) = picture(&[0]);
-    save(&mut s, "home-picture-cover");
-    s.handle_menu(MenuEvent::Move(MenuDir::Left));
-    save(&mut s, "home-picture-desktop");
+    console.set_hosts([2, 0].map(|i| found(hosts()[i].clone())).into());
+    save(&mut s, &d, "home-first");
+    let mut asleep = hosts()[1].clone();
+    asleep.last_used = Some(1);
+    console.set_hosts(vec![asleep]);
+    save(&mut s, &d, "home-asleep");
+
+    let (mut s, _console) = with_titles(&d, &[]);
+    for i in [2, 5, 7, 9, 11] {
+        crate::library::toggle_favorite(&mut s.settings, "aa11", &gallery::id(i));
+    }
+    let rows = Screen::Customize(crate::view::Hosted::of(Default::default()));
+    s.push_screen(rows);
+    settle(&mut s, &d, &mut Pictures::default());
+    go(&mut s, MenuDir::Down);
+    save(&mut s, &d, "home-editor");
 }
