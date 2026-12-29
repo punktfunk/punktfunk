@@ -120,11 +120,12 @@ pub(super) fn OpenSheet(opened: Opened, glyphs: GlyphStyle, wide: f64, edge: f64
     let onhint = |key| send(Hit::Key(key));
     match opened {
         Opened::Hosts { rows, options } => {
-            let hints = vec![
-                select,
-                Hint::new(HintKey::Secondary, console::console_hint_options()),
-                close,
-            ];
+            // The options themselves have none.
+            let more = options
+                .is_none()
+                .then(|| Hint::new(HintKey::Secondary, console::console_hint_options()));
+            let hints = [Some(select), more, Some(close)];
+            let hints = hints.into_iter().flatten().collect::<Vec<_>>();
             let (found, saved): (Vec<_>, Vec<_>) = rows.into_iter().partition(|h| h.found);
             let used = saved.iter().any(|h| h.used);
             let line = |h: HostLine| {
