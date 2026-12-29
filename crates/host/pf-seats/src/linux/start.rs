@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 impl LinuxBackend {
     /// A row's unit up: its account ready, what runs outside the unit raised, the unit, then what
     /// runs inside it, then the wait for its host. `asked` is the stop count the start began at.
+    /// [`Self::bring_up`] raises what runs outside a person's unit.
     /// What is made for a person's row is the row's own, never in the account. The login drop-in
     /// [`Self::bring_up`] wrote stays while the start waits; a helper that ended before a session
     /// falls back to the plain start.
@@ -61,13 +62,9 @@ impl LinuxBackend {
                 passwd
             }
         };
-        self.inner.apply_change(
-            seat,
-            Some(&passwd),
-            UnitChange::Starting,
-            Order::BeforeUnit,
-            None,
-        )?;
+        if kind != SeatAccount::Person {
+            self.raise_before_unit(seat, &passwd)?;
+        }
         if kind == SeatAccount::Owner && owner_at_desk(&seat.account) {
             return self.start_at_desk(seat, asked);
         }
@@ -102,6 +99,18 @@ impl LinuxBackend {
             Some(login) => self.start_in_login(seat, &login, asked, ask),
             None => Err(failed),
         }
+    }
+
+    /// What runs outside `seat`'s unit raised, for a start on `passwd`'s account.
+    fn raise_before_unit(
+        &self,
+        seat: &Seat,
+        passwd: &accounts::Passwd,
+    ) -> Result<(), BackendError> {
+        let (change, order) = (UnitChange::Starting, Order::BeforeUnit);
+        self.inner
+            .apply_change(seat, Some(passwd), change, order, None)
+            .map(drop)
     }
 
     /// A start of the owner's row while the owner sits at the machine. Their own login hosts it:
@@ -150,6 +159,9 @@ impl LinuxBackend {
     /// host read when it started; only a silent host of it is ended ([`silent_host`]). `password`
     /// is a person's, for [`Self::person_login`]; the login drop-in's guard comes back for the
     /// caller to hold while it waits.
+    ///
+    /// What runs outside a person's unit is raised here, after the unit's files: udev gives a lent
+    /// controller only to an account whose environment file is there, and a boot leaves none.
     fn bring_up<'s>(
         &self,
         seat: &'s Seat,
@@ -158,7 +170,11 @@ impl LinuxBackend {
         password: Option<&Secret>,
         asked: u64,
     ) -> Result<Option<LoginDropin<'s>>, BackendError> {
+        let person = kind == SeatAccount::Person;
         if session::state(&seat.account)?.live() {
+            if person {
+                self.raise_before_unit(seat, passwd)?;
+            }
             self.end_silent_host(seat, asked, silent_host::ask_runner)?;
             return Ok(None);
         }
@@ -181,6 +197,9 @@ impl LinuxBackend {
         let guard = self.inner.copy_lock.lock();
         session::write_unit_files(seat, kind, passwd, state, &token, shown, &browser)?;
         drop(guard);
+        if person {
+            self.raise_before_unit(seat, passwd)?;
+        }
         let (written, password) = match kind {
             SeatAccount::Person => self.person_login(seat, password)?,
             SeatAccount::Owner | SeatAccount::Made => (None, None),

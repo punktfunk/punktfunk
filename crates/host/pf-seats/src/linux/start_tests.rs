@@ -715,6 +715,48 @@ fn a_person_s_cold_start_runs_exactly_these() {
     );
 }
 
+/// udev runs its rules on a lent controller as its record appears, and gives it only to a person
+/// whose environment file is there. After a boot no file is, so the start writes it first: no
+/// program the start runs finds the record without it.
+#[test]
+#[ignore = "needs root: hands the row's folders to the person and writes under /run"]
+fn a_person_s_first_start_writes_their_environment_before_a_lent_controller_s_record() {
+    let _alone = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    clear_run("pfperson", PERSON_UID);
+    let rig = rig();
+    let mut seat = row("pfperson", PERSON_ID, false, Some(PERSON_UID));
+    seat.lent = vec![lent_pad()];
+    let record = rig
+        .state
+        .join("run/punktfunk/pads/lent")
+        .join(&seat.lent[0].key);
+    let passwd = format!(
+        "pfperson:x:{PERSON_UID}:{PERSON_UID}:Per:{}:/bin/bash\n",
+        rig.home.display()
+    );
+    let answer = machine(passwd, &[INACTIVE, FAILED, FAILED], Arc::default());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (see, lent) = (Arc::clone(&seen), record.clone());
+    let _fake = fake::install(move |program, args| {
+        if lent.exists() {
+            see.lock()
+                .unwrap()
+                .push(session::env_path("pfperson").exists());
+        }
+        answer(program, args)
+    });
+
+    assert_eq!(rig.backend.start(&seat).unwrap_err().code, "seat_exited");
+    let holder = std::fs::read_to_string(&record);
+    clear_run("pfperson", PERSON_UID);
+    assert_eq!(holder.unwrap(), "pfperson\n");
+    let seen = seen.lock().unwrap();
+    assert!(
+        !seen.is_empty() && seen.iter().all(|&there| there),
+        "{seen:?}"
+    );
+}
+
 /// A person's cold start with their password goes through the login helper; a helper that got no
 /// password falls back to the plain start, whose unit runs without the login drop-in.
 #[test]
