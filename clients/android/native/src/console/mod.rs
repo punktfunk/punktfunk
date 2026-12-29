@@ -117,6 +117,21 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePlayers<'lo
     .resolve::<LogErrorAndDefault>()
 }
 
+/// `NativeBridge.nativeParseLink(url)`: a `punktfunk://` link's fields as JSON, or why it was
+/// refused (`pf_client_core::deeplink::parse_json` names both).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeParseLink<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    url: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| {
+        let url = url.try_to_string(env)?;
+        env.new_string(pf_client_core::deeplink::parse_json(&url))
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
 /// `NativeBridge.nativeConsoleSurfaceCreated(handle, surface)` — the `SurfaceView`'s surface is
 /// up; the render thread wraps it in EGL and starts drawing.
 #[unsafe(no_mangle)]
