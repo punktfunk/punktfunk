@@ -122,4 +122,5 @@ pub(crate) use {
         Blocks, BrowsePage, ColumnsPage, Index, ListPage, PicturePage, Query, Root, SectionsPage,
         StatementPage, TypingPage,
     },
+    sheet::TileSpec,
 };
