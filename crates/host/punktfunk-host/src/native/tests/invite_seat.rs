@@ -343,6 +343,7 @@ fn a_friend_joins_onto_a_seat_and_comes_back() {
             }),
             invite: Invite::from_link(&server.addr.to_string(), code, rejoin),
             profile: Some(KID_PROFILE.into()),
+            video_codecs: punktfunk_core::quic::CODEC_H264,
             on_pending: Some(Arc::new(move |_| {
                 told.fetch_add(1, Ordering::Relaxed);
             })),
