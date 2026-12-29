@@ -1724,6 +1724,31 @@ fn console_title_rows_follow_what_the_title_reads() {
     assert!(row_on(RowId::Hdr, Platform::Ps5));
 }
 
+/// The Switch's presenter has the sharpen pass. The PS5 and Kodi share the Switch's row list
+/// and never show the row; on the Switch it flips the stored switch.
+#[test]
+fn the_sharpen_row_is_the_switch_alone() {
+    use crate::platform::Platform;
+    let library = crate::library::LibraryShared::default();
+    for p in Platform::ALL {
+        let mut settings = Settings::default();
+        let device = crate::screens::Device {
+            platform: p,
+            ..crate::screens::Device::test()
+        };
+        let ctx = &mut Ctx {
+            device: &device,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let shown = row_on(RowId::Sharpen, p) && row_applies(RowId::Sharpen, ctx);
+        assert_eq!(shown, p == Platform::Switch, "{p:?}");
+        if shown {
+            assert!(adjust(RowId::Sharpen, 1, true, ctx));
+            assert!(ctx.settings.sharpen);
+        }
+    }
+}
+
 /// A Samsung set fronts the same page as the browser, so it answers the row tables exactly as
 /// Web does; it is held by a remote and must exit on Back at the root, so those two answers are
 /// the TV's. The codec row offers what the set decodes: no AV1, no PyroWave.
@@ -2004,7 +2029,7 @@ fn every_row_has_exactly_one_tab() {
             seen.push(*id);
         }
     }
-    assert_eq!(seen.len(), 81, "{seen:?}");
+    assert_eq!(seen.len(), 82, "{seen:?}");
     assert!(
         !seen.contains(&RowId::AdvancedChanged),
         "built per tab, never listed"
