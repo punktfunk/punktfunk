@@ -22,7 +22,6 @@ mod grid;
 mod heading;
 mod key_tray;
 mod keyboard;
-#[allow(dead_code)]
 mod legend;
 mod list;
 mod notice;
@@ -109,7 +108,7 @@ pub(crate) use swatch::{Swatch, SwatchProps};
 pub(crate) use {
     bar::{Bar, Chip, Mark, OnHost, Pads, Person, TitleLine},
     explainer::ExplainerProps,
-    legend::Legend,
+    legend::{legend_middle, Legend},
     page::{
         Blocks, BrowsePage, ColumnsPage, Index, ListPage, PicturePage, Query, Root, SectionsPage,
         StatementPage, TypingPage,

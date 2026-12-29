@@ -2,7 +2,7 @@
 //! end. It is a button. What a person types goes into a page's or a list's own field.
 
 use super::rows::{fitted, mark};
-use crate::glyphs::{hint_row, hint_row_size, GlyphStyle, Hint, HintKey, GLYPH_GAP};
+use crate::glyphs::{hint_row, hint_row_size, GlyphStyle, Hint, HintKey, WORDS_GAP};
 use crate::icons::Icon;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{size, surface, Fonts, Frame, Tone, Type, W};
@@ -76,7 +76,7 @@ impl Painter for Line {
             let key = [Hint::new(key, "")];
             let (w, h) = hint_row_size(fonts, &key, self.glyphs, k);
             // No words follow it, and so no air.
-            let w = (w - GLYPH_GAP * k).max(0.0);
+            let w = (w - WORDS_GAP * k).max(0.0);
             hint_row(
                 canvas,
                 ui,

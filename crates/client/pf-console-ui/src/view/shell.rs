@@ -5,11 +5,10 @@
 //! stands there for a screen, as its title and its hints, fades as the screen does ([`FadesAs`]).
 //!
 //! From the ground up: the field, the screens, the trays with what a screen has standing over them,
-//! the bar over the screen, the hint bar, a takeover, a toast.
+//! the bar over the screen, the legend, a takeover, a toast.
 
 mod field;
 pub(crate) mod hold;
-mod legend;
 mod picture;
 pub(crate) mod speed;
 mod toast;
@@ -25,11 +24,11 @@ pub(crate) use field::{Field, Ground};
 pub(crate) use picture::{Passage, Picture};
 pub(crate) use toast::Toast;
 
-use crate::glyphs::{GlyphStyle, Hint, HintKey, HINT_PAD};
+use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::render::{Look, Painted, Painter, ScopeKey};
-use crate::shell::{Tab, HINT_FOOT, TABS, TOP_BAND};
+use crate::shell::{Tab, TABS, TOP_BAND};
 use crate::theme::{Fonts, Frame};
-use crate::view::kit::{Bar, Mark, Notice, OnHost, Pads, Person, TitleLine};
+use crate::view::kit::{legend_middle, Bar, Legend, Mark, Notice, OnHost, Pads, Person, TitleLine};
 use crate::view::prelude::*;
 use crate::widgets::notice::{self, Lead, Stand};
 use crate::widgets::{self, Tag, Toward};
@@ -41,8 +40,12 @@ const ALL: Pin = Pin {
     y: Align::Fill,
     air: 0.0,
 };
-/// A takeover's legend stands higher than a screen's: nothing is under it. Design units.
-const TAKEOVER_FOOT: f64 = 34.0;
+/// As wide as the node around it, at its foot.
+const FOOT: Pin = Pin {
+    x: Align::Fill,
+    y: Align::End,
+    air: 0.0,
+};
 
 /// What a press on the shell was for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,11 +171,6 @@ fn ShellView(shows: Shows) -> Element {
         .filter_map(|s| Some((s.key, s.title.clone()?)));
     let titles: Vec<_> = titles.collect();
     let titled: Vec<_> = titles.iter().map(|(key, _)| *key).collect();
-    let corner = Pin {
-        x: Align::Start,
-        y: Align::End,
-        air: 0.0,
-    };
     rsx! {
         paint { pin: ALL, painter: Painted::new(field::Field(scene.clone())) }
         {safe(insets, rsx! {
@@ -209,13 +207,7 @@ fn ShellView(shows: Shows) -> Element {
             column { pin: ALL, Over { top, titles } }
             for s in screens {
                 column { key: "{s.key:?}", pin: ALL, fades_as: FadesAs(vec![s.key]),
-                    column { pin: corner,
-                        row {
-                            column { width: edge - HINT_PAD }
-                            legend::Legend { hints: s.hints, style, room, yields: true }
-                        }
-                        column { height: HINT_FOOT }
-                    }
+                    Keys { hints: s.hints, style, yields: true }
                 }
             }
             if nobody {
@@ -245,7 +237,7 @@ fn ShellView(shows: Shows) -> Element {
                             }
                         },
                     }
-                    Keys { hints: card.keys, style, room }
+                    Keys { hints: card.keys, style }
                 })}
             }
         }
@@ -255,12 +247,12 @@ fn ShellView(shows: Shows) -> Element {
             }
             {safe(insets, rsx! {
                 paint { pin: ALL, painter: Painted::new(hold) }
-                Keys { hints: keys, style, room }
+                Keys { hints: keys, style }
             })}
         }
         if let Some(toast) = toast {
             {safe(insets, rsx! {
-                toast::ToastLine { toast, room, still }
+                toast::ToastLine { toast, room, middle: legend_middle(room + 2.0 * edge), still }
             })}
         }
     }
@@ -310,18 +302,12 @@ fn safe(insets: [f64; 4], held: Element) -> Element {
     }
 }
 
-/// A takeover's legend, in the middle.
+/// The legend of a screen or a takeover. A press on a hint is its key.
 #[component]
-fn Keys(hints: Vec<Hint>, style: GlyphStyle, room: f64) -> Element {
-    let foot = Pin {
-        x: Align::Middle,
-        y: Align::End,
-        air: 0.0,
-    };
+fn Keys(hints: Vec<Hint>, style: GlyphStyle, #[props(default)] yields: bool) -> Element {
     rsx! {
-        column { pin: foot,
-            legend::Legend { hints, style, room }
-            column { height: TAKEOVER_FOOT }
+        column { pin: FOOT,
+            Legend { hints, glyphs: style, yields, onhint: |key| send(Hit::Key(key)) }
         }
     }
 }

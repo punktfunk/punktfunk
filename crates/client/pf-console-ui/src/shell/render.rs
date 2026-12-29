@@ -1,7 +1,7 @@
 //! Per-frame screen compose and transition.
 
 use crate::anim::approach;
-use crate::glyphs::{hint_bar_size, GlyphStyle, Hint, HintKey};
+use crate::glyphs::{GlyphStyle, Hint, HintKey};
 use crate::model::HostRow;
 use crate::render::{Absent, ScopeKey, Speed};
 use crate::screens::{Bg, Ctx, Outbox, Screen};
@@ -366,9 +366,7 @@ impl Shell {
         pad_pref: Option<punktfunk_core::config::GamepadPref>,
     ) {
         let (t, w) = (self.t(), safe.size.0);
-        let Safe {
-            insets, size, k, ..
-        } = *safe;
+        let Safe { insets, k, .. } = *safe;
         let bg_target = match self.stack.last().expect("non-empty").background() {
             Bg::Aurora => 0.0,
             Bg::Form => 1.0,
@@ -400,12 +398,15 @@ impl Shell {
         // A takeover or the map owns the buttons while up: the screen's legend would name
         // buttons it ignores. The map's own hints stand in its sheet.
         let show_hints = self.takeover().is_none() && self.map.is_none();
-        let remote = self.glyphs == GlyphStyle::Remote;
+        let legends = Legends {
+            style: self.glyphs,
+            show: show_hints,
+        };
         let scene = Scene {
             backdrop: self.backdrop.clone(),
             detail: self.field_detail(),
             insets,
-            foot: if remote { EDGE_INSET } else { BOTTOM_BAND },
+            foot: legends.band(),
             reach: self.reach.clone(),
         };
         let edge = self.ui.edge(k);
@@ -463,13 +464,6 @@ impl Shell {
             let at = all.iter().position(|s| s.view().scope() == *key);
             on.extend(at.map(|at| (*key, all.swap_remove(at))));
         }
-        let gauge = Gauge {
-            fonts,
-            style: self.glyphs,
-            show_hints,
-            size,
-            k,
-        };
         let surface = Rect::from_xywh(-insets[0], -insets[1], safe.full.0, safe.full.1);
         // What a screen says of itself can change as it is laid out, and is right in the same frame.
         let mut over_foot = Vec::new();
@@ -477,13 +471,14 @@ impl Shell {
             let mut shows = shown.clone();
             for (key, screen) in &on {
                 let root = roots.contains(key);
-                shows.screens.push(gauge.words(*key, screen, root, &ctx));
+                shows.screens.push(legends.words(*key, screen, root, &ctx));
                 shows.top.roots.extend(root.then_some(*key));
             }
             if round == 1 && picture.shows(&shows) {
                 break;
             }
-            over_foot = shows.screens.iter().map(|s| gauge.over_foot(s)).collect();
+            let high = |s: &Shown| s.foot.as_ref().map_or(0.0, |f| f.high) * k;
+            over_foot = shows.screens.iter().map(|s| high(s) as f32).collect();
             let dt = if round == 0 { dt } else { 0.0 };
             picture.lay(shows, ctx.ui, fonts, surface, k, (t, dt));
             for (key, screen) in on.iter_mut().filter(|_| round == 0) {
@@ -602,36 +597,32 @@ struct Safe {
     k: f64,
 }
 
-/// What the shell measures the words of a screen with.
-struct Gauge<'a> {
-    fonts: &'a Fonts,
+/// How the legends of a frame show.
+#[derive(Clone, Copy)]
+struct Legends {
     style: GlyphStyle,
-    show_hints: bool,
-    /// The safe area, px.
-    size: (f64, f64),
-    k: f64,
+    show: bool,
 }
 
-impl Gauge<'_> {
+impl Legends {
     /// What the shell shows for `screen`, a `root` or one that was pushed.
     fn words(&self, key: ScopeKey, screen: &Screen, root: bool, ctx: &Ctx) -> Shown {
         let view = screen.view();
-        let hints = self.hints(screen, root, ctx);
         Shown {
             key,
-            bottom: self.foot() + self.rise(&hints, ctx.ui.edge(self.k)) / self.k,
+            bottom: self.band(),
             title: (!root).then(|| Title {
                 name: view.title(),
                 tag: view.title_tag(ctx),
                 state: view.title_line(ctx),
             }),
-            hints,
+            hints: self.hints(screen, root, ctx),
             foot: screen.foot(ctx),
         }
     }
 
     fn hints(&self, screen: &Screen, root: bool, ctx: &Ctx) -> Vec<Hint> {
-        if !self.show_hints {
+        if !self.show {
             return Vec::new();
         }
         let (view, split) = (screen.view(), ctx.split.is_some());
@@ -640,25 +631,12 @@ impl Gauge<'_> {
         shortcuts(view.hints(ctx), self.style, root, back, split, every)
     }
 
-    /// The height of the hint bar's band, design units.
-    fn foot(&self) -> f64 {
+    /// The height of the legend's band, design units.
+    fn band(&self) -> f64 {
         match self.style {
             GlyphStyle::Remote => EDGE_INSET,
             _ => BOTTOM_BAND,
         }
-    }
-
-    /// How far a bar of `hints` rises over its band, px, `edge` px from the screen's sides: the height
-    /// the hints take past one row where they wrap. The content ends above the top row.
-    fn rise(&self, hints: &[Hint], edge: f64) -> f64 {
-        let high = |room| hint_bar_size(self.fonts, hints, self.style, room, self.k).1;
-        high(self.size.0 - 2.0 * edge) - high(f64::INFINITY)
-    }
-
-    /// What `shown` has over the band at its foot, px: more rows of hints, and words.
-    fn over_foot(&self, shown: &Shown) -> f32 {
-        let words = shown.foot.as_ref().map_or(0.0, |f| f.high);
-        ((shown.bottom - self.foot() + words) * self.k) as f32
     }
 }
 
@@ -700,15 +678,13 @@ fn tray_reach(asks: impl IntoIterator<Item = ((f32, f32), f32)>) -> (f32, f32) {
     })
 }
 
-/// The legend keeps the shortcuts the device in hand has: Y, X, the shoulders (tabs, on a
-/// root) and named keys. OK and the directions are what the focus plate already says; a
-/// pad's Back is on the pad. A screen that `names_every_key` keeps those too. A remote has
-/// none of these, so it shows no bar. A keyboard keeps Back: for a mouse the legend is the
-/// only exit. So does a device keyed as a remote with no Back button to press
-/// (`no_back_button`): a tap on the legend is its way back. Where the host splits the screen
-/// (`map`), the legend ends on ☰, the map: a pad's button, or a keyboard's click.
+/// What the legend of a page names: the page's own `hints` in their order, and on a root the shoulders,
+/// which go along the tabs. A root's Back goes up to its tab, so a pad's legend leaves it out unless
+/// the page `names_every_key`; for a mouse the legend is the only way out. Where the host splits the
+/// screen (`map`) the legend ends on ☰, the map. A remote has none of these buttons and shows no
+/// legend, but one with no Back button to press (`no_back_button`) has Back there to tap.
 fn shortcuts(
-    hints: Vec<Hint>,
+    mut hints: Vec<Hint>,
     glyphs: GlyphStyle,
     root: bool,
     no_back_button: bool,
@@ -716,37 +692,24 @@ fn shortcuts(
     names_every_key: bool,
 ) -> Vec<Hint> {
     if glyphs == GlyphStyle::Remote {
-        return if no_back_button {
-            hints
-                .into_iter()
-                .filter(|h| h.key == HintKey::Back)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        hints.retain(|h| no_back_button && h.key == HintKey::Back);
+        return hints;
     }
-    let mut kept: Vec<Hint> = hints
-        .into_iter()
-        .filter(|h| match h.key {
-            _ if names_every_key => true,
-            HintKey::Secondary | HintKey::Tertiary | HintKey::Key(_) => true,
-            HintKey::Back => glyphs == GlyphStyle::Keyboard,
-            _ => false,
-        })
-        .collect();
     if root {
-        kept.insert(
-            0,
-            Hint::new(HintKey::Shoulders, pf_l10n::console::console_hint_tabs()),
-        );
+        hints.retain(|h| {
+            h.key != HintKey::Back || names_every_key || glyphs == GlyphStyle::Keyboard
+        });
+        let tabs = Hint::new(HintKey::Shoulders, pf_l10n::console::console_hint_tabs());
+        let back = hints.iter().position(|h| h.key == HintKey::Back);
+        hints.insert(back.unwrap_or(hints.len()), tabs);
     }
     if map {
-        kept.push(Hint::new(
+        hints.push(Hint::new(
             HintKey::Menu,
             pf_l10n::console::console_map_title(),
         ));
     }
-    kept
+    hints
 }
 
 /// The device is keyed as a remote, but has no Back button to press.

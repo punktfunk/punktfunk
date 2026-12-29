@@ -73,11 +73,9 @@ const NAV_REVEAL_ALPHA: f64 = 0.4;
 /// Spring position at which non-Back input is accepted. Position, not elapsed time:
 /// the question is whether the screen under the cursor is the one being aimed at.
 const NAV_INPUT_OPENS: f64 = 0.85;
-/// Chrome bands, design units: the bar above, hints below.
+/// Chrome bands, design units: the bar above, the legend below.
 pub(crate) const TOP_BAND: f64 = crate::theme::size::BAR_BAND;
-pub(crate) const BOTTOM_BAND: f64 = 86.0;
-/// The hint bar's bottom over the window's foot, design units.
-pub(crate) const HINT_FOOT: f64 = 18.0;
+pub(crate) const BOTTOM_BAND: f64 = crate::theme::size::LEGEND_BAND;
 /// A tab switch slides the new root this share of the width.
 pub(crate) const TAB_SLIDE: f64 = 0.25;
 /// Seconds OK stays down on a remote before it opens the focused card's menu instead.

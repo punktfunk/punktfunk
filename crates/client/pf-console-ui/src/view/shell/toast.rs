@@ -1,10 +1,9 @@
 //! A toast: a line in the band at the foot of the screen that says what just happened, and goes by
-//! itself. It takes the hint bar's place there.
+//! itself. It takes the legend's place there.
 
 use crate::anim::springs;
-use crate::glyphs::hint_bar_mid;
 use crate::render::{Look, Painted, Painter};
-use crate::shell::{ToastKind, ToastMark, HINT_FOOT};
+use crate::shell::{ToastKind, ToastMark};
 use crate::theme::{fill, size, Fonts, Frame, Type};
 use crate::view::prelude::*;
 use crate::widgets::{Lead, Look as Surface, Mark, Pill, Size, Tag};
@@ -28,16 +27,10 @@ pub(crate) struct Toast {
     pub(crate) shown: f64,
 }
 
-/// The toast, no wider than `room`, design units. Under Reduce Motion it stands in its place at once.
+/// The toast, no wider than `room`, its middle as far from the foot as the legend's. Both are design
+/// units. Under Reduce Motion it stands in its place at once.
 #[component]
-pub(super) fn ToastLine(toast: Toast, room: f64, still: bool) -> Element {
-    // The band is as far over the bar's middle as under it.
-    let band = -2.0 * hint_bar_mid(-HINT_FOOT, 1.0);
-    let foot = Pin {
-        x: Align::Fill,
-        y: Align::End,
-        air: 0.0,
-    };
+pub(super) fn ToastLine(toast: Toast, room: f64, middle: f64, still: bool) -> Element {
     let comes = (!still).then_some(Enter::From(Absent {
         y: RISE,
         speed: {
@@ -55,7 +48,7 @@ pub(super) fn ToastLine(toast: Toast, room: f64, still: bool) -> Element {
     } = toast;
     rsx! {
         for at in [at] {
-            column { key: "{at}", pin: foot, height: band, center: true, held: shown,
+            column { key: "{at}", pin: super::FOOT, height: middle + middle, center: true, held: shown,
                 column { grow: true }
                 paint {
                     id: "toast",
