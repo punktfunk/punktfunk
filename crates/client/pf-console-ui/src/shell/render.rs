@@ -507,8 +507,12 @@ impl Shell {
             picture.covered()
         };
         let mut fill = Fill::default();
-        for (key, _) in &on {
+        let mut dark = 0.0_f32;
+        for (key, stands) in &on {
             let there = picture.strength(*key);
+            if stands.on_picture() {
+                dark = dark.max(there);
+            }
             let (screen, own) = picture.runs_on(*key);
             for (past, own) in fill.past.iter_mut().zip(screen.past) {
                 *past = past.max(own * there);
@@ -517,6 +521,9 @@ impl Shell {
             covered = covered.max(own * f64::from(there));
         }
         fill.blur = 1.0 - covered as f32;
+        // It goes with the picture, which fades in and out on a page that stays.
+        let was = f64::from(self.fill.get().picture);
+        fill.picture = approach(was, dark.into(), dt, fade::FIELD) as f32;
         self.fill.set(fill);
         canvas.save();
         canvas.translate((insets[0], insets[1]));

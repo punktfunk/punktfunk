@@ -97,6 +97,16 @@ fn with_picture(d: &Dump, bare: &[usize]) -> (Shell, ConsoleShared) {
     (s, console)
 }
 
+/// The trays stand on the title's picture where the page does, and on the background elsewhere.
+#[test]
+fn only_a_picture_page_has_its_trays_on_the_picture() {
+    let d = Dump::blind((1280, 800), None);
+    for (on, (mut s, _console)) in [(1.0, with_picture(&d, &[])), (0.0, with_titles(&d, &[]))] {
+        settle(&mut s, &d, &mut Pictures::default());
+        assert!((s.fill.get().picture - on).abs() < 0.02, "{on}");
+    }
+}
+
 fn save(s: &mut Shell, d: &Dump, name: &str) {
     let mut surface = settle(s, d, &mut Pictures::default());
     d.save(&mut surface, name);

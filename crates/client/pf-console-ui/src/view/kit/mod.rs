@@ -101,7 +101,7 @@ pub(crate) use grid::{Grid, GridProps, Letters, LettersProps};
 #[allow(unused_imports)]
 pub(crate) use pad_art::{PadArt, PadArtProps};
 #[allow(unused_imports)]
-pub(crate) use room::{room_size, Room, RoomProps};
+pub(crate) use room::{room_size, Room, RoomProps, SHADE_INK};
 #[allow(unused_imports)]
 pub(crate) use shelf::{cover_height, on_shelf, Shelf, ShelfProps};
 #[allow(unused_imports)]

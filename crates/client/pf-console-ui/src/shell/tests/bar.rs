@@ -349,8 +349,9 @@ fn a_host_with_one_profile_has_no_face() {
 }
 
 /// The foot tray of a screen 200 high on `palette`, 60 deep over a band of 80, over black or white, as
-/// the ground is not: how much of that is left at each height.
-fn left_under(palette: &str, past: f32, words: f32) -> Vec<f32> {
+/// the ground is not: how much of that is left at each height. The screen stands on a title's picture as
+/// far as `picture` says.
+fn left_under(palette: &str, past: f32, words: f32, picture: f32) -> Vec<f32> {
     use crate::render::{Look, Painter};
     use crate::shell::backdrop::Detail;
     use crate::view::shell::{Scene, Tray};
@@ -360,6 +361,7 @@ fn left_under(palette: &str, past: f32, words: f32) -> Vec<f32> {
     let fill = Fill {
         past: [0.0, past],
         words,
+        picture,
         ..Fill::default()
     };
     let scene = Scene {
@@ -390,13 +392,26 @@ fn left_under(palette: &str, past: f32, words: f32) -> Vec<f32> {
 /// where it starts. On a pale background it is without words too. It goes with the last of the rows.
 #[test]
 fn a_tray_takes_the_grounds_colour() {
-    let words = left_under("violet", 1.0, 40.0);
+    let words = left_under("violet", 1.0, 40.0, 0.0);
     assert!(words[21] > 0.98 && words[80] < 0.06 && words[199] < 0.06);
-    let pale = left_under("sky", 1.0, 0.0);
+    let pale = left_under("sky", 1.0, 0.0, 0.0);
     assert!(pale[81] > 0.98 && pale[142] < 0.06);
-    for clear in [left_under("violet", 1.0, 0.0), left_under("sky", 0.0, 0.0)] {
+    for clear in [
+        left_under("violet", 1.0, 0.0, 0.0),
+        left_under("sky", 0.0, 0.0, 0.0),
+    ] {
         assert!(clear.iter().all(|left| *left > 0.98));
     }
+}
+
+/// A title's picture is dark at its foot on every palette, so a pale one leaves nothing of its own
+/// there, also not behind words.
+#[test]
+fn a_tray_over_a_picture_is_never_pale() {
+    let clear = left_under("sky", 1.0, 0.0, 1.0);
+    assert!(clear.iter().all(|left| *left > 0.98));
+    let words = left_under("sky", 1.0, 40.0, 1.0);
+    assert!(words.iter().all(|left| *left > 0.95), "{words:?}");
 }
 
 /// The shell's own frames for a look: every page under the bar and what opens from it, the smallest

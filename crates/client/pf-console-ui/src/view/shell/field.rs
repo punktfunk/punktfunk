@@ -9,6 +9,7 @@ use crate::render::{Look, Painter};
 use crate::shell::backdrop::{Backdrop, Detail};
 use crate::shell::TOP_BAND;
 use crate::theme::{self, space, Fonts, Frame};
+use crate::view::kit::SHADE_INK;
 use crate::widgets::{tray, tray_ground, Toward, TRAY_GROUND_FULL};
 use skia_safe::{colors::BLACK, gradient, BlendMode, Canvas, Color4f, Point, Rect, TileMode};
 use std::cell::{Cell, RefCell};
@@ -39,6 +40,9 @@ pub(crate) struct Fill {
     /// How strong the blur is, 0–1. A sheet's frost takes its place: two blurs are as many as a
     /// screen stacks.
     pub(crate) blur: f32,
+    /// How much of the screen stands on a title's picture, 0–1. That is dark at its foot on every
+    /// palette.
+    pub(crate) picture: f32,
 }
 
 impl Default for Fill {
@@ -47,6 +51,7 @@ impl Default for Fill {
             past: [0.0; 2],
             words: 0.0,
             blur: 1.0,
+            picture: 0.0,
         }
     }
 }
@@ -103,7 +108,8 @@ impl Painter for Field {
 
 /// A tray, out to the canvas's edges on its side of the screen. It takes the background's ground
 /// colour on a pale one, and where words stand over the rows at the foot. That goes with the last of
-/// the rows under it, as the run-up does.
+/// the rows under it, as the run-up does. On a title's picture it is as on a dark background, and what
+/// stands behind words is the picture's own dark.
 #[derive(PartialEq)]
 pub(crate) struct Tray(pub(crate) Scene, pub(crate) Toward);
 
@@ -126,17 +132,30 @@ impl Painter for Tray {
             Toward::Top => to.bottom = safe.top + band + reach.0,
             Toward::Bottom => to.top = safe.bottom - band - reach.1,
         }
-        let Fill { past, words, blur } = scene.fill.get();
+        let Fill {
+            past,
+            words,
+            blur,
+            picture,
+        } = scene.fill.get();
         tray(canvas, ui, to, *toward, k, blur);
         let pale = ui.ink.scrim.r > 0.5;
         // Where no words say so it is full where the bar and the legend start.
         let (past, full) = match toward {
-            Toward::Top if pale => (past[0], safe.top + band * TRAY_GROUND_FULL),
+            Toward::Top if pale => (
+                past[0] * (1.0 - picture),
+                safe.top + band * TRAY_GROUND_FULL,
+            ),
             Toward::Bottom if words > 0.0 => (past[1], safe.bottom - band - words),
-            Toward::Bottom if pale => (past[1], safe.bottom - band * TRAY_GROUND_FULL),
+            Toward::Bottom if pale => (
+                past[1] * (1.0 - picture),
+                safe.bottom - band * TRAY_GROUND_FULL,
+            ),
             _ => return,
         };
-        let ground = scene.backdrop.borrow().ground();
+        let own = scene.backdrop.borrow().ground();
+        let dark = [SHADE_INK.r, SHADE_INK.g, SHADE_INK.b];
+        let ground = [0, 1, 2].map(|i| own[i] + (dark[i] - own[i]) * picture);
         tray_ground(canvas, to, *toward, full, k, ground, past);
     }
 }
