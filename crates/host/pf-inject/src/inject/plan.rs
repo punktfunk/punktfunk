@@ -215,6 +215,12 @@ impl Plan {
         keys.any(|vk| vk_to_evdev(vk as u8) == Some(evdev))
     }
 
+    /// The evdev keys the wire keys hold down.
+    pub fn keys(&self) -> Vec<u16> {
+        let keys = self.held.keys();
+        keys.filter_map(|vk| vk_to_evdev(vk as u8)).collect()
+    }
+
     /// The ups for everything still held, planned like the client's own. Leaves nothing held.
     pub fn release(&mut self) -> Vec<Op> {
         self.lift(true, true)
