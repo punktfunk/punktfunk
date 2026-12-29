@@ -53,8 +53,8 @@ impl std::fmt::Display for DriverEncodeOpenError {
 impl std::error::Error for DriverEncodeOpenError {}
 
 impl DriverEncodeOpenError {
-    /// Windows assigned the monitor no swap-chain within the driver's wait: it committed the
-    /// path inactive, as it does while the console display is off. A driver reload changes nothing.
+    /// Windows has assigned the monitor no swap-chain: it has only just arrived, or its path is
+    /// inactive, as it is while the console display is off. A driver reload changes nothing.
     pub fn is_no_swap_chain(&self) -> bool {
         self.status == encode::SET_ENCODE_NO_DEVICE && self.name == "noswap"
     }
@@ -163,6 +163,45 @@ impl Poke {
     }
 }
 
+/// How long an open waits for Windows to assign a monitor that has just arrived its swap chain.
+/// The host's own topology settle has the same bound and says nothing about the swap chain.
+const SWAP_CHAIN_WAIT: Duration = Duration::from_millis(1500);
+
+/// The pause between two asks. The driver takes the assignment only while no IOCTL runs.
+const SWAP_CHAIN_POLL: Duration = Duration::from_millis(25);
+
+/// [`open_once`], asked again for [`SWAP_CHAIN_WAIT`] while the monitor has no swap chain. A
+/// driver that waits inside `SET_ENCODE` spends the whole bound on the first ask, so the last
+/// ask starts after the bound.
+pub(crate) fn open(
+    t: &dyn Transport,
+    params: &DriverEncodeParams,
+    clocks: Clocks,
+    poke: &Poke,
+) -> Result<Box<dyn Encoder>> {
+    let started = (clocks.now)();
+    loop {
+        let waited = (clocks.now)().saturating_duration_since(started);
+        let opened = open_once(t, params, clocks, poke);
+        let no_swap_chain = opened.as_ref().err().is_some_and(|e| {
+            e.downcast_ref::<DriverEncodeOpenError>()
+                .is_some_and(DriverEncodeOpenError::is_no_swap_chain)
+        });
+        if !no_swap_chain || waited >= SWAP_CHAIN_WAIT {
+            if !waited.is_zero() {
+                tracing::info!(
+                    target_id = t.endpoint().target_id,
+                    waited_ms = waited.as_millis() as u64,
+                    assigned = !no_swap_chain,
+                    "driver encode: waited for the monitor's swap chain"
+                );
+            }
+            return opened;
+        }
+        std::thread::sleep(SWAP_CHAIN_POLL);
+    }
+}
+
 /// Open the far side's encoder for `params` and hand back the stream loop's [`Encoder`]: plant
 /// a section in its process, stamp the header, send `SET_ENCODE`. Structured failure:
 /// [`DriverEncodeOpenError`] when the far side walked the list and none opened, else the
@@ -171,7 +210,7 @@ impl Poke {
 /// The heap holds the session's peak rate, so an IDR after a climb still fits. The framing
 /// rides the request's v10 tail, after the surface size a far side that reads no framing
 /// opens at; caps say whether it framed ([`caps_from_wire`]).
-pub(crate) fn open(
+fn open_once(
     t: &dyn Transport,
     params: &DriverEncodeParams,
     clocks: Clocks,
@@ -772,7 +811,10 @@ mod tests {
     /// reaps both, a short reply (adopted) and a status refusal (adopted, then refused) none.
     #[test]
     fn a_planted_section_is_reaped_only_when_nothing_adopted_it() {
-        let no_swap = Refusal::Status(encode::SET_ENCODE_NO_DEVICE);
+        let no_swap = Refusal::NoSwapChain {
+            asks: u32::MAX,
+            held: SWAP_CHAIN_WAIT,
+        };
         for (refusal, reaped) in [
             (Refusal::Ioctl, true),
             (Refusal::ShortReply, false),
@@ -792,10 +834,34 @@ mod tests {
                 vec![]
             };
             assert_eq!(far.closed, want, "{refusal:?}");
-            if let Refusal::Status(_) = refusal {
+            if let Refusal::NoSwapChain { .. } = refusal {
                 let e = err.downcast_ref::<DriverEncodeOpenError>().unwrap();
                 assert!(e.is_no_swap_chain(), "{e}");
             }
+        }
+    }
+
+    /// A swap chain assigned after the first ask still opens the encoder, whether the driver
+    /// answers at once or waits out the whole bound itself. A display that stays dark ends the
+    /// open at the bound. Every ask plants a section of its own: the driver took the last one.
+    #[test]
+    fn an_open_asks_again_until_windows_assigns_a_swap_chain() {
+        let ms = Duration::from_millis;
+        for (asks, held, opens, sent) in [
+            (3, ms(100), true, 4),
+            (1, SWAP_CHAIN_WAIT, true, 2),
+            (u32::MAX, ms(500), false, 4),
+        ] {
+            let (t, far) = fake::transport(EncoderSite::Driver);
+            far.lock().unwrap().refuse = Some(Refusal::NoSwapChain { asks, held });
+            let params = fake::params(1920, 1080, false, 0);
+            let opened = open(&t, &params, fake::clock::CLOCKS, &Poke::default());
+            assert_eq!(opened.is_ok(), opens, "{asks} asks refused");
+            let far = far.lock().unwrap();
+            let sections: std::collections::HashSet<u64> =
+                far.set_encodes.iter().map(|r| r.section).collect();
+            assert_eq!((far.set_encodes.len(), sections.len()), (sent, sent));
+            assert!(far.closed.is_empty());
         }
     }
 

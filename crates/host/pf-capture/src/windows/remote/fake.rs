@@ -84,8 +84,9 @@ pub(crate) enum Refusal {
     Ioctl,
     /// It completed with a short reply: the far side did adopt.
     ShortReply,
-    /// It completed and opened no encoder, with this status and the `noswap` stage.
-    Status(u32),
+    /// The next `asks` complete with no encoder, as Windows has assigned no swap chain. Each
+    /// takes the driver `held`.
+    NoSwapChain { asks: u32, held: Duration },
 }
 
 /// What the source asked of the far side, what the far side answers, and its encoder.
@@ -195,8 +196,13 @@ impl FarSide {
                     want: 56,
                 }))
             }
-            Some(Refusal::Status(status)) => {
-                reply.status = status;
+            Some(Refusal::NoSwapChain { asks, held }) => {
+                clock::advance(held);
+                self.refuse = (asks > 1).then_some(Refusal::NoSwapChain {
+                    asks: asks - 1,
+                    held,
+                });
+                reply.status = encode::SET_ENCODE_NO_DEVICE;
                 reply.name[..6].copy_from_slice(b"noswap");
                 return Ok(reply);
             }
