@@ -1103,8 +1103,8 @@ impl Shell {
     /// Take the settings a console launch on `side` resolved: the console outlives every
     /// stream, and the player may change them between two. Not in `start_stream`: a retry
     /// rebuilds from a clone of these params and would undo a stats chord the player just made.
-    /// The present mode is the window's: only a launch with no other side streaming
-    /// (`alone`) sets it and renews the swapchain.
+    /// The present mode and the upscaler are the window's: only a launch with no other side
+    /// streaming (`alone`) sets them and renews the swapchain.
     fn adopt_launch(&mut self, side: SideId, p: &SessionParams, alone: bool) {
         self.stats_verbosity = p.stats_verbosity;
         if self.pacing_active {
@@ -1120,6 +1120,9 @@ impl Shell {
         }
         o.video_fit = p.video_fit;
         self.presenter.set_video_fit(side, p.video_fit);
+        if alone {
+            self.presenter.set_upscale(p.upscale);
+        }
         if p.fullscreen && !self.fullscreen {
             self.fullscreen = true;
             if let Err(e) = self.window.set_fullscreen(true) {

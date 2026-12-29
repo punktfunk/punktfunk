@@ -101,6 +101,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
     public var bitrateKbps: Int?
     public var pyrowaveBpp: Double?
     public var renderScale: Double?
+    public var upscale: Bool?
     /// A `VideoFit` raw value.
     public var videoFit: String?
     /// `"this"` or `"all"`.
@@ -176,6 +177,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         case bitrateKbps = "bitrate_kbps"
         case pyrowaveBpp = "pyrowave_bpp"
         case renderScale = "render_scale"
+        case upscale
         case videoFit = "video_fit"
         case screens
         case hostScreen = "host_screen"
@@ -222,6 +224,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         bitrateKbps = int(.bitrateKbps)
         pyrowaveBpp = dbl(.pyrowaveBpp)
         renderScale = dbl(.renderScale)
+        upscale = bool(.upscale)
         videoFit = str(.videoFit)
         screens = str(.screens)
         hostScreen = str(.hostScreen)
@@ -273,6 +276,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         try c.encodeIfPresent(bitrateKbps, forKey: AnyKey(Key.bitrateKbps.rawValue))
         try c.encodeIfPresent(pyrowaveBpp, forKey: AnyKey(Key.pyrowaveBpp.rawValue))
         try c.encodeIfPresent(renderScale, forKey: AnyKey(Key.renderScale.rawValue))
+        try c.encodeIfPresent(upscale, forKey: AnyKey(Key.upscale.rawValue))
         try c.encodeIfPresent(videoFit, forKey: AnyKey(Key.videoFit.rawValue))
         try c.encodeIfPresent(screens, forKey: AnyKey(Key.screens.rawValue))
         try c.encodeIfPresent(hostScreen, forKey: AnyKey(Key.hostScreen.rawValue))
@@ -338,6 +342,7 @@ public enum OverlayField {
         case "bitrate_kbps": overlay.bitrateKbps = nil
         case "pyrowave_bpp": overlay.pyrowaveBpp = nil
         case "render_scale": overlay.renderScale = nil
+        case "upscale": overlay.upscale = nil
         case "video_fit": overlay.videoFit = nil
         case "screens": overlay.screens = nil
         case "host_screen": overlay.hostScreen = nil
@@ -386,6 +391,7 @@ public enum OverlayField {
         case "bitrate_kbps": return o.bitrateKbps != nil
         case "pyrowave_bpp": return o.pyrowaveBpp != nil
         case "render_scale": return o.renderScale != nil
+        case "upscale": return o.upscale != nil
         case "video_fit": return o.videoFit != nil
         case "screens": return o.screens != nil
         case "host_screen": return o.hostScreen != nil

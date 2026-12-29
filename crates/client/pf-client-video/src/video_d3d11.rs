@@ -21,7 +21,9 @@
 //! `pub(crate)` for [`crate::video_d3d11_native`].
 
 use crate::video_color::ColorDesc;
+use crate::video_d3d11_upscale::DriverUpscaler;
 use crate::video_types::umd_version_parts;
+use crate::video_upscale::{driver_target, ScalerBudget, SettledSize, UpscaleLink};
 use anyhow::{anyhow, Context as _, Result};
 use pf_dxvadec::SurfaceLedger;
 use std::ffi::c_void;
@@ -180,8 +182,12 @@ impl D3d11Frame {
 /// presenter orders its read by the ring's shared fences; without, both sides take the
 /// slot's keyed mutex (key 0).
 pub struct SharedSlot {
+    /// The picture's size as the stream sent it.
     pub width: u32,
     pub height: u32,
+    /// The slot texture's size: the picture's, or larger where the video processor
+    /// upscaled it. The presenter imports and places the slot at this size.
+    pub extent: (u32, u32),
     /// Colour of the slot's contents: sRGB or PQ RGB after the video processor, the
     /// stream's own YCbCr signalling in a planar slot. The presenter keys SDR/HDR off this.
     pub color: ColorDesc,
@@ -597,15 +603,18 @@ impl PlanarRing {
     }
 }
 
-/// Video processor plus shareable slots, both sized to the stream. A mid-stream
-/// `Reconfigure` rebuilds the whole bundle. Stream state that is fixed per ring (source
-/// rect, output colour space) is set at build; the input colour space is set on change.
+/// Video processor plus shareable slots. The slots are the stream's size, or `out` where
+/// the driver upscales. A change of either size rebuilds the whole bundle. Stream state
+/// that is fixed per ring (source rect, output colour space, the upscale request) is set at
+/// build; the input colour space is set on change.
 struct SharedRing {
     slots: Vec<Slot>,
     vp: ID3D11VideoProcessor,
     enumerator: ID3D11VideoProcessorEnumerator,
     width: u32,
     height: u32,
+    /// The slots' size.
+    out: (u32, u32),
     next: usize,
     generation: u32,
     /// `true` = RGB10A2 PQ BT.2020 (colorspace only, both sides G2084). `false` = BGRA8 sRGB.
@@ -630,8 +639,11 @@ impl SharedRing {
         generation: u32,
         pq_out: bool,
         keyed: bool,
+        upscale: Option<((u32, u32), DriverUpscaler)>,
     ) -> Result<SharedRing> {
-        // 1:1, no scaling — Vulkan scales at composite. Frame rates are advisory.
+        // The slots are the stream's size and Vulkan scales at composite, unless the
+        // driver upscales here. Frame rates are advisory.
+        let out = upscale.map_or((width, height), |(size, _)| size);
         let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputFrameRate: DXGI_RATIONAL {
@@ -644,8 +656,8 @@ impl SharedRing {
                 Numerator: 60,
                 Denominator: 1,
             },
-            OutputWidth: width,
-            OutputHeight: height,
+            OutputWidth: out.0,
+            OutputHeight: out.1,
             Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         };
         // SAFETY: COM calls on the live video device, with a borrowed local descriptor and a
@@ -679,10 +691,14 @@ impl SharedRing {
                 },
             );
         }
+        if let Some((_, which)) = upscale {
+            // SAFETY: `vp` is the processor just created on this context's device.
+            unsafe { crate::video_d3d11_upscale::request(video_context1, &vp, which) }?;
+        }
 
         let desc = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
+            Width: out.0,
+            Height: out.1,
             MipLevels: 1,
             ArraySize: 1,
             // Single-plane RGB: NV12 D3D11→Vulkan import TDRs on NVIDIA. RGB10A2 for
@@ -733,6 +749,9 @@ impl SharedRing {
         tracing::info!(
             width,
             height,
+            out_width = out.0,
+            out_height = out.1,
+            upscaler = ?upscale.map(|(_, which)| which),
             slots = RING_SLOTS,
             generation,
             hdr = pq_out,
@@ -744,6 +763,7 @@ impl SharedRing {
             enumerator,
             width,
             height,
+            out,
             next: 0,
             generation,
             pq_out,
@@ -1232,11 +1252,24 @@ pub(crate) struct HandoffRing {
     planar_nv12: bool,
     planar_p010: bool,
     planar_ring: Option<PlanarRing>,
+    /// The driver's video upscaler, where the presenter asked for it ([`Self::set_upscale`]).
+    upscale: Option<DriverUpscale>,
     /// [`SyncMode::Fence`]'s state; `None` on the keyed-mutex path.
     sync: Option<FenceSync>,
     /// Blt GPU timing; `None` when the device has no timestamp queries.
     timer: Option<BltTimer>,
     window: HandoffWindow,
+}
+
+/// The driver's video upscaler on the video-processor ring: whose it is, and the size the
+/// presenter draws the picture at.
+struct DriverUpscale {
+    which: DriverUpscaler,
+    link: UpscaleLink,
+    settled: SettledSize,
+    budget: ScalerBudget,
+    /// When the frame before this one was handed over.
+    last: Instant,
 }
 
 impl HandoffRing {
@@ -1280,10 +1313,24 @@ impl HandoffRing {
             planar_nv12: false,
             planar_p010: false,
             planar_ring: None,
+            upscale: None,
             sync,
             timer,
             window: HandoffWindow::new(),
         })
+    }
+
+    /// Scale 8-bit SDR pictures to `drawn` with the driver's upscaler from the next frame
+    /// on, through the video processor instead of a planar copy.
+    pub(crate) fn set_upscale(&mut self, which: DriverUpscaler, link: UpscaleLink) {
+        let now = Instant::now();
+        self.upscale = Some(DriverUpscale {
+            which,
+            link,
+            settled: SettledSize::new(now),
+            budget: ScalerBudget::default(),
+            last: now,
+        });
     }
 
     /// Copy NV12 / P010 pools into planar slots from the next frame on, for the
@@ -1381,6 +1428,7 @@ impl HandoffRing {
         let frame = D3d11Frame::Shared(SharedSlot {
             width,
             height,
+            extent: (width, height),
             color: source.color,
             format,
             keyframe: source.keyframe,
@@ -1409,7 +1457,21 @@ impl HandoffRing {
         if let Some(sync) = self.sync.as_mut() {
             sync.drain();
         }
-        if let Some(format) = self.planar_format(source.texture) {
+        let now = Instant::now();
+        let mut interval = Duration::ZERO;
+        let upscale = self.upscale.as_mut().and_then(|u| {
+            interval = now.duration_since(std::mem::replace(&mut u.last, now));
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: a COM call on the caller's live texture filling a local descriptor.
+            unsafe { source.texture.GetDesc(&mut desc) };
+            let eight_bit_sdr = desc.Format == DXGI_FORMAT_NV12 && !source.color.is_pq();
+            let settled = u.settled.update(u.link.drawn(), now);
+            driver_target(settled, (source.width, source.height), eight_bit_sdr)
+                .map(|size| (size, u.which))
+        });
+        // The driver upscales on the video processor, so its pictures skip the planar copy.
+        let planar = (self.planar_format(source.texture)).filter(|_| upscale.is_none());
+        if let Some(format) = planar {
             match self.present_planar(&source, format) {
                 Ok(frame) => return Ok(frame),
                 Err(e) => {
@@ -1439,31 +1501,39 @@ impl HandoffRing {
         let context = self.context.clone();
         // Rebuild on first use, size change, or SDR↔HDR flavour change (PQ flips in-band
         // and swaps the slot format). Bit depth alone does not: SDR 10-bit and 8-bit
-        // share the same output flavour.
+        // share the same output flavour. The upscaler's output size is a size too.
         let pq_out = self.hdr10_out && color.is_pq();
-        let rebuild = self
-            .ring
-            .as_ref()
-            .is_none_or(|r| r.width != width || r.height != height || r.pq_out != pq_out);
+        let out = upscale.map_or((width, height), |(size, _)| size);
+        let rebuild = self.ring.as_ref().is_none_or(|r| {
+            r.width != width || r.height != height || r.pq_out != pq_out || r.out != out
+        });
         if rebuild {
             // Process-unique: the presenter's import cache outlives this ring and its stream.
             let generation = crate::video_types::next_pool_generation();
-            self.ring = Some(SharedRing::build(
-                &self.device,
-                &video_device,
-                &video_context1,
-                width,
-                height,
-                generation,
-                pq_out,
-                self.sync.is_none(),
-            )?);
+            let (device, keyed) = (&self.device, self.sync.is_none());
+            let build = |upscale| {
+                let (vd, vc) = (&video_device, &video_context1);
+                SharedRing::build(
+                    device, vd, vc, width, height, generation, pq_out, keyed, upscale,
+                )
+            };
+            self.ring = Some(match build(upscale) {
+                // An upscaler the driver refuses at this size is dropped; the stream goes on.
+                Err(e) if upscale.is_some() => {
+                    tracing::warn!(error = %format!("{e:#}"),
+                        "driver video upscaler refused the picture — turned off");
+                    self.upscale = None;
+                    build(None)?
+                }
+                ring => ring?,
+            });
             self.planar_ring = None;
             if let Some(sync) = self.sync.as_mut() {
                 sync.rebuild(generation)?;
             }
         }
         let ring = self.ring.as_mut().expect("ring built above");
+        let ring_out = ring.out;
         if ring.in_views_pool != src.as_raw() as usize {
             ring.bind_pool(&video_device, src, decoder)?;
         }
@@ -1549,9 +1619,23 @@ impl HandoffRing {
         };
         self.window.note_frame(acquire_wait, blt_sample);
         self.window.flush_if_due();
+        // A driver upscaler that does not keep up is dropped for the session; the next
+        // frame comes at the stream's size again.
+        if let (Some(u), Some(_), Some(us)) = (self.upscale.as_mut(), upscale, blt_sample) {
+            let blit = Duration::from_micros(u64::from(us));
+            if u.budget.exhausted(blit, interval) {
+                tracing::warn!(
+                    blit_us = us,
+                    frame_us = interval.as_micros() as u64,
+                    "driver video upscaler can't keep up with the stream — turned off"
+                );
+                self.upscale = None;
+            }
+        }
         Ok(D3d11Frame::Shared(SharedSlot {
             width,
             height,
+            extent: ring_out,
             // Slot contents after the blit, not the source signalling.
             color: if pq_out {
                 ColorDesc {

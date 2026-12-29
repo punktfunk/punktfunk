@@ -91,6 +91,10 @@ VENDORED_TREES = [
     ("Vulkan-Headers (vendored, crates/codec/pyrowave-sys)",
      "crates/codec/pyrowave-sys/vendor/pyrowave/Granite/third_party/khronos/vulkan-headers/LICENSE.md",
      "https://github.com/KhronosGroup/Vulkan-Headers"),
+    # The upscale and sharpen shader headers, compiled into the presenter's committed SPIR-V.
+    ("AMD FidelityFX Super Resolution 1.0 (vendored, crates/client/pf-client-video)",
+     "crates/client/pf-client-video/shaders/vendor/fsr1/LICENSE",
+     "https://github.com/GPUOpen-Effects/FidelityFX-FSR", "pf-client-video"),
     # PS VR2 protocol, head tracker and controllers, copied as source into crates/client/pf-psvr2.
     # Halliday's files carry what it took from Monado and GAV PSVR2 Player, so those notices
     # travel too.

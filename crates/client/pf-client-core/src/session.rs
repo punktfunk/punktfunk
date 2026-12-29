@@ -176,6 +176,7 @@ pub struct SessionParams {
     pub present_priority: crate::trust::PresentPriority,
     pub vsync: bool,
     pub allow_vrr: bool,
+    pub upscale: bool,
     /// Enter fullscreen as this stream starts. Never leaves it.
     pub fullscreen: bool,
     /// Stream mode follows the window.
@@ -397,6 +398,7 @@ impl SessionParams {
             present_priority: settings.present_priority(),
             vsync: settings.vsync,
             allow_vrr: settings.allow_vrr,
+            upscale: settings.upscale,
             fullscreen: settings.fullscreen_on_stream || settings.fullscreen_always(),
             match_window: settings.match_window,
             render_scale: settings.render_scale,

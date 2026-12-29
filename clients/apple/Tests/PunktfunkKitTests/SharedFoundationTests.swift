@@ -630,6 +630,7 @@ final class SharedFoundationTests: XCTestCase {
         overlay.codec = "av1"
         overlay.enable444 = true
         overlay.tenBitSdr = true
+        overlay.upscale = true
         overlay.modifierLayout = "windows"
         XCTAssertFalse(overlay.isEmpty)
         let out = base.applying(overlay)
@@ -637,6 +638,7 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertEqual(out.codec, "av1")
         XCTAssertTrue(out.enable444)
         XCTAssertTrue(out.tenBitSdr)
+        XCTAssertTrue(out.upscale)
         XCTAssertEqual(out.modifierLayout, "windows")
         // Untouched fields keep following the base.
         XCTAssertEqual(out.bitrateKbps, 20_000)

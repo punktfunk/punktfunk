@@ -120,6 +120,7 @@ public enum ConsoleSettings {
         .int("bitrate_kbps", DefaultsKey.bitrateKbps, SettingDefault.bitrateKbps),
         .double("pyrowave_bpp", DefaultsKey.pyrowaveBpp, SettingDefault.pyrowaveBpp),
         .double("render_scale", DefaultsKey.renderScale, SettingDefault.renderScale),
+        .bool("upscale", DefaultsKey.upscale, SettingDefault.upscale),
         .string("video_fit", DefaultsKey.videoFit, SettingDefault.videoFit),
         .string("screens", DefaultsKey.screens, SettingDefault.screens),
         .string("codec", DefaultsKey.codec, SettingDefault.codec),

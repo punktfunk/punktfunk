@@ -45,6 +45,9 @@ enum SettingsFields {
         .init(name: "render_scale", key: DefaultsKey.renderScale,
               overlay: \.renderScale, effective: \.renderScale)
     }
+    static var upscale: SettingsField<Bool> {
+        .init(name: "upscale", key: DefaultsKey.upscale, overlay: \.upscale, effective: \.upscale)
+    }
     static var videoFit: SettingsField<String> {
         .init(name: "video_fit", key: DefaultsKey.videoFit,
               overlay: \.videoFit, effective: \.videoFit)
@@ -202,6 +205,7 @@ extension SettingsView {
         base.bitrateKbps = bitrateKbps
         base.pyrowaveBpp = pyrowaveBpp
         base.renderScale = renderScale
+        base.upscale = upscale
         base.videoFit = videoFit
         base.screens = screens
         base.codec = codec

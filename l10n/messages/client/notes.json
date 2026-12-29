@@ -785,6 +785,7 @@
 	"player_enable_444": "Setting label. 4:4:4 is a chroma format; keep it.",
 	"player_vsync_hint": "Hint under V-Sync. The label V-Sync is a product term and is not translated.",
 	"player_allow_vrr_hint": "Hint under the variable refresh rate (VRR) switch.",
+	"player_upscale": "Setting label: a switch that makes a small stream look sharper on a larger screen.",
 	"player_compositor": "Setting label: which Linux compositor a host uses for its virtual output.",
 	"player_decoder_software": "Option of Video decoder: decode on the CPU.",
 	"player_keep_awake_hint": "'Off' is the switch's state.",

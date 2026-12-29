@@ -137,8 +137,9 @@ struct FramePlan {
     source: Option<(vk::Image, u32, u32)>,
     /// Where `source` lands on the swapchain image; `None` when nothing would show.
     placement: Option<Placement>,
-    /// A fractional scale the filter ladder (`scale.rs`) draws.
-    filtered: Option<Placement>,
+    /// A placement the scale pass (`scale.rs`) draws, and how: the filter ladder for a
+    /// fractional scale, or the upscaler.
+    filtered: Option<(Placement, crate::scale::Filter)>,
     /// The planes this frame's CSC samples and how; a `Redraw` replays them.
     last: Option<DirectLast>,
     /// The CSC pass draws straight into the swapchain image here.
@@ -182,6 +183,19 @@ impl DirectSrc {
 }
 
 impl Presenter {
+    /// Upscale a growing picture or not, as the player's setting says. `PUNKTFUNK_UPSCALE`
+    /// stands in for the setting where it is set. On is the GPU driver's video upscaler
+    /// where the next launch finds it running, and FSR 1 elsewhere.
+    pub fn set_upscale(&mut self, on: bool) {
+        let setting = (on.then_some(crate::scale::Upscale { sharpen: true }), on);
+        let (upscale, driver) = self.upscale_knob.unwrap_or(setting);
+        self.upscale = upscale;
+        #[cfg(windows)]
+        self.upscale_link.arm(driver);
+        #[cfg(not(windows))]
+        let _ = driver;
+    }
+
     /// How a frame of another aspect fills `side`'s part of the window. Opens the side;
     /// takes effect on its next present.
     pub fn set_video_fit(&mut self, side: SideId, fit: VideoFit) {
@@ -591,8 +605,9 @@ impl Presenter {
     }
 
     /// Where side `at`'s picture lands in its `rect` of swapchain image `index`, and which
-    /// path draws it ([`sides::route`] over `sides` sides in this present). A fractional scale
-    /// goes through the filter ladder (`scale.rs`); whole-number scales blit exactly. Both
+    /// path draws it ([`sides::route`] over `sides` sides in this present). The scale pass
+    /// (`scale.rs`) takes a fractional scale through the filter ladder and, with the upscaler
+    /// on, any growth through it; other whole-number scales blit exactly. Both
     /// shader paths draw through the overlay's framebuffers, so those must exist. Direct CSC
     /// into the swapchain image takes the whole picture at an exact scale, from a lane that
     /// samples on this device; everything else takes the video image. A real frame from the
@@ -610,7 +625,7 @@ impl Presenter {
         let side = &self.sides[at];
         #[cfg(windows)]
         let slot = match lane {
-            Lane::D3d11(d, f) if f.planes.is_none() => Some((*f, d.width, d.height)),
+            Lane::D3d11(d, f) if f.planes.is_none() => Some((*f, d.extent.0, d.extent.1)),
             _ => side.retained_slot.filter(|_| redraw),
         };
         #[cfg(windows)]
@@ -621,6 +636,17 @@ impl Presenter {
         #[cfg(windows)]
         let source = slot.map(|(f, w, h)| (f.image, w, h)).or(source);
         let area = sides::area(self.targets.extent, rect);
+        // The size the picture is drawn at, for a D3D11VA hand-off that scales to it.
+        #[cfg(windows)]
+        if let Lane::D3d11(d, _) = lane {
+            let sent = (d.width, d.height);
+            let p = punktfunk_core::video_fit::place(side.fit, (area.w, area.h), sent);
+            let whole = (p.src_x, p.src_y, p.src_w, p.src_h)
+                == (0.0, 0.0, f64::from(sent.0), f64::from(sent.1));
+            let grows = sides == 1 && whole && crate::scale::upscales((p.scale_x, p.scale_y));
+            let drawn = (grows && !p.is_empty()).then_some((p.dst_w, p.dst_h));
+            self.upscale_link.set_drawn(drawn);
+        }
         let placement = source
             .map(|(_, w, h)| punktfunk_core::video_fit::place(side.fit, (area.w, area.h), (w, h)))
             .filter(|p| !p.is_empty())
@@ -631,6 +657,7 @@ impl Presenter {
             });
         let targets_ready = self.targets.overlay.framebuffers.len() == self.targets.images.len();
         let last = self.sampled_planes(at, lane);
+        let filter = placement.and_then(|p| crate::scale::filter_for(self.upscale, &p));
         let route = match (source, placement) {
             (Some((_, w, h)), Some(p)) => sides::route(RouteFacts {
                 sides,
@@ -638,7 +665,7 @@ impl Presenter {
                 src: last.map(|l| l.src),
                 from_slot,
                 targets_ready,
-                fractional: crate::scale::needs_filter(&p),
+                filtered: filter.is_some(),
                 whole: p.src_x == 0.0
                     && p.src_y == 0.0
                     && p.src_w == f64::from(w)
@@ -646,11 +673,11 @@ impl Presenter {
             }),
             _ => Route::Blit,
         };
-        let filtered = match (route, placement, &self.sides[at].video) {
-            (Route::Filtered, Some(p), Some(v)) => {
-                self.scale
-                    .prepare(&self.device, &self.mem_props, v.height, &p, v.view)?;
-                Some(p)
+        let filtered = match (route, placement, filter, &self.sides[at].video) {
+            (Route::Filtered, Some(p), Some(filter), Some(v)) => {
+                let mem = &self.mem_props;
+                (self.scale).prepare(&self.device, mem, v.height, &p, v.view, filter)?;
+                Some((p, filter))
             }
             _ => None,
         };
@@ -686,8 +713,11 @@ impl Presenter {
             // stays a bilinear blit until the import also asks for SAMPLED.
             let path = if direct.is_some() {
                 "direct"
-            } else if filtered.is_some() {
-                "filtered"
+            } else if let Some((_, filter)) = filtered {
+                match filter {
+                    crate::scale::Filter::Ladder => "filtered",
+                    crate::scale::Filter::Upscale(_) => "upscaled",
+                }
             } else if crate::scale::needs_filter(&p) {
                 "bilinear blit"
             } else {
@@ -1084,7 +1114,7 @@ impl Presenter {
     }
 
     /// Put the sides' pictures on swapchain image `index` where the direct pass did not: a lone
-    /// side's filter ladder for a fractional scale, else a clear around the pictures and a
+    /// side's scale pass where its plan filters, else a clear around the pictures and a
     /// blit of each. Returns the layout the image is left in.
     ///
     /// # Safety
@@ -1101,7 +1131,7 @@ impl Presenter {
         }
         let filtered =
             lone.and_then(|plan| Some((plan.filtered?, self.sides[plan.at].video.as_ref()?)));
-        if let Some((p, v)) = filtered {
+        if let Some(((p, filter), v)) = filtered {
             // The CSC pass leaves the video image in TRANSFER_SRC; the blit path and the
             // next `Redraw` expect it back there.
             barrier(
@@ -1120,6 +1150,7 @@ impl Presenter {
                     &p,
                     self.targets.overlay.framebuffers[index as usize],
                     self.targets.extent,
+                    filter,
                 )
             };
             barrier(

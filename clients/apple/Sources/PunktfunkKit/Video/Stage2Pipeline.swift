@@ -1546,18 +1546,20 @@ public final class Stage2Pipeline {
     /// overlay's stamps reach the core through the connection. Metering never gates the
     /// presenter choice. Returns nil if Metal can't be set up (headless / no GPU) — caller
     /// falls back to the stage-1 presenter. `vsyncPaced` schedules macOS smoothness, while
-    /// `adaptiveSlotPaced` schedules latency onto the ordinary display-link grid. `onReady` takes
-    /// each decoded frame on the decoder's callback thread instead, and the pipeline then starts
-    /// no present thread: the VR session's hand-off.
+    /// `adaptiveSlotPaced` schedules latency onto the ordinary display-link grid. `upscale` is the
+    /// player's setting (`MetalVideoPresenter.upscaling`). `onReady` takes each decoded frame on
+    /// the decoder's callback thread instead, and the pipeline then starts no present thread: the
+    /// VR session's hand-off.
     public init?(
         endToEndMeter: LatencyMeter?,
         pacing: PresentPacing = .arrival,
         storePolicy: FrameStorePolicy = .newestWins,
         vsyncPaced: Bool = false,
         adaptiveSlotPaced: Bool = false,
+        upscale: Bool = false,
         onReady: (@Sendable (ReadyFrame) -> Void)? = nil
     ) {
-        guard let presenter = MetalVideoPresenter.make() else { return nil }
+        guard let presenter = MetalVideoPresenter.make(upscale: upscale) else { return nil }
         self.presenter = presenter
         self.pacing = pacing
         self.vsyncPaced = vsyncPaced
@@ -2230,6 +2232,7 @@ public final class Stage2Pipeline {
                     gpuSpan.put((start: start, end: end))
                     flight.gpu(flightID, start: start, end: end)
                 }
+                presenter.refreshPeriod = period
                 presenter.onPresentCall = { at in flight.presentCall(flightID, at: at) }
                 // A pass the refresh cannot hold lands every present a refresh late, whatever the
                 // pick: luma upscales with one tap from here (`DeadlinePacer.overBudget`).
