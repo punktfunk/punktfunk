@@ -490,7 +490,7 @@ fn Library(titles: Vec<usize>, by_column: bool) -> Element {
                 count,
                 extent: 50,
                 gap: 10,
-                onrange: move |e: dioxus_core::Event<Span>| span.set(*e.data()),
+                onrange: move |e: crate::view::prelude::Event<Span>| span.set(*e.data()),
                 for r in span().with(0, count) {
                     row { key: "{r}", at: r, gap: 10,
                         for (key, title) in cells(r) {
