@@ -15,8 +15,8 @@
 # SIGTERM; seat-reap kills whatever is left.
 #
 # A row on a person's own account runs as that person beside whatever they have on the monitor:
-# the owner's in a `background` session, another person's in the unit's `user` class, which a
-# shutdown at the machine counts as another user's session. It leaves their config and their
+# the owner's in a `background` session, another person's in a `user-early` one (`user` before
+# systemd 256), so that logind takes their login at the monitor for their display. It leaves their config and their
 # PipeWire alone, and their user manager but for another person's seat plugin runner: the
 # desktop and the host sit on a bus of their own, and the person's own punktfunk-host and
 # punktfunk-kde-session stand down while this runs (their units

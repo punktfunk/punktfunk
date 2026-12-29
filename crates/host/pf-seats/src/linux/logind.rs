@@ -152,6 +152,20 @@ pub fn set_lock(session: &str, lock: bool) -> Result<(), BackendError> {
     run("loginctl_failed", "loginctl", &[verb, session]).map(drop)
 }
 
+/// Whether logind has the session class `user-early`. systemd 256 brought it together with the
+/// property that is read here. This asks the logind that runs, because after an update of systemd
+/// the installed version can be newer.
+pub(super) fn knows_user_early() -> bool {
+    let property = [
+        "get-property",
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+        "SleepOperation",
+    ];
+    run("busctl_failed", "busctl", &property).is_ok()
+}
+
 /// The id the seat's runner recorded for its own session, when it has one. The runner's
 /// directory is the seat user's, so the file is opened without following or blocking.
 pub(super) fn own_session(account: &str) -> Option<String> {
@@ -295,5 +309,14 @@ State=closing
         let found = within(move || own_session(&account));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(found, Some(None), "blocked on the session file");
+    }
+
+    /// An older logind has neither the class nor the property.
+    #[test]
+    fn user_early_is_known_where_logind_has_its_property() {
+        for (exit, known) in [(0, true), (1, false)] {
+            let _fake = super::super::fake::install(move |_, _| (exit, String::new()));
+            assert_eq!(knows_user_early(), known);
+        }
     }
 }

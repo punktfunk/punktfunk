@@ -191,6 +191,9 @@ const OWNER_ID: &str = "0123456789abcdef0123456789abcd08";
 const OWNER_UID: u32 = 1700;
 const PERSON_ID: &str = "0123456789abcdef0123456789abcd09";
 const PERSON_UID: u32 = 1800;
+/// How a person's start asks whether logind has the class of their session.
+const KNOWS_USER_EARLY: &str = "busctl get-property org.freedesktop.login1 \
+    /org/freedesktop/login1 org.freedesktop.login1.Manager SleepOperation";
 
 const SHOW: &str = "systemctl show punktfunk-seat@ACCOUNT.service -p ActiveState -p SubState \
      -p Result -p ExecMainCode -p ExecMainStatus";
@@ -682,6 +685,8 @@ fn a_person_s_cold_start_runs_exactly_these() {
         "loginctl list-sessions --no-legend",
         SHOW,
         "getent passwd punktfunk",
+        KNOWS_USER_EARLY,
+        "systemctl daemon-reload",
         "systemctl reset-failed punktfunk-seat@ACCOUNT.service",
         "systemctl start punktfunk-seat@ACCOUNT.service",
         SHOW,
@@ -711,7 +716,14 @@ fn a_person_s_cold_start_runs_exactly_these() {
     );
     assert_eq!(
         files,
-        [("/run/punktfunk/seats/pfperson.env".into(), 0o600, env)]
+        [
+            ("/run/punktfunk/seats/pfperson.env".into(), 0o600, env),
+            (
+                "/run/systemd/system/punktfunk-seat@pfperson.service.d/class.conf".into(),
+                0o644,
+                "[Service]\nEnvironment=XDG_SESSION_CLASS=user-early\n".into()
+            ),
+        ]
     );
 }
 
@@ -793,6 +805,8 @@ fn a_person_s_password_start_runs_exactly_these() {
         "loginctl list-sessions --no-legend",
         SHOW,
         "getent passwd punktfunk",
+        KNOWS_USER_EARLY,
+        "systemctl daemon-reload",
         "systemctl daemon-reload",
         "systemctl reset-failed punktfunk-seat@ACCOUNT.service",
         "systemctl start punktfunk-seat@ACCOUNT.service",
