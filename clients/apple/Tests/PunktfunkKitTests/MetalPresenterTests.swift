@@ -97,6 +97,66 @@ final class MetalPresenterTests: XCTestCase {
             target: target, crop: CGRect(x: 8, y: 4, width: 2752, height: 2064)), "whole-texel crop")
     }
 
+    /// The upscaler takes a picture that grows on both axes, and nothing else.
+    func testUpscalerTakesGrowthOnBothAxesOnly() {
+        let crop = CGSize(width: 1280, height: 720)
+        XCTAssertTrue(MetalVideoPresenter.grows(crop: crop, target: CGSize(width: 2560, height: 1440)))
+        XCTAssertTrue(MetalVideoPresenter.grows(crop: crop, target: CGSize(width: 1920, height: 1080)))
+        XCTAssertFalse(MetalVideoPresenter.grows(crop: crop, target: crop), "1:1")
+        XCTAssertFalse(
+            MetalVideoPresenter.grows(crop: crop, target: CGSize(width: 1920, height: 720)),
+            "one axis")
+        XCTAssertFalse(
+            MetalVideoPresenter.grows(crop: crop, target: CGSize(width: 960, height: 540)), "smaller")
+    }
+
+    #if canImport(MetalFX)
+    /// MetalFX on this machine's GPU: a flat picture stays flat at twice the size, through the
+    /// scaler and the copy into the target.
+    func testUpscalerKeepsAFlatPicture() throws {
+        guard let p = MetalVideoPresenter.pipelines,
+              let upscaler = MetalUpscaler(device: p.device, library: p.library),
+              let queue = p.device.makeCommandQueue(),
+              let commandBuffer = queue.makeCommandBuffer()
+        else { throw XCTSkip("no Metal device with a MetalFX scaler") }
+        let (width, height) = (128, 72)
+        let color = try XCTUnwrap(upscaler.colorTarget(
+            input: (64, 36), output: (width, height), format: .bgra8Unorm, linear: false))
+        let fill = MTLRenderPassDescriptor()
+        fill.colorAttachments[0].texture = color
+        fill.colorAttachments[0].loadAction = .clear
+        fill.colorAttachments[0].clearColor = MTLClearColor(red: 0.25, green: 0.5, blue: 0.75, alpha: 1)
+        fill.colorAttachments[0].storeAction = .store
+        try XCTUnwrap(commandBuffer.makeRenderCommandEncoder(descriptor: fill)).endEncoding()
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        desc.usage = .renderTarget
+        desc.storageMode = .private
+        let target = try XCTUnwrap(p.device.makeTexture(descriptor: desc))
+        upscaler.encode(into: target, commandBuffer: commandBuffer)
+        let bytes = try XCTUnwrap(p.device.makeBuffer(length: width * height * 4, options: .storageModeShared))
+        let blit = try XCTUnwrap(commandBuffer.makeBlitCommandEncoder())
+        blit.copy(
+            from: target, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+            sourceSize: MTLSize(width: width, height: height, depth: 1),
+            to: bytes, destinationOffset: 0, destinationBytesPerRow: width * 4,
+            destinationBytesPerImage: width * height * 4)
+        blit.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        XCTAssertEqual(commandBuffer.status, .completed)
+        let pixels = UnsafeBufferPointer(
+            start: bytes.contents().assumingMemoryBound(to: UInt8.self), count: width * height * 4)
+        // BGRA.
+        for (channel, want) in [(0, 191), (1, 128), (2, 64)] {
+            for at in stride(from: channel, to: pixels.count, by: 4) {
+                XCTAssertEqual(Int(pixels[at]), want, accuracy: 2, "channel \(channel) at \(at / 4)")
+                if abs(Int(pixels[at]) - want) > 2 { return }
+            }
+        }
+    }
+    #endif
+
     /// Deadline pacing: once the link vends, layer writes wait for the link thread to apply them
     /// between vends, in order.
     func testDeferredLayerWritesWaitForTheLink() throws {

@@ -162,6 +162,11 @@ vertex VOut pf_vtx(uint vid [[vertex_id]], constant UvRects& rects [[buffer(0)]]
     return o;
 }
 
+// The upscaler's output into the drawable, texel for texel (`MetalUpscaler`).
+fragment float4 pf_frag_copy(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+    return tex.read(uint2(in.pos.xy));
+}
+
 // Catmull-Rom luma for a drawable at or above the frame size: crisp upscale, exact texel at 1:1.
 // A smaller drawable binds luma already Lanczos-scaled to its size (`lumaForTarget`), sampled 1:1.
 // Nine bilinear taps (TheRealMJP's 16-tap optimisation); `s` MUST be linear. Chroma stays bilinear.
@@ -504,6 +509,13 @@ public final class MetalVideoPresenter {
         return kernel
     }()
     private var scaledLuma: MTLTexture?
+    #if canImport(MetalFX)
+    /// MetalFX between the colour pass and the drawable while the picture grows
+    /// (`upscaleTarget`). nil unless switched on and the device has a scaler.
+    private lazy var upscaler: MetalUpscaler? = Self.pipelines.flatMap {
+        MetalUpscaler.enabled ? MetalUpscaler(device: device, library: $0.library) : nil
+    }
+    #endif
 
     /// The PyroWave Metal decoder records on the presenter's device + queue: one device means
     /// decode, CSC and present share textures with zero interop, and one queue means Metal's
@@ -1125,14 +1137,16 @@ public final class MetalVideoPresenter {
     /// Encode the deadline path's pass for `drawable` now and park it on the GPU behind the
     /// event; `latch` names its frame at the pick. nil when the pass cannot park — no frame
     /// wrapped yet, the drawable's format lags the layer, a smaller target wants the Lanczos
-    /// pass, or the pipeline has no latched twin — and the pick encodes as before. The pass
+    /// pass, a larger one the upscaler, or the pipeline has no latched twin — and the pick
+    /// encodes as before. The pass
     /// starts as a skip, so a signal that passes it over runs it as a discard. RENDER THREAD.
     func park(_ drawable: CAMetalDrawable) -> ParkedPass? {
         guard Self.lateLatchEnabled, !onCurve, latchResidency != nil,
               drawable.texture.pixelFormat == layerFormat,
               let queue = latchQueue, let event = latchEvent, let pipelines = Self.pipelines,
               let lumaSize = latchLumaSize,
-              lanczos == nil || visibleLuma(size: lumaSize, target: drawable.texture).fits
+              lanczos == nil || visibleLuma(size: lumaSize, target: drawable.texture).fits,
+              !upscales(lumaSize: lumaSize, target: drawable.texture)
         else { return nil }
         let pipeline: MTLRenderPipelineState?
         #if os(tvOS)
@@ -1395,7 +1409,8 @@ public final class MetalVideoPresenter {
 
     /// The shared present tail of `render`/`renderPlanar`: size the drawable, encode one
     /// fullscreen triangle with `pipeline` (`luma` through `lumaForTarget` at index 0, `bind` the
-    /// rest), schedule the present and the on-glass callback.
+    /// rest), schedule the present and the on-glass callback. While the upscaler applies, the
+    /// triangle draws into its input instead and the scaler fills the drawable.
     ///
     /// `providedDrawable` (deadline pacing) is the CAMetalDisplayLink-vended drawable to render
     /// into instead of `nextDrawable()`. It was vended against the layer's config at vend time,
@@ -1426,12 +1441,13 @@ public final class MetalVideoPresenter {
         guard let target = presentTarget(provided: providedDrawable, decodedSize: decodedSize),
               let commandBuffer = queue.makeCommandBuffer()
         else { return false }
-        let (lumaTexture, uvRects) = lumaForTarget(
-            luma, target: target.texture, commandBuffer: commandBuffer)
+        let upscaled = upscaleTarget(luma: luma, drawable: target.texture)
+        let (lumaTexture, uvRects) = upscaled.map { (luma, $0.rects) }
+            ?? lumaForTarget(luma, target: target.texture, commandBuffer: commandBuffer)
         var rects = uvRects
 
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target.texture
+        pass.colorAttachments[0].texture = upscaled?.color ?? target.texture
         pass.colorAttachments[0].loadAction = .dontCare // the fullscreen triangle writes every pixel
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
@@ -1443,6 +1459,11 @@ public final class MetalVideoPresenter {
         bind(encoder)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
+        #if canImport(MetalFX)
+        if upscaled != nil {
+            upscaler?.encode(into: target.texture, commandBuffer: commandBuffer)
+        }
+        #endif
         if let onPresented {
             #if targetEnvironment(simulator)
             // The simulator SDK exposes neither addPresentedHandler nor presentedTime — report
@@ -1594,6 +1615,56 @@ public final class MetalVideoPresenter {
         return (
             UvRects(frame: frame, luma: frame, mode: SIMD4<Float>(oneTap ? 0 : 1, 0, 0, 0)),
             src, CGSize(width: cropW, height: cropH), fits)
+    }
+
+    /// Whether a frame whose luma is `lumaSize` reaches a `target`-sized drawable through the
+    /// upscaler: one exists, the visible region grows on both axes, and the pass is within
+    /// its budget (`oneTapLuma`). The curve scales in its own compositor. RENDER THREAD.
+    private func upscales(lumaSize: CGSize, target: MTLTexture) -> Bool {
+        #if canImport(MetalFX)
+        guard upscaler != nil, !onCurve, !oneTapLuma else { return false }
+        let crop = visibleLuma(size: lumaSize, target: target).crop
+        return Self.grows(crop: crop, target: CGSize(width: target.width, height: target.height))
+        #else
+        return false
+        #endif
+    }
+
+    /// A visible region of `crop` texels shown larger on both axes by a `target`-sized
+    /// drawable. Internal for tests.
+    static func grows(crop: CGSize, target: CGSize) -> Bool {
+        target.width > crop.width.rounded() && target.height > crop.height.rounded()
+    }
+
+    /// The upscaler's input for a draw of `luma` into `drawable`, and the rects that draw the
+    /// visible region into it at its own size. nil keeps the shader's scaling (`upscales`, or
+    /// the device builds no scaler for this picture). RENDER THREAD.
+    private func upscaleTarget(
+        luma: MTLTexture, drawable: MTLTexture
+    ) -> (color: MTLTexture, rects: UvRects)? {
+        #if canImport(MetalFX)
+        let size = CGSize(width: luma.width, height: luma.height)
+        guard upscales(lumaSize: size, target: drawable) else { return nil }
+        let visible = visibleLuma(size: size, target: drawable)
+        let input = (
+            width: Int(visible.crop.width.rounded()), height: Int(visible.crop.height.rounded()))
+        guard let color = upscaler?.colorTarget(
+            input: input, output: (drawable.width, drawable.height),
+            format: drawable.pixelFormat, linear: hdrActive && HdrMode.current == .linear)
+        else { return nil }
+        // One tap where the region sits on the input's grid, Catmull-Rom for a part-texel crop.
+        let onGrid = Self.lumaOnGrid(
+            target: CGSize(width: input.width, height: input.height),
+            crop: CGRect(
+                origin: CGPoint(
+                    x: visible.src.minX * size.width, y: visible.src.minY * size.height),
+                size: visible.crop))
+        var rects = visible.rects
+        rects.mode.x = onGrid ? 0 : 1
+        return (color, rects)
+        #else
+        return nil
+        #endif
     }
 
     /// A visible region (in luma texels) that lands 1:1 on a `target`-sized drawable: same size,
