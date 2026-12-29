@@ -4,8 +4,8 @@
 use super::pad::pad_dial;
 use super::*;
 use crate::seats::placement::plane_fake;
-use crate::session_launch::launch_rows::in_scratch_child_with;
 use crate::session_status::pads;
+use crate::test_support::in_scratch_child_with;
 use crate::vdisplay::policy::{ClientOverlay, DisplayPolicy, ModeConflict};
 use punktfunk_core::quic::v2::features::FeatureSet;
 use punktfunk_core::quic::v2::registry::FEATURE_TAKEN_OVER;

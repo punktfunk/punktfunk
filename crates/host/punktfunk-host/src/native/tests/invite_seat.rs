@@ -202,7 +202,7 @@ fn a_friend_without_a_path_is_refused_and_holds_no_seat() {
 /// shares the screen they join. A paired device that asks still takes the seat over.
 #[test]
 fn a_friend_never_ends_another_device_s_stream() {
-    use crate::session_launch::launch_rows::in_scratch_child_with;
+    use crate::test_support::in_scratch_child_with;
     use crate::vdisplay::policy::ModeConflict::{Join, Reject, Separate, Steal};
     const TEST: &str = "a_friend_never_ends_another_device_s_stream";
     if !in_scratch_child_with(module_path!(), TEST, &[]) {
