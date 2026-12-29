@@ -653,9 +653,9 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         }
     }
 
-    /// The console's `Launch`, with the password its prompt typed: only a dial to a saved host
-    /// carries it, and a launch that dials without it drops it, wiped. A `ProfileLocked` close
-    /// and the unlock's wait go back to the console.
+    /// The console's `Launch`, with its `take_over` answer and the password its prompt typed: only
+    /// a dial to a saved host carries the password, and a launch that dials without it drops it,
+    /// wiped. A `ProfileLocked` close and the unlock's wait go back to the console.
     private func launch(_ a: [String: Any]) {
         pad = nil
         let unlock = bridge.takeUnlock()
@@ -665,6 +665,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         let preset: PresetSelection = (a["preset"] as? String).map { .preset($0) } ?? .inherit
         let profile = ConnectFlow.ProfileChoice.send(
             a["profile"] as? String, unlock: unlock,
+            takeOver: a["take_over"] as? Bool ?? false,
             console: ConnectFlow.ConsoleDial(
                 locked: { [weak bridge = self.bridge] said in
                     bridge?.push(.dialEnd, ConsoleJSON.dialRefused("profile-locked", said: said))

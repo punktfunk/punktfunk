@@ -127,6 +127,7 @@ struct SideView<Shell: View>: View {
             // The seat of the picked profile is starting; the dial follows once it is up.
             .sheet(item: $side.seatWait) { SeatWaitView(wait: $0) }
             .sheet(item: $side.unlockAsk) { UnlockPromptView(ask: $0) }
+            .modifier(TakeOverPrompt(ask: $side.takeOverAsk))
             .modifier(JoinPrompt(side: side, flow: flow))
     }
 

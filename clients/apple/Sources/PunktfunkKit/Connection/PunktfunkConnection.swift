@@ -1500,6 +1500,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         videoFit: UInt8 = 0, // PUNKTFUNK_VIDEO_FIT_*: how this view fills; a host framing for another device reframes to it
         launchID: String? = nil,
         profileID: String? = nil, // the host profile to play as; nil lets the host choose
+        takeOver: Bool = false, // end the other device's stream of that profile; this dial only
         deviceName: String? = nil, // nil = this device's OS name (`DeviceName.current`)
         timeoutMs: UInt32 = 10_000,
         // `deliveryProbeOnly` dials a network check's probes-only session, `deliveryPadOnly` a
@@ -1582,6 +1583,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         opts.shows_screens = showsScreens ? 1 : 0
         // This build asks for a locked profile's password and dials again.
         opts.prompts_unlock = 1
+        opts.take_over = takeOver ? 1 : 0
         opts.timeout_ms = timeoutMs
         vrHeadset?.apply(to: &opts)
         let dialed = withPending(onPending) { pending, context in host.withCString { cs in

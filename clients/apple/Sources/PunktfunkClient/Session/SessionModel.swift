@@ -241,6 +241,8 @@ final class SessionModel: ObservableObject {
         var wakeSince: ContinuousClock.Instant?
         /// `resumeLeft` dials it: a link that brought the app forward wins over it.
         var resumes = false
+        /// Only the waking redial of the same connect repeats it, never a lost stream's.
+        var takeOver = false
     }
     /// The last connect's arguments.
     private var lastDial: Redial?
@@ -512,6 +514,8 @@ final class SessionModel: ObservableObject {
                  launchID: String? = nil,
                  /// The host profile to play as; nil lets the host choose.
                  profileID: String? = nil,
+                 /// The player said yes to "Play on this device instead?".
+                 takeOver: Bool = false,
                  /// The library shelf this session started from, so its end can return there —
                  /// the title's shelf for a launch, and the shelf itself for a Resume, which
                  /// launches nothing. nil for a connect that did not come off one.
@@ -572,7 +576,7 @@ final class SessionModel: ObservableObject {
             host: host, stated: stated, effective: effective, gamepad: gamepad,
             overrides: overrides, launchID: launchID, profileID: profileID, shelf: shelf,
             budget: budget ?? RedialBudget(), allowTofu: allowTofu,
-            autoWake: autoWake, wakeSince: wakeSince)
+            autoWake: autoWake, wakeSince: wakeSince, takeOver: takeOver)
         phase = .connecting
         activeHost = host
         launchedTitleID = launchID
@@ -642,8 +646,8 @@ final class SessionModel: ObservableObject {
             guard let self else { return }
             self.connect(
                 to: there, stated: stated, effective: effective, gamepad: gamepad,
-                overrides: overrides, launchID: launchID, profileID: profileID, shelf: shelf,
-                allowTofu: allowTofu,
+                overrides: overrides, launchID: launchID, profileID: profileID, takeOver: takeOver,
+                shelf: shelf, allowTofu: allowTofu,
                 autoTrust: autoTrust, autoWake: autoWake, budget: budget, hold: self.launchHold,
                 onProfileUnknown: onProfileUnknown, onProfileLocked: onProfileLocked,
                 onUnreachable: onUnreachable)
@@ -691,7 +695,7 @@ final class SessionModel: ObservableObject {
                 audioRateHz: offer.audioRateHz, audioBits: offer.audioBits,
                 videoCodecs: offer.videoCodecs, preferredCodec: offer.preferredCodec,
                 clientCaps: offer.clientCaps, videoFit: offer.videoFit,
-                launchID: launchID, profileID: profileID,
+                launchID: launchID, profileID: profileID, takeOver: takeOver,
                 settings: effective,
                 screens: screenAsk, showsScreens: showsScreens,
                 unlock: unlock,
@@ -1523,7 +1527,7 @@ final class SessionModel: ObservableObject {
                 to: next.host.redialed(current: self.currentRecord?(next.host.id)),
                 stated: next.stated, effective: next.effective, gamepad: next.gamepad,
                 overrides: next.overrides, launchID: next.launchID, profileID: next.profileID,
-                shelf: next.shelf,
+                takeOver: next.takeOver, shelf: next.shelf,
                 allowTofu: next.allowTofu, autoWake: next.autoWake, wakeSince: next.wakeSince,
                 budget: next.budget, hold: self.launchHold)
         }

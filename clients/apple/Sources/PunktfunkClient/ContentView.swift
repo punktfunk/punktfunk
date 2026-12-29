@@ -954,7 +954,8 @@ struct ContentView: View {
             approvalChoice: s.binding(\.approvalChoice),
             awaitingApproval: s.binding(\.awaitingApproval), join: s.binding(\.join),
             profileAsk: s.binding(\.profileAsk),
-            seatWait: s.binding(\.seatWait), unlockAsk: s.binding(\.unlockAsk))
+            seatWait: s.binding(\.seatWait), unlockAsk: s.binding(\.unlockAsk),
+            takeOverAsk: s.binding(\.takeOverAsk))
     }
 
     /// A title picked on a library shelf: dial its host, booting straight into that title — with

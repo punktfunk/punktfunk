@@ -40,6 +40,8 @@ struct ConnectFlow {
     @Binding var seatWait: SeatWait?
     /// The password prompt of a profile on a person's own account, or a locked one's PIN prompt.
     @Binding var unlockAsk: UnlockAsk?
+    /// "Play on this device instead?", for a profile the host says is in use.
+    @Binding var takeOverAsk: TakeOverAsk?
 
     /// What a side's flow keeps between taps, since a `ConnectFlow` lives for one use.
     @MainActor @Observable
@@ -68,8 +70,11 @@ struct ConnectFlow {
         /// Ask the paired host first; `link` is a link's `as=`, which wins for this connect.
         case ask(link: String? = nil)
         /// Already decided (the console's own picker): dial with this id, nil sends none, with
-        /// the password the console's prompt typed. `console` takes back what the console asks.
-        case send(String?, unlock: ProfileUnlock? = nil, console: ConsoleDial? = nil)
+        /// the password the console's prompt typed and its answer to the take-over question.
+        /// `console` takes back what the console asks.
+        case send(
+            String?, unlock: ProfileUnlock? = nil, takeOver: Bool = false,
+            console: ConsoleDial? = nil)
     }
 
     /// What a dial the console issued reports to the console instead of the app's own prompts.
@@ -89,6 +94,8 @@ struct ConnectFlow {
         /// What its listed row asked for, should the list not answer after a refusal.
         var need = UnlockNeed.password
         var unlock: ProfileUnlock?
+        /// Every dial of this connect ends the other device's stream.
+        var takeOver = false
         var prompts = false
         var console: ConsoleDial?
         var controller = false
@@ -116,7 +123,7 @@ struct ConnectFlow {
             guard !model.isBusy, !controller else { return }
             let profileID: String? = switch profile {
             case .ask(let link): link
-            case .send(let id, _, _): id
+            case .send(let id, _, _, _): id
             }
             join = InviteJoin(
                 host: host, launchID: launchID, preset: preset, profileID: profileID)
@@ -151,9 +158,11 @@ struct ConnectFlow {
                     fromLibrary: fromLibrary, profile: profile)
             }
             switch profile {
-            case .send(let id, let unlock, let console):
+            case .send(let id, let unlock, let takeOver, let console):
                 // The console asks for the password itself. Only a pinned host is sent one.
-                dial(ProfileDial(id: id, unlock: allowTofu ? nil : unlock, console: console))
+                dial(ProfileDial(
+                    id: id, unlock: allowTofu ? nil : unlock, takeOver: takeOver,
+                    console: console))
             case .ask(let link) where asksProfile:
                 askProfile(host, link: link, startsSeat: !controller, go: dial)
             case .ask: dial(ProfileDial())
@@ -179,7 +188,8 @@ struct ConnectFlow {
 
     /// Ask the host who is playing, then run `go` with the profile to dial as and what opens it.
     /// An ask slower than the grace raises the connect takeover; its Cancel drops the answer.
-    /// `ConnectPlan.afterProfiles` decides what follows the list. The picker saves its pick only
+    /// `ConnectPlan.afterProfiles` decides what follows the list, `HostProfiles.takeOver` whether
+    /// the player is asked before the dial. The picker saves its pick only
     /// with Remember on, and forgets the saved one without, as the console's does. Without
     /// `startsSeat` the pick is dialed as it stands: the host refuses one that isn't running.
     private func askProfile(
@@ -201,7 +211,7 @@ struct ConnectFlow {
             life.asking = nil
             guard life.isOpen else { return }
             let rows = answer.rows
-            let unlocked: @MainActor (String?) -> Void = { id in
+            let unlocked: @MainActor (String?, Bool) -> Void = { id, takeOver in
                 guard let row = rows?.first(where: { $0.id == id }) else {
                     go(ProfileDial(id: id, prompts: true))
                     return
@@ -209,12 +219,25 @@ struct ConnectFlow {
                 unlock(host, row) { unlock in
                     go(ProfileDial(
                         id: id, name: row.displayName, need: row.unlock, unlock: unlock,
-                        prompts: true))
+                        takeOver: takeOver, prompts: true))
                 }
             }
+            // The question comes before the seat is woken or dialed. A pad session holds no
+            // screen, so it takes nothing over.
             let settle: @MainActor (String?, Bool) -> Void = { id, afterSheet in
-                settleSeat(
-                    host, rows: startsSeat ? rows : nil, id: id, afterSheet: afterSheet, go: unlocked)
+                let run: @MainActor (Bool, Bool) -> Void = { takeOver, afterSheet in
+                    settleSeat(
+                        host, rows: startsSeat ? rows : nil, id: id, afterSheet: afterSheet
+                    ) { unlocked($0, takeOver) }
+                }
+                guard startsSeat, let row = rows?.first(where: { $0.id == id }),
+                      let body = HostProfiles.takeOver(row).question
+                else { return run(false, afterSheet) }
+                Task { @MainActor in
+                    // The picker may still be closing, and an alert shown over it drops.
+                    if afterSheet { try? await Task.sleep(nanoseconds: 400_000_000) }
+                    takeOverAsk = TakeOverAsk(body: body) { run(true, true) }
+                }
             }
             switch ConnectPlan.afterProfiles(
                 rows: rows, failed: answer.failed, saved: saved, link: link)
