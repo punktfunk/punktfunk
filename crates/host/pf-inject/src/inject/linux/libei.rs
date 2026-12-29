@@ -40,6 +40,7 @@ use std::io::ErrorKind;
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::Interest;
@@ -61,11 +62,41 @@ pub enum EiSource {
     SocketPathFile(std::path::PathBuf),
 }
 
+/// How long after its open the worker holds input for the first device. Mutter resumes one 4 ms
+/// to 1 s after the open. Older input is stale.
+const DEVICE_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether a connection is still coming up: until its first device resumes, for [`DEVICE_WAIT`]
+/// at most. Input is held that long and no longer: from then on an event no device takes drops.
+#[derive(Clone)]
+struct Startup {
+    over: Arc<AtomicBool>,
+    until: Instant,
+}
+
+impl Startup {
+    fn new() -> Self {
+        Self {
+            over: Arc::default(),
+            until: Instant::now() + DEVICE_WAIT,
+        }
+    }
+
+    fn end(&self) {
+        self.over.store(true, Ordering::Release);
+    }
+
+    fn holds(&self) -> bool {
+        !self.over.load(Ordering::Acquire) && Instant::now() < self.until
+    }
+}
+
 /// Hands events to the EI worker thread. Each carries its session's end flag, which the worker
 /// tests again right before it injects, so a backlog never outlives its session.
 pub struct LibeiInjector {
     tx: UnboundedSender<Queued>,
     typed: TypedKeys,
+    startup: Startup,
 }
 
 /// [`InputInjector::typed_keys`] of the keymap in force, which the worker writes when the
@@ -81,20 +112,31 @@ impl LibeiInjector {
         let (tx, rx) = unbounded_channel::<Queued>();
         let typed = TypedKeys::default();
         let publish = typed.clone();
+        let startup = Startup::new();
+        let coming_up = startup.clone();
         std::thread::Builder::new()
             .name("punktfunk-libei".into())
-            .spawn(move || worker(rx, source, publish))
+            .spawn(move || worker(rx, source, publish, coming_up))
             .map_err(|e| anyhow!("spawn libei worker thread: {e}"))?;
         // Handshake stays off the caller's thread (the injector service's): a slow or denied
-        // portal would hold up every input event. Events enqueue until a device resumes; a few
-        // early ones drop.
-        Ok(Self { tx, typed })
+        // portal would hold up every input event. Events enqueue until a device resumes.
+        Ok(Self { tx, typed, startup })
     }
 }
 
 impl InputInjector for LibeiInjector {
+    /// While the connection comes up this waits for the keymap: the key is held for a device
+    /// anyway, and without a keymap it would go to its US position.
     fn typed_keys(&mut self) -> Vec<(u8, char)> {
-        self.typed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        loop {
+            // Read first: a keymap that came before the startup ended is in `typed` by then.
+            let coming_up = self.startup.holds() && !self.tx.is_closed();
+            let typed = self.typed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if !coming_up || !typed.is_empty() {
+                return typed;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn inject(&mut self, event: &InputEvent) -> Result<()> {
@@ -111,7 +153,7 @@ impl InputInjector for LibeiInjector {
 /// Runs the EI session on this thread, raised by the [`crate::set_thread_boost`] hook: every
 /// event the injector sends wakes it, and an event whose session has ended is dropped here
 /// unless [`Queued::admitted`] keeps it.
-fn worker(rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
+fn worker(rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys, startup: Startup) {
     crate::boost_this_thread();
     // Shared, never dropped (`pf_portal`): the session's bus connection reads on it until
     // the session closes.
@@ -122,10 +164,15 @@ fn worker(rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
             return;
         }
     };
-    rt.block_on(session_main(rx, source, typed));
+    rt.block_on(session_main(rx, source, typed, startup));
 }
 
-async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed: TypedKeys) {
+async fn session_main(
+    mut rx: UnboundedReceiver<Queued>,
+    source: EiSource,
+    typed: TypedKeys,
+    startup: Startup,
+) {
     // Closing the portal session (end of fn) closes EIS. Bound setup so an unanswered
     // approval dialog cannot hang the worker.
     let relay = match &source {
@@ -184,6 +231,7 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed
     // Taken off `rx` while looking for more text, and injected before anything still on it.
     let mut ahead = VecDeque::new();
     loop {
+        let held = startup.holds();
         let scroll_due = state.scroll.stop_due();
         let idle_due = state.spare_idle_due();
         tokio::select! {
@@ -192,12 +240,13 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed
                     state.handle_ei(ev, &context);
                     if !resumed_once && state.devices.iter().any(|d| d.resumed) {
                         resumed_once = true;
+                        startup.end();
                     }
                 }
                 Some(Err(e)) => { tracing::warn!(error = %e, "libei: event stream error"); break; }
                 None => { tracing::info!("libei: EIS disconnected"); break; }
             },
-            msg = next_input(&mut ahead, &mut rx) => match msg {
+            msg = next_input(&mut ahead, &mut rx), if !held => match msg {
                 Some(input) if input.admitted() => {
                     if state.lacks(&input).is_some() {
                         ahead.extend(std::iter::from_fn(|| rx.try_recv().ok()));
@@ -210,6 +259,7 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed
                 Some(_) => {}
                 None => { tracing::info!("libei: injector closed — ending session"); break; }
             },
+            _ = tokio::time::sleep_until(startup.until.into()), if held => {}
             // A held finger stop whose momentum never came goes out now.
             _ = tokio::time::sleep_until(scroll_due.unwrap_or_else(Instant::now).into()),
                 if scroll_due.is_some() =>
@@ -228,6 +278,8 @@ async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource, typed
             }
         }
     }
+    // From here a send fails, so the service reopens for that event instead of losing it here.
+    rx.close();
     // Mutter keeps the implicit grab of a destroyed device's held button until the
     // focused app restarts. Release before the EIS connection (and its devices) go.
     state.release_all(&context);
@@ -1604,6 +1656,10 @@ fn abs_point(
         },
     }
 }
+
+#[cfg(test)]
+#[path = "libei_reopen_tests.rs"]
+mod reopen_tests;
 
 #[cfg(test)]
 mod tests {
