@@ -17,7 +17,7 @@ use super::places::Places;
 use super::scope::{FadesAs, Mounted};
 use super::scroll::Scroll;
 use super::window::Windowed;
-use super::{Axis, Group, Id, Input, Painted, Plate};
+use super::{Axis, Form, Group, Id, Input, Painted, Plate};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
 use crate::theme::{Finish, Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
@@ -327,9 +327,15 @@ pub(crate) enum Attr {
     Focusable(Option<f32>),
     /// Its painter alone shows that it has focus ([`super::Look::focus`]): no plate comes to it.
     Bare(bool),
-    /// The focus plate lies on its edge, a bright rim with nothing outside it and no wash: for what
-    /// stands nearer to its neighbour than a plate reaches.
+    /// How far past it the focus plate stands on every side, design units: at most
+    /// [`super::PLATE_OUTSET`], and that far without this.
+    Outset(Option<f32>),
+    /// The focus plate lies on its own edge, with its corner: for what stands in a card or nearer to
+    /// its neighbour than a plate reaches.
     Flush(bool),
+    /// The focus plate is one bright line inside its edge, without glass and shadow: for a picture
+    /// or a cell that fills its sheet. It goes before [`Attr::Flush`].
+    Outlined(bool),
     /// Nothing shows or says that something in it has focus, as while a screen waits for an answer.
     /// What has focus still takes every input.
     HidesFocus(bool),
@@ -480,8 +486,12 @@ pub(super) struct Node {
     pub(super) focusable: Option<f32>,
     /// [`Attr::Bare`]
     pub(super) bare: bool,
+    /// [`Attr::Outset`]
+    outset: Option<f32>,
     /// [`Attr::Flush`]
-    pub(super) flush: bool,
+    flush: bool,
+    /// [`Attr::Outlined`]
+    outlined: bool,
     /// [`Attr::HidesFocus`]
     hides_focus: bool,
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
@@ -547,6 +557,16 @@ pub(super) struct Node {
 }
 
 impl Node {
+    /// How the focus plate stands to it.
+    pub(super) fn form(&self) -> Form {
+        match self.outset {
+            _ if self.outlined => Form::Outlined,
+            _ if self.flush => Form::Flush,
+            Some(by) => Form::Free(by),
+            None => Form::default(),
+        }
+    }
+
     /// `rect`, which is where the node is laid out or drawn, with each side in its unrounded place.
     pub(super) fn exact(&self, rect: Rect) -> Rect {
         let off = self.off;
@@ -995,7 +1015,9 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         listens: Vec::new(),
         focusable: None,
         bare: false,
+        outset: None,
         flush: false,
+        outlined: false,
         hides_focus: false,
         autofocus: false,
         met: false,
@@ -1344,7 +1366,9 @@ impl Tree {
                 self.order = None;
             }
             Attr::Bare(on) => self.node_mut(node).bare = on,
+            Attr::Outset(by) => self.node_mut(node).outset = by,
             Attr::Flush(on) => self.node_mut(node).flush = on,
+            Attr::Outlined(on) => self.node_mut(node).outlined = on,
             Attr::HidesFocus(on) => self.node_mut(node).hides_focus = on,
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
             Attr::Current(on) => self.node_mut(node).current = on,

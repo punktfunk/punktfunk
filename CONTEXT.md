@@ -530,6 +530,10 @@ page's first action (`theme/surface.rs`).
 
 **Veil**: what dims a screen under a sheet.
 
+**Focus plate**: the glass that goes from target to target and shows which one has focus. It has three
+forms. **Free**, it stands past its target on every side. **Flush**, it lies on the target's own edge.
+**Outlined**, it is only a bright line inside that edge.
+
 **Ground**: what the focus plate lies on: what a scroll holds, a dark plate, or the whole screen. The
 plate is drawn over the ground and under what stands on it.
 

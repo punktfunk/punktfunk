@@ -270,7 +270,7 @@ pub(super) fn View(
                                     id: id(spot),
                                     pin: OVER,
                                     focusable: corner::KEY,
-                                    flush: true,
+                                    outlined: true,
                                     onfocus: on(spot),
                                     onactivate: pick(spot),
                                     painter: Painted::new(cell),

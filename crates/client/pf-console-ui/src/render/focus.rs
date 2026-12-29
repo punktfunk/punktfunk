@@ -36,6 +36,36 @@ impl Group {
     }
 }
 
+/// How the plate stands to its target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Form {
+    /// It stands past the target by this much on every side, design units, at most [`OUTSET`].
+    Free(f32),
+    /// It lies on the target's own edge, with its corner ([`super::Attr::Flush`]).
+    Flush,
+    /// One bright line inside the target's edge, without glass and shadow ([`super::Attr::Outlined`]).
+    Outlined,
+}
+
+impl Default for Form {
+    fn default() -> Form {
+        Form::Free(OUTSET)
+    }
+}
+
+impl Form {
+    /// How far past the target the middle of the plate's rim goes, design units, and how much of the
+    /// plate is a line, 0 to 1.
+    fn goals(self) -> [f64; 2] {
+        let inside = -f64::from(RIM) / 2.0;
+        match self {
+            Form::Free(outset) => [outset.into(), 0.0],
+            Form::Flush => [inside, 0.0],
+            Form::Outlined => [inside, 1.0],
+        }
+    }
+}
+
 /// How `to` ranks as the next target from `from` going `dir`; lower is better. `None`
 /// when it is not ahead.
 pub(crate) fn score(from: Rect, to: Rect, dir: MenuDir) -> Option<(u8, f32, f32)> {
@@ -86,19 +116,19 @@ const TRAIL: SpringSpec = SpringSpec {
 };
 /// An axis leads and trails only when the hop's unit direction moves along it this much.
 const AXIS_MIN: f64 = 0.3;
-/// Plate growth past its target, design units. A surface that holds a focus target keeps at
-/// least this much room round it.
+/// How far a free plate stands past its target where that names no outset, and at most, design
+/// units. A surface that holds a focus target keeps at least this much room round it.
 pub(crate) const OUTSET: f32 = 7.0;
 /// The plate's shadow, design units: how far it falls, its blur, and how far past the plate
 /// it reaches. The blur fades out within three times itself.
 const SHADOW_DROP: f32 = 10.0;
 const SHADOW_BLUR: f32 = 12.0;
 pub(crate) const SHADOW_REACH: f32 = SHADOW_DROP + 3.0 * SHADOW_BLUR;
-/// The plate's rim, design units: centred on the plate's edge, or inside the edge of a flush
-/// target ([`super::Attr::Flush`]).
-const RIM: f32 = 1.5;
-/// A flush plate's rim strength: one bright line in place of the lit glass.
-const FLUSH_RIM: f32 = 0.9;
+/// The plate's rim, design units: centred on the edge of a free plate, else inside the edge of the
+/// target.
+pub(super) const RIM: f32 = 1.5;
+/// How strong the rim of a [`Form::Outlined`] is, all the way round.
+const LINE: f32 = 0.9;
 /// Stretch and squash saturate toward these fractions of the plate's length.
 const STRETCH_MAX: f64 = 0.5;
 const SQUASH_MAX: f64 = 0.12;
@@ -152,10 +182,10 @@ pub(crate) struct Plate {
     id: u64,
     /// Reduce Motion as of the last frame that stepped the plate: a press reads it.
     reduced: bool,
-    /// The target takes its focus flush ([`super::Attr::Flush`]), and how far the plate has
-    /// gone there, 0 to 1 on [`TRAVEL`]: the outset, wash and shadow give way to a rim.
-    flush: bool,
-    flat: Spring,
+    /// How it stands to its target, and how far it has gone there, on [`TRAVEL`]: its outset and
+    /// how much of it is a line ([`Form::goals`]).
+    form: Form,
+    formed: [Spring; 2],
     /// Its tree appears at once, and its first plate is whole from the start under Reduce Motion too.
     in_place: bool,
     soft: Soft,
@@ -380,7 +410,7 @@ impl Plate {
     fn rest_on(&mut self, at: [f64; 5]) {
         self.edges = Some(at.map(Spring::rest));
         self.size = [Spring::rest(at[2] - at[0]), Spring::rest(at[3] - at[1])];
-        self.flat = Spring::rest(f64::from(u8::from(self.flush)));
+        self.formed = self.form.goals().map(Spring::rest);
         self.soft = Soft::default();
         self.before = Spring::rest(0.0);
         self.passed = false;
@@ -392,9 +422,9 @@ impl Plate {
         self.in_place = in_place;
     }
 
-    /// Whether the next target takes its focus flush on its edge.
-    pub(crate) fn set_flush(&mut self, flush: bool) {
-        self.flush = flush;
+    /// How the plate stands to the next target.
+    pub(crate) fn set_form(&mut self, form: Form) {
+        self.form = form;
     }
 
     /// No target this frame: the plate glides on to its last goal and fades out, riding
@@ -474,9 +504,11 @@ impl Plate {
                 *was = long;
             }
         }
-        let flat = f64::from(u8::from(self.flush));
-        self.flat.step_spec(flat, TRAVEL, dt);
-        self.flat.settle(flat, 0.001, 0.01);
+        let form = self.form.goals();
+        for (s, g) in self.formed.iter_mut().zip(form) {
+            s.step_spec(g, TRAVEL, dt);
+            s.settle(g, 0.005, 0.05);
+        }
         self.before.step_spec(0.0, LEAD, dt);
         self.before.settle(0.0, 0.001, 0.01);
         self.fade_to = if live { 1.0 } else { 0.0 };
@@ -488,7 +520,8 @@ impl Plate {
             .iter()
             .zip(self.goal)
             .chain(self.size.iter().zip(size))
-            .chain([(&self.flat, flat), (&self.before, 0.0)])
+            .chain(self.formed.iter().zip(form))
+            .chain([(&self.before, 0.0)])
             .all(|(s, g)| s.pos == g && s.vel == 0.0)
             && self.soft == Soft::default();
         self.arriving &= !landed;
@@ -553,10 +586,9 @@ impl Plate {
     /// A lifted glass plate with a brighter rim, drawn inside `clip`, its scroll's viewport.
     /// The rim glows as the plate squashes on arrival, and its bulge stops at the clip: at once in
     /// the scroll it is in, over a few frames in one it passed to on its way. The shadow falls past
-    /// the clip on each side the plate stands whole ([`shadow_clip`]). On a flush target the
-    /// outset, the wash and the shadow give way to one bright rim inside the target's edge. `k`
-    /// scales the outset; `cheap` skips the blurred shadow. Under test, each draw is recorded for
-    /// [`cut_plates`].
+    /// the clip on each side the plate stands whole ([`shadow_clip`]). In a [`Form::Outlined`] the glass
+    /// and the shadow give way to one bright rim. `k` scales the outset; `cheap` skips the blurred
+    /// shadow. Under test, each draw is recorded for [`cut_plates`].
     pub(crate) fn draw(
         &mut self,
         canvas: &Canvas,
@@ -582,9 +614,10 @@ impl Plate {
         };
         under(clip);
         let alpha = self.shown as f32;
-        let flat = self.flat.pos.clamp(0.0, 1.0) as f32;
-        let glass = alpha * (1.0 - flat);
-        let out = OUTSET * k * (1.0 - flat) - RIM * k / 2.0 * flat;
+        let [out, line] = self.formed.map(|s| s.pos as f32);
+        let line = line.clamp(0.0, 1.0);
+        let glass = alpha * (1.0 - line);
+        let out = out.clamp(-RIM / 2.0, OUTSET) * k;
         let (hold, before) = (held(canvas, r, bulge, out + RIM * k / 2.0), self.before.pos);
         self.holds = std::array::from_fn(|i| {
             let was = self.held_before[i].min([bulge.0, bulge.1][i % 2]);
@@ -606,7 +639,10 @@ impl Plate {
                 canvas,
                 (self.id, alpha * ui.opacity),
                 (r, corner),
-                rr.rect().with_outset((RIM * k / 2.0, RIM * k / 2.0)),
+                (
+                    rr.rect().with_outset((RIM * k / 2.0, RIM * k / 2.0)),
+                    round + RIM * k / 2.0,
+                ),
             )),
         );
         if !cheap && glass > 0.0 {
@@ -626,7 +662,7 @@ impl Plate {
             (1.0 - rx.min(ry)).max(0.0)
         });
         let pulse = (squash / SQUASH_MAX * 0.35).min(0.35) as f32;
-        let lit = |glass: f32| (glass + (FLUSH_RIM - glass) * flat) * alpha;
+        let lit = |glass: f32| (glass + (LINE - glass) * line) * alpha;
         let rim = [ui.fg(lit(0.62 + pulse)), ui.fg(lit(0.14 + pulse / 2.0))];
         let mut p = stroke(ui.fg(1.0), RIM * k);
         p.set_shader(linear(rr.rect(), &rim, None));
@@ -675,7 +711,8 @@ fn held(canvas: &Canvas, r: Rect, (bx, by): (f32, f32), reach: f32) -> [f32; 4] 
 }
 
 /// One plate as drawn, device px: the focused element and its corner, the plate with its outset
-/// and rim, the clip it was drawn under and the canvas. The plate's soft shadow is not in it.
+/// and rim and the corner of that, the clip it was drawn under and the canvas. The plate's soft
+/// shadow is not in it.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PlateDrawn {
@@ -685,18 +722,19 @@ pub(crate) struct PlateDrawn {
     pub rect: Rect,
     pub corner: f32,
     pub plate: Rect,
+    pub round: f32,
     pub clip: Rect,
     pub canvas: Rect,
 }
 
 #[cfg(test)]
 impl PlateDrawn {
-    /// `rect` with its `corner`, and `plate`, local to `canvas`, as they draw now.
+    /// `rect` with its `corner`, and `plate` with its own, local to `canvas`, as they draw now.
     fn of(
         canvas: &Canvas,
         (id, shown): (u64, f32),
         (rect, corner): (Rect, f32),
-        plate: Rect,
+        (plate, round): (Rect, f32),
     ) -> PlateDrawn {
         let m = canvas.local_to_device_as_3x3();
         let size = canvas.base_layer_size();
@@ -706,6 +744,7 @@ impl PlateDrawn {
             rect: m.map_rect(rect).0,
             corner: corner * m.scale_x(),
             plate: m.map_rect(plate).0,
+            round: round * m.scale_x(),
             clip: canvas
                 .device_clip_bounds()
                 .map_or_else(Rect::new_empty, Rect::from_irect),

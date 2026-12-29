@@ -35,7 +35,7 @@ pub(crate) use field::{Field, Input};
 #[cfg(test)]
 pub(crate) use focus::{cut_plates, drawn, frame_begins};
 pub(crate) use focus::{score, OUTSET as PLATE_OUTSET, SHADOW_REACH as PLATE_SHADOW_REACH};
-pub(crate) use focus::{Group, Plate};
+pub(crate) use focus::{Form, Group, Plate};
 #[allow(unused_imports)] // As above.
 pub(crate) use motion::{Absent, Enter, Moves, Numbers, Recoil, Speed, To};
 pub(crate) use places::Id;

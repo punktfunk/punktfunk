@@ -5,6 +5,7 @@ use crate::motionprobe::{Drew, Rules, DT};
 use std::cell::RefCell;
 
 mod children;
+mod forms;
 
 /// The spring the tests send things on.
 const KC: (f64, f64) = crate::anim::springs::FOCUS.kc();

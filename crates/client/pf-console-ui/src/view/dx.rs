@@ -612,7 +612,9 @@ fn attribute(name: &str, value: &AttributeValue) -> Attr {
         "dark" => Attr::Dark(on()),
         "aims" => Attr::Aims(on()),
         "bare" => Attr::Bare(on()),
+        "outset" => Attr::Outset(length()),
         "flush" => Attr::Flush(on()),
+        "outlined" => Attr::Outlined(on()),
         "hides_focus" => Attr::HidesFocus(on()),
         "modal" => Attr::Modal(on()),
         "line" => Attr::Line(on()),
@@ -722,8 +724,8 @@ pub(crate) mod dioxus_elements {
             soft hides_focus id shift_x shift_y scale opacity exit shown recoil carousel moves_children
         }
         paint {
-            painter value width max_width most height fill grow least focusable bare flush autofocus current aims input
-            label id at pin cut flies_as
+            painter value width max_width most height fill grow least focusable bare outset flush outlined autofocus
+            current aims input label id at pin cut flies_as
             shift_x shift_y scale opacity number numbers enter exit shown lifts glides
         }
         mount { scope grow }
