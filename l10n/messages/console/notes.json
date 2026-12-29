@@ -357,5 +357,12 @@
 	"console_side_no_controller_body": "Line under console_side_no_controller_title and console_side_nobody_title. Split screen is the name of the panel that moves players between sides (console_map_title).",
 	"console_side_second_stream_title": "Title of the question a side of a split screen asks when its stream failed to start while another side plays. Its rows name the sides that play (console_side_left and its siblings), then Cancel.",
 	"console_side_second_stream_body": "Under that title. A row below joins the side it names: the people on this side move there, and this side closes.",
-	"console_map_about": "Line under console_map_title while the window shows one side: what a side is. A side is one part of a split window, holding the console or a stream; use the word console_map_new_side uses."
+	"console_map_about": "Line under console_map_title while the window shows one side: what a side is. A side is one part of a split window, holding the console or a stream; use the word console_map_new_side uses.",
+	"console_power_sleep": "Row of the menu that Back opens on the first screen: puts the device in the player's hands to sleep, not the host.",
+	"console_power_sleep_both": "Row of the same menu: puts this device and the default host to sleep. host: the host's name.",
+	"console_power_restart": "Row of the same menu: restarts this device.",
+	"console_power_shutdown": "Row of the same menu: turns this device off.",
+	"console_power_exit": "Last row of the same menu: closes Punktfunk and shows the computer's desktop.",
+	"console_power_unsupported": "Under a disabled row of the same menu, on one short line (60 characters), and after the dash of hostcard_action_failed.",
+	"console_power_refused": "Under a disabled row of the same menu, on one short line (60 characters), and after the dash of hostcard_action_failed: the system doesn't let this app sleep, restart or shut down the device now."
 }

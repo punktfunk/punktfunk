@@ -248,7 +248,10 @@ fn run_verb(verb: Verb, h: &HostRow, ctx: &mut Ctx, fx: &mut Outbox) {
 
 /// The key of the card a bare launch opens on: the stored default where it names a paired
 /// host's own card, else the only such card ([`pf_client_core::start::default_host`]).
-fn default_key<'a>(hosts: &'a [HostRow], s: &pf_client_core::trust::Settings) -> Option<&'a str> {
+pub(crate) fn default_key<'a>(
+    hosts: &'a [HostRow],
+    s: &pf_client_core::trust::Settings,
+) -> Option<&'a str> {
     let usable = || super::profiles::paired_hosts(hosts).filter(|h| !h.fp_hex.is_empty());
     let want = s.default_host.as_deref().filter(|w| !w.is_empty());
     if let Some(h) = want.and_then(|w| usable().find(|h| h.id.as_deref() == Some(w))) {

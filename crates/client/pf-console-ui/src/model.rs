@@ -224,6 +224,32 @@ pub struct HostAction {
     pub unavailable_reason: String,
 }
 
+/// What the device under this console can do to itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceVerb {
+    Sleep,
+    Restart,
+    ShutDown,
+}
+
+impl DeviceVerb {
+    pub fn label(self) -> &'static str {
+        match self {
+            DeviceVerb::Sleep => pf_l10n::console::console_power_sleep(),
+            DeviceVerb::Restart => pf_l10n::console::console_power_restart(),
+            DeviceVerb::ShutDown => pf_l10n::console::console_power_shutdown(),
+        }
+    }
+}
+
+/// One row of the device's own power menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceAction {
+    pub verb: DeviceVerb,
+    /// Why the system does not allow it, in the player's words. The row still shows, disabled.
+    pub refused: Option<String>,
+}
+
 /// Pairing ceremony state. One at a time: the ceremony is modal.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub enum PairPhase {
@@ -379,6 +405,8 @@ struct Common {
     bluetooth: BluetoothView,
     /// This app's Bluetooth access is refused, so the Steam Controller switch reveals nothing.
     bluetooth_off: bool,
+    /// Empty where the device's power is not this console's to offer.
+    device_actions: Vec<DeviceAction>,
 }
 
 /// One console's answers, each taken by that console alone.
@@ -752,6 +780,16 @@ impl ConsoleShared {
 
     pub(crate) fn bluetooth_off(&self) -> bool {
         self.common.lock().unwrap().bluetooth_off
+    }
+
+    /// What the device itself can do, in the order of the rows. With any, Back at the root opens
+    /// the power menu in place of the exit question.
+    pub fn set_device_actions(&self, actions: Vec<DeviceAction>) {
+        self.common.lock().unwrap().device_actions = actions;
+    }
+
+    pub(crate) fn device_actions(&self) -> Vec<DeviceAction> {
+        self.common.lock().unwrap().device_actions.clone()
     }
 
     pub fn set_licenses(&self, sections: Vec<LicenseSection>) {
@@ -1368,6 +1406,14 @@ pub enum ConsoleCmd {
     /// sends a [`crate::Device::update`].
     #[serde(skip)]
     AppUpdate(UpdateAsk),
+    /// Sleep, restart or shut down the device this console runs on, after asking `also_host` to
+    /// sleep where there is one. Never crosses a bridge: only the desktop session publishes
+    /// [`ConsoleShared::set_device_actions`].
+    #[serde(skip)]
+    DevicePower {
+        verb: DeviceVerb,
+        also_host: Option<Box<HostRow>>,
+    },
     /// Start, resume, pause or remove a title's download (`/api/v1/library/install/{id}`).
     /// The outcome is a notice ([`pf_client_core::library::InstallOutcome::notice`]), then a
     /// running refresh.

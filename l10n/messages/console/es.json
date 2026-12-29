@@ -415,5 +415,12 @@
 	"console_side_moved_here": "El jugador {number} juega ahora en esta zona",
 	"console_side_no_controller_body": "Otro jugador puede pasarse aquí desde «Pantalla dividida».",
 	"console_side_second_stream_title": "No se pudo iniciar una segunda transmisión",
-	"console_side_second_stream_body": "La otra transmisión sigue. Únete a una zona donde ya se está jugando."
+	"console_side_second_stream_body": "La otra transmisión sigue. Únete a una zona donde ya se está jugando.",
+	"console_power_sleep": "Suspender",
+	"console_power_sleep_both": "Suspender este dispositivo y {host}",
+	"console_power_restart": "Reiniciar",
+	"console_power_shutdown": "Apagar",
+	"console_power_exit": "Salir al escritorio",
+	"console_power_unsupported": "Este dispositivo no lo admite",
+	"console_power_refused": "Quizá haya otra sesión abierta o una app lo impida"
 }

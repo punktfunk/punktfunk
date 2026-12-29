@@ -415,5 +415,12 @@
 	"console_side_moved_here": "O jogador {number} agora joga nesta área",
 	"console_side_no_controller_body": "Outro jogador pode vir para cá pela “Tela dividida”.",
 	"console_side_second_stream_title": "Não foi possível iniciar uma segunda transmissão",
-	"console_side_second_stream_body": "A outra transmissão continua. Entre em uma área onde já estão jogando."
+	"console_side_second_stream_body": "A outra transmissão continua. Entre em uma área onde já estão jogando.",
+	"console_power_sleep": "Suspender",
+	"console_power_sleep_both": "Suspender este dispositivo e {host}",
+	"console_power_restart": "Reiniciar",
+	"console_power_shutdown": "Desligar",
+	"console_power_exit": "Sair para a área de trabalho",
+	"console_power_unsupported": "Este dispositivo não oferece suporte a isso",
+	"console_power_refused": "Talvez haja outra sessão aberta ou um app impedindo"
 }

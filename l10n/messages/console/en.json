@@ -427,5 +427,12 @@
 	"console_side_moved_here": "Player {number} plays on this side now",
 	"console_side_no_controller_body": "Another player can move here from “Split screen”.",
 	"console_side_second_stream_title": "Couldn't start a second stream",
-	"console_side_second_stream_body": "The other stream plays on. Join a side that plays instead."
+	"console_side_second_stream_body": "The other stream plays on. Join a side that plays instead.",
+	"console_power_sleep": "Sleep",
+	"console_power_sleep_both": "Sleep this device and {host}",
+	"console_power_restart": "Restart",
+	"console_power_shutdown": "Shut down",
+	"console_power_exit": "Exit to desktop",
+	"console_power_unsupported": "This device doesn't support it",
+	"console_power_refused": "Someone else may be signed in, or an app prevents it"
 }
