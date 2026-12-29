@@ -130,8 +130,6 @@ pub enum RowId {
     SecondScreen,
     PhoneRumble,
     PhoneGyro,
-    /// Raw BLE/USB capture instead of the OS pad.
-    Sc2Passthrough,
     /// Raw USB: touchpad, motion, adaptive triggers.
     DsCapture,
     /// `Settings.gamepadUiEnabled`. Only with `Device::fallback_ui` — otherwise
@@ -567,14 +565,6 @@ impl RowId {
                 store: Store::Extra(Extra::Bool(device_keys::PHONE_GYRO, false)),
                 ..setting("rotate-cw", "gyro_on_phone")
             },
-            RowId::Sc2Passthrough => RowFacts {
-                advanced: true,
-                // Apple asks before it captures a Steam Controller 2 (`sc2Capture`); Android
-                // captures one whenever it is present.
-                on: &[Apple],
-                store: Store::Extra(Extra::Bool(device_keys::SC2, true)),
-                ..setting("gamepad-2", "sc2_capture")
-            },
             RowId::DsCapture => RowFacts {
                 advanced: true,
                 // DualSense capture: the pad reaches webOS over Bluetooth HID, not hidraw, so the
@@ -716,7 +706,6 @@ pub(crate) mod device_keys {
     pub const SECOND_SCREEN: &str = "android.second_screen";
     pub const PHONE_RUMBLE: &str = "android.rumble_on_phone";
     pub const PHONE_GYRO: &str = "android.gyro_on_phone";
-    pub const SC2: &str = "android.sc2_capture";
     pub const DS_CAPTURE: &str = "android.ds_capture";
     pub const REDUCE_UI_RES: &str = "android.reduce_ui_resolution";
     /// The player's yes to HDR on a display with no headroom for it.
@@ -1104,7 +1093,6 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::PadHaptics,
             RowId::PadSpeaker,
             RowId::PadMic,
-            RowId::Sc2Passthrough,
             RowId::DsCapture,
         ],
     ),
@@ -1442,8 +1430,6 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
         // The phone's own motor and gyro, and its second screen: only a handheld sends its
         // screen (`Device::screen`), so a TV or a Mac never offers them.
         RowId::PhoneRumble | RowId::PhoneGyro | RowId::SecondScreen => ctx.device.screen.is_some(),
-        // A Mac's system lists a Steam Controller without the switch.
-        RowId::Sc2Passthrough => !is_mac(ctx),
         // A Mac window has no background session; Android and the other Apple devices do.
         RowId::BackgroundKeepAlive => !is_mac(ctx),
         RowId::SpatialAudio | RowId::Screen => ctx.device.spatial,
@@ -1513,27 +1499,9 @@ pub(super) fn changed_advanced(tab: usize, ctx: &Ctx) -> Vec<RowId> {
         .1
         .iter()
         .copied()
-        .filter(|id| {
-            advanced_here(*id, ctx) && row_on(*id, ctx.device.platform) && row_applies(*id, ctx)
-        })
+        .filter(|id| advanced(*id) && row_on(*id, ctx.device.platform) && row_applies(*id, ctx))
         .collect();
     changed(&offered, ctx)
-}
-
-/// The Steam Controller switch is on: a Bluetooth Steam Controller shows up.
-pub(crate) fn sc2_on(s: &pf_client_core::trust::Settings) -> bool {
-    RowId::Sc2Passthrough.extra_on(s)
-}
-
-/// While Controller type is Steam Controller 2, the switch it needs sits directly under that
-/// row, outside Advanced. It stays there once on, so it never leaves from under the cursor.
-pub(super) fn surfaced(id: RowId, ctx: &Ctx) -> bool {
-    id == RowId::Sc2Passthrough && ctx.settings.gamepad == "steamcontroller2"
-}
-
-/// [`advanced`], less a row [`surfaced`] here.
-pub(super) fn advanced_here(id: RowId, ctx: &Ctx) -> bool {
-    advanced(id) && !surfaced(id, ctx)
 }
 
 /// This device is a Mac.
@@ -2030,7 +1998,6 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             extra(),
         ),
         RowId::PhoneGyro => (None, m::player_gyro_on_phone(), extra()),
-        RowId::Sc2Passthrough => (None, m::player_sc2_capture(), extra()),
         RowId::DsCapture => (None, m::player_ds_capture(), extra()),
         RowId::AudioRoute => (None, m::player_audio_route(), extra()),
         RowId::CursorGestures => (None, m::player_cursor_gestures(), extra()),
@@ -2144,15 +2111,6 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::Screen => m::player_screen_hint().into(),
         RowId::SpatialAudio => m::player_spatial_audio_hint().into(),
         RowId::PadForward => m::player_gamepad_forwarding_hint().into(),
-        // The switch a Steam Controller needs, offered directly below, is off.
-        RowId::PadType
-            if surfaced(RowId::Sc2Passthrough, ctx)
-                && row_on(RowId::Sc2Passthrough, ctx.device.platform)
-                && row_applies(RowId::Sc2Passthrough, ctx)
-                && !sc2_on(ctx.settings) =>
-        {
-            two(m::player_gamepad_hint(), m::pad_sc2_capture_needed().into())
-        }
         RowId::PadType => m::player_gamepad_hint().into(),
         RowId::SystemButtons => m::player_system_buttons_hint().into(),
         RowId::PadRumble => m::player_pad_rumble_hint().into(),
@@ -2226,7 +2184,6 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::SecondScreen => m::player_second_screen_hint().into(),
         RowId::PhoneRumble => m::player_rumble_on_phone_hint().into(),
         RowId::PhoneGyro => m::player_gyro_on_phone_hint().into(),
-        RowId::Sc2Passthrough => m::player_sc2_capture_hint().into(),
         RowId::DsCapture => m::player_ds_capture_hint().into(),
         RowId::AudioRoute => m::player_audio_route_hint().into(),
         // The sentence is about the remote, whatever drives the page.

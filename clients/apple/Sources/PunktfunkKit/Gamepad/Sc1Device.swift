@@ -11,6 +11,8 @@ enum Sc1Device {
     /// The wireless dongle: one pad per interface 1…4.
     static let pidDongle = 0x1142
     static let usbPIDs = [pidWired, pidDongle]
+    /// The pad on Bluetooth, by firmware.
+    static let blePIDs = [0x1105, 0x1106]
 
     /// The Bluetooth input characteristic: 19-byte segments, `[header, 18 bytes]`, which the
     /// HID report id `0x03` turns into the segments core decodes.

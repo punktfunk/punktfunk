@@ -293,7 +293,6 @@
 	"console_switch_applet_mode": "Switch notice on the first menu when the app runs as an applet. button = the Switch button name, e.g. 'R'. 'Album' is the Switch's own name for it.",
 	"console_pad_fallback_name": "Switch / PS5 Controllers tab: a pad of a kind the console cannot name.",
 	"console_pad_player": "A player number, 1-based: the title of Change order (the number it waits on), the Switch / PS5 Controllers tab's detail line of a pad, and the start of a controller card's screen-reader text.",
-	"console_pad_switch_detail": "Foot text of the 'Not showing?' card on Apple. Quote the switch's label (player_sc2_capture) as translated.",
 	"console_pad_none_line_see_card": "Line under 'No controller' on the Controllers tab where the row ends in the 'Not showing?' card. Quote that card's title (console_pad_grants_card_title) as translated.",
 	"console_pad_link_usb": "Controllers tab: a controller card's line, how it is connected. Joined to the card's other states by ' · '.",
 	"console_pad_link_bluetooth": "Controllers tab: a controller card's line, how it is connected.",

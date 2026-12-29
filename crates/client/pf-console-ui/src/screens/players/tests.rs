@@ -2,7 +2,7 @@ use super::*;
 use crate::model::{BluetoothView, BtStep};
 use crate::pointer::PointerKind;
 use crate::screens::map::Split;
-use crate::screens::{Device, Nav, ScreenView};
+use crate::screens::{Nav, ScreenView};
 use crate::testbed::Testbed;
 use crate::textprobe::Run;
 use crate::theme::CardState;
@@ -257,28 +257,33 @@ fn right_from_the_cards_reaches_the_others_then_the_grants_card() {
     );
 }
 
-/// An iPad's row ends in "Not showing?" too: its foot names the switch, and OK opens the
-/// switch's screen. A Mac has no card.
+/// While this app may not use Bluetooth, an iPad's row ends in "Not showing?": its foot says what
+/// a Steam Controller needs, and OK opens the Settings app. A TV's card only says it. With access,
+/// and on a Mac, there is no card.
 #[test]
-fn an_ipad_ends_its_row_in_the_switch_card() {
+fn a_refused_bluetooth_ends_the_row_in_a_card() {
     let mut b = bed(Platform::Apple, &[]);
     b.device.screen = Some(crate::shell::DeviceScreen {
         full: (2732, 2048),
         safe: (2732, 2048),
     });
-    let all = b.with(|_, ctx, _| targets(ctx, &[], &[]));
-    assert_eq!(all, [Target::NoPads, Target::Add, Target::Grants]);
+    let card = Target::Missing(Missing::Bluetooth);
+    let row = |b: &mut Testbed<_>| b.with(|_, ctx, _| targets(ctx, &[], &[]));
+    assert_eq!(row(&mut b), [Target::NoPads, Target::Add]);
+    b.bluetooth_off = true;
+    assert_eq!(row(&mut b), [Target::NoPads, Target::Add, card]);
     let out = b.drive(&[RIGHT, RIGHT, OK]);
-    let foot = b.under().unwrap();
-    assert!(foot.contains("Steam Controller 2 passthrough"), "{foot}");
+    assert_eq!(b.under().unwrap(), pf_l10n::client::pad_sc2_bluetooth_off());
     assert!(matches!(out[2].1, Some(MenuPulse::Confirm)));
-    assert!(matches!(out[2].0.nav, Some(Nav::Push(ref b))
-        if matches!(**b, Screen::Grants(_))));
-    let mac = Device {
-        screen: None,
-        ..b.device.clone()
-    };
-    assert!(mac.pad_rows().is_empty());
+    assert_eq!(out[2].0.cmds, [PadAction::AppSettings.command("")]);
+
+    (b.device.screen, b.device.tv) = (None, true);
+    let out = b.drive(&[OK]);
+    assert!(matches!(out[0].1, Some(MenuPulse::Boundary)));
+    assert!(out[0].0.cmds.is_empty());
+
+    b.device.tv = false; // a Mac
+    assert_eq!(row(&mut b), [Target::NoPads, Target::Add]);
 }
 
 /// Several other devices fold into one card named by count; one keeps its name.

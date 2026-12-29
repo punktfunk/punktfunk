@@ -58,7 +58,7 @@ advanced setting changed**; choose that to see it. While you edit a
 | **Display** | **Smoothness buffer**, **Render scale**, **Full chroma (4:4:4)**, **10-bit SDR**, **V-Sync**, **Follow variable refresh**, **Host compositor**, **Video decoder**, **GPU**, **Low-latency mode**, **Keep screen awake**, **Game picture mode** |
 | **Input** | **Raw mouse input** |
 | **Audio** | **Audio quality**, **Play audio on**, **Echo cancellation**, **Audio processing** |
-| **Controllers** | **Forward controllers**, **Guide button**, **Controller haptics**, **Controller speaker**, **Controller microphone**, **Steam Controller 2 passthrough**, **DualSense over USB** |
+| **Controllers** | **Forward controllers**, **Guide button**, **Controller haptics**, **Controller speaker**, **Controller microphone**, **DualSense over USB** |
 
 ## Screen
 
@@ -204,7 +204,6 @@ Windows it is called **Check network…** there.
 | **Controller speaker** | On | Plays the sound a game sends to a DualSense's speaker on the controller. With **Menu sounds** on **Original**, the menus use the speaker too. | Linux, Windows, Android, LG TV |
 | **Speaker volume** | 100 % | How loud one controller's speaker plays. Set it on that controller's card under **Controllers**. 100 % is what the game sends. | Controller interface on Linux, Windows, Android and LG TV |
 | **Controller microphone** | Off | Sends the microphone of a DualSense connected by cable to the host. Muting it on the controller stops it. | LG TV |
-| **Steam Controller 2 passthrough** | Off | Passes a Steam Controller 2 or a 2015 Steam Controller straight to a Linux or Windows host. Its trackpads, gyro and haptics then work as if it were connected there. | iPhone, iPad and Apple TV: over Bluetooth. Mac: also over USB or with its dongle. Linux, Windows and Android always do this and have no switch. |
 | **DualSense over USB** | On | Makes rumble, adaptive triggers, the light bar and the gyro work on a DualSense or DualShock 4 connected by cable. | Android, LG TV |
 | **Rumble on this device** | Off | This device also vibrates when controller 1 rumbles, and with a controller's feedback in the menus. For a clip-on controller without a motor. | Android phones and tablets, iPhone, if they can vibrate |
 | **Gyro from this device** | Off | Tilting this device works as the gyro of controller 1 if that controller has none. | Android phones and tablets, iPhone, iPad, if they have a gyro |
@@ -385,7 +384,7 @@ while you edit one.
 | Video | **Video decoder**, **GPU**, **Keep screen awake**, **Game picture mode**, **Screen curve** |
 | Audio | **Spatial audio**, **Speaker**, **Microphone**, **Audio processing** |
 | Keyboard, mouse and touch | **Capture pointer for games**, **Raw mouse input**, **Long press to right-click** |
-| Controllers | **Controller rumble**, **Controller haptics**, **Controller speaker**, **Speaker volume**, **Controller microphone**, **Steam Controller 2 passthrough**, **DualSense over USB**, **Rumble on this device**, **Gyro from this device** |
+| Controllers | **Controller rumble**, **Controller haptics**, **Controller speaker**, **Speaker volume**, **Controller microphone**, **DualSense over USB**, **Rumble on this device**, **Gyro from this device** |
 | The app itself | **Show advanced**, **Advanced statistics**, **Statistics position**, **Interface size**, **Exit hint** and everything under [Interface](#interface) |
 
 **Share clipboard** isn't in **Settings**. You turn it on for each host, on the host's page: see
