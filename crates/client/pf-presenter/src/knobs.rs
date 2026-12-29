@@ -42,6 +42,9 @@ pub(crate) struct Knobs {
     pub(crate) present_backend: Option<String>,
     /// `PUNKTFUNK_PRESENTER=arrival` forces the latency drain without a rebuild.
     pub(crate) presenter_arrival: bool,
+    /// `PUNKTFUNK_UPSCALE=fsr1|easu`: FSR 1 for a picture that grows on both axes, `easu`
+    /// without its sharpen pass (`vk::setup::upscale_knob`). Unset keeps the filter ladder.
+    pub(crate) upscale: Option<String>,
     /// `PUNKTFUNK_OSD_SCALE`: a positive factor on the display's own scale for the overlay.
     pub(crate) osd_scale: Option<f32>,
     /// `PUNKTFUNK_DRM_CARD=<n>`: SDL's KMSDRM device index.
@@ -87,6 +90,7 @@ pub(crate) fn read() -> Knobs {
         present_mode: var("PUNKTFUNK_PRESENT_MODE"),
         present_backend: var("PUNKTFUNK_PRESENT_BACKEND"),
         presenter_arrival: var("PUNKTFUNK_PRESENTER").as_deref() == Some("arrival"),
+        upscale: var("PUNKTFUNK_UPSCALE"),
         osd_scale: var("PUNKTFUNK_OSD_SCALE")
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.0),

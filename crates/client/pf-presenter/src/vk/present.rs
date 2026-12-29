@@ -137,8 +137,9 @@ struct FramePlan {
     source: Option<(vk::Image, u32, u32)>,
     /// Where `source` lands on the swapchain image; `None` when nothing would show.
     placement: Option<Placement>,
-    /// A fractional scale the filter ladder (`scale.rs`) draws.
-    filtered: Option<Placement>,
+    /// A placement the scale pass (`scale.rs`) draws, and how: the filter ladder for a
+    /// fractional scale, or the upscaler.
+    filtered: Option<(Placement, crate::scale::Filter)>,
     /// The planes this frame's CSC samples and how; a `Redraw` replays them.
     last: Option<DirectLast>,
     /// The CSC pass draws straight into the swapchain image here.
@@ -591,8 +592,9 @@ impl Presenter {
     }
 
     /// Where side `at`'s picture lands in its `rect` of swapchain image `index`, and which
-    /// path draws it ([`sides::route`] over `sides` sides in this present). A fractional scale
-    /// goes through the filter ladder (`scale.rs`); whole-number scales blit exactly. Both
+    /// path draws it ([`sides::route`] over `sides` sides in this present). The scale pass
+    /// (`scale.rs`) takes a fractional scale through the filter ladder and, with the upscaler
+    /// on, any growth through it; other whole-number scales blit exactly. Both
     /// shader paths draw through the overlay's framebuffers, so those must exist. Direct CSC
     /// into the swapchain image takes the whole picture at an exact scale, from a lane that
     /// samples on this device; everything else takes the video image. A real frame from the
@@ -631,6 +633,7 @@ impl Presenter {
             });
         let targets_ready = self.targets.overlay.framebuffers.len() == self.targets.images.len();
         let last = self.sampled_planes(at, lane);
+        let filter = placement.and_then(|p| crate::scale::filter_for(self.upscale, &p));
         let route = match (source, placement) {
             (Some((_, w, h)), Some(p)) => sides::route(RouteFacts {
                 sides,
@@ -638,7 +641,7 @@ impl Presenter {
                 src: last.map(|l| l.src),
                 from_slot,
                 targets_ready,
-                fractional: crate::scale::needs_filter(&p),
+                filtered: filter.is_some(),
                 whole: p.src_x == 0.0
                     && p.src_y == 0.0
                     && p.src_w == f64::from(w)
@@ -646,11 +649,11 @@ impl Presenter {
             }),
             _ => Route::Blit,
         };
-        let filtered = match (route, placement, &self.sides[at].video) {
-            (Route::Filtered, Some(p), Some(v)) => {
-                self.scale
-                    .prepare(&self.device, &self.mem_props, v.height, &p, v.view)?;
-                Some(p)
+        let filtered = match (route, placement, filter, &self.sides[at].video) {
+            (Route::Filtered, Some(p), Some(filter), Some(v)) => {
+                let mem = &self.mem_props;
+                (self.scale).prepare(&self.device, mem, v.height, &p, v.view, filter)?;
+                Some((p, filter))
             }
             _ => None,
         };
@@ -686,8 +689,11 @@ impl Presenter {
             // stays a bilinear blit until the import also asks for SAMPLED.
             let path = if direct.is_some() {
                 "direct"
-            } else if filtered.is_some() {
-                "filtered"
+            } else if let Some((_, filter)) = filtered {
+                match filter {
+                    crate::scale::Filter::Ladder => "filtered",
+                    crate::scale::Filter::Upscale(_) => "upscaled",
+                }
             } else if crate::scale::needs_filter(&p) {
                 "bilinear blit"
             } else {
@@ -1084,7 +1090,7 @@ impl Presenter {
     }
 
     /// Put the sides' pictures on swapchain image `index` where the direct pass did not: a lone
-    /// side's filter ladder for a fractional scale, else a clear around the pictures and a
+    /// side's scale pass where its plan filters, else a clear around the pictures and a
     /// blit of each. Returns the layout the image is left in.
     ///
     /// # Safety
@@ -1101,7 +1107,7 @@ impl Presenter {
         }
         let filtered =
             lone.and_then(|plan| Some((plan.filtered?, self.sides[plan.at].video.as_ref()?)));
-        if let Some((p, v)) = filtered {
+        if let Some(((p, filter), v)) = filtered {
             // The CSC pass leaves the video image in TRANSFER_SRC; the blit path and the
             // next `Redraw` expect it back there.
             barrier(
@@ -1120,6 +1126,7 @@ impl Presenter {
                     &p,
                     self.targets.overlay.framebuffers[index as usize],
                     self.targets.extent,
+                    filter,
                 )
             };
             barrier(

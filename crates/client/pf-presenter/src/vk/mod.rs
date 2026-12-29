@@ -270,6 +270,9 @@ pub struct Presenter {
     /// Filtered video scale into the swapchain; its output pass shares the overlay's
     /// framebuffers. Rebuilt with the overlay pipe on an HDR flip.
     scale: crate::scale::ScalePass,
+    /// The upscaler a picture that grows is drawn with (`knobs.upscale`). `None` keeps the
+    /// filter ladder.
+    upscale: Option<crate::scale::Upscale>,
     /// CSC straight into the swapchain image; rebuilt with the overlay pipe on an HDR flip.
     direct: crate::csc::DirectPass,
     /// The sides this window shows, each with what it keeps between presents, in the order

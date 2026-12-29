@@ -970,6 +970,7 @@ impl Presenter {
             video_export,
             overlay_pipe: m.overlay_pipe,
             scale: m.scale,
+            upscale: upscale_knob(knobs),
             direct: m.direct,
             sides: Vec::new(),
             last_submit_us: 0,
@@ -1652,6 +1653,22 @@ pub fn list_adapters() -> Result<Vec<String>> {
         }
     }
     Ok(names)
+}
+
+/// The upscaler `PUNKTFUNK_UPSCALE` names: `fsr1` is both passes, `easu` the upscale pass
+/// alone. A value it does not know is logged and ignored.
+fn upscale_knob(knobs: &Knobs) -> Option<crate::scale::Upscale> {
+    let value = knobs.upscale.as_deref()?;
+    let upscale = match value {
+        "fsr1" => Some(crate::scale::Upscale { sharpen: true }),
+        "easu" => Some(crate::scale::Upscale { sharpen: false }),
+        _ => None,
+    };
+    match upscale {
+        Some(upscale) => tracing::info!(?upscale, "upscaler on"),
+        None => tracing::warn!(value, "PUNKTFUNK_UPSCALE takes fsr1 or easu; ignoring it"),
+    }
+    upscale
 }
 
 /// Whether the device the knobs would present on imports D3D11 textures (`win_capable`:
