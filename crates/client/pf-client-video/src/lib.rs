@@ -61,8 +61,10 @@ pub mod video_vk;
     target_os = "horizon"
 ))]
 pub mod video_csc_spv;
+// Push constants for the FSR 1 passes. Arithmetic only, so it builds and tests everywhere.
 #[cfg(desktop)]
 mod video_software;
+pub mod video_upscale;
 // Native VAAPI: pf-vaapi plans into dlopen'd libva, DRM-PRIME dmabufs for the presenter.
 // Only VAAPI rung. It is `verified: false`, so `auto` never tries it before a usable Vulkan rung;
 // pin `PUNKTFUNK_DECODER=native-vaapi` to run it first. Evidence: `video_caps`.
