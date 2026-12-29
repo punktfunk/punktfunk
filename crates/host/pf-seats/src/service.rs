@@ -284,6 +284,7 @@ impl<B: PlatformBackend> SeatService<B> {
                 first.get_or_insert(error);
             }
         }
+        self.backend.startup_over();
         first.map_or(Ok(()), Err)
     }
 
