@@ -13,9 +13,8 @@ ring/view.rs color 3
 screens/add_controller.rs size 1
 screens/card_menu/view.rs size 5
 screens/change_order/view.rs size 5
-screens/home.rs size 4
-screens/home/tile.rs size 30
-screens/home/view.rs size 5
+screens/home/tile.rs size 9
+screens/home/view.rs size 4
 screens/input_test.rs size 1
 screens/input_test/view.rs size 5
 screens/key_combo_editor/view.rs size 5

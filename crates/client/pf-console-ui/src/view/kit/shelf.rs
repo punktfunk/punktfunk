@@ -26,6 +26,8 @@ const NEAR: usize = 24;
 const NARROW_H: [f64; 3] = [169.0, 186.0, 162.0];
 /// The heading, with the air down to the covers, design units.
 const HEADING_H: f64 = 30.0;
+/// Between the heading and its note.
+const NOTE_GAP: f64 = 10.0;
 /// What is built changes once focus has gone this many covers, not with every one.
 const STEP: usize = 8;
 
@@ -35,6 +37,14 @@ fn narrow_height(height: f64) -> f64 {
         .iter()
         .position(|h| height >= *h);
     height.min(NARROW_H[kind.unwrap_or(2)])
+}
+
+/// How high the covers are of a shelf that is `height` high, on a page `width` wide.
+pub(crate) fn cover_height(height: f64, width: f64) -> f64 {
+    match width < NARROW_UNDER {
+        true => narrow_height(height),
+        false => height,
+    }
 }
 
 /// The covers a row of `len` builds while it stands at `at`.
@@ -59,6 +69,8 @@ pub(crate) fn Shelf(
     /// Names the row among the others of its screen, and with a title's id a cover ([`on_shelf`]).
     id: String,
     heading: Option<String>,
+    /// After the heading and quieter: why these titles are here.
+    note: Option<String>,
     titles: Rc<[Title]>,
     covers: Shown,
     on: Option<usize>,
@@ -71,8 +83,13 @@ pub(crate) fn Shelf(
     #[props(default)] words: Words,
     /// [`Cover`]'s, for the one in focus.
     flies_as: Option<String>,
-    /// What stands before the first cover, a focus target of the screen's own.
+    /// What stands before the first cover, as high as the covers ([`cover_height`]), each a focus
+    /// target of the screen's own.
     lead: Option<Element>,
+    /// Without it the row keeps its place and draws its frames empty: one of many, far from what
+    /// shows.
+    #[props(default = true)]
+    built: bool,
     onpick: EventHandler<usize>,
     onfocus: EventHandler<usize>,
     onblur: Option<EventHandler<usize>>,
@@ -89,8 +106,11 @@ pub(crate) fn Shelf(
     if let Some(on) = on {
         stands.set(on);
     }
-    let built = near(stands.get(), titles.len());
-    let (before, after) = (built.start, titles.len() - built.end);
+    let near = match built {
+        true => near(stands.get(), titles.len()),
+        false => 0..0,
+    };
+    let (before, after) = (near.start, titles.len() - near.end);
     let pitch = height * TALL + gap;
     // With the gap that the row puts beside it, a spacer is as wide as its covers with theirs.
     let spacer = |covers: usize| pitch * covers as f64 - gap;
@@ -123,7 +143,12 @@ pub(crate) fn Shelf(
         column { whole: 0.0, fill: true, onroom: move |e| take(&mut area, &e),
             if let Some(heading) = heading {
                 column { height: HEADING_H,
-                    text { style: Type::ROW, tone: Tone::TEXT, "{heading}" }
+                    row { gap: NOTE_GAP, center: true,
+                        text { style: Type::ROW, tone: Tone::TEXT, "{heading}" }
+                        if let Some(note) = note {
+                            text { style: Type::NOTE, tone: Tone::THIRD, "{note}" }
+                        }
+                    }
                 }
             }
             {children}
@@ -143,7 +168,7 @@ pub(crate) fn Shelf(
                         painter: Painted::new(Ahead { pitch, gap }),
                     }
                 }
-                {built.map(cover)}
+                {near.map(cover)}
                 if after > 0 {
                     paint {
                         width: spacer(after),

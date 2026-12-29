@@ -6,6 +6,7 @@
 use super::*;
 use crate::console::ConsoleHandles;
 use crate::screens::pair::{Offer, Pair};
+use crate::screens::ConnectIntent;
 use pf_client_core::sides::Rect as Part;
 
 fn console(handles: &ConsoleHandles, stack: Vec<Screen>) -> Shell {
@@ -50,10 +51,12 @@ fn two_consoles_pair_one_host_wake_another_and_keep_their_answers() {
         "the hosts are listed once for both"
     );
 
-    // A asks the attic's host for access; B wakes Office Tower, the second tile.
+    // A asks the attic's host for access; B connects to Office Tower, which sleeps.
     a.handle_menu(MenuEvent::Confirm);
-    b.handle_menu(MenuEvent::Move(MenuDir::Right));
-    b.handle_menu(MenuEvent::Confirm);
+    b.apply(Outbox {
+        connect: Some(ConnectIntent::to_host(&rows[1], None)),
+        ..Outbox::default()
+    });
     let (sent_a, sent_b) = (ha.bus.drain(), hb.bus.drain());
     let asked = (sent_a.iter())
         .find_map(|c| match c {

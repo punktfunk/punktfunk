@@ -24,12 +24,12 @@ pub(crate) enum Key {
 }
 
 impl Key {
-    /// The row's name in the tree, and what the state calls it by.
+    /// The row's name in the tree, and what the state calls it by. There is no space in it.
     pub(crate) fn id(&self) -> String {
         match self {
             Key::Continue => "continue".into(),
             Key::Row(row) => row.id().into(),
-            Key::Genre(genre) => format!("genre:{genre}"),
+            Key::Genre(genre) => format!("genre:{}", genre.replace(' ', "_")),
         }
     }
 }

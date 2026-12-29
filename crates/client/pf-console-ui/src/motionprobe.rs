@@ -85,11 +85,6 @@ impl Rules {
         broken
     }
 
-    /// Where the last frame had the thing called `name`.
-    pub(crate) fn last(&self, name: &str) -> Option<Rect> {
-        self.was[1].get(name).map(|w| w.0)
-    }
-
     /// An input may take the plate elsewhere.
     pub(crate) fn acted(&mut self) {
         self.rests = None;

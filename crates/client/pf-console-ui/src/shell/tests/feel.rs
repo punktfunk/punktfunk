@@ -10,7 +10,7 @@ fn home() -> (Shell, ConsoleShared, LibraryShared) {
     let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.fake_clock = Some((100.0, 0.0));
     s.hands = Some(Hands::Pad);
-    s.sync();
+    draw(&mut s);
     (s, console, library)
 }
 
@@ -55,13 +55,14 @@ fn a_press_plays_what_it_led_to() {
     finish_motion(&mut s);
     assert_eq!(s.handle_menu(MenuEvent::Back), Some(MenuPulse::Back));
     finish_motion(&mut s);
-    assert_eq!(s.handle_menu(MenuEvent::Tertiary), Some(MenuPulse::Tab));
+    assert_eq!(s.handle_menu(MenuEvent::JumpForward), Some(MenuPulse::Tab));
     let (mut s, _console, _library) = home();
     assert_eq!(s.handle_menu(MenuEvent::Confirm), Some(MenuPulse::Launch));
     assert_eq!(s.handle_menu(MenuEvent::Back), Some(MenuPulse::Back));
-    // The second host sleeps: OK wakes it, and the wake card opens.
-    let (mut s, _console, _library) = home();
-    s.handle_menu(MenuEvent::Move(MenuDir::Right));
+    // The host in use sleeps: OK wakes it, and the wake card opens.
+    let (mut s, console, _library) = home();
+    console.set_hosts(hosts().split_off(1));
+    draw(&mut s);
     assert_eq!(s.handle_menu(MenuEvent::Confirm), Some(MenuPulse::Open));
 }
 

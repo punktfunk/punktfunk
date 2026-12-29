@@ -1,97 +1,170 @@
 //! What Home knows between two inputs, and the one place it acts.
 //!
-//! Focus is the tree's. Home keeps what the tree says of it: the tile the row goes by, whether a
-//! verb or the games have focus instead, and the tile the row came to rest on. The games are a
-//! state of their own that Home holds. Their messages come through Home, which takes the steps that
-//! lead from the hosts to the games and back.
+//! Home shows the host in use ([`in_use`]), whose titles stand in rows. Focus is called by its name
+//! in the tree: a title keeps it while rows and titles come and go around it. Until a person moves
+//! focus it stands where a person most likely wants it ([`Cut::seat`]), so it goes from the desktop
+//! to the first title once those are here.
 
-use super::{action_text, ActionTile};
-use super::{
-    default_key, host_status, is_default, offer, on_ok, playing_side, preset, run_verb, slot_at,
-    status, verbs, OnOk, Slot, Verb, ADD_KEY, SCAN_KEY, UPDATE_KEY,
-};
+use super::cut::{Cut, From, Item};
+use super::rows::Holds;
+use super::tile::{host_status, HostCard};
+use crate::art::pictures::{TitleArt, Wide};
+use crate::art::{ArtBudget, Covers};
 use crate::glyphs::{Hint, HintKey};
+use crate::library::{LibraryGame, LibraryPhase, DESKTOP_ID};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::screens::add_host::AddHost;
-use crate::screens::card_menu::CardMenu;
-use crate::screens::library::{self, Library};
+use crate::screens::card_menu::{Action, CardMenu, Cover, Msg as MenuMsg};
+use crate::screens::library::LibraryScreen;
 use crate::screens::pair::{Offer, Pair};
-use crate::screens::{update, ConnectIntent, Ctx, Focus, Outbox, Screen, ScreenState};
+use crate::screens::{
+    map, profiles, update, ConnectIntent, Ctx, Focus, Nav, Outbox, Screen, ScreenState,
+};
 use crate::shell::Tab;
+use crate::view::kit::{on_shelf, opened_size};
 use crate::view::Hosted;
-use pf_client_core::menu_nav::{MenuDir, MenuPulse};
-use std::borrow::Cow;
+use pf_client_core::menu_nav::MenuPulse;
+use pf_client_core::trust::Settings;
+use pf_l10n::{client as c, common, console as m};
+use std::cell::RefCell;
+use std::rc::Rc;
 
-/// The keys of the actions after the hosts. Only a version on offer has the last one.
-const ACTIONS: [&str; 3] = [ADD_KEY, SCAN_KEY, UPDATE_KEY];
+/// The card that adds a host, on the page that asks for one. A host's key starts with no `\0`.
+pub(super) const ADD: &str = "\0add";
+/// The tile of a newer version of this app.
+const UPDATE: &str = "\0update";
+/// Rows built on either side of one that shows or has focus.
+const NEAR: usize = 2;
 
-/// Where focus is on Home.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Spot {
-    /// On the tile the row goes by.
-    #[default]
-    Tile,
-    /// On that tile's verb `i`.
-    Verb(usize),
-    /// In the games under the row. Which title that is, they know.
+/// The host that the console is on: the stored one ([`pf_client_core::start::default_host`]) while
+/// it is paired, else the first that is.
+pub(crate) fn in_use<'h>(hosts: &'h [HostRow], settings: &Settings) -> Option<&'h HostRow> {
+    let paired = || profiles::paired_hosts(hosts);
+    let stored = settings.default_host.as_deref();
+    let stored = stored.filter(|id| !id.is_empty());
+    let named = |h: &&HostRow| stored.is_some() && h.id.as_deref() == stored;
+    paired().find(named).or_else(|| paired().next())
+}
+
+/// A button on a page that is one sentence, and what it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Act {
+    Wake,
+    /// Connect though the host seems to be away: one behind a router can be there all the same.
+    Connect,
+    Retry,
+    PairAgain,
+    Desktop,
     Games,
+    Details,
 }
 
-/// What a verb's node is called. Host keys start with no `\0`.
-pub(super) fn verb_id(i: usize) -> String {
-    format!("\0verb{i}")
+impl Act {
+    /// What its button is called in the tree.
+    pub(super) fn id(self) -> String {
+        format!("{self:?}")
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Act::Wake => m::console_verb_wake(),
+            Act::Connect => common::common_connect(),
+            Act::Retry => common::common_retry(),
+            Act::PairAgain => m::console_card_pair_again(),
+            Act::Desktop => c::lib_stream_desktop(),
+            Act::Games => m::console_verb_games(),
+            Act::Details => m::console_verb_details(),
+        }
+    }
+
+    pub(super) fn icon(self) -> Option<&'static str> {
+        match self {
+            Act::Wake => Some("power"),
+            Act::Desktop => Some("monitor"),
+            Act::Retry => Some("refresh-cw"),
+            _ => None,
+        }
+    }
 }
 
-/// The keys of the row's tiles: the hosts', then the actions'.
-pub(super) fn keys<'c>(ctx: &'c Ctx) -> impl Iterator<Item = String> + 'c {
-    let actions = &ACTIONS[..2 + usize::from(offer(ctx).is_some())];
-    let actions = actions.iter().map(|k| k.to_string());
-    ctx.hosts.iter().map(|h| h.key.clone()).chain(actions)
+/// One sentence in place of the rows, a line under it, and what a person can do.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Says {
+    /// The icon over it.
+    pub(super) mark: &'static str,
+    pub(super) sentence: String,
+    pub(super) line: Option<String>,
+    /// It is a wait, and `line` says for what.
+    pub(super) waits: bool,
+    /// The first one is the page's first action.
+    pub(super) acts: Vec<Act>,
+}
+
+/// What Home shows.
+pub(crate) enum Page<'c> {
+    /// No host is paired: those to choose from.
+    Asks(Vec<&'c HostRow>),
+    Says(Says),
+    Rows(Rc<Cut>),
+}
+
+/// A tile before the titles of Continue.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Lead {
+    pub(super) id: String,
+    pub(super) icon: &'static str,
+    pub(super) name: String,
+    pub(super) line: String,
+}
+
+/// What the last frame drew.
+pub(crate) struct Seen {
+    pub(super) k: f64,
+    /// What the targets are called of which any part showed.
+    pub(super) shows: Vec<String>,
+    /// How high those of Continue were, px.
+    pub(super) cover: Option<f32>,
 }
 
 #[derive(Default)]
 pub(crate) struct Home {
-    /// The tile the row goes by: a host's key, or an action's sentinel. Hosts come and go around it,
-    /// so its key says which it is.
-    pub(crate) key: Option<String>,
-    pub(super) on: Spot,
-    /// The tile the row came to rest on, while it is still the row's.
-    rests: Option<String>,
-    /// Browse games asked for the games; focus goes down once they have titles.
-    browse: bool,
-    /// The games of the host the row rested on last. Boxed: every other screen is small.
-    pub(super) games: Option<Box<Library>>,
+    /// The host in use as the last frame had it: the shell asks without the console's data.
+    pub(super) host: Option<Box<HostRow>>,
+    /// What has focus, once a person moved it.
+    pub(super) on: Option<String>,
+    /// The cover that had focus before that one: its picture fades out.
+    left: Option<String>,
+    /// The list whose failure Retry was pressed on: it loads until another comes.
+    retried: Option<u64>,
+    /// Whose list the shared one is to be: the host, and who plays there.
+    asked: Option<(String, Option<String>)>,
+    pub(super) covers: Box<Covers>,
+    art: Box<TitleArt>,
+    /// The covers in focus and next to it that have opened, or can.
+    pub(super) wide: Vec<(String, Wide)>,
+    /// Counts the covers that turned out not to load.
+    failed: u64,
+    /// The rows that the last frame showed.
+    pub(super) shown: Vec<String>,
+    cut: RefCell<Option<Rc<Cut>>>,
 }
 
 pub(crate) enum Msg {
-    /// Focus is on the tile with this key.
+    /// Focus is on what is called so in the tree.
     Reached(String),
-    ReachedVerb(usize),
-    /// The row stands on the tile with this key.
-    Rests(String),
-    Go(Spot),
-    /// Back from the verbs or the games, to the row.
-    Back,
-    /// OK on the row's tile.
+    /// OK on what has focus.
     Open,
-    Run(Verb),
-    /// The menu of the row's host.
+    /// The details of what has focus.
+    Details,
+    /// The menu of what has focus.
     Options,
-    Settings,
-    /// What Home shows is another thing now. The row's tile was the `at`th, and `games` is what the
-    /// games are to follow.
-    Changed {
-        at: usize,
-        games: Option<library::Msg>,
-    },
-    /// The games' own.
-    Games(library::Msg),
-    /// Fetch the games of the host the row rests on, if they are to stand under it and do not. The
-    /// shell says so before each frame in which no connect is up.
+    Do(Act),
+    /// Home showed these rows before, and this had focus.
+    Changed(Option<Rc<Cut>>, Option<String>),
+    Frame(Seen),
+    /// Fetch the titles of the host in use, if they are not here. The shell says so before each
+    /// frame in which no connect is up.
     Fetch,
-    /// Down to the games of the row's host, once they are here. Refused where there will be none:
-    /// at a host that is offline or not paired.
-    Browse,
 }
 
 impl ScreenState for Home {
@@ -99,332 +172,632 @@ impl ScreenState for Home {
 
     fn step(&mut self, msg: Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match msg {
-            Msg::Reached(key) => {
-                self.up(Spot::Tile, ctx);
-                // The row's own tile again: a jump from a verb found no tile further on.
-                if self.key.as_ref() == Some(&key) {
-                    return Some(MenuPulse::Boundary);
+            Msg::Reached(name) => {
+                let had = self.at(ctx);
+                if had.as_ref() != Some(&name) {
+                    self.left = had;
+                    self.on = Some(name);
                 }
-                self.key = Some(key);
-                (self.rests, self.browse) = (None, false);
                 Some(MenuPulse::Move)
             }
-            Msg::ReachedVerb(i) => {
-                self.up(Spot::Verb(i), ctx);
-                Some(MenuPulse::Move)
-            }
-            Msg::Rests(key) => {
-                self.rests = Some(key);
+            Msg::Open => self.open(ctx, fx),
+            Msg::Details => self.details(ctx, fx),
+            Msg::Options => self.options(ctx, fx),
+            Msg::Do(act) => self.act(act, ctx, fx),
+            Msg::Changed(was, on) => {
+                self.changed(was.as_deref(), ctx);
+                let at = self.at(ctx);
+                fx.focus = at.filter(|at| on.as_ref() != Some(at)).map(Focus::On);
                 None
             }
-            Msg::Go(to) => {
-                self.go(to, ctx, fx);
-                Some(MenuPulse::Move)
-            }
-            Msg::Back => {
-                self.go(Spot::Tile, ctx, fx);
-                Some(MenuPulse::Back)
-            }
-            Msg::Open => {
-                self.open(ctx, fx);
-                Some(MenuPulse::Confirm)
-            }
-            Msg::Run(verb) => {
-                if let Slot::Host(h) = self.slot(ctx.hosts) {
-                    run_verb(verb, h, ctx, fx);
-                }
-                Some(MenuPulse::Confirm)
-            }
-            Msg::Options => match self.focused(ctx.hosts) {
-                Some(h) => {
-                    fx.options(CardMenu::for_host(h));
-                    Some(MenuPulse::Confirm)
-                }
-                None => Some(MenuPulse::Boundary),
-            },
-            Msg::Settings => {
-                fx.tab = Some(Tab::Settings);
-                Some(MenuPulse::Confirm)
-            }
-            Msg::Changed { at, games } => {
-                if let (Some(msg), Some(games)) = (games, self.games.as_mut()) {
-                    games.step(msg, ctx, fx);
-                }
-                // The games send focus to their own title, which is where it is only while it is there.
-                fx.focus = fx.focus.take().filter(|_| self.below());
-                self.keep(at, ctx);
-                if !self.has(self.on, ctx) {
-                    self.go(Spot::Tile, ctx, fx);
-                }
-                self.browse_down(ctx, fx);
+            Msg::Frame(seen) => {
+                self.frame(&seen, ctx);
                 None
             }
-            Msg::Games(msg) => self.in_games(msg, ctx, fx),
             Msg::Fetch => {
-                let host = self.wants_shelf(ctx.hosts, &ctx.library.req().host)?;
-                self.games = Some(Box::new(Library::embedded(host)));
+                let host = self.wants(ctx.hosts, ctx.settings, &ctx.library.req().host)?;
+                self.asked = Some(who(host));
                 fx.cmds.push(ConsoleCmd::fetch_library(host));
-                if self.below() {
-                    self.go(Spot::Tile, ctx, fx);
-                }
                 None
-            }
-            Msg::Browse => {
-                let focused = self.focused(ctx.hosts);
-                self.browse = focused.is_some_and(|h| h.paired && h.online);
-                let taken = self.browse.then_some(MenuPulse::Move);
-                self.browse_down(ctx, fx);
-                taken
             }
         }
     }
 
     fn title(&self) -> String {
-        pf_l10n::console::console_home_title().into()
+        m::console_tab_home().into()
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
-        if let Some(shelf) = self.shelf() {
-            return shelf.hints(ctx);
+        let mut hints = Vec::new();
+        let mut hint = |key, words: &str| hints.push(Hint::new(key, words.to_owned()));
+        match self.page(ctx) {
+            Page::Asks(hosts) => {
+                let on = self.at(ctx);
+                let host = hosts.iter().find(|h| on.as_ref() == Some(&h.key));
+                hint(
+                    HintKey::Confirm,
+                    host.map_or(c::hosts_add(), |h| Asked::of(h).word()),
+                );
+                hint(HintKey::Tertiary, c::hosts_rescan());
+                if host.is_some() {
+                    hint(HintKey::Secondary, c::hosts_add());
+                }
+            }
+            Page::Says(says) => {
+                let on = self.at(ctx);
+                let act = says.acts.iter().find(|a| on == Some(a.id()));
+                if let Some(act) = act {
+                    hint(HintKey::Confirm, act.label());
+                }
+            }
+            Page::Rows(cut) => match self.item(&cut, ctx) {
+                Some(On::Title(host, game)) => {
+                    hint(HintKey::Confirm, LibraryScreen::ok_word(host, game));
+                    hint(HintKey::Tertiary, m::console_hint_details());
+                    hint(HintKey::Secondary, m::console_hint_options());
+                }
+                Some(On::Desktop(_)) => {
+                    hint(HintKey::Confirm, c::lib_desktop_action());
+                    hint(HintKey::Tertiary, m::console_hint_details());
+                    hint(HintKey::Secondary, m::console_hint_options());
+                }
+                Some(On::Update) => hint(HintKey::Confirm, c::appupdate_show()),
+                Some(On::Collection(..)) => hint(HintKey::Confirm, common::common_open()),
+                None => {}
+            },
         }
-        let word = match on_ok(&self.slot(ctx.hosts)) {
-            OnOk::Add => pf_l10n::client::hosts_add(),
-            OnOk::Rescan => pf_l10n::client::hosts_rescan(),
-            OnOk::Update => pf_l10n::client::appupdate_show(),
-            OnOk::Pair(_) => pf_l10n::console::console_card_pair(),
-            OnOk::Games => pf_l10n::console::console_verb_games(),
-            OnOk::Details(_) => pf_l10n::console::console_verb_details(),
-            OnOk::WakeConnect(_) => pf_l10n::console::console_hint_wake_connect(),
-            OnOk::Connect(_) => pf_l10n::common::common_connect(),
-        };
-        let mut hints = vec![Hint::new(HintKey::Confirm, word)];
-        if self.focused(ctx.hosts).is_some() {
-            hints.push(Hint::new(
-                HintKey::Secondary,
-                pf_l10n::console::console_hint_options(),
-            ));
-        }
-        hints.push(Hint::new(
-            HintKey::Tertiary,
-            pf_l10n::client::hosts_open_settings(),
-        ));
         if ctx.device.can_quit() {
             let word = match ctx.console.device_actions().is_empty() {
-                true => pf_l10n::console::console_hint_quit(),
+                true => m::console_hint_quit(),
                 false => pf_l10n::client::hostcard_section_power(),
             };
-            hints.push(Hint::new(HintKey::Back, word));
+            hint(HintKey::Back, word);
         }
         hints
     }
 
-    /// The focused tile as a screen reader speaks it: the name, then what the card draws
-    /// round it — the line, the preset, the star and who plays.
+    /// What has focus, with the line under it.
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
-        if let Some(shelf) = self.shelf() {
-            return shelf.announcement(ctx);
-        }
-        let hosts = ctx.hosts;
-        let slot = self.slot(hosts);
-        if let (Spot::Verb(i), Slot::Host(h)) = (self.on, &slot) {
-            if let Some(verb) = verbs(&slot, ctx).get(i) {
-                return Some(verb.label(h).trim_end_matches('\u{2026}').to_string());
+        let say = |name: &str, line: &str| format!("{name}, {line}");
+        match self.page(ctx) {
+            Page::Asks(hosts) => {
+                let on = self.at(ctx);
+                let card = (hosts.iter().find(|h| on.as_ref() == Some(&h.key)))
+                    .map_or_else(|| HostCard::add(ADD), |h| HostCard::of(h));
+                Some(say(&card.name, &card.line))
+            }
+            // The button's own words.
+            Page::Says(_) => None,
+            Page::Rows(cut) => {
+                let (row, item) = cut.find(&self.at(ctx)?, &names(&leads(ctx)))?;
+                Some(match item {
+                    Item::Tile(i) => {
+                        let lead = &leads(ctx)[i];
+                        say(&lead.name, &lead.line)
+                    }
+                    Item::Title(i) => {
+                        let title = &cut.titles[row][i];
+                        say(&title.name, &title.facts.join(", "))
+                    }
+                })
             }
         }
-        let say = |(title, sub): (&str, Cow<str>)| format!("{title}, {sub}");
-        Some(match slot {
-            Slot::Host(h) => {
-                let s = host_status(h);
-                let line = status(ctx.ui, h, &s, playing_side(ctx, h)).0;
-                let mut say = format!("{}, {line}", h.name);
-                if let Some((p, _)) = preset(h, &s) {
-                    say += &format!(", {}", p.name);
-                }
-                if is_default(h, default_key(hosts, ctx.settings)) {
-                    say += &format!(", {}", pf_l10n::client::hostcard_default_host());
-                }
-                if let Some(p) = h.remembered() {
-                    let who = pf_l10n::client::hostcard_playing_as(&p.display_name);
-                    say += &format!(", {who}");
-                }
-                say
-            }
-            Slot::AddHost => say(action_text(ActionTile::AddHost)),
-            Slot::Rescan => say(action_text(ActionTile::Rescan)),
-            Slot::Update => say(action_text(ActionTile::Update(
-                offer(ctx).unwrap_or_default(),
-            ))),
-        })
     }
 }
 
+/// What OK does for a host on the page that asks for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    Pair,
+    /// Its invite ended, so nothing connects: its details remove it.
+    Details,
+    /// It has an invite, which lets this device join and see no games.
+    Connect,
+}
+
+impl Asked {
+    fn of(h: &HostRow) -> Asked {
+        match h.invite_ended {
+            _ if !h.paired => Asked::Pair,
+            Some(true) => Asked::Details,
+            _ => Asked::Connect,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Asked::Pair => m::console_card_pair(),
+            Asked::Details => m::console_verb_details(),
+            Asked::Connect => common::common_connect(),
+        }
+    }
+}
+
+/// What has focus in the rows.
+enum On<'a> {
+    Title(&'a HostRow, &'a LibraryGame),
+    /// The desktop of this host, which can be a preset's card.
+    Desktop(&'a HostRow),
+    Update,
+    /// Row and place.
+    Collection(usize, usize),
+}
+
+/// The host, and who plays there: a list of titles is theirs.
+fn who(h: &HostRow) -> (String, Option<String>) {
+    (h.fp_hex.clone(), h.remembered().map(|p| p.id.clone()))
+}
+
+/// The tiles before the titles of Continue: the desktop, one for each preset that is pinned to the
+/// host, and a newer version of this app.
+pub(super) fn leads(ctx: &Ctx) -> Vec<Lead> {
+    let Some(host) = in_use(ctx.hosts, ctx.settings) else {
+        return Vec::new();
+    };
+    let desktop = || c::lib_desktop().to_owned();
+    let mut leads = Vec::new();
+    if !host.local {
+        leads.push(Lead {
+            id: DESKTOP_ID.into(),
+            icon: "monitor",
+            name: desktop(),
+            line: desktop_line(ctx, host),
+        });
+        let pinned = ctx.hosts.iter().filter(|h| h.fp_hex == host.fp_hex);
+        leads.extend(pinned.filter_map(|h| {
+            Some(Lead {
+                id: h.key.clone(),
+                icon: "monitor",
+                name: h.pin.as_ref()?.name.clone(),
+                line: desktop(),
+            })
+        }));
+    }
+    if let Some(version) = offer(ctx) {
+        leads.push(Lead {
+            id: UPDATE.into(),
+            icon: "download",
+            name: c::appupdate_show().into(),
+            line: version.into(),
+        });
+    }
+    leads
+}
+
+/// The other side that plays on `h`, how the host is, and the screen it streams to this device unless
+/// that is the default one.
+fn desktop_line(ctx: &Ctx, h: &HostRow) -> String {
+    let screen = (h.screens.as_ref()).and_then(|t| t.card_line_under(h.screen_preset()));
+    let side = playing_side(ctx, h).map(str::to_owned);
+    let parts = [side, Some(host_status(h).sentence()), screen];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    parts.join(" \u{b7} ")
+}
+
+/// The other side of a split window that plays on `h`, by name; the first when several do.
+fn playing_side(ctx: &Ctx, h: &HostRow) -> Option<&'static str> {
+    let split = ctx.split.filter(|_| !h.fp_hex.is_empty())?;
+    let (side, _) = split.others_on(&h.fp_hex).next()?;
+    let facts = split.sides.iter().find(|f| f.side == side)?;
+    map::side_name(facts.part)
+}
+
+pub(super) fn names(leads: &[Lead]) -> Vec<String> {
+    leads.iter().map(|l| l.id.clone()).collect()
+}
+
+/// The version on offer: a check found it, Later did not set it aside, and no stream runs.
+fn offer<'c>(ctx: &'c Ctx) -> Option<&'c str> {
+    let u = (ctx.device.update.as_ref()).filter(|u| u.notice && !ctx.streaming)?;
+    u.offer.as_ref().map(|o| o.version.as_str())
+}
+
 impl Home {
-    /// Focus goes to `to`, or to the row's tile where there is no such thing.
-    fn go(&mut self, to: Spot, ctx: &Ctx, fx: &mut Outbox) {
-        let to = if self.has(to, ctx) { to } else { Spot::Tile };
-        self.on = to;
-        self.browse &= to != Spot::Games;
-        fx.focus = match to {
-            Spot::Tile => self.key.clone(),
-            Spot::Verb(i) => Some(verb_id(i)),
-            Spot::Games => self.games.as_ref().map(|g| g.on(ctx)),
-        }
-        .map(Focus::On);
-    }
-
-    /// Focus is on `on`, over the games.
-    fn up(&mut self, on: Spot, ctx: &Ctx) {
-        self.on = on;
-        if let Some(games) = self.games.as_mut() {
-            games.rise(ctx);
-        }
-    }
-
-    /// Whether there is such a thing for focus to be on. Focus in the games stays while their titles
-    /// are on the way.
-    fn has(&self, spot: Spot, ctx: &Ctx) -> bool {
-        match spot {
-            Spot::Tile => true,
-            Spot::Verb(i) => i < verbs(&self.slot(ctx.hosts), ctx).len(),
-            Spot::Games => (self.live(ctx.hosts)).is_some_and(|g| g.has_titles() || g.loads()),
-        }
-    }
-
-    /// A message of the games, which stand under the row's host. A step up out of their top row is
-    /// Home's. A wheel's notch on them while focus is on the hosts counts from that row too, so that
-    /// the page moves with it.
-    fn in_games(&mut self, msg: library::Msg, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        use library::Msg as Its;
-        let titles = self.live(ctx.hosts)?.has_titles();
-        if let (Its::Wheel(by, _), false) = (&msg, self.below()) {
-            if *by <= 0 || !titles {
-                return None;
-            }
-            self.go(Spot::Games, ctx, fx);
-            let went = self.games.as_mut()?.step(msg, ctx, fx);
-            if matches!(went, Some(MenuPulse::Boundary)) {
-                // One row has no next: focus stays in it.
-                self.go(Spot::Games, ctx, fx);
-            }
-            return Some(MenuPulse::Move);
-        }
-        let games = self.games.as_mut()?;
-        let to = match msg {
-            Its::Reached(..) => {
-                (self.on, self.browse) = (Spot::Games, false);
-                None
-            }
-            Its::Go(MenuDir::Up, cols) if games.on_top(cols, ctx) => Some(Spot::Verb(0)),
-            Its::Wheel(by, cols) if by < 0 && games.on_top(cols, ctx) => Some(Spot::Tile),
-            _ => None,
-        };
-        let Some(to) = to else {
-            return games.step(msg, ctx, fx);
-        };
-        self.go(to, ctx, fx);
-        Some(MenuPulse::Move)
-    }
-
-    /// The host whose games the row wants now: the one it rests on, when paired, saved and online,
-    /// and when `library_host` (the host of the fetch the shared list answers) is not already
-    /// its. A sleeping host is left alone: a fetch wakes it.
-    pub(crate) fn wants_shelf<'h>(
+    /// The host in use whose titles are to be fetched. A sleeping host is left alone: a fetch wakes
+    /// it. `fetched` is the host of the shared list, which is this one's too while the same person
+    /// plays there.
+    pub(crate) fn wants<'h>(
         &self,
         hosts: &'h [HostRow],
-        library_host: &str,
+        settings: &Settings,
+        fetched: &str,
     ) -> Option<&'h HostRow> {
-        let h = self.focused(hosts)?;
-        let current = self.live(hosts).is_some() && library_host == h.fp_hex;
-        (self.rests() && h.paired && h.saved && h.online && !current).then_some(h)
+        let h = in_use(hosts, settings)?;
+        let mine = |a: &(String, Option<String>)| a.0 != h.fp_hex || *a == who(h);
+        let here = fetched == h.fp_hex && self.asked.as_ref().is_none_or(mine);
+        ((h.online || h.local) && !here).then_some(h)
     }
 
-    /// Down to the games, where that was asked for and they have titles by now.
-    fn browse_down(&mut self, ctx: &Ctx, fx: &mut Outbox) {
-        if self.browse && self.live(ctx.hosts).is_some_and(|g| g.has_titles()) {
-            self.go(Spot::Games, ctx, fx);
+    pub(super) fn page<'c>(&self, ctx: &'c Ctx) -> Page<'c> {
+        let Some(host) = in_use(ctx.hosts, ctx.settings) else {
+            return Page::Asks(ctx.hosts.iter().filter(|h| h.pin.is_none()).collect());
+        };
+        if !host.online && !host.local {
+            return Page::Says(match host.can_wake {
+                true => Says {
+                    mark: "moon",
+                    sentence: m::console_home_asleep_body(&host.name),
+                    line: None,
+                    waits: false,
+                    acts: match host.auto_wake_off {
+                        true => vec![Act::Wake, Act::Connect, Act::Details],
+                        false => vec![Act::Wake, Act::Details],
+                    },
+                },
+                false => Says {
+                    mark: "monitor",
+                    sentence: m::console_home_offline_body(&host.name),
+                    line: None,
+                    waits: false,
+                    acts: vec![Act::Connect, Act::Details],
+                },
+            });
+        }
+        let cut = self.cut(host, ctx);
+        let desktop = (!host.local).then_some(Act::Desktop);
+        let says = |sentence: String, line: Option<String>, act: Option<Act>| {
+            let acts = [act, desktop, Some(Act::Details)];
+            Page::Says(Says {
+                mark: "gamepad-2",
+                sentence,
+                line,
+                waits: false,
+                acts: acts.into_iter().flatten().collect(),
+            })
+        };
+        match self.phase(&cut) {
+            LibraryPhase::Error {
+                title,
+                body,
+                can_retry,
+                pair,
+            } => {
+                let act = match (pair, can_retry) {
+                    (true, _) => Some(Act::PairAgain),
+                    (false, true) => Some(Act::Retry),
+                    (false, false) => None,
+                };
+                says(title.clone(), Some(body.clone()), act)
+            }
+            // This device's own host has no desktop to stream, so its rows can all be missing.
+            _ if !cut.rows.is_empty() => Page::Rows(cut),
+            LibraryPhase::Loading => Page::Says(Says {
+                mark: "gamepad-2",
+                sentence: host.name.clone(),
+                line: Some(c::lib_loading().into()),
+                waits: true,
+                acts: vec![Act::Details],
+            }),
+            LibraryPhase::Empty => says(c::lib_empty().into(), None, None),
+            LibraryPhase::Ready => says(host.name.clone(), None, Some(Act::Games)),
         }
     }
 
-    fn open(&self, ctx: &Ctx, fx: &mut Outbox) {
-        match on_ok(&self.slot(ctx.hosts)) {
-            OnOk::Add => fx.push(Screen::AddHost(Hosted::of(AddHost::new()))),
-            OnOk::Rescan => {
-                fx.cmds.push(ConsoleCmd::Probe);
-                fx.toast = Some(pf_l10n::client::hosts_scanning().into());
+    /// How far the list is. A failed one that is asked for again loads.
+    pub(super) fn phase<'t>(&self, cut: &'t Cut) -> &'t LibraryPhase {
+        match self.retried.is_some() && self.retried == cut.from.list {
+            true => &LibraryPhase::Loading,
+            false => &cut.phase,
+        }
+    }
+
+    /// The rows as they are now. They are cut anew only where something in them changed: the console
+    /// asks several times a frame, of thousands of titles.
+    fn cut(&self, host: &HostRow, ctx: &Ctx) -> Rc<Cut> {
+        let from = From::of(host, self.failed, ctx);
+        if let Some(had) = self.cut.borrow().as_ref().filter(|c| c.from == from) {
+            return had.clone();
+        }
+        let made = Rc::new(Cut::new(from, ctx, &self.covers));
+        *self.cut.borrow_mut() = Some(made.clone());
+        made
+    }
+
+    /// The rows of the last frame, for who has no console's data at hand.
+    pub(super) fn last(&self) -> Option<Rc<Cut>> {
+        self.cut.borrow().clone()
+    }
+
+    /// What has focus, or gets it on arrival, by its name in the tree.
+    pub(super) fn at(&self, ctx: &Ctx) -> Option<String> {
+        let on = self.on.as_ref();
+        match self.page(ctx) {
+            Page::Asks(hosts) => {
+                let mut keys = hosts.iter().map(|h| h.key.as_str()).chain([ADD]);
+                let first = hosts.first().map_or(ADD, |h| h.key.as_str());
+                let on = keys.find(|k| on.is_some_and(|on| on == k));
+                Some(on.unwrap_or(first).to_owned())
             }
-            OnOk::Update => {
-                if let Some(screen) = ctx.device.update.as_ref().and_then(update::open) {
-                    fx.push(screen);
+            Page::Says(says) => {
+                let on = says.acts.iter().find(|a| on == Some(&a.id()));
+                Some(on.or(says.acts.first())?.id())
+            }
+            Page::Rows(cut) => {
+                let leads = names(&leads(ctx));
+                let on = on.filter(|on| cut.find(on, &leads).is_some());
+                on.cloned().or_else(|| cut.seat(&leads))
+            }
+        }
+    }
+
+    /// What has focus in the rows of `cut`.
+    fn item<'a>(&self, cut: &'a Cut, ctx: &'a Ctx) -> Option<On<'a>> {
+        let host = in_use(ctx.hosts, ctx.settings)?;
+        let leads = names(&leads(ctx));
+        let (row, item) = cut.find(&self.at(ctx)?, &leads)?;
+        Some(match item {
+            Item::Tile(i) if leads[i] == DESKTOP_ID => On::Desktop(host),
+            Item::Tile(i) if leads[i] == UPDATE => On::Update,
+            Item::Tile(i) => On::Desktop(ctx.hosts.iter().find(|h| h.key == leads[i])?),
+            Item::Title(i) => match cut.game(row, i) {
+                Some(g) => On::Title(host, &cut.games[g]),
+                None => On::Collection(row, i),
+            },
+        })
+    }
+
+    fn open(&mut self, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        match self.page(ctx) {
+            Page::Says(_) => return None,
+            Page::Asks(hosts) => {
+                let on = self.at(ctx)?;
+                let host = hosts.into_iter().find(|h| h.key == on);
+                let Some(h) = host else {
+                    fx.push(Screen::AddHost(Hosted::of(AddHost::new())));
+                    return Some(MenuPulse::Confirm);
+                };
+                match Asked::of(h) {
+                    Asked::Pair => self.pair(h, ctx, fx),
+                    Asked::Details => host_details(h, fx),
+                    Asked::Connect => fx.connect = Some(ConnectIntent::to_host(h, None)),
                 }
             }
-            OnOk::Pair(h) => {
-                let pair = Pair::new(h, &ctx.device.name, Offer::Any);
-                fx.push(Screen::Pair(Hosted::of(pair)));
-            }
-            OnOk::Games => fx.tab = Some(Tab::Games),
-            OnOk::Details(h) => {
-                fx.push(Screen::CardMenu(Hosted::of(CardMenu::host_details(h))));
-            }
-            OnOk::WakeConnect(h) => fx.cmds.push(ConsoleCmd::wake(&h.key, true)),
-            OnOk::Connect(h) => fx.connect = Some(ConnectIntent::to_host(h, None)),
+            Page::Rows(cut) => match self.item(&cut, ctx)? {
+                On::Title(host, game) => fx.connect = Some(LibraryScreen::launch_on(host, game)),
+                On::Desktop(host) => fx.connect = Some(ConnectIntent::to_host(host, None)),
+                On::Update => {
+                    let screen = ctx.device.update.as_ref().and_then(update::open)?;
+                    fx.push(screen);
+                }
+                On::Collection(row, i) => {
+                    let Holds::Collections(of) = &cut.rows[row].holds else {
+                        return None;
+                    };
+                    let of = of.get(i)?;
+                    let mut shelf = LibraryScreen::new(in_use(ctx.hosts, ctx.settings)?);
+                    shelf.set_filter(of.key.clone(), of.label.clone());
+                    shelf.adopt_art(self.covers.art.clone());
+                    fx.push(Screen::Library(shelf));
+                }
+            },
         }
+        Some(MenuPulse::Confirm)
     }
 
-    /// Where the row's tile is gone, the row goes by the one that took its place, the `at`th, from
-    /// here on, also if it comes back. It rests on that if it was at rest. The update tile is
-    /// nobody's heir.
-    fn keep(&mut self, at: usize, ctx: &Ctx) {
-        if self.key.is_none() || keys(ctx).any(|k| self.key.as_ref() == Some(&k)) {
-            return;
-        }
-        let heir = keys(ctx).nth(at.min(ctx.hosts.len() + 1));
-        self.rests = heir.clone().filter(|_| self.rests());
-        self.key = heir;
-    }
-
-    /// The place of the row's tile among `hosts` and the actions after them. It is the first until
-    /// focus reaches one. A tile that is gone counts as Add, which is always there, until
-    /// [`Self::keep`] has its heir.
-    pub(super) fn at(&self, hosts: &[HostRow]) -> usize {
-        let Some(key) = self.key.as_deref() else {
-            return 0;
+    /// X: on the page that asks for a host it looks for them again.
+    fn details(&mut self, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let cut = match self.page(ctx) {
+            Page::Asks(_) => {
+                fx.cmds.push(ConsoleCmd::Probe);
+                fx.toast = Some(c::hosts_scanning().into());
+                return Some(MenuPulse::Confirm);
+            }
+            Page::Says(_) => return None,
+            Page::Rows(cut) => cut,
         };
-        let mut keys = hosts.iter().map(|h| h.key.as_str()).chain(ACTIONS);
-        keys.position(|k| k == key).unwrap_or(hosts.len())
+        match self.item(&cut, ctx)? {
+            On::Title(host, game) => {
+                let mut menu = CardMenu::for_game(host, game, self.cover(&game.id));
+                let actions = menu.actions(ctx.store, ctx.profiles, ctx.device);
+                let at = actions.iter().position(|a| *a == Action::TitleDetails)?;
+                let mut own = Outbox::default();
+                menu.step(MenuMsg::Choose(at), ctx, &mut own);
+                // The menu gives way to the details, and here is none.
+                let Some(Nav::Replace(details)) = own.nav else {
+                    return None;
+                };
+                fx.push(*details);
+            }
+            On::Desktop(host) => host_details(host, fx),
+            On::Update | On::Collection(..) => return Some(MenuPulse::Boundary),
+        }
+        Some(MenuPulse::Confirm)
     }
 
-    pub(crate) fn focused<'h>(&self, hosts: &'h [HostRow]) -> Option<&'h HostRow> {
-        hosts.get(self.at(hosts))
+    /// Y: on the page that asks for a host it adds one.
+    fn options(&mut self, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let cut = match self.page(ctx) {
+            Page::Asks(_) => {
+                fx.push(Screen::AddHost(Hosted::of(AddHost::new())));
+                return Some(MenuPulse::Confirm);
+            }
+            Page::Says(_) => return None,
+            Page::Rows(cut) => cut,
+        };
+        fx.options(match self.item(&cut, ctx)? {
+            On::Title(host, game) => CardMenu::for_game(host, game, self.cover(&game.id)),
+            On::Desktop(host) => CardMenu::for_host(host),
+            On::Update | On::Collection(..) => return Some(MenuPulse::Boundary),
+        });
+        Some(MenuPulse::Confirm)
     }
 
-    pub(super) fn slot<'h>(&self, hosts: &'h [HostRow]) -> Slot<'h> {
-        slot_at(self.at(hosts), hosts)
+    fn act(&mut self, act: Act, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let host = in_use(ctx.hosts, ctx.settings)?;
+        match act {
+            Act::Wake => {
+                fx.cmds.push(ConsoleCmd::wake(&host.key, false));
+                fx.toast = Some(c::dial_waking(&host.name));
+            }
+            Act::Connect | Act::Desktop => fx.connect = Some(ConnectIntent::to_host(host, None)),
+            Act::Retry => {
+                self.retried = self.last().and_then(|cut| cut.from.list);
+                fx.cmds.push(ConsoleCmd::fetch_library(host));
+            }
+            Act::PairAgain => self.pair(host, ctx, fx),
+            Act::Games => fx.tab = Some(Tab::Games),
+            Act::Details => host_details(host, fx),
+        }
+        Some(MenuPulse::Confirm)
     }
 
-    /// Whether the row stands on its tile, and is not on the way there. It stands on the first
-    /// until focus reaches one.
-    pub(super) fn rests(&self) -> bool {
-        self.rests == self.key
+    fn pair(&self, h: &HostRow, ctx: &Ctx, fx: &mut Outbox) {
+        let pair = Pair::new(h, &ctx.device.name, Offer::Any);
+        fx.push(Screen::Pair(Hosted::of(pair)));
     }
 
-    /// Focus is in the games, not the row.
-    pub(super) fn below(&self) -> bool {
-        self.on == Spot::Games
+    fn cover(&self, id: &str) -> Option<Cover> {
+        self.covers.poster(id).cloned().map(Cover)
     }
 
-    /// The games that focus is in.
-    pub(crate) fn shelf(&self) -> Option<&Library> {
-        self.games.as_deref().filter(|_| self.below())
+    /// Home shows something else than `was`. A title that has focus keeps it. One that was played
+    /// takes it along to Continue. Where one is gone from its row the next in its place has it. On a
+    /// page that is one sentence the first action has it.
+    fn changed(&mut self, was: Option<&Cut>, ctx: &Ctx) {
+        match (was, self.page(ctx)) {
+            (Some(was), Page::Rows(now)) => {
+                if was.of_one_host(&now) {
+                    let leads = names(&leads(ctx));
+                    let on = self.on.take();
+                    self.on = on.and_then(|on| follow(&on, was, &now, &leads));
+                } else {
+                    (self.on, self.left) = (None, None);
+                    self.covers.clear();
+                }
+                if was.order != now.order {
+                    self.covers.restamp();
+                }
+            }
+            (_, Page::Says(_)) => self.on = None,
+            (None, Page::Rows(_)) | (_, Page::Asks(_)) => {}
+        }
     }
 
-    /// The games, wherever focus is, for what the shell hands them: covers.
-    pub(crate) fn games_mut(&mut self) -> Option<&mut Library> {
-        self.games.as_deref_mut()
+    /// Takes in the pictures that are done and asks for those that are wanted, by what the last frame
+    /// showed.
+    fn frame(&mut self, seen: &Seen, ctx: &Ctx) {
+        let host = in_use(ctx.hosts, ctx.settings);
+        if self.host.as_deref() != host {
+            self.host = host.cloned().map(Box::new);
+        }
+        // A list that another page had fetched is Home's too.
+        let (list, who) = (ctx.library.req().host, host.map(who));
+        if who.as_ref().is_some_and(|w| w.0 == list) {
+            let asked = self.asked.take().filter(|a| a.0 == list);
+            self.asked = asked.or(who);
+        }
+        let Page::Rows(cut) = self.page(ctx) else {
+            self.wide.clear();
+            return;
+        };
+        let budget = ArtBudget::of(ctx.device);
+        let covers = &mut self.covers;
+        (covers.art_k, covers.t, covers.art_budget) = (seen.k, ctx.t, budget);
+        covers.place(&cut.view, cut.games.len());
+        let shown: Vec<usize> = seen.shows.iter().filter_map(|n| cut.drawn(n)).collect();
+        covers.saw(&cut.games, shown.clone());
+        covers.evict_art();
+        covers.sync(ctx.library, cut.host(), &cut.games, &cut.view);
+        covers.frame = covers.frame.wrapping_add(1);
+        if shown
+            .iter()
+            .any(|g| cut.pictured(*g) && !covers.pictured(&cut.games[*g]))
+        {
+            self.failed += 1;
+        }
+        self.open_covers(&cut, seen, budget, ctx);
+        self.shown = seen
+            .shows
+            .iter()
+            .filter_map(|n| Some(n.split_once(' ')?.0.into()))
+            .collect();
+        self.shown.dedup();
     }
 
-    /// The games, while they are the focused card's and stand under the row.
-    pub(super) fn live(&self, hosts: &[HostRow]) -> Option<&Library> {
-        let focused = self.focused(hosts)?;
-        self.games.as_deref().filter(|g| g.shelf_of(focused))
+    /// Asks for the wide pictures of the cover in focus and of those beside it, and says which can
+    /// open. Only the covers of Continue do.
+    fn open_covers(&mut self, cut: &Cut, seen: &Seen, budget: ArtBudget, ctx: &Ctx) {
+        let on = self.at(ctx).and_then(|on| cut.find(&on, &[]));
+        let mut near = Vec::new();
+        if let Some((0, Item::Title(i))) = on.filter(|_| cut.leads()) {
+            near = [Some(i), i.checked_add(1), i.checked_sub(1)].into();
+        }
+        let near = near.into_iter().flatten().filter_map(|i| cut.game(0, i));
+        let left = self.left.as_ref().and_then(|on| cut.drawn(on));
+        let mut games: Vec<usize> = near.chain(left).collect();
+        let mut had = Vec::new();
+        games.retain(|g| {
+            !had.contains(g) && {
+                had.push(*g);
+                true
+            }
+        });
+        if let Some(high) = seen.cover {
+            let [size, logo] = opened_size(f64::from(high) / seen.k, seen.k);
+            for g in &games {
+                self.art.want_opened(&cut.games[*g], size, logo);
+            }
+        }
+        self.art.sync(ctx.library, budget, ctx.t);
+        let opened = |g: &usize| Some((cut.games[*g].id.clone(), self.art.opened(&cut.games[*g])?));
+        self.wide = games.iter().filter_map(opened).collect();
+    }
+
+    /// Which rows are built: those that show, the one with what is `on`, and [`NEAR`] on either side.
+    pub(super) fn built(&self, cut: &Cut, on: Option<&str>) -> Vec<bool> {
+        let mut built = vec![false; cut.rows.len()];
+        let on = on.and_then(|on| on.split_once(' ')).map(|(row, _)| row);
+        let rows = self.shown.iter().map(String::as_str).chain(on);
+        for row in rows.filter_map(|id| cut.row(id)) {
+            let to = (row + NEAR + 1).min(built.len());
+            built[row.saturating_sub(NEAR)..to].fill(true);
+        }
+        built
+    }
+
+    pub(super) fn shown(&self) -> crate::art::Shown {
+        self.covers.shown()
+    }
+}
+
+fn host_details(host: &HostRow, fx: &mut Outbox) {
+    let details = CardMenu::host_details(host);
+    fx.push(Screen::CardMenu(Hosted::of(details)));
+}
+
+/// Where focus goes that was on `on` in `was`, now that Home shows `now`.
+fn follow(on: &str, was: &Cut, now: &Cut, leads: &[String]) -> Option<String> {
+    let (row, item) = was.find(on, leads)?;
+    if let (Item::Title(i), Some(g)) = (item, now.drawn(on)) {
+        let id = &now.games[g].id;
+        let played = |cut: &Cut| cut.leads() && cut.titles[0].iter().any(|t| t.id == *id);
+        if row > 0 && played(now) && !played(was) {
+            return Some(on_shelf(&now.rows[0].key.id(), &was.titles[row][i].id));
+        }
+    }
+    if now.find(on, leads).is_some() {
+        return Some(on.to_owned());
+    }
+    let Item::Title(i) = item else {
+        return None;
+    };
+    let row = now.row(&was.rows[row].key.id())?;
+    let last = now.titles[row].len().checked_sub(1)?;
+    Some(now.name((row, Item::Title(i.min(last))), leads))
+}
+
+/// What the shell asks of Home.
+impl Home {
+    /// The titles, while they show.
+    pub(crate) fn shelf(&self) -> Option<&Home> {
+        let there = self.host.as_ref().is_some_and(|h| h.online || h.local);
+        let list = self.last().is_some_and(|cut| cut.from.list.is_some());
+        (there && list).then_some(self)
+    }
+
+    /// The card of a preset that is pinned to the host in use, while its tile has focus.
+    pub(crate) fn pinned<'h>(&self, hosts: &'h [HostRow]) -> Option<&'h HostRow> {
+        let (_, key) = self.on.as_ref()?.split_once(' ')?;
+        hosts.iter().find(|h| h.pin.is_some() && h.key == key)
     }
 }

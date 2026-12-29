@@ -27,7 +27,7 @@ fn people(n: usize) -> ProfilesAnswer {
 }
 
 /// A console on its first host, which has `n` people.
-fn console(stack: Vec<Screen>, n: usize) -> (Shell, ConsoleShared) {
+pub(super) fn console(stack: Vec<Screen>, n: usize) -> (Shell, ConsoleShared) {
     fake_home();
     let console = ConsoleShared::default();
     let mut all = hosts();
@@ -61,7 +61,7 @@ fn pad() -> PadInfo {
 }
 
 /// Settled frames of `s` with a controller in use.
-fn draw(s: &mut Shell, d: &Dump, surface: &mut skia_safe::Surface, frames: usize) {
+pub(super) fn draw(s: &mut Shell, d: &Dump, surface: &mut skia_safe::Surface, frames: usize) {
     let fonts = crate::theme::build_fonts().unwrap();
     let pref = Some(GamepadPref::Xbox360);
     for _ in 0..frames {
@@ -80,11 +80,11 @@ fn settle(s: &mut Shell) {
     draw(s, &d, &mut d.surface(), 40);
 }
 
-fn home() -> Vec<Screen> {
+pub(super) fn home() -> Vec<Screen> {
     vec![Screen::Home(HomeScreen::new())]
 }
 
-fn go(s: &mut Shell, dir: MenuDir) -> Option<String> {
+pub(super) fn go(s: &mut Shell, dir: MenuDir) -> Option<String> {
     s.handle_menu(MenuEvent::Move(dir));
     settle(s);
     s.picture.on()
@@ -128,7 +128,7 @@ fn the_bar_is_one_row_of_focus() {
 }
 
 /// Presses `ev`, and what has the shell's focus once that settled.
-fn press(s: &mut Shell, ev: MenuEvent) -> Option<String> {
+pub(super) fn press(s: &mut Shell, ev: MenuEvent) -> Option<String> {
     s.handle_menu(ev);
     settle(s);
     s.picture.on()

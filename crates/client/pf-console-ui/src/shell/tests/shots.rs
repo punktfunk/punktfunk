@@ -1,5 +1,6 @@
 use super::*;
 use crate::library::Section as LibrarySection;
+use crate::screens::home::tests::gallery;
 use crate::screens::library::Spot;
 use crate::screens::settings::rows::{RowId, Section};
 
@@ -77,15 +78,27 @@ pub(super) fn dump_walk(
     short: &mut dyn FnMut(&mut Shell, &str),
 ) {
     let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.sync();
+    library.set_games(&library.req(), gallery::games(&[]));
+    gallery::covers(&library);
+    let (left, right) = (
+        MenuEvent::Move(MenuDir::Left),
+        MenuEvent::Move(MenuDir::Right),
+    );
     dump(&mut s, 40, 8, "01-home", true);
-    // The focus plate between two tiles, then landed with the sweep on its rim.
-    focus_tile(&mut s, Some("bb22"));
+    // The focus plate between two covers, then landed with the sweep on its rim.
+    s.handle_menu(right);
     dump(&mut s, 6, 8, "01c-home-plate-travel", true);
     dump(&mut s, 44, 8, "01d-home-plate-sweep", true);
-    focus_tile(&mut s, Some("aa11"));
+    press_until(&mut s, left, "the desktop", |s| {
+        let Some(Screen::Home(h)) = s.stack.last() else {
+            return false;
+        };
+        (h.peek().focused()).is_some_and(|on| on.0.contains("desktop"))
+    });
     dump(&mut s, 40, 8, "_settle-plate", true);
 
-    // Y on the focused saved tile. Eyeball with 01-home: that frame carries the Options hint.
+    // Y on the desktop: the host's options.
     s.handle_menu(MenuEvent::Secondary);
     dump(&mut s, 40, 8, "01b-host-options", true);
     press_until(&mut s, MenuEvent::Move(MenuDir::Down), "Details", |s| {
@@ -98,15 +111,15 @@ pub(super) fn dump_walk(
     dump(&mut s, 40, 8, "01f-host-details", true);
     s.handle_menu(MenuEvent::Back);
     dump(&mut s, 20, 8, "_settle0", true);
-    // Up from the row: the plate on the Hosts pill.
+    // Up from the first row: the plate on the current tab.
     s.handle_menu(MenuEvent::Move(MenuDir::Up));
-    assert!(s.strip_focus, "Up from the row reaches the Hosts pill");
+    assert!(s.strip_focus, "Up from the first row reaches the tabs");
     dump(&mut s, 40, 8, "01e-strip", true);
     s.handle_menu(MenuEvent::Move(MenuDir::Down));
     dump(&mut s, 20, 8, "_settle-strip", true);
 
     // A few fast frames land around p ≈ 0.4 — both layers visible.
-    s.handle_menu(MenuEvent::Tertiary);
+    s.switch_tab(Tab::Settings);
     dump(&mut s, 3, 25, "02-transition", true);
     dump(&mut s, 40, 8, "03-settings", true);
 
@@ -146,31 +159,29 @@ pub(super) fn dump_walk(
     }
     s.settings.ui_palette = "violet".to_string();
     dump(&mut s, 20, 8, "_settle2", true);
-    s.handle_menu(MenuEvent::Tertiary);
-    dump(&mut s, 20, 8, "_settle3", true);
 
-    // Add Host with the keyboard tray; no pad so the glyphs are keyboard-style.
-    s.switch_tab(Tab::Hosts);
-    dump(&mut s, 40, 8, "_back", true);
-    focus_tile(&mut s, None);
-    s.handle_menu(MenuEvent::Confirm);
-    dump(&mut s, 40, 8, "04-addhost", false);
-    s.handle_menu(MenuEvent::Confirm); // open the Name keyboard
+    // The first start: a host that was found, and Add host with the keyboard tray. No pad there, so
+    // the glyphs are the keyboard's.
+    let (mut first, found, _) = shell(vec![Screen::Home(HomeScreen::new())]);
+    found.set_hosts(hosts().split_off(2));
+    dump(&mut first, 40, 8, "01i-home-first-start", true);
+    first.handle_menu(MenuEvent::Secondary);
+    dump(&mut first, 40, 8, "04-addhost", false);
+    first.handle_menu(MenuEvent::Confirm); // open the Name keyboard
     for ev in [
         MenuEvent::Move(MenuDir::Down),
         MenuEvent::Confirm,
         MenuEvent::Confirm,
     ] {
-        s.handle_menu(ev);
+        first.handle_menu(ev);
     }
-    dump(&mut s, 40, 8, "05-addhost-keyboard", false);
+    dump(&mut first, 40, 8, "05-addhost-keyboard", false);
 
-    s.handle_menu(MenuEvent::Back); // close keyboard
-    s.handle_menu(MenuEvent::Back); // leave add-host
-    dump(&mut s, 40, 8, "_back2", true);
-    focus_tile(&mut s, Some("10.0.0.30:9777"));
-    s.handle_menu(MenuEvent::Confirm);
-    dump(&mut s, 40, 8, "06-pair", true);
+    first.handle_menu(MenuEvent::Back); // close keyboard
+    first.handle_menu(MenuEvent::Back); // leave add-host
+    dump(&mut first, 40, 8, "_back2", true);
+    first.handle_menu(MenuEvent::Confirm);
+    dump(&mut first, 40, 8, "06-pair", true);
 
     library.set_games(
         &library.req(),
@@ -193,22 +204,23 @@ pub(super) fn dump_walk(
         })
         .collect(),
     );
-    // The combined home: the resting card's games under the row, then focus on them.
+    // Two rows down.
     {
         let console7 = ConsoleShared::default();
         console7.set_hosts(hosts());
         let home = vec![Screen::Home(HomeScreen::new())];
         let bus7 = ConsoleBus::default();
-        let mut s7 = Shell::new(console7, library.clone(), bus7, test_options(), home).unwrap();
-        dump(&mut s7, 80, 8, "01g-home-games", true);
+        let titles = LibraryShared::default();
+        let mut s7 = Shell::new(console7, titles.clone(), bus7, test_options(), home).unwrap();
+        s7.sync();
+        titles.set_games(&titles.req(), gallery::games(&[]));
+        gallery::covers(&titles);
+        dump(&mut s7, 80, 8, "_01g-settle", true);
         let down = MenuEvent::Move(MenuDir::Down);
-        press_until(
-            &mut s7,
-            down,
-            "the games under the row",
-            |s| matches!(s.stack.last(), Some(Screen::Home(h)) if h.shelf().is_some()),
-        );
-        dump(&mut s7, 40, 8, "01h-home-games-focus", true);
+        s7.handle_menu(down);
+        dump(&mut s7, 40, 8, "01g-home-second-row", true);
+        s7.handle_menu(down);
+        dump(&mut s7, 40, 8, "01h-home-third-row", true);
     }
 
     // Fresh shell per scene: entrance and bar focus are per-shell and cannot be rewound.
@@ -406,42 +418,13 @@ pub(super) fn dump_walk(
     dump(&mut s, 10, 8, "10-toast", true);
 
     // Android + keys: OK/↩ badges, section pointer, hidden Y/X, remote chip. Platform
-    // flip is legends-only; the stack was built desktop. Back leaves pairing for the row.
-    s.handle_menu(MenuEvent::Back);
-    dump(&mut s, 30, 8, "_remote-settle", true);
-    assert!(
-        matches!(s.stack.as_slice(), [Screen::Home(_)]),
-        "Back from pairing reaches the host row"
-    );
+    // flip is legends-only; the stack was built desktop.
+    assert!(matches!(s.stack.as_slice(), [Screen::Home(_)]));
     s.device.platform = crate::platform::Platform::Android;
     s.note_input_source(crate::console::InputSource::Keys);
     dump(&mut s, 40, 8, "11-home-remote", false);
-    s.handle_menu(MenuEvent::Tertiary);
-    assert_eq!(s.tab, Tab::Settings, "X on the host row opens Settings");
+    s.switch_tab(Tab::Settings);
     dump(&mut s, 40, 8, "11b-settings-remote", false);
-}
-
-/// Walks the home row to the tile `key` names, or to Add Host for `None`.
-pub(super) fn focus_tile(s: &mut Shell, key: Option<&str>) {
-    let place = |s: &Shell, k: Option<&str>| {
-        (k.and_then(|k| s.hosts.iter().position(|h| h.key == k))).unwrap_or(s.hosts.len())
-    };
-    let focused = match s.stack.last() {
-        Some(Screen::Home(h)) => h.key.as_deref().map(str::to_owned),
-        _ => None,
-    };
-    let dir = if place(s, key) > place(s, focused.as_deref()) {
-        MenuDir::Right
-    } else {
-        MenuDir::Left
-    };
-    let target = key.unwrap_or("the Add Host tile");
-    press_until(s, MenuEvent::Move(dir), target, |s| match s.stack.last() {
-        Some(Screen::Home(h)) => {
-            key.map_or(h.on_add_tile_for_test(), |k| h.key.as_deref() == Some(k))
-        }
-        _ => false,
-    });
 }
 
 /// Walks Settings to row `id` of `section`, through the section strip when another shows.
@@ -1178,7 +1161,7 @@ fn store_shots_in_language() {
     (s.settings.width, s.settings.height, s.settings.refresh_hz) = (1920, 1080, 60);
     s.settings.bitrate_kbps = 50_000;
     rig.frames(&mut s, 30);
-    s.handle_menu(MenuEvent::Tertiary);
+    s.switch_tab(Tab::Settings);
     rig.save(rig.frames(&mut s, 90), "tv-console-settings");
 
     // Name filled, the address mid-entry on the keyboard tray.

@@ -731,14 +731,17 @@ mod tests {
             });
             assert!(frames.is_some_and(|n| n > 2), "{what}: {frames:?} frames");
         };
-        stands(&mut console, "the cards arrive");
-        draw(&mut console);
+        let titles = |console: &mut Console, of: Vec<_>| {
+            handles.library.set_games(&handles.library.req(), of);
+            draw(console);
+        };
+        titles(&mut console, vec![title("a:1"), title("a:2")]);
+        (0..60).for_each(|_| draw(&mut console));
         assert!(!now(&console), "a frame in which nothing changed");
-        console.menu(MenuEvent::Move(MenuDir::Right), InputSource::Pad);
+        console.menu(MenuEvent::Move(MenuDir::Down), InputSource::Pad);
         stands(&mut console, "a step");
-        handles.console.set_hosts(vec![row()]);
-        draw(&mut console);
-        stands(&mut console, "a card leaves");
+        titles(&mut console, Vec::new());
+        stands(&mut console, "a row leaves");
         let presets = crate::screens::bind_preset::BindPreset::new(
             "aa".into(),
             "Desk".into(),

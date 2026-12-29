@@ -647,108 +647,6 @@ fn back_on_a_pill_leaves_like_any_line() {
     assert!(matches!(fx.nav, Some(Nav::Pop)));
 }
 
-/// Home over the games of [`host`], in a window with room for three columns, with focus on title 10 in
-/// their fourth row.
-fn under_hosts() -> Testbed<HomeScreen> {
-    crate::screens::settings::tests::fake_home();
-    let mut bed = Testbed::new(HomeScreen::with_games(&host()), &[host()]);
-    bed.rect = Rect::from_wh(600.0, 800.0);
-    bed.library.set_games(&bed.library.req(), many(24));
-    bed.frames(60);
-    for dir in [Down, Down, Right, Down, Down, Down] {
-        bed.pad(go(dir));
-    }
-    bed.settle();
-    assert_eq!(bed.focus().as_deref(), Some("title 10"));
-    bed
-}
-
-/// A finger in the middle of the page goes `dy` px down.
-fn pull(bed: &mut Testbed<HomeScreen>, dy: f64) {
-    let at = bed.rect.center();
-    assert!(bed.point(at, PointerKind::PanStart { horizontal: false }));
-    assert!(bed.point(at, PointerKind::Pan { dx: 0.0, dy }));
-    assert!(bed.point(at, PointerKind::Fling { vx: 0.0, vy: 0.0 }));
-}
-
-/// A wheel turned between the games' covers while focus is on the hosts: its first notch counts from the
-/// games' top row, so it scrolls. Up from that row the hosts have focus again, and there it does no
-/// more. With one row it brings focus down.
-#[test]
-fn a_wheel_takes_focus_down_to_the_games_as_it_scrolls() {
-    for (titles, first, second) in [(24, "title 4", "title 7"), (2, "title 1", "title 1")] {
-        let mut bed = under_hosts();
-        bed.rect = Rect::from_wh(600.0, 700.0);
-        bed.library.set_games(&bed.library.req(), many(titles));
-        bed.pad(MenuEvent::Back);
-        bed.settle();
-        let offset = |bed: &Testbed<HomeScreen>| bed.screen.peek().offset(PAGE).unwrap();
-        assert!(bed.screen.shelf().is_none() && offset(&bed) == 0.0);
-        let top = bed.place("title 0");
-        let gap = Point::new(top.right + 8.0, top.center_y());
-        let mut notch = |up| {
-            bed.point(gap, PointerKind::Scroll { up });
-            bed.settle();
-            (bed.focus().unwrap(), offset(&bed))
-        };
-        assert_eq!(notch(true).0, "aa", "nothing above");
-        let went = notch(false);
-        assert_eq!(went.0, first);
-        assert_eq!(went.1 > 0.0, titles > 3);
-        assert_eq!(notch(false).0, second);
-        for _ in 0..3 {
-            notch(true);
-        }
-        assert_eq!(notch(true), ("aa".into(), 0.0));
-    }
-}
-
-/// A finger takes focus to the hosts from any row of the games under them. The way down leads to
-/// their top row then, in the column that focus left.
-#[test]
-fn games_that_focus_left_wait_on_their_top_row() {
-    let mut bed = under_hosts();
-    let offset = |bed: &Testbed<HomeScreen>| bed.screen.peek().offset(PAGE).unwrap();
-    assert!(offset(&bed) > 0.0);
-    pull(&mut bed, 2000.0);
-    bed.settle();
-    assert!(bed.screen.shelf().is_none(), "focus is on the hosts");
-    assert_eq!(offset(&bed), 0.0);
-    let games = bed.screen.state_mut().games_mut().expect("the games");
-    assert_eq!(games.cursor, 1, "the column stays");
-    bed.pad(go(Down));
-    bed.pad(go(Down));
-    assert_eq!(bed.focus().as_deref(), Some("title 1"));
-}
-
-/// Under the Hosts row, a finger that pulls the games down past their top hands focus back
-/// to the row. A pull the other way keeps it in the games. A trackpad's cursor resting on the
-/// games leaves the row its focus until it moves off them.
-#[test]
-fn pulling_the_games_past_their_top_brings_the_hosts_row_back() {
-    let mut bed = under_hosts();
-    pull(&mut bed, -40.0);
-    bed.settle();
-    assert!(bed.screen.shelf().is_some(), "a pull up stays in the games");
-    pull(&mut bed, 2000.0);
-    bed.settle();
-    assert!(bed.screen.shelf().is_none(), "the row has focus again");
-
-    let on_games = bed.rect.center();
-    bed.point(on_games, PointerKind::Move);
-    assert!(
-        bed.screen.shelf().is_none(),
-        "a cursor resting on the games"
-    );
-    bed.frames(60);
-    bed.point(Point::new(200.0, 60.0), PointerKind::Move);
-    bed.point(on_games, PointerKind::Move);
-    assert!(
-        bed.screen.shelf().is_some(),
-        "back onto the games from the row"
-    );
-}
-
 /// A pointer reaches a sort pill short of its edge: the pill is 32 dp high and answers on 44,
 /// so a hover 4 dp above it focuses it.
 #[test]
@@ -2575,25 +2473,6 @@ fn the_last_row_refuses_down() {
     bed.press(go(Down));
     bed.settle();
     assert_eq!(bed.card(last), rests, "and back");
-}
-
-/// Under the hosts the grid recoils from it, and focus goes along with a finger instead.
-#[test]
-fn the_last_row_under_the_hosts_recoils() {
-    let mut bed = under_hosts();
-    while !matches!(bed.pad(go(Down)), Some(MenuPulse::Boundary)) {}
-    bed.settle();
-    assert_eq!(bed.focus().as_deref(), Some("title 22"));
-    let drew = pixels(&mut bed);
-    bed.pad(go(Down));
-    bed.frames(2);
-    assert!(pixels(&mut bed) != drew, "it recoils");
-    bed.settle();
-    assert!(pixels(&mut bed) == drew, "and comes back");
-    pull(&mut bed, 900.0);
-    bed.settle();
-    let (on, at) = bed.screen.tree().focused().unwrap();
-    assert!(on != "title 22" && at.top >= bed.rect.top, "{on} at {at:?}");
 }
 
 /// Up from the shelf to a row that a finger scrolled out of view goes to the row's first item: none

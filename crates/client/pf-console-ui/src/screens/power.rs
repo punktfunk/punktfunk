@@ -9,7 +9,7 @@
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, DeviceAction, DeviceVerb, HostRow};
-use crate::screens::home::default_key;
+use crate::screens::home::in_use;
 use crate::screens::{Ctx, Outbox, ScreenState};
 use pf_client_core::host_actions::known_label;
 use pf_client_core::menu_nav::MenuPulse;
@@ -61,13 +61,11 @@ impl PowerMenu {
     }
 }
 
-/// The default host, where it is up, is another machine than this one, and lets this device put
+/// The host in use, where it is up, is another machine than this one, and lets this device put
 /// it to sleep.
 fn host_to_sleep<'a>(hosts: &'a [HostRow], settings: &Settings) -> Option<&'a HostRow> {
-    let key = default_key(hosts, settings)?;
     let allows = |h: &HostRow| h.actions.iter().any(|a| a.id == HOST_SLEEP && a.available);
-    let mut hosts = hosts.iter();
-    hosts.find(|h| h.key == key && h.online && !h.local && allows(h))
+    in_use(hosts, settings).filter(|h| h.online && !h.local && allows(h))
 }
 
 impl ScreenState for PowerMenu {

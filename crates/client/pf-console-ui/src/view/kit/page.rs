@@ -18,12 +18,13 @@ use super::{
     Cover, Explainer, ExplainerProps, Field, Heading, Keyboard, Letters, Room, Search, Sections,
     Title, Typed, Typing, HANG,
 };
+use crate::anim::springs;
 use crate::art::pictures::Behind;
 use crate::art::Pic;
 use crate::glyphs::{GlyphStyle, HintKey};
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{
-    art_sampling, is_short, pitch, shaded, size, space, Fonts, Frame, Tone, Type, Width,
+    art_sampling, fill, is_short, pitch, shaded, size, space, Fonts, Frame, Tone, Type, Width,
     EDGE_INSET, EDGE_INSET_NARROW,
 };
 use crate::view::prelude::*;
@@ -73,6 +74,7 @@ pub(super) fn take(area: &mut Signal<Area>, room: &Event<(f64, f64)>) {
 /// How far what has focus stays from the ends of its page's scroll, design units.
 const AIR: f32 = 24.0;
 const KEEPS: Follow = Follow::Shown(AIR);
+const LEADING: Follow = Follow::Shown(LEADS as f32);
 const UNDER: Option<f64> = Some(TRAY_LEAD);
 
 /// The screen: a page between the bar and the legend. Both stand over the page, whose lists run on under
@@ -100,8 +102,19 @@ const FILTERS_FOOT: [f64; 2] = [32.0, 18.0];
 const FILTER_GAP: f64 = 8.0;
 /// On a narrow screen, between the row of the search field and that of the filters.
 const SEARCH_FOOT: f64 = 10.0;
-/// Between two shelves, from the words under the one to the heading of the next.
-const SHELVES: f64 = 28.0;
+/// Between two shelves, from the room for the words under the one to the heading of the next.
+const SHELVES: f64 = 14.0;
+/// Longer than any page is high: a scroll that keeps so much air under what has focus takes the top
+/// of that to its own top.
+const LEADS: f64 = 4000.0;
+
+/// One of the rows of a page that `leads`: while focus is in it, it stands at the top of the page.
+#[component]
+pub(crate) fn Leading(children: Element) -> Element {
+    rsx! {
+        column { fill: true, whole: -LEADS, {children} }
+    }
+}
 
 /// What a page of titles is searched for.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +155,9 @@ pub(crate) fn BrowsePage(
     onsearch: Option<EventHandler<()>>,
     /// A press on a letter.
     onletter: Option<EventHandler<usize>>,
+    /// Each child is a [`Leading`] row.
+    #[props(default)]
+    leads: bool,
     children: Element,
 ) -> Element {
     let mut area = use_signal(Area::default);
@@ -215,7 +231,7 @@ pub(crate) fn BrowsePage(
             if area().known() {
                 {fixed}
                 column { fill: true, grow: true, least: 0.0,
-                    scroll { grow: true, follow: KEEPS, under: UNDER,
+                    scroll { grow: true, follow: if leads { LEADING } else { KEEPS }, under: UNDER,
                         {along}
                         row { fill: true,
                             column { width: edge }
@@ -461,6 +477,15 @@ const ACTION_GAP: f64 = 12.0;
 /// The cover of a title that has no wide picture, and the space after it.
 const COVER_W: f64 = 232.0;
 const COVER_GAP: f64 = 40.0;
+/// What dims the picture under rows that came up over it, a share of black.
+const DIMMED: f32 = 0.62;
+
+/// The room of a title's logo on a page `width` wide, px: what a screen asks
+/// [`TitleArt::want`](crate::art::pictures::TitleArt::want) for.
+pub(crate) fn logo_size(width: f64, k: f64) -> (i32, i32) {
+    let (w, h) = LOGO[usize::from(Width::of(width) == Width::Narrow)];
+    ((w * k).ceil() as i32, (h * k).ceil() as i32)
+}
 
 /// A title: its picture is the room, and all that the page says stands at its foot.
 ///
@@ -483,10 +508,15 @@ pub(crate) fn PicturePage(
     /// The buttons, the first action before the others.
     actions: Option<Element>,
     children: Option<Element>,
+    /// [`Leading`] rows that wait under the page. Focus brings them up over the picture, which dims
+    /// while it is `below`, in one of them.
+    rows: Option<Element>,
+    #[props(default)] below: bool,
 ) -> Element {
     let mut area = use_signal(Area::default);
     let (edge, narrow) = (area().edge(), area().width() == Width::Narrow);
     let step = usize::from(narrow);
+    let dark = behind != Behind::Nothing;
     let cover = cover.filter(|_| !narrow);
     let (on_cover, in_room) = match &cover {
         Some(_) => (flies_as, None),
@@ -509,63 +539,107 @@ pub(crate) fn PicturePage(
             }
         }
     });
+    let head = rsx! {
+        row { fill: true,
+            if let Some(front) = cover {
+                Cover {
+                    id: "cover",
+                    title: Title { name: name.clone(), ..Title::default() },
+                    front,
+                    height: COVER_W / TALL,
+                    large: true,
+                    flies_as: on_cover,
+                }
+                column { width: COVER_GAP }
+            }
+            column { grow: true, least: 0.0,
+                // The words end where the cover does.
+                column { grow: true }
+                if let Some(logo) = logo {
+                    // In a row it has its own width.
+                    row { id: "name",
+                        paint { label: name, painter: Painted::new(Logo(logo, LOGO[step])) }
+                    }
+                } else {
+                    row { id: "name", fill: true,
+                        Words {
+                            words: name,
+                            style: if narrow { Type::HERO } else { Type::DISPLAY },
+                            tone: Tone::FULL,
+                            pitch: pitch::HEADLINE,
+                        }
+                    }
+                }
+                if let Some(facts) = facts {
+                    column { height: NAME_FOOT[step] }
+                    {facts}
+                }
+                {actions}
+            }
+        }
+        if let Some(children) = children {
+            column { height: head_foot }
+            {children}
+        }
+        column { height: foot }
+    };
+    let all = Pin {
+        x: Align::Fill,
+        y: Align::Fill,
+        air: 0.0,
+    };
     rsx! {
-        column { fill: true, grow: true, least: 0.0, dark: true, onroom: move |e| take(&mut area, &e),
+        column { fill: true, grow: true, least: 0.0, dark, onroom: move |e| take(&mut area, &e),
             Room { behind, past, flies_as: in_room }
-            if area().known() {
+            if rows.is_some() && dark {
+                paint {
+                    pin: all,
+                    opacity: To(f64::from(u8::from(below)), springs::NAV.kc()),
+                    painter: Painted::new(Dim),
+                }
+            }
+            if !area().known() {
+            } else if let Some(rows) = rows {
+                scroll { grow: true, follow: LEADING, under: UNDER,
+                    row { fill: true,
+                        column { width: edge }
+                        column { grow: true, least: 0.0, gap: SHELVES,
+                            // As high as the page, so that the rows start under it.
+                            column { fill: true, height: area().h, whole: -LEADS,
+                                column { grow: true, least: 0.0 }
+                                {head}
+                            }
+                            {rows}
+                        }
+                        column { width: edge }
+                    }
+                }
+            } else {
                 column { grow: true, least: 0.0 }
                 scroll { least: 0.0, follow: KEEPS, under: UNDER,
                     row { fill: true,
                         column { width: edge }
-                        column { grow: true, least: 0.0,
-                            row { fill: true,
-                                if let Some(front) = cover {
-                                    Cover {
-                                        id: "cover",
-                                        title: Title { name: name.clone(), ..Title::default() },
-                                        front,
-                                        height: COVER_W / TALL,
-                                        large: true,
-                                        flies_as: on_cover,
-                                    }
-                                    column { width: COVER_GAP }
-                                }
-                                column { grow: true, least: 0.0,
-                                    // The words end where the cover does.
-                                    column { grow: true }
-                                    if let Some(logo) = logo {
-                                        // In a row it has its own width.
-                                        row { id: "name",
-                                            paint { label: name, painter: Painted::new(Logo(logo, LOGO[step])) }
-                                        }
-                                    } else {
-                                        row { id: "name", fill: true,
-                                            Words {
-                                                words: name,
-                                                style: if narrow { Type::HERO } else { Type::DISPLAY },
-                                                tone: Tone::FULL,
-                                                pitch: pitch::HEADLINE,
-                                            }
-                                        }
-                                    }
-                                    if let Some(facts) = facts {
-                                        column { height: NAME_FOOT[step] }
-                                        {facts}
-                                    }
-                                    {actions}
-                                }
-                            }
-                            if let Some(children) = children {
-                                column { height: head_foot }
-                                {children}
-                            }
-                            column { height: foot }
-                        }
+                        column { grow: true, least: 0.0, {head} }
                         column { width: edge }
                     }
                 }
             }
         }
+    }
+}
+
+/// Dims all of the screen, past the page too.
+#[derive(PartialEq)]
+struct Dim;
+
+impl Painter for Dim {
+    fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
+        let all = canvas.local_clip_bounds().unwrap_or(rect);
+        canvas.draw_rect(all, &fill(ui.shade(DIMMED)));
     }
 }
 

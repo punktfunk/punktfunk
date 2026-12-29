@@ -559,7 +559,7 @@ impl Shell {
         let host = LaunchHost {
             id: id.clone(),
             addr: intent.addr.clone(),
-            mgmt: lib.host_mgmt_port(),
+            mgmt: lib.host()?.1,
             fp_hex: intent.fp_hex.clone(),
         };
         Some((host, tile(screen.tile_rect(id))))

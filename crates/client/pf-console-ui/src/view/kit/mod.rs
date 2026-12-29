@@ -101,7 +101,7 @@ pub(crate) use pad_art::{PadArt, PadArtProps};
 #[allow(unused_imports)]
 pub(crate) use room::{room_size, Room, RoomProps};
 #[allow(unused_imports)]
-pub(crate) use shelf::{on_shelf, Shelf, ShelfProps};
+pub(crate) use shelf::{cover_height, on_shelf, Shelf, ShelfProps};
 #[allow(unused_imports)]
 pub(crate) use swatch::{Swatch, SwatchProps};
 #[allow(unused_imports)]
@@ -110,8 +110,8 @@ pub(crate) use {
     explainer::ExplainerProps,
     legend::{legend_middle, Legend},
     page::{
-        Blocks, BrowsePage, ColumnsPage, Index, ListPage, PicturePage, Query, Root, SectionsPage,
-        StatementPage, TypingPage,
+        logo_size, Blocks, BrowsePage, ColumnsPage, Index, Leading, ListPage, PicturePage, Query,
+        Root, SectionsPage, StatementPage, TypingPage,
     },
     sheet::TileSpec,
 };

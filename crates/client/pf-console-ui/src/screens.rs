@@ -14,6 +14,8 @@ pub(crate) mod grants;
 pub(crate) mod home;
 pub(crate) mod input_test;
 pub(crate) mod key_combo_editor;
+// Its form without a bar of its own, for a page that has it under something else, has no user.
+#[allow(dead_code, unused_imports)]
 pub(crate) mod library;
 pub(crate) mod licenses;
 pub(crate) mod map;
@@ -35,16 +37,17 @@ pub(crate) mod unlock;
 pub(crate) mod update;
 
 use crate::glyphs::Hint;
-use crate::library::LibraryShared;
+use crate::library::{LibraryGame, LibraryShared};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
+use crate::render::Tree;
 use crate::theme::Fonts;
 use crate::view::shell::Foot;
 use crate::view::Hosted;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
-use skia_safe::Rect;
+use skia_safe::{Image, Rect};
 use std::borrow::Cow;
 
 /// Backdrop the shell crossfades on push/pop.
@@ -772,22 +775,69 @@ pub(crate) trait ScreenView {
     }
 }
 
+/// A screen with a host's titles, for what the shell asks of either: where a launch leaves from, and
+/// what its card shows.
+pub(crate) trait Titles {
+    /// The address, the management port and the fingerprint of their host.
+    fn host(&self) -> Option<(&str, u16, &str)>;
+
+    /// Title `id` as this screen lists it.
+    fn listed(&self, id: &str) -> Option<LibraryGame>;
+
+    /// Its cover, once that is decoded.
+    fn poster(&self, id: &str) -> Option<&Image>;
+
+    /// Where `tree` drew it. Empty where it did not.
+    fn tile_rect(&self, id: &str, tree: &Tree) -> Rect;
+
+    /// Keeps its cover, wherever its tile is.
+    fn keep_cover(&mut self, id: &str);
+
+    /// Warm-up only: shows `art` for the titles.
+    fn warm(&mut self, art: &Image);
+}
+
+impl Titles for library::Library {
+    fn host(&self) -> Option<(&str, u16, &str)> {
+        Some((self.host_addr(), self.host_mgmt_port(), self.host_fp_hex()))
+    }
+
+    fn listed(&self, id: &str) -> Option<LibraryGame> {
+        self.listed(id)
+    }
+
+    fn poster(&self, id: &str) -> Option<&Image> {
+        self.poster(id)
+    }
+
+    fn tile_rect(&self, id: &str, tree: &Tree) -> Rect {
+        self.tile_rect(id, tree)
+    }
+
+    fn keep_cover(&mut self, id: &str) {
+        self.keep_cover(id);
+    }
+
+    fn warm(&mut self, art: &Image) {
+        self.warm(art);
+    }
+}
+
 impl Screen {
-    /// The shelf a launch leaves from: the Games tab's, or the games under the hosts while focus is
-    /// in them.
-    pub(crate) fn shelf(&self) -> Option<&library::Library> {
+    /// The titles a launch leaves from: those of the Games page, or Home's while they show.
+    pub(crate) fn shelf(&self) -> Option<&dyn Titles> {
         match self {
-            Screen::Library(l) => Some(l),
-            Screen::Home(h) => h.shelf(),
+            Screen::Library(l) => Some(&**l),
+            Screen::Home(h) => h.shelf().map(|h| h as &dyn Titles),
             _ => None,
         }
     }
 
-    /// The games this screen holds, wherever focus is, for what the shell does to their covers.
-    pub(crate) fn games_mut(&mut self) -> Option<&mut library::Library> {
+    /// The titles this screen holds, for what the shell does to their covers.
+    pub(crate) fn games_mut(&mut self) -> Option<&mut dyn Titles> {
         match self {
             Screen::Library(l) => Some(l.state_mut()),
-            Screen::Home(h) => h.state_mut().games_mut(),
+            Screen::Home(h) => Some(h.state_mut()),
             _ => None,
         }
     }

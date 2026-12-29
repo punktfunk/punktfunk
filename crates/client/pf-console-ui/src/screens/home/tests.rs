@@ -1,0 +1,796 @@
+//! Home on a testbed: where focus is, what each key does on each thing, and which page a host's
+//! state leads to.
+
+use super::state::{Act, Page, ADD};
+use super::tile::host_status;
+use super::*;
+use crate::glyphs::HintKey;
+use crate::library::{LibraryGame, LibraryPhase, DESKTOP_ID};
+use crate::model::{AppUpdate, ConsoleCmd, PresetChip, RequestKey, UpdateHow, UpdateOffer};
+use crate::platform::Platform;
+use crate::pointer::PointerKind;
+use crate::screens::card_menu::Action;
+use crate::screens::{Ctx, Device, Nav, Outbox, Screen, ScreenView};
+use crate::testbed::Testbed;
+use pf_client_core::host_status::Status;
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
+use pf_client_core::trust::Settings;
+use skia_safe::Point;
+
+pub(crate) mod gallery;
+mod offers;
+use gallery::id;
+
+type Bed = Testbed<HomeScreen>;
+
+fn host(key: &str, name: &str) -> HostRow {
+    HostRow {
+        id: Some(format!("id-{key}")),
+        ..HostRow::fixture(key, name)
+    }
+}
+
+fn desk() -> HostRow {
+    host("aa", "Living Room PC")
+}
+
+/// Hands Home's library the titles of host `fp`.
+fn listed(bed: &mut Bed, fp: &str, games: Vec<LibraryGame>) {
+    let req = RequestKey::new(fp);
+    bed.library.begin_for_test(&req);
+    bed.library.set_games(&req, games);
+}
+
+/// Home over the titles of [`gallery`].
+fn full() -> Bed {
+    crate::screens::settings::tests::fake_home();
+    let mut bed = Testbed::new(HomeScreen::new(), &[desk()]);
+    listed(&mut bed, "aa", gallery::games(&[]));
+    bed.frames(3);
+    bed
+}
+
+/// The name of title `i` in the row called `row`.
+fn at(row: &str, i: usize) -> Option<String> {
+    Some(format!("{row} {}", id(i)))
+}
+
+fn desktop() -> Option<String> {
+    Some(format!("continue {DESKTOP_ID}"))
+}
+
+/// What a press asked for, taken.
+fn press(bed: &mut Bed, ev: MenuEvent) -> Outbox {
+    bed.pad(ev);
+    std::mem::take(&mut bed.fx)
+}
+
+fn pushed(fx: Outbox) -> Screen {
+    match fx.nav {
+        Some(Nav::Push(screen)) => *screen,
+        _ => panic!("nothing opened"),
+    }
+}
+
+/// Whose menu `fx` opened, and whether that is on the details.
+fn menu_of(fx: Outbox) -> (String, bool) {
+    let Screen::CardMenu(menu) = pushed(fx) else {
+        panic!("no menu opened");
+    };
+    let rows = menu.actions(
+        &crate::store::SnapshotStore::new(Settings::default(), Vec::new()),
+        &Default::default(),
+        &Device::test(),
+    );
+    let leads_there = |a: &Action| matches!(a, Action::Details | Action::TitleDetails);
+    let whose = menu.title().split(" \u{b7} ").next().unwrap().to_owned();
+    (whose, !rows.iter().any(leads_there))
+}
+
+/// Focus starts on the desktop while the titles load and goes to the one played last once they are
+/// here. One that a person has moved stays where it is.
+#[test]
+fn focus_starts_on_what_was_played_last() {
+    let mut bed = Testbed::new(HomeScreen::new(), &[desk()]);
+    bed.frames(3);
+    assert_eq!(bed.focus(), desktop());
+    listed(&mut bed, "aa", gallery::games(&[]));
+    bed.frames(3);
+    assert_eq!(bed.focus(), at("continue", 0));
+    bed.go(MenuDir::Right);
+    bed.go(MenuDir::Down);
+    let on = bed.focus();
+    assert!(
+        on.as_ref().is_some_and(|on| on.starts_with("not_played ")),
+        "{on:?}"
+    );
+    listed(&mut bed, "aa", gallery::games(&[]));
+    bed.frames(3);
+    assert_eq!(bed.focus(), on);
+}
+
+/// OK starts a title, X opens its details, Y its options. On the desktop they are the host's.
+#[test]
+fn each_key_acts_on_what_has_focus() {
+    let mut bed = full();
+    assert_eq!(
+        bed.hints()[..3],
+        [HintKey::Confirm, HintKey::Tertiary, HintKey::Secondary]
+    );
+    let start = press(&mut bed, MenuEvent::Confirm)
+        .connect
+        .expect("a launch");
+    assert_eq!(start.launch, Some(id(0)));
+    let opens = |bed: &mut Bed, name: &str| {
+        let own = |details| (name.to_owned(), details);
+        assert_eq!(menu_of(press(bed, MenuEvent::Tertiary)), own(true));
+        assert_eq!(menu_of(press(bed, MenuEvent::Secondary)), own(false));
+    };
+    opens(&mut bed, "Harbour Lights");
+
+    bed.go(MenuDir::Left);
+    assert_eq!(bed.focus(), desktop());
+    let stream = press(&mut bed, MenuEvent::Confirm)
+        .connect
+        .expect("a connect");
+    assert_eq!(
+        (stream.launch, stream.title.as_str()),
+        (None, "Living Room PC")
+    );
+    opens(&mut bed, "Living Room PC");
+}
+
+/// A collection opens the titles in it.
+#[test]
+fn a_collection_opens_its_titles() {
+    let mut bed = full();
+    let mut games = gallery::games(&[]);
+    for (i, g) in games.iter_mut().enumerate() {
+        g.platform = Some(if i % 2 == 0 { "PC" } else { "PS2" }.into());
+    }
+    listed(&mut bed, "aa", games);
+    bed.frames(3);
+    while !bed.focus().unwrap().starts_with("collections ") {
+        assert_eq!(bed.go(MenuDir::Down), Some(MenuPulse::Move));
+        bed.frames(2);
+    }
+    assert!(matches!(
+        pushed(press(&mut bed, MenuEvent::Confirm)),
+        Screen::Library(_)
+    ));
+    assert_eq!(bed.pad(MenuEvent::Tertiary), Some(MenuPulse::Boundary));
+}
+
+/// A title that is played from a row further down is the first of Continue afterwards, and focus is
+/// on it there. Where a title is gone, the one that took its place has focus.
+#[test]
+fn focus_follows_a_title_and_never_an_empty_place() {
+    let mut bed = full();
+    bed.go(MenuDir::Down);
+    let on = bed.focus().unwrap();
+    let mut games = gallery::games(&[]);
+    let played = games.iter().position(|g| on.ends_with(&g.id)).unwrap();
+    games[played].stats = games[1].stats.map(|mut s| {
+        s.last_played_unix_ms += 1;
+        s
+    });
+    let which = games[played].id.clone();
+    listed(&mut bed, "aa", games.clone());
+    bed.frames(3);
+    assert_eq!(bed.focus(), Some(format!("continue {which}")));
+
+    bed.go(MenuDir::Right);
+    assert_eq!(bed.focus(), at("continue", 0));
+    games.retain(|g| g.id != id(0));
+    listed(&mut bed, "aa", games);
+    bed.frames(3);
+    assert_eq!(bed.focus(), at("continue", 1));
+}
+
+/// Coming back to Home, from another tab or a page over it, focus is on the cover it was left on.
+#[test]
+fn focus_is_remembered() {
+    let mut bed = full();
+    for dir in [MenuDir::Down, MenuDir::Right, MenuDir::Right] {
+        bed.go(dir);
+        bed.frames(3);
+    }
+    let on = bed.focus();
+    bed.frames(2);
+    assert_eq!(bed.with(|s, ctx, _| s.at(ctx)), on);
+    // The next first frame, as after a tab that was away.
+    bed.settle();
+    assert_eq!(bed.focus(), on);
+}
+
+/// The cover in focus opens wide once its picture is here, one that focus left closes, and the line
+/// under it says when it was played. A cover further down opens for nobody.
+#[test]
+fn the_cover_in_focus_opens() {
+    let mut bed = full();
+    let mut pictures = gallery::Pictures::default();
+    let mut wait = |bed: &mut Bed| {
+        for _ in 0..200 {
+            pictures.serve(&bed.library);
+            bed.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    wait(&mut bed);
+    let wide = |bed: &mut Bed, on: Option<String>| {
+        let r = bed.place(&on.unwrap());
+        f64::from(r.width() / r.height())
+    };
+    assert!(wide(&mut bed, at("continue", 0)) > 1.7);
+    bed.go(MenuDir::Right);
+    wait(&mut bed);
+    assert!(wide(&mut bed, at("continue", 0)) < 0.7);
+    assert!(wide(&mut bed, at("continue", 1)) > 1.7);
+    let spoken = bed.spoken().unwrap();
+    assert!(spoken.starts_with("Northwind Trader, "), "{spoken}");
+    bed.go(MenuDir::Down);
+    wait(&mut bed);
+    let on = bed.focus();
+    assert!(wide(&mut bed, on) < 0.7);
+}
+
+/// The titles of a host are fetched once while they are not here, and not again for a fetch that
+/// another page made. A sleeping host is asked nothing: that would wake it. Another person on the
+/// host has another library.
+#[test]
+fn titles_are_fetched_for_a_host_that_is_awake() {
+    let mut bed = Testbed::new(HomeScreen::new(), &[desk()]);
+    let fetched = |bed: &mut Bed| {
+        bed.with(|s, ctx, fx| s.tell(Msg::Fetch, ctx, fx));
+        let cmds = std::mem::take(&mut bed.fx).cmds;
+        matches!(&cmds[..], [ConsoleCmd::FetchLibrary { .. }])
+    };
+    bed.frames(1);
+    assert!(fetched(&mut bed));
+    listed(&mut bed, "aa", Vec::new());
+    bed.frames(1);
+    assert!(!fetched(&mut bed));
+    let kid = pf_client_core::profiles::ProfilePick {
+        id: "kid".into(),
+        display_name: "Kid".into(),
+        remember: true,
+        ..Default::default()
+    };
+    bed.hosts[0].profile = Some(kid);
+    bed.frames(1);
+    assert!(fetched(&mut bed), "the Kid's library");
+    listed(&mut bed, "bb", Vec::new());
+    assert!(fetched(&mut bed), "the list is another host's now");
+    bed.hosts[0].online = false;
+    assert!(!fetched(&mut bed));
+}
+
+/// What Home says in place of its rows.
+fn says(bed: &mut Bed) -> Option<(String, Vec<Act>)> {
+    bed.with(|s, ctx, _| match s.page(ctx) {
+        Page::Says(says) => Some((says.sentence, says.acts)),
+        _ => None,
+    })
+}
+
+/// Each state comes with its cause and leaves with it, and the rows are back.
+#[test]
+fn a_state_comes_and_goes_with_its_cause() {
+    let mut bed = full();
+    assert_eq!(says(&mut bed), None);
+
+    (bed.hosts[0].online, bed.hosts[0].can_wake) = (false, true);
+    bed.frames(2);
+    let (sentence, acts) = says(&mut bed).unwrap();
+    assert_eq!(
+        sentence,
+        "Living Room PC is asleep. Wake it to see its games."
+    );
+    assert_eq!(acts, [Act::Wake, Act::Details]);
+    assert_eq!(bed.focus(), Some(Act::Wake.id()));
+    let woken = press(&mut bed, MenuEvent::Confirm);
+    assert!(matches!(
+        &woken.cmds[..],
+        [ConsoleCmd::Wake {
+            then_connect: false,
+            ..
+        }]
+    ));
+    bed.go(MenuDir::Right);
+    let details = ("Living Room PC".to_owned(), true);
+    assert_eq!(menu_of(press(&mut bed, MenuEvent::Confirm)), details);
+
+    bed.hosts[0].can_wake = false;
+    bed.frames(2);
+    assert_eq!(says(&mut bed).unwrap().1, [Act::Connect, Act::Details]);
+
+    bed.hosts[0].online = true;
+    bed.frames(2);
+    assert_eq!(says(&mut bed), None);
+    assert_eq!(bed.focus(), at("continue", 0));
+
+    let failed = |pair: bool| LibraryPhase::Error {
+        title: "Couldn't load the library".into(),
+        body: "The host did not answer.".into(),
+        can_retry: !pair,
+        pair,
+    };
+    let req = bed.library.req();
+    bed.library.set_phase(&req, failed(true));
+    bed.frames(2);
+    let (_, acts) = says(&mut bed).unwrap();
+    assert_eq!(acts, [Act::PairAgain, Act::Desktop, Act::Details]);
+    assert!(matches!(
+        pushed(press(&mut bed, MenuEvent::Confirm)),
+        Screen::Pair(_)
+    ));
+    bed.library.set_phase(&req, failed(false));
+    bed.frames(2);
+    assert_eq!(says(&mut bed).unwrap().1[0], Act::Retry);
+    let again = press(&mut bed, MenuEvent::Confirm);
+    assert!(matches!(&again.cmds[..], [ConsoleCmd::FetchLibrary { .. }]));
+    bed.frames(2);
+    assert_eq!(says(&mut bed), None, "it loads");
+    listed(&mut bed, "aa", gallery::games(&[]));
+    bed.frames(2);
+    assert_eq!(says(&mut bed), None);
+}
+
+/// A host with no title is its desktop alone, which streams. This device's own host streams nothing,
+/// so there it is a sentence.
+#[test]
+fn a_host_without_titles_is_its_desktop() {
+    let mut bed = full();
+    listed(&mut bed, "aa", Vec::new());
+    bed.library
+        .set_phase(&bed.library.req(), LibraryPhase::Empty);
+    bed.frames(3);
+    assert_eq!(bed.focus(), desktop());
+    assert!(press(&mut bed, MenuEvent::Confirm).connect.is_some());
+    bed.hosts[0].local = true;
+    bed.frames(3);
+    assert_eq!(says(&mut bed).unwrap().1, [Act::Details]);
+}
+
+/// Before a host is paired Home shows those that are there: OK pairs, X looks for more, Y and the last
+/// card add one by its address. A host that has to be paired again is among them.
+#[test]
+fn the_first_start_finds_a_host() {
+    let found = HostRow {
+        saved: false,
+        paired: false,
+        ..host("bb", "steambox")
+    };
+    let again = HostRow {
+        paired: false,
+        ..host("cc", "Office Tower")
+    };
+    let mut bed = Testbed::new(HomeScreen::new(), &[found, again]);
+    bed.frames(3);
+    for key in ["bb", "cc"] {
+        assert_eq!(bed.focus().as_deref(), Some(key));
+        assert!(matches!(
+            pushed(press(&mut bed, MenuEvent::Confirm)),
+            Screen::Pair(_)
+        ));
+        bed.go(MenuDir::Right);
+    }
+    assert_eq!(bed.focus().as_deref(), Some(ADD));
+    assert!(matches!(
+        pushed(press(&mut bed, MenuEvent::Confirm)),
+        Screen::AddHost(_)
+    ));
+    assert!(matches!(
+        pushed(press(&mut bed, MenuEvent::Secondary)),
+        Screen::AddHost(_)
+    ));
+    let scan = press(&mut bed, MenuEvent::Tertiary);
+    assert_eq!(scan.cmds, [ConsoleCmd::Probe]);
+    assert!(scan.toast.is_some());
+
+    bed.hosts[1].paired = true;
+    bed.frames(3);
+    assert_eq!(bed.focus(), desktop(), "it is the host in use now");
+}
+
+/// With no host at all the one card adds one.
+#[test]
+fn with_no_host_the_card_that_adds_one_has_focus() {
+    let mut bed = Testbed::new(HomeScreen::new(), &[]);
+    bed.frames(3);
+    assert_eq!(bed.focus().as_deref(), Some(ADD));
+}
+
+/// The host in use is the stored one, and Home is on another as soon as that is stored.
+#[test]
+fn home_shows_the_host_in_use() {
+    let mut bed = full();
+    bed.hosts.push(host("bb", "Office Tower"));
+    bed.frames(2);
+    let used = |bed: &mut Bed| {
+        bed.with(|_, ctx, _| in_use(ctx.hosts, ctx.settings).map(|h| h.name.clone()))
+    };
+    assert_eq!(used(&mut bed).as_deref(), Some("Living Room PC"));
+    bed.settings.default_host = Some("id-bb".into());
+    bed.frames(2);
+    assert_eq!(used(&mut bed).as_deref(), Some("Office Tower"));
+    assert_eq!(bed.focus(), desktop(), "its titles are not here yet");
+    bed.settings.default_host = Some("id-gone".into());
+    assert_eq!(used(&mut bed).as_deref(), Some("Living Room PC"));
+}
+
+/// A preset that is pinned to the host is a tile after the desktop, and connects with that.
+#[test]
+fn a_pinned_preset_is_a_tile_of_its_own() {
+    let mut bed = full();
+    let pin = PresetChip {
+        id: "p1".into(),
+        name: "4K".into(),
+        accent: None,
+        bitrate_kbps: None,
+        host_screen: None,
+    };
+    bed.hosts.push(HostRow {
+        key: "aa\0p1".into(),
+        pin: Some(pin),
+        ..desk()
+    });
+    bed.frames(3);
+    assert_eq!(bed.focus(), at("continue", 0));
+    bed.go(MenuDir::Left);
+    let start = press(&mut bed, MenuEvent::Confirm).connect.unwrap();
+    assert_eq!(start.preset.as_deref(), Some("p1"));
+    let hosts = bed.hosts.clone();
+    assert_eq!(
+        bed.screen.pinned(&hosts).map(|h| h.key.as_str()),
+        Some("aa\0p1")
+    );
+    bed.go(MenuDir::Left);
+    assert_eq!(bed.focus(), desktop());
+    assert_eq!(
+        press(&mut bed, MenuEvent::Confirm).connect.unwrap().preset,
+        None
+    );
+}
+
+/// A version on offer is a tile after those of the host, whose OK opens the update screen. Later and
+/// a running stream take the tile away.
+#[test]
+fn an_update_on_offer_is_the_last_tile() {
+    let update = AppUpdate {
+        offer: Some(UpdateOffer {
+            version: "1.2.0".into(),
+            notes: Vec::new(),
+            how: UpdateHow::Install,
+            restarts_host: false,
+        }),
+        notice: true,
+        ..AppUpdate::default()
+    };
+    let mut bed = full();
+    bed.device.update = Some(update.clone());
+    bed.frames(3);
+    bed.go(MenuDir::Left);
+    assert!(matches!(
+        pushed(press(&mut bed, MenuEvent::Confirm)),
+        Screen::Update(_)
+    ));
+    bed.device.update = Some(AppUpdate {
+        notice: false,
+        ..update
+    });
+    bed.frames(3);
+    assert_eq!(bed.focus(), at("continue", 0), "back where Home starts");
+}
+
+/// Two controllers that are on bring the titles for two, and say so.
+#[test]
+fn a_second_controller_brings_the_titles_for_two() {
+    let mut bed = full();
+    let rows = |bed: &mut Bed| {
+        bed.with(|s, ctx, _| match s.page(ctx) {
+            Page::Rows(cut) => cut.rows.iter().map(|r| r.key.id()).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+    };
+    assert!(!rows(&mut bed).contains(&"together".to_owned()));
+    bed.pads = vec![PadInfo::default(), PadInfo::default()];
+    assert_eq!(rows(&mut bed)[..2], ["continue", "together"]);
+}
+
+/// A row far from what shows keeps its place and builds no cover, and focus reaches the last title of
+/// the last row all the same.
+#[test]
+fn only_the_rows_near_what_shows_are_built() {
+    let mut bed = full();
+    let mut games = gallery::games(&[]);
+    for (i, g) in games.iter_mut().enumerate() {
+        g.genres = vec![format!("Genre {i}")];
+    }
+    listed(&mut bed, "aa", games);
+    bed.frames(3);
+    let built = |bed: &mut Bed, on: &str| bed.screen.tree().rect(on).is_some();
+    let last = "genre:genre_9 steam:8";
+    assert!(built(&mut bed, "not_played steam:12") && !built(&mut bed, last));
+    let page = bed.place("continue steam:0");
+    for step in 0..40 {
+        bed.go(MenuDir::Down);
+        bed.frames(2);
+        if step == 6 {
+            bed.settle();
+            let on = bed.focus().unwrap();
+            let top = bed.place(&on).top;
+            assert!(
+                (top - page.top).abs() < 1.0,
+                "the row with focus is at the top: {top}"
+            );
+        }
+    }
+    bed.settle();
+    assert_eq!(bed.focus().as_deref(), Some(last));
+    assert!(!built(&mut bed, "continue steam:0"));
+}
+
+/// A finger that throws a row of 300 titles past what is built sees the frames of covers there, and
+/// where the row stops the covers that show are built again.
+#[test]
+fn a_thrown_row_shows_frames_and_then_its_covers() {
+    let mut bed = full();
+    let mut games = gallery::games(&[]);
+    games.extend((18..318).map(|i| LibraryGame {
+        id: id(i),
+        title: format!("Title {i}"),
+        store: "gog".into(),
+        ..Default::default()
+    }));
+    listed(&mut bed, "aa", games);
+    bed.go(MenuDir::Down);
+    bed.settle();
+    let y = bed.rect.center_y() - 100.0;
+    let from = Point::new(1000.0, y);
+    let covers = |bed: &Bed| {
+        let tree = bed.screen.peek();
+        let here = |n: &&str| n.starts_with("not_played ");
+        tree.shows().filter(here).count()
+    };
+    assert!(covers(&bed) > 5);
+    bed.point(from, PointerKind::PanStart { horizontal: true });
+    bed.point(
+        from,
+        PointerKind::Pan {
+            dx: -300.0,
+            dy: 0.0,
+        },
+    );
+    bed.point(
+        from,
+        PointerKind::Fling {
+            vx: -20_000.0,
+            vy: 0.0,
+        },
+    );
+    let mut least = usize::MAX;
+    for _ in 0..600 {
+        bed.frames(1);
+        least = least.min(covers(&bed));
+    }
+    println!("covers built among those that show, at the least: {least}");
+    assert!(covers(&bed) > 5, "{} covers at rest", covers(&bed));
+}
+
+/// Back offers Quit only where the app can close itself.
+#[test]
+fn quit_is_hinted_only_where_the_app_can_quit() {
+    let mut settings = Settings::default();
+    let library = crate::library::LibraryShared::default();
+    for (platform, tv, quits) in [
+        (Platform::Android, false, true),
+        (Platform::Apple, false, true),
+        (Platform::Apple, true, false),
+    ] {
+        let device = Device {
+            platform,
+            tv,
+            ..Device::test()
+        };
+        let ctx = Ctx {
+            device: &device,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let hints = HomeScreen::new().hints(&ctx);
+        let back = hints.iter().any(|h| h.key == HintKey::Back);
+        assert_eq!(back, quits, "{platform:?} tv={tv}");
+    }
+}
+
+/// Everything on Home that moves keeps the rules of motion: rows that come up, a cover that opens, a
+/// state that takes their place.
+#[test]
+fn home_moves_by_the_rules() {
+    Testbed::walk(
+        || {
+            let mut bed = full();
+            bed.jumps = true;
+            bed
+        },
+        260,
+        &[
+            |bed| _ = bed.go(MenuDir::Right),
+            |bed| _ = bed.go(MenuDir::Down),
+            |bed| _ = bed.go(MenuDir::Down),
+            |bed| _ = bed.go(MenuDir::Up),
+        ],
+    );
+}
+
+/// The order of the hosts follows Settings: a sort inside bands, Online before Offline, presets by
+/// name with "No preset" last, and a host never connected to last under Last connected. Ties keep the
+/// order that the host sent.
+#[test]
+fn the_hosts_follow_the_order_settings() {
+    use pf_client_core::host_order::group_of;
+    let chip = |name: &str| PresetChip {
+        id: name.into(),
+        name: name.into(),
+        accent: None,
+        bitrate_kbps: None,
+        host_screen: None,
+    };
+    let row = || {
+        let mut c = HostRow {
+            online: false,
+            ..host("charlie", "charlie")
+        };
+        c.last_used = Some(30);
+        c.bound_preset = Some(chip("Travel"));
+        let mut a = host("alpha", "alpha");
+        a.last_used = Some(10);
+        vec![c, a, host("Bravo", "Bravo")]
+    };
+    let order = |sort: &str, grouping: &str| -> Vec<String> {
+        let mut s = Settings::default();
+        s.extra.insert(HOST_SORT_KEY.into(), sort.into());
+        s.extra.insert(HOST_GROUPING_KEY.into(), grouping.into());
+        let mut hosts = row();
+        arrange(&mut hosts, &s);
+        hosts.into_iter().map(|h| h.key).collect()
+    };
+    assert_eq!(order("added", "none"), ["charlie", "alpha", "Bravo"]);
+    assert_eq!(order("name", "none"), ["alpha", "Bravo", "charlie"]);
+    assert_eq!(
+        order("lastConnected", "none"),
+        ["charlie", "alpha", "Bravo"]
+    );
+    assert_eq!(order("name", "status"), ["alpha", "Bravo", "charlie"]);
+    assert_eq!(order("added", "status"), ["alpha", "Bravo", "charlie"]);
+    assert_eq!(order("name", "preset"), ["charlie", "alpha", "Bravo"]);
+    // Apple's older spelling of the preset grouping still groups.
+    assert_eq!(order("name", "profile"), ["charlie", "alpha", "Bravo"]);
+    let travel = row().remove(0);
+    assert_eq!(group_of(&travel, "preset").as_deref(), Some("Travel"));
+    assert_eq!(group_of(&travel, "status").as_deref(), Some("Offline"));
+    assert_eq!(group_of(&travel, "none"), None);
+}
+
+/// What a saved card reads for each set of flags its row carries. A card that is not
+/// paired reads Not paired whatever its pin: the console has no first-use trust, so OK on
+/// it pairs.
+#[test]
+fn a_saved_cards_status_follows_its_row() {
+    let online = HostRow::fixture("aa", "Tower");
+    let asleep = HostRow {
+        online: false,
+        ..online.clone()
+    };
+    let wakes = HostRow {
+        can_wake: true,
+        ..asleep.clone()
+    };
+    let unpaired = HostRow {
+        paired: false,
+        ..online.clone()
+    };
+    let up = |h: &HostRow| HostRow {
+        running: "Hades".into(),
+        ..h.clone()
+    };
+    let here = |h: &HostRow| HostRow {
+        local: true,
+        ..h.clone()
+    };
+    let unpinned = |h: &HostRow| HostRow {
+        fp_hex: String::new(),
+        ..h.clone()
+    };
+    let hades = || Status::Playing("Hades".into());
+    let rows = [
+        ("asleep", asleep.clone(), Status::Offline),
+        ("asleep with a MAC", wakes.clone(), Status::OfflineWakes),
+        (
+            "asleep, Auto-wake off",
+            HostRow {
+                auto_wake_off: true,
+                ..wakes.clone()
+            },
+            Status::Offline,
+        ),
+        ("asleep, this device's own", here(&wakes), Status::Offline),
+        (
+            "asleep beats not paired",
+            HostRow {
+                paired: false,
+                ..unpinned(&up(&wakes))
+            },
+            Status::OfflineWakes,
+        ),
+        ("not paired", unpinned(&unpaired), Status::NotPaired),
+        (
+            "not paired, with a pin",
+            here(&up(&unpaired)),
+            Status::NotPaired,
+        ),
+        ("paired, without a pin", unpinned(&online), Status::Online),
+        ("a game up", up(&online), hades()),
+        (
+            "a game up on this device's own",
+            here(&up(&online)),
+            hades(),
+        ),
+        ("this device's own", here(&online), Status::Here),
+        (
+            "online with a MAC",
+            HostRow {
+                can_wake: true,
+                ..online.clone()
+            },
+            Status::Online,
+        ),
+    ];
+    for (why, h, want) in rows {
+        assert_eq!(host_status(&h), want, "{why}");
+    }
+}
+
+/// The desktop's tile names a monitor this device streams, or its role when that is not the only
+/// screen; the default adds nothing, as a host without the route adds nothing.
+#[test]
+fn the_desktop_says_which_screen_it_streams() {
+    use pf_client_core::display_targets::{DisplayTarget, Role, RoleInfo, Target, Targets};
+    let mut settings = Settings::default();
+    let library = crate::library::LibraryShared::default();
+    let mut line = |h: &HostRow| {
+        let hosts = [h.clone()];
+        let ctx = Ctx {
+            hosts: &hosts,
+            ..Ctx::test(&mut settings, &library)
+        };
+        super::state::leads(&ctx)[0].line.clone()
+    };
+    let plain = desk();
+    assert_eq!(line(&plain), "Online");
+    let tv = Target {
+        id: "HDMI-A-1".into(),
+        label: "LG TV".into(),
+        ..Target::default()
+    };
+    let mut screened = HostRow {
+        screens: Some(Targets {
+            yours: Some(DisplayTarget::Monitor("HDMI-A-1".into())),
+            targets: vec![tv],
+            ..Targets::default()
+        }),
+        ..plain
+    };
+    assert_eq!(line(&screened), "Online \u{b7} Streams LG TV");
+    screened.screens.as_mut().unwrap().yours = None;
+    assert_eq!(line(&screened), "Online");
+    let role = |yours| RoleInfo {
+        yours,
+        host_default: Role::Only,
+        offered: Role::ALL.to_vec(),
+    };
+    screened.screens.as_mut().unwrap().role = Some(role(Some(Role::Second)));
+    assert_eq!(line(&screened), "Online \u{b7} Second screen");
+    screened.screens.as_mut().unwrap().role = Some(role(None));
+    assert_eq!(line(&screened), "Online");
+}

@@ -1062,12 +1062,12 @@ impl Shell {
     /// Asks after what the host of the shelf on top has up.
     fn shelf_read(&self) -> Option<ConsoleCmd> {
         let lib = self.stack.last().and_then(Screen::shelf);
-        lib.filter(|_| !self.launch_asks())
-            .map(|lib| ConsoleCmd::RefreshRunning {
-                addr: lib.host_addr().to_string(),
-                mgmt: lib.host_mgmt_port(),
-                fp_hex: lib.host_fp_hex().to_string(),
-            })
+        let (addr, mgmt, fp_hex) = lib.filter(|_| !self.launch_asks())?.host()?;
+        Some(ConsoleCmd::RefreshRunning {
+            addr: addr.to_string(),
+            mgmt,
+            fp_hex: fp_hex.to_string(),
+        })
     }
 
     /// Has the top screen find again what it goes by among the hosts, before anything asks it. A
@@ -1234,16 +1234,16 @@ impl Shell {
         }
     }
 
-    /// Home rests on a host whose games are not under its row, and no connect is up.
+    /// Home is up without the titles of the host in use, and no connect is.
     fn wants_home_games(&self) -> bool {
         let Some(Screen::Home(home)) = self.stack.last() else {
             return false;
         };
         let fetched = Events::fetched_host(&self.library);
-        !self.dialing() && home.wants_shelf(&self.hosts, &fetched).is_some()
+        !self.dialing() && home.wants(&self.hosts, &self.settings, &fetched).is_some()
     }
 
-    /// Fetches those games, and asks who plays there.
+    /// Fetches those titles, and asks who plays there.
     fn home_games(&mut self) {
         if self.dialing() {
             return;
@@ -1253,7 +1253,8 @@ impl Shell {
         };
         let mut fx = Outbox::default();
         home.tell(home::Msg::Fetch, &mut ctx, &mut fx);
-        let asked = home.focused(ctx.hosts).filter(|_| !fx.cmds.is_empty());
+        let host = home::in_use(ctx.hosts, ctx.settings);
+        let asked = host.filter(|_| !fx.cmds.is_empty());
         let Some(host) = asked.cloned() else {
             return;
         };
@@ -1475,7 +1476,10 @@ impl Shell {
                     return None;
                 };
                 let fetched = Events::fetched_host(&self.library);
-                let shelf = |root: &Screen| root.shelf().is_none_or(|l| l.shelf_of(&host));
+                let shelf = |root: &Screen| match root {
+                    Screen::Library(l) => l.shelf_of(&host),
+                    _ => true,
+                };
                 match parked {
                     Some(root) if self.games.keeps(&host, shelf(&root), &fetched) => Some(root),
                     _ => Some(self.shelf_root(&host)),
@@ -1553,34 +1557,23 @@ impl Shell {
         }
     }
 
-    /// The host that the console is on: the stored one ([`start::default_host`]) while it is paired,
-    /// else the first that is.
+    /// The host that the console is on ([`home::in_use`]).
     fn host_in_use(&self) -> Option<&HostRow> {
-        let paired = || crate::screens::profiles::paired_hosts(&self.hosts);
-        let stored = self.settings.default_host.as_deref();
-        let stored = stored.filter(|id| !id.is_empty());
-        let named = |h: &&HostRow| stored.is_some() && h.id.as_deref() == stored;
-        paired().find(named).or_else(|| paired().next())
+        home::in_use(&self.hosts, &self.settings)
     }
 
-    /// The card that has focus on Home, while that is the page.
+    /// The card of a pinned preset that has focus on Home, while that is the page.
     fn card_on_home(&self) -> Option<&HostRow> {
         match self.stack.first() {
-            Some(Screen::Home(home)) => home.focused(&self.hosts),
+            Some(Screen::Home(home)) => home.pinned(&self.hosts),
             _ => None,
         }
     }
 
-    /// Games, on the card that has focus on Home, a pinned one with its preset. Its host is the one in
-    /// use from here on: Games shows no other.
+    /// Games, with the preset whose card has focus on Home.
     fn open_games(&mut self) {
-        let usable = |h: &&HostRow| h.answers() && h.saved;
-        let host = self.card_on_home();
-        let host = host.filter(usable).cloned();
-        if let Some(host) = &host {
-            self.use_host(host);
-        }
-        self.switch_on(Tab::Games, host);
+        let host = self.card_on_home().filter(|h| h.answers() && h.saved);
+        self.switch_on(Tab::Games, host.cloned());
     }
 
     /// A fresh shelf for `host`, its fetch sent.
@@ -2427,18 +2420,7 @@ impl Shell {
             self.actions.push_back(OverlayAction::Quit);
         }
         if fx.browse {
-            // The menu that asks for this has left by now, and Home stands under no other screen
-            // that raises one. All it asks for is where its focus goes, which it takes itself.
-            let below = match self.ctx_and_top() {
-                (mut ctx, Screen::Home(home)) => {
-                    let to = home::Msg::Browse;
-                    home.tell(to, &mut ctx, &mut Outbox::default()).is_some()
-                }
-                _ => false,
-            };
-            if !below {
-                self.open_games();
-            }
+            self.open_games();
         }
         if let Some(host) = fx.shelf {
             self.use_host(&host);

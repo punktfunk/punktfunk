@@ -720,20 +720,17 @@ fn a_host_without_a_second_seat_joins_the_side_that_plays_on_it() {
     assert_eq!(s.take_map_action(), None, "the keyboard stays on the left");
 }
 
-/// The card of a host another side plays on names that side first, whether OK joins it or the
+/// The desktop of a host another side plays on names that side first, whether OK joins it or the
 /// host's list offers this device a second seat. With one side no card names any.
 #[test]
-fn a_host_card_names_the_side_that_plays_on_it() {
-    let (mut s, _console, _bus, row) = asking(None);
+fn a_desktop_names_the_side_that_plays_on_its_host() {
+    let (mut s, _console, _bus, _row) = asking(None);
     let said = |s: &mut Shell| {
         draw(s);
         s.focus_announcement().unwrap_or_default()
     };
     let alone = said(&mut s);
-    assert!(
-        alone.starts_with(&format!("{}, Online", row.name)),
-        "{alone}"
-    );
+    assert_eq!(alone, "Desktop, Online");
     split_beside_kid(&mut s);
     let named = alone.replacen(", ", ", Left side \u{b7} ", 1);
     assert_eq!(said(&mut s), named);

@@ -44,6 +44,7 @@ mod dump_sides_map;
 mod dump_sides_window;
 mod feel;
 mod guards;
+mod home;
 mod launch_hold;
 mod legend;
 mod moving;
@@ -518,6 +519,7 @@ fn a_bumped_up_at_a_root_reaches_the_strip() {
 fn a_held_ok_opens_the_card_menu() {
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.sync();
+    draw(&mut s);
     s.fake_clock = Some((10.0, 0.0));
     s.ok(true);
     s.fake_clock = Some((10.2, 0.0));
@@ -574,6 +576,7 @@ fn a_warm_up_tours_the_tabs_and_changes_nothing() {
 fn connect_flow_raises_launch_and_cancel() {
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.sync();
+    draw(&mut s);
     s.handle_menu(MenuEvent::Confirm); // paired+online host focused first
     assert!(matches!(
         s.take_action(),
@@ -604,7 +607,7 @@ fn the_connect_card_waits_for_the_first_picture_with_the_start_line() {
     let body = |s: &Shell| s.card().map(|(_, c)| c.body);
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.pictures = true;
-    s.sync();
+    draw(&mut s);
     s.handle_menu(MenuEvent::Confirm);
     assert!(matches!(
         s.take_action(),
@@ -626,7 +629,7 @@ fn the_connect_card_waits_for_the_first_picture_with_the_start_line() {
     assert!(!s.holds_stream());
 
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.sync();
+    draw(&mut s);
     s.handle_menu(MenuEvent::Confirm);
     s.take_action();
     s.session_phase(SessionPhase::Streaming);
@@ -700,11 +703,10 @@ fn run_motion(s: &mut Shell) -> Vec<f64> {
     panic!("transition never settled");
 }
 
-/// The combined home: the games of the host the row rests on sit under it. Down past the
-/// card's verbs lands on them without the desktop tile (the card above is the desk), OK
-/// launches from there, and Up from their top row returns to the verbs.
+/// Home fetches the titles of the host in use, once, and a press on one launches it. That host's
+/// titles are asked after what is up while they show.
 #[test]
-fn down_from_a_card_lands_on_its_games_and_launches_there() {
+fn home_fetches_the_titles_and_launches_one() {
     fake_home();
     let console = ConsoleShared::default();
     console.set_hosts(hosts());
@@ -729,26 +731,20 @@ fn down_from_a_card_lands_on_its_games_and_launches_there() {
         &library.req(),
         vec![crate::library::LibraryGame {
             id: "steam:570".into(),
-            title: "Dota 2".into(),
+            title: "Harbour Lights".into(),
             store: "steam".into(),
             ..Default::default()
         }],
     );
     frame(&mut s);
-    let below = |s: &Shell| matches!(s.stack.last(), Some(Screen::Home(h)) if h.shelf().is_some());
-    s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    assert!(!below(&s), "the first Down lands on the card's verbs");
-    s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    assert!(below(&s), "the second lands on the games");
-    s.handle_menu(MenuEvent::Move(MenuDir::Up));
-    assert!(!below(&s), "Up from the top row returns to the verbs");
+    assert!(s.shelf_read().is_some());
     s.handle_menu(MenuEvent::Move(MenuDir::Down));
     s.handle_menu(MenuEvent::Confirm);
     match s.take_action() {
         Some(OverlayAction::Launch { launch, .. }) => {
             assert_eq!(launch.as_deref(), Some("steam:570"));
         }
-        _ => panic!("OK on the games launches the title"),
+        _ => panic!("OK on the title launches it"),
     }
 }
 
@@ -975,9 +971,9 @@ fn a_pinned_cards_library_launches_with_its_preset() {
     rows.insert(1, card);
     let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
     console.set_hosts(rows);
-    s.sync();
+    draw(&mut s);
 
-    // Pinned card sits immediately after its host's primary tile.
+    // The preset's tile stands right after the desktop's.
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     s.handle_menu(MenuEvent::JumpForward);
     finish_motion(&mut s);
@@ -1040,10 +1036,10 @@ fn a_primary_tiles_library_leaves_the_preset_to_the_binding() {
 
 #[test]
 fn wake_gates_input_in_the_same_press() {
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.sync();
-    // Office Tower is the second tile: offline and wakeable.
-    s.handle_menu(MenuEvent::Move(MenuDir::Right));
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    // Office Tower is the host in use: offline and wakeable.
+    console.set_hosts(hosts().split_off(1));
+    draw(&mut s);
     s.handle_menu(MenuEvent::Confirm);
     let w = s
         .wake
@@ -1121,15 +1117,16 @@ fn the_desktop_tile_wakes_a_sleeping_host() {
     assert!(s.take_action().is_none());
 }
 
-/// With Auto-wake off, OK on a sleeping host dials at once: no wake card is raised and the
-/// service is asked for no wake.
+/// With Auto-wake off, a sleeping host has Connect beside Wake. It dials at once: no wake card is
+/// raised and the service is asked for no wake.
 #[test]
-fn ok_on_a_sleeping_host_dials_with_auto_wake_off() {
+fn connect_on_a_sleeping_host_dials_with_auto_wake_off() {
     let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    let mut rows = hosts();
-    rows[1].auto_wake_off = true;
+    let mut rows = hosts().split_off(1);
+    rows[0].auto_wake_off = true;
     console.set_hosts(rows);
-    s.sync();
+    draw(&mut s);
+    // Past Wake.
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     s.handle_menu(MenuEvent::Confirm);
     assert!(s.wake.card().is_none(), "no wake card");
@@ -1256,31 +1253,6 @@ fn a_replace_carries_the_screen_it_replaced() {
     assert!(
         matches!(s.stack.last(), Some(Screen::CardMenu(_))),
         "a reversed replace lands where the user actually was"
-    );
-}
-
-#[test]
-fn y_opens_a_menu_on_every_host_card_and_none_on_the_action_tiles() {
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.sync();
-    s.handle_menu(MenuEvent::Secondary);
-    assert!(matches!(s.stack.last(), Some(Screen::CardMenu(_))));
-    s.motion = Motion::None;
-    s.handle_menu(MenuEvent::Back);
-    s.motion = Motion::None;
-    // The third fixture host is discovered-only (`saved: false`): Pair… and Add host.
-    s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    s.handle_menu(MenuEvent::Secondary);
-    assert!(matches!(s.stack.last(), Some(Screen::CardMenu(_))));
-    s.motion = Motion::None;
-    s.handle_menu(MenuEvent::Back);
-    s.motion = Motion::None;
-    s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    s.handle_menu(MenuEvent::Secondary);
-    assert!(
-        matches!(s.stack.last(), Some(Screen::Home(_))),
-        "Add Host is a tile, not a host"
     );
 }
 
@@ -1658,7 +1630,7 @@ fn every_settings_tab_rasters() {
     let pads: Vec<PadInfo> = Vec::new();
     let mut surface = skia_safe::surfaces::raster_n32_premul((w as i32, h as i32)).unwrap();
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.handle_menu(MenuEvent::Tertiary); // X → Settings
+    s.switch_tab(Tab::Settings);
     finish_motion(&mut s);
 
     let mut frame = |s: &mut Shell| {
@@ -1703,7 +1675,7 @@ fn rendered_settings() -> (Shell, skia_safe::Rect) {
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.handle_menu(MenuEvent::Tertiary); // X → Settings
+    s.switch_tab(Tab::Settings);
     finish_motion(&mut s);
     next_section(&mut s);
     finish_motion(&mut s);
@@ -1885,41 +1857,38 @@ fn a_mouse_press_still_acts_on_contact() {
     assert_ne!(state(&s), before, "a mouse click acts on the press");
 }
 
-/// One tick per `DRAG_TICK_DP` past slop; the lift after a drag presses nothing.
-/// Ticks act on the cursor, not drawn rects, so no render.
+/// A finger drags the row under it. The lift after a drag presses nothing.
 #[test]
-fn a_horizontal_drag_steps_the_home_carousel() {
+fn a_horizontal_drag_scrolls_a_row_of_home() {
+    use crate::screens::home::tests::gallery;
     use pf_client_core::console::{PointerButton, PointerInput};
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.sync();
+    let (mut s, _console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    draw(&mut s);
+    library.set_games(&library.req(), gallery::games(&[]));
+    (0..60).for_each(|_| draw(&mut s));
+    let stands = |s: &Shell| s.stack[0].tile_rect(&gallery::id(3)).left;
+    let before = stands(&s);
+    let (x, y) = (900.0, 240.0);
+    let button = PointerButton::Primary;
+    let touch = true;
     s.pointer_input(PointerInput::Down {
-        x: 640.0,
-        y: 400.0,
-        button: PointerButton::Primary,
-        touch: true,
+        x,
+        y,
+        button,
+        touch,
     });
-    // First move leaves slop (locks X); the second is one tick left — next tile.
-    s.pointer_input(PointerInput::Move { x: 620.0, y: 400.0 });
-    s.pointer_input(PointerInput::Move {
-        x: 620.0 - DRAG_TICK_DP as f32,
-        y: 400.0,
-    });
-    s.pointer_input(PointerInput::Up {
-        x: 620.0 - DRAG_TICK_DP as f32,
-        y: 400.0,
-        button: PointerButton::Primary,
-    });
-    // Second host is offline with a stored MAC: Confirm raises wake. That proves
-    // the drag moved the cursor and the lift itself pressed nothing.
-    assert!(
-        s.wake.card().is_none(),
-        "the drag itself must not activate anything"
-    );
-    s.handle_menu(MenuEvent::Confirm);
-    assert!(
-        s.wake.card().is_some(),
-        "Confirm after a one-tick drag lands on the second host's wake"
-    );
+    for step in 1..=8 {
+        let x = x - 80.0 * step as f32;
+        s.pointer_input(PointerInput::Move { x, y });
+        draw(&mut s);
+    }
+    let x = x - 640.0;
+    s.pointer_input(PointerInput::Up { x, y, button });
+    draw(&mut s);
+    assert!(stands(&s) < before - 400.0, "the row goes along");
+    assert!(s.take_action().is_none(), "the lift presses nothing");
+    assert!(s.connect.card().is_none() && s.stack.len() == 1);
 }
 
 /// A canceled touch is dropped whole: a stray lift after Cancel must not act.
@@ -2240,23 +2209,14 @@ fn a_collection_tile_opens_one_platform_and_backs_out() {
     );
 }
 
-/// Rescan sits past Add Host and must never start a session: accidental A on the
-/// end of the strip raises a scan, not a Launch.
+/// With no host paired X looks for hosts again. It raises a scan, not a Launch, and the tile past the
+/// hosts adds one.
 #[test]
-fn the_rescan_tile_probes_and_never_connects() {
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.sync();
-    // Hosts, then Add Host, then Rescan — walk to the end.
-    for _ in 0..12 {
-        s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    }
-    assert!(
-        s.stack
-            .last()
-            .is_some_and(|sc| matches!(sc, Screen::Home(_))),
-        "still on the home carousel"
-    );
-    s.handle_menu(MenuEvent::Confirm);
+fn a_scan_probes_and_never_connects() {
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    console.set_hosts(hosts().split_off(2));
+    draw(&mut s);
+    s.handle_menu(MenuEvent::Tertiary);
 
     assert!(
         s.take_action().is_none(),
@@ -2268,13 +2228,11 @@ fn the_rescan_tile_probes_and_never_connects() {
     );
     assert_eq!(s.stack.len(), 1, "and must push no screen");
     assert!(s.toast.is_some(), "it says it is scanning");
-    // One step back is Add Host, which does push — proof the walk reached the end.
-    s.handle_menu(MenuEvent::Move(MenuDir::Left));
+    let asked = s.bus.drain();
+    assert!(asked.iter().any(|c| matches!(c, ConsoleCmd::Probe)));
+    s.handle_menu(MenuEvent::Move(MenuDir::Right));
     s.handle_menu(MenuEvent::Confirm);
-    assert!(
-        matches!(s.stack.last(), Some(Screen::AddHost(_))),
-        "the tile before Rescan is Add Host"
-    );
+    assert!(matches!(s.stack.last(), Some(Screen::AddHost(_))));
 }
 
 /// Error tint is fixed, not palette-derived. `jade` accent is green; reporting
@@ -2895,37 +2853,32 @@ fn a_superseded_speed_test_cannot_report_under_the_new_host() {
 }
 
 /// A screen reader gets the focused tile, and a different string once focus moves — the whole
-/// point of the seam: a constant would announce the same host forever.
+/// point of the seam: a constant would announce the same title forever.
 #[test]
-fn the_announcement_follows_the_home_carousel() {
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.sync();
-    let first = s.focus_announcement().expect("home names its focused tile");
-    assert!(first.starts_with("Living Room PC"), "{first}");
+fn the_announcement_follows_focus_on_home() {
+    use crate::screens::home::tests::gallery;
+    let (mut s, _console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    draw(&mut s);
+    assert_eq!(s.focus_announcement().as_deref(), Some("Desktop, Online"));
+    library.set_games(&library.req(), gallery::games(&[]));
+    draw(&mut s);
+    let first = s.focus_announcement().expect("home names its title");
+    assert!(first.starts_with("Harbour Lights, "), "{first}");
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    let second = s
-        .focus_announcement()
-        .expect("…and the tile it stepped onto");
-    assert!(second.starts_with("Office Tower"), "{second}");
+    let second = s.focus_announcement().expect("…and the one beside it");
     assert_ne!(first, second);
 }
 
-/// The trailing action tiles speak their own caption, not a host's.
+/// The tile that adds a host speaks its own caption, not a host's.
 #[test]
-fn the_announcement_names_the_trailing_actions() {
-    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.sync();
-    for _ in 0..hosts().len() {
-        s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    }
-    assert_eq!(
-        s.focus_announcement().as_deref(),
-        Some("Add host, By address")
-    );
+fn the_announcement_names_the_tile_that_adds_a_host() {
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    console.set_hosts(hosts().split_off(2));
+    draw(&mut s);
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     assert_eq!(
         s.focus_announcement().as_deref(),
-        Some("Scan again, Find hosts on this network")
+        Some("Add host, By address")
     );
 }
 
@@ -2934,7 +2887,7 @@ fn the_announcement_names_the_trailing_actions() {
 fn the_announcement_carries_a_settings_value() {
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.sync();
-    s.handle_menu(MenuEvent::Tertiary);
+    s.switch_tab(Tab::Settings);
     finish_motion(&mut s);
     let row = s.focus_announcement().expect("a settings row names itself");
     assert!(row.starts_with("Start in, "), "{row}");
@@ -2964,7 +2917,7 @@ fn the_announcement_stays_quiet_where_it_cannot_name_the_focus() {
     assert_eq!(s.focus_announcement(), Some(format!("{name}, {empty}")));
 
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
-    s.sync();
+    draw(&mut s);
     s.handle_menu(MenuEvent::Confirm);
     assert!(s.connect.card().is_some());
     assert!(

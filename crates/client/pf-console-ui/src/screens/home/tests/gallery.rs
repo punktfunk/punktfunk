@@ -1,0 +1,113 @@
+//! A host's library for a test: titles that nobody sells, their pictures drawn here, and what each
+//! row of Home is there for.
+
+use crate::library::{DecodedPoster, LibraryGame, LibraryShared, DESKTOP_ID};
+use crate::view::kit::tests::pictures::{logo, picture};
+use pf_client_core::library::{ArtKind, Artwork, GameStats};
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const HOUR: u64 = 3_600_000;
+
+/// Name, hours since it was last played, hours played, genres, players.
+type Of = (&'static str, u64, u64, &'static [&'static str], u8);
+
+/// What was played lately, what a long time ago, and what never.
+const TITLES: [Of; 18] = [
+    ("Harbour Lights", 2, 41, &["Action", "Roguelike"], 1),
+    ("Northwind Trader", 26, 12, &["Strategy"], 1),
+    ("Glass Orchard", 60, 7, &["Puzzle"], 2),
+    ("Tin Astronaut", 120, 88, &["Action", "Platformer"], 4),
+    ("Quiet Rivers", 170, 5, &["Adventure"], 1),
+    ("The Lamplighter", 300, 19, &["Adventure", "Puzzle"], 1),
+    ("Paper Dragons", 400, 3, &["Platformer"], 4),
+    ("Zero Kelvin", 2_400, 64, &["Strategy"], 1),
+    ("Moss & Iron", 3_100, 52, &["Action"], 1),
+    ("Salt Road", 4_000, 33, &["Adventure"], 2),
+    ("Umbra Station", 5_000, 21, &["Puzzle"], 1),
+    ("Velvet Engine", 6_000, 16, &["Racing"], 4),
+    ("Cinder Choir", 0, 0, &["Rhythm"], 1),
+    ("Lowland Radio", 0, 0, &["Adventure"], 1),
+    ("Pale Meridian", 0, 0, &["Strategy"], 1),
+    ("Copper Tide", 0, 0, &["Action"], 1),
+    ("Hollow Parade", 0, 0, &["Platformer"], 2),
+    ("Night Ferry", 0, 0, &["Adventure"], 1),
+];
+
+/// The desktop's tile, then [`TITLES`]. Each has a cover, a wide picture and a logo, but what
+/// `bare` names has a cover alone.
+pub(crate) fn games(bare: &[usize]) -> Vec<LibraryGame> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = now.as_millis() as u64;
+    let desktop = LibraryGame {
+        id: DESKTOP_ID.into(),
+        title: "Desktop".into(),
+        ..Default::default()
+    };
+    let title = |(i, of): (usize, &Of)| {
+        let (name, ago, hours, genres, players) = *of;
+        let url = |has: bool| has.then(|| format!("/{i}"));
+        LibraryGame {
+            id: id(i),
+            title: name.into(),
+            store: ["steam", "gog", "heroic"][i % 3].into(),
+            genres: genres.iter().map(|g| (*g).to_owned()).collect(),
+            players: Some(players),
+            stats: (ago > 0).then(|| GameStats {
+                last_played_unix_ms: now - ago * HOUR,
+                play_time_ms: hours * HOUR,
+                launch_count: 3,
+                ..Default::default()
+            }),
+            art: Artwork {
+                portrait: url(true),
+                hero: url(!bare.contains(&i)),
+                logo: url(!bare.contains(&i)),
+                header: None,
+            },
+            ..Default::default()
+        }
+    };
+    let titles = TITLES.iter().enumerate().map(title);
+    std::iter::once(desktop).chain(titles).collect()
+}
+
+/// Title number `i`.
+pub(crate) fn id(i: usize) -> String {
+    format!("steam:{i}")
+}
+
+/// Hands `library` the covers of all of [`TITLES`]: those that rows show, and as a page takes one.
+pub(crate) fn covers(library: &LibraryShared) {
+    for i in 0..TITLES.len() {
+        let cover = picture(i, (300, 450)).0;
+        library.push_art(id(i), png(&cover));
+        library.push_decoded(id(i), DecodedPoster::new(cover).unwrap());
+    }
+}
+
+fn png(image: &skia_safe::Image) -> Vec<u8> {
+    let data = image.encode(None, skia_safe::EncodedImageFormat::PNG, 100);
+    data.unwrap().as_bytes().to_vec()
+}
+
+/// Answers what pages ask of the titles' other pictures.
+#[derive(Default)]
+pub(crate) struct Pictures(HashMap<(String, ArtKind), Vec<u8>>);
+
+impl Pictures {
+    pub(crate) fn serve(&mut self, library: &LibraryShared) {
+        for (id, kind) in library.take_picture_asks() {
+            let i: usize = id["steam:".len()..].parse().unwrap();
+            let bytes = self.0.entry((id.clone(), kind)).or_insert_with(|| {
+                let drawn = match kind {
+                    ArtKind::Logo => logo(TITLES[i].0),
+                    ArtKind::Cover => picture(i, (600, 900)),
+                    ArtKind::Wide | ArtKind::Header => picture(i, (1920, 1080)),
+                };
+                png(&drawn.0)
+            });
+            library.push_picture(&id, kind, Some(bytes.clone()));
+        }
+    }
+}

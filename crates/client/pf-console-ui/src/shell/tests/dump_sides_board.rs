@@ -11,7 +11,7 @@
 
 use super::board::{handled, trio};
 use super::profile_gate::on_seats;
-use super::shots::{answered, focus_row, focus_tile};
+use super::shots::{answered, focus_row};
 use super::{fake_home, finish_motion, test_options, Shell};
 use crate::dump::Dump;
 use crate::model::{
@@ -1139,54 +1139,22 @@ fn toasts(rig: &Rig) {
     }
 }
 
-/// The Hosts tab where a card says which side already plays on it.
+/// Home, whose desktop says that another side already plays on the host.
 fn host_cards(rig: &Rig) {
-    // The left side plays on Living Room, which is up: a side cannot play on a host that
-    // sleeps. The frames are the focus on its card and on the card before it.
-    let (hosts, plays) = (
-        hosts(),
-        plays("Living Room", Some("Aurora Drift"), Some("Anna")),
-    );
-    let joined = || {
+    // The left side plays on Battlestation, the host in use.
+    let plays = plays("Battlestation", Some("Aurora Drift"), Some("Anna"));
+    rig.scene("pn-host-joins", || {
         let (mut s, console, library) = rig.shell(vec![Screen::Home(HomeScreen::new())]);
-        let mut rows = hosts.clone();
-        (rows[1].online, rows[1].can_wake) = (true, false);
-        console.set_hosts(rows);
+        console.set_hosts(hosts());
         let (sides, ids) = split(2, &[2]);
         s.set_sides(&sides, ids[1], |side| {
             (side == ids[0]).then(|| Plays {
-                fp_hex: "bb22".into(),
+                fp_hex: "aa11".into(),
                 ..plays.clone()
             })
         });
         answered(&mut s, &library);
-        (s, library)
-    };
-    rig.scene("pn-host-joins", || {
-        let (mut s, library) = joined();
         rig.shot("pn-host-joins", &mut s, &[], 60);
-        has_titles(&library);
-    });
-    rig.scene("pn-host-joins-focused", || {
-        let (mut s, library) = joined();
-        let mut surface = rig.d.surface();
-        rig.settle(&mut s, &mut surface, &[]);
-        focus_tile(&mut s, Some("bb22"));
-        // The shell asks for the focused host's library once the focus has rested.
-        for _ in 0..60 {
-            if library.req().host == "bb22" {
-                break;
-            }
-            rig.draw(&mut s, &mut surface, &[], 1);
-        }
-        assert_eq!(
-            library.req().host,
-            "bb22",
-            "the shell asked for its library"
-        );
-        answered(&mut s, &library);
-        rig.settle(&mut s, &mut surface, &[]);
-        rig.d.save(&mut surface, "pn-host-joins-focused");
         has_titles(&library);
     });
 }
