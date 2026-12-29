@@ -1926,6 +1926,7 @@
 	"profiles_pads_used_by": "Utilisée par",
 	"profiles_pads_desk": "Cet hôte",
 	"profiles_pads_absent": "Non branchée",
+	"profiles_pads_absent_bluetooth": "Non connectée",
 	"profiles_pads_parked": "Fonctionne dès que le bureau de {name} démarre.",
 	"profiles_pads_failed": "Impossible de changer qui utilise la manette. Réessayez dans un instant.",
 	"profiles_pads_rename_title": "Renommer la manette",

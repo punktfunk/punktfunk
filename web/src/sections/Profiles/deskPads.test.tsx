@@ -41,6 +41,7 @@ const pad = (key: string, more: Partial<DeskPad> = {}): DeskPad => ({
 	name: "Xbox Wireless Controller",
 	vendor_id: 0x045e,
 	product_id: 0x0b13,
+	bluetooth: false,
 	present: true,
 	state: "desk",
 	...more,
@@ -102,6 +103,7 @@ test("a holder that lost its seat or its row stays selectable", () => {
 
 test("a row says unplugged, or when a parked pad starts working, and nothing else", () => {
 	expect(padNote(GONE, PROFILES)).toBe("Not plugged in");
+	expect(padNote({ ...GONE, bluetooth: true }, PROFILES)).toBe("Not connected");
 	expect(padNote(PARKED, PROFILES)).toBe("Works once Mia's desktop starts.");
 	expect(padNote(AT_DESK, PROFILES)).toBeNull();
 	expect(padNote(GIVEN, PROFILES)).toBeNull();
@@ -126,6 +128,12 @@ test("a given name replaces the hardware's, and tells twins apart", () => {
 	expect(text).toContain("|Couch|");
 	expect(text.match(/\|Xbox Wireless Controller\|/g)).toHaveLength(2);
 	expect(text).not.toContain("ZZ9999");
+});
+
+test("a Bluetooth controller's row says so, a wired one's doesn't", () => {
+	const wireless = pad("bt-045e-0b13-f5e4d3c2b1a0", { bluetooth: true });
+	expect(card([wireless])).toContain(">Bluetooth<");
+	expect(card([AT_DESK])).not.toContain("Bluetooth");
 });
 
 test("makers map to a drawing the console has; others to the plain icon", () => {

@@ -1926,6 +1926,7 @@
 	"profiles_pads_used_by": "Usado por",
 	"profiles_pads_desk": "Este host",
 	"profiles_pads_absent": "Não conectado",
+	"profiles_pads_absent_bluetooth": "Sem conexão",
 	"profiles_pads_parked": "Funciona assim que a área de trabalho de {name} iniciar.",
 	"profiles_pads_failed": "Não foi possível alterar quem usa este controle. Tente novamente em instantes.",
 	"profiles_pads_rename_title": "Renomear controle",
