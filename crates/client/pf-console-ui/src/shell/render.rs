@@ -488,6 +488,10 @@ impl Shell {
             picture.lay(shows, ctx.ui, fonts, surface, k, (t, dt));
             for (key, screen) in on.iter_mut().filter(|_| round == 0) {
                 let room = picture.room(*key).expect("a screen that stands");
+                let [left, top] = [room.left - surface.left, room.top - surface.top];
+                let [right, foot] = [surface.right - room.right, surface.bottom - room.bottom];
+                let past = [left, top, right, foot].map(|side| f64::from(side) / k);
+                ctx.ui.past.set(past);
                 screen.view_mut().lay(room, k, dt, fonts, &mut ctx);
             }
         }

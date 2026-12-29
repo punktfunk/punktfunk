@@ -282,6 +282,19 @@ fn a_sheet_empties_the_legend() {
     assert_eq!(s.picture.legends().len(), 1);
 }
 
+/// A page is told how far the screen goes on past it: under the bar and the legend, which stand over a
+/// picture behind the page too.
+#[test]
+fn a_page_knows_what_is_past_it() {
+    let (mut s, _console) = console(home(), 2);
+    settle(&mut s);
+    let page = s.picture.room(s.stack[0].view().scope()).unwrap();
+    let k = s.last_k;
+    let [left, top, right, foot] = s.ui.past.get().map(|side| (side * k) as f32);
+    assert_eq!((left, top), (page.left, page.top));
+    assert!(top > 0.0 && foot > 0.0 && right == 0.0);
+}
+
 /// A sheet's frost takes the place of the trays' blur, which is back once the sheet is gone.
 #[test]
 fn an_open_sheet_has_the_blur() {

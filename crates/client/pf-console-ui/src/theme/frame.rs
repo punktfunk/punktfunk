@@ -37,6 +37,10 @@ pub struct Frame {
     /// The field being typed into as this frame drew it, device px, and its caret's offset
     /// from the field's left. The input method's candidate window opens there.
     pub(crate) caret: Cell<Option<(Rect, f32)>>,
+    /// How far the screen goes on past the left, the top, the right and the foot of the page that is
+    /// laid out now, design units: under the bar, the legend and a notch. A picture behind the page
+    /// fills that too ([`Room`](crate::view::kit::Room)).
+    pub(crate) past: Cell<[f64; 4]>,
     /// How much of what stands at the foot of the screen shows, 0–1: the hint bar, or on a remote
     /// the screen's own [`Foot`](crate::widgets::Foot). It leaves for a toast.
     pub(crate) foot: f32,
@@ -76,6 +80,7 @@ impl Frame {
             in_layer: Cell::new(false),
             preedit: String::new(),
             caret: Cell::new(None),
+            past: Cell::default(),
             foot: 1.0,
             part: None,
         }
