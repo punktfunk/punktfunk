@@ -89,12 +89,14 @@ pub(crate) fn left_out(provider: &str, reach: Reach) -> bool {
 }
 
 /// What [`source_off`] reads once per listing of a view: the sources switched off there, how its
-/// host plays, and on a seat the Steam shortcuts the seat service put into that seat's Steam and
-/// the accounts the owner plays as.
+/// host plays, and on a seat the Steam shortcuts the seat service put into that seat's Steam, what
+/// the seat's own plugins found, and the accounts the owner plays as.
 pub(crate) struct Gate {
     off: HashSet<String>,
-    reach: Reach,
+    view: View,
     shared: Option<std::collections::BTreeSet<u32>>,
+    /// [`own_starts`], read for the first shortcut that `shared` doesn't name.
+    found: std::cell::OnceCell<HashSet<String>>,
     accounts: Option<Accounts>,
 }
 
@@ -107,8 +109,9 @@ impl Gate {
         });
         Self {
             off: disabled_scanners(view),
-            reach: view.reach,
+            view: view.clone(),
             shared,
+            found: Default::default(),
             accounts: view.reach.own_host.then(|| Accounts::load(view)),
         }
     }
@@ -119,8 +122,16 @@ impl Gate {
     fn unshared(&self, e: &CustomEntry) -> bool {
         let shared = self.shared.as_ref();
         let accounts = self.accounts.as_ref();
-        shared.is_some_and(|shared| shortcut(e).is_some_and(|id| !shared.contains(&id)))
-            || accounts.is_some_and(|a| a.standing(e.provider.as_deref(), &e.accounts).is_some())
+        shared.is_some_and(|shared| {
+            shortcut(e).is_some_and(|id| !shared.contains(&id)) && !self.found_there(e)
+        }) || accounts.is_some_and(|a| a.standing(e.provider.as_deref(), &e.accounts).is_some())
+    }
+
+    /// Whether a plugin on the seat found `e` too. For a shortcut that proves the seat's Steam has
+    /// it: on Linux the seat service can't write its list where the owner's host reads.
+    fn found_there(&self, e: &CustomEntry) -> bool {
+        let found = self.found.get_or_init(|| own_starts(&self.view));
+        start_key(e).is_some_and(|key| found.contains(&key))
     }
 }
 
@@ -132,10 +143,10 @@ pub(crate) fn source_off(e: &CustomEntry, gate: &Gate) -> bool {
     source_id_for(e).is_some_and(|src| gate.off.contains(src))
         || e.provider
             .as_deref()
-            .is_some_and(|p| left_out(p, gate.reach))
-        || (!plays_on_a_seat(e) && gate.reach.linux_seat)
+            .is_some_and(|p| left_out(p, gate.view.reach))
+        || (!plays_on_a_seat(e) && gate.view.reach.linux_seat)
         || gate.unshared(e)
-        || (starts_a_box_command(e) && gate.reach.own_account)
+        || (starts_a_box_command(e) && gate.view.reach.own_account)
 }
 
 /// The appid of the Steam shortcut `e` starts, `None` for any other title.
