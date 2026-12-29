@@ -404,6 +404,7 @@ impl Shell {
         let legends = Legends {
             style: self.glyphs,
             show: show_hints,
+            chip: self.on_bar() && self.on_chip(),
         };
         let scene = Scene {
             backdrop: self.backdrop.clone(),
@@ -635,6 +636,8 @@ struct Safe {
 struct Legends {
     style: GlyphStyle,
     show: bool,
+    /// Focus is on a chip of the bar, which takes OK. The page keeps Back alone.
+    chip: bool,
 }
 
 impl Legends {
@@ -662,7 +665,13 @@ impl Legends {
         let (view, split) = (screen.view(), ctx.split.is_some());
         let back = no_back_button(ctx.device);
         let every = view.names_every_key();
-        shortcuts(view.hints(ctx), self.style, root, back, split, every)
+        let mut hints = view.hints(ctx);
+        if self.chip {
+            hints.retain(|h| h.key == HintKey::Back);
+            let open = pf_l10n::common::common_open();
+            hints.insert(0, Hint::new(HintKey::Confirm, open));
+        }
+        shortcuts(hints, self.style, root, back, split, every)
     }
 
     /// The height of the legend's band, design units.

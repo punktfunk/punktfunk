@@ -1,6 +1,7 @@
 //! The bar over every page: one row of focus, and what stands at its right end.
 
 use super::*;
+use crate::glyphs::HintKey;
 use crate::model::ProfilesAnswer;
 use pf_client_core::profiles::{ListedProfile, UnlockNeed};
 use pf_client_core::sides::{SideId, Sides, Who};
@@ -135,6 +136,50 @@ fn the_bar_is_one_row_of_focus() {
     s.handle_menu(MenuEvent::Back);
     settle(&mut s);
     assert_eq!(s.stack.len(), 1, "Back leaves the page");
+}
+
+/// With focus on a chip the legend names the chip's OK, and no other key of the page but Back. The
+/// page's own words are there again once focus is back in it.
+#[test]
+fn a_chip_has_its_own_words() {
+    let words = |s: &Shell| -> Vec<(HintKey, String)> {
+        let shown = s.picture.shown();
+        let front = s.stack.last().unwrap().view().scope();
+        let screens = &shown.as_ref().unwrap().screens;
+        let front = screens.iter().find(|w| w.key == front).unwrap();
+        front
+            .hints
+            .iter()
+            .map(|h| (h.key, h.label.clone()))
+            .collect()
+    };
+    let open = (HintKey::Confirm, pf_l10n::common::common_open().to_owned());
+    let (mut s, _console) = console(home(), 2);
+    settle(&mut s);
+    let page = words(&s);
+    s.enter_bar();
+    for chip in ["host", "person"] {
+        assert!(s.picture.go_to(chip));
+        settle(&mut s);
+        let keys = words(&s);
+        assert_eq!(keys[0], open, "{chip}");
+        assert_eq!(
+            keys[1..].iter().map(|k| k.0).collect::<Vec<_>>(),
+            [HintKey::Shoulders]
+        );
+    }
+    go(&mut s, MenuDir::Down);
+    assert_eq!(words(&s), page);
+
+    let details = crate::screens::card_menu::CardMenu::host_details(&s.hosts[0]);
+    s.push_screen(Screen::CardMenu(Hosted::of(details)));
+    settle(&mut s);
+    assert!(s.enter_bar());
+    settle(&mut s);
+    let keys = words(&s);
+    assert_eq!(keys[0], open);
+    assert_eq!(keys[1].0, HintKey::Back);
+    assert_eq!(keys.len(), 2);
 }
 
 /// Presses `ev`, and what has the shell's focus once that settled.
