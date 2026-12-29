@@ -273,6 +273,10 @@ pub struct Presenter {
     /// The upscaler a picture that grows is drawn with (`knobs.upscale`). `None` keeps the
     /// filter ladder.
     upscale: Option<crate::scale::Upscale>,
+    /// The size the stream's picture is drawn at, read by a D3D11VA hand-off whose video
+    /// processor upscales to it (`VulkanDecodeDevice::d3d11_upscale`).
+    #[cfg(windows)]
+    drawn: pf_client_core::video_upscale::DrawnSize,
     /// CSC straight into the swapchain image; rebuilt with the overlay pipe on an HDR flip.
     direct: crate::csc::DirectPass,
     /// The sides this window shows, each with what it keeps between presents, in the order

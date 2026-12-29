@@ -645,6 +645,27 @@ pub(crate) fn native_codec(codec: Codec) -> Option<(BitstreamCodec, u32)> {
     Some((parsed, op))
 }
 
+/// Whether the GPU driver's video upscaler takes this stream: the presenter found it running
+/// ([`VulkanDecodeDevice::d3d11_upscale`]) and the stream is 8-bit 4:2:0. In-band HDR is
+/// decided per picture by the hand-off.
+fn driver_upscales(vk: Option<&VulkanDecodeDevice>, stream: StreamFormat) -> bool {
+    vk.is_some_and(|v| v.d3d11_upscale.is_some())
+        && stream.bit_depth == 8
+        && stream.chroma_format_idc == 1
+}
+
+/// Put D3D11VA's try ahead of the other tries: the driver's upscaler sits on its video
+/// processor. A pin keeps its place, and a ladder without that try is left as it is.
+fn lead_with_d3d11va(steps: &mut Vec<Step>) {
+    let is_try = |s: &Step| matches!(s, Step::Try(_));
+    let d3d11 = (steps.iter()).position(|s| matches!(s, Step::Try(NativeRung::D3d11va)));
+    let first = steps.iter().position(is_try);
+    if let (Some(d3d11), Some(first)) = (d3d11, first) {
+        let step = steps.remove(d3d11);
+        steps.insert(first, step);
+    }
+}
+
 /// The ladder's first rung that opens for `codec` and `stream` under `choice`, else the CPU
 /// rung. The walk passes over `refused`. `?` can carry `NoSoftwareRung` (HEVC with no
 /// hardware), typed to the pump ([`last_rung_verdict`]).
@@ -655,7 +676,11 @@ fn first_rung(
     vk: Option<&VulkanDecodeDevice>,
     refused: &[NativeRung],
 ) -> Result<Box<dyn Rung>> {
-    for step in ladder(Os::HOST, choice, codec, vk) {
+    let mut steps = ladder(Os::HOST, choice, codec, vk);
+    if driver_upscales(vk, stream) {
+        lead_with_d3d11va(&mut steps);
+    }
+    for step in steps {
         let rung = match step {
             Step::Try(rung) | Step::Pin(rung) if refused.contains(&rung) => {
                 tracing::info!(
@@ -725,7 +750,8 @@ fn build_rung(
                 v.d3d11_hdr10,
                 v.d3d11_fence,
             )?;
-            Box::new(d.with_planar(v.d3d11_nv12, v.d3d11_p010))
+            let d = d.with_planar(v.d3d11_nv12, v.d3d11_p010);
+            Box::new(d.with_upscale(v.d3d11_upscale.clone(), v.vendor_id))
         }
         #[cfg(target_os = "linux")]
         NativeRung::Vaapi => {
@@ -1209,6 +1235,7 @@ impl Decoder {
 mod tests {
     use super::*;
     use crate::video_caps::tests::decode_device;
+    use crate::video_upscale::DrawnSize;
 
     /// A new format rebuilds onto a rung for its codec. One nothing here decodes leaves the
     /// decoder as it was, with the typed refusal the pump turns into a codec ask.
@@ -1224,6 +1251,45 @@ mod tests {
         assert_eq!(d.codec, Codec::H264, "the old decoder stays");
         d.reformat(Codec::H264, sdr).expect("software H.264 again");
         assert_eq!(d.codec, Codec::H264);
+    }
+
+    /// A running driver upscaler moves D3D11VA's try to the front of the tries. A pin, a
+    /// note and a ladder without that try stay as they are.
+    #[test]
+    fn a_driver_upscaler_puts_d3d11va_ahead_of_the_other_tries() {
+        use NativeRung::{D3d11va, Vulkan};
+        let note = Step::Note(Note::UnknownPreference);
+        let mut auto = vec![note, Step::Try(Vulkan), Step::Try(D3d11va)];
+        lead_with_d3d11va(&mut auto);
+        assert_eq!(auto, [note, Step::Try(D3d11va), Step::Try(Vulkan)]);
+
+        let mut pinned = vec![Step::Pin(Vulkan), Step::Try(D3d11va)];
+        lead_with_d3d11va(&mut pinned);
+        assert_eq!(pinned, [Step::Pin(Vulkan), Step::Try(D3d11va)]);
+
+        let mut without = vec![Step::Pin(D3d11va), Step::Try(Vulkan)];
+        lead_with_d3d11va(&mut without);
+        assert_eq!(without, [Step::Pin(D3d11va), Step::Try(Vulkan)]);
+
+        let on = DrawnSize::default();
+        let device = |upscale| VulkanDecodeDevice {
+            d3d11_upscale: upscale,
+            ..decode_device(crate::video_vk::VENDOR_NVIDIA, "test")
+        };
+        let ten_bit = StreamFormat {
+            bit_depth: 10,
+            ..StreamFormat::SDR_420_8
+        };
+        assert!(driver_upscales(
+            Some(&device(Some(on.clone()))),
+            StreamFormat::SDR_420_8
+        ));
+        assert!(!driver_upscales(Some(&device(Some(on))), ten_bit));
+        assert!(!driver_upscales(
+            Some(&device(None)),
+            StreamFormat::SDR_420_8
+        ));
+        assert!(!driver_upscales(None, StreamFormat::SDR_420_8));
     }
 
     /// DXGI packs the four Device Manager fields high to low, 16 bits each.

@@ -612,7 +612,7 @@ impl Presenter {
         let side = &self.sides[at];
         #[cfg(windows)]
         let slot = match lane {
-            Lane::D3d11(d, f) if f.planes.is_none() => Some((*f, d.width, d.height)),
+            Lane::D3d11(d, f) if f.planes.is_none() => Some((*f, d.extent.0, d.extent.1)),
             _ => side.retained_slot.filter(|_| redraw),
         };
         #[cfg(windows)]
@@ -623,6 +623,16 @@ impl Presenter {
         #[cfg(windows)]
         let source = slot.map(|(f, w, h)| (f.image, w, h)).or(source);
         let area = sides::area(self.targets.extent, rect);
+        // The size the picture is drawn at, for a D3D11VA hand-off that scales to it.
+        #[cfg(windows)]
+        if let Lane::D3d11(d, _) = lane {
+            let sent = (d.width, d.height);
+            let p = punktfunk_core::video_fit::place(side.fit, (area.w, area.h), sent);
+            let whole = (p.src_x, p.src_y, p.src_w, p.src_h)
+                == (0.0, 0.0, f64::from(sent.0), f64::from(sent.1));
+            let grows = sides == 1 && whole && crate::scale::upscales((p.scale_x, p.scale_y));
+            (self.drawn).set((grows && !p.is_empty()).then_some((p.dst_w, p.dst_h)));
+        }
         let placement = source
             .map(|(_, w, h)| punktfunk_core::video_fit::place(side.fit, (area.w, area.h), (w, h)))
             .filter(|p| !p.is_empty())

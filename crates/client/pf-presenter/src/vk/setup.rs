@@ -906,6 +906,11 @@ impl Presenter {
         });
         #[cfg(windows)]
         let mut video_export = video_export;
+        let (upscale, driver_upscale) = upscale_knob(knobs);
+        #[cfg(windows)]
+        let drawn = pf_client_core::video_upscale::DrawnSize::default();
+        #[cfg(not(windows))]
+        let _ = driver_upscale;
 
         let (format, hdr10_format) =
             pick_formats(&surface_i, pdev, surface, has_colorspace_ext, knobs)?;
@@ -919,6 +924,11 @@ impl Presenter {
                 caps.win_capable && crate::d3d11::planar_allowed(v.vendor_id, knobs.d3d11_planar);
             v.d3d11_nv12 = planar && caps.import.nv12;
             v.d3d11_p010 = planar && caps.import.p010;
+            // Probed on every connect: the driver's own switch can change between two.
+            if driver_upscale && caps.win_capable {
+                let probe = pf_client_core::video::video_d3d11_upscale::probe;
+                v.d3d11_upscale = probe(v.adapter_luid, v.vendor_id).map(|_| drawn.clone());
+            }
         }
         let mut pref = pref;
         pref.vrr_fifo_opt_in = knobs.vrr_fifo;
@@ -970,7 +980,9 @@ impl Presenter {
             video_export,
             overlay_pipe: m.overlay_pipe,
             scale: m.scale,
-            upscale: upscale_knob(knobs),
+            upscale,
+            #[cfg(windows)]
+            drawn,
             direct: m.direct,
             sides: Vec::new(),
             last_submit_us: 0,
@@ -1353,6 +1365,8 @@ fn decode_export(
         d3d11_fence: caps.win_capable && caps.import.fence,
         #[cfg(not(windows))]
         d3d11_fence: false,
+        // `Presenter::new` sets it after probing the driver.
+        d3d11_upscale: None,
         #[cfg(windows)]
         d3d11_device: None,
         #[cfg(windows)]
@@ -1655,20 +1669,28 @@ pub fn list_adapters() -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// The upscaler `PUNKTFUNK_UPSCALE` names: `fsr1` is both passes, `easu` the upscale pass
-/// alone. A value it does not know is logged and ignored.
-fn upscale_knob(knobs: &Knobs) -> Option<crate::scale::Upscale> {
-    let value = knobs.upscale.as_deref()?;
-    let upscale = match value {
-        "fsr1" => Some(crate::scale::Upscale { sharpen: true }),
-        "easu" => Some(crate::scale::Upscale { sharpen: false }),
-        _ => None,
+/// The upscaler `PUNKTFUNK_UPSCALE` names, and whether the GPU driver's video upscaler
+/// goes first. `on` is the driver's upscaler where it runs and both FSR 1 passes where it
+/// does not, `fsr1` both FSR 1 passes alone, `easu` the upscale pass alone. A value it does
+/// not know is logged and ignored.
+fn upscale_knob(knobs: &Knobs) -> (Option<crate::scale::Upscale>, bool) {
+    let Some(value) = knobs.upscale.as_deref() else {
+        return (None, false);
+    };
+    let (upscale, driver) = match value {
+        "on" => (Some(crate::scale::Upscale { sharpen: true }), true),
+        "fsr1" => (Some(crate::scale::Upscale { sharpen: true }), false),
+        "easu" => (Some(crate::scale::Upscale { sharpen: false }), false),
+        _ => (None, false),
     };
     match upscale {
-        Some(upscale) => tracing::info!(?upscale, "upscaler on"),
-        None => tracing::warn!(value, "PUNKTFUNK_UPSCALE takes fsr1 or easu; ignoring it"),
+        Some(upscale) => tracing::info!(?upscale, driver, "upscaler on"),
+        None => tracing::warn!(
+            value,
+            "PUNKTFUNK_UPSCALE takes on, fsr1 or easu; ignoring it"
+        ),
     }
-    upscale
+    (upscale, driver)
 }
 
 /// Whether the device the knobs would present on imports D3D11 textures (`win_capable`:

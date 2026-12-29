@@ -478,8 +478,8 @@ fn import(
                 .image_type(vk::ImageType::TYPE_2D)
                 .format(mp_format)
                 .extent(vk::Extent3D {
-                    width: frame.width,
-                    height: frame.height,
+                    width: frame.extent.0,
+                    height: frame.extent.1,
                     depth: 1,
                 })
                 .mip_levels(1)
@@ -495,7 +495,7 @@ fn import(
     .with_context(|| {
         format!(
             "create {}x{} {mp_format:?} external image",
-            frame.width, frame.height
+            frame.extent.0, frame.extent.1
         )
     })?;
 

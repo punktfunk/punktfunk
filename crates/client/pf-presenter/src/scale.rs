@@ -15,8 +15,9 @@ use crate::csc::{build_fullscreen_pipeline, color_pass, fill_or_destroy};
 use crate::vk::gpu::{subresource_range, Barrier, Pass, RenderImage};
 use anyhow::{Context as _, Result};
 use ash::vk;
+pub(crate) use pf_client_core::video_upscale::upscales;
 pub use pf_client_core::video_upscale::Upscale;
-use pf_client_core::video_upscale::{easu_params, rcas_params, upscales, EASU_PARAMS_LEN};
+use pf_client_core::video_upscale::{easu_params, rcas_params, EASU_PARAMS_LEN};
 use punktfunk_core::video_fit::{Kernel, Placement};
 
 const MID_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
