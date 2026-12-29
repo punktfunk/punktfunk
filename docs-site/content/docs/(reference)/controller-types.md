@@ -51,10 +51,12 @@ does every controller that isn't in this table.
 | Razer Kishi V2, V2 Pro | Xbox 360 | itself | itself |
 | Razer Kishi V3, V3 Pro, V3 Pro XL, Ultra | itself ¹ | itself | itself |
 | Steam Deck's own controls | Steam Deck | — | Steam Deck |
-| Steam Controller, Steam Controller 2 | itself | itself with **Steam Controller 2 passthrough** on | itself |
+| Steam Controller, Steam Controller 2 | itself | itself ² | itself |
 | The on-screen controller | — | Xbox 360 | Xbox 360, or DualSense with **Gyro from this device** on |
 
 1. In X-input mode, this controller calls itself an Xbox controller and asks for Xbox 360.
+2. Needs the app's permission to read it:
+   [Bluetooth or Input Monitoring](/docs/troubleshooting-input#my-iphone-ipad-apple-tv-or-mac-doesnt-read-my-steam-controller).
 
 The **Controller type** setting has fewer types than this table:
 

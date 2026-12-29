@@ -25,20 +25,6 @@ import PunktfunkKit
 import SwiftUI
 
 extension SettingsView {
-    /// The SC2 passthrough toggle's caption: one clause of what it does + one of what it costs
-    /// (the caption rule). macOS also names Input Monitoring, which `Sc2UsbLink` needs to open a
-    /// wired pad. Only the iOS string (visionOS shares it) names browsing: GameController never
-    /// sees a Bluetooth pad there, so `Sc2MenuPad` reads it for the menus.
-    static var sc2CaptureCaption: String {
-        #if os(macOS)
-        return String(localized: L10n.applePlayerSc2CaptureMacHint)
-        #elseif os(tvOS)
-        return String(localized: L10n.playerSc2CaptureHint)
-        #else
-        return String(localized: L10n.applePlayerSc2CaptureIosHint)
-        #endif
-    }
-
     // MARK: - Display: Resolution
 
     @ViewBuilder var resolutionSection: some View {
@@ -1464,21 +1450,24 @@ extension SettingsView {
                 if gamepads.controllers.isEmpty {
                     Text(L10n.padNoneDetected)
                         .foregroundStyle(.secondary)
-                    if sc2Surfaced && !sc2TypeChosen { sc2CaptureRows }
                 } else {
                     ForEach(gamepads.controllers) { controller in
                         controllerRow(controller)
                     }
                 }
+                #if !os(macOS)
+                if gamepads.bluetoothRefused, gamepads.controllers.isEmpty || sc2TypeChosen {
+                    bluetoothRefusedRows
+                }
+                #endif
             }
-            described(padTypeCaption, field: "gamepad") {
+            described(L10n.playerGamepadHint, field: "gamepad") {
                 settingPicker(
                     L10n.playerGamepad,
                     options: SettingsOptions.padTypes(current: effective.gamepadType),
                     selection: scoped(SettingsFields.gamepadType))
                     .disabled(!effective.gamepadForwarding)
             }
-            if sc2TypeChosen { sc2CaptureRows }
             if !inPresetScope {
                 described(L10n.playerPadRumbleHint) {
                     Toggle(L10n.playerPadRumble, isOn: $padRumble)
@@ -1573,60 +1562,30 @@ extension SettingsView {
                 selection: scoped(SettingsFields.systemButtons))
                 .disabled(!effective.gamepadForwarding)
         }
-        // Steam Controller 2 as-is passthrough: device tier (EffectiveSettings.sc2Capture is not
-        // presetable). It engages at the next stream; the in-stream badge announces it.
-        if !inPresetScope && !sc2Surfaced { sc2CaptureRows }
     }
 
-    /// The Steam Controller switch is offered above Advanced, where a missing controller is
-    /// looked for. Not on the Mac, whose system lists a Steam Controller without it.
-    private var sc2Offered: Bool {
-        #if os(macOS)
-        return false
-        #else
-        return !inPresetScope
-        #endif
-    }
-
-    /// Controller type is Steam Controller 2: the switch sits under it, and stays once on.
+    #if !os(macOS)
     private var sc2TypeChosen: Bool {
-        let sc2 = Int(PunktfunkConnection.GamepadType.steamController2.rawValue)
-        return sc2Offered && effective.gamepadType == sc2
+        effective.gamepadType == Int(PunktfunkConnection.GamepadType.steamController2.rawValue)
     }
 
-    /// The switch shows under the type, or under "No controllers detected".
-    private var sc2Surfaced: Bool { sc2TypeChosen || (sc2Offered && gamepads.controllers.isEmpty) }
-
-    /// The type's caption names the switch while a Steam Controller needs it.
-    private var padTypeCaption: String {
-        let hint = String(localized: L10n.playerGamepadHint)
-        guard sc2TypeChosen, !sc2Capture else { return hint }
-        return hint + " " + String(localized: L10n.padSc2CaptureNeeded)
-    }
-
-    /// The switch is on and the system refuses Bluetooth, so it reveals nothing.
-    private var sc2Refused: Bool { sc2Capture && gamepads.bluetoothRefused }
-
-    /// The switch, and on iPhone and iPad a way into Settings while Bluetooth is refused.
-    @ViewBuilder private var sc2CaptureRows: some View {
-        let caption = sc2Refused
-            ? String(localized: L10n.padBluetoothAccessOff) : Self.sc2CaptureCaption
-        described(caption) {
-            Toggle(L10n.playerSc2Capture, isOn: $sc2Capture)
-                .disabled(!effective.gamepadForwarding)
-        }
+    /// Why a Steam Controller is missing while the system refuses this app Bluetooth, and on
+    /// iPhone and iPad the way to allow it. A Mac's system lists the controller either way.
+    @ViewBuilder private var bluetoothRefusedRows: some View {
+        Text(L10n.padSc2BluetoothOff)
+            .foregroundStyle(.secondary)
         #if os(iOS)
-        if sc2Refused, let url = URL(string: UIApplication.openSettingsURLString) {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
             Button(L10n.padBluetoothOpenSettings) { UIApplication.shared.open(url) }
         }
         #endif
     }
+    #endif
 
     private var controllersChanged: Int {
         let e = effective, d = EffectiveSettings()
         return [
             e.gamepadForwarding != d.gamepadForwarding, e.systemButtons != d.systemButtons,
-            sc2Capture && !sc2Surfaced,
         ].filter { $0 }.count
     }
 

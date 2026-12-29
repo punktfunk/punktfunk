@@ -60,25 +60,6 @@ public enum DefaultsKey {
     /// shortcuts and the escape chord, but sends nothing, so no arrival reaches the host and no
     /// virtual pad is built.
     public static let gamepadForwarding = "punktfunk.gamepadForwarding"
-    /// Steam Controller 2 as-is passthrough: capture of a real SC2 → the host's virtual
-    /// 28DE:1302, which the host's Steam drives directly. Two transports — CoreBluetooth against
-    /// a paired pad's vendor GATT service (every platform), and raw USB HID against a wired pad
-    /// or a Puck dongle (macOS only, `Sc2UsbLink`; apps elsewhere get no IOKit HID).
-    /// Apple-only: the catalogue's `sc2_capture` names `apple`, and the console document files
-    /// it as `android.sc2_capture` (`ConsoleSettings`). Read at connect, as `settings.sc2Capture`,
-    /// beside `gamepadForwarding`: both must be on for `SessionModel` to build an `Sc2Capture`.
-    /// On iOS and visionOS it is ALSO read app-lifetime, by `GamepadManager`: the same pad
-    /// navigates the gamepad UI through `Sc2MenuPad` (`gamepadUIEnabled` gates that half).
-    ///
-    /// ⚠ The DEFAULT is off, unlike Android, which captures whenever pad forwarding is on and a
-    /// pad is present: engaging this on Apple costs a permission question. While it is on, iOS
-    /// asks for CoreBluetooth at launch, where the menu pad acquires. The Mac is no cheaper —
-    /// `Sc2Capture` takes USB only when a pad is attached right now, so a padless Mac falls back
-    /// to the radio and is asked for Bluetooth, and the USB path asks for Input Monitoring (the
-    /// controller interface carries the lizard keyboard collection). Android asks only when a
-    /// pad is present, so it can capture by default and cost nothing without one. Do not align
-    /// the platforms without moving the prompt.
-    public static let sc2Capture = "punktfunk.sc2Capture"
     /// Where a controller's SYSTEM buttons (guide + the share/QAM misc) land while streaming:
     /// `"auto"` | `"forward"` | `"local"` — the cross-client `system_buttons` key. Auto
     /// forwards on every Apple platform: the local Game Overlay is the OS's business (and on
@@ -406,7 +387,6 @@ public enum SettingDefault {
     public static let inhibitShortcuts = true
     public static let gamepadType = 0
     public static let gamepadForwarding = true
-    public static let sc2Capture = false
     public static let systemButtons = "auto"
     public static let guideGesture = "auto"
     public static let statsVerbosity = "normal"
@@ -455,8 +435,8 @@ public enum SettingDefault {
         DefaultsKey.streamWidth, DefaultsKey.streamHeight, DefaultsKey.streamHz,
         DefaultsKey.matchWindow, DefaultsKey.renderScale, DefaultsKey.videoFit,
         DefaultsKey.screens, DefaultsKey.compositor, DefaultsKey.gamepadType,
-        DefaultsKey.gamepadForwarding, DefaultsKey.sc2Capture,
-        DefaultsKey.systemButtons, DefaultsKey.guideGesture, DefaultsKey.bitrateKbps,
+        DefaultsKey.gamepadForwarding, DefaultsKey.systemButtons,
+        DefaultsKey.guideGesture, DefaultsKey.bitrateKbps,
         DefaultsKey.audioChannels, DefaultsKey.audioFormat, DefaultsKey.codec,
         DefaultsKey.pyrowaveBpp, DefaultsKey.micEnabled, DefaultsKey.spatialAudio,
         DefaultsKey.screen, DefaultsKey.echoCancel, DefaultsKey.audioOutput,

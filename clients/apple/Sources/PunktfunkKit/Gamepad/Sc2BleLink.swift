@@ -33,6 +33,9 @@ final class Sc2BleLink: NSObject {
         [.denied, .restricted].contains(CBManager.authorization)
     }
 
+    /// The user allowed this app Bluetooth. Reading it never prompts. Safe from any thread.
+    static var accessGranted: Bool { CBManager.authorization == .allowedAlways }
+
     /// How long `stop()` holds the connection open for the lizard restore to land.
     private static let restoreWait: DispatchTimeInterval = .milliseconds(150)
 
@@ -96,6 +99,8 @@ final class Sc2BleLink: NSObject {
     /// uuid (lowercase) → characteristic, for the per-report output routing.
     private var allChars: [String: CBCharacteristic] = [:]
     private var scanning = false
+    /// See `allowScan`. True for good once this link has found a controller.
+    private var mayScan = true
     private var polling = false
     private var ready = false
     private var lizardTimer: DispatchSourceTimer?
@@ -130,6 +135,18 @@ final class Sc2BleLink: NSObject {
             ready = false
             controller = nil
             central = CBCentralManager(delegate: self, queue: queue)
+        }
+    }
+
+    /// Whether the link may scan for an advertising controller, beside the poll of the ones the
+    /// system has connected. A scan takes airtime from a stream. Safe from any thread.
+    func allowScan(_ on: Bool) {
+        queue.async { [self] in
+            mayScan = on || controller != nil
+            if !mayScan, scanning {
+                if central?.state == .poweredOn { central?.stopScan() }
+                scanning = false
+            }
         }
     }
 
@@ -363,7 +380,8 @@ final class Sc2BleLink: NSObject {
 
     /// PRIMARY: the controller is normally OS-paired and NOT advertising — find it in the
     /// OS-connected set (Device Information 0x180A, which every BLE device exposes) by name.
-    /// FALLBACK: scan for a first-time/advertising controller. Plus the CRITICAL 2 s re-poll:
+    /// FALLBACK: scan for a first-time/advertising controller, where `allowScan` lets it. Plus
+    /// the CRITICAL 2 s re-poll:
     /// an already-paired controller powered on MID-SESSION connects to the OS without
     /// advertising, so scan alone never sees it — only the re-polled connected set does.
     private func acquire() {
@@ -372,6 +390,7 @@ final class Sc2BleLink: NSObject {
         if let match = connected.first(where: { Self.nameMatches($0.name) }) {
             log.info("SC2: found OS-connected controller '\(match.name ?? "?")'")
             controller = match // retain before connecting
+            mayScan = true
             if scanning {
                 central.stopScan()
                 scanning = false
@@ -379,7 +398,7 @@ final class Sc2BleLink: NSObject {
             central.connect(match, options: nil)
             return
         }
-        if !scanning {
+        if mayScan, !scanning {
             log.info("SC2: no OS-connected Steam controller; scanning + polling")
             central.scanForPeripherals(withServices: [serviceCB], options: nil)
             scanning = true

@@ -166,9 +166,6 @@ struct SettingsView: View {
     /// The focused row's caption: each row binds it in `described`, and the band shows it.
     @FocusState var tvCaption: SettingsCaption?
     #endif
-    /// Steam Controller 2 passthrough (device tier). Every platform shows the row, so the
-    /// storage sits outside the per-platform blocks.
-    @AppStorage(DefaultsKey.sc2Capture) var sc2Capture = SettingDefault.sc2Capture
     #if os(macOS)
     @AppStorage(DefaultsKey.mouseMode) var mouseMode = SettingDefault.mouseMode
     /// Cross-client `inhibit_shortcuts` — here, the ⌘-chord passthrough (⌘Q & co. reach the host

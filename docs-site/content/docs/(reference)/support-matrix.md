@@ -332,8 +332,7 @@ iPhone, iPad, Apple TV and Apple Vision Pro share one app, and so do Android and
 | Moonlight | ✅ | ✅ | ⚠️ ¹³ | ⚠️ ¹⁴ | ⚠️ ¹⁵ | — |
 
 1. Several at once. What each one arrives as on the host: [Controller types](/docs/controller-types).
-   A 2015 Steam Controller reaches a Linux or Windows host as itself. On Apple devices, turn on
-   **Steam Controller 2 passthrough** for that.
+   A 2015 Steam Controller reaches a Linux or Windows host as itself.
 2. The touchpad and motion of a DualSense or DualShock 4 reach the host. Adaptive triggers and the
    light bar work on a DualSense. Other controllers with a gyro send their motion too, but the game
    gets it only if the host's virtual controller has a gyro. An Xbox type has none. Set

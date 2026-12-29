@@ -53,10 +53,6 @@ public struct EffectiveSettings: Equatable, Sendable {
     public var inhibitShortcuts = SettingDefault.inhibitShortcuts
     public var gamepadType = SettingDefault.gamepadType
     public var gamepadForwarding = SettingDefault.gamepadForwarding
-    /// Steam Controller 2 as-is passthrough (`DefaultsKey.sc2Capture`). Read at connect beside
-    /// `gamepadForwarding`. Deliberately NOT presetable (no overlay field): the toggle is about
-    /// hardware this device captures, not about how a host is streamed.
-    public var sc2Capture = SettingDefault.sc2Capture
     /// Cross-client `system_buttons`: "auto" | "forward" | "local".
     public var systemButtons = SettingDefault.systemButtons
     /// The retired `guide_gesture` ("auto" | "on" | "off"): it decides the Hold Select row of
@@ -131,7 +127,6 @@ public struct EffectiveSettings: Equatable, Sendable {
         inhibitShortcuts = bool(DefaultsKey.inhibitShortcuts, inhibitShortcuts)
         gamepadType = int(DefaultsKey.gamepadType, gamepadType)
         gamepadForwarding = bool(DefaultsKey.gamepadForwarding, gamepadForwarding)
-        sc2Capture = bool(DefaultsKey.sc2Capture, sc2Capture)
         systemButtons = str(DefaultsKey.systemButtons, systemButtons)
         guideGesture = str(DefaultsKey.guideGesture, guideGesture)
         statsVerbosity = Self.storedStatsVerbosity(defaults)

@@ -1,8 +1,7 @@
 //! Controllers, the board: a card per controller in player-number order, each drawn as itself
 //! with its number's tag, then "Add a controller" ([`super::add_controller`]), the keyboards
-//! and mice the host sees folded into one card, and a last "Not showing?" card where the
-//! device has rows for it ([`crate::screens::Device::pad_rows`]): Android's grants and tests,
-//! Apple's Steam Controller switch ([`super::grants`]). The third tab.
+//! and mice the host sees folded into one card, and a last "Not showing?" card where access
+//! keeps a controller away ([`Missing`]). The third tab.
 //!
 //! A card stands live, acting (the last one pressed: it glows in its number's colour),
 //! resting (no number until a press), held (its number waits for it during a game) or under
@@ -111,16 +110,24 @@ impl PadAction {
     }
 }
 
-/// One row behind the "Not showing?" card.
+/// What the "Not showing?" card is about on this device.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum PadRow {
-    /// OK asks the host for this grant or test.
-    Grant(PadAction),
-    /// The Steam Controller switch: the stored `sc2_capture` value the settings row edits.
-    Sc2Switch,
-    /// Opens the Settings app. Offered on a handheld while the switch is on and Bluetooth
-    /// access is refused.
-    AppSettings,
+pub(crate) enum Missing {
+    /// Android's grants and tests: OK opens their list ([`super::grants`]).
+    Grants,
+    /// This app may not use Bluetooth, the one way an iPhone, an iPad, an Apple TV or a Vision
+    /// Pro finds a Steam Controller. OK opens the Settings app on iPhone and iPad; elsewhere the
+    /// card's line alone names it.
+    Bluetooth,
+}
+
+/// The "Not showing?" card's subject, or `None` for no card. A Mac has none: its system lists a
+/// Steam Controller whatever this app may use.
+fn missing(ctx: &Ctx) -> Option<Missing> {
+    if ctx.device.platform.facts().pad_grants {
+        return Some(Missing::Grants);
+    }
+    (ctx.bluetooth_off && !ctx.device.is_mac()).then_some(Missing::Bluetooth)
 }
 
 /// A row's label or verb.
@@ -165,8 +172,8 @@ pub(super) enum Target {
     /// Every keyboard, mouse or other device the host reports, in one card: never pads to
     /// the host, and not what this row is about.
     Others,
-    /// "Not showing?": OK opens the device's rows for a controller that does not show.
-    Grants,
+    /// "Not showing?".
+    Missing(Missing),
 }
 
 /// The hosts that send a pad's readings for the input test.
@@ -204,7 +211,7 @@ fn group(ctx: &Ctx, p: &PadInfo) -> Option<usize> {
 
 /// The cards in row order: controllers by number, grouped by side on a split screen, those
 /// with no number after them in list order, then the `found` ones, "Add a controller", the other
-/// devices and the grants.
+/// devices and "Not showing?".
 pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice], found: &[FoundPad]) -> Vec<Target> {
     let mut all: Vec<Target> = if ctx.pads.is_empty() {
         vec![Target::NoPads]
@@ -223,9 +230,7 @@ pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice], found: &[FoundPad]) -> 
     if !others.is_empty() {
         all.push(Target::Others);
     }
-    if !ctx.device.pad_rows().is_empty() {
-        all.push(Target::Grants);
-    }
+    all.extend(missing(ctx).map(Target::Missing));
     all
 }
 
@@ -238,7 +243,7 @@ fn id_of(t: Target, pads: &[PadInfo], found: &[FoundPad]) -> String {
         Target::Found(i) => found[i].id.clone(),
         Target::Add => "add".into(),
         Target::Others => "other-devices".into(),
-        Target::Grants => "grants".into(),
+        Target::Missing(_) => "missing".into(),
     }
 }
 
@@ -310,9 +315,9 @@ impl PlayersScreen {
         on.unwrap_or(&all[0]).1
     }
 
-    /// OK on `t`: a pad's menu, unless nothing is offered on it here; the grants list for the
-    /// last card. "Add a controller" opens its search, or says where to pair. A found controller
-    /// pairs. Anything else is a thud.
+    /// OK on `t`: a pad's menu, unless nothing is offered on it here; the last card leads where
+    /// [`Missing`] says. "Add a controller" opens its search, or says where to pair. A found
+    /// controller pairs. Anything else is a thud.
     fn activate(&mut self, t: Target, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match t {
             Target::Pad(i) => {
@@ -336,7 +341,15 @@ impl PlayersScreen {
             }
             Target::Add => return self.activate_add(ctx, fx),
             Target::NoPads | Target::Others => return Some(MenuPulse::Boundary),
-            Target::Grants => fx.push(Screen::Grants(Hosted::of(super::grants::Grants::default()))),
+            Target::Missing(Missing::Grants) => {
+                fx.push(Screen::Grants(Hosted::of(super::grants::Grants::default())));
+            }
+            Target::Missing(Missing::Bluetooth) if ctx.device.screen.is_none() => {
+                return Some(MenuPulse::Boundary)
+            }
+            Target::Missing(Missing::Bluetooth) => {
+                fx.cmds.push(PadAction::AppSettings.command(""));
+            }
         }
         Some(MenuPulse::Confirm)
     }
@@ -374,7 +387,7 @@ impl PlayersScreen {
     }
 
     /// The line under the row for `t`: a controller's identity and what it streams as, the
-    /// number a found one takes, why the no-pads and grants cards exist.
+    /// number a found one takes, why the no-pads and "Not showing?" cards exist.
     fn facts(&self, t: Target, ctx: &Ctx) -> Option<Cow<'static, str>> {
         match t {
             Target::Pad(i) => {
@@ -388,7 +401,7 @@ impl PlayersScreen {
             Target::Add => {
                 add::add_foot(self.mode(ctx.console.bluetooth().adapter, ctx.t)).map(Into::into)
             }
-            t => detail(t, ctx.device),
+            t => detail(t),
         }
     }
 }
@@ -467,7 +480,10 @@ impl ScreenState for PlayersScreen {
                 format!("{}, {}{warn}", card.title, card.line)
             }
             Target::Others => others_lines(&ctx.console.other_devices()).0,
-            Target::Grants => pf_l10n::console::console_pad_grants_card_a11y().into(),
+            Target::Missing(Missing::Grants) => {
+                pf_l10n::console::console_pad_grants_card_a11y().into()
+            }
+            Target::Missing(Missing::Bluetooth) => pf_l10n::client::pad_sc2_bluetooth_off().into(),
         })
     }
 }
@@ -692,20 +708,20 @@ pub(super) fn streams_as(told: GamepadPref) -> &'static str {
     }
 }
 
-/// `t`'s line under the cards. The "Not showing?" card says what its rows are for.
-fn detail(t: Target, device: &crate::screens::Device) -> Option<std::borrow::Cow<'static, str>> {
+/// `t`'s line under the cards. The "Not showing?" card says what is in the way.
+fn detail(t: Target) -> Option<std::borrow::Cow<'static, str>> {
     use pf_l10n::console as c;
     match t {
         Target::Pad(_) | Target::Found(_) | Target::Add | Target::Others => None,
         Target::NoPads => Some(c::console_pad_none_detail().into()),
-        Target::Grants if device.pad_rows().contains(&PadRow::Sc2Switch) => {
-            Some(c::console_pad_switch_detail().into())
+        Target::Missing(Missing::Grants) => Some(grants_detail().into()),
+        Target::Missing(Missing::Bluetooth) => {
+            Some(pf_l10n::client::pad_sc2_bluetooth_off().into())
         }
-        Target::Grants => Some(grants_detail().into()),
     }
 }
 
-/// The "Not showing?" card's line where its rows are Android's grants.
+/// The "Not showing?" card's line over Android's grants.
 fn grants_detail() -> String {
     use pf_l10n::console as c;
     format!(
@@ -722,7 +738,7 @@ fn fixed_lines() -> [std::borrow::Cow<'static, str>; 5] {
     use pf_l10n::console as c;
     [
         c::console_pad_none_detail().into(),
-        c::console_pad_switch_detail().into(),
+        pf_l10n::client::pad_sc2_bluetooth_off().into(),
         grants_detail().into(),
         c::console_pad_add_blocked_detail().into(),
         c::console_pad_add_next(u8::MAX).into(),

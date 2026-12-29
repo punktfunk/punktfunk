@@ -3114,7 +3114,7 @@ fn every_screen_speaks_its_focus() {
     for screen in screens {
         let name = variant(&screen);
         let (mut s, _console, shelf) = shell(vec![Screen::Home(HomeScreen::new()), screen]);
-        // A desktop has no "Not showing?" card: its rows are Android's and Apple's.
+        // The grants are Android's.
         if name == "Grants" {
             s.device.platform = crate::platform::Platform::Android;
         }

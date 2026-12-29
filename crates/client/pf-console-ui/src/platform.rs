@@ -5,10 +5,10 @@
 //! See `design/android-skia-console-port.md`.
 
 use crate::glyphs::GlyphStyle;
-use crate::screens::players::{PadAction, PadRow, Text};
+use crate::screens::players::Text;
 use crate::screens::settings::rows::{
-    device_keys, set_extra_bool, webos_keys, CODECS, CODECS_KODI, CODECS_PS5, CODECS_TIZEN,
-    CODECS_WEBOS, CUSTOM_MAX_MBPS, PAD_TYPES, PAD_TYPES_KEPT,
+    device_keys, webos_keys, CODECS, CODECS_KODI, CODECS_PS5, CODECS_TIZEN, CODECS_WEBOS,
+    CUSTOM_MAX_MBPS, PAD_TYPES, PAD_TYPES_KEPT,
 };
 use pf_client_core::overlay_actions::RingPlatform;
 use pf_client_core::settings::Label;
@@ -170,9 +170,9 @@ pub(crate) struct PlatformFacts {
     pub pad_test: bool,
     /// The host holds a pad's handle and can pulse its motor.
     pub pad_rumble: bool,
-    /// The rows behind the Controllers tab's last card, "Not showing?". None: no card.
-    /// [`crate::screens::Device::pad_rows`] is what a screen reads.
-    pub pad_rows: &'static [PadRow],
+    /// USB and Bluetooth controllers need a grant the console can ask for: the Controllers tab
+    /// ends in "Not showing?", which lists them.
+    pub pad_grants: bool,
     /// A title's link goes to the home screen or a launcher file, by
     /// [`crate::screens::Device::tv`].
     pub launcher_files: ByFlag,
@@ -241,7 +241,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_rows: &[],
+    pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
@@ -283,12 +283,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: true,
-    pad_rows: &[
-        PadRow::Grant(PadAction::Sc2Bluetooth),
-        PadRow::Grant(PadAction::Sc2Usb),
-        PadRow::Grant(PadAction::DsUsb),
-        PadRow::Grant(PadAction::DsHaptics),
-    ],
+    pad_grants: true,
     launcher_files: ByFlag {
         off: true,
         on: false,
@@ -334,7 +329,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_rows: &[],
+    pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
@@ -372,7 +367,7 @@ const WEB: PlatformFacts = PlatformFacts {
     // The page has its own recorder, so its console never gets a pad's readings.
     pad_test: false,
     pad_rumble: false,
-    pad_rows: &[],
+    pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
@@ -410,10 +405,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     cpu_drawn: false,
     cursor_shell: false,
     keyboard_at_hand: MAC,
-    fresh: |s| {
-        s.vsync = false;
-        set_extra_bool(s, device_keys::SC2, false);
-    },
+    fresh: |s| s.vsync = false,
     steam_keyboard: false,
     // Only a TV has the Siri Remote: a Vision Pro, a phone or a Mac with no pad has nothing
     // to press for Back.
@@ -423,8 +415,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     },
     pad_test: true,
     pad_rumble: true,
-    // A Bluetooth Steam Controller shows up only with this switch on. A Mac has no card.
-    pad_rows: &[PadRow::Sc2Switch, PadRow::AppSettings],
+    pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
@@ -465,7 +456,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
     // The page has its own recorder, so its console never gets a pad's readings.
     pad_test: false,
     pad_rumble: false,
-    pad_rows: &[],
+    pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
@@ -502,7 +493,7 @@ const PS5: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_rows: &[],
+    pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
@@ -540,7 +531,7 @@ const SWITCH: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_rows: &[],
+    pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
@@ -578,7 +569,7 @@ const KODI: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_rows: &[],
+    pad_grants: false,
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
