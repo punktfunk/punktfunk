@@ -395,7 +395,7 @@ fn corners(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         let label_y = (top + 100.0 + 16.0) * k;
         label(c, ui, fonts, &format!("{name} {held}"), x * k, label_y, k);
     }
-    (5.0 * PITCH * k, (top + 100.0 + 28.0) * k)
+    (CORNERS.len() as f64 * PITCH * k, (top + 100.0 + 28.0) * k)
 }
 
 /// The outlines and the fills of a float, each panel named inside it.
