@@ -4,7 +4,7 @@
 //! A row that has no room for all of its hints leaves the last ones out, so a page names its first
 //! action first. A hint whose key the device does not have ([`GlyphStyle`]) takes no room.
 
-use super::page::{take, Area};
+use super::page::Area;
 use crate::glyphs::{caps, Cap, GlyphStyle, Hint, HintKey, PAIR_GAP, WORDS_GAP};
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
@@ -59,7 +59,15 @@ pub(crate) fn Legend(
         yields,
     };
     rsx! {
-        column { fill: true, onroom: move |e| take(&mut area, &e),
+        column {
+            fill: true,
+            // Its height comes of its width, and is not a reason to run once more.
+            onroom: move |e: Event<(f64, f64)>| {
+                let w = e.data().0;
+                if area.peek().w != w {
+                    area.set(Area { w, h: 0.0 });
+                }
+            },
             if none {
                 column { height: area().edge() }
             } else if area().known() {

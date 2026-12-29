@@ -373,12 +373,14 @@ fn a_change_runs_only_what_reads_it() {
         (
             "a tab change",
             |s| _ = s.switch_tab(Tab::Players),
-            &["root", "Tabs", "Legend"],
+            &["root", "Over", "Bar", "Strip", "Keys", "Legend", "Legend"],
         ),
         (
             "a takeover",
             |s| s.set_connecting(Some("Living Room PC".into())),
-            &["root", "Notice", "Keys", "Legend", "Legend"],
+            &[
+                "root", "Notice", "Keys", "Keys", "Legend", "Legend", "Legend",
+            ],
         ),
     ];
     for (name, act, runs) in acts {
