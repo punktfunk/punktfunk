@@ -631,11 +631,12 @@ impl Home {
             Page::Says(_) => return None,
             Page::Rows(cut) => cut,
         };
-        fx.options(match self.item(&cut, ctx)? {
+        let menu = match self.item(&cut, ctx)? {
             On::Title(host, game) => CardMenu::for_game(host, game, self.cover(&game.id)),
             On::Desktop(host) => CardMenu::for_host(host),
             On::Update | On::Collection(..) => return Some(MenuPulse::Boundary),
-        });
+        };
+        fx.options(menu.from_home());
         Some(MenuPulse::Confirm)
     }
 

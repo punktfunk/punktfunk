@@ -5,13 +5,14 @@
 //!
 //! A host card's menu is six rows at most, a pinned card's three, each led by Resume while
 //! this device's game runs there; a discovered one's two, a poster's four, plus Hide, its files and
-//! End game; a poster's Details is its card, cover and facts beside its verbs. Every row carries an
-//! icon; Back leaves any of them. [`view`] is what they look like.
+//! End game; a poster's Details is its card, cover and facts beside its verbs. Either menu ends with
+//! Home rows where it is open from Home. Every row carries an icon; Back leaves any of them. [`view`]
+//! is what they look like.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::library::LibraryGame;
 use crate::model::{ConsoleCmd, HostRow};
-use crate::screens::library::LibraryScreen;
+use crate::screens::library::{Customize, LibraryScreen};
 use crate::screens::pair::{Offer, Pair};
 use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Focus, Outbox, Screen, ScreenState};
@@ -66,6 +67,8 @@ pub(super) enum Action {
     Hide,
     /// The poster's card: cover, facts, and its verbs.
     TitleDetails,
+    /// Which rows Home shows, and in what order. In a menu that is open from Home.
+    HomeRows,
     /// [`Screen::BindPreset`] for the host, or for a library title.
     BindPreset,
     /// Pin or unpin the catalog's preset `i` as a card of its own.
@@ -140,7 +143,8 @@ impl Action {
             | Action::Play
             | Action::Favorite
             | Action::Hide
-            | Action::TitleDetails => row,
+            | Action::TitleDetails
+            | Action::HomeRows => row,
             // Ending a game can lose unsaved progress; removing a title's files loses the
             // download.
             Action::EndGame => ActionFacts {
@@ -232,6 +236,8 @@ pub(crate) struct CardMenu {
     tab: usize,
     /// Focus is on the tabs, and not in the rows.
     on_tabs: bool,
+    /// It is open from Home, so it leads to Home's rows too.
+    from_home: bool,
 }
 
 /// What happened to a row, called by its place among the rows, or to the tabs.
@@ -283,6 +289,15 @@ impl CardMenu {
             armed: None,
             tab: 0,
             on_tabs: false,
+            from_home: false,
+        }
+    }
+
+    /// This menu, open from Home.
+    pub(crate) fn from_home(self) -> CardMenu {
+        CardMenu {
+            from_home: true,
+            ..self
         }
     }
 
@@ -335,6 +350,7 @@ impl CardMenu {
         device: &Device,
     ) -> Vec<Action> {
         let mut rows = self.all_actions(store, book);
+        rows.extend(self.from_home.then_some(Action::HomeRows));
         let facts = device.platform.facts();
         let local = self.host().local;
         rows.retain(|a| match a {
@@ -509,6 +525,7 @@ impl CardMenu {
             Action::Favorite => "check",
             Action::Hide => "eye-off",
             Action::TitleDetails => "info",
+            Action::HomeRows => "sliders-horizontal",
             Action::Browse => "gamepad-2",
             Action::SwitchProfile => "refresh-cw",
             Action::Wake => "power",
@@ -637,6 +654,7 @@ impl CardMenu {
                 pf_l10n::client::lib_hide_for(self.hide_name(ctx.profiles).unwrap_or_default())
             }
             Action::TitleDetails => pf_l10n::client::lib_title_details().into(),
+            Action::HomeRows => pf_l10n::console::console_home_rows().into(),
             Action::BindPreset => match self.subject {
                 Subject::Game { .. } => pf_l10n::client::lib_title_preset().into(),
                 Subject::Host(_) => pf_l10n::console::console_card_default_preset().into(),
@@ -742,6 +760,7 @@ impl CardMenu {
         match action {
             Action::ConnectWith | Action::PlayWith => fx.replace(self.to(Mode::ConnectWith)),
             Action::Details | Action::TitleDetails => fx.replace(self.to(Mode::Details)),
+            Action::HomeRows => fx.replace(Screen::Customize(Hosted::of(Customize::default()))),
             // What OK on the poster does.
             Action::Play => {
                 if let Subject::Game { host, game, .. } = &self.subject {

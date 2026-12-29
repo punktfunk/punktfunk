@@ -14,6 +14,7 @@ use crate::pointer::PointerKind;
 use crate::screens::card_menu::Action;
 use crate::screens::{Ctx, Device, Nav, Outbox, Screen, ScreenView};
 use crate::testbed::Testbed;
+use crate::view::{Drawn, Hosted};
 use pf_client_core::host_status::Status;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadInfo};
 use pf_client_core::trust::Settings;
@@ -62,7 +63,7 @@ fn desktop() -> Option<String> {
 }
 
 /// What a press asked for, taken.
-fn press(bed: &mut Bed, ev: MenuEvent) -> Outbox {
+fn press<S: Drawn>(bed: &mut Testbed<Hosted<S>>, ev: MenuEvent) -> Outbox {
     bed.pad(ev);
     std::mem::take(&mut bed.fx)
 }
@@ -140,6 +141,27 @@ fn each_key_acts_on_what_has_focus() {
         (None, "Living Room PC")
     );
     opens(&mut bed, "Living Room PC");
+}
+
+/// The options of a cover, and those of the desktop, end with the list of Home's rows.
+#[test]
+fn the_options_lead_to_the_rows_of_home() {
+    let mut bed = full();
+    for on in [at("continue", 0), desktop()] {
+        assert_eq!(bed.focus(), on);
+        let Screen::CardMenu(menu) = pushed(press(&mut bed, MenuEvent::Secondary)) else {
+            panic!("no menu opened");
+        };
+        let mut menu = Testbed::new(menu, &[desk()]);
+        menu.frames(1);
+        while menu.go(MenuDir::Down) == Some(MenuPulse::Move) {}
+        assert_eq!(menu.focus().as_deref(), Some("HomeRows"));
+        let Some(Nav::Replace(opened)) = press(&mut menu, MenuEvent::Confirm).nav else {
+            panic!("nothing opened");
+        };
+        assert!(matches!(*opened, Screen::Customize(_)));
+        bed.go(MenuDir::Left);
+    }
 }
 
 /// A collection opens the titles in it.
