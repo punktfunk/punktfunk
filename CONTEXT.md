@@ -524,6 +524,12 @@ where it was before it came.
 **Dark plate**: a card that is dark on every palette, such as a sheet's. What stands on it is drawn
 with light ink.
 
+**Surface**: what a card, a sheet, a button or a tag is made of: its fill, its edge and its shadow.
+There is one at rest, one for a sheet, a neutral one over a stream, one on a picture and one for a
+page's first action (`theme/surface.rs`).
+
+**Veil**: what dims a screen under a sheet.
+
 **Ground**: what the focus plate lies on: what a scroll holds, a dark plate, or the whole screen. The
 plate is drawn over the ground and under what stands on it.
 
