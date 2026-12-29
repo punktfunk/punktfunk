@@ -32,9 +32,10 @@ one virtual screen, at the resolution and refresh rate of the device that plays 
 
 - The seat host never mirrors a real monitor, keeps one lit, powers one off or disables one in
   Device Manager. It never starts a game in a session separate from the seat's desktop.
-- A second device joins the first one's screen when its own `mode_conflict` setting, or else the
-  box's, is `join`. Otherwise it is refused as busy. The door refuses it the same way, before a
-  redirect.
+- A second device joins the first one's screen, takes the seat over or is refused as busy. The
+  door's [table](/docs/developers/multi-seat-contract/door#a-second-device-on-a-seat) decides, so a
+  device that dials the seat directly gets the door's answer. Nobody's stream ends before the
+  profile is open to that device.
 - Four of the display settings that the web console keeps per device follow the device onto a seat:
   the largest mode, the scale, `mode_conflict`, and on Linux the display identity.
 - How long the screen stays after a disconnect (linger), and the choice of which screens stay on
@@ -56,6 +57,7 @@ seat re-reads the file when it changes, so a change reaches the seat's next sess
 |---|---|
 | `end_on_game_exit` | A seat's stream ends when its game exits. |
 | `max_mode` | The largest mode a seat grants a device that has no cap of its own. |
+| `takeover` | A device may end another device's stream on a seat, by the rule above. |
 | `library_writable` | Linux: seats update games and install them into the owner's Steam libraries. The daemon reads this from the box's copy when a seat starts. |
 | `dualsense_usbip` | The box's own **DualSense over USB/IP** switch. When it is on, a seat's virtual DualSense is a USB/IP device with a sound card, as the box's is. |
 | `browser`, `browser_origins` | Each seat has a listener of its own for browser clients (its *browser plane*), and admits pages from those origins. |
