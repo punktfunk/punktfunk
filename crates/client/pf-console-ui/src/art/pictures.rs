@@ -32,8 +32,10 @@ const MOST_PIXELS: i64 = 7680 * 4320;
 /// A place for one picture of a title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// Behind a page, or a card opened wide.
+    /// Behind a page.
     Wide,
+    /// A cover that has opened to the shape of a wide picture.
+    Opened,
     /// A tile of a grid or a shelf.
     Cover,
 }
@@ -45,17 +47,22 @@ pub(crate) enum Stands {
     WideLogo,
     /// The wide picture with the title's name set on it.
     WideName,
+    /// The header, which has the name in it.
+    Header,
     Cover,
     /// The title's name, set as a cover.
     Name,
 }
 
 /// What `place` shows of a title that has the pictures `can` says it has: the first of
-/// [`Stands`], in order, that they allow. A cover's place shows nothing wide.
+/// [`Stands`], in order, that they allow. A cover's place shows nothing wide, and a header is too
+/// small for a page. A [`Place::Opened`] place that stands as a cover or a name does not open.
 pub(crate) fn stands(place: Place, can: impl Fn(ArtKind) -> bool) -> Stands {
+    let wide = place != Place::Cover && can(ArtKind::Wide);
     match place {
-        Place::Wide if can(ArtKind::Wide) && can(ArtKind::Logo) => Stands::WideLogo,
-        Place::Wide if can(ArtKind::Wide) => Stands::WideName,
+        _ if wide && can(ArtKind::Logo) => Stands::WideLogo,
+        _ if wide => Stands::WideName,
+        Place::Opened if can(ArtKind::Header) => Stands::Header,
         _ if can(ArtKind::Cover) => Stands::Cover,
         _ => Stands::Name,
     }
@@ -340,7 +347,7 @@ mod tests {
     use crate::shell::{gpu_cache_budget, DEFAULT_GPU_CACHE_BYTES, MIN_GPU_CACHE_BYTES};
     use crate::theme::{Frame, Tone};
     use pf_client_core::library::Artwork;
-    use ArtKind::{Cover, Logo, Wide};
+    use ArtKind::{Cover, Header, Logo, Wide};
 
     const ROOM: Px = (1920, 1080);
     const TV: ArtBudget = ArtBudget::TV;
@@ -371,7 +378,7 @@ mod tests {
                 portrait: url(Cover),
                 hero: url(Wide),
                 logo: url(Logo),
-                header: None,
+                header: url(Header),
             },
             ..Default::default()
         }
@@ -394,22 +401,31 @@ mod tests {
         asks.len()
     }
 
-    /// The four kinds, then with each one left out, for both places.
+    /// What a title has, and what each place shows of it: a page, an opened cover, a cover.
     #[test]
     fn a_place_falls_back_in_order() {
-        let table: [(&[ArtKind], Stands, Stands); 7] = [
-            (&[Cover, Wide, Logo], Stands::WideLogo, Stands::Cover),
-            (&[Cover, Wide], Stands::WideName, Stands::Cover),
-            (&[Wide], Stands::WideName, Stands::Name),
-            (&[Cover, Logo], Stands::Cover, Stands::Cover),
-            (&[Cover], Stands::Cover, Stands::Cover),
-            (&[Logo], Stands::Name, Stands::Name),
-            (&[], Stands::Name, Stands::Name),
+        use Stands::{Name, WideLogo, WideName};
+        let table: [(&[ArtKind], [Stands; 3]); 9] = [
+            (
+                &[Cover, Wide, Header, Logo],
+                [WideLogo, WideLogo, Stands::Cover],
+            ),
+            (&[Cover, Wide, Header], [WideName, WideName, Stands::Cover]),
+            (&[Wide], [WideName, WideName, Name]),
+            (
+                &[Cover, Header, Logo],
+                [Stands::Cover, Stands::Header, Stands::Cover],
+            ),
+            (&[Header], [Name, Stands::Header, Name]),
+            (&[Cover, Logo], [Stands::Cover; 3]),
+            (&[Cover], [Stands::Cover; 3]),
+            (&[Logo], [Name; 3]),
+            (&[], [Name; 3]),
         ];
-        for (has, wide, cover) in table {
-            let can = |kind| has.contains(&kind);
-            assert_eq!(stands(Place::Wide, can), wide, "{has:?}");
-            assert_eq!(stands(Place::Cover, can), cover, "{has:?}");
+        for (has, shows) in table {
+            let places = [Place::Wide, Place::Opened, Place::Cover];
+            let now = places.map(|p| stands(p, |kind| has.contains(&kind)));
+            assert_eq!(now, shows, "{has:?}");
         }
     }
 
@@ -423,13 +439,16 @@ mod tests {
                 art: serde_json::from_str(json).unwrap(),
                 ..title("a", &[])
             };
-            [Place::Wide, Place::Cover].map(|p| stands(p, |kind| art.can(&game, kind)))
+            let places = [Place::Wide, Place::Opened, Place::Cover];
+            places.map(|p| stands(p, |kind| art.can(&game, kind)))
         };
         let four = r#"{"portrait":"/p","hero":"/h","logo":"/l","header":"/w"}"#;
-        assert_eq!(on(four), [Stands::WideLogo, Stands::Cover]);
-        assert_eq!(on(r#"{"portrait":"/p"}"#), [Stands::Cover; 2]);
-        assert_eq!(on(r#"{"header":"/w"}"#), [Stands::Cover; 2]);
-        assert_eq!(on("{}"), [Stands::Name; 2]);
+        let wide = Stands::WideLogo;
+        assert_eq!(on(four), [wide, wide, Stands::Cover]);
+        assert_eq!(on(r#"{"portrait":"/p"}"#), [Stands::Cover; 3]);
+        let header = [Stands::Cover, Stands::Header, Stands::Cover];
+        assert_eq!(on(r#"{"header":"/w"}"#), header);
+        assert_eq!(on("{}"), [Stands::Name; 3]);
     }
 
     /// A picture that the host names and does not have, or that is no picture, gives its place to

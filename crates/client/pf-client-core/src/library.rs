@@ -37,6 +37,9 @@ pub enum ArtKind {
     /// What a page has behind it: the hero. Not the header: a store draws the title's name
     /// into that one, and it is too small to fill a page.
     Wide,
+    /// What a tile that opens wide shows of a title with no hero: the header. It says the
+    /// title's name itself, so nothing is set on it.
+    Header,
     /// The title's name as a picture with a transparent background, to lie over the wide one.
     Logo,
 }
@@ -64,6 +67,7 @@ impl Artwork {
         let named = match kind {
             ArtKind::Cover => [&self.portrait, &self.header, &self.hero],
             ArtKind::Wide => [&self.hero, &None, &None],
+            ArtKind::Header => [&self.header, &None, &None],
             ArtKind::Logo => [&self.logo, &None, &None],
         };
         named.into_iter().flatten()
@@ -3240,18 +3244,27 @@ mod tests {
     #[test]
     fn a_kind_names_only_the_pictures_that_serve_it() {
         let named = |json: &str| serde_json::from_str::<Artwork>(json).unwrap();
-        let has = |art: &Artwork| {
-            [ArtKind::Cover, ArtKind::Wide, ArtKind::Logo].map(|kind| art.has(kind))
-        };
+        let kinds = [
+            ArtKind::Cover,
+            ArtKind::Wide,
+            ArtKind::Header,
+            ArtKind::Logo,
+        ];
+        let has = |art: &Artwork| kinds.map(|kind| art.has(kind));
         let four = named(r#"{"portrait":"/p","hero":"/h","logo":"/l","header":"/w"}"#);
-        assert_eq!(has(&four), [true, true, true]);
+        assert_eq!(has(&four), [true; 4]);
         assert_eq!(four.candidates(ArtKind::Wide, "https://h"), ["https://h/h"]);
+        assert_eq!(
+            four.candidates(ArtKind::Header, "https://h"),
+            ["https://h/w"]
+        );
         assert_eq!(four.candidates(ArtKind::Logo, "https://h"), ["https://h/l"]);
-        assert_eq!(has(&named(r#"{"header":"/w"}"#)), [true, false, false]);
+        let header = named(r#"{"header":"/w"}"#);
+        assert_eq!(has(&header), [true, false, true, false]);
         let logo = named(r#"{"logo":"/l"}"#);
-        assert_eq!(has(&logo), [false, false, true]);
+        assert_eq!(has(&logo), [false, false, false, true]);
         assert!(logo.is_empty(), "nothing to show as a cover");
-        assert_eq!(has(&named("{}")), [false; 3]);
+        assert_eq!(has(&named("{}")), [false; 4]);
     }
 
     #[test]
