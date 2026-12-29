@@ -5,9 +5,9 @@
 //! re-reading when the file changes, so a default reaches a running seat's next session. The
 //! Linux supervisor reads `library_writable` from the box's copy at each seat start, and
 //! `seat_limit` before it adds a seat. The box's upkeep reads the other two (kept warm, idle
-//! stop) from its own config. `dualsense_usbip` is
-//! the box's own switch handed on, not a Seats row. A seat's profile may hold session settings of
-//! its own in the box's library, which come before `end_on_game_exit`.
+//! stop) from its own config. `dualsense_usbip` and `mouse_speed` are the box's own settings
+//! handed on, not Seats rows, and `mouse_speed` applies during a session. A seat's profile may
+//! hold session settings of its own in the box's library, which come before `end_on_game_exit`.
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,8 @@ pub struct SeatDefaults {
     pub library_writable: bool,
     /// A seat's DualSense is a USB/IP device with a real sound card, as the box's is.
     pub dualsense_usbip: bool,
+    /// Percent of a client mouse's counts that a seat's gamescope gets, as the box's does.
+    pub mouse_speed: u32,
     /// The box streams to browsers, so each seat runs a browser plane of its own.
     pub browser: bool,
     /// The browser origins the box admits, which each seat's plane admits too.
@@ -51,6 +53,7 @@ pub const ROWS: &[&str] = &[
     "seat_takeover",
     "seat_library_writable",
     "dualsense_usbip",
+    "gamescope_mouse_speed",
     "webtransport",
     "webtransport_origins",
     "seat_background_input",
@@ -66,6 +69,7 @@ impl SeatDefaults {
             takeover: config.seat_takeover,
             library_writable: config.seat_library_writable,
             dualsense_usbip: config.dualsense_usbip,
+            mouse_speed: config.gamescope_mouse_speed,
             browser: config.webtransport,
             browser_origins: config.webtransport_origins.clone(),
             background_input: config.seat_background_input,
@@ -82,6 +86,7 @@ impl SeatDefaults {
             "takeover": self.takeover,
             "library_writable": self.library_writable,
             "dualsense_usbip": self.dualsense_usbip,
+            "mouse_speed": self.mouse_speed,
             "browser": self.browser,
             "browser_origins": self.browser_origins,
             "background_input": self.background_input,
@@ -103,6 +108,7 @@ impl SeatDefaults {
             takeover: v["takeover"].as_bool().unwrap_or(true),
             library_writable: v["library_writable"].as_bool().unwrap_or(true),
             dualsense_usbip: v["dualsense_usbip"].as_bool().unwrap_or(false),
+            mouse_speed: v["mouse_speed"].as_u64().map_or(100, |n| n as u32),
             browser: v["browser"].as_bool().unwrap_or(false),
             browser_origins: v["browser_origins"]
                 .as_array()
@@ -159,6 +165,11 @@ pub fn takeover() -> bool {
     of_box().map_or_else(|| crate::config().seat_takeover, |d| d.takeover)
 }
 
+/// The box's **Mouse speed**, read the way [`takeover`] is.
+pub fn mouse_speed() -> u32 {
+    of_box().map_or_else(|| crate::config().gamescope_mouse_speed, |d| d.mouse_speed)
+}
+
 fn read_cached(path: &Path) -> Option<SeatDefaults> {
     let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -185,6 +196,7 @@ mod tests {
             takeover: false,
             library_writable: false,
             dualsense_usbip: true,
+            mouse_speed: 60,
             browser: true,
             browser_origins: vec!["https://box:47992".into()],
             background_input: false,
@@ -201,6 +213,7 @@ mod tests {
                 takeover: true,
                 library_writable: true,
                 dualsense_usbip: false,
+                mouse_speed: 100,
                 browser: false,
                 browser_origins: Vec::new(),
                 background_input: true,

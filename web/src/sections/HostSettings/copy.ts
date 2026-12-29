@@ -233,6 +233,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 		label: m.setting_vr_game_on_screen,
 		hint: m.setting_vr_game_on_screen_hint,
 	},
+	gamescope_mouse_speed: {
+		label: m.setting_gamescope_mouse_speed,
+		hint: m.setting_gamescope_mouse_speed_hint,
+	},
 	gamescope_managed: {
 		label: m.setting_gamescope_managed,
 		hint: m.setting_gamescope_managed_hint,

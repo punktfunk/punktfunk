@@ -135,6 +135,32 @@ pub(crate) fn mouse_op(ev: &InputEvent, live: bool, held: &mut u8) -> Option<Mou
     }
 }
 
+/// The host's **Mouse speed** on a mouse's own counts, for a compositor with no pointer speed to
+/// set. Whole counts go out, as from a mouse of another resolution; what is left of a count
+/// goes into the next move, so a slow hand still travels its full distance.
+#[derive(Default)]
+pub(crate) struct MouseSpeed {
+    /// Hundredths of a count still owed, x and y.
+    rest: [i64; 2],
+}
+
+impl MouseSpeed {
+    /// `ev` at `percent` of its counts, `None` while that is no whole count on either axis. An
+    /// event that carries no mouse's own counts passes as it is.
+    pub fn scale(&mut self, ev: &InputEvent, percent: u32) -> Option<InputEvent> {
+        if ev.mouse_counts_time().is_none() {
+            return Some(*ev);
+        }
+        let mut axis = |i: usize, counts: i32| {
+            let owed = self.rest[i] + i64::from(counts) * i64::from(percent);
+            self.rest[i] = owed % 100;
+            (owed / 100).clamp(i32::MIN.into(), i32::MAX.into()) as i32
+        };
+        let (x, y) = (axis(0, ev.x), axis(1, ev.y));
+        ((x, y) != (0, 0)).then_some(InputEvent { x, y, ..*ev })
+    }
+}
+
 /// One device's keys and pointer: what it holds and what it must emit next.
 #[derive(Default)]
 pub(crate) struct Plan {
@@ -258,6 +284,44 @@ mod tests {
             x: 0,
             y: 0,
             flags: 0,
+        }
+    }
+
+    /// The travel is the counts times the speed, however small the moves, and a finished
+    /// distance and a button pass as they are.
+    #[test]
+    fn mouse_speed_scales_a_mouse_s_counts_and_loses_none() {
+        use punktfunk_core::input::mouse_counts_flags;
+        let counts = |x, y| InputEvent {
+            x,
+            y,
+            flags: mouse_counts_flags(1_500),
+            ..ev(InputKind::MouseMove, 0)
+        };
+        let travel = |percent, moves: &[(i32, i32)]| {
+            let mut speed = MouseSpeed::default();
+            (moves.iter())
+                .filter_map(|&(x, y)| speed.scale(&counts(x, y), percent))
+                .fold((0, 0), |sum, e| (sum.0 + e.x, sum.1 + e.y))
+        };
+        assert_eq!(travel(100, &[(3, -2), (1, 0)]), (4, -2));
+        assert_eq!(travel(30, &[(1, -1); 10]), (3, -3));
+        assert_eq!(travel(250, &[(1, -1); 4]), (10, -10));
+        assert_eq!(
+            travel(50, &[(5, 0), (-5, 0)]),
+            (0, 0),
+            "back where it began"
+        );
+
+        let mut speed = MouseSpeed::default();
+        assert_eq!(speed.scale(&counts(1, 0), 50), None, "half a count waits");
+        assert_eq!(speed.scale(&counts(i32::MAX, 0), 500).unwrap().x, i32::MAX);
+        let finished = InputEvent {
+            flags: 0,
+            ..counts(8, 8)
+        };
+        for e in [finished, ev(InputKind::MouseButtonDown, 1)] {
+            assert_eq!(speed.scale(&e, 50), Some(e));
         }
     }
 

@@ -952,6 +952,7 @@ mod tests {
             takeover: true,
             library_writable: true,
             dualsense_usbip: false,
+            mouse_speed: 100,
             browser: true,
             browser_origins: vec!["https://box:47992".into()],
             background_input: false,

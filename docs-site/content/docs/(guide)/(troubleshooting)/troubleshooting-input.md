@@ -184,8 +184,8 @@ If Game Mode still types US characters, the host's log says `this build ignores 
 
 With **Mouse input** set to **Capture (games)**, the host treats your mouse like one that is plugged
 into it. The host's own mouse setting decides the speed. [Pointer speed](/docs/input#pointer-speed)
-says where each host keeps that setting. Games ignore it and read the mouse directly, so change the
-sensitivity in the game, or the DPI of your mouse.
+says where each host keeps that setting. A game on the host's desktop ignores it and reads the mouse
+directly, so change the sensitivity in the game, or the DPI of your mouse.
 
 On a Linux host, the stream uses a virtual mouse where the desktop accepts one. Two lines in
 [`host.env`](/docs/configuration) change that after a restart of the host:
