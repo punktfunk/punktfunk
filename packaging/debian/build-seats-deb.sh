@@ -35,6 +35,7 @@ done
 for f in punktfunk-seats.service punktfunk-seat@.service; do
   install -Dm0644 "packaging/linux/$f" "$STAGE/usr/lib/systemd/system/$f"
 done
+install -Dm0644 scripts/punktfunk-seat-desk@.service "$STAGE/usr/lib/systemd/user/punktfunk-seat-desk@.service"
 install -Dm0644 packaging/linux/punktfunk-seats-user.conf "$STAGE/usr/lib/systemd/system/user@.service.d/50-punktfunk-seats.conf"
 install -Dm0644 packaging/linux/punktfunk-seat.pam "$STAGE/usr/lib/pam.d/punktfunk-seat"
 install -Dm0644 packaging/linux/punktfunk-seats.tmpfiles "$STAGE/usr/lib/tmpfiles.d/punktfunk-seats.conf"
