@@ -1163,15 +1163,16 @@ mod tests {
         serving: Arc<Serving>,
         key: KeyPair,
         sup: Arc<crate::native::unlock::fake::Fake>,
-        /// The supervisor answers for the browser, for Jane's profile and for its seat's plane.
+        /// The supervisor answers for the browser and for Jane's profile, and the seat's host for
+        /// its status and its browser plane.
         _armed: Vec<Box<dyn std::any::Any>>,
     }
 
     type Answer = fn(&Command) -> Result<CommandResult, ApiError>;
 
     /// `profile` is the id Jane's profile has here, unique to the test: the fake supervisor is
-    /// armed under it. `listed` is whether the supervisor lists the seat. The seat's browser
-    /// plane answers from the second time it is asked on.
+    /// armed under it. `listed` is whether the supervisor lists the seat. The seat's host says that
+    /// nobody streams there. Its browser plane answers from the second time it is asked on.
     fn one_seat(profile: &str, own_account: bool, listed: bool, answer: Answer) -> OneSeat {
         use crate::native::unlock::fake::{self, Fake};
         let np = store(profile);
@@ -1202,6 +1203,9 @@ mod tests {
             let nth = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             (nth > 0).then(|| serde_json::json!({"port": 9784, "cert_hash_sha256": PLANE}))
         });
+        let host = crate::seats::placement::plane_fake::arm_host(&seat_id, |_| {
+            Some(serde_json::json!({"sessions": [], "controllers": []}))
+        });
         OneSeat {
             serving: Arc::new(s),
             key,
@@ -1209,6 +1213,7 @@ mod tests {
                 Box::new(fake::arm(&fp_hex, sup.clone())),
                 Box::new(fake::arm(profile, sup.clone())),
                 Box::new(plane),
+                Box::new(host),
             ],
             sup,
         }
