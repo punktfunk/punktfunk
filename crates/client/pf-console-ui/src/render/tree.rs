@@ -1275,6 +1275,7 @@ impl Tree {
         self.unplace(node);
         self.surfaces.retain(|s| s.node != node);
         self.leaving.retain(|n| *n != node);
+        self.behind.retain(|n| *n != node);
         self.tight.retain(|n| *n != node);
         self.movers.retain(|n| *n != node);
         self.keep_motion(node);
