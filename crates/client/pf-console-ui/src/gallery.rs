@@ -25,6 +25,7 @@ use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Color4f, Rect};
 
 mod pictures;
+mod shapes;
 mod surfaces;
 
 /// Draws one sheet at `k` and returns the right and bottom edge it reached, px.
@@ -50,6 +51,7 @@ const SAMPLE: &str = "Ready to play";
 fn dump_kit() {
     dump_sheets(SHEETS, &[0.75, 1.0, 3.0], false);
     dump_sheets(pictures::SHEETS, &[0.75, 1.0, 3.0], false);
+    shapes::dump();
 }
 
 fn dump_sheets(sheets: &[(&str, Sheet)], scales: &[f64], reduced: bool) {
