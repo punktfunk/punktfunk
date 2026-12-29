@@ -120,7 +120,7 @@ impl Tab {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Tab::Hosts => pf_l10n::client::hosts_tab(),
+            Tab::Hosts => pf_l10n::console::console_tab_home(),
             Tab::Games => pf_l10n::console::console_tab_games(),
             // Labelled Controllers: the tab lists the connected pads.
             Tab::Players => pf_l10n::console::console_tab_controllers(),
@@ -131,7 +131,7 @@ impl Tab {
     /// What a screen reader speaks for the focused tab.
     fn announcement(self) -> &'static str {
         match self {
-            Tab::Hosts => pf_l10n::console::console_tab_hosts_a11y(),
+            Tab::Hosts => pf_l10n::console::console_tab_home_a11y(),
             Tab::Games => pf_l10n::console::console_tab_games_a11y(),
             Tab::Players => pf_l10n::console::console_tab_controllers_a11y(),
             Tab::Settings => pf_l10n::console::console_tab_settings_a11y(),
