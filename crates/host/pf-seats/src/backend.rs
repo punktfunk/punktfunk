@@ -28,8 +28,7 @@ pub struct Opening<'a> {
     /// The password of that proof, when it was one. Linux may open the person's session with it;
     /// nothing keeps it past the start.
     pub password: Option<&'a Secret>,
-    /// The device asked to take over a desktop that is open and unlocked at the machine, and this
-    /// box allows that.
+    /// This box lets the device have a desktop that is open and unlocked at the machine.
     pub take_over: bool,
 }
 

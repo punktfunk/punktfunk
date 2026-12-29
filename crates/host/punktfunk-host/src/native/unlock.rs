@@ -179,14 +179,14 @@ async fn relayed_refusal(
     }
 }
 
-/// Whether the device `fp` takes over a desktop that its person left open: its hello `asked` to,
-/// and its rule turns that ask into a takeover. The rule reads the box's **Allow
-/// profile takeover** ([`seat_rule`]).
+/// Whether the device `fp` gets a desktop that its person left open and unlocked: where it would
+/// end another device's stream on a seat ([`seat_rule`]). `asked` is its hello's `take_over`,
+/// which only a device under *Gets its own screen* needs.
 ///
 /// [`seat_rule`]: crate::vdisplay::policy::DisplayPolicyStore::seat_rule
 pub(crate) fn takes_over(asked: bool, fp: Option<&str>) -> bool {
     use crate::vdisplay::policy::{prefs, ModeConflict};
-    asked && prefs().seat_rule(fp, true) == ModeConflict::Steal
+    prefs().seat_rule(fp, asked) == ModeConflict::Steal
 }
 
 /// The supervisor's yes for `device` onto `row`, a person's own Linux account, with the proof
@@ -685,13 +685,14 @@ mod tests {
         );
     }
 
-    /// An open desktop is taken over only by a device that asked and whose rule then takes over,
-    /// on a box that lets it.
+    /// An open desktop goes to a device under *Takes over*, by its own rule or the box's, asked or
+    /// not, and to one under *Gets its own screen* that asked. No other rule gets it, nor any
+    /// device while the box allows no takeover, nor one that a friend invite let in.
     #[test]
-    fn a_takeover_needs_the_ask_the_rule_and_the_box() {
+    fn an_open_desktop_goes_by_the_rule_for_a_seat_in_use() {
         use crate::session_launch::launch_rows::in_scratch_child_with;
         use crate::vdisplay::policy::{prefs, ClientOverlay, DisplayPolicy, ModeConflict};
-        const TEST: &str = "a_takeover_needs_the_ask_the_rule_and_the_box";
+        const TEST: &str = "an_open_desktop_goes_by_the_rule_for_a_seat_in_use";
         let mut in_child = false;
         for takeover in ["1", "0"] {
             let vars = [("PUNKTFUNK_SEAT_TAKEOVER", takeover)];
@@ -701,23 +702,27 @@ mod tests {
             return;
         }
         let on = pf_host_config::config().seat_takeover;
+        // Whether each gets it without the ask, and with it. The last has only the box's rule.
         let rules = [
-            ("a1", ModeConflict::Separate, on),
-            ("b2", ModeConflict::Steal, on),
-            ("c3", ModeConflict::Join, false),
-            ("d4", ModeConflict::Reject, false),
+            ("a1", Some(ModeConflict::Separate), [false, on]),
+            ("b2", Some(ModeConflict::Steal), [on, on]),
+            ("c3", Some(ModeConflict::Join), [false, false]),
+            ("d4", Some(ModeConflict::Reject), [false, false]),
+            ("e5", None, [on, on]),
         ];
-        let mut policy = DisplayPolicy::default();
+        let mut policy = DisplayPolicy {
+            mode_conflict: ModeConflict::Steal,
+            ..DisplayPolicy::default()
+        };
         for (fp, rule, _) in rules {
             let mut overlay = ClientOverlay::default();
-            overlay.mode_conflict = Some(rule);
+            overlay.mode_conflict = rule;
             policy.clients.insert(fp.repeat(32), overlay);
         }
         prefs().set(policy).unwrap();
-        for (fp, rule, taken) in rules {
-            let fp = fp.repeat(32);
-            let takes = |asked| takes_over(asked, Some(&fp));
-            assert_eq!((takes(true), takes(false)), (taken, false), "{rule:?} {on}");
+        let takes = |fp: &str| [false, true].map(|asked| takes_over(asked, Some(fp)));
+        for (fp, rule, gets) in rules {
+            assert_eq!(takes(&fp.repeat(32)), gets, "{rule:?} {on}");
         }
 
         let np = crate::test_support::scratch().join("paired.json");
@@ -727,7 +732,7 @@ mod tests {
         for (fp, rule, _) in rules {
             let fp = fp.repeat(32);
             np.admit_a_friend(&fp);
-            assert!(!takes_over(true, Some(&fp)), "{rule:?}, by invite");
+            assert_eq!(takes(&fp), [false, false], "{rule:?}, by invite");
         }
     }
 

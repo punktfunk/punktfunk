@@ -65,8 +65,8 @@ fn code_of(error: &ApiError) -> String {
 }
 
 impl<B: PlatformBackend> SeatService<B> {
-    /// Lets `device` onto `id` with `proof`, then writes the audit line. `take_over` is the
-    /// device's ask for a desktop that is open and unlocked at the machine.
+    /// Lets `device` onto `id` with `proof`, then writes the audit line. `take_over`: the box lets
+    /// it have a desktop that is open and unlocked at the machine.
     pub(super) fn unlock(
         &self,
         id: &SeatId,
