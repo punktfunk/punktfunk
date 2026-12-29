@@ -660,9 +660,9 @@ fn a_title_stands_at_the_foot_of_its_picture() {
         assert_eq!(a, b, "{size:?}");
     }
 
-    for (size, high) in [(WIDE, 204.0), (NARROW, 162.0)] {
+    for (size, high, foot) in [(WIDE, 204.0, 4.0), (NARROW, 162.0, 0.0)] {
         let first = Stands::page(size, Shows::Home).at("one t0");
-        assert_eq!((first.bottom, first.height()), (ends(size).1, high));
+        assert_eq!((first.bottom, first.height()), (ends(size).1 - foot, high));
     }
 
     let low = Stands::page(SHORT, Shows::Picture);
