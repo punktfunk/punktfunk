@@ -13,6 +13,7 @@ use crate::view::kit::tests::pictures::{covers, logo, picture, title, titles, wi
 use crate::view::kit::*;
 use crate::view::prelude::*;
 use crate::view::Host;
+use crate::widgets::avatar::{adopt_pictures, offer_picture, picture_known};
 use crate::widgets::framed::{Badge, Front, Words, WIDE};
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Color4f, Rect};
@@ -27,7 +28,7 @@ pub(super) const SHEETS: &[(&str, Sheet)] = &[
 
 /// How a sample stands. One that rests is no focus target, as the only one there would have focus.
 #[derive(Clone, Copy, PartialEq)]
-enum State {
+pub(super) enum State {
     Rests,
     Focus,
     Pressed,
@@ -45,11 +46,16 @@ fn hears(on: bool) -> Option<EventHandler<()>> {
 }
 
 /// What a sheet draws with.
-struct Pen<'a>(&'a Canvas, &'a Frame, &'a Fonts, f64);
+pub(super) struct Pen<'a>(
+    pub(super) &'a Canvas,
+    pub(super) &'a Frame,
+    pub(super) &'a Fonts,
+    pub(super) f64,
+);
 
 impl Pen<'_> {
     /// One `component` at `x, y` in `w` by `h`, design units, under `name`.
-    fn sample<P: Clone + PartialEq + 'static>(
+    pub(super) fn sample<P: Clone + PartialEq + 'static>(
         &self,
         name: &str,
         [x, y, w, h]: [f64; 4],
@@ -70,6 +76,8 @@ impl Pen<'_> {
             host.tree().press();
         }
         frame(&mut host, c);
+        // What stands over the shell's trays is a pass of its own.
+        host.tree().draw_over(c, ui, fonts, k, 0.0);
     }
 }
 
@@ -80,11 +88,12 @@ fn OneCover(
     wide: Option<Wide>,
     height: f64,
     words: Words,
+    large: bool,
     on: bool,
 ) -> Element {
     let open = wide.is_some();
     rsx! {
-        Cover { id: "cover", title, front, wide, open, height, words, onpick: hears(on) }
+        Cover { id: "cover", title, front, wide, open, large, height, words, onpick: hears(on) }
     }
 }
 
@@ -97,6 +106,7 @@ fn plain(front: Front) -> OneCoverProps {
         wide: None,
         height: size::SHELF_H,
         words: Words::Focus,
+        large: false,
         on: false,
     }
 }
@@ -183,6 +193,10 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     narrow.height = size::GRID_COVER_NARROW * 1.5;
     let at = [3.0 * PITCH, 380.0, size::GRID_COVER_NARROW, narrow.height];
     pen.sample("Narrow", at, State::Rests, (OneCover, narrow));
+    let mut large = plain(Front::Picture(picture(2, (300, 450))));
+    (large.height, large.large) = (high, true);
+    let at = [1360.0, 30.0, high / 1.5, high];
+    pen.sample("Large", at, State::Rests, (OneCover, large));
     let facts = FactsProps {
         facts: ["3 h played", "Steam", "Controller"]
             .map(String::from)
@@ -196,13 +210,20 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         State::Rests,
         (Facts, facts),
     );
-    (1360.0 * k, 690.0 * k)
+    ((1360.0 + high / 1.5) * k, 690.0 * k)
 }
 
 #[component]
-fn OneFace(name: String, accent: String, size: f64, on: bool, off: bool) -> Element {
+fn OneFace(
+    name: String,
+    accent: String,
+    picture: Option<String>,
+    size: f64,
+    on: bool,
+    off: bool,
+) -> Element {
     rsx! {
-        Face { name, accent, size, off, onpick: hears(on) }
+        Face { name, accent, picture, size, off, onpick: hears(on) }
     }
 }
 
@@ -213,6 +234,20 @@ const PEOPLE: [(&str, &str); 4] = [
     ("Guest", "#8a7cf6"),
 ];
 
+/// A made-up face picture, loaded as the shell loads one, under the URL it answers with.
+fn face_picture() -> String {
+    let url = "gallery/face";
+    let png = picture(3, (240, 240))
+        .0
+        .encode(None, skia_safe::EncodedImageFormat::PNG, None);
+    offer_picture(url.into(), png.expect("a PNG").as_bytes().into());
+    while !picture_known(url) {
+        std::thread::yield_now();
+        adopt_pictures();
+    }
+    url.into()
+}
+
 /// A person at each size, then in each state.
 fn people(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     let pen = Pen(c, ui, fonts, k);
@@ -221,6 +256,7 @@ fn people(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         let props = OneFaceProps {
             name: name.into(),
             accent: accent.into(),
+            picture: None,
             size,
             on: state != State::Rests,
             off,
@@ -258,7 +294,17 @@ fn people(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         State::Rests,
         true,
     );
-    (640.0 * k, 390.0 * k)
+    let props = OneFaceProps {
+        name: "Mara".into(),
+        accent: "#5b8cff".into(),
+        picture: Some(face_picture()),
+        size: size::FACE_PAGE,
+        on: false,
+        off: false,
+    };
+    let at = [640.0, 250.0, size::FACE_PAGE, size::FACE_PAGE];
+    pen.sample("Picture", at, State::Rests, (OneFace, props));
+    (780.0 * k, 390.0 * k)
 }
 
 #[component]

@@ -4,21 +4,27 @@
 //! `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_surfaces` writes one
 //! `surfaces-<sheet>.png` for each at k 1, and one of the reduced interface.
 
+use super::pictures::{Pen, State};
 use super::{dp, label, MARGIN};
 use crate::dump::Dump;
 use crate::glyphs::{Hint, HintKey};
 use crate::icons::{self, Icon};
 use crate::render::{Look, Painted, Painter};
+use crate::screens::Outbox;
 use crate::theme::{corner, fill, size, space, surface, test_fonts, Fonts, Frame, Ink, Tone, Type};
+use crate::view::kit::tests::pictures::{covers, title, titles};
 use crate::view::kit::{
-    Button, Card, Divider, End, Explainer, Facts, Field, Heading, KeyTray, Keyboard, Menu, Notice,
-    Pairs, Pill, Place, Row, Search, Sections, Sheet, SheetRow, Statement, Switch, Tabs, Tag, Tile,
-    Trail, Typed, Typing,
+    Blurb, Button, Card, Chip, Cover, Divider, End, Explainer, Face, Facts, Field, Foot, Grid,
+    Heading, KeyTray, Keyboard, Lead, List, Mark as ChipMark, Menu, Notice, Pairs, Passage, Picker,
+    Pill, Place, Prose, Row, Search, Sections, Sheet, SheetRow, Statement, Status, Swatch, Switch,
+    Tabs, Tag, Tile, Trail, Typed, Typing,
 };
 use crate::view::{prelude::*, Host};
 use crate::widgets::sheet::Shape;
 use crate::widgets::{self, Size};
 use pf_client_core::lucide;
+use pf_client_core::menu_nav::MenuEvent;
+use pf_client_core::overlay_actions::{CatalogueEntry, CatalogueGroup, GroupId};
 use skia_safe::{Canvas, Color4f, Rect};
 
 /// What a piece is drawn with: the canvas, the frame, the fonts and k.
@@ -62,6 +68,12 @@ const PAGES: &[(&str, Page)] = &[
     ("notice", |on| {
         page(on, (700.0, 300.0), page_said, &["retry"])
     }),
+    ("focus", focus),
+    ("states", states),
+    ("lines", lines),
+    ("lists", lists),
+    ("overlays", overlays),
+    ("layers", layers),
 ];
 
 /// Each page on the dark ink and on the pale one, side by side, then the same reduced.
@@ -543,4 +555,422 @@ fn page_said(_: ()) -> Element {
             id: "retry",
         }
     }
+}
+
+/// One sample of the sheets below, by its name, at its natural size where it has one.
+#[component]
+fn One(kind: &'static str) -> Element {
+    let play = icon(lucide::PLAY);
+    let long = "A name that is much too long for the room that this piece has for it";
+    let natural = |piece: Element| rsx! { row { center: true, {piece} } };
+    match kind {
+        "row" => {
+            rsx! { Card { Row { label: "Home layout", value: "Picture", end: End::Steps, onpick: |()| {} } } }
+        }
+        "row danger" => {
+            rsx! { Card { Row { label: "Remove host", icon: icon(lucide::X), danger: true, onpick: |()| {} } } }
+        }
+        "row switch" => {
+            rsx! { Card { Row { label: "Wake the host", end: End::Switch(true), onpick: |()| {} } } }
+        }
+        "sheet row" => {
+            rsx! { SheetRow { mark: Mark("L"), name: "Living Room PC", state: "Online", end: End::Opens, onpick: |()| {} } }
+        }
+        "tile" => {
+            rsx! { row { Tile { icon: Icon(lucide::MIC), label: "Microphone", value: "On", on: true, onpick: |()| {} } } }
+        }
+        "flat tile" => {
+            rsx! { row { Tile { flat: true, icon: Icon(lucide::GAUGE), label: "Statistics", value: "Normal", onpick: |()| {} } } }
+        }
+        "button" => natural(rsx! { Button { label: "Retry", onpress: |()| {} } }),
+        "first action" => natural(
+            rsx! { Button { label: "Play", icon: play, first: true, large: true, onpress: |()| {} } },
+        ),
+        "on picture" => {
+            rsx! { row { center: true, height: 70.0, Button { label: "Play", icon: play, on_picture: true, onpress: |()| {} } } }
+        }
+        "pill" => natural(
+            rsx! { Pill { label: "Connect with", trail: Trail::Chevron, onpress: |()| {} } },
+        ),
+        "filter" => natural(
+            rsx! { Pill { size: Size::Filter, label: "Favorites", trail: Trail::Count("18".to_owned()), onpress: |()| {} } },
+        ),
+        "remember" => natural(
+            rsx! { Pill { size: Size::Own(44.0), label: "Remember", trail: Trail::Switch(true), onpress: |()| {} } },
+        ),
+        "chip" => natural(
+            rsx! { Chip { mark: ChipMark::Icon(Icon(lucide::MONITOR)), label: "Living Room PC", opens: true, onpick: |()| {} } },
+        ),
+        "face" => natural(
+            rsx! { Face { name: "Mara", accent: "#5b8cff", size: size::FACE_PAGE, onpick: |()| {} } },
+        ),
+        "search" => natural(
+            rsx! { Search { hint: "Search", key_hint: HintKey::Secondary, onpress: |()| {} } },
+        ),
+        "switch" => natural(rsx! { Switch { label: "On", on: true, onpress: |()| {} } }),
+        "swatch" => rsx! { row { Swatch { palette: "violet", name: "Violet", onpick: |()| {} } } },
+        "sheet tab" => {
+            rsx! { Tabs { labels: words(&["Stream", "View", "Input"]), at: 1, in_sheet: true, ontab: |_| {}, onpick: |_| {} } }
+        }
+        "page tab" => {
+            rsx! { Tabs { labels: words(&["All", "Installed", "Favorites"]), at: 0, ontab: |_| {}, onpick: |_| {} } }
+        }
+        "section" => {
+            rsx! { Sections { labels: words(&["General", "Display", "Audio"]), at: 1, ontab: |_| {}, onpick: |()| {} } }
+        }
+        "section strip" => {
+            rsx! { Sections { across: true, labels: words(&["General", "Display", "Audio"]), at: 1, ontab: |_| {}, onpick: |()| {} } }
+        }
+        "field" => rsx! { Field { label: "Address", text: "192.168.1.34", onpick: |()| {} } },
+        "cover" => natural(
+            rsx! { Cover { id: "cover", title: title(1), front: crate::widgets::framed::Front::Name, height: 180.0, onpick: |()| {} } },
+        ),
+        "grid cell" => {
+            rsx! { Grid { titles: titles(0..3), covers: covers(3), on: 0, onpick: |_| {}, onfocus: |_| {} } }
+        }
+        "notice button" => {
+            rsx! { Notice { title: "No games", buttons: words(&["Retry", "Cancel"]), autofocus: true, onpick: |_| {} } }
+        }
+
+        "row long" => rsx! { Card { Row { label: long, value: "Steps", end: End::Steps } } },
+        "row long value" => rsx! { Card { Row { label: "Name", value: long, end: End::Opens } } },
+        "row danger off" => {
+            rsx! { Card { Row { label: "Remove host", icon: icon(lucide::X), danger: true, off: true } } }
+        }
+        "row low chosen" => {
+            rsx! { Card { Row { label: "Preset", value: "Deck", end: End::Check, low: true, chosen: true } } }
+        }
+        "sheet row long" => {
+            rsx! { SheetRow { mark: Mark("L"), name: long, state: long, word: "In use", end: End::Check } }
+        }
+        "sheet row locked" => {
+            rsx! { SheetRow { mark: Mark("K"), name: "Kid", state: "Needs a PIN", end: End::Locked } }
+        }
+        "card waits" => rsx! { Card { height: 120.0 } },
+        "button long" => rsx! { column { width: 240.0, Button { label: long, icon: play } } },
+        "pill long" => {
+            rsx! { column { width: 240.0, Pill { label: long, lead: Lead::Icon(Icon(lucide::SEARCH)) } } }
+        }
+        "search long" => rsx! { Search { hint: "Search", text: long, onpress: |()| {} } },
+        "search off" => rsx! { Search { hint: "Search", off: true, onpress: |()| {} } },
+        "tag long" => {
+            rsx! { row { width: 240.0, Tag { words: long, players: vec![widgets::Tag::player(1)] } } }
+        }
+        "tile long" => {
+            rsx! { row { width: 176.0, Tile { icon: Icon(lucide::MONITOR), label: long, value: long } } }
+        }
+        "field hint" => rsx! { Field { label: "Address", text: "", hint: "IP or hostname" } },
+        "field open" => rsx! { Field { label: "Name", text: "Den", typing: Typing::default() } },
+        "field long" => rsx! { Field { label: "Name", text: long, typing: Typing::default() } },
+        "field pin" => rsx! { Field { label: "PIN", text: "", pin: true, typing: Typing::pin() } },
+
+        "blurb" => {
+            rsx! { column { Blurb { words: "Games you add here stand on Home. A host that sleeps wakes when you start one of them, and the console waits for it." } } }
+        }
+        "foot" => {
+            rsx! { column { Foot { words: "Rows keeps your background and shows more titles at once." } } }
+        }
+        "foot mark" => {
+            rsx! { column { Foot { words: "Rows keeps your background and shows more titles at once.", mark: "house" } } }
+        }
+        "foot under" => {
+            rsx! { column { Foot { words: "The rows run on under this line.", under: true } } }
+        }
+        "status waits" => rsx! { column { Status { waits: "Waiting for the host" } } },
+        "status error" => {
+            rsx! { column { Status { error: "That PIN didn't match. Look at the host and try again." } } }
+        }
+        "facts cut" => {
+            rsx! { column { Facts { facts: words(&["Played 2 hours ago", "41 hours", "Adventure", "Two players", "Controller"]) } } }
+        }
+        "pairs long" => {
+            rsx! { column { Pairs { pairs: vec![("Address".to_owned(), long.to_owned())] } } }
+        }
+        "heading" => {
+            rsx! { column { Heading { words: "On this device" } Heading { words: "Found on this network", inside: true } } }
+        }
+        "explainer" => {
+            rsx! { column { Explainer { title: "Home layout", words: "Picture fills Home with the picture of the title in focus. Rows keeps your background." } } }
+        }
+        "statement" => {
+            rsx! { Statement { sentence: "Office Tower is asleep", line: "It takes a few seconds to wake.", Button { label: "Wake", first: true, large: true } } }
+        }
+        "prose" => rsx! { Prose { passages: vec![
+            Passage { words: "Licences".to_owned(), style: Type::NAME, tone: Tone::FULL },
+            Passage { words: String::new(), style: Type::BODY, tone: Tone::SECOND },
+            Passage { words: "This text is long enough to wrap. Its line breaks stay, and no words at all are an empty line.\nA second line stands under the first.".to_owned(), style: Type::BODY, tone: Tone::SECOND },
+        ] } },
+
+        "notice spinner" => {
+            rsx! { Notice { lead: widgets::notice::Lead::Spinner, title: "Loading the library", line: "Office Tower is waking." } }
+        }
+        "notice screen" => {
+            rsx! { Notice { lead: widgets::notice::Lead::Mark(icons::MENU), stand: widgets::notice::Stand::Screen, title: "Stream ended", line: "The host closed it." } }
+        }
+        "sheet titled" => rsx! {
+            {bars()}
+            Sheet {
+                title: "Which button opens the menu while a stream runs?",
+                tag: widgets::Tag::player(2),
+                width: 420.0,
+                shape: Shape::Rows,
+                hints: vec![Hint::new(HintKey::Confirm, "Choose"), Hint::new(HintKey::Back, "Cancel")],
+                glyphs: crate::glyphs::GlyphStyle::Shapes,
+                onclose: |()| {},
+                column { fill: true, Row { label: "Select", end: End::Check, chosen: true } Row { label: "Start" } }
+            }
+        },
+        "sheet hung" => rsx! {
+            {bars()}
+            Sheet {
+                title: "Hosts",
+                width: 460.0,
+                shape: Shape::Rows,
+                place: Place::Hung,
+                clear: 24.0,
+                onclose: |()| {},
+                column { fill: true, SheetRow { mark: Mark("L"), name: "Living Room PC", state: "Online" } }
+            }
+        },
+        "menu" => rsx! {
+            {bars()}
+            Menu { place: Place::At(60.0, 40.0), onclose: |()| {},
+                Row { low: true, label: "Stream desktop", onpick: |()| {} }
+                Row { low: true, label: "Remove host", danger: true }
+            }
+        },
+        "picker" => rsx! {
+            {bars()}
+            Picker {
+                groups: vec![CatalogueGroup {
+                    id: GroupId::Session,
+                    title: "Session",
+                    entries: [("end", "End stream", ""), ("stats", "Statistics", "Cycles what shows"), ("mic", "Microphone", "")]
+                        .map(|(id, label, note)| CatalogueEntry { id: id.into(), label: label.into(), note: note.into() })
+                        .into(),
+                }],
+                current: "stats",
+                onpick: |_| {},
+                onclose: |()| {},
+            }
+        },
+
+        "list" | "list card" => {
+            let card = kind == "list card";
+            let mut dotted = widgets::RowSpec::choice("Resolution", "1440p");
+            dotted.dot = true;
+            let mut lost = widgets::RowSpec::action("Forget this host", true);
+            lost.danger = true;
+            let rows = vec![
+                widgets::RowSpec::choice("Start in", "Home").with_header("On this device"),
+                widgets::RowSpec::toggle("Wake the host", true).with_icon("power"),
+                widgets::RowSpec::slider("Volume", "60 %", 0.6),
+                dotted,
+                widgets::RowSpec::field("Address", String::new(), "IP or hostname")
+                    .with_header("Host"),
+                widgets::RowSpec::choice("Codec", "Automatic").with_note("What the host can send"),
+                widgets::RowSpec::choice("HDR", "Off").locked("This screen has none"),
+                widgets::RowSpec::action("Living Room PC", true).with_handle(false),
+                lost,
+            ];
+            let list = rsx! { List { rows, at: 1, card, onpick: |_| {} } };
+            match card {
+                true => rsx! { Card { grow: true, {list} } },
+                false => list,
+            }
+        }
+        _ => rsx! {},
+    }
+}
+
+/// Samples of [`One`] from the top left, each under its name, and how far they reach.
+fn sheet((c, ui, fonts, k): With, all: &[(&'static str, [f64; 4])]) -> (f64, f64) {
+    let pen = Pen(c, ui, fonts, k);
+    let (mut right, mut foot) = (0.0f64, 0.0f64);
+    for (kind, at @ [x, y, w, h]) in all.iter().copied() {
+        // The bars are under the tree: a focus plate lies under all that the tree draws.
+        if kind == "on picture" {
+            Bars.paint(c, ui, fonts, dp(x, y, w, h, k), k, &Look::STILL);
+        }
+        // A sheet's scrim reaches past its sample, so its sample is clipped, and named outside that.
+        let name = format!("{kind}, {w}");
+        let dims = matches!(kind, "sheet titled" | "sheet hung" | "menu" | "picker");
+        c.save();
+        if dims {
+            label(c, ui, fonts, &name, x * k, (y - 16.0) * k, k);
+            c.clip_rect(dp(x, y, w, h, k), None, None);
+        }
+        let name = if dims { "" } else { &name };
+        pen.sample(name, at, State::Rests, (One, OneProps { kind }));
+        c.restore();
+        (right, foot) = (right.max(x + w), foot.max(y + h));
+    }
+    (right * k, foot * k)
+}
+
+/// `kinds` in cells of `w` by `h`, `across` to a row, with room for a plate and the next name.
+fn cells(on: With, kinds: &[&'static str], across: usize, [w, h]: [f64; 2]) -> (f64, f64) {
+    let at = |(i, kind): (usize, &&'static str)| {
+        let (x, y) = (
+            (i % across) as f64 * (w + 48.0),
+            (i / across) as f64 * (h + 56.0),
+        );
+        (*kind, [x, 24.0 + y, w, h])
+    };
+    let all: Vec<_> = kinds.iter().enumerate().map(at).collect();
+    let (right, foot) = sheet(on, &all);
+    (right + 16.0 * on.3, foot + 16.0 * on.3)
+}
+
+/// Every piece that takes focus, each the only target of its sample and so in focus.
+fn focus(on: With) -> (f64, f64) {
+    const FLAT: [&str; 17] = [
+        "row",
+        "row danger",
+        "row switch",
+        "sheet row",
+        "flat tile",
+        "button",
+        "first action",
+        "on picture",
+        "pill",
+        "filter",
+        "remember",
+        "chip",
+        "search",
+        "switch",
+        "sheet tab",
+        "page tab",
+        "field",
+    ];
+    const TALL: [&str; 8] = [
+        "tile",
+        "face",
+        "swatch",
+        "section",
+        "section strip",
+        "notice button",
+        "cover",
+        "grid cell",
+    ];
+    let (w, h) = cells(on, &FLAT, 3, [320.0, 80.0]);
+    on.0.save();
+    on.0.translate((0.0, h as f32));
+    let (wide, high) = cells(on, &TALL, 4, [228.0, 220.0]);
+    on.0.restore();
+    (w.max(wide), h + high)
+}
+
+/// The states that the pages above leave out: a long name, a danger that is off, a field.
+fn states(on: With) -> (f64, f64) {
+    const KINDS: [&str; 17] = [
+        "row long",
+        "row long value",
+        "row danger off",
+        "row low chosen",
+        "sheet row long",
+        "sheet row locked",
+        "card waits",
+        "button long",
+        "pill long",
+        "search long",
+        "search off",
+        "tag long",
+        "tile long",
+        "field hint",
+        "field open",
+        "field long",
+        "field pin",
+    ];
+    cells(on, &KINDS, 3, [360.0, 116.0])
+}
+
+/// What says something in words, on a wide screen, a medium one and a narrow one.
+fn lines(on: With) -> (f64, f64) {
+    let kinds: [(&str, f64); 13] = [
+        ("blurb", 80.0),
+        ("foot", 50.0),
+        ("foot mark", 50.0),
+        ("foot under", 70.0),
+        ("status waits", 34.0),
+        ("status error", 50.0),
+        ("facts cut", 24.0),
+        ("pairs long", 24.0),
+        ("heading", 90.0),
+        ("explainer", 120.0),
+        ("statement", 240.0),
+        ("prose", 170.0),
+        ("notice spinner", 140.0),
+    ];
+    let mut all = Vec::new();
+    let mut y = 24.0;
+    for (kind, h) in kinds {
+        let mut x = 0.0;
+        for w in [1280.0, 800.0, 390.0] {
+            all.push((kind, [x, y, w, h]));
+            x += w + 40.0;
+        }
+        y += h + 40.0;
+    }
+    sheet(on, &all)
+}
+
+/// The list of rows, as a page's and in a card, at three widths.
+fn lists(on: With) -> (f64, f64) {
+    sheet(
+        on,
+        &[
+            ("list", [0.0, 24.0, 1280.0, 680.0]),
+            ("list card", [0.0, 744.0, 800.0, 680.0]),
+            ("list", [840.0, 744.0, 390.0, 680.0]),
+        ],
+    )
+}
+
+/// Sheets, a menu, the picker and a takeover's notice. A hung one stands at the foot when narrow.
+fn overlays(on: With) -> (f64, f64) {
+    sheet(
+        on,
+        &[
+            ("sheet titled", [0.0, 24.0, 800.0, 440.0]),
+            ("sheet titled", [840.0, 24.0, 390.0, 440.0]),
+            ("sheet hung", [0.0, 504.0, 800.0, 440.0]),
+            ("sheet hung", [840.0, 504.0, 390.0, 440.0]),
+            ("menu", [0.0, 984.0, 390.0, 300.0]),
+            ("picker", [430.0, 984.0, 500.0, 480.0]),
+            ("notice screen", [960.0, 984.0, 320.0, 480.0]),
+        ],
+    )
+}
+
+/// The keyboard's other layers: Shift armed, and the symbols, each with focus on the key that did it.
+fn layers((c, ui, fonts, k): With) -> (f64, f64) {
+    fn board(_: ()) -> Element {
+        rsx! { row { Keyboard { rows: Vec::new(), typing: Typing::default(), card: true, ontyped: |_: Typed| {} } } }
+    }
+    let (w, h) = (620.0, 330.0);
+    for (i, (name, key)) in [("Shift armed", "key 4 1"), ("Symbols", "key 4 0")]
+        .into_iter()
+        .enumerate()
+    {
+        let x = i as f64 * (w + 40.0);
+        label(c, ui, fonts, name, x * k, 8.0 * k, k);
+        let mut host = Host::new(board);
+        let r = dp(x, 24.0, w, h, k);
+        let frame = |host: &mut Host<()>, c: &Canvas| {
+            let same = |_: &mut Host<()>, (): ()| ();
+            Host::frame(host, |h| h, (), c, ui, fonts, r, k, 1.0 / 60.0, same);
+        };
+        let mut aside = skia_safe::surfaces::raster_n32_premul((1, 1)).unwrap();
+        (0..60).for_each(|_| frame(&mut host, aside.canvas()));
+        let press = |tree: &mut crate::render::Tree, fire: crate::render::Fire| {
+            assert!(tree.focus_on(key, fire), "{key}");
+            tree.menu(MenuEvent::Confirm, fire);
+        };
+        let none = |_: (), _: &mut Outbox| None;
+        host.act((), press, &mut Outbox::default(), none);
+        (0..90).for_each(|_| frame(&mut host, aside.canvas()));
+        frame(&mut host, c);
+    }
+    ((2.0 * w + 40.0) * k, (24.0 + h) * k)
 }

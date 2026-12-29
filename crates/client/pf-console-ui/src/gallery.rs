@@ -1,12 +1,22 @@
-//! Test-only: the kit gallery, each token and primitive under its name, on the dark ink (left)
-//! and the pale ink (right), at k 0.75, 1 and 3.
+//! Test-only: the kit gallery. Each sheet stands on the dark ink, on the pale one and in the reduced
+//! interface. `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored --exact <test>`
+//! writes a test's sheets.
 //!
-//! `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_kit` writes one
-//! `kit-<sheet>-k<k>.png` per sheet and scale. A primitive joins as one function in [`SHEETS`]:
-//! it draws at `k` from the canvas's origin and returns how far it reached, px.
+//! `gallery::dump_kit`, `kit-<sheet>-k<k>.png` at k 0.75, 1 and 3 (it draws the shapes' and the
+//! pictures' sheets too): `type` styles, `ink` tones, `corners` radii, `outlines` panels, `pills`
+//! pills, tags and switches, `over` sheets, a notice, headings and cards.
+//! `gallery::pictures::dump_pictures`: `covers` states, `cover-kinds` open covers and badges,
+//! `people` faces, `swatches` backgrounds, `pads` controllers, `page-*` shelves, grids, rooms.
+//! `gallery::surfaces::dump_surfaces`, `surfaces-<name>`: `surfaces` fills, `list` a page, `rows`,
+//! `sheet` with a menu, `tiles`, `buttons`, `words` statements, `typing` keyboards, `tray` under a
+//! field, `names` key tray, `notice`, `focus` each target in focus, `states` long names and fields,
+//! `lines` text at three widths, `lists`, `overlays` sheets and picker, `layers` Shift and symbols.
+//! `gallery::shapes::dump_kit_shapes`: `shape-<page>` each page shape at three widths and
+//! `shape-bars` bar with legend; `kit-chips`, `kit-titles` and `kit-legends`, their parts.
 //!
-//! What the screens' kit has as a component is drawn by that. A test draws it by its painter too,
-//! where the painter's own callers have it, and compares the two.
+//! A primitive joins as one function in [`SHEETS`]: it draws at `k` from the canvas's origin and
+//! returns how far it reached, px. What has a component is drawn by that, and a test compares it
+//! with its painter.
 
 use crate::dump::Dump;
 use crate::glyphs::{Hint, HintKey};
@@ -51,6 +61,7 @@ const SAMPLE: &str = "Ready to play";
 fn dump_kit() {
     dump_sheets(SHEETS, &[0.75, 1.0, 3.0], false);
     dump_sheets(pictures::SHEETS, &[0.75, 1.0, 3.0], false);
+    dump_sheets(SHEETS, &[1.0], true);
     shapes::dump();
 }
 
