@@ -61,19 +61,17 @@ type Run = (Range<usize>, bool);
 /// All of a row of `len` that builds the covers near both of `at`.
 fn runs(at: [usize; 2], len: usize) -> Vec<Run> {
     let [a, b] = [at[0].min(at[1]), at[0].max(at[1])].map(|at| near(at, len));
-    let built = match b.start <= a.end {
-        true => vec![a.start..b.end],
-        false => vec![a, b],
-    };
-    let mut runs = Vec::new();
-    let mut from = 0;
-    for run in built {
-        runs.extend([(from..run.start, false), (run.clone(), true)]);
-        from = run.end;
-    }
-    runs.push((from..len, false));
-    runs.retain(|(run, _)| !run.is_empty());
-    runs
+    // Where the two meet, the second goes on from the first.
+    let b = b.start.max(a.end)..b.end;
+    let runs = [
+        (0..a.start, false),
+        (a.clone(), true),
+        (a.end..b.start, false),
+        (b.clone(), true),
+        (b.end..len, false),
+    ];
+    let filled = runs.into_iter().filter(|(run, _)| !run.is_empty());
+    filled.collect()
 }
 
 /// The name of the cover of `title` on the shelf `id`, for a screen that puts focus there.

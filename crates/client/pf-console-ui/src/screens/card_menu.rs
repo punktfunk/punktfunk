@@ -294,7 +294,7 @@ impl CardMenu {
     }
 
     /// This menu, open from Home.
-    pub(crate) fn from_home(self) -> CardMenu {
+    pub(crate) fn on_home(self) -> CardMenu {
         CardMenu {
             from_home: true,
             ..self

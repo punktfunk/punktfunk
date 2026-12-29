@@ -636,7 +636,7 @@ impl Home {
             On::Desktop(host) => CardMenu::for_host(host),
             On::Update | On::Collection(..) => return Some(MenuPulse::Boundary),
         };
-        fx.options(menu.from_home());
+        fx.options(menu.on_home());
         Some(MenuPulse::Confirm)
     }
 
