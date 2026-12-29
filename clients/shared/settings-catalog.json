@@ -68,7 +68,7 @@
     { "key": "cursor_gestures", "category": "input", "advanced": false, "default": false, "preset": false, "on": ["webos"] },
 
     { "key": "gamepad", "category": "controllers", "advanced": false, "options": ["auto", "xbox360", "xboxone", "dualsense", "dualshock4", "steamdeck", "steamcontroller2"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
-    { "key": "pad_rumble", "category": "controllers", "advanced": false, "default": true, "preset": false, "on": ["desktop", "android", "apple", "webos"] },
+    { "key": "pad_rumble", "category": "controllers", "advanced": false, "default": true, "preset": false, "on": ["desktop", "android", "apple", "webos", "ps5"] },
     { "key": "rumble_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gyro_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gamepad_forwarding", "category": "controllers", "advanced": true, "default": true, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
