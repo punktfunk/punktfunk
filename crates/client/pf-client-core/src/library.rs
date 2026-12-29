@@ -2086,11 +2086,11 @@ pub fn spawn_art_fetch(
     rx
 }
 
-/// One poster's bytes: every candidate is asked of disk before any of the network, since last
+/// One picture's bytes: every candidate is asked of disk before any of the network, since last
 /// launch's winner is often the second URL. A network hit is written back to disk. `gone` is
 /// asked between requests, so a closed page stops the walk.
 #[cfg(desktop)]
-pub(crate) fn resolve_art(
+pub fn resolve_art(
     api: &HostApi,
     agent: &ureq::Agent,
     id: &str,

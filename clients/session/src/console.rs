@@ -35,6 +35,7 @@ use pf_console_ui::{
 };
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
+use pictures::Pictures;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2369,7 +2370,8 @@ fn stream_port(fp_hex: &str) -> u16 {
 /// host and keep it asked across its boot. A cached shelf outranks a failure: the titles stay,
 /// marked offline, and a launch wakes and dials the host on its own. A live shelf is then
 /// watched ([`library::watch_shelf`]) until a newer fetch owns the model: each change replaces
-/// the titles in place and fetches posters for the new ones.
+/// the titles in place and fetches posters for the new ones. The other pictures are fetched as
+/// pages ask for them ([`Pictures`]), from the first titles on.
 fn spawn_fetch(
     shared: LibraryShared,
     addr: String,
@@ -2393,6 +2395,7 @@ fn spawn_fetch(
             let mut host = HostTarget::typed(String::new(), addr.clone(), port).dialing(&fp_hex);
             (host.mgmt_port, host.mac) = (Some(mgmt), macs);
             let wake = !host.mac.is_empty();
+            let pictures = Pictures::new(&shared, req.epoch, host.api(&identity));
             // The titles the covers are for: the host's, else the cached ones a silent host left.
             let mut shelf = Vec::new();
             let seq = library::open_shelf(&host, profile.as_deref(), &identity, wake, |step| {
@@ -2401,11 +2404,13 @@ fn spawn_fetch(
                 }
                 match step {
                     ShelfStep::Cached(games) => {
+                        pictures.show(games);
                         shared.set_games_cached(&req, to_model(games));
                         shelf = games.to_vec();
                     }
                     ShelfStep::Waking => shared.set_stale(pf_console_ui::Stale::Waking),
                     ShelfStep::Live(games) => {
+                        pictures.show(games);
                         shared.set_games(&req, to_model(games));
                         shelf = games.to_vec();
                     }
@@ -2439,6 +2444,7 @@ fn spawn_fetch(
             let mut shown: HashSet<String> = shelf.into_iter().map(|g| g.id).collect();
             let profile = profile.as_deref();
             library::watch_shelf(&host, profile, &identity, since, mine, |games| {
+                pictures.show(games);
                 shared.set_games(&req, to_model(games));
                 let new: Vec<_> = (games.iter())
                     .filter(|g| !shown.contains(&g.id))
@@ -2577,6 +2583,7 @@ fn load_fake(shared: &LibraryShared, req: &RequestKey, path: &str) {
     shared.set_games(req, to_model(&games));
 }
 
+mod pictures;
 mod power;
 mod update;
 
