@@ -77,7 +77,7 @@ fn taken(seat: &Seat) -> BackendError {
 }
 
 /// Whether a device gets `login`, which `user`, the person of `seat`, has open at the desk.
-/// `take_over`: it asked to take an unlocked desktop over, and this box allows that.
+/// `take_over`: this box lets it have an unlocked one.
 fn admit(
     seat: &Seat,
     user: &accounts::Passwd,

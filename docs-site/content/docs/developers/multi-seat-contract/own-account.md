@@ -110,7 +110,7 @@ as logind describes it:
 | The login at the desk | The device gets |
 |---|---|
 | In the foreground and locked (`LockedHint`) | The login |
-| In the foreground and unlocked | The login, when the device asked to take it over (`take_over` in its hello) and that ask takes a seat over under [its rule](/docs/developers/multi-seat-contract/door#a-second-device-on-a-seat). Otherwise `account_at_desk` |
+| In the foreground and unlocked | The login, when the device would take a seat over from another device under [its rule](/docs/developers/multi-seat-contract/door#a-second-device-on-a-seat): `steal`, or `separate` with `take_over` in its hello. Otherwise `account_at_desk` |
 | Behind another user's session | `account_at_desk` |
 
 The same table holds for each device that comes back or joins while the login is streamed. A desktop
@@ -120,8 +120,9 @@ meets the rules for [a second device on a seat](/docs/developers/multi-seat-cont
 
 **The profile list.** While the person has a login at the desk, the seat's `in_use` is
 `{"by": "desk", "last_used_s": null, "may_take": …}`. `may_take` is true when the login is unlocked in
-the foreground and the asking device's own rule is `separate`, so its app asks first. It is false for a
-locked login, which opens without a question, and for one behind another user's session, which opens for
+the foreground and the door's `separate` row applies to the asking device, so its app asks first. It is
+false for a device under `steal`, which gets the login without asking. It is also false for a locked
+login, which opens without a question, and for one behind another user's session, which opens for
 nobody. While another device streams the login, `by` is `device`.
 
 **The host.** The supervisor starts the user unit `punktfunk-seat-desk@<seat id>.service` in the
@@ -496,7 +497,7 @@ reads ([Requests and answers](/docs/developers/multi-seat-contract/supervisor#re
 
 | Command | Answers | Rules |
 |---|---|---|
-| `unlock {id, device: {fingerprint, name}, proof, take_over}` | `unlocked {seat, started}` | It answers this only when the session runs and the device is admitted. `started` is true when this unlock started the session. `proof` is described below. `take_over` is left out when false: see [the login at the desk](#the-monitor-wins). |
+| `unlock {id, device: {fingerprint, name}, proof, take_over}` | `unlocked {seat, started}` | It answers this only when the session runs and the device is admitted. `started` is true when this unlock started the session. `proof` is described below. `take_over` says that the device may have an unlocked [login at the desk](#the-monitor-wins). It is left out when false. |
 | `unlock_state {id, fingerprint}` | `unlock_state {needs}` | `none` when the session runs and the device is admitted. Otherwise `key` when the device has a key, and `password` when it has none. |
 | `challenge {id, fingerprint}` | `challenge {challenge, seat}` | 32 random bytes as 64 hex characters. A challenge works once, within 120 seconds, and a new one replaces the device's last one. A device with no key gets `unlock_required`. |
 | `left {id, fingerprint}` | `left` | The door sends it when the device disconnects. The device's presence then ends 600 seconds later, unless it comes back. |

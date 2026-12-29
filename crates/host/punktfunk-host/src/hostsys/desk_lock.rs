@@ -8,10 +8,11 @@
 //! before the monitors come back. A desktop that was found unlocked is left as found.
 //!
 //! [`open`] applies the supervisor's rule again (`pf_seats`, `linux/desk.rs`), because a device
-//! may dial this host directly: a locked desktop opens, an unlocked one only when the device
-//! asked to take it over, and one behind another user's session never. [`check`] applies it to a
-//! session that shows no desktop, whose input would still reach it. Input goes to whoever is in
-//! the foreground, so [`stop_when_left`] ends every session once that is another user.
+//! may dial this host directly: a locked desktop opens, an unlocked one only for a device that
+//! would take over a seat in use ([`takes_over`]), and one behind another user's session never.
+//! [`check`] applies it to a session that shows no desktop, whose input would still reach it.
+//! Input goes to whoever is in the foreground, so [`stop_when_left`] ends every session once that
+//! is another user.
 //!
 //! While the lock screen is lifted, a file in the unit's runtime folder names the login
 //! ([`pf_paths::seat::DESK_LIFTED`]). It is written before the lock goes and removed after the
@@ -197,7 +198,8 @@ pub(crate) async fn open(
 
 /// Closes `conn` with who is at the desk, as [`open`] does, unless the device may reach the login
 /// there. For a session that shows no desktop and still sends input to it: a controller's alone,
-/// or a speed test. It lifts no lock screen and holds none down. `asked`: to take the desk over.
+/// or a speed test. It lifts no lock screen and holds none down. `asked` is its hello's
+/// `take_over`.
 pub(crate) async fn check(conn: &SessionLink, asked: bool) -> anyhow::Result<()> {
     if !pf_paths::seat::role().is_person_desk() {
         return Ok(());
@@ -210,6 +212,7 @@ pub(crate) async fn check(conn: &SessionLink, asked: bool) -> anyhow::Result<()>
     }
 }
 
+/// Whether the device behind `conn` gets a desktop that its person left unlocked.
 fn takes_over(conn: &SessionLink, asked: bool) -> bool {
     let fp = crate::vdisplay::policy::fp_hex(conn.peer_fingerprint());
     crate::native::unlock::takes_over(asked, fp.as_deref())
