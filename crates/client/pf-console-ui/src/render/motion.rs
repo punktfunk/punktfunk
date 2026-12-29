@@ -707,8 +707,8 @@ impl Tree {
     }
 
     /// Whether the next frame moves something though nobody acts: what arrives or leaves, a value on
-    /// its way to a goal, a focused look, the plate, a recoil, a scroll, or a painter in view that
-    /// reads the clock. As of the last frame.
+    /// its way to a goal, a focused look, the plate, a recoil, a scroll, a painter in view that reads the
+    /// clock, or a picture on its way to another scope. As of the last frame.
     pub(crate) fn animating(&self) -> bool {
         let gliding = |n: &NodeId| match &self.node(*n).kind {
             Kind::Scroll(s) => {
@@ -721,6 +721,7 @@ impl Tree {
         let lit = |n: &NodeId| f64::from(u8::from(focus == Some(*n)));
         self.fresh
             || self.clock_shows
+            || !self.flights.air.is_empty()
             || self.plate.busy()
             || self.flash != 0.0
             || self.bump.pos != 0.0

@@ -9,6 +9,7 @@
 //! What stands over the shell's trays ([`super::Attr::Over`]) is walked apart, once the shell has
 //! drawn those over the rest.
 
+use super::flight::Flight;
 use super::motion::{stands, Recoil};
 use super::places::{GroupBox, Placed};
 use super::scope::{FadesAs, Mounted, ScopeKey};
@@ -432,9 +433,10 @@ impl Tree {
         }
     }
 
-    /// Draws this scope and each one that is mounted in it, as they stand: the second part of
-    /// [`Self::draw`].
+    /// Draws this scope and each one that is mounted in it, as they stand, and what is on its way from
+    /// one to another ([`Tree::fly`]): the second part of [`Self::draw`].
     pub(crate) fn paint(&mut self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, k: f64, dt: f64) {
+        self.fly(ui, k, dt);
         self.walk(canvas, ui, fonts, k, dt, false);
     }
 
@@ -443,15 +445,23 @@ impl Tree {
         let here = self.entered();
         let mounts = self.order.as_ref().map_or(&[][..], |o| &o.mounts);
         let of = |n: &NodeId| match self.node(*n).kind {
-            Kind::Mount(of) => of.map(Mounted::key),
+            Kind::Mount(of) => of,
             _ => None,
         };
-        let held = mounts.iter().filter_map(of).filter(|key| self.holds(*key));
-        let held: Vec<_> = held.collect();
-        for key in held.into_iter().chain([here]) {
+        let held = mounts.iter().filter_map(of);
+        let held: Vec<_> = held.filter(|of| self.holds(of.key())).collect();
+        for key in held.iter().map(|of| of.key()).chain([here]) {
             self.enter(key).look_around();
         }
         let light = ui.on_dark();
+        let Tree {
+            nodes,
+            now,
+            others,
+            flights,
+            ..
+        } = self;
+        let whole = |of: &&Mounted| matches!(of, Mounted::Whole(_));
         let pass = Pass {
             canvas,
             ui,
@@ -459,10 +469,9 @@ impl Tree {
             fonts,
             k,
             dt,
+            air: &flights.air,
+            top: held.iter().rfind(whole).copied(),
         };
-        let Tree {
-            nodes, now, others, ..
-        } = self;
         pass.scope(nodes, now, others, over);
         if let Some(caret) = light.and_then(|l| l.caret.get()) {
             ui.caret.set(Some(caret));
@@ -498,6 +507,10 @@ struct Pass<'a> {
     fonts: &'a Fonts,
     k: f64,
     dt: f64,
+    /// The pictures on their way from one scope to another, and the mount that they are drawn over: of
+    /// all whole ones the last.
+    air: &'a [Flight],
+    top: Option<Mounted>,
 }
 
 impl Pass<'_> {
@@ -895,6 +908,11 @@ impl<'a> Walk<'a> {
         let lifted = self.lifted.iter().any(|l| l.0 == node);
         let lifts = self.lifted.iter().find(|l| l.1 == node);
         let own = lifts.map_or(n, |l| self.get(l.0));
+        let leaves = self.get(self.root).leaves();
+        let flies = n.flies_as.as_ref().is_some_and(|key| {
+            let mut air = self.pass.air.iter();
+            air.any(|f| f.replaces(node, key, leaves))
+        });
         if lifts.is_some() {
             look.focus = own.lit;
         }
@@ -926,7 +944,7 @@ impl<'a> Walk<'a> {
                 Axis::Vertical => (0.0, by),
             };
         }
-        if shown && self.leaf(node) {
+        if shown && !flies && self.leaf(node) {
             self.drew(view.within(rect.with_offset(self.push)));
         }
         // Only the painter's drawing goes: what cuts it stays.
@@ -936,7 +954,7 @@ impl<'a> Walk<'a> {
             self.canvas.translate(self.push);
         }
         match &n.kind {
-            Kind::Paint(Some(p)) if shown && !lifted => {
+            Kind::Paint(Some(p)) if shown && !lifted && !flies => {
                 *self.clock_shows |= ticks && self.seen(visible, view);
                 (p.painter).paint(self.canvas, self.ui, self.fonts, rect, self.k, &look);
             }
@@ -982,7 +1000,8 @@ impl<'a> Walk<'a> {
         there.map(|root| root.moved.opacity).sum::<f32>().min(1.0)
     }
 
-    /// Draws another scope here. One that was dropped since shows nothing.
+    /// Draws another scope here, and over the last whole one what is on its way between them. One that
+    /// was dropped since shows nothing.
     fn mount(&mut self, of: Mounted) {
         let key = of.key();
         let Some(mut scope) = self.others.get_mut(key.at()).and_then(Option::take) else {
@@ -991,6 +1010,13 @@ impl<'a> Walk<'a> {
         let over = matches!(of, Mounted::Over(_));
         self.pass.scope(self.nodes, &mut scope, self.others, over);
         self.others[key.at()] = Some(scope);
+        if self.pass.top == Some(of) {
+            for f in self.pass.air {
+                let with = (self.ui, self.fonts);
+                f.draw(self.canvas, with, self.k, self.time, self.all);
+                self.drew(f.rect());
+            }
+        }
     }
 
     /// Where the target `n`, laid out at `rect`, lies ([`super::Painter::lies`]).

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::motionprobe::{Broken, Rules, DT};
+use crate::render::Attr;
 use crate::theme::shapes;
 
 use skia_safe::PictureRecorder;
@@ -194,6 +195,43 @@ fn the_plate_goes_between_the_tabs_and_the_screen() {
         |s| go(s, Up),
         |s| go(s, Down),
     ]);
+}
+
+/// What a screen shares with the one that was opened from it flies as that goes back to it. What two tabs
+/// share does not.
+#[test]
+fn a_picture_flies_between_screens_and_not_between_tabs() {
+    let mut w = Walk::new(1.0, false);
+    // Of what has the same key in the screen in front the first painter is the picture.
+    let mark = |w: &mut Walk| {
+        w.s.fake_clock = Some((300.0, 1.0 / 60.0));
+        (0..90).for_each(|_| _ = w.frame(1.0));
+        w.s.fake_clock = Some((400.0, DT));
+        let front = w.s.picture.standing()[0];
+        let mut tree = w.s.picture.tree().borrow_mut();
+        let around = tree.entered();
+        let page = tree.enter(front);
+        for (node, ..) in page.stand() {
+            page.set(node.into(), Attr::FliesAs(Some("picture".into())));
+        }
+        tree.enter(around);
+    };
+    let flies = |w: &mut Walk| {
+        let broken = w.frame(1.0);
+        assert!(broken.is_empty(), "{broken:?}");
+        w.s.picture.tree().borrow().in_flight().len()
+    };
+    mark(&mut w);
+    push(&mut w.s);
+    mark(&mut w);
+    w.s.apply_nav(Nav::Pop);
+    assert_eq!(flies(&mut w), 1);
+    let ms = (1..3000).find(|_| flies(&mut w) == 0).expect("it lands");
+    assert!(ms > 400, "{ms}");
+    w.s.switch_tab(Tab::Players);
+    mark(&mut w);
+    w.s.switch_tab(Tab::Hosts);
+    assert_eq!(flies(&mut w), 0);
 }
 
 /// A frame in which nothing changes edits no node and lays nothing out, on each tab and in a pushed

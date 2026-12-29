@@ -388,6 +388,8 @@ impl Shell {
         on_stage.for_each(|s| s.view_mut().join(&tree));
         let root = self.stack.len() == 1;
         let (front, how) = (self.front().view().scope(), self.passage(w / k));
+        let opens = matches!(self.motion, Motion::Nav { .. });
+        tree.borrow_mut().share_pictures(opens);
         self.picture.stage(front, how);
         let gone = |s: &Screen| !self.picture.standing().contains(&s.view().scope());
         self.parting.retain(|s| !gone(s));

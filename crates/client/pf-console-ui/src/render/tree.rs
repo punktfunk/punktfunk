@@ -10,6 +10,7 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
+use super::flight::Flights;
 use super::motion::{Absent, Enter, Motion, Moved, Moves, Numbers, Recoil, To};
 use super::move_children::Noted;
 use super::places::Places;
@@ -464,6 +465,11 @@ pub(crate) enum Attr {
     /// It fades as one, in a layer as large as the surface: what it holds does not show through what
     /// lies on it. Else each painter fades by itself.
     FadesWhole(bool),
+    /// The key of a painter's picture. Where a page opens another one, or goes back to one, and both
+    /// have a painter with the same key in view, that is one picture: it goes over from its place in the
+    /// page that leaves to its place in the one that comes, and neither page draws it meanwhile. Its
+    /// corner is that of its [`Attr::Cut`], else that of its focus plate ([`super::flight`]).
+    FliesAs(Option<String>),
 }
 
 pub(super) struct Node {
@@ -503,6 +509,8 @@ pub(super) struct Node {
     pub(super) fades_as: Option<FadesAs>,
     /// [`Attr::FadesWhole`]
     pub(super) fades_whole: bool,
+    /// [`Attr::FliesAs`]
+    pub(super) flies_as: Option<String>,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Whole`]
@@ -746,8 +754,8 @@ pub(super) struct Carried {
 /// each in a [`Scope`]. A tree starts with one, and one that is drawn alone has no other.
 ///
 /// All a tree does it does in the scope that was entered last ([`Tree::enter`]). What crosses from
-/// one to another is a [`Kind::Mount`], which has another scope drawn in its place, and the focus
-/// plate ([`Tree::pass_plate`]).
+/// one to another is a [`Kind::Mount`], which has another scope drawn in its place, the focus plate
+/// ([`Tree::pass_plate`]), and a picture that two of them share ([`Attr::FliesAs`]).
 pub(crate) struct Tree {
     pub(super) nodes: TaffyTree<Node>,
     pub(super) now: Box<Scope>,
@@ -757,6 +765,8 @@ pub(crate) struct Tree {
     pub(super) others: Vec<Option<Box<Scope>>>,
     /// [`Tree::take_past_end`]
     pub(super) past_end: bool,
+    /// The pictures on their way from one scope to another.
+    pub(super) flights: Flights,
 }
 
 impl Deref for Tree {
@@ -918,6 +928,7 @@ impl Default for Tree {
             at: 0,
             others: vec![None],
             past_end: false,
+            flights: Flights::default(),
         }
     }
 }
@@ -999,6 +1010,7 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         over: false,
         fades_as: None,
         fades_whole: false,
+        flies_as: None,
         aims: false,
         whole: None,
         modal: false,
@@ -1411,6 +1423,7 @@ impl Tree {
             }
             Attr::FadesAs(of) => self.node_mut(node).fades_as = of,
             Attr::FadesWhole(on) => self.node_mut(node).fades_whole = on,
+            Attr::FliesAs(key) => self.node_mut(node).flies_as = key,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }
