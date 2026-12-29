@@ -86,6 +86,7 @@ from systemd; seats keep running meanwhile.
 | `/var/lib/punktfunk-seats/library/` | Root's copy of the owner's game library | The door, every seat's copy |
 | `/var/lib/punktfunk-seats/games/` | One Steam library every seat shares | Every seat |
 | `/run/punktfunk/seats/<account>.env` | The environment a seat host starts with | That seat |
+| `/run/punktfunk/seats/<seat id>.env` | The same for the host in a person's own login at the desk (`punktfunk-seat-desk@<seat id>`), there only while that host runs | That person |
 | `/run/punktfunk/seats.sock`, `pads.sock` | The supervisor's sockets | The door; running seats |
 
 ## Windows
