@@ -34,8 +34,11 @@ const TITLES: [Of; 18] = [
     ("Night Ferry", 0, 0, &["Adventure"], 1),
 ];
 
-/// The desktop's tile, then [`TITLES`]. Each has a cover, a wide picture and a logo, but what
-/// `bare` names has a cover alone.
+/// The launcher among the titles: it has a mark and no picture.
+pub(crate) const LAUNCHER: &str = "launcher:steam";
+
+/// The desktop's tile, then [`TITLES`] and [`LAUNCHER`]. Each title has a cover, a wide picture and a
+/// logo, but what `bare` names has a cover alone.
 pub(crate) fn games(bare: &[usize]) -> Vec<LibraryGame> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let now = now.as_millis() as u64;
@@ -69,7 +72,16 @@ pub(crate) fn games(bare: &[usize]) -> Vec<LibraryGame> {
         }
     };
     let titles = TITLES.iter().enumerate().map(title);
-    std::iter::once(desktop).chain(titles).collect()
+    let launcher = LibraryGame {
+        id: LAUNCHER.into(),
+        title: "Steam".into(),
+        store: "steam".into(),
+        launcher: true,
+        icon: "steam".into(),
+        ..Default::default()
+    };
+    let all = std::iter::once(desktop).chain(titles);
+    all.chain([launcher]).collect()
 }
 
 /// Title number `i`.

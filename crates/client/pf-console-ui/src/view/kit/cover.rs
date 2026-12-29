@@ -24,8 +24,10 @@ pub(crate) struct Title {
     /// The line under the name, part by part.
     pub(crate) facts: Vec<String>,
     /// A cover of it exists ([`Covers::pictured`](crate::art::Covers::pictured)): its frame is empty
-    /// until that is here. A title without one shows its name.
+    /// until that is here. A title without one shows its name, and one with a mark that in either case.
     pub(crate) pictured: bool,
+    /// [`Framed::mark`].
+    pub(crate) mark: Option<String>,
     pub(crate) badge: Option<Badge>,
     pub(crate) off: bool,
 }
@@ -89,6 +91,7 @@ pub(crate) fn Cover(
         name: title.name,
         facts: title.facts,
         front,
+        mark: title.mark,
         wide,
         open,
         large,

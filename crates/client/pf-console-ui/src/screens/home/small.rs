@@ -54,8 +54,8 @@ impl Small {
             let covers = titles.iter().take(COVERS).enumerate();
             let covers = covers.map(|(i, t)| match (&row.holds, first && i == 0) {
                 (Holds::Collections(_), _) => Thumb::Collection,
-                (_, true) => Thumb::Open(shown.get(&t.id)),
-                _ => Thumb::Cover(shown.get(&t.id)),
+                (_, true) => Thumb::Open(shown.get(&t.id), t.mark.clone()),
+                _ => Thumb::Cover(shown.get(&t.id), t.mark.clone()),
             });
             let tile = (first && cut.desktop()).then_some(Thumb::Tile);
             SmallRow {

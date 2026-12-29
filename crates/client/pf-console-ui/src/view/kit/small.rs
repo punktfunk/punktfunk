@@ -6,7 +6,7 @@ use crate::art::Pic;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{art_sampling, corner, fill, shaded, space, wash, Fonts, Frame, Tone, Type};
 use crate::view::prelude::*;
-use crate::widgets::cover::crop;
+use crate::widgets::cover::{crop, draw_mark};
 use crate::widgets::framed::TALL;
 use skia_safe::canvas::SrcRectConstraint;
 use skia_safe::{Canvas, RRect, Rect};
@@ -28,10 +28,10 @@ const PAD: f64 = corner::CARD - space::LIST_INSET;
 pub(crate) enum Thumb {
     /// What has no picture, as the desktop.
     Tile,
-    /// A title, with its picture once that is here.
-    Cover(Option<Pic>),
+    /// A title, with its picture once that is here, else its mark.
+    Cover(Option<Pic>, Option<String>),
     /// The one that is open.
-    Open(Option<Pic>),
+    Open(Option<Pic>, Option<String>),
     Collection,
 }
 
@@ -76,8 +76,8 @@ pub(crate) fn SmallRows(rows: Vec<SmallRow>) -> Element {
 fn size(thumb: &Thumb) -> (f64, f64) {
     match thumb {
         Thumb::Tile => (TILE_W, HIGH),
-        Thumb::Cover(_) => (HIGH * TALL, HIGH),
-        Thumb::Open(_) => (OPEN_W, HIGH),
+        Thumb::Cover(..) => (HIGH * TALL, HIGH),
+        Thumb::Open(..) => (OPEN_W, HIGH),
         Thumb::Collection => (TILE_W, COLLECTION_H),
     }
 }
@@ -101,7 +101,7 @@ impl Painter for Covers {
             let round = (CORNER * k) as f32;
             let at_round = RRect::new_rect_xy(at, round, round);
             match thumb {
-                Thumb::Cover(Some(pic)) | Thumb::Open(Some(pic)) => {
+                Thumb::Cover(Some(pic), _) | Thumb::Open(Some(pic), _) => {
                     canvas.save();
                     canvas.clip_rrect(at_round, None, true);
                     let part = crop(&pic.0, at);
@@ -116,6 +116,9 @@ impl Painter for Covers {
                 }
                 _ => {
                     canvas.draw_rrect(at_round, &fill(ui.fg(wash::TAB)));
+                    if let Thumb::Cover(_, Some(mark)) | Thumb::Open(_, Some(mark)) = thumb {
+                        draw_mark(canvas, mark, at, k, ui.ink(Tone::TEXT));
+                    }
                 }
             }
             left = at.right + (GAP * k) as f32;

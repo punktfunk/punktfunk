@@ -86,8 +86,7 @@ pub(crate) fn title(i: usize) -> Title {
         name: NAMES[i % NAMES.len()].into(),
         facts: vec![of.into(), format!("{} h played", 3 + i * 7 % 90)],
         pictured: true,
-        badge: None,
-        off: false,
+        ..Title::default()
     }
 }
 
@@ -275,6 +274,12 @@ fn next(bed: &mut Bed, at: (f32, f32)) -> Color4f {
 /// `framed` in 160 by 240 on black, or 16 to 9, with its numbers where they belong: its words, and the
 /// pixel at a share of its size.
 fn drawn(framed: Framed) -> (Vec<Run>, impl Fn(f32, f32) -> Color4f) {
+    let goals = framed.goals();
+    drawn_at(framed, &goals)
+}
+
+/// The same with its numbers `at` these.
+fn drawn_at(framed: Framed, at: &[f64]) -> (Vec<Run>, impl Fn(f32, f32) -> Color4f + use<>) {
     let fonts = crate::theme::test_fonts(&[]);
     let mut surface = surfaces::raster_n32_premul((480, 320)).unwrap();
     surface.canvas().clear(Color::BLACK);
@@ -284,8 +289,7 @@ fn drawn(framed: Framed) -> (Vec<Run>, impl Fn(f32, f32) -> Color4f) {
         (160.0, 240.0)
     };
     let rect = Rect::from_xywh(10.0, 10.0, w as f32, h);
-    let at = framed.goals().into_iter();
-    let numbers: Vec<_> = at.map(crate::anim::Spring::rest).collect();
+    let numbers: Vec<_> = at.iter().map(|n| crate::anim::Spring::rest(*n)).collect();
     let look = Look {
         numbers: &numbers,
         ..Look::STILL
@@ -311,6 +315,7 @@ fn framed(front: Front, wide: Option<Wide>) -> Framed {
         name: NAMES[1].into(),
         facts: Vec::new(),
         front,
+        mark: None,
         open: wide.is_some(),
         wide,
         large: false,
@@ -339,6 +344,27 @@ fn a_cover_falls_back_by_what_its_title_has() {
     let (words, at) = drawn(framed(pictured(), None));
     assert!(words.is_empty());
     assert!(at(0.5, 0.3).r + at(0.5, 0.3).g > 0.2);
+}
+
+/// A title with a mark shows that until its picture is there, whether one is on its way or not, and
+/// through the moment in which the picture comes.
+#[test]
+fn a_mark_stands_in_for_a_picture() {
+    let marked = |front, mark: Option<&str>| Framed {
+        mark: mark.map(str::to_owned),
+        ..framed(front, None)
+    };
+    let lit = |c: Color4f| c.r + c.g + c.b;
+    // The last one's picture has only just come.
+    for front in [Front::Waits, Front::Name, pictured()] {
+        let (words, at) = drawn_at(marked(front, Some("steam")), &[0.0; 3]);
+        assert!(words.is_empty(), "the mark says it");
+        let bright = |y: f32| (30..70).any(|x| lit(at(x as f32 / 100.0, y)) > 2.4);
+        assert!(bright(0.5) && !bright(0.2));
+    }
+    let plain = drawn(marked(pictured(), None)).1(0.5, 0.5);
+    let (_, at) = drawn(marked(pictured(), Some("steam")));
+    assert_eq!(at(0.5, 0.5), plain, "its picture covers the mark");
 }
 
 fn pictured() -> Front {

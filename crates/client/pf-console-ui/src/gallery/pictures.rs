@@ -193,6 +193,10 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     narrow.height = size::GRID_COVER_NARROW * 1.5;
     let at = [3.0 * PITCH, 380.0, size::GRID_COVER_NARROW, narrow.height];
     pen.sample("Narrow", at, State::Rests, (OneCover, narrow));
+    let mut marked = plain(Front::Waits);
+    marked.title.mark = Some("steam".into());
+    let at = [5.6 * PITCH, 380.0, size::SHELF_H / 1.5, size::SHELF_H];
+    pen.sample("Mark", at, State::Rests, (OneCover, marked));
     let mut large = plain(Front::Picture(picture(2, (300, 450))));
     (large.height, large.large) = (high, true);
     let at = [1360.0, 30.0, high / 1.5, high];

@@ -185,6 +185,27 @@ fn a_collection_opens_its_titles() {
     assert_eq!(bed.pad(MenuEvent::Tertiary), Some(MenuPulse::Boundary));
 }
 
+/// A launcher shows its mark, also where its host names a picture that never comes. A title of the same
+/// store has none.
+#[test]
+fn a_launcher_shows_its_mark() {
+    let mut bed = full();
+    let mut games = gallery::games(&[]);
+    let launcher = games.iter_mut().find(|g| g.launcher).unwrap();
+    launcher.art.portrait = Some("/never".into());
+    listed(&mut bed, "aa", games);
+    bed.frames(3);
+    let marks = |bed: &mut Bed, row: &str| {
+        bed.with(|s, _, _| {
+            let cut = s.last().unwrap();
+            let titles = &cut.titles[cut.row(row).unwrap()];
+            titles.iter().map(|t| t.mark.clone()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(marks(&mut bed, "launchers"), [Some("steam".into())]);
+    assert!(marks(&mut bed, "continue").iter().all(Option::is_none));
+}
+
 /// A title that is played from a row further down is the first of Continue afterwards, and focus is
 /// on it there. Where a title is gone, the one that took its place has focus.
 #[test]

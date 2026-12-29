@@ -9,6 +9,7 @@ use crate::library::{favorites, store_label, LibraryGame, LibraryPhase};
 use crate::model::HostRow;
 use crate::screens::Ctx;
 use crate::view::kit::{on_shelf, Title};
+use crate::widgets::cover::has_mark;
 use crate::widgets::framed::Badge;
 use pf_client_core::library::TileBadge;
 use pf_client_core::library_layout::{home_rows, played};
@@ -124,6 +125,7 @@ impl Cut {
             name: g.title.clone(),
             facts: facts(g, key, now_ms),
             pictured: covers.pictured(g),
+            mark: has_mark(&g.icon).then(|| g.icon.clone()),
             badge: badge(g),
             off: false,
         };

@@ -308,6 +308,29 @@ pub(super) fn placeholder_face(ui: &Frame, launcher: bool) -> Color4f {
     })
 }
 
+/// A mark's share of the shorter side of the face it stands on: a launcher's own, and an icon.
+const BRAND: f32 = 0.44;
+const ICON: f32 = 0.34;
+
+/// There is a mark for `token`, a title's [`LibraryGame::icon`].
+pub(crate) fn has_mark(token: &str) -> bool {
+    let any = Rect::from_wh(1.0, 1.0);
+    let brand = || crate::launcher_icons::launcher_mark(token, any).is_some();
+    !token.is_empty() && (brand() || crate::icons::by_name(token).is_some())
+}
+
+/// The mark for `token` in the middle of `face`: a launcher's own, else the icon of that name.
+pub(crate) fn draw_mark(canvas: &Canvas, token: &str, face: Rect, k: f64, ink: Color4f) {
+    let short = face.width().min(face.height());
+    let (at, half) = (face.center(), short * BRAND / 2.0);
+    let room = Rect::new(at.x - half, at.y - half, at.x + half, at.y + half);
+    if let Some(path) = crate::launcher_icons::launcher_mark(token, room) {
+        canvas.draw_path(&path, &fill(ink));
+    } else if let Some(icon) = crate::icons::by_name(token) {
+        crate::icons::draw_icon(canvas, icon, at.x, at.y, short * ICON, k as f32, ink);
+    }
+}
+
 /// Coverless cell. Brand mark, else UI mark, else a monogram (launcher: its name). `None`: stale index.
 /// `alpha` fades each piece on its own, so an entrance needs no layer per card: on a tiled GPU
 /// each layer stores and reloads the whole framebuffer.
@@ -332,38 +355,8 @@ pub(crate) fn draw_poster_placeholder(
         &fill(Color4f::new(face.r, face.g, face.b, face.a * alpha)),
     );
     let Some(game) = game else { return };
-    // ~44 % so the mark reads as a glyph, not a cropped cover; `launcher_mark` letterboxes.
-    let mark = (!game.icon.is_empty())
-        .then(|| {
-            let side = rect.width().min(rect.height()) * 0.44;
-            crate::launcher_icons::launcher_mark(
-                &game.icon,
-                Rect::from_xywh(
-                    rect.left + (rect.width() - side) / 2.0,
-                    rect.top + (rect.height() - side) / 2.0,
-                    side,
-                    side,
-                ),
-            )
-        })
-        .flatten();
-    if let Some(path) = mark {
-        canvas.draw_path(&path, &fill(ink(0.85)));
-        return;
-    }
-    // Not a brand: the desktop tile names a Lucide mark. Stroked, not filled — Lucide's paths
-    // are outlines, so filling one gives a blob.
-    if let Some(icon) = crate::icons::by_name(&game.icon) {
-        let side = rect.width().min(rect.height()) * 0.34;
-        crate::icons::draw_icon(
-            canvas,
-            icon,
-            rect.center_x(),
-            rect.center_y(),
-            side,
-            k as f32,
-            ink(0.85),
-        );
+    if has_mark(&game.icon) {
+        draw_mark(canvas, &game.icon, rect, k, ink(0.85));
         return;
     }
     // Size off the card, not `k`: grid cells are two-thirds the shelf.

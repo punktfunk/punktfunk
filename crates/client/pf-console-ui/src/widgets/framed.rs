@@ -1,5 +1,5 @@
-//! A title's picture in its frame: its cover, the wide picture that a cover opens into, or the
-//! title's name set as a cover where nobody has a picture of it.
+//! A title's picture in its frame: its cover, the wide picture that a cover opens into, or what stands
+//! in for a picture: the title's mark, else its name set as a cover.
 //!
 //! Three painters draw one, in the same rectangle: [`Under`] the shadow and what stands in for a
 //! picture, [`Picture`] the picture and nothing else, [`Over`] the line along its edge, its badge, its
@@ -7,7 +7,7 @@
 //!
 //! The reduced interface draws no shadow. The focus plate lies outside of all that, round the picture.
 
-use super::cover::draw_cover;
+use super::cover::{draw_cover, draw_mark};
 use super::{Lead, Look as PillLook, Pill, Size};
 use crate::art::pictures::{Named, Wide};
 use crate::art::Pic;
@@ -30,9 +30,9 @@ const LINE: [f32; 2] = [0.28, 0.07];
 const LINE_PALE: [f32; 2] = [0.10, 0.10];
 /// The outline of a cover whose picture is on its way, from its top to its foot.
 const OUTLINE: [f32; 2] = [0.17, 0.04];
-/// A name set as a cover: its face from the upper left to the lower right corner, and its line.
-const NAME_FACE: [f32; 2] = [0.12, 0.04];
-const NAME_LINE: [f32; 2] = [0.12, 0.12];
+/// The face under a mark or a name: from its upper left to its lower right corner, and its line.
+const FACE: [f32; 2] = [0.12, 0.04];
+const FACE_LINE: [f32; 2] = [0.12, 0.12];
 /// A cover narrower than this sets its name a size smaller, so that a word of ten letters fits.
 const NARROW: f64 = 130.0;
 /// The most a logo takes of an opened cover, of its width and its height.
@@ -90,6 +90,9 @@ pub(crate) struct Framed {
     pub(crate) name: String,
     pub(crate) facts: Vec<String>,
     pub(crate) front: Front,
+    /// What stands on the cover until a picture is there, by its token
+    /// ([`draw_mark`]). A title without one waits, or shows its name.
+    pub(crate) mark: Option<String>,
     /// The title's wide picture, also while the cover is not open: it fades out as that closes.
     pub(crate) wide: Option<Wide>,
     pub(crate) open: bool,
@@ -191,27 +194,38 @@ impl Framed {
     /// How much of a frame with something in it there is.
     fn there(&self, at: Stage) -> f32 {
         match self.front {
+            _ if self.mark.is_some() => 1.0,
             Front::Waits => at.open,
             Front::Name => 1.0,
             Front::Picture(_) => at.come.max(at.open),
         }
     }
 
-    /// Its name stands as a cover, and nothing covers that whole.
+    /// Its mark or its name stands as a cover, and nothing covers that whole.
     fn bare(&self, at: Stage) -> bool {
-        matches!(self.front, Front::Name) && at.open < 1.0
+        let covered = match self.front {
+            Front::Name => at.open,
+            Front::Waits | Front::Picture(_) if self.mark.is_none() => 1.0,
+            Front::Waits | Front::Picture(_) => at.come.max(at.open),
+        };
+        covered < 1.0
     }
 
-    fn name_as_cover(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rr: RRect, k: f64) {
+    /// The face that stands in for a picture, with the mark on it, or with the name.
+    fn stand_in(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rr: RRect, k: f64) {
         let rect = *rr.rect();
         let mut face = shaded();
         let ends = (
             Point::new(rect.left, rect.top),
             Point::new(rect.right, rect.bottom),
         );
-        face.set_shader(ramp(ends, &NAME_FACE.map(|a| ui.fg(a)), None));
+        face.set_shader(ramp(ends, &FACE.map(|a| ui.fg(a)), None));
         canvas.draw_rrect(rr, &face);
-        line(canvas, ui, rr, NAME_LINE, 0.0, k);
+        line(canvas, ui, rr, FACE_LINE, 0.0, k);
+        if let Some(mark) = &self.mark {
+            draw_mark(canvas, mark, rect, k, ui.ink(Tone::TEXT));
+            return;
+        }
         let pad = space::COVER_NAME * k;
         let room = f64::from(rect.width()) - 2.0 * pad;
         let small = f64::from(rect.width()) < NARROW * k;
@@ -301,7 +315,8 @@ impl Framed {
     }
 }
 
-/// What lies under a title's picture: its shadow, and until it has one an empty frame or the name.
+/// What lies under a title's picture: its shadow, and until it has one its mark, an empty frame or its
+/// name.
 #[derive(PartialEq)]
 pub(crate) struct Under(pub(crate) Rc<Framed>);
 
@@ -322,14 +337,14 @@ impl Painter for Under {
                 drop_shadow(canvas, ui, rect, corner, k as f32, SHADOW * there);
             }
             if bare {
-                framed.name_as_cover(canvas, ui, fonts, rr, k);
+                framed.stand_in(canvas, ui, fonts, rr, k);
             } else if there < 1.0 {
                 line(canvas, ui, rr, OUTLINE, rect.height(), k);
             }
         };
         let reach = (SHADOW_REACH * k).ceil() as f32;
-        let name = bare.then_some(&framed.name);
-        let key = ("under", name, framed.large, at.bits(), kept_as(ui, k));
+        let words = bare.then_some((&framed.mark, &framed.name));
+        let key = ("under", words, framed.large, at.bits(), kept_as(ui, k));
         let area = rect.with_outset((reach, reach));
         if !at.rests() || !crate::kept::draw(canvas, key, area, 1.0, draw) {
             draw(canvas);
