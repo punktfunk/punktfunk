@@ -2100,6 +2100,7 @@ impl Shell {
             insets: [0.0; 4],
             foot: BOTTOM_BAND,
             reach: self.reach.clone(),
+            fill: self.fill.clone(),
         }
     }
 

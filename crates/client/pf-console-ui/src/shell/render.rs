@@ -13,7 +13,7 @@ use crate::view::kit::{OnHost, Pads, Person};
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
 ))]
 use crate::view::shell::seam;
-use crate::view::shell::{Passage, Scene, Shown, Shows, Title, Top};
+use crate::view::shell::{Fill, Passage, Scene, Shown, Shows, Title, Top};
 use crate::widgets::Tag;
 use pf_client_core::menu_nav::PadInfo;
 #[cfg(any(
@@ -411,6 +411,7 @@ impl Shell {
             insets,
             foot: legends.band(),
             reach: self.reach.clone(),
+            fill: self.fill.clone(),
         };
         let edge = self.ui.edge(k);
         let still = self.ui.reduce_motion;
@@ -495,6 +496,24 @@ impl Shell {
             ((top, foot + over), picture.strength(*key))
         });
         self.reach.set(tray_reach(asks));
+        // The map stands in full from its first frame.
+        let mut covered = if self.map.is_some() {
+            1.0
+        } else {
+            picture.covered()
+        };
+        let mut fill = Fill::default();
+        for (key, _) in &on {
+            let there = picture.strength(*key);
+            let (screen, own) = picture.runs_on(*key);
+            for (past, own) in fill.past.iter_mut().zip(screen.past) {
+                *past = past.max(own * there);
+            }
+            fill.words = fill.words.max(screen.over[1] * there);
+            covered = covered.max(own * f64::from(there));
+        }
+        fill.blur = 1.0 - covered as f32;
+        self.fill.set(fill);
         canvas.save();
         canvas.translate((insets[0], insets[1]));
         picture.paint(canvas, ctx.ui, fonts, k, dt);

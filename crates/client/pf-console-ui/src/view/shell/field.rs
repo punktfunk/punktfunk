@@ -9,7 +9,7 @@ use crate::render::{Look, Painter};
 use crate::shell::backdrop::{Backdrop, Detail};
 use crate::shell::TOP_BAND;
 use crate::theme::{self, space, Fonts, Frame};
-use crate::widgets::{tray, Toward};
+use crate::widgets::{tray, tray_ground, Toward, TRAY_GROUND_FULL};
 use skia_safe::{colors::BLACK, gradient, BlendMode, Canvas, Color4f, Point, Rect, TileMode};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -26,12 +26,36 @@ pub(crate) struct Scene {
     /// How far the trays reach past the bands at the top and at the foot, px: as deep as what the
     /// screens have standing over them.
     pub(crate) reach: Rc<Cell<(f32, f32)>>,
+    pub(crate) fill: Rc<Cell<Fill>>,
+}
+
+/// What the trays are made of, from what the screens have under them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fill {
+    /// How much there is to scroll past the top and past the foot, 0–1 of a run-up.
+    pub(crate) past: [f32; 2],
+    /// How high the words are that stand over the rows at the foot, px.
+    pub(crate) words: f32,
+    /// How strong the blur is, 0–1. A sheet's frost takes its place: two blurs are as many as a
+    /// screen stacks.
+    pub(crate) blur: f32,
+}
+
+impl Default for Fill {
+    fn default() -> Fill {
+        Fill {
+            past: [0.0; 2],
+            words: 0.0,
+            blur: 1.0,
+        }
+    }
 }
 
 impl PartialEq for Scene {
     fn eq(&self, other: &Scene) -> bool {
         Rc::ptr_eq(&self.backdrop, &other.backdrop)
             && Rc::ptr_eq(&self.reach, &other.reach)
+            && Rc::ptr_eq(&self.fill, &other.fill)
             && (self.detail, self.insets, self.foot) == (other.detail, other.insets, other.foot)
     }
 }
@@ -77,9 +101,11 @@ impl Painter for Field {
     }
 }
 
-/// A tray, out to the canvas's edges on its side of the screen.
+/// A tray, out to the canvas's edges on its side of the screen. It takes the background's ground
+/// colour on a pale one, and where words stand over the rows at the foot. That goes with the last of
+/// the rows under it, as the run-up does.
 #[derive(PartialEq)]
-pub(super) struct Tray(pub(super) Scene, pub(super) Toward);
+pub(crate) struct Tray(pub(crate) Scene, pub(crate) Toward);
 
 impl Painter for Tray {
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
@@ -92,11 +118,26 @@ impl Painter for Tray {
         let Tray(scene, toward) = self;
         let (safe, reach) = (scene.safe(rect), scene.reach.get());
         let mut to = canvas.local_clip_bounds().unwrap_or(rect);
+        let band = match toward {
+            Toward::Top => (TOP_BAND * k) as f32,
+            Toward::Bottom => (scene.foot * k) as f32,
+        };
         match toward {
-            Toward::Top => to.bottom = safe.top + (TOP_BAND * k) as f32 + reach.0,
-            Toward::Bottom => to.top = safe.bottom - (scene.foot * k) as f32 - reach.1,
+            Toward::Top => to.bottom = safe.top + band + reach.0,
+            Toward::Bottom => to.top = safe.bottom - band - reach.1,
         }
-        tray(canvas, ui, to, *toward, k);
+        let Fill { past, words, blur } = scene.fill.get();
+        tray(canvas, ui, to, *toward, k, blur);
+        let pale = ui.ink.scrim.r > 0.5;
+        // Where no words say so it is full where the bar and the legend start.
+        let (past, full) = match toward {
+            Toward::Top if pale => (past[0], safe.top + band * TRAY_GROUND_FULL),
+            Toward::Bottom if words > 0.0 => (past[1], safe.bottom - band - words),
+            Toward::Bottom if pale => (past[1], safe.bottom - band * TRAY_GROUND_FULL),
+            _ => return,
+        };
+        let ground = scene.backdrop.borrow().ground();
+        tray_ground(canvas, to, *toward, full, k, ground, past);
     }
 }
 

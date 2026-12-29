@@ -19,9 +19,9 @@ mod toast;
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
 ))]
 pub(crate) use field::seam;
-pub(crate) use field::Scene;
 #[cfg(test)]
-pub(crate) use field::{Field, Ground};
+pub(crate) use field::{Field, Ground, Tray};
+pub(crate) use field::{Fill, Scene};
 pub(crate) use picture::{Passage, Picture};
 pub(crate) use toast::Toast;
 

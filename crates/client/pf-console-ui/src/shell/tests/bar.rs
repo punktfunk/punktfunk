@@ -282,6 +282,18 @@ fn a_sheet_empties_the_legend() {
     assert_eq!(s.picture.legends().len(), 1);
 }
 
+/// A sheet's frost takes the place of the trays' blur, which is back once the sheet is gone.
+#[test]
+fn an_open_sheet_has_the_blur() {
+    let (mut s, _console) = console(home(), 2);
+    settle(&mut s);
+    assert_eq!(s.fill.get().blur, 1.0);
+    open(&mut s, "host");
+    assert_eq!(s.fill.get().blur, 0.0);
+    press(&mut s, MenuEvent::Back);
+    assert_eq!(s.fill.get().blur, 1.0);
+}
+
 /// A mouse opens the sheet from its chip, picks a host, and closes it with a press beside it.
 #[test]
 fn a_mouse_works_the_hosts_sheet() {
@@ -320,6 +332,57 @@ fn a_host_with_one_profile_has_no_face() {
         let around = s.picture.around();
         assert_eq!(around.stands("person").is_some(), face, "{n}");
         assert!(around.stands("host").is_some());
+    }
+}
+
+/// The foot tray of a screen 200 high on `palette`, 60 deep over a band of 80, over black or white, as
+/// the ground is not: how much of that is left at each height.
+fn left_under(palette: &str, past: f32, words: f32) -> Vec<f32> {
+    use crate::render::{Look, Painter};
+    use crate::shell::backdrop::Detail;
+    use crate::view::shell::{Scene, Tray};
+    let backdrop = Backdrop::new(palette, 0.0).unwrap();
+    let (ink, [ground, ..]) = (backdrop.ink, backdrop.ground());
+    let ui = crate::theme::Frame::new(ink, true, true, 0.0);
+    let fill = Fill {
+        past: [0.0, past],
+        words,
+        ..Fill::default()
+    };
+    let scene = Scene {
+        backdrop: Rc::new(RefCell::new(backdrop)),
+        detail: Detail::Still,
+        insets: [0.0; 4],
+        foot: 80.0,
+        reach: Rc::new(Cell::new((0.0, 60.0))),
+        fill: Rc::new(Cell::new(fill)),
+    };
+    let under = if ground > 0.5 { 0.0 } else { 1.0 };
+    let mut surface = skia_safe::surfaces::raster_n32_premul((4, 200)).unwrap();
+    surface
+        .canvas()
+        .clear(Color4f::new(under, under, under, 1.0));
+    let fonts = crate::theme::test_fonts(&[]);
+    let (rect, look) = (Rect::from_wh(4.0, 200.0), Look::STILL);
+    let tray = Tray(scene, crate::widgets::Toward::Bottom);
+    tray.paint(surface.canvas(), &ui, &fonts, rect, 1.0, &look);
+    let map = surface.peek_pixels().unwrap();
+    let red = |y| f32::from(map.get_color((1, y)).r()) / 255.0;
+    (0..200)
+        .map(|y| (red(y) - ground) / (under - ground))
+        .collect()
+}
+
+/// Where words stand over the rows the tray is the ground's colour from their first line on, and clear
+/// where it starts. On a pale background it is without words too. It goes with the last of the rows.
+#[test]
+fn a_tray_takes_the_grounds_colour() {
+    let words = left_under("violet", 1.0, 40.0);
+    assert!(words[21] > 0.98 && words[80] < 0.06 && words[199] < 0.06);
+    let pale = left_under("sky", 1.0, 0.0);
+    assert!(pale[81] > 0.98 && pale[142] < 0.06);
+    for clear in [left_under("violet", 1.0, 0.0), left_under("sky", 0.0, 0.0)] {
+        assert!(clear.iter().all(|left| *left > 0.98));
     }
 }
 

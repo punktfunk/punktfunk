@@ -577,14 +577,15 @@ else that holds, and takes no room there, as the stats panel does over a stream.
 clear the ones before it: it stands beside them, or under them where it would come too near.
 
 **Shell tray**: a band at the top or the bottom of the screen that blurs and darkens what a list runs
-on to there, so that words over it can be read. The shell draws it. The keys of a keyboard stand on a
+on to there, so that words over it can be read. The shell draws it. It takes the background's ground
+colour on a pale one, and where an explainer stands over the legend. The keys of a keyboard stand on a
 tray of their own.
 
 **Over**: a node stands over the shell trays when it is drawn after them, as the tabs over a list and
 the line under it are.
 
 **Run-up**: how far a shell tray starts before the words over it, so that they stand where the blur is
-under way.
+under way. It is no longer than what the list has left to scroll that way.
 
 **Tight**: how a row of words makes room for what does not fit: the space beside the words gives way
 first, evenly and down to a least share, and only then does the row scroll. Its ends fade.

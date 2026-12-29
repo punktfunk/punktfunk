@@ -3,7 +3,7 @@
 
 use super::{Hit, ShellView, Shows};
 use crate::pointer::{Pointer, PointerKind};
-use crate::render::{Absent, ScopeKey};
+use crate::render::{Absent, RunsOn, ScopeKey};
 #[cfg(test)]
 use crate::render::{Tree, Work};
 use crate::theme::{Fonts, Frame};
@@ -179,6 +179,18 @@ impl Picture {
     /// How strong the screen stands, 0–1, and how far the trays are to reach in over it, px.
     pub(crate) fn strength(&self, screen: ScopeKey) -> f32 {
         self.tree.borrow_mut().enter(screen).strength()
+    }
+
+    /// What of the screen runs on under the trays, and how much of it a sheet of its own has, 0–1.
+    pub(crate) fn runs_on(&self, screen: ScopeKey) -> (RunsOn, f64) {
+        let mut tree = self.tree.borrow_mut();
+        let screen = tree.enter(screen);
+        (screen.runs_on(), screen.covered())
+    }
+
+    /// How much of the surface a sheet that opened from the bar has, 0–1.
+    pub(crate) fn covered(&self) -> f64 {
+        self.host.peek().covered()
     }
 
     /// Paints the shell and each screen in it, once each of them is laid out.

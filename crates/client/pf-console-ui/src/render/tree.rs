@@ -770,6 +770,18 @@ pub(super) struct Carried {
     pub(super) shown: f32,
 }
 
+/// What of a tree runs on under the shell's trays ([`Tree::runs_on`]), first at its top and then at its
+/// foot.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RunsOn {
+    /// How deep the parts are that stand over the tray, px.
+    pub(crate) over: [f32; 2],
+    /// How much there is to scroll that way, 0–1 of the run-up.
+    pub(crate) past: [f32; 2],
+    /// How far a tray reaches in past those parts at the most, px.
+    pub(crate) run_up: f32,
+}
+
 /// A console's nodes: those of the shell, and those of each of its screens. They stand in one store,
 /// each in a [`Scope`]. A tree starts with one, and one that is drawn alone has no other.
 ///
@@ -2194,7 +2206,7 @@ impl Tree {
     }
 
     /// How much of the room at the foot of the tree a modal node has, 0–1: less on its way in or out.
-    pub(super) fn covered(&self) -> f64 {
+    pub(crate) fn covered(&self) -> f64 {
         let there = |n: &NodeId| self.node(*n).motion.as_ref().map_or(1.0, |m| m.there());
         let modal = |n: &&NodeId| self.node(**n).modal;
         let moving = self.moving().iter().filter(modal).map(there);
@@ -2204,28 +2216,39 @@ impl Tree {
 
     /// How far the shell's trays are to reach in over the tree from its top and from its bottom, px:
     /// as deep as what stands there over them ([`Attr::Over`]), and a run-up more over a list that
-    /// runs on under them ([`Attr::Under`]). At the top that grows with what is scrolled under the
-    /// tray, so that a list at its start is sharp. A modal node has the bottom to itself.
+    /// runs on under them ([`Attr::Under`]). That grows with what is scrolled under the tray, and
+    /// shrinks with what is left to scroll, so that a list is sharp at its start and at its end.
     pub(crate) fn trays(&self) -> (f32, f32) {
+        let RunsOn { over, past, run_up } = self.runs_on();
+        (over[0] + run_up * past[0], over[1] + run_up * past[1])
+    }
+
+    /// What of the tree runs on under the shell's trays. A modal node has the bottom to itself.
+    pub(crate) fn runs_on(&self) -> RunsOn {
         let list = self
             .scrolls()
             .iter()
             .find_map(|n| match &self.node(*n).kind {
-                Kind::Scroll(s) => Some((n, s.under?, s.scroll.offset)),
+                Kind::Scroll(s) => Some((n, s.under?, s.scroll.offset, s.scroll.max)),
                 _ => None,
             });
-        let (Some((list, under, offset)), Some(order)) = (list, &self.order) else {
-            return (0.0, 0.0);
+        let (Some((list, under, offset, max)), Some(order)) = (list, &self.order) else {
+            return RunsOn::default();
         };
         let free = 1.0 - self.covered() as f32;
-        let run_up = under * self.places.k * free;
+        let run_up = under * self.places.k;
+        let past = |left: f32| (left / run_up.max(1.0)).clamp(0.0, 1.0) * free;
         let top = self.node(*list).rect.top;
         let deep = |above: bool| -> f32 {
             let over = order.over.iter().map(|(n, _)| self.node(*n).rect);
             let there = over.filter(|r| (r.top < top) == above);
             there.map(|r| r.height()).sum()
         };
-        (deep(true) + run_up.min(offset), deep(false) * free + run_up)
+        RunsOn {
+            over: [deep(true), deep(false) * free],
+            past: [past(offset), past(max - offset)],
+            run_up,
+        }
     }
 
     /// `leaves`: `node` stands in something on its way out. What has left is not listed. A tree that

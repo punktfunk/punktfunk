@@ -2675,8 +2675,7 @@ fn a_wrapped_hint_grows_its_band() {
         w,
     );
     assert!(h > 40.0, "the hint wraps onto three lines or more: {h}");
-    let (_, tray) = bed.screen.trays();
-    let band_top = f64::from(rect.bottom - tray) + crate::widgets::TRAY_LEAD * k;
+    let band_top = f64::from(rect.bottom - bed.screen.peek().runs_on().over[1]);
     let last_line = band_top + 6.0 * k + h; // the detail stands 6 dp into its band
     assert!(
         last_line <= f64::from(rect.bottom),

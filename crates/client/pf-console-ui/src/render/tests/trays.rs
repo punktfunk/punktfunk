@@ -48,7 +48,7 @@ fn drawn(tree: &mut Tree) -> [Vec<bool>; 2] {
 }
 
 /// The list is drawn out to the ends of the canvas and rests where it would without a tray. A tray is
-/// as deep as the line over it and a run-up, at the top no more than what is scrolled under it.
+/// as deep as the line over it and a run-up, no more than what there is to scroll that way.
 #[test]
 fn a_list_runs_on_under_the_trays() {
     let (mut tree, _, _, blocks) = screen(20);
@@ -58,7 +58,7 @@ fn a_list_runs_on_under_the_trays() {
     assert!(before[398], "a row past the list's end");
     rest_after_drawn(&mut tree, 19);
     assert_eq!(tree.focus, Some(blocks[19]));
-    assert_eq!(tree.trays(), (60.0, 50.0));
+    assert_eq!(tree.trays(), (60.0, 30.0));
     let [before, _] = drawn(&mut tree);
     assert!(before[2], "a row over the list's start");
     assert_eq!(tree.on_screen(blocks[19]).bottom, 320.0);
@@ -72,6 +72,15 @@ fn rest_after_drawn(tree: &mut Tree, steps: usize) {
     for _ in 0..90 {
         drawn(tree);
     }
+}
+
+/// A list that has room for all of its rows is sharp at both ends.
+#[test]
+fn a_list_that_fits_has_no_run_up() {
+    let (mut tree, ..) = screen(3);
+    drawn(&mut tree);
+    assert_eq!(tree.trays(), (40.0, 30.0));
+    assert_eq!(tree.runs_on().past, [0.0; 2]);
 }
 
 /// What stands over a tray takes a pointer before the row under it does, and a step finds it. A row

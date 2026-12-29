@@ -5,7 +5,7 @@ use super::heading::Kind;
 use crate::anim::EntranceAt;
 use crate::theme::{corner, fill, space, stroke, Fonts, Frame, PanelStroke, Styled};
 use crate::theme::{Tone, Type, ACCENT, HALF_CAP};
-use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
+use skia_safe::{gradient, Canvas, Color4f, PathBuilder, Point, RRect, Rect, TileMode};
 
 /// What sits at a row's trailing end. [`Value`](Self::Value) is the console's own row —
 /// text, `‹ ›` when adjustable. The rest are the pointer shells' controls (a switch, a
@@ -184,6 +184,14 @@ const TRAY_SIGMA: f64 = 14.0;
 /// How far a tray notionally runs past the glass, design units. At more than this, words under the
 /// top bar lie on less than 40 % of the full blur.
 const TRAY_OVERHANG: f64 = 66.0;
+/// How strong the background's colour is on a tray where it is full, and how many times as fast as the
+/// run-up it comes.
+const TRAY_GROUND: f32 = 0.96;
+const TRAY_GROUND_COMES: f32 = 3.0;
+/// How far before that it starts. A row with focus rests in the half where there is little of it.
+const TRAY_GROUND_RAMP: f64 = 2.0 * TRAY_LEAD;
+/// How far in from the screen's edge that colour is full, as a share of the band there.
+pub const TRAY_GROUND_FULL: f32 = 0.75;
 /// The field being typed into: its edge in the accent, and the accent's wash over its plate.
 const CARET_EDGE: f32 = 0.7;
 const CARET_WASH: f32 = 0.30;
@@ -205,14 +213,62 @@ pub enum Toward {
 }
 
 /// The backdrop under pinned text: what already lies under `rect` blurs from nothing on
-/// its content side to full on its `toward` side. No tint, as Glur has none: text reads on
-/// the blur. Draw it after what scrolls under, before the text; trays stacked edge to edge
-/// ramp on from each other without a seam.
-pub fn tray(canvas: &Canvas, ui: &Frame, rect: Rect, toward: Toward, k: f64) {
-    if rect.height() < 1.0 {
+/// its content side to full on its `toward` side. It has no tint of its own: text reads on
+/// the blur, or on [`tray_ground`]. Draw it after what scrolls under, before the text; trays stacked edge to edge
+/// ramp on from each other without a seam. `strength` is 1, and less where a sheet comes, whose frost
+/// takes the place of this blur.
+pub fn tray(canvas: &Canvas, ui: &Frame, rect: Rect, toward: Toward, k: f64, strength: f32) {
+    if rect.height() < 1.0 || strength <= 0.0 {
         return;
     }
-    crate::blur::backdrop(canvas, ui, rect, tray_band(rect, toward, k));
+    let band = tray_band(rect, toward, k);
+    let sigma = band.sigma * strength;
+    crate::blur::backdrop(canvas, ui, rect, crate::blur::Band { sigma, ..band });
+}
+
+/// The background's colour on a [`tray`] in `rect`: full from `full` to the screen's edge, and nothing
+/// where it starts, over the rows. `past` is how much there is to scroll under it, 0–1 of a run-up. It
+/// is full before a whole row lies there, and goes with the last of it.
+pub fn tray_ground(
+    canvas: &Canvas,
+    rect: Rect,
+    toward: Toward,
+    full: f32,
+    k: f64,
+    ground: [f32; 3],
+    past: f32,
+) {
+    if past <= 0.0 {
+        return;
+    }
+    let (ramp, mut to) = ((TRAY_GROUND_RAMP * k) as f32, rect);
+    let clear = match toward {
+        Toward::Top => full + ramp,
+        Toward::Bottom => full - ramp,
+    };
+    match toward {
+        Toward::Top => to.bottom = clear,
+        Toward::Bottom => to.top = clear,
+    }
+    let [r, g, b] = ground;
+    let share = TRAY_GROUND * (past * TRAY_GROUND_COMES).min(1.0);
+    // Slow to start with, so that it has no edge over the field.
+    let colours = [0.0, 0.25, 1.0].map(|a| Color4f {
+        r,
+        g,
+        b,
+        a: a * share,
+    });
+    let mut paint = crate::theme::shaded();
+    paint.set_shader(gradient::shaders::linear_gradient(
+        (Point::new(0.0, clear), Point::new(0.0, full)),
+        &gradient::Gradient::new(
+            gradient::Colors::new_evenly_spaced(&colours, TileMode::Clamp, None),
+            gradient::Interpolation::default(),
+        ),
+        None,
+    ));
+    canvas.draw_rect(to, &paint);
 }
 
 /// A tray's ramp over `rect`.
@@ -301,18 +357,14 @@ impl Foot<'_> {
             let deep = band.top + (FOOT_TITLE_H * 0.45 * k) as f32;
             let colors = [ui.shade(0.0), ui.shade(0.42)];
             let mut scrim = crate::theme::shaded();
-            scrim.set_shader(skia_safe::gradient::shaders::linear_gradient(
+            scrim.set_shader(gradient::shaders::linear_gradient(
                 (
                     skia_safe::Point::new(band.left, band.top),
                     skia_safe::Point::new(band.left, deep),
                 ),
-                &skia_safe::gradient::Gradient::new(
-                    skia_safe::gradient::Colors::new_evenly_spaced(
-                        &colors,
-                        skia_safe::TileMode::Clamp,
-                        None,
-                    ),
-                    skia_safe::gradient::Interpolation::default(),
+                &gradient::Gradient::new(
+                    gradient::Colors::new_evenly_spaced(&colors, skia_safe::TileMode::Clamp, None),
+                    gradient::Interpolation::default(),
                 ),
                 None,
             ));
@@ -563,7 +615,7 @@ fn fade_mask(
     depth: f32,
     strength: (f32, f32),
 ) -> skia_safe::Paint {
-    use skia_safe::{colors::BLACK, gradient, BlendMode, Point, TileMode};
+    use skia_safe::{colors::BLACK, BlendMode};
     let (start, end) = strength;
     let alpha = |a: f32| Color4f { a, ..BLACK };
     let edge = (depth / (to - from).max(1.0)).min(0.5);

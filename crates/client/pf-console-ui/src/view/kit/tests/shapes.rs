@@ -414,7 +414,7 @@ pub(crate) fn draw(
         (Rect::from_wh(w, top), Toward::Top),
         (Rect::from_ltrb(0.0, h - foot, w, h), Toward::Bottom),
     ] {
-        tray(surface.canvas(), ui, at, toward, 1.0);
+        tray(surface.canvas(), ui, at, toward, 1.0, 1.0);
     }
     (host.tree()).draw_over(surface.canvas(), ui, fonts, 1.0, 0.0);
     host
