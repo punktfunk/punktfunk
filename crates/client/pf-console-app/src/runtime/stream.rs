@@ -89,6 +89,7 @@ struct InputStart {
     input: InputSender,
     kind: GamepadType,
     output: (u32, u32),
+    rumble: Rumble,
     uplink: Arc<Uplink>,
 }
 
@@ -130,12 +131,12 @@ fn input_loop(
         input,
         mut kind,
         mut output,
+        mut rumble,
         uplink,
     } = start;
     let input = &input;
     let mut motion = MotionRouter::default();
     let mut touch = TouchRouter::default();
-    let mut rumble = Rumble::default();
     let mut coils = Coils::default();
     let mut rich_pads = RichPads::default();
     let mut batch: Vec<PadSample> = Vec::new();
@@ -619,6 +620,7 @@ fn stream(
             input: connected.input(),
             kind: pad_type,
             output: app.display.size(),
+            rumble: Rumble::new(settings.pad_rumble),
             uplink: perf.uplink.clone(),
         },
     );

@@ -452,7 +452,8 @@ pub struct Settings {
     #[serde(default)]
     pub mic_device: String,
     /// Off, the client plays no rumble on any pad, whatever the host sends, and the console
-    /// plays no menu pulses. DualSense voice-coil haptics stay under `pad_haptics`.
+    /// plays no menu pulses. DualSense voice-coil haptics stay under `pad_haptics` where a client
+    /// offers it, and follow this elsewhere.
     #[serde(default = "default_true")]
     pub pad_rumble: bool,
     /// DualSense voice-coil haptics (0xD1 kind 0) on the pad, over USB or Bluetooth.

@@ -156,10 +156,11 @@ pub(super) fn spawn(
                     gamepad_type: settings.gamepad_type(),
                     // Pad-only: the host draws the cursor.
                     cursor_capture: true,
-                    // The settings' haptics row is not offered on a console whose every pad
-                    // has coils, so only the speaker's setting counts.
+                    // No console here offers Controller haptics: Controller rumble turns the
+                    // coils off too.
                     pad_audio_caps: session::haptics::caps(
                         media.audio.as_ref(),
+                        settings.pad_rumble,
                         &settings.pad_speaker,
                     ),
                     present_priority: queued_present_priority(&settings),
