@@ -159,9 +159,12 @@ pub struct Probe {
     /// Mean difference per byte between the picture scaled with and without the request.
     pub difference: f64,
     /// Time per blit with and without the request, in milliseconds. Each covers
-    /// [`PROBE_BLITS`] blits and one readback, so it only ranks the two.
+    /// [`PROBE_BLITS`] blits and one readback, and the first holds the upscaler's start.
     pub on_ms: f64,
     pub off_ms: f64,
+    /// Time per blit with the request once it has started, over the longer run a caller of
+    /// [`measure`] asked for.
+    pub steady_ms: Option<f64>,
 }
 
 impl Probe {
@@ -176,7 +179,7 @@ impl Probe {
 /// a request the driver refuses, and an upscaler that is switched off in the driver.
 pub fn probe(luid: Option<[u8; 8]>, vendor_id: u32) -> Option<DriverUpscaler> {
     let which = DriverUpscaler::for_vendor(vendor_id)?;
-    match measure(luid, which, false) {
+    match measure(luid, which, false, 0) {
         Ok(p) => {
             tracing::info!(
                 vendor = ?p.which,
@@ -197,7 +200,10 @@ pub fn probe(luid: Option<[u8; 8]>, vendor_id: u32) -> Option<DriverUpscaler> {
 }
 
 /// [`measure`] on every GPU of this PC whose vendor has an upscaler, by adapter name.
-pub fn measure_all(auto_processing: bool) -> Result<Vec<(String, Result<Probe>)>> {
+pub fn measure_all(
+    auto_processing: bool,
+    steady_blits: u32,
+) -> Result<Vec<(String, Result<Probe>)>> {
     // SAFETY: DXGI factory creation takes no pointer and returns an owned factory.
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.context("CreateDXGIFactory1")?;
     Ok(crate::video_d3d11::adapters(&factory)
@@ -208,18 +214,21 @@ pub fn measure_all(auto_processing: bool) -> Result<Vec<(String, Result<Probe>)>
             luid[4..].copy_from_slice(&desc.AdapterLuid.HighPart.to_le_bytes());
             let name = String::from_utf16_lossy(&desc.Description);
             let name = name.trim_end_matches('\0').to_owned();
-            Some((name, measure(Some(luid), which, auto_processing)))
+            let probe = measure(Some(luid), which, auto_processing, steady_blits);
+            Some((name, probe))
         })
         .collect())
 }
 
 /// Scale the probe picture without the request and then with it, on a device of its own.
 /// The hand-off ring keeps the driver's automatic processing off, so [`probe`] does too;
-/// `auto_processing` is for a look at what the driver does with it on.
+/// `auto_processing` is for a look at what the driver does with it on. `steady_blits` more
+/// blits with the request are timed afterwards; zero skips them.
 pub fn measure(
     luid: Option<[u8; 8]>,
     which: DriverUpscaler,
     auto_processing: bool,
+    steady_blits: u32,
 ) -> Result<Probe> {
     let (device, context) = create_device(luid)?;
     let video_device: ID3D11VideoDevice = device.cast().context("no ID3D11VideoDevice")?;
@@ -295,9 +304,9 @@ pub fn measure(
             out_view.context("no output view")?,
         )
     };
-    let pass = || -> Result<(Vec<u8>, f64)> {
+    let pass = |blits: u32| -> Result<(Vec<u8>, f64)> {
         let started = Instant::now();
-        for _ in 0..PROBE_BLITS {
+        for _ in 0..blits {
             let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 pInputSurface: std::mem::ManuallyDrop::new(Some(in_view.clone())),
@@ -313,13 +322,17 @@ pub fn measure(
             blt.ok().context("VideoProcessorBlt")?;
         }
         let bytes = read_back(&context, &target, &staging)?;
-        let ms = started.elapsed().as_secs_f64() * 1000.0 / f64::from(PROBE_BLITS);
+        let ms = started.elapsed().as_secs_f64() * 1000.0 / f64::from(blits);
         Ok((bytes, ms))
     };
-    let (without, off_ms) = pass()?;
+    let (without, off_ms) = pass(PROBE_BLITS)?;
     // SAFETY: `vp` is this device's live processor.
     unsafe { request(&video_context, &vp, which) }?;
-    let (with, on_ms) = pass()?;
+    let (with, on_ms) = pass(PROBE_BLITS)?;
+    let steady_ms = match steady_blits {
+        0 => None,
+        blits => Some(pass(blits)?.1),
+    };
     let total: u64 = (with.iter().zip(&without))
         .map(|(a, b)| u64::from(a.abs_diff(*b)))
         .sum();
@@ -328,6 +341,7 @@ pub fn measure(
         difference: total as f64 / with.len().max(1) as f64,
         on_ms,
         off_ms,
+        steady_ms,
     })
 }
 
