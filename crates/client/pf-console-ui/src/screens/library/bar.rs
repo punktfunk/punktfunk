@@ -14,7 +14,7 @@ use crate::collate::SortKey;
 use crate::icons::{self, Icon};
 use crate::library::LibraryView;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{Fonts, Frame, Tone, ACCENT_FILL};
+use crate::theme::{Fonts, Frame, Tone};
 use crate::view::kit;
 use crate::view::prelude::*;
 use crate::widgets::{self, Pill, Size};
@@ -88,6 +88,7 @@ pub(super) fn Bar(all: Vec<Choice>, applied: [usize; 2], on: Option<usize>) -> E
                     lead,
                     trail: opens.then_some(kit::Trail::Chevron),
                     chosen: applied.contains(&i),
+                    slides: true,
                     autofocus: on == Some(i),
                     onpress: |()| send(Msg::Open),
                     onfocus: move |()| send(Msg::Reached(Zone::Bar(i), 0)),
@@ -200,12 +201,7 @@ impl Painter for Under {
         let [left, right] = sides.map(|side| (x + side) as f32);
         let high = (Size::Filter.h() * k) as f32;
         let capsule = Rect::from_xywh(left, cy - high / 2.0, right - left, high);
-        Pill::new(
-            Size::Filter,
-            widgets::Look::Fill(ui.accent(ACCENT_FILL)),
-            "",
-        )
-        .capsule(canvas, ui, capsule, k);
+        Pill::new(Size::Filter, widgets::Look::Chosen, "").capsule(canvas, ui, capsule, k);
     }
 }
 

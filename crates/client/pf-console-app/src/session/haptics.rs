@@ -32,12 +32,12 @@ const RETRY: Duration = Duration::from_secs(4);
 const WAIT: Duration = Duration::from_millis(10);
 
 /// The kinds of pad sound a session asks the host for, one bit a kind: the haptics where `audio`
-/// plays coils, and the game's sound where it plays a pad's speaker and `pad_speaker`, the
-/// player's setting, has it on.
-pub fn caps(audio: &dyn AudioOut, pad_speaker: &str) -> u8 {
+/// plays coils, and the game's sound where it plays a pad's speaker. The player's `pad_rumble`
+/// and `pad_speaker` settings each turn one off.
+pub fn caps(audio: &dyn AudioOut, pad_rumble: bool, pad_speaker: &str) -> u8 {
+    let haptics = audio.haptics() && pad_rumble;
     let speaker = audio.speaker() && pad_speaker == "pad";
-    (u8::from(audio.haptics()) << PAD_AUDIO_KIND_HAPTICS)
-        | (u8::from(speaker) << PAD_AUDIO_KIND_SPEAKER)
+    (u8::from(haptics) << PAD_AUDIO_KIND_HAPTICS) | (u8::from(speaker) << PAD_AUDIO_KIND_SPEAKER)
 }
 
 /// Starts the haptics thread for the kinds in `caps`. It ends with the session, or when `stop`
@@ -162,7 +162,7 @@ mod tests {
     use crate::platform::fake::FakeAudio;
 
     /// Bit 0 asks for haptics and bit 1 for the speaker's sound, each only where a port plays
-    /// it, and the speaker's only while the player has it on.
+    /// it and while the player has it on.
     #[test]
     fn a_session_asks_for_what_the_pad_plays() {
         let audio = |coils, speaker| FakeAudio {
@@ -170,14 +170,17 @@ mod tests {
             speaker,
             ..Default::default()
         };
-        for (coils, speaker, setting, want) in [
-            (true, true, "pad", 0b11),
-            (true, true, "off", 0b01),
-            (true, false, "pad", 0b01),
-            (false, true, "pad", 0b10),
-            (false, false, "pad", 0),
+        for (coils, speaker, rumble, setting, want) in [
+            (true, true, true, "pad", 0b11),
+            (true, true, true, "off", 0b01),
+            (true, true, false, "pad", 0b10),
+            (true, true, false, "off", 0),
+            (true, false, true, "pad", 0b01),
+            (false, true, true, "pad", 0b10),
+            (false, false, true, "pad", 0),
         ] {
-            assert_eq!(caps(&audio(coils, speaker), setting), want, "{setting}");
+            let got = caps(&audio(coils, speaker), rumble, setting);
+            assert_eq!(got, want, "rumble {rumble}, speaker {setting}");
         }
     }
 

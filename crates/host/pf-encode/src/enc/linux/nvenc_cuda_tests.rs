@@ -2622,6 +2622,98 @@ fn nvenc_cuda_h264_shows_each_picture_in_its_own_au() {
     assert_eq!(lags, vec![0; stored.len()]);
 }
 
+/// Hardware: a one-reference session states one reference picture, sends no anchor and answers a
+/// loss with an IDR. Each stream lands in the temp dir for a decoder that is strict about it.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
+fn nvenc_cuda_single_reference_session() {
+    const W: u32 = 1920;
+    const H: u32 = 1080;
+    const STRIDE: usize = W as usize + 600;
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    let cell = |x: usize, y: usize| ((x / 8 * 37) ^ (y / 8 * 91)).wrapping_mul(0x9E37_79B1) >> 13;
+    let texture: Vec<u8> = (0..STRIDE * H as usize)
+        .map(|at| cell(at % STRIDE, at / STRIDE) as u8)
+        .collect();
+    for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+        for single in [false, true] {
+            let mut enc = NvencCudaEncoder::open(
+                codec,
+                PixelFormat::Nv12,
+                W,
+                H,
+                60,
+                20_000_000,
+                true,
+                8,
+                false,
+                ChromaFormat::Yuv420,
+                false,
+                1,
+                true,
+                &Knobs::from_env(),
+            )
+            .expect("open NVENC CUDA session");
+            enc.set_single_reference(single);
+            let (mut stream, mut refs) = (Vec::new(), None);
+            for i in 0..300u32 {
+                let frame = panned_nv12_frame(W, H, i, &texture, STRIDE);
+                enc.submit_indexed(&frame, i).expect("submit");
+                while let Some(au) = enc.poll().expect("poll") {
+                    assert_eq!(au.keyframe, i == 0, "{codec:?} frame {i}");
+                    if refs.is_none() {
+                        refs = stated_references(codec, &au.data);
+                    }
+                    stream.extend_from_slice(&au.data);
+                }
+            }
+            println!("{codec:?} single={single}: references {refs:?}");
+            if codec != Codec::Av1 {
+                assert_eq!(refs == Some(1), single, "{codec:?}: {refs:?}");
+            }
+            assert_eq!(enc.caps().supports_rfi, !single, "{codec:?}");
+            assert_eq!(enc.invalidate_ref_frames(297, 298), !single, "{codec:?}");
+            let name = format!("pf-refs-{}-{single}.bin", codec.as_str());
+            std::fs::write(std::env::temp_dir().join(name), stream).expect("write the stream");
+        }
+    }
+}
+
+/// A frame cut from `texture`, whose rows are `stride` bytes, two pixels further each time.
+/// A strict decoder passes a blank picture whatever its slice names, so the test needs detail.
+fn panned_nv12_frame(w: u32, h: u32, i: u32, texture: &[u8], stride: usize) -> CapturedFrame {
+    let frame = nv12_frame(w, h, i);
+    let FramePayload::Cuda(buf) = &frame.payload else {
+        unreachable!("a device frame")
+    };
+    let (uv_ptr, uv_pitch) = buf.uv().expect("NV12 buffer has a UV plane");
+    let (w, h, shift) = (w as usize, h as usize, i as usize * 2);
+    let rows = texture.chunks_exact(stride).take(h);
+    let y: Vec<u8> = rows.flat_map(|row| &row[shift..][..w]).copied().collect();
+    // SAFETY: `buf` is the live `w`×`h` NV12 allocation of `frame`, UV at `uv_pitch`; the caller
+    // made the shared context current. `y` holds `h` rows, and the UV plane reads half of them.
+    unsafe {
+        pf_zerocopy::cuda::write_plane_from_host(buf.ptr, buf.pitch, &y, w, h).expect("Y plane");
+        pf_zerocopy::cuda::write_plane_from_host(uv_ptr, uv_pitch, &y, w, h / 2).expect("UV plane");
+    }
+    frame
+}
+
+/// The reference pictures the parameter sets of `au` tell a decoder to keep. AV1 states none.
+fn stated_references(codec: Codec, au: &[u8]) -> Option<u32> {
+    match codec {
+        Codec::H264 => {
+            let plan = pf_vaapi::H264Planner::new().plan_au(au).expect("plan");
+            Some(u32::from(plan.sps.max_num_ref_frames))
+        }
+        Codec::H265 => {
+            let plan = pf_vaapi::H265Planner::new().plan_au(au).expect("plan");
+            Some(u32::from(plan.sps.max_dec_pic_buffering_minus1[0]))
+        }
+        Codec::Av1 | Codec::PyroWave => None,
+    }
+}
+
 /// Hardware: drop with encodes in flight, then a fresh session must still open.
 #[test]
 #[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
@@ -4399,6 +4491,7 @@ fn range_switches(codec: Codec, bitrate_bps: u64) {
         chroma: ChromaFormat::Yuv420,
         cursor_blend: false,
         slices: 1,
+        single_reference: false,
         full_range: true,
     };
     fn format_of(hdr: bool) -> (PixelFormat, &'static [u8; 4]) {

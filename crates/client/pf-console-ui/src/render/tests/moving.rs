@@ -4,6 +4,9 @@ use super::*;
 use crate::motionprobe::{Drew, Rules, DT};
 use std::cell::RefCell;
 
+mod children;
+mod forms;
+
 /// The spring the tests send things on.
 const KC: (f64, f64) = crate::anim::springs::FOCUS.kc();
 
@@ -607,6 +610,8 @@ struct Walk {
     wide: f64,
     /// Whether what is drawn is cut anywhere: a plate presses against the edge of what it lies on.
     edges: bool,
+    /// Whether a thing may come and go in one frame, as one with no way in and out does.
+    at_once: bool,
 }
 
 impl Walk {
@@ -623,6 +628,7 @@ impl Walk {
             ms: 0,
             wide: 400.0,
             edges: true,
+            at_once: false,
         }
     }
 
@@ -657,7 +663,11 @@ impl Walk {
             // What comes and what goes is not there to see in its first and its last frame.
             let seen = |d: &&Drew| d.2 > 0.05 && Rect::intersects(&d.1, rect);
             let pops = come.chain(gone).find(seen);
-            assert!(pops.is_none(), "{pops:?} pops at {} ms", self.ms);
+            assert!(
+                self.at_once || pops.is_none(),
+                "{pops:?} pops at {} ms",
+                self.ms
+            );
             let mut broken = self.rules.frame(drew.iter().cloned());
             let on = tree.focus.map(|f| (format!("{f:?}"), tree.on_screen(f)));
             broken.extend(self.rules.plate(on, tree.plate_busy()));

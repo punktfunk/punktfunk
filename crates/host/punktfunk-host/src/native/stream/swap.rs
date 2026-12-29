@@ -671,6 +671,7 @@ pub(super) mod tests {
                 gamescope_cursor: false,
                 sdr10_native: false,
                 slices: 1,
+                single_reference: false,
                 mirrored: false,
                 rgb_full_range: crate::encode::RgbFullRange::BOTH,
                 studio_asked: crate::session_plan::StudioAsk::default(),

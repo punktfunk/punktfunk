@@ -916,6 +916,14 @@ fn pushed(g: &mut Gate) {
             )),
         ),
         (
+            "power",
+            Screen::Power(Hosted::of(crate::screens::power::PowerMenu::new(
+                crate::screens::power::actions_for_test(),
+                &hosts(),
+                ctx.settings,
+            ))),
+        ),
+        (
             "prompt",
             Screen::Prompt(crate::view::Hosted::of(
                 crate::screens::prompt::Question::new(crate::Prompt {

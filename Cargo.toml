@@ -11,6 +11,7 @@ members = [
     "crates/core/pf-video-codec",
     "crates/core/pf-invite",
     "crates/core/pf-filemount",
+    "crates/core/pf-power",
     "crates/codec/pf-bitstream",
     "crates/codec/pf-bitstream/vendor/cros-codecs",
     "crates/codec/pf-vkdecode",

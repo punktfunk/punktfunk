@@ -225,6 +225,9 @@ pub struct OpenParams {
     /// multi-slice AUs). NVENC, the native VAAPI encoder and Vulkan HEVC read it;
     /// `PUNKTFUNK_NVENC_SLICES` overrides it on NVENC.
     pub slices: u32,
+    /// The client's decoder keeps one reference picture, so each picture predicts from the one
+    /// before it and a loss is answered with an IDR. NVENC reads it.
+    pub single_reference: bool,
     /// The range the session advertised: every conversion this encoder runs writes it and the
     /// bitstream signals it. `false` is studio.
     pub full_range: bool,

@@ -1013,6 +1013,7 @@ mod tests {
             chroma: crate::ChromaFormat::Yuv420,
             cursor_blend: false,
             slices: 1,
+            single_reference: false,
             full_range: true,
         }
     }

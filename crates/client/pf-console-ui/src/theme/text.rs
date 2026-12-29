@@ -4,6 +4,8 @@
 //! screen's layout; callers pass both.
 
 use super::paint::fill;
+#[cfg(test)]
+use super::tokens::pitch;
 use super::tokens::{Type, HALF_CAP};
 use anyhow::{anyhow, Result};
 use skia_safe::textlayout::{
@@ -192,6 +194,8 @@ struct ParaKey {
     max_w: u32,
     /// ARGB, as `[a, r, g, b]`.
     color: [u8; 4],
+    /// [`Styled::pitch`], where it is set.
+    pitch: Option<u64>,
     /// The UI language: it picks the Han face.
     lang: &'static str,
 }
@@ -222,6 +226,12 @@ fn shape(collection: &FontCollection, families: &[String], key: &ParaKey) -> Par
     let [a, r, g, b] = key.color;
     ts.set_color(skia_safe::Color::from_argb(a, r, g, b));
     ts.set_font_style(font_style(key.weight));
+    if let Some(pitch) = key.pitch {
+        ts.set_height(f64::from_bits(pitch) as f32);
+        ts.set_height_override(true);
+        // The air is as much over the letters as under them.
+        ts.set_half_leading(true);
+    }
     style.set_text_style(&ts);
     let mut builder = ParagraphBuilder::new(&style, collection.clone());
     builder.add_text(&key.text);
@@ -555,6 +565,7 @@ impl Fonts {
             fonts: self,
             weight: style.weight,
             size: style.size * k,
+            pitch: None,
         }
     }
 
@@ -642,6 +653,7 @@ impl Fonts {
         size: f64,
         color: Color4f,
         max_w: f64,
+        pitch: Option<f64>,
         at: Point,
     ) -> f64 {
         let frame = self.frame.get();
@@ -658,6 +670,7 @@ impl Fonts {
                 let c = color.to_color();
                 [c.a(), c.r(), c.g(), c.b()]
             },
+            pitch: pitch.map(f64::to_bits),
             lang: pf_l10n::language(),
         };
         let mut cache = self.paragraphs.borrow_mut();
@@ -727,6 +740,7 @@ impl Fonts {
             size,
             color,
             max_w,
+            None,
             at,
         );
     }
@@ -747,7 +761,17 @@ impl Fonts {
         max_w: f64,
     ) -> f64 {
         let at = Point::new(x as f32, y as f32);
-        self.draw_paragraph(Some(canvas), text, Para::Leading, w, size, color, max_w, at)
+        self.draw_paragraph(
+            Some(canvas),
+            text,
+            Para::Leading,
+            w,
+            size,
+            color,
+            max_w,
+            None,
+            at,
+        )
     }
 
     /// Left-aligned title at `(x, y)` top edge, at most three lines then an ellipsis.
@@ -765,14 +789,24 @@ impl Fonts {
         max_w: f64,
     ) -> f64 {
         let at = Point::new(x as f32, y as f32);
-        self.draw_paragraph(Some(canvas), text, Para::Title, w, size, color, max_w, at)
+        self.draw_paragraph(
+            Some(canvas),
+            text,
+            Para::Title,
+            w,
+            size,
+            color,
+            max_w,
+            None,
+            at,
+        )
     }
 
     /// The height [`title`](Self::title) draws at `max_w`, without drawing it. Same
     /// cache entry, so measuring before drawing shapes once.
     pub fn title_height(&self, text: &str, w: W, size: f64, color: Color4f, max_w: f64) -> f64 {
         let at = Point::new(0.0, 0.0);
-        self.draw_paragraph(None, text, Para::Title, w, size, color, max_w, at)
+        self.draw_paragraph(None, text, Para::Title, w, size, color, max_w, None, at)
     }
 
     /// Left-aligned heading at `(x, y)`, one ellipsized line at `max_w`. A wrap would
@@ -790,7 +824,17 @@ impl Fonts {
         max_w: f64,
     ) {
         let at = Point::new(x as f32, y as f32);
-        self.draw_paragraph(Some(canvas), text, Para::Heading, w, size, color, max_w, at);
+        self.draw_paragraph(
+            Some(canvas),
+            text,
+            Para::Heading,
+            w,
+            size,
+            color,
+            max_w,
+            None,
+            at,
+        );
     }
 
     /// One line, ellipsized to `max_w`, at a baseline. For titles that exceed their tile.
@@ -844,9 +888,21 @@ pub struct Styled<'f> {
     weight: W,
     /// Device px.
     size: f64,
+    /// [`Self::pitch`]
+    pitch: Option<f64>,
 }
 
 impl Styled<'_> {
+    /// The same with its paragraphs' lines `em` of the size apart, for [`centered`](Self::centered)
+    /// and [`leading`](Self::leading): [`pitch`](super::pitch) has the shares. Without it they are as
+    /// far apart as the face says.
+    pub(crate) fn pitch(self, em: f64) -> Self {
+        Styled {
+            pitch: Some(em),
+            ..self
+        }
+    }
+
     /// The size, device px.
     pub fn size(&self) -> f64 {
         self.size
@@ -914,8 +970,8 @@ impl Styled<'_> {
         y: f64,
         max_w: f64,
     ) {
-        self.fonts
-            .centered(canvas, text, self.weight, self.size, color, cx, y, max_w);
+        let at = Point::new((cx - max_w / 2.0) as f32, y as f32);
+        self.paragraph(Some(canvas), text, Para::Centered, color, max_w, at);
     }
 
     pub fn leading(
@@ -927,16 +983,29 @@ impl Styled<'_> {
         y: f64,
         max_w: f64,
     ) -> f64 {
-        self.fonts
-            .leading(canvas, text, self.weight, self.size, color, x, y, max_w)
+        let at = Point::new(x as f32, y as f32);
+        self.paragraph(Some(canvas), text, Para::Leading, color, max_w, at)
     }
 
     /// The height [`leading`](Self::leading) draws at `max_w` in `color`, without drawing it.
     /// Same cache entry, so measuring before drawing shapes once.
     pub fn leading_height(&self, text: &str, color: Color4f, max_w: f64) -> f64 {
-        let (w, size, at) = (self.weight, self.size, Point::new(0.0, 0.0));
+        self.paragraph(None, text, Para::Leading, color, max_w, Point::default())
+    }
+
+    /// [`Fonts::draw_paragraph`] at this weight, size and pitch.
+    fn paragraph(
+        &self,
+        canvas: Option<&Canvas>,
+        text: &str,
+        kind: Para,
+        color: Color4f,
+        max_w: f64,
+        at: Point,
+    ) -> f64 {
+        let (w, size, pitch) = (self.weight, self.size, self.pitch);
         self.fonts
-            .draw_paragraph(None, text, Para::Leading, w, size, color, max_w, at)
+            .draw_paragraph(canvas, text, kind, w, size, color, max_w, pitch, at)
     }
 }
 
@@ -988,6 +1057,21 @@ mod tests {
         let size = 17.0 * 1.5;
         assert_eq!(tile.size(), size);
         assert_eq!(tile.measure("Ready"), fonts.measure("Ready", W::Bold, size));
+    }
+
+    /// A paragraph with a set pitch has its lines that far apart, and one without keeps the face's own.
+    #[test]
+    fn a_paragraph_takes_the_pitch_it_is_given() {
+        let (fonts, ink) = (test_fonts(&[]), Color4f::new(1.0, 1.0, 1.0, 1.0));
+        let own = fonts.at(Type::GUIDE, 1.0);
+        let set = own.pitch(pitch::BODY);
+        let high = |style: Styled, lines| {
+            let text = vec!["A line"; lines].join("\n");
+            style.leading_height(&text, ink, 400.0)
+        };
+        assert_eq!([1, 3].map(|n| high(set, n)), [22.0, 66.0]);
+        assert!(high(own, 3) < high(set, 3));
+        assert_eq!(set.pitch(1.0).measure("A line"), own.measure("A line"));
     }
 
     /// Each weight has ten more digits, all of one width, and its plain 1 is not one of them. A

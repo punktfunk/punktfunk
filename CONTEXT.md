@@ -524,6 +524,16 @@ where it was before it came.
 **Dark plate**: a card that is dark on every palette, such as a sheet's. What stands on it is drawn
 with light ink.
 
+**Surface**: what a card, a sheet, a button or a tag is made of: its fill, its edge and its shadow.
+There is one at rest, one for a sheet, a neutral one over a stream, one on a picture and one for a
+page's first action (`theme/surface.rs`).
+
+**Veil**: what dims a screen under a sheet.
+
+**Focus plate**: the glass that goes from target to target and shows which one has focus. It has three
+forms. **Free**, it stands past its target on every side. **Flush**, it lies on the target's own edge.
+**Outlined**, it is only a bright line inside that edge.
+
 **Ground**: what the focus plate lies on: what a scroll holds, a dark plate, or the whole screen. The
 plate is drawn over the ground and under what stands on it.
 
@@ -597,6 +607,23 @@ state. It draws nothing.
 
 **Kit**: the components that screens share, such as a list. A component of the kit keeps nothing
 between frames. It tells the screen's own component what a person did, through a handler.
+
+**Page shape**: one of the nine ways to lay out a screen, a component of the kit each: Root, Browse,
+Sections, List, Columns, Picture, Typing, Statement and Sheet. A screen picks one and hands it its
+parts. The shape sets the margins, where each part stands and what goes on a smaller screen. The page
+in its name is all that stands between the bar and the legend, not a scroll.
+
+**Bar**: what stands over a page: the console's tabs or a title line at the left, the chips and the
+person's face at the right.
+
+**Chip**: a mark and a name on a small piece of glass, as for the controllers in use and for the host.
+It can carry players' numbers, a battery and a dot for whether the host answers.
+
+**Title line**: what stands in the place of the tabs on a page that was opened from another one: a
+mark, the name of what the page is about, and one line of its state.
+
+**Legend**: the row at the foot of a screen that says what the buttons do there. It leaves out its last
+hints where it has no room.
 
 **Foot**: the line under a list that explains the row with focus, or the whole screen. The shell
 draws its words over the tray at the bottom, and the screen leaves room for them.

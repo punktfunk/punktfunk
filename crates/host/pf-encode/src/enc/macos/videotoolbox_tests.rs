@@ -101,6 +101,7 @@ fn params(codec: Codec, width: u32, height: u32, bitrate_bps: u64) -> OpenParams
         chroma: ChromaFormat::Yuv420,
         cursor_blend: false,
         slices: 1,
+        single_reference: false,
         full_range: false,
     }
 }

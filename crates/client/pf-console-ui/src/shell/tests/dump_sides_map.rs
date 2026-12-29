@@ -924,6 +924,9 @@ fn the_map_opens_settled() {
             ..Case::new(2, 2)
         }
         .open(&rig);
+        // The console under the card still moves, and shows through one that is not opaque.
+        let reduced = m.s.device.platform.facts().reduce_ui_key;
+        (m.s.settings.extra).insert(reduced.into(), (!stream).into());
         // Without the backdrop nothing paints the ground: clear it, or the scrim stacks up.
         // The sheet's card is the largest rounded shape of the frame.
         let frame = |m: &mut Open, n: usize| {

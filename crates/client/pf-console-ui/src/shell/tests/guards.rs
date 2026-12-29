@@ -15,7 +15,8 @@ fn offenders(needles: &[&str]) -> Vec<String> {
     let mut all = source_offenders(needles, &TESTS);
     all.retain(|hit| {
         let file = file_of(hit);
-        !file.contains("/tests/") && !file.contains("dump") && !file.starts_with("testbed/")
+        let tests = file.starts_with("testbed/") || file.starts_with("gallery/");
+        !tests && !file.contains("/tests/") && !file.contains("dump")
     });
     all
 }

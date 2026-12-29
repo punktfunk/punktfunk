@@ -379,6 +379,8 @@ mod tests {
             developer: None,
             release_year: None,
             genres: Vec::new(),
+            description: None,
+            players: None,
             age_ratings: Vec::new(),
             role: None,
             icon: None,

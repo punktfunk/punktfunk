@@ -145,28 +145,25 @@ fn it_walks_as_a_keyboard() {
 }
 
 /// It opens on the key that is in use, else on the first. OK, a click or a tap picks a key, which
-/// flashes, and a key in use is washed in the accent. Y, Back and a press outside of it close it, and
-/// focus goes back to the row.
+/// dips, and a key in use is filled. Y, Back and a press outside of it close it, and focus goes back
+/// to the row.
 #[test]
 fn a_key_is_picked_and_the_tray_closes() {
     let keys = || named(&KEY_GRID, key_legend);
     let mut bed = tray(keys(), Some("a"), 1280, 1);
     assert_eq!(bed.focus().as_deref(), Some("key a"));
-    assert!(
-        bed.screen.tree().plate_rect().is_none(),
-        "its face shows it"
-    );
     let at = |bed: &mut Testbed<Hosted<Combo>>, name: &str| {
         let r = bed.place(&format!("key {name}"));
         (r.left + 5.0, r.center_y())
     };
     let (a, s, d) = (at(&mut bed, "a"), at(&mut bed, "s"), at(&mut bed, "d"));
     bed.pad(MenuEvent::Confirm);
-    let flash = Shot::of(&mut bed);
+    bed.frames(3);
+    let dips = Shot::of(&mut bed);
     bed.settle();
     let shot = Shot::of(&mut bed);
-    let red = |shot: &Shot, at: (f32, f32)| shot.at(at.0, at.1)[2];
-    assert!(red(&flash, a) > red(&shot, a) + 10, "a press flashes");
+    let key = bed.place("key a");
+    assert!(!dips.same(&shot, key), "a press dips it");
     bed.go(Right);
     bed.pad(MenuEvent::Confirm);
     let key = bed.place("key d").center();
@@ -177,10 +174,7 @@ fn a_key_is_picked_and_the_tray_closes() {
     let shot = Shot::of(&mut bed);
     let f = at(&mut bed, "f");
     let [a, s, d, f] = [a, s, d, f].map(|(x, y)| shot.at(x, y));
-    assert!(
-        a == s && s != d && d != f && f != s,
-        "{a:?} {s:?} {d:?} {f:?}"
-    );
+    assert!(a == s && s == d && d != f, "{a:?} {s:?} {d:?} {f:?}");
 
     for closes in [Some(MenuEvent::Secondary), Some(MenuEvent::Back), None] {
         match closes {

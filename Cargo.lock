@@ -4332,6 +4332,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-power"
+version = "0.49.0"
+dependencies = [
+ "objc2-io-kit",
+ "windows 0.62.2",
+ "zbus",
+]
+
+[[package]]
 name = "pf-presenter"
 version = "1.0.0"
 dependencies = [
@@ -4944,6 +4953,7 @@ dependencies = [
  "pf-client-core",
  "pf-console-ui",
  "pf-l10n",
+ "pf-power",
  "pf-presenter",
  "punktfunk-core",
  "serde_json",
@@ -5084,6 +5094,7 @@ dependencies = [
  "pf-paths",
  "pf-paths-win",
  "pf-portal",
+ "pf-power",
  "pf-seats",
  "pf-update-check",
  "pf-vdisplay",

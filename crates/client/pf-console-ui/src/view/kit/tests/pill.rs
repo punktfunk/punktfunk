@@ -1,7 +1,6 @@
 //! A row of choices, drawn as pills, over a notice whose button leads elsewhere.
 
 use super::*;
-use crate::theme::Tone;
 use crate::view::kit::{Notice, Pill};
 use crate::widgets::{Look, Size};
 
@@ -72,10 +71,10 @@ impl Drawn for Choices {
     }
 }
 
-/// A choice draws its words alone, in the ink of what it is, and shows that it has focus. It says so
+/// The chosen one is filled and the others are at rest, and one shows that it has focus. It says so
 /// too, as a notice's button does.
 #[test]
-fn a_choice_is_its_words_in_the_ink_of_its_state() {
+fn a_choice_is_filled_where_it_is_the_chosen_one() {
     let choices = Choices {
         chosen: 1,
         aims: false,
@@ -91,15 +90,13 @@ fn a_choice_is_its_words_in_the_ink_of_its_state() {
     let (ui, fonts) = (&bed.ui, crate::theme::test_fonts(&[]));
     let mut left = 0.0;
     for (i, at) in places.into_iter().enumerate() {
-        let ink = match i {
-            1 => ui.on_accent(),
-            _ => ui.ink(Tone::SECOND),
-        };
-        let pill = crate::widgets::Pill::new(Size::Filter, Look::Quiet, WORDS[i]).ink(ink);
+        let look = if i == 1 { Look::Chosen } else { Look::Quiet };
+        let pill = crate::widgets::Pill::new(Size::Filter, look, WORDS[i]);
         let wide = pill.measure(&fonts, 1.0) as f32;
         let room = Rect::from_xywh(left, at.top, wide, at.height());
         left += wide + 6.0;
         bed.surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
+        pill.capsule(bed.surface.canvas(), ui, at, 1.0);
         pill.content(bed.surface.canvas(), ui, &fonts, room, 1.0);
         let own = Shot::read(&mut bed.surface);
         assert!(shot.brightest(at) > 0, "{} shows", WORDS[i]);

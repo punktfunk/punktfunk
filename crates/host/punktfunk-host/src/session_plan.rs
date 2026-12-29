@@ -138,6 +138,9 @@ pub struct SessionPlan {
     /// wedge on multi-slice frames). Applied to every encoder this plan opens so slicing cannot
     /// change shape across a rebuild.
     pub slices: u32,
+    /// The client's decoder keeps one reference picture: a Moonlight client that cannot
+    /// invalidate references. Every encoder this plan opens gets it.
+    pub single_reference: bool,
     /// The session streams a host monitor, not a display of its own: the device's screen as the
     /// handshake resolved it. Set only through [`Self::mirroring`], which picks the capture.
     pub mirrored: bool,
@@ -304,6 +307,8 @@ impl SessionPlan {
             gamescope_cursor: false,
             sdr10_native: false,
             slices,
+            // A caller that knows the client's decoder sets it.
+            single_reference: false,
             mirrored: false,
         }
     }
@@ -1271,6 +1276,7 @@ pub(crate) fn open_session_encoder_with(
                     chroma: plan.chroma,
                     cursor_blend: plan.cursor_blend,
                     slices: plan.slices,
+                    single_reference: plan.single_reference,
                     full_range: plan.full_range(hdr, bit_depth),
                 },
             )
@@ -1749,6 +1755,7 @@ pub(crate) mod tests {
             gamescope_cursor: false,
             sdr10_native: false,
             slices,
+            single_reference: false,
             mirrored: false,
             rgb_full_range: crate::encode::RgbFullRange::BOTH,
             studio_asked: crate::session_plan::StudioAsk::default(),
@@ -1814,6 +1821,7 @@ pub(crate) mod tests {
                 chroma: plan.chroma,
                 cursor_blend: true,
                 slices: plan.slices,
+                single_reference: plan.single_reference,
                 full_range: plan.full_range(plan.hdr, bit_depth),
             }
         };

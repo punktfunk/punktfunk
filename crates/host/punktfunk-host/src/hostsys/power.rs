@@ -1,18 +1,16 @@
-//! Blocking sleep / reboot / shutdown for `power.*` (`design/host-actions.md`),
-//! the host's own restart for `host.restart`, and the per-verb probe the
-//! discovery route reports.
+//! What `power.*` and `host.restart` do on this host (`design/host-actions.md`), and the
+//! per-verb probe the discovery route reports.
 //!
-//! Linux drives logind over zbus, authorized for group `punktfunk` by
-//! `packaging/linux/49-punktfunk-power.rules`. A foreign inhibitor or a second
-//! local user makes logind refuse, and that is a `409 blocked`. The door has no
-//! session, so `49-punktfunk-door.rules` grants it the second-user variants.
-//! Windows uses the interactive token's `SeShutdownPrivilege`. macOS sleeps through IOKit and
-//! has no unprivileged public reboot or shutdown; its host restarts through the login agent or
-//! by reopening the app. Other platforms have no executor; the mgmt route answers `501`.
+//! [`pf_power`] sleeps, reboots and shuts down the machine; this module words its refusals for
+//! a host's operator and restarts the host process itself.
 //!
-//! [`probe`] and [`act`] block on a D-Bus round trip or a Win32 call. Call them
-//! from `spawn_blocking`. The dedicated thread matches
-//! [`crate::sleep_inhibit::acquire`]: a nested `block_on` panics on a tokio worker.
+//! On Linux `packaging/linux/49-punktfunk-power.rules` authorizes group `punktfunk`. A foreign
+//! inhibitor or a second local user makes logind refuse, and that is a `409 blocked`. The door
+//! has no session, so `49-punktfunk-door.rules` grants it the second-user variants. A Mac host
+//! restarts through the login agent or by reopening the app. Other platforms have no executor;
+//! the mgmt route answers `501`.
+//!
+//! [`probe`] and [`act`] block. Call them from `spawn_blocking`.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerVerb {
@@ -131,7 +129,6 @@ impl Availability {
     }
 
     /// Unavailable for the system's own words.
-    #[cfg(target_os = "linux")]
     fn no(reason: impl Into<String>) -> Availability {
         Availability {
             available: false,
@@ -169,146 +166,66 @@ pub fn supported() -> bool {
     ))
 }
 
-/// One logind `Manager` call on a dedicated thread (a nested `block_on` panics on a
-/// tokio worker). The D-Bus error text is the reason the caller surfaces.
-#[cfg(target_os = "linux")]
-fn logind_call<T, A>(method: &'static str, args: A) -> Result<T, String>
-where
-    T: for<'de> serde::Deserialize<'de> + ashpd::zbus::zvariant::Type + Send + 'static,
-    A: serde::Serialize + ashpd::zbus::zvariant::DynamicType + Send + Sync + 'static,
-{
-    std::thread::spawn(move || -> Result<T, String> {
-        use ashpd::zbus;
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())?;
-        rt.block_on(async {
-            let conn = zbus::Connection::system()
-                .await
-                .map_err(|e| e.to_string())?;
-            let reply = conn
-                .call_method(
-                    Some("org.freedesktop.login1"),
-                    "/org/freedesktop/login1",
-                    Some("org.freedesktop.login1.Manager"),
-                    method,
-                    &args,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            reply.body().deserialize().map_err(|e| e.to_string())
-        })
-    })
-    .join()
-    .map_err(|_| "logind call thread panicked".to_string())?
-}
-
-/// Only logind `"yes"` is available. `"challenge"` means polkit would prompt
-/// (host user not in group `punktfunk`, or a second local session).
-#[cfg(target_os = "linux")]
-fn os_probe(verb: PowerVerb) -> Availability {
-    let method = match verb {
-        PowerVerb::Sleep => "CanSuspend",
-        PowerVerb::Reboot => "CanReboot",
-        PowerVerb::Shutdown => "CanPowerOff",
-        PowerVerb::Restart => return restart_probe(),
-    };
-    match logind_call::<String, ()>(method, ()) {
-        Ok(ans) if ans == "yes" => Availability::yes(),
-        Ok(ans) if ans == "challenge" => Availability::refused("host_power_needs_authorization"),
-        Ok(ans) if ans == "na" => Availability::refused("host_power_not_supported_here"),
-        Ok(ans) => Availability::no(format!("logind answered {ans:?}")),
-        Err(e) => Availability::no(format!("no logind: {e}")),
-    }
-}
-
-/// `interactive = false`: a polkit challenge fails instead of prompting. The
-/// caller must already have released our inhibitor; a foreign one still standing
-/// makes logind refuse, and the error names the inhibitor.
-#[cfg(target_os = "linux")]
-pub fn act(verb: PowerVerb) -> Result<(), String> {
-    let method = match verb {
-        PowerVerb::Sleep => "Suspend",
-        PowerVerb::Reboot => "Reboot",
-        PowerVerb::Shutdown => "PowerOff",
-        PowerVerb::Restart => return restart_act(),
-    };
-    logind_call::<(), (bool,)>(method, (false,))
-}
-
-/// Reboot/shutdown skip a capability check: the interactive token holds
-/// `SeShutdownPrivilege` by default, and [`act`] enables it.
-#[cfg(target_os = "windows")]
-fn os_probe(verb: PowerVerb) -> Availability {
+/// The machine's own verb; `None` for the restart of this process.
+fn machine(verb: PowerVerb) -> Option<pf_power::Verb> {
     match verb {
-        PowerVerb::Sleep => {
-            // SAFETY: no arguments, no aliasing — a capability query.
-            if unsafe { windows::Win32::System::Power::IsPwrSuspendAllowed() } {
-                Availability::yes()
-            } else {
-                Availability::refused("host_power_sleep_not_supported")
-            }
-        }
-        PowerVerb::Reboot | PowerVerb::Shutdown => Availability::yes(),
-        PowerVerb::Restart if std::env::var_os("PUNKTFUNK_SERVICE_CHILD").is_some() => {
-            Availability::yes()
-        }
-        PowerVerb::Restart => Availability::refused("host_restart_no_service"),
+        PowerVerb::Sleep => Some(pf_power::Verb::Sleep),
+        PowerVerb::Reboot => Some(pf_power::Verb::Reboot),
+        PowerVerb::Shutdown => Some(pf_power::Verb::Shutdown),
+        PowerVerb::Restart => None,
     }
 }
 
-/// `SeShutdownPrivilege` is present but disabled on an interactive token; a token
-/// without it fails here, before the OS call. The reason string is what the system
-/// event log records.
-#[cfg(target_os = "windows")]
+fn os_probe(verb: PowerVerb) -> Availability {
+    match machine(verb).map(pf_power::probe) {
+        None => restart_probe(),
+        Some(Ok(())) => Availability::yes(),
+        Some(Err(cause)) => refusal(cause),
+    }
+}
+
+/// What a host's operator reads for `cause`. Windows has one thing it may not support: sleep.
+fn refusal(cause: pf_power::Cause) -> Availability {
+    use pf_power::Cause;
+    match cause {
+        Cause::Challenge => Availability::refused("host_power_needs_authorization"),
+        Cause::NotSupported if cfg!(target_os = "windows") => {
+            Availability::refused("host_power_sleep_not_supported")
+        }
+        Cause::NotSupported if supported() => {
+            Availability::refused("host_power_not_supported_here")
+        }
+        Cause::NotSupported => Availability::refused("host_power_unsupported"),
+        Cause::NoLogind(_) | Cause::Other(_) => Availability::no(cause.to_string()),
+    }
+}
+
+/// The caller must already have released this host's own sleep inhibitor: logind refuses while
+/// any stands.
 pub fn act(verb: PowerVerb) -> Result<(), String> {
-    use windows::Win32::System::Power::SetSuspendState;
-    use windows::Win32::System::Shutdown::{
-        InitiateSystemShutdownExW, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER,
-        SHTDN_REASON_MINOR_OTHER,
-    };
-
-    if verb == PowerVerb::Restart {
-        // The service supervisor relaunches on this code without a crash backoff.
-        std::process::exit(RESTART_EXIT_CODE as i32);
+    match machine(verb) {
+        Some(verb) => pf_power::act(
+            verb,
+            "Requested from a Punktfunk client (host power action)",
+        )
+        .map_err(|cause| cause.to_string()),
+        None => restart_act(),
     }
+}
 
-    pf_frame::privilege::enable("SeShutdownPrivilege")
-        .map_err(|e| format!("enabling SeShutdownPrivilege: {e}"))?;
-
-    match verb {
-        PowerVerb::Sleep => {
-            // SAFETY: SetSuspendState(hibernate, force, disable_wake) all false:
-            // suspend, honor other apps' wake locks, do not force.
-            if unsafe { SetSuspendState(false, false, false) } {
-                Ok(())
-            } else {
-                Err(format!(
-                    "SetSuspendState failed: {}",
-                    windows::core::Error::from_thread()
-                ))
-            }
-        }
-        PowerVerb::Restart => unreachable!("handled above"),
-        PowerVerb::Reboot | PowerVerb::Shutdown => {
-            let reason = windows::core::HSTRING::from(
-                "Requested from a Punktfunk client (host power action)",
-            );
-            // SAFETY: local machine (None); `reason` lives across the call.
-            unsafe {
-                InitiateSystemShutdownExW(
-                    None,
-                    &reason,
-                    0,    // no countdown; sessions were already ended
-                    true, // force-close apps; nobody is at the console
-                    verb == PowerVerb::Reboot,
-                    SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
-                )
-            }
-            .map_err(|e| format!("InitiateSystemShutdownExW: {e}"))
-        }
+#[cfg(target_os = "windows")]
+fn restart_probe() -> Availability {
+    if std::env::var_os("PUNKTFUNK_SERVICE_CHILD").is_some() {
+        Availability::yes()
+    } else {
+        Availability::refused("host_restart_no_service")
     }
+}
+
+/// The service supervisor relaunches on this code without a crash backoff.
+#[cfg(target_os = "windows")]
+fn restart_act() -> Result<(), String> {
+    std::process::exit(RESTART_EXIT_CODE as i32)
 }
 
 /// How a Mac host comes back from `host.restart`.
@@ -367,72 +284,42 @@ fn reopener(
     sh
 }
 
-/// Sleep, and restart when something will start the host again. The console user may sleep the
-/// Mac, as `pmset sleepnow` does. Restarting or shutting down the Mac itself is not offered.
+/// Restart when something will start the host again.
 #[cfg(target_os = "macos")]
-fn os_probe(verb: PowerVerb) -> Availability {
-    match verb {
-        PowerVerb::Sleep => Availability::yes(),
-        PowerVerb::Restart if mac_restart_here() != MacRestart::Refused => Availability::yes(),
-        PowerVerb::Restart => Availability::refused("host_restart_no_user_service"),
-        PowerVerb::Reboot | PowerVerb::Shutdown => {
-            Availability::refused("host_power_not_supported_here")
+fn restart_probe() -> Availability {
+    match mac_restart_here() {
+        MacRestart::Refused => Availability::refused("host_restart_no_user_service"),
+        MacRestart::Agent | MacRestart::Reopen(_) => Availability::yes(),
+    }
+}
+
+/// Stops as the stop signal does, then comes back.
+#[cfg(target_os = "macos")]
+fn restart_act() -> Result<(), String> {
+    match mac_restart_here() {
+        MacRestart::Agent => crate::native::stop_exiting(RESTART_EXIT_CODE as i32),
+        MacRestart::Reopen(app) => {
+            // What the operator set, not what `host.env` gave: the file is read again.
+            let env = std::env::vars_os().filter(|(k, _)| {
+                k.to_string_lossy().starts_with("PUNKTFUNK_")
+                    && !crate::hostsys::app_loop::from_host_env(k)
+            });
+            reopener(std::process::id(), &app, env, "/usr/bin/open")
+                .spawn()
+                .map_err(|e| format!("start the relauncher: {e}"))?;
+            crate::native::stop_self()
         }
-    }
-}
-
-/// Asks the power manager to sleep now. Our display-awake assertion is an idle one, which a
-/// deliberate sleep overrides. A restart stops as the stop signal does, then comes back.
-#[cfg(target_os = "macos")]
-pub fn act(verb: PowerVerb) -> Result<(), String> {
-    use objc2_io_kit::{kIOMainPortDefault, kIOReturnSuccess, IOPMFindPowerManagement};
-    use objc2_io_kit::{IOPMSleepSystem, IOServiceClose};
-    if verb == PowerVerb::Restart {
-        return match mac_restart_here() {
-            MacRestart::Agent => crate::native::stop_exiting(RESTART_EXIT_CODE as i32),
-            MacRestart::Reopen(app) => {
-                // What the operator set, not what `host.env` gave: the file is read again.
-                let env = std::env::vars_os().filter(|(k, _)| {
-                    k.to_string_lossy().starts_with("PUNKTFUNK_")
-                        && !crate::hostsys::app_loop::from_host_env(k)
-                });
-                reopener(std::process::id(), &app, env, "/usr/bin/open")
-                    .spawn()
-                    .map_err(|e| format!("start the relauncher: {e}"))?;
-                crate::native::stop_self()
-            }
-            MacRestart::Refused => Err("nothing would start the host again".into()),
-        };
-    }
-    if verb != PowerVerb::Sleep {
-        return Err("not supported on this host platform".into());
-    }
-    // SAFETY: `kIOMainPortDefault` is IOKit's constant default main port, read once.
-    let port = IOPMFindPowerManagement(unsafe { kIOMainPortDefault });
-    if port == 0 {
-        return Err("IOPMFindPowerManagement: no power manager connection".into());
-    }
-    let rc = IOPMSleepSystem(port);
-    IOServiceClose(port);
-    if rc == kIOReturnSuccess {
-        Ok(())
-    } else {
-        Err(format!("IOPMSleepSystem: {rc:#x}"))
+        MacRestart::Refused => Err("nothing would start the host again".into()),
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn os_probe(_verb: PowerVerb) -> Availability {
-    unsupported()
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn unsupported() -> Availability {
+fn restart_probe() -> Availability {
     Availability::refused("host_power_unsupported")
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-pub fn act(_verb: PowerVerb) -> Result<(), String> {
+fn restart_act() -> Result<(), String> {
     Err("not supported on this host platform".into())
 }
 

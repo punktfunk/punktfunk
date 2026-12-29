@@ -4,7 +4,7 @@
 //! It stands in the middle of the room its screen leaves, or alone on a screen as a takeover's
 //! does, and fades in as it comes and out as it leaves.
 
-use super::pill::Pill;
+use super::button::Button;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{space, Fonts, Frame};
 use crate::view::prelude::*;
@@ -29,7 +29,7 @@ pub(crate) fn Notice(
     autofocus: bool,
     /// What the first button's node is called.
     id: Option<String>,
-    /// Set, a press on a button is OK only where it has focus ([`Pill`]).
+    /// Set, a press on a button is OK only where it has focus ([`Button`]).
     aims: Option<bool>,
     /// OK, a click or a tap on a button.
     onpick: Option<EventHandler<usize>>,
@@ -60,7 +60,7 @@ pub(crate) fn Notice(
                 column { height: BUTTON_AIR }
                 row { gap: space::CONTROL_GAP,
                     for (i, label) in buttons.into_iter().enumerate() {
-                        Pill {
+                        Button {
                             key: "{i}",
                             label,
                             id: id.clone().filter(|_| i == 0),

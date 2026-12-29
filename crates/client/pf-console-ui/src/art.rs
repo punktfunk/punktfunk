@@ -1,5 +1,6 @@
 //! Poster art for the library screens: the decode off the drawing thread, the cache size
-//! and budget, one screen's covers ([`Covers`]) and the covers screens share.
+//! and budget, one screen's covers ([`Covers`]) and the covers screens share. The pictures a
+//! page draws large are in [`pictures`].
 
 use crate::grid::{GRID_H, GRID_W};
 use crate::library::{LibraryGame, LibraryShared};
@@ -8,7 +9,12 @@ use skia_safe::{Data, Image};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
+
+// No screen draws one yet.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod pictures;
 
 /// Covers a screen keeps decoded, and how many places past the first drawn one it decodes.
 /// At [`ART_CACHE_W`] each raster with its mips is ~0.7 MB of RAM, and its texture as much
@@ -17,6 +23,9 @@ use std::sync::Arc;
 pub(crate) struct ArtBudget {
     pub(crate) held: usize,
     pub(crate) ahead: usize,
+    /// Titles whose wide picture and logo a page keeps decoded: the one in focus and those beside
+    /// it. A picture that fills a 1080p window is 11 MB with its mips.
+    pub(crate) wide: usize,
 }
 
 impl ArtBudget {
@@ -24,11 +33,13 @@ impl ArtBudget {
     pub(crate) const DESKTOP: Self = Self {
         held: 160,
         ahead: 48,
+        wide: 4,
     };
     /// A TV shares 1–2 GB between the app, the GPU and the stream's decoder.
     const TV: Self = Self {
         held: 64,
         ahead: 24,
+        wide: 3,
     };
 
     pub(crate) fn of(device: &crate::screens::Device) -> Self {
@@ -121,49 +132,83 @@ type ArtDone = (String, Option<crate::library::DecodedPoster>);
 /// Twice the covers a frame asks for, so a decoder that keeps up never reaches it.
 pub(crate) const DECODE_QUEUE: usize = 16;
 
-/// A screen's covers decoded off the thread that draws: one worker, started on first use and
-/// stopped with the screen. A TV can spend ~90 ms on one cover, a dropped frame each on the
-/// render thread, and a screen that only has a cover's bytes must decode it itself.
-#[derive(Default)]
-pub(crate) struct ArtDecoder {
+/// One thread that runs `run` on each job sent to it, in order: started with the first job and
+/// stopped with its owner.
+struct Worker<J, D> {
+    run: fn(J) -> D,
     #[cfg_attr(test, allow(dead_code))]
-    jobs: Option<std::sync::mpsc::Sender<ArtJob>>,
-    #[cfg_attr(test, allow(dead_code))]
-    done: Option<std::sync::mpsc::Receiver<ArtDone>>,
-    pending: std::collections::HashSet<String>,
-    /// Tests decode inline so a frame count stays deterministic.
+    ends: Option<(Sender<J>, Receiver<D>)>,
+    /// Tests run a job where it is sent, so a frame count stays deterministic.
     #[cfg(test)]
-    ready: Vec<(String, Option<Image>)>,
+    ready: Vec<D>,
+}
+
+impl<J: Send + 'static, D: Send + 'static> Worker<J, D> {
+    fn new(run: fn(J) -> D) -> Self {
+        Worker {
+            run,
+            ends: None,
+            #[cfg(test)]
+            ready: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, job: J) {
+        let run = self.run;
+        #[cfg(test)]
+        self.ready.push(run(job));
+        #[cfg(not(test))]
+        {
+            let (jobs, _) = self.ends.get_or_insert_with(|| {
+                let (jobs, rx) = std::sync::mpsc::channel::<J>();
+                let (tx, done) = std::sync::mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("pf-console-art".into())
+                    .spawn(move || {
+                        for job in rx {
+                            if tx.send(run(job)).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                (jobs, done)
+            });
+            let _ = jobs.send(job);
+        }
+    }
+
+    /// The jobs finished since the last call.
+    fn done(&mut self) -> Vec<D> {
+        #[cfg(test)]
+        let out = std::mem::take(&mut self.ready);
+        #[cfg(not(test))]
+        let out = (self.ends.as_ref()).map_or_else(Vec::new, |(_, rx)| rx.try_iter().collect());
+        out
+    }
+}
+
+/// A screen's covers decoded off the thread that draws, by one [`Worker`]. A TV can spend ~90 ms
+/// on one cover, a dropped frame each on the render thread, and a screen that only has a cover's
+/// bytes must decode it itself.
+pub(crate) struct ArtDecoder {
+    worker: Worker<ArtJob, ArtDone>,
+    pending: HashSet<String>,
+}
+
+impl Default for ArtDecoder {
+    fn default() -> Self {
+        ArtDecoder {
+            worker: Worker::new(|(id, bytes, k)| (id, decode_poster_off_thread(&bytes, k))),
+            pending: HashSet::new(),
+        }
+    }
 }
 
 impl ArtDecoder {
     /// Decode `bytes` at `k` for `id`, unless it is already on its way.
     pub(crate) fn want(&mut self, id: String, bytes: Arc<[u8]>, k: f64) {
-        if !self.pending.insert(id.clone()) {
-            return;
-        }
-        #[cfg(test)]
-        {
-            self.ready.push((id, decode_poster(&bytes, k)));
-        }
-        #[cfg(not(test))]
-        {
-            let jobs = self.jobs.get_or_insert_with(|| {
-                let (jobs, rx) = std::sync::mpsc::channel::<ArtJob>();
-                let (tx, done) = std::sync::mpsc::channel();
-                self.done = Some(done);
-                let _ = std::thread::Builder::new()
-                    .name("pf-console-art".into())
-                    .spawn(move || {
-                        for (id, bytes, k) in rx {
-                            if tx.send((id, decode_poster_off_thread(&bytes, k))).is_err() {
-                                return;
-                            }
-                        }
-                    });
-                jobs
-            });
-            let _ = jobs.send((id, bytes, k));
+        if self.pending.insert(id.clone()) {
+            self.worker.send((id, bytes, k));
         }
     }
 
@@ -178,18 +223,11 @@ impl ArtDecoder {
 
     /// Decodes finished since the last call; `None` for a cover that would not decode.
     pub(crate) fn finished(&mut self) -> Vec<(String, Option<Image>)> {
-        #[cfg(test)]
-        let out: Vec<_> = std::mem::take(&mut self.ready);
-        #[cfg(not(test))]
-        let out: Vec<_> = self.done.as_ref().map_or_else(Vec::new, |rx| {
-            rx.try_iter()
-                .map(|(id, p)| (id, p.map(crate::library::DecodedPoster::into_image)))
-                .collect()
+        let done = self.worker.done().into_iter().map(|(id, poster)| {
+            self.pending.remove(&id);
+            (id, poster.map(crate::library::DecodedPoster::into_image))
         });
-        for (id, _) in &out {
-            self.pending.remove(id);
-        }
-        out
+        done.collect()
     }
 }
 
@@ -201,8 +239,8 @@ pub(crate) fn decode_poster(bytes: &[u8], k: f64) -> Option<Image> {
     let started = std::time::Instant::now();
     let data = Data::new_copy(bytes);
     // Decoding at the size we keep, rather than in full and then resampling, is most of the
-    // cost of filling a shelf: see [`decode_near_cache_size`].
-    let (img, native_scaled) = match decode_near_cache_size(&data, k) {
+    // cost of filling a shelf: see [`decode_near`].
+    let (img, native_scaled) = match decode_near(&data, |src| art_cache_size(src, k)) {
         Some(img) => (img, true),
         None => (Image::from_encoded(data)?, false),
     };
@@ -222,7 +260,8 @@ pub(crate) fn decode_poster(bytes: &[u8], k: f64) -> Option<Image> {
     Some(mipped.unwrap_or(out))
 }
 
-/// Decode straight to (or just above) the size the cache keeps, using the codec's own scaling.
+/// Decode straight to (or just above) the size that is kept, using the codec's own scaling.
+/// `want` gives that size for the stored one, in the same proportions.
 ///
 /// A JPEG scales in the DCT — 1/2, 3/8, 1/4 and so on come out of the decoder for a fraction
 /// of the work a full decode costs, and a 600×900 cover into a 300×450 cache is exactly the
@@ -230,19 +269,19 @@ pub(crate) fn decode_poster(bytes: &[u8], k: f64) -> Option<Image> {
 ///
 /// `None` when the codec cannot help — an unsupported format, or art already small enough to
 /// keep whole — and the caller falls back to decoding it in full.
-fn decode_near_cache_size(data: &Data, k: f64) -> Option<Image> {
+fn decode_near(data: &Data, want: impl Fn((i32, i32)) -> (i32, i32)) -> Option<Image> {
     let mut codec = skia_safe::codec::Codec::from_data(data.clone())?;
     let src = codec.dimensions();
-    let want = art_cache_size((src.width, src.height), k);
+    let want = want((src.width, src.height));
     if want == (src.width, src.height) {
         return None;
     }
-    // Width alone: `art_cache_size` keeps the source aspect, so both axes carry one scale.
+    // Width alone: `want` keeps the source aspect, so both axes carry one scale.
     let desired = want.0 as f32 / src.width as f32;
     let native = codec.get_scaled_dimensions(desired);
     // A codec that only offers the original size has nothing to give here — and one that
     // UNDERSHOOTS is refused rather than accepted: `get_scaled_dimensions` approximates, and a
-    // decode below the cache size would quietly make every cover softer than the full decode
+    // decode below that size would quietly make every picture softer than the full decode
     // and resample. Both cases fall back to the full decode.
     if native == src || native.width < want.0 || native.height < want.1 {
         return None;
@@ -258,6 +297,35 @@ const ADOPT_PER_FRAME: usize = 4;
 /// Covers at the size they are drawn at, by their title's id.
 pub(crate) type Decoded = HashMap<String, Image>;
 
+/// A decoded picture. It is another one only where Skia has another image.
+#[derive(Clone, Debug)]
+pub(crate) struct Pic(pub(crate) Image);
+
+impl PartialEq for Pic {
+    fn eq(&self, other: &Pic) -> bool {
+        self.0.unique_id() == other.0.unique_id()
+    }
+}
+
+/// A screen's covers as its components take them ([`Covers::shown`]). They are the same ones as long
+/// as none came or went.
+#[cfg_attr(not(test), allow(dead_code))] // No screen hands it on yet.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Shown(pub(crate) Rc<Decoded>);
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Shown {
+    pub(crate) fn get(&self, id: &str) -> Option<Pic> {
+        self.0.get(id).cloned().map(Pic)
+    }
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Shown) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// One screen's covers: the images it draws, what its decoder is working on, and when it
 /// last drew each title, so eviction drops the cover longest off screen. The screen hands
 /// in its titles and their display order; the bytes stay in [`LibraryShared`].
@@ -265,6 +333,12 @@ pub(crate) struct Covers {
     /// Decoded rasters at draw size, mips baked ([`decode_poster`]). Not deferred encoded.
     /// Shared with what a screen is drawn from, which is another one only once a cover changed.
     pub(crate) art: Rc<Decoded>,
+    /// When each cover this screen had to wait for joined `art`, by [`Self::t`], for the fade over
+    /// its placeholder. One that another screen handed on has no entry: it was there already.
+    pub(crate) came: Rc<HashMap<String, f64>>,
+    /// The screen's clock, seconds, as its painters read it. Its frame sets it with
+    /// [`Self::art_k`]; while none does, each cover counts as long there.
+    pub(crate) t: f64,
     /// Posters Skia could not decode; asked once, not every frame.
     art_failed: HashSet<String>,
     /// Covers this screen has only the bytes of, decoding off the render thread.
@@ -294,6 +368,8 @@ impl Default for Covers {
     fn default() -> Self {
         Covers {
             art: Rc::default(),
+            came: Rc::default(),
+            t: 0.0,
             art_failed: HashSet::new(),
             decoder: ArtDecoder::default(),
             arriving: VecDeque::new(),
@@ -313,6 +389,7 @@ impl Covers {
     /// A list from another host: drop every cover, its stamp and its failed decode.
     pub(crate) fn clear(&mut self) {
         self.art = Rc::default();
+        self.came = Rc::default();
         self.art_seen.clear();
         self.art_failed.clear();
     }
@@ -381,6 +458,7 @@ impl Covers {
             };
             share_cover(fp, &id, self.art_k, &img, self.art_budget.held);
             if !self.art.contains_key(&id) {
+                Rc::make_mut(&mut self.came).insert(id.clone(), self.t);
                 Rc::make_mut(&mut self.art).insert(id, img);
             }
         }
@@ -390,6 +468,18 @@ impl Covers {
     /// keeps drawing underneath, so its poster is never the one evicted.
     pub(crate) fn poster(&self, id: &str) -> Option<&Image> {
         self.art.get(id)
+    }
+
+    /// What this screen's components draw their covers from.
+    #[cfg_attr(not(test), allow(dead_code))] // No screen hands it on yet.
+    pub(crate) fn shown(&self) -> Shown {
+        Shown(self.art.clone())
+    }
+
+    /// `game` has a cover, here or on its way: its host names one, and it has not failed to decode.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn pictured(&self, game: &LibraryGame) -> bool {
+        game.art.has(pf_client_core::library::ArtKind::Cover) && !self.art_failed.contains(&game.id)
     }
 
     /// The launch hold draws `id`'s cover, one of `games`: decoded and kept like a tile in
@@ -487,6 +577,7 @@ impl Covers {
         let live: Vec<String> = self.art.keys().cloned().collect();
         for id in art_to_evict(&live, &self.art_seen, self.art_budget.held) {
             Rc::make_mut(&mut self.art).remove(&id);
+            Rc::make_mut(&mut self.came).remove(&id);
             self.art_seen.remove(&id);
         }
     }

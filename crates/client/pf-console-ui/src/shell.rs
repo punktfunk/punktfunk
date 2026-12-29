@@ -2382,14 +2382,23 @@ impl Shell {
     }
 
     /// Back on the tab strip. The same button backs out of every screen, so exit is a
-    /// question, not a press. Where the device cannot quit the press does nothing, and a TV
-    /// remote's Menu is the system's (`at_root`).
+    /// question, not a press; where the device offers its power, exit is a row of that menu.
+    /// Where the device cannot quit the press does nothing, and a TV remote's Menu is the
+    /// system's (`at_root`).
     fn ask_exit(&mut self) -> Option<MenuPulse> {
+        use crate::screens::{power::PowerMenu, prompt::Question};
+        use crate::view::Hosted;
         if !self.device.can_quit() {
             return Some(MenuPulse::Boundary);
         }
-        let exit = crate::view::Hosted::of(crate::screens::prompt::Question::exit());
-        self.apply_nav(Nav::Push(Box::new(Screen::Prompt(exit))));
+        let actions = self.console.device_actions();
+        let screen = if actions.is_empty() {
+            Screen::Prompt(Hosted::of(Question::exit()))
+        } else {
+            let menu = PowerMenu::new(actions, &self.hosts, &self.settings);
+            Screen::Power(Hosted::of(menu))
+        };
+        self.apply_nav(Nav::Push(Box::new(screen)));
         Some(MenuPulse::Open)
     }
 
@@ -2543,6 +2552,9 @@ fn stand_in_games() -> Vec<crate::library::LibraryGame> {
         developer: None,
         year: None,
         genres: Vec::new(),
+        description: None,
+        players: None,
+        art: Default::default(),
         age_ratings: Vec::new(),
         stats: None,
         running: i == 1,

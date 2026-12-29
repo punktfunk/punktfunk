@@ -29,13 +29,27 @@ use std::time::Instant;
 /// back here.
 pub const DEFAULT_MGMT_PORT: u16 = 47990;
 
-/// Cover URLs as the host sends them: CDN for custom entries, host-relative
-/// `/api/v1/library/art/...` for Steam. Wire also has `logo`; it is not a poster
-/// kind, so it is not a field here.
+/// Which picture of a title a place shows ([`Artwork::candidates`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArtKind {
+    /// What a grid's 2:3 tile shows: the portrait, else the header, else the hero.
+    Cover,
+    /// What a page has behind it: the hero. Not the header: a store draws the title's name
+    /// into that one, and it is too small to fill a page.
+    Wide,
+    /// What a tile that opens wide shows of a title with no hero: the header. It says the
+    /// title's name itself, so nothing is set on it.
+    Header,
+    /// The title's name as a picture with a transparent background, to lie over the wide one.
+    Logo,
+}
+
+/// A title's pictures as the host names them: a CDN's URL, or the host-relative
+/// `/api/v1/library/art/...` of one the host serves itself.
 ///
 /// `Serialize` so [`crate::library_cache`] can write a catalog back verbatim.
 /// `skip_serializing_if` keeps omitted host fields omitted, not `null`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Artwork {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portrait: Option<String>,
@@ -43,13 +57,35 @@ pub struct Artwork {
     pub hero: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
 }
 
 impl Artwork {
+    /// The pictures that serve as `kind`, best first.
+    fn of(&self, kind: ArtKind) -> impl Iterator<Item = &String> {
+        let named = match kind {
+            ArtKind::Cover => [&self.portrait, &self.header, &self.hero],
+            ArtKind::Wide => [&self.hero, &None, &None],
+            ArtKind::Header => [&self.header, &None, &None],
+            ArtKind::Logo => [&self.logo, &None, &None],
+        };
+        named.into_iter().flatten()
+    }
+
+    /// Whether the host names a picture that serves as `kind`.
+    pub fn has(&self, kind: ArtKind) -> bool {
+        self.of(kind).next().is_some()
+    }
+
+    /// The URLs to try for a cover, best first, host-relative ones at `base`.
     pub fn poster_candidates(&self, base: &str) -> Vec<String> {
-        [&self.portrait, &self.header, &self.hero]
-            .into_iter()
-            .flatten()
+        self.candidates(ArtKind::Cover, base)
+    }
+
+    /// The URLs to try for the picture of `kind`, best first, host-relative ones at `base`.
+    pub fn candidates(&self, kind: ArtKind, base: &str) -> Vec<String> {
+        self.of(kind)
             .map(|u| {
                 if u.starts_with('/') {
                     format!("{base}{u}")
@@ -60,9 +96,9 @@ impl Artwork {
             .collect()
     }
 
-    /// Separate from `poster_candidates` so the caller need not invent a `base`.
+    /// Whether there is nothing to show as a cover. A logo alone is no cover.
     pub fn is_empty(&self) -> bool {
-        self.portrait.is_none() && self.header.is_none() && self.hero.is_none()
+        !self.has(ArtKind::Cover)
     }
 }
 
@@ -88,6 +124,20 @@ pub struct GameEntry {
     pub release_year: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<String>,
+    /// What a title's page says about it. A text over [`DESCRIPTION_MAX`] is cut as it is read.
+    #[serde(
+        default,
+        deserialize_with = "cut_description",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub description: Option<String>,
+    /// How many can play at once on one machine.
+    #[serde(
+        default,
+        deserialize_with = "lenient_count",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub players: Option<u8>,
     /// What age boards gave the title, which the shelf's age filter goes by.
     #[serde(
         default,
@@ -114,6 +164,27 @@ pub struct GameEntry {
     /// from a host that sets nothing, or predates game overrides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<GameOverrides>,
+}
+
+/// Bytes kept of a title's description. A catalog has thousands of titles, each text is held
+/// twice and cached once, and the host passes on what a library plugin sends at any length.
+const DESCRIPTION_MAX: usize = 16 * 1024;
+
+fn cut_description<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let mut text = Option::<String>::deserialize(d)?;
+    if let Some(t) = text.as_mut().filter(|t| t.len() > DESCRIPTION_MAX) {
+        let whole = (0..=DESCRIPTION_MAX).rev().find(|&i| t.is_char_boundary(i));
+        t.truncate(whole.unwrap_or(0));
+        t.shrink_to_fit();
+    }
+    Ok(text)
+}
+
+/// A count that does not fit reads as absent, as it does on the host: one title's number must
+/// not fail the whole catalog.
+fn lenient_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| u8::try_from(v.as_u64()?).ok()))
 }
 
 /// The limits a shelf of `games` offers in its age filter: none when no title has a rating.
@@ -3153,6 +3224,7 @@ mod tests {
             portrait: Some("/api/v1/library/art/steam:570/portrait".into()),
             hero: Some("https://cdn.example/hero.jpg".into()),
             header: Some("/api/v1/library/art/steam:570/header".into()),
+            logo: Some("/api/v1/library/art/steam:570/logo".into()),
         };
         assert_eq!(
             art.poster_candidates("https://192.168.1.42:47990"),
@@ -3165,6 +3237,34 @@ mod tests {
         assert!(Artwork::default()
             .poster_candidates("https://h:47990")
             .is_empty());
+    }
+
+    /// Each kind has its own pictures: a header never stands in for the wide one, and a logo is
+    /// no cover.
+    #[test]
+    fn a_kind_names_only_the_pictures_that_serve_it() {
+        let named = |json: &str| serde_json::from_str::<Artwork>(json).unwrap();
+        let kinds = [
+            ArtKind::Cover,
+            ArtKind::Wide,
+            ArtKind::Header,
+            ArtKind::Logo,
+        ];
+        let has = |art: &Artwork| kinds.map(|kind| art.has(kind));
+        let four = named(r#"{"portrait":"/p","hero":"/h","logo":"/l","header":"/w"}"#);
+        assert_eq!(has(&four), [true; 4]);
+        assert_eq!(four.candidates(ArtKind::Wide, "https://h"), ["https://h/h"]);
+        assert_eq!(
+            four.candidates(ArtKind::Header, "https://h"),
+            ["https://h/w"]
+        );
+        assert_eq!(four.candidates(ArtKind::Logo, "https://h"), ["https://h/l"]);
+        let header = named(r#"{"header":"/w"}"#);
+        assert_eq!(has(&header), [true, false, true, false]);
+        let logo = named(r#"{"logo":"/l"}"#);
+        assert_eq!(has(&logo), [false, false, false, true]);
+        assert!(logo.is_empty(), "nothing to show as a cover");
+        assert_eq!(has(&named("{}")), [false; 4]);
     }
 
     #[test]
@@ -3185,6 +3285,56 @@ mod tests {
             games[1].platform.is_none(),
             "pre-metadata hosts still parse"
         );
+    }
+
+    /// The logo, the description and the player count, as the host's flattened metadata sends
+    /// them. A count that does not fit costs the title its count and nothing else, and what a
+    /// host leaves out stays out of the cache's copy.
+    #[test]
+    fn game_entry_keeps_what_a_titles_page_shows() {
+        let wire = r#"[
+            {"id":"custom:a","store":"custom","title":"A","description":"Rip and tear.",
+             "players":4,"publisher":"id","tags":["kids"],"region":"World",
+             "art":{"hero":"/h","logo":"/api/v1/library/art/custom:a/logo?v=1"}},
+            {"id":"custom:b","store":"custom","title":"B","art":{},"players":300},
+            {"id":"custom:c","store":"custom","title":"C","art":{},"players":"two"},
+            {"id":"custom:d","store":"custom","title":"D","art":{}}
+        ]"#;
+        let games: Vec<GameEntry> = serde_json::from_str(wire).unwrap();
+        let cached = serde_json::to_string(&games).unwrap();
+        let back: Vec<GameEntry> = serde_json::from_str(&cached).unwrap();
+        for list in [&games, &back] {
+            assert_eq!(list[0].description.as_deref(), Some("Rip and tear."));
+            assert_eq!(
+                list[0].art.logo.as_deref(),
+                Some("/api/v1/library/art/custom:a/logo?v=1")
+            );
+            let players: Vec<_> = list.iter().map(|g| g.players).collect();
+            assert_eq!(players, [Some(4), None, None, None]);
+            assert_eq!(list[3].description, None);
+        }
+        let plain = serde_json::to_string(&games[3]).unwrap();
+        for key in ["logo", "description", "players"] {
+            assert!(!plain.contains(key), "{key} in {plain}");
+        }
+    }
+
+    /// A description over the limit is cut before the character that crosses it. One that just
+    /// fits is kept whole.
+    #[test]
+    fn a_long_description_is_cut_at_a_character() {
+        let read = |text: &str| {
+            let wire = serde_json::json!({
+                "id": "custom:a", "store": "custom", "title": "A", "description": text,
+            });
+            let game: GameEntry = serde_json::from_value(wire).unwrap();
+            game.description.unwrap()
+        };
+        let fits = "x".repeat(DESCRIPTION_MAX - 1);
+        let whole = format!("{fits}y");
+        assert_eq!(read(&whole), whole);
+        // The two bytes of `é` lie on either side of the limit.
+        assert_eq!(read(&format!("{fits}é and more")), fits);
     }
 
     #[cfg(fetch)]

@@ -93,10 +93,11 @@ pub use library::{
     DecodedPoster, DownloadsPush, LibraryGame, LibraryPhase, LibraryShared, Stale, TitleFiles,
 };
 pub use model::{
-    AppUpdate, BluetoothView, BtAdapter, BtStep, ConsoleBus, ConsoleCmd, ConsoleShared, FoundPad,
-    HiddenAnswer, HideAnswer, HostAction, HostRow, LicenseSection, OtherDevice, PadSessionPhase,
-    PadTestState, PairPhase, PairStatus, PresetChip, ProfilesAnswer, RequestKey, SeatWake,
-    SpeedPhase, SpeedStatus, UpdateAsk, UpdateEnd, UpdateHow, UpdateOffer, UpdatePhase, WakeStatus,
+    AppUpdate, BluetoothView, BtAdapter, BtStep, ConsoleBus, ConsoleCmd, ConsoleShared,
+    DeviceAction, DeviceVerb, FoundPad, HiddenAnswer, HideAnswer, HostAction, HostRow,
+    LicenseSection, OtherDevice, PadSessionPhase, PadTestState, PairPhase, PairStatus, PresetChip,
+    ProfilesAnswer, RequestKey, SeatWake, SpeedPhase, SpeedStatus, UpdateAsk, UpdateEnd, UpdateHow,
+    UpdateOffer, UpdatePhase, WakeStatus,
 };
 pub use platform::Platform;
 pub use ring::Ring;

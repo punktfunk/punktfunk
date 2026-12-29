@@ -10,12 +10,14 @@
 //! node's rectangle lies in the content of the scroll around it, so scrolling moves no
 //! rectangle and needs no layout.
 
+use super::flight::Flights;
 use super::motion::{Absent, Enter, Motion, Moved, Moves, Numbers, Recoil, To};
+use super::move_children::Noted;
 use super::places::Places;
 use super::scope::{FadesAs, Mounted};
 use super::scroll::Scroll;
 use super::window::Windowed;
-use super::{Axis, Group, Id, Input, Painted, Plate};
+use super::{Axis, Form, Group, Id, Input, Painted, Plate};
 use crate::anim::{Entrance, Spring, SPRING_C, SPRING_K, TRAY_C, TRAY_K};
 use crate::theme::{Finish, Fonts, Frame, Tone, Type};
 use crate::widgets::{PLATE_AIR, SOFT_EDGE};
@@ -325,9 +327,15 @@ pub(crate) enum Attr {
     Focusable(Option<f32>),
     /// Its painter alone shows that it has focus ([`super::Look::focus`]): no plate comes to it.
     Bare(bool),
-    /// The focus plate lies on its edge, a bright rim with nothing outside it and no wash: for what
-    /// stands nearer to its neighbour than a plate reaches.
+    /// How far past it the focus plate stands on every side, design units: at most
+    /// [`super::PLATE_OUTSET`], and that far without this.
+    Outset(Option<f32>),
+    /// The focus plate lies on its own edge, with its corner: for what stands in a card or nearer to
+    /// its neighbour than a plate reaches.
     Flush(bool),
+    /// The focus plate is one bright line inside its edge, without glass and shadow: for a picture
+    /// or a cell that fills its sheet. It goes before [`Attr::Flush`].
+    Outlined(bool),
     /// Nothing shows or says that something in it has focus, as while a screen waits for an answer.
     /// What has focus still takes every input.
     HidesFocus(bool),
@@ -381,6 +389,17 @@ pub(crate) enum Attr {
     /// its scroll on the cursor's spring. In no scroll it goes up or down with the tray that made it.
     /// Under Reduce Motion it is there at once, as every other node is.
     Glides(bool),
+    /// Where a layout gives a child of it another place or another size, the child goes there from
+    /// where it is drawn, on the spring of the focus plate. So does each node further in it that has
+    /// an [`Attr::Id`], as the cells in the rows of a grid have. What has an id is the same thing in
+    /// another node too, so it goes from the place of the one node to that of the other. All that
+    /// stands in a node that gets another size goes along with that.
+    ///
+    /// A place is one in this node: a new node, a scroll and another size of the whole tree move
+    /// nothing. What stands in a scroll in this node, or in another node with this attribute, does not
+    /// go by this one, and a child that [`Attr::Glides`] goes its own way. Under Reduce Motion each
+    /// child is at its new place at once.
+    MovesChildren(bool),
     /// Without this it leaves, and with it it comes back. It keeps its room either way. While it
     /// leaves and once it has, neither focus nor a pointer finds it or what it holds, and nothing in
     /// it hears an event. One that is shown from its first frame on is there at once.
@@ -452,6 +471,11 @@ pub(crate) enum Attr {
     /// It fades as one, in a layer as large as the surface: what it holds does not show through what
     /// lies on it. Else each painter fades by itself.
     FadesWhole(bool),
+    /// The key of a painter's picture. Where a page opens another one, or goes back to one, and both
+    /// have a painter with the same key in view, that is one picture: it goes over from its place in the
+    /// page that leaves to its place in the one that comes, and neither page draws it meanwhile. Its
+    /// corner is that of its [`Attr::Cut`], else that of its focus plate ([`super::flight`]).
+    FliesAs(Option<String>),
 }
 
 pub(super) struct Node {
@@ -462,8 +486,12 @@ pub(super) struct Node {
     pub(super) focusable: Option<f32>,
     /// [`Attr::Bare`]
     pub(super) bare: bool,
+    /// [`Attr::Outset`]
+    outset: Option<f32>,
     /// [`Attr::Flush`]
-    pub(super) flush: bool,
+    flush: bool,
+    /// [`Attr::Outlined`]
+    outlined: bool,
     /// [`Attr::HidesFocus`]
     hides_focus: bool,
     /// [`Attr::Autofocus`], and whether it has been listed as a target.
@@ -483,12 +511,16 @@ pub(super) struct Node {
     pub(super) dark: bool,
     /// [`Attr::Carousel`]
     pub(super) carousel: bool,
+    /// [`Attr::MovesChildren`]
+    pub(super) moves_children: bool,
     /// [`Attr::Over`]
     over: bool,
     /// [`Attr::FadesAs`]
     pub(super) fades_as: Option<FadesAs>,
     /// [`Attr::FadesWhole`]
     pub(super) fades_whole: bool,
+    /// [`Attr::FliesAs`]
+    pub(super) flies_as: Option<String>,
     /// [`Attr::Aims`]
     pub(super) aims: bool,
     /// [`Attr::Whole`]
@@ -525,6 +557,16 @@ pub(super) struct Node {
 }
 
 impl Node {
+    /// How the focus plate stands to it.
+    pub(super) fn form(&self) -> Form {
+        match self.outset {
+            _ if self.outlined => Form::Outlined,
+            _ if self.flush => Form::Flush,
+            Some(by) => Form::Free(by),
+            None => Form::default(),
+        }
+    }
+
     /// `rect`, which is where the node is laid out or drawn, with each side in its unrounded place.
     pub(super) fn exact(&self, rect: Rect) -> Rect {
         let off = self.off;
@@ -534,6 +576,37 @@ impl Node {
             rect.right + off.right,
             rect.bottom + off.bottom,
         )
+    }
+
+    /// `rect`, as large as the node is drawn on its way to a new size.
+    pub(super) fn drawn(&self) -> Rect {
+        let (r, (wide, high)) = (self.rect, self.moved.grown);
+        // The spring of a side runs past its goal, and nothing is narrower than nothing.
+        let (right, bottom) = ((r.right + wide).max(r.left), (r.bottom + high).max(r.top));
+        Rect::from_ltrb(r.left, r.top, right, bottom)
+    }
+
+    /// [`Motion::sides_left`]
+    pub(super) fn sides_left(&self) -> [Spring; 4] {
+        (self.motion.as_ref()).map_or([Spring::default(); 4], |m| m.sides_left())
+    }
+
+    /// It is drawn so much further to each side from here on ([`Motion::set_out`]).
+    pub(super) fn set_sides(&mut self, by: [Spring; 4]) {
+        let [left, top, right, bottom] = by.map(|by| by.pos as f32);
+        let m = &mut self.moved;
+        m.by = (m.by.0 + left, m.by.1 + top);
+        m.grown = (m.grown.0 + right - left, m.grown.1 + bottom - top);
+    }
+
+    /// None of it is there: it has yet to come, or it has left.
+    pub(super) fn hidden(&self) -> bool {
+        self.motion.as_ref().is_some_and(|m| m.there() == 0.0)
+    }
+
+    /// [`Attr::Glides`]
+    pub(super) fn glides(&self) -> bool {
+        self.motion.as_ref().is_some_and(|m| m.glides)
     }
 
     /// It is on its way out or has left, and with it all it holds.
@@ -701,8 +774,8 @@ pub(super) struct Carried {
 /// each in a [`Scope`]. A tree starts with one, and one that is drawn alone has no other.
 ///
 /// All a tree does it does in the scope that was entered last ([`Tree::enter`]). What crosses from
-/// one to another is a [`Kind::Mount`], which has another scope drawn in its place, and the focus
-/// plate ([`Tree::pass_plate`]).
+/// one to another is a [`Kind::Mount`], which has another scope drawn in its place, the focus plate
+/// ([`Tree::pass_plate`]), and a picture that two of them share ([`Attr::FliesAs`]).
 pub(crate) struct Tree {
     pub(super) nodes: TaffyTree<Node>,
     pub(super) now: Box<Scope>,
@@ -712,6 +785,8 @@ pub(crate) struct Tree {
     pub(super) others: Vec<Option<Box<Scope>>>,
     /// [`Tree::take_past_end`]
     pub(super) past_end: bool,
+    /// The pictures on their way from one scope to another.
+    pub(super) flights: Flights,
 }
 
 impl Deref for Tree {
@@ -740,6 +815,10 @@ pub(crate) struct Scope {
     filled: Vec<NodeId>,
     /// The scrolls with an [`Attr::Tight`].
     tight: Vec<NodeId>,
+    /// The nodes with an [`Attr::MovesChildren`], and where what they hold was drawn before the edits
+    /// that wait for a layout ([`Tree::note_around`]).
+    pub(super) movers: Vec<NodeId>,
+    pub(super) stood: Vec<Noted>,
     /// The nodes a frame visits, in tree order; `None` once an edit moved one. Boxed: a screen
     /// moves by value, and its tree with it.
     pub(super) order: Option<Box<Order>>,
@@ -793,8 +872,10 @@ pub(crate) struct Scope {
     pub(super) bump: Spring,
     pub(super) recoiling: Option<NodeId>,
     pub(super) bump_axis: Axis,
-    /// How much time its frames have been given, seconds.
+    /// How much time its frames have been given, seconds, and how much of it by the last one that
+    /// stepped what moves ([`Tree::advance`]).
     pub(super) age: f64,
+    pub(super) drawn_at: f64,
     /// The time a painter reads, where that is not [`Self::age`] ([`Tree::clock`]).
     pub(super) time: Option<f64>,
     /// This frame's Reduce Motion.
@@ -867,6 +948,7 @@ impl Default for Tree {
             at: 0,
             others: vec![None],
             past_end: false,
+            flights: Flights::default(),
         }
     }
 }
@@ -879,6 +961,8 @@ impl Scope {
             dirty: true,
             filled: Vec::new(),
             tight: Vec::new(),
+            movers: Vec::new(),
+            stood: Vec::new(),
             order: None,
             places: Places::default(),
             painted: Vec::new(),
@@ -907,6 +991,7 @@ impl Scope {
             recoiling: None,
             bump_axis: Axis::Vertical,
             age: 0.0,
+            drawn_at: -1.0,
             time: None,
             reduced: false,
             lifted: Vec::new(),
@@ -930,7 +1015,9 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         listens: Vec::new(),
         focusable: None,
         bare: false,
+        outset: None,
         flush: false,
+        outlined: false,
         hides_focus: false,
         autofocus: false,
         met: false,
@@ -941,9 +1028,11 @@ pub(super) fn leaf(nodes: &mut TaffyTree<Node>, kind: Kind) -> NodeId {
         cut: None,
         dark: false,
         carousel: false,
+        moves_children: false,
         over: false,
         fades_as: None,
         fades_whole: false,
+        flies_as: None,
         aims: false,
         whole: None,
         modal: false,
@@ -1027,6 +1116,7 @@ impl Tree {
 
     fn detach(&mut self, node: NodeId) {
         if let Some(from) = self.nodes.parent(node) {
+            self.note_around(node);
             self.nodes.remove_child(from, node).expect("take a child");
         }
     }
@@ -1052,6 +1142,7 @@ impl Tree {
     /// Removes `node` and all it holds. What in it has a way out ([`Attr::Exit`]) and is in view
     /// leaves first, in the place where it was, and the rest of the tree closes up at once.
     pub(crate) fn remove(&mut self, node: NodeId) {
+        self.note_around(node);
         self.work.edits += 1;
         self.touched();
         if self.up(node).any(|n| self.node(n).gone()) || !self.see_out(node) {
@@ -1173,16 +1264,19 @@ impl Tree {
         self.surfaces.retain(|s| s.node != node);
         self.leaving.retain(|n| *n != node);
         self.tight.retain(|n| *n != node);
+        self.movers.retain(|n| *n != node);
+        self.keep_motion(node);
         self.nodes.remove(node).expect("remove a node");
     }
 
-    /// Focus can go to where the last frame drew `node` no more, and not wait for the next one.
+    /// Focus can go to where the last frame drew `node` no more, and not wait for the next one. The
+    /// place that it leaves is the one it was laid out in, which the next one of a list takes.
     fn unplace(&mut self, node: NodeId) {
         let placed = &mut self.places.placed;
         if let Some(i) = placed.iter().position(|p| p.id == id(node)) {
             let was = placed.remove(i).rect;
             if self.focus == Some(node) {
-                self.vacated = Some(was);
+                self.vacated = Some(self.laid_out(node, was));
             }
             for s in &mut self.surfaces {
                 s.after -= usize::from(s.after > i);
@@ -1272,7 +1366,9 @@ impl Tree {
                 self.order = None;
             }
             Attr::Bare(on) => self.node_mut(node).bare = on,
+            Attr::Outset(by) => self.node_mut(node).outset = by,
             Attr::Flush(on) => self.node_mut(node).flush = on,
+            Attr::Outlined(on) => self.node_mut(node).outlined = on,
             Attr::HidesFocus(on) => self.node_mut(node).hides_focus = on,
             Attr::Autofocus(on) => self.node_mut(node).autofocus = on,
             Attr::Current(on) => self.node_mut(node).current = on,
@@ -1299,7 +1395,13 @@ impl Tree {
                 }
             }
             Attr::Label(label) => self.node_mut(node).label = label,
-            Attr::Id(id) => self.node_mut(node).id = id,
+            Attr::Id(id) => {
+                // Another thing stands there now, and the next layout has it set out for the place.
+                if self.node(node).id != id {
+                    self.dirty |= self.note_around(node);
+                }
+                self.node_mut(node).id = id;
+            }
             Attr::Painter(painter) => {
                 self.node_mut(node).kind = Kind::Paint(painter);
                 if !self.sized(node) {
@@ -1316,6 +1418,11 @@ impl Tree {
             Attr::Enter(enter) => self.motion(node).enter = enter,
             Attr::Exit(exit) => self.motion(node).exit = exit,
             Attr::Glides(on) => self.motion(node).glides = on,
+            Attr::MovesChildren(on) => {
+                self.node_mut(node).moves_children = on;
+                self.movers.retain(|n| *n != node);
+                self.movers.extend(on.then_some(node));
+            }
             Attr::Shown(on) => self.show(node, on),
             Attr::Held(far) => self.motion(node).held = far,
             Attr::Lifts(id) => self.motion(node).lifts = id,
@@ -1340,6 +1447,7 @@ impl Tree {
             }
             Attr::FadesAs(of) => self.node_mut(node).fades_as = of,
             Attr::FadesWhole(on) => self.node_mut(node).fades_whole = on,
+            Attr::FliesAs(key) => self.node_mut(node).flies_as = key,
             Attr::Style(style) => self.reword(node, |s, _| *s = style),
             Attr::Tone(tone) => self.reword(node, |_, t| *t = tone),
         }
@@ -1542,12 +1650,14 @@ impl Tree {
             }
             self.order = None;
         }
+        self.note_all(glides);
         let tight = self.tight();
         tight.iter().for_each(|(n, _)| self.share(*n, 1.0));
         self.arrange(ui, fonts, &room, anew);
         self.tighten(ui, fonts, &room, tight);
         self.settle(self.root, Rect::from_size(size), None, k, glides);
         self.turn_back();
+        self.set_children_out();
         self.room = Some(room);
         self.dirty = false;
         self.work.layouts += 1;
@@ -1820,8 +1930,7 @@ impl Tree {
     /// Where the last layout put a node that glides.
     fn glider(&self, node: NodeId) -> Option<Rect> {
         let n = self.node(node);
-        let glides = n.motion.as_ref().is_some_and(|m| m.glides);
-        (glides && n.born.is_some()).then_some(n.rect)
+        (n.glides() && n.born.is_some()).then_some(n.rect)
     }
 
     /// Has `node`, laid out anew in a parent that went `by`, set out for its place along `scroll` from
@@ -1864,7 +1973,8 @@ impl Tree {
     }
 
     /// Keeps the current target of `scroll` where it was on screen before a layout, with each thing
-    /// that was removed, and has every other thing the scroll holds set out from where it was.
+    /// that was removed, and has every other thing the scroll holds set out from where it was. One that
+    /// an [`Attr::MovesChildren`] moves sets out after the layout, as in any other container.
     fn hold(&mut self, scroll: NodeId, was: Held) {
         let by = was
             .current
@@ -1873,7 +1983,11 @@ impl Tree {
         s.scroll.offset = was.offset + by;
         s.scroll.clamp();
         let by = s.scroll.offset - was.offset;
+        let own = self.node(scroll).moves_children;
         for (node, at) in was.all {
+            if own && !self.node(node).glides() {
+                continue;
+            }
             let off = self.in_scroll(node, scroll) - at - by;
             if off.abs() > 0.01 {
                 self.motion(node).behind.pos -= f64::from(off);
@@ -1919,6 +2033,7 @@ impl Tree {
             };
             let glides = |s: &NodeId| {
                 self.nodes.parent(new) == scroll
+                    && (!self.node(*s).moves_children || self.node(new).glides())
                     && matches!(&self.node(*s).kind, Kind::Scroll(s) if s.to == Some(Follow::Start))
             };
             let apart = (scroll.filter(glides))

@@ -106,7 +106,7 @@ pub(crate) fn paint_tile(
             match have.get(n) {
                 Some(img) => {
                     plate(canvas, ui, rr, fk);
-                    draw_cover(canvas, img, front, rr);
+                    draw_cover(canvas, img, front, rr, 1.0);
                     // Recede toward the ground (`shade` tracks the palette). A colour
                     // filter would cost a `save_layer` per cover — the deck must not.
                     if n > 0 {
@@ -237,12 +237,13 @@ fn plate(canvas: &Canvas, ui: &Frame, rr: RRect, k: f64) {
     );
 }
 
-/// The cover cropped to the card's 2:3 ([`crop`]), filling the round-rect with one shader.
+/// The cover cropped to the shape of `front` ([`crop`]), filling the round-rect with one shader, at
+/// `alpha`.
 ///
 /// Not `clip_rrect` + `draw_image_rect`: a rotated round-rect clip is no longer
 /// axis-aligned and falls back to a clip mask (three covers × five tiles = fifteen
 /// masks a frame). If this goes back to a clip, `FAN_ROT_DEG` must go to zero with it.
-fn draw_cover(canvas: &Canvas, img: &Image, front: Rect, rr: RRect) {
+pub(crate) fn draw_cover(canvas: &Canvas, img: &Image, front: Rect, rr: RRect, alpha: f32) {
     let src = crop(img, front);
     let (sx, sy) = (front.width() / src.width(), front.height() / src.height());
     let mut local = Matrix::scale((sx, sy));
@@ -258,6 +259,7 @@ fn draw_cover(canvas: &Canvas, img: &Image, front: Rect, rr: RRect) {
     // placeholder here draws nothing.
     let mut p = crate::theme::shaded();
     p.set_shader(shader);
+    p.set_alpha_f(alpha);
     canvas.draw_rrect(rr, &p);
 }
 

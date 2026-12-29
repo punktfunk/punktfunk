@@ -1,28 +1,99 @@
 //! A sheet: a card over a screen or over video, with an optional title, its content and an
-//! optional row of keys at its foot. [`crate::widgets::sheet`] draws it.
+//! optional row of keys at its foot. [`crate::widgets::sheet`] draws it. A [`Menu`] is a small one
+//! that stands beside what it belongs to.
+//!
+//! It stands in the middle, hangs at the right under the bar, starts at a point, or stands at the
+//! foot of a picture ([`Place`]). On a narrow screen one that hangs, starts at a point or has
+//! [`tiles`](SheetProps::tiles) stands at the foot too. Rows go in [`Shape::Rows`] and tiles in
+//! [`Shape::Tiles`], as wide as that leaves them. Without a `height` the card is as high as what it
+//! holds.
 //!
 //! It is the last thing its screen draws, for as long as it is asked for: it fades in as it comes and
-//! out as it leaves, and over video it rises from the foot. One that is
+//! out as it leaves, and at the foot of a picture it rises. One that is
 //! [`at_once`](SheetProps::at_once) does neither. It is a
 //! [`modal`](crate::render::Attr::Modal) node, and what it holds is drawn with light ink on every
 //! palette, as its plate is dark on every one. A pointer has no buttons, so a sheet can take a press
 //! on one of its hints for that hint's key ([`SheetProps::onhint`]).
 
-use super::List;
+use super::page::{take, Area};
+use super::{List, Tile};
 use crate::glyphs::{GlyphStyle, Hint, HintKey};
+use crate::icons::Icon;
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{fill, Fonts, Frame};
+use crate::theme::{is_short, size, space, surface, Fonts, Frame, Width};
 use crate::view::prelude::*;
-use crate::widgets::picker::{self, PICKER_AIR, PICKER_ROW, PICKER_W};
-use crate::widgets::sheet::{self, Shape, MODAL_SHARE, SCRIM, SCRIM_REACH};
+use crate::widgets::picker::{self, PICKER_W};
+use crate::widgets::sheet::{self, Shape, MODAL_SHARE, SCRIM_REACH};
 use crate::widgets::sheet::{VIDEO_FOOT, VIDEO_RISE, VIDEO_SHARE, WIDTH_SHARE};
-use crate::widgets::{RowSpec, Tag};
+use crate::widgets::{RowSpec, Tag, HEADER_H};
 use pf_client_core::overlay_actions::CatalogueGroup;
 use skia_safe::{Canvas, Rect};
 
 /// A card as wide as its title may come out of the layout's sums a hair narrower than that, px.
 const HAIR: f64 = 0.5;
+
+/// A sheet at the foot of a narrow screen: from the screen's sides and its foot, design units.
+const LOW_AIR: f64 = 8.0;
+/// The most that stays free over a sheet that hangs, on a short screen.
+const SHORT_CLEAR: f64 = 24.0;
+
+/// A [`Tile`] of a sheet that lays its tiles out itself.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TileSpec {
+    pub(crate) id: Option<String>,
+    pub(crate) icon: Icon,
+    pub(crate) label: String,
+    pub(crate) value: Option<String>,
+    pub(crate) on: bool,
+    pub(crate) ending: bool,
+    pub(crate) opened: bool,
+    pub(crate) off: bool,
+    pub(crate) loading: bool,
+}
+
+#[allow(dead_code)] // No screen draws one yet.
+impl TileSpec {
+    pub(crate) fn new(icon: Icon, label: impl Into<String>) -> TileSpec {
+        TileSpec {
+            id: None,
+            icon,
+            label: label.into(),
+            value: None,
+            on: false,
+            ending: false,
+            opened: false,
+            off: false,
+            loading: false,
+        }
+    }
+}
+
+/// How many tiles stand in a row on a screen like this, and whether they are flat.
+fn tiles_across(screen: Area) -> (usize, bool) {
+    match (screen.width(), is_short(screen.h)) {
+        (Width::Narrow, _) => (2, false),
+        (_, true) => (3, true),
+        (_, false) => (4, false),
+    }
+}
+
+/// Where a sheet stands over its screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Place {
+    /// In the middle.
+    #[default]
+    Middle,
+    /// At the right margin, right under the band that [`SheetProps::clear`] keeps in sight.
+    #[allow(dead_code)] // No screen hangs one yet, nor puts one at a point.
+    Hung,
+    /// With its top left corner at this point of the screen, design units. Where it does not fit
+    /// there it moves left, or up.
+    #[allow(dead_code)]
+    At(f64, f64),
+    /// At the foot, where it covers little of a picture and rises into its place.
+    Foot,
+}
 
 /// The sheet, last in its screen. `height` is its content's. Where the screen is too low for that,
 /// the content gets less.
@@ -38,9 +109,13 @@ pub(crate) fn Sheet(
     /// How wide the card is, up to [`WIDTH_SHARE`] of the screen. A longer title widens it as far as
     /// the screen's margins.
     width: f64,
-    height: f64,
+    height: Option<f64>,
     shape: Shape,
-    /// It stands at the foot of a picture and dims nothing.
+    #[props(default)] place: Place,
+    /// It dims the screen. A menu over a sheet leaves that to the sheet.
+    #[props(default = true)]
+    dims: bool,
+    /// It lies over a stream: it takes no colour from the palette and dims nothing.
     #[props(default)]
     video: bool,
     /// How far down a band reaches that stays in sight over the screen, as the shell's tabs. A card
@@ -60,18 +135,42 @@ pub(crate) fn Sheet(
     onclose: EventHandler<()>,
     /// A press on one of the hints, in place of its key.
     onhint: Option<EventHandler<HintKey>>,
+    /// Under the children, as many in a row as the screen has room for.
+    #[props(default)]
+    tiles: Vec<TileSpec>,
+    /// OK, a click or a tap on one of them.
+    ontile: Option<EventHandler<usize>>,
     children: Element,
 ) -> Element {
     let inset = shape.inset();
+    // Only a sheet that steps with its screen needs to know the screen's room. On a narrow screen it
+    // stands at the foot.
+    let mut screen_room = use_signal(Area::default);
+    let steps = matches!(place, Place::Hung | Place::At(..)) || !tiles.is_empty();
+    let room = screen_room();
+    let low = steps && room.known() && room.width() == Width::Narrow;
+    let clear = match place {
+        Place::Hung if room.known() && is_short(room.h) => clear.min(SHORT_CLEAR),
+        _ => clear,
+    };
+    let (across, flat) = tiles_across(room);
+    let tiles = rows_of(tiles, across, flat, ontile);
+    let children = rsx! {
+        {children}
+        {tiles}
+    };
     let over = |air| Pin {
         x: Align::Fill,
         y: Align::Fill,
         air,
     };
-    let (share, y) = match video {
-        true => (VIDEO_SHARE, f64::from(VIDEO_RISE)),
-        false => (MODAL_SHARE, 0.0),
+    let foot = place == Place::Foot || low;
+    let share = if place == Place::Foot {
+        VIDEO_SHARE
+    } else {
+        MODAL_SHARE
     };
+    let y = if foot { f64::from(VIDEO_RISE) } else { 0.0 };
     let from = Absent {
         y,
         speed,
@@ -95,11 +194,24 @@ pub(crate) fn Sheet(
         }
     };
     let [screen, whole, inner] = high();
-    let wants = (whole - inner + height).min(screen * f64::from(share));
-    let under = screen > clear && (screen - wants) / 2.0 < clear;
+    let wants = height.map_or(whole, |height| whole - inner + height);
+    let wants = wants.min(screen * f64::from(share));
+    let middle = place == Place::Middle;
+    let hung = place == Place::Hung && !low;
+    let under = !low && screen > clear && ((screen - wants) / 2.0 < clear || hung);
     let left = if under { 1.0 - clear / screen } else { 1.0 };
+    // At a point, what gives way is the space before the card, so that it stays on the screen.
+    let (x, y, least) = match place {
+        Place::At(x, y) if !low => (Some(x), Some(y), None),
+        _ => (None, None, Some(0.0)),
+    };
+    let (width, most) = match low {
+        true => (room.w - 2.0 * LOW_AIR, None),
+        false => (width, Some(Most::Share(WIDTH_SHARE))),
+    };
     let card = rsx! {
-        paint { pin: over(0.0), painter: Painted::new(Plate { shape, video }) }
+        // It takes the room of its shadow, which fades with it.
+        paint { pin: over(-surface::SHEET_REACH), painter: Painted::new(Plate { shape, video }) }
         column {
             cut: shape.corner(),
             dark: true,
@@ -107,15 +219,20 @@ pub(crate) fn Sheet(
             least: 0.0,
             onback: back,
             onroom: move |e| hear(1, e),
-            column { width, most: Most::Share(WIDTH_SHARE) }
+            column { width, most }
             paint { most: Most::Margins, painter: Painted::new(Words(head.clone())) }
             // Only this part gives way to a low screen, so the hints stay on the card.
             column { fill: true, least: 0.0,
                 paint { fill: true, painter: Painted::new(head) }
                 row { fill: true, height, least: 0.0, onroom: move |e| hear(2, e),
                     column { width: inset }
-                    column { grow: true,
-                        column { pin: over(0.0), {children} }
+                    // Content of a given height has no say in the card's.
+                    if height.is_some() {
+                        column { grow: true,
+                            column { pin: over(0.0), {children} }
+                        }
+                    } else {
+                        column { grow: true, least: 0.0, {children} }
                     }
                     column { width: inset }
                 }
@@ -140,29 +257,107 @@ pub(crate) fn Sheet(
     // in either: only `width` and the title do.
     rsx! {
         column { pin: over(0.0), enter: there.map(Enter::From), exit: there,
-            onroom: move |e| hear(0, e),
-            if !video {
+            onroom: move |e| {
+                if steps {
+                    take(&mut screen_room, &e);
+                }
+                hear(0, e);
+            },
+            if !video && dims {
                 paint { pin: over(-SCRIM_REACH), painter: Painted::new(Scrim) }
             }
             if under {
                 column { height: clear }
             }
-            column { grow: true }
-            row { fill: true, max_high: left * f64::from(share),
-                column { grow: true }
+            if !hung {
+                column { grow: middle || foot, height: y, least: 0.0 }
+            }
+            row { fill: true, edge: hung, max_high: left * f64::from(share),
+                column { grow: x.is_none(), width: x, least: 0.0 }
                 // A press outside is a Back that only the modal node itself hears.
                 if stays {
-                    column { modal: true, least: 0.0, {card} }
+                    column { modal: true, least, {card} }
                 } else {
-                    column { modal: true, least: 0.0, onback: back, {card} }
+                    column { modal: true, least, onback: back, {card} }
                 }
-                column { grow: true }
+                if !hung {
+                    column { grow: true }
+                }
             }
-            if video {
+            if low {
+                column { height: LOW_AIR }
+            } else if foot {
                 column { height: f64::from(VIDEO_FOOT) }
             } else {
                 column { grow: true }
             }
+        }
+    }
+}
+
+/// `tiles` in rows of `across`, all of one width. They scroll where the sheet has no room for them.
+fn rows_of(
+    tiles: Vec<TileSpec>,
+    across: usize,
+    flat: bool,
+    ontile: Option<EventHandler<usize>>,
+) -> Option<Element> {
+    if tiles.is_empty() {
+        return None;
+    }
+    let row = |(r, tiles): (usize, &[TileSpec])| {
+        let own = tiles.len();
+        let tiles = tiles.iter().cloned().enumerate();
+        rsx! {
+            row { key: "{r}", fill: true, gap: space::TILE_GAP,
+                for (i, tile) in tiles {
+                    Tile {
+                        key: "{i}",
+                        id: tile.id,
+                        icon: tile.icon,
+                        label: tile.label,
+                        value: tile.value,
+                        flat,
+                        on: tile.on,
+                        ending: tile.ending,
+                        opened: tile.opened,
+                        off: tile.off,
+                        loading: tile.loading,
+                        onpick: move |()| ontile.iter().for_each(|f| f.call(r * across + i)),
+                    }
+                }
+                // The last row keeps the places of those it lacks.
+                for i in own..across {
+                    column { key: "{i}", grow: true, least: 0.0 }
+                }
+            }
+        }
+    };
+    Some(rsx! {
+        scroll { least: 0.0, gap: space::TILE_GAP, follow: Follow::Shown(0.0),
+            {tiles.chunks(across).enumerate().map(row)}
+        }
+    })
+}
+
+/// A menu beside the thing it belongs to: a sheet of [`Row`](super::Row)s that are `low`. `place` is
+/// mostly a [`Place::At`] by that thing. One that is too long for its screen scrolls.
+#[component]
+pub(crate) fn Menu(
+    #[props(default)] place: Place,
+    /// It dims the screen. One that belongs to a row of a sheet does not.
+    #[props(default = true)]
+    dims: bool,
+    /// It lies over a stream.
+    #[props(default)]
+    video: bool,
+    #[props(default = size::MENU_W)] width: f64,
+    onclose: EventHandler<()>,
+    children: Element,
+) -> Element {
+    rsx! {
+        Sheet { width, shape: Shape::Menu, place, dims, video, onclose,
+            scroll { least: 0.0, gap: space::LIST_ROW_GAP, {children} }
         }
     }
 }
@@ -180,12 +375,14 @@ pub(crate) fn Picker(
     let rows = picker::rows(groups, &current);
     let at = rows.iter().position(|(id, _)| *id == current);
     let (ids, rows): (Vec<String>, Vec<RowSpec>) = rows.into_iter().unzip();
-    let height = rows.len() as f64 * PICKER_ROW + PICKER_AIR;
+    let heads = rows.iter().filter(|r| r.header.is_some()).count();
+    let height = rows.len() as f64 * (size::ROW_H + space::LIST_ROW_GAP) + heads as f64 * HEADER_H;
     rsx! {
         Sheet { width: PICKER_W, height, shape: Shape::Rows, onclose,
             List {
                 rows,
                 at,
+                card: true,
                 onpick: move |i: usize| onpick.call(ids[i].clone()),
             }
         }
@@ -201,12 +398,12 @@ impl Painter for Scrim {
         (0.0, 0.0)
     }
 
-    fn paint(&self, canvas: &Canvas, _: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
-        canvas.draw_rect(rect, &fill(SCRIM));
+    fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, _: f64, _: &Look) {
+        surface::veil(canvas, ui, rect);
     }
 }
 
-/// The card itself, under all that it holds.
+/// The card itself, under all that it holds. Its node reaches as far as its shadow does.
 #[derive(PartialEq)]
 struct Plate {
     shape: Shape,
@@ -219,10 +416,11 @@ impl Painter for Plate {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let light = ui.on_dark();
+        let (reach, corner) = (surface::SHEET_REACH * k as f32, self.shape.corner());
+        let card = rect.with_inset((reach, reach));
         match self.video {
-            true => sheet::video_plate(canvas, rect, self.shape, 1.0, k),
-            false => sheet::plate(canvas, light.as_ref().unwrap_or(ui), rect, self.shape, k),
+            true => surface::neutral(canvas, ui, card, corner, k),
+            false => surface::sheet(canvas, ui, card, corner, k),
         }
     }
 }
