@@ -960,6 +960,8 @@ pub(super) unsafe fn build_parameters_h265(
     rh: u32,
     // [`level::h265`], at Main tier.
     level_idc: vk::native::StdVideoH265LevelIdc,
+    // The decoder's pool: the references and the picture being decoded.
+    pictures: u32,
     // `h265_block_log2` of the driver's caps.
     (ctb_log2, tb_log2): (u8, u8),
     quality_level: u32,
@@ -983,7 +985,7 @@ pub(super) unsafe fn build_parameters_h265(
     ptl.general_level_idc = level_idc;
 
     let mut dpbm: hh::StdVideoH265DecPicBufMgr = std::mem::zeroed();
-    dpbm.max_dec_pic_buffering_minus1[0] = (DPB_SLOTS - 1) as u8;
+    dpbm.max_dec_pic_buffering_minus1[0] = (pictures - 1) as u8;
     dpbm.max_num_reorder_pics[0] = 0;
     dpbm.max_latency_increase_plus1[0] = 0;
 
@@ -1063,14 +1065,14 @@ const H264_FRAME_NUM_BITS_MINUS4: u8 = 4;
 pub(super) const H264_MAX_FRAME_NUM: u32 = 1 << (H264_FRAME_NUM_BITS_MINUS4 + 4);
 
 /// The H.264 SPS, its VUI and the PPS: High profile, 8-bit 4:2:0 BT.709, CABAC, `w`×`h` cropped
-/// to `rw`×`rh`. The pool holds one frame more than the `slots` references, for the placeholder a
-/// decoder files where a picture was lost. Order count type 2 and no reordering let a client show
-/// each picture as it decodes it. The SPS does not point at the VUI yet, since both move here.
+/// to `rw`×`rh`, with room for `references` pictures. Order count type 2 and no reordering let a
+/// client show each picture as it decodes it. The SPS does not point at the VUI yet, since both
+/// move here.
 pub(super) fn h264_parameter_sets(
     (w, h): (u32, u32),
     (rw, rh): (u32, u32),
     level_idc: vk::native::StdVideoH264LevelIdc,
-    slots: u32,
+    references: u32,
     transform_8x8: bool,
     full_range: bool,
 ) -> (
@@ -1079,7 +1081,6 @@ pub(super) fn h264_parameter_sets(
     vk::native::StdVideoH264PictureParameterSet,
 ) {
     use ash::vk::native as hh;
-    let pool = slots as u8 + 1;
     // SAFETY: plain C structs of integers, bitfields and pointers; all-zero is their empty value.
     let (mut sps, mut vui, mut pps): (
         hh::StdVideoH264SequenceParameterSet,
@@ -1094,7 +1095,7 @@ pub(super) fn h264_parameter_sets(
     sps.chroma_format_idc = hh::StdVideoH264ChromaFormatIdc_STD_VIDEO_H264_CHROMA_FORMAT_IDC_420;
     sps.log2_max_frame_num_minus4 = H264_FRAME_NUM_BITS_MINUS4;
     sps.pic_order_cnt_type = hh::StdVideoH264PocType_STD_VIDEO_H264_POC_TYPE_2;
-    sps.max_num_ref_frames = pool;
+    sps.max_num_ref_frames = references as u8;
     sps.pic_width_in_mbs_minus1 = w / MB - 1;
     sps.pic_height_in_map_units_minus1 = h / MB - 1;
     if w != rw || h != rh {
@@ -1112,7 +1113,7 @@ pub(super) fn h264_parameter_sets(
     vui.matrix_coefficients = 1;
     vui.flags.set_bitstream_restriction_flag(1);
     vui.max_num_reorder_frames = 0;
-    vui.max_dec_frame_buffering = pool;
+    vui.max_dec_frame_buffering = references as u8;
 
     pps.flags.set_entropy_coding_mode_flag(1);
     pps.flags
@@ -1131,13 +1132,19 @@ pub(super) unsafe fn build_parameters_h264(
     coded: (u32, u32),
     shown: (u32, u32),
     level_idc: vk::native::StdVideoH264LevelIdc,
-    slots: u32,
+    references: u32,
     transform_8x8: bool,
     quality_level: u32,
     full_range: bool,
 ) -> Result<(vk::VideoSessionParametersKHR, Vec<u8>)> {
-    let (mut sps, vui, pps) =
-        h264_parameter_sets(coded, shown, level_idc, slots, transform_8x8, full_range);
+    let (mut sps, vui, pps) = h264_parameter_sets(
+        coded,
+        shown,
+        level_idc,
+        references,
+        transform_8x8,
+        full_range,
+    );
     sps.pSequenceParameterSetVui = &vui;
     let (sps_arr, pps_arr) = ([sps], [pps]);
     let add = vk::VideoEncodeH264SessionParametersAddInfoKHR::default()

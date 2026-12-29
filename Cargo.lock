@@ -4128,6 +4128,7 @@ version = "0.49.0"
 dependencies = [
  "anyhow",
  "nvidia-video-codec-sdk",
+ "pf-bitstream",
  "pf-driver-proto",
  "pf-frame",
  "pf-video-codec",

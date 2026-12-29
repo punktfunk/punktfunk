@@ -1,7 +1,7 @@
 use super::{
     build_h265_rps_s0, intra_refresh_caps, setup_slot, trusted_refs, PhaseStats, RefSlots,
-    VulkanVideoEncoder, PHASE_IMPORT, PHASE_REPORT_EVERY, PHASE_SPIKE, PHASE_SPIKE_EVERY,
-    PHASE_WAIT,
+    VulkanVideoEncoder, ONE_REFERENCE_SLOTS, PHASE_IMPORT, PHASE_REPORT_EVERY, PHASE_SPIKE,
+    PHASE_SPIKE_EVERY, PHASE_WAIT,
 };
 use crate::rfi::{
     plan_frame, FramePlan, FrameRef, Kept, MidWave, Pending, Recovery, RecoveryPolicy,
@@ -497,6 +497,30 @@ fn h265_rps_retains_all_residents() {
     assert_eq!(used, 1 << 1, "POC 6 is the 2nd-newest → S0 index 1");
 }
 
+/// A session of one reference holds its newest picture alone: the two slots trade places, the
+/// slice header names the picture before, and no loss finds an anchor.
+#[test]
+fn one_reference_keeps_only_the_newest_picture() {
+    let mut dpb = Dpb::empty(ONE_REFERENCE_SLOTS as usize);
+    dpb.cycle = None;
+    for wire in 0..20 {
+        let idr = wire % 10 == 0;
+        if !idr {
+            let (poc, reference) = (dpb.slots.poc[dpb.prev] + 1, dpb.prev);
+            let setup = setup_slot(poc, reference, &dpb.slots.wire, &dpb.kept);
+            assert_eq!(setup, 1 - reference, "frame {wire}");
+            let listed = dpb.slots.listed_pocs(reference);
+            let (count, deltas, used) = build_h265_rps_s0(&listed, setup, poc - 1, poc);
+            assert_eq!((count, deltas[0], used), (1, 0, 1), "frame {wire}");
+        }
+        dpb.code(wire, if idr { IDR } else { CHAIN });
+        assert_eq!(trusted_refs(&dpb.slots.wire), [(dpb.prev, wire)]);
+        dpb.kept.step(wire, true, None, |w| w == wire);
+    }
+    assert!(!dpb.report(18..=18));
+    assert_eq!(dpb.unasked().refs, FrameRef::Chain, "no IDR comes unasked");
+}
+
 /// A wave from frame 10 on sweeps a loss before frame 10, however late its report, and no loss
 /// from its own start on.
 #[test]
@@ -915,6 +939,7 @@ fn slice_count_row(
         false,
         false,
         asked,
+        false,
         &Knobs::from_env(),
     )
     .expect("open");
@@ -1132,6 +1157,48 @@ fn vulkan_wave_smoke_h264() {
 #[ignore = "needs VK_KHR_video_encode_intra_refresh (RADV >= Mesa 25.3 on VCN hardware)"]
 fn vulkan_wave_smoke_av1() {
     run_wave_smoke(Codec::Av1, "obu");
+}
+
+/// A client whose decoder keeps one reference gets a stream that states one and never names an
+/// older picture; the usual stream is written beside it. No pointer is blended: that session
+/// moves to the EFC on an IDR. `PUNKTFUNK_VULKAN_RGB_DIRECT=0` takes the CSC instead.
+fn reference_count(codec: Codec) {
+    let (w, h) = (1920, 1080);
+    for single in [false, true] {
+        let mut enc = VulkanVideoEncoder::open(
+            &crate::vk_util::box_node(),
+            codec,
+            PixelFormat::Bgrx,
+            w,
+            h,
+            60,
+            20_000_000,
+            false,
+            8,
+            false,
+            false,
+            1,
+            single,
+            &Knobs::from_env(),
+        )
+        .expect("open");
+        let count = crate::smoke_pattern::reference_count_stream;
+        count(&mut enc, "vulkan", codec, single, |i| {
+            cpu_frame_scroll(w, h, i as u64 * 16_666_667, i as u32)
+        });
+    }
+}
+
+#[test]
+#[ignore = "needs a VK_KHR_video_encode_h264 device that is not NVIDIA's"]
+fn vulkan_h264_reference_count() {
+    reference_count(Codec::H264);
+}
+
+#[test]
+#[ignore = "needs a VK_KHR_video_encode_h265 device"]
+fn vulkan_h265_reference_count() {
+    reference_count(Codec::H265);
 }
 
 /// The anchor soak ([`crate::smoke_pattern::Soak`], its `PF_WAVE_*` knobs). With
@@ -1395,6 +1462,7 @@ fn cursor_switch_follows_the_cursor(codec: Codec) {
         false,
         true,
         1,
+        false,
         &Knobs::from_env(),
     )
     .expect("open");
@@ -1734,6 +1802,7 @@ fn white_lands_at_the_session_range(rgb: bool) {
             false,
             full_range,
             smoke_slices(),
+            false,
             &Knobs::from_env(),
         )
         .expect("open");

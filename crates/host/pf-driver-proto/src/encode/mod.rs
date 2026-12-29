@@ -213,8 +213,8 @@ pub const SET_ENCODE_FLAG_SDR_FP16: u32 = 1;
 /// on RDNA4); the YUV this side converts follows it. A driver older than the bit ignores it.
 pub const SET_ENCODE_FLAG_STUDIO_RANGE: u32 = 2;
 
-/// [`SetEncodeRequest::flags`]: the client's decoder keeps one reference picture. NVENC reads
-/// it. A driver older than the bit ignores it and encodes its usual reference pool.
+/// [`SetEncodeRequest::flags`]: the client's decoder keeps one reference picture. NVENC, AMF and
+/// QSV read it. A driver older than the bit ignores it and encodes its usual reference pool.
 pub const SET_ENCODE_FLAG_SINGLE_REFERENCE: u32 = 4;
 
 /// Bytes of [`SetEncodeRequest`] before [`SetEncodeRequest::knobs`]: what a host older than
