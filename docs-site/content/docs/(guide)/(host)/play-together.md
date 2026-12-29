@@ -8,8 +8,11 @@ same sound, and a controller each. Pick **Play together** for couch co-op, a par
 watching something together.
 
 To give each device a screen of its own instead, keep the preset **Default**
-([Pick a preset](/docs/virtual-displays#pick-a-preset)). If you want to play different games at the
-same time, or take turns, see [Several people on one computer](/docs/several-people).
+([Pick a preset](/docs/virtual-displays#pick-a-preset)). A [seat](/docs/profiles#what-a-seat-can-do)
+has only one screen, so a second device there can take the profile over instead
+([When another device is playing](/docs/profiles#when-another-device-is-playing)). If you want to
+play different games at the same time, or take turns, see
+[Several people on one computer](/docs/several-people).
 
 ## Set it up
 

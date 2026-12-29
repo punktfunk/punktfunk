@@ -183,6 +183,9 @@ answer.
 | `separate` | Takes the seat over when its `ClientHello` sets `take_over` (tag 43), else refused | Refused |
 | `reject` | Refused | Refused |
 
+A device that came in through a friend invite gets the `off` column always. Its pairing record says
+so (`invited`), and the seat's host reads that in its trust copy.
+
 A takeover only ever replaces a refusal. The owner's row is not in this table: the owner's host has a
 second screen to give, and follows its own display settings. The door refuses a second device there
 unless its rule is `join`.

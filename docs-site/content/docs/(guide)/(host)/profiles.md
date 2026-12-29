@@ -111,6 +111,9 @@ stays connected.
 
 A profile that asks for a password or PIN asks for it first. Nobody's stream ends until it is right.
 
+A device that came in through [an invite](/docs/friends-over-the-internet) never takes a profile over.
+It joins under **Shares the screen**, and otherwise is told that someone is already playing.
+
 To stop devices from ending each other's streams on seats, turn off **Allow profile takeover** on the
 **Host** page. A second device then joins under **Shares the screen**, and otherwise is told that
 someone is already playing. An app too old to ask is told the same under **Gets its own screen**.
