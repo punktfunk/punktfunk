@@ -152,7 +152,9 @@ impl<B: PlatformBackend> SeatService<B> {
     }
 
     /// No proof: only an admitted device, only onto a running session, and only while the row's
-    /// account is still the person it adopted. A device that isn't admitted hears only that.
+    /// account is still the person it adopted. A device that isn't admitted hears only that. The
+    /// answer has the state that `open` returned: `open` may wait for the row's next host, and a
+    /// `List` read before that host is up leaves `Starting` in the ledger.
     fn rejoin(
         &self,
         seat: &Seat,
@@ -161,8 +163,9 @@ impl<B: PlatformBackend> SeatService<B> {
     ) -> Result<CommandResult, ApiError> {
         self.backend.account_owned(seat)?;
         let running = self.runs(seat);
+        let mut opened = None;
         if self.device_list(seat)?.needs(&device.fingerprint, running) == Needs::None {
-            self.backend.open(seat, ask)?;
+            opened = Some(self.backend.open(seat, ask)?);
         }
         let mut admitted = false;
         self.backend.devices(seat, &mut |list, now| {
@@ -171,8 +174,12 @@ impl<B: PlatformBackend> SeatService<B> {
         if !admitted {
             return Err(unlock_required());
         }
+        let mut seat = self.person(&seat.id)?;
+        if let Some(status) = opened {
+            seat.runtime = status;
+        }
         Ok(CommandResult::Unlocked {
-            seat: self.person(&seat.id)?,
+            seat,
             started: false,
         })
     }
@@ -267,15 +274,15 @@ impl<B: PlatformBackend> SeatService<B> {
 
     /// `seat` as it runs, started for the proved `ask` through the same path as a `start` when it
     /// is down. A session that runs gets no password, and the device joins it as one without a
-    /// proof does. The caller holds `ops`. `true` when this started it.
-    fn running(&self, seat: Seat, ask: Opening<'_>) -> Result<(Seat, bool), ApiError> {
+    /// proof does ([`Self::rejoin`]). The caller holds `ops`. `true` when this started it.
+    fn running(&self, mut seat: Seat, ask: Opening<'_>) -> Result<(Seat, bool), ApiError> {
         if self.runs(&seat) {
             let joins = Opening {
                 proved: false,
                 password: None,
                 ..ask
             };
-            self.backend.open(&seat, joins)?;
+            seat.runtime = self.backend.open(&seat, joins)?;
             return Ok((seat, false));
         }
         Ok((self.change_locked(&seat.id, true, Some(ask))?, true))

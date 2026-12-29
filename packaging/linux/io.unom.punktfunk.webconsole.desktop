@@ -8,6 +8,9 @@ Comment=Your games and streaming settings on this computer
 # land on a password prompt. With no console running, or one that didn't prove it is this
 # host's, it opens nothing and shows a notification.
 Exec=/usr/bin/punktfunk-host ctl console-url --open
+# KWin reads one .desktop per binary, the first it finds. Without this line it may read this file
+# and refuse the host the desktop. The interfaces: io.unom.punktfunk.host.desktop.
+X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_kwin_fake_input,org_kde_plasma_window_management
 Icon=punktfunk-tray
 Terminal=false
 StartupNotify=false

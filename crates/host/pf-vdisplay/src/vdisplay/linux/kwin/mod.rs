@@ -7,8 +7,10 @@
 //! Before KWin 6.8 the global is restricted: KWin advertises it only to a client whose
 //! `.desktop` lists it under `X-KDE-Wayland-Interfaces` (matched by `/proc/<pid>/exe` →
 //! `Exec=`); 6.8 refuses it only to sandboxed clients. Packages ship
-//! `io.unom.punktfunk.host.desktop` for that. The host binary must carry no file capability and
-//! must still be the file at its path ([`screencast_withheld`] names which one broke).
+//! `io.unom.punktfunk.host.desktop` for that. KWin reads only the first `.desktop` it finds for
+//! the binary, so every one that starts the host lists it. The host binary must carry no file
+//! capability and must still be the file at its path ([`screencast_withheld`] names which one
+//! broke).
 //! Headless tests use `KWIN_WAYLAND_NO_PERMISSION_CHECKS=1`. `createVirtualOutput` needs the
 //! DRM or nested Wayland backend, or VirtualBackend from KWin 6.5.4.
 
@@ -1025,7 +1027,7 @@ pub(crate) fn stream_existing_output(
 /// why it missed.
 ///
 /// KWin before 6.8 re-checks every new connection: it reads `/proc/<pid>/exe` and
-/// matches that path against an installed `.desktop`'s `Exec=`. Two host-side states
+/// takes the first installed `.desktop` whose `Exec=` starts with that path. Two host-side states
 /// defeat it: a file capability (the kernel refuses KWin the readlink, see
 /// [`capability_denial_hint_for`]) and a binary replaced since start (the link then
 /// reads `… (deleted)` or a stale mount's path). A restart is the only repair for the
@@ -1037,9 +1039,9 @@ fn screencast_withheld() -> anyhow::Error {
         .ok()
         .and_then(|status| permitted_caps_from_status(&status));
     anyhow!(
-        "{WITHHELD} ({}) — KWin grants it only to a binary whose path is the Exec= of an \
-         installed .desktop listing it in X-KDE-Wayland-Interfaces \
-         (io.unom.punktfunk.host.desktop){}",
+        "{WITHHELD} ({}) — KWin grants it only if the first installed .desktop whose Exec= starts \
+         that binary lists it in X-KDE-Wayland-Interfaces, as io.unom.punktfunk.host.desktop \
+         does{}",
         exe.display(),
         identity_hint(replaced, permitted)
     )
@@ -1056,8 +1058,9 @@ fn identity_hint(replaced: bool, permitted: Option<u64>) -> String {
         );
     }
     if hint.is_empty() {
-        hint = " — install that .desktop and log in again, or run KWin with \
-                KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 for a headless test"
+        hint = " — install that .desktop, add its line to any other one that starts this binary \
+                and log in again, or run KWin with KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 for a \
+                headless test"
             .into();
     }
     hint
