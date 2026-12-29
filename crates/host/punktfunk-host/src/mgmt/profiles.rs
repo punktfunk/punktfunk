@@ -231,8 +231,7 @@ pub(crate) struct InUse {
 pub(crate) enum UsedBy {
     /// Another device streams it.
     Device,
-    /// Its person's own login is open at the host, and nobody streams it. A locked one is no use
-    /// of the seat: it opens without a question.
+    /// Its person's own login is open at the host, locked or not, and no other device streams it.
     Desk,
 }
 
@@ -598,7 +597,8 @@ fn ask_takes(device: Option<&str>) -> bool {
 }
 
 /// The use of a person's seat by their own login at the host. `open`: it is unlocked and in the
-/// foreground, so `device` may ask for it; behind another user's session nobody gets it.
+/// foreground, so `device` may ask for it. A locked one opens without a question, and one behind
+/// another user's session for nobody.
 fn desk_use(open: bool, device: Option<&str>) -> InUse {
     InUse {
         by: UsedBy::Desk,
@@ -607,8 +607,8 @@ fn desk_use(open: bool, device: Option<&str>) -> InUse {
     }
 }
 
-/// The accounts of the people in `seats` whose own login at the host keeps a device out, each
-/// with whether that login is unlocked and in the foreground. Only Linux serves such a login.
+/// The accounts of the people in `seats` whose own login is open at the host, each with whether
+/// that login is unlocked and in the foreground. Only Linux serves such a login.
 #[cfg(target_os = "linux")]
 async fn desks(seats: &Snapshot) -> BTreeMap<String, bool> {
     let people = seats.seats.iter().filter(|row| row.kind.starts_on_proof());
@@ -617,7 +617,7 @@ async fn desks(seats: &Snapshot) -> BTreeMap<String, bool> {
         return BTreeMap::new();
     }
     let logins = tokio::task::spawn_blocking(move || pf_seats::linux::desk_logins(&people));
-    keep_out(logins.await.unwrap_or_default())
+    by_account(logins.await.unwrap_or_default())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -626,11 +626,10 @@ async fn desks(_: &Snapshot) -> BTreeMap<String, bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn keep_out(logins: Vec<pf_seats::linux::DeskLogin>) -> BTreeMap<String, bool> {
-    use pf_seats::linux::DeskState;
-    let shut = logins.into_iter().filter(|l| l.state != DeskState::Locked);
-    shut.map(|l| (l.account, l.state == DeskState::Open))
-        .collect()
+fn by_account(logins: Vec<pf_seats::linux::DeskLogin>) -> BTreeMap<String, bool> {
+    let open = pf_seats::linux::DeskState::Open;
+    let each = logins.into_iter().map(|l| (l.account, l.state == open));
+    each.collect()
 }
 
 /// The seats as they are now, as a door reaches them or else the supervisor; the empty snapshot
@@ -2174,17 +2173,18 @@ mod tests {
             serde_json::to_value(desk_use(true, Some(&own))).unwrap(),
             serde_json::json!({"by": "desk", "last_used_s": null, "may_take": on})
         );
-        assert!(!desk_use(false, Some(&own)).may_take, "behind another user");
+        let shut = desk_use(false, Some(&own));
+        assert!(!shut.may_take, "locked, or behind another user");
         for fp in [Some(&steals), Some(&joins), Some(&busy), None] {
             assert!(!desk_use(true, fp.map(String::as_str)).may_take, "{fp:?}");
         }
     }
 
-    /// A login left locked is no use of the seat: the device just gets it. An unlocked one is, and
-    /// so is one behind another user's session, which nobody gets.
+    /// A login at the host is listed in every state, and only an unlocked one in the foreground is
+    /// asked for: a locked one opens anyway, and one behind another user for nobody.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_locked_login_is_no_use_of_its_seat() {
+    fn a_login_at_the_host_is_listed_and_only_an_open_one_is_asked_for() {
         use pf_seats::linux::{DeskLogin, DeskState};
         let logins = [
             ("ada", DeskState::Locked),
@@ -2196,10 +2196,10 @@ mod tests {
             session: "7".into(),
             state,
         });
-        let kept = keep_out(logins.into());
+        let listed = by_account(logins.into());
         assert_eq!(
-            kept.into_iter().collect::<Vec<_>>(),
-            [("ben".to_owned(), true), ("cleo".to_owned(), false)]
+            listed.into_iter().collect::<Vec<_>>(),
+            [("ada", false), ("ben", true), ("cleo", false)].map(|(a, open)| (a.to_owned(), open))
         );
     }
 
