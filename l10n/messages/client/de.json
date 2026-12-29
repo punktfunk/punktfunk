@@ -952,7 +952,6 @@
 			}
 		}
 	],
-	"player_library_sections_hint": "Welche Bereiche der Spiele-Tab zeigt und in welcher Reihenfolge.",
 	"player_host_sort": "Reihenfolge der Hosts",
 	"player_host_sort_hint": "Die Reihenfolge der Hosts: wie hinzugefügt, nach Name oder zuletzt verbundene zuerst.",
 	"player_host_grouping": "Hosts gruppieren nach",

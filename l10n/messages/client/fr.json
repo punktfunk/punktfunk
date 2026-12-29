@@ -918,7 +918,6 @@
 			"n=other": "{count} sur {total} affichées"
 		}
 	}],
-	"player_library_sections_hint": "Quelles sections l’onglet Jeux affiche, et dans quel ordre.",
 	"player_host_sort": "Ordre des hôtes",
 	"player_host_sort_hint": "L’ordre de la rangée des hôtes : selon leur ajout, par nom, ou connexion la plus récente d’abord.",
 	"player_host_grouping": "Grouper les hôtes par",

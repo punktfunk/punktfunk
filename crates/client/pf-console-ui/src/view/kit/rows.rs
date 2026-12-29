@@ -93,6 +93,8 @@ pub(crate) fn Row(
     enter: Option<Enter>,
     /// OK, a click or a tap.
     onpick: Option<EventHandler<()>>,
+    /// A click or a tap, where that is something else than OK.
+    onpress: Option<EventHandler<()>>,
     /// Left (−1) or right (1) on a row that [`End::Steps`]. Any other row leaves such a step to
     /// what is around it.
     onstep: Option<EventHandler<i32>>,
@@ -120,6 +122,7 @@ pub(crate) fn Row(
             number: knob,
             painter: Painted::new(Line { label, icon, value, hint, end, low, danger, chosen, off, loading }),
             onactivate: move |_| onpick.iter().for_each(|f| f.call(())),
+            onpress: move |_| onpress.iter().for_each(|f| f.call(())),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(())),
             onmove: move |e: Event<MenuDir>| {
                 let by = match *e.data() {

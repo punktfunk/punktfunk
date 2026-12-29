@@ -10,6 +10,7 @@ use crate::store::PresetEntry;
 use crate::widgets::RowSpec;
 use pf_client_core::audio_format::{surround_over_limit, AUDIO_FORMATS, AUDIO_FORMAT_OPUS};
 use pf_client_core::display_targets::{host_screen_choices, HostScreenChoice, Targets};
+use pf_client_core::library_layout::home_rows;
 use pf_client_core::menu_nav::MenuPulse;
 use pf_client_core::menu_sound::Font;
 use pf_client_core::presets::SettingsOverlay;
@@ -165,7 +166,7 @@ pub enum RowId {
     Controllers,
     /// Action row: opens `LicensesScreen`, which asks the host for its sections.
     Licenses,
-    /// Action row: the Games tab's sections, in `library::Customize`.
+    /// Action row: Home's rows, in `library::Customize`.
     LibrarySections,
     /// This build's version. Nothing to change.
     Version,
@@ -1715,16 +1716,14 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             };
         }
         RowId::LibrarySections => {
-            let on = crate::library::sections(&ctx.settings.library_sections)
-                .iter()
-                .filter(|(_, on)| *on)
-                .count();
-            let all = crate::library::Section::ALL.len();
+            let rows = home_rows(&ctx.settings.library_sections);
+            let on = rows.iter().filter(|(_, on)| *on).count();
+            let all = rows.len();
             return RowSpec {
-                label: m::player_library_sections().into(),
+                label: console::console_home_rows().into(),
                 value: Some(match on {
                     n if n == all => m::player_library_sections_all().into(),
-                    n => m::player_library_sections_some(n as u64, all),
+                    n => m::player_library_sections_some(n as u64, all as u64),
                 }),
                 ..RowSpec::default()
             };
@@ -2219,7 +2218,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::Licenses => m::about_licenses_hint().into(),
         RowId::ResetSettings => m::prefs_reset_all_hint().into(),
         RowId::HomeLayout => console::console_home_layout_hint().into(),
-        RowId::LibrarySections => m::player_library_sections_hint().into(),
+        RowId::LibrarySections => console::console_home_rows_hint().into(),
         RowId::Version => console::console_about_version_hint().into(),
         RowId::Update => console::console_about_update_hint().into(),
         RowId::UpdateCheck if ctx.device.update.as_ref().is_some_and(|u| u.check_locked) => {

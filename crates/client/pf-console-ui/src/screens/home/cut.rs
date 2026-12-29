@@ -172,6 +172,11 @@ impl Cut {
         &self.from.host
     }
 
+    /// The host has a desktop to stream.
+    pub(super) fn desktop(&self) -> bool {
+        !self.from.local
+    }
+
     /// Has `covers` take in those that are done and ask for the rest, first those of `shown`: what the
     /// last frame drew, at `k` px a design unit.
     pub(super) fn decode(&self, covers: &mut Covers, shown: &[usize], k: f64, ctx: &Ctx) {

@@ -551,8 +551,7 @@ was refused.
 **Current**: the node a list or a row goes by: the one in it that has focus, or had it last.
 
 **Rest**: a list or a row has come to rest once its current node has less than a twentieth of a step
-to go. What is left of the glide then is too small to wait for. Home asks for a host's games then,
-not for every host it passes.
+to go. What is left of the glide then is too small to wait for.
 
 **Window**: a list that knows how many items it has and how long each is, and holds only those in
 view and half a view more each way. A grid's items are its rows. It asks its owner for others as
@@ -562,11 +561,11 @@ they come near.
 what the shell draws over it there. It goes only as far as it takes to show what has focus.
 
 **Led**: a page is led when focus follows a finger on it. The finger takes the page anywhere, and once
-that rests, focus that is out of view goes to something that shows, as on Home from the hosts to their
-games.
+that rests, focus that is out of view goes to something that shows, as on Home from one row to the
+next.
 
-**Carousel**: a row whose current item keeps its place while the row goes along under it, as the hosts
-do on Home and the covers on a shelf. It glides under Reduce Motion too: a jump would not say which
+**Carousel**: a row whose current item keeps its place while the row goes along under it, as the
+covers do in the Games tab's Shelf view. It glides under Reduce Motion too: a jump would not say which
 way it went.
 
 **Hang**: a row hangs from the row before it when it belongs to that row's current node and stands
@@ -620,8 +619,16 @@ person's face at the right.
 **Chip**: a mark and a name on a small piece of glass, as for the controllers in use and for the host.
 It can carry players' numbers, a battery and a dot for whether the host answers.
 
-**Host in use**: the paired host that the console is on. The bar names it, Games shows its library,
-and a launch opens on it. It is the stored default host, or the first paired one while none is.
+**Host in use**: the paired host that the console is on. The bar names it, Home and Games show its
+library, and a launch opens on it. It is the stored default host, or the first paired one while none
+is.
+
+**Home row**: one of the rows of titles on Home, named for why its titles are in it, such as Continue
+or Play again. Continue comes first. A person orders the others and hides them, and one without a
+title does not show.
+
+**Home layout**: how Home shows the row Continue: as covers under a heading, or low on the page under
+the picture of the title in focus, which then fills the screen.
 
 **Title line**: what stands in the place of the tabs on a page that was opened from another one: a
 mark, the name of what the page is about, and one line of its state.

@@ -41,6 +41,7 @@ mod sections;
 mod sheet;
 #[cfg_attr(not(test), allow(dead_code))]
 mod shelf;
+mod small;
 #[allow(dead_code)]
 mod statement;
 mod status;
@@ -69,6 +70,7 @@ pub(crate) use notice::{Notice, NoticeProps};
 pub(crate) use pill::{Lead, Pill, PillProps, Shrinks, Trail};
 pub(crate) use prose::{Passage, Prose};
 pub(crate) use sheet::{Picker, Sheet};
+pub(crate) use small::{SmallRow, SmallRows, Thumb};
 pub(crate) use status::Status;
 pub(crate) use tabs::Tabs;
 pub(crate) use typing::{Typed, Typing};

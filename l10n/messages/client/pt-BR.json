@@ -918,7 +918,6 @@
 			"n=other": "{count} de {total} visíveis"
 		}
 	}],
-	"player_library_sections_hint": "Quais seções a aba Jogos mostra e em que ordem.",
 	"player_host_sort": "Ordem dos hosts",
 	"player_host_sort_hint": "A ordem da fileira de hosts: como você os adicionou, por nome ou os conectados mais recentemente primeiro.",
 	"player_host_grouping": "Agrupar hosts por",

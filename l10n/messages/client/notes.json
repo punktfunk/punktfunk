@@ -713,7 +713,6 @@
 	"player_library_view_hint": "Shelf and Grid are the option names.",
 	"player_library_sections_all": "Value of Library sections when every section is on.",
 	"player_library_sections_some": "Value of Library sections. {count}: sections shown; {total}: all sections there are.",
-	"player_library_sections_hint": "Games is the name of the console's library tab.",
 	"player_reduce_ui_resolution_hint": "Android TV and Samsung variant. 1080p and 4K are video formats; keep them.",
 	"player_resolution_native": "Option of Resolution: the display's own size, resolved when a stream starts.",
 	"player_resolution_native_size": "Android: the Native option with the size it resolves to. {width}, {height}: pixels.",

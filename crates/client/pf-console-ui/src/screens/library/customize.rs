@@ -1,14 +1,16 @@
-//! Customize: which sections the Games tab shows and in what order, stored as `library_sections`.
+//! Home rows: which rows Home shows under Continue and in what order, stored in `library_sections`.
 //!
 //! OK picks up the row that has focus, Up and Down carry it, and OK or Back sets it down. Left hides
-//! a section and Right shows it, a held one too. A click flips the switch and picks nothing up.
+//! a row and Right shows it, a held one too. A click flips the switch and picks nothing up.
 //!
 //! [`Customize`] is the screen's state, and [`Customize::step`] the one place it acts. [`view`] is
 //! what it looks like.
 
 use crate::glyphs::{Hint, HintKey};
-use crate::library::{sections, stored_sections, Section};
+use crate::screens::home::rows::name;
+use crate::screens::home::small::Small;
 use crate::screens::{Ctx, Outbox, ScreenState};
+use pf_client_core::library_layout::{home_rows, stored_home_rows, HomeRow};
 use pf_client_core::menu_nav::MenuPulse;
 use pf_l10n::console as m;
 
@@ -16,52 +18,56 @@ mod view;
 
 #[derive(Default)]
 pub(crate) struct Customize {
-    /// The section whose row has focus.
-    on: Option<Section>,
-    /// That row is picked up.
+    /// The row that has focus.
+    on: Option<HomeRow>,
+    /// It is picked up.
     held: bool,
+    /// Home as the list leaves it.
+    small: Small,
 }
 
 pub(crate) enum Msg {
     /// Focus came to a row.
-    On(usize),
+    On(HomeRow),
     /// The row that has focus is picked up, or set down.
     Hold,
     /// The held row goes a place up (−1) or down (1).
     Carry(isize),
-    /// A row's section is shown or hidden.
-    Set(usize, bool),
+    /// The row that has focus is shown or hidden.
+    Set(bool),
     /// A click on a row: shown where it is hidden, and hidden where it is shown.
-    Flip(usize),
+    Flip(HomeRow),
+    /// A frame comes, at so many px a design unit.
+    Frame(f64),
 }
 
 impl Customize {
-    fn place(&self, rows: &[(Section, bool)]) -> Option<usize> {
-        rows.iter().position(|(s, _)| self.on == Some(*s))
+    /// The row that has focus: the first one until a person moved it.
+    fn at(&self, rows: &[(HomeRow, bool)]) -> usize {
+        let on = rows.iter().position(|(row, _)| self.on == Some(*row));
+        on.unwrap_or(0)
     }
 
     /// Does what `msg` asks to `rows`, with its pulse. `None` where it asks for what is so already, or
     /// for a place past an end.
-    fn change(&self, rows: &mut [(Section, bool)], msg: &Msg) -> Option<MenuPulse> {
-        match *msg {
+    fn change(&self, rows: &mut [(HomeRow, bool)], msg: &Msg) -> Option<MenuPulse> {
+        let at = self.at(rows);
+        let (at, on) = match *msg {
             Msg::Carry(by) => {
-                let from = self.place(rows)?;
-                let to = from.checked_add_signed(by).filter(|to| *to < rows.len())?;
-                rows.swap(from, to);
+                let to = at.checked_add_signed(by).filter(|to| *to < rows.len())?;
+                rows.swap(at, to);
+                return Some(MenuPulse::Move);
             }
-            Msg::Set(i, on) => {
-                let row = rows.get_mut(i).filter(|r| r.1 != on)?;
-                row.1 = on;
-                return Some(MenuPulse::Toggle(on));
+            Msg::Set(on) => (at, on),
+            Msg::Flip(row) => {
+                let at = rows.iter().position(|(r, _)| *r == row)?;
+                (at, !rows[at].1)
             }
-            Msg::Flip(i) => {
-                let row = rows.get_mut(i)?;
-                row.1 = !row.1;
-                return Some(MenuPulse::Toggle(row.1));
-            }
-            Msg::On(_) | Msg::Hold => {}
-        }
-        Some(MenuPulse::Move)
+            Msg::On(_) | Msg::Hold | Msg::Frame(_) => return None,
+        };
+        let row = rows.get_mut(at).filter(|r| r.1 != on)?;
+        row.1 = on;
+        Some(MenuPulse::Toggle(on))
     }
 }
 
@@ -69,22 +75,27 @@ impl ScreenState for Customize {
     type Msg = Msg;
 
     fn step(&mut self, msg: Msg, ctx: &mut Ctx, _: &mut Outbox) -> Option<MenuPulse> {
-        let mut rows = sections(&ctx.settings.library_sections);
         match msg {
-            Msg::On(i) => {
-                self.on = rows.get(i).map(|(s, _)| *s);
+            Msg::On(row) => {
+                self.on = Some(row);
                 Some(MenuPulse::Move)
             }
             Msg::Hold => {
                 self.held = !self.held;
                 Some(MenuPulse::Confirm)
             }
-            _ => {
+            Msg::Frame(k) => {
+                self.small.frame(k, ctx);
+                None
+            }
+            Msg::Carry(_) | Msg::Set(_) | Msg::Flip(_) => {
+                let mut rows = home_rows(&ctx.settings.library_sections);
                 let Some(pulse) = self.change(&mut rows, &msg) else {
                     return Some(MenuPulse::Boundary);
                 };
                 ctx.write(|c| {
-                    c.settings.library_sections = stored_sections(&rows);
+                    let stored = &mut c.settings.library_sections;
+                    *stored = stored_home_rows(stored, &rows);
                     true
                 });
                 Some(pulse)
@@ -93,7 +104,11 @@ impl ScreenState for Customize {
     }
 
     fn title(&self) -> String {
-        pf_l10n::client::player_library_sections().into()
+        m::console_home_rows().into()
+    }
+
+    fn title_line(&self, _: &Ctx) -> Option<String> {
+        Some(m::console_lib_sections_foot().into())
     }
 
     fn hints(&self, _: &Ctx) -> Vec<Hint> {
@@ -108,16 +123,16 @@ impl ScreenState for Customize {
         ]
     }
 
-    /// The section, whether it shows, and whether it is held.
+    /// The row, whether it shows, and whether it is held.
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
-        let rows = sections(&ctx.settings.library_sections);
-        let (section, on) = rows[self.place(&rows)?];
+        let rows = home_rows(&ctx.settings.library_sections);
+        let (row, on) = rows[self.at(&rows)];
         let shows = match on {
             true => m::console_lib_section_shown_a11y(),
             false => m::console_lib_section_hidden_a11y(),
         };
         let moving = self.held.then(m::console_lib_section_moving_a11y);
-        let said = [Some(section.label()), Some(shows), moving];
+        let said = [Some(name(row)), Some(shows), moving];
         Some(said.into_iter().flatten().collect::<Vec<_>>().join(", "))
     }
 }
@@ -125,7 +140,9 @@ impl ScreenState for Customize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{HostRow, RequestKey};
     use crate::pointer::PointerKind;
+    use crate::screens::home::tests::gallery;
     use crate::testbed::Testbed;
     use crate::view::Hosted;
     use pf_client_core::menu_nav::{MenuDir, MenuEvent};
@@ -135,11 +152,12 @@ mod tests {
         Testbed::new(Hosted::of(Customize::default()), &[])
     }
 
-    /// OK picks a row up, Down carries it, OK sets it down; Left hides the section.
-    /// Each step lands in `library_sections` in the Mac's format.
+    /// OK picks a row up, Down carries it, OK sets it down; Left hides the row. Each step lands in
+    /// `library_sections`, in which the Games tab's sections keep their places.
     #[test]
     fn it_reorders_and_hides_with_the_remotes_keys() {
         let mut bed = bed();
+        bed.frames(1);
         bed.pad(MenuEvent::Confirm);
         bed.go(MenuDir::Down);
         bed.pad(MenuEvent::Confirm);
@@ -148,7 +166,7 @@ mod tests {
         assert!(matches!(pulse, Some(MenuPulse::Boundary)), "already hidden");
         assert_eq!(
             bed.settings.library_sections,
-            "recent,-desktops,favorites,launchers,collections,games"
+            "desktops,recent,favorites,-together,not_played,play_again,collections,launchers,genres,games"
         );
     }
 
@@ -163,15 +181,45 @@ mod tests {
         bed.pad(MenuEvent::Back);
         assert!(!bed.screen.held && bed.fx.nav.is_none());
 
-        let row = bed.place("recent");
+        let row = bed.place("play_again");
         bed.point(
             Point::new(row.center_x(), row.center_y()),
             PointerKind::Press,
         );
         assert!(!bed.screen.held);
-        assert!(bed.settings.library_sections.contains("-recent"));
+        assert!(bed.settings.library_sections.contains("-play_again"));
         bed.pad(MenuEvent::Back);
         assert!(matches!(bed.fx.nav, Some(crate::screens::Nav::Pop)));
+    }
+
+    /// Beside the list stands Home as the list leaves it, with the row in focus marked.
+    #[test]
+    fn home_in_small_follows_the_list() {
+        let host = HostRow {
+            last_used: Some(1),
+            ..HostRow::fixture("aa", "Living Room PC")
+        };
+        let mut bed = Testbed::new(Hosted::of(Customize::default()), &[host]);
+        let req = RequestKey::new("aa");
+        bed.library.begin_for_test(&req);
+        bed.library.set_games(&req, gallery::games(&[]));
+        bed.frames(2);
+        let shown = |bed: &mut Testbed<_>| {
+            bed.with(|s: &mut Hosted<Customize>, ctx, _| {
+                let rows = s.small.rows(s.on, ctx).into_iter();
+                rows.map(|r| (r.name, r.on)).collect::<Vec<_>>()
+            })
+        };
+        bed.go(MenuDir::Down);
+        bed.go(MenuDir::Down);
+        let row = |on| (name(HomeRow::NotPlayed).to_owned(), on);
+        assert!(shown(&mut bed).contains(&row(true)));
+        bed.go(MenuDir::Left);
+        let left = shown(&mut bed);
+        assert!(!left.is_empty() && !left.contains(&row(true)));
+        bed.go(MenuDir::Right);
+        bed.go(MenuDir::Down);
+        assert!(shown(&mut bed).contains(&row(false)));
     }
 
     #[test]

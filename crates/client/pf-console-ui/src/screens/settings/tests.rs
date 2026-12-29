@@ -349,7 +349,12 @@ fn rows_match_the_settings_catalog() {
                 .find(|e| e["key"] == key)
                 .unwrap_or_else(|| panic!("{key} ({id:?}) is not in the catalogue"));
             let spec = row_spec(id, &ctx, &[]);
-            let label = match pf_l10n::get(&format!("player_{key}")) {
+            // The console's name for it: its Home reads the setting, and the desktop apps' library.
+            let named = match key {
+                "library_sections" => "console_home_rows".to_owned(),
+                _ => format!("player_{key}"),
+            };
+            let label = match pf_l10n::get(&named) {
                 Some(m) => m.text(),
                 None => {
                     assert_eq!(key, "vsync", "{key} has no player_{key} message");

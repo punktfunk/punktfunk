@@ -974,7 +974,6 @@
 			}
 		}
 	],
-	"player_library_sections_hint": "Which sections the Games tab shows, and in what order.",
 	"player_host_sort": "Host order",
 	"player_host_sort_hint": "The order of the host row: as you added them, by name, or most recently connected first.",
 	"player_host_grouping": "Group hosts by",

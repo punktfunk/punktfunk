@@ -13,7 +13,8 @@ use crate::view::Hosted;
 
 mod cut;
 pub(crate) mod layout;
-mod rows;
+pub(crate) mod rows;
+pub(crate) mod small;
 mod state;
 #[cfg(test)]
 pub(crate) mod tests;

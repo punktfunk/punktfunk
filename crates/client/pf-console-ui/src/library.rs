@@ -847,7 +847,7 @@ fn desktop_tile() -> LibraryGame {
 // The Games tab's section layout, favorites and play captions, shared with the desktop
 // shell through one settings file.
 pub use pf_client_core::library_layout::{
-    ago, favorites, sections, stats_line, stored_sections, toggle_favorite, Section,
+    ago, favorites, sections, stats_line, toggle_favorite, Section,
 };
 
 #[cfg(test)]

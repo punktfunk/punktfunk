@@ -918,7 +918,6 @@
 			"n=other": "{count} de {total} visibles"
 		}
 	}],
-	"player_library_sections_hint": "Qué secciones muestra la pestaña Juegos, y en qué orden.",
 	"player_host_sort": "Orden de hosts",
 	"player_host_sort_hint": "El orden de la fila de hosts: según los añadiste, por nombre o con el conectado más recientemente primero.",
 	"player_host_grouping": "Agrupar hosts por",

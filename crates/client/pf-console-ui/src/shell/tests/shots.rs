@@ -353,12 +353,12 @@ pub(super) fn dump_walk(
         on_shelf(&mut s6, right, "Customize", |p| *p == Spot::Customize);
         s6.handle_menu(MenuEvent::Confirm);
         finish_motion(&mut s6);
-        let row = LibrarySection::Recent.id();
-        press_until(&mut s6, down, "Recently played in Customize", |s| {
+        draw(&mut s6);
+        press_until(&mut s6, down, "Favorites in Home rows", |s| {
             let Some(Screen::Customize(c)) = s.stack.last_mut() else {
                 return false;
             };
-            c.tree().focused().is_some_and(|(id, _)| id == row)
+            c.tree().focused().is_some_and(|(id, _)| id == "favorites")
         });
         s6.handle_menu(MenuEvent::Confirm); // pick it up
         dump(&mut s6, 40, 8, "07h-customize", true);

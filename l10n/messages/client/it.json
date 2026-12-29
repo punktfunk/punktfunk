@@ -918,7 +918,6 @@
 			"n=other": "{count} di {total} visibili"
 		}
 	}],
-	"player_library_sections_hint": "Quali sezioni mostra la scheda Giochi e in che ordine.",
 	"player_host_sort": "Ordine degli host",
 	"player_host_sort_hint": "L’ordine della riga degli host: come li hai aggiunti, per nome o dall’ultima connessione.",
 	"player_host_grouping": "Raggruppa host per",

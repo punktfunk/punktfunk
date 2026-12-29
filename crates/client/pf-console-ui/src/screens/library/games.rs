@@ -754,7 +754,7 @@ mod tests {
             |c| store_view(LibraryView::Shelf, c),
             |c| {
                 let mut s = Hosted::of(Customize::default());
-                s.tell(Msg::Set(0, false), c, &mut Outbox::default());
+                s.tell(Msg::Set(false), c, &mut Outbox::default());
             },
         ];
         for (i, write) in writes.into_iter().enumerate() {
@@ -767,6 +767,6 @@ mod tests {
         let saved = store.load();
         assert_eq!(saved.library_sort, "title");
         assert_eq!(saved.library_view, "shelf");
-        assert!(saved.library_sections.contains("-desktops"));
+        assert!(saved.library_sections.contains("-together"));
     }
 }
