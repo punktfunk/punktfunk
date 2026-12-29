@@ -841,6 +841,8 @@ fn install_shutdown_restore() {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let restore = tokio::task::spawn_blocking(|| {
             crate::audio::restore_audio_defaults();
+            #[cfg(target_os = "linux")]
+            crate::hostsys::desk_lock::close();
             // Monitors come back before the outputs go, and before the slower Game Mode restart.
             crate::vdisplay::registry::teardown_all();
             crate::vdisplay::restore_takeover_now();
@@ -1762,6 +1764,8 @@ pub(crate) async fn run_admitted(
     scope.hold(permit);
     scope.hold(who.count.take());
     scope.hold(who.presence.take());
+    #[cfg(target_os = "linux")]
+    scope.hold(crate::hostsys::desk_lock::open(scope.life(), scope.conn(), &first).await?);
     spawn_end_watch(&scope);
     spawn_profile_watch(
         &scope,

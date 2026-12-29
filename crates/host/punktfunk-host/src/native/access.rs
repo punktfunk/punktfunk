@@ -164,6 +164,12 @@ pub(super) async fn access_lifecycle(
             changed = power_rx.changed() => {
                 if changed.is_ok() && *power_rx.borrow_and_update() {
                     life.end(operator);
+                    #[cfg(target_os = "linux")]
+                    if let Some(words) = crate::hostsys::desk_lock::signed_in().await {
+                        let reason = punktfunk_core::reject::RejectReason::SeatUnavailable;
+                        conn.refuse_said(reason.close_code(), &words).await;
+                        return;
+                    }
                     close_rejected(&conn, punktfunk_core::reject::RejectReason::HostPower).await;
                     return;
                 }

@@ -1047,6 +1047,9 @@ impl StreamState {
         } else {
             crate::events::SessionEndReason::HostError
         });
+        // Before the display goes with `self`, which brings the monitors back.
+        #[cfg(target_os = "linux")]
+        crate::hostsys::desk_lock::settle();
     }
 }
 
