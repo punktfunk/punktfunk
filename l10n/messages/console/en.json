@@ -18,6 +18,7 @@
 	"console_profile_loading": "Loading profiles…",
 	"console_profile_locked_a11y": "{name}, locked",
 	"console_profile_note_a11y": "{label}, {note}",
+	"console_profile_playing": "Playing",
 	"console_profile_playing_as": "Playing as {name} on {host}",
 	"console_profile_remember_off_a11y": "Remember on this device, off",
 	"console_profile_remember_on_a11y": "Remember on this device, on",

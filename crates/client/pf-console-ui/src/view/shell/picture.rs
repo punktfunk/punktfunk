@@ -120,6 +120,11 @@ impl Picture {
         self.host.spoken()
     }
 
+    /// Where the part of the shell called `id` stands, px in the safe area.
+    pub(crate) fn place(&self, id: &str) -> Option<Rect> {
+        self.host.peek().stands(id)
+    }
+
     /// Takes the bar's focus to its part called `id`. `false` where that takes none.
     pub(crate) fn go_to(&mut self, id: &str) -> bool {
         let to =
@@ -191,6 +196,16 @@ impl Picture {
     /// OK went down on what has the bar's focus.
     pub(crate) fn press(&mut self) {
         self.host.tree().press();
+    }
+
+    /// The mouse or a finger on the sheet that is open, which scrolls under both.
+    pub(crate) fn touch(&mut self, p: Pointer) -> Option<Hit> {
+        use PointerKind::{Fling, Pan, PanStart};
+        let (_, hits) = self.host.input(|tree, fire| match p.kind {
+            PanStart { .. } | Pan { .. } | Fling { .. } => tree.pan(p, fire),
+            _ => tree.pointer(p, fire),
+        });
+        hits.into_iter().next()
     }
 
     /// The mouse or a tap on what stands around the screens. `true` when it was for something there,

@@ -16,6 +16,7 @@
 	"console_profile_load_failed_reason": "reason: why, as the network or host said it.",
 	"console_profile_locked_a11y": "Screen reader: a profile that needs its password. name: the profile's name.",
 	"console_profile_note_a11y": "Screen reader: a picker card and the line under it. label: the card as read; note: its status line.",
+	"console_profile_playing": "Beside a person in the list of who plays on a host: this one does. One word.",
 	"console_profile_playing_as": "Toast after picking a profile to remember. name: the profile; host: the host's name.",
 	"console_profile_remember_off_a11y": "Screen reader: the switch and its state.",
 	"console_profile_remember_on_a11y": "Screen reader: the switch and its state.",

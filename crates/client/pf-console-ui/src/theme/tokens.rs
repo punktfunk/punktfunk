@@ -281,6 +281,10 @@ pub mod size {
     pub const SECTION_H: f64 = 44.0;
     /// A menu's width.
     pub const MENU_W: f64 = 300.0;
+    /// The width of a sheet that opens from a chip in the bar, and how far under the top of the screen
+    /// it hangs: right under the chips.
+    pub const SHEET_W: f64 = 460.0;
+    pub const SHEET_HANG: f64 = 72.0;
     /// A row of a menu, or of a page about one thing.
     pub const ROW_LOW_H: f64 = 46.0;
     /// The mark at the start of a row in a sheet: a host's picture, a person's circle.

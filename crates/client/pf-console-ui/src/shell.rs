@@ -52,6 +52,7 @@ pub(crate) mod backdrop;
 pub(crate) mod connect;
 mod overlays;
 mod render;
+mod sheets;
 
 use backdrop::Backdrop;
 
@@ -315,6 +316,8 @@ pub(crate) struct Shell {
     strip_focus: bool,
     /// The pushed screen that focus went up from, into the bar over it.
     left_for_bar: Option<ScopeKey>,
+    /// The sheet that a chip opened. It takes all input while it is up.
+    sheet: Option<sheets::Open>,
     /// The shell moved focus to the strip because the root had nothing to focus. It goes
     /// back once the root has something, unless the strip is used meanwhile.
     strip_parked: bool,
@@ -480,6 +483,7 @@ impl Shell {
             games: Games::default(),
             strip_focus: false,
             left_for_bar: None,
+            sheet: None,
             strip_parked: false,
             root_targets: None,
             ok_down: None,
@@ -655,7 +659,11 @@ impl Shell {
     /// host whose Back belongs to the system when the console does not want it (tvOS's Menu)
     /// asks before it binds.
     pub(crate) fn at_root(&self) -> bool {
-        self.stack.len() == 1 && self.strip_focus && self.takeover().is_none() && self.map.is_none()
+        self.stack.len() == 1
+            && self.strip_focus
+            && self.sheet.is_none()
+            && self.takeover().is_none()
+            && self.map.is_none()
     }
 
     /// The takeover that owns input. A service thread can raise the wake or speed card under
@@ -693,7 +701,7 @@ impl Shell {
             return None;
         }
         if self.on_bar() {
-            return match self.on_chip() {
+            return match self.on_chip() || self.sheet.is_some() {
                 true => self.picture.spoken(),
                 false => Some(self.tab.announcement().into()),
             };
@@ -879,6 +887,7 @@ impl Shell {
                 self.hosts = hosts;
                 home::arrange(&mut self.hosts, &self.settings);
                 self.catch_up();
+                self.ask_who_plays();
                 self.ask_pictures();
             }
             Event::Notice { text, done } => {
@@ -1385,7 +1394,9 @@ impl Shell {
                 self.map_asked = true;
                 Some(MenuPulse::Confirm)
             }
-            Hit::Tab(_) | Hit::Key(_) => None,
+            Hit::Host => self.open_sheet(sheets::Open::Hosts(None)),
+            Hit::Person => self.open_sheet(sheets::Open::People),
+            Hit::Tab(_) | Hit::Key(_) | Hit::Sheet(_) => None,
         }
     }
 
@@ -1405,10 +1416,15 @@ impl Shell {
 
     /// Make `to` the active tab. `false` when it has nothing to show.
     fn switch_tab(&mut self, to: Tab) -> bool {
+        self.switch_on(to, None)
+    }
+
+    /// [`Self::switch_tab`], Games on `host` in place of the host in use.
+    fn switch_on(&mut self, to: Tab, host: Option<HostRow>) -> bool {
         if to == self.tab {
             return false;
         }
-        match self.tab_root(to) {
+        match self.tab_root(to, host) {
             Some(root) => {
                 self.mount(to, root);
                 true
@@ -1434,9 +1450,9 @@ impl Shell {
         });
     }
 
-    /// `tab`'s parked root, or a fresh one. Games needs a paired host and follows the one
-    /// focused on Hosts.
-    fn tab_root(&mut self, tab: Tab) -> Option<Screen> {
+    /// `tab`'s parked root, or a fresh one. Games shows the host in use, and needs one. It has the
+    /// preset of that host's pinned card while that card has focus on Home.
+    fn tab_root(&mut self, tab: Tab, host: Option<HostRow>) -> Option<Screen> {
         let parked = self.parked[tab.index()].take();
         match tab {
             Tab::Hosts => Some(parked.unwrap_or_else(|| Screen::Home(HomeScreen::new()))),
@@ -1449,7 +1465,10 @@ impl Shell {
                 Screen::Settings(crate::view::Hosted::of(settings))
             })),
             Tab::Games => {
-                let Some(host) = self.games_host().cloned() else {
+                let used = self.host_in_use();
+                let pinned = |h: &&HostRow| used.is_some_and(|u| u.fp_hex == h.fp_hex);
+                let used = self.card_on_home().filter(pinned).or(used).cloned();
+                let Some(host) = host.or(used) else {
                     self.parked[tab.index()] = parked;
                     return None;
                 };
@@ -1542,22 +1561,24 @@ impl Shell {
         paired().find(named).or_else(|| paired().next())
     }
 
-    /// The host Games shows: the one focused on Hosts when it lists its games, else the first
-    /// one that does.
-    fn games_host(&self) -> Option<&HostRow> {
-        let home = self
-            .stack
-            .first()
-            .into_iter()
-            .chain(self.parked[Tab::Hosts.index()].as_ref())
-            .find_map(|s| match s {
-                Screen::Home(h) => Some(h),
-                _ => None,
-            });
+    /// The card that has focus on Home, while that is the page.
+    fn card_on_home(&self) -> Option<&HostRow> {
+        match self.stack.first() {
+            Some(Screen::Home(home)) => home.focused(&self.hosts),
+            _ => None,
+        }
+    }
+
+    /// Games, on the card that has focus on Home, a pinned one with its preset. Its host is the one in
+    /// use from here on: Games shows no other.
+    fn open_games(&mut self) {
         let usable = |h: &&HostRow| h.answers() && h.saved;
-        home.and_then(|h| h.focused(&self.hosts))
-            .filter(usable)
-            .or_else(|| self.hosts.iter().find(usable))
+        let host = self.card_on_home();
+        let host = host.filter(usable).cloned();
+        if let Some(host) = &host {
+            self.use_host(host);
+        }
+        self.switch_on(Tab::Games, host);
     }
 
     /// A fresh shelf for `host`, its fetch sent.
@@ -1569,7 +1590,7 @@ impl Shell {
     }
 
     /// The Games tab shows `host`'s games, focus on its host pill. Another tab's Games
-    /// root is left to [`Self::tab_root`], which follows the Hosts row.
+    /// root is left to [`Self::tab_root`].
     fn show_shelf(&mut self, host: &HostRow) {
         if self.tab != Tab::Games {
             return;
@@ -1774,6 +1795,9 @@ impl Shell {
                 return None;
             }
         }
+        if self.sheet.is_some() {
+            return self.sheet_menu(ev);
+        }
         if let Some(pulse) = self.bar_menu(ev) {
             return pulse;
         }
@@ -1922,6 +1946,10 @@ impl Shell {
             }
             return true;
         }
+        if self.sheet.is_some() {
+            self.sheet_pointer(p);
+            return true;
+        }
         // Right button is B, but not on a root: a right-click there is too easy to fire
         // by accident.
         if p.kind == PointerKind::Back {
@@ -1965,10 +1993,13 @@ impl Shell {
                 self.map_asked |= key == crate::glyphs::HintKey::Menu;
                 return true;
             }
-            Some(Hit::Pads) => {
-                self.bar_hit(Hit::Pads);
+            Some(hit @ (Hit::Pads | Hit::Host | Hit::Person)) => {
+                if let Some(pulse) = self.bar_hit(hit) {
+                    self.cue(pulse);
+                }
                 return true;
             }
+            Some(Hit::Sheet(_)) => return true,
             Some(Hit::Tab(tab)) => {
                 self.strip_focus = false;
                 if self.switch_tab(tab) {
@@ -2376,8 +2407,10 @@ impl Shell {
                 None => self.connect_awake(intent),
             }
         }
-        if let Some(tab) = fx.tab {
-            self.switch_tab(tab);
+        match fx.tab {
+            Some(Tab::Games) => self.open_games(),
+            Some(tab) => _ = self.switch_tab(tab),
+            None => {}
         }
         match fx.nav {
             // The connect raised its password prompt over the screen that asked to leave.
@@ -2402,11 +2435,11 @@ impl Shell {
                 _ => false,
             };
             if !below {
-                self.switch_tab(Tab::Games);
+                self.open_games();
             }
         }
         if let Some(host) = fx.shelf {
-            self.show_shelf(&host);
+            self.use_host(&host);
         }
         if let Some(side) = fx.join {
             self.join_and_close(side);

@@ -428,6 +428,14 @@ impl Shell {
         }
     }
 
+    /// Asks the host in use who plays there, until it said so: the bar shows them.
+    pub(super) fn ask_who_plays(&mut self) {
+        let asks = |h: &&HostRow| h.online && self.profiles.listed(&h.fp_hex).is_none();
+        if let Some(host) = self.host_in_use().filter(asks).cloned() {
+            self.ask_profiles(&host);
+        }
+    }
+
     /// Asks for the pictures that a paired host shows and nobody has asked for.
     pub(super) fn ask_pictures(&mut self) {
         if !self.profiles.asks() {

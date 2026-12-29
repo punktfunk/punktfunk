@@ -318,7 +318,7 @@ pub(crate) fn SheetRow<Pic: Painter + Clone + PartialEq + 'static>(
     #[props(default)] autofocus: bool,
     enter: Option<Enter>,
     onpick: Option<EventHandler<()>>,
-    /// The menu button, or a press that is held: the row's own menu.
+    /// The options button, or a press that is held: the row's own menu.
     onmenu: Option<EventHandler<()>>,
     onfocus: Option<EventHandler<()>>,
 ) -> Element {
@@ -335,7 +335,7 @@ pub(crate) fn SheetRow<Pic: Painter + Clone + PartialEq + 'static>(
             label: spoken.join(", "),
             painter: Painted::new(Entry { mark, name, state, word, end, resting, chosen, off }),
             onactivate: move |_| onpick.iter().for_each(|f| f.call(())),
-            onmenu: move |_| onmenu.iter().for_each(|f| f.call(())),
+            onsecondary: move |_| onmenu.iter().for_each(|f| f.call(())),
             onfocus: move |_| onfocus.iter().for_each(|f| f.call(())),
         }
     }

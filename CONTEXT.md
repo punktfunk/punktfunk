@@ -619,6 +619,9 @@ person's face at the right.
 **Chip**: a mark and a name on a small piece of glass, as for the controllers in use and for the host.
 It can carry players' numbers, a battery and a dot for whether the host answers.
 
+**Host in use**: the paired host that the console is on. The bar names it, Games shows its library,
+and a launch opens on it. It is the stored default host, or the first paired one while none is.
+
 **Title line**: what stands in the place of the tabs on a page that was opened from another one: a
 mark, the name of what the page is about, and one line of its state.
 

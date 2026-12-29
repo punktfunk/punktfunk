@@ -18,6 +18,7 @@
 	"console_profile_loading": "Profile werden geladen…",
 	"console_profile_locked_a11y": "{name}, gesperrt",
 	"console_profile_note_a11y": "{label}, {note}",
+	"console_profile_playing": "Spielt",
 	"console_profile_playing_as": "Du spielst als {name} auf {host}",
 	"console_profile_remember_off_a11y": "Auf diesem Gerät merken, aus",
 	"console_profile_remember_on_a11y": "Auf diesem Gerät merken, an",

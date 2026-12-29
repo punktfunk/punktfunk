@@ -18,6 +18,7 @@
 	"console_profile_loading": "Cargando perfiles…",
 	"console_profile_locked_a11y": "{name}, bloqueado",
 	"console_profile_note_a11y": "{label}, {note}",
+	"console_profile_playing": "Jugando",
 	"console_profile_playing_as": "Jugando como {name} en {host}",
 	"console_profile_remember_off_a11y": "Recordar en este dispositivo, desactivado",
 	"console_profile_remember_on_a11y": "Recordar en este dispositivo, activado",

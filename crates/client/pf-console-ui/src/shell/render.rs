@@ -265,7 +265,9 @@ impl Shell {
             full_h - f64::from(ins.top) - f64::from(ins.bottom),
         );
         self.last_insets = (ins.left, ins.top);
-        self.last_full = (full_w as f32, full_h as f32);
+        let full = (full_w as f32, full_h as f32);
+        self.keep_sheet(full != self.last_full);
+        self.last_full = full;
         self.last_k = k;
 
         // A push that turned round pops its screen here.
@@ -397,7 +399,8 @@ impl Shell {
         let (card, hold) = self.cards();
         // A takeover or the map owns the buttons while up: the screen's legend would name
         // buttons it ignores. The map's own hints stand in its sheet.
-        let show_hints = self.takeover().is_none() && self.map.is_none();
+        // An open sheet does too: its keys stand at its own foot.
+        let show_hints = self.takeover().is_none() && self.map.is_none() && self.sheet.is_none();
         let legends = Legends {
             style: self.glyphs,
             show: show_hints,
@@ -422,6 +425,7 @@ impl Shell {
             style: self.glyphs,
             screens: Vec::new(),
             top,
+            sheet: self.opened(),
             nobody: self.nobody_here(),
             card,
             hold,

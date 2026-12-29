@@ -970,6 +970,12 @@ impl Tree {
         })
     }
 
+    /// Where the node called `id` stands, a target or not.
+    pub(crate) fn stands(&self, id: &str) -> Option<Rect> {
+        let on = self.find(self.root(), &|n| n.id.as_deref() == Some(id))?;
+        Some(self.on_screen(on))
+    }
+
     /// Where the last frame had `node`, or would have had one it did not draw, px.
     pub(super) fn on_screen(&self, node: NodeId) -> Rect {
         stands(&self.nodes, node, None).0.with_offset(self.origin)

@@ -10,6 +10,7 @@
 mod field;
 pub(crate) mod hold;
 mod picture;
+pub(crate) mod sheets;
 pub(crate) mod speed;
 mod toast;
 
@@ -48,12 +49,16 @@ const FOOT: Pin = Pin {
 };
 
 /// What a press on the shell was for.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Hit {
     Key(HintKey),
     Tab(Tab),
-    /// The chip of the controllers.
+    /// The chips: the controllers', the host's and the person's.
     Pads,
+    Host,
+    Person,
+    /// In the sheet that is open.
+    Sheet(sheets::Pick),
 }
 
 /// What the shell shows. Lengths are design units.
@@ -68,6 +73,8 @@ pub(crate) struct Shows {
     /// The screens that are drawn, the lowest first.
     pub(crate) screens: Vec<Shown>,
     pub(crate) top: Top,
+    /// The sheet that a chip opened.
+    pub(crate) sheet: Option<sheets::Opened>,
     /// Nobody plays on this side of a split window.
     pub(crate) nobody: bool,
     pub(crate) card: Option<Card>,
@@ -159,6 +166,7 @@ fn ShellView(shows: Shows) -> Element {
         style,
         screens,
         top,
+        sheet,
         nobody,
         card,
         hold,
@@ -214,6 +222,13 @@ fn ShellView(shows: Shows) -> Element {
                 paint { pin: ALL, painter: Painted::new(Nobody) }
             }
         })}
+        if let Some(opened) = sheet {
+            {safe(insets, rsx! {
+                column { pin: ALL,
+                    sheets::OpenSheet { opened, glyphs: style, wide: room + 2.0 * edge, edge }
+                }
+            })}
+        }
         if let Some(card) = card {
             column {
                 pin: ALL,
@@ -276,6 +291,8 @@ fn Over(top: Top, titles: Vec<(ScopeKey, Title)>) -> Element {
             person: top.person,
             ontab: top.at_root.then(|| EventHandler::new(|i: usize| send(Hit::Tab(TABS[i])))),
             onpads: top.maps.then(|| EventHandler::new(|()| send(Hit::Pads))),
+            onhost: |()| send(Hit::Host),
+            onperson: |()| send(Hit::Person),
             for (key, Title { name, tag, state }) in titles {
                 column { key: "{key:?}", pin: ALL, fades_as: FadesAs(vec![key]),
                     TitleLine { mark: tag.map(Mark::Player), name, state: Vec::from_iter(state) }

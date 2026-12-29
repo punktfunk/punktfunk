@@ -187,12 +187,6 @@ impl Tree {
             .collect()
     }
 
-    /// Where the node called `id` stands, a target or not.
-    pub(crate) fn stands(&self, id: &str) -> Option<Rect> {
-        let on = self.find(self.root(), &|n| n.id.as_deref() == Some(id))?;
-        Some(self.on_screen(on))
-    }
-
     /// Where the target called `id` was drawn last frame.
     pub(crate) fn rect(&self, id: &str) -> Option<Rect> {
         let called = |t: &&NodeId| self.node(**t).id.as_deref() == Some(id);
