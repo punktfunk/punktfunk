@@ -46,7 +46,9 @@ use crate::video_d3d11::{
     create_device, nt_handle, D3d11Frame, HandoffRing, HandoffSource, PoolSlice, SliceGuard,
     SliceMode, SliceRelease, SlotFormat,
 };
+use crate::video_d3d11_upscale::DriverUpscaler;
 use crate::video_types::{display_of, AnyPlanner, DecodeHealth, StreamFormat};
+use crate::video_upscale::UpscaleLink;
 
 /// Decode-pool bind flag. A pool the presenter samples adds `SHADER_RESOURCE`.
 const BIND_DECODER: u32 = 0x200;
@@ -325,6 +327,15 @@ impl NativeD3d11Decoder {
     pub fn with_planar(mut self, nv12: bool, p010: bool) -> Self {
         if let Output::Ring(handoff) = &mut self.out {
             handoff.set_planar(nv12, p010);
+        }
+        self
+    }
+
+    /// Scale 8-bit SDR pictures to the size the presenter draws them at, with the driver's
+    /// video upscaler (`HandoffRing::set_upscale`). Slice mode has no video processor.
+    pub fn with_upscale(mut self, link: UpscaleLink, which: DriverUpscaler) -> Self {
+        if let Output::Ring(handoff) = &mut self.out {
+            handoff.set_upscale(which, link);
         }
         self
     }

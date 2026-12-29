@@ -179,6 +179,8 @@ specs! {
         client::player_smooth_buffer_hint(), Display, true, Stream;
     RENDER_SCALE: "render_scale", client::player_render_scale(),
         client::player_render_scale_hint(), Display, true, Stream;
+    UPSCALE: "upscale", client::player_upscale(), client::player_upscale_hint(),
+        Display, true, Stream;
     CODEC: "codec", client::player_codec(), client::player_codec_hint(), Display, false, Stream;
     PYROWAVE_QUALITY: "pyrowave_bpp", client::player_pyrowave_bpp(), "", Display, false, Stream;
     CHROMA: "enable_444", client::player_enable_444(), client::player_enable_444_hint(),

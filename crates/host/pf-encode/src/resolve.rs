@@ -190,6 +190,13 @@ impl ResolveInputs {
             luid: pf_frame::dxgi::pack_luid(g.luid()),
             vendor_id: g.vendor_id,
         });
+        // The host's tests need codecs to offer on a box with no GPU too. Their build has no
+        // `nvenc`, so this adapter is never probed and offers what an unprobed one does.
+        #[cfg(all(target_os = "windows", feature = "test-support"))]
+        let adapter = adapter.or(Some(Adapter {
+            luid: 0,
+            vendor_id: pf_gpu::VENDOR_NVIDIA,
+        }));
         #[cfg(not(target_os = "windows"))]
         let adapter = None;
         ResolveInputs {

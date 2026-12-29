@@ -256,6 +256,11 @@ pub(crate) fn start_returned(id: &str) {
     invalidate();
 }
 
+/// Rows a test has the supervisor list, until its `ConfigDirOverride` drops. On Windows a
+/// person's change asks the ledger for its seat, and no supervisor runs under a test.
+#[cfg(test)]
+pub(crate) static LISTED: std::sync::Mutex<Vec<pf_seats::Seat>> = std::sync::Mutex::new(Vec::new());
+
 /// The ledger and whether seats are on, with no seat host asked who plays there.
 pub(crate) fn ledger() -> Snapshot {
     if !has_supervisor() {
@@ -272,6 +277,8 @@ pub(crate) fn ledger() -> Snapshot {
         tracing::debug!(code = ?e.code, "seats ledger did not load: {}", e.message);
         Vec::new()
     });
+    #[cfg(test)]
+    let seats = [seats, LISTED.lock().unwrap().clone()].concat();
     let failed_lately = failed_lately(
         &mut FAILED.lock().unwrap_or_else(|e| e.into_inner()),
         &seats,

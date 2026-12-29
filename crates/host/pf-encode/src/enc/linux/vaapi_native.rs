@@ -159,6 +159,7 @@ impl NativeVaapiEncoder {
     /// A session at `full_range` (`false` is studio): the VPP writes it and the VUI states it.
     /// A producer's NV12 or P010 encoded as imported arrives at it from capture's pod.
     /// `slices` is the client's ask per picture, cut as far as the driver takes it.
+    /// `single_reference` keeps one slot, so nothing older than the last picture is held.
     /// `cursor_blend` draws each frame's pointer; the caller has [`blends_pointer`]'s yes.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
@@ -175,6 +176,7 @@ impl NativeVaapiEncoder {
         full_range: bool,
         cursor_blend: bool,
         slices: u32,
+        single_reference: bool,
         knobs: &Knobs,
     ) -> Result<Self> {
         ensure!(!chroma.is_444(), "the native VAAPI encoder is 4:2:0 only");
@@ -208,10 +210,11 @@ impl NativeVaapiEncoder {
             full_range,
             slices: slices.clamp(1, 32),
         };
-        params.slots = SLOTS.min(match codec {
-            CodecParams::H264 => params.h264_max_slots(),
-            CodecParams::Hevc { .. } => params.hevc_max_slots(),
-        });
+        params.slots = match codec {
+            _ if single_reference => 1,
+            CodecParams::H264 => SLOTS.min(params.h264_max_slots()),
+            CodecParams::Hevc { .. } => SLOTS.min(params.hevc_max_slots()),
+        };
         let mut this = Self {
             node: node.to_path_buf(),
             done_waiter: None,
@@ -522,6 +525,7 @@ fn probe_capture_modifier(node: &std::path::Path, fourcc: u32, modifier: u64) ->
         true,
         false,
         1,
+        false,
         &Knobs::from_env(),
     ) else {
         return false;
@@ -887,6 +891,7 @@ fn probe_session(
         true,
         false,
         1,
+        false,
         &Knobs::from_env(),
     )
 }
@@ -1298,7 +1303,7 @@ impl Encoder for NativeVaapiEncoder {
 
     fn caps(&self) -> EncoderCaps {
         EncoderCaps {
-            supports_rfi: true,
+            supports_rfi: self.params.slots > 1,
             downscales_input: true,
             crops_input: true,
             blends_cursor: self.blends,
@@ -1789,6 +1794,7 @@ mod tests {
             true,
             false,
             test_slices(),
+            false,
             &Knobs::from_env(),
         )
         .expect("open");
@@ -1861,6 +1867,7 @@ mod tests {
             true,
             false,
             test_slices(),
+            false,
             &Knobs::from_env(),
         )
         .expect("open");
@@ -1926,6 +1933,7 @@ mod tests {
             true,
             false,
             test_slices(),
+            false,
             &Knobs::from_env(),
         )
         .expect("open");
@@ -2024,6 +2032,39 @@ mod tests {
         }
     }
 
+    /// A client whose decoder keeps one reference gets a stream that states one and never names
+    /// an older picture; the usual stream is written beside it.
+    #[test]
+    #[ignore = "needs an Intel or AMD GPU with VAAPI encode"]
+    fn native_vaapi_reference_count() {
+        let (w, h) = (1920, 1080);
+        for codec in [Codec::H264, Codec::H265] {
+            for single in [false, true] {
+                let mut enc = NativeVaapiEncoder::open(
+                    &box_node(),
+                    codec,
+                    w,
+                    h,
+                    60,
+                    20_000_000,
+                    8,
+                    ChromaFormat::Yuv420,
+                    false,
+                    false,
+                    false,
+                    1,
+                    single,
+                    &Knobs::from_env(),
+                )
+                .expect("open");
+                let count = crate::smoke_pattern::reference_count_stream;
+                count(&mut enc, "vaapi", codec, single, |i| {
+                    scroll_frame(w, h, i as u32)
+                });
+            }
+        }
+    }
+
     /// The wave replaces the IDR: an RFI with every reference tainted starts one; its start
     /// and close AU carry the mark, nothing in between does, no IDR follows frame 0, and a
     /// later loss of the plain P after the wave re-anchors on the close (a fully swept
@@ -2047,6 +2088,7 @@ mod tests {
             true,
             false,
             test_slices(),
+            false,
             &Knobs::from_env(),
         )
         .expect("open");
@@ -2183,6 +2225,7 @@ mod tests {
             true,
             false,
             test_slices(),
+            false,
             &knobs,
         )
         .expect("open");
@@ -2349,6 +2392,7 @@ mod tests {
                 false,
                 true,
                 test_slices(),
+                false,
                 &Knobs::from_env(),
             )
             .expect("open");
@@ -2390,6 +2434,7 @@ mod tests {
             false,
             true,
             test_slices(),
+            false,
             &Knobs::from_env(),
         )
         .expect("open");
@@ -2429,6 +2474,7 @@ mod tests {
             false,
             false,
             test_slices(),
+            false,
             &Knobs::from_env(),
         )
         .expect("open")
@@ -2608,6 +2654,7 @@ mod tests {
             true,
             false,
             test_slices(),
+            false,
             &Knobs::from_env(),
         )
         .expect("open");
@@ -2747,6 +2794,7 @@ mod tests {
             false,
             false,
             test_slices(),
+            false,
             &Knobs::from_env(),
         )
         .expect("open");
@@ -2894,6 +2942,7 @@ mod tests {
                 false,
                 false,
                 test_slices(),
+                false,
                 &Knobs::from_env(),
             )
             .expect("open");

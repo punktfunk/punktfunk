@@ -102,13 +102,15 @@ impl View {
         Self::of(&profile.id, profile.owner, Reach::here())
     }
 
-    /// The view of each profile that has a layer, on the host that writes the library.
+    /// The view of each profile that has a layer, on the host that writes the library, as a seat
+    /// plays it: only a seat has own titles. It names no seat, so every Steam shortcut of the box's
+    /// is listed, and an own title that starts one is left out, as in that seat's own view.
     pub(crate) fn layers() -> Vec<Self> {
         let dir = pf_paths::seat::library_dir().join(PROFILES_DIR);
         let names = std::fs::read_dir(dir).into_iter().flatten().flatten();
         let ids = names.filter_map(|e| e.file_name().into_string().ok());
         ids.filter(|id| is_profile_id(id))
-            .map(|id| Self::of(&id, false, Reach::here()))
+            .map(|id| Self::of(&id, false, Reach::seat(true, "")))
             .collect()
     }
 

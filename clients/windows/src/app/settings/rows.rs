@@ -64,6 +64,7 @@ rows! {
     PRESENT: "present_priority", pf_l10n::client::player_present_priority(), "display", false;
     SMOOTH_BUFFER: "smooth_buffer", pf_l10n::client::player_smooth_buffer(), "display", true;
     RENDER_SCALE: "render_scale", pf_l10n::client::player_render_scale(), "display", true;
+    UPSCALE: "upscale", pf_l10n::client::player_upscale(), "display", true;
     CODEC: "codec", pf_l10n::client::player_codec(), "display", false;
     PYROWAVE_QUALITY: "pyrowave_bpp", pf_l10n::client::player_pyrowave_bpp(), "display", false;
     CHROMA: "enable_444", pf_l10n::client::player_enable_444(), "display", true;

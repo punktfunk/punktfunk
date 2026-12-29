@@ -37,6 +37,7 @@
     { "key": "present_priority", "category": "display", "advanced": false, "options": ["latency", "smooth"], "default": "latency", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "smooth_buffer", "category": "display", "advanced": true, "options": ["0", "1", "2", "3"], "default": "0", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "render_scale", "category": "display", "advanced": true, "options": ["0.5", "0.67", "0.75", "1", "1.25", "1.5", "2", "3", "4"], "default": "1", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
+    { "key": "upscale", "category": "display", "advanced": true, "default": false, "preset": true, "on": ["desktop", "apple"] },
     { "key": "codec", "category": "display", "advanced": false, "options": ["auto", "hevc", "h264", "av1", "pyrowave"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "pyrowave_bpp", "category": "display", "advanced": false, "default": "1.6", "preset": true, "on": ["desktop", "android", "apple", "ps5"] },
     { "key": "enable_444", "category": "display", "advanced": true, "default": false, "preset": true, "on": ["desktop", "apple"] },
@@ -55,6 +56,7 @@
     { "key": "audio_format", "category": "audio", "advanced": true, "options": ["opus", "lossless441", "lossless48", "lossless882", "lossless96", "lossless1764"], "default": "opus", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "audio_output", "category": "audio", "advanced": true, "options": ["client", "both", "host"], "default": "client", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "echo_cancel", "category": "audio", "advanced": true, "default": true, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
+    { "key": "low_latency_audio", "category": "audio", "advanced": true, "default": true, "preset": false, "on": ["android"] },
     { "key": "audio_route", "category": "audio", "advanced": true, "options": ["software", "ndlopus"], "default": "software", "preset": false, "on": ["webos"] },
     { "key": "spatial_audio", "category": "audio", "advanced": false, "default": true, "preset": false, "on": ["apple"] },
 

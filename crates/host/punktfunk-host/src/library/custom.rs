@@ -396,6 +396,11 @@ fn own_rows(view: &View) -> Vec<(Option<String>, CustomEntry)> {
         .collect()
 }
 
+/// The [`start_key`]s of [`own_entries`]: what the plugins on the seat found there.
+pub(crate) fn own_starts(view: &View) -> HashSet<String> {
+    own_rows(view).into_iter().filter_map(|(k, _)| k).collect()
+}
+
 /// [`own_entries`] less those one of `shared`, the box's rows in `view`, lists already. The
 /// box's games are in a seat's own launcher too, so a plugin there finds them again. Both rows
 /// start on the seat's host, so an equal [`start_key`] starts the same game. A row with no key is

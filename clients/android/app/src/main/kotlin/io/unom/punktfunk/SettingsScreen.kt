@@ -1422,6 +1422,7 @@ private fun AudioSettings(s: Settings, update: (String, Settings) -> Unit, onMic
             s.audioFormat != d.audioFormat,
             s.audioOutput != d.audioOutput,
             s.echoCancel != d.echoCancel,
+            s.lowLatencyAudio != d.lowLatencyAudio,
         ),
         fields = setOf("audio_format", "audio_output", "echo_cancel"),
     ) {
@@ -1452,6 +1453,14 @@ private fun AudioSettings(s: Settings, update: (String, Settings) -> Unit, onMic
             field = "echo_cancel",
             onCheckedChange = { on -> update("echo_cancel", s.copy(echoCancel = on)) },
         )
+        DeviceScopeOnly {
+            ToggleRow(
+                title = stringResource(R.string.player_low_latency_audio),
+                subtitle = stringResource(R.string.player_low_latency_audio_hint),
+                checked = s.lowLatencyAudio,
+                onCheckedChange = { on -> update("android.low_latency_audio", s.copy(lowLatencyAudio = on)) },
+            )
+        }
     }
 }
 

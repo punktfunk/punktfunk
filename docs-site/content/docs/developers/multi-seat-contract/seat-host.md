@@ -117,7 +117,7 @@ start as its own user, by the title's launch `kind`:
 | `kind` | Listed on a seat |
 |---|---|
 | `steam_appid`, a Steam game | Yes. The seat's own Steam starts it. |
-| `steam_appid`, a non-Steam game (a Steam *shortcut*, whose id is longer than 32 bits) | Only one that the supervisor added to this seat's Steam ([The owner's non-Steam games](/docs/developers/multi-seat-contract/linux#the-owners-non-steam-games)) |
+| `steam_appid`, a non-Steam game (a Steam *shortcut*, whose id is longer than 32 bits) | Only one that this seat's Steam has: the supervisor added it, or a plugin on the seat found it ([The owner's non-Steam games](/docs/developers/multi-seat-contract/linux#the-owners-non-steam-games)) |
 | `steam_ui`, Steam itself | Yes |
 | `emulator` | Yes. It starts when the seat has a copy of the emulator that it can run, and its user can read the game file. |
 | Any other | No: another launcher starts it from the owner's home, or it needs the owner's plugins |
@@ -225,7 +225,8 @@ keeps them in `library.json` in its own config directory, with their launch comm
   apply to them.
 - The box's games are in the seat's launchers too, so a plugin on the seat finds them again. A title
   that the same plugin published on the box, with the same launch, shows once: as the box's title, so
-  a hide there holds. A title that its account hides in the launcher isn't listed.
+  a hide there holds. That holds for a Steam shortcut too: when a plugin on the seat found it, the
+  seat's Steam has it. A title that its account hides in the launcher isn't listed.
 
 The box keeps a copy of the list so it can show these titles too:
 

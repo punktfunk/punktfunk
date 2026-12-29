@@ -983,10 +983,11 @@ async fn display_monitors_answers_even_with_no_compositor() {
     let listed = body["monitors"].as_array().map(|a| a.len()).unwrap_or(0);
     // gamescope owns no physical heads, so empty-and-silent is correct. A leftover
     // `gamescope-0` socket makes `detect()` resolve gamescope on a dev box that was in game mode.
-    let nested = body["compositor"] == "gamescope";
+    // A Windows box with no monitor attached lists none either.
+    let headless = body["compositor"] == "gamescope" || body["compositor"] == "windows";
     assert!(
-        listed > 0 || !body["error"].is_null() || body["compositor"].is_null() || nested,
-        "an empty list must carry an error, an absent compositor, or a nested one: {body}"
+        listed > 0 || !body["error"].is_null() || body["compositor"].is_null() || headless,
+        "an empty list must carry an error, an absent compositor, or a headless one: {body}"
     );
     // Pin is reported so the console can flag a missing monitor; unset here.
     assert!(body["pinned"].is_null(), "no PUNKTFUNK_CAPTURE_MONITOR set");

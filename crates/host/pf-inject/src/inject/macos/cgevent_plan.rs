@@ -7,6 +7,8 @@
 //! - Keys: the wire's US-positional VK → the ANSI-positional macOS key code ([`mac_key`]).
 //!   Every event carries the flags of the modifiers held, with the side bits a keyboard sets.
 //!   A modifier is a flags-changed event; the client's auto-repeat is posted as auto-repeat.
+//! - Text: the key that types the character under the active layout ([`Stroke`]), carrying the
+//!   character itself as well.
 //! - Pointer: an absolute location lands on its screen's display ([`Desk::screen`]), relative
 //!   motion on the screen display the pointer is on, from where the planner last put it while
 //!   the cursor read back still lags it. A press close to the last one in time and place
@@ -75,8 +77,8 @@ pub(crate) mod momentum {
     pub const END: u32 = 3;
 }
 
-/// `kVK_Space`: the key a text event rides on.
-pub(crate) const KVK_SPACE: u16 = 0x31;
+const KVK_SHIFT: u16 = 0x38;
+const KVK_OPTION: u16 = 0x3A;
 const KVK_CAPS_LOCK: u16 = 0x39;
 /// `kVK_ANSI_Grave`: left of 1 on a US layout, left of Z on an ISO one.
 pub(crate) const KVK_GRAVE: u16 = 0x32;
@@ -128,6 +130,25 @@ impl Desk {
     }
 }
 
+/// A key press that types text: a key code of the active layout, and the modifiers it takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stroke {
+    pub code: u16,
+    pub shift: bool,
+    pub option: bool,
+}
+
+impl Stroke {
+    /// `kVK_Space`, for a character no single key types. Most programs read the character; one
+    /// that forwards key codes sends a space. macOS drops text on an unused code. A dead key and
+    /// its second key are no way out: WebKit loses the accent when they come at typing speed.
+    const NO_KEY: Stroke = Stroke {
+        code: 0x31,
+        shift: false,
+        option: false,
+    };
+}
+
 /// One event to post, every field decided.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Post {
@@ -138,9 +159,15 @@ pub(crate) enum Post {
         flags: u64,
         repeat: bool,
     },
-    /// One scalar as the Unicode string of a [`KVK_SPACE`] edge with no modifiers: an app that
-    /// reads only the key code sees a space, and a held Command cannot turn it into a shortcut.
-    Text { ch: char, down: bool },
+    /// An edge of a [`Stroke`], with the character it types as its Unicode string. `code` is the
+    /// active layout's own. `flags` are the stroke's modifiers alone: a held Command cannot turn
+    /// text into a shortcut.
+    Text {
+        code: u16,
+        flags: u64,
+        ch: char,
+        down: bool,
+    },
     /// `button` is a `CGMouseButton`; `delta` is the motion an app reads, `clicks` the click
     /// state.
     Mouse {
@@ -215,6 +242,8 @@ pub(crate) struct Planner {
     press: Option<Press>,
     /// The host's double-click interval.
     double_click: Duration,
+    /// The key that types a character under the active layout.
+    stroke: fn(char) -> Option<Stroke>,
     /// The latest pointer locations known: posted, or read back and followed. Newest last.
     recent: VecDeque<(f64, f64)>,
     /// Libei's plan is the one in CGEvent's terms: point distance, v120 clicks, stops.
@@ -229,7 +258,7 @@ pub(crate) struct Planner {
 }
 
 impl Planner {
-    pub fn new(double_click: Duration) -> Self {
+    pub fn new(double_click: Duration, stroke: fn(char) -> Option<Stroke>) -> Self {
         Planner {
             held: HeldInput::default(),
             shadow: HeldInput::default(),
@@ -237,6 +266,7 @@ impl Planner {
             buttons: 0,
             press: None,
             double_click,
+            stroke,
             recent: VecDeque::with_capacity(RECENT),
             scroll: ScrollMapper::new(ScrollBackend::Libei),
             px: [0.0; 2],
@@ -250,7 +280,7 @@ impl Planner {
     pub fn plan(&mut self, ev: &InputEvent, now: Instant, desk: &dyn Fn() -> Desk) -> Vec<Post> {
         match ev.kind {
             InputKind::KeyDown | InputKind::KeyUp => self.key(ev).into_iter().collect(),
-            InputKind::TextInput => text(ev.code),
+            InputKind::TextInput => self.text(ev.code),
             InputKind::MouseMove => {
                 let d = desk();
                 let (x, y) = self.pointer(d.cursor);
@@ -440,6 +470,49 @@ impl Planner {
             .fold(caps, |f, m| f | m)
     }
 
+    /// The key press for one committed scalar; nothing for a control character, which rides the
+    /// VK path (Enter, Backspace, Tab), or a code that is no scalar.
+    ///
+    /// The key goes down and up inside a press of each modifier it takes and nothing holds yet:
+    /// a program that forwards key codes, such as Screen Sharing, reads Shift from its own press
+    /// and not from the key's flags.
+    fn text(&self, code: u32) -> Vec<Post> {
+        let Some(ch) = char::from_u32(code).filter(|c| !c.is_control()) else {
+            return Vec::new();
+        };
+        let key = (self.stroke)(ch).unwrap_or(Stroke::NO_KEY);
+        let taken: Vec<(u16, u64)> = [
+            (key.shift, KVK_SHIFT, flag::SHIFT | flag::L_SHIFT),
+            (key.option, KVK_OPTION, flag::ALTERNATE | flag::L_ALT),
+        ]
+        .into_iter()
+        .filter_map(|(taken, code, mask)| taken.then_some((code, mask)))
+        .collect();
+        let edge = |down| Post::Text {
+            code: key.code,
+            flags: taken.iter().fold(0, |f, (_, m)| f | m),
+            ch,
+            down,
+        };
+        let changed = |code, flags| Post::Key {
+            ty: ty::FLAGS_CHANGED,
+            code,
+            flags,
+            repeat: false,
+        };
+        let held = self.flags();
+        let (mut out, mut ups) = (Vec::new(), Vec::new());
+        let mut flags = held;
+        for &(code, mask) in taken.iter().filter(|(_, mask)| held & mask == 0) {
+            ups.push(changed(code, flags));
+            flags |= mask;
+            out.push(changed(code, flags));
+        }
+        out.extend([edge(true), edge(false)]);
+        out.extend(ups.into_iter().rev());
+        out
+    }
+
     /// `None` for a button the wire does not define, a repeated press and a stale release.
     fn button(&mut self, ev: &InputEvent, now: Instant, desk: &dyn Fn() -> Desk) -> Option<Post> {
         let &button = BUTTONS.get(ev.code.checked_sub(1)? as usize)?;
@@ -595,19 +668,6 @@ fn scroll(lines: bool, horizontal: bool, value: i32, phase: u32, flags: u64) -> 
         momentum: 0,
         flags,
     }
-}
-
-/// A down and an up for one committed scalar; nothing for a control character, which rides
-/// the VK path (Enter, Backspace, Tab), or a code that is no scalar.
-fn text(code: u32) -> Vec<Post> {
-    char::from_u32(code)
-        .filter(|c| !c.is_control())
-        .map_or_else(Vec::new, |ch| {
-            vec![
-                Post::Text { ch, down: true },
-                Post::Text { ch, down: false },
-            ]
-        })
 }
 
 /// `(down, up, dragged)` event types of a `CGMouseButton`.
@@ -840,7 +900,6 @@ mod tests {
     const VK_LCONTROL: u32 = 0xA2;
     const VK_CAPITAL: u32 = 0x14;
     const KVK_A: u16 = 0x00;
-    const KVK_SHIFT: u16 = 0x38;
     const KVK_RIGHT_SHIFT: u16 = 0x3C;
     const SHIFTED: u64 = flag::SHIFT | flag::L_SHIFT;
 
@@ -887,8 +946,23 @@ mod tests {
         }
     }
 
+    /// A layout with A on its key and `[` on Shift+Option+5.
+    fn stroke(c: char) -> Option<Stroke> {
+        let (code, shift, option) = match c {
+            'a' => (KVK_A, false, false),
+            'A' => (KVK_A, true, false),
+            '[' => (0x17, true, true),
+            _ => return None,
+        };
+        Some(Stroke {
+            code,
+            shift,
+            option,
+        })
+    }
+
     fn planner() -> Planner {
-        Planner::new(Duration::from_millis(500))
+        Planner::new(Duration::from_millis(500), stroke)
     }
 
     fn run(p: &mut Planner, events: &[InputEvent]) -> Vec<Post> {
@@ -1093,19 +1167,72 @@ mod tests {
         assert!(p.caps());
     }
 
+    /// Text is a press of its own key, so a program that reads only key codes gets the character.
     #[test]
-    fn text_is_a_down_and_an_up_per_scalar() {
-        let posts = run(&mut planner(), &[ev(InputKind::TextInput, 0x1F600)]);
-        let ch = '\u{1F600}';
+    fn text_presses_the_key_that_types_it() {
+        const OPTION: u64 = flag::ALTERNATE | flag::L_ALT;
+        let text = |code, flags, ch| {
+            [true, false].map(|down| Post::Text {
+                code,
+                flags,
+                ch,
+                down,
+            })
+        };
+        let changed = |code, flags| key(ty::FLAGS_CHANGED, code, flags, false);
+        let typed = |p: &mut Planner, c: char| run(p, &[ev(InputKind::TextInput, c.into())]);
+        let mut p = planner();
+
+        assert_eq!(typed(&mut p, 'a'), text(KVK_A, 0, 'a'));
+        let [down, up] = text(KVK_A, SHIFTED, 'A');
         assert_eq!(
-            posts,
+            typed(&mut p, 'A'),
+            [changed(KVK_SHIFT, SHIFTED), down, up, changed(KVK_SHIFT, 0)]
+        );
+        let [down, up] = text(0x17, SHIFTED | OPTION, '[');
+        assert_eq!(
+            typed(&mut p, '['),
             [
-                Post::Text { ch, down: true },
-                Post::Text { ch, down: false }
+                changed(KVK_SHIFT, SHIFTED),
+                changed(KVK_OPTION, SHIFTED | OPTION),
+                down,
+                up,
+                changed(KVK_OPTION, SHIFTED),
+                changed(KVK_SHIFT, 0),
             ]
         );
-        assert!(run(&mut planner(), &[ev(InputKind::TextInput, 0x0A)]).is_empty());
-        assert!(run(&mut planner(), &[ev(InputKind::TextInput, 0xD800)]).is_empty());
+        // No key of its own, a control character, and no scalar at all.
+        assert_eq!(typed(&mut p, '\u{1F600}'), text(0x31, 0, '\u{1F600}'));
+        assert!(typed(&mut p, '\n').is_empty());
+        assert!(run(&mut p, &[ev(InputKind::TextInput, 0xD800)]).is_empty());
+    }
+
+    /// Text leaves a Shift the client holds down, and a held Command is not on its keys.
+    #[test]
+    fn text_keeps_the_modifiers_the_client_holds() {
+        const RIGHT: u64 = flag::SHIFT | flag::R_SHIFT;
+        let mut p = planner();
+        run(&mut p, &[down(VK_RSHIFT)]);
+        let posts = run(&mut p, &[ev(InputKind::TextInput, 'A'.into())]);
+        assert!(
+            matches!(posts[..], [Post::Text { .. }, Post::Text { .. }]),
+            "{posts:?}"
+        );
+        assert_eq!(
+            run(&mut p, &[down(VK_A)]),
+            [key(ty::KEY_DOWN, KVK_A, RIGHT, false)]
+        );
+
+        let mut p = planner();
+        run(&mut p, &[down(0x5B)]);
+        let posts = run(&mut p, &[ev(InputKind::TextInput, 'a'.into())]);
+        assert!(
+            matches!(
+                posts[..],
+                [Post::Text { flags: 0, .. }, Post::Text { flags: 0, .. }]
+            ),
+            "{posts:?}"
+        );
     }
 
     /// A relative move lands on the stream display and keeps the client's own delta, which a

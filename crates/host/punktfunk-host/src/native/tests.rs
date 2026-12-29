@@ -5,6 +5,8 @@ use punktfunk_core::quic::v2::msg::V2Message;
 mod invite;
 mod invite_seat;
 mod pad;
+// Windows restarts no seat host for a dial.
+#[cfg(not(windows))]
 mod seat_restart;
 mod takeover;
 #[cfg(target_os = "linux")]
@@ -3054,7 +3056,8 @@ async fn raw_hello(
     (conn, send, recv, welcome, media)
 }
 
-/// A 720p60 `ClientHello` asking for `profile`, with `features`.
+/// A 720p60 `ClientHello` asking for `profile`, with `features`. It decodes H.264: what a test
+/// source is served as, and all that a host without a hardware encoder offers.
 pub(super) fn plain_hello(
     profile: Option<&str>,
     features: punktfunk_core::quic::v2::features::FeatureSet,
@@ -3073,7 +3076,7 @@ pub(super) fn plain_hello(
         launch: None,
         video_caps: 0,
         audio_channels: 2,
-        video_codecs: 0,
+        video_codecs: punktfunk_core::quic::CODEC_H264,
         preferred_codec: punktfunk_core::quic::CodecPreference::None,
         display_hdr: None,
         client_caps: 0,

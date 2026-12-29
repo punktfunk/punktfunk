@@ -6,7 +6,7 @@
     "clients/linux": 2,
     "clients/windows": 7,
     "crates/client/pf-client-core": 18,
-    "crates/client/pf-client-video": 26,
+    "crates/client/pf-client-video": 27,
     "crates/client/pf-console-ui": 1,
     "crates/client/punktfunk-ffi": 133,
     "crates/client/subsecond-stub": 1,

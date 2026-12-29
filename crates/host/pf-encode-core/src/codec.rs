@@ -226,7 +226,8 @@ pub struct OpenParams {
     /// `PUNKTFUNK_NVENC_SLICES` overrides it on NVENC.
     pub slices: u32,
     /// The client's decoder keeps one reference picture, so each picture predicts from the one
-    /// before it and a loss is answered with an IDR. NVENC reads it.
+    /// before it and a loss is answered with an IDR. NVENC, Vulkan and VAAPI read it. AV1 states
+    /// no reference count, so off NVENC it keeps its usual pictures.
     pub single_reference: bool,
     /// The range the session advertised: every conversion this encoder runs writes it and the
     /// bitstream signals it. `false` is studio.

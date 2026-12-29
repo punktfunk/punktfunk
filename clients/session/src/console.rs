@@ -391,6 +391,7 @@ pub fn run(target: Option<&str>) -> u8 {
         present_priority: settings_at_start.present_priority(),
         vsync: settings_at_start.vsync,
         allow_vrr: settings_at_start.allow_vrr,
+        upscale: settings_at_start.upscale,
         json_status,
         control: None,
         on_connected: Some(Box::new(note_connected)),

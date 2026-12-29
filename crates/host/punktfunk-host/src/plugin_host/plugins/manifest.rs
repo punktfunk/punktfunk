@@ -677,6 +677,7 @@ fn read_package(dir: &Path) -> Option<PluginManifest> {
 #[cfg(test)]
 mod manifest_tests {
     use super::*;
+    use crate::test_support::abs;
 
     fn manifest(reads: &[&str]) -> PluginManifest {
         PluginManifest {
@@ -789,18 +790,19 @@ mod manifest_tests {
         assert!(!param_ok(ParamKind::Digits, "44 0"));
         assert!(param_ok(ParamKind::Args, "--fullscreen"));
         assert!(!param_ok(ParamKind::Args, "--x\ny"));
-        assert!(param_ok(ParamKind::Path, "/games/rom.sfc"));
+        assert!(param_ok(ParamKind::Path, &abs("/games/rom.sfc")));
         assert!(!param_ok(ParamKind::Path, "rom.sfc"));
         assert!(!param_ok(ParamKind::Path, ""));
     }
 
     #[test]
     fn confinement_refuses_traversal_and_foreign_roots() {
-        let m = manifest(&["/games", "/opt/emu"]);
-        assert!(m.confines(Path::new("/games/snes/rom.sfc")));
-        assert!(m.confines(Path::new("/opt/emu/cores/x.so")));
-        assert!(!m.confines(Path::new("/etc/shadow")));
-        assert!(!m.confines(Path::new("/games/../etc/shadow")));
+        let m = manifest(&[&abs("/games"), &abs("/opt/emu")]);
+        let confines = |path: &str| m.confines(Path::new(&abs(path)));
+        assert!(confines("/games/snes/rom.sfc"));
+        assert!(confines("/opt/emu/cores/x.so"));
+        assert!(!confines("/etc/shadow"));
+        assert!(!confines("/games/../etc/shadow"));
         assert!(!m.confines(Path::new("relative/path")));
     }
 

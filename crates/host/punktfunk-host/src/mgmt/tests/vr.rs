@@ -1,8 +1,10 @@
 //! What `GET /status` says of VR, and the development route behind `punktfunk-host
 //! vr-output-test`. What that route plays in a session is tested in `native::tests::vr`; its
-//! tests here run no VR host.
+//! tests here run no VR host, each in a child of its own: another test's VR host is this
+//! process's too.
 
 use super::*;
+use crate::test_support::in_scratch_child;
 
 /// Set on the child only.
 const CHILD: &str = "PF_STATUS_VR_TEST_CHILD";
@@ -35,6 +37,9 @@ fn play(body: serde_json::Value) -> axum::http::Request<Body> {
 /// The operator's bearer from this machine alone. The API document does not list the route.
 #[tokio::test]
 async fn only_the_operator_plays_a_test_output() {
+    if !in_scratch_child(module_path!(), "only_the_operator_plays_a_test_output") {
+        return;
+    }
     let app = test_app(test_state(), None);
     let off = || play(serde_json::json!({"play": "off"}));
     let (status, json) = send(&app, off()).await;
@@ -56,6 +61,9 @@ async fn only_the_operator_plays_a_test_output() {
 /// Every number out of its range is refused by name, before the host is looked for.
 #[tokio::test]
 async fn a_test_output_out_of_range_is_refused() {
+    if !in_scratch_child(module_path!(), "a_test_output_out_of_range_is_refused") {
+        return;
+    }
     let app = test_app(test_state(), None);
     let pulse = |hz: f64, amplitude: f64, ms: u64| {
         serde_json::json!({"play": "pulse", "hand": "left", "frequency_hz": hz,

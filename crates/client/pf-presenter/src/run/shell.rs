@@ -125,6 +125,7 @@ impl Shell {
             &knobs,
         )?;
         presenter.set_video_fit(SideId::FIRST, opts.video_fit);
+        presenter.set_upscale(opts.upscale);
         // A valid black frame immediately — the window is honest while the connect runs.
         presenter.present(&window, &mut [SidePicture::whole(FrameInput::Redraw)], None)?;
 

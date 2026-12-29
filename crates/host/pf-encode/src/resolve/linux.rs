@@ -268,6 +268,7 @@ pub(crate) fn open(
                 hdr,
                 full_range,
                 p.slices,
+                p.single_reference,
                 knobs,
             ) {
                 Ok(e) => {
@@ -300,6 +301,7 @@ pub(crate) fn open(
             full_range,
             p.cursor_blend && resolved.vaapi_blends(bit_depth == 10, hdr),
             p.slices,
+            p.single_reference,
             knobs,
         )
         .map(|e| (Box::new(e) as Box<dyn Encoder>, "vaapi-native"))
