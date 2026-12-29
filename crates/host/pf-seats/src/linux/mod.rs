@@ -680,13 +680,18 @@ impl PlatformBackend for LinuxBackend {
 
     /// A person's row, started for a device that proved itself: [`start::login_with`] decides
     /// whether the password opens their session, and [`desk`] whether a login they have open at
-    /// the desk serves the device, which it also decides for a device that joins there.
+    /// the desk serves the device, which it also decides for a device that joins there. A device
+    /// that may join has a silent host restarted first ([`silent_host`]), and what the desk allows
+    /// is read again after that.
     fn open(&self, seat: &Seat, ask: Opening<'_>) -> Result<RuntimeStatus, BackendError> {
         if SeatAccount::of(&seat.kind) != SeatAccount::Person {
             return self.start(seat);
         }
         if !ask.proved {
             self.admits_in_login(seat, ask.take_over)?;
+            if self.restart_silent_host(seat)? {
+                self.admits_in_login(seat, ask.take_over)?;
+            }
             return self.status(seat);
         }
         let asked = self.stops(&seat.id);

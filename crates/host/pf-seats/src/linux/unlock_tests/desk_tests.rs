@@ -269,7 +269,7 @@ fn a_host_at_the_desk_ends_with_the_login() {
 
 /// A start for a proof ends a host at the desk that answers nothing. The unit locks the login
 /// before systemd starts the next host, and the wait outlasts that. The row keeps its token, so
-/// the unit is not started again. Neither a start without a proof nor a device that joins ends it.
+/// the unit is not started again. A start without a proof ends nothing.
 #[test]
 #[ignore = "needs root: writes the host's environment under /run/punktfunk"]
 fn a_silent_host_at_the_desk_is_restarted_behind_the_lock() {
@@ -283,7 +283,6 @@ fn a_silent_host_at_the_desk_is_restarted_behind_the_lock() {
     rig.mark("7");
 
     assert!(linux.start(&rig.seat).is_err());
-    assert_eq!(rig.dial(1, Proof::None, false), Ok(false));
     let kills = || rig.asked_desk("kill --kill-who=main --signal=KILL");
     assert_eq!(kills(), 0);
 
@@ -302,6 +301,89 @@ fn a_silent_host_at_the_desk_is_restarted_behind_the_lock() {
         "the next host reads the same environment"
     );
     rig.stop();
+}
+
+/// A device let onto a host at the desk that answers nothing has it restarted, with a proof or
+/// without one. What the desk allows is read again once the next host runs: another user may be
+/// in front by then. A device that the desk refuses ends nothing.
+#[test]
+#[ignore = "needs root: writes the host's environment under /run/punktfunk"]
+fn a_device_let_on_at_the_desk_restarts_a_silent_host() {
+    let _alone = DESK.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = at_the_desk(true);
+    rig.dial(1, password(true, None), false).unwrap();
+    rig.service.backend().linux.startup_over();
+    let kills = || rig.asked_desk("kill --kill-who=main --signal=KILL");
+
+    rig.login(false, false);
+    assert_eq!(rig.dial(1, Proof::None, false), refused("account_at_desk"));
+    let proof = || password(false, None);
+    assert_eq!(rig.dial(2, proof(), false), refused("account_at_desk"));
+    assert_eq!(
+        rig.dial(2, Proof::None, TAKE_OVER),
+        refused("unlock_required")
+    );
+    assert_eq!(kills(), 0);
+
+    rig.mark("7");
+    assert_eq!(rig.dial(1, Proof::None, false), Ok(false));
+    assert_eq!(kills(), 1);
+    assert_eq!(rig.dial(2, proof(), false), Ok(false));
+    assert_eq!(kills(), 2);
+
+    rig.login(false, false);
+    let machine = Arc::clone(&rig.machine);
+    let turn = std::thread::spawn(move || {
+        // The unit locks the login as it restarts the host.
+        while !machine.locked.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        machine.behind.store(true, Ordering::SeqCst);
+    });
+    let behind = rig.dial(1, Proof::None, false);
+    turn.join().unwrap();
+    std::fs::remove_dir_all(rig.runtime()).unwrap();
+    assert_eq!((behind, kills()), (refused("account_at_desk"), 3));
+    assert_eq!(rig.asked_desk("start"), 1);
+    rig.stop();
+}
+
+/// A silent host of the person's own session is restarted for a device that is admitted or just
+/// proved itself, once for each. Any other device ends nothing.
+#[test]
+#[ignore = "needs root: hands the host's port to the person"]
+fn only_a_device_let_on_restarts_a_silent_host_of_the_own_session() {
+    let _alone = DESK.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = rig();
+    rig.dial(1, password(true, None), false).unwrap();
+    let host = std::net::TcpListener::bind(("127.0.0.1", rig.seat.mgmt_port)).unwrap();
+    std::os::unix::fs::fchown(&host, Some(1500), None).unwrap();
+    *rig.machine.desk_host.lock().unwrap() = Some(host);
+    rig.service.backend().linux.startup_over();
+    let quits = || {
+        let quit = "systemctl kill --kill-who=main --signal=QUIT punktfunk-seat@jdoe.service";
+        fake::calls().iter().filter(|call| *call == quit).count()
+    };
+
+    assert_eq!(rig.dial(2, Proof::None, false), refused("unlock_required"));
+    rig.machine.verdict("credential_wrong");
+    let wrong = rig.dial(3, password(false, None), false);
+    assert_eq!(wrong, refused("credential_wrong"));
+    let start = Command::Start {
+        id: rig.seat.id.clone(),
+    };
+    assert_eq!(code(&rig.ask(start).unwrap_err()), "unlock_required");
+    assert_eq!(quits(), 0);
+
+    rig.machine.verdict("ok");
+    assert_eq!(rig.dial(1, Proof::None, false), Ok(false));
+    assert_eq!(quits(), 1);
+    assert_eq!(rig.dial(2, password(false, None), false), Ok(false));
+    assert_eq!(quits(), 2);
+    assert_eq!(rig.on_seat(), [1, 2]);
+    assert_eq!(rig.machine.starts.load(Ordering::SeqCst), 1);
+    let stop = "systemctl stop punktfunk-seat@jdoe.service".to_owned();
+    assert!(!fake::calls().contains(&stop), "the session goes on");
 }
 
 /// The seat's own session never runs beside the login: it ends, and the device gets the login.

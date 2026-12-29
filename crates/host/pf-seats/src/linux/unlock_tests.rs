@@ -31,8 +31,8 @@ struct Machine {
     /// The login at the desk: its lock screen is up, and another user is in the foreground.
     locked: AtomicBool,
     behind: AtomicBool,
-    /// The row's host in that login, on the row's management port while it runs. It answers
-    /// nothing.
+    /// The row's host, in that login or in its own session, on the row's management port while
+    /// it runs. It answers nothing.
     desk_host: Mutex<Option<std::net::TcpListener>>,
     /// That host was killed, and its unit locks the login before it starts the next one.
     desk_restarts: AtomicBool,
@@ -222,6 +222,16 @@ fn rig_for(account: &str, uid: u32, getent: Option<Getent>) -> Rig {
                 0,
                 format!("ActiveState={state}\nSubState=running\nResult=success\n"),
             )
+        }
+        // The runner of the row's own session ends its host and starts the next a moment later.
+        ("systemctl", ["kill", "--kill-who=main", "--signal=QUIT", _]) => {
+            *answers.desk_host.lock().unwrap() = None;
+            let machine = Arc::clone(&answers);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                *machine.desk_host.lock().unwrap() = Some(listen());
+            });
+            (0, String::new())
         }
         ("loginctl", ["list-sessions", ..]) if answers.at_desk.load(Ordering::SeqCst) => {
             (0, format!("7 {uid} {name} seat0 tty2\n"))
