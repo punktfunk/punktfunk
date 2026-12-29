@@ -2230,6 +2230,7 @@ public final class Stage2Pipeline {
                     gpuSpan.put((start: start, end: end))
                     flight.gpu(flightID, start: start, end: end)
                 }
+                presenter.refreshPeriod = period
                 presenter.onPresentCall = { at in flight.presentCall(flightID, at: at) }
                 // A pass the refresh cannot hold lands every present a refresh late, whatever the
                 // pick: luma upscales with one tap from here (`DeadlinePacer.overBudget`).

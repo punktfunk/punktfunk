@@ -4,6 +4,7 @@ import XCTest
 import CoreVideo
 import Metal
 import QuartzCore
+import VideoToolbox
 @testable import PunktfunkKit
 
 final class MetalPresenterTests: XCTestCase {
@@ -109,6 +110,114 @@ final class MetalPresenterTests: XCTestCase {
         XCTAssertFalse(
             MetalVideoPresenter.grows(crop: crop, target: CGSize(width: 960, height: 540)), "smaller")
     }
+
+    /// Super resolution takes the largest factor the drawable does not shrink again.
+    func testSuperResolutionFactor() {
+        let hd = CGSize(width: 1280, height: 720), qhd = CGSize(width: 960, height: 540)
+        let cases: [(crop: CGSize, target: CGSize, supported: [Float], want: Float?, String)] = [
+            (hd, CGSize(width: 1920, height: 1080), [1.5], 1.5, "lands on the drawable"),
+            (hd, CGSize(width: 3840, height: 2160), [1.5], 1.5, "MetalFX has the rest"),
+            (hd, CGSize(width: 1600, height: 900), [1.5], nil, "would shrink again"),
+            (hd, CGSize(width: 1920, height: 900), [1.5], nil, "one axis"),
+            (qhd, CGSize(width: 1920, height: 1080), [1.5, 2], 2, "the larger"),
+            (qhd, CGSize(width: 1600, height: 900), [1.5, 2], 1.5, "the smaller"),
+            // Crop to fill: 960 of 1280 columns over a 4:3 drawable.
+            (CGSize(width: 960, height: 720), CGSize(width: 1440, height: 1080), [1.5], 1.5, "crop"),
+            (CGSize(width: 960, height: 720), CGSize(width: 1280, height: 960), [1.5], nil, "crop"),
+            (CGSize(width: 1920, height: 1080), CGSize(width: 3840, height: 2160), [], nil, "none"),
+        ]
+        for (crop, target, supported, want, why) in cases {
+            XCTAssertEqual(
+                MetalVideoPresenter.superResolutionFactor(
+                    crop: crop, target: target, supported: supported),
+                want, "\(crop) → \(target): \(why)")
+        }
+    }
+
+    /// A run of passes over the budget latches, and one pass that fits starts the count over. A
+    /// pass queued behind another counts from that one's end.
+    func testScalerBudgetLatchesOnARunOfHeavyPasses() {
+        func budget(_ costs: [CFTimeInterval], finished: Bool = true) -> ScalerBudget {
+            var budget = ScalerBudget(), end: CFTimeInterval = 100
+            for cost in costs {
+                // Issued half a frame before the pass ahead of it ends.
+                budget.note(
+                    issuedAt: end - 0.004, end: end + cost, period: 0.008, finished: finished)
+                end += cost
+            }
+            return budget
+        }
+        let run = DeadlinePacer.heavyRun
+        XCTAssertTrue(budget(Array(repeating: 0.007, count: run)).isOver)
+        XCTAssertFalse(budget(Array(repeating: 0.007, count: run - 1)).isOver)
+        XCTAssertFalse(budget(Array(repeating: 0.005, count: 4 * run)).isOver, "fits")
+        XCTAssertFalse(
+            budget(Array(repeating: 0.007, count: run - 1) + [0.003]
+                + Array(repeating: 0.007, count: run - 1)).isOver, "one light pass")
+        XCTAssertTrue(budget(Array(repeating: 0.001, count: run), finished: false).isOver)
+    }
+
+    #if !targetEnvironment(simulator)
+    /// The real scaler: a flat 1280×720 picture stays flat at 1920×1080 and keeps its colour.
+    func testSuperResolutionKeepsAFlatPicture() throws {
+        guard #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *),
+              VTLowLatencySuperResolutionScalerConfiguration.isSupported,
+              let queue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
+        else { throw XCTSkip("no low-latency super resolution here") }
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(
+            nil, 1280, 720, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            [kCVPixelBufferMetalCompatibilityKey: true,
+             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &made)
+        let source = try XCTUnwrap(made)
+        CVPixelBufferLockBaseAddress(source, [])
+        for (plane, value) in [(0, Int32(120)), (1, 128)] {
+            memset(
+                try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(source, plane)), value,
+                CVPixelBufferGetBytesPerRowOfPlane(source, plane)
+                    * CVPixelBufferGetHeightOfPlane(source, plane))
+        }
+        CVPixelBufferUnlockBaseAddress(source, [])
+        let colour: [(key: CFString, value: CFString)] = [
+            (kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4),
+            (kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2),
+            (kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2),
+        ]
+        for (key, value) in colour { CVBufferSetAttachment(source, key, value, .shouldPropagate) }
+
+        let resolver = SuperResolver()
+        let size = CGSize(width: 1280, height: 720)
+        func session() -> SuperResolver.Session? {
+            resolver.session(size: size, crop: size, target: CGSize(width: 2560, height: 1440))
+        }
+        XCTAssertNil(session(), "the start stays off this thread")
+        let deadline = Date(timeIntervalSinceNow: 30)
+        while session() == nil, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        let started = try XCTUnwrap(session())
+        let commandBuffer = try XCTUnwrap(queue.makeCommandBuffer())
+        let result = try XCTUnwrap(
+            resolver.encode(source, with: started, commandBuffer: commandBuffer, period: 0))
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        XCTAssertEqual(commandBuffer.status, .completed)
+
+        XCTAssertEqual(CVPixelBufferGetWidth(result), 1920)
+        XCTAssertEqual(CVPixelBufferGetHeight(result), 1080)
+        XCTAssertEqual(CscRows.signal(of: result), CscRows.signal(of: source))
+        for (key, value) in colour {
+            let got = CVBufferCopyAttachment(result, key, nil)
+            XCTAssertTrue(got.map { CFEqual($0, value) } ?? false, "\(key)")
+        }
+        CVPixelBufferLockBaseAddress(result, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(result, .readOnly) }
+        let luma = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(result, 0))
+            .assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(result, 0)
+        var sum = 0
+        for y in 0..<1080 { for x in 0..<1920 { sum += Int(luma[y * stride + x]) } }
+        XCTAssertEqual(Double(sum) / Double(1920 * 1080), 120, accuracy: 2)
+    }
+    #endif
 
     #if canImport(MetalFX)
     /// MetalFX on this machine's GPU: a flat picture stays flat at twice the size, through the

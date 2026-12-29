@@ -27,9 +27,6 @@ final class MetalUpscaler {
     private var scaled: MTLTexture?
     private var copies: [MTLPixelFormat: MTLRenderPipelineState] = [:]
 
-    /// `PUNKTFUNK_UPSCALE=metalfx` switches the upscaler on.
-    static let enabled = ProcessInfo.processInfo.environment["PUNKTFUNK_UPSCALE"] == "metalfx"
-
     /// nil where `device` has no spatial scaler. `library` is the presenter's, for the copy.
     init?(device: MTLDevice, library: MTLLibrary) {
         guard MTLFXSpatialScalerDescriptor.supportsDevice(device) else { return nil }

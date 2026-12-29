@@ -475,6 +475,9 @@ public final class MetalVideoPresenter {
     /// once the pass runs over half the refresh (`DeadlinePacer.overBudget`); a 1:1 or
     /// Lanczos-scaled luma takes one tap regardless. RENDER THREAD.
     var oneTapLuma = false
+    /// The refresh each present has to fit, for the super-resolution step's budget. Deadline
+    /// pacing sets it per present; 0 budgets by the time between frames. RENDER THREAD.
+    var refreshPeriod: CFTimeInterval = 0
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -509,11 +512,26 @@ public final class MetalVideoPresenter {
         return kernel
     }()
     private var scaledLuma: MTLTexture?
+    /// `PUNKTFUNK_UPSCALE`: `on` is VideoToolbox's super resolution with MetalFX for the growth
+    /// it leaves, `vt` and `metalfx` are one of them alone. Anything else scales in the shader.
+    private static let upscaling: (superResolution: Bool, metalFX: Bool) = {
+        let value = ProcessInfo.processInfo.environment["PUNKTFUNK_UPSCALE"]
+        return (value == "on" || value == "vt", value == "on" || value == "metalfx")
+    }()
+    #if !targetEnvironment(simulator)
+    /// The `SuperResolver`, nil unless switched on and the OS has the scaler. `AnyObject` for
+    /// the reason `latchResidency` is.
+    private lazy var superResolver: AnyObject? = {
+        guard #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *), Self.upscaling.superResolution
+        else { return nil }
+        return SuperResolver()
+    }()
+    #endif
     #if canImport(MetalFX)
     /// MetalFX between the colour pass and the drawable while the picture grows
     /// (`upscaleTarget`). nil unless switched on and the device has a scaler.
     private lazy var upscaler: MetalUpscaler? = Self.pipelines.flatMap {
-        MetalUpscaler.enabled ? MetalUpscaler(device: device, library: $0.library) : nil
+        Self.upscaling.metalFX ? MetalUpscaler(device: device, library: $0.library) : nil
     }
     #endif
 
@@ -1073,8 +1091,9 @@ public final class MetalVideoPresenter {
     /// reaches `latchRetiredAt`: the passes parked before the flip name them.
     private var latchRetired: [LatchedSurface] = []
     private var latchRetiredAt: UInt64 = 0
-    /// The last luma's size, for the park's fit check.
+    /// The last wrapped surface's luma size and pixel format, for the park's scaling checks.
     private var latchLumaSize: CGSize?
+    private var latchFormat: OSType = 0
 
     /// The planes of `pixelBuffer` as resident textures, wrapped on first sight. nil when the
     /// device cannot latch or the surface cannot be wrapped. RENDER THREAD.
@@ -1130,6 +1149,7 @@ public final class MetalVideoPresenter {
         residency.addAllocation(chroma)
         residency.commit()
         latchLumaSize = CGSize(width: luma.width, height: luma.height)
+        latchFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
         if presentDebug { print("pf-latch surface \(id) wrapped (\(latchCache.count) live)") }
         return (luma, chroma)
     }
@@ -1137,16 +1157,17 @@ public final class MetalVideoPresenter {
     /// Encode the deadline path's pass for `drawable` now and park it on the GPU behind the
     /// event; `latch` names its frame at the pick. nil when the pass cannot park — no frame
     /// wrapped yet, the drawable's format lags the layer, a smaller target wants the Lanczos
-    /// pass, a larger one the upscaler, or the pipeline has no latched twin — and the pick
-    /// encodes as before. The pass
-    /// starts as a skip, so a signal that passes it over runs it as a discard. RENDER THREAD.
+    /// pass, a larger one the upscaler or super resolution, or the pipeline has no latched twin —
+    /// and the pick encodes as before. The pass starts as a skip, so a signal that passes it over
+    /// runs it as a discard. RENDER THREAD.
     func park(_ drawable: CAMetalDrawable) -> ParkedPass? {
         guard Self.lateLatchEnabled, !onCurve, latchResidency != nil,
               drawable.texture.pixelFormat == layerFormat,
               let queue = latchQueue, let event = latchEvent, let pipelines = Self.pipelines,
               let lumaSize = latchLumaSize,
               lanczos == nil || visibleLuma(size: lumaSize, target: drawable.texture).fits,
-              !upscales(lumaSize: lumaSize, target: drawable.texture)
+              !upscales(lumaSize: lumaSize, target: drawable.texture),
+              superResolution(format: latchFormat, size: lumaSize, target: drawable.texture) == nil
         else { return nil }
         let pipeline: MTLRenderPipelineState?
         #if os(tvOS)
@@ -1349,7 +1370,7 @@ public final class MetalVideoPresenter {
         return encodePresent(
             decodedSize: decodedSize, targetFromLayout: targetFromLayout, pipeline: pipeline,
             presentAtMediaTime: presentAtMediaTime, providedDrawable: drawable,
-            onPresented: onPresented, luma: lumaTexture,
+            onPresented: onPresented, luma: lumaTexture, source: pixelBuffer,
             // Hold the CVMetalTextures + source pixel buffer (its IOSurface) alive until the GPU
             // finishes sampling — releasing them at scope exit could free the backing mid-read.
             keepAlive: [luma, chroma, pixelBuffer]
@@ -1409,8 +1430,10 @@ public final class MetalVideoPresenter {
 
     /// The shared present tail of `render`/`renderPlanar`: size the drawable, encode one
     /// fullscreen triangle with `pipeline` (`luma` through `lumaForTarget` at index 0, `bind` the
-    /// rest), schedule the present and the on-glass callback. While the upscaler applies, the
-    /// triangle draws into its input instead and the scaler fills the drawable.
+    /// rest), schedule the present and the on-glass callback. A biplanar `source` goes through
+    /// super resolution first where that applies, and its result's planes are drawn instead.
+    /// While the upscaler applies, the triangle draws into its input and the scaler fills the
+    /// drawable.
     ///
     /// `providedDrawable` (deadline pacing) is the CAMetalDisplayLink-vended drawable to render
     /// into instead of `nextDrawable()`. It was vended against the layer's config at vend time,
@@ -1422,7 +1445,8 @@ public final class MetalVideoPresenter {
         decodedSize: CGSize, targetFromLayout: CGSize, pipeline: MTLRenderPipelineState,
         presentAtMediaTime: CFTimeInterval?, providedDrawable: CAMetalDrawable? = nil,
         onPresented: ((Int64?) -> Void)?,
-        luma: MTLTexture, keepAlive: [Any], bind: (MTLRenderCommandEncoder) -> Void
+        luma decodedLuma: MTLTexture, source: CVPixelBuffer? = nil, keepAlive: [Any],
+        bind: (MTLRenderCommandEncoder) -> Void
     ) -> Bool {
         // The drawable takes the layer's pixel size (staged by SessionPresenter.layout), so this draw
         // is the only decoded→on-screen scale; before the first layout it takes the frame size.
@@ -1441,6 +1465,10 @@ public final class MetalVideoPresenter {
         guard let target = presentTarget(provided: providedDrawable, decodedSize: decodedSize),
               let commandBuffer = queue.makeCommandBuffer()
         else { return false }
+        let resolved = source.flatMap {
+            superResolved($0, target: target.texture, commandBuffer: commandBuffer)
+        }
+        let luma = resolved.flatMap { CVMetalTextureGetTexture($0.luma) } ?? decodedLuma
         let upscaled = upscaleTarget(luma: luma, drawable: target.texture)
         let (lumaTexture, uvRects) = upscaled.map { (luma, $0.rects) }
             ?? lumaForTarget(luma, target: target.texture, commandBuffer: commandBuffer)
@@ -1457,6 +1485,9 @@ public final class MetalVideoPresenter {
         encoder.setFragmentTexture(lumaTexture, index: 0)
         encoder.setVertexBytes(&rects, length: MemoryLayout<UvRects>.stride, index: 0)
         bind(encoder)
+        if let resolved {
+            encoder.setFragmentTexture(CVMetalTextureGetTexture(resolved.chroma), index: 1)
+        }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         #if canImport(MetalFX)
@@ -1492,7 +1523,7 @@ public final class MetalVideoPresenter {
         // Keep the bound sources alive until the GPU finishes sampling (see the callers).
         let onGPUTime = onGPUTime
         commandBuffer.addCompletedHandler { cb in
-            _ = keepAlive
+            _ = (keepAlive, resolved)
             Self.noteUnfinished(cb, "present")
             if let onGPUTime, cb.gpuEndTime > cb.gpuStartTime {
                 onGPUTime(cb.gpuStartTime, cb.gpuEndTime)
@@ -1634,6 +1665,57 @@ public final class MetalVideoPresenter {
     /// drawable. Internal for tests.
     static func grows(crop: CGSize, target: CGSize) -> Bool {
         target.width > crop.width.rounded() && target.height > crop.height.rounded()
+    }
+
+    /// The largest `supported` factor whose result a `target`-sized drawable does not shrink on
+    /// either axis, for a visible region of `crop` texels. nil when none is. The half pixel is
+    /// `visibleLuma`'s. Internal for tests.
+    static func superResolutionFactor(crop: CGSize, target: CGSize, supported: [Float]) -> Float? {
+        supported.filter {
+            crop.width * CGFloat($0) <= target.width + 0.5
+                && crop.height * CGFloat($0) <= target.height + 0.5
+        }.max()
+    }
+
+    /// The started `SuperResolver.Session` for a frame of `size` in `format` that a
+    /// `target`-sized drawable shows. nil draws the frame as decoded: not 8-bit 4:2:0, HDR, on
+    /// the curve, past the pass budget, or no session (`SuperResolver.session`). RENDER THREAD.
+    private func superResolution(format: OSType, size: CGSize, target: MTLTexture) -> AnyObject? {
+        #if !targetEnvironment(simulator)
+        guard #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *),
+              format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+              !hdrActive, !onCurve, !oneTapLuma, let resolver = superResolver as? SuperResolver
+        else { return nil }
+        return resolver.session(
+            size: size, crop: visibleLuma(size: size, target: target).crop,
+            target: CGSize(width: target.width, height: target.height))
+        #else
+        return nil
+        #endif
+    }
+
+    /// `source` through super resolution, encoded into `commandBuffer`: the result's planes, in
+    /// the format and colour of `source`. nil draws `source` itself. RENDER THREAD.
+    private func superResolved(
+        _ source: CVPixelBuffer, target: MTLTexture, commandBuffer: MTLCommandBuffer
+    ) -> (luma: CVMetalTexture, chroma: CVMetalTexture)? {
+        #if !targetEnvironment(simulator)
+        guard #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *),
+              let resolver = superResolver as? SuperResolver,
+              let session = superResolution(
+                  format: CVPixelBufferGetPixelFormatType(source),
+                  size: CGSize(
+                      width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source)),
+                  target: target) as? SuperResolver.Session,
+              let result = resolver.encode(
+                  source, with: session, commandBuffer: commandBuffer, period: refreshPeriod),
+              let luma = Self.makeTexture(result, plane: 0, format: .r8Unorm, cache: textureCache),
+              let chroma = Self.makeTexture(result, plane: 1, format: .rg8Unorm, cache: textureCache)
+        else { return nil }
+        return (luma, chroma)
+        #else
+        return nil
+        #endif
     }
 
     /// The upscaler's input for a draw of `luma` into `drawable`, and the rects that draw the
