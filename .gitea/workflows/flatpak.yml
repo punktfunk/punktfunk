@@ -172,6 +172,7 @@ jobs:
       # are keyed on Cargo.lock, which no image can pin.
       - name: Cache flatpak-builder state (crate sources, ccache)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: .flatpak-builder
           key: flatpak-builder-state-v2-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'packaging/flatpak/**') }}
