@@ -110,7 +110,7 @@ enum Shows {
         title: String,
         line: String,
     },
-    Grants,
+    Missing,
 }
 
 fn view(board: Board) -> Element {
@@ -233,9 +233,9 @@ impl Drawn for PlayersScreen {
             Target::Pad(i) => pad(&ctx.pads[i], ctx),
             Target::NoPads => Shows::NoPads {
                 platform: ctx.device.platform,
-                line: match ctx.device.pad_rows() {
-                    [] => pf_l10n::console::console_pad_none_line(),
-                    _ => pf_l10n::console::console_pad_none_line_see_card(),
+                line: match super::missing(ctx) {
+                    None => pf_l10n::console::console_pad_none_line(),
+                    Some(_) => pf_l10n::console::console_pad_none_line_see_card(),
                 },
             },
             Target::Found(i) => {
@@ -248,7 +248,7 @@ impl Drawn for PlayersScreen {
             }
             Target::Add => Shows::Add(self.add_card(ctx)),
             Target::Others => devices(&others),
-            Target::Grants => Shows::Grants,
+            Target::Missing(_) => Shows::Missing,
         };
         let sides = sides(ctx);
         let (mut groups, mut cards) = (Vec::<Side>::new(), Vec::new());
@@ -615,11 +615,11 @@ impl Painter for CardFace {
         let state = match &self.shows {
             Shows::Pad { state, .. } => *state,
             Shows::Found { .. } | Shows::Add(_) => CardState::Offered,
-            Shows::NoPads { .. } | Shows::Others { .. } | Shows::Grants => CardState::Live,
+            Shows::NoPads { .. } | Shows::Others { .. } | Shows::Missing => CardState::Live,
         };
         // "Not showing?" is a way to help, not a thing on the row: the quiet edge.
         let edge = match self.shows {
-            Shows::Grants => PanelStroke::QUIET,
+            Shows::Missing => PanelStroke::QUIET,
             _ => PanelStroke::Edge,
         };
         let ui = &crate::theme::card(canvas, ui, r, CARD_CORNER as f32, edge, state, k as f32);
@@ -678,7 +678,7 @@ impl Painter for CardFace {
             }
             Shows::Add(add) => on.add(add),
             Shows::Others { icon, title, line } => on.plain(icon, title, line),
-            Shows::Grants => on.plain(
+            Shows::Missing => on.plain(
                 "circle-help",
                 pf_l10n::console::console_pad_grants_card_title(),
                 pf_l10n::console::console_pad_grants_card_line(),

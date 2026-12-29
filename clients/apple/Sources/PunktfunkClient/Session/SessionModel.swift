@@ -454,8 +454,7 @@ final class SessionModel: ObservableObject {
         resources.add(pad, stop: pad.close)
         virtualPadShown = true
     }
-    /// The live session's Steam Controller 2 as-is passthrough (`settings.sc2Capture` &&
-    /// `settings.gamepadForwarding`), started in `beginStreaming`.
+    /// The live session's Steam Controller 2 as-is passthrough, started in `startCapture`.
     private var sc2Capture: Sc2Capture? { resources.part() }
     #if !os(tvOS)
     /// The live session's clipboard bridge (design/clipboard-and-file-transfer.md §5), when the
@@ -1276,7 +1275,9 @@ final class SessionModel: ObservableObject {
         switch phase {
         case .captured: flash(\.sc2Captured, true)
         case .released: notices.sc2Captured.clear()
-        case .refused: flash(\.sc2Refused, true, for: SessionNotices.launchSeconds)
+        case .refused(let bluetooth):
+            let text = bluetooth ? L10n.appleSc2RefusedBluetooth : L10n.appleSc2Refused
+            flash(\.sc2Refused, String(localized: text), for: SessionNotices.launchSeconds)
         }
     }
 
@@ -1736,10 +1737,10 @@ final class SessionModel: ObservableObject {
     /// starts before the capture and so stops after it (`beginStreaming`).
     private func startCapture(_ conn: PunktfunkConnection, feedback: GamepadFeedback) {
         let padType = PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto
-        // Steam Controller 2 as-is passthrough (opt-in, gated like Android and on the controller
-        // grant): its raw reports go to the host, and Steam's writes come back through the
-        // feedback. The wire slot is claimed on the first state report.
-        if settings.sc2Capture, settings.gamepadForwarding, conn.canSendGamepad {
+        // Steam Controller 2 as-is passthrough, wherever pads are forwarded: its raw reports go to
+        // the host, and Steam's writes come back through the feedback. The wire slot is claimed on
+        // the first state report.
+        if settings.gamepadForwarding, conn.canSendGamepad {
             Sc2Capture.holdTwins(manager: .shared) // before GamepadCapture forwards a twin
             let sc2 = Sc2Capture(connection: conn, manager: .shared, side: side, padType: padType)
             // A captured SC2's raw feed bypasses GC, so it brings its own escape chord.

@@ -28,6 +28,7 @@ import UIKit
 #endif
 import Combine
 import Foundation
+import GameController
 
 private let log = ClientLog(category: "gamepad")
 
@@ -114,14 +115,15 @@ public final class Sc2Capture {
     /// wire slot lands (the host is building a virtual SC2 — at stream start, or whenever a
     /// pad powers on mid-session); `released` only when the LAST claimed slot goes away, so a
     /// badge over a multi-pad Puck does not flicker off while other pads are still captured.
-    /// `refused`: macOS would not open an attached pad, so it plays through GameController with
-    /// its lizard keyboard and mouse still live. Delivered ON MAIN, like `onDisconnectRequest` —
+    /// `refused`: macOS keeps a connected pad from this app, over Bluetooth or (false) over USB,
+    /// so it plays through GameController with its lizard keyboard and mouse still live.
+    /// Delivered ON MAIN, like `onDisconnectRequest` —
     /// the capture otherwise leaves no UI trace at all, since the device never enters the
     /// GameController world the Controllers page lists.
     public enum Phase: Equatable {
         case captured(pad: UInt8)
         case released
-        case refused
+        case refused(bluetooth: Bool)
     }
     /// Fired ON MAIN on `Phase` edges — the session owner surfaces the passthrough badge.
     public var onPhaseChange: ((Phase) -> Void)?
@@ -200,7 +202,7 @@ public final class Sc2Capture {
                 self?.releaseSource(source, reason: "usb collection removed")
             },
             onRefused: { [weak self] in
-                DispatchQueue.main.async { self?.onPhaseChange?(.refused) }
+                DispatchQueue.main.async { self?.onPhaseChange?(.refused(bluetooth: false)) }
             })
         #endif
     }
@@ -260,8 +262,8 @@ public final class Sc2Capture {
 
     /// Begin acquisition. Wire slots are claimed later, on each source's first state report.
     /// A Mac app keeps its HID and Bluetooth access while inactive, so focus changes leave the
-    /// capture and its host slots alone; becoming active retries the USB opens Input Monitoring
-    /// refused. iOS and tvOS release BLE while inactive.
+    /// capture and its host slots alone; with no pad read yet, becoming active or a new controller
+    /// looks for one again (`retryTransport`). iOS and tvOS release BLE while inactive.
     @MainActor
     public func start() {
         guard Self.running == nil || Self.running === self else {
@@ -276,6 +278,8 @@ public final class Sc2Capture {
         stopped = false
         suspended = false
         lock.unlock()
+        // A scan takes airtime from the stream: only for a pad the menus had.
+        link.allowScan(manager.sc2Card != nil)
         // Take the hardware off the menu-nav reader (iOS): one peripheral, one central.
         manager.holdSc2Hardware(for: side)
         movedSub = manager.sidesMoved.sink { [weak self] move in
@@ -285,11 +289,18 @@ public final class Sc2Capture {
         // no thread.
         nonisolated(unsafe) weak let weakSelf = self
         #if os(macOS)
+        for name in [NSApplication.didBecomeActiveNotification, .GCControllerDidConnect] {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { _ in weakSelf?.retryTransport() })
+        }
         observers.append(NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+            forName: .sc2BluetoothAccess, object: nil, queue: .main
         ) { _ in
-            guard let self = weakSelf, self.currentTransport == .usb else { return }
-            self.usbLink.start()
+            guard let self = weakSelf, self.currentTransport == .ble,
+                  Sc2BleLink.accessRefused, Sc2UsbLink.onBluetooth()
+            else { return }
+            self.onPhaseChange?(.refused(bluetooth: true))
         })
         #else
         observers.append(NotificationCenter.default.addObserver(
@@ -318,15 +329,26 @@ public final class Sc2Capture {
         startTransport()
     }
 
+    #if os(macOS)
+    /// Pick the transport again while no pad reports: for one plugged in or switched on during
+    /// the stream, and for an open Input Monitoring refused.
+    private func retryTransport() {
+        lock.lock()
+        let idle = sources.isEmpty && !stopped
+        lock.unlock()
+        if idle { startTransport() }
+    }
+    #endif
+
     /// Engage exactly one transport: USB when an SC2 controller collection is attached right now,
-    /// otherwise BLE.
+    /// otherwise BLE. A Mac starts BLE only once Bluetooth is allowed or a Steam Controller is
+    /// connected over it, so its prompt reaches nobody else.
     ///
     /// USB wins because a plugged-in pad is the lower-latency path and is unambiguous — the
     /// alternative, running both, double-feeds a pad that is simultaneously charging and paired.
     /// The check opens nothing, so it cannot prompt or disturb a device another app holds.
     ///
-    /// The choice is made once per stream, so plugging a pad in mid-session keeps the BLE link
-    /// it started with; the next stream picks the cable up.
+    /// The choice holds while a pad reports, so plugging that pad in to charge keeps its BLE link.
     private func startTransport() {
         // The link being replaced never fires `onSourceClosed` from its own `stop()`, so its
         // claimed slots would survive the switch: the host keeps a frozen virtual pad for the
@@ -343,6 +365,12 @@ public final class Sc2Capture {
             return
         }
         usbLink.stop()
+        guard Sc2BleLink.accessGranted || Sc2UsbLink.onBluetooth() else {
+            lock.lock()
+            transport = .none
+            lock.unlock()
+            return
+        }
         #endif
         lock.lock()
         transport = .ble

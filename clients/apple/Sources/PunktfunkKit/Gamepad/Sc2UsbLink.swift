@@ -130,6 +130,19 @@ final class Sc2UsbLink {
         return !devices.isEmpty
     }
 
+    /// The system has a Steam Controller connected over Bluetooth. Opens nothing, so it never
+    /// prompts. Safe from any thread.
+    static func onBluetooth() -> Bool {
+        let mgr = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        IOHIDManagerSetDeviceMatchingMultiple(
+            mgr,
+            ([Sc2Device.pidBLE] + Sc1Device.blePIDs).map { pid in
+                [kIOHIDVendorIDKey: Sc2Device.vidValve, kIOHIDProductIDKey: pid] as CFDictionary
+            } as CFArray)
+        let devices = IOHIDManagerCopyDevices(mgr) as? Set<IOHIDDevice> ?? []
+        return !devices.isEmpty
+    }
+
     /// An SC2 is attached and Input Monitoring lets this app open it. Safe from any thread.
     static func canOpenAttached() -> Bool {
         attached() && IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted

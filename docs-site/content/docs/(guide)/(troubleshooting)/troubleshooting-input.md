@@ -108,6 +108,21 @@ with **Run as administrator**.
 A few games still list such a controller:
 [Seats on Windows](/docs/windows-seats#a-controller-plugged-into-the-pc-appears-on-a-seat).
 
+### My iPhone, iPad, Apple TV or Mac doesn't read my Steam Controller
+
+On an iPhone, iPad or Apple TV, the controller doesn't show up. On a Mac, it plays as a plain controller
+and also types or moves the mouse. Punktfunk isn't allowed to read it. Other controllers don't need this
+permission.
+
+| Device | Allow Punktfunk here |
+|---|---|
+| iPhone, iPad | **Settings** → **Apps** → **Punktfunk** → **Bluetooth** |
+| Apple TV | **Settings** → **General** → **Privacy & Security** → **Bluetooth** |
+| Mac, over Bluetooth | **System Settings** → **Privacy & Security** → **Bluetooth** |
+| Mac, by cable or with its dongle | **System Settings** → **Privacy & Security** → **Input Monitoring** |
+
+Also pair the controller in the device's own Bluetooth settings first, unless it uses a cable or its dongle.
+
 ### Steam doesn't list my Steam Controller 2
 
 Only Steam can read this controller, so it does nothing in a game until Steam on the host lists it.

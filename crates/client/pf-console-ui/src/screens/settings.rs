@@ -203,9 +203,8 @@ impl SettingsScreen {
     }
 
     /// Filtered by [`row_on`] / [`row_applies`], and [`advanced`] rows by Show advanced: a tab
-    /// hiding changed ones ends on [`RowId::AdvancedChanged`], above General's reset. A
-    /// [`surfaced`] row sits under the row it serves, outside Advanced. Presets comes from the
-    /// catalog.
+    /// hiding changed ones ends on [`RowId::AdvancedChanged`], above General's reset. Presets
+    /// comes from the catalog.
     pub(crate) fn row_ids(&self, ctx: &Ctx) -> Vec<RowId> {
         if self.tab != PRESETS_TAB {
             let offered = TABS[self.tab]
@@ -215,19 +214,10 @@ impl SettingsScreen {
                 .filter(|id| row_on(*id, ctx.device.platform) && row_applies(*id, ctx))
                 // The Mac's picker stands in for the toggle, which presets keep.
                 .filter(|id| !(*id == RowId::Fullscreen && is_mac(ctx)));
-            let mut offered: Vec<RowId> = offered.collect();
-            // A surfaced row moves directly under the row it serves.
-            if let Some(at) = offered.iter().position(|id| surfaced(*id, ctx)) {
-                let id = offered.remove(at);
-                let under = offered.iter().position(|r| *r == RowId::PadType);
-                offered.insert(under.map_or(at, |i| i + 1), id);
-            }
             if ctx.settings.show_advanced {
-                return offered;
+                return offered.collect();
             }
-            let mut rows: Vec<RowId> = (offered.into_iter())
-                .filter(|id| !advanced_here(*id, ctx))
-                .collect();
+            let mut rows: Vec<RowId> = offered.filter(|id| !advanced(*id)).collect();
             if !changed_advanced(self.tab, ctx).is_empty() {
                 let at = rows.len() - usize::from(rows.last() == Some(&RowId::ResetSettings));
                 rows.insert(at, RowId::AdvancedChanged);
@@ -251,9 +241,7 @@ impl SettingsScreen {
         if id == RowId::AdvancedChanged {
             let n = changed_advanced(self.tab, ctx).len();
             spec.label = client::prefs_advanced_changed(n as u64);
-        } else if advanced_here(id, ctx)
-            && ids.iter().find(|r| advanced_here(**r, ctx)) == Some(&id)
-        {
+        } else if advanced(id) && ids.iter().find(|r| advanced(**r)) == Some(&id) {
             spec.header = Some(client::prefs_advanced());
         }
         spec
