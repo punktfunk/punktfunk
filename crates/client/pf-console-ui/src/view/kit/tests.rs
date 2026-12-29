@@ -19,6 +19,7 @@ pub(crate) mod blurb;
 mod foot;
 mod key_tray;
 mod over;
+pub(crate) mod pictures;
 mod pieces;
 mod pill;
 mod prose;

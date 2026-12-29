@@ -78,6 +78,16 @@ impl Type {
     pub const FINE: Type = Type::of(12.0, W::Regular);
     /// A badge, a tag, a keycap's word.
     pub const BADGE: Type = Type::of(11.0, W::SemiBold);
+    /// The initials in a face of [`size::FACE`].
+    pub const INITIALS: Type = Type::of(14.0, W::Bold);
+    /// The initials in a face of [`size::FACE_SHEET`].
+    pub const INITIALS_SHEET: Type = Type::of(17.0, W::Bold);
+    /// The initials in a face of [`size::FACE_PAGE`].
+    pub const INITIALS_PAGE: Type = Type::of(50.0, W::Bold);
+    /// The letter that shows while a grid jumps from letter to letter.
+    pub const LETTER: Type = Type::of(76.0, W::Bold);
+    /// The letters down the edge of a grid.
+    pub const LETTERS: Type = Type::of(10.0, W::SemiBold);
 
     const fn of(size: f64, weight: W) -> Type {
         Type { size, weight }
@@ -104,10 +114,18 @@ impl Tone {
     pub const THIRD: Tone = Tone(0.55);
     /// What cannot be used now.
     pub const OFF: Tone = Tone(0.30);
+    /// The letters down the edge of a grid, all but the current one.
+    pub const LETTERS: Tone = Tone(0.34);
 
     /// A strength that only one surface uses, as a licence's own text.
     pub(crate) const fn of(share: f32) -> Tone {
         Tone(share)
+    }
+
+    /// The share itself, for a picture that stands at this rank.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn share(self) -> f32 {
+        self.0
     }
 }
 
@@ -189,6 +207,22 @@ pub mod space {
     pub const LIST_ROW_GAP: f64 = 2.0;
     /// Two tiles.
     pub const TILE_GAP: f64 = 8.0;
+    /// Two covers on a shelf.
+    pub const SHELF_GAP: f64 = 20.0;
+    /// Two covers of a grid, side by side.
+    pub const GRID_GAP: f64 = 18.0;
+    /// Two covers of a grid on a narrow screen.
+    pub const GRID_GAP_NARROW: f64 = 13.0;
+    /// A cover and the words under it.
+    pub const COVER_WORDS: f64 = 16.0;
+    /// A name and the line under it.
+    pub const LINE_GAP: f64 = 3.0;
+    /// Two parts of a line of facts, each from the dot between them.
+    pub const FACT_GAP: f64 = 9.0;
+    /// A name set as a cover, from the cover's sides.
+    pub const COVER_NAME: f64 = 14.0;
+    /// A badge from the corner of its cover.
+    pub const COVER_BADGE: f64 = 8.0;
 }
 
 /// What fills a thing that stands on a surface, as a share of the foreground: `ui.fg(wash::TILE)`.
@@ -269,6 +303,30 @@ pub mod size {
     pub const SHEET_ROW_H: f64 = 68.0;
     /// A chip in the bar.
     pub const CHIP_H: f64 = 34.0;
+    /// A cover on the shelf whose covers open: 426 wide once it has.
+    pub const SHELF_OPEN_H: f64 = 240.0;
+    /// A cover on any other shelf: 150 wide.
+    pub const SHELF_H: f64 = 225.0;
+    /// A cover of a grid is at least this wide.
+    pub const GRID_COVER: f64 = 152.0;
+    /// A cover of a grid on a narrow screen is at least this wide.
+    pub const GRID_COVER_NARROW: f64 = 108.0;
+    /// The room under a row of covers: for the words of one, with their air.
+    pub const COVER_FOOT: f64 = 66.0;
+    /// The room under a row of covers on a narrow screen.
+    pub const COVER_FOOT_NARROW: f64 = 54.0;
+    /// A badge on a cover.
+    pub const BADGE_H: f64 = 20.0;
+    /// The dot between two facts, across.
+    pub const FACT_DOT: f64 = 3.0;
+    /// The square of the letter that shows while a grid jumps.
+    pub const LETTER: f64 = 132.0;
+    /// A person's circle in a sheet.
+    pub const FACE_SHEET: f64 = 44.0;
+    /// A person's circle on the page that asks who plays.
+    pub const FACE_PAGE: f64 = 124.0;
+    /// A background in small.
+    pub const SWATCH_H: f64 = 84.0;
 }
 
 /// Fade times, seconds. The first three are time constants for `anim::approach`.

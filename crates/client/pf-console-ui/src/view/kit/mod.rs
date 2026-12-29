@@ -8,6 +8,8 @@ mod blurb;
 mod button;
 #[allow(dead_code)] // No screen draws it yet, nor any below that says so.
 mod card;
+#[cfg_attr(not(test), allow(dead_code))] // No screen draws one yet.
+mod cover;
 #[allow(dead_code)]
 mod explainer;
 #[allow(dead_code)]
@@ -15,6 +17,8 @@ mod facts;
 #[allow(dead_code)]
 mod field;
 mod foot;
+#[cfg_attr(not(test), allow(dead_code))]
+mod grid;
 #[allow(dead_code)]
 mod heading;
 mod key_tray;
@@ -23,6 +27,8 @@ mod list;
 mod notice;
 mod pill;
 mod prose;
+#[cfg_attr(not(test), allow(dead_code))]
+mod room;
 mod row;
 #[allow(dead_code)]
 mod rows;
@@ -31,6 +37,8 @@ mod search;
 #[allow(dead_code)]
 mod sections;
 mod sheet;
+#[cfg_attr(not(test), allow(dead_code))]
+mod shelf;
 #[allow(dead_code)]
 mod statement;
 mod status;
@@ -77,3 +85,16 @@ pub(crate) use {
     tag::Tag,
     tile::Tile,
 };
+
+// The pieces that no screen draws yet.
+#[allow(unused_imports)]
+// Until the kit has one line of facts: `Facts` above is the other.
+pub(crate) use cover::{
+    opened_size, Cover, CoverProps, Facts as CoverFacts, FactsProps as CoverFactsProps, Title,
+};
+#[allow(unused_imports)]
+pub(crate) use grid::{Grid, GridProps, Letters, LettersProps};
+#[allow(unused_imports)]
+pub(crate) use room::{room_size, Room, RoomProps};
+#[allow(unused_imports)]
+pub(crate) use shelf::{on_shelf, Shelf, ShelfProps};
