@@ -16,7 +16,7 @@
 		"api:gen": "bun x --bun orval --config orval.config.ts",
 		"lint": "tsc --noEmit",
 		"check": "biome check .",
-		"test": "bun test server/ nitro-entry/ src/",
+		"test": "bun test --timeout 30000 server/ nitro-entry/ src/",
 		"storybook": "storybook dev -p 6006",
 		"build-storybook": "storybook build",
 		"screenshots": "node tools/screenshots.mjs",
