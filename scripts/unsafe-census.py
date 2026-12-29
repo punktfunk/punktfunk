@@ -339,7 +339,12 @@ LAYOUT_ASSERT = re.compile(
 )
 SAFETY_COMMENT = re.compile(r'//\s*SAFETY|//!\s*SAFETY|/\*\s*SAFETY')
 
-TESTMOD = re.compile(r'#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub\s+)?mod\s+\w+\s*\{')
+# A `mod x {` that only a test build has: `cfg(test)`, or `cfg(all(..))` with `test` among its
+# conditions. `any(test, ..)` and `not(test)` ship.
+TESTMOD = re.compile(
+    r'#\s*\[\s*cfg\s*\(\s*'
+    r'(?:test|all\s*\((?:(?:[^()]|\([^()]*\))*,)?\s*test\s*(?:,(?:[^()]|\([^()]*\))*)?\))'
+    r'\s*\)\s*\]\s*(?:pub\s+)?mod\s+\w+\s*\{')
 
 def test_spans(src):
     out = []
@@ -512,6 +517,9 @@ def self_test():
     assert owned == {"h", "t"}
     assert count_ops("Close(*h); Query(*t, *p);", owned)["ptr_deref"] == 1
     assert count_ops("Close(*h); Query(*t, *p);")["ptr_deref"] == 3
+    for cfg, test in [("test", 1), ('all(test, feature = "")', 1), ("all(not(windows), test)", 1),
+                      ("any(test, windows)", 0), ("all(windows, not(test))", 0), ("windows", 0)]:
+        assert len(test_spans(f"#[cfg({cfg})]\nmod tests {{ }}")) == test, cfg
     print("unsafe-census self-test ok")
     return 0
 
