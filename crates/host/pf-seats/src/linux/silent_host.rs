@@ -4,7 +4,7 @@
 //! that exits is started again. A start of a row that is up asks the host first
 //! ([`LinuxBackend::end_silent_host`]). Silence through every try of [`silent`] ends the host,
 //! and what started it starts the next one: `seat-session` for a seat's unit ([`ask_runner`]),
-//! systemd for the owner's own host at the machine ([`end_desk_host`]).
+//! systemd for a host in the user's own login at the machine ([`end_desk_host`]).
 //!
 //! Nothing else asks: no timer, no status read, and not the starts the supervisor makes for
 //! itself when it comes up ([`crate::backend::PlatformBackend::startup_over`]).
@@ -54,15 +54,15 @@ pub(super) fn ask_runner(seat: &Seat) -> Result<(), BackendError> {
     run("systemctl_failed", "systemctl", &args).map(drop)
 }
 
-/// Ends the owner's own host at the machine once it is [`SETTLED`]. It is its unit's main
-/// process, and `Restart=on-failure` starts the next. A host whose age can't be read stays.
-pub(super) fn end_desk_host(seat: &Seat) -> Result<(), BackendError> {
-    const UNIT: &str = "punktfunk-host.service";
-    let shown = user_systemctl(&seat.account, &["show", "-p", "MainPID", "--value", UNIT])?;
+/// Ends the host that is `unit` in the login of `seat`'s user at the machine, once it is
+/// [`SETTLED`]. It is its unit's main process, and `Restart=on-failure` starts the next. A host
+/// whose age can't be read stays.
+pub(super) fn end_desk_host(seat: &Seat, unit: &str) -> Result<(), BackendError> {
+    let shown = user_systemctl(&seat.account, &["show", "-p", "MainPID", "--value", unit])?;
     if age(shown.trim()).is_none_or(|age| age < SETTLED) {
         return Ok(());
     }
-    let kill = ["kill", "--kill-who=main", "--signal=KILL", UNIT];
+    let kill = ["kill", "--kill-who=main", "--signal=KILL", unit];
     user_systemctl(&seat.account, &kill).map(drop)
 }
 

@@ -14,7 +14,7 @@
 
 use super::copy_lock::CopyGuard;
 use super::logind::desk_login_of;
-use super::owner_host::{door_reader, owner_at_desk, user_host};
+use super::owner_host::{door_reader, owner_at_desk, user_host, OWNER_HOST};
 use super::resources::{Order, UnitChange};
 use super::{accounts, desk, layout, libraries, library_folder, login, login_password};
 use super::{err, run, Inner, LinuxBackend, SeatAccount, START_TIMEOUT};
@@ -107,7 +107,9 @@ impl LinuxBackend {
     /// A start of the owner's row while the owner sits at the machine. Their own login hosts it:
     /// the headless unit stays down and the owner's user host is started.
     fn start_at_desk(&self, seat: &Seat, asked: u64) -> Result<RuntimeStatus, BackendError> {
-        self.end_silent_host(seat, asked, silent_host::end_desk_host)?;
+        self.end_silent_host(seat, asked, |seat| {
+            silent_host::end_desk_host(seat, OWNER_HOST)
+        })?;
         user_host(&seat.account, "start");
         self.wait_port(seat, asked, || true)?;
         Ok(RuntimeStatus::running())

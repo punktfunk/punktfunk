@@ -31,8 +31,11 @@ struct Machine {
     /// The login at the desk: its lock screen is up, and another user is in the foreground.
     locked: AtomicBool,
     behind: AtomicBool,
-    /// The row's host in that login, on the row's management port while it runs.
+    /// The row's host in that login, on the row's management port while it runs. It answers
+    /// nothing.
     desk_host: Mutex<Option<std::net::TcpListener>>,
+    /// That host was killed, and its unit locks the login before it starts the next one.
+    desk_restarts: AtomicBool,
     starts: AtomicUsize,
     /// Starts handed the password they were proved with, and the password each got.
     logins: Mutex<Vec<String>>,
@@ -198,6 +201,11 @@ fn rig_for(account: &str, uid: u32, getent: Option<Getent>) -> Rig {
     machine.verdict("ok");
     machine.uid.store(uid, Ordering::SeqCst);
     let (answers, port) = (Arc::clone(&machine), seat.mgmt_port);
+    let listen = move || {
+        let host = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        std::os::unix::fs::fchown(&host, Some(uid), None).unwrap();
+        host
+    };
     let home = home.display().to_string();
     let name = account.to_owned();
     let installed = fake::install(move |program, args| match (program, args) {
@@ -232,21 +240,31 @@ fn rig_for(account: &str, uid: u32, getent: Option<Getent>) -> Rig {
             )
         }
         ("setpriv", [.., "systemctl", "--user", verb @ ("start" | "stop"), _]) => {
-            let up = (*verb == "start").then(|| {
-                let host = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-                std::os::unix::fs::fchown(&host, Some(uid), None).unwrap();
-                host
-            });
-            *answers.desk_host.lock().unwrap() = up;
+            *answers.desk_host.lock().unwrap() = (*verb == "start").then(listen);
             (0, String::new())
         }
+        // The process that is old enough to end.
+        ("setpriv", args) if args.contains(&"MainPID") => (0, "1\n".into()),
         ("setpriv", args) if args.contains(&"show") => {
-            let up = answers.desk_host.lock().unwrap().is_some();
-            let state = if up { "active" } else { "inactive" };
+            let mut host = answers.desk_host.lock().unwrap();
+            let state = match (&*host, answers.desk_restarts.swap(false, Ordering::SeqCst)) {
+                (Some(_), _) => "active",
+                (None, true) => {
+                    answers.locked.store(true, Ordering::SeqCst);
+                    *host = Some(listen());
+                    "deactivating"
+                }
+                (None, false) => "inactive",
+            };
             (
                 0,
                 format!("ActiveState={state}\nSubState=x\nResult=success\n"),
             )
+        }
+        ("setpriv", args) if args.contains(&"kill") => {
+            *answers.desk_host.lock().unwrap() = None;
+            answers.desk_restarts.store(true, Ordering::SeqCst);
+            (0, String::new())
         }
         ("punktfunk-seats", ["pam-check", _]) => {
             if answers.moves_during_check.load(Ordering::SeqCst) {

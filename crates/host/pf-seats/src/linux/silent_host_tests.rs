@@ -344,15 +344,15 @@ fn user_call(uid: u32, args: &str) -> String {
     )
 }
 
-/// The owner's own host at the machine ends only when it is known to be 30 seconds old. This
-/// test's own child is younger, process 1 is older, and 0 is no process.
+/// A host in its user's login at the machine ends only when it is known to be 30 seconds old.
+/// This test's own child is younger, process 1 is older, and 0 is no process.
 #[test]
-fn the_owner_s_host_at_the_desk_ends_only_once_it_is_old_enough() {
+fn a_host_at_the_desk_ends_only_once_it_is_old_enough() {
     let (host, port) = silent_host();
     let rig = Rig::person(port);
     let kill = user_call(
         rig.uid,
-        "kill --kill-who=main --signal=KILL punktfunk-host.service",
+        "kill --kill-who=main --signal=KILL punktfunk-any.service",
     );
     let young = host.borrow().0.id().to_string();
     for (pid, expected) in [
@@ -361,7 +361,7 @@ fn the_owner_s_host_at_the_desk_ends_only_once_it_is_old_enough() {
         ("1".into(), vec![kill]),
     ] {
         let _fake = rig.machine(pid.clone(), || {});
-        end_desk_host(&rig.seat).unwrap();
+        end_desk_host(&rig.seat, "punktfunk-any.service").unwrap();
         assert_eq!(changes(), expected, "{pid}");
     }
 }

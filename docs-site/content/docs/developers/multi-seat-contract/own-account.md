@@ -137,7 +137,9 @@ unlocked.
 - While the lock screen is lifted, the file `lifted` in the unit's runtime folder
   (`/run/user/<uid>/punktfunk-seat-desk-<seat id>`) names the session. The table above then still
   counts that login as locked.
-- After a crash, the unit's `ExecStopPost=` finds that file and locks the session.
+- After a crash, the unit's `ExecStopPost=` finds that file and locks the session. Then systemd starts
+  the next host, which lifts the lock screen again for its first stream. The same happens when the
+  supervisor ends a host that answers nothing.
 - The person can write that file. It opens nothing but their own desktop, and only to devices that are
   on the seat's list.
 - The owner's row never lifts a lock screen, because a paired device opens that row without a password.

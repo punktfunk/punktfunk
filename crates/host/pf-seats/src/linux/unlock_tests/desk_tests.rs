@@ -267,6 +267,43 @@ fn a_host_at_the_desk_ends_with_the_login() {
     over("the supervisor started after the host ended");
 }
 
+/// A start for a proof ends a host at the desk that answers nothing. The unit locks the login
+/// before systemd starts the next host, and the wait outlasts that. The row keeps its token, so
+/// the unit is not started again. Neither a start without a proof nor a device that joins ends it.
+#[test]
+#[ignore = "needs root: writes the host's environment under /run/punktfunk"]
+fn a_silent_host_at_the_desk_is_restarted_behind_the_lock() {
+    let _alone = DESK.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = at_the_desk(true);
+    rig.dial(1, password(true, None), false).unwrap();
+    let env = std::fs::read(desk::env_path(&rig.seat.id)).unwrap();
+    let linux = &rig.service.backend().linux;
+    linux.startup_over();
+    rig.login(false, false);
+    rig.mark("7");
+
+    assert!(linux.start(&rig.seat).is_err());
+    assert_eq!(rig.dial(1, Proof::None, false), Ok(false));
+    let kills = || rig.asked_desk("kill --kill-who=main --signal=KILL");
+    assert_eq!(kills(), 0);
+
+    let ask = Opening {
+        proved: true,
+        ..Opening::default()
+    };
+    let started = linux.open(&rig.seat, ask);
+    std::fs::remove_dir_all(rig.runtime()).unwrap();
+    assert_eq!(started.unwrap(), RuntimeStatus::running());
+    assert_eq!((kills(), rig.asked_desk("start")), (1, 1));
+    assert!(rig.machine.locked.load(Ordering::SeqCst));
+    assert_eq!(
+        std::fs::read(desk::env_path(&rig.seat.id)).unwrap(),
+        env,
+        "the next host reads the same environment"
+    );
+    rig.stop();
+}
+
 /// The seat's own session never runs beside the login: it ends, and the device gets the login.
 #[test]
 #[ignore = "needs root: writes the host's environment under /run/punktfunk"]
@@ -309,6 +346,10 @@ fn the_unit_reads_what_the_supervisor_writes() {
         assert!(UNIT.lines().any(|l| l == line), "{line}");
     }
     assert!(!UNIT.contains("[Install]"));
+    assert!(
+        !UNIT.contains("RuntimeDirectoryPreserve"),
+        "a mark goes with its host"
+    );
 }
 
 /// Behind a killed host the unit locks the login that its mark names, and no other. A host that

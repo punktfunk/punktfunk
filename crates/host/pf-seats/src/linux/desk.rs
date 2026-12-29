@@ -21,7 +21,8 @@ use super::logind::{desk_login_of, DeskLogin, DeskState};
 use super::owner_host::user_systemctl;
 use super::resources::{Order, UnitChange};
 use super::start::stop_unit;
-use super::{accounts, err, layout, safe_open, session, Inner, LinuxBackend, SeatAccount};
+use super::{accounts, err, layout, safe_open, session, silent_host};
+use super::{Inner, LinuxBackend, SeatAccount};
 use crate::backend::{BackendError, Opening};
 use crate::model::{Ledger, RuntimeState, RuntimeStatus, Seat, SeatId};
 use std::io::Write as _;
@@ -43,12 +44,23 @@ pub(super) fn up(id: &SeatId) -> bool {
     env_path(id).exists()
 }
 
-/// Whether `seat`'s host in the login of `user` runs or is on its way. A user with no systemd
-/// manager runs none.
-fn live(seat: &Seat, user: &accounts::Passwd) -> bool {
+/// The unit of `seat`'s host in the login of `user`. A user with no systemd manager has none.
+fn shown(seat: &Seat, user: &accounts::Passwd) -> Option<session::UnitState> {
     let unit = unit(&seat.id);
     let args = [&["show", unit.as_str()], &session::SHOWN[..]].concat();
-    user_systemctl(user, &args).is_ok_and(|shown| session::parse_show(&shown).live())
+    let shown = user_systemctl(user, &args).ok()?;
+    Some(session::parse_show(&shown))
+}
+
+/// Whether that host runs or is on its way.
+fn live(seat: &Seat, user: &accounts::Passwd) -> bool {
+    shown(seat, user).is_some_and(|unit| unit.live())
+}
+
+/// Whether that host is gone for good. Behind a killed one the unit first locks the login, and
+/// then systemd starts the next.
+fn over(seat: &Seat, user: &accounts::Passwd) -> bool {
+    shown(seat, user).is_none_or(|unit| !unit.live() && unit.active != "deactivating")
 }
 
 /// The refusal of a person's seat while their login at the desk keeps it from the device.
@@ -124,7 +136,7 @@ pub(super) fn stop(seat: &Seat) -> Result<(), BackendError> {
     // Without a systemd manager of theirs the ask fails, and nothing of theirs runs.
     if let Some(user) = accounts::lookup(&seat.account)?
         && let Err(error) = user_systemctl(&user, &["stop", &unit(&seat.id)])
-        && live(seat, &user)
+        && !over(seat, &user)
     {
         return Err(error);
     }
@@ -140,7 +152,7 @@ pub(super) fn follow(inner: &Inner, seat: &Seat) {
     let account = &seat.account;
     let why = if desk_login_of(account).is_ok_and(|login| login.is_none()) {
         "the login ended"
-    } else if !accounts::lookup(account).is_ok_and(|user| user.is_some_and(|u| live(seat, &u))) {
+    } else if !accounts::lookup(account).is_ok_and(|user| user.is_some_and(|u| !over(seat, &u))) {
         "the host ended"
     } else {
         return;
@@ -168,7 +180,7 @@ impl LinuxBackend {
         admit(seat, &user, login, ask.take_over)?;
         let started = self
             .raise_in_login(seat, &user, asked)
-            .and_then(|()| self.wait_port(seat, asked, || live(seat, &user)));
+            .and_then(|()| self.wait_port(seat, asked, || !over(seat, &user)));
         if let Err(error) = started {
             let _ = self.stop_unit(seat);
             return Err(error);
@@ -177,7 +189,8 @@ impl LinuxBackend {
     }
 
     /// The host in `user`'s login up from cold, with a fresh token, then the pad broker for it. A
-    /// host that already runs keeps its token.
+    /// host that already runs keeps its token, and only a silent one is ended ([`silent_host`]).
+    /// The unit locks the login again before systemd starts the next host.
     fn raise_in_login(
         &self,
         seat: &Seat,
@@ -185,7 +198,11 @@ impl LinuxBackend {
         asked: u64,
     ) -> Result<(), BackendError> {
         let inner = &self.inner;
-        if !(up(&seat.id) && live(seat, user)) {
+        if up(&seat.id) && live(seat, user) {
+            self.end_silent_host(seat, asked, |seat| {
+                silent_host::end_desk_host(seat, &unit(&seat.id))
+            })?;
+        } else {
             // The sync thread ends a headless session for this login too, up to 2 s later.
             if session::state(&seat.account)?.live() {
                 self.stop_unit(seat)?;
@@ -244,7 +261,7 @@ impl LinuxBackend {
             return Some(RuntimeStatus::running());
         }
         let user = accounts::lookup(&seat.account).ok()??;
-        live(seat, &user).then(|| RuntimeStatus {
+        (!over(seat, &user)).then(|| RuntimeStatus {
             state: RuntimeState::Starting,
             detail: Some("starting".into()),
             ..RuntimeStatus::default()
@@ -256,7 +273,7 @@ impl LinuxBackend {
     pub(super) fn clear_ended_desks(&self, ledger: &Ledger) {
         for seat in ledger.seats.iter().filter(|s| up(&s.id)) {
             let user = accounts::lookup(&seat.account).ok().flatten();
-            if user.is_none_or(|user| !live(seat, &user))
+            if user.is_none_or(|user| over(seat, &user))
                 && let Err(error) = stop(seat)
             {
                 tracing::warn!(account = %seat.account, %error, "desk environment not removed");

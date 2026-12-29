@@ -17,6 +17,9 @@ use super::{run, Inner, LinuxBackend};
 use crate::backend::BackendError;
 use crate::model::{Ledger, RuntimeState, RuntimeStatus, Seat};
 
+/// The owner's own host, a unit of their user manager.
+pub(super) const OWNER_HOST: &str = "punktfunk-host.service";
+
 /// Runs `systemctl --user <verb>` on the owner's own `punktfunk-host`. The owner's user units
 /// stand down while the row's unit runs, so `start` is what brings them back: the host, and the
 /// headless KDE session when the owner enabled it. A user with no manager has no login to host,
@@ -27,7 +30,7 @@ pub(super) fn user_host(account: &str, verb: &str) {
         return;
     };
     let systemctl = |args: &[&str]| user_systemctl(&user, args);
-    let mut units = vec![verb, "punktfunk-host.service"];
+    let mut units = vec![verb, OWNER_HOST];
     if verb == "start" && systemctl(&["is-enabled", "--quiet", KDE_SESSION]).is_ok() {
         units.push(KDE_SESSION);
     }
