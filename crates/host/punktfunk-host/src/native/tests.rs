@@ -5,6 +5,7 @@ use punktfunk_core::quic::v2::msg::V2Message;
 mod invite;
 mod invite_seat;
 mod pad;
+mod takeover;
 #[cfg(target_os = "linux")]
 mod vr;
 #[cfg(target_os = "linux")]
@@ -1600,6 +1601,62 @@ fn a_keyframe_ask_rides_the_feedback_datagram() {
         answered,
         "no IDR followed the ask (ordinary frame {ordinary} B)"
     );
+    drop(client);
+    host.join().unwrap().unwrap();
+}
+
+/// The software H.264 source drains both explicit keyframe requests and RFI asks (which fall
+/// back to an IDR because OpenH264 has no RFI) and emits an IDR marked `FLAG_SOF`.
+#[cfg(target_os = "linux")]
+#[test]
+fn software_stream_answers_keyframe_and_rfi_asks() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (client, host) = synthetic_session(19824, Punktfunk1Source::Software, |p| {
+        punktfunk_core::client::ConnectParams {
+            video_codecs: punktfunk_core::quic::CODEC_H264,
+            bitrate_kbps: 4_000,
+            ..p
+        }
+    });
+    let next_is_kf = || {
+        client
+            .next_frame(std::time::Duration::from_secs(2))
+            .map(|f| f.flags & u32::from(punktfunk_core::packet::FLAG_SOF) != 0)
+    };
+    let wait_quiet = |want_opening: bool| {
+        let mut saw_kf = !want_opening;
+        let mut quiet = 0usize;
+        for _ in 0..120 {
+            if next_is_kf().unwrap() {
+                saw_kf = true;
+                quiet = 0;
+            } else if saw_kf {
+                quiet += 1;
+                if quiet >= 15 {
+                    return;
+                }
+            }
+        }
+        panic!("stream never settled into a quiet P-frame window (saw_kf={saw_kf}, quiet={quiet})");
+    };
+    wait_quiet(true);
+
+    client.request_keyframe().unwrap();
+    assert!(
+        (0..30).any(|_| next_is_kf().unwrap_or(false)),
+        "no IDR followed request_keyframe"
+    );
+
+    // Wait past the coalesce window and confirm quiet P-frames before issuing an RFI ask.
+    wait_quiet(false);
+    client.request_rfi(1, 2).unwrap();
+    // The client asks for a keyframe itself about every 2 s, so only an early IDR answers the RFI.
+    assert!(
+        (0..8).any(|_| next_is_kf().unwrap_or(false)),
+        "no IDR followed request_rfi within 8 frames"
+    );
+
     drop(client);
     host.join().unwrap().unwrap();
 }
@@ -4541,6 +4598,8 @@ enum Sends {
     /// Announces an unlock, then sends another frame in its place.
     Garbled,
     Nothing,
+    /// Another of these, after a hello that asks to take the profile over.
+    TakingOver(Box<Sends>),
 }
 
 /// What it hears back: a redirect, the session starting here, the host's typed close with its
@@ -4609,13 +4668,19 @@ async fn dial_until(
         .await
         .unwrap();
     let mut recv = v2io::FrameReader::new(recv);
+    let (take_over, sends) = match sends {
+        Sends::TakingOver(sends) => (true, *sends),
+        sends => (false, sends),
+    };
     let features = match sends {
         Sends::Nothing => features,
         _ => features.with(registry::FEATURE_UNLOCK_FOLLOWS),
     };
-    v2io::send(&mut send, &plain_hello(Some(profile), features))
-        .await
-        .unwrap();
+    let hello = ClientHello {
+        take_over,
+        ..plain_hello(Some(profile), features)
+    };
+    v2io::send(&mut send, &hello).await.unwrap();
     match sends {
         Sends::Unlock(unlock) => v2io::write_frame(&mut send, &unlock.encode())
             .await
@@ -4630,6 +4695,7 @@ async fn dial_until(
         }
         Sends::Garbled => v2io::send(&mut send, &Ready {}).await.unwrap(),
         Sends::Nothing => {}
+        Sends::TakingOver(_) => unreachable!("one ask to take over"),
     }
     let mut pendings = 0;
     while let Ok((ty, body)) = recv.read_frame().await {

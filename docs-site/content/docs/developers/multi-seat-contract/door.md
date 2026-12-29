@@ -162,11 +162,59 @@ certificate with those.
 display settings per device, and `door-helper` copies neither file.
 
 The supervisor copies `display-settings.json` with the library, into `library/`. The door reads it
-there to decide whether a second device may join a screen, and each seat's trust copy takes it from
-there.
+there to decide what a second device gets on a seat
+([below](#a-second-device-on-a-seat)), and each seat's trust copy takes it from there.
 
 The action `host.restart` on the door restarts the owner's host, then the door itself. Both exit, and
 their units start them again.
+
+## A second device on a seat
+
+A seat has one screen. When a device picks a profile that another device streams, one of them can't
+have what it wants, and a rule decides which. The rule is the arriving device's own `mode_conflict`,
+or else the box's. `on_a_seat` in `pf-vdisplay` turns it into the answer. The door asks it before a
+redirect, and the seat's host asks it for a device that dials the seat directly, so both give one
+answer.
+
+| `mode_conflict` | `seat_takeover` on | `seat_takeover` off |
+|---|---|---|
+| `join` | Joins the screen | Joins the screen |
+| `steal` | Takes the seat over | Refused |
+| `separate` | Takes the seat over when its `ClientHello` sets `take_over` (tag 43), else refused | Refused |
+| `reject` | Refused | Refused |
+
+A takeover only ever replaces a refusal. The owner's row is not in this table: the owner's host has a
+second screen to give, and follows its own display settings. The door refuses a second device there
+unless its rule is `join`.
+
+```mermaid A takeover through the door
+sequenceDiagram
+  participant B as Arriving device
+  participant D as Door
+  participant S as Seat host
+  participant A as Playing device
+  B->>D: ClientHello, take_over
+  D->>D: unlock, seat runs, path is open
+  D->>S: DELETE /session?reason=taken&by=...
+  S->>A: close TakenOver, "TV took over this profile."
+  D->>S: GET /status until only B is listed
+  D->>B: Redirect
+```
+
+- The door ends the other stream last. A device that is refused for its password, its PIN or a
+  missing path ends nobody's stream.
+- The seat host ends its streams as `stolen`, so the desktop and its game stay. The door waits up to
+  5 seconds for them to leave, and refuses the arriving device when they don't.
+- Pad sessions hold no screen. They stay, and the door doesn't wait for them.
+- `by` is the arriving device's certificate fingerprint. The seat host reads the name in its own copy
+  of the pairings.
+- The close is `TakenOver` (`0x77`) with the message `close_taken_over_by`, for a client whose hello
+  offers feature 62. Any other client gets the plain end of a stream, code 0.
+
+The list of profiles tells an app when to ask. `seat.in_use` is present while another device streams
+the seat: `by` says what uses it, `last_used_s` is the time since the seat's last input (from
+`last_input_s` in the seat host's `/status`), and `may_take` is true when the table's `separate` row
+applies to the asking device. The app asks only then.
 
 ## The owner's row
 

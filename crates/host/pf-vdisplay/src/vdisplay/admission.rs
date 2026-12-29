@@ -321,18 +321,29 @@ fn settling(conflict: ModeConflict, theirs: &[LiveSession]) -> bool {
     theirs.iter().any(|s| s.moving || (alone && off_lit(s)))
 }
 
-/// [`admit_under`] this client's [`effective_conflict`], so it may wait as that does. When
-/// `Separate` would mint a second display, also apply `max_displays`. Fail-closed: a display we
-/// cannot afford is declined here, never admitted then degrading a live sibling
-/// (`design/windows-parallel-virtual-displays.md`).
+/// [`admit_asking`] for a connect that asks to take nothing over.
 pub fn admit(
     req_identity: Option<[u8; 32]>,
     mode: (u32, u32, u32),
     stop: Arc<AtomicBool>,
 ) -> (Admission, Reservation) {
+    admit_asking(req_identity, mode, stop, false)
+}
+
+/// [`admit_under`] this client's rule ([`policy::DisplayPolicyStore::conflict_for`]), so it may
+/// wait as that does. `take_over` is its hello's: only a seat reads it. When `Separate` would
+/// mint a second display, also apply `max_displays`. Fail-closed: a display we cannot afford is
+/// declined here, never admitted then degrading a live sibling
+/// (`design/windows-parallel-virtual-displays.md`), and never by stopping one.
+pub fn admit_asking(
+    req_identity: Option<[u8; 32]>,
+    mode: (u32, u32, u32),
+    stop: Arc<AtomicBool>,
+    take_over: bool,
+) -> (Admission, Reservation) {
     // The table lock covers `decide` and the row only: every connect and mgmt read waits on
     // this table, so the budget check below runs after it is released.
-    let conflict = effective_conflict(req_identity);
+    let conflict = policy::prefs().conflict_for(policy::fp_hex(req_identity).as_deref(), take_over);
     let (decision, reservation) = admit_under(conflict, req_identity, mode, stop);
 
     // Enforce `max_displays` here, not in `acquire`. A mid-stream rebuild

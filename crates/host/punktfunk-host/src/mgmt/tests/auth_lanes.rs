@@ -257,10 +257,13 @@ async fn title_installs_follow_the_manage_grant() {
     };
     let (_, body) = send(&app, status(guest_fp)).await;
     assert_eq!(body["grants"], GRANT_GAMEPAD | GRANT_LAUNCH);
+    crate::sleep_inhibit::note_input();
     let (_, body) = send(&app, status(legacy_fp)).await;
     assert_eq!(body["grants"], GRANT_ALL);
+    assert!(body.get("last_input_s").is_none(), "{body}");
     let (_, body) = send(&app, get_req("/api/v1/status")).await;
     assert!(body.get("grants").is_none(), "{body}");
+    assert!(body["last_input_s"].is_u64(), "{body}");
 }
 
 /// `display.next` takes a live session of the caller's own and the screen grant, never the

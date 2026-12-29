@@ -314,6 +314,9 @@ pub struct HostConfig {
     /// `PUNKTFUNK_SEAT_MAX_MODE` — the highest mode a seat grants a device without a cap of its
     /// own, `WIDTHxHEIGHT@HZ`. Handed to every seat in [`seat_defaults`].
     pub seat_max_mode: Option<String>,
+    /// `PUNKTFUNK_SEAT_TAKEOVER` — a device may end another's stream on a seat to play there
+    /// itself. **Default ON**. Read through [`seat_defaults::takeover`].
+    pub seat_takeover: bool,
     /// `PUNKTFUNK_SEAT_LIBRARY_WRITABLE` — a seat updates and installs into the owner's Steam
     /// libraries. **Default ON**; off mounts them read-only. Handed on in [`seat_defaults`].
     pub seat_library_writable: bool,
@@ -439,6 +442,7 @@ impl HostConfig {
             seat_max_mode: val("PUNKTFUNK_SEAT_MAX_MODE")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            seat_takeover: row_bool("PUNKTFUNK_SEAT_TAKEOVER"),
             seat_library_writable: row_bool("PUNKTFUNK_SEAT_LIBRARY_WRITABLE"),
             seat_background_input: row_bool("PUNKTFUNK_SEAT_BACKGROUND_INPUT"),
             dualsense_usbip: row_bool("PUNKTFUNK_DUALSENSE_USBIP"),

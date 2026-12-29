@@ -421,6 +421,7 @@
 	"close_path_too_small": "Les paquets du flux sont trop gros pour ce réseau.",
 	"close_profile_removed": "Votre profil a été supprimé par le propriétaire de l’hôte.",
 	"close_steam_still_running": "Steam ne s’est pas fermé sur le bureau de l’hôte, ce streaming ne peut donc pas démarrer. Fermez Steam sur l’hôte, puis réessayez.",
+	"close_taken_over_by": "{device} a repris ce profil.",
 	"close_umbriel_mismatch": "L’hôte ne peut pas communiquer avec cette version d’Umbriel. Mettez Punktfunk à jour sur l’hôte.",
 	"close_umbriel_no_capture": "L’hôte ne peut pas diffuser cette session Umbriel sans encodeur GPU.",
 	"close_unlock_needs_direct": "Ce profil ne s’ouvre que par une connexion directe à l’hôte ou dans l’app Punktfunk.",

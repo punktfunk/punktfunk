@@ -1258,8 +1258,29 @@ pub fn spawn_session(
     cancel: Option<CancelHandle>,
     on_event: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<CancelHandle, String> {
+    spawn_session_with_unlock(plan, cancel, None, on_event)
+}
+
+/// [`spawn_session`] for a dial that carries `unlock` over `--unlock-stdin`.
+pub fn spawn_session_with_unlock(
+    plan: &ConnectPlan,
+    cancel: Option<CancelHandle>,
+    unlock: Option<punktfunk_core::quic::v2::msg::ProfileUnlock>,
+    on_event: impl FnMut(SessionEvent) + Send + 'static,
+) -> Result<CancelHandle, String> {
     let (cmd, spec_path) = session_command(plan);
-    let secrets = Secrets::of(plan, None);
+    spawn_session_with_cmd(cmd, spec_path, plan, cancel, unlock, on_event)
+}
+
+fn spawn_session_with_cmd(
+    cmd: Command,
+    spec_path: Option<std::path::PathBuf>,
+    plan: &ConnectPlan,
+    cancel: Option<CancelHandle>,
+    unlock: Option<punktfunk_core::quic::v2::msg::ProfileUnlock>,
+    on_event: impl FnMut(SessionEvent) + Send + 'static,
+) -> Result<CancelHandle, String> {
+    let secrets = Secrets::of(plan, unlock);
     let stderr = std::io::stderr();
     let slot = spawn_child_with(cmd, spec_path, cancel, stderr, secrets, on_event)?;
     tracing::info!(
@@ -2816,5 +2837,68 @@ mod tests {
         assert_eq!(params(2.0, Some(1080)), ((1920, 1080), view));
         assert_eq!(params(2.0, Some(768)), ((1366, 768), None));
         assert_eq!(params(2.0, Some(720)), ((1280, 720), None));
+    }
+
+    /// `spawn_session_with_unlock` forwards `--unlock-stdin` and the encoded unlock frame to the
+    /// child when `Some(unlock)` is given, and leaves stdin empty with no flag when `None`.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_session_with_unlock_forwards_frame_over_stdin() {
+        let h = host(
+            "Desk",
+            "192.168.1.50",
+            "11111111-2222-4333-8444-555555555555",
+            &"ab".repeat(32),
+        );
+        let plan = ConnectPlan::resolve(
+            &h,
+            None,
+            None,
+            &PresetsFile::default(),
+            &Settings::default(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+
+        let run = |name: &str, unlock: Option<punktfunk_core::quic::v2::msg::ProfileUnlock>| {
+            let args_file = dir.path().join(format!("{name}.args"));
+            let stdin_file = dir.path().join(format!("{name}.stdin"));
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "af=$1; sf=$2; shift 2; printf '%s\\n' \"$@\" > \"$af\"; cat > \"$sf\"",
+                "_",
+            ])
+            .arg(&args_file)
+            .arg(&stdin_file);
+            let (tx, rx) = std::sync::mpsc::channel();
+            spawn_session_with_cmd(cmd, None, &plan, None, unlock, move |ev| {
+                let _ = tx.send(ev);
+            })
+            .unwrap();
+            while let Ok(ev) = rx.recv() {
+                if matches!(ev, SessionEvent::Exited(_)) {
+                    break;
+                }
+            }
+            (
+                std::fs::read_to_string(&args_file).unwrap(),
+                std::fs::read(&stdin_file).unwrap(),
+            )
+        };
+
+        let unlock = crate::unlock::prompt_unlock(
+            punktfunk_core::quic::v2::msg::Zeroizing::new(b"s3cr3t".to_vec()),
+            false,
+            None,
+        )
+        .unwrap();
+        let (args, stdin) = run("with", Some(unlock));
+        assert!(args.lines().any(|a| a == UNLOCK_STDIN_ARG), "args: {args}");
+        let (_, back) = read_secrets(&stdin[..], false, true, false).unwrap();
+        assert_eq!(back.unwrap().secret.as_slice(), b"s3cr3t");
+
+        let (args, stdin) = run("without", None);
+        assert!(!args.lines().any(|a| a == UNLOCK_STDIN_ARG), "args: {args}");
+        assert!(stdin.is_empty());
     }
 }

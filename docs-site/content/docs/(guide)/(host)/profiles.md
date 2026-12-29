@@ -84,14 +84,36 @@ ends the stream and leaves the seat running.
 - **It has one screen of its own.** A seat's screen is as large as the player's device asks for. It
   never appears on this PC's monitors and never turns one off. So for a seat, the
   [**Screen** setting](/docs/client-settings#screen) in the app offers only **Own screen**.
-- **A second device can join.** It shares the seat's screen when **A second device connects** is set
-  to **Shares the screen**, either on **Displays** or in that device's own **Display settings…**.
-  Otherwise it is told that someone is already playing.
+- **A second device can take it over or join.** See
+  [When another device is playing](#when-another-device-is-playing).
 - **Most display settings don't apply.** The rest of **Displays** is for your own desktop. From a
   device's own **Display settings…**, a seat also uses **Largest screen this device gets**, the scale
   and, on Linux, **Remember display settings**.
 - **A browser can play on it too**, when **Browser streaming** is on. Each seat has a
   [port](/docs/ports) of its own for this.
+
+### When another device is playing
+
+You play as Kid on the tablet, then sit down at the living room TV and pick Kid there. A seat has one
+screen, so what the TV gets depends on **A second device connects**. Set it for every device on
+**Displays**, or for one device in its own **Display settings…**.
+
+| **A second device connects** | What the second device gets |
+|---|---|
+| **Gets its own screen** (the default) | The app asks **Play on this device instead?** If you agree, it takes the profile over |
+| **Takes over** | It takes the profile over without asking |
+| **Shares the screen** | Both devices show the seat's screen |
+| **Is told it's busy** | It is told that someone is already playing |
+
+When a device takes a profile over, the game keeps running and moves to it. The other device's stream
+ends, and it reads `Living room TV took over this profile.` A device that is only a controller there
+stays connected.
+
+A profile that asks for a password or PIN asks for it first. Nobody's stream ends until it is right.
+
+To stop devices from ending each other's streams on seats, turn off **Allow profile takeover** on the
+**Host** page. A second device then joins under **Shares the screen**, and otherwise is told that
+someone is already playing. An app too old to ask is told the same under **Gets its own screen**.
 
 ### Settings for all seats
 
@@ -104,6 +126,7 @@ On the **Host** page, the **Seats** settings apply to every seat. They appear wh
 | **Stop an idle seat after** | 240 minutes | Stops a seat that nobody plays on. 0 never stops one |
 | **End a seat's stream when its game exits** | On | When off, the stream shows the seat's desktop after the game. A profile can [set its own](#change-or-remove-a-profile) |
 | **Highest mode per seat** | No limit | The highest resolution and refresh rate, such as `2560x1440@120`. A device's own limit takes priority |
+| **Allow profile takeover** | On | Lets a device continue a profile that another device is playing. See [When another device is playing](#when-another-device-is-playing) |
 | **Seats update your games** (Linux) | On | When off, seats play your installed games but can't update them or install into your libraries |
 | **Players keep their controllers** (Windows) | On | Lets each game keep its controller when someone else switches apps |
 

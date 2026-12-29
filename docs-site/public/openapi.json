@@ -11099,7 +11099,19 @@
           {
             "name": "reason",
             "in": "query",
-            "description": "Why the host stops. `power` closes every session the way a power action does, so clients\nread that the host is going down; the box's door sends it to its seat hosts. A host that\npredates it, and any other value, stop plainly.",
+            "description": "Why the host stops. `power` closes every session the way a power action does, so clients\nread that the host is going down. `taken` ends them as a steal does: another device took\nthis seat over, and the desktop and its game stay. The box's door sends both to its seat\nhosts. A host that predates them, and any other value, stop plainly.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "description": "With `taken`, the fingerprint of the device that took the seat over, absent for one that\nhas none. This host reads the device's name in its own pairing store and tells it to\neach device whose stream ends.",
             "required": false,
             "schema": {
               "type": [
@@ -18288,6 +18300,34 @@
           }
         }
       },
+      "InUse": {
+        "type": "object",
+        "description": "Who uses a profile's seat, and whether the asking device may take it over.",
+        "required": [
+          "by",
+          "last_used_s",
+          "may_take"
+        ],
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/UsedBy"
+          },
+          "last_used_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds since the seat's last input. `null` when its host doesn't say.",
+            "example": 720,
+            "minimum": 0
+          },
+          "may_take": {
+            "type": "boolean",
+            "description": "The asking device may ask its person whether to play there instead, and connect with\n`take_over` once they agree. Without that a connect is refused."
+          }
+        }
+      },
       "InputCounts": {
         "type": "object",
         "description": "Client datagrams this session took, by class.\n\nCounted up to the moment the session was summarized: the reader task ends with the\nconnection, which closes after this, so a last straggler can fall outside.",
@@ -22064,6 +22104,12 @@
             "description": "The calling device's live access grants (`GRANT_*` bits); 0 once expired. Absent for\nthe operator, who may do everything.",
             "minimum": 0
           },
+          "last_input_s": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since a device last sent input to this host, a stream's start counted as one.\nAbsent before the first, and to a paired device.",
+            "minimum": 0
+          },
           "native_paired_clients": {
             "type": "integer",
             "format": "int32",
@@ -22466,6 +22512,10 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "in_use": {
+            "$ref": "#/components/schemas/InUse",
+            "description": "Who uses it, other than the asking device. Absent when nobody does."
           },
           "kind": {
             "$ref": "#/components/schemas/SeatKind",
@@ -24484,6 +24534,13 @@
             "description": "One-click apply is possible but not opted in — command to run\n(Linux: join `punktfunk-update`)."
           }
         }
+      },
+      "UsedBy": {
+        "type": "string",
+        "description": "A client that doesn't know a word reads the seat as in use and asks nothing.",
+        "enum": [
+          "device"
+        ]
       },
       "WebTransportInfo": {
         "type": "object",

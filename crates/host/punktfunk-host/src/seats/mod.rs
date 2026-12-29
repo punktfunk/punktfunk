@@ -554,6 +554,10 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// `seat`'s host's loopback `/status`. `None` when the seat host does not answer.
 fn status_of(seat: &pf_seats::Seat) -> Option<serde_json::Value> {
+    #[cfg(test)]
+    if let Some(answer) = placement::plane_fake::host(seat, "GET", "/api/v1/status") {
+        return answer;
+    }
     let client = crate::ctl::client::Client::seat(
         seat_pin(seat)?,
         &host_dir(seat),
@@ -613,6 +617,14 @@ pub(crate) fn end_sessions(seat: &pf_seats::Seat) -> bool {
     stop_on(seat, "/api/v1/session")
 }
 
+/// [`end_sessions`] for a take-over by the device with fingerprint `by`: the seat host ends each
+/// session as stolen, so the desktop and its game stay for that device, and names it to the ones
+/// that lose their stream. A seat host that predates the reason ends them plainly.
+pub(crate) fn take_sessions(seat: &pf_seats::Seat, by: Option<&str>) -> bool {
+    let by = by.map(|fp| format!("&by={fp}")).unwrap_or_default();
+    stop_on(seat, &format!("/api/v1/session?reason=taken{by}"))
+}
+
 /// [`end_sessions`] for a power action: the seat host closes each session as the door's own
 /// close, so its clients read that the box is going down. A seat host that predates the
 /// reason ends them plainly.
@@ -621,6 +633,10 @@ fn end_sessions_for_power(seat: &pf_seats::Seat) -> bool {
 }
 
 fn stop_on(seat: &pf_seats::Seat, path: &str) -> bool {
+    #[cfg(test)]
+    if let Some(answer) = placement::plane_fake::host(seat, "DELETE", path) {
+        return answer.is_some();
+    }
     let Some(pin) = seat_pin(seat) else {
         return false;
     };
