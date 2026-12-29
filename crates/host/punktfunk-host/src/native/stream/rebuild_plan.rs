@@ -499,16 +499,19 @@ mod tests {
         RebuildFacts {
             intent: Intent::of(LIVE, None),
             rate_kbps: 20_000,
-            plan: SessionPlan::resolve(
-                &crate::encode::resolve(),
-                8,
-                false,
-                crate::encode::ChromaFormat::Yuv420,
-                Codec::H265,
-                false,
-                false,
-                1,
-            ),
+            plan: SessionPlan {
+                capture: CaptureBackend::Portal,
+                ..SessionPlan::resolve(
+                    &crate::encode::resolve(),
+                    8,
+                    false,
+                    crate::encode::ChromaFormat::Yuv420,
+                    Codec::H265,
+                    false,
+                    false,
+                    1,
+                )
+            },
             compositor: Compositor::Kwin,
             mode_fixed: false,
             bitrate_auto: false,

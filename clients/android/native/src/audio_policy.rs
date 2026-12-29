@@ -37,9 +37,10 @@ pub(crate) struct OpenRung {
 
 /// AAudio configurations to try, best first.
 ///
-/// Phones prefer Exclusive/LowLatency; TVs start at Shared because some HDMI HALs open MMAP
-/// streams that never route. Every mode is tried at the session's rate before one final
-/// unspecified-rate pass. No rung asks for a different explicit rate.
+/// Phones prefer Exclusive/LowLatency, and a TV never asks for Exclusive. Neither choice leaves
+/// MMAP: a Shared LowLatency stream plays on it too, and only [`takes_session_id`] takes a
+/// stream off it. Every mode is tried at the session's rate before one final unspecified-rate
+/// pass. No rung asks for a different explicit rate.
 ///
 /// `sharing` and `perf` are the raw `debug.punktfunk.audio_sharing` and
 /// `debug.punktfunk.audio_perf` values, which pin the modes for field diagnosis. Nothing pins
@@ -101,6 +102,17 @@ pub(crate) fn ladder_for(
         }
     }
     rungs
+}
+
+/// Whether an output of `channels` opens with a session ID. AAudio serves one only off MMAP,
+/// through AudioFlinger's mixer, whatever the rung asks for.
+///
+/// Surround always takes one: a shared MMAP endpoint opens at its first stream's layout and
+/// leaves a 5.1 mix to the HAL, while AudioFlinger downmixes it or routes it to a multichannel
+/// output. Stereo takes one when the player turned "Low-latency audio" off, for a device whose
+/// MMAP output plays nothing.
+pub(crate) fn takes_session_id(channels: u8, low_latency_audio: bool) -> bool {
+    channels > 2 || !low_latency_audio
 }
 
 /// Whether a device's grant, `(rate, channels, format is the asked one)`, plays the session: the
@@ -437,6 +449,22 @@ mod tests {
                 .map(|r| (r.sharing, r.perf, r.rate, r.track))
                 .collect();
             assert_eq!(got, want, "{row}");
+        }
+    }
+
+    /// `(row, channels, low_latency_audio, takes a session ID)`.
+    const SESSION_IDS: &[(&str, u8, bool, bool)] = &[
+        ("stereo is on MMAP with the switch on", 2, true, false),
+        ("stereo leaves MMAP with the switch off", 2, false, true),
+        ("5.1 is off MMAP whatever the switch says", 6, true, true),
+        ("7.1 too", 8, true, true),
+        ("surround with the switch off", 6, false, true),
+    ];
+
+    #[test]
+    fn a_session_id_goes_to_surround_and_to_a_switch_turned_off() {
+        for &(row, channels, low_latency_audio, want) in SESSION_IDS {
+            assert_eq!(takes_session_id(channels, low_latency_audio), want, "{row}");
         }
     }
 

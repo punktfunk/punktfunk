@@ -5,6 +5,8 @@ use punktfunk_core::quic::v2::msg::V2Message;
 mod invite;
 mod invite_seat;
 mod pad;
+// Windows restarts no seat host for a dial.
+#[cfg(not(windows))]
 mod seat_restart;
 mod takeover;
 #[cfg(target_os = "linux")]

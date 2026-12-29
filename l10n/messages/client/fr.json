@@ -1090,6 +1090,8 @@
 	"player_audio_output_host": "L’hôte",
 	"player_echo_cancel": "Annulation d’écho",
 	"player_echo_cancel_hint": "Empêche votre microphone de capter le son du streaming.",
+	"player_low_latency_audio": "Audio à faible latence",
+	"player_low_latency_audio_hint": "Lit le son stéréo avec moins de délai. Désactivez cette option si vous n’entendez aucun son.",
 	"player_spatial_audio": "Audio spatial",
 	"player_spatial_audio_hint": "Activé, le son provient de la fenêtre. Désactivé, vous entendez le mixage du jeu tel quel.",
 	"player_audio_route": "Traitement audio",

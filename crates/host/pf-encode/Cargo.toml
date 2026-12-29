@@ -103,6 +103,8 @@ pyrowave = ["dep:pyrowave-sys", "pf-encode-core/pyrowave", "pf-encode-win/pyrowa
 # libs come from the Intel driver store; design/native-qsv-encoder.md). ⚠ Like `nvenc`: hand
 # builds need this feature or an Intel box has no QSV path.
 qsv = ["pf-encode-win/qsv"]
+# For the host's tests: a Windows box with no GPU offers an unprobed GPU's codecs.
+test-support = []
 
 [lints]
 workspace = true

@@ -70,6 +70,8 @@ internal object SettingsFields {
             overlay({ it.echoCancel }, { o, v -> o.copy(echoCancel = v) })),
         field("audioOutput", "audio_output", AudioOutputKind, { it.audioOutput }, { s, v -> s.copy(audioOutput = v) },
             overlay({ it.audioOutput }, { o, v -> o.copy(audioOutput = v) })),
+        field("lowLatencyAudio", "android.low_latency_audio", BoolKind, { it.lowLatencyAudio },
+            { s, v -> s.copy(lowLatencyAudio = v) }, prefsKey = "low_latency_audio"),
         // A preset's alone: the host card holds the default. Pinning it empty clears the pin.
         field("hostScreen", "host_screen", StrKind, { it.hostScreen }, { s, v -> s.copy(hostScreen = v) },
             overlay({ it.hostScreen }, { o, v -> o.copy(hostScreen = v?.ifEmpty { null }) }), global = false),

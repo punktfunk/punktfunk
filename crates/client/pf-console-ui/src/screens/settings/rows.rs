@@ -123,6 +123,9 @@ pub enum RowId {
     // (see `Extra`); `RowId::facts` names the platforms that offer each.
     /// The fast pipeline: low-latency decoder and audio, slice parts, DSCP, ALLM. Android-only.
     LowLatency,
+    /// Stereo on AAudio's MMAP output, past the system mixer. Off, it plays through the mixer,
+    /// as surround does. Android-only.
+    LowLatencyAudio,
     /// `trust::Settings::keep_awake`. Off, the stream holds the screen awake only while the
     /// player's input is recent.
     KeepAwake,
@@ -548,6 +551,13 @@ impl RowId {
                 store: Store::Extra(Extra::Bool(device_keys::LOW_LATENCY, true)),
                 ..setting("clock", "low_latency")
             },
+            RowId::LowLatencyAudio => RowFacts {
+                advanced: true,
+                // AAudio's two output routes; no other client picks between them.
+                on: &[Android],
+                store: Store::Extra(Extra::Bool(device_keys::LOW_LATENCY_AUDIO, true)),
+                ..setting("volume-2", "low_latency_audio")
+            },
             RowId::KeepAwake => RowFacts {
                 advanced: true,
                 // The clients whose streams read the switch before holding the screen awake.
@@ -710,6 +720,7 @@ pub fn advanced(id: RowId) -> bool {
 /// the Apple client reads the same keys from its own document.
 pub(crate) mod device_keys {
     pub const LOW_LATENCY: &str = "android.low_latency";
+    pub const LOW_LATENCY_AUDIO: &str = "android.low_latency_audio";
     pub const SECOND_SCREEN: &str = "android.second_screen";
     pub const PHONE_RUMBLE: &str = "android.rumble_on_phone";
     pub const PHONE_GYRO: &str = "android.gyro_on_phone";
@@ -1073,6 +1084,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::AudioFormat,
             RowId::AudioOutput,
             RowId::EchoCancel,
+            RowId::LowLatencyAudio,
             RowId::AudioRoute,
         ],
     ),
@@ -1999,6 +2011,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         RowId::AutoWake => (None, m::player_auto_wake(), extra()),
         RowId::WifiLock => (None, m::player_wifi_lock(), extra()),
         RowId::LowLatency => (None, m::player_low_latency(), extra()),
+        RowId::LowLatencyAudio => (None, m::player_low_latency_audio(), extra()),
         RowId::KeepAwake => (None, m::player_keep_awake(), extra()),
         RowId::SecondScreen => (None, m::player_second_screen(), extra()),
         RowId::PhoneRumble => (
@@ -2190,6 +2203,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::AutoWake => m::player_auto_wake_hint().into(),
         RowId::WifiLock => m::player_wifi_lock_hint().into(),
         RowId::LowLatency => m::player_low_latency_hint().into(),
+        RowId::LowLatencyAudio => m::player_low_latency_audio_hint().into(),
         RowId::KeepAwake => m::player_keep_awake_hint().into(),
         RowId::SecondScreen => m::player_second_screen_hint().into(),
         RowId::PhoneRumble => m::player_rumble_on_phone_hint().into(),

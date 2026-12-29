@@ -45,7 +45,7 @@ fn downloads() -> Option<PathBuf> {
 /// `XDG_DOWNLOAD_DIR` in the text of a `user-dirs.dirs`, for a user whose home is `home`.
 /// `None` when the file sets none, a relative one, or the home folder itself, which is how a
 /// person turns the folder off.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn xdg_download_dir(user_dirs: &str, home: &std::path::Path) -> Option<PathBuf> {
     let set = |line: &str| {
         line.trim()
@@ -61,7 +61,7 @@ fn xdg_download_dir(user_dirs: &str, home: &std::path::Path) -> Option<PathBuf> 
     (dir.is_absolute() && dir != home).then_some(dir)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::path::Path;
