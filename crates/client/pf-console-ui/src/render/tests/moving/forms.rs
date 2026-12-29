@@ -4,6 +4,8 @@
 use super::*;
 use crate::render::focus::RIM;
 use crate::render::PLATE_OUTSET;
+use crate::view::prelude::{component, dioxus_elements, rsx, Element};
+use crate::view::Host;
 
 /// The corner of every target here.
 const CORNER: f32 = 14.0;
@@ -119,5 +121,80 @@ fn a_plate_changes_its_form_by_the_rules() {
                 walk.settle();
             }
         }
+    }
+}
+
+/// Boxes that take focus, one for each form. Each aims.
+#[component]
+fn Boxes() -> Element {
+    rsx! {
+        column { padding: 40.0, gap: 20.0,
+            row {
+                id: "flush", width: 200.0, height: 40.0,
+                focusable: 14.0, flush: true, aims: true, onactivate: |_| {},
+            }
+            column {
+                id: "nearer", width: 200.0, height: 40.0,
+                focusable: 14.0, outset: 5.0, aims: true, onactivate: |_| {},
+            }
+            column {
+                id: "outlined", width: 200.0, height: 40.0,
+                focusable: 14.0, outlined: true, aims: true, onactivate: |_| {},
+            }
+        }
+    }
+}
+
+/// A row and a column say how the plate stands to them as a painter does. A press on one that aims
+/// brings focus there, and acts once focus is there.
+#[test]
+fn a_row_and_a_column_say_how_the_plate_stands() {
+    let mut host = Host::new(|_: ()| Boxes());
+    let canvas = skia_safe::utils::new_null_canvas();
+    let (ui, rect) = (Frame::default(), Rect::from_wh(400.0, 300.0));
+    let frames = |host: &mut Host<()>| {
+        for _ in 0..60 {
+            crate::render::frame_begins();
+            FONTS.with(|f| {
+                let step = |_: &mut Host<()>, (): ()| ();
+                Host::frame(
+                    host,
+                    |h| h,
+                    (),
+                    &canvas,
+                    &ui,
+                    f,
+                    rect,
+                    1.0,
+                    1.0 / 60.0,
+                    step,
+                );
+            });
+        }
+    };
+    frames(&mut host);
+    for (id, past) in [
+        ("outlined", 0.0),
+        ("nearer", 5.0 + RIM / 2.0),
+        ("flush", 0.0),
+    ] {
+        let on = host.tree().rect(id).unwrap();
+        let mut press = || {
+            let press = at(
+                on.center_x().into(),
+                on.center_y().into(),
+                PointerKind::Press,
+            );
+            let mut acts = false;
+            host.tree().pointer(press, &mut |_, ev| {
+                acts |= ev == Event::Activate;
+                true
+            });
+            acts
+        };
+        assert_eq!([press(), press()], [false, true], "{id}");
+        frames(&mut host);
+        let plate = crate::render::drawn()[0].plate;
+        assert_eq!(plate, on.with_outset((past, past)), "{id}");
     }
 }

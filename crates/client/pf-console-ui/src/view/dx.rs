@@ -710,12 +710,12 @@ pub(crate) mod dioxus_elements {
     elements! {
         column {
             width max_width max_share most height fill grow least yields gap padding center edge cut dark focusable
-            autofocus group line wheel modal label id pin clear whole over
+            outset flush outlined autofocus aims group line wheel modal label id pin clear whole over
             shift_x shift_y scale opacity enter exit shown held recoil glides moves_children fades_as fades_whole
         }
         row {
             width max_width height max_high fill grow least gap padding center edge focusable
-            autofocus group line input label id at whole
+            outset flush outlined autofocus aims group line input label id at whole
             shift_x shift_y scale opacity number enter exit shown recoil carousel moves_children
         }
         window { count extent gap moves_children }
