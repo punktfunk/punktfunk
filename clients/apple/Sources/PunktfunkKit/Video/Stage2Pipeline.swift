@@ -189,22 +189,23 @@ public final class FrameStore<Frame>: @unchecked Sendable {
         return handOut(f)
     }
 
-    /// Cadence-driven take: hand back the oldest frame only once its DUE time has arrived, so the
-    /// store's job becomes "hold what is not due yet" instead of "release one per present
-    /// opportunity". `due` projects the frame's due instant on the same clock as `now`; nil (no
-    /// cadence estimate for that frame) means due immediately. Only the FIFO store has a cadence.
+    /// Cadence-driven take: hand back the oldest frame once it is due by `reach`, and hold it
+    /// until then. `reach` is the last instant the caller's present slot still takes a frame:
+    /// a drawable's last pick under deadline pacing, the slot's vsync under slot pacing, the
+    /// current time where the caller has no slot. A frame held past its slot waits for the next
+    /// decode, and that decode's `submit` evicts it from a full store before any take.
+    /// `due` projects the frame's due instant on the clock of `reach`; nil (no cadence estimate
+    /// for that frame) means due at once. Only the FIFO store has a cadence.
     ///
-    /// The preroll gate does not apply here. It exists only to build headroom for a per-slot
-    /// drain, and under cadence targeting the cushion IS the headroom — prerolling on top would
-    /// stack `capacity − 1` frames of standing latency the user never asked for. `underflows` is
-    /// not counted either: an empty store is the normal steady state once frames are held until
-    /// due, so the honest starvation signal is `CadenceHealth.late` (the due time had already
-    /// passed when the frame became presentable), not a run-dry count.
-    func take(dueBy now: CFTimeInterval, due: (Frame) -> CFTimeInterval?) -> Frame? {
+    /// The preroll gate does not apply here: under cadence targeting the cushion is the
+    /// headroom, and a preroll would add `capacity − 1` frames of standing latency. `underflows`
+    /// is not counted either: an empty store is the steady state, and starvation reads as
+    /// `CadenceHealth.late`.
+    func take(dueBy reach: CFTimeInterval, due: (Frame) -> CFTimeInterval?) -> Frame? {
         lock.lock()
         defer { lock.unlock() }
         guard let oldest = frames.first else { return nil }
-        if let at = due(oldest), at > now { return nil } // held — not due yet
+        if let at = due(oldest), at > reach { return nil } // held: due after this slot
         return handOut(frames.removeFirst())
     }
 
@@ -1725,14 +1726,15 @@ public final class Stage2Pipeline {
         }
     }
 
-    /// The render thread's take from the ring. Smoothness turns the FIFO into a holding buffer:
-    /// a frame comes out once its cadence clock says it is due. Latency has no clock and takes
-    /// whatever arrived.
-    private func makeTakeReady() -> () -> ReadyFrame? {
+    /// The render thread's take from the ring, given the wake's reach
+    /// (`FrameStore.take(dueBy:due:)`). Smoothness turns the FIFO into a holding buffer: a frame
+    /// comes out once its cadence clock says it is due by that reach. Latency has no clock and
+    /// takes whatever arrived.
+    private func makeTakeReady() -> (CFTimeInterval) -> ReadyFrame? {
         let ring = ring
         return cadence == nil
-            ? { ring.take() }
-            : { ring.take(dueBy: CACurrentMediaTime(), due: { $0.dueMediaTime }) }
+            ? { _ in ring.take() }
+            : { reach in ring.take(dueBy: reach, due: { $0.dueMediaTime }) }
     }
 
     /// Drawables in the deadline link's pool. `PUNKTFUNK_DRAWABLE_COUNT=2` is the A/B; a value
@@ -1839,7 +1841,9 @@ public final class Stage2Pipeline {
                     gatedWake()
                     return
                 }
-                guard !token.isStopped, let frame = takeReady() else {
+                // Smoothness: a frame due by this wake's fixed slot presents on that slot.
+                let reach = max(CACurrentMediaTime(), fixed.target ?? 0)
+                guard !token.isStopped, let frame = takeReady(reach) else {
                     debugStats.emptyWake()
                     debugStats.flushIfDue(ring: ring)
                     return
@@ -1951,8 +1955,8 @@ public final class Stage2Pipeline {
         let stash = LatestBox<VendedDrawable>()
         // Set by a presented handler the system stamped: the watchdog's re-arm signal.
         let glassSeen = LatestBox<Bool>()
-        // Under cadence targeting the link's vend IS the grid snap: the clock only holds a frame
-        // back until it is due, and the next update presents it.
+        // Smoothness: the link's vend is the grid snap. A held frame takes the first drawable
+        // whose last pick is at or after the frame's due time.
         let takeReady = makeTakeReady()
 
         // Three drawables: the link vends two refreshes before glass, so one scans out, one waits
@@ -2105,12 +2109,15 @@ public final class Stage2Pipeline {
                     debugStats.flushIfDue(ring: ring)
                     return
                 }
+                // Smoothness: a frame due by the stashed drawable's last pick takes that drawable.
+                let reach = max(CACurrentMediaTime(), stash.peek { cutoff($0) } ?? 0)
+
                 // Present needs the PAIR — frame first. The frame drives the layer reconcile,
                 // which must run even when NO drawable is vended yet: the link vends from the
                 // layer's CURRENT config, so drawableSize/format have to be right before a vend
                 // can succeed at all (see reconcileLayer — the session-start bootstrap, where
                 // the layer still has its initial 0×0 size and every vend fails allocation).
-                guard !token.isStopped, let ready = takeReady() else {
+                guard !token.isStopped, let ready = takeReady(reach) else {
                     debugStats.emptyWake()
                     debugStats.flushIfDue(ring: ring)
                     return
