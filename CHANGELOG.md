@@ -16,7 +16,7 @@ short; the version-bump commit retitles it. Older sections stay as they are.
 
 ## v1.0.0
 
-3,402 commits since v0.49.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 116**. The
+3,405 commits since v0.49.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 116**. The
 break of #2664: a host refuses every P-256 device credential and an app offers none, so both ends
 need 0.49.0 or later. New on the wire: friend invites, sessions that carry only controllers, file
 transfer and drag, VR, a pause for the video, taking over a profile, and a bitrate the host decides.
