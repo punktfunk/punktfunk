@@ -354,6 +354,7 @@ mod tests {
             Some(pf_host_config::seat_defaults::SeatDefaults {
                 end_on_game_exit,
                 max_mode: None,
+                takeover: true,
                 library_writable: false,
                 dualsense_usbip: false,
                 browser: false,
@@ -379,6 +380,7 @@ mod tests {
         let ends = Some(pf_host_config::seat_defaults::SeatDefaults {
             end_on_game_exit: true,
             max_mode: None,
+            takeover: true,
             library_writable: false,
             dualsense_usbip: false,
             browser: false,

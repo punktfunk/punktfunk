@@ -22,6 +22,8 @@ pub struct SeatDefaults {
     pub end_on_game_exit: bool,
     /// The highest mode a seat grants a device without a cap of its own, `WIDTHxHEIGHT@HZ`.
     pub max_mode: Option<String>,
+    /// A device may take a seat over from the one that streams it ([`takeover`]).
+    pub takeover: bool,
     /// A seat updates and installs into the owner's Steam libraries; off mounts them read-only.
     pub library_writable: bool,
     /// A seat's DualSense is a USB/IP device with a real sound card, as the box's is.
@@ -46,6 +48,7 @@ pub struct SeatDefaults {
 pub const ROWS: &[&str] = &[
     "seat_end_on_game_exit",
     "seat_max_mode",
+    "seat_takeover",
     "seat_library_writable",
     "dualsense_usbip",
     "webtransport",
@@ -60,6 +63,7 @@ impl SeatDefaults {
         SeatDefaults {
             end_on_game_exit: config.seat_end_on_game_exit,
             max_mode: config.seat_max_mode.clone(),
+            takeover: config.seat_takeover,
             library_writable: config.seat_library_writable,
             dualsense_usbip: config.dualsense_usbip,
             browser: config.webtransport,
@@ -75,6 +79,7 @@ impl SeatDefaults {
         json!({
             "end_on_game_exit": self.end_on_game_exit,
             "max_mode": self.max_mode,
+            "takeover": self.takeover,
             "library_writable": self.library_writable,
             "dualsense_usbip": self.dualsense_usbip,
             "browser": self.browser,
@@ -95,6 +100,7 @@ impl SeatDefaults {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            takeover: v["takeover"].as_bool().unwrap_or(true),
             library_writable: v["library_writable"].as_bool().unwrap_or(true),
             dualsense_usbip: v["dualsense_usbip"].as_bool().unwrap_or(false),
             browser: v["browser"].as_bool().unwrap_or(false),
@@ -147,6 +153,12 @@ pub fn of_box() -> Option<SeatDefaults> {
     read_cached(&pf_paths::seat::trust_dir()?.join(FILE))
 }
 
+/// The box's **Allow profile takeover**, as this host reads it: the box from its own settings, a
+/// seat host from what the box handed on.
+pub fn takeover() -> bool {
+    of_box().map_or_else(|| crate::config().seat_takeover, |d| d.takeover)
+}
+
 fn read_cached(path: &Path) -> Option<SeatDefaults> {
     let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -170,6 +182,7 @@ mod tests {
         let d = SeatDefaults {
             end_on_game_exit: false,
             max_mode: Some("2560x1440@120".into()),
+            takeover: false,
             library_writable: false,
             dualsense_usbip: true,
             browser: true,
@@ -185,6 +198,7 @@ mod tests {
             SeatDefaults {
                 end_on_game_exit: true,
                 max_mode: None,
+                takeover: true,
                 library_writable: true,
                 dualsense_usbip: false,
                 browser: false,
