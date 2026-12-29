@@ -35,9 +35,9 @@ pub use surface::{
 };
 pub use text::{build_fonts, build_fonts_with, Fonts, Styled, W};
 pub use tokens::{
-    corner, fade, scale_for, sized, space, Tone, Type, ACCENT, ACCENT_FILL, ACCENT_WASH, EDGE,
-    EDGE_INSET, FLOAT_RAISED, FLOAT_REST, GLYPH_STROKE, HAIRLINE, HALF_CAP, LAYOUT_LEAST_H,
-    SIDE_FLOOR,
+    corner, fade, is_short, scale_for, size, sized, space, Tone, Type, Width, ACCENT, ACCENT_FILL,
+    ACCENT_WASH, EDGE, EDGE_INSET, EDGE_INSET_NARROW, FLOAT_RAISED, FLOAT_REST, GLYPH_STROKE,
+    HAIRLINE, HALF_CAP, LAYOUT_LEAST_H, NARROW_UNDER, SIDE_FLOOR, WIDE_FROM,
 };
 
 pub(crate) use frame::Finish;

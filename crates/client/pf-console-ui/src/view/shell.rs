@@ -15,7 +15,7 @@ mod picture;
 pub(crate) mod speed;
 mod toast;
 
-pub(crate) use band::{title_shape, Chip, Strip, Title, ROOT_TAB, TAB_GAP, TAB_PAD};
+pub(crate) use band::{title_shape, Chip, Strip, Title, TAB_GAP, TAB_PAD};
 #[cfg(any(
     test,
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
