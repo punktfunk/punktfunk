@@ -308,6 +308,17 @@ pub(crate) fn offers_vr() -> bool {
     }
 }
 
+/// Runs `wait`, which blocks this thread. One worker of the runtime polls the sockets and timers
+/// for all of them, and it may be this one: it hands that to another thread first, or every
+/// connection falls silent until `wait` returns.
+fn off_worker(wait: &mut dyn FnMut()) {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(wait),
+        _ => wait(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     opts: Punktfunk1Options,
@@ -325,6 +336,7 @@ pub(crate) async fn serve(
     // Kept registered at the invite server from the IPv4 socket. `None` drops invite packets.
     invites: Option<Arc<crate::invites::Invites>>,
 ) -> Result<()> {
+    pf_paths::set_around_writes(off_worker);
     let fingerprint = endpoint::fingerprint_of_pem(&identity.cert_pem)
         .map_err(|e| anyhow!("cert fingerprint: {e}"))?;
     let pq_fingerprint = endpoint::fingerprint_of_pem(&identity.mldsa_cert_pem)
