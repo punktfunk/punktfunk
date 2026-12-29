@@ -96,6 +96,9 @@ const CSC_FULL_RANGE_SPEC_ID: u32 = 0;
 /// HEVC 17, AV1 9). Also the RFI recovery window. An H.264 stream uses the first
 /// [`level::h264`] of them.
 const DPB_SLOTS: u32 = 8;
+/// The slots an [`OpenSpec::single_reference`] session uses: its one reference and the picture
+/// being coded, which trade places.
+const ONE_REFERENCE_SLOTS: u32 = 2;
 /// The side of H.264's macroblock: the unit of its coded size, its slices and its wave's stripes.
 const MB: u32 = 16;
 /// In-flight captures with GPU work outstanding. 2 overlaps CSC+encode with the next capture;
@@ -1243,9 +1246,10 @@ impl RefSlots {
 
     /// File the picture submitted as frame `wire` in `slot`. A frame that leaves the chain (an
     /// IDR, an anchor, a confirmed reference) is whole, and so is the close of a wave begun
-    /// since the distrust. Any other frame is worth what the chain before it is.
+    /// since the distrust. Any other frame is worth what the chain before it is. In a session of
+    /// [`ONE_REFERENCE_SLOTS`] the client drops the picture before this one, so its slot empties.
     fn store(&mut self, plan: &FramePlan, slot: usize, wire: i64, poc: i32) {
-        if plan.refs == FrameRef::Idr {
+        if plan.refs == FrameRef::Idr || self.wire.len() == ONE_REFERENCE_SLOTS as usize {
             self.wire.fill(-1);
             self.poc.fill(-1);
         }
@@ -1507,6 +1511,9 @@ struct OpenSpec {
     src_rgb_fmt: vk::Format,
     /// Slices per picture the client asked for. AV1 has none.
     slices: u32,
+    /// H.264 and HEVC state one reference picture and keep no older one to recover from. AV1
+    /// states no count, and names an older picture only to answer a loss.
+    single_reference: bool,
     /// The env knobs the session opened with.
     knobs: Knobs,
 }
@@ -1695,6 +1702,7 @@ impl VulkanVideoEncoder {
         // The session's range. A producer's NV12 or P010 arrives at it from capture's pod.
         full_range: bool,
         slices: u32,
+        single_reference: bool,
         knobs: &Knobs,
     ) -> Result<Self> {
         // A producer's own planar picture: NV12 at eight bits, P010 at ten.
@@ -1737,6 +1745,7 @@ impl VulkanVideoEncoder {
             full_range,
             src_rgb_fmt,
             slices,
+            single_reference: single_reference && codec != Codec::Av1,
             knobs: knobs.clone(),
         })?;
         enc.cursor_switch = cursor_blend
@@ -1811,6 +1820,7 @@ impl VulkanVideoEncoder {
                 vk::Format::B8G8R8A8_UNORM
             },
             slices: tests::smoke_slices(),
+            single_reference: false,
             knobs: Knobs::from_env(),
         })
     }
@@ -1841,6 +1851,7 @@ impl VulkanVideoEncoder {
             is_hdr,
             full_range,
             src_rgb_fmt,
+            single_reference,
             ..
         } = spec;
         // H.264 and HEVC crop the coded size in the SPS; AV1 signals the crop via render_size.
@@ -2148,10 +2159,20 @@ impl VulkanVideoEncoder {
             height: h,
             fps,
         };
-        let mut ref_slots = DPB_SLOTS;
+        let mut ref_slots = if single_reference {
+            ONE_REFERENCE_SLOTS
+        } else {
+            DPB_SLOTS
+        };
         let (params, header, frame_prefix) = if codec == Codec::H264 {
             let (level_idc, slots) = level::h264(stream, max_level);
-            ref_slots = slots;
+            // One picture more than the slots: the placeholder a decoder files for a lost one.
+            let mut references = slots + 1;
+            if single_reference {
+                references = 1;
+            } else {
+                ref_slots = slots;
+            }
             let (p, hdr) = build_parameters_h264(
                 &device,
                 &vq_dev,
@@ -2160,7 +2181,7 @@ impl VulkanVideoEncoder {
                 (w, h),
                 (rw, rh),
                 level_idc,
-                slots,
+                references,
                 h264_transform_8x8,
                 quality_level,
                 full_range,
@@ -2196,6 +2217,7 @@ impl VulkanVideoEncoder {
                 rw,
                 rh,
                 level::h265(stream, DPB_SLOTS, max_level),
+                ref_slots,
                 h265_blocks,
                 quality_level,
                 ten_bit,
@@ -3130,7 +3152,7 @@ impl Encoder for VulkanVideoEncoder {
 
     fn caps(&self) -> EncoderCaps {
         EncoderCaps {
-            supports_rfi: true,
+            supports_rfi: !self.spec.single_reference,
             // Only CSC composites (`CursorPlane::prep`); a switching session reaches it on the first
             // cursor. Native NV12 has no blend.
             blends_cursor: (self.rgb.is_none() || self.cursor_switch) && !self.spec.native_nv12,

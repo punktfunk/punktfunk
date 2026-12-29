@@ -632,6 +632,70 @@ pub fn reconfigure_no_idr(
     println!("reconfigure: {rates:?} bps in place, no IDR after the opening one");
 }
 
+/// 300 moving frames through `enc`, whose client keeps one reference picture when `single`. The
+/// stream then states one, every picture finds its reference, and nothing older is offered after
+/// a loss. Written to `pf-refs-<name>-<codec>-<single>.bin` in the temp dir for a decoder that
+/// is strict about the count. H.264 and HEVC alone state one.
+#[cfg(feature = "test-support")]
+pub fn reference_count_stream(
+    enc: &mut dyn crate::Encoder,
+    name: &str,
+    codec: crate::Codec,
+    single: bool,
+    frame: impl Fn(usize) -> pf_frame::CapturedFrame,
+) {
+    use crate::Codec;
+    const FRAMES: usize = 300;
+    // As on GameStream, where no client says that a wave heals it.
+    enc.set_wave_heals(false);
+    let mut h264 = pf_bitstream::h264::H264Planner::new();
+    let mut h265 = pf_bitstream::h265::H265Planner::new();
+    let (mut stream, mut pictures, mut stated) = (Vec::new(), 0usize, 0u32);
+    let mut take = |au: crate::EncodedFrame| {
+        let (references, warnings) = match codec {
+            Codec::H264 => {
+                let plan = h264.plan_au(&au.data).expect("a whole picture");
+                (
+                    u32::from(plan.sps.max_num_ref_frames),
+                    format!("{:?}", plan.warnings),
+                )
+            }
+            Codec::H265 => {
+                let plan = h265.plan_au(&au.data).expect("a whole picture");
+                (
+                    u32::from(plan.sps.max_dec_pic_buffering_minus1[0]),
+                    format!("{:?}", plan.warnings),
+                )
+            }
+            Codec::Av1 | Codec::PyroWave => panic!("{codec:?} states no reference count"),
+        };
+        assert_eq!(au.keyframe, pictures == 0, "picture {pictures}");
+        assert_eq!(warnings, "[]", "picture {pictures}");
+        assert_eq!(references == 1, single, "{references} references stated");
+        stated = references;
+        pictures += 1;
+        stream.extend_from_slice(&au.data);
+    };
+    for i in 0..FRAMES {
+        enc.submit_indexed(&frame(i), i as u32).expect("submit");
+        while let Some(au) = enc.poll().expect("poll") {
+            take(au);
+        }
+    }
+    enc.flush().ok();
+    while let Ok(Some(au)) = enc.poll() {
+        take(au);
+    }
+    assert_eq!(pictures, FRAMES);
+    assert_eq!(enc.caps().supports_rfi, !single);
+    let lost = FRAMES as i64 - 2;
+    assert_eq!(enc.invalidate_ref_frames(lost, lost), !single);
+    let file = format!("pf-refs-{name}-{}-{single}.bin", codec.as_str());
+    let path = std::env::temp_dir().join(file);
+    std::fs::write(&path, stream).expect("write the stream");
+    println!("{codec:?} single={single}: {stated} references, {path:?}");
+}
+
 /// Fail unless the `impl` block at `marker` in `impl_src` writes every [`crate::Encoder`]
 /// method. A proxy that leaves one to the trait default silently disables it for every
 /// session it holds. Source-text parse: an item ends at its first column-0 `}` and a method
