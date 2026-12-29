@@ -1,5 +1,7 @@
-//! The keyboard of an open text field, on a tray at the foot of the screen, and the field's row,
-//! which leaves its place in the list for the one over the tray.
+//! The keyboard of an open text field: one card of keys. For a field in a list it is a tray at the
+//! foot of the screen, and the field's row leaves its place in the list for the one over the tray.
+//! On a page that is about typing it is a card in the page's own column, under its
+//! [`Field`](super::Field).
 //!
 //! It is a [`modal`](crate::render::Attr::Modal) node: what lies over it has no input until it is gone.
 //! Focus is on a key. The tree hands it back to the field's row once the keyboard closes.
@@ -11,11 +13,10 @@ use super::row::Row;
 use super::typing::{Typed, Typing};
 use crate::pointer::PointerKind;
 use crate::render::{Look, Painted, Painter};
-use crate::theme::{corner, Fonts, Frame};
+use crate::theme::{corner, surface, Fonts, Frame};
 use crate::view::prelude::*;
-use crate::widgets::{across, dot_gutter, draw_key, key_rows, plate};
-use crate::widgets::{Key, Layer, RowSpec};
-use crate::widgets::{FIT_FLOOR, KEY_GAP, KEY_H, PAD_W, ROW_MAX_W, TRAY_PAD, TRAY_SIDE, TRAY_W};
+use crate::widgets::{across, dot_gutter, draw_key, key_rows};
+use crate::widgets::{Key, Layer, RowSpec, FIT_FLOOR, ROW_MAX_W, TRAY_PAD, TRAY_SIDE};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{Canvas, Rect};
 
@@ -72,6 +73,9 @@ pub(crate) fn Keyboard(
     /// has an id.
     rows: Vec<RowSpec>,
     typing: Option<Typing>,
+    /// It is a card of its page's column, as wide as its keys, and comes and goes with that.
+    #[props(default)]
+    card: bool,
     ontyped: EventHandler<Typed>,
 ) -> Element {
     let mut last = use_signal(|| None);
@@ -94,16 +98,19 @@ pub(crate) fn Keyboard(
     };
     let Keyed { shift, layer } = now;
     let keys = key_rows(layer);
-    let (width, first) = match layer {
-        Layer::Pad => (PAD_W, (0, 0)),
-        // On a letter, and not on a digit.
-        Layer::Letters | Layer::Symbols => (TRAY_W, (1, 0)),
+    let (width, key_h, gap) = layer.lay();
+    // On a letter, and not on a digit.
+    let first = (usize::from(layer != Layer::Pad), 0);
+    let place = match (card, row.is_some()) {
+        (true, _) => Where::Page,
+        (false, true) => Where::Screen,
+        (false, false) => Where::Stream,
     };
     // `peek`: a step from key to key runs no component.
     let on = last.peek().unwrap_or(first);
     let high = |key: f64| {
         let n = keys.len() as f64;
-        n * key + (n - 1.0) * KEY_GAP + 2.0 * TRAY_PAD
+        n * key + (n - 1.0) * gap + 2.0 * TRAY_PAD
     };
     let there = Absent {
         opacity: 1.0,
@@ -125,21 +132,26 @@ pub(crate) fn Keyboard(
             column { height: SLOT_GAP }
         }
         Tray {
-            height: high(KEY_H),
-            least: high(KEY_H * FIT_FLOOR),
+            height: high(key_h),
+            least: high(key_h * FIT_FLOOR),
             width,
-            gap: KEY_GAP,
+            gap,
+            place,
             ondelete: move |_| ontyped.call(Typed::Delete),
             ondone: move |_| ontyped.call(Typed::Done),
             onclose: move |_| ontyped.call(Typed::Close),
             for (r, row) in keys.iter().enumerate() {
-                row { key: "{r}", height: KEY_H, least: KEY_H * FIT_FLOOR, gap: KEY_GAP, line: true,
+                row { key: "{r}", height: key_h, least: key_h * FIT_FLOOR, gap, line: true,
                     for (c, key) in row.iter().copied().enumerate() {
                         paint {
                             key: "{c}",
                             id: key_id(r, c),
-                            grow: true,
-                            focusable: corner::KEY,
+                            grow: layer.key_w(key).is_none(),
+                            width: layer.key_w(key),
+                            least: 0.0,
+                            focusable: layer.corner(),
+                            // The rim inside a filled key's edge would not show.
+                            flush: !layer.fills(key),
                             autofocus: (r, c) == on,
                             painter: Painted::new(Face { key, shift, layer }),
                             onfocus: move |_| last.set(Some((r, c))),
@@ -181,6 +193,17 @@ fn key_id(row: usize, col: usize) -> String {
     format!("key {row} {col}")
 }
 
+/// Where a card of keys stands, which says what it is made of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Where {
+    /// It rises from the foot of a screen and covers what lies there.
+    Screen,
+    /// The same over a stream's picture.
+    Stream,
+    /// It has a place of its own on a page, as a list's card does.
+    Page,
+}
+
 /// A tray at the foot of its screen, which rises from under it and goes back there. It is `height`
 /// high, and where that is too much down to `least`. The keys stand in rows on it, `gap` apart.
 #[component]
@@ -189,6 +212,7 @@ pub(super) fn Tray(
     least: f64,
     width: f64,
     gap: f64,
+    place: Where,
     /// The pad's Delete, Done and Back. A press outside of the tray is a Back too.
     ondelete: Option<EventHandler<()>>,
     ondone: EventHandler<()>,
@@ -197,15 +221,19 @@ pub(super) fn Tray(
     onbeside: Option<EventHandler<()>>,
     children: Element,
 ) -> Element {
-    let under = Absent {
-        y: height,
-        opacity: 1.0,
-        ..Absent::FADED
+    let page = place == Where::Page;
+    let under = match page {
+        true => Absent::FADED,
+        false => Absent {
+            y: height,
+            opacity: 1.0,
+            ..Absent::FADED
+        },
     };
     rsx! {
-        row { fill: true, height, least, gap: TRAY_SIDE,
+        row { fill: true, height, least, gap: if page { 0.0 } else { TRAY_SIDE },
             column {}
-            column { grow: true, least: 0.0, center: true,
+            column { grow: true, least: 0.0, center: !page,
                 column {
                     modal: true,
                     fill: true,
@@ -219,7 +247,7 @@ pub(super) fn Tray(
                     onback: move |_| onclose.call(()),
                     paint {
                         pin: Pin { x: Align::Fill, y: Align::Fill, air: 0.0 },
-                        painter: Painted::new(Plate),
+                        painter: Painted::new(Plate(place)),
                         // The keys lie over it: it hears of none of theirs.
                         onpointer: move |e: Event<Touched>| {
                             let press = e.data().kind == PointerKind::Press;
@@ -227,7 +255,9 @@ pub(super) fn Tray(
                         },
                     }
                     // The focus plate shows over the tray's own.
-                    scroll { grow: true, still: true, gap, {children} }
+                    column { grow: true, least: 0.0, dark: !page,
+                        scroll { grow: true, still: true, gap, {children} }
+                    }
                 }
             }
             column {}
@@ -235,9 +265,9 @@ pub(super) fn Tray(
     }
 }
 
-/// The plate the keys of a tray stand on.
+/// The plate the keys stand on.
 #[derive(PartialEq)]
-struct Plate;
+struct Plate(Where);
 
 impl Painter for Plate {
     fn measure(&self, _: &Fonts, _: f64, _: Option<f32>) -> (f32, f32) {
@@ -245,7 +275,17 @@ impl Painter for Plate {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, _: &Fonts, rect: Rect, k: f64, _: &Look) {
-        plate(canvas, ui, rect, k);
+        // Over a screen it covers that one's text.
+        #[cfg(test)]
+        if self.0 != Where::Page {
+            crate::textprobe::layer();
+        }
+        let surface = match self.0 {
+            Where::Screen => surface::sheet,
+            Where::Stream => surface::neutral,
+            Where::Page => surface::rest,
+        };
+        surface(canvas, ui, rect, corner::CARD, k);
     }
 }
 
@@ -264,7 +304,7 @@ impl Painter for Face {
     }
 
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, rect: Rect, k: f64, _: &Look) {
-        let (keys, corner) = ((self.shift, self.layer), (corner::KEY * k) as f32);
+        let (keys, corner) = ((self.shift, self.layer), (self.layer.corner() * k) as f32);
         draw_key(canvas, ui, fonts, self.key, keys, rect, corner, k);
     }
 }
