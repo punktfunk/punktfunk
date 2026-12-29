@@ -237,10 +237,30 @@ fn is_classic(r: &[u8]) -> bool {
 
 /// Whether the host's pad of `kind` reads the raw report `r`.
 fn reads(kind: GamepadPref, r: &[u8]) -> bool {
+    use GamepadPref as P;
     match kind {
-        GamepadPref::SteamController => is_classic(r),
-        GamepadPref::SteamController2 | GamepadPref::SteamController2Puck => !is_classic(r),
-        _ => false,
+        P::SteamController => is_classic(r),
+        P::SteamController2 | P::SteamController2Puck => !is_classic(r),
+        P::Auto
+        | P::Xbox360
+        | P::XboxOne
+        | P::XboxElite
+        | P::DualShock4
+        | P::DualSense
+        | P::DualSenseEdge
+        | P::SteamDeck
+        | P::SwitchPro
+        | P::JoyConPair
+        | P::Switch2Pro
+        | P::Switch2GameCube
+        | P::EightBitDoUltimate2
+        | P::EightBitDoPro2
+        | P::EightBitDoPro3
+        | P::HoripadSteam
+        | P::RazerKishiV2
+        | P::RazerKishiV3
+        | P::RazerKishiV3Pro
+        | P::RazerKishiUltra => false,
     }
 }
 
