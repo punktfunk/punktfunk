@@ -161,7 +161,7 @@ impl Lent {
         let present = self.hardware()?.present();
         let named = |usb: &&UsbPad| key_of(&usb.instance).as_deref() == Some(key);
         let Some(usb) = present.iter().find(named) else {
-            return Err(pad_not_present());
+            return Err(pad_not_present(false));
         };
         if !lendable(usb) {
             return Err(pad_not_a_controller());
@@ -190,14 +190,14 @@ impl Lent {
             .collect();
         for key in gone {
             if !self.give(&mut state, &key, "", Holder::Desk, true) {
-                return Err(pad_handover());
+                return Err(pad_handover(false));
             }
         }
         for (key, seat) in want {
             let holder = state.holder(&seat);
             let as_handed = state.lends.get(key) == Some(&(seat.clone(), holder));
             if !as_handed && !self.give(&mut state, key, &seat, holder, true) {
-                return Err(pad_handover());
+                return Err(pad_handover(false));
             }
         }
         Ok(())

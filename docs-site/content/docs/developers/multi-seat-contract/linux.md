@@ -429,35 +429,47 @@ types into the kernel's own keyboard and pointer handlers, which serve the box's
 
 ## Lent controllers
 
-The operator can lend a controller plugged into the box to a seat. The lend is kept in the seat's
-ledger row. A row holds up to four controllers, and each controller is on one row only. While the
-seat is down the controller is *parked*: nobody can open it.
+The operator can lend a controller attached to the box, over USB or Bluetooth, to a seat. The lend
+is kept in the seat's ledger row. A row holds up to four controllers, and each controller is on one
+row only. While the seat is down the controller is *parked*: nobody can open it.
 
 - **Where a lend is recorded:** the directory `/run/punktfunk/pads/lent/`, root's alone, exists only
   while something is lent. It has one file per controller, which names the seat's user or says that
   the controller is parked.
 - **When it changes:** the record names the seat's user before the seat's unit starts, and says
   parked when the seat stops or fails. Deleting the row gives the controller back to the desk.
-- **How a controller is recognized:** by its vendor, product and serial, in any port. One without a
+- **How a USB controller is recognized:** by its vendor, product and serial, in any port. One without a
   serial, or with the same serial as another that is plugged in, is recognized by its vendor,
   product and USB port. A record also holds the port where the controller was at the lend: while two
   devices match the record, only the one in that port is the lent one.
+- **How a Bluetooth controller is recognized:** by its vendor, product and Bluetooth address. The same
+  controller on a cable is another controller to the daemon.
 
 While that directory exists, `65-punktfunk-seats.rules` runs `punktfunk-seats node-owner` on
-every node of a real USB device:
+every node of a real USB device or of a Bluetooth HID device:
 
 - A lent controller's nodes become the seat user's as udev creates them, `0600`, without
   `uaccess`, on a logind seat name of its own. While the controller is parked they are root's alone.
 - Its keyboard and mouse nodes are always root's alone, so a Steam Controller's desktop mode
   reaches nobody.
-- The device's own node under `/dev/bus/usb` is root's alone too. It speaks raw USB, and through it
+- A USB device's own node under `/dev/bus/usb` is root's alone too. It speaks raw USB, and through it
   a program could take a keyboard interface from the kernel.
+- A Bluetooth device has one hidraw node for everything it reports. When the device has a full
+  keyboard, that node is root's alone, and the seat gets the joystick nodes. A Valve controller is
+  the exception: its keyboard is its desktop mode, and it reports as a controller only through
+  hidraw.
+- BlueZ makes most Bluetooth devices through `/dev/uhid`, and the kernel doesn't say which program
+  made one. So whoever can open that file can make a device with the address of a lent controller.
+  While the controller is connected, such a copy stays the desk's. While it is off, the copy reaches
+  the seat as a game controller, never as a keyboard or a mouse.
 
 When a controller changes hands, the daemon also has to end the handles that the last holder still
 has open. It unbinds the USB device from its driver and binds it back, which ends every handle, a
 raw USB one too. Between the two steps it sends the device a `change` event. The device itself
 stays through all of this, so only that event runs the rules on its own node, and each new node
-takes its logind seat from the device. A parked controller needs no such cycle when its seat starts,
+takes its logind seat from the device. For a Bluetooth
+controller the daemon does the same with the HID device and its HID driver. The radio link stays up,
+so the player notices nothing. A parked controller needs no such cycle when its seat starts,
 because only root could open it: the daemon only runs the rules on its nodes again.
 
 A controller lent to the owner's row also opens for the owner's session at the desk, because both
@@ -469,13 +481,13 @@ pad list, and using it doesn't count as a device being present.
 The daemon reads the hardware itself, and nothing that the door says about a device counts. It
 lends a device only when all of this is true:
 
-- It is on a real USB bus, and it is not a hub.
-- Every interface is HID, audio, CDC-ACM, CDC data or vendor-specific.
+- It is on a real USB bus and is not a hub, or it is a Bluetooth HID device.
+- Every USB interface is HID, audio, CDC-ACM, CDC data or vendor-specific.
 - It is a game controller: udev classes it as a joystick, or it is a known receiver of the Steam
   Controller.
 
 The socket requests `lend {id, key}` and `take_back {key}` move a controller. `pads` lists every
-controller that can be lent and every lent one, plugged in or not. All three answer `pads`.
+controller that can be lent and every lent one, connected or not. All three answer `pads`.
 
 The management API has the same for the operator, on the admin lane, for the box only:
 
@@ -483,7 +495,8 @@ The management API has the same for the operator, on the admin lane, for the box
   `supported: false`.
 - `PUT /api/v1/profiles/pads/{key}` with `{"profile": "<id>"}` or `{"profile": null}` lends a
   controller or takes it back. It answers 409 for a profile with no seat, a fifth controller, or a
-  controller that isn't plugged in or isn't a game controller. Taking back an unplugged one works.
+  controller that isn't connected or isn't a game controller. Taking back one that isn't connected
+  works.
 - `PUT /api/v1/profiles/pads/{key}/label` with `{"label": "<name>"}` names a controller in the web
   console.
 

@@ -796,6 +796,7 @@ fn backend_status(code: Option<&str>) -> StatusCode {
             | "unlock_required"
             | "seat_over_limit"
             | "pad_not_present"
+            | "pad_not_connected"
             | "pad_not_a_controller"
             | "pads_full"
             | "pads_unsupported",

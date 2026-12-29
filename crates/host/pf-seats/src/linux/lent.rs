@@ -1,22 +1,24 @@
-//! Desk pads lent to a seat: a USB game controller plugged into the box, which only the account
-//! that holds it can open.
+//! Desk pads lent to a seat: a game controller that is plugged into the box or connected to it
+//! over Bluetooth, which only the account that holds it can open.
 //!
 //! [`DIR`] holds one record file per lent controller, and only root can write there. A record
 //! names the holder's account while that account's seat runs, and [`PARKED`] while it doesn't.
-//! The directory exists only while something is lent, and the udev rule runs
-//! [`super::node_owner`] on USB nodes only while it exists.
+//! The directory exists only while something is lent, and the udev rule for USB and Bluetooth
+//! nodes runs [`super::node_owner`] only while it exists.
 //!
 //! When the holder changes, the record is rewritten first. Then the device is unbound from its
-//! driver and bound again. That closes every open handle, raw USB handles too, and the device's
-//! nodes come back owned as the new record says.
+//! driver and bound again: a USB device from the kernel's `usb` driver, a Bluetooth one from its
+//! HID driver, which leaves the radio link up. That closes every open handle, raw USB handles
+//! too, and the device's nodes come back owned as the new record says.
 //!
 //! Which controllers may be lent is read from sysfs and udev's database, never taken from the
 //! caller.
 
-use super::node_owner::made_devices::put;
+use super::node_owner::made_devices::{hid_number, put};
 use crate::backend::{pad_handover, pad_not_a_controller, pad_not_present};
 use crate::backend::{BackendError, PresentPad};
-use crate::model::{pad_name, valid_pad_key, Ledger, LentPad, RuntimeState, Seat};
+use crate::model::{bluetooth_pad_key, pad_name, valid_pad_key, BLUETOOTH_KEY};
+use crate::model::{Ledger, LentPad, RuntimeState, Seat};
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -37,10 +39,20 @@ const REFUSED_SEAT: &str = "E:ID_SEAT=seat-punktfunk-refused";
 const REFUSED_WAIT: Duration = Duration::from_secs(2);
 /// A lent pad's record while its seat doesn't run.
 pub(super) const PARKED: &str = "-";
-/// Receivers whose pads appear only once one wakes: the Steam Controller Puck, and the 2015
-/// Steam Controller's dongle.
-const RECEIVERS: [(u16, u16); 3] = [(0x28de, 0x1304), (0x28de, 0x1305), (0x28de, 0x1142)];
+const VALVE: u16 = 0x28de;
+/// Controllers that udev may class no joystick for: the Steam Controller Puck and the 2015 Steam
+/// Controller's dongle, whose pads appear only once one wakes, then both Steam Controllers over
+/// Bluetooth, which only Steam reads.
+const NO_JOYSTICK: [(u16, u16); 5] = [
+    (VALVE, 0x1304),
+    (VALVE, 0x1305),
+    (VALVE, 0x1142),
+    (VALVE, 0x1106),
+    (VALVE, 0x1303),
+];
 const HUB_CLASS: u8 = 0x09;
+/// A plain HID interface's class, which every node of a Bluetooth pad counts as.
+const HID_CLASS: [u8; 3] = [0x03, 0x00, 0x00];
 
 pub use crate::model::pad_interface_allowed as interface_allowed;
 
@@ -95,8 +107,8 @@ pub(super) fn record(dir: &Path, key: &str) -> Option<Record> {
 }
 
 /// The holder `records` names for `device`: the first of its keys with a record whose lend
-/// names this device and not a twin of it ([`Usb::lent_as`]).
-pub(super) fn holder_of(sys: &Path, records: &Path, device: &Usb) -> Option<String> {
+/// names this device and not a twin of it ([`Attached::lent_as`]).
+pub(super) fn holder_of(sys: &Path, records: &Path, device: &Attached) -> Option<String> {
     let mut all = None;
     device.candidates().find_map(|key| {
         let record = record(records, &key)?;
@@ -107,11 +119,15 @@ pub(super) fn holder_of(sys: &Path, records: &Path, device: &Usb) -> Option<Stri
     })
 }
 
-/// A USB device on a real bus, as sysfs shows it.
-pub(super) struct Usb {
+/// A device attached to the box, as sysfs shows it: on a real USB bus, or a HID device over
+/// Bluetooth.
+pub(super) struct Attached {
     dir: PathBuf,
     vid: u16,
     pid: u16,
+    /// A Bluetooth device's address, twelve lowercase hex digits. A USB device has none.
+    address: Option<String>,
+    /// A USB device's class.
     class: Option<u8>,
     /// Present only when it could be a key: 1 to 64 of `[A-Za-z0-9._-]`.
     serial: Option<String>,
@@ -120,9 +136,33 @@ pub(super) struct Usb {
     name: String,
 }
 
-impl Usb {
-    /// The device at `rel` under `sys`, unless it is virtual, under `vhci_hcd` or a root hub.
-    fn read(sys: &Path, rel: &Path) -> Option<Usb> {
+impl Attached {
+    /// The HID device at `rel` under `sys`, when it is connected over Bluetooth. BlueZ and the
+    /// kernel both name the radio's address as its `phys` and the device's as its `uniq`. A
+    /// virtual pad that claims the Bluetooth bus names no radio, so it is not one.
+    fn bluetooth(sys: &Path, rel: &Path) -> Option<Attached> {
+        let (vid, pid) = bluetooth_ids(rel.file_name()?.to_str()?)?;
+        let dir = sys.join(rel);
+        let uevent = std::fs::read_to_string(dir.join("uevent")).ok()?;
+        let field = |key: &str| {
+            let mut lines = uevent.lines();
+            lines.find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+        };
+        address(field("HID_PHYS")?)?;
+        Some(Attached {
+            vid,
+            pid,
+            address: Some(address(field("HID_UNIQ")?)?),
+            class: None,
+            serial: None,
+            port: None,
+            name: pad_name(field("HID_NAME").unwrap_or_default()),
+            dir,
+        })
+    }
+
+    /// The USB device at `rel` under `sys`, unless it is virtual, under `vhci_hcd` or a root hub.
+    fn usb(sys: &Path, rel: &Path) -> Option<Attached> {
         let names: Vec<&str> = rel.iter().map(|n| n.to_str()).collect::<Option<_>>()?;
         let busid = *names.last()?;
         let virtual_bus = names.starts_with(&["devices", "virtual"])
@@ -155,9 +195,10 @@ impl Usb {
                 let (_, chain) = busid.split_once('-')?;
                 Some(format!("{controller}-{chain}"))
             });
-        Some(Usb {
+        Some(Attached {
             vid: hex("idVendor")?,
             pid: hex("idProduct")?,
+            address: None,
             class: attr("bDeviceClass").and_then(|c| u8::from_str_radix(&c, 16).ok()),
             serial,
             port,
@@ -175,6 +216,15 @@ impl Usb {
         valid_pad_key(&key).then_some(key)
     }
 
+    /// A Bluetooth device's one key. Its address names it on any radio.
+    fn address_key(&self) -> Option<String> {
+        let address = self.address.as_deref()?;
+        Some(format!(
+            "{BLUETOOTH_KEY}{:04x}-{:04x}-{address}",
+            self.vid, self.pid
+        ))
+    }
+
     fn serial_key(&self) -> Option<String> {
         self.key('s', self.serial.as_deref()?)
     }
@@ -183,15 +233,22 @@ impl Usb {
         self.key('p', self.port.as_deref()?)
     }
 
-    /// The keys a lend of this device may name: its serial's, then its port's.
+    /// The keys a lend of this device may name: a Bluetooth device's address's, or a USB
+    /// device's serial's, then its port's.
     pub(super) fn candidates(&self) -> impl Iterator<Item = String> {
-        [self.serial_key(), self.port_key()].into_iter().flatten()
+        [self.address_key(), self.serial_key(), self.port_key()]
+            .into_iter()
+            .flatten()
     }
 
-    /// The key a lend mints: the serial's, unless another device in `present` has the same ids
-    /// and serial, then the port's.
-    fn minted(&self, present: &[Usb]) -> Option<String> {
-        let twin = |o: &&Usb| o.vid == self.vid && o.pid == self.pid && o.serial == self.serial;
+    /// The key a lend mints: a Bluetooth device's address's. A USB device's is its serial's,
+    /// unless another device in `present` has the same ids and serial, then its port's.
+    fn minted(&self, present: &[Attached]) -> Option<String> {
+        if self.address.is_some() {
+            return self.address_key().filter(|_| !self.copied(present));
+        }
+        let twin =
+            |o: &&Attached| o.vid == self.vid && o.pid == self.pid && o.serial == self.serial;
         let serial = if present.iter().filter(twin).count() > 1 {
             None
         } else {
@@ -203,14 +260,35 @@ impl Usb {
     /// Whether a lend of `key` that found its pad in `port` names this device: it carries the
     /// key, and it sits in `port` or no other device in `present` carries the key too. Two
     /// pads of one model can report one serial; the port tells them apart while both are in.
-    pub(super) fn lent_as(&self, key: &str, port: Option<&str>, present: &[Usb]) -> bool {
-        let carries = |usb: &Usb| usb.candidates().any(|k| k == key);
+    /// A Bluetooth device has no twin, only copies ([`Self::copied`]).
+    pub(super) fn lent_as(&self, key: &str, port: Option<&str>, present: &[Attached]) -> bool {
+        let carries = |device: &Attached| device.candidates().any(|k| k == key);
         let here = port.is_some() && self.port.as_deref() == port;
         let twin = || {
-            let other = |usb: &&Usb| usb.dir.file_name() != self.dir.file_name();
+            let other = |device: &&Attached| device.dir.file_name() != self.dir.file_name();
             present.iter().filter(other).any(carries)
         };
-        carries(self) && (here || !twin())
+        let own = match self.address {
+            Some(_) => !self.copied(present),
+            None => here || !twin(),
+        };
+        carries(self) && own
+    }
+
+    /// Whether an older device in `present` has this one's Bluetooth address. A pad has one radio
+    /// link, so the newer device is a copy that some program made through `/dev/uhid`. The kernel
+    /// numbers HID devices in the order it adds them.
+    fn copied(&self, present: &[Attached]) -> bool {
+        let number = |device: &Attached| hid_number(device.dir.file_name()?.to_str()?);
+        let older = |o: &&Attached| o.address == self.address && number(o) < number(self);
+        self.address.is_some() && present.iter().any(|o| older(&o))
+    }
+
+    /// Whether this device's hidraw node may carry what someone types: a Bluetooth device sends
+    /// everything through one hidraw node, and this one also has a full keyboard. Valve's
+    /// controllers are exempt. They report only there, and their keyboard is their desktop mode.
+    pub(super) fn types(&self) -> bool {
+        self.address.is_some() && self.vid != VALVE && has_keyboard(&self.dir)
     }
 
     fn pad(&self, key: String) -> PresentPad {
@@ -258,30 +336,73 @@ fn interface(dir: &Path) -> Option<[u8; 3]> {
     ])
 }
 
-/// Every USB device plugged into a real bus, root hubs aside.
-fn present(sys: &Path) -> Vec<Usb> {
+/// The vendor and product in a Bluetooth HID device's kernel name, `0005:VVVV:PPPP.<number>`.
+fn bluetooth_ids(name: &str) -> Option<(u16, u16)> {
+    let (ids, _) = name.strip_prefix("0005:")?.split_once('.')?;
+    let (vendor, product) = ids.split_once(':')?;
+    let hex = |text: &str| u16::from_str_radix(text, 16).ok();
+    Some((hex(vendor)?, hex(product)?))
+}
+
+/// The Bluetooth address `text` spells, `aa:bb:cc:dd:ee:ff`, as twelve lowercase hex digits.
+/// All zeros is no address.
+fn address(text: &str) -> Option<String> {
+    let pairs: Vec<&str> = text.trim().split(':').collect();
+    let pair = |p: &&str| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit());
+    let address = pairs.concat().to_ascii_lowercase();
+    let real = pairs.len() == 6 && pairs.iter().all(pair) && address.bytes().any(|b| b != b'0');
+    real.then_some(address)
+}
+
+/// Whether an input device under `dir` has every key from Escape to D, which is what udev calls
+/// a keyboard. It is read from the kernel: udev may not have seen the input device yet, and the
+/// kernel adds it before the hidraw node.
+fn has_keyboard(dir: &Path) -> bool {
+    const FIRST_KEYS: u64 = 0xffff_fffe;
+    let mut found = false;
+    walk(dir, &mut |dir| {
+        let keys = std::fs::read_to_string(dir.join("capabilities/key")).unwrap_or_default();
+        let low = keys.split_whitespace().last();
+        let low = low.and_then(|word| u64::from_str_radix(word, 16).ok());
+        found |= low.is_some_and(|word| word & FIRST_KEYS == FIRST_KEYS);
+    });
+    found
+}
+
+/// Every USB device plugged into a real bus, root hubs aside, and every HID device connected
+/// over Bluetooth.
+fn present(sys: &Path) -> Vec<Attached> {
     let Ok(root) = sys.canonicalize() else {
         return Vec::new();
     };
-    let Ok(entries) = std::fs::read_dir(root.join("bus/usb/devices")) else {
-        return Vec::new();
+    let on = |bus: &str| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(root.join(bus)).into_iter().flatten();
+        let dirs = entries
+            .flatten()
+            .filter_map(|e| e.path().canonicalize().ok());
+        dirs.filter_map(|dir| Some(dir.strip_prefix(&root).ok()?.to_owned()))
+            .collect()
     };
-    entries
-        .flatten()
-        .filter(|e| !e.file_name().to_string_lossy().contains(':'))
-        .filter_map(|e| e.path().canonicalize().ok())
-        .filter_map(|dir| Usb::read(&root, dir.strip_prefix(&root).ok()?))
+    let usb = on("bus/usb/devices").into_iter();
+    let usb = usb.filter_map(|rel| Attached::usb(&root, &rel));
+    let hid = on("bus/hid/devices").into_iter();
+    usb.chain(hid.filter_map(|rel| Attached::bluetooth(&root, &rel)))
         .collect()
 }
 
-/// The USB device the node at `devpath` lies in, the nearest directory with `idVendor`, and
-/// the class of the interface the node lies on, when it lies on one.
-pub(super) fn node_device(sys: &Path, devpath: &str) -> Option<(Usb, Option<[u8; 3]>)> {
+/// The device the node at `devpath` lies in, and the class of the interface the node lies on,
+/// when it lies on one. The nearest Bluetooth HID device wins, since the kernel hangs one below
+/// the radio's own USB device. Else it is the nearest directory with `idVendor`.
+pub(super) fn node_device(sys: &Path, devpath: &str) -> Option<(Attached, Option<[u8; 3]>)> {
     let rel = Path::new(devpath.trim_start_matches('/'));
+    let bluetooth = rel.ancestors().find_map(|at| Attached::bluetooth(sys, at));
+    if let Some(device) = bluetooth {
+        return Some((device, Some(HID_CLASS)));
+    }
     let device = rel
         .ancestors()
         .find(|at| !at.as_os_str().is_empty() && sys.join(at).join("idVendor").is_file())?;
-    let usb = Usb::read(sys, device)?;
+    let usb = Attached::usb(sys, device)?;
     let on = rel.strip_prefix(device).ok()?.iter().next();
     let class = on.and_then(|name| interface(&usb.dir.join(name)));
     Some((usb, class))
@@ -369,9 +490,9 @@ fn holder(seat: &Seat, live: bool) -> &str {
     }
 }
 
-fn handover(step: &str, error: &io::Error) -> BackendError {
+fn handover(step: &str, error: &io::Error, bluetooth: bool) -> BackendError {
     tracing::warn!(%error, step, "desk pad not handed over");
-    pad_handover()
+    pad_handover(bluetooth)
 }
 
 /// The lend records and the hardware they name, all under one root: `/` in service.
@@ -430,15 +551,16 @@ impl Lent {
         private.and(changed)
     }
 
-    /// Ends every handle on `usb` and makes its nodes again: unbinds it from its driver, then
+    /// Ends every handle on `device` and makes its nodes again: unbinds it from its driver, then
     /// binds it back. The unbind ends usbfs handles too, which `authorized` keeps. While a record
     /// lends it, its own node is private first ([`Self::make_private`]): an open after the unbind
     /// outlives the bind. A `change` in between has the rules run on its own node: a new node
     /// takes the seat udev last gave its device. Once unbound, the bind runs whatever the
-    /// `change` did, or the pad stays gone until it is plugged in again.
-    fn cycle(&self, usb: &Usb) -> io::Result<()> {
-        let dev = &usb.dir;
-        let private = match holder_of(&self.sys, &self.dir, usb) {
+    /// `change` did, or the pad stays gone until it is plugged in again. A Bluetooth device has
+    /// no node of its own, and its radio link stays up.
+    fn cycle(&self, device: &Attached) -> io::Result<()> {
+        let dev = &device.dir;
+        let private = match holder_of(&self.sys, &self.dir, device) {
             Some(_) => self.make_private(dev),
             None => Ok(()),
         };
@@ -453,15 +575,19 @@ impl Lent {
         private.and(changed)
     }
 
-    /// Whether `usb` may be lent: no hub, at least one interface and each a pad's
-    /// ([`interface_allowed`]), and a game controller: a joystick input device under it, or a
-    /// receiver whose pads appear later.
-    fn lendable(&self, usb: &Usb) -> bool {
-        let classes = usb.interfaces().unwrap_or_default();
+    /// Whether `device` may be lent: a game controller, which has a joystick input device under
+    /// it or is one of [`NO_JOYSTICK`]. Over USB it is also no hub, and has at least one
+    /// interface and each a pad's ([`interface_allowed`]).
+    fn lendable(&self, device: &Attached) -> bool {
+        let ids = (device.vid, device.pid);
+        let controller = NO_JOYSTICK.contains(&ids) || self.joystick(&device.dir);
+        if device.address.is_some() {
+            return controller;
+        }
+        let classes = device.interfaces().unwrap_or_default();
         let pads_only =
             !classes.is_empty() && classes.iter().all(|&[c, s, p]| interface_allowed(c, s, p));
-        let controller = RECEIVERS.contains(&(usb.vid, usb.pid)) || self.joystick(&usb.dir);
-        usb.class.is_some_and(|c| c != HUB_CLASS) && pads_only && controller
+        device.class.is_some_and(|c| c != HUB_CLASS) && pads_only && controller
     }
 
     /// Whether udev classes an input device under `dev` as a joystick.
@@ -476,25 +602,25 @@ impl Lent {
         found
     }
 
-    /// Every plugged-in device that may be lent, under the key a lend would mint, and every
-    /// plugged-in one a row of `ledger` lends, under the key it lends it by.
+    /// Every attached device that may be lent, under the key a lend would mint, and every
+    /// attached one a row of `ledger` lends, under the key it lends it by.
     pub(super) fn desk_pads(&self, ledger: &Ledger) -> Vec<PresentPad> {
         let all = present(&self.sys);
         let lends = || ledger.seats.iter().flat_map(|seat| &seat.lent);
-        let listed = |usb: &Usb| {
-            let lent = lends().find(|pad| usb.lent_as(&pad.key, pad.port.as_deref(), &all));
+        let listed = |device: &Attached| {
+            let lent = lends().find(|pad| device.lent_as(&pad.key, pad.port.as_deref(), &all));
             match lent {
                 Some(pad) => Some(pad.key.clone()),
-                None if self.lendable(usb) => usb.minted(&all),
+                None if self.lendable(device) => device.minted(&all),
                 None => None,
             }
         };
         all.iter()
-            .filter_map(|usb| Some(usb.pad(listed(usb)?)))
+            .filter_map(|device| Some(device.pad(listed(device)?)))
             .collect()
     }
 
-    /// The plugged-in pad `key` names, through the gate. A key a row of `ledger` lends names
+    /// The attached pad `key` names, through the gate. A key a row of `ledger` lends names
     /// the pad that lend does. A serial two plugged-in devices share names neither: each is
     /// listed, and lent, by its port.
     pub(super) fn lendable_pad(
@@ -507,8 +633,8 @@ impl Lent {
         let port = lends
             .find(|pad| pad.key == key)
             .and_then(|pad| pad.port.as_deref());
-        let Some(named) = all.iter().find(|usb| usb.lent_as(key, port, &all)) else {
-            return Err(pad_not_present());
+        let Some(named) = all.iter().find(|device| device.lent_as(key, port, &all)) else {
+            return Err(pad_not_present(bluetooth_pad_key(key)));
         };
         if !self.lendable(named) {
             return Err(pad_not_a_controller());
@@ -516,7 +642,7 @@ impl Lent {
         Ok(named.pad(key.to_owned()))
     }
 
-    /// Every record as `ledger` has it, live by each row's state, then a cycle of each plugged-in
+    /// Every record as `ledger` has it, live by each row's state, then a cycle of each attached
     /// device one of `keys` names whose record changed. A record already as the ledger has it
     /// was set live or parked, and its device cycled, by a list that ran in between. Every
     /// device is cycled even when one fails, and the first failure is returned.
@@ -541,20 +667,21 @@ impl Lent {
                 (key, [was, is])
             })
             .collect();
-        let changed =
-            write_all(&self.dir, &want).map_err(|e| handover("write the lend records", &e))?;
+        let bluetooth = keys.iter().all(|key| bluetooth_pad_key(key));
+        let changed = write_all(&self.dir, &want)
+            .map_err(|e| handover("write the lend records", &e, bluetooth))?;
         let all = present(&self.sys);
-        let moved = |usb: &Usb| {
+        let moved = |device: &Attached| {
             ports.iter().any(|(key, ports)| {
-                let named = |port: &Option<String>| usb.lent_as(key, port.as_deref(), &all);
+                let named = |port: &Option<String>| device.lent_as(key, port.as_deref(), &all);
                 changed.contains(key) && ports.iter().any(named)
             })
         };
         let mut first = Ok(());
-        for usb in all.iter().filter(|usb| moved(usb)) {
+        for device in all.iter().filter(|device| moved(device)) {
             let cycled = self
-                .cycle(usb)
-                .map_err(|e| handover("cycle the device", &e));
+                .cycle(device)
+                .map_err(|e| handover("cycle the device", &e, device.address.is_some()));
             first = first.and(cycled);
         }
         first
@@ -582,11 +709,11 @@ impl Lent {
                 continue;
             }
             let gentle = starting && was.is_some_and(|was| was.holder == PARKED);
-            let all: &Vec<Usb> = all.get_or_insert_with(|| present(&self.sys));
-            for usb in all.iter().filter(|usb| usb.lent_as(&pad.key, port, all)) {
+            let all: &Vec<Attached> = all.get_or_insert_with(|| present(&self.sys));
+            for device in all.iter().filter(|d| d.lent_as(&pad.key, port, all)) {
                 if gentle {
-                    refresh(&usb.dir);
-                } else if let Err(error) = self.cycle(usb) {
+                    refresh(&device.dir);
+                } else if let Err(error) = self.cycle(device) {
                     tracing::warn!(key = %pad.key, %error, "lent pad not cycled");
                 }
             }
@@ -609,10 +736,10 @@ impl Lent {
                     continue;
                 }
             }
-            let all: &Vec<Usb> = all.get_or_insert_with(|| present(&self.sys));
+            let all: &Vec<Attached> = all.get_or_insert_with(|| present(&self.sys));
             let port = pad.port.as_deref();
-            for usb in all.iter().filter(|usb| usb.lent_as(&pad.key, port, all)) {
-                if let Err(error) = self.cycle(usb) {
+            for device in all.iter().filter(|d| d.lent_as(&pad.key, port, all)) {
+                if let Err(error) = self.cycle(device) {
                     tracing::warn!(key = %pad.key, %error, "lent pad not cycled");
                 }
             }
@@ -727,6 +854,56 @@ pub(super) mod fake {
             plugged
         }
 
+        /// Connects a HID device over Bluetooth below `/devices/<at>`, with `ids`, the `phys` and
+        /// `uniq` it names, and an input device per class udev gives it. It has one hidraw node.
+        pub fn connect(
+            &self,
+            at: &str,
+            ids: (u16, u16),
+            [phys, uniq]: [&str; 2],
+            inputs: &[&str],
+        ) -> Plugged {
+            let n = self.inputs.replace(self.inputs.get() + 1);
+            let name = format!("0005:{:04X}:{:04X}.{n:04X}", ids.0, ids.1);
+            let dev = format!("/devices/{at}/{name}");
+            let dir = self.sys().join(&dev[1..]);
+            let write = |path: &Path, text: &str| {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            let text = format!("HID_NAME=Wireless Controller\nHID_PHYS={phys}\nHID_UNIQ={uniq}\n");
+            write(&dir.join("uevent"), &text);
+            let hidraw = format!("hidraw/hidraw{n}");
+            write(&dir.join(&hidraw).join("uevent"), "");
+            let driver = self.sys().join("bus/hid/drivers").join(&name);
+            let bus = self.sys().join("bus/hid/devices");
+            for folder in [&driver, &bus, &self.lent.udev] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::os::unix::fs::symlink(&driver, dir.join("driver")).unwrap();
+            std::os::unix::fs::symlink(&dir, bus.join(&name)).unwrap();
+            let event = |class: &&str| {
+                let n = self.inputs.replace(self.inputs.get() + 1);
+                let input = format!("input/input{n}");
+                write(&dir.join(&input).join(format!("event{n}/uevent")), "");
+                let keys = match *class {
+                    "KEYBOARD" => {
+                        "1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe"
+                    }
+                    _ => "7fdb000000000000 0 0 0 0",
+                };
+                write(&dir.join(&input).join("capabilities/key"), keys);
+                let db = format!("E:ID_INPUT=1\nE:ID_INPUT_{class}=1\n");
+                write(&self.lent.udev.join(format!("+input:input{n}")), &db);
+                format!("{dev}/{input}/event{n}")
+            };
+            Plugged {
+                event: inputs.iter().map(event).collect(),
+                hidraw: vec![format!("{dev}/{hidraw}")],
+                dev,
+            }
+        }
+
         /// Writes the attribute `name` of the device at `dev`.
         pub fn set(&self, dev: &str, name: &str, text: &str) {
             std::fs::write(self.sys().join(&dev[1..]).join(name), text).unwrap();
@@ -768,7 +945,7 @@ pub(super) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::Desk;
+    use super::fake::{Desk, Plugged};
     use super::*;
     use crate::backend::PlatformBackend as _;
     use crate::model::{LentPad, RuntimeStatus, SeatId};
@@ -824,8 +1001,8 @@ mod tests {
             (
                 at("3-1"),
                 DUALSENSE,
-                Some("a0b1c2d3e4f5"),
-                "usb-054c-0ce6-s-a0b1c2d3e4f5",
+                Some("a0b0c0000001"),
+                "usb-054c-0ce6-s-a0b0c0000001",
                 "serial",
             ),
             (
@@ -869,11 +1046,11 @@ mod tests {
             .collect();
         let all = present(&desk.sys());
         for (dev, (_, _, _, key, what)) in devs.iter().zip(&cases) {
-            let usb = Usb::read(&desk.sys(), Path::new(&dev[1..])).unwrap();
+            let usb = Attached::usb(&desk.sys(), Path::new(&dev[1..])).unwrap();
             assert_eq!(usb.minted(&all).as_deref(), Some(*key), "{what}");
             assert!(usb.candidates().any(|k| k == *key), "{what}");
         }
-        let twin = Usb::read(&desk.sys(), Path::new(&devs[3][1..])).unwrap();
+        let twin = Attached::usb(&desk.sys(), Path::new(&devs[3][1..])).unwrap();
         assert_eq!(
             twin.candidates().next().as_deref(),
             Some("usb-045e-0b12-s-TWIN"),
@@ -890,7 +1067,7 @@ mod tests {
         let desk = Desk::new();
         let joy = [(PAD, true)];
         let key = "usb-054c-0ce6-s-SAME";
-        let usb = |dev: &str| Usb::read(&desk.sys(), Path::new(&dev[1..])).unwrap();
+        let usb = |dev: &str| Attached::usb(&desk.sys(), Path::new(&dev[1..])).unwrap();
         let holds = |dev: &str| holder_of(&desk.sys(), desk.records(), &usb(dev));
         let a = desk.plug(&format!("{XHCI}/3-1"), DUALSENSE, Some("SAME"), &joy);
         let found = desk.lent.lendable_pad(key, &Ledger::default()).unwrap();
@@ -1017,6 +1194,98 @@ mod tests {
             [keyboard, "usb-054c-0ce6-s-pad", "usb-28de-1304-s-puck"],
             "a lent device is listed even when it fails the gate"
         );
+    }
+
+    const RADIO: &str = "00:11:22:33:44:55";
+    const PAD_ADDRESS: &str = "A0:B0:C0:00:00:01";
+
+    /// Where a Bluetooth pad's HID device hangs: below uhid when BlueZ makes it, and below the
+    /// radio when the kernel does, on a USB radio and on one that is no USB device.
+    fn bluetooth_parents() -> [String; 3] {
+        [
+            "virtual/misc/uhid".into(),
+            format!("{XHCI}/3-9/3-9:1.0/bluetooth/hci0/hci0:256"),
+            "platform/AMDI0020:00/serial0/serial0-0/bluetooth/hci0/hci0:3".into(),
+        ]
+    }
+
+    /// A Bluetooth pad is lent by its address, whichever way its HID device was made. It changes
+    /// hands by a cycle of that HID device, and the radio is never touched or listed.
+    #[test]
+    fn a_bluetooth_pad_is_lent_by_its_address() {
+        let key = "bt-054c-0ce6-a0b0c0000001";
+        for at in bluetooth_parents() {
+            let desk = Desk::new();
+            let radio = [([0xe0, 0x01, 0x01], false)];
+            let radio = desk.plug(&format!("{XHCI}/3-9"), (0x8087, 0x0032), None, &radio);
+            let pad = desk.connect(&at, DUALSENSE, [RADIO, PAD_ADDRESS], &["JOYSTICK"]);
+            let listed = desk.lent.desk_pads(&Ledger::default());
+            let keys: Vec<&str> = listed.iter().map(|pad| pad.key.as_str()).collect();
+            assert_eq!(keys, [key], "{at}");
+            let found = desk.lent.lendable_pad(key, &Ledger::default()).unwrap();
+            assert_eq!((&*found.name, found.port), ("Wireless Controller", None));
+
+            let row = seat(1, RuntimeStatus::running(), &[key]);
+            let lends = ledger(vec![row.clone()]);
+            let (node, class) = node_device(&desk.sys(), &pad.hidraw[0]).unwrap();
+            assert_eq!(class, Some(HID_CLASS), "{at}");
+            desk.lent.settle(&lends, &[key.to_owned()]).unwrap();
+            let holder = holder_of(&desk.sys(), desk.records(), &node);
+            assert_eq!(holder.as_deref(), Some("pf-seat-1"), "{at}");
+            assert!(desk.cycled(&pad.dev) && !desk.cycled(&radio.dev), "{at}");
+        }
+    }
+
+    /// A second device with a connected pad's address is neither listed nor lent, even with other
+    /// ids, and the pad's own nodes stay the holder's.
+    #[test]
+    fn a_copy_of_a_bluetooth_pad_is_refused() {
+        let desk = Desk::new();
+        let at = "virtual/misc/uhid";
+        let key = "bt-054c-0ce6-a0b0c0000001";
+        let real = desk.connect(at, DUALSENSE, [RADIO, PAD_ADDRESS], &["JOYSTICK"]);
+        let copy = desk.connect(at, DUALSENSE, [RADIO, PAD_ADDRESS], &["JOYSTICK"]);
+        desk.connect(at, (0x045e, 0x0b13), [RADIO, PAD_ADDRESS], &["JOYSTICK"]);
+        let listed = desk.lent.desk_pads(&Ledger::default());
+        let keys: Vec<&str> = listed.iter().map(|pad| pad.key.as_str()).collect();
+        assert_eq!(keys, [key]);
+        let node = |pad: &Plugged| node_device(&desk.sys(), &pad.hidraw[0]).unwrap().0;
+        let (real, copy) = (node(&real), node(&copy));
+        let row = seat(1, RuntimeStatus::running(), &[key]);
+        desk.lent.settle(&ledger(vec![row]), &[]).unwrap();
+        let holder = |device| holder_of(&desk.sys(), desk.records(), device);
+        assert_eq!(holder(&real).as_deref(), Some("pf-seat-1"));
+        assert_eq!(holder(&copy), None);
+    }
+
+    /// A Bluetooth controller may be lent, and a Steam Controller though udev classes no joystick
+    /// for it. A keyboard may not. A device that names no radio or no address of its own, as a
+    /// virtual pad does, is not a Bluetooth device.
+    #[test]
+    fn only_a_game_controller_over_bluetooth_may_be_lent() {
+        let desk = Desk::new();
+        let at = "virtual/misc/uhid";
+        let steam = (0x28de, 0x1303);
+        let keyboard = (0x046d, 0xb35b);
+        let made = ["punktfunk/xbox/0", "a0:b1:c2:00:00:03"];
+        desk.connect(
+            at,
+            steam,
+            [RADIO, "a0:b1:c2:00:00:01"],
+            &["KEYBOARD", "MOUSE"],
+        );
+        desk.connect(at, keyboard, [RADIO, "a0:b1:c2:00:00:02"], &["KEYBOARD"]);
+        desk.connect(at, DUALSENSE, made, &["JOYSTICK"]);
+        desk.connect(at, DUALSENSE, [RADIO, "00:00:00:00:00:00"], &["JOYSTICK"]);
+        desk.connect(at, DUALSENSE, [RADIO, ""], &["JOYSTICK"]);
+        let none = Ledger::default();
+        let listed = desk.lent.desk_pads(&none);
+        let keys: Vec<&str> = listed.iter().map(|pad| pad.key.as_str()).collect();
+        assert_eq!(keys, ["bt-28de-1303-a0b1c2000001"]);
+        let refused = |key: &str| desk.lent.lendable_pad(key, &none).unwrap_err().code;
+        assert_eq!(refused("bt-046d-b35b-a0b1c2000002"), "pad_not_a_controller");
+        assert_eq!(refused("bt-054c-0ce6-a0b1c2000003"), "pad_not_present");
+        assert_eq!(refused("bt-054c-0ce6-000000000000"), "pad_not_present");
     }
 
     /// Settling writes every lend's record from the ledger and cycles only the keys asked; once
@@ -1184,6 +1453,84 @@ mod tests {
         assert!(desk.cycled(&pad.dev));
         let listed = backend.desk_pads(&ledger(vec![row])).unwrap();
         assert_eq!(listed[0].key, key);
+    }
+
+    /// On a box with the udev rules installed. `PF_LENT_LIVE_KEY` is the key of an attached pad
+    /// nobody needs for the next seconds, `PF_LENT_LIVE_USER` a local account. The pad goes from
+    /// the desk to the account, to nobody, and back; a handle the desk had open dies at the lend.
+    #[test]
+    #[ignore = "needs root and an attached pad, which it hands over"]
+    fn an_attached_pad_changes_hands() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+        let (key, user) = (var("PF_LENT_LIVE_KEY"), var("PF_LENT_LIVE_USER"));
+        let account = super::super::accounts::lookup(&user).unwrap();
+        let uid = account.expect("a local account").uid;
+        let lent = Lent::under(Path::new("/"));
+        let device = || {
+            let found = present(&lent.sys)
+                .into_iter()
+                .find(|d| d.lent_as(&key, None, &[]));
+            found.expect("the pad is attached")
+        };
+        let nodes = || {
+            let mut nodes = Vec::new();
+            walk(&device().dir, &mut |dir| {
+                let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let at = |bus: &str| lent.devfs.join(bus).join(name);
+                match name.trim_end_matches(|c: char| c.is_ascii_digit()) {
+                    "hidraw" if name != "hidraw" => nodes.push(at("")),
+                    "event" | "js" => nodes.push(at("input")),
+                    _ => {}
+                }
+            });
+            nodes
+        };
+        // Each node's owner and mode, once every node has them, or as they are after 3 s.
+        let settled = |owner: Option<u32>| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let stats: Vec<_> = nodes()
+                    .into_iter()
+                    .map(|n| (std::fs::metadata(&n), n))
+                    .collect();
+                let right = |m: &std::fs::Metadata| match owner {
+                    Some(uid) => m.uid() == uid && m.mode() & 0o777 == 0o600,
+                    None => m.uid() == 0 && m.mode() & 0o060 == 0o060,
+                };
+                let all = stats.iter().all(|(m, _)| m.as_ref().is_ok_and(right));
+                if !stats.is_empty() && all {
+                    return stats.len();
+                }
+                assert!(Instant::now() < deadline, "not {owner:?}'s: {stats:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let row = |state| {
+            let mut seat = seat(1, RuntimeStatus::default(), &[&key]);
+            seat.runtime.state = state;
+            seat.account.clone_from(&user);
+            ledger(vec![seat])
+        };
+        let keys = [key.clone()];
+        let at_desk = settled(None);
+        lent.lendable_pad(&key, &Ledger::default()).unwrap();
+        let hidraw = nodes()
+            .into_iter()
+            .find(|n| n.to_string_lossy().contains("hidraw"));
+        let mut open = std::fs::File::open(hidraw.expect("a hidraw node")).unwrap();
+
+        lent.settle(&row(RuntimeState::Running), &keys).unwrap();
+        assert_eq!(settled(Some(uid)), at_desk);
+        let dead = std::io::Read::read(&mut open, &mut [0; 64]).unwrap_err();
+        assert_eq!(
+            dead.raw_os_error(),
+            Some(rustix::io::Errno::IO.raw_os_error())
+        );
+        lent.settle(&row(RuntimeState::Stopped), &keys).unwrap();
+        assert_eq!(settled(Some(0)), at_desk);
+        lent.settle(&Ledger::default(), &keys).unwrap();
+        assert_eq!(settled(None), at_desk);
+        assert!(!lent.dir.exists());
     }
 
     #[test]

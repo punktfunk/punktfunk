@@ -141,7 +141,7 @@ pub enum Command {
     Devices {
         id: SeatId,
     },
-    /// Every game controller plugged into the box that may be lent, and every lent one.
+    /// Every game controller attached to the box that may be lent, and every lent one.
     Pads,
     /// Lend the desk pad `key` to seat `id`, from the desk or from the seat that holds it.
     /// Answers `pads` as they are after.
@@ -172,7 +172,8 @@ pub enum PadState {
     Parked,
 }
 
-/// A game controller plugged into the box, or one a seat holds, as the console lists it.
+/// A game controller attached to the box, over USB or Bluetooth, or one a seat holds, as the
+/// console lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeskPad {
     pub key: String,
@@ -180,7 +181,7 @@ pub struct DeskPad {
     pub name: String,
     pub vendor_id: u16,
     pub product_id: u16,
-    /// Plugged in now.
+    /// Attached now.
     pub present: bool,
     pub state: PadState,
     /// The seat it is lent to.

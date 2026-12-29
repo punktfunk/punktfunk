@@ -40,9 +40,10 @@ PrivateTmp=yes
 ProtectKernelTunables=yes
 # What the supervisor writes in /sys, should ProtectKernelTunables= make it read-only. The pad
 # broker attaches a seat's USB devices, gates the vhci hubs, and has udev re-apply its rules to
-# uinput nodes. A lend unbinds a desk pad from the usb driver and binds it back, and has udev
-# re-apply its rules to the pad's nodes, which sit under whichever controller it is plugged into.
-ReadWritePaths=-/sys/bus/usb/drivers/usb -/sys/devices
+# uinput nodes. A lend unbinds a desk pad from the usb driver, or a Bluetooth one from its HID
+# driver, and binds it back. It has udev re-apply its rules to the pad's nodes, which sit under
+# whichever controller it is attached to.
+ReadWritePaths=-/sys/bus/usb/drivers/usb -/sys/bus/hid/drivers -/sys/devices
 # Each seat's /dev/uinput is a CUSE device made here: no PrivateDevices= or DeviceAllow=. The
 # first open of /dev/cuse still autoloads cuse; the kernel runs that modprobe, not this unit.
 ProtectKernelModules=yes
