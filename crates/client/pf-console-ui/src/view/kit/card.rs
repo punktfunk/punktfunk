@@ -5,6 +5,9 @@
 //! card's. The card is as high as what it holds. A page that is longer than its screen puts the
 //! card in its `scroll`. A step past the last row pushes the rows, and the card stays.
 //!
+//! The rows have a scroll of their own in the card. The focus plate is drawn where the innermost
+//! scroll round its target begins, so it lies on the card's surface and not under it.
+//!
 //! A card whose rows are not known yet is an empty one at the height it will have.
 
 use crate::render::{Look, Painted, Painter};
@@ -36,14 +39,13 @@ pub(crate) fn Card(
             grow,
             fill: width.is_none(),
             padding: space::LIST_INSET,
-            gap,
             group: Group::Column,
             recoil: Recoil::Each(Axis::Vertical),
             paint {
                 pin: Pin { x: Align::Fill, y: Align::Fill, air: 0.0 },
                 painter: Painted::new(Plate),
             }
-            {children}
+            scroll { least: 0.0, gap, {children} }
         }
     }
 }
