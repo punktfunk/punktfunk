@@ -5046,7 +5046,10 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
             assert!(unlocks.is_empty(), "{what}: nothing asked");
             continue;
         }
-        let [Command::Unlock { id, device, proof }] = unlocks[..] else {
+        let [Command::Unlock {
+            id, device, proof, ..
+        }] = unlocks[..]
+        else {
             panic!("{what}: one unlock asked, got {asked:?}");
         };
         assert_eq!(id.as_str(), PERSON_SEAT, "{what}");

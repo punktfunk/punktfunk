@@ -179,6 +179,21 @@ async fn relayed_refusal(
     }
 }
 
+/// Whether this box lets a device take over a desktop that its person left open.
+fn takeover_allowed() -> bool {
+    true
+}
+
+/// Whether `first` takes over a desktop that its person left open: the device asked to, and this
+/// box lets it.
+pub(crate) fn takes_over(first: &ClientHello) -> bool {
+    takes_over_where(first.take_over, takeover_allowed())
+}
+
+fn takes_over_where(asked: bool, allowed: bool) -> bool {
+    asked && allowed
+}
+
 /// The supervisor's yes for `device` onto `row`, a person's own Linux account, with the proof
 /// `first` announced: the row as it runs, the device's claim on it, and whether the unlock
 /// started a stopped seat. Any other answer closes the connect, typed, and errs. A relayed browser
@@ -219,9 +234,16 @@ pub(super) async fn unlock(
     tracing::info!(seat = %row.id, proof = proof.kind(), "profile unlock relayed to the seat supervisor");
     let task = {
         let (seats, id) = (Arc::clone(seats), row.id.clone());
+        let take_over = takes_over(first);
         tokio::task::spawn_blocking(move || {
             let claim = Claim::take(&id, &device.fingerprint);
-            (claim, seats.ask(Command::Unlock { id, device, proof }))
+            let unlock = Command::Unlock {
+                id,
+                device,
+                proof,
+                take_over,
+            };
+            (claim, seats.ask(unlock))
         })
     };
     let (claim, answer) = answered(conn, send, task, seats).await?;
@@ -666,6 +688,14 @@ mod tests {
                 signature: "30ab".into()
             })
         );
+    }
+
+    /// An open desktop is taken over only by a device that asked, on a box that lets it.
+    #[test]
+    fn a_takeover_needs_the_ask_and_the_box() {
+        let taken = [(true, true), (true, false), (false, true), (false, false)]
+            .map(|(asked, allowed)| takes_over_where(asked, allowed));
+        assert_eq!(taken, [true, false, false, false]);
     }
 
     /// A client that offered the unlock reads the supervisor's sentence at its prompt, none for

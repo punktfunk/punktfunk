@@ -16,7 +16,7 @@ use super::owner_host::{owner_at_desk, refresh_box_library, user_host};
 use super::presence::person_trust;
 use super::resources::UnitChange;
 use super::start::{rewrite_env, stop_unit};
-use super::{accounts, acl, firefox, library_copy, reach, safe_open, session, trust_copy};
+use super::{accounts, acl, desk, firefox, library_copy, reach, safe_open, session, trust_copy};
 use super::{Inner, SeatAccount, Tracked, ACL_EVERY, REACH_EVERY, TRUST_TICK};
 use crate::backend::BackendError;
 use crate::model::{Seat, SeatId};
@@ -226,9 +226,13 @@ fn acl_due(dirty: bool, seat_up: bool, since: Duration) -> bool {
 
 /// The physical login wins: when the row's user has a session at the machine and the row's
 /// headless unit is up, the unit ends. The owner's own host then takes the row; another person's
-/// row stays down. Their session is never touched, so what they have on the monitor stays as it
-/// is.
+/// row stays down until a device opens it in that login. Their session is never touched, so what
+/// they have on the monitor stays as it is. A row already served in that login is followed there
+/// ([`desk::follow`]).
 pub(super) fn yield_to_the_desk(inner: &Inner, seat: &Seat) {
+    if desk::up(&seat.id) {
+        return desk::follow(inner, seat);
+    }
     let account = &seat.account;
     let live = session::state(account).is_ok_and(|s| s.live());
     if !seat.kind.yields_to_the_desk() || !live || !owner_at_desk(account) {

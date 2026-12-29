@@ -59,6 +59,15 @@ fn machine(
     }
 }
 
+/// A device whose person proved themselves with `password`.
+pub(super) fn proved(password: &Secret) -> Opening<'_> {
+    Opening {
+        proved: true,
+        password: Some(password),
+        take_over: false,
+    }
+}
+
 /// Every path under `root` with its mode and, for a file, its bytes.
 fn tree(root: &Path) -> Vec<(String, u32, Vec<u8>)> {
     let mut out = Vec::new();
@@ -564,7 +573,7 @@ fn a_failed_start_leaves_no_login_drop_in() {
         _ => base(program, args),
     });
     let password = Secret::new("hunter2 Bärbel".into());
-    let error = rig.backend.start_with_password(&rig.seat, &password);
+    let error = rig.backend.open(&rig.seat, proved(&password));
     let left = dropin.exists();
     let _ = std::fs::remove_dir_all(session::dropin_dir("jdoe"));
     let _ = std::fs::remove_file(session::env_path("jdoe"));
@@ -604,8 +613,8 @@ fn a_helper_refusal_falls_back_and_turns_the_helper_off() {
         _ => base(program, args),
     });
     let password = Secret::new("hunter2 Bärbel".into());
-    let first = rig.backend.start_with_password(&rig.seat, &password);
-    let second = rig.backend.start_with_password(&rig.seat, &password);
+    let first = rig.backend.open(&rig.seat, proved(&password));
+    let second = rig.backend.open(&rig.seat, proved(&password));
     let left = dropin.exists();
     let _ = std::fs::remove_dir_all(session::dropin_dir("jdoe"));
     let _ = std::fs::remove_file(session::env_path("jdoe"));

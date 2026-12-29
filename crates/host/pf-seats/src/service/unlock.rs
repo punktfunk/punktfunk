@@ -7,16 +7,19 @@
 //! read again, a stopped session is started the same way `start` starts it, and the device is
 //! let on once the session runs.
 //!
+//! A person who is signed in at the machine keeps their desktop unless the backend gives it to
+//! the device ([`PlatformBackend::open`]). It decides that for each unlock, also onto a session
+//! that already runs and also for a device that comes back without a proof.
+//!
 //! A key proof counts only against its own device's allowance and never reaches PAM. Every
 //! unlock writes one `punktfunk::audit` log line. No log line, that one included, carries a
 //! secret.
 
 use super::{not_found, SeatService};
 use crate::attempts::Target;
-use crate::backend::{BackendError, PlatformBackend};
-use crate::ipc::{ApiError, CommandResult, Device, ErrorCode, Proof, UnlockKey};
+use crate::backend::{BackendError, Opening, PlatformBackend};
+use crate::ipc::{ApiError, CommandResult, Device, ErrorCode, Needs, Proof, UnlockKey};
 use crate::model::{RuntimeState, Seat, SeatId};
-use crate::secret::Secret;
 use crate::unlock::{self, DeviceList};
 use rand::TryRng as _;
 use std::time::Instant;
@@ -62,15 +65,17 @@ fn code_of(error: &ApiError) -> String {
 }
 
 impl<B: PlatformBackend> SeatService<B> {
-    /// Lets `device` onto `id` with `proof`, then writes the audit line.
+    /// Lets `device` onto `id` with `proof`, then writes the audit line. `take_over` is the
+    /// device's ask for a desktop that is open and unlocked at the machine.
     pub(super) fn unlock(
         &self,
         id: &SeatId,
         device: &Device,
         proof: Proof,
+        take_over: bool,
     ) -> Result<CommandResult, ApiError> {
         let kind = proof.kind();
-        let answer = self.unlock_with(id, device, proof);
+        let answer = self.unlock_with(id, device, proof, take_over);
         self.audit(id, device, kind, &answer);
         answer
     }
@@ -80,20 +85,35 @@ impl<B: PlatformBackend> SeatService<B> {
         id: &SeatId,
         device: &Device,
         proof: Proof,
+        take_over: bool,
     ) -> Result<CommandResult, ApiError> {
         let seat = self.person(id)?;
         let fingerprint = checked_fingerprint(&device.fingerprint)?;
         if !unlock::valid_device_name(&device.name) {
             return Err(invalid("device name is not 1 to 64 printable characters"));
         }
+        let ask = Opening {
+            proved: true,
+            password: None,
+            take_over,
+        };
         match proof {
-            Proof::None => self.rejoin(&seat, device),
+            Proof::None => {
+                let proved = false;
+                self.rejoin(&seat, device, Opening { proved, ..ask })
+            }
             Proof::Password {
                 password,
                 stay_signed_in,
                 enroll,
-            } => self.with_password(&seat, device, &password, stay_signed_in, enroll),
-            Proof::Key { signature } => self.with_key(&seat, device, fingerprint, &signature),
+            } => {
+                let ask = Opening {
+                    password: Some(&password),
+                    ..ask
+                };
+                self.with_password(&seat, device, ask, stay_signed_in, enroll)
+            }
+            Proof::Key { signature } => self.with_key(&seat, device, ask, fingerprint, &signature),
         }
     }
 
@@ -132,10 +152,18 @@ impl<B: PlatformBackend> SeatService<B> {
     }
 
     /// No proof: only an admitted device, only onto a running session, and only while the row's
-    /// account is still the person it adopted.
-    fn rejoin(&self, seat: &Seat, device: &Device) -> Result<CommandResult, ApiError> {
+    /// account is still the person it adopted. A device that isn't admitted hears only that.
+    fn rejoin(
+        &self,
+        seat: &Seat,
+        device: &Device,
+        ask: Opening<'_>,
+    ) -> Result<CommandResult, ApiError> {
         self.backend.account_owned(seat)?;
         let running = self.runs(seat);
+        if self.device_list(seat)?.needs(&device.fingerprint, running) == Needs::None {
+            self.backend.open(seat, ask)?;
+        }
         let mut admitted = false;
         self.backend.devices(seat, &mut |list, now| {
             admitted = running && list.rejoin(&device.fingerprint, now);
@@ -155,10 +183,11 @@ impl<B: PlatformBackend> SeatService<B> {
         &self,
         checked: &Seat,
         device: &Device,
-        password: &Secret,
+        ask: Opening<'_>,
         stay: bool,
         enroll: Option<UnlockKey>,
     ) -> Result<CommandResult, ApiError> {
+        let password = ask.password.ok_or_else(unlock_required)?;
         if enroll
             .as_ref()
             .is_some_and(|key| unlock::key_bytes(key).is_none())
@@ -178,7 +207,7 @@ impl<B: PlatformBackend> SeatService<B> {
         if !self.device_list(&seat)?.fits(&device.fingerprint) {
             return Err(full());
         }
-        let (seat, started) = self.running(seat, Some(password))?;
+        let (seat, started) = self.running(seat, ask)?;
         let mut granted = false;
         self.backend.devices(&seat, &mut |list, now| {
             granted = list.grant(device, now, stay, enroll.clone());
@@ -195,6 +224,7 @@ impl<B: PlatformBackend> SeatService<B> {
         &self,
         checked: &Seat,
         device: &Device,
+        ask: Opening<'_>,
         fingerprint: [u8; 32],
         signature: &str,
     ) -> Result<CommandResult, ApiError> {
@@ -224,7 +254,7 @@ impl<B: PlatformBackend> SeatService<B> {
         if self.device_list(&seat)?.key_of(fp) != Some(&key) {
             return Err(proof_invalid().into());
         }
-        let (seat, started) = self.running(seat, None)?;
+        let (seat, started) = self.running(seat, ask)?;
         let mut granted = false;
         self.backend.devices(&seat, &mut |list, now| {
             granted = list.key_of(fp) == Some(&key) && list.grant(device, now, false, None);
@@ -235,14 +265,20 @@ impl<B: PlatformBackend> SeatService<B> {
         Ok(CommandResult::Unlocked { seat, started })
     }
 
-    /// `seat` as it runs, started through the same path as a `start` when it is down, with the
-    /// `password` the start was proved with; a session that runs gets nothing. The caller holds
-    /// `ops`. `true` when this started it.
-    fn running(&self, seat: Seat, password: Option<&Secret>) -> Result<(Seat, bool), ApiError> {
+    /// `seat` as it runs, started for the proved `ask` through the same path as a `start` when it
+    /// is down. A session that runs gets no password, and the device joins it as one without a
+    /// proof does. The caller holds `ops`. `true` when this started it.
+    fn running(&self, seat: Seat, ask: Opening<'_>) -> Result<(Seat, bool), ApiError> {
         if self.runs(&seat) {
+            let joins = Opening {
+                proved: false,
+                password: None,
+                ..ask
+            };
+            self.backend.open(&seat, joins)?;
             return Ok((seat, false));
         }
-        Ok((self.change_locked(&seat.id, true, password)?, true))
+        Ok((self.change_locked(&seat.id, true, Some(ask))?, true))
     }
 
     /// The pinned box fingerprint, or the refusal of every key proof while it doesn't match.

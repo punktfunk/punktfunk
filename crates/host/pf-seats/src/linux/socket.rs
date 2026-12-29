@@ -468,6 +468,7 @@ mod tests {
                 name: "TV".into(),
             },
             proof: crate::ipc::Proof::None,
+            take_over: false,
         };
         let waited = answer_within(&unlock);
         assert!(waited >= Duration::from_secs(30 + 90), "{waited:?}");
