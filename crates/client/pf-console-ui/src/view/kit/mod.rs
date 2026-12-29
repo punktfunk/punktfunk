@@ -29,6 +29,8 @@ mod list;
 mod notice;
 #[cfg_attr(not(test), allow(dead_code))]
 mod pad_art;
+#[allow(dead_code)]
+mod page;
 mod pill;
 mod prose;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -107,3 +109,11 @@ pub(crate) use room::{room_size, Room, RoomProps};
 pub(crate) use shelf::{on_shelf, Shelf, ShelfProps};
 #[allow(unused_imports)]
 pub(crate) use swatch::{Swatch, SwatchProps};
+#[allow(unused_imports)]
+pub(crate) use {
+    explainer::ExplainerProps,
+    page::{
+        Blocks, BrowsePage, ColumnsPage, Index, ListPage, PicturePage, Query, Root, SectionsPage,
+        StatementPage, TypingPage,
+    },
+};

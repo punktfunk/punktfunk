@@ -24,7 +24,7 @@ pub(crate) fn Explainer(
 ) -> Element {
     let style = if foot { Type::BODY } else { Type::GUIDE };
     rsx! {
-        column { fill: true,
+        column { id: "explainer", fill: true,
             for title in [title] {
                 column {
                     key: "{title}",

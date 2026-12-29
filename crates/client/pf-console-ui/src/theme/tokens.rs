@@ -260,6 +260,10 @@ pub mod wash {
 
 /// Sizes two things must agree on, design units.
 pub mod size {
+    /// What a page leaves free over it for the bar, and under it for the legend on a screen that is
+    /// not narrow.
+    pub const BAR_BAND: f64 = 104.0;
+    pub const LEGEND_BAND: f64 = 92.0;
     /// A button.
     pub const BUTTON_H: f64 = 38.0;
     /// A page's first action and the button beside it.

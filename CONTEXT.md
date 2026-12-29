@@ -608,6 +608,11 @@ state. It draws nothing.
 **Kit**: the components that screens share, such as a list. A component of the kit keeps nothing
 between frames. It tells the screen's own component what a person did, through a handler.
 
+**Page shape**: one of the nine ways to lay out a screen, a component of the kit each: Root, Browse,
+Sections, List, Columns, Picture, Typing, Statement and Sheet. A screen picks one and hands it its
+parts. The shape sets the margins, where each part stands and what goes on a smaller screen. The page
+in its name is all that stands between the bar and the legend, not a scroll.
+
 **Foot**: the line under a list that explains the row with focus, or the whole screen. The shell
 draws its words over the tray at the bottom, and the screen leaves room for them.
 

@@ -20,9 +20,11 @@ use skia_safe::{Canvas, RRect, Rect};
 
 /// How far a section's fill reaches past its words, at either side, design units.
 pub(crate) const HANG: f64 = ROW_PAD;
-/// The same for a section in a strip, and the space between two there.
+/// The same for a section in a strip, the space between two there, and from the page's side to the
+/// first one.
 const STRIP_HANG: f64 = 13.0;
 const STRIP_GAP: f64 = 4.0;
+const STRIP_SIDE: f64 = 14.0;
 
 #[component]
 pub(crate) fn Sections(
@@ -85,12 +87,12 @@ pub(crate) fn Sections(
         return rsx! {
             scroll {
                 sideways: true,
-                edge: true,
                 height: size::PILL_H,
                 gap: STRIP_GAP,
                 follow: Follow::Current,
-                tight: Tight { least: 1.0, hang: STRIP_HANG },
+                column { width: STRIP_SIDE - STRIP_GAP }
                 {sections}
+                column { width: STRIP_SIDE - STRIP_GAP }
             }
         };
     }
