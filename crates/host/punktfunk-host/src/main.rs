@@ -238,6 +238,16 @@ mod test_support {
         path
     }
 
+    /// `path`, an absolute one as Unix writes it, as this OS does: `C:\games` for `/games` on
+    /// Windows.
+    pub(crate) fn abs(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{}", path.replace('/', "\\"))
+        } else {
+            path.to_owned()
+        }
+    }
+
     /// A command line as `real_main` hands it to a parser.
     pub(crate) fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -250,6 +260,7 @@ mod test_support {
     /// runs. In the parent it runs that child for `test` of `module` and returns `false`. The
     /// library, the settings and the launch records are process-wide, and a launch writes play
     /// time to the config dir.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn in_scratch_child(module: &str, test: &str) -> bool {
         in_scratch_child_with(module, test, &[])
     }

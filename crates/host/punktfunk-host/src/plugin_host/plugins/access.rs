@@ -3288,6 +3288,7 @@ fn snapshot_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::abs;
 
     /// A pattern's folders are listed through the seat's hand, so a Windows seat host names only
     /// what the seat's account can list.
@@ -3487,11 +3488,11 @@ mod tests {
     fn shape_rules_refuse_before_the_filesystem() {
         let f = fixture();
         assert_eq!(f.request("relative/dir"), "refused:not_absolute");
-        assert_eq!(f.request("/tmp/../etc"), "refused:parent_traversal");
-        let long = format!("/{}", "x".repeat(MAX_PATH));
+        assert_eq!(f.request(&abs("/tmp/../etc")), "refused:parent_traversal");
+        let long = abs(&format!("/{}", "x".repeat(MAX_PATH)));
         assert_eq!(f.request(&long), "refused:too_long");
         assert_eq!(
-            f.request("/definitely/missing/punktfunk-test"),
+            f.request(&abs("/definitely/missing/punktfunk-test")),
             "refused:not_directory"
         );
         let file = f._tmp.path().join("a-file");
@@ -3586,7 +3587,7 @@ mod tests {
     #[test]
     fn broad_and_protected_roots_are_refused() {
         let f = fixture();
-        assert_eq!(f.request("/"), "refused:broad_root");
+        assert_eq!(f.request(&abs("/")), "refused:broad_root");
         let home = f.policy.home.to_str().unwrap().to_string();
         assert_eq!(f.request(&home), "refused:broad_root");
         // An ancestor of home is as broad as home itself.
@@ -4369,11 +4370,16 @@ mod tests {
             Cover::None,
             "a read root"
         );
-        // A write request over a read grant is a new request, not "granted".
+        // A write request over a read grant is a new request, not "granted". On Windows a
+        // plugin asks for no write at all.
         let w = s
             .request("demo", &[(sub.to_str().unwrap().to_string(), true)], None)
             .unwrap();
-        assert_eq!(w.value[0].outcome, "pending");
+        let asked = match cfg!(windows) {
+            true => "refused:write_not_owned",
+            false => "pending",
+        };
+        assert_eq!(w.value[0].outcome, asked);
         // A v1 `~/x` grant covers through the policy home even though it is stored raw.
         let mut access = BTreeMap::new();
         access.insert(
@@ -4709,7 +4715,7 @@ mod tests {
     #[test]
     fn forget_removes_grants_and_denials_even_unplugged() {
         let f = fixture();
-        let gone = "/mnt/unplugged-pf-test";
+        let gone = &*abs("/mnt/unplugged-pf-test");
         let mut access = BTreeMap::new();
         access.insert(
             "demo".to_string(),
@@ -4935,6 +4941,7 @@ mod tests {
         assert_eq!(ask_files(&s, &below), "granted");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_write_asks_for_the_tree_not_the_files() {
         let f = fixture();
@@ -5148,7 +5155,7 @@ mod tests {
             .join(GRANTS_FILE);
         let bytes_before = std::fs::read(&grants_file).unwrap();
         let grants = s
-            .revoke("demo", Path::new("/mnt/never-granted-pf-test"))
+            .revoke("demo", Path::new(&abs("/mnt/never-granted-pf-test")))
             .unwrap();
         assert_eq!(grants.len(), 1);
         assert_eq!(
@@ -5310,12 +5317,10 @@ mod tests {
             is_dir: true,
             owner_uid: Some(9_999),
         };
-        let outside = Path::new("/mnt/elsewhere");
+        let outside = &abs("/mnt/elsewhere");
+        let outside = Path::new(outside);
         // A foreign uid outside home fails the pure rule; the host's own uid passes.
         let rule = refusal_rule(outside, outside, true, false, &f.policy, facts);
-        #[cfg(unix)]
-        assert_eq!(rule, Some("write_not_owned"));
-        #[cfg(windows)]
         assert_eq!(rule, Some("write_not_owned"));
     }
 

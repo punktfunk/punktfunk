@@ -168,9 +168,14 @@ mod tests {
             ..Default::default()
         };
         let seat_id = Target::Seat("0123456789abcdef0123456789abcdef".into());
+        // On Windows seats that are off list no rows, and that is an answer.
         let silent = snapshot(false, Vec::new());
-        assert!(matches!(row(&silent, &Target::Owner), Err(Answer::Down)));
-        assert!(matches!(row(&silent, &seat_id), Err(Answer::Down)));
+        let answer = |target| match row(&silent, target) {
+            Err(Answer::Down) => !cfg!(windows),
+            Err(Answer::NoSeat) => cfg!(windows),
+            _ => false,
+        };
+        assert!(answer(&Target::Owner) && answer(&seat_id));
         let no_owner = snapshot(true, vec![seat(false)]);
         assert!(matches!(
             row(&no_owner, &Target::Owner),

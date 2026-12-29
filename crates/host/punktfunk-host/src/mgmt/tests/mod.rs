@@ -428,6 +428,7 @@ impl ConfigDirOverride {
 
 impl Drop for ConfigDirOverride {
     fn drop(&mut self) {
+        crate::seats::LISTED.lock().unwrap().clear();
         for (key, value) in self.prev.drain(..) {
             // SAFETY: `self._serial` is still alive here (fields drop after `Drop::drop`), so this
             // runs under the same serialization as `with_library`.
