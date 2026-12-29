@@ -153,6 +153,9 @@ internal class ConnectController(
         private set
     var seatWait by mutableStateOf<ProfileWait?>(null)
 
+    /** The takeover question a connect waits on. */
+    var takeoverAsk by mutableStateOf<TakeoverAsk?>(null)
+
     // A link's `as=`, taken by the next dial.
     private var linkAs: String? = null
     private var attempt by mutableStateOf<ConnectAttempt?>(null)
@@ -213,6 +216,7 @@ internal class ConnectController(
         onMismatch: (() -> Unit)? = null,
         redial: Boolean = false,
         padOnly: Boolean = false,
+        agreed: Boolean = false,
     ) {
         val id = requireIdentity() ?: return
         val thisAttempt = ConnectAttempt(name)
@@ -234,6 +238,16 @@ internal class ConnectController(
                         seatWait = w
                     }
                 },
+                // A pad session holds no screen, so it takes nobody's.
+                confirm = if (padOnly) null else { q: TakeoverAsk ->
+                    if (thisAttempt.ticket.cancelled) {
+                        q.answer.complete(false)
+                    } else {
+                        attempt = null // the question takes the overlay's place
+                        takeoverAsk = q
+                    }
+                },
+                agreed = agreed,
             ) { ask ->
                 if (thisAttempt.ticket.cancelled) {
                     ask.answer.complete(null)
@@ -260,7 +274,7 @@ internal class ConnectController(
             val spec = DialSpec(
                 settings.effectiveFor(preset), id, targetHost, targetPort, pinHex ?: "", launch,
                 dialer = "touch/host-grid", preset = preset, profile = choice.id,
-                promptsUnlock = promptsUnlock(context), overrides = overrides,
+                promptsUnlock = promptsUnlock(context), overrides = overrides, takeOver = choice.takeOver,
             ).let { if (padOnly) it.asPadSession() else it }
             // While the password prompt or the biometric sheet is up, it takes the overlay's place.
             val hooks = record?.let { r ->
@@ -305,7 +319,7 @@ internal class ConnectController(
                     linkAs = choice.id
                     doConnectDirect(
                         targetHost, targetPort, name, pinHex, preset, launch, onFailure, onMismatch,
-                        redial = true, padOnly = padOnly,
+                        redial = true, padOnly = padOnly, agreed = choice.takeOver,
                     )
                 } else {
                     // A typed host rejection (busy / versions differ / pairing required) means the

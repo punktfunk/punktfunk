@@ -3,6 +3,9 @@ package io.unom.punktfunk
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.unom.punktfunk.kit.ListedProfile
+import io.unom.punktfunk.kit.SeatState
+import io.unom.punktfunk.kit.Seat
+import io.unom.punktfunk.kit.InUse
 import io.unom.punktfunk.kit.ProfilePick
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
@@ -104,5 +107,22 @@ class ProfileDecideTest {
         assertFalse(asked)
         assertEquals("kid", choice.dialed)
         assertEquals(ProfilePick("kid", "Kid", remember = true), store.byId(kh.id)!!.asProfile)
+    }
+
+    @Test
+    fun aProfileInUseDialsOnlyAfterAYesAndCarriesIt() {
+        val store = KnownHostStore(context)
+        val kh = seated(store, ProfilePick("kid", "Kid", remember = true))
+        val taken = kid.copy(seat = Seat(SeatState.OCCUPIED, occupant = "iPad", inUse = InUse("device", 1, true)))
+        fun dial(answer: Boolean?) = runBlocking {
+            decideProfile(
+                ProfilesAnswer.Listed(listOf(taken, mum)), kh.asProfile, store, ClientIdentity("", ""), kh, null,
+                wait = {}, confirm = answer?.let { yes -> { q: TakeoverAsk -> q.answer.complete(yes); Unit } },
+            ) { error("a remembered pick shows no picker") }
+        }
+        assertEquals(ProfileChoice.Cancelled, dial(false))
+        assertTrue((dial(true) as ProfileChoice.Dial).takeOver)
+        // A dial that takes no screen asks nothing and takes nothing.
+        assertFalse((dial(null) as ProfileChoice.Dial).takeOver)
     }
 }

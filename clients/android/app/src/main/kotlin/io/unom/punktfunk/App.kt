@@ -309,7 +309,9 @@ fun App(forceGamepadUi: Boolean = false) {
     fun leave(ended: ActiveSession) {
         if (!tv) leftStream = ended to SystemClock.elapsedRealtime()
     }
-    fun redial(spec: DialSpec, name: String, budget: RedialBudget, lost: ActiveSession) {
+    fun redial(dropped: DialSpec, name: String, budget: RedialBudget, lost: ActiveSession) {
+        // A yes to a takeover was for the connect it answered.
+        val spec = dropped.copy(takeOver = false)
         val job = redialScope.launch {
             while (true) {
                 val wait = budget.nextMs()

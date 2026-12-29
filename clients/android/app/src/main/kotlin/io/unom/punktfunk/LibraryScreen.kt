@@ -156,6 +156,13 @@ internal fun LibraryScreen(
             onDismiss = { ask.answer.complete(null) },
         )
     }
+    var takeoverAsk by remember { mutableStateOf<TakeoverAsk?>(null) }
+    takeoverAsk?.let { ask ->
+        TakeoverDialog(ask.question) { yes ->
+            takeoverAsk = null
+            ask.answer.complete(yes)
+        }
+    }
     var seatWait by remember { mutableStateOf<ProfileWait?>(null) }
     seatWait?.let { w ->
         SeatWaitDialog(w, onCancel = { w.cancelled.complete(Unit); seatWait = null })
@@ -216,6 +223,7 @@ internal fun LibraryScreen(
         link: String? = null,
         redial: Boolean = false,
         target: KnownHost = host,
+        agreed: Boolean = false,
     ) {
         if (launching) return
         launching = true
@@ -226,7 +234,10 @@ internal fun LibraryScreen(
             LibraryPosition.remember(context, target.id, game.id)
         }
         scope.launch {
-            val choice = chooseProfile(knownHostStore, identity, target, link, wait = { seatWait = it }) {
+            val choice = chooseProfile(
+                knownHostStore, identity, target, link,
+                wait = { seatWait = it }, confirm = { takeoverAsk = it }, agreed = agreed,
+            ) {
                 profileAsk = it
             }
             profileAsk = null
@@ -247,6 +258,7 @@ internal fun LibraryScreen(
                 profile = choice.id,
                 promptsUnlock = promptsUnlock(context),
                 overrides = game.overrides,
+                takeOver = choice.takeOver,
             )
             val hooks = touchUnlockHooks(context, identity, target, ask = { ask ->
                 unlockAsk = ask
@@ -281,7 +293,7 @@ internal fun LibraryScreen(
                         stillListed(identity, h, p)
                     }
                 ) {
-                    launch(identity, game, choice.id, redial = true, target = target)
+                    launch(identity, game, choice.id, redial = true, target = target, agreed = choice.takeOver)
                     return@launch
                 }
                 Toast.makeText(

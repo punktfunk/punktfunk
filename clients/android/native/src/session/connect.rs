@@ -633,13 +633,15 @@ fn request_of(env: &jni::Env, request: &JString) -> jni::errors::Result<Option<C
     })
 }
 
-/// `NativeBridge.nativeConnect(requestJson): Long` — see [`ConnectRequest`]. Returns an opaque
-/// handle, or 0 on failure (`nativeTakeLastError` carries the cause).
+/// `NativeBridge.nativeConnect(requestJson, takeOver): Long` — see [`ConnectRequest`]. `takeOver`
+/// is [`ConnectParams::take_over`], for this one dial. Returns an opaque handle, or 0 on failure
+/// (`nativeTakeLastError` carries the cause).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnect<'local>(
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
     request: JString<'local>,
+    take_over: jboolean,
 ) -> jlong {
     // The one `Env` scope jni 0.22 grants a native method reads the JSON; everything below is
     // pure Rust over the owned request.
@@ -649,11 +651,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnect<'lo
     let Some(req) = req else {
         return 0;
     };
-    jni_guard(0, || connect(req, false, None))
+    jni_guard(0, || connect(req, take_over, false, None))
 }
 
-/// `NativeBridge.nativeConnectWithUnlock(requestJson, promptsUnlock, kind, secret, staySignedIn,
-/// enrollAlg, enrollKey): Long` — `nativeConnect` for a profile on a person's own account.
+/// `NativeBridge.nativeConnectWithUnlock(requestJson, takeOver, promptsUnlock, kind, secret,
+/// staySignedIn, enrollAlg, enrollKey): Long` — `nativeConnect` for a profile on a person's own account.
 /// `promptsUnlock`: this app asks for the profile's password and dials again with it after the
 /// `profile-locked` refusal. `secret` null sends no unlock; else `kind` 1 is the password as
 /// typed (UTF-8) and 2 a key proof, and `enrollKey` is null or the key to enrol. The secret is
@@ -666,6 +668,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnectWith
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
     request: JString<'local>,
+    take_over: jboolean,
     prompts_unlock: jboolean,
     kind: jint,
     secret: JByteArray<'local>,
@@ -714,7 +717,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConnectWith
             return 0;
         }
     };
-    jni_guard(0, || connect(req, prompts_unlock, unlock))
+    jni_guard(0, || connect(req, take_over, prompts_unlock, unlock))
 }
 
 /// `NativeBridge.nativeProfileUnlockMessage(challenge, seatId, deviceFp, boxFp): ByteArray?` —
@@ -787,7 +790,12 @@ fn unlock_message<'local>(
 
 /// The connect proper, off the JNI seam. `prompts_unlock` and `unlock` are
 /// [`ConnectParams`]'s.
-fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlock>) -> jlong {
+fn connect(
+    req: ConnectRequest,
+    take_over: bool,
+    prompts_unlock: bool,
+    unlock: Option<ProfileUnlock>,
+) -> jlong {
     let ConnectRequest {
         host,
         port,
@@ -952,6 +960,7 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         invite,
         preset,
         profile,
+        take_over,
         // An older Qualcomm display HAL (sm8150's `SelectCscType`) shows full-range BT.709 as
         // studio, so ask for studio SDR. The decode path takes the range from the Welcome either
         // way.
@@ -1753,6 +1762,17 @@ mod decoder_tests {
             ..Default::default()
         };
         PunktfunkError::Rejected(reason, said)
+    }
+
+    /// Only a lost link is redialed, and a takeover is not one.
+    #[test]
+    fn a_stream_another_device_took_over_is_refused_not_lost() {
+        use punktfunk_core::client::{end_class, PunktfunkEndClass, PunktfunkEndReason};
+        for reason in [PunktfunkEndReason::Lost, PunktfunkEndReason::HostError] {
+            let class = end_class(reason, Some(RejectReason::TakenOver));
+            assert_eq!(class, PunktfunkEndClass::Rejected);
+        }
+        assert_eq!(RejectReason::TakenOver.as_str(), "taken-over");
     }
 
     #[test]
