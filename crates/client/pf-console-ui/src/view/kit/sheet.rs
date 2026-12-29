@@ -3,9 +3,10 @@
 //! that stands beside what it belongs to.
 //!
 //! It stands in the middle, hangs at the right under the bar, starts at a point, or stands at the
-//! foot of a picture ([`Place`]). On a narrow screen one that hangs or starts at a point stands at the
-//! foot too. Rows go in [`Shape::Rows`] and tiles in [`Shape::Tiles`], as wide as that leaves them.
-//! Without a `height` the card is as high as what it holds.
+//! foot of a picture ([`Place`]). On a narrow screen one that hangs, starts at a point or has
+//! [`tiles`](SheetProps::tiles) stands at the foot too. Rows go in [`Shape::Rows`] and tiles in
+//! [`Shape::Tiles`], as wide as that leaves them. Without a `height` the card is as high as what it
+//! holds.
 //!
 //! It is the last thing its screen draws, for as long as it is asked for: it fades in as it comes and
 //! out as it leaves, and at the foot of a picture it rises. One that is
@@ -142,13 +143,12 @@ pub(crate) fn Sheet(
     children: Element,
 ) -> Element {
     let inset = shape.inset();
-    // Only a sheet that steps with its screen needs to know the screen's room.
+    // Only a sheet that steps with its screen needs to know the screen's room. On a narrow screen it
+    // stands at the foot.
     let mut screen_room = use_signal(Area::default);
     let steps = matches!(place, Place::Hung | Place::At(..)) || !tiles.is_empty();
     let room = screen_room();
-    let low = matches!(place, Place::Hung | Place::At(..))
-        && room.known()
-        && room.width() == Width::Narrow;
+    let low = steps && room.known() && room.width() == Width::Narrow;
     let clear = match place {
         Place::Hung if room.known() && is_short(room.h) => clear.min(SHORT_CLEAR),
         _ => clear,

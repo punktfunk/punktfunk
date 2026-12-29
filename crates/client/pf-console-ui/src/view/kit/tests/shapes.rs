@@ -730,6 +730,24 @@ fn a_sheet_goes_to_the_foot_and_folds_its_tiles() {
     }
 }
 
+/// A sheet of tiles is as wide as a narrow screen and stands at its foot. On a wide one it stands in the
+/// middle.
+#[test]
+fn tiles_stand_at_the_foot_of_a_narrow_screen() {
+    let of = |size| {
+        let s = Stands::page(size, Shows::Tiles);
+        Rect::join2(s.at("tile 0"), s.at("tile 4"))
+    };
+    let low = of(NARROW);
+    let second = Stands::page(NARROW, Shows::Tiles).at("tile 1");
+    let side = 8.0 + Shape::Tiles.inset() as f32;
+    assert_eq!((low.left, second.right), (side, 390.0 - side));
+    // The keys and the air under them are lower than a tile.
+    assert!(844.0 - low.bottom < size::TILE_H as f32, "{low:?}");
+    let wide = of(WIDE);
+    assert!(wide.center_y() < 440.0 && wide.left > 200.0, "{wide:?}");
+}
+
 #[test]
 fn the_bar_steps_down_with_the_screen() {
     let of = |size, over| Stands::of(size, Shows::Statement, over);
