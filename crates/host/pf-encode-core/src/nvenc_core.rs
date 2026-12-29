@@ -968,6 +968,7 @@ mod tests {
             hdr: false,
             full_range: false,
             rfi_supported: false,
+            single_reference: false,
             intra_refresh_cnt: 0,
             slices: 0,
             ltr_frames: 0,
@@ -1003,6 +1004,34 @@ mod tests {
         let off = open(Codec::H265, false);
         // SAFETY: same HEVC arm.
         assert_eq!(unsafe { off.encodeCodecConfig.hevcConfig }.enableLTR(), 0);
+    }
+
+    /// A client that keeps one reference gets a pool of one; any other gets the RFI pool.
+    #[test]
+    fn the_reference_pool_follows_the_client() {
+        for (single_reference, dpb) in [(true, 1), (false, super::RFI_DPB)] {
+            let open = |codec| {
+                let mut cfg = nv::NV_ENC_CONFIG {
+                    version: nv::NV_ENC_CONFIG_VER,
+                    ..seed_config()
+                };
+                apply_low_latency_config(
+                    &mut cfg,
+                    LowLatencyConfig {
+                        rfi_supported: !single_reference,
+                        single_reference,
+                        ..low_latency_cfg(codec, false, 8)
+                    },
+                );
+                cfg.encodeCodecConfig
+            };
+            // SAFETY: an H.264 session's union arm is `h264Config`, the one this path wrote.
+            let avc = unsafe { open(Codec::H264).h264Config };
+            // SAFETY: an HEVC session's union arm is `hevcConfig`, the one this path wrote.
+            let hevc = unsafe { open(Codec::H265).hevcConfig };
+            assert_eq!(avc.maxNumRefFrames, dpb);
+            assert_eq!(hevc.maxNumRefFramesInDPB, dpb);
+        }
     }
 
     #[test]
@@ -1535,6 +1564,9 @@ pub struct LowLatencyConfig {
     /// conversion follows the VUI.
     pub full_range: bool,
     pub rfi_supported: bool,
+    /// Hold one reference picture and state one in the SPS. The preset's own count is the
+    /// driver's choice. `rfi_supported` is off beside it.
+    pub single_reference: bool,
     /// Arm the on-demand intra refresh wave: the mode on with a period that never fires, so
     /// a per-picture `forceIntraRefreshWithFrameCnt` runs one when an RFI declines. The
     /// longest cycle the backend will force; 0 leaves the mode off.
@@ -1775,20 +1807,22 @@ pub fn apply_low_latency_config(cfg: &mut nv::NV_ENC_CONFIG, c: LowLatencyConfig
         }
     }
 
-    // RFI: deeper DPB + `numRefL0 = 1` (single-reference P-frames).
-    if c.rfi_supported {
+    // RFI: deeper DPB + `numRefL0 = 1` (single-reference P-frames). A client that keeps one
+    // reference gets a DPB of one.
+    if c.rfi_supported || c.single_reference {
+        let dpb = if c.single_reference { 1 } else { RFI_DPB };
         let one = nv::NV_ENC_NUM_REF_FRAMES::NV_ENC_NUM_REF_FRAMES_1;
         match c.codec {
             Codec::H264 => {
-                cfg.encodeCodecConfig.h264Config.maxNumRefFrames = RFI_DPB;
+                cfg.encodeCodecConfig.h264Config.maxNumRefFrames = dpb;
                 cfg.encodeCodecConfig.h264Config.numRefL0 = one;
             }
             Codec::H265 => {
-                cfg.encodeCodecConfig.hevcConfig.maxNumRefFramesInDPB = RFI_DPB;
+                cfg.encodeCodecConfig.hevcConfig.maxNumRefFramesInDPB = dpb;
                 cfg.encodeCodecConfig.hevcConfig.numRefL0 = one;
             }
             Codec::Av1 => {
-                cfg.encodeCodecConfig.av1Config.maxNumRefFramesInDPB = RFI_DPB;
+                cfg.encodeCodecConfig.av1Config.maxNumRefFramesInDPB = dpb;
             }
             Codec::PyroWave => unreachable!("PyroWave never opens the direct-NVENC backend"),
         }

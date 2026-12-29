@@ -255,6 +255,10 @@ fn open_once(
             0
         } else {
             encode::SET_ENCODE_FLAG_STUDIO_RANGE
+        } | if params.single_reference {
+            encode::SET_ENCODE_FLAG_SINGLE_REFERENCE
+        } else {
+            0
         },
         slices: params.slices,
         // The host process carries `host.env`, so its environment is the knob source; the

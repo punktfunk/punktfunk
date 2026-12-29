@@ -54,6 +54,9 @@ pub struct StreamConfig {
     /// Client's `x-nv-video[0].videoEncoderSlicesPerFrame`, the session's slice count. Hardware
     /// TV decoders wedge on multi-slice AUs they did not request. Absent ⇒ 1.
     pub slices: u32,
+    /// Client's `x-nv-video[0].maxNumReferenceFrames` is 1: its decoder cannot invalidate
+    /// references, and Moonlight on Android rewrites the H.264 SPS to one reference.
+    pub single_reference: bool,
     /// Client echoed `SS_ENC_VIDEO`; shards are AES-128-GCM-sealed under the `/launch` rikey.
     /// Only true when the host advertised the bit (`rtsp::gs_encryption_offer`).
     pub encrypt_video: bool,
@@ -103,6 +106,7 @@ impl std::fmt::Debug for StreamConfig {
             .field("bit_depth", &self.bit_depth())
             .field("kept_hdr", &self.kept_hdr)
             .field("slices", &self.slices)
+            .field("single_reference", &self.single_reference)
             .field("encrypt_video", &self.encrypt_video)
             .field("studio_asked", &self.studio_asked)
             .field("joined", &self.joined.as_ref().map(|(mode, _)| mode))
@@ -1319,6 +1323,7 @@ fn gs_session_plan(cfg: &StreamConfig, cursor_blend: bool) -> crate::session_pla
     )
     .mirroring(cfg.mirrored);
     plan.studio_asked = cfg.studio_asked;
+    plan.single_reference = cfg.single_reference;
     if cfg.joined.is_none() {
         return plan;
     }
@@ -3077,6 +3082,7 @@ mod tests {
             sdr_bit_depth: 8,
             kept_hdr: None,
             slices,
+            single_reference: false,
             encrypt_video: false,
             studio_asked: crate::session_plan::StudioAsk::default(),
             encoder: crate::encode::resolve(),
@@ -3132,6 +3138,19 @@ mod tests {
             assert_eq!(plan.bit_depth, 8);
         }
         assert_eq!(gs_session_plan(&cfg(1, true), false).bit_depth, 10);
+    }
+
+    /// A client that keeps one reference picture gets an encoder that does.
+    #[test]
+    fn the_plan_keeps_the_clients_reference_limit() {
+        for single_reference in [false, true] {
+            let cfg = StreamConfig {
+                single_reference,
+                ..cfg(1, false)
+            };
+            let plan = gs_session_plan(&cfg, false);
+            assert_eq!(plan.single_reference, single_reference);
+        }
     }
 
     /// Framing (32 B per 1376 B payload) and FEC parity fit inside the configured wire budget.
