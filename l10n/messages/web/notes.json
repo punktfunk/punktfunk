@@ -1448,6 +1448,8 @@
 	"setting_seat_end_on_game_exit_hint": "Under 'End a seat's stream when its game exits'. 'Off' is that setting's Off button.",
 	"setting_seat_max_mode": "Setting label, Seats tab; text field. A mode is resolution plus refresh rate.",
 	"setting_seat_max_mode_hint": "Under 'Highest mode per seat'. Keep 2560x1440@120 as written; a device's own cap is a limit the device sets itself.",
+	"setting_seat_takeover": "Setting label, Seats tab; Off/On buttons. Whether a device may take a profile over from the device that is playing on it.",
+	"setting_seat_takeover_hint": "Under 'Allow profile takeover'. 'That device' is the one that was playing; the game keeps running for the new device.",
 	"setting_seat_library_writable": "Setting label, Seats tab (Linux); Off/On buttons. Whether seats may change the owner's Steam game libraries.",
 	"setting_seat_library_writable_hint": "Under 'Seats update your games'. 'Off:' is that setting's Off button; libraries are Steam game libraries.",
 	"setting_seat_background_input": "Setting label, Seats tab (Windows); Off/On buttons. Each player's controller keeps working while another player's window is in front.",

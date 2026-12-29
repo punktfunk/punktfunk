@@ -1654,6 +1654,8 @@
 	"setting_seat_end_on_game_exit_hint": "Si está desactivado, la transmisión muestra el escritorio del puesto cuando el juego se cierra.",
 	"setting_seat_max_mode": "Resolución máxima por puesto",
 	"setting_seat_max_mode_hint": "Por ejemplo, 2560x1440@120. El límite propio del dispositivo tiene prioridad. Si lo dejas vacío, no hay límite.",
+	"setting_seat_takeover": "Permitir tomar el control de un perfil",
+	"setting_seat_takeover_hint": "Permite que un dispositivo continúe un perfil que otro está usando. La transmisión de ese otro termina.",
 	"setting_seat_library_writable": "Los puestos pueden actualizar tus juegos",
 	"setting_seat_library_writable_hint": "Si está desactivado, los puestos pueden jugar a tus juegos instalados, pero no actualizarlos ni instalar en tus bibliotecas.",
 	"setting_seat_background_input": "Los jugadores conservan sus mandos",

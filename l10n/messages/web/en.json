@@ -1787,6 +1787,8 @@
 	"setting_seat_end_on_game_exit_hint": "When off, the stream shows the seat's desktop after the game exits.",
 	"setting_seat_max_mode": "Highest mode per seat",
 	"setting_seat_max_mode_hint": "Like 2560x1440@120. A device's own limit takes priority. Empty means no limit.",
+	"setting_seat_takeover": "Allow profile takeover",
+	"setting_seat_takeover_hint": "Lets a device continue a profile that another device is playing. That device's stream ends.",
 	"setting_seat_library_writable": "Seats update your games",
 	"setting_seat_library_writable_hint": "When off, seats can play your installed games but can't update them or install into your libraries.",
 	"setting_seat_background_input": "Players keep their controllers",

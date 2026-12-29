@@ -1648,6 +1648,8 @@
 	"setting_seat_end_on_game_exit_hint": "Quando desativado, a transmissão mostra a área de trabalho do posto depois que o jogo fecha.",
 	"setting_seat_max_mode": "Modo mais alto por posto",
 	"setting_seat_max_mode_hint": "Por exemplo, 2560x1440@120. O limite do próprio dispositivo tem prioridade. Vazio significa sem limite.",
+	"setting_seat_takeover": "Permitir assumir um perfil",
+	"setting_seat_takeover_hint": "Permite que um dispositivo continue um perfil que outro está usando. A transmissão do outro termina.",
 	"setting_seat_library_writable": "Postos atualizam seus jogos",
 	"setting_seat_library_writable_hint": "Quando desativado, os postos jogam seus jogos instalados, mas não podem atualizá-los nem instalar nas suas bibliotecas.",
 	"setting_seat_background_input": "Jogadores mantêm seus controles",

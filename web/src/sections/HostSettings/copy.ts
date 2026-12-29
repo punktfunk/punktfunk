@@ -315,6 +315,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 		label: m.setting_seat_max_mode,
 		hint: m.setting_seat_max_mode_hint,
 	},
+	seat_takeover: {
+		label: m.setting_seat_takeover,
+		hint: m.setting_seat_takeover_hint,
+	},
 	seat_library_writable: {
 		label: m.setting_seat_library_writable,
 		hint: m.setting_seat_library_writable_hint,

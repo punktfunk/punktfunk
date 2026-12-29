@@ -1602,6 +1602,8 @@
 	"setting_seat_end_on_game_exit_hint": "Bei „Aus“ zeigt der Stream den Desktop des Seats, wenn das Spiel endet.",
 	"setting_seat_max_mode": "Höchster Modus je Seat",
 	"setting_seat_max_mode_hint": "Etwa 2560x1440@120. Die eigene Grenze eines Geräts hat Vorrang. Leer heißt keine Grenze.",
+	"setting_seat_takeover": "Profilübernahme erlauben",
+	"setting_seat_takeover_hint": "Ein Gerät kann ein Profil weiterspielen, das ein anderes gerade nutzt. Dessen Stream endet dann.",
 	"setting_seat_library_writable": "Seats aktualisieren deine Spiele",
 	"setting_seat_library_writable_hint": "Bei „Aus“ können Seats deine installierten Spiele spielen, aber weder aktualisieren noch in deine Bibliotheken installieren.",
 	"setting_seat_background_input": "Spieler behalten ihre Controller",

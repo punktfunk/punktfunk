@@ -1648,6 +1648,8 @@
 	"setting_seat_end_on_game_exit_hint": "Se disattivata, dopo la chiusura del gioco lo streaming mostra il desktop della postazione.",
 	"setting_seat_max_mode": "Modalità massima per postazione",
 	"setting_seat_max_mode_hint": "Ad esempio 2560x1440@120. Il limite del dispositivo ha la precedenza. Vuoto significa nessun limite.",
+	"setting_seat_takeover": "Consenti di prendere il controllo di un profilo",
+	"setting_seat_takeover_hint": "Permette a un dispositivo di continuare un profilo in uso su un altro. Lo streaming dell’altro termina.",
 	"setting_seat_library_writable": "Le postazioni aggiornano i tuoi giochi",
 	"setting_seat_library_writable_hint": "Se disattivata, le postazioni possono giocare ai tuoi giochi installati, ma non aggiornarli né installare nelle tue librerie.",
 	"setting_seat_background_input": "I giocatori mantengono i propri controller",
