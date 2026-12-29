@@ -52,6 +52,7 @@ mod resources;
 mod safe_open;
 mod session;
 mod shortcuts;
+mod silent_host;
 #[cfg(test)]
 mod silent_host_tests;
 pub mod socket;
@@ -87,7 +88,7 @@ use resources::{Action, Order, Resource, UnitChange};
 use start::{rewrite_env, stop_unit};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use sync::sync_loop;
@@ -212,6 +213,9 @@ struct Inner {
     /// Set once a login helper tripped ([`start::LOGIN_TRIPPED`]): no helper until the supervisor
     /// restarts.
     helper_off: AtomicBool,
+    /// The supervisor's own starts are over: from here a start may end a silent host
+    /// ([`silent_host`]).
+    startup_over: AtomicBool,
     /// What the login socket carries, once the binary bound it ([`LinuxBackend::login_socket`]).
     login_label: OnceLock<login_password::Label>,
     /// The desk pads lent to rows, and the hardware they name.
@@ -466,6 +470,7 @@ impl LinuxBackend {
             copy_lock: CopyLock::default(),
             login_passwords: login_password::LoginPasswords::default(),
             helper_off: AtomicBool::new(false),
+            startup_over: AtomicBool::new(false),
             login_label: OnceLock::new(),
             lent: lent::Lent::under(Path::new("/")),
         });
@@ -496,6 +501,7 @@ impl LinuxBackend {
                 copy_lock: CopyLock::default(),
                 login_passwords: login_password::LoginPasswords::default(),
                 helper_off: AtomicBool::new(false),
+                startup_over: AtomicBool::new(false),
                 login_label: OnceLock::new(),
                 lent: lent::Lent::under(state),
             }),
@@ -656,6 +662,10 @@ impl PlatformBackend for LinuxBackend {
 
     fn box_fingerprint(&self) -> Result<[u8; 32], BackendError> {
         devices::box_fingerprint(&self.inner.box_dir, &self.inner.state)
+    }
+
+    fn startup_over(&self) {
+        self.inner.startup_over.store(true, Ordering::SeqCst);
     }
 
     fn start(&self, seat: &Seat) -> Result<RuntimeStatus, BackendError> {

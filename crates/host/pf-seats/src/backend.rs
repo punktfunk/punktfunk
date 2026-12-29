@@ -33,6 +33,10 @@ pub trait PlatformBackend: Send + Sync + 'static {
         self.start(seat)
     }
 
+    /// The starts the supervisor makes for itself when it comes up are over; someone asks for
+    /// each start from here on.
+    fn startup_over(&self) {}
+
     fn stop(&self, seat: &Seat) -> Result<RuntimeStatus, BackendError>;
     fn remove(&self, seat: &Seat) -> Result<(), BackendError>;
     /// A pure read of `seat`'s state.

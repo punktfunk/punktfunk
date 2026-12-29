@@ -17,7 +17,7 @@ use super::owner_host::{door_reader, owner_at_desk, user_host};
 use super::resources::{Order, UnitChange};
 use super::{accounts, layout, libraries, library_folder, login, login_password};
 use super::{err, run, Inner, LinuxBackend, SeatAccount, START_TIMEOUT};
-use super::{session, shortcuts, steam_home};
+use super::{session, shortcuts, silent_host, steam_home};
 use crate::backend::BackendError;
 use crate::backend::PlatformBackend as _;
 use crate::model::{RuntimeStatus, Seat, SeatId};
@@ -112,6 +112,7 @@ impl LinuxBackend {
             .said("account_at_desk")
             .param("account", &seat.account));
         }
+        self.end_silent_host(seat, asked, silent_host::end_desk_host)?;
         user_host(&seat.account, "start");
         self.wait_port(seat, asked)?;
         Ok(RuntimeStatus::running())
@@ -149,9 +150,9 @@ impl LinuxBackend {
 
     /// `seat`'s unit up from cold, a row of `kind` on `passwd`'s account: a fresh token, the
     /// unit's files under the copy lock, then the unit. A unit already up keeps its token, which its
-    /// host read when it started, and nothing here runs. `password` is a person's, for
-    /// [`Self::person_login`]; the login drop-in's guard comes back for the caller to hold while
-    /// it waits.
+    /// host read when it started; only a silent host of it is ended ([`silent_host`]). `password`
+    /// is a person's, for [`Self::person_login`]; the login drop-in's guard comes back for the
+    /// caller to hold while it waits.
     fn bring_up<'s>(
         &self,
         seat: &'s Seat,
@@ -161,6 +162,7 @@ impl LinuxBackend {
         asked: u64,
     ) -> Result<Option<LoginDropin<'s>>, BackendError> {
         if session::state(&seat.account)?.live() {
+            self.end_silent_host(seat, asked, silent_host::ask_runner)?;
             return Ok(None);
         }
         // The owner's own host may hold the row's port until the unit's runner stands it down.
