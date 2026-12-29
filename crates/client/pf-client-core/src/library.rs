@@ -120,8 +120,12 @@ pub struct GameEntry {
     pub release_year: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<String>,
-    /// What a title's page says about it: the host's text, up to 16 KiB.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// What a title's page says about it. A text over [`DESCRIPTION_MAX`] is cut as it is read.
+    #[serde(
+        default,
+        deserialize_with = "cut_description",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub description: Option<String>,
     /// How many can play at once on one machine.
     #[serde(
@@ -156,6 +160,20 @@ pub struct GameEntry {
     /// from a host that sets nothing, or predates game overrides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<GameOverrides>,
+}
+
+/// Bytes kept of a title's description. A catalog has thousands of titles, each text is held
+/// twice and cached once, and the host passes on what a library plugin sends at any length.
+const DESCRIPTION_MAX: usize = 16 * 1024;
+
+fn cut_description<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let mut text = Option::<String>::deserialize(d)?;
+    if let Some(t) = text.as_mut().filter(|t| t.len() > DESCRIPTION_MAX) {
+        let whole = (0..=DESCRIPTION_MAX).rev().find(|&i| t.is_char_boundary(i));
+        t.truncate(whole.unwrap_or(0));
+        t.shrink_to_fit();
+    }
+    Ok(text)
 }
 
 /// A count that does not fit reads as absent, as it does on the host: one title's number must
@@ -3286,6 +3304,24 @@ mod tests {
         for key in ["logo", "description", "players"] {
             assert!(!plain.contains(key), "{key} in {plain}");
         }
+    }
+
+    /// A description over the limit is cut before the character that crosses it. One that just
+    /// fits is kept whole.
+    #[test]
+    fn a_long_description_is_cut_at_a_character() {
+        let read = |text: &str| {
+            let wire = serde_json::json!({
+                "id": "custom:a", "store": "custom", "title": "A", "description": text,
+            });
+            let game: GameEntry = serde_json::from_value(wire).unwrap();
+            game.description.unwrap()
+        };
+        let fits = "x".repeat(DESCRIPTION_MAX - 1);
+        let whole = format!("{fits}y");
+        assert_eq!(read(&whole), whole);
+        // The two bytes of `é` lie on either side of the limit.
+        assert_eq!(read(&format!("{fits}é and more")), fits);
     }
 
     #[cfg(fetch)]
