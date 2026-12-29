@@ -47,7 +47,8 @@ import org.json.JSONObject
  * is the host's ML-DSA-87 pin and [pqConfirmed] whether a connect has run on it; [HostServices.open]
  * fills both from the saved record. [invite] is the one to join through in place of [host],
  * [port] and [pinHex]: a link's, or the saved record's, which [HostServices.open] fills in too.
- * [inviteName] is the name a record made by that join starts with.
+ * [inviteName] is the name a record made by that join starts with. [takeOver] is the player's
+ * yes to "Play on this device instead?": it holds for this connect and no lost stream's redial.
  */
 data class DialSpec(
     val settings: Settings,
@@ -68,6 +69,7 @@ data class DialSpec(
     val pqConfirmed: Boolean = false,
     val invite: HostInvite? = null,
     val inviteName: String = "",
+    val takeOver: Boolean = false,
 )
 
 /** The calls [HostServices] makes below Kotlin: [JniHostNative] on device, a fake in the JVM tests. */

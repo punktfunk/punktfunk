@@ -260,6 +260,16 @@ internal object ConsoleJson {
                     .put("detail", it.line?.words(res) ?: JSONObject.NULL)
                     .put("occupant", it.occupant ?: JSONObject.NULL)
                     .put("steam_sign_in", it.steamSignIn ?: JSONObject.NULL)
+                    .apply {
+                        val use = it.inUse ?: return@apply
+                        put(
+                            "in_use",
+                            JSONObject()
+                                .put("by", use.by ?: JSONObject.NULL)
+                                .put("last_used_s", use.lastUsedS ?: JSONObject.NULL)
+                                .put("may_take", use.mayTake),
+                        )
+                    }
             } ?: JSONObject.NULL,
         )
 
