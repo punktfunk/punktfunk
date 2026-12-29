@@ -2226,6 +2226,35 @@ fn a_wheel_stays_in_the_list() {
     assert_eq!(wheel(&mut tree, 200.0, false), Some(blocks[1]));
 }
 
+/// A card of rows that all fit has nothing for a wheel to scroll, which goes on along the page around it
+/// into the next card. A card that scrolls keeps the wheel.
+#[test]
+fn a_wheel_passes_over_a_list_that_fits() {
+    let last = |high: Option<f32>| {
+        let (mut tree, page, _) = list(0);
+        let mut rows = Vec::new();
+        for _ in 0..2 {
+            let card = tree.create(Kind::Scroll(Default::default()));
+            tree.set(card, Attr::Height(high));
+            tree.append(page, card);
+            for _ in 0..4 {
+                let row = block(&mut tree, 50.0);
+                tree.append(card, row);
+                rows.push(row);
+            }
+        }
+        tree.set(rows[0], Attr::Autofocus(true));
+        for _ in 0..rows.len() {
+            frame(&mut tree);
+            let turn = at(200.0, 60.0, PointerKind::Scroll { up: false });
+            tree.pointer(turn, &mut |_, _| false);
+        }
+        rows.iter().position(|row| tree.focus == Some(*row))
+    };
+    assert_eq!(last(None), Some(7), "into the next card, to its end");
+    assert_eq!(last(Some(100.0)), Some(3), "to the end of its own");
+}
+
 /// A carousel that a finger lets go of lands with a card at its start, which has focus from the lift
 /// on: the nearest after a drag, and one ahead after a flick. It goes on at the finger's speed,
 /// and into its end it runs over that and back.

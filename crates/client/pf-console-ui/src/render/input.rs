@@ -233,10 +233,10 @@ impl Tree {
         over.rfind(hears).map(|s| s.node)
     }
 
-    /// A wheel goes from node to node along the list that focus is in, and never out of it. With focus
-    /// in none it brings focus to the list under it first, to the one that had it last there. It goes
-    /// along a row instead where a jump does ([`Self::sideways`]). On a screen that says so
-    /// ([`super::Attr::Wheel`]) it scrolls. The pulse is a step's, or that of the end.
+    /// A wheel goes from node to node along the list that focus is in ([`Self::wheeled`]), and never out
+    /// of it. With focus in none it brings focus to the list under it first, to the one that had it last
+    /// there. It goes along a row instead where a jump does ([`Self::sideways`]). On a screen that says
+    /// so ([`super::Attr::Wheel`]) it scrolls. The pulse is a step's, or that of the end.
     fn wheel(&mut self, p: Pointer, up: bool, fire: Fire) -> MenuPulse {
         if let Some(on) = self.find(self.root(), &|n| n.wheel.is_some()) {
             let notch = (self.node(on).wheel.unwrap_or(0.0) * self.places.k).round();
@@ -252,7 +252,7 @@ impl Tree {
                 false => MenuPulse::Boundary,
             };
         }
-        let list = |tree: &Tree| tree.focus.and_then(|f| tree.list_around(f));
+        let list = |tree: &Tree| tree.focus.and_then(|f| tree.wheeled(f));
         if list(self).is_none() {
             let under = (self.places).scroll_at(p.x as f32, p.y as f32, Axis::Vertical);
             let under = self.scrolls().iter().find(|s| Some(id(**s)) == under);
@@ -271,6 +271,22 @@ impl Tree {
     fn list_around(&self, node: NodeId) -> Option<NodeId> {
         let mut around = std::iter::successors(self.around(node), |s| self.around(*s));
         around.find(|s| self.axis(*s) == Axis::Vertical)
+    }
+
+    /// The list that a wheel goes along from `node`: the innermost around it, or the next one out while
+    /// that has nothing to scroll.
+    fn wheeled(&self, node: NodeId) -> Option<NodeId> {
+        let whole =
+            |s: NodeId| matches!(&self.node(s).kind, Kind::Scroll(s) if s.scroll.max == 0.0);
+        let mut around = std::iter::successors(self.list_around(node), |s| self.list_around(*s));
+        let mut last = around.next()?;
+        for next in around {
+            if !whole(last) {
+                break;
+            }
+            last = next;
+        }
+        Some(last)
     }
 
     /// A wheel and a jump go along the row that focus is in: a carousel, or one that hangs from it,
@@ -685,7 +701,7 @@ impl Tree {
                 }),
             _ => to,
         };
-        let to = to.filter(|to| list.is_none() || self.list_around(*to) == list);
+        let to = to.filter(|to| list.is_none() || self.wheeled(*to) == list);
         self.follow_again(from);
         match to {
             Some(to) => {
