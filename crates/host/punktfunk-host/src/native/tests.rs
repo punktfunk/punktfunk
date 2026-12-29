@@ -4827,6 +4827,7 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
     use punktfunk_core::reject::RejectReason::{ProfileLocked, SeatUnavailable};
     use std::time::Duration;
     type Answer = Result<CommandResult, ApiError>;
+    const TAKES: &str = "a signed-in device that asks to take over";
 
     let new = FeatureSet::default()
         .with(FEATURE_PROFILES)
@@ -4865,6 +4866,15 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
             Sends::Unlock(password("hunter2 Bärbel", true, Some(p256.clone()))),
             unlocked(true),
             600,
+            to(9780),
+        ),
+        (
+            TAKES,
+            PERSON,
+            new,
+            Sends::TakingOver(Box::new(Sends::Nothing)),
+            unlocked(false),
+            0,
             to(9780),
         ),
         (
@@ -5047,12 +5057,16 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
             continue;
         }
         let [Command::Unlock {
-            id, device, proof, ..
+            id,
+            device,
+            proof,
+            take_over,
         }] = unlocks[..]
         else {
             panic!("{what}: one unlock asked, got {asked:?}");
         };
         assert_eq!(id.as_str(), PERSON_SEAT, "{what}");
+        assert_eq!(*take_over, what == TAKES, "{what}");
         assert_eq!(device.fingerprint, fp, "{what}: the certificate's own");
         assert_eq!(device.name, "Jane's phone", "{what}: its pairing name");
         assert_eq!(proof.kind(), kind, "{what}");

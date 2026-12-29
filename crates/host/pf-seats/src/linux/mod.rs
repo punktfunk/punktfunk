@@ -70,7 +70,7 @@ pub mod unfolded;
 mod unlock_tests;
 
 pub use layout::ledger_root;
-pub use logind::{own_desk_login, set_lock, DeskLogin, DeskState};
+pub use logind::{desk_logins, own_desk_login, set_lock, DeskLogin, DeskState};
 pub use owner_host::owner_at_desk;
 pub use pam::{run_check as pam_check, CHECK_VERB as PAM_CHECK_VERB};
 pub use socket::SOCKET_PATH;

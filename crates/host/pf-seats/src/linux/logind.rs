@@ -126,6 +126,13 @@ pub(super) fn desk_login_of(account: &str) -> Result<Option<DeskLogin>, BackendE
     Ok(desk_login(&sessions()?, account, own.as_deref()))
 }
 
+/// [`desk_login`] of each of `accounts` that has one now. None where logind doesn't answer.
+pub fn desk_logins(accounts: &[String]) -> Vec<DeskLogin> {
+    let all = sessions().unwrap_or_default();
+    let login = |account: &String| desk_login(&all, account, own_session(account).as_deref());
+    accounts.iter().filter_map(login).collect()
+}
+
 /// The login that the user of this process has open at the desk now.
 pub fn own_desk_login() -> Option<DeskLogin> {
     let uid = rustix::process::getuid().as_raw();

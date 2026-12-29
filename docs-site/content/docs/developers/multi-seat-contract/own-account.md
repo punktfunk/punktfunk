@@ -110,11 +110,18 @@ as logind describes it:
 | The login at the desk | The device gets |
 |---|---|
 | In the foreground and locked (`LockedHint`) | The login |
-| In the foreground and unlocked | The login, when the device asked to take it over (`take_over` in its hello) and the box allows takeovers. Otherwise `account_at_desk` |
+| In the foreground and unlocked | The login, when the device asked to take it over (`take_over` in its hello) and that ask takes a seat over under [its rule](/docs/developers/multi-seat-contract/door#a-second-device-on-a-seat). Otherwise `account_at_desk` |
 | Behind another user's session | `account_at_desk` |
 
 The same table holds for each device that comes back or joins while the login is streamed. A desktop
-that never sets `LockedHint` counts as unlocked.
+that never sets `LockedHint` counts as unlocked. Once a device streams the login, a second device also
+meets the rules for [a second device on a seat](/docs/developers/multi-seat-contract/door#a-second-device-on-a-seat).
+
+**The profile list.** For an unlocked login and for one behind another user's session, the seat's
+`in_use` is `{"by": "desk", "last_used_s": null, "may_take": …}`. `may_take` is true when the login is
+unlocked in the foreground and the asking device's own rule is `separate`, so its app asks first. A
+locked login isn't listed, because it opens without a question. While another device streams the login,
+`by` is `device`.
 
 **The host.** The supervisor starts the user unit `punktfunk-seat-desk@<seat id>.service` in the
 person's own systemd manager. It is the seat's host, with the seat's ports, identity and trust copy,

@@ -162,7 +162,8 @@ pub(crate) async fn open(
     if first.probe_only || !pf_paths::seat::role().is_person_desk() {
         return Ok(None);
     }
-    let take_over = crate::native::unlock::takes_over(first);
+    let fp = crate::vdisplay::policy::fp_hex(conn.peer_fingerprint());
+    let take_over = crate::native::unlock::takes_over(first.take_over, fp.as_deref());
     let life = life.clone();
     // The hold is made on that thread, so a connect that is dropped meanwhile lets go too.
     let opened = tokio::task::spawn_blocking(move || {

@@ -80,8 +80,8 @@ Each is marked **Signed in for now**, **Stays signed in** or **Unlocks with a fi
   their password, face or fingerprint opens that desktop, with everything that runs in it. Its
   monitors turn off meanwhile, and they come back when the stream ends.
   - *Locked:* it opens right away. The lock screen is back when you leave.
-  - *Not locked:* the app asks first. When **Allow profile takeover** is off on the host, the profile
-    doesn't start.
+  - *Not locked:* the app asks first. The profile doesn't start when **Allow profile takeover** is off
+    on the host, or when **A second device connects** is not **Gets its own screen** for that device.
   - *Someone else is using the PC:* the profile doesn't start.
   - Ten minutes after the last device left, every device needs the password, face or fingerprint
     again.
