@@ -34,7 +34,9 @@ impl Small {
         };
         let titles = |row| (0..COVERS).map(move |i| (row, i));
         let all = (0..cut.rows.len()).flat_map(titles);
-        let shown: Vec<usize> = all.filter_map(|(row, i)| cut.game(row, i)).collect();
+        let shown: Vec<usize> = all
+            .flat_map(|(row, i)| cut.covers(row, i).to_vec())
+            .collect();
         cut.decode(&mut self.covers, &shown, k, ctx);
     }
 
@@ -53,7 +55,7 @@ impl Small {
             let first = row.key == Key::Continue;
             let covers = titles.iter().take(COVERS).enumerate();
             let covers = covers.map(|(i, t)| match (&row.holds, first && i == 0) {
-                (Holds::Collections(_), _) => Thumb::Collection,
+                (Holds::Collections(of), _) => Thumb::Collection(cut.deck(&of[i], &shown)),
                 (_, true) => Thumb::Open(shown.get(&t.id), t.mark.clone()),
                 _ => Thumb::Cover(shown.get(&t.id), t.mark.clone()),
             });

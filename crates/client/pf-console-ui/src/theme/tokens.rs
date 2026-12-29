@@ -329,6 +329,8 @@ pub mod size {
     pub const SHELF_H: f64 = 225.0;
     /// A cover on the shelf under a title's picture: 136 wide.
     pub const SHELF_LOW_H: f64 = 204.0;
+    /// The tile of a collection: 285 wide.
+    pub const COLLECTION_H: f64 = 190.0;
     /// A cover of a grid is at least this wide.
     pub const GRID_COVER: f64 = 152.0;
     /// A cover of a grid on a narrow screen is at least this wide.

@@ -9,6 +9,7 @@ mod blurb;
 mod button;
 #[allow(dead_code)] // No screen draws it yet, nor any below that says so.
 mod card;
+mod collection;
 #[cfg_attr(not(test), allow(dead_code))] // No screen draws one yet.
 mod cover;
 mod explainer;
@@ -59,6 +60,9 @@ mod typing;
 
 pub(crate) use blurb::Blurb;
 pub(crate) use button::Button;
+pub(crate) use collection::CollectionTile;
+#[cfg(test)]
+pub(crate) use collection::COLLECTION;
 pub(crate) use foot::Foot;
 pub(crate) use key_tray::{named, KeyTray, Named};
 pub(crate) use keyboard::Keyboard;

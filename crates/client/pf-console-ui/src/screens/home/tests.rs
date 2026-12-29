@@ -2,6 +2,7 @@
 //! state leads to.
 
 use super::layout::HOME_LAYOUT_KEY;
+use super::rows::Holds;
 use super::state::{Act, Page, ADD};
 use super::tile::host_status;
 use super::*;
@@ -183,6 +184,32 @@ fn a_collection_opens_its_titles() {
         Screen::Library(_)
     ));
     assert_eq!(bed.pad(MenuEvent::Tertiary), Some(MenuPulse::Boundary));
+}
+
+/// A collection's tile has the covers of its first titles, up to three, also where no other row shows
+/// them. It says how many titles there are.
+#[test]
+fn a_collection_shows_its_covers() {
+    let mut bed = full();
+    let others = "-together,-favorites,-not_played,-play_again,-launchers,-genres";
+    bed.settings.library_sections = format!("collections,{others}");
+    let mut games = gallery::games(&[]);
+    games.iter_mut().for_each(|g| g.stats = None);
+    listed(&mut bed, "aa", games);
+    gallery::fetched(&bed.library);
+    served(&mut bed);
+    let decks = bed.with(|s, _, _| {
+        let (cut, shown) = (s.last().unwrap(), s.shown());
+        let row = &cut.rows[cut.row("collections").unwrap()];
+        let Holds::Collections(all) = &row.holds else {
+            panic!("no collections");
+        };
+        let here = |c| cut.deck(c, &shown).iter().flatten().count();
+        all.iter().map(|c| (c.count, here(c))).collect::<Vec<_>>()
+    });
+    assert_eq!(decks, [(4, 3), (4, 3), (1, 1), (3, 3), (2, 2), (4, 3)]);
+    bed.go(MenuDir::Down);
+    assert_eq!(bed.spoken().as_deref(), Some("GOG, 4 games"));
 }
 
 /// A launcher shows its mark, also where its host names a picture that never comes. A title of the same

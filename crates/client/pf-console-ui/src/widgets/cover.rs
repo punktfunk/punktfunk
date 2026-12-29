@@ -1,7 +1,6 @@
 //! A cover, and what stands in for one: a poster cropped to its cell, the face of a title that
 //! has no poster, and a collection's tile, a deck of covers fanned over its name.
 
-use crate::collate::GroupKey;
 use crate::collections::Collection;
 use crate::library::{initials, store_label, LibraryGame};
 use crate::theme::{art_sampling, corner, fill, stroke, Fonts, Frame, PanelStroke, W};
@@ -175,14 +174,8 @@ pub(crate) fn paint_tile(
         ui.fg(1.0),
         max_w,
     );
-    // Platform vs store, so two "Steam" buckets stay distinct. Top-right, the
-    // corner the deck leaves clear.
-    let kind = match &c.key {
-        GroupKey::Store(_) => pf_l10n::client::lib_collection_kind_store(),
-        GroupKey::Platform(_) | GroupKey::Other | GroupKey::Launchers => {
-            pf_l10n::client::lib_collection_kind_platform()
-        }
-    };
+    // Top-right, the corner the deck leaves clear.
+    let kind = c.kind();
     let kind_w = f64::from(fonts.measure(kind, W::SemiBold, 11.0 * k));
     // Never left of the deck's reserved corner: a narrow tile would otherwise
     // walk the caption back into the covers. Past the room right of it, it is cut.

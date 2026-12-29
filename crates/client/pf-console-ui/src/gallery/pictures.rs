@@ -21,6 +21,7 @@ use skia_safe::{Canvas, Color4f, Rect};
 pub(super) const SHEETS: &[(&str, Sheet)] = &[
     ("covers", covers_by_state),
     ("cover-kinds", covers_by_kind),
+    ("collections", collections),
     ("people", people),
     ("swatches", swatches),
     ("pads", pads),
@@ -215,6 +216,52 @@ fn covers_by_kind(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         (Facts, facts),
     );
     ((1360.0 + high / 1.5) * k, 690.0 * k)
+}
+
+#[component]
+fn OneCollection(count: u64, covers: Vec<Option<Pic>>, height: f64, on: bool) -> Element {
+    rsx! {
+        CollectionTile {
+            id: "collection",
+            name: "PlayStation 3",
+            line: pf_l10n::client::lib_collection_titles(count),
+            kind: pf_l10n::client::lib_collection_kind_platform(),
+            covers,
+            height,
+            on,
+            onpick: hears(on),
+        }
+    }
+}
+
+/// A collection of each size, one whose covers are on their way, one in focus and a low one.
+fn collections(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
+    let pen = Pen(c, ui, fonts, k);
+    let (wide, high) = (size::COLLECTION_H * COLLECTION, size::COLLECTION_H);
+    let come = |n: usize| (0..n).map(|i| Some(picture(i, (300, 450)))).collect();
+    let samples: [(&str, u64, Vec<_>, f64); 7] = [
+        ("Nothing", 0, Vec::new(), high),
+        ("One", 1, come(1), high),
+        ("Two", 2, come(2), high),
+        ("Four", 4, come(3), high),
+        ("In focus", 12, come(3), high),
+        ("On their way", 12, vec![None; 3], high),
+        ("Low", 12, come(3), 162.0),
+    ];
+    for (i, (name, count, covers, height)) in samples.into_iter().enumerate() {
+        let on = name == "In focus";
+        let props = OneCollectionProps {
+            count,
+            covers,
+            height,
+            on,
+        };
+        let (col, row) = ((i % 4) as f64, (i / 4) as f64);
+        let at = [col * (wide + 30.0), 30.0 + row * (high + 40.0), wide, high];
+        let state = if on { State::Focus } else { State::Rests };
+        pen.sample(name, at, state, (OneCollection, props));
+    }
+    (4.0 * (wide + 30.0) * k, 2.0 * (high + 45.0) * k)
 }
 
 #[component]

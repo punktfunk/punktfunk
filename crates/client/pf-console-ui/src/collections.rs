@@ -7,6 +7,7 @@
 use crate::collate::{regroup, GroupBy, GroupKey};
 use crate::library::LibraryGame;
 use crate::widgets::cover::FAN;
+use pf_client_core::library::ArtKind;
 use std::collections::HashSet;
 
 /// One tile: the filter its drill-in applies and the titles its deck fans.
@@ -14,8 +15,21 @@ pub(crate) struct Collection {
     pub key: GroupKey,
     pub label: String,
     pub count: usize,
-    /// Indices into the shelf's games, front card first.
+    /// Indices into the shelf's games, front card first. Titles that have a cover come before those
+    /// that have none.
     pub fan: Vec<usize>,
+}
+
+impl Collection {
+    /// Platform or store, so two "Steam" buckets stay distinct.
+    pub(crate) fn kind(&self) -> &'static str {
+        match &self.key {
+            GroupKey::Store(_) => pf_l10n::client::lib_collection_kind_store(),
+            GroupKey::Platform(_) | GroupKey::Other | GroupKey::Launchers => {
+                pf_l10n::client::lib_collection_kind_platform()
+            }
+        }
+    }
 }
 
 /// The row's tiles, each group in the order of `sorted` ([`regroup`]) and with no title that
@@ -33,11 +47,16 @@ pub(crate) fn collections(games: &[LibraryGame], sorted: &[usize]) -> Vec<Collec
     }
     groups
         .into_iter()
-        .map(|g| Collection {
-            count: g.games.len(),
-            fan: g.games.iter().copied().take(FAN).collect(),
-            key: g.key,
-            label: g.label,
+        .map(|g| {
+            let covered = |i: &&usize| games[**i].art.has(ArtKind::Cover);
+            let bare = g.games.iter().filter(|i| !covered(i));
+            let all = g.games.iter().filter(covered).chain(bare);
+            Collection {
+                count: g.games.len(),
+                fan: all.copied().take(FAN).collect(),
+                key: g.key,
+                label: g.label,
+            }
         })
         .collect()
 }
@@ -77,5 +96,8 @@ mod tests {
         let labels: Vec<&str> = row.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["PS2", "Steam"]);
         assert_eq!(row[1].fan, [1, 2], "the deck fans the group's own titles");
+        two[2].art.portrait = Some("/b".into());
+        let row = collections(&two, &sorted(&two));
+        assert_eq!(row[1].fan, [2, 1], "one that has a cover comes first");
     }
 }

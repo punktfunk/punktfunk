@@ -34,6 +34,10 @@ const TITLES: [Of; 18] = [
     ("Night Ferry", 0, 0, &["Adventure"], 1),
 ];
 
+/// The titles from the one of this number on are of this platform: collections of one, of two and of
+/// three titles, beside those of the stores.
+const PLATFORMS: [(usize, &str); 3] = [(17, "Mega Drive"), (15, "SNES"), (12, "PlayStation 3")];
+
 /// The launcher among the titles: it has a mark and no picture.
 pub(crate) const LAUNCHER: &str = "launcher:steam";
 
@@ -56,6 +60,9 @@ pub(crate) fn games(bare: &[usize]) -> Vec<LibraryGame> {
             store: ["steam", "gog", "heroic"][i % 3].into(),
             genres: genres.iter().map(|g| (*g).to_owned()).collect(),
             players: Some(players),
+            platform: (PLATFORMS.iter())
+                .find(|(from, _)| i >= *from)
+                .map(|(_, name)| (*name).to_owned()),
             stats: (ago > 0).then(|| GameStats {
                 last_played_unix_ms: now - ago * HOUR,
                 play_time_ms: hours * HOUR,
@@ -89,11 +96,19 @@ pub(crate) fn id(i: usize) -> String {
     format!("steam:{i}")
 }
 
-/// Hands `library` the covers of all of [`TITLES`]: those that rows show, and as a page takes one.
+/// Hands `library` the covers of all of [`TITLES`] as they come from a host: a page has one once it
+/// asked for it.
+pub(crate) fn fetched(library: &LibraryShared) {
+    for i in 0..TITLES.len() {
+        library.push_art(id(i), png(&picture(i, (300, 450)).0));
+    }
+}
+
+/// The same, and each decoded too, so that a page has them at once.
 pub(crate) fn covers(library: &LibraryShared) {
+    fetched(library);
     for i in 0..TITLES.len() {
         let cover = picture(i, (300, 450)).0;
-        library.push_art(id(i), png(&cover));
         library.push_decoded(id(i), DecodedPoster::new(cover).unwrap());
     }
 }

@@ -6,7 +6,7 @@
 
 use super::cut::{Cut, Item};
 use super::layout::Layout;
-use super::rows::Key;
+use super::rows::{Holds, Key};
 use super::state::{leads, names, Head, Home, Lead, Msg, Page, Says, Seen, ADD};
 use super::tile::{HostCard, Mark, MarkTile, HOST_CORNER, HOST_H, HOST_W, MARK_LARGE};
 use crate::art::pictures::{Behind, Wide};
@@ -16,8 +16,8 @@ use crate::render::{Painted, Tree};
 use crate::screens::{Ctx, Titles};
 use crate::theme::{size, space, Tone, Type};
 use crate::view::kit::{
-    cover_height, on_shelf, BrowsePage, Button, Facts, Leading, PicturePage, Shelf, Statement,
-    StatementPage, Title,
+    cover_height, on_shelf, BrowsePage, Button, CollectionTile, Facts, Leading, PicturePage, Shelf,
+    Statement, StatementPage, Title,
 };
 use crate::view::{prelude::*, Drawn};
 use crate::widgets::framed::Words;
@@ -94,15 +94,31 @@ fn Rows(
     let picture = head.is_some();
     let mut shelves = cut.rows.iter().enumerate().map(|(r, row)| {
         let (id, first) = (row.key.id(), row.key == Key::Continue);
-        let titles = cut.titles[r].clone();
+        let decks = matches!(row.holds, Holds::Collections(_));
+        let titles = match decks {
+            true => Rc::default(),
+            false => cut.titles[r].clone(),
+        };
         let named = {
             let (id, titles) = (id.clone(), titles.clone());
             move |i: usize| titles.get(i).map(|t: &Title| on_shelf(&id, &t.id))
         };
         let here = on.filter(|(row, _)| *row == r).map(|(_, item)| item);
-        let tiles = first.then(|| {
-            rsx! { Leads { leads: leads.clone(), on: here, height: high, on_picture: dark } }
-        });
+        let tiles = match (first, decks) {
+            (true, _) => Some(rsx! {
+                Leads { leads: leads.clone(), on: here, height: high, on_picture: dark }
+            }),
+            (_, true) => Some(rsx! {
+                Decks {
+                    cut: cut.clone(),
+                    row: r,
+                    covers: covers.clone(),
+                    on: here,
+                    height: cover_height(size::COLLECTION_H, width()),
+                }
+            }),
+            _ => None,
+        };
         let loading = (first && loads).then(|| pf_l10n::client::lib_loading().to_owned());
         // The page's own words stand over this one, and say what they say of the title in focus.
         let low = r == 0 && picture;
@@ -122,12 +138,13 @@ fn Rows(
                     height: match (low, first) {
                         (true, _) => size::SHELF_LOW_H,
                         (_, true) => size::SHELF_OPEN_H,
+                        _ if decks => size::COLLECTION_H,
                         _ => size::SHELF_H,
                     },
                     gap: if low { space::GRID_GAP } else { space::SHELF_GAP },
                     words: if low { Words::Never } else { Words::default() },
                     lead: tiles,
-                    built: built.get(r).copied().unwrap_or(true),
+                    built: decks || built.get(r).copied().unwrap_or(true),
                     onpick: |_| send(Msg::Open),
                     onfocus: move |i| named(i).into_iter().for_each(|on| send(Msg::Reached(on))),
                 }
@@ -186,6 +203,34 @@ fn Leads(leads: Vec<Lead>, on: Option<Item>, height: f64, on_picture: bool) -> E
                 onpick: |()| send(Msg::Open),
                 onfocus: {
                     let id = on_shelf(&row, &lead.id);
+                    move |()| send(Msg::Reached(id.clone()))
+                },
+            }
+        }
+    }
+}
+
+/// The collections of row `row`, which stand where another row has its covers.
+#[component]
+fn Decks(cut: Rc<Cut>, row: usize, covers: Shown, on: Option<Item>, height: f64) -> Element {
+    let Holds::Collections(all) = &cut.rows[row].holds else {
+        return rsx! {};
+    };
+    let tiles = all.iter().zip(cut.titles[row].iter()).enumerate();
+    rsx! {
+        for (i, (c, title)) in tiles {
+            CollectionTile {
+                key: "{title.id}",
+                id: on_shelf(&cut.rows[row].key.id(), &title.id),
+                name: title.name.clone(),
+                line: title.facts.concat(),
+                kind: c.kind(),
+                covers: cut.deck(c, &covers),
+                height,
+                on: on == Some(Item::Title(i)),
+                onpick: |()| send(Msg::Open),
+                onfocus: {
+                    let id = on_shelf(&cut.rows[row].key.id(), &title.id);
                     move |()| send(Msg::Reached(id.clone()))
                 },
             }

@@ -7,7 +7,7 @@
 //!
 //! The reduced interface draws no shadow. The focus plate lies outside of all that, round the picture.
 
-use super::cover::{draw_cover, draw_mark};
+use super::cover::{draw_cover, draw_mark, placeholder_face};
 use super::{Lead, Look as PillLook, Pill, Size};
 use crate::art::pictures::{Named, Wide};
 use crate::art::Pic;
@@ -438,10 +438,8 @@ impl Painter for Over {
         }
         let there = framed.there(at);
         if there > 0.0 && !framed.bare(at) {
-            let pale = ui.ink.scrim.r > 0.5;
-            let all = if pale { LINE_PALE } else { LINE };
             let round = rr.simple_radii().y;
-            line(canvas, ui, rr, all.map(|a| a * there), round, k);
+            line(canvas, ui, rr, edge(ui).map(|a| a * there), round, k);
         }
         if let Some(badge) = &framed.badge {
             badge.paint(canvas, ui, fonts, rect, k);
@@ -457,6 +455,20 @@ impl Painter for Over {
 
 impl Badge {
     fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, cover: Rect, k: f64) {
+        let air = (space::COVER_BADGE * k) as f32;
+        self.paint_in(canvas, ui, fonts, cover.with_inset((air, air)), false, k);
+    }
+
+    /// In the upper left corner of `room`, or in the right one, at its `end`.
+    pub(crate) fn paint_in(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        room: Rect,
+        end: bool,
+        k: f64,
+    ) {
         let (plate, ink) = match self.runs {
             true => (ONLINE_GREEN, RUNNING_INK),
             false => (BADGE_PLATE, BADGE_INK),
@@ -470,13 +482,12 @@ impl Badge {
         if let Some(icon) = self.icon {
             pill = pill.lead(Lead::Icon(icon));
         }
-        let air = space::COVER_BADGE * k;
         let high = size::BADGE_H * k;
         // Its ends are half circles, so it is as much wider as it is higher than the pill's own.
         let wide = pill.measure(fonts, k) + high - pill.height(k);
-        let wide = wide.min(f64::from(cover.width()) - 2.0 * air);
-        let (x, y) = (f64::from(cover.left) + air, f64::from(cover.top) + air);
-        let at = Rect::from_xywh(x as f32, y as f32, wide as f32, high as f32);
+        let wide = wide.min(room.width().into()) as f32;
+        let left = if end { room.right - wide } else { room.left };
+        let at = Rect::from_xywh(left, room.top, wide, high as f32);
         pill.paint(canvas, ui, fonts, at, k);
     }
 }
@@ -486,6 +497,39 @@ pub(crate) fn waits(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64) {
     let round = (corner::COVER * k) as f32;
     let rr = RRect::new_rect_xy(rect, round, round);
     line(canvas, ui, rr, OUTLINE, rect.height(), k);
+}
+
+/// One of several covers that overlap: an opaque card that has the line and the shadow of a cover, with
+/// `pic` on it, `come` of its strength.
+pub(crate) fn one_of_many(
+    canvas: &Canvas,
+    ui: &Frame,
+    pic: Option<&Pic>,
+    come: f32,
+    rect: Rect,
+    corner: f64,
+    k: f64,
+) {
+    let round = (corner * k) as f32;
+    let rr = RRect::new_rect_xy(rect, round, round);
+    if !ui.reduced_ui {
+        // As far as its size has it, beside a cover's own.
+        let share = rect.height() / size::SHELF_H as f32;
+        drop_shadow(canvas, ui, rect, round / share, share, SHADOW);
+    }
+    canvas.draw_rrect(rr, &fill(placeholder_face(ui, false)));
+    if let Some(pic) = pic.filter(|_| come > 0.0) {
+        draw_cover(canvas, &pic.0, rect, rr, come * ui.opacity);
+    }
+    line(canvas, ui, rr, edge(ui), round, k);
+}
+
+/// The line round a picture on this field.
+fn edge(ui: &Frame) -> [f32; 2] {
+    match ui.ink.scrim.r > 0.5 {
+        true => LINE_PALE,
+        false => LINE,
+    }
 }
 
 /// `facts` in one line from `at`, its left end and its middle, with a dot between each two. What has

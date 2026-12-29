@@ -213,6 +213,11 @@ fn dump_home_more() {
     go(&mut s, MenuDir::Down);
     go(&mut s, MenuDir::Down);
     save(&mut s, &d, "home-rows-down");
+    go(&mut s, MenuDir::Down);
+    save(&mut s, &d, "home-rows-collections");
+    go(&mut s, MenuDir::Left);
+    go(&mut s, MenuDir::Down);
+    save(&mut s, &d, "home-rows-launchers");
 
     let (mut s, _console) = with_picture(&d, &[]);
     settle(&mut s, &d, &mut Pictures::default());

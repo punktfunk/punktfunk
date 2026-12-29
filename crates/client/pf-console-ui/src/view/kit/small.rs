@@ -2,6 +2,7 @@
 //! over its covers, and a cover without a picture is an even tile.
 
 use super::card::Card;
+use super::collection::draw_deck;
 use crate::art::Pic;
 use crate::render::{Look, Painted, Painter};
 use crate::theme::{art_sampling, corner, fill, shaded, space, wash, Fonts, Frame, Tone, Type};
@@ -16,6 +17,9 @@ const HIGH: f64 = 45.0;
 const TILE_W: f64 = 64.0;
 const OPEN_W: f64 = 80.0;
 const COLLECTION_H: f64 = 30.0;
+/// A collection's covers from its sides, and the corner of one.
+const COLLECTION_PAD: f64 = 4.0;
+const DECK_CORNER: f64 = 1.5;
 /// The corner of all of them, and the space between two.
 const CORNER: f64 = 3.0;
 const GAP: f64 = 6.0;
@@ -32,7 +36,8 @@ pub(crate) enum Thumb {
     Cover(Option<Pic>, Option<String>),
     /// The one that is open.
     Open(Option<Pic>, Option<String>),
-    Collection,
+    /// The covers of its titles, each where it is here.
+    Collection(Vec<Option<Pic>>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -78,7 +83,7 @@ fn size(thumb: &Thumb) -> (f64, f64) {
         Thumb::Tile => (TILE_W, HIGH),
         Thumb::Cover(..) => (HIGH * TALL, HIGH),
         Thumb::Open(..) => (OPEN_W, HIGH),
-        Thumb::Collection => (TILE_W, COLLECTION_H),
+        Thumb::Collection(_) => (TILE_W, COLLECTION_H),
     }
 }
 
@@ -118,6 +123,11 @@ impl Painter for Covers {
                     canvas.draw_rrect(at_round, &fill(ui.fg(wash::TAB)));
                     if let Thumb::Cover(_, Some(mark)) | Thumb::Open(_, Some(mark)) = thumb {
                         draw_mark(canvas, mark, at, k, ui.ink(Tone::TEXT));
+                    }
+                    if let Thumb::Collection(covers) = thumb {
+                        let inner = (COLLECTION_PAD * k) as f32;
+                        let room = at.with_inset((inner, inner));
+                        draw_deck(canvas, ui, covers, |_| 1.0, room, DECK_CORNER, k);
                     }
                 }
             }

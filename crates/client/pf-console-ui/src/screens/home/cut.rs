@@ -4,7 +4,8 @@
 //! are called by their names in the tree: the row's, a space, and the title's or the tile's own.
 
 use super::rows::{rows, Holds, Key, Of, Row};
-use crate::art::{ArtBudget, Covers};
+use crate::art::{ArtBudget, Covers, Pic, Shown};
+use crate::collections::Collection;
 use crate::library::{favorites, store_label, LibraryGame, LibraryPhase};
 use crate::model::HostRow;
 use crate::screens::Ctx;
@@ -131,7 +132,6 @@ impl Cut {
         };
         let titles = rows.iter().map(|row| match &row.holds {
             Holds::Titles(of) => of.iter().map(|&g| cover(&games[g], &row.key)).collect(),
-            // It has no picture of its own, so its name is set as a cover.
             Holds::Collections(of) => (of.iter())
                 .map(|c| Title {
                     id: c.label.clone(),
@@ -144,7 +144,7 @@ impl Cut {
         let titles = titles.collect();
         let of = |row: &Row| match &row.holds {
             Holds::Titles(of) => of.clone(),
-            Holds::Collections(_) => Vec::new(),
+            Holds::Collections(of) => of.iter().flat_map(|c| c.fan.clone()).collect(),
         };
         let all: Vec<Vec<usize>> = rows.iter().map(of).collect();
         let part =
@@ -232,6 +232,33 @@ impl Cut {
         match &self.rows.get(row)?.holds {
             Holds::Titles(of) => of.get(i).copied(),
             Holds::Collections(_) => None,
+        }
+    }
+
+    /// The titles whose covers item `i` of a row shows, by their place in the host's list: its own, or
+    /// those of a collection.
+    pub(super) fn covers(&self, row: usize, i: usize) -> &[usize] {
+        let of = self.rows.get(row).and_then(|row| match &row.holds {
+            Holds::Titles(of) => of.get(i..=i),
+            Holds::Collections(of) => of.get(i).map(|c| &c.fan[..]),
+        });
+        of.unwrap_or_default()
+    }
+
+    /// The covers of collection `c`, each where it is here.
+    pub(super) fn deck(&self, c: &Collection, shown: &Shown) -> Vec<Option<Pic>> {
+        let ids = c.fan.iter().map(|&g| &self.games[g].id);
+        ids.map(|id| shown.get(id)).collect()
+    }
+
+    /// [`Self::covers`] for what is called `name` in the tree.
+    pub(super) fn covers_of(&self, name: &str) -> Vec<usize> {
+        if let Some(own) = self.drawn(name) {
+            return vec![own];
+        }
+        match self.find(name, &[]) {
+            Some((row, Item::Title(i))) => self.covers(row, i).to_vec(),
+            _ => Vec::new(),
         }
     }
 

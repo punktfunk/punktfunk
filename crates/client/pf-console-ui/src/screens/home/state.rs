@@ -709,7 +709,7 @@ impl Home {
             self.room = Behind::Nothing;
             return;
         };
-        let shown: Vec<usize> = seen.shows.iter().filter_map(|n| cut.drawn(n)).collect();
+        let shown: Vec<usize> = seen.shows.iter().flat_map(|n| cut.covers_of(n)).collect();
         cut.decode(&mut self.covers, &shown, seen.k, ctx);
         let covers = &self.covers;
         if shown
