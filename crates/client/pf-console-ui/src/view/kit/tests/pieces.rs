@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::view::kit::{Button, Card, Chip, End, Mark, Menu, Place, Row, Sections, Sheet};
-use crate::view::kit::{Swatch, Tile};
+use crate::view::kit::{Statement, Swatch, Tile};
 use crate::widgets::sheet::Shape;
 
 /// What was asked for, in the order it was.
@@ -280,4 +280,47 @@ fn a_chips_plate_stands_as_near_as_a_persons() {
 #[test]
 fn a_swatchs_plate_stands_nearer_than_a_covers() {
     assert_eq!(past("swatch"), 5.0 + RIM);
+}
+
+/// Three buttons in a row as wide as a phone, in a statement in the middle of it, and in a scroll there.
+fn long_labels(_: ()) -> Element {
+    let label = "A label that is too long";
+    let of = |name: &'static str, shrinks: bool| {
+        (0..3).map(move |i| {
+            let id = format!("{name} {i}");
+            rsx! { Button { key: "{i}", id, label, first: i == 0, shrinks, onpress: |()| {} } }
+        })
+    };
+    rsx! {
+        column { width: 390.0,
+            row { gap: 12.0, {of("row", true)} }
+            Statement { sentence: "No host is near", middle: true, {of("said", true)} }
+            scroll { sideways: true, height: 38.0, gap: 12.0, {of("scroll", false)} }
+        }
+    }
+}
+
+/// Buttons whose labels are too long together stay in their row, and the first action keeps its length
+/// while another can give way. In a scroll each keeps its own.
+#[test]
+fn buttons_with_long_labels_stay_in_their_row() {
+    let mut host = at_rest(long_labels, "row 0");
+    let mut of = |name: &str| [0, 1, 2].map(|i| host.tree().rect(&format!("{name} {i}")).unwrap());
+    // Each side of a rect is on a whole pixel, so two of one length can differ by one.
+    let same = |a: f32, b: f32| (a - b).abs() <= 1.0;
+    let [one, two, three] = of("scroll");
+    let whole = one.width();
+    assert!(same(two.width(), whole) && same(three.width(), whole));
+    assert!(three.right > 390.0, "it scrolls: {three:?}");
+    for (name, gap) in [("row", 12.0), ("said", 28.0)] {
+        let [first, second, third] = of(name);
+        assert_eq!((first.left, third.right), (0.0, 390.0), "{name}");
+        assert!(same(second.left - first.right, gap), "{name}");
+        assert!(same(third.left - second.right, gap), "{name}");
+        assert!(same(first.width(), whole), "{name}: {first:?}");
+        assert!(
+            second.width() < whole - 40.0 && third.width() < whole - 40.0,
+            "{name}"
+        );
+    }
 }

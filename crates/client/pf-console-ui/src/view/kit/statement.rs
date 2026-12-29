@@ -49,7 +49,16 @@ pub(crate) fn Statement(
                 }
             }
             column { height: BUTTON_GAP }
-            row { gap: BESIDE, center: true, {children} }
+            // As wide as the statement, so that a button in it knows where to give way.
+            row { fill: true,
+                if middle {
+                    column { grow: true }
+                }
+                row { least: 0.0, gap: BESIDE, center: true, {children} }
+                if middle {
+                    column { grow: true }
+                }
+            }
         }
     }
 }

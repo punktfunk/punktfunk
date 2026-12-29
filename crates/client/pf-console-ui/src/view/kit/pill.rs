@@ -110,6 +110,27 @@ pub(crate) fn Pill(
     }
 }
 
+/// The least a pill that [`Shrinks`] is long, in its own heights: an ellipsis and its air, and that beside
+/// a lead or a trail. A label of two letters is longer than either.
+const LEAST: [f64; 2] = [1.4, 2.0];
+
+/// Holds a pill of this `size` in a row that does not scroll. Where the row has no room for all it holds,
+/// the pill gives way and its label ends in an ellipsis, the `last` one after all others. In a row that
+/// scrolls, or in a column, a pill stands without it: there it keeps its length.
+#[component]
+pub(crate) fn Shrinks(
+    #[props(default = Size::Control)] size: Size,
+    /// The pill has a lead or a trail.
+    #[props(default)]
+    marked: bool,
+    #[props(default)] last: bool,
+    children: Element,
+) -> Element {
+    rsx! {
+        column { least: LEAST[usize::from(marked)] * size.h(), yields: !last, {children} }
+    }
+}
+
 /// A pill as a tree holds it.
 #[derive(PartialEq)]
 struct Capsule {

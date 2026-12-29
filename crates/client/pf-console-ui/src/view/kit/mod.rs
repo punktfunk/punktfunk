@@ -68,7 +68,7 @@ pub(crate) use list::List;
 #[allow(unused_imports)] // No screen names the props.
 pub(crate) use notice::{Notice, NoticeProps};
 #[allow(unused_imports)] // No screen that needs it is drawn from a component yet.
-pub(crate) use pill::{Lead, Pill, PillProps, Trail};
+pub(crate) use pill::{Lead, Pill, PillProps, Shrinks, Trail};
 pub(crate) use prose::{Passage, Prose};
 pub(crate) use sheet::{Picker, Sheet};
 pub(crate) use status::Status;
